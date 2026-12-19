@@ -1,6 +1,6 @@
 //! A private, offscreen host for the real viewer. Input enters through egui;
 //! the driver never calls editor actions or issues simulation commands.
-use super::{Renderer, Viewer, WINDOW_SIZE, open};
+use super::{Mode, Renderer, Source, Viewer, WINDOW_SIZE, open};
 use crate::{Camera, DrawStats, Motion, World, render};
 use eframe::{
     egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Rect},
@@ -33,6 +33,8 @@ pub enum Action {
     Scroll { at: [f32; 2], delta: f32 },
     /// Run 1..1200 virtual display frames at 60 Hz.
     Advance { frames: u32 },
+    /// Display more frames until the survey camera and its region queue settle.
+    Settle {},
     /// Read back the entire composited UI as a base64 PNG.
     Capture {},
 }
@@ -44,7 +46,8 @@ pub struct Frame<'a> {
     motion: Option<&'a Motion>,
     traffic: Option<&'a crate::traffic::Traffic>,
     comparison: Option<&'a super::comparison::Comparison>,
-    world: &'a World,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    world: Option<&'a World>,
 }
 
 #[derive(Serialize)]
@@ -54,7 +57,9 @@ struct View<'a> {
     size: [u32; 2],
     frame: u64,
     viewport: [[f32; 2]; 2],
-    camera: Camera,
+    camera: Option<Camera>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    regions: Option<&'a crate::regions::view::Status>,
     selected: Option<&'a str>,
     cutaway: Option<&'a str>,
     playing: bool,
@@ -84,8 +89,10 @@ impl Frame<'_> {
         struct Summary<'a> {
             #[serde(flatten)]
             view: &'a View<'a>,
-            site_count: usize,
-            road_count: usize,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            site_count: Option<usize>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            road_count: Option<usize>,
             selected_site: Option<&'a crate::Site>,
             pinned: bool,
             motion: Option<Walker<'a>>,
@@ -93,12 +100,12 @@ impl Frame<'_> {
         }
         Summary {
             view: &self.view,
-            site_count: self.world.sites.len(),
-            road_count: self.world.roads.len(),
+            site_count: self.world.map(|w| w.sites.len()),
+            road_count: self.world.map(|w| w.roads.len()),
             selected_site: self
                 .view
                 .selected
-                .and_then(|id| self.world.sites.get(id))
+                .and_then(|id| self.world?.sites.get(id))
                 .map(|s| &s.plan),
             pinned: self.comparison.is_some(),
             motion: self.motion.map(|m| Walker {
@@ -125,10 +132,10 @@ pub struct Driver {
 
 impl Driver {
     pub fn new(scene: Option<&Path>) -> Result<Self, String> {
-        Self::from_editor(open(scene)?)
+        Self::from_source(open(scene)?)
     }
 
-    fn from_editor(editor: super::Editor) -> Result<Self, String> {
+    fn from_source(source: Source) -> Result<Self, String> {
         let renderer = Renderer::new()?;
         let registry = egui_wgpu::Renderer::new(&renderer.device, FORMAT, Default::default());
         let output = render::texture(
@@ -143,10 +150,10 @@ impl Driver {
         ctx.set_theme(egui::Theme::Dark);
         let mut driver = Self {
             viewer: Viewer::new(
-                editor,
+                source,
                 renderer,
                 std::sync::Arc::new(egui::epaint::mutex::RwLock::new(registry)),
-            ),
+            )?,
             ctx,
             output,
             clock: 0,
@@ -164,6 +171,24 @@ impl Driver {
         let mut png_base64 = None;
         match action {
             Action::Observe {} | Action::Inspect {} => {}
+            Action::Settle {} => {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                loop {
+                    let Mode::Survey(s) = &mut self.viewer.mode else {
+                        return Err("settle requires a .sqlite survey".into());
+                    };
+                    s.stage(deadline)?;
+                    // A wheel event at the current virtual timestamp can
+                    // have zero delta until egui sees a positive timestep.
+                    self.advance(1)?;
+                    if matches!(&self.viewer.mode, Mode::Survey(s) if s.ready()) {
+                        break;
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        return Err("survey did not settle within 10 seconds".into());
+                    }
+                }
+            }
             Action::Capture {} => png_base64 = Some(self.viewer.renderer.png_base64(&self.output)?),
             Action::Click { label } => {
                 let mut matches = self.labels.iter().filter(|(s, _)| *s == label);
@@ -217,24 +242,29 @@ impl Driver {
             }
         }
         let v = &self.viewer;
+        let (edit, camera, regions) = match &v.mode {
+            Mode::Edit(w) => (Some(w), Some(w.navigation.camera()), None),
+            Mode::Survey(s) => (None, s.displayed, s.status.as_ref()),
+        };
         Ok(Frame {
-            motion: v.editor.session.motion(),
-            traffic: v.editor.session.traffic(),
-            comparison: v.playback.comparison.as_ref(),
-            world: &v.editor.session.world,
+            motion: edit.and_then(|w| w.editor.session.motion()),
+            traffic: edit.and_then(|w| w.editor.session.traffic()),
+            comparison: edit.and_then(|w| w.playback.comparison.as_ref()),
+            world: edit.map(|w| &w.editor.session.world),
             view: View {
                 result: "frame",
                 backend: &v.renderer.backend,
                 size: WINDOW_SIZE,
                 frame: self.clock,
                 viewport: [self.viewport.min.into(), self.viewport.max.into()],
-                camera: v.navigation.camera(),
-                selected: v.editor.selected.as_deref(),
-                cutaway: v.editor.cutaway.as_deref(),
-                playing: v.playback.playing(),
+                camera,
+                regions,
+                selected: edit.and_then(|w| w.editor.selected.as_deref()),
+                cutaway: edit.and_then(|w| w.editor.cutaway.as_deref()),
+                playing: edit.is_some_and(|w| w.playback.playing()),
                 profiler: v.profiler.enabled(),
-                editor_error: v.editor.error.as_deref(),
-                recipe: v.editor.recipe,
+                editor_error: edit.and_then(|w| w.editor.error.as_deref()),
+                recipe: edit.and_then(|w| w.editor.recipe),
                 labels: &self.labels,
                 stats: v.stats,
                 png_base64,
@@ -350,6 +380,9 @@ fn pixel(p: [f32; 2]) -> Result<Pos2, String> {
     Ok(p.into())
 }
 
+#[cfg(test)]
+mod survey;
+
 // Explicit synchronized benchmark, never a fence in the normal viewer.
 // Includes the real UI, simulation, submission and GPU completion, but not
 // OS presentation, PNG readback or JSON serialization.
@@ -406,7 +439,10 @@ fn benchmark_avenues() {
         r#"{"op":"step","ticks":3200}"#
     );
     for wide in [false, true] {
-        let mut driver = Driver::from_editor(super::Editor::load(source).unwrap()).unwrap();
+        let mut driver = Driver::from_source(Source::Editor(Box::new(
+            super::Editor::load(source).unwrap(),
+        )))
+        .unwrap();
         if wide {
             driver
                 .execute(Action::Click {
@@ -461,7 +497,7 @@ fn vary_one_tree_and_restore_without_rebuilding_the_range() {
         let frame = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
         assert_eq!(frame.view.editor_error, None);
         let upload = frame.view.stats.last_upload;
-        let seed = frame.world.sites["tree140"].asset_seed.unwrap();
+        let seed = frame.world.unwrap().sites["tree140"].asset_seed.unwrap();
         if i == 0 {
             assert_eq!(frame.view.selected, Some("tree140"));
             assert!(upload.terrain_bytes > 5_000_000 && upload.site_pages > 1 && upload.rerouted);
@@ -496,28 +532,31 @@ fn frame_zoom_replace_and_restore_a_range() {
             if (10..14).contains(&i) { 192 } else { 384 }
         );
         assert_eq!(
-            f.world.relief.as_ref().unwrap().plan.side,
+            f.world.unwrap().relief.as_ref().unwrap().plan.side,
             if (11..14).contains(&i) { 192 } else { 384 }
         );
         if f.view.png_base64.is_none() {
             continue;
         }
         let counts = f.view.stats.last_static;
-        let plan = serde_json::to_value(f.world).unwrap();
+        let plan = serde_json::to_value(f.world.unwrap()).unwrap();
         if i == 13 {
             assert!(counts.uploaded < wide.unwrap());
-            assert!((f.view.camera.span - 212.).abs() < 0.1);
+            assert!((f.view.camera.unwrap().span - 212.).abs() < 0.1);
             continue;
         }
         assert_eq!(original.get_or_insert_with(|| plan.clone()), &plan);
         match i {
             4 | 16 => {
-                assert!((f.view.camera.span - 424.).abs() < 0.1);
+                assert!((f.view.camera.unwrap().span - 424.).abs() < 0.1);
                 assert_eq!(counts.camera, counts.uploaded);
                 assert_eq!(*wide.get_or_insert(counts.uploaded), counts.uploaded);
             }
             7 => {
-                assert!(f.view.camera.target[0] > 120. && f.view.camera.target[1] < -100.);
+                assert!(
+                    f.view.camera.unwrap().target[0] > 120.
+                        && f.view.camera.unwrap().target[1] < -100.
+                );
                 assert_eq!(Some(counts.uploaded), wide);
                 assert!(counts.camera * 20 < counts.uploaded);
                 assert!(counts.shadow * 5 < counts.uploaded);
@@ -540,18 +579,18 @@ fn replace_and_restore_a_town_shift() {
         match i {
             2 => {
                 assert_eq!(f.view.recipe.unwrap().landscape, crate::Landscape::Meadow);
-                assert_eq!(f.world.sites.len(), 348);
+                assert_eq!(f.world.unwrap().sites.len(), 348);
             }
-            3 => assert_eq!(f.world.sites.len(), 45),
+            3 => assert_eq!(f.world.unwrap().sites.len(), 45),
             5 => {
-                assert_eq!(f.world.sites.len(), 150);
+                assert_eq!(f.world.unwrap().sites.len(), 150);
                 assert!(f.traffic.is_none());
             }
             12 => {
-                assert_eq!(f.world.sites.len(), 348);
+                assert_eq!(f.world.unwrap().sites.len(), 348);
                 assert_eq!(f.traffic.unwrap().tick, 210);
                 assert_eq!(f.traffic.unwrap().work.unwrap().assigned, 8192);
-                assert!(f.view.camera.span > 175.);
+                assert!(f.view.camera.unwrap().span > 175.);
                 assert_eq!(f.view.stats.draw_calls, 24);
             }
             _ => {}
@@ -567,7 +606,10 @@ fn benchmark_town_frames() {
         include_str!("../../scenes/town.jsonl"),
         r#"{"op":"step_census","ticks":3200}"#
     );
-    let mut driver = Driver::from_editor(super::Editor::load(source).unwrap()).unwrap();
+    let mut driver = Driver::from_source(Source::Editor(Box::new(
+        super::Editor::load(source).unwrap(),
+    )))
+    .unwrap();
     driver
         .execute(Action::Click {
             label: "Frame sites".into(),
@@ -612,14 +654,17 @@ fn measure(
         driver.advance(1).unwrap();
         drain(&driver);
         total.push(start.elapsed());
-        simulation.push(driver.viewer.playback.step_time);
-        assert!(driver.viewer.playback.playing());
+        let Mode::Edit(w) = &driver.viewer.mode else {
+            unreachable!()
+        };
+        simulation.push(w.playback.step_time);
+        assert!(w.playback.playing());
         assert_eq!(driver.viewer.stats.draw_calls, expected_draws);
         if scene == "avenues" && label == "local" {
             let last = driver.viewer.stats.last_static;
             assert!(last.camera + last.shadow < last.uploaded / 4);
         }
-        let visible = driver.viewer.last_poses.len() as u64;
+        let visible = w.last_poses.len() as u64;
         assert!(
             expected.contains(&visible),
             "{visible} visible, expected {expected:?}"

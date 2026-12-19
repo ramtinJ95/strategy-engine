@@ -157,6 +157,21 @@ impl Navigation {
         world: &crate::World,
     ) {
         let camera = self.camera();
+        let (dt, zoom, active) = self.controls(response, scale);
+        if let Some(pixel) = pixel
+            && response.hovered()
+            && zoom != 1.
+        {
+            let (anchor, _, _) = camera.terrain(world, pixel);
+            self.zoom(pixel, anchor.y, zoom);
+        }
+        if self.advance(dt) || active {
+            response.ctx.request_repaint();
+        }
+    }
+
+    fn controls(&mut self, response: &egui::Response, scale: Vec2) -> (f32, f32, bool) {
+        let camera = self.camera();
         let (dt, pan, turn, zoom) = response.ctx.input(|input| {
             let axis = |a, b| input.key_down(a) as i32 as f32 - input.key_down(b) as i32 as f32;
             (
@@ -184,16 +199,46 @@ impl Navigation {
             self.goal.yaw += orbit;
             self.zoom_anchor = None;
         }
-        if let Some(pixel) = pixel
-            && response.hovered()
-            && zoom != 1.
-        {
-            let (anchor, _, _) = camera.terrain(world, pixel);
-            self.zoom(pixel, anchor.y, zoom);
+        (dt, zoom, pan != Vec2::ZERO || turn != 0.)
+    }
+
+    pub fn survey() -> Self {
+        let camera = Camera {
+            span: 54.,
+            tilt: Some(60.),
+            ..Camera::default()
+        };
+        Self {
+            current: camera,
+            goal: camera,
+            zoom_anchor: None,
         }
-        if self.advance(dt) || pan != Vec2::ZERO || turn != 0. {
-            response.ctx.request_repaint();
+    }
+
+    pub fn jump(&mut self, target: [f32; 2]) {
+        self.focus(target, 0.);
+        self.current.target = target;
+    }
+
+    pub fn survey_input(&mut self, response: &egui::Response, side: i32) -> bool {
+        let [w, h] = self.current.size.map(|n| n as f32);
+        let scale = Vec2::new(w / response.rect.width(), h / response.rect.height());
+        let (dt, zoom, active) = self.controls(response, scale);
+        if response.ctx.input(|i| i.key_pressed(Key::Home)) {
+            let size = self.current.size;
+            *self = Self::survey();
+            self.resize(size);
         }
+        let limit = 72. * (w / h).min(1.);
+        if response.hovered() {
+            self.goal.span *= zoom;
+        }
+        self.current.span = self.current.span.min(limit);
+        self.goal.span = self.goal.span.clamp(4., limit);
+        for x in &mut self.goal.target {
+            *x = x.clamp(-0.5 * side as f32, 0.5 * side as f32);
+        }
+        self.advance(dt) || active
     }
 }
 

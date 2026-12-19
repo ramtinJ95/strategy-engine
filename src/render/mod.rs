@@ -395,6 +395,34 @@ impl Renderer {
         })
     }
 
+    // Static allocations can change while a streamed camera is still
+    // presenting its last complete texture. No draw or upload is implied.
+    pub(crate) fn resident_stats(
+        &self,
+        geometry: &impl Scene,
+        target: Option<&Target>,
+    ) -> DrawStats {
+        // RGBA8 and Depth32 each cost four logical bytes per sample.
+        // Count MSAA colour + depth, resolved colour, and the sun map once.
+        let pixels = target.map_or(0, |t| {
+            u64::from(t.output.width()) * u64::from(t.output.height())
+        });
+        let attachments = 4 * (pixels * u64::from(2 * SAMPLES + 1) + u64::from(SHADOW_SIDE).pow(2));
+        let (scene_vertex_bytes, scene_index_bytes) = geometry.sizes();
+        DrawStats {
+            last_upload: geometry.last_upload(),
+            scene_vertex_bytes,
+            scene_index_bytes,
+            estimated_renderer_bytes: attachments
+                + scene_vertex_bytes
+                + scene_index_bytes
+                + self.uniform.size()
+                + self.template.size()
+                + self.instances.size(),
+            ..DrawStats::default()
+        }
+    }
+
     pub fn draw(
         &mut self,
         geometry: &impl Scene,
@@ -406,24 +434,8 @@ impl Renderer {
         if (poses.len() * size_of::<Walker>()) as u64 > self.instances.size() {
             self.instances = Self::pose_buffer(&self.device, poses.len().next_power_of_two());
         }
-        // RGBA8 and Depth32 each cost four logical bytes per sample.
-        // Count MSAA colour + depth, resolved colour, and the sun map once.
-        let pixels = u64::from(target.output.width()) * u64::from(target.output.height());
-        let attachments = 4 * (pixels * u64::from(2 * SAMPLES + 1) + u64::from(SHADOW_SIDE).pow(2));
-        let (scene_vertex_bytes, scene_index_bytes) = geometry.sizes();
-        let mut stats = DrawStats {
-            last_upload: geometry.last_upload(),
-            dynamic_upload_bytes: self.uniform.size(),
-            scene_vertex_bytes,
-            scene_index_bytes,
-            estimated_renderer_bytes: attachments
-                + scene_vertex_bytes
-                + scene_index_bytes
-                + self.uniform.size()
-                + self.template.size()
-                + self.instances.size(),
-            ..DrawStats::default()
-        };
+        let mut stats = self.resident_stats(geometry, Some(target));
+        stats.dynamic_upload_bytes = self.uniform.size();
         if !poses.walkers.is_empty() {
             let bytes = bytemuck::cast_slice(&poses.walkers);
             stats.dynamic_upload_bytes += bytes.len() as u64;
@@ -450,7 +462,7 @@ impl Renderer {
         // Off-camera objects can still cast shadows. Clip against the
         // light's matrix independently, and hide roofs only for the eye.
         let mut submitted = StaticTriangles {
-            uploaded: (scene_index_bytes / 12) as u32,
+            uploaded: (stats.scene_index_bytes / 12) as u32,
             ..Default::default()
         };
         for (batches, depth_view, colors, matrix, skip, total) in [

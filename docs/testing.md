@@ -371,9 +371,68 @@ PNGs against full-map renders at the same camera and checks a fresh reopen.
   the revision, evicts affected regions and invalidates older pending work.
   Pump or settle before capturing again.
 
-This is a separate streaming session, not a save of a running trial.
-Pins are explicit, not driven by live actors. The ordinary viewer, editor,
-simulation and `--drive` still use a fully resident world.
+This is not a save of a running trial. Pins are explicit, not driven by
+live actors. The JSON/JSONL editor and simulation still use a fully
+resident world.
+
+### Survey a streaming map in the viewer
+
+Open a **.sqlite** bake instead of the source JSONL. The viewer reads
+saved overrides, but its controls never edit the package. As with
+`--regions`, it needs exclusive read/write access. Close one session
+before opening the next, or start with separate copies.
+
+```sh
+cargo build --locked --release
+bin=target/release/strategy-engine
+dir=$(mktemp -d)
+"$bin" --bake-regions scenes/range.jsonl "$dir/map.sqlite"
+"$bin" --drive "$dir/map.sqlite" < tests/traces/survey.jsonl |
+  jq -c 'select(.png_base64) | [.camera.target,.regions.requested,.regions.covered,(.regions.resident|length),.regions.evicted]'
+"$bin" --viewer "$dir/map.sqlite"
+```
+
+**Click or drag on the grid** to jump. Teal cells are resident, grey
+cells are requested, gold is the worker's current load. The white frame
+shows the displayed footprint on a horizontal plane at the camera target.
+Use WASD or right drag to pan, Q/E or middle drag to orbit, scroll to
+zoom about the centre, Home to return to the pass. F4 shows live counts.
+The target follows ground height, with a 60° tilt and a 4–72 m view width
+(the maximum is lower in portrait). For the entire range use the resident
+JSONL viewer instead.
+
+The [survey trace](../tests/traces/survey.jsonl) jumps to a four-region
+corner at [96, −96], pans across a seam, orbits, zooms and returns. Compare
+the first three captures: the pass, the **same pass** with a loading label,
+then the ridge. In the loading frame, the requested target moves but the
+displayed camera does not. The test compares the actual scene texture under
+the overlays against full-map renders for all six captures.
+
+- The viewer requests at least the central 3×3, expanding for visible
+  terrain, offscreen shadow casters, overlapping sites and 8 m of prefetch.
+  It retains up to 5×5 regions. Each frame publishes at most one region.
+  F4 and `regions.gpu_bytes` count currently loaded geometry even when
+  the last complete image is held. This is not a hardware VRAM reading.
+- In both full and compact replies, `regions` replaces the editor's
+  `world`. `camera` is null until the first complete view. `covered`
+  means the requested view can be drawn; `ready` means even the prefetch
+  queue is clear. Use `settle` before comparing final frames, not a fixed
+  delay: worker completion and intermediate frame counts vary. Native
+  `--screenshot` also waits for a settled survey.
+- This is a read-only survey, not streamed simulation or map editing.
+  Save through the [region commands](#stream-a-mountain-pass-and-revisit-a-save)
+  between visits.
+
+```sh
+cargo test --locked --lib survey_holds_last_image -- --ignored
+cargo test --locked --release --lib benchmark_survey -- --ignored --nocapture
+```
+
+The benchmark pans out and back over 600 virtual frames after settling.
+It measures UI, streaming updates, drawing and GPU completion, not desktop
+presentation, JSON or PNG readback. It reports held frames, published
+regions (including startup), peak static geometry bytes and frame percentiles.
+
 
 ## Cross a terrace
 
@@ -463,7 +522,7 @@ the profiler itself. Step is the portion spent advancing the movement
 trial. CPU render includes scene preparation, encoding, submission and
 placing the scene image in egui. Neither is GPU time. The interval includes
 other work and waits between updates. Idle cached frames still draw the UI.
-GPU timings and streaming depth are unavailable.
+GPU timings are unavailable. Only the SQLite survey reports streaming counts.
 
 To compare the same settlement counters without a desktop:
 
@@ -1220,7 +1279,8 @@ check the times and rendered pixels. A separate [diagnostic trace](../tests/trac
 exercises pause, single stepping, cutaway, F4, scrolling and camera orbit.
 The closed-door test uses the hinge slider to block the same route.
 
-The optional startup file is a map or engine command trace, as for
+The optional startup file is a map, engine command trace or
+[SQLite survey](#survey-a-streaming-map-in-the-viewer), as for
 `--viewer`. With no file the driver opens the terrace. Send **viewer**
 actions on stdin, one JSON object per line. Each returns a flushed frame:
 
@@ -1232,7 +1292,8 @@ actions on stdin, one JSON object per line. Each returns a flushed frame:
 | `{"op":"key","key":"E","hold":70}` | Tap an egui key or hold for 0–1,200 virtual frames. Omit `hold` for a tap. |
 | `{"op":"drag","from":[702,370],"to":[655,280]}` | Left drag in full-frame pixels. This moves the courtyard fountain clear. Use equal points for a coordinate click. |
 | `{"op":"scroll","at":[118,485],"delta":-510}` | Scroll the inspector or zoom at a scene pixel. Delta is in points, ±2,000. Advance to allow smoothing to settle. |
-| `{"op":"advance","frames":60}` | Advance 1–1,200 display frames. Only this action and held keys advance the clock. |
+| `{"op":"advance","frames":60}` | Advance 1–1,200 display frames. Held keys also advance the clock. |
+| `{"op":"settle"}` | SQLite survey only. Advance at least one display frame, then until motion and prefetch finish (10 s timeout). |
 | `{"op":"capture"}` | Include `png_base64` for the whole viewer without advancing or repainting. |
 
 Coordinates start at the top left of the 1,160 × 740 image. `viewport`
@@ -1315,7 +1376,7 @@ To reproduce the CI regression tests on a graphics host:
 
 ```sh
 cargo test --locked --lib work_budget -- --nocapture
-cargo test --locked --lib -- --ignored --test-threads=1 render::tests:: vary_one_tree_and_restore
+cargo test --locked --lib -- --ignored --test-threads=1 render::tests:: vary_one_tree_and_restore survey_holds_last_image
 cargo test --locked --test agents -- --ignored --test-threads=1 captures_show cutaway_keeps capture_follows compact_viewer_frames
 cargo test --locked --test regions -- --ignored --test-threads=1
 ```

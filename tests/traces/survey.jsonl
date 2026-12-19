@@ -1,0 +1,17 @@
+{"op":"settle"}
+{"op":"capture"}
+{"op":"key","key":"F4"}
+{"op":"drag","from":[168,183],"to":[168,183]}
+{"op":"capture"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"key","key":"A","hold":16}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"key","key":"Q","hold":22}
+{"op":"scroll","at":[680,325],"delta":180}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Return to pass"}
+{"op":"settle"}
+{"op":"capture"}

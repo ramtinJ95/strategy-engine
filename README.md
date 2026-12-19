@@ -26,10 +26,19 @@ For a larger landscape, open `--viewer scenes/range.jsonl`. **Frame terrain**
 shows the 384 m square. Press **F4** and zoom in on a distant ridge to
 see how much of the mesh the camera and shadows still need.
 
-To try the same landscape without loading every region, follow the
-[streaming replay](docs/testing.md#stream-a-mountain-pass-and-revisit-a-save).
-It bakes the range to SQLite, removes a tree and checks the change after
-eviction and restart. This runs separately from the desktop viewer.
+To [survey the same range](docs/testing.md#survey-a-streaming-map-in-the-viewer)
+without keeping the whole map in memory, bake it once and open the package:
+
+```sh
+dir=$(mktemp -d)
+target/release/strategy-engine --bake-regions scenes/range.jsonl "$dir/map.sqlite"
+target/release/strategy-engine --viewer "$dir/map.sqlite"
+```
+
+Click the grid to jump to a ridge. Pan with **WASD**, orbit with **Q/E**
+and press **F4** to watch regions load. This view shows
+[saved changes](docs/testing.md#stream-a-mountain-pass-and-revisit-a-save)
+but does not edit the map or run a simulation.
 
 ## Generate a village
 

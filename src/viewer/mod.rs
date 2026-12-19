@@ -6,6 +6,8 @@ mod navigation;
 mod playback;
 mod probe;
 mod profiler;
+mod survey;
+use survey::Survey;
 #[cfg(test)]
 mod tests;
 mod village;
@@ -34,8 +36,18 @@ const GOLD: Color32 = Color32::from_rgb(248, 204, 120);
 const WINDOW_SIZE: [u32; 2] = [1160, 740];
 type Registry = Arc<egui::epaint::mutex::RwLock<eframe::egui_wgpu::Renderer>>;
 
-fn open(scene: Option<&Path>) -> Result<Editor, String> {
-    Ok(match scene {
+enum Source {
+    Editor(Box<Editor>),
+    Regions(std::path::PathBuf),
+}
+
+fn open(scene: Option<&Path>) -> Result<Source, String> {
+    if let Some(path) = scene
+        && path.extension().is_some_and(|s| s == "sqlite")
+    {
+        return Ok(Source::Regions(path.to_owned()));
+    }
+    Ok(Source::Editor(Box::new(match scene {
         Some(path) => {
             let source =
                 std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -46,11 +58,11 @@ fn open(scene: Option<&Path>) -> Result<Editor, String> {
             }
         }
         None => Editor::terrace(),
-    })
+    })))
 }
 
 pub fn run(scene: Option<&Path>, screenshot: Option<&Path>) -> Result<(), String> {
-    let editor = open(scene)?;
+    let source = open(scene)?;
     let (tx, rx) = mpsc::channel();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -72,7 +84,7 @@ pub fn run(scene: Option<&Path>, screenshot: Option<&Path>) -> Result<(), String
                 state.queue.clone(),
                 format!("{:?}", state.adapter.get_info().backend),
             )?;
-            let mut viewer = Viewer::new(editor, renderer, state.renderer.clone());
+            let mut viewer = Viewer::new(source, renderer, state.renderer.clone())?;
             viewer.screenshot = screenshot.map(|_| tx);
             Ok(Box::new(viewer))
         }),
@@ -98,18 +110,27 @@ pub fn run(scene: Option<&Path>, screenshot: Option<&Path>) -> Result<(), String
 struct Viewer {
     renderer: Renderer,
     registry: Registry,
+    mode: Mode,
+    profiler: Profiler,
+    stats: crate::DrawStats,
+    surface: Option<(Target, egui::TextureId)>,
+    screenshot: Option<mpsc::Sender<Result<Arc<egui::ColorImage>, String>>>,
+}
+
+enum Mode {
+    Edit(Box<Workbench>),
+    Survey(Box<Survey>),
+}
+
+struct Workbench {
     editor: Editor,
     navigation: Navigation,
     probe: Probe,
     playback: Playback,
-    profiler: Profiler,
-    stats: crate::DrawStats,
     geometry: Option<Geometry>,
-    surface: Option<(Target, egui::TextureId)>,
     rendered: Option<(Camera, Option<String>)>,
     poses: Poses,
     last_poses: Poses,
-    screenshot: Option<mpsc::Sender<Result<Arc<egui::ColorImage>, String>>>,
 }
 
 fn heading(ui: &mut Ui, title: &str) {
@@ -565,34 +586,32 @@ fn overlay(
 }
 
 impl Viewer {
-    fn new(editor: Editor, renderer: Renderer, registry: Registry) -> Self {
-        Self {
+    fn new(source: Source, renderer: Renderer, registry: Registry) -> Result<Self, String> {
+        let mode = match source {
+            Source::Editor(editor) => Mode::Edit(Box::new(Workbench {
+                navigation: Navigation::for_world(&editor.session.world),
+                editor: *editor,
+                probe: Probe::default(),
+                playback: Playback::default(),
+                geometry: None,
+                rendered: None,
+                poses: Poses::default(),
+                last_poses: Poses::default(),
+            })),
+            Source::Regions(path) => Mode::Survey(Box::new(Survey::new(&path, &renderer)?)),
+        };
+        Ok(Self {
             renderer,
             registry,
-            navigation: Navigation::for_world(&editor.session.world),
-            editor,
-            probe: Probe::default(),
-            playback: Playback::default(),
+            mode,
             profiler: Profiler::default(),
             stats: crate::DrawStats::default(),
-            geometry: None,
             surface: None,
-            rendered: None,
-            poses: Poses::default(),
-            last_poses: Poses::default(),
             screenshot: None,
-        }
+        })
     }
 
-    fn draw(&mut self, camera: Camera) -> Result<egui::TextureId, String> {
-        if self.editor.dirty {
-            self.rendered = None;
-            self.geometry = Some(
-                self.renderer
-                    .upload(&self.editor.session.world, self.geometry.as_ref())?,
-            );
-            self.editor.dirty = false;
-        }
+    fn set_target(&mut self, camera: Camera) {
         if self
             .surface
             .as_ref()
@@ -614,25 +633,6 @@ impl Viewer {
             );
             self.surface = Some((target, id));
         }
-        let (target, id) = self.surface.as_ref().unwrap();
-        let cutaway = self.editor.cutaway.as_deref();
-        crate::Trial::poses(self.editor.session.trial.as_ref(), &mut self.poses, camera);
-        if self.rendered.as_ref().is_none_or(|(last, roof)| {
-            *last != camera || roof.as_deref() != cutaway || self.poses != self.last_poses
-        }) {
-            self.stats = self.renderer.draw(
-                self.geometry.as_ref().unwrap(),
-                camera,
-                target,
-                cutaway,
-                &self.poses,
-            );
-            std::mem::swap(&mut self.poses, &mut self.last_poses);
-            self.rendered = Some((camera, self.editor.cutaway.clone()));
-        } else {
-            self.stats = self.stats.cached();
-        }
-        Ok(*id)
     }
 
     fn show(&mut self, ui: &mut Ui) -> Result<Rect, String> {
@@ -642,14 +642,15 @@ impl Viewer {
             .resizable(false)
             .frame(egui::Frame::NONE.fill(INK).inner_margin(18))
             .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    sidebar(
+                egui::ScrollArea::vertical().show(ui, |ui| match &mut self.mode {
+                    Mode::Survey(s) => s.sidebar(ui),
+                    Mode::Edit(w) => sidebar(
                         ui,
-                        &mut self.editor,
-                        &mut self.navigation,
-                        &mut self.probe,
-                        &mut self.playback,
-                    )
+                        &mut w.editor,
+                        &mut w.navigation,
+                        &mut w.probe,
+                        &mut w.playback,
+                    ),
                 });
             });
         let (rect, response) =
@@ -657,39 +658,113 @@ impl Viewer {
         if !rect.is_positive() {
             return Ok(rect);
         }
-        self.navigation
-            .resize(viewport_size(rect, ui.ctx().pixels_per_point()));
-        interact(&response, &mut self.editor, &mut self.navigation);
-        if let Some(trip) = &mut self.playback.comparison {
-            trip.refresh(&self.editor);
-        }
-        self.probe.refresh(&self.editor);
-        let camera = self.navigation.camera();
+        let size = viewport_size(rect, ui.ctx().pixels_per_point());
+        let camera = match &mut self.mode {
+            Mode::Edit(w) => {
+                w.navigation.resize(size);
+                interact(&response, &mut w.editor, &mut w.navigation);
+                if let Some(trip) = &mut w.playback.comparison {
+                    trip.refresh(&w.editor);
+                }
+                w.probe.refresh(&w.editor);
+                Some(w.navigation.camera())
+            }
+            Mode::Survey(s) => s.prepare(&self.renderer, &response, size)?,
+        };
         let render_start = start.map(|_| Instant::now());
-        let rebuilt = self.editor.dirty;
-        let id = self.draw(camera)?;
-        ui.painter().image(
-            id,
-            rect,
-            Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.)),
-            Color32::WHITE,
-        );
-        let render = render_start.map(|t| t.elapsed());
-        overlay(ui, rect, &self.editor, camera, &self.probe, &self.playback);
-        if let (Some(start), Some(render)) = (start, render) {
-            self.profiler.paint(
-                ui,
-                rect,
-                Sample {
-                    update: start.elapsed() - render,
-                    step: self.playback.step_time,
-                    render,
-                    draws: self.stats,
-                    rebuilt,
-                },
+        let mut sample = Sample::default();
+        if let Some(camera) = camera {
+            self.set_target(camera);
+            let target = &self.surface.as_ref().unwrap().0;
+            match &mut self.mode {
+                Mode::Edit(w) => {
+                    sample.step = w.playback.step_time;
+                    sample.rebuilt = w.editor.dirty;
+                    self.stats = w.draw(&mut self.renderer, camera, target, self.stats)?;
+                }
+                Mode::Survey(s) => {
+                    self.stats = s.draw(&mut self.renderer, camera, target, self.stats);
+                }
+            }
+        } else if let Mode::Survey(s) = &self.mode
+            && ui.ctx().current_pass_index() == 0
+        {
+            // Keep the previous complete texture, even if its regions were
+            // evicted or the viewport resized while the worker was busy.
+            self.stats = s.held(
+                &self.renderer,
+                self.surface.as_ref().map(|(t, _)| t),
+                self.stats,
             );
         }
+        if let Some((_, id)) = &self.surface {
+            ui.painter().image(
+                *id,
+                rect,
+                Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.)),
+                Color32::WHITE,
+            );
+        }
+        let render = render_start.map(|t| t.elapsed());
+        match &self.mode {
+            Mode::Edit(w) => overlay(
+                ui,
+                rect,
+                &w.editor,
+                w.navigation.camera(),
+                &w.probe,
+                &w.playback,
+            ),
+            Mode::Survey(s) => {
+                s.overlay(ui, rect);
+                sample.streaming = s
+                    .status
+                    .as_ref()
+                    .map(|s| (s.resident.len(), s.missing.len()));
+            }
+        }
+        if let (Some(start), Some(render)) = (start, render) {
+            sample.update = start.elapsed() - render;
+            sample.render = render;
+            sample.draws = self.stats;
+            self.profiler.paint(ui, rect, sample);
+        }
         Ok(rect)
+    }
+}
+
+impl Workbench {
+    fn draw(
+        &mut self,
+        renderer: &mut Renderer,
+        camera: Camera,
+        target: &Target,
+        previous: crate::DrawStats,
+    ) -> Result<crate::DrawStats, String> {
+        if self.editor.dirty {
+            self.rendered = None;
+            self.geometry =
+                Some(renderer.upload(&self.editor.session.world, self.geometry.as_ref())?);
+            self.editor.dirty = false;
+        }
+        let cutaway = self.editor.cutaway.as_deref();
+        crate::Trial::poses(self.editor.session.trial.as_ref(), &mut self.poses, camera);
+        if self.rendered.as_ref().is_none_or(|(last, roof)| {
+            *last != camera || roof.as_deref() != cutaway || self.poses != self.last_poses
+        }) {
+            let stats = renderer.draw(
+                self.geometry.as_ref().unwrap(),
+                camera,
+                target,
+                cutaway,
+                &self.poses,
+            );
+            std::mem::swap(&mut self.poses, &mut self.last_poses);
+            self.rendered = Some((camera, self.editor.cutaway.clone()));
+            Ok(stats)
+        } else {
+            Ok(previous.cached())
+        }
     }
 }
 
@@ -708,6 +783,9 @@ impl eframe::App for Viewer {
                 egui::FontId::proportional(16.),
                 GOLD,
             );
+            return;
+        }
+        if matches!(&self.mode, Mode::Survey(s) if !s.ready()) {
             return;
         }
         if let Some(send) = self.screenshot.take() {
