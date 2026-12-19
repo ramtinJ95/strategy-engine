@@ -5,7 +5,8 @@ places buildings and major roads freely. The engine fits connecting paths
 and, eventually, local details to those choices.
 
 See the [game design](docs/design.md) for how the town you build by day
-shapes the battles you fight at night.
+shapes the battles you fight at night. Use the [concepts reference](docs/concepts.md)
+to choose a question and a comparison when working on a specific system.
 
 ## Try the placement sandbox
 
