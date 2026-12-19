@@ -115,7 +115,9 @@ the remnants are already gathering for another night.
 
 We're building the [Rust engine](../README.md) first. The [live viewer](../scenes/viewer.jpg)
 lets you orbit the settlement, drag buildings and rotate them in quarter turns.
-Watch a path reconnect to its doorway as you move a house. The headless sandbox
+Try the [courtyard](../scenes/courtyard.json): resize a house, adjust its
+roof or exclude it from the road network. Watch the route change without
+editing a single bend. The headless sandbox
 can inspect and [render](../scenes/terrace.jpg) the same layout. Sites are flat
 rectangles and the buildings are procedural stand-ins. There is no moving
 population, economy or combat yet.
