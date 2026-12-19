@@ -1,11 +1,11 @@
 //! Small procedural models for inspecting actual footprints and entrances.
 use super::Camera;
 use crate::{
-    Site, Snapshot,
+    Site, Snapshot, World,
     routes::{PATH_RADIUS, ROAD_RADIUS},
 };
 use bytemuck::{Pod, Zeroable};
-use glam::{DVec2, Vec3};
+use glam::{DVec2, Vec2, Vec3};
 use std::f32::consts::TAU;
 
 #[repr(C)]
@@ -30,15 +30,18 @@ fn ground(p: DVec2, elevation: f32) -> Vec3 {
 }
 
 #[derive(Default)]
-pub(super) struct Mesh(pub Vec<Vertex>);
+pub(super) struct Mesh {
+    pub vertices: Vec<Vertex>,
+}
 
 impl Mesh {
-    pub fn from_snapshot(scene: &Snapshot<'_>, camera: Camera) -> Self {
+    pub fn from_snapshot(scene: &Snapshot<'_>) -> Self {
         let mut mesh = Self::default();
-        let c = camera.center();
-        let x = Vec3::X * camera.extent();
-        let z = Vec3::Z * camera.extent();
-        mesh.quad([c - x - z, c + x - z, c + x + z, c - x + z], GRASS);
+        // Cover the allowed camera targets plus the widest orthographic view.
+        // The entire vertex buffer can then be reused while the camera moves.
+        let x = Vec3::X * 30_000.;
+        let z = Vec3::Z * 30_000.;
+        mesh.quad([-x - z, x - z, x + z, -x + z], GRASS);
         for road in scene.world.roads.values() {
             mesh.ribbon(road, ROAD_RADIUS as f32, 0.02, ROAD);
         }
@@ -46,19 +49,63 @@ impl Mesh {
             mesh.ribbon(path, PATH_RADIUS as f32, 0.012, PATH);
         }
         for (id, site) in &scene.world.sites {
-            if let Some((door, _)) = site.entrance() {
-                // Inserting another site must not recolour existing roofs.
-                let variant = id.bytes().map(usize::from).sum::<usize>() % ROOFS.len();
-                mesh.house(site, ground(door, 0.), ROOFS[variant]);
-            } else {
-                mesh.basin(site);
-            }
+            mesh.site(id, site);
         }
         mesh
     }
 
+    fn site(&mut self, id: &str, site: &Site) {
+        if let Some((door, _)) = site.entrance() {
+            // Inserting another site must not recolour existing roofs.
+            let variant = id.bytes().map(usize::from).sum::<usize>() % ROOFS.len();
+            self.house(site, ground(door, 0.), ROOFS[variant]);
+        } else {
+            self.basin(site);
+        }
+    }
+
+    pub fn pick(world: &World, camera: Camera, pixel: Vec2) -> Option<String> {
+        let (origin, step) = camera.ray(pixel);
+        let mut nearest = 1.;
+        let mut selected = None;
+        // Selection needs neither a GPU nor a route rebuild. Reuse scratch
+        // space for the same site triangles used by the colour pass.
+        let mut mesh = Self::default();
+        // Double-sided ray/triangle intersection. Depth is in the same [0,1]
+        // range as the render pass, including the near and far clipping planes.
+        for (id, site) in &world.sites {
+            mesh.vertices.clear();
+            mesh.site(id, site);
+            for triangle in mesh.vertices.as_chunks::<3>().0 {
+                let [a, b, c] = triangle.map(|v| Vec3::from(v.position));
+                let edge = b - a;
+                let cross = step.cross(c - a);
+                let determinant = edge.dot(cross);
+                if determinant.abs() < 1e-7 {
+                    continue;
+                }
+                let offset = origin - a;
+                let u = offset.dot(cross) / determinant;
+                if !(0.0..=1.0).contains(&u) {
+                    continue;
+                }
+                let perpendicular = offset.cross(edge);
+                let v = step.dot(perpendicular) / determinant;
+                if v < 0. || u + v > 1. {
+                    continue;
+                }
+                let depth = (c - a).dot(perpendicular) / determinant;
+                if depth >= 0. && depth < nearest {
+                    nearest = depth;
+                    selected = Some(id);
+                }
+            }
+        }
+        selected.cloned()
+    }
+
     fn triangle(&mut self, points: [Vec3; 3], paint: Paint) {
-        self.0.extend(points.map(|v| Vertex {
+        self.vertices.extend(points.map(|v| Vertex {
             position: v.to_array(),
             paint,
         }));

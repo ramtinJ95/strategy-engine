@@ -37,6 +37,12 @@ pub enum Command {
         #[serde(default)]
         camera: Camera,
     },
+    /// Hit-test visible site geometry at a pixel measured from the top left.
+    Pick {
+        #[serde(default)]
+        camera: Camera,
+        pixel: [f32; 2],
+    },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
@@ -48,14 +54,14 @@ pub enum Side {
     West,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Site {
     pub center: DVec2,
     pub size: DVec2,
     pub door: Option<Side>,
 }
 
-#[derive(Default, Debug, Serialize)]
+#[derive(Clone, Default, Debug, Serialize)]
 pub struct World {
     roads: BTreeMap<String, Vec<DVec2>>,
     sites: BTreeMap<String, Site>,
@@ -80,8 +86,14 @@ pub struct Snapshot<'a> {
 pub enum Reply<'a> {
     Applied,
     Snapshot(Snapshot<'a>),
-    Preview { svg: String },
+    Preview {
+        svg: String,
+    },
     Capture(Capture),
+    Pick {
+        site: Option<String>,
+        ground: [f32; 2],
+    },
 }
 
 fn validate_id(id: &str) -> Result<(), &'static str> {
@@ -174,6 +186,21 @@ impl Session {
             Command::Preview {} => {
                 return Ok(Reply::Preview {
                     svg: world.snapshot().svg(),
+                });
+            }
+            Command::Pick { camera, pixel } => {
+                let camera = camera.resolve()?;
+                if !pixel
+                    .iter()
+                    .zip(camera.size)
+                    .all(|(&p, limit)| (0.0..limit as f32).contains(&p))
+                {
+                    return Err("pixel is outside the camera image".into());
+                }
+                let pixel = pixel.into();
+                return Ok(Reply::Pick {
+                    site: render::pick(world, camera, pixel),
+                    ground: camera.ground(pixel).to_array(),
                 });
             }
             Command::Capture { camera } => {
