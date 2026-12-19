@@ -105,6 +105,23 @@ pub(super) fn connect<'a>(
                 None
             } else {
                 route(start).map(|(_, mut points)| {
+                    // A diagonal last turn can clip the outer tip of an open
+                    // door. Reserve a straight approach for its swing, but
+                    // never cut a corner through a neighbour or double back
+                    // past a closer road. The plan stays put as the leaf moves.
+                    if let Some(&next) = points.get(1) {
+                        let forward = (start - door).normalize();
+                        let landing = door + forward * 1.5;
+                        if forward.perp_dot(next - start).abs() > 1e-8
+                            && forward.dot(next - landing) >= 0.
+                            && !graph
+                                .bounds
+                                .iter()
+                                .any(|b| b.cuts(start, landing) || b.cuts(landing, next))
+                        {
+                            points[0] = landing;
+                        }
+                    }
                     points.insert(0, door);
                     points
                 })
