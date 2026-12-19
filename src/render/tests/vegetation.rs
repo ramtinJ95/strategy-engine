@@ -12,6 +12,58 @@ fn load(name: &str) -> World {
     session.world
 }
 
+#[test]
+#[ignore = "small map page composition; requires a wgpu adapter"]
+fn tree_edits_leave_the_village_background_intact() {
+    let mut r = Renderer::new().unwrap();
+    let mut world = load("village");
+    let mut g = r.upload(&world, None).unwrap();
+    let cam = camera([0., 0.], 52., -12., 46.);
+    let target = r.target(cam.size);
+    let frame = |r: &mut Renderer, g: &Geometry| {
+        let s = r.draw(g, cam, &target, Some("mill"), &Poses::default());
+        (s.draw_calls, r.readback(&target.output).unwrap())
+    };
+    let original = frame(&mut r, &g);
+    // One background, one extra slice at the hidden roof and two
+    // species. Nothing from the background belongs to a tree edit.
+    assert_eq!(original.0, 7);
+    for id in ["tree6", "mill", "outpost", "remove"] {
+        match id {
+            "remove" => {
+                world.sites.remove("outpost");
+            }
+            "outpost" => world
+                .place(
+                    id.into(),
+                    crate::Site::new([90., 18.], [5., 5.], Some(crate::Side::North)),
+                )
+                .unwrap(),
+            _ => {
+                let mut site = world.sites[id].plan.clone();
+                if id == "mill" {
+                    site.door_angle = Some(0.);
+                } else {
+                    site.asset_seed = Some(123);
+                }
+                world.place(id.into(), site).unwrap();
+            }
+        }
+        let next = r.upload(&world, Some(&g)).unwrap();
+        let delta = next.upload;
+        if id == "tree6" {
+            assert_eq!(delta.site_pages, 1);
+            assert_eq!((delta.terrain_bytes, delta.ribbon_bytes), (0, 0));
+            assert!(!delta.rerouted);
+        } else if id == "mill" {
+            assert!(!delta.rerouted && delta.terrain_bytes > 0 && delta.ribbon_bytes > 0);
+        }
+        let fresh = r.upload(&world, None).unwrap();
+        assert!(frame(&mut r, &next) == frame(&mut r, &fresh), "{id}");
+        g = next;
+    }
+}
+
 fn camera(target: [f32; 2], span: f32, yaw: f32, tilt: f32) -> Camera {
     Camera {
         target,

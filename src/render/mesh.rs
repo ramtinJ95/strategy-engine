@@ -145,11 +145,11 @@ pub(super) struct Section<'a> {
 // Identical clipping cells for index spans and tree instance spans.
 pub(super) fn chunks<'a>(
     sites: &mut [(&'a str, &crate::PlacedSite)],
+    mut end: usize,
     mut emit: impl FnMut(&'a str, &crate::PlacedSite) -> usize,
 ) -> Vec<Chunk> {
     let key = |p: DVec2| ((p.y / 16.).floor() as i32, (p.x / 16.).floor() as i32);
     sites.sort_by_key(|(_, s)| key(s.center));
-    let mut end = 0;
     sites
         .chunk_by(|a, b| key(a.1.center) == key(b.1.center))
         .map(|group| {
@@ -210,31 +210,40 @@ impl<'a> Mesh<'a> {
         }
     }
 
-    pub fn ribbons(scene: &Snapshot<'_>) -> Self {
-        Self::ribbons_at(scene.roads(), scene.paths.values().flatten(), |p| {
+    pub fn bytes(&self) -> u64 {
+        (self.vertices.len() * size_of::<Vertex>() + self.indices.len() * size_of::<u32>()) as u64
+    }
+
+    pub fn with_ribbons(self, scene: &Snapshot<'_>) -> Self {
+        self.ribbons_at(scene.roads(), scene.paths.values().flatten(), |p| {
             scene.world.surface(p).0 as f32
         })
     }
 
     pub fn ribbons_at<'r>(
+        mut self,
         roads: impl Iterator<Item = &'r Vec<DVec2>>,
         paths: impl Iterator<Item = &'r Vec<DVec2>>,
         elevation: impl Fn(DVec2) -> f32,
     ) -> Self {
-        let mut mesh = Self::default();
         for road in roads {
-            mesh.ribbon(road, ROAD_RADIUS as f32, elevation(road[0]) + 0.02, ROAD);
+            self.ribbon(road, ROAD_RADIUS as f32, elevation(road[0]) + 0.02, ROAD);
         }
         for path in paths {
-            mesh.ribbon(path, PATH_RADIUS as f32, elevation(path[0]) + 0.012, PATH);
+            self.ribbon(path, PATH_RADIUS as f32, elevation(path[0]) + 0.012, PATH);
         }
-        mesh
+        self
     }
 
     pub fn sites(sites: &mut [(&'a str, &crate::PlacedSite)]) -> Self {
-        let mut mesh = Self::default();
+        Self::default().with_sites(sites)
+    }
+
+    pub fn with_sites(mut self, sites: &mut [(&'a str, &crate::PlacedSite)]) -> Self {
+        debug_assert!(self.chunks.is_empty());
+        let mesh = &mut self;
         let mut moving = Self::default();
-        mesh.chunks = chunks(sites, |id, site| {
+        mesh.chunks = chunks(sites, mesh.indices.len(), |id, site| {
             mesh.site(id, &site.model, Some(&mut moving));
             mesh.indices.len()
         });
@@ -250,7 +259,7 @@ impl<'a> Mesh<'a> {
             }
         }
         mesh.vertices.extend(moving.vertices);
-        mesh
+        self
     }
 
     fn terrace(&mut self, t: crate::Terrace) {

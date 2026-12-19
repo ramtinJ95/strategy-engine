@@ -165,7 +165,21 @@ struct Ribbons {
     auto: bool,
     roads: BTreeMap<String, Vec<DVec2>>,
     plots: Vec<Plot>,
-    page: Option<Page>,
+    can_pack: bool,
+    surface: Surface,
+}
+
+enum Surface {
+    Separate {
+        ground: Arc<Page>,
+        roads: Option<Page>,
+    },
+    // One small background batch. Retain the immutable prefix so a door
+    // edit can replace the page without running the route solver.
+    Packed {
+        base: Mesh<'static>,
+        terrain_bytes: u64,
+    },
 }
 
 impl Ribbons {
@@ -191,7 +205,6 @@ impl Ribbons {
 pub(crate) struct Geometry {
     pub(super) ceiling: f32,
     terrain: (Option<Relief>, Option<Terrace>),
-    ground: Arc<Page>,
     ribbons: Arc<Ribbons>,
     sites: BTreeMap<PageKey, Arc<Sites>>,
     pub upload: StaticUpload,
@@ -216,8 +229,13 @@ pub(crate) trait Scene {
 
 impl Scene for Geometry {
     fn pages(&self) -> impl Iterator<Item = &Page> {
-        std::iter::once(self.ground.as_ref())
-            .chain(&self.ribbons.page)
+        let surface = match &self.ribbons.surface {
+            Surface::Separate { ground, roads } => [Some(ground.as_ref()), roads.as_ref()],
+            Surface::Packed { .. } => [None, None],
+        };
+        surface
+            .into_iter()
+            .flatten()
             .chain(self.sites.values().map(|s| &s.page))
     }
     fn ceiling(&self) -> f32 {
@@ -317,6 +335,41 @@ impl Renderer {
         self.upload_sites(world, None, groups)
     }
 
+    fn surface(
+        &self,
+        world: &World,
+        can_pack: bool,
+        previous: Option<&Geometry>,
+        upload: &mut StaticUpload,
+    ) -> Result<Surface, String> {
+        let snapshot = world.snapshot();
+        if can_pack {
+            let ground = Mesh::ground(world);
+            let terrain_bytes = ground.bytes();
+            let base = ground.with_ribbons(&snapshot);
+            if base.bytes() <= 64 * 1024 {
+                return Ok(Surface::Packed {
+                    base,
+                    terrain_bytes,
+                });
+            }
+        }
+        let ground =
+            if let Some(Surface::Separate { ground, .. }) = previous.map(|g| &g.ribbons.surface) {
+                ground.clone()
+            } else {
+                let page = self.page(Mesh::ground(world))?;
+                upload.terrain_bytes = page.bytes();
+                Arc::new(page)
+            };
+        let mesh = Mesh::default().with_ribbons(&snapshot);
+        let roads = (!mesh.indices.is_empty())
+            .then(|| self.page(mesh))
+            .transpose()?;
+        upload.ribbon_bytes = roads.as_ref().map_or(0, Page::bytes);
+        Ok(Surface::Separate { ground, roads })
+    }
+
     fn upload_sites(
         &self,
         world: &World,
@@ -325,34 +378,45 @@ impl Renderer {
     ) -> Result<Geometry, String> {
         let mut upload = StaticUpload::default();
         let terrain = (world.relief.as_ref().map(|f| f.plan), world.terrace);
-        let same_ground = previous.filter(|old| old.terrain == terrain);
-        let ground = if let Some(old) = same_ground {
-            old.ground.clone()
-        } else {
-            let page = self.page(Mesh::ground(world))?;
-            upload.terrain_bytes = page.bytes();
-            Arc::new(page)
-        };
-        let ribbons = if let Some(old) = same_ground.filter(|old| old.ribbons.matches(world)) {
-            old.ribbons.clone()
+        // In a one-page village the two species draws would otherwise
+        // cost more than all the plots. Fold the small plane/terrace and
+        // paths into the plot draw. Never copy a relief field for an edit.
+        let can_pack = world.relief.is_none()
+            && groups.len() > 1
+            && groups
+                .keys()
+                .filter(|((b, ..), _)| *b == Batch::Solid)
+                .count()
+                == 1;
+        let same_ground = previous.filter(|g| g.terrain == terrain);
+        let ribbons = if let Some(g) =
+            same_ground.filter(|g| g.ribbons.can_pack == can_pack && g.ribbons.matches(world))
+        {
+            g.ribbons.clone()
         } else {
             upload.rerouted = true;
-            let mesh = Mesh::ribbons(&world.snapshot());
-            let page = (!mesh.indices.is_empty())
-                .then(|| self.page(mesh))
-                .transpose()?;
-            upload.ribbon_bytes = page.as_ref().map_or(0, Page::bytes);
+            let surface = self.surface(world, can_pack, same_ground, &mut upload)?;
             Arc::new(Ribbons {
+                can_pack,
                 auto: world.auto_roads,
                 roads: world.roads.clone(),
                 plots: Ribbons::plots(world).collect(),
-                page,
+                surface,
             })
         };
 
+        let same_prefix = previous.is_some_and(|g| {
+            Arc::ptr_eq(&g.ribbons, &ribbons)
+                || matches!(
+                    (&g.ribbons.surface, &ribbons.surface),
+                    (Surface::Separate { .. }, Surface::Separate { .. })
+                )
+        });
         let mut sites = BTreeMap::new();
-        for (key, mut group) in groups {
-            let old = previous.and_then(|g| g.sites.get(&key));
+        for (key @ ((kind, ..), _), mut group) in groups {
+            let old = previous
+                .filter(|_| kind != Batch::Solid || same_prefix)
+                .and_then(|g| g.sites.get(&key));
             let batch = if let Some(old) = old.filter(|s| s.matches(&group)) {
                 old.clone()
             } else {
@@ -360,11 +424,28 @@ impl Renderer {
                     .iter()
                     .map(|&(id, s)| (id.to_owned(), s.model.clone()))
                     .collect();
-                let page = match key.0.0 {
-                    Batch::Solid => self.page(Mesh::sites(&mut group))?,
+                let mut prefix_bytes = 0;
+                let page = match kind {
+                    Batch::Solid => match &ribbons.surface {
+                        Surface::Separate { .. } => self.page(Mesh::sites(&mut group))?,
+                        Surface::Packed {
+                            base,
+                            terrain_bytes,
+                        } => {
+                            prefix_bytes = base.bytes();
+                            upload.terrain_bytes = *terrain_bytes;
+                            upload.ribbon_bytes = base.bytes() - terrain_bytes;
+                            let mesh = Mesh {
+                                vertices: base.vertices.clone(),
+                                indices: base.indices.clone(),
+                                ..Mesh::default()
+                            };
+                            self.page(mesh.with_sites(&mut group))?
+                        }
+                    },
                     Batch::Stand { .. } => self.stand(Stand::prepare(&mut group))?,
                 };
-                upload.site_bytes += page.bytes();
+                upload.site_bytes += page.bytes() - prefix_bytes;
                 upload.site_pages += 1;
                 Arc::new(Sites { members, page })
             };
@@ -373,7 +454,6 @@ impl Renderer {
         Ok(Geometry {
             ceiling: world.ceiling(),
             terrain,
-            ground,
             ribbons,
             sites,
             upload,
@@ -391,7 +471,7 @@ impl Renderer {
     ) -> Result<Vec<Page>, String> {
         Ok(vec![
             self.page(Mesh::ground(&World::default()))?,
-            self.page(Mesh::ribbons_at(roads.iter(), paths.iter(), |_| 0.))?,
+            self.page(Mesh::default().ribbons_at(roads.iter(), paths.iter(), |_| 0.))?,
         ])
     }
 

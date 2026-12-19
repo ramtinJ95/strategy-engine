@@ -469,7 +469,7 @@ fn benchmark_avenues() {
         // The close view skips distant site pages. Both views keep
         // one walker draw per pass.
         let (view, range, draws) = if wide {
-            ("all", 8192..=8192, 34)
+            ("all", 8192..=8192, 26)
         } else {
             ("local", 1..=1024, 8)
         };
