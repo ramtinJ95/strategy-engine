@@ -4,6 +4,9 @@ A custom Rust engine for a colony survival and strategy game. The player
 places buildings and major roads freely. The engine fits connecting paths
 and, eventually, local details to those choices.
 
+See the [game design](docs/design.md) for how the town you build by day
+shapes the battles you fight at night.
+
 ## Try the placement sandbox
 
 The first prototype runs without a window or GPU. The bakery path detours
