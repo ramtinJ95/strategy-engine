@@ -1,0 +1,242 @@
+//! Frame intervals are wall time between focused UI updates, not GPU timings.
+use super::{GOLD, INK, MUTED, pressed_once};
+use crate::DrawStats;
+use eframe::egui::{self, Color32, Key, Rect, Stroke, Ui};
+use std::{collections::VecDeque, time::Duration};
+
+const WINDOW: usize = 240;
+
+#[derive(Default)]
+pub(super) struct Profiler {
+    enabled: bool,
+    last: Option<f64>,
+    intervals: VecDeque<f64>,
+}
+
+#[derive(Default)]
+pub(super) struct Sample {
+    pub update: Duration,
+    pub step: Duration,
+    pub render: Duration,
+    pub draws: DrawStats,
+    pub rebuilt: bool,
+}
+
+impl Profiler {
+    pub fn begin(&mut self, ui: &Ui) -> bool {
+        let (toggle, focused, now) = ui.input(|i| (pressed_once(i, Key::F4), i.focused, i.time));
+        if toggle {
+            self.enabled = !self.enabled;
+        }
+        if !self.enabled || !focused {
+            self.last = None;
+            self.intervals.clear();
+            return false;
+        }
+        if let Some(last) = self.last.replace(now)
+            && now > last
+        {
+            if self.intervals.len() == WINDOW {
+                self.intervals.pop_front();
+            }
+            self.intervals.push_back(now - last);
+        }
+        ui.ctx().request_repaint();
+        true
+    }
+
+    fn rates(&self) -> String {
+        let n = self.intervals.len();
+        if n == 0 {
+            return "Collecting frame intervals".into();
+        }
+        let fps = n as f64 / self.intervals.iter().sum::<f64>();
+        let mut label = format!("{fps:.1} fps   1% low ");
+        if n < 100 {
+            label.push('…');
+        } else {
+            // Throughput over the slowest ceil(1%) of intervals.
+            let mut times: Vec<_> = self.intervals.iter().copied().collect();
+            let count = n.div_ceil(100);
+            times.select_nth_unstable_by(count, |a, b| b.total_cmp(a));
+            let low = count as f64 / times[..count].iter().sum::<f64>();
+            label.push_str(&format!("{low:.1}"));
+        }
+        label
+    }
+
+    pub fn paint(&self, ui: &Ui, rect: Rect, sample: Sample) {
+        let p = ui.painter_at(rect);
+        let origin = rect.right_bottom() - egui::vec2(286., 224.);
+        let panel = Rect::from_min_size(origin, egui::vec2(274., 212.));
+        p.rect_filled(panel, 6., INK);
+        let text = |y, label: String, color| {
+            p.text(
+                origin + egui::vec2(12., y),
+                egui::Align2::LEFT_TOP,
+                label,
+                egui::FontId::monospace(12.),
+                color,
+            );
+        };
+        text(10., format!("F4   {}", self.rates()), GOLD);
+        let baseline = origin + egui::vec2(252., 72.);
+        let scale = 40. / 0.050;
+        let line = baseline - egui::vec2(0., scale / 60.);
+        p.line_segment(
+            [line - egui::vec2(WINDOW as f32, 0.), line],
+            Stroke::new(1., MUTED),
+        );
+        for (i, &interval) in self.intervals.iter().rev().enumerate() {
+            let from = baseline - egui::vec2(i as f32, 0.);
+            let height = (interval as f32 * scale).min(40.);
+            let color = if interval > 1. / 30. {
+                GOLD
+            } else {
+                Color32::from_rgb(99, 203, 183)
+            };
+            p.line_segment(
+                [from, from - egui::vec2(0., height)],
+                Stroke::new(1., color),
+            );
+        }
+        let d = sample.draws;
+        let state = if sample.rebuilt {
+            "rebuild"
+        } else if d.draw_calls == 0 {
+            "cached"
+        } else {
+            "redraw"
+        };
+        let ms = |d: Duration| d.as_secs_f64() * 1000.;
+        let mib = |n: u64| n as f64 / 1048576.;
+        text(
+            80.,
+            format!("{} frames  ·  line 16.7 ms", self.intervals.len()),
+            MUTED,
+        );
+        text(
+            99.,
+            format!(
+                "CPU update {:.2} incl step {:.2} ms",
+                ms(sample.update),
+                ms(sample.step)
+            ),
+            Color32::WHITE,
+        );
+        text(
+            116.,
+            format!("CPU render {:.2} ms  ·  {state}", ms(sample.render)),
+            Color32::WHITE,
+        );
+        text(
+            133.,
+            format!("{} draws  ·  {} triangles", d.draw_calls, d.triangles),
+            Color32::WHITE,
+        );
+        text(
+            150.,
+            format!(
+                "Dynamic {} B  ·  mesh {:.2} MiB",
+                d.dynamic_upload_bytes,
+                mib(d.scene_vertex_bytes)
+            ),
+            Color32::WHITE,
+        );
+        text(
+            167.,
+            format!(
+                "Renderer estimate {:.2} MiB",
+                mib(d.estimated_renderer_bytes)
+            ),
+            Color32::WHITE,
+        );
+        text(184., "GPU time / streaming: unavailable".into(), MUTED);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Context, Event, RawInput};
+
+    #[test]
+    fn slow_frames_count_and_cached_scene_retains_only_memory() {
+        let p = Profiler {
+            intervals: std::iter::repeat_n(0.01, 198).chain([0.04, 0.06]).collect(),
+            ..Default::default()
+        };
+        assert_eq!(p.rates(), "96.2 fps   1% low 20.0");
+        let cached = DrawStats {
+            draw_calls: 4,
+            triangles: 500,
+            dynamic_upload_bytes: 144,
+            scene_vertex_bytes: 12000,
+            estimated_renderer_bytes: 26000000,
+        }
+        .cached();
+        assert_eq!(
+            (
+                cached.draw_calls,
+                cached.triangles,
+                cached.dynamic_upload_bytes
+            ),
+            (0, 0, 0)
+        );
+        assert_eq!(
+            (cached.scene_vertex_bytes, cached.estimated_renderer_bytes),
+            (12000, 26000000)
+        );
+    }
+
+    #[test]
+    fn f4_only_samples_focused_updates_and_resets_history() {
+        let ctx = Context::default();
+        let mut p = Profiler::default();
+        let mut frame = |time, focused, toggle| {
+            let input = RawInput {
+                time: Some(time),
+                focused,
+                screen_rect: Some(Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(540., 590.),
+                )),
+                events: if toggle {
+                    [true, false]
+                        .map(|pressed| Event::Key {
+                            key: Key::F4,
+                            physical_key: None,
+                            pressed,
+                            repeat: false,
+                            modifiers: Default::default(),
+                        })
+                        .to_vec()
+                } else {
+                    vec![]
+                },
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                if p.begin(ui) {
+                    p.paint(ui, ui.available_rect_before_wrap(), Sample::default());
+                }
+            });
+            out.textures_delta.clear();
+            let shown = out.shapes.iter().any(
+                |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().starts_with("F4")),
+            );
+            (shown, p.intervals.len())
+        };
+        assert_eq!(frame(0., true, false), (false, 0));
+        assert_eq!(frame(1., true, true), (true, 0));
+        for n in 1..=250 {
+            assert_eq!(
+                frame(1. + n as f64 / 60., true, false),
+                (true, n.min(WINDOW))
+            );
+        }
+        assert_eq!(frame(10., false, false), (false, 0));
+        assert_eq!(frame(20., true, false), (true, 0));
+        assert_eq!(frame(21., true, true), (false, 0));
+    }
+}

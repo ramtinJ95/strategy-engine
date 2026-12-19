@@ -3,12 +3,14 @@
 use super::{Editor, GOLD, Probe, pressed_once};
 use crate::{Command, MotionStatus, Route, TICK_HZ};
 use eframe::egui::{self, Key, Ui};
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 pub(super) struct Playback {
     // Time and tick at resume. Compute the number due from the total elapsed
     // time so fractional ticks aren't lost at high display refresh rates.
     started: Option<(f64, u64)>,
+    pub step_time: Duration,
 }
 
 impl Playback {
@@ -34,16 +36,19 @@ impl Playback {
     }
 
     fn step(&mut self, editor: &mut Editor, ticks: u32) {
+        let start = Instant::now();
         editor
             .session
             .execute(Command::Step { ticks })
             .expect("active trial and bounded step");
+        self.step_time += start.elapsed();
         if !editor.session.motion().unwrap().moving() {
             self.pause();
         }
     }
 
     pub fn controls(&mut self, ui: &mut Ui, editor: &mut Editor, probe: &Probe) {
+        self.step_time = Duration::ZERO;
         let (now, focused, play, single) = ui.input(|i| {
             (
                 i.time,

@@ -105,12 +105,51 @@ All camera fields are optional. The defaults are shown in `--schema`.
 - `size` sets width and height in pixels (64–2048 each).
 
 The reply contains `result: "capture"`, the resolved `camera`, the wgpu
-`backend` and `png_base64`. Decode the last field as standard base64, or use
+`backend`, `stats` and `png_base64`. Decode the last field as standard base64, or use
 the [shell example](../README.md#capture-the-same-layout-in-3d). Read stdout
 while submitting commands: a PNG reply can exceed the OS pipe buffer.
 Only capture opens a graphics device. An unavailable adapter is an error,
 not an empty picture. In Rust, use `Session::execute` for commands and
 `session.world.snapshot()` for a GPU-independent layout.
+
+## Read frame and renderer counters
+
+Press **F4** in the focused viewer. The panel requests continuous UI
+updates while visible. Its graph holds 240 update intervals, newest at
+right. The line marks 16.7 ms. Gold bars exceed 33.3 ms. Bars clip at
+50 ms, but the rate calculation uses the full interval. After 100 samples,
+the 1% low reports frames per second over the slowest 1% of intervals
+(rounded up). Hiding the panel or losing focus clears the history.
+
+CPU update includes input, sidebar, simulation and annotations, excluding
+the profiler itself. Step is the portion spent advancing the movement
+trial. CPU render includes scene preparation, encoding, submission and
+placing the scene image in egui. Neither is GPU time. The interval includes
+other work and waits between updates. Idle cached frames still draw the UI.
+GPU timings and streaming depth are unavailable.
+
+To compare the same settlement counters without a desktop:
+
+```sh
+{
+  cat scenes/walk.jsonl
+  echo '{"op":"capture"}'
+  echo '{"op":"clear_motion"}'
+  echo '{"op":"capture"}'
+} | target/release/strategy-engine | jq 'select(.result=="capture") | .stats'
+```
+
+- `draw_calls` and `triangles` count submissions in both light and camera
+  passes. Clearing the walker removes two draws and 216 triangles.
+- `dynamic_upload_bytes` includes the 144-byte uniform and the 5,184-byte
+  walker when present. `scene_vertex_bytes` is the static mesh size, not
+  per-frame traffic. Captures build a fresh mesh. The viewer reuses it
+  until an edit. A cached image has zero draws and dynamic uploads.
+- `estimated_renderer_bytes` counts those buffers (walker capacity even
+  when unused), a 2,048² depth map, 4× colour and depth and resolved colour
+  at the requested size. This is a logical allocation estimate. It omits
+  driver overhead, UI, staging/readback, swap chain and resources still in
+  flight. It cannot establish the full game's VRAM budget.
 
 ## Compare a cutaway with a physical edit
 
