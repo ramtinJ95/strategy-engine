@@ -125,6 +125,7 @@ pub struct Driver {
     viewer: Viewer,
     ctx: egui::Context,
     output: wgpu::Texture,
+    in_flight: arrayvec::ArrayVec<wgpu::SubmissionIndex, 3>,
     clock: u64,
     viewport: Rect,
     labels: Vec<(String, [f32; 2])>,
@@ -156,6 +157,7 @@ impl Driver {
             )?,
             ctx,
             output,
+            in_flight: Default::default(),
             clock: 0,
             viewport: Rect::NOTHING,
             labels: Vec::new(),
@@ -298,6 +300,19 @@ impl Driver {
     }
 
     fn paint(&mut self, events: Vec<Event>) -> Result<(), String> {
+        // Offscreen there is no swapchain to throttle a long replay.
+        // Bound outstanding frames, including evicted pages still in use.
+        if self.in_flight.is_full() {
+            self.viewer
+                .renderer
+                .device
+                .poll(wgpu::PollType::Wait {
+                    submission_index: Some(self.in_flight[0].clone()),
+                    timeout: Some(std::time::Duration::from_secs(10)),
+                })
+                .map_err(|e| format!("waiting for offscreen frame: {e}"))?;
+            self.in_flight.remove(0);
+        }
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 Pos2::ZERO,
@@ -358,9 +373,10 @@ impl Driver {
             });
             registry.render(&mut pass.forget_lifetime(), &jobs, &screen);
         }
-        renderer
+        let submitted = renderer
             .queue
             .submit(buffers.into_iter().chain([encoder.finish()]));
+        self.in_flight.push(submitted);
         for id in delta.free.drain() {
             registry.free_texture(&id);
         }
