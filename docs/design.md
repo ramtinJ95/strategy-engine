@@ -122,9 +122,10 @@ We're building the [Rust engine](../README.md) first. The [live viewer](../scene
 lets you orbit the settlement, drag buildings and rotate them in quarter turns.
 Try the [courtyard](../scenes/courtyard.json): resize a house, adjust its
 roof or exclude it from the road network. Watch the route change without
-editing a single bend. The headless sandbox
-can inspect and [render](../scenes/terrace.jpg) the same layout. Sites are flat
-rectangles and the buildings are procedural stand-ins. There is no moving
+editing a single bend. On the [hillside](../scenes/hillside.jpg), follow
+a test walker around the fountain and up the only stairs to the mill.
+The headless sandbox can inspect and render the same layouts. Sites are
+level rectangles and the buildings are procedural stand-ins. There is no
 population, economy or combat yet.
 
 Agents can run isolated sessions in parallel. Give each the same

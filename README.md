@@ -38,6 +38,16 @@ door and run it again: the walker stops at the door.
 
 ![The test walker following the generated bend past the fountain](scenes/crossing.jpg)
 
+### Climb to the upper road
+
+Open `--viewer scenes/hillside.json`. With **bakery** selected, click
+**To mill** and press **P**. Both roads end at the same flight of steps.
+The walker has to go around the fountain and climb 2.88 m to reach the
+mill. Rotate the bakery with **R** and repeat: the new south-facing
+door adds 115 ticks to the same delivery route.
+
+![The walker partway up the only route to the high ground](scenes/hillside.jpg)
+
 ### Compare a hand-drawn road
 
 Launch with just `--viewer` to open the
@@ -190,8 +200,9 @@ Open `target/terrace.png`. To look back from the other side, replace the
 last JSON command with `{"op":"capture","camera":{"yaw":158,"span":48}}`.
 The renderer fits a timber-framed house to each site with a door, and
 uses a stone basin as a placeholder for any obstacle without one.
-The scene is flat, with axis-aligned footprints and door-to-road paths.
-There is a single walking trial, not a population or elevation model.
+Footprints are axis-aligned and stand on level ground. A map can have
+[one raised terrace](docs/testing.md#cross-a-terrace). There is a single
+walking trial, not a population or a general terrain solver.
 
 See [agent control and quality checks](docs/testing.md) for the protocol,
 parallel sessions and how new features should be tested.
@@ -238,10 +249,5 @@ At a change in elevation, a stair landing can serve as another connection.
 Keep the walkable route and the visible surface in agreement. A villager
 should be able to follow the path the player sees, including on stairs.
 
-## Next 3D experiment
-
-Load a small JSON scene with two houses, a fountain and a stairway up a
-terrace. Connect the doors to the stairs around the fountain. Move or rotate
-one house in the editor and check that its path meets the new doorstep
-without cutting through either building. Send a villager along the route.
-Inspect the joins from street and settlement zoom levels as the camera rotates.
+See the [hillside replay](tests/traces/hillside.jsonl) for the first
+working example.

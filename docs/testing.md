@@ -25,7 +25,8 @@ underscores or hyphens. Edits replace an object of the same kind and ID in full.
 | `inspect` | Return sites, authored roads, generated roads (if any) and paths by site ID. A door with no path has a null entry. |
 | `preview` | Return an SVG of the same layout. Grey doors opt out; red doors want a route but have none. |
 | `capture` | Render one orthographic 3D view and return a PNG in the reply. |
-| `pick` | Return the nearest visible site and part at a camera pixel and the ground point under that ray. |
+| `pick` | Return the nearest visible site and part at a camera pixel, plus the terrain intersection (`ground` and `elevation`) under that ray. |
+| `surface` | Return the terrain height and supporting part directly under `at: [x,z]`, ignoring sites. |
 | `sweep` | Move a test box along a straight segment and return the first contact. |
 | `shelter` | Trace upstream from a point to the nearest surface blocking rain. |
 | `doorway` | Check straight entry and two rain directions at a building's entrance. |
@@ -76,13 +77,42 @@ For agents, send the plan in one line and then use ordinary edits:
 
 Expect one curved connector, then one straight segment. Both times
 `roads` is empty: no authored road was changed. When `auto_roads` is on,
-the solver starts at pinned roads or the first usable entrance in ID order.
+the solver starts at pinned roads and stair landings, or the first usable
+entrance in ID order if neither exists.
 It repeatedly joins the nearest reachable approach to that network.
 The 2 m wide connectors round corners only when the samples keep clearance.
 Door paths then target the combined network. A lone site without a road
-has no connection. This is a greedy solver for small flat layouts, not
+or landing has no connection. This is a greedy solver for small layouts, not
 a guarantee of optimal routes or a way to join separate pinned networks.
 Tight spaces can leave an approach without enough room for a road.
+
+## Cross a terrace
+
+The optional plan field `"terrace":{"edge_z":-3,"stair_x":2,"steps":16}`
+raises the ground north of the edge (smaller z). The single flight runs
+south, 2.5 m wide, with 2–24 steps of 0.5 m run and 0.18 m rise each.
+Leave a 2 m setback for sites. Roads stay on their level. Paths can join
+the landings even with automatic roads off. Only the inspected `stair_link`
+joins levels; a custom points trial must include its two ends consecutively
+in either order. The link in this example is `[[2,-4],[2,6]]`.
+
+```sh
+{
+  jq -c '{op:"map",plan:.}' scenes/hillside.json
+  echo '{"op":"surface","at":[2,4.75]}'
+  echo '{"op":"travel","route":{"between":{"from":"bakery","to":"mill"}},"speed":2,"width":0.6,"height":1.8}'
+  echo '{"op":"step","ticks":620}'
+  echo '{"op":"step","ticks":480}'
+} | target/release/strategy-engine | jq -c '[.result,.elevation,.tick,.position,.status]'
+target/release/strategy-engine --drive scenes/hillside.json \
+  < tests/traces/hillside.jsonl > target/hillside.jsonl
+```
+
+Expect 0.18 m at the bottom tread, then a walker mid-climb at tick 620
+and inside the mill at tick 1,078. The viewer trace captures that climb
+and focuses on the mill at 2.88 m. Each vertical rise contributes to
+distance. Wide boxes start lifting sooner to keep their leading edge
+clear. This is a prescribed flight, not free movement over arbitrary steps.
 
 ## Capture a view
 
@@ -96,8 +126,9 @@ same approach. No command changes the camera of a subsequent request.
 
 All camera fields are optional. The defaults are shown in `--schema`.
 
-- `target` is the ground point at image centre, in the same coordinates
-  as a site. `yaw` orbits that point in degrees. At 0° north is up;
+- `target` is the [x,z] at image centre. Set `target_y` (0–10 m,
+  default 0) to aim above the base plane, for example on a terrace.
+  `yaw` orbits that point in degrees. At 0° north is up;
   at 90° the camera looks from the east.
 - `span` is the image width in metres (4–512). Increase it to zoom out.
   The view tilts further down as it widens unless you supply `tilt`
@@ -242,9 +273,10 @@ For arbitrary locations use **[x,y,z]** in metres, Y up, coordinates within
 - `shelter` takes optional horizontal `drift` [x,z] in metres per metre
   of **fall** (each component −10 to 10). Positive X means rain moves east.
   The engine traces the reverse direction to find the nearest cover.
-- Both test all generated site parts, including trim, furniture and basins.
-  Roads, footpaths and the ground plane are not obstacles. There is no
-  material permeability, step solver or deflection model. The current
+- Both test all generated site parts, including trim, furniture and basins,
+  and raised terrain (site `$terrain`, part `terrace` or `stairs`).
+  Roads, footpaths and the base plane are not obstacles. There is no
+  material permeability, general step solver or deflection model. The current
   implementation scans scene parts and is intended for small layouts.
 
 ## Replay a walk
