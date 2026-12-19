@@ -261,17 +261,46 @@ fn walker_follows_dry_bank_below_zero() {
 }
 
 #[test]
-fn resident_only_baker_rejects_wet_recipes_before_creating_a_file() {
-    let dest =
-        std::env::temp_dir().join(format!("unsupported-river-{}.sqlite", std::process::id()));
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_strategy-engine"))
-        .args(["--bake-regions", "scenes/river.jsonl"])
-        .arg(&dest)
-        .output()
-        .unwrap();
+fn baker_rejects_invalid_spillways_before_creating_a_file_and_writes_valid_water_in_v2() {
+    let dest = std::env::temp_dir().join(format!("cli-river-{}.sqlite", std::process::id()));
+    let bake = |scene: &std::path::Path| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_strategy-engine"))
+            .arg("--bake-regions")
+            .arg(scene)
+            .arg(&dest)
+            .output()
+            .unwrap()
+    };
+    let invalid = dest.with_extension("jsonl");
+    let mut scene: Value = serde_json::from_str(RIVER).unwrap();
+    scene["recipe"]["hydrology"]["spillway"]["at"] = json!([0, 0]);
+    std::fs::write(&invalid, scene.to_string()).unwrap();
+    let output = bake(&invalid);
+    std::fs::remove_file(invalid).unwrap();
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("hydrology requires a resident map"));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("spillway"));
     assert!(!dest.exists());
+    let output = bake("scenes/river.jsonl".as_ref());
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let db = rusqlite::Connection::open(&dest).unwrap();
+    let version: i32 = db
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, 2);
+    let wet: i32 = db
+        .query_row(
+            "SELECT count(*) FROM terrain WHERE length(water)>0",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(wet > 1);
+    drop(db);
+    std::fs::remove_file(dest).unwrap();
 }
 
 #[test]

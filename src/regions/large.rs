@@ -2,7 +2,11 @@
 //! reduction needs no lattice. The second pass holds one row of terrain and
 //! the neighbouring plots needed to resolve cross-border clearance.
 use super::{Key, SIDE, start};
-use crate::{PlacedSite, Recipe, Relief, Site, World, generate::Stream, terrain::Lattice};
+use crate::{
+    PlacedSite, Recipe, Relief, Site, World,
+    generate::Stream,
+    terrain::{Lattice, River},
+};
 use glam::DVec2;
 use rayon::prelude::*;
 use rusqlite::{Transaction, params};
@@ -12,18 +16,49 @@ use std::collections::BTreeMap;
 // largest survey costs 64 KiB, independent of geometry residency.
 pub(super) const STEP: usize = 12;
 
-pub(super) fn write(
-    tx: &Transaction<'_>,
-    recipe: Recipe,
-    pass: &World,
-    paths: &[&crate::Road],
-) -> super::storage::Result<f32> {
+pub(super) struct Land {
+    relief: Relief,
+    max: f32,
+    halo: i32,
+    river: Option<River>,
+}
+
+impl Land {
+    fn height(&self, p: DVec2) -> f32 {
+        if p.abs().max_element() >= f64::from(self.relief.half()) {
+            0.
+        } else {
+            (self.relief.sample(p) / self.max) * self.relief.peak
+        }
+    }
+
+    fn window(&self, origin: DVec2) -> Lattice {
+        // Include neighbouring facets under plots straddling a seam.
+        // The extra 4 m each side keep complete 8 m tiles for collision.
+        // Write only the recipe's halo (4 m for crowns, 1 m otherwise).
+        let pad = if self.river.is_some() { 4 } else { self.halo };
+        let stride = (SIDE + 1 + pad * 2) as usize;
+        let mut heights = Vec::with_capacity(stride * stride);
+        for z in -pad..=SIDE + pad {
+            for x in -pad..=SIDE + pad {
+                heights.push(self.height(origin + DVec2::new(x.into(), z.into())));
+            }
+        }
+        if let Some(river) = &self.river {
+            let first = origin - DVec2::splat(pad.into());
+            let water = river.carve(first, stride, &mut heights);
+            Lattice::with_water(first, stride - 1, 0, heights, Some(water))
+        } else {
+            Lattice::new(origin, SIDE as usize, self.halo as usize, heights)
+        }
+    }
+}
+
+pub(super) fn prepare(recipe: Recipe) -> super::storage::Result<Land> {
     let terrain = recipe.highland_relief();
     let halo = super::storage::halo(recipe);
     let pool = crate::workers::pool()?;
     let half = terrain.half();
-    let side = half * 2;
-    let count = side / SIDE;
     let rows = (1 - half)..half;
     let peak = |z: i32| {
         ((1 - half)..half)
@@ -37,28 +72,52 @@ pub(super) fn write(
     if max <= 0. {
         return Err("highlands bake has no terrain".into());
     }
-    let mut ceiling = pass.ceiling().max(terrain.peak + 4.);
+    let mut land = Land {
+        relief: terrain,
+        max,
+        halo,
+        river: None,
+    };
+    if let Some(plan) = recipe.hydrology {
+        let height = |p| land.height(p);
+        let drainage = terrain.drainage(height);
+        land.river =
+            Some(drainage.river(plan, recipe.seed, |p| Lattice::interpolate(half, p, height))?);
+    }
+    Ok(land)
+}
+
+pub(super) fn write(
+    tx: &Transaction<'_>,
+    recipe: Recipe,
+    land: Land,
+    pass: &World,
+    paths: &[&crate::Road],
+) -> super::storage::Result<[f32; 2]> {
+    let pool = crate::workers::pool()?;
+    let side = i32::from(recipe.side);
+    let count = side / SIDE;
+    let mut floor = 0f32;
+    let mut ceiling = pass.ceiling().max(land.relief.peak + 4.);
     let width = side as usize / STEP;
     let mut overview = vec![0u8; width * width];
     // The pass owns all buildings. Among neighbouring props only the
     // ground setbacks matter; don't retain two rows of assemblies.
     let mut recent = BTreeMap::<Key, Vec<crate::spatial::Bounds>>::new();
-    let mut insert_grid = tx.prepare("INSERT INTO terrain VALUES(?,?,?)")?;
     let mut insert_site = tx.prepare("INSERT INTO sites VALUES(?,?,?,?)")?;
     for z in 0..count {
         recent.retain(|[_, row], _| *row >= z - 1);
-        let sample = |x| samples(terrain, start(side, [x, z]), max, halo);
+        let sample = |x| land.window(start(side, [x, z]));
         let row: Vec<_> = match pool {
             Some(pool) => pool.install(|| (0..count).into_par_iter().map(sample).collect()),
             None => (0..count).map(sample).collect(),
         };
         // Always resolve plots in the same order, independent of how
         // samples were scheduled. There is no 48 m or 384 m exclusion strip.
-        for (x, heights) in (0..count).zip(row) {
-            let bytes: Vec<_> = heights.iter().flat_map(|v| v.to_le_bytes()).collect();
-            insert_grid.execute(params![x, z, bytes])?;
+        for (x, grid) in (0..count).zip(row) {
+            super::storage::write_grid(tx, recipe, [x, z], &grid)?;
+            floor = floor.min(grid.floor());
             let origin = start(side, [x, z]);
-            let grid = Lattice::new(origin, SIDE as usize, halo as usize, heights);
             let block = SIDE as usize / STEP;
             for j in 0..block {
                 for i in 0..block {
@@ -66,7 +125,7 @@ pub(super) fn write(
                         origin + (DVec2::new(i as f64, j as f64) + DVec2::splat(0.5)) * STEP as f64;
                     let pixel = (z as usize * block + j) * width + x as usize * block + i;
                     overview[pixel] =
-                        (grid.height(at) * 255. / f64::from(terrain.peak)).round() as u8;
+                        (grid.height(at) * 255. / f64::from(land.relief.peak)).round() as u8;
                 }
             }
             let mut here = Vec::new();
@@ -79,7 +138,8 @@ pub(super) fn write(
                         return false;
                     }
                     let setback = site.setback();
-                    pass.check_plot(&id, &site).is_ok()
+                    !grid.wet_footprint(site.center, site.center, site.size)
+                        && pass.check_plot(&id, &site).is_ok()
                         && !paths.iter().any(|path| site.blocks(path))
                         && !here.iter().any(|&other| setback.crowds(other))
                         && ![[x - 1, z], [x - 1, z - 1], [x, z - 1], [x + 1, z - 1]]
@@ -102,22 +162,7 @@ pub(super) fn write(
     }
     tx.execute_batch("CREATE TABLE overview(heights BLOB NOT NULL)")?;
     tx.execute("INSERT INTO overview VALUES(?)", [overview])?;
-    Ok(ceiling)
-}
-
-fn samples(terrain: Relief, origin: DVec2, max: f32, halo: i32) -> Vec<f32> {
-    let mut samples = Vec::with_capacity(((SIDE + 1 + 2 * halo) as usize).pow(2));
-    for z in -halo..=SIDE + halo {
-        for x in -halo..=SIDE + halo {
-            let p = origin + DVec2::new(x.into(), z.into());
-            samples.push(if p.abs().max_element() >= f64::from(terrain.half()) {
-                0.
-            } else {
-                (terrain.sample(p) / max) * terrain.peak
-            });
-        }
-    }
-    samples
+    Ok([floor, ceiling])
 }
 
 // One 384 m sector owns one recipe's scenery budget. A slot chooses
@@ -211,4 +256,69 @@ fn wide_forest_assemblies_clear_the_pass_and_share_seams() {
     }
     assert_eq!(trees, 4 * 240);
     assert!(region_pairs > sector_pairs && sector_pairs > 0);
+}
+
+#[test]
+fn strip_carving_matches_every_resident_sample_and_halo() {
+    let crate::Command::Generate { mut recipe } =
+        serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap()
+    else {
+        unreachable!()
+    };
+    for release in [1450, 2600] {
+        recipe.hydrology.as_mut().unwrap().spillway.release_lps = release;
+        let field = recipe.build().unwrap().relief.unwrap();
+        let land = prepare(recipe).unwrap();
+        let side = i32::from(recipe.side);
+        for z in 0..side / SIDE {
+            for x in 0..side / SIDE {
+                let origin = start(side, [x, z]);
+                let grid = land.window(origin);
+                for j in -1..=SIDE + 1 {
+                    for i in -1..=SIDE + 1 {
+                        let at = origin + DVec2::new(i.into(), j.into());
+                        assert_eq!(field.grid.sample(at), grid.sample(at), "{at:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn wide_package_round_trips_halos_and_keeps_plots_off_the_channel() {
+    let crate::Command::Generate { mut recipe } =
+        serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap()
+    else {
+        unreachable!()
+    };
+    recipe.side = 768;
+    let side = i32::from(recipe.side);
+    let path = std::env::temp_dir().join(format!("wide-river-{}.sqlite", std::process::id()));
+    super::bake(recipe, &path).unwrap();
+    let (store, _) = super::storage::Store::open(&path).unwrap();
+    let land = prepare(recipe).unwrap();
+    let mut wet = 0;
+    for z in 0..side / SIDE {
+        for x in 0..side / SIDE {
+            let chunk = store.load([x, z]).unwrap();
+            let origin = start(side, [x, z]);
+            let grid = land.window(origin);
+            for placed in chunk.sites.values() {
+                let site = &placed.plan;
+                assert!(!grid.wet_footprint(site.center, site.center, site.size));
+            }
+            for j in -1..=SIDE + 1 {
+                for i in -1..=SIDE + 1 {
+                    let p = origin + DVec2::new(i.into(), j.into());
+                    let sample = chunk.grid.sample(p);
+                    assert_eq!(sample, grid.sample(p), "{p:?}");
+                    wet += usize::from(sample.1.unwrap().depth > 0.);
+                }
+            }
+        }
+    }
+    assert!(wet > 400);
+    drop(store);
+    std::fs::remove_file(path).unwrap();
 }

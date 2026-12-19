@@ -315,6 +315,18 @@ impl Lattice {
         self.heights.len()
     }
 
+    /// Raw lattice point for a bake, including signed depth on a dry bank.
+    /// Exterior halo points beyond the whole map are level and dry.
+    pub(crate) fn sample(&self, p: DVec2) -> (f32, Option<Sample>) {
+        let q = p - self.origin;
+        debug_assert_eq!(q, q.floor());
+        if q.min_element() < 0. || q.max_element() >= self.stride as f64 {
+            return (0., self.water.as_ref().map(|_| Sample::default()));
+        }
+        let i = q.y as usize * self.stride + q.x as usize;
+        (self.heights[i], self.water.as_ref().map(|w| w[i]))
+    }
+
     pub(crate) fn floor(&self) -> f32 {
         self.tiles
             .iter()
@@ -448,15 +460,18 @@ impl Lattice {
     }
 
     pub(super) fn facet(&self, p: DVec2) -> ([usize; 3], [f64; 3]) {
-        let stride = self.stride;
-        let local = p - self.origin;
+        Self::triangle(self.origin, self.stride, self.water.is_some(), p)
+    }
+
+    fn triangle(origin: DVec2, stride: usize, wet: bool, p: DVec2) -> ([usize; 3], [f64; 3]) {
+        let local = p - origin;
         debug_assert!(local.min_element() >= 0. && local.max_element() <= (stride - 1) as f64);
         // A decimal coordinate can lose different low bits when
         // translated into two windows. Match wet seams in world space.
         let last = DVec2::splat((stride - 2) as f64);
-        let (coord, uv) = if self.water.is_some() {
-            let corner = p.floor().min(self.origin + last);
-            (corner - self.origin, p - corner)
+        let (coord, uv) = if wet {
+            let corner = p.floor().min(origin + last);
+            (corner - origin, p - corner)
         } else {
             let coord = local.floor().min(last);
             (coord, local - coord)
@@ -468,6 +483,19 @@ impl Lattice {
             (uv.y, uv.x, stride)
         };
         ([i, i + corner, i + stride + 1], [1. - u, u - v, v])
+    }
+
+    /// Sample the same facets during a strip bake, without a resident map.
+    pub(crate) fn interpolate(half: i32, p: DVec2, land: impl Fn(DVec2) -> f32) -> f64 {
+        let origin = DVec2::splat(-f64::from(half));
+        let stride = 2 * half as usize + 1;
+        let (indices, weights) = Self::triangle(origin, stride, false, p);
+        let [a, b, c] = indices.map(|i| {
+            f64::from(land(
+                origin + DVec2::new((i % stride) as f64, (i / stride) as f64),
+            ))
+        });
+        a * weights[0] + b * weights[1] + c * weights[2]
     }
 
     pub(crate) fn height(&self, p: DVec2) -> f64 {

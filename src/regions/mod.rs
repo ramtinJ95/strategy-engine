@@ -81,6 +81,9 @@ pub enum Action {
     Surface {
         at: [f64; 2],
     },
+    Water {
+        at: [f64; 2],
+    },
     /// Commit all changes together, including changes to absent chunks.
     Save {
         changes: Vec<Change>,
@@ -113,6 +116,11 @@ pub enum Reply {
         gradient: [f64; 2],
         owner: Key,
     },
+    Water {
+        owner: Key,
+        #[serde(flatten)]
+        sample: crate::terrain::Water,
+    },
     Capture(Box<Capture>),
 }
 
@@ -127,7 +135,7 @@ struct Resident {
 struct Window {
     residents: BTreeMap<Key, Resident>,
     fixed: Vec<Page>,
-    ceiling: f32,
+    bounds: [f32; 2],
     upload: StaticUpload,
 }
 impl Scene for Window {
@@ -137,7 +145,7 @@ impl Scene for Window {
             .chain(self.residents.values().flat_map(|r| &r.pages))
     }
     fn height_bounds(&self) -> [f32; 2] {
-        [0., self.ceiling]
+        self.bounds
     }
     fn last_upload(&self) -> StaticUpload {
         self.upload
@@ -153,6 +161,8 @@ pub(crate) struct Cache {
     worker: Worker,
     #[cfg(feature = "viewer")]
     overview: Option<Vec<u8>>,
+    #[cfg(feature = "viewer")]
+    pub(crate) spillway: Option<[i32; 2]>,
     window: Window,
     side: i32,
     revision: i64,
@@ -181,7 +191,8 @@ impl Cache {
         let (store, header) = storage::Store::open(path).map_err(|e| e.to_string())?;
         let mut upload = StaticUpload::default();
         let fixed = if let Some(r) = renderer {
-            let pages = r.region_base(&header.roads, &header.paths)?;
+            let wet_side = header.recipe.hydrology.map(|_| header.recipe.side);
+            let pages = r.region_base(&header.roads, &header.paths, wet_side)?;
             upload.terrain_bytes = pages[0].bytes();
             upload.ribbon_bytes = pages[1].bytes();
             pages
@@ -191,11 +202,13 @@ impl Cache {
         Ok(Self {
             #[cfg(feature = "viewer")]
             overview: store.overview().map_err(|e| e.to_string())?,
+            #[cfg(feature = "viewer")]
+            spillway: header.recipe.hydrology.map(|h| h.spillway.at),
             worker: Worker::spawn(store, renderer.is_some())?,
             window: Window {
                 residents: BTreeMap::new(),
                 fixed,
-                ceiling: header.ceiling,
+                bounds: header.bounds,
                 upload,
             },
             side: header.recipe.side.into(),
@@ -330,6 +343,14 @@ impl Cache {
                 }
             }
             Action::Inspect {} => {}
+            Action::Water { at } => {
+                let at = at.into();
+                let (owner, grid) = self.grid(at)?;
+                return Ok(Reply::Water {
+                    owner,
+                    sample: grid.water_at(at),
+                });
+            }
             Action::Surface { at } => {
                 let at = at.into();
                 let (owner, grid) = self.grid(at)?;

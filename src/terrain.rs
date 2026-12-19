@@ -5,6 +5,7 @@ mod span;
 use crate::{Part, World, geometry::Cast, spatial::Bounds};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 pub use hydrology::{Hydrology, Spillway};
+pub(crate) use hydrology::{River, Sample};
 pub use relief::Relief;
 pub(crate) use relief::{Field, Lattice};
 use schemars::JsonSchema;
