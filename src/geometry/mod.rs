@@ -6,7 +6,7 @@ mod assembly;
 pub(crate) mod finish;
 mod house;
 mod landmark;
-mod nature;
+pub(crate) mod nature;
 mod probe;
 use crate::{Finish, Landmark, Part, Site};
 use glam::{DVec2, DVec3, Vec3};
@@ -106,6 +106,7 @@ pub(crate) struct Model {
     pub sections: Vec<Section>,
     pub bounds: [DVec3; 2],
     pub tree: Option<TreeBounds>,
+    pub form: Option<Box<nature::Tree>>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -117,27 +118,28 @@ pub(crate) struct TreeBounds {
 impl Model {
     pub fn build(id: &str, site: &Site, elevation: f32, crown_rise: f32) -> Self {
         let mut model = Self::default();
-        let mut tree = None;
         if site.door.is_some() {
             let (plaster, tile) = pigments(id, site);
             let kit = crate::kit::kit().expect("building kit validated at placement");
             model.house(site, plaster, tile, kit);
         } else if let Some(prop) = site.prop {
-            tree = model.nature(site, prop, crown_rise);
+            model.nature(site, prop, crown_rise, elevation);
         } else {
             model.section(Part::Basin, |m| m.basin(site));
         }
         if elevation != 0. {
             model.translate(Vec3::Y * elevation);
         }
-        model.bounds = if let Some(tree) = tree {
-            let trunk = Self::extent(&model.pieces[tree.trunk]);
-            let crown = Self::extent(&model.pieces[tree.crown]);
-            debug_assert!(crown[0].y - f64::from(elevation + crown_rise) > BODY_CLEARANCE + 3.);
-            model.tree = Some(TreeBounds { trunk, crown });
+        model.bounds = if let Some(form) = &model.form {
+            let trunk = Self::extent(std::iter::once(form.trunk()));
+            let crown = Self::extent(form.limbs().chain(form.foliage().map(|(s, _)| s)));
+            if site.high_crown {
+                debug_assert!(crown[0].y - f64::from(elevation + crown_rise) > BODY_CLEARANCE + 3.);
+                model.tree = Some(TreeBounds { trunk, crown });
+            }
             [trunk[0].min(crown[0]), trunk[1].max(crown[1])]
         } else {
-            Self::extent(&model.pieces)
+            Self::extent(model.pieces.iter().map(|&(s, _)| s))
         };
         model
     }
@@ -155,12 +157,41 @@ impl Model {
         }
     }
 
+    // Probes and the CPU picker always traverse the full shared shape.
+    pub fn parts(&self) -> impl Iterator<Item = (Part, impl Iterator<Item = (Shape, Paint)>)> {
+        let sections = self
+            .sections
+            .iter()
+            .map(|s| (s.part, &self.pieces[s.range.clone()]));
+        let tree_parts = [Part::Trunk, Part::Foliage]
+            .into_iter()
+            .take(if self.form.is_some() { 2 } else { 0 })
+            .map(|p| (p, &[][..]));
+        sections.chain(tree_parts).map(|(part, pieces)| {
+            let wood = self
+                .form
+                .iter()
+                .filter(move |_| part == Part::Trunk)
+                .flat_map(|t| {
+                    std::iter::once(t.trunk())
+                        .chain(t.limbs())
+                        .map(|s| (s, TIMBER))
+                });
+            let leaves = self
+                .form
+                .iter()
+                .filter(move |_| part == Part::Foliage)
+                .flat_map(|t| t.foliage());
+            (part, pieces.iter().copied().chain(wood).chain(leaves))
+        })
+    }
+
     // Include roof overhangs, open leaves and attachments outside
     // the parcel. Use the same double precision as the sweep.
-    fn extent(pieces: &[(Shape, Paint)]) -> [DVec3; 2] {
+    fn extent(pieces: impl Iterator<Item = Shape>) -> [DVec3; 2] {
         let mut lo = DVec3::splat(f64::INFINITY);
         let mut hi = -lo;
-        for &(piece, _) in pieces {
+        for piece in pieces {
             match piece {
                 Shape::Block { center, axes } => {
                     let extent: DVec3 = axes.iter().map(|axis| axis.as_dvec3().abs()).sum();

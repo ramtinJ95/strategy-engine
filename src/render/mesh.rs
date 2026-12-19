@@ -281,10 +281,10 @@ impl<'a> Mesh<'a> {
         // match requires identical position and material. Raised crowns
         // retain all their corners to bound the upload size of a page.
         let mut recent = [u32::MAX; 128];
-        for section in &model.sections {
+        for (part, pieces) in model.parts() {
             let start = self.indices.len();
-            for &(shape, paint) in &model.pieces[section.range.clone()] {
-                if section.part == Part::Door
+            for (shape, paint) in pieces {
+                if part == Part::Door
                     && let Some(leaf) = moving.as_deref_mut()
                 {
                     let Shape::Block {
@@ -313,7 +313,7 @@ impl<'a> Mesh<'a> {
             }
             self.sections.push(Section {
                 id,
-                part: section.part,
+                part,
                 range: start..self.indices.len(),
             });
         }
@@ -525,18 +525,15 @@ mod tests {
             // Mesh::sites sorts the input before emitting sections. Compare
             // in that order: a kit site has two distinct Door ranges.
             let mut sources = sites.iter().flat_map(|(id, site)| {
-                site.model
-                    .sections
-                    .iter()
-                    .map(move |s| (*id, &site.model, s))
+                site.model.parts().map(move |(part, pieces)| (*id, part, pieces))
             });
             for section in &mesh.sections {
-                let (id, model, source) = sources.next().unwrap();
-                assert_eq!((id, source.part), (section.id, section.part));
+                let (id, part, source) = sources.next().unwrap();
+                assert_eq!((id, part), (section.id, section.part));
                 let mut corners = mesh.indices[section.range.clone()]
                     .iter()
                     .map(|&i| mesh.vertices[i as usize]);
-                for &(shape, paint) in &model.pieces[source.range.clone()] {
+                for (shape, paint) in source {
                     let mut check = |p: Vec3| {
                         let actual = corners.next().unwrap();
                         assert_eq!(actual.paint, paint);
