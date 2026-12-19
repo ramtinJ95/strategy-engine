@@ -149,12 +149,22 @@ edit by rerolling the mill and saving the resulting plan:
 
 Expect `[null,"roof"]` and a path to the same west door. From the original
 street, select **bakery → To mill → Haul 12** and press **P**. All twelve
-crates arrive at tick 1,525. Paired leaves swing into the room from
-27 cm behind the wall face. This leaves the shared 75 cm setback free
-even where a path turns immediately or passes a neighbour's door.
-At 90° two 7 cm braces leave 86 cm of the 1 m
-opening clear: 3 cm each side of an 80 cm load. Intermediate hinge angles
-are physical poses, not an open/closed flag; probe before dispatch.
+crates arrive at tick 1,525. Paired leaves pivot at the back of the jamb,
+20.5 cm behind the outside wall. Closed, the boards meet in the middle
+and overlap the backs of both jambs and the lintel. They swing into the
+room, leaving the shared 75 cm setback free even at a tight turn.
+At 90° each brace projects 7 cm into the opening, leaving 86 cm clear:
+3 cm each side of an 80 cm load. Probe intermediate poses before dispatch.
+
+Try this wind-driven rain probe near the closed right jamb. Expect
+`cover.part` to be `door`. In the cutaway, look for grass or light around
+the edges. Then set `door_angle` to 90 and compare the same view.
+
+```jsonl
+{"op":"site","id":"b","center":[0,0],"size":[4,4],"door":"south","door_angle":0,"wall_height":3,"roof_rise":2,"construction":{"roof":"gable","front_bay":"window","side_bay":"window","plaster":"lime","tile":"tile"}}
+{"op":"shelter","at":[0.515,1.2,1.77],"drift":[1,-1]}
+{"op":"capture","cutaway":"b","camera":{"target":[0,1.7],"target_y":1.4,"yaw":199,"tilt":47,"span":5.2,"size":[1152,720]}}
+```
 
 **Map settings → Street → Replace map** uses the village limits. The
 [inspector replay](../tests/traces/street-inspector.jsonl) cycles the
@@ -170,7 +180,8 @@ and side bays, plaster and tile. Its `archetype` (`house` by default, or
 `mill`) selects future rolls, independently of any landmark. Only generation
 and `vary` use the lists and inclusive centimetre ranges in
 [the kit](../assets/buildings.json). Loading checks known parts and
-physical fit, not the current roll distribution or `asset_seed`. See
+physical fit, not the current roll distribution or `asset_seed`. All three
+opening heads must fit below the lowest plate (2.28 m). See
 `$defs.BuildingKit` and `$defs.Construction` in `--schema`.
 
 Hip ridges follow the long axis and extend to seat the chosen landmark.
@@ -181,6 +192,8 @@ so crossing square repeatedly during one drag won't spin the roof.
 Separate eave panels carry the full overhang past the 3 cm wall plate on
 every side. Both roof forms allow 15–32 cm of overhang. The sail hub sits
 17 cm beyond the roof edge, keeping the cap within the 75 cm setback.
+The bearing tower sits 1 m inboard. Even its outer post corners sit 6 cm
+inside the wall line, through the hip rather than above the skirt.
 To check a deep plot, replay these lines in a fresh session. The last
 ray starts just outside the long wall; it should hit `roof`, not `wall`.
 
@@ -194,6 +207,7 @@ cargo test --locked --lib kit:: -- --nocapture
 cargo test --locked --lib street_verges
 cargo test --locked --test agents capture_follows_kit -- --ignored
 cargo test --release --locked --no-default-features --lib street_sweep -- --ignored
+cargo test --release --locked --no-default-features --lib assembly_sweep -- --ignored --nocapture
 for layout in meadow street; do
   {
     jq -c --arg layout "$layout" '.recipe.landscape=$layout' scenes/street.jsonl
@@ -213,6 +227,27 @@ without losing an active trip. The setback test puts a road beside a
 4 × 4 m house and checks both directions of travel on its path and its
 neighbour's, turning left or right from all four door sides.
 
+The [assembly sweep](../src/geometry/assembly.rs) checks the emitted boxes
+and triangles on 2,992 valid layouts at 0°, 1°, 10°, 15°, 45°, 75°, 87°
+and 90°. It crosses nine footprints (including both sides of square), four
+entrance sides, both archetypes and roofs, all landmark choices and six
+wall/rise pairs. It skips only combinations rejected for eave clearance.
+
+- Probe each closed opening with horizontal and rising rays, straight
+  and oblique. Check the centre joint exactly on translated buildings.
+- Require contact from below or at the side, connected back to ground.
+  Check all four corners of each roof upright against the shell or its
+  base, and require each moving board to touch a jamb at every angle.
+- Allow 10 µm for contact and penetration in the origin-centred matrix.
+  Test each leaf against the other and every fixed piece.
+- Reject more than 1 cm² of shared, same-facing surface with different
+  paint, excluding buried ground faces. Also reject plaster touching the
+  sloping tiles, even along an edge.
+
+All kit checks pass. The 864 original single-door layouts are diagnostic
+only: they passed cover and support but each failed hinge contact, swing
+clearance and the painted-face check in at least one pose.
+
 Open [the planted street](../scenes/street-verge.jsonl) to repeat the
 walk under an oak and fir planted by `site` commands on opposite verges.
 The [forest test](../src/generate/forest.rs) rerolls both trees and all
@@ -227,7 +262,7 @@ for the whole capture, including ground and roads:
 | Layout | Pieces | Uploaded triangles | Camera + shadow | Vertex bytes | Index bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Meadow | 1,330 | 15,432 | 30,864 | 184,000 | 185,184 |
-| Street | 1,278 | 14,808 | 29,616 | 183,920 | 177,696 |
+| Street | 1,326 | 14,944 | 29,888 | 185,792 | 179,328 |
 
 Both views took six draw calls on Metal. These counts reflect different bays
 and roof forms, not savings from reuse or distance simplification.

@@ -69,6 +69,9 @@ uses the original variations.
    The [kit tests](../src/kit/tests.rs) check rejected edits during travel,
    independent landmarks and roll lists, roof coverage and a loaded
    0.8 m passage through the paired doors, including turns at the setback.
+   The [assembled geometry sweep](../src/geometry/assembly.rs) checks
+   closed openings, support, swing clearance and painted surfaces across
+   2,992 layouts at eight door angles.
    On the [planted street](../scenes/street-verge.jsonl), the
    [forest tests](../src/generate/forest.rs) check crown clearance and
    7 m sight lines at all seven entrances after rerolls.
@@ -88,9 +91,9 @@ one another and hang over paths. Trunks leave the routes clear. The region
 baker uses the same bounds across seams. Each tree still has its own mesh.
 
 **Next check:** repeat the planted street walk across the forest town
-with the kit in every ward. Keep roads and trees fixed. Check the roof
-attachments for clearance and ask a player to trace the approach before
-showing any labels.
+with the kit in every ward. Keep roads and trees fixed. Repeat the joint
+and clearance checks on the reused geometry and ask a player to trace the
+approach before showing any labels.
 
 **Exit checks:**
 
