@@ -76,6 +76,11 @@ at 4,619. [Replay the traffic trial](docs/testing.md#queue-a-group) or
 
 ![A queue of 50 walkers taking the switchback](scenes/highroad.jpg)
 
+For a capacity test, open `--viewer scenes/avenues.jsonl`, choose
+**Frame sites** and press **P**. Watch 8,192 walkers depart on 64
+independent streets. **Home** zooms back in without pausing anyone.
+[Compare one worker with four](docs/testing.md#measure-thousands-of-walkers).
+
 ### Compare an edit without waiting for a walk
 
 Select **bakery**, choose **To mill**, then press **T** to pin the trip.
