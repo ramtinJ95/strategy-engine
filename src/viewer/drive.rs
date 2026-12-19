@@ -81,6 +81,8 @@ impl Frame<'_> {
         struct Walker<'a> {
             tick: u64,
             position: glam::DVec3,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            level: Option<crate::Level>,
             distance: f64,
             #[serde(flatten)]
             status: &'a crate::MotionStatus,
@@ -111,6 +113,7 @@ impl Frame<'_> {
             motion: self.motion.map(|m| Walker {
                 tick: m.tick,
                 position: m.position,
+                level: m.level,
                 distance: m.distance,
                 status: &m.status,
             }),

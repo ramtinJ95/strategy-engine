@@ -149,6 +149,7 @@ impl Lane {
                 State::Idle
             },
             position: None,
+            level: None,
             wait_ticks: 0,
             arrived_at: None,
             elapsed: 0,
@@ -310,6 +311,8 @@ pub struct Agent {
     pub release: u64,
     pub state: State,
     pub position: Option<DVec3>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<crate::Level>,
     pub wait_ticks: u64,
     pub arrived_at: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -734,6 +737,7 @@ fn move_agents(
                 } else {
                     a.position = Some(point);
                 }
+                a.level = a.position.and(lane.leg.forecast.level);
             }
             a.wait_ticks = tick - a.release - a.elapsed;
             grid.set(i, a.position, width);
@@ -778,6 +782,38 @@ mod scale {
             (1..=walkers * 24 * 8).contains(&visits),
             "{visits} bucket candidates for {walkers} walkers"
         );
+    }
+
+    #[test]
+    fn ridge_crossing_in_one_grid_matches_parallel_districts() {
+        let mut s = Session::default();
+        for line in include_str!("../scenes/ridge.jsonl").lines() {
+            let mut command = serde_json::from_str(line).unwrap();
+            if let crate::Command::Traffic { flows } = &mut command {
+                for flow in flows {
+                    flow.count = 1024;
+                    flow.interval_ticks = 1;
+                }
+            }
+            s.execute(command).unwrap();
+        }
+        let mut split = s.traffic().unwrap().clone();
+        assert_eq!(split.districts.len(), 2);
+        let mut serial = split.clone();
+        serial.districts = vec![District::single(2, 2048)];
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        for ticks in [359, 1, 25, 360] {
+            serial.run_ticks(ticks, false);
+            pool.install(|| split.run_ticks(ticks, true));
+            serial.assert_same_state(&split);
+        }
+        for lane in split.agents.as_chunks::<1024>().0 {
+            assert_eq!(lane[0].arrived_at, Some(720));
+            assert!(lane[1].wait_ticks > 0);
+        }
     }
 
     #[test]

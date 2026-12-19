@@ -1,5 +1,5 @@
 //! One replayable, fixed-step movement trial. No wall clock, RNG or renderer.
-use crate::{Hit, World, geometry, in_bounds};
+use crate::{Hit, Level, World, geometry, in_bounds};
 use glam::{DVec2, DVec3};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,8 @@ pub enum Route {
     Between { from: String, to: String },
     /// Explicit ground waypoints [x,z], in metres.
     Points(Vec<[f64; 2]>),
+    /// Explicit waypoints on one level, including inside the overlap.
+    On { level: Level, points: Vec<[f64; 2]> },
 }
 
 #[cfg_attr(test, derive(PartialEq))]
@@ -38,6 +40,8 @@ pub struct Motion {
     pub between: Option<[String; 2]>,
     pub points: Vec<DVec3>,
     pub position: DVec3,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<Level>,
     pub distance: f64,
     #[serde(flatten)]
     pub status: MotionStatus,
@@ -70,9 +74,16 @@ impl Motion {
             return Err("speed must be 0.1..120 m/s".into());
         }
         let (size, y) = geometry::body(width, height)?;
-        let explicit = matches!(route, Route::Points(_));
+        let requested = match &route {
+            Route::On { level, .. } => Some(*level),
+            _ => None,
+        };
+        let explicit = matches!(route, Route::Points(_) | Route::On { .. });
         let mut between = None;
-        let lift = |p: DVec2| DVec3::new(p.x, y + world.surface(p).0, p.y);
+        let lift = |p: DVec2| {
+            let (height, _) = world.surface_at(p, requested)?;
+            Ok::<_, String>(DVec3::new(p.x, y + height, p.y))
+        };
         let points: Vec<_> = match route {
             Route::Doorway(id) => {
                 let (from, to) = world.entry_line(&id, y)?;
@@ -86,8 +97,8 @@ impl Motion {
                     .rev()
                     .copied()
                     .map(lift)
-                    .chain([inside])
-                    .collect()
+                    .chain([Ok(inside)])
+                    .collect::<Result<_, _>>()?
             }
             Route::Between { from, to } => {
                 let (_, origin) = world.entry_line(&from, y)?;
@@ -97,22 +108,31 @@ impl Motion {
                     None => world.snapshot().between(&from, &to)?,
                 };
                 between = Some([from, to]);
-                std::iter::once(origin)
+                std::iter::once(Ok(origin))
                     .chain(route.into_iter().map(lift))
-                    .chain([destination])
-                    .collect()
+                    .chain([Ok(destination)])
+                    .collect::<Result<_, _>>()?
             }
-            Route::Points(points) => {
+            Route::Points(points) | Route::On { points, .. } => {
                 if !(2..=4096).contains(&points.len())
                     || !points.iter().all(|&p| in_bounds(p.into()))
                 {
                     return Err("travel requires 2..4096 points within +/-10000 m".into());
                 }
-                points.into_iter().map(|p| lift(p.into())).collect()
+                points
+                    .into_iter()
+                    .map(|p| lift(p.into()))
+                    .collect::<Result<_, _>>()?
             }
         };
         if points.windows(2).any(|p| p[0] == p[1]) {
             return Err("travel legs must have nonzero length".into());
+        }
+        // The shelf is convex. A ground leg may run through either mouth;
+        // the continuous sweep stops it at solid rock, even at 120 m/s.
+        // There is no climb link on this landform.
+        if world.ridge.is_some() && points.windows(2).any(|p| p[0].y != p[1].y) {
+            return Err("no connection between ground and ridge".into());
         }
         let points = match (&world.relief, world.terrace) {
             (Some(field), _) if explicit => field.profile(points, y)?,
@@ -131,6 +151,10 @@ impl Motion {
             between,
             points,
             position,
+            level: world
+                .ridge
+                .map(|r| r.resolve(DVec2::new(position.x, position.z), requested))
+                .transpose()?,
             distance: 0.,
             status,
             next: 1,

@@ -1,7 +1,7 @@
 //! Route on the actual road centre lines. Pavement overlap alone does not
 //! authorize a shortcut. Share junctions across queries on one snapshot.
-use crate::Snapshot;
 use crate::spatial::{Bounds, Index};
+use crate::{Level, Snapshot};
 use glam::DVec2;
 use std::{cmp::Reverse, collections::BinaryHeap};
 
@@ -9,6 +9,7 @@ const EPS: f64 = 1e-8;
 
 #[derive(Debug)]
 struct Segment {
+    level: Level,
     a: DVec2,
     b: DVec2,
     // Node IDs, including both endpoints. Coincident nodes on the same
@@ -30,6 +31,9 @@ impl Segment {
     }
 
     fn intersect(&mut self, other: &mut Self, nodes: &mut Vec<DVec2>) {
+        if self.level != other.level {
+            return;
+        }
         // Endpoint contacts also cover T junctions, reversed and overlapping
         // collinear roads, and neighbouring samples on the same bend.
         for i in 0..2 {
@@ -83,8 +87,13 @@ impl Snapshot<'_> {
             .get_or_init(|| Network::build(self))
             .as_ref()
             .map_err(Clone::clone)?;
+        let endpoint = |path: &[DVec2]| {
+            let p = *path.last().unwrap();
+            let (_, part) = self.world.surface_at(p, None)?;
+            Ok::<_, String>((p, Level::from_part(part)))
+        };
         let road = graph
-            .shortest(*start.last().unwrap(), *end.last().unwrap())
+            .shortest(endpoint(start)?, endpoint(end)?)
             .ok_or_else(|| format!("no road connection from {from} to {to}"))?;
         let mut route = start.to_vec();
         route.extend(road);
@@ -112,6 +121,11 @@ impl Network {
             .roads()
             .map(Vec::as_slice)
             .chain(map.stair_link.as_ref().map(|p| p.as_slice()))
+            .chain(
+                map.crossing
+                    .iter()
+                    .flat_map(|c| [c.ground.as_slice(), c.ridge.as_slice()]),
+            )
             .flat_map(|road| road.windows(2))
             .filter(|p| p[0] != p[1])
             .collect();
@@ -122,6 +136,11 @@ impl Network {
         let mut overlaps = 0;
         for (i, p) in pairs.into_iter().enumerate() {
             let mut segment = Segment {
+                // Approaches and link ends are outside the overlap.
+                level: match map.world.ridge {
+                    Some(r) => r.resolve(p[0], None)?,
+                    None => Level::Ground,
+                },
                 a: p[0],
                 b: p[1],
                 cuts: vec![nodes.len(), nodes.len() + 1],
@@ -170,12 +189,12 @@ impl Network {
 
     // A projection attaches to the adjacent cuts on each segment it
     // touches, including collinear overlaps and T junctions.
-    fn attach(&self, p: DVec2) -> Vec<(usize, usize)> {
+    fn attach(&self, p: DVec2, level: Level) -> Vec<(usize, usize)> {
         self.index
             .candidates(Bounds::segment(p, p).padded())
             .filter_map(|id| {
                 let s = &self.segments[id];
-                if !s.contains(p) {
+                if s.level != level || !s.contains(p) {
                     return None;
                 }
                 let d = p.distance_squared(s.a);
@@ -187,9 +206,13 @@ impl Network {
             .collect()
     }
 
-    fn shortest(&self, start: DVec2, end: DVec2) -> Option<Vec<DVec2>> {
-        let origins = self.attach(start);
-        let ends = self.attach(end);
+    fn shortest(
+        &self,
+        (start, from): (DVec2, Level),
+        (end, to): (DVec2, Level),
+    ) -> Option<Vec<DVec2>> {
+        let origins = self.attach(start, from);
+        let ends = self.attach(end, to);
         if origins.iter().any(|a| ends.contains(a)) {
             return Some(vec![start, end]);
         }
