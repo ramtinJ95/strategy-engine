@@ -154,7 +154,7 @@ impl Profiler {
             format!(
                 "Dynamic {} B  ·  mesh {:.2} MiB",
                 d.dynamic_upload_bytes,
-                mib(d.scene_vertex_bytes)
+                mib(d.scene_vertex_bytes + d.scene_index_bytes)
             ),
             Color32::WHITE,
         );
@@ -203,10 +203,12 @@ mod tests {
             },
             dynamic_upload_bytes: 144,
             scene_vertex_bytes: 12000,
+            scene_index_bytes: 3000,
             estimated_renderer_bytes: 26000000,
         }
         .cached();
         assert_eq!(cached.last_static.shadow, 184);
+        assert_eq!(cached.scene_index_bytes, 3000);
         assert_eq!(
             (
                 cached.draw_calls,

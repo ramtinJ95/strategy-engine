@@ -55,14 +55,14 @@ pub struct DrawStats {
     pub last_static: StaticTriangles,
     pub dynamic_upload_bytes: u64,
     pub scene_vertex_bytes: u64,
+    pub scene_index_bytes: u64,
     pub estimated_renderer_bytes: u64,
 }
 
 impl DrawStats {
-    fn record(&mut self, pass: &mut gpu::RenderPass<'_>, vertices: Range<u32>, count: u32) {
+    fn record(&mut self, elements: usize, count: u32) {
         self.draw_calls += 1;
-        self.triangles += (vertices.len() / 3) as u64 * u64::from(count);
-        pass.draw(vertices, 0..count);
+        self.triangles += (elements / 3) as u64 * u64::from(count);
     }
 
     #[cfg(feature = "viewer")]
@@ -70,6 +70,7 @@ impl DrawStats {
         Self {
             last_static: self.last_static,
             scene_vertex_bytes: self.scene_vertex_bytes,
+            scene_index_bytes: self.scene_index_bytes,
             estimated_renderer_bytes: self.estimated_renderer_bytes,
             ..Self::default()
         }
@@ -137,6 +138,7 @@ pub(crate) struct Renderer {
 
 pub(crate) struct Geometry {
     vertices: gpu::Buffer,
+    indices: gpu::Buffer,
     count: u32,
     chunks: Vec<visibility::Chunk>,
     roofs: BTreeMap<String, Range<u32>>,
@@ -357,8 +359,11 @@ impl Renderer {
     pub fn upload(&self, scene: &Snapshot<'_>) -> Result<Geometry, String> {
         let mesh = Mesh::from_snapshot(scene);
         let bytes = bytemuck::cast_slice(&mesh.vertices);
-        if bytes.len() as u64 > self.device.limits().max_buffer_size {
-            return Err("scene exceeds the device vertex buffer limit".into());
+        let index_bytes = bytemuck::cast_slice(&mesh.indices);
+        if bytes.len().max(index_bytes.len()) as u64 > self.device.limits().max_buffer_size
+            || mesh.indices.len() > u32::MAX as usize
+        {
+            return Err("scene exceeds the device vertex or index buffer limit".into());
         }
         let vertices = self
             .device
@@ -367,9 +372,17 @@ impl Renderer {
                 contents: bytes,
                 usage: gpu::BufferUsages::VERTEX,
             });
+        let indices = self
+            .device
+            .create_buffer_init(&gpu::util::BufferInitDescriptor {
+                label: Some("settlement indices"),
+                contents: index_bytes,
+                usage: gpu::BufferUsages::INDEX,
+            });
         Ok(Geometry {
             vertices,
-            count: mesh.vertices.len() as u32,
+            indices,
+            count: mesh.indices.len() as u32,
             chunks: mesh.chunks,
             roofs: mesh
                 .sections
@@ -438,8 +451,10 @@ impl Renderer {
         let mut stats = DrawStats {
             dynamic_upload_bytes: self.uniform.size(),
             scene_vertex_bytes: geometry.vertices.size(),
+            scene_index_bytes: geometry.indices.size(),
             estimated_renderer_bytes: attachments
                 + geometry.vertices.size()
+                + geometry.indices.size()
                 + self.uniform.size()
                 + self.template.size()
                 + self.instances.size(),
@@ -507,9 +522,11 @@ impl Renderer {
             });
             batches.scene.bind(&mut pass);
             pass.set_vertex_buffer(0, geometry.vertices.slice(..));
+            pass.set_index_buffer(geometry.indices.slice(..), gpu::IndexFormat::Uint32);
             visibility::ranges(&geometry.chunks, geometry.count, matrix, skip, |range| {
                 *total += range.len() as u32 / 3;
-                stats.record(&mut pass, range, 1);
+                stats.record(range.len(), 1);
+                pass.draw_indexed(range, 0, 0..1);
             });
             if !poses.walkers.is_empty() {
                 batches.walkers.bind(&mut pass);
@@ -521,7 +538,8 @@ impl Renderer {
                     if count > 0 {
                         let offset = (first * size_of::<Walker>()) as u64;
                         pass.set_vertex_buffer(1, self.instances.slice(offset..));
-                        stats.record(&mut pass, 0..vertices as u32, count as u32);
+                        stats.record(vertices, count as u32);
+                        pass.draw(0..vertices as u32, 0..count as u32);
                     }
                 }
             }

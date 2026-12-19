@@ -1,4 +1,4 @@
-//! Cull immutable vertex spans without changing their order or uploading
+//! Cull immutable index spans without changing their order or uploading
 //! per-frame indices. Ground and ribbons live in gaps between spans.
 use glam::{DVec3, Mat4, Vec3};
 use std::ops::Range;
