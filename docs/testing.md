@@ -1305,9 +1305,10 @@ The same `hydrology` object is optional on a Highlands recipe or beside
 `relief` in a map. The spillway uses a stable positive 32-bit integer ID,
 a position on the 4 m grid and 50–8,000 litres/s. Runoff is 0–100 mm/day.
 Leave at least 12 m from the pass and the outer edge, and room for three
-drainage links before the lake. A blocked or uphill profile rejects the
-edit. A river that would flood an existing parcel names the conflicting
-site and leaves the old map and trial intact. Only generating a new map
+drainage links before the lake. The first reach must open downhill. A
+blocked or uphill profile rejects the edit. A river that would flood an
+existing parcel names the conflicting site and leaves the old map and
+trial intact. Only generating a new map
 scatters new scenery. Wet terrain changes use authored commands, not a
 viewer slider or background simulation.
 
@@ -1318,6 +1319,14 @@ a steady flow to an inland basin, not a filling lake or an erosion model.
 `current` in m/s `[east,south]`, discharge in litres/s and wetness from 0 to
 1. Dry ground has a null water surface, zero depth, current and discharge,
 but a damp bank can still have positive wetness.
+
+At each lattice point the nearest reach sets the stage by distance
+downstream, not by the local slope across the stream. Only water connected
+to the spring through shared grid edges remains. Check all eight neighbours
+of each wet vertex: no dry bed may be lower than its water level by more
+than 0.00001 m (rounding tolerance). Run
+`cargo test --locked --lib wet_footprint_is_connected` to check the whole
+channel, including the spring, lake and carve boundary.
 
 `surface`, terrain picks and `sweep` test the bed, not the water. A
 `travel` or `forecast` leg from `[96,-84]` to `[96,-70]` fails even though
@@ -1738,8 +1747,8 @@ same approach. No command changes the camera of a subsequent request.
 
 All camera fields are optional. The defaults are shown in `--schema`.
 
-- `target` is the [x,z] at image centre. Set `target_y` (0–16 m,
-  default 0) to aim above the base plane, for example on a terrace.
+- `target` is the [x,z] at image centre. Set `target_y` (−16 to 16 m,
+  default 0) to aim above or below the base plane, for example at a riverbed.
   `yaw` orbits that point in degrees. At 0° north is up;
   at 90° the camera looks from the east.
 - `span` is the image width in metres (4–512). Increase it to zoom out.

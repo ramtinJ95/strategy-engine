@@ -3,7 +3,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 impl crate::World {
-    pub(super) fn height_bounds(&self) -> [f32; 2] {
+    pub(crate) fn height_bounds(&self) -> [f32; 2] {
         let floor = self.relief.as_ref().map_or(0., |f| f.grid.floor());
         [floor, self.ceiling()]
     }
@@ -146,12 +146,12 @@ impl Camera {
     /// casters if their shadow can still reach a visible point. The sun
     /// travels less than 1 m horizontally per metre of height; include
     /// the vertical displacement as well as a body/pack radius.
-    pub(crate) fn traffic_view(self) -> impl Fn(glam::DVec3) -> bool {
-        let view = self.view([0., 0.]);
+    pub(crate) fn traffic_view(self, floor: f32) -> impl Fn(glam::DVec3) -> bool {
+        let view = self.view([floor, 0.]);
         let scale = Vec2::new(2. / self.span, 1. / self.half_height());
         move |p| {
             let clip = view.transform_point3(p.as_vec3());
-            let radius = 2. + 1.4 * (p.y as f32 + 1.);
+            let radius = 2. + 1.4 * (p.y as f32 - floor + 1.);
             clip.truncate()
                 .abs()
                 .cmple(Vec2::ONE + scale * radius)
@@ -276,6 +276,22 @@ mod tests {
     }
 
     #[test]
+    fn traffic_visibility_follows_the_floor_below_zero() {
+        let camera = Camera {
+            span: 4.,
+            yaw: 0.,
+            target_y: -8.,
+            size: [128, 128],
+            ..Camera::default()
+        }
+        .resolve()
+        .unwrap();
+        let visible = camera.traffic_view(-9.);
+        assert!(visible(glam::DVec3::new(1.9, -8., 0.)));
+        assert!(!visible(glam::DVec3::new(10., -8., 0.)));
+    }
+
+    #[test]
     fn both_passes_cover_the_visible_height_slab() {
         let top = 29.;
         for (span, tilt, size) in [
@@ -284,7 +300,7 @@ mod tests {
             (512., 30., [64, 2048]),
         ] {
             for yaw in (0..360).step_by(15) {
-                for target_y in [0., 16.] {
+                for (floor, target_y) in [(0., 0.), (0., 16.), (-16., -16.), (-16., 16.)] {
                     let camera = Camera {
                         target_y,
                         span,
@@ -295,12 +311,12 @@ mod tests {
                     }
                     .resolve()
                     .unwrap();
-                    let [view, light] = camera.matrices([0., top]);
+                    let [view, light] = camera.matrices([floor, top]);
                     for x in [-1., 1.] {
                         for y in [-1., 1.] {
                             let p = view.inverse().transform_point3(Vec3::new(x, y, 0.5));
                             let eye = camera.direction();
-                            for h in [0., top] {
+                            for h in [floor, top] {
                                 let receiver = p + eye * ((h - p.y) / eye.y);
                                 assert!((0.0..1.).contains(&view.transform_point3(receiver).z));
                                 for q in [receiver, receiver + SUN * (top - h)] {

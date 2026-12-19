@@ -644,8 +644,7 @@ impl Traffic {
             })
     }
 
-    pub(crate) fn poses(&self, output: &mut Poses, camera: crate::Camera) {
-        let visible = camera.traffic_view();
+    pub(crate) fn poses(&self, output: &mut Poses, visible: impl Fn(DVec3) -> bool) {
         for a in &self.agents {
             let Some(p) = a.position.filter(|p| visible(*p)) else {
                 continue;

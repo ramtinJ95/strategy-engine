@@ -377,11 +377,11 @@ impl Trial {
         }
     }
 
-    fn poses(trial: Option<&Self>, output: &mut render::Poses, camera: Camera) {
+    fn poses(trial: Option<&Self>, output: &mut render::Poses, camera: Camera, floor: f32) {
         output.clear();
         match trial {
             Some(Self::Solo(m)) => output.push(m.pose(), false),
-            Some(Self::Traffic(t)) => t.poses(output, camera),
+            Some(Self::Traffic(t)) => t.poses(output, camera.traffic_view(floor)),
             None => {}
         }
     }
@@ -986,7 +986,12 @@ impl Session {
                     None => self.renderer.insert(render::Renderer::new()?),
                 };
                 let mut poses = render::Poses::default();
-                Trial::poses(self.trial.as_ref(), &mut poses, camera);
+                Trial::poses(
+                    self.trial.as_ref(),
+                    &mut poses,
+                    camera,
+                    world.height_bounds()[0],
+                );
                 return renderer
                     .capture(world, camera, cutaway, &poses)
                     .map(Reply::Capture);

@@ -14,7 +14,7 @@ mod village;
 
 use crate::{
     Camera,
-    render::{Geometry, Poses, Renderer, Target},
+    render::{Geometry, Poses, Renderer, Scene, Target},
 };
 use editor::Editor;
 use eframe::egui::{self, Color32, Key, PointerButton, Pos2, Rect, RichText, Stroke, Ui};
@@ -862,17 +862,17 @@ impl Workbench {
             self.editor.dirty = false;
         }
         let cutaway = self.editor.cutaway.as_deref();
-        crate::Trial::poses(self.editor.session.trial.as_ref(), &mut self.poses, camera);
+        let geometry = self.geometry.as_ref().unwrap();
+        crate::Trial::poses(
+            self.editor.session.trial.as_ref(),
+            &mut self.poses,
+            camera,
+            geometry.height_bounds()[0],
+        );
         if self.rendered.as_ref().is_none_or(|(last, roof)| {
             *last != camera || roof.as_deref() != cutaway || self.poses != self.last_poses
         }) {
-            let stats = renderer.draw(
-                self.geometry.as_ref().unwrap(),
-                camera,
-                target,
-                cutaway,
-                &self.poses,
-            );
+            let stats = renderer.draw(geometry, camera, target, cutaway, &self.poses);
             std::mem::swap(&mut self.poses, &mut self.last_poses);
             self.rendered = Some((camera, self.editor.cutaway.clone()));
             Ok(stats)
