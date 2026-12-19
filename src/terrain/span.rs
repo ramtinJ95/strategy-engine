@@ -1,6 +1,6 @@
 //! Authored walkable spans. The plan's map key is the persistent surface
 //! identity, independent of its shape, height or order in the map.
-use super::{Flight, HALF_WIDTH, Part, RISE, Slab, Terrace};
+use super::{Flight, HALF_WIDTH, RISE, Role, Slab, Terrace};
 use crate::{World, spatial::Bounds};
 use glam::{DVec2, DVec3};
 use schemars::JsonSchema;
@@ -78,15 +78,25 @@ impl Span {
     pub(crate) fn slabs(self) -> [Slab; 3] {
         let b = self.bounds();
         let gap = self.opening();
-        let slab = |left, right, bottom| Slab {
+        let slab = |left, right, bottom, role| Slab {
             min: DVec3::new(left, bottom, b.min.y),
             max: DVec3::new(right, self.height, b.max.y),
-            part: Part::Span,
+            role,
         };
         [
-            slab(b.min.x, gap.min.x, 0.),
-            slab(gap.max.x, b.max.x, 0.),
-            slab(gap.min.x, gap.max.x, self.clear_height),
+            slab(b.min.x, gap.min.x, 0., Role::Shoulder),
+            slab(gap.max.x, b.max.x, 0., Role::Shoulder),
+            slab(gap.min.x, gap.max.x, self.clear_height, Role::Cap),
+        ]
+    }
+
+    // The flight fits between the shoulders' outer edges and extends south.
+    pub(crate) fn envelope(self) -> [DVec3; 2] {
+        let b = self.bounds();
+        let south = self.flight().map_or(b.max.y, Flight::toe);
+        [
+            DVec3::new(b.min.x, 0., b.min.y),
+            DVec3::new(b.max.x, self.height, south),
         ]
     }
 

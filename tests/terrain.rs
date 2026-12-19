@@ -136,6 +136,10 @@ fn distinct_spans_share_neither_identity_nor_cutaway_even_at_equal_height() {
         assert_eq!(support["level"], id);
         near(&support["elevation"], y);
     }
+    for (x, id) in [(-11, "chalk"), (11, "basalt")] {
+        let rain = send(&mut s, json!({"op":"shelter","at":[x,1,0]}));
+        assert_eq!(rain["cover"]["level"], id);
+    }
     map["plan"]["spans"]["chalk"]["height"] = json!(6);
     send(&mut s, map);
     reject(
@@ -405,6 +409,12 @@ fn ridge_support_walk_pick_sweep_and_rain_agree_through_a_cutaway() {
     }
     let cover = send(&mut s, json!({"op":"shelter","at":[0,1,0]}));
     assert_eq!(cover["cover"]["part"], "span");
+    assert_eq!(cover["cover"]["level"], "ridge");
+    let door = send(
+        &mut s,
+        json!({"op":"doorway","id":"west","width":0.6,"height":1.8}),
+    );
+    assert_eq!(door["vertical"]["level"], "ridge");
     near(&cover["cover"]["position"][1], 3.25);
     assert!(send(&mut s, json!({"op":"shelter","at":[0,6,0]}))["cover"].is_null());
     let hit = send(
@@ -412,14 +422,20 @@ fn ridge_support_walk_pick_sweep_and_rain_agree_through_a_cutaway() {
         json!({"op":"sweep","from":[0,1,0],"to":[0,6,0],"size":[0.4,0.5,0.4]}),
     );
     assert_eq!(hit["hit"]["part"], "span");
+    assert_eq!(hit["hit"]["level"], "ridge");
     near(&hit["hit"]["position"][1], 3.);
     for (x, status) in [(0, "arrived"), (4, "blocked")] {
         let mut walk = trip(json!({"points":[[x,-8],[x,8]]}), 0.6);
         walk["speed"] = json!(120);
+        let mut forecast = walk.clone();
+        forecast["op"] = json!("forecast");
+        let expected = send(&mut s, forecast);
         send(&mut s, walk);
         let end = send(&mut s, json!({"op":"step","ticks":8}));
         assert_eq!(end["status"], status);
         if x == 4 {
+            assert_eq!(end["hit"]["level"], "ridge");
+            assert_eq!(expected["hit"]["level"], "ridge");
             assert_eq!(end["hit"]["part"], "span");
             near(&end["position"][2], -6.3);
         }

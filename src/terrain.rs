@@ -22,10 +22,18 @@ pub struct Terrace {
     pub steps: u32,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Role {
+    Shelf,
+    Tread,
+    Shoulder,
+    Cap,
+}
+
 pub(crate) struct Slab {
     pub min: DVec3,
     pub max: DVec3,
-    pub part: Part,
+    role: Role,
 }
 
 impl Terrace {
@@ -61,7 +69,7 @@ impl Terrace {
         let shelf = Slab {
             min: DVec3::new(-30000., 0., -30000.),
             max: DVec3::new(30000., self.rise(), self.edge_z),
-            part: Part::Terrace,
+            role: Role::Shelf,
         };
         std::iter::once(shelf).chain(self.flight().treads())
     }
@@ -94,7 +102,7 @@ impl Flight {
                     self.rise * f64::from(self.steps - i),
                     z + RUN,
                 ),
-                part: Part::Stairs,
+                role: Role::Tread,
             }
         })
     }
@@ -127,6 +135,14 @@ impl Flight {
 }
 
 impl Slab {
+    fn part(&self) -> Part {
+        match self.role {
+            Role::Shelf => Part::Terrace,
+            Role::Tread => Part::Stairs,
+            Role::Shoulder | Role::Cap => Part::Span,
+        }
+    }
+
     fn contains(&self, p: DVec2) -> bool {
         (self.min.x..=self.max.x).contains(&p.x) && (self.min.z..=self.max.z).contains(&p.y)
     }
@@ -139,15 +155,13 @@ pub struct Support<'a> {
 }
 
 impl World {
-    fn span_solids(&self, at: Option<DVec2>) -> impl Iterator<Item = (&str, Slab)> {
+    fn span_solids(
+        &self,
+        include: impl Fn(&str, &Span) -> bool,
+    ) -> impl Iterator<Item = (&str, Slab)> {
         self.spans
             .iter()
-            .filter(move |(_, span)| {
-                at.is_none_or(|p| {
-                    span.footprint()
-                        .any(|b| p.cmpge(b.min).all() && p.cmple(b.max).all())
-                })
-            })
+            .filter(move |(id, span)| include(id, span))
             .flat_map(|(id, span)| {
                 span.slabs()
                     .into_iter()
@@ -156,42 +170,49 @@ impl World {
             })
     }
 
-    fn upper_at(&self, p: DVec2) -> Option<Support<'_>> {
-        let (level, s) = self.span_solids(Some(p)).find(|(_, s)| s.contains(p))?;
+    fn upper_at(&self, p: DVec2, requested: Option<&str>) -> Option<Support<'_>> {
+        let (level, s) = self
+            .span_solids(|id, span| {
+                requested.is_none_or(|name| name == id)
+                    && span
+                        .footprint()
+                        .any(|b| p.cmpge(b.min).all() && p.cmple(b.max).all())
+            })
+            .find(|(_, s)| s.contains(p))?;
         Some(Support {
             level,
             elevation: s.max.y,
-            part: Some(s.part),
+            part: Some(s.part()),
         })
     }
 
     /// Resolve a walking surface, rejecting an unspecified ID at an overlap.
     pub fn surface_at(&self, p: DVec2, requested: Option<&str>) -> Result<Support<'_>, String> {
-        if let Some(upper) = self.upper_at(p) {
+        if let Some(id) = requested
+            && id != GROUND
+        {
+            return self
+                .upper_at(p, Some(id))
+                .ok_or_else(|| format!("point outside span {id} or unknown level"));
+        }
+        if let Some(upper) = self.upper_at(p, None) {
             let gap = self.spans[upper.level].opening();
             let open = gap.min.x < p.x && p.x < gap.max.x;
-            match requested {
-                None if open => {
+            if requested.is_none() {
+                if open {
                     return Err(format!(
                         "ambiguous surface: specify level ground or {}",
                         upper.level
                     ));
                 }
-                None => return Ok(upper),
-                Some(id) if id == upper.level => return Ok(upper),
-                Some(GROUND) if !open => {
-                    return Err(format!(
-                        "ground is inside solid rock or stairs of {}",
-                        upper.level
-                    ));
-                }
-                _ => {}
+                return Ok(upper);
             }
-        }
-        if let Some(id) = requested
-            && id != GROUND
-        {
-            return Err(format!("point outside span {id} or unknown level"));
+            if !open {
+                return Err(format!(
+                    "ground is inside solid rock or stairs of {}",
+                    upper.level
+                ));
+            }
         }
         let (elevation, part) = self.base_surface(p);
         Ok(Support {
@@ -203,7 +224,7 @@ impl World {
 
     /// Topmost support (e.g. for seating plots). Use surface_at for walking.
     pub fn surface(&self, p: DVec2) -> (f64, Option<Part>) {
-        self.upper_at(p)
+        self.upper_at(p, None)
             .map_or_else(|| self.base_surface(p), |s| (s.elevation, s.part))
     }
 
@@ -215,16 +236,15 @@ impl World {
         if let Some(t) = self.terrace {
             for s in t.slabs() {
                 if s.contains(p) {
-                    return (s.max.y, Some(s.part));
+                    return (s.max.y, Some(s.part()));
                 }
             }
         }
         (0., None)
     }
 
-    pub(crate) fn land_hit(&self, cast: crate::geometry::Cast) -> Option<(f64, Part)> {
+    pub(crate) fn land_hit(&self, cast: crate::geometry::Cast) -> Option<(f64, Part, &str)> {
         self.visible_land_hit(cast, None)
-            .map(|(t, part, _)| (t, part))
     }
 
     // Carry the owner through the cast; a part kind cannot identify a span.
@@ -244,11 +264,11 @@ impl World {
             .flat_map(Terrace::slabs)
             .map(|s| (GROUND, s))
             .chain(
-                self.span_solids(None)
-                    .filter(|(id, s)| cutaway != Some(*id) || s.min.y == 0.),
+                self.span_solids(|_, span| cast.reaches(span.envelope()))
+                    .filter(|(id, s)| cutaway != Some(*id) || s.role != Role::Cap),
             );
         slabs
-            .filter_map(|(id, s)| cast.entry([s.min, s.max]).map(|t| (t, s.part, id)))
+            .filter_map(|(id, s)| cast.entry([s.min, s.max]).map(|t| (t, s.part(), id)))
             .chain(base)
             .min_by(|a, b| a.0.total_cmp(&b.0))
     }

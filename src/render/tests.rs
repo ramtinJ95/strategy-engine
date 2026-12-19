@@ -452,6 +452,49 @@ fn partial_door_pixels_never_use_world_mapping() {
 }
 
 #[test]
+#[ignore = "span chunk culling; requires a wgpu adapter"]
+fn distant_spans_cull_without_losing_visible_landings_or_cutaway_shadows() {
+    let mut world = crate::World::default();
+    for i in 0..16 {
+        let x = f64::from(i) * 48.;
+        world.spans.insert(
+            format!("s{i:02}"),
+            crate::Span {
+                center: [x, 0.],
+                size: [16., 8.],
+                height: 8.,
+                clear_height: 3.25,
+                opening_width: 3.,
+                stair_x: Some(x - 5.),
+            },
+        );
+    }
+    let mut renderer = Renderer::new().unwrap();
+    let mut geometry = renderer.upload(&world, None).unwrap();
+    let size = [320, 240];
+    let target = renderer.target(size);
+    for (at, cutaway) in [([0., 0.], Some("s00")), ([-5., 27.5], None)] {
+        let camera = Camera {
+            size,
+            target: at,
+            span: 22.,
+            ..Camera::default()
+        }
+        .resolve()
+        .unwrap();
+        let poses = Poses::default();
+        geometry.disable_culling = false;
+        let clipped = renderer.draw(&geometry, camera, &target, cutaway, &poses);
+        let pixels = renderer.readback(&target.output).unwrap();
+        geometry.disable_culling = true;
+        let all = renderer.draw(&geometry, camera, &target, cutaway, &poses);
+        assert!(pixels == renderer.readback(&target.output).unwrap());
+        assert!(clipped.last_static.camera * 8 < all.last_static.camera);
+        eprintln!("{at:?}: {:?} vs {:?}", clipped.last_static, all.last_static);
+    }
+}
+
+#[test]
 fn forest_mesh_cost_per_tree() {
     let mut s = crate::Session::default();
     s.execute(serde_json::from_str(include_str!("../../scenes/forest.jsonl")).unwrap())

@@ -216,7 +216,15 @@ impl<'a> Mesh<'a> {
             mesh.terrace(t);
         }
         for (id, span) in &world.spans {
+            let start = mesh.indices.len();
             mesh.span(id, *span);
+            // Include the painted landing ribbons and their round caps.
+            let [mut lo, mut hi] = span.envelope();
+            lo.z -= 1. + ROAD_RADIUS;
+            hi.z += 1. + ROAD_RADIUS;
+            hi.y += 0.02;
+            mesh.chunks
+                .push(Chunk::new(start, mesh.indices.len(), [lo, hi]));
         }
         mesh
     }
@@ -642,7 +650,7 @@ mod tests {
                     })
                     .min_by(f64::total_cmp);
                 // Triangle SAT expands by one nanometre; slab clipping is exact.
-                let physical = world.land_hit(cast).map(|(t, _)| t);
+                let physical = world.land_hit(cast).map(|(t, _, _)| t);
                 assert_eq!(physical.is_some(), drawn.is_some(), "{at:?}");
                 if let Some((a, b)) = physical.zip(drawn) {
                     assert!((a - b).abs() < 2e-9, "{at:?}: {a} vs {b}");
