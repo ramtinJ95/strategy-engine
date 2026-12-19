@@ -81,7 +81,7 @@ impl crate::Relief {
     // Ribbons and foundations are horizontal. Reserve both ungraded
     // bands even where a particular seed happens to leave a flat spot.
     fn bands(self, pad: f64) -> [Bounds; 2] {
-        let outer = f64::from(crate::terrain::HALF) + pad;
+        let outer = f64::from(self.half()) + pad;
         let inner = f64::from(self.half_pass) - pad;
         [(-outer, -inner), (inner, outer)].map(|(x0, x1)| Bounds {
             min: DVec2::new(x0, -outer),

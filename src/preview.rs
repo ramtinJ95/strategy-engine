@@ -22,8 +22,8 @@ impl Snapshot<'_> {
     pub fn svg(&self) -> String {
         let mut min = DVec2::splat(f64::INFINITY);
         let mut max = -min;
-        if self.world.relief.is_some() {
-            max = DVec2::splat(f64::from(crate::terrain::HALF));
+        if let Some(field) = &self.world.relief {
+            max = DVec2::splat(f64::from(field.plan.half()));
             min = -max;
         }
         for &p in self

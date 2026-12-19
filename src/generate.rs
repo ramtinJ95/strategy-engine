@@ -12,7 +12,7 @@ pub enum Landscape {
     Meadow,
     /// Sixteen wards on connected market streets.
     Town,
-    /// A pair of rocky ridges around a clear pass, with optional test plots.
+    /// Rocky ridges around a clear pass, with optional test plots.
     Highlands,
 }
 
@@ -31,6 +31,9 @@ pub struct Recipe {
     #[schemars(range(max = 4294967295_u32))]
     pub seed: u32,
     pub landscape: Landscape,
+    /// Highlands only. Square side in metres: 96 (default), 192 or 384.
+    #[serde(skip_serializing_if = "crate::Relief::is_default_side")]
+    pub side: u16,
     /// Extra houses (0..4) per ward, or test plots along the highland pass.
     #[schemars(range(max = 4))]
     pub homes: u8,
@@ -47,6 +50,7 @@ impl Default for Recipe {
         Self {
             seed: 1,
             landscape: Landscape::Hillside,
+            side: crate::Relief::default_side(),
             homes: 2,
             trees: 16,
             rocks: 6,
@@ -102,6 +106,9 @@ impl Site {
 
 impl Recipe {
     pub(crate) fn build(self) -> Result<World, String> {
+        if self.landscape != Landscape::Highlands && self.side != crate::Relief::default_side() {
+            return Err("only highlands support changing terrain side".into());
+        }
         let (trees, rocks) = self.landscape.scenery_limits();
         if self.homes > 4 || self.trees > trees || self.rocks > rocks {
             return Err(format!(
@@ -121,18 +128,20 @@ impl Recipe {
     fn highlands(self, session: &mut Session) -> Result<(), String> {
         session.world.set_relief(crate::Relief {
             seed: self.seed,
+            side: self.side,
             peak: 14.,
             half_pass: 10,
         })?;
+        let half = f64::from(self.side) / 2.;
         session.execute(Command::Road {
             id: "pass".into(),
             points: vec![
-                [1., -48.],
+                [1., -half],
                 [-1., -29.],
                 [0., -13.],
                 [0., 13.],
                 [1., 30.],
-                [-1., 48.],
+                [-1., half],
             ],
         })?;
         for i in 0..self.homes {
@@ -306,7 +315,10 @@ impl Recipe {
             .collect();
         let (extent_x, extent_z, rock_seed) = match self.landscape {
             Landscape::Town => (336, 266, 400),
-            Landscape::Highlands => (186, 186, 400),
+            Landscape::Highlands => {
+                let edge = u32::from(self.side) * 2 - 6;
+                (edge, edge, 400)
+            }
             _ => (75, 56, 200),
         };
         for (prefix, count, first) in [("tree", self.trees, 100), ("rock", self.rocks, rock_seed)] {
