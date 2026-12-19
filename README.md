@@ -64,8 +64,26 @@ The room is always there. The camera can skip the roof, gables and upper
 chimney without removing them from the sun's view. The hinged door, by
 contrast, moves in both views. [Reproduce the comparison without a window](docs/testing.md#compare-a-cutaway-with-a-physical-edit).
 
-This prototype has one storey, direct shadows and ambient fill. It does
-not yet simulate collision, rain shelter, structural support or bounced light.
+### Can rain get in before you can?
+
+In the workshop, leave **Doorway probe** at 0.60 m wide and 1.80 m tall.
+Try the **Hinge** slider at three angles:
+
+| Door | Straight entry | Vertical rain | Rain driven into the doorway |
+| --- | --- | --- | --- |
+| 0° | Blocked | Roof | Door |
+| 70° | Blocked | Roof | Exposed |
+| 90° | Clear | Roof | Exposed |
+
+The wireframe shows the body at first contact or at the end of the test.
+The blue dot marks the rain sample just inside. These markers show through
+walls. Press **L**: lifting the roof should never change the readings.
+Raise the probe height to 2.20 m and check the lintel with the door wide open.
+[Replay the physical checks without a window](docs/testing.md#test-passage-and-rain-cover).
+
+These are geometric queries, not moving actors or simulated weather.
+The prototype has one storey, direct shadows and ambient fill. It does
+not yet simulate collision response, wetness, structural support or bounced light.
 
 ## Run without a window
 
