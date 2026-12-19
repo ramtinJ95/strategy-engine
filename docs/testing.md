@@ -14,6 +14,8 @@ reply in order, so an agent can read the reply before choosing its next action.
 Use `--schema` for the command shapes. Coordinates are metres on the ground
 plane `[x,z]`, east and south positive. IDs use 1–64 ASCII letters, numbers,
 underscores or hyphens. Edits replace an object of the same kind and ID in full.
+On maps with `spans`, `level` identifies `ground` or a named surface.
+Replies omit `level` on maps without spans, including terrace-only maps.
 
 | Operation | Effect |
 | --- | --- |
@@ -1209,15 +1211,17 @@ error. Use `on` for waypoints on a named level. At unique points the
 engine can infer the level; a leg cannot change height by crossing an
 edge. A ground walk must fit through the mouths or it hits rock.
 On these maps `level` accompanies surface and terrain pick replies,
-walks, forecasts and positioned traffic agents. Body positions remain
+walks, forecasts and positioned traffic agents. A terrain hit also names
+the surface struck, including in shelter, doorway and blocked travel
+replies. This may differ from the walker's support. Body positions remain
 `[x,y,z]`; a pick reports the actual face hit, including cliff sides.
 
-The `spans` object maps **author-chosen IDs** to elevated walkable
-surfaces. `ridge` is the name of this one, not a kind of terrain. `ground`
+The `spans` object maps **author-chosen IDs** to authored ridge crossings.
+`ridge` is the name of this one, not a kind of terrain. `ground`
 is reserved for the existing base surface. Run `target/debug/strategy-engine
 < scenes/spans.jsonl` to query [two spans](../scenes/spans.jsonl): `chalk`
-returns 4 m, `basalt` 6 m, and `ground` under `basalt` 0 m. Maps without
-spans keep their old replies. Here is the ridge plan fragment:
+returns 4 m, `basalt` 6 m, and `ground` under `basalt` 0 m.
+Here is the ridge plan fragment:
 
 ```json
 {"spans":{"ridge":{"center":[0,0],"size":[36,12],"height":5,"clear_height":3.25,"opening_width":5,"stair_x":-7}}}
@@ -1227,17 +1231,21 @@ spans keep their old replies. Here is the ridge plan fragment:
   must be at least 2.5 m wide, with ≥4 m of solid shoulder on each side.
   Height is 3.5–8 m. Leave ≥0.25 m of cap above the opening and more
   clearance than a 3 m body plus its floor offset (about 0.22 m).
-- Use up to 16 spans on a resident map. Keep their footprints (including
-  stairs) over 2 m apart. Spans need flat ground: they can share a map with
-  a terrace **or** seeded relief, but the footprint and approaches cannot
-  overlap raised ground. The rest of the map retains its original elevations.
+- Use up to 16 spans on a resident map. Their bases must not touch or
+  overlap. Each includes the stairs and the round road caps extending
+  2 m beyond the mouths and stair toe. Leave more than 4 m between facing
+  mouths. A terrace **or** seeded relief can share the map, but the base
+  must stay outside the terrace, its stairs and the ungraded relief bands,
+  even on locally flat patches.
   Sites keep 2 m clear of the rim, opening and stairs; ordinary roads keep 1 m clear.
 - `inspect` shows `crossings.ridge.ground` and `.upper`. Paths can join
   their ends; crossing in projection does not make a junction. Optional
   `stair_x` fits a 2.5 m wide stair on the south edge of a solid shoulder.
   Only the full `.stairs` link between `[-7,5]` and `[-7,21]` changes
-  surfaces. The treads and risers belong to `ridge`, the flat approach
-  below them to `ground`. A walker at a waypoint takes the outgoing leg’s ID.
+  surfaces. The upper shelf owns the top edge; the lower tread owns
+  each internal boundary. The toe itself (`[-7,20]`) is `ground` at 0 m.
+  A walker changes to `ridge` when rising from the foot, not before.
+  The same landing convention applies to terrace stairs.
 
 Can the north house send a crate to the west house? Run with and without
 the stairs, keeping both approach roads:
@@ -1260,12 +1268,13 @@ The [terrain tests](../tests/terrain.rs) compare the
 carrier and a single walker at every tick. To watch the climb, run
 `"$bin" --drive scenes/ridge.jsonl < tests/traces/climb.jsonl`.
 The [trace](../tests/traces/climb.jsonl) clears the two-way trial,
-selects **north → To west** and captures the walker on the lower
-treads at tick 1,400.
+selects **north → To west**, zooms out to include the landing and
+captures the walker on the lower treads at tick 1,400.
 
 At tick 360, a fresh Metal `capture` at 916 × 740 with the default 44 m
-span used 245,104 static bytes (14,760 terrain, 14,456 ribbons, 215,888
-sites), 8 draws and 208 dynamic bytes. Lifting the cap reduced camera
+span used 245,088 static mesh bytes (14,760 terrain, 14,456 ribbons, 215,872
+sites), 8 draws and 208 dynamic bytes. The shoulders use the shared rock
+finish; the cap masonry and treads use stone. Lifting the cap reduced camera
 triangles from 9,772 to 9,726; the shadow pass kept all 9,772.
 Measure fresh draws rather than cached viewer frames:
 
@@ -1723,6 +1732,17 @@ Choose one route:
   (4,096 points maximum after splitting). A wide box can hit a steep slope.
 - `{"on":{"level":"ridge","points":[[-4,0],[0,0],[4,0]]}}` names
   the support for every waypoint at a [layered crossing](#cross-above-a-tunnel).
+- `via` names the support per waypoint. Omit `level` only at an unambiguous
+  point. In the [ridge scene](../scenes/ridge.jsonl) this route starts
+  inside the tunnel, visits both stair landings in order and arrives
+  directly above its start on tick 1,831:
+
+```json
+{"op":"travel","route":{"via":[{"at":[0,0],"level":"ground"},{"at":[0,7]},{"at":[-3.75,7]},{"at":[-3.75,21]},{"at":[-7,21]},{"at":[-7,5]},{"at":[-7,0]},{"at":[0,0],"level":"ridge"}]},"speed":2,"width":0.6,"height":1.8}
+```
+
+Every leg needs support for the full body width. A tread edge cannot
+extend a shelf. Only a complete stair link can change surfaces.
 
 Speed is 0.1–120 m/s. Width (0.1–2 m) sets both horizontal dimensions;
 height is 0.5–3 m. The box stays at the same raised height as the doorway

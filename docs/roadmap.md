@@ -147,12 +147,26 @@ beside relief or a terrace. In the [ridge trial](testing.md#cross-above-a-tunnel
 two walkers cross at the same horizontal point on tick 360, 5 m apart
 vertically. Neither switches levels or waits. A delivery from the ground
 to the upper road arrives via stairs; removing them disconnects the route.
-These are [tested authored crossings](../tests/terrain.rs), not generated
+These are [tested authored ridge crossings](../tests/terrain.rs), not generated
 caves or streamed navigation.
 
-**Next check:** carry the named surfaces and their stair link across a
-region boundary. Evict and reload the crossing without losing a connection
-or adding a junction. Bridge closure, flow and wetness still need a river crossing.
+**Next check:** carry a road over water between sloping banks. Then generate a
+cave beneath a walkable ridge and repeat the two-walker trial on real overlapping
+terrain. Take a crossing across a region boundary. Evict and reload it without
+losing a connection or adding a junction.
+
+**Before bridges:** reuse surface IDs, level-tagged `Network` segments,
+`Levels` in motion and forecasts, and traffic's physical reservations.
+Do not fork navigation. The following still assume a ridge:
+
+- `Span` needs flat ground at y = 0. Its `links()` derives a north–south
+  ground passage and an east–west upper road, with an optional south flight.
+  Bridges need other orientations, supports on sloping banks, approaches at
+  deck grade and roads authored on a named surface.
+- `routes::connect`, `routes::generate` and `check_plot` use 2D walls and
+  setbacks around the ridge. Paths and plots need surface-specific clearance.
+- `inspect` exposes the fixed pair and stairs as `crossings.<id>`. It must
+  describe the actual links on each surface.
 
 **Build:** use Phase 1 boundaries and Phase 2 footprints. Generate drainage,
 riverbeds, cliffs and overlapping walkable surfaces first. Fit foundations,
