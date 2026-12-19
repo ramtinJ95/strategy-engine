@@ -13,6 +13,7 @@ pub(super) struct Playback {
     pub step_time: Duration,
     pub comparison: Option<Comparison>,
     pub lane: usize,
+    request: usize,
 }
 
 impl Playback {
@@ -76,7 +77,9 @@ impl Playback {
         }
         ui.add_space(6.);
         ui.separator();
-        if let Some((id, origin)) = building {
+        if let Some((id, origin)) = building
+            && !editor.session.traffic().is_some_and(|t| t.supply.is_some())
+        {
             let mut route = None;
             ui.horizontal_wrapped(|ui| {
                 ui.label("Walk");
@@ -219,14 +222,24 @@ impl Playback {
                 let c = t.census();
                 let label = match t.status {
                     TrafficStatus::Complete => "Complete",
+                    TrafficStatus::Shortage => "Out of stock",
                     TrafficStatus::Stalled => "Stalled",
                     TrafficStatus::Running if self.playing() => "Running",
                     TrafficStatus::Running => "Paused",
                 };
-                ui.colored_label(
-                    GOLD,
-                    format!("{label} · {} / {} arrived", t.arrived, t.agents.len()),
-                );
+                if let Some(s) = &c.supply {
+                    ui.colored_label(GOLD, format!("{label} · {} / {} idle", s.idle, c.total));
+                    ui.label(format!("{} reserved · {} carried", s.reserved, s.carried));
+                    ui.label(format!(
+                        "{} delivered · {} unclaimed",
+                        s.delivered, s.unclaimed
+                    ));
+                } else {
+                    ui.colored_label(
+                        GOLD,
+                        format!("{label} · {} / {} arrived", t.arrived, t.agents.len()),
+                    );
+                }
                 ui.label(format!("{} on road · {} queued", c.on_road, c.queued));
                 if c.held_lanes > 0 {
                     ui.colored_label(GOLD, format!("Convoys on hold: {}", c.held_lanes));
@@ -263,7 +276,7 @@ impl Playback {
                 } else if c.returning > 0 {
                     ui.label(format!("{} on return duty", c.returning));
                 }
-                if let Some(total) = c.cargo {
+                if let Some(total) = c.cargo.filter(|_| c.supply.is_none()) {
                     let count = t.shipments().count();
                     let title = if count == 1
                         && let Some((flow, _)) = t.shipments().next()
@@ -321,8 +334,88 @@ impl Playback {
                 }
             });
         });
+        self.supply_controls(ui, editor, enabled);
         self.convoy_controls(ui, editor, enabled);
         if self.started.is_some() {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn supply_controls(&mut self, ui: &mut Ui, editor: &mut Editor, enabled: bool) {
+        let Some(t) = editor.session.traffic() else {
+            return;
+        };
+        let Some(board) = &t.supply else {
+            return;
+        };
+        self.request = self.request.min(board.requests.len() - 1);
+        let mut command = None;
+        ui.add_enabled_ui(enabled, |ui| {
+            ui.colored_label(GOLD, "Delivery requests");
+            let label = |i: usize| {
+                let r = &board.requests[i];
+                format!(
+                    "{} · {} to {} · {}/{}",
+                    i + 1,
+                    r.demand.good,
+                    r.demand.to,
+                    r.delivered,
+                    r.demand.units
+                )
+            };
+            let selected = self.request;
+            let choices = |ui: &mut Ui| {
+                for id in 0..board.requests.len() {
+                    ui.selectable_value(&mut self.request, id, label(id));
+                }
+            };
+            if board.requests.len() > 3 {
+                egui::ComboBox::from_id_salt("request")
+                    .selected_text(label(selected))
+                    .show_ui(ui, choices);
+            } else {
+                ui.vertical(choices);
+            }
+            let (source, target) = board.bins(self.request);
+            ui.label(format!(
+                "{} stock · {} {} · {} {}",
+                source.good, source.site, source.units, target.site, target.units
+            ));
+            ui.horizontal(|ui| {
+                if ui
+                    .button("Restock +1")
+                    .on_hover_text("Add one unit at the source")
+                    .clicked()
+                {
+                    command = Some(Command::Restock {
+                        stock: crate::traffic::Stock {
+                            units: 1,
+                            ..source.clone()
+                        },
+                    });
+                }
+                if ui
+                    .button("Order +1")
+                    .on_hover_text("Request one more unit")
+                    .clicked()
+                {
+                    command = Some(Command::Reorder {
+                        request: self.request,
+                        units: 1,
+                    });
+                }
+            });
+            if !t.moving()
+                && t.status != TrafficStatus::Stalled
+                && ui.button("Copy supply plan").clicked()
+            {
+                let plan = t.supply_plan().expect("crews are home");
+                ui.ctx()
+                    .copy_text(serde_json::to_string(&plan).expect("serializable supply plan"));
+            }
+        });
+        if let Some(cmd) = command {
+            editor.error = editor.session.execute(cmd).err();
             ui.ctx().request_repaint();
         }
     }
@@ -350,6 +443,17 @@ impl Playback {
                     });
             }
             let route = t.convoy(self.lane).expect("bounded lane");
+            if let Some(board) = &t.supply
+                && let Some(id) = route.request
+            {
+                let job = &board.requests[id].demand;
+                let label = if route.returning {
+                    format!("Returning to {}", job.from)
+                } else {
+                    format!("Hauling {} to {}", job.good, job.to)
+                };
+                ui.colored_label(GOLD, label);
+            }
             if route.arrived {
                 return;
             }

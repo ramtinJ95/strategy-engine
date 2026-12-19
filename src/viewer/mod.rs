@@ -199,7 +199,9 @@ fn sidebar(
     );
     ui.colored_label(
         MUTED,
-        if editor.session.world.terrace.is_some() {
+        if editor.session.traffic().is_some_and(|t| t.supply.is_some()) {
+            "Map edits clear supplies"
+        } else if editor.session.world.terrace.is_some() {
             "Drag stairs along the wall"
         } else if editor.session.world.auto_roads {
             "Automatic roads"

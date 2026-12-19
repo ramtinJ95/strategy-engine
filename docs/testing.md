@@ -35,6 +35,10 @@ underscores or hyphens. Edits replace an object of the same kind and ID in full.
 | `doorway` | Check straight entry and two rain directions at a building's entrance. |
 | `travel` | Start or replace the session's trial with one walker, at tick zero. |
 | `traffic` | Replace the trial with up to 16,384 walkers sharing the route network and clock. |
+| `supply` | Start a traffic trial with a `plan` of home crews, site stock and delivery requests. |
+| `reorder` | Increase a zero-based `request` by positive `units`. Does not add stock. |
+| `restock` | Add `stock` with `site`, `good` and positive `units`. Does not add demand. |
+| `supply_plan` | Export stock, crew sizes and remaining requests once everyone is home. |
 | `convoy` | Hold, divert or release one zero-based traffic `lane`. Returns the full traffic state. |
 | `census` | Read population, road occupancy, queues, arrivals and CPU worker usage without the agent list. |
 | `step_census` | Advance traffic by 0–3,600 ticks and return only the census, including work totals. |
@@ -665,6 +669,54 @@ Its `forecast` and the resident query follow the **current** direction.
 people assigned to a return leg, including those waiting at either end.
 Arrival count, release and wait times describe the current leg. The
 manifest and work units accumulate; only the last run credits finished jobs.
+
+### Dispatch from finite stock
+
+In [the supply trial](../scenes/supply.jsonl) three carriers serve two
+requests. The mill has just one of the two timber crates the store wants.
+Rather than wait for more, the crew returns empty and switches to grain.
+
+```sh
+{
+  cat scenes/supply.jsonl
+  echo '{"op":"step_census","ticks":1620}'
+  echo '{"op":"resident","id":0}'
+  echo '{"op":"step_census","ticks":3600}'
+  echo '{"op":"step_census","ticks":600}'
+  echo '{"op":"supply_plan"}'
+  echo '{"op":"restock","stock":{"site":"mill","good":"timber","units":1}}'
+  echo '{"op":"step_census","ticks":1200}'
+} | target/release/strategy-engine | jq -c 'select(.result=="census" or .result=="resident" or .result=="supply_plan")'
+
+target/release/strategy-engine --drive scenes/supply.jsonl < tests/traces/supply.jsonl |
+  jq -c 'select(.png_base64) | [.traffic.tick,.traffic.status,.traffic.supply.requests,.editor_error]'
+```
+
+At tick 1,620 three carriers are descending the stairs with grain.
+At 5,638 all three are home. The bakery has five grain and the store one
+timber. The clock stops at `shortage`, not a road jam. **Restock +1** on
+the first request and **P** finish the missing delivery and return at
+6,691. **Order +1** instead adds demand (`{"op":"reorder","request":0,"units":1}`).
+
+- Give each crew a home and a positive headcount. Each home needs at least
+  one outgoing request. Use 1–256 crews and requests, at most 16,384 people
+  and up to 512 initial stock rows for site/good pairs used by requests.
+  Goods are IDs. The stock total and each request fit in unsigned 32 bits.
+- Crews claim in input order. Each takes the first outstanding request at
+  home with available stock. One batch goes to one destination, up to one
+  crate per person. Spare members stay idle until that crew is back.
+  Deliveries can supply another crew from the next tick. No occupation
+  selection, crafting or consumption is implied.
+- The census's `supply.available + supply.reserved + supply.carried` equals
+  starting stock plus restocks. Reservations are still at the source but
+  cannot be claimed again. `delivered` counts transfers, **not** extra goods.
+  For balances by site read `supply.stock` on a full traffic reply. Lane
+  manifests cover the current batch; `resident.request` names its job.
+- **Copy supply plan** or the `plan` from `supply_plan` can seed a fresh
+  `supply` command on the same layout. It preserves stock and unmet demand,
+  not elapsed time or delivery history. Export fails while crews are out.
+  Clearing the trial, starting another or editing the map discards the live
+  ledger. For exact mid-trip replay, keep the command stream.
 
 ### Divert a loaded convoy
 

@@ -102,6 +102,14 @@ In `--viewer scenes/shuttle.jsonl`, four carriers make three deliveries
 each. Press **P** and watch the red packs go up the stairs and the same
 people come back empty. [Trace the return trips](docs/testing.md#make-the-return-trip).
 
+### Run out of timber
+
+Open `--viewer scenes/supply.jsonl` and press **P**. The store wants two
+loads of timber but the mill has only one. Watch the same crew switch
+to grain for the bakery. When everyone is home, select the timber request,
+click **Restock +1** and press **P**. The outstanding delivery resumes.
+[Inspect the stock ledger or carry it into another run](docs/testing.md#dispatch-from-finite-stock).
+
 ### Divert a loaded convoy
 
 Open `--viewer scenes/diversion.jsonl`. Before pressing **P**, click

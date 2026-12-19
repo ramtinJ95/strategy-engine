@@ -152,6 +152,8 @@ impl Work {
 pub struct Resident<'a> {
     pub tick: u64,
     pub id: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request: Option<usize>,
     pub trip: u16,
     pub trips: u16,
     pub returning: bool,

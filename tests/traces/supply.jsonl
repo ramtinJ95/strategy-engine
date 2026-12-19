@@ -1,0 +1,13 @@
+{"op":"key","key":"P"}
+{"op":"advance","frames":1000}
+{"op":"advance","frames":620}
+{"op":"capture"}
+{"op":"advance","frames":1200}
+{"op":"advance","frames":1200}
+{"op":"advance","frames":1200}
+{"op":"advance","frames":600}
+{"op":"capture"}
+{"op":"click","label":"Restock +1"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":1150}
+{"op":"capture"}
