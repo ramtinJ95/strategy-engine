@@ -68,9 +68,9 @@ Terms: Progressive disclosure · Information scent · Visual hierarchy · Gestal
 
 ### Choosing and navigating
 
-A tiny distant target costs pointer travel and many choices cost decision time. Repeat the command with a controller and check where focus returns.
+A tiny distant target costs pointer travel and many choices cost decision time. Repeat the command with a keyboard shortcut and check where focus returns.
 
-Terms: Fitts's law · Hick's law · Wayfinding · Minimap / compass · Waypoints / markers · Contextual prompts · Focus states / controller navigation
+Terms: Fitts's law · Hick's law · Wayfinding · Minimap / compass · Waypoints / markers · Contextual prompts · Focus states
 
 ### Access
 

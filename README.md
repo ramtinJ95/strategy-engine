@@ -240,7 +240,6 @@ parallel sessions and how new features should be tested.
 | Physics and simulation | Custom Rust |
 | World editor | egui |
 | Windowing | winit via eframe |
-| Controllers | gilrs |
 | Audio | Kira |
 | Math | glam |
 | World definitions | JSON and Serde |

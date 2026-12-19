@@ -543,7 +543,7 @@ explicit conflict handling; isolated trials do not require multiplayer netcode.
 | --- | --- |
 | Simulation and liveness | Add explicit seeds before introducing randomness. Check arrival within a bound or a reported obstruction, not just absence of crashes. Fuzz edits and save minimal failing traces. |
 | Game feel and responsiveness | Drag a road through a tight gap. Show a responsive preview, explain invalid placement and preserve player intent. Measure input-to-preview delay. Compare camera damping and acceleration on identical pans and zooms. |
-| Interface and accessibility | Place a building by mouse and controller. Verify focus, remapping, text at settlement zoom, non-colour error cues and reduced motion. Check longer translated labels. |
+| Interface and accessibility | Place a building with the mouse, then rotate it by keyboard. Verify focus, remapping, text at settlement zoom, non-colour error cues and reduced motion. Check longer translated labels. |
 | Geometry, nature and materials | Move and rotate a house next to stairs. Check doorway alignment, slope limits, seams, ground blending, repeated textures and vegetation obstructing paths. Verify that a walker uses the visible surface. |
 | Lighting, shadows, water and camera | Capture the same bridge, road and gate at noon, dusk and night. Compare silhouette, shadow leaks, reflections and exposure with the art reference. Record moving shots for flicker and ghosting. |
 | Audio and animation | Record foot contacts and surface sounds on stairs. Check that alerts remain distinct over crowds, with redundant visible cues. Review timing and perceived weight by ear and eye. |
