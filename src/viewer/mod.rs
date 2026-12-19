@@ -3,6 +3,7 @@ mod editor;
 mod navigation;
 mod playback;
 mod probe;
+mod profiler;
 #[cfg(test)]
 mod tests;
 
@@ -16,9 +17,11 @@ use glam::{Vec2, Vec3};
 use navigation::Navigation;
 use playback::Playback;
 use probe::Probe;
+use profiler::{Profiler, Sample};
 use std::{
     path::Path,
     sync::{Arc, mpsc},
+    time::Instant,
 };
 
 const INK: Color32 = Color32::from_rgb(27, 36, 39);
@@ -65,6 +68,8 @@ pub fn run(scene: Option<&Path>, screenshot: Option<&Path>) -> Result<(), String
                 navigation: Navigation::default(),
                 probe: Probe::default(),
                 playback: Playback::default(),
+                profiler: Profiler::default(),
+                stats: crate::DrawStats::default(),
                 geometry: None,
                 surface: None,
                 rendered: None,
@@ -96,6 +101,8 @@ struct Viewer {
     navigation: Navigation,
     probe: Probe,
     playback: Playback,
+    profiler: Profiler,
+    stats: crate::DrawStats,
     geometry: Option<Geometry>,
     surface: Option<(Target, egui::TextureId)>,
     rendered: Option<(Camera, Option<String>, Option<Walker>)>,
@@ -323,6 +330,7 @@ fn sidebar(
                 ("Orbit", "Q / E"),
                 ("Zoom", "Scroll / pinch"),
                 ("Cancel", "Esc"),
+                ("Profiler", "F4"),
             ] {
                 ui.colored_label(MUTED, name);
                 ui.colored_label(Color32::WHITE, key);
@@ -499,7 +507,7 @@ impl Viewer {
         if self.rendered.as_ref().is_none_or(|(last, roof, body)| {
             *last != camera || roof.as_deref() != cutaway || *body != walker
         }) {
-            self.renderer.draw(
+            self.stats = self.renderer.draw(
                 self.geometry.as_ref().unwrap(),
                 camera,
                 target,
@@ -507,6 +515,8 @@ impl Viewer {
                 walker,
             );
             self.rendered = Some((camera, self.editor.cutaway.clone(), walker));
+        } else {
+            self.stats = self.stats.cached();
         }
         Ok(*id)
     }
@@ -514,6 +524,7 @@ impl Viewer {
 
 impl eframe::App for Viewer {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        let start = self.profiler.begin(ui).then(Instant::now);
         egui::Panel::left("tools")
             .exact_size(244.)
             .resizable(false)
@@ -539,6 +550,8 @@ impl eframe::App for Viewer {
         interact(&response, &mut self.editor, &mut self.navigation);
         self.probe.refresh(&self.editor);
         let camera = self.navigation.camera();
+        let render_start = start.map(|_| Instant::now());
+        let rebuilt = self.editor.dirty;
         match self.draw(frame, camera) {
             Ok(id) => ui.painter().image(
                 id,
@@ -562,7 +575,21 @@ impl eframe::App for Viewer {
                 return;
             }
         };
+        let render = render_start.map(|t| t.elapsed());
         overlay(ui, rect, &self.editor, camera, &self.probe);
+        if let (Some(start), Some(render)) = (start, render) {
+            self.profiler.paint(
+                ui,
+                rect,
+                Sample {
+                    update: start.elapsed() - render,
+                    step: self.playback.step_time,
+                    render,
+                    draws: self.stats,
+                    rebuilt,
+                },
+            );
+        }
         if let Some(send) = self.screenshot.take() {
             let ctx = ui.ctx().clone();
             ui.ctx().request_screenshot(move |image| {

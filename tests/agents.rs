@@ -293,6 +293,24 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
     .join("\n");
     let replies = run(engine(), &commands, true);
     assert_eq!(replies[3], replies[5]);
+    // Two ground triangles in each pass. The walker adds nine boxes,
+    // uploaded once but drawn in both the light and camera passes.
+    let bytes = 320 * 224 * 36 + 2048 * 2048 * 4 + 96 + 144 + 9 * 36 * 16;
+    assert_eq!(
+        replies[0]["stats"],
+        json!({
+            "draw_calls":2,"triangles":4,"scene_vertex_bytes":96,
+            "dynamic_upload_bytes":144,"estimated_renderer_bytes":bytes
+        })
+    );
+    assert_eq!(
+        replies[2]["stats"],
+        json!({
+            "draw_calls":4,"triangles":220,"scene_vertex_bytes":96,
+            "dynamic_upload_bytes":144+9*36*16,"estimated_renderer_bytes":bytes
+        })
+    );
+    assert_eq!(replies[2]["stats"], replies[4]["stats"]);
     assert!(
         replies[0] == replies[7],
         "marker or shadow lingered after clear"
@@ -338,6 +356,12 @@ fn cutaway_keeps_the_roof_shadow_but_opening_the_door_admits_sun() {
     ].map(|cmd|cmd.to_string()).join("\n");
     let replies = run(engine(), &input, true);
     assert_eq!(replies[2]["cutaway"], "hall");
+    let counts = |i: usize| replies[i]["stats"]["triangles"].as_u64().unwrap();
+    assert!(counts(1) > counts(2));
+    assert_eq!(
+        replies[1]["stats"]["estimated_renderer_bytes"],
+        replies[2]["stats"]["estimated_renderer_bytes"]
+    );
     assert!(
         replies[1]["png_base64"] == replies[3]["png_base64"],
         "cutaway leaked into the next capture"

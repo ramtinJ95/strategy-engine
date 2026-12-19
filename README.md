@@ -52,11 +52,17 @@ onto the road is rejected rather than moving the road.
 | Lift or lower the selected roof | L |
 | Play or pause a walk | P |
 | Pause and advance one tick | N |
+| Show [frame and renderer counters](docs/testing.md#read-frame-and-renderer-counters) | F4 |
 | Cancel a move | Esc |
 | Pan | WASD or right drag |
 | Orbit | Q / E or middle drag |
 | Zoom around the pointer | Scroll or pinch |
 | Return to the starting camera | Home |
+
+With **F4** open, compare the still view, a walk and a site drag. A cached
+view needs no settlement draws. Walking updates a small separate vertex
+buffer. Dragging rebuilds the layout. The memory estimate covers the
+renderer resources listed in the testing guide, not total VRAM.
 
 Use the site list and **Focus** to find a hidden building. **Reset layout**
 restores the scene you opened. The viewer never overwrites your file.

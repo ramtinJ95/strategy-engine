@@ -11,7 +11,7 @@ pub mod viewer;
 pub use geometry::{Doorway, Hit};
 use glam::DVec2;
 pub use motion::{Motion, MotionStatus, Route, TICK_HZ};
-pub use render::{Camera, Capture};
+pub use render::{Camera, Capture, DrawStats};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
