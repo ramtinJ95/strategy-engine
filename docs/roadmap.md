@@ -141,15 +141,18 @@ and trees fixed and repeat the joint and clearance checks.
 
 **Today:** [seeded slopes](testing.md#inspect-a-generated-pass),
 [a terrace with stairs](testing.md#cross-a-terrace) and
-[automatic road connections](testing.md#author-a-map) work in separate
-layouts. In the [resident ridge trial](testing.md#cross-above-a-tunnel)
+[automatic road connections](testing.md#author-a-map) work on resident
+maps. [Named spans](../scenes/spans.jsonl) can stand on flat ground
+beside relief or a terrace. In the [ridge trial](testing.md#cross-above-a-tunnel)
 two walkers cross at the same horizontal point on tick 360, 5 m apart
-vertically. Neither switches levels or waits. This checks one authored
-tunnel, not generated caves or streamed navigation.
+vertically. Neither switches levels or waits. A delivery from the ground
+to the upper road arrives via stairs; removing them disconnects the route.
+These are [tested authored crossings](../tests/terrain.rs), not generated
+caves or streamed navigation.
 
-**Next check:** carry two separate route links across a region boundary.
-Evict and reload the crossing without losing either surface or adding
-a junction. Bridge closure, flow and wetness still need a river crossing.
+**Next check:** carry the named surfaces and their stair link across a
+region boundary. Evict and reload the crossing without losing a connection
+or adding a junction. Bridge closure, flow and wetness still need a river crossing.
 
 **Build:** use Phase 1 boundaries and Phase 2 footprints. Generate drainage,
 riverbeds, cliffs and overlapping walkable surfaces first. Fit foundations,

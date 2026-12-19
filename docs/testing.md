@@ -1183,18 +1183,18 @@ jq -r 'select(.png_base64) | .png_base64' target/ridge.jsonl |
 ```
 
 The [trace](../tests/traces/ridge.jsonl) pauses at the crossing. **Reveal
-tunnel** hides the cap and the strip of road on it for the camera, not
+tunnel: ridge** hides the cap and the strip of road on it for the camera, not
 for the sun, rain or movement. Look for two blue tunics, one in shadow.
-**Restore ridge** brings the cap back at the same tick. The SVG shows
+**Restore: ridge** brings the cap back at the same tick. The SVG shows
 the lower road dashed. For a single `capture` or `pick`, use
-`"cutaway":"$terrain"` on a ridge map.
+`"cutaway":"ridge"` to name this cap.
 
 Append these probes to the scene in a normal session:
 
 ```jsonl
 {"op":"surface","at":[0,0],"level":"ground"}
 {"op":"surface","at":[0,0],"level":"ridge"}
-{"op":"pick","camera":{"tilt":75,"yaw":0},"pixel":[480,300],"cutaway":"$terrain"}
+{"op":"pick","camera":{"tilt":75,"yaw":0},"pixel":[480,300],"cutaway":"ridge"}
 {"op":"shelter","at":[0,1,0]}
 {"op":"shelter","at":[0,6,0]}
 {"op":"sweep","from":[0,1,0],"to":[0,6,0],"size":[0.4,0.5,0.4]}
@@ -1212,19 +1212,61 @@ On these maps `level` accompanies surface and terrain pick replies,
 walks, forecasts and positioned traffic agents. Body positions remain
 `[x,y,z]`; a pick reports the actual face hit, including cliff sides.
 
-The plan stores only `"ridge":{"center":[0,0],"size":[36,12]}` for
-this landform. Choose a length of 16–256 m east–west and a depth of
-6–64 m. The ridge is 5 m high, with a centred 5 m wide opening.
-Sites keep 2 m clear of the rim and crossing strip; ordinary roads keep
-1 m clear. `inspect` shows the two derived `crossing` links. Paths
-can join their ends, but the crossing is not a junction. There is no
-climb here: west to south returns no road connection. Use one ridge
-instead of relief or a terrace, on a resident map only.
+The `spans` object maps **author-chosen IDs** to elevated walkable
+surfaces. `ridge` is the name of this one, not a kind of terrain. `ground`
+is reserved for the existing base surface. Run `target/debug/strategy-engine
+< scenes/spans.jsonl` to query [two spans](../scenes/spans.jsonl): `chalk`
+returns 4 m, `basalt` 6 m, and `ground` under `basalt` 0 m. Maps without
+spans keep their old replies. Here is the ridge plan fragment:
+
+```json
+{"spans":{"ridge":{"center":[0,0],"size":[36,12],"height":5,"clear_height":3.25,"opening_width":5,"stair_x":-7}}}
+```
+
+- Size is 16–256 m east–west by 6–64 m north–south. The centred opening
+  must be at least 2.5 m wide, with ≥4 m of solid shoulder on each side.
+  Height is 3.5–8 m. Leave ≥0.25 m of cap above the opening and more
+  clearance than a 3 m body plus its floor offset (about 0.22 m).
+- Use up to 16 spans on a resident map. Keep their footprints (including
+  stairs) over 2 m apart. Spans need flat ground: they can share a map with
+  a terrace **or** seeded relief, but the footprint and approaches cannot
+  overlap raised ground. The rest of the map retains its original elevations.
+  Sites keep 2 m clear of the rim, opening and stairs; ordinary roads keep 1 m clear.
+- `inspect` shows `crossings.ridge.ground` and `.upper`. Paths can join
+  their ends; crossing in projection does not make a junction. Optional
+  `stair_x` fits a 2.5 m wide stair on the south edge of a solid shoulder.
+  Only the full `.stairs` link between `[-7,5]` and `[-7,21]` changes
+  surfaces. The treads and risers belong to `ridge`, the flat approach
+  below them to `ground`. A walker at a waypoint takes the outgoing leg’s ID.
+
+Can the north house send a crate to the west house? Run with and without
+the stairs, keeping both approach roads:
+
+```sh
+bin=target/debug/strategy-engine
+for edit in . 'del(.plan.spans.ridge.stair_x)'; do
+  {
+    head -1 scenes/ridge.jsonl | jq -c "$edit"
+    echo '{"op":"supply","plan":{"crews":[{"home":"north","count":1}],"stock":[{"site":"north","good":"ore","units":1}],"requests":[{"from":"north","to":"west","good":"ore","units":1}]}}'
+    if [ "$edit" = . ]; then echo '{"op":"step_census","ticks":2131}'; fi
+  } | "$bin" | jq -c 'select(.result=="census" or .result=="error")'
+done
+```
+
+With stairs, `supply.delivered` is 1 at tick 2,131. Without stairs the
+order fails with `no road connection from north to west: no connected
+stairs between ground and ridge`. No trial starts.
+The [terrain tests](../tests/terrain.rs) compare the
+carrier and a single walker at every tick. To watch the climb, run
+`"$bin" --drive scenes/ridge.jsonl < tests/traces/climb.jsonl`.
+The [trace](../tests/traces/climb.jsonl) clears the two-way trial,
+selects **north → To west** and captures the walker on the lower
+treads at tick 1,400.
 
 At tick 360, a fresh Metal `capture` at 916 × 740 with the default 44 m
-span used 230,136 static bytes (3,000 terrain, 10,656 ribbons, 216,480
+span used 245,104 static bytes (14,760 terrain, 14,456 ribbons, 215,888
 sites), 8 draws and 208 dynamic bytes. Lifting the cap reduced camera
-triangles from 9,418 to 9,372; the shadow pass kept all 9,418.
+triangles from 9,772 to 9,726; the shadow pass kept all 9,772.
 Measure fresh draws rather than cached viewer frames:
 
 ```sh
@@ -1232,7 +1274,7 @@ Measure fresh draws rather than cached viewer frames:
   cat scenes/ridge.jsonl
   echo '{"op":"step","ticks":360}'
   echo '{"op":"capture","camera":{"size":[916,740]}}'
-  echo '{"op":"capture","camera":{"size":[916,740]},"cutaway":"$terrain"}'
+  echo '{"op":"capture","camera":{"size":[916,740]},"cutaway":"ridge"}'
 } | target/debug/strategy-engine | jq -c 'select(.stats) | [.backend,.stats]'
 ```
 
@@ -1646,7 +1688,7 @@ For arbitrary locations use **[x,y,z]** in metres, Y up, coordinates within
   of **fall** (each component −10 to 10). Positive X means rain moves east.
   The engine traces the reverse direction to find the nearest cover.
 - Both test all generated site parts, including trim, furniture and basins,
-  and raised terrain (site `$terrain`, part `terrace`, `stairs`, `ridge` or `relief`).
+  and raised terrain (site `$terrain`, part `terrace`, `stairs`, `span` or `relief`).
   Roads, footpaths and the base plane are not obstacles. There is no
   material permeability, general step solver or deflection model. The current
   implementation scans site bounds before testing individual parts.
