@@ -426,6 +426,28 @@ mod drive {
 
     #[test]
     #[ignore = "requires a wgpu adapter; no window or desktop input"]
+    fn the_bakery_needs_fuel_before_the_last_two_loaves() {
+        let frames = run(
+            drive("scenes/production.jsonl"),
+            include_str!("traces/production.jsonl"),
+            true,
+        );
+        assert!(frames.iter().all(|f| f["editor_error"].is_null()));
+        let shots: Vec<_> = frames
+            .iter()
+            .filter(|f| f["png_base64"].is_string())
+            .map(|f| &f["traffic"])
+            .collect();
+        assert_eq!(shots[0]["supply"]["production"][0]["due"], 864);
+        assert_eq!(shots[1]["supply"]["production"][1]["due"], 2679);
+        assert_eq!(shots[2]["status"], "shortage");
+        assert_eq!(shots[3]["supply"]["production"][1]["due"], 9392);
+        assert_eq!(shots[4]["tick"], 11747);
+        assert_eq!(shots[4]["supply"]["requests"][2]["delivered"], 4);
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter; no window or desktop input"]
     fn the_viewer_shows_the_right_of_way_handoff() {
         let frames = run(
             drive("scenes/crossing.jsonl"),

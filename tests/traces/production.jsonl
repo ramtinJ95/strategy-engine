@@ -1,0 +1,21 @@
+{"op":"key","key":"P"}
+{"op":"advance","frames":720}
+{"op":"capture"}
+{"op":"advance","frames":1200}
+{"op":"advance","frames":680}
+{"op":"capture"}
+{"op":"advance","frames":1200}
+{"op":"advance","frames":1200}
+{"op":"advance","frames":1200}
+{"op":"advance","frames":1200}
+{"op":"advance","frames":1200}
+{"op":"advance","frames":400}
+{"op":"capture"}
+{"op":"click","label":"Add 1 fuel at bakery"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":240}
+{"op":"capture"}
+{"op":"advance","frames":1200}
+{"op":"advance","frames":1200}
+{"op":"advance","frames":300}
+{"op":"capture"}
