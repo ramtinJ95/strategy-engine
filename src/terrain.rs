@@ -11,7 +11,7 @@ pub(crate) const HALF_WIDTH: f64 = 1.25;
 const RUN: f64 = 0.5;
 const RISE: f64 = 0.18;
 
-#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Terrace {
     pub edge_z: f64,

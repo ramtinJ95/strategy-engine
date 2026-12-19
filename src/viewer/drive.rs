@@ -339,7 +339,7 @@ fn benchmark_walk(
         dispatch.unwrap_or("solo"),
         warmup,
         expected,
-        4,
+        8,
     );
 }
 
@@ -360,12 +360,12 @@ fn benchmark_avenues() {
                 })
                 .unwrap();
         }
-        // The close view cuts two gaps around distant houses in the
-        // shadow pass. Both views keep one walker draw per pass.
+        // The close view skips distant site pages. Both views keep
+        // one walker draw per pass.
         let (view, range, draws) = if wide {
-            ("all", 8192..=8192, 4)
+            ("all", 8192..=8192, 34)
         } else {
-            ("local", 1..=1024, 6)
+            ("local", 1..=1024, 8)
         };
         measure(driver, "avenues", view, 90, range, draws);
     }
@@ -393,6 +393,35 @@ fn zoom_changes_static_submission_without_reloading_or_advancing() {
         assert!(clipped.camera < clipped.shadow && clipped.shadow < wide.uploaded);
     }
     assert!(street.camera < home.camera);
+}
+
+#[test]
+#[ignore = "offscreen tree edit; requires a wgpu adapter"]
+fn vary_one_tree_and_restore_without_rebuilding_the_range() {
+    let mut driver = Driver::new(Some(Path::new("scenes/range.jsonl"))).unwrap();
+    let mut original = None;
+    for (i, line) in include_str!("../../tests/traces/edit-tree.jsonl")
+        .lines()
+        .enumerate()
+    {
+        let frame = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
+        assert_eq!(frame.editor_error, None);
+        let upload = frame.stats.last_upload;
+        let seed = frame.world.sites["tree140"].asset_seed.unwrap();
+        if i == 0 {
+            assert_eq!(frame.selected, Some("tree140"));
+            assert!(upload.terrain_bytes > 5_000_000 && upload.site_pages > 1 && upload.rerouted);
+            original = Some(seed);
+        } else {
+            assert_eq!(seed == original.unwrap(), i >= 3);
+            assert_eq!(upload.site_pages, 1);
+            assert!(
+                upload.site_bytes > 0 && upload.site_bytes < frame.stats.scene_vertex_bytes / 10
+            );
+            assert!(!upload.rerouted);
+            assert_eq!((upload.terrain_bytes, upload.ribbon_bytes), (0, 0));
+        }
+    }
 }
 
 #[test]
@@ -468,7 +497,7 @@ fn replace_and_restore_a_town_shift() {
                 assert_eq!(f.traffic.unwrap().tick, 210);
                 assert_eq!(f.traffic.unwrap().work.unwrap().assigned, 8192);
                 assert!(f.camera.span > 175.);
-                assert_eq!(f.stats.draw_calls, 4);
+                assert_eq!(f.stats.draw_calls, 24);
             }
             _ => {}
         }
@@ -489,7 +518,7 @@ fn benchmark_town_frames() {
             label: "Frame sites".into(),
         })
         .unwrap();
-    measure(driver, "town", "local mills", 90, 400..=500, 4);
+    measure(driver, "town", "local mills", 90, 400..=500, 24);
 }
 
 #[cfg(test)]
@@ -531,7 +560,7 @@ fn measure(
         simulation.push(driver.viewer.playback.step_time);
         assert!(driver.viewer.playback.playing());
         assert_eq!(driver.viewer.stats.draw_calls, expected_draws);
-        if expected_draws > 4 {
+        if scene == "avenues" && label == "local" {
             let last = driver.viewer.stats.last_static;
             assert!(last.camera + last.shadow < last.uploaded / 4);
         }

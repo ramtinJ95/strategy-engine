@@ -196,6 +196,7 @@ mod tests {
         let cached = DrawStats {
             draw_calls: 4,
             triangles: 500,
+            last_upload: Default::default(),
             last_static: crate::StaticTriangles {
                 uploaded: 250,
                 camera: 100,
