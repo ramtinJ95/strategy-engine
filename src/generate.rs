@@ -455,3 +455,6 @@ impl Recipe {
 
 #[cfg(test)]
 thread_local! { static ATTEMPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+#[cfg(test)]
+mod forest;

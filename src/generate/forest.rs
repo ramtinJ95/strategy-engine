@@ -1,0 +1,264 @@
+use super::*;
+use crate::{Motion, MotionStatus, Part, Route};
+use glam::{DVec2, DVec3};
+
+fn forest() -> Recipe {
+    let Command::Generate { recipe } =
+        serde_json::from_str(include_str!("../../scenes/forest.jsonl")).unwrap()
+    else {
+        unreachable!()
+    };
+    recipe
+}
+
+fn overlap([lo, hi]: [DVec3; 2], [a, b]: [DVec3; 2]) -> bool {
+    hi.cmpge(a).all() && b.cmpge(lo).all()
+}
+
+fn check(seed: u32) {
+    let recipe = Recipe { seed, ..forest() };
+    let world = recipe
+        .build()
+        .unwrap_or_else(|e| panic!("seed {seed}: {e}"));
+    let map = world.snapshot();
+    assert_eq!(map.paths.len(), 112);
+    for (id, path) in &map.paths {
+        assert!(path.is_some(), "seed {seed}: {id}");
+        let entry = world.doorway(id, 0.6, 1.8).unwrap();
+        assert!(entry.hit.is_none(), "seed {seed}: {id}: {:?}", entry.hit);
+        if *id != "bakery" {
+            let trip = Motion::forecast_on(
+                &world,
+                Route::Between {
+                    from: "bakery".into(),
+                    to: id.to_string(),
+                },
+                2.,
+                0.6,
+                1.8,
+                Some(&map),
+            )
+            .unwrap();
+            assert_eq!(trip.status, MotionStatus::Arrived, "seed {seed}: {id}");
+        }
+    }
+
+    let buildings: Vec<_> = world.sites.values().filter(|s| s.door.is_some()).collect();
+    let mut crowns = Vec::new();
+    let mut interlocks = 0;
+    for tree in world.sites.values().filter(|s| s.high_crown) {
+        let crown = tree.model.tree.as_ref().unwrap().crown;
+        assert!(buildings.iter().all(|s| !overlap(crown, s.model.bounds)));
+        assert!(
+            map.roads()
+                .chain(map.paths.values().flatten())
+                .all(|p| !tree.blocks(p))
+        );
+        interlocks += crowns
+            .iter()
+            .filter(|&&other| overlap(crown, other))
+            .count();
+        crowns.push(crown);
+    }
+    assert_eq!(crowns.len(), 240);
+    assert!(
+        interlocks > 100,
+        "seed {seed}: {interlocks} overlapping pairs"
+    );
+
+    // Sample the verge of a real market street under the first tree.
+    let DVec2 { x, y: z } = world.sites["tree1"].center;
+    let lane = world.roads["market-1"][0].y;
+    let verge = lane + (z - lane).signum() * 0.6;
+    let rain = world.shelter([x, 1., verge], [0.; 2]).unwrap().unwrap();
+    assert_eq!(rain.site, "tree1");
+    assert!(matches!(rain.part, Part::Foliage | Part::Trunk));
+    let size = [0.8, 3., 0.8];
+    let sweep = |a, b| world.sweep(a, b, size).unwrap();
+    assert!(sweep([x - 1., 1.72, verge], [x + 1., 1.72, verge]).is_none());
+    let hit = sweep([x, 1.72, lane], [x, 1.72, z]).unwrap();
+    assert_eq!((hit.site.as_str(), hit.part), ("tree1", Part::Trunk));
+}
+
+#[test]
+fn forest_entrances() {
+    for seed in 0..200 {
+        check(seed);
+    }
+}
+
+#[test]
+fn plans_replay_without_scatter_and_adding_trees_preserves_slots() {
+    let recipe = forest();
+    let world = recipe.build().unwrap();
+    let bytes = serde_json::to_vec(&world).unwrap();
+    assert!(bytes == serde_json::to_vec(&recipe.build().unwrap()).unwrap());
+    let mut session = Session::default();
+    session
+        .execute(Command::Map {
+            plan: serde_json::from_slice(&bytes).unwrap(),
+        })
+        .unwrap();
+    assert!(
+        serde_json::to_vec(&world.snapshot()).unwrap()
+            == serde_json::to_vec(&session.world.snapshot()).unwrap()
+    );
+
+    let sparse = Recipe {
+        trees: 100,
+        rocks: 0,
+        ..recipe
+    }
+    .build()
+    .unwrap();
+    assert_eq!(sparse.roads, world.roads);
+    assert_eq!(sparse.snapshot().paths, world.snapshot().paths);
+    for (id, site) in sparse.sites {
+        assert_eq!(
+            serde_json::to_value(site).unwrap(),
+            serde_json::to_value(&world.sites[&id]).unwrap(),
+            "{id}"
+        );
+    }
+
+    for invalid in [
+        Recipe {
+            roadside: 65,
+            ..recipe
+        },
+        Recipe {
+            trees: 47,
+            ..recipe
+        },
+        Recipe {
+            landscape: Landscape::Highlands,
+            ..recipe
+        },
+        Recipe {
+            landscape: Landscape::Meadow,
+            forest: true,
+            ..Recipe::default()
+        },
+    ] {
+        assert!(
+            session
+                .execute(Command::Generate { recipe: invalid })
+                .is_err()
+        );
+        assert!(bytes == serde_json::to_vec(&session.world).unwrap());
+    }
+}
+
+#[test]
+fn only_the_trunk_diverts_a_footpath() {
+    let mut session = Session::default();
+    let mut home = Site::new([0., 0.], [5., 5.], Some(Side::South));
+    home.door_angle = Some(90.);
+    session.world.place("home".into(), home.clone()).unwrap();
+    session
+        .execute(Command::Road {
+            id: "lane".into(),
+            points: vec![[-10., 12.], [10., 12.]],
+        })
+        .unwrap();
+    let original = session.world.clone();
+    let path = |w: &World| w.snapshot().paths["home"].clone().unwrap();
+    let mut tree = Site::new([1.5, 8.], [4.; 2], None);
+    tree.prop = Some(Prop::Oak);
+    tree.high_crown = true;
+    session.world.place("oak".into(), tree.clone()).unwrap();
+    assert!(
+        session
+            .world
+            .shelter([0., 1., 8.], [0.; 2])
+            .unwrap()
+            .is_some()
+    );
+    session
+        .execute(Command::Vary {
+            id: "oak".into(),
+            seed: 42,
+        })
+        .unwrap();
+    assert_eq!(path(&original), path(&session.world));
+    tree.center.x = 0.;
+    session
+        .execute(Command::Site {
+            id: "oak".into(),
+            site: tree.clone(),
+        })
+        .unwrap();
+    assert_ne!(path(&original), path(&session.world));
+    let trip = Motion::forecast(&session.world, Route::Path("home".into()), 2., 0.6, 1.8).unwrap();
+    assert_eq!(trip.status, MotionStatus::Arrived);
+    tree.center.y = 12.;
+    assert!(session.world.place("oak".into(), tree.clone()).is_err());
+    session
+        .execute(Command::Remove { id: "oak".into() })
+        .unwrap();
+    assert!(
+        serde_json::to_vec(&original.snapshot()).unwrap()
+            == serde_json::to_vec(&session.world.snapshot()).unwrap()
+    );
+
+    // The trunk clears the parcel and setback. Reject the crown against
+    // the assembled building in either insertion order.
+    tree.center = DVec2::new(5., 0.);
+    tree.size = DVec2::splat(7.);
+    assert!(
+        session
+            .world
+            .place("oak".into(), tree.clone())
+            .unwrap_err()
+            .contains("building")
+    );
+    let mut reverse = World::default();
+    reverse.place("oak".into(), tree).unwrap();
+    assert!(
+        reverse
+            .place("home".into(), home)
+            .unwrap_err()
+            .contains("building")
+    );
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+#[ignore = "extended forest sweep"]
+fn forest_sweep() {
+    for seed in 200..2000 {
+        check(seed);
+    }
+}
+
+#[test]
+fn forest_placement_work() {
+    for dense in [false, true] {
+        let mut recipe = forest();
+        if !dense {
+            recipe.forest = false;
+            recipe.roadside = 0;
+        }
+        ATTEMPTS.set(0);
+        crate::routes::PAIRS.set(0);
+        let world = recipe.build().unwrap();
+        let n = world
+            .sites
+            .values()
+            .filter(|site| {
+                matches!(site.prop, Some(Prop::Oak | Prop::Fir))
+                    && site.center.x.abs() <= 36.
+                    && (-86. ..=-60.).contains(&site.center.y)
+            })
+            .count();
+        eprintln!(
+            "forest={dense}: {n} trees in 1872 m²; {} sites, {} attempts, {} pairs",
+            world.sites.len(),
+            ATTEMPTS.get(),
+            crate::routes::PAIRS.get()
+        );
+        if dense {
+            assert!(n >= 150);
+        }
+    }
+}
