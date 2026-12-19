@@ -1,0 +1,120 @@
+//! Outdoor props share the site's triangle and block assembly. The crown,
+//! not just the trunk, stays inside the reserved parcel.
+use super::{Model, Paint, Part, Site, TIMBER, Vec3, ground};
+use crate::{Prop, generate::Stream};
+
+impl Model {
+    pub(super) fn nature(&mut self, site: &Site, prop: Prop) {
+        let c = ground(site.center, 0.);
+        let width = site.size.min_element() as f32;
+        let mut roll = Stream::new(site.asset_seed.unwrap_or(0), 0);
+        let h = width * (1.32 + roll.pick(8) as f32 * 0.08);
+        if prop == Prop::Boulder {
+            let paint =
+                [[139, 128, 112, 9], [151, 148, 127, 9], [107, 111, 106, 9]][roll.pick(3) as usize];
+            self.section(Part::Rock, |m| {
+                m.cluster(
+                    &mut roll,
+                    c,
+                    site.size.x as f32 * 0.5,
+                    site.size.y as f32 * 0.5,
+                    h * 0.32,
+                    paint,
+                );
+            });
+            return;
+        }
+
+        let fir = prop == Prop::Fir;
+        let h = if fir { h * 1.33 } else { h };
+        self.section(Part::Trunk, |m| {
+            m.block(
+                c + Vec3::Y * (0.32 * h),
+                Vec3::new(0.13 * width, 0.64 * h, 0.13 * width),
+                TIMBER,
+            );
+            if !fir {
+                for axis in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
+                    let limb = (axis * width + Vec3::Y * h) * 0.12;
+                    let side = axis.cross(Vec3::Y) * width * 0.035;
+                    m.oriented_block(
+                        c + Vec3::Y * (0.33 * h) + limb,
+                        limb,
+                        side,
+                        limb.cross(side).normalize() * side.length(),
+                        TIMBER,
+                    );
+                }
+            }
+        });
+        self.section(Part::Foliage, |m| {
+            if fir {
+                let greens = [
+                    [35, 83, 68, 8],
+                    [52, 105, 78, 8],
+                    [74, 128, 85, 8],
+                    [114, 147, 84, 8],
+                ];
+                for (i, paint) in greens.into_iter().enumerate() {
+                    let base = c + Vec3::Y * h * (0.16 + i as f32 * 0.17);
+                    let radius = width * (0.5 - i as f32 * 0.085);
+                    let ring = rim(&mut roll, base, radius, radius);
+                    for (a, b) in edges(ring) {
+                        m.triangle([a, base + Vec3::Y * h * 0.36, b], paint);
+                        m.triangle([b, base, a], greens[0]);
+                    }
+                }
+            } else {
+                let [shade, light] = [
+                    [[82, 122, 49, 8], [138, 161, 61, 8]],
+                    [[66, 111, 55, 8], [104, 151, 63, 8]],
+                    [[112, 130, 45, 8], [169, 166, 58, 8]],
+                ][roll.pick(3) as usize];
+                for axis in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
+                    let level = 0.42 + roll.pick(5) as f32 * 0.035;
+                    let base = c + axis * width * 0.21 + Vec3::Y * h * level;
+                    m.cluster(&mut roll, base, width * 0.29, width * 0.29, h * 0.33, shade);
+                }
+                m.cluster(
+                    &mut roll,
+                    c + Vec3::Y * h * 0.59,
+                    width * 0.38,
+                    width * 0.38,
+                    h * 0.41,
+                    light,
+                );
+            }
+        });
+    }
+
+    fn cluster(
+        &mut self,
+        roll: &mut Stream,
+        base: Vec3,
+        x: f32,
+        z: f32,
+        height: f32,
+        paint: Paint,
+    ) {
+        let up = Vec3::Y * height;
+        let ring = rim(roll, base + up * 0.34, x, z);
+        let shoulder = |p: Vec3| base.lerp(p, 0.72) + up * 0.57;
+        for (a, b) in edges(ring) {
+            self.triangle([a, base, b], paint);
+            self.quad([a, b, shoulder(b), shoulder(a)], paint);
+            self.triangle([shoulder(a), shoulder(b), base + up], paint);
+        }
+    }
+}
+
+fn rim(roll: &mut Stream, base: Vec3, x: f32, z: f32) -> [Vec3; 7] {
+    let phase = roll.pick(100) as f32 * 0.01;
+    std::array::from_fn(|i| {
+        let (sin, cos) = ((i as f32 + phase) * std::f32::consts::TAU / 7.).sin_cos();
+        base + Vec3::new(x * cos, 0., z * sin) * (0.76 + roll.pick(13) as f32 * 0.02)
+    })
+}
+
+fn edges(ring: [Vec3; 7]) -> impl Iterator<Item = (Vec3, Vec3)> {
+    (0..ring.len()).map(move |i| (ring[i], ring[(i + 1) % ring.len()]))
+}

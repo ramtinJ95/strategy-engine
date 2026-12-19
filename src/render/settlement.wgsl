@@ -69,7 +69,8 @@ fn pigment(s: Surface, n: vec3f) -> vec3f {
     let p = s.world;
     let footprint = max(length(dpdx(p)), length(dpdy(p)));
     var rgb = s.paint.rgb;
-    switch u32(round(s.paint.a * 255.)) {
+    let material = u32(round(s.paint.a * 255.));
+    switch material {
         case 1u: {
             let meadow = noise(p.xz * 0.24);
             rgb += mix(vec3f(-0.15, -0.07, 0.02), vec3f(0.2, 0.09, -0.06), meadow);
@@ -108,6 +109,20 @@ fn pigment(s: Surface, n: vec3f) -> vec3f {
             let shade = (0.86 + hash(floor(plank)) * 0.17 + grain)
                       * mix(0.55, 1., smoothstep(0., 0.082, edge));
             rgb *= mix(shade, 0.96, smoothstep(0.035, 0.16, footprint));
+        }
+        case 8u, 9u: {
+            // Break up leaf clusters and weathered rock at 16 samples/m.
+            // Lose the fine flecks before they shimmer at map scale.
+            let cell = floor(p * 16.);
+            let uv = cell.xz + cell.y * vec2f(0.52, -0.75);
+            let mottling = noise(uv * 0.23);
+            let flecks = (hash(uv) - 0.5) * (1. - smoothstep(0.03, 0.09, footprint));
+            if material == 8u {
+                rgb *= 0.78 + mottling * 0.44 + flecks * 0.18;
+            } else {
+                let moss = smoothstep(0.46, 0.76, mottling) * max(0., n.y);
+                rgb = mix(rgb, vec3f(0.40, 0.48, 0.23), moss) + flecks * 0.10;
+            }
         }
         default: {}
     }

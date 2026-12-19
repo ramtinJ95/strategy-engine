@@ -80,10 +80,11 @@ impl Snapshot<'_> {
         }
         for (id, site) in &self.world.sites {
             let origin = site.center - site.size * 0.5;
-            let fill = if site.door.is_some() {
-                "#994d38"
-            } else {
-                "#49656c"
+            let fill = match site.prop {
+                Some(crate::Prop::Boulder) => "#827964",
+                Some(_) => "#386041",
+                None if site.door.is_some() => "#994d38",
+                None => "#49656c",
             };
             write!(svg, r##"<rect x="{}" y="{}" width="{}" height="{}" fill="{fill}" stroke="#3b3631" stroke-width=".12"/>"##, origin.x, origin.y, site.size.x, site.size.y).unwrap();
             if let Some((door, _)) = site.entrance() {

@@ -307,7 +307,7 @@ impl Visibility {
 
         // Project onto segments, not just road vertices. A blocked projection
         // needs a detour via one of the visible footprint corners instead.
-        let direct = move |from: DVec2| {
+        let direct = move |from: DVec2, check_clearance: bool| {
             let mut best = None;
             for road in roads {
                 for pair in road.windows(2) {
@@ -318,15 +318,19 @@ impl Visibility {
                         (from - pair[0]).dot(delta) / delta.length_squared()
                     };
                     let next = pair[0] + delta * t.clamp(0.0, 1.0);
-                    improve(
-                        &mut best,
-                        from,
-                        Link {
-                            distance: from.distance(next),
-                            next,
-                            corner: None,
-                        },
-                    );
+                    let candidate = Link {
+                        distance: from.distance(next),
+                        next,
+                        corner: None,
+                    };
+                    if check_clearance {
+                        improve(&mut best, from, candidate);
+                    } else if best
+                        .as_ref()
+                        .is_none_or(|old| candidate.distance < old.distance)
+                    {
+                        best = Some(candidate);
+                    }
                 }
             }
             best
@@ -334,30 +338,44 @@ impl Visibility {
 
         // Multi-source Dijkstra, working back from all roads. Each settled
         // corner can be shared by every doorstep. Stable ID order breaks ties.
-        let mut links: Vec<_> = corners.iter().copied().map(direct).collect();
-        let mut settled = vec![false; corners.len()];
         let via = move |from: DVec2, i: usize, remaining: f64| Link {
             distance: from.distance(corners[i]) + remaining,
             next: corners[i],
             corner: Some(i),
         };
-        while let Some((i, distance)) = links
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| !settled[*i])
-            .filter_map(|(i, link)| Some((i, link.as_ref()?.distance)))
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-        {
-            settled[i] = true;
-            for (j, &point) in corners.iter().enumerate() {
-                if !settled[j] {
-                    improve(&mut links[j], point, via(point, i, distance));
-                }
-            }
-        }
-
+        let cache = std::cell::OnceCell::new();
         move |start| {
-            let mut best = direct(start);
+            // A clear projection to the nearest point is already optimal.
+            // Don't solve every tree corner unless a detour is needed.
+            let nearest = direct(start, false)?;
+            if !bounds.iter().any(|b| b.cuts(start, nearest.next)) {
+                let mut path = vec![start];
+                if nearest.next != start {
+                    path.push(nearest.next);
+                }
+                return Some((nearest.distance, path));
+            }
+            let links = cache.get_or_init(|| {
+                let mut links: Vec<_> = corners.iter().map(|&p| direct(p, true)).collect();
+                let mut settled = vec![false; corners.len()];
+                while let Some((i, distance)) = links
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| !settled[*i])
+                    .filter_map(|(i, link)| Some((i, link.as_ref()?.distance)))
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                {
+                    settled[i] = true;
+                    for (j, &point) in corners.iter().enumerate() {
+                        if !settled[j] {
+                            improve(&mut links[j], point, via(point, i, distance));
+                        }
+                    }
+                }
+
+                links
+            });
+            let mut best = direct(start, true);
             for (i, link) in links.iter().enumerate() {
                 if let Some(link) = link {
                     improve(&mut best, start, via(start, i, link.distance));
