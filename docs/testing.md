@@ -725,8 +725,18 @@ The pose buffer grows in powers of two from 128. Simulation doesn't
 depend on the camera. Neither benchmark times JSON output or route setup.
 
 A local grid narrows collision checks. Only independent groups of routes
-(districts) step concurrently. Overlapping route bounds keep input order
-for collisions and can group intervening routes too. Small trials (under
+(districts) step concurrently. Group lanes by connected components of
+overlapping swept segments, including reverse legs and original routes
+behind detours. Long legs group adjacent segments into at most 64 boxes;
+false positives only reduce parallelism. Within each group, collisions
+still use input priority. Resident and lane IDs never move.
+
+In the avenues fixture, replace the last flow with a copy of the first:
+only that pair shares a district (63 total). A trip from the bakery to
+mill-16 in the town fixture links some wards but leaves 13 districts.
+The tests compare their internal state to one serial collision grid,
+including clocks and route progress deliberately absent from JSON.
+Small trials (under
 2,048 people) run inline. A single district also runs inline unless at least
 2,048 people are preparing or working at the start of the step request.
 Personal task updates can split even when movement can't. Parallel updates
