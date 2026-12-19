@@ -14,6 +14,7 @@ pub(super) struct Editor {
     pub title: &'static str,
     pub session: Session,
     pub selected: Option<String>,
+    pub cutaway: Option<String>,
     pub error: Option<String>,
     pub dirty: bool,
     drag: Option<Drag>,
@@ -73,6 +74,7 @@ impl Editor {
             initial: session.world.clone(),
             session,
             selected: None,
+            cutaway: None,
             error: None,
             dirty: true,
             drag: None,
@@ -81,6 +83,7 @@ impl Editor {
 
     pub fn reset(&mut self) {
         self.session.world.clone_from(&self.initial);
+        self.cutaway = None;
         self.drag = None;
         self.dirty = true;
         self.error = None;
@@ -95,14 +98,22 @@ impl Editor {
         self.drag.is_some()
     }
 
+    pub fn toggle_roof(&mut self) {
+        self.cutaway = self
+            .selection()
+            .filter(|(id, site)| site.door.is_some() && self.cutaway.as_deref() != Some(id))
+            .map(|(id, _)| id.to_owned());
+    }
+
     pub fn select(&mut self, camera: Camera, pixel: Vec2) {
         self.error = None;
         let reply = self.session.execute(Command::Pick {
             camera,
             pixel: pixel.into(),
+            cutaway: self.cutaway.clone(),
         });
         match reply {
-            Ok(Reply::Pick { site, ground }) => {
+            Ok(Reply::Pick { site, ground, .. }) => {
                 self.selected = site;
                 self.drag = self.selection().map(|(id, site)| Drag {
                     id: id.to_owned(),

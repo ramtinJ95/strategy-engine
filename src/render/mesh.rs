@@ -1,7 +1,9 @@
 //! Small procedural models for inspecting actual footprints and entrances.
+mod house;
+
 use super::Camera;
 use crate::{
-    Site, Snapshot, World,
+    Part, Site, Snapshot, World,
     routes::{PATH_RADIUS, ROAD_RADIUS},
 };
 use bytemuck::{Pod, Zeroable};
@@ -29,13 +31,20 @@ fn ground(p: DVec2, elevation: f32) -> Vec3 {
     Vec3::new(p.x as f32, elevation, p.y as f32)
 }
 
-#[derive(Default)]
-pub(super) struct Mesh {
-    pub vertices: Vec<Vertex>,
+pub(super) struct Section<'a> {
+    pub id: &'a str,
+    pub part: Part,
+    pub range: std::ops::Range<usize>,
 }
 
-impl Mesh {
-    pub fn from_snapshot(scene: &Snapshot<'_>) -> Self {
+#[derive(Default)]
+pub(super) struct Mesh<'a> {
+    pub vertices: Vec<Vertex>,
+    pub sections: Vec<Section<'a>>,
+}
+
+impl<'a> Mesh<'a> {
+    pub fn from_snapshot(scene: &Snapshot<'a>) -> Self {
         let mut mesh = Self::default();
         // Cover the allowed camera targets plus the widest orthographic view.
         // The entire vertex buffer can then be reused while the camera moves.
@@ -54,17 +63,32 @@ impl Mesh {
         mesh
     }
 
-    fn site(&mut self, id: &str, site: &Site) {
+    fn section(&mut self, id: &'a str, part: Part, emit: impl FnOnce(&mut Self)) {
+        let start = self.vertices.len();
+        emit(self);
+        self.sections.push(Section {
+            id,
+            part,
+            range: start..self.vertices.len(),
+        });
+    }
+
+    fn site(&mut self, id: &'a str, site: &Site) {
         if let Some((door, _)) = site.entrance() {
             // Inserting another site must not recolour existing roofs.
             let variant = id.bytes().map(usize::from).sum::<usize>() % ROOFS.len();
-            self.house(site, ground(door, 0.), ROOFS[variant]);
+            self.house(id, site, ground(door, 0.), ROOFS[variant]);
         } else {
-            self.basin(site);
+            self.section(id, Part::Basin, |m| m.basin(site));
         }
     }
 
-    pub fn pick(world: &World, camera: Camera, pixel: Vec2) -> Option<String> {
+    pub fn pick(
+        world: &'a World,
+        camera: Camera,
+        pixel: Vec2,
+        cutaway: Option<&str>,
+    ) -> Option<(String, Part)> {
         let (origin, step) = camera.ray(pixel);
         let mut nearest = 1.;
         let mut selected = None;
@@ -75,33 +99,39 @@ impl Mesh {
         // range as the render pass, including the near and far clipping planes.
         for (id, site) in &world.sites {
             mesh.vertices.clear();
+            mesh.sections.clear();
             mesh.site(id, site);
-            for triangle in mesh.vertices.as_chunks::<3>().0 {
-                let [a, b, c] = triangle.map(|v| Vec3::from(v.position));
-                let edge = b - a;
-                let cross = step.cross(c - a);
-                let determinant = edge.dot(cross);
-                if determinant.abs() < 1e-7 {
+            for section in &mesh.sections {
+                if section.part == Part::Roof && Some(section.id) == cutaway {
                     continue;
                 }
-                let offset = origin - a;
-                let u = offset.dot(cross) / determinant;
-                if !(0.0..=1.0).contains(&u) {
-                    continue;
-                }
-                let perpendicular = offset.cross(edge);
-                let v = step.dot(perpendicular) / determinant;
-                if v < 0. || u + v > 1. {
-                    continue;
-                }
-                let depth = (c - a).dot(perpendicular) / determinant;
-                if depth >= 0. && depth < nearest {
-                    nearest = depth;
-                    selected = Some(id);
+                for triangle in mesh.vertices[section.range.clone()].as_chunks::<3>().0 {
+                    let [a, b, c] = triangle.map(|v| Vec3::from(v.position));
+                    let edge = b - a;
+                    let cross = step.cross(c - a);
+                    let determinant = edge.dot(cross);
+                    if determinant.abs() < 1e-7 {
+                        continue;
+                    }
+                    let offset = origin - a;
+                    let u = offset.dot(cross) / determinant;
+                    if !(0.0..=1.0).contains(&u) {
+                        continue;
+                    }
+                    let perpendicular = offset.cross(edge);
+                    let v = step.dot(perpendicular) / determinant;
+                    if v < 0. || u + v > 1. {
+                        continue;
+                    }
+                    let depth = (c - a).dot(perpendicular) / determinant;
+                    if depth >= 0. && depth < nearest {
+                        nearest = depth;
+                        selected = Some((id, section.part));
+                    }
                 }
             }
         }
-        selected.cloned()
+        selected.map(|(id, part)| (id.clone(), part))
     }
 
     fn triangle(&mut self, points: [Vec3; 3], paint: Paint) {
@@ -121,6 +151,10 @@ impl Mesh {
         let x = Vec3::X * d.x;
         let y = Vec3::Y * d.y;
         let z = Vec3::Z * d.z;
+        self.oriented_block(center, x, y, z, paint);
+    }
+
+    fn oriented_block(&mut self, center: Vec3, x: Vec3, y: Vec3, z: Vec3, paint: Paint) {
         for (u, v, axis) in [(x, y, z), (z, y, x), (x, z, y)] {
             for origin in [center + axis, center - axis] {
                 self.quad(
@@ -152,105 +186,6 @@ impl Mesh {
             };
             for i in 0..16 {
                 self.triangle([c, ring(i), ring(i + 1)], paint);
-            }
-        }
-    }
-
-    fn house(&mut self, site: &Site, door: Vec3, tile: Paint) {
-        let c = ground(site.center, 0.);
-        let w = site.size.x as f32;
-        let d = site.size.y as f32;
-        let up = Vec3::Y;
-        let wall = site.wall_height.unwrap_or(3.);
-        let eaves = c + wall * up;
-        self.block(c + wall * 0.5 * up, Vec3::new(w, wall, d), LIME);
-        self.block(c + 0.22 * up, Vec3::new(w + 0.09, 0.44, d + 0.09), STONE);
-        self.block(
-            eaves - 0.18 * up,
-            Vec3::new(w + 0.12, 0.18, d + 0.12),
-            TIMBER,
-        );
-        let rise = site.rise();
-        let ridge = eaves + up * rise;
-        let x = Vec3::X * (w * 0.5 + 0.23);
-        for sign in [-1., 1.] {
-            let edge = eaves + Vec3::Z * sign * (d * 0.5 + 0.25) - up * 0.15;
-            self.quad([ridge - x, ridge + x, edge + x, edge - x], tile);
-            self.block(edge, Vec3::new(w + 0.52, 0.16, 0.15), TIMBER);
-            let end = eaves + Vec3::X * sign * w * 0.5;
-            self.triangle(
-                [
-                    end - up * 0.15 - Vec3::Z * (d * 0.5 + 0.25),
-                    end - up * 0.15 + Vec3::Z * (d * 0.5 + 0.25),
-                    end + up * rise,
-                ],
-                LIME,
-            );
-            self.block(end + up * rise * 0.5, Vec3::new(0.13, rise, 0.14), TIMBER);
-            for z in [-1., 1.] {
-                let tip = end + Vec3::X * sign * 0.025 + up * rise;
-                let base = tip + Vec3::Z * z * (d * 0.5 + 0.25) - up * (rise + 0.15);
-                self.quad([base, tip, tip - up * 0.17, base - up * 0.17], TIMBER);
-            }
-        }
-        self.block(ridge, Vec3::new(w + 0.5, 0.16, 0.21), TIMBER);
-        if w >= 3. && d >= 3. {
-            let chimney = ridge + Vec3::new(w * 0.28, 0., -0.54);
-            self.block(chimney, Vec3::new(0.62, 2., 0.64), STONE);
-            self.block(chimney + up, Vec3::new(0.76, 0.16, 0.78), TIMBER);
-        }
-
-        // Fit timber bays to the facade and reserve the actual entrance, on any side.
-        for n in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
-            let tangent = up.cross(n);
-            let (length, depth) = if n.x == 0. { (w, d) } else { (d, w) };
-            let face = c + n * depth * 0.5;
-            let has_door = (door - c).dot(n) > 0.;
-            let size = |width, height, thickness| {
-                tangent.abs() * width + up * height + n.abs() * thickness
-            };
-            let bays = ((length / 2.).round() as u32).clamp(1, 11) | 1;
-            let spacing = length / bays as f32;
-            for i in 0..=bays {
-                let base = face + tangent * (i as f32 * spacing - length * 0.5);
-                self.block(base + up * (wall * 0.5), size(0.13, wall, 0.13), TIMBER);
-                if i == bays {
-                    break;
-                }
-                let middle = base + tangent * spacing * 0.5;
-                let width = spacing.min(1.6) * 0.68;
-                if has_door && i == bays / 2 {
-                    self.block(
-                        door + up * 1.12 + n * 0.07,
-                        size(width + 0.18, 2.24, 0.16),
-                        TIMBER,
-                    );
-                    self.block(
-                        door + up * 1.04 + n * 0.16,
-                        size(width, 2.08, 0.04),
-                        [159, 89, 43, 5],
-                    );
-                    for y in [0.48, 1.81] {
-                        self.block(door + up * y + n * 0.19, size(width, 0.1, 0.04), TIMBER);
-                    }
-                    self.block(
-                        door + up * 1.14 + n * 0.23 + tangent * width * 0.3,
-                        size(0.1, 0.11, 0.13),
-                        [225, 169, 66, 0],
-                    );
-                    self.block(
-                        door + up * 0.09 + n * 0.29,
-                        size(width + 0.25, 0.18, 0.46),
-                        STONE,
-                    );
-                } else if spacing > 1. {
-                    let pane = middle + up * 1.65;
-                    self.block(pane, size(0.78, 1.14, 0.12), TIMBER);
-                    self.block(pane + n * 0.07, size(0.61, 0.94, 0.04), [66, 83, 86, 0]);
-                    self.block(pane + n * 0.1, size(0.06, 1., 0.06), TIMBER);
-                    self.block(pane + n * 0.1, size(0.72, 0.07, 0.06), TIMBER);
-                    self.block(pane + n * 0.09 - up * 0.55, size(0.94, 0.11, 0.29), TIMBER);
-                }
             }
         }
     }

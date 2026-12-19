@@ -2,12 +2,12 @@
 mod camera;
 mod mesh;
 
-use crate::Snapshot;
+use crate::{Part, Snapshot};
 use base64::{Engine, engine::general_purpose::STANDARD};
 pub use camera::Camera;
 use mesh::{Mesh, Vertex};
 use serde::Serialize;
-use std::{sync::mpsc, time::Duration};
+use std::{collections::BTreeMap, ops::Range, sync::mpsc, time::Duration};
 use wgpu::{self as gpu, util::DeviceExt};
 
 const COLOR: gpu::TextureFormat = gpu::TextureFormat::Rgba8UnormSrgb;
@@ -27,6 +27,8 @@ struct SceneUniform {
 #[derive(Debug, Serialize)]
 pub struct Capture {
     pub camera: Camera,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cutaway: Option<String>,
     pub backend: String,
     pub png_base64: String,
 }
@@ -46,6 +48,7 @@ pub(crate) struct Renderer {
 pub(crate) struct Geometry {
     vertices: gpu::Buffer,
     count: u32,
+    roofs: BTreeMap<String, Range<u32>>,
 }
 
 pub(crate) struct Target {
@@ -55,8 +58,13 @@ pub(crate) struct Target {
     pub output: gpu::Texture,
 }
 
-pub(crate) fn pick(world: &crate::World, camera: Camera, pixel: glam::Vec2) -> Option<String> {
-    Mesh::pick(world, camera, pixel)
+pub(crate) fn pick(
+    world: &crate::World,
+    camera: Camera,
+    pixel: glam::Vec2,
+    cutaway: Option<&str>,
+) -> Option<(String, Part)> {
+    Mesh::pick(world, camera, pixel, cutaway)
 }
 
 fn texture(
@@ -235,6 +243,12 @@ impl Renderer {
         Ok(Geometry {
             vertices,
             count: mesh.vertices.len() as u32,
+            roofs: mesh
+                .sections
+                .into_iter()
+                .filter(|s| s.part == Part::Roof)
+                .map(|s| (s.id.to_owned(), s.range.start as u32..s.range.end as u32))
+                .collect(),
         })
     }
 
@@ -269,7 +283,14 @@ impl Renderer {
         }
     }
 
-    pub fn draw(&self, geometry: &Geometry, camera: Camera, target: &Target) {
+    pub fn draw(
+        &self,
+        geometry: &Geometry,
+        camera: Camera,
+        target: &Target,
+        cutaway: Option<&str>,
+    ) {
+        let hidden = cutaway.map(|id| &geometry.roofs[id]);
         let [view, light] = camera.matrices();
         let data = SceneUniform {
             view: view.to_cols_array(),
@@ -288,13 +309,16 @@ impl Renderer {
                 store: gpu::StoreOp::Discard,
             },
         })];
-        for (pipeline, group, depth_view, colors) in [
-            (&self.sun, &self.sun_group, &self.shadow, &[][..]),
+        // A cutaway only skips a contiguous range in the colour pass. Neither
+        // the uploaded building nor its shadow caster changes between views.
+        for (pipeline, group, depth_view, colors, skip) in [
+            (&self.sun, &self.sun_group, &self.shadow, &[][..], None),
             (
                 &self.color,
                 &self.color_group,
                 &target.depth,
                 &attachments[..],
+                hidden,
             ),
         ] {
             let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
@@ -312,15 +336,27 @@ impl Renderer {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, group, &[]);
             pass.set_vertex_buffer(0, geometry.vertices.slice(..));
-            pass.draw(0..geometry.count, 0..1);
+            if let Some(range) = skip {
+                pass.draw(0..range.start, 0..1);
+                if range.end < geometry.count {
+                    pass.draw(range.end..geometry.count, 0..1);
+                }
+            } else {
+                pass.draw(0..geometry.count, 0..1);
+            }
         }
         self.queue.submit([encoder.finish()]);
     }
 
-    pub fn capture(&self, scene: &Snapshot<'_>, camera: Camera) -> Result<Capture, String> {
+    pub fn capture(
+        &self,
+        scene: &Snapshot<'_>,
+        camera: Camera,
+        cutaway: Option<String>,
+    ) -> Result<Capture, String> {
         let geometry = self.upload(scene)?;
         let target = self.target(camera.size);
-        self.draw(&geometry, camera, &target);
+        self.draw(&geometry, camera, &target, cutaway.as_deref());
         let rgba = self.readback(&target.output)?;
         let mut png = Vec::new();
         {
@@ -333,6 +369,7 @@ impl Renderer {
         }
         Ok(Capture {
             camera,
+            cutaway,
             backend: self.backend.clone(),
             png_base64: STANDARD.encode(png),
         })
