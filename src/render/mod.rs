@@ -1,4 +1,5 @@
 //! Shared drawing path for native viewports and offscreen captures.
+mod atlas;
 mod buffers;
 mod camera;
 mod mesh;
@@ -7,6 +8,7 @@ mod tests;
 mod visibility;
 
 use crate::{Part, World};
+pub use atlas::{AtlasStats, finish_code};
 use base64::{Engine, engine::general_purpose::STANDARD};
 #[cfg(any(feature = "viewer", test))]
 pub(crate) use buffers::Geometry;
@@ -63,6 +65,7 @@ pub struct DrawStats {
     pub dynamic_upload_bytes: u64,
     pub scene_vertex_bytes: u64,
     pub scene_index_bytes: u64,
+    pub atlas: AtlasStats,
     pub estimated_renderer_bytes: u64,
 }
 
@@ -79,6 +82,7 @@ impl DrawStats {
             last_upload: self.last_upload,
             scene_vertex_bytes: self.scene_vertex_bytes,
             scene_index_bytes: self.scene_index_bytes,
+            atlas: self.atlas,
             estimated_renderer_bytes: self.estimated_renderer_bytes,
             ..Self::default()
         }
@@ -137,6 +141,7 @@ pub(crate) struct Renderer {
     pub(crate) device: gpu::Device,
     pub(crate) queue: gpu::Queue,
     pub(crate) backend: String,
+    atlas: AtlasStats,
     sun: Pass,
     color: Pass,
     shadow: gpu::TextureView,
@@ -280,6 +285,7 @@ impl Renderer {
         queue: gpu::Queue,
         backend: String,
     ) -> Result<Self, String> {
+        let (paint, atlas) = atlas::upload(&device, &queue)?;
         let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
         let shader = device.create_shader_module(gpu::include_wgsl!("settlement.wgsl"));
         let shadow = texture(
@@ -295,6 +301,15 @@ impl Renderer {
             compare: Some(gpu::CompareFunction::LessEqual),
             mag_filter: gpu::FilterMode::Linear,
             min_filter: gpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let brush = device.create_sampler(&gpu::SamplerDescriptor {
+            label: Some("painted finishes"),
+            address_mode_u: gpu::AddressMode::Repeat,
+            address_mode_v: gpu::AddressMode::Repeat,
+            mag_filter: gpu::FilterMode::Linear,
+            min_filter: gpu::FilterMode::Linear,
+            mipmap_filter: gpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
         let uniform = device.create_buffer(&gpu::BufferDescriptor {
@@ -316,6 +331,14 @@ impl Renderer {
             gpu::BindGroupEntry {
                 binding: 2,
                 resource: gpu::BindingResource::Sampler(&sampler),
+            },
+            gpu::BindGroupEntry {
+                binding: 3,
+                resource: gpu::BindingResource::TextureView(&paint),
+            },
+            gpu::BindGroupEntry {
+                binding: 4,
+                resource: gpu::BindingResource::Sampler(&brush),
             },
         ];
         let make_pass = |light: bool| {
@@ -348,6 +371,7 @@ impl Renderer {
             device,
             queue,
             backend,
+            atlas,
             template,
             instances,
             sun,
@@ -415,7 +439,9 @@ impl Renderer {
             last_upload: geometry.last_upload(),
             scene_vertex_bytes,
             scene_index_bytes,
+            atlas: self.atlas,
             estimated_renderer_bytes: attachments
+                + self.atlas.estimated_resident_bytes
                 + scene_vertex_bytes
                 + scene_index_bytes
                 + self.uniform.size()

@@ -15,7 +15,7 @@ use std::ops::Range;
 pub(crate) type Paint = [u8; 4];
 const ROOFS: [Paint; 3] = [[138, 82, 56, 3], [77, 99, 125, 3], [173, 73, 42, 3]];
 const STONE: Paint = [154, 147, 132, 4];
-const TIMBER: Paint = [91, 56, 42, 0];
+const TIMBER: Paint = [91, 56, 42, 11];
 const LIME: Paint = [238, 210, 164, 0];
 
 pub(crate) fn ground(p: DVec2, elevation: f32) -> Vec3 {

@@ -6,6 +6,8 @@ struct Scene {
 @group(0) @binding(0) var<uniform> scene: Scene;
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
+@group(0) @binding(3) var atlas: texture_2d_array<f32>;
+@group(0) @binding(4) var brush: sampler;
 
 struct Vertex {
     @location(0) world: vec3f,
@@ -20,10 +22,26 @@ struct Surface {
     @builtin(position) clip: vec4f,
     @location(0) world: vec3f,
     @location(1) @interpolate(flat) paint: vec4f,
+    @location(2) relative: vec3f,
+    @location(3) @interpolate(flat) anchor: vec3f,
+}
+
+// Centre the interpolant used for derivatives near the camera. Subtracting
+// kilometre-sized interpolated positions loses the slopes of small facets.
+// The orthographic view's two horizontal row projections are perpendicular.
+fn relative(p: vec3f) -> vec3f {
+    let v = scene.view;
+    let a = vec2f(v[0].x, v[2].x);
+    let b = vec2f(v[0].y, v[2].y);
+    let q = p.xz + a * (v[3].x / dot(a,a)) + b * (v[3].y / dot(b,b));
+    return vec3f(q.x, p.y, q.y);
 }
 
 @vertex fn project(v: Vertex) -> Surface {
-    return Surface(scene.view * vec4f(v.world, 1.), v.world, v.paint);
+    // Both triangles of a door quad start at the same corner. Use that
+    // anchor on the rotating leaf; coplanar static parts share world zero.
+    let anchor = select(vec3f(0), v.world, round(v.paint.a * 255.) == 5.);
+    return Surface(scene.view * vec4f(v.world, 1.), v.world, v.paint, relative(v.world), anchor);
 }
 
 struct Body {
@@ -48,7 +66,8 @@ fn pose(b: Body) -> vec3f {
 
 @vertex fn body_project(b: Body) -> Surface {
     let world = pose(b);
-    return Surface(scene.view * vec4f(world, 1.), world, b.paint);
+    // Keep each box face's wash attached through the stride.
+    return Surface(scene.view * vec4f(world, 1.), world, b.paint, relative(world), world);
 }
 
 fn hash(p: vec2f) -> f32 {
@@ -64,94 +83,99 @@ fn noise(p: vec2f) -> f32 {
                mix(hash(a + vec2f(0,1)), hash(a + 1.), b.x), b.y);
 }
 
-fn pigment(s: Surface, n: vec3f) -> vec3f {
-    // Surface codes match the fourth pigment byte in mesh.rs.
-    let p = s.world;
-    let footprint = max(length(dpdx(p)), length(dpdy(p)));
-    var rgb = s.paint.rgb;
-    let material = u32(round(s.paint.a * 255.));
-    switch material {
-        case 1u, 10u: {
-            // At regional zoom the small grass patches read as a grid.
-            // Fade toward broader, rotated washes and suppress fine grain.
-            let far = smoothstep(0.18, 0.5, footprint);
-            let wash = noise(vec2f(p.x + 0.52*p.z, p.z - 0.52*p.x) * 0.044);
-            let meadow = mix(noise(p.xz * 0.24), 0.1 + 0.72 * wash, far * 0.86);
-            rgb += mix(vec3f(-0.15, -0.07, 0.02), vec3f(0.2, 0.09, -0.06), meadow);
-            rgb += ((noise(p.xz * 2.8) - 0.5) * 0.08 + (noise(p.xz * 8.) - 0.5) * 0.07) * (1. - far);
-            if material == 10u {
-                rgb += vec3f(-0.11, -0.07, 0.02) * far * smoothstep(1., 9., p.y);
-                // Grass thins on scree and steep exposed rock. Keep grain
-                // world-anchored so it doesn't swim while orbiting.
-                let grain = noise(p.xz * 2.7 + p.y * vec2f(0.4,1.3));
-                let fleck = noise(floor(p.xz * 5. + p.y * vec2f(2.,-3.)) * 0.23);
-                let stone = mix(vec3f(0.34,0.34,0.33),vec3f(0.81,0.75,0.62),
-                    0.5*fleck + 0.25*grain + 0.25*meadow);
-                let exposure = 1. - n.y + 0.20*(fleck - 0.5) + 0.13*smoothstep(5.,14.,p.y);
-                rgb = mix(rgb, stone, smoothstep(0.15,0.37,exposure));
-            }
-        }
-        case 2u: {
-            rgb += (noise(p.xz * 4.) - 0.5) * 0.13;
-        }
-        case 3u: {
-            var tile = p.xz * vec2f(3.2, 2.6);
-            tile.x += floor(tile.y) * 0.5;
-            let edge = min(fract(tile.x), fract(tile.y));
-            let scale = (0.90 + hash(floor(tile)) * 0.22) * mix(0.72, 1., smoothstep(0., 0.13, edge));
-            rgb *= mix(scale, 0.97, smoothstep(0.04, 0.24, footprint));
-        }
-        case 4u: {
-            var brick = vec2f(p.x+p.z, p.y) * vec2f(1.4, 3.);
-            if abs(n.y) > 0.9 { brick = p.xz * 1.8; }
-            brick.x += floor(brick.y) * 0.5;
-            let edge = min(fract(brick.x), fract(brick.y));
-            rgb *= (0.91 + hash(floor(brick)) * 0.17) * mix(0.8, 1., smoothstep(0., 0.085, edge));
-        }
-        case 5u: {
-            let u = (p.x + p.z) * 5.;
-            rgb *= mix(0.64, 1., smoothstep(0., 0.08, fract(u))) + 0.14 * hash(vec2f(floor(u),0.));
-        }
-        case 6u: {
-            let ripples = noise(p.xz * vec2f(2.,11.));
-            rgb += vec3f(0.18 * ripples - 0.06 + 0.24 * smoothstep(0.82,1.,ripples));
-        }
-        case 7u: {
-            let row = floor(p.z * 4.);
-            let plank = vec2f(p.x * 0.42 + hash(vec2f(row, 2.)), p.z * 4.);
-            let edge = min(fract(plank.x) * 9., fract(plank.y));
-            let grain = noise(p.xz * vec2f(2., 38.)) * 0.1;
-            let shade = (0.86 + hash(floor(plank)) * 0.17 + grain)
-                      * mix(0.55, 1., smoothstep(0., 0.082, edge));
-            rgb *= mix(shade, 0.96, smoothstep(0.035, 0.16, footprint));
-        }
-        case 8u, 9u: {
-            // Break up leaf clusters and weathered rock at 16 samples/m.
-            // Lose the fine flecks before they shimmer at map scale.
-            let cell = floor(p * 16.);
-            let uv = cell.xz + cell.y * vec2f(0.52, -0.75);
-            let mottling = noise(uv * 0.23);
-            let flecks = (hash(uv) - 0.5) * (1. - smoothstep(0.03, 0.09, footprint));
-            if material == 8u {
-                rgb *= 0.78 + mottling * 0.44 + flecks * 0.18;
-            } else {
-                let moss = smoothstep(0.46, 0.76, mottling) * max(0., n.y);
-                rgb = mix(rgb, vec3f(0.40, 0.48, 0.23), moss) + flecks * 0.10;
-            }
-        }
-        default: {}
+struct Mapping {
+    texels: vec2f,
+    u: vec3f,
+    v: vec3f,
+}
+
+fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
+    let up = vec3f(0,1,0);
+    if abs(normal.y) < 0.001 {
+        // Keep courses level across wall blocks, even when rotated.
+        let u = normalize(cross(up, normal));
+        return Mapping(vec2f(dot(p, u), p.y) * 16., u, up);
     }
-    // Decode the sRGB swatch before lighting. The sRGB attachment encodes once.
-    return select(pow((rgb + 0.055) / 1.055, vec3f(2.4)), rgb / 12.92, rgb <= vec3f(0.04045));
+
+    // Unfold the plane onto XZ without foreshortening. For an in-plane
+    // step d, dot(n,d) = 0, so d.xz - k*d.y equals its projection onto
+    // the orthonormal pair u,v. Only height multiplies the measured slope.
+    let n = select(-normal, normal, normal.y > 0.);
+    let k = n.xz / (1. + n.y);
+    let u = vec3f(1,0,0) - k.x * (n + up);
+    let v = vec3f(0,0,1) - k.y * (n + up);
+    let t = (p.xz - k * p.y) * 16.;
+    // On either ridge axis, V points uphill.
+    if material == 3u && n.y < 0.99999 {
+        if abs(n.x) > abs(n.z) {
+            let dir = select(1., -1., n.x > 0.);
+            return Mapping(vec2f(t.y, t.x * dir), v, u * dir);
+        }
+        let dir = select(1., -1., n.z > 0.);
+        return Mapping(vec2f(t.x, t.y * dir), u, v * dir);
+    }
+    return Mapping(t, u, v);
 }
 
 @fragment fn shade(s: Surface) -> @location(0) vec4f {
-    let normal = normalize(cross(dpdy(s.world), dpdx(s.world)));
-    let light = scene.light * vec4f(s.world, 1.);
+    let dx = dpdx(s.relative);
+    let dy = dpdy(s.relative);
+    let footprint = max(length(dx), length(dy));
+    let n = normalize(cross(dy, dx));
+    let p = s.world;
+    let light = scene.light * vec4f(p, 1.);
     let uv = light.xy * vec2f(0.5, -0.5) + 0.5;
     let inside = all(uv >= vec2f(0.)) && all(uv <= vec2f(1.)) && light.z >= 0. && light.z <= 1.;
     let visibility = select(1., textureSampleCompare(shadow_map, shadow_sampler, uv, light.z), inside);
-    let direct = max(0., dot(normal, scene.sun.xyz)) * visibility;
+    var rgb = s.paint.rgb;
+    var normal = n;
+    var cavity = 1.;
+    var sun = 1.;
+    let material = u32(round(s.paint.a * 255.));
+    if material == 1u || material == 10u {
+        // At regional zoom the small grass patches read as a grid.
+        // Fade toward broader, rotated washes and suppress fine grain.
+        let far = smoothstep(0.18, 0.5, footprint);
+        let wash = noise(vec2f(p.x + 0.52*p.z, p.z - 0.52*p.x) * 0.044);
+        let meadow = mix(noise(p.xz * 0.24), 0.1 + 0.72 * wash, far * 0.86);
+        rgb += mix(vec3f(-0.15, -0.07, 0.02), vec3f(0.2, 0.09, -0.06), meadow);
+        rgb += ((noise(p.xz * 2.8) - 0.5) * 0.08 + (noise(p.xz * 8.) - 0.5) * 0.07) * (1. - far);
+        if material == 10u {
+            rgb += vec3f(-0.11, -0.07, 0.02) * far * smoothstep(1., 9., p.y);
+            // Grass thins on scree and steep exposed rock. Keep grain
+            // world-anchored so it doesn't swim while orbiting.
+            let grain = noise(p.xz * 2.7 + p.y * vec2f(0.4,1.3));
+            let fleck = noise(floor(p.xz * 5. + p.y * vec2f(2.,-3.)) * 0.23);
+            let stone = mix(vec3f(0.34,0.34,0.33),vec3f(0.81,0.75,0.62),
+                0.5*fleck + 0.25*grain + 0.25*meadow);
+            let exposure = 1. - n.y + 0.20*(fleck - 0.5) + 0.13*smoothstep(5.,14.,p.y);
+            rgb = mix(rgb, stone, smoothstep(0.15,0.37,exposure));
+        }
+    } else {
+        let m = mapping(p - s.anchor, n, material);
+        let side = f32(textureDimensions(atlas, 0).x);
+        let layer = i32(material) * 2;
+        // Hold the middle of a magnified brush mark, with at least a
+        // pixel of transition. Return to trilinear before minification.
+        let span = 1.5 * footprint * 16.;
+        let width = clamp(span, 0.3, 1.);
+        let margin = vec2f(0.5 * (1. - width));
+        let f = fract(m.texels);
+        let edge = (f - clamp(f, margin, 1. - margin)) / width;
+        let st = (floor(m.texels) + 0.5 + edge) / side;
+        let lod = log2(span);
+        let tint = textureSampleLevel(atlas, brush, st, layer, lod);
+        let relief = textureSampleLevel(atlas, brush, st, layer + 1, lod);
+        rgb = min(vec3f(1.), rgb * tint.rgb * (255. / 128.));
+        let bump = relief.rgb * 255. - 128.;
+        normal = normalize(m.u * bump.x + m.v * bump.y + n * bump.z);
+        cavity = relief.a;
+        // Slightly mute direct sun on the rougher strokes. No specular pass.
+        sun = 1.06 - 0.12 * tint.a;
+    }
+    // Decode the sRGB swatch before lighting. The sRGB attachment encodes once.
+    let color = select(pow((rgb + 0.055) / 1.055, vec3f(2.4)), rgb / 12.92, rgb <= vec3f(0.04045));
+    let direct = max(0., dot(normal, scene.sun.xyz)) * visibility * sun;
     let sky = vec3f(0.44, 0.49, 0.60) * (0.84 + 0.16 * normal.y);
-    return vec4f(pigment(s,normal) * (sky + direct * vec3f(0.93, 0.79, 0.54)), 1.);
+    return vec4f(color * cavity * (sky + direct * vec3f(0.93, 0.79, 0.54)), 1.);
 }
