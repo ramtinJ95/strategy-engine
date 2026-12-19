@@ -25,6 +25,10 @@ pub enum Command {
     Map {
         plan: Plan,
     },
+    /// Slide the terrace flight along its edge to this x coordinate.
+    MoveStairs {
+        x: f64,
+    },
     /// Add or replace a major road. Points are [x, z] in metres.
     Road {
         id: String,
@@ -275,6 +279,7 @@ pub enum Reply<'a> {
         part: Option<Part>,
         ground: [f32; 2],
         elevation: f32,
+        terrain: Option<Part>,
     },
 }
 
@@ -347,6 +352,24 @@ impl Session {
                     .map_err(|e| format!("site {id}: {e}"))?;
                 }
                 *world = next.world;
+            }
+            Command::MoveStairs { x } => {
+                let mut next = world.terrace.ok_or("moving stairs requires a terrace")?;
+                next.stair_x = x;
+                next.validate()?;
+                for (id, site) in &world.sites {
+                    if next.conflicts(site) {
+                        return Err(format!("stairs too close to {id}"));
+                    }
+                }
+                for (id, road) in &world.roads {
+                    if next.blocks_road(road) {
+                        return Err(format!("stairs would cross road {id}"));
+                    }
+                }
+                // Sites remain on their original level. Only the derived
+                // roads, paths and terrain change, not the site assemblies.
+                world.terrace = Some(next);
             }
             Command::Road { id, points } => {
                 validate_id(&id)?;
@@ -497,7 +520,7 @@ impl Session {
                     return Err("pixel is outside the camera image".into());
                 }
                 let pixel = pixel.into();
-                let (ground, depth) = camera.terrain(world, pixel);
+                let (ground, depth, terrain) = camera.terrain(world, pixel);
                 let (site, part) =
                     render::pick(world, camera, pixel, cutaway.as_deref(), depth).unzip();
                 return Ok(Reply::Pick {
@@ -505,6 +528,7 @@ impl Session {
                     part,
                     ground: [ground.x, ground.z],
                     elevation: ground.y,
+                    terrain,
                 });
             }
             Command::Capture { camera, cutaway } => {

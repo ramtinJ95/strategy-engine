@@ -69,16 +69,20 @@ impl Camera {
         (near, step)
     }
 
-    pub(crate) fn terrain(self, world: &crate::World, pixel: Vec2) -> (Vec3, f32) {
+    pub(crate) fn terrain(
+        self,
+        world: &crate::World,
+        pixel: Vec2,
+    ) -> (Vec3, f32, Option<crate::Part>) {
         let (origin, step) = self.ray(pixel);
-        if let Some((depth, _)) =
+        if let Some((depth, part)) =
             world.land_hit(origin.as_dvec3(), step.as_dvec3(), glam::DVec3::ZERO, 1.)
         {
-            return (origin + step * depth as f32, depth as f32);
+            return (origin + step * depth as f32, depth as f32, Some(part));
         }
         let depth = -origin.y / step.y;
         let p = origin + step * depth;
-        (Vec3::new(p.x, 0., p.z), depth)
+        (Vec3::new(p.x, 0., p.z), depth, None)
     }
 
     #[cfg(feature = "viewer")]

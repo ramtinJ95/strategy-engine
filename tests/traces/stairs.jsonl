@@ -1,0 +1,11 @@
+{"op":"click","label":"To mill"}
+{"op":"key","key":"T"}
+{"op":"drag","from":[750,350],"to":[634,386]}
+{"op":"drag","from":[750,350],"to":[885,308]}
+{"op":"capture"}
+{"op":"click","label":"bakery"}
+{"op":"click","label":"To mill"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":760}
+{"op":"capture"}
+{"op":"advance","frames":650}

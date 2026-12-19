@@ -414,6 +414,39 @@ mod drive {
 
     #[test]
     #[ignore = "requires a wgpu adapter; no window or desktop input"]
+    fn shifting_the_crossing_reroutes_the_pin_and_the_next_walker() {
+        let f = run(
+            drive("scenes/hillside.json"),
+            include_str!("traces/stairs.jsonl"),
+            true,
+        );
+        assert_eq!(f[2]["editor_error"], "stairs too close to fountain");
+        for field in ["world", "motion", "comparison"] {
+            assert_eq!(f[2][field], f[1][field]);
+        }
+        let moved = &f[4];
+        let x = moved["world"]["terrace"]["stair_x"].as_f64().unwrap();
+        assert!((x - 9.).abs() < 0.02);
+        assert!(moved["motion"].is_null());
+        assert!(moved["editor_error"].is_null());
+        assert_eq!(moved["comparison"]["baseline"]["tick"], 1078);
+        assert_eq!(moved["comparison"]["current"]["tick"], 1213);
+        let climb = &f[9];
+        assert_eq!(climb["motion"]["position"][0], x);
+        assert!(climb["comparison"].is_null());
+        let rgba = decode_png(climb, [1160, 740]);
+        let blue = (308..343)
+            .flat_map(|y| (884..908).map(move |x| (y * 1160 + x) * 4))
+            .filter(|&i| rgba[i + 2] > rgba[i].saturating_add(50))
+            .count();
+        assert!(blue > 10, "walker not visible on moved staircase");
+        let end = &f.last().unwrap()["motion"];
+        assert_eq!(end["status"], "arrived");
+        assert_eq!(end["tick"], moved["comparison"]["current"]["tick"]);
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter; no window or desktop input"]
     fn hillside_walker_is_visible_on_the_flight_before_focus_moves_uphill() {
         let frames = run(
             drive("scenes/hillside.json"),

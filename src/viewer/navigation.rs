@@ -136,7 +136,7 @@ impl Navigation {
             && response.hovered()
             && zoom != 1.
         {
-            let (anchor, _) = camera.terrain(world, pixel);
+            let (anchor, _, _) = camera.terrain(world, pixel);
             self.zoom(pixel, anchor.y, zoom);
         }
         if self.advance(dt) || pan != Vec2::ZERO || turn != 0. {

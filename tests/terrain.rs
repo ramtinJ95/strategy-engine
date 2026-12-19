@@ -60,6 +60,52 @@ fn edits_and_shortcuts_cannot_cut_the_cliff_or_erase_a_live_trial() {
 }
 
 #[test]
+fn sliding_the_flight_revalidates_the_plan_and_moves_every_support() {
+    let mut s = hillside();
+    assert!(
+        Session::default()
+            .execute(Command::MoveStairs { x: 9. })
+            .is_err()
+    );
+    send(
+        &mut s,
+        json!({"op":"road","id":"pinned","points":[[12,2],[18,2]]}),
+    );
+    let before = send(&mut s, json!({"op":"inspect"}));
+    let motion = send(&mut s, trip(json!({"points":[[2,6],[2,-4]]}), 0.6));
+    for x in [-4., 14., 10001.] {
+        assert!(s.execute(Command::MoveStairs { x }).is_err());
+        assert_eq!(send(&mut s, json!({"op":"inspect"})), before);
+        assert_eq!(send(&mut s, json!({"op":"step","ticks":0})), motion);
+    }
+    send(&mut s, json!({"op":"move_stairs","x":9}));
+    assert!(s.motion().is_none());
+    let after = send(&mut s, json!({"op":"inspect"}));
+    assert_eq!(after["stair_link"], json!([[9., -4.], [9., 6.]]));
+    assert_eq!(after["sites"], before["sites"]);
+    assert_eq!(after["roads"], before["roads"]);
+    assert_ne!(after["generated_roads"], before["generated_roads"]);
+    assert_eq!(
+        send(&mut s, json!({"op":"surface","at":[2,1]}))["elevation"],
+        0.
+    );
+    assert_eq!(
+        send(&mut s, json!({"op":"surface","at":[9,1]}))["part"],
+        "stairs"
+    );
+    for x in [2, 9] {
+        let hit = send(
+            &mut s,
+            json!({"op":"sweep","from":[x,4,0],"to":[x,1,0],"size":[0.1,0.1,0.1]}),
+        );
+        assert_eq!(!hit["hit"].is_null(), x == 9);
+    }
+    let plan = serde_json::to_value(&s.world).unwrap();
+    send(&mut s, json!({"op":"map","plan":plan}));
+    assert_eq!(send(&mut s, json!({"op":"inspect"})), after);
+}
+
+#[test]
 fn surface_camera_and_solid_probes_agree_on_treads_and_shelf() {
     let mut s = hillside();
     for (p, y, part) in [
@@ -76,6 +122,7 @@ fn surface_camera_and_solid_probes_agree_on_treads_and_shelf() {
             json!({"op":"pick","camera":{"target":p,"target_y":y,"yaw":0},"pixel":[480,300]}),
         );
         near(&pick["elevation"], y);
+        assert_eq!(pick["terrain"], json!(part));
         near(&pick["ground"][0], p[0]);
         near(&pick["ground"][1], p[1]);
         assert!(pick["site"].is_null());
