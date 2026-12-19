@@ -22,6 +22,171 @@ fn near(v: &Value, n: f64) {
     assert!((v.as_f64().unwrap() - n).abs() < 0.0001, "{v} != {n}");
 }
 
+const RIDGE: &str = include_str!("../scenes/ridge.jsonl");
+
+fn ridge() -> Session {
+    let mut s = Session::default();
+    for line in RIDGE.lines() {
+        s.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    s
+}
+
+#[test]
+fn ridge_and_tunnel_share_xz_at_tick_360_but_not_right_of_way() {
+    let mut s = ridge();
+    let plan = serde_json::to_value(&s.world).unwrap();
+    assert!(plan.get("crossing").is_none());
+    let map = send(&mut s, json!({"op":"inspect"}));
+    assert_eq!(
+        map["crossing"],
+        json!({"ground":[[0.,-7.],[0.,7.]],"ridge":[[-3.5,0.],[3.5,0.]]})
+    );
+    let check = |s: &mut Session| {
+        let middle = send(s, json!({"op":"step","ticks":360}));
+        for (i, level, height) in [(0, "ridge", 6.12), (1, "ground", 1.12)] {
+            let a = &middle["agents"][i];
+            assert_eq!(a["level"], level);
+            assert_eq!(a["state"], "walking");
+            let p = &a["position"];
+            assert_eq!((p[0].as_f64(), p[2].as_f64()), (Some(0.), Some(0.)));
+            near(&p[1], height);
+            for point in middle["lanes"][i]["forecast"]["points"].as_array().unwrap() {
+                near(&point[1], height);
+            }
+        }
+        let end = send(s, json!({"op":"step","ticks":360}));
+        assert_eq!(end["arrived"], 2);
+        for a in end["agents"].as_array().unwrap() {
+            assert_eq!(a["arrived_at"], 720);
+            assert_eq!(a["wait_ticks"], 0);
+        }
+        (middle, end)
+    };
+    let first = check(&mut s);
+    send(&mut s, json!({"op":"map","plan":plan}));
+    assert_eq!(send(&mut s, json!({"op":"inspect"})), map);
+    s.execute(serde_json::from_str(RIDGE.lines().nth(1).unwrap()).unwrap())
+        .unwrap();
+    assert_eq!(check(&mut s), first);
+
+    // Exercise convoy admission too: traffic alone uses only body reservations.
+    send(
+        &mut s,
+        json!({"op":"supply","plan":{
+            "crews":[{"home":"west","count":1},{"home":"north","count":1}],
+            "stock":[{"site":"west","good":"ore","units":1},{"site":"north","good":"ore","units":1}],
+            "requests":[{"from":"west","to":"east","good":"ore","units":1},{"from":"north","to":"south","good":"ore","units":1}]
+        }}),
+    );
+    let middle = send(&mut s, json!({"op":"step_census","ticks":360}));
+    assert_eq!(middle["supply"]["yielding_crews"], 0);
+    assert_eq!(middle["on_road"], 2);
+    let end = send(&mut s, json!({"op":"step_census","ticks":360}));
+    assert_eq!(end["supply"]["delivered"], 2);
+}
+
+#[test]
+fn ridge_rejects_ambiguous_points_false_junctions_and_illegal_edits_atomically() {
+    let mut s = ridge();
+    let before = send(&mut s, json!({"op":"step","ticks":360}));
+    for (cmd, reason) in [
+        (json!({"op":"surface","at":[0,0]}), "ambiguous"),
+        (
+            json!({"op":"surface","at":[4,0],"level":"ground"}),
+            "solid rock",
+        ),
+        (
+            json!({"op":"surface","at":[0,8],"level":"ridge"}),
+            "outside ridge",
+        ),
+        (trip(json!({"points":[[0,0],[0,8]]}), 0.6), "ambiguous"),
+        (trip(json!({"points":[[4,0],[0,8]]}), 0.6), "no connection"),
+        (
+            trip(json!({"between":{"from":"west","to":"south"}}), 0.6),
+            "no road connection",
+        ),
+        (
+            json!({"op":"site","id":"hut","center":[0,0],"size":[2,2]}),
+            "ridge",
+        ),
+        (
+            json!({"op":"road","id":"cut","points":[[-4,1],[4,1]]}),
+            "ridge",
+        ),
+        (
+            json!({"op":"road","id":"drop","points":[[5,3],[5,9]]}),
+            "ridge",
+        ),
+        (
+            json!({"op":"map","plan":{"sites":{},"ridge":{"center":[0,0],"size":[6,6]}}}),
+            "ridge",
+        ),
+        (
+            json!({"op":"relief","plan":{"seed":73,"peak":7,"half_pass":10}}),
+            "ridge",
+        ),
+    ] {
+        let error = s
+            .execute(serde_json::from_value(cmd.clone()).unwrap())
+            .unwrap_err();
+        assert!(error.contains(reason), "{cmd}: {error}");
+    }
+    assert_eq!(send(&mut s, json!({"op":"step","ticks":0})), before);
+}
+
+#[test]
+fn ridge_support_walk_pick_sweep_and_rain_agree_through_a_cutaway() {
+    let mut s = ridge();
+    for (level, y, cutaway) in [("ridge", 5., None), ("ground", 0., Some("$terrain"))] {
+        let support = send(&mut s, json!({"op":"surface","at":[0,0],"level":level}));
+        let pick = send(
+            &mut s,
+            json!({"op":"pick","camera":{"tilt":75,"yaw":0,"target_y":y},"pixel":[480,300],"cutaway":cutaway}),
+        );
+        assert_eq!(pick["terrain"], support["part"]);
+        for reply in [support, pick] {
+            assert_eq!(reply["level"], level);
+            near(&reply["elevation"], y);
+        }
+        send(
+            &mut s,
+            trip(
+                json!({"on":{"level":level,"points":[[0,-2],[0,0],[0,2]]}}),
+                0.6,
+            ),
+        );
+        let middle = send(&mut s, json!({"op":"step","ticks":60}));
+        assert_eq!(middle["level"], level);
+        near(&middle["position"][1], y + 1.12);
+        assert_eq!(
+            send(&mut s, json!({"op":"step","ticks":60}))["status"],
+            "arrived"
+        );
+    }
+    let cover = send(&mut s, json!({"op":"shelter","at":[0,1,0]}));
+    assert_eq!(cover["cover"]["part"], "ridge");
+    near(&cover["cover"]["position"][1], 3.25);
+    assert!(send(&mut s, json!({"op":"shelter","at":[0,6,0]}))["cover"].is_null());
+    let hit = send(
+        &mut s,
+        json!({"op":"sweep","from":[0,1,0],"to":[0,6,0],"size":[0.4,0.5,0.4]}),
+    );
+    assert_eq!(hit["hit"]["part"], "ridge");
+    near(&hit["hit"]["position"][1], 3.);
+    for (x, status) in [(0, "arrived"), (4, "blocked")] {
+        let mut walk = trip(json!({"points":[[x,-8],[x,8]]}), 0.6);
+        walk["speed"] = json!(120);
+        send(&mut s, walk);
+        let end = send(&mut s, json!({"op":"step","ticks":8}));
+        assert_eq!(end["status"], status);
+        if x == 4 {
+            assert_eq!(end["hit"]["part"], "ridge");
+            near(&end["position"][2], -6.3);
+        }
+    }
+}
+
 #[test]
 fn edits_and_shortcuts_cannot_cut_the_cliff_or_erase_a_live_trial() {
     let mut s = hillside();
