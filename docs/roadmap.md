@@ -39,9 +39,11 @@ match the original scene pixel for pixel.
 
 **Evidence:** the release replay travelled 3,168 m across a 3,072 m square
 and peaked at 25 of 4,096 regions and 2,392,620 bytes of region data
-with [shared trees](testing.md#compare-tree-detail). Run this release-only
-test explicitly when changing streaming. CI checks the smaller survey,
-not the long crossing.
+with [shared trees](testing.md#compare-tree-detail). The same pan across
+[the river](../scenes/long-river.jsonl) peaked at 25 regions and 3,074,408
+bytes. Both returned to identical Home views. Run this release-only test
+explicitly when changing streaming. CI checks the smaller survey, not the
+long crossing.
 
 [Region storage](https://github.com/ramtinJ95/strategy-engine/pull/41),
 [the survey viewer](https://github.com/ramtinJ95/strategy-engine/pull/42)
@@ -180,15 +182,16 @@ of their connected saddle, not the nearest bend. The river reaches a
 [receiving basin](hydrology.md) below the dry ground, or the edit fails.
 Change one spillway to alter current and bank wetness without moving
 the lake shore over native ground. The [measured current](hydrology.md#release-and-speed)
-follows the channel, not the bays. Walkers cannot cross the channel.
-The pass stays dry.
+follows the channel, not the bays. [Streamed samples](testing.md#follow-water-across-region-edges)
+match the resident field across an edge and a four-region corner at both
+releases. The survey is read-only. Walkers cannot cross the channel.
 
-**Next check:** sample that same river on both sides of a streamed region
-edge, change the release and compare again. Carry a road over water
-between sloping banks. Then generate a
-cave beneath a walkable ridge and repeat the two-walker trial on real overlapping
-terrain. Take a crossing across a region boundary. Evict and reload it without
-losing a connection or adding a junction. Phase 4 owns smoother
+**Next check:** carry a road over a river between sloping banks at a region
+edge. Walk on the deck and query flow beneath it at the same point.
+The pass still assumes dry, level ground at zero. Then generate a cave
+beneath a walkable ridge and repeat the two-walker trial on real overlapping
+terrain. Evict and reload the crossing without losing a connection or
+adding a junction. Phase 4 owns smoother
 wet banks (interpolate the pigment, not the finish ID) and streaks that
 follow the current instead of the world axes.
 

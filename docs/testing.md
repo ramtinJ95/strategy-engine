@@ -1452,6 +1452,41 @@ pre-hydrology executable on the same graphics host, then run
 `cargo test --locked --release --test hydrology dry_plans_bytes -- --ignored`.
 It compares generated plans, static vertex and index bytes, capture stats and pixels.
 
+### Follow water across region edges
+
+Bake two releases into separate files, then sample the same banks:
+
+```sh
+cargo build --locked --release
+bin=target/release/strategy-engine
+dir=$(mktemp -d)
+for release in 1450 2600; do
+  jq -c ".recipe.hydrology.spillway.release_lps=$release" scenes/river.jsonl > "$dir/source.jsonl"
+  "$bin" --bake-regions "$dir/source.jsonl" "$dir/$release.sqlite"
+  "$bin" --regions "$dir/$release.sqlite" < tests/traces/river-regions.jsonl |
+    jq -c 'select(.result=="water") | [.at,.owner,.depth,.current,.wetness,.discharge_lps]'
+done
+"$bin" --drive "$dir/1450.sqlite" < tests/traces/river-survey.jsonl |
+  jq -c 'select(.png_base64) | [.camera.target,.camera.target_y,.regions.ready]'
+cargo test --locked --lib survey_river -- --ignored
+```
+
+The [probes](../tests/traces/river-regions.jsonl) straddle the edge at
+`[96,-76]` and all four regions meeting at `[144,-48]`. Expect the same
+1,150 litres/s increase in each channel sample. The bank at `[82,-74]`
+gets wetter. The [survey](../tests/traces/river-survey.jsonl) opens at
+the spillway, jumps to the edge and corner, then returns Home to the pass.
+The graphics test compares the four scene textures to the resident map.
+
+Version 2 packages store signed bed heights and, on wet maps, signed
+depth, two current components, wetness and discharge at each metre,
+including the one-metre halo. Negative depth clips the shoreline; queries
+return zero on land. A region with all zero water samples stores an empty
+blob. Dry recipes store no water. Version 1 opens as dry without migrating
+the package or changing its saves. **Changing a release requires a new
+bake.** Door and prop overrides stay with the old file; matching site IDs
+across bakes is not supported.
+
 ### Stream a mountain pass and revisit a save
 
 Can a tree stay gone after we leave its region, evict it and return?
@@ -1495,7 +1530,7 @@ PNGs against full-map renders at the same camera and checks a fresh reopen.
   then the centre and its eight neighbours, clipped at the map edge.
   Keep already loaded regions within a 5×5 square to avoid reloading
   when moving back and forth. At most 29 regions are resident plus one
-  load in flight. The flat ground and pass network stay resident.
+  load in flight. The exterior ground and pass network stay resident.
 - **Frame loop.** Call `pump` once per frame. Neither it nor `focus` waits
   for the worker reading SQLite and building meshes. One pump publishes
   at most one region, dropping obsolete results. Check `ready`, `missing`,
@@ -1505,8 +1540,9 @@ PNGs against full-map renders at the same camera and checks a fresh reopen.
   regions and driver overhead. It is zero without `--render`.
   Use blocking `settle` for repeatable tests, not in a frame loop.
 - **Queries.** `inspect` includes only resident sites. `surface` returns
-  elevation and a centred gradient using the extra samples; it rejects
-  absent regions instead of inventing ground. `capture` requires
+  bed elevation and a centred gradient using the extra samples. `water`
+  returns the same fields as in a resident world plus the owning region.
+  Both reject absent regions instead of inventing ground. `capture` requires
   `--render` and a ready window. The lens is fixed at 24 m, roofs on.
 - **Save barrier.** `save` writes one transaction of 1–308 distinct site
   overrides, even for absent regions: door angle (0–90 degrees) or prop
@@ -1552,7 +1588,7 @@ displayed camera does not. The test compares the actual scene texture under
 the overlays against full-map renders for all six captures.
 
 - The viewer requests at least the central 3×3, expanding for visible
-  terrain, offscreen shadow casters, overlapping sites and 8 m of prefetch.
+  terrain, offscreen shadow casters, overlapping sites and up to 8 m of prefetch.
   It retains up to 5×5 regions. Each frame publishes at most one region.
   F4 and `regions.gpu_bytes` count currently loaded geometry even when
   the last complete image is held. This is not a hardware VRAM reading.
@@ -1597,6 +1633,18 @@ west, pans 3,168 m in four legs and returns Home. The release test checks
 that the final scene matches the first pixel for pixel. It also checks
 the peaks across **all** survey frames, not just captures: at most 25
 resident regions and under 4 MiB of static geometry for this trip.
+
+The test repeats the trip on [a river map](../scenes/long-river.jsonl).
+It starts at the spillway, presses Home, then uses the unmodified trace.
+The third pan crosses the stream near [91, 39.7]. To replay that run:
+
+```sh
+"$bin" --bake-regions scenes/long-river.jsonl "$dir/wet.sqlite"
+(echo '{"op":"settle"}'; echo '{"op":"key","key":"Home"}'; cat tests/traces/long-range.jsonl) |
+  "$bin" --drive --compact "$dir/wet.sqlite" |
+  jq -c 'select(.png_base64) | [.camera.target,.regions.peak_resident,.regions.peak_gpu_bytes]'
+```
+
 `uncovered_frames` counts viewer redraws without coverage, including
 startup, jumps and input events that do not advance the virtual clock.
 Subtract the second capture's count from the sixth to measure redraws
@@ -1607,8 +1655,10 @@ frame fails the replay rather than dropping input.
 
 Highlands sides **768, 1536 and 3072** are exclusive to `--bake-regions`.
 Open the resulting SQLite package, not the recipe. The baker first finds
-one peak for the whole field, then writes one row of 48 m regions at a
-time. Neighbours share identical edge samples. The overview samples
+one peak for the whole field. On wet maps it solves drainage once at
+4 m, then keeps the fitted river, not the drainage graph. It carves and
+writes one row of 48 m regions at a time. Neighbours share identical
+edge samples. The overview samples
 elevation every 12 m; the actual ground still uses one-metre cells.
 
 On these larger maps `trees` and `rocks` are counts **per 384 m square**.

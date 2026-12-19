@@ -113,6 +113,50 @@ fn survey_holds_last_image_until_the_new_camera_is_covered() {
     std::fs::remove_file(path).unwrap();
 }
 
+#[test]
+#[ignore = "streamed water and resident oracle; requires a wgpu adapter"]
+fn survey_river_matches_resident_at_spring_seam_corner_and_pass() {
+    let (mut driver, recipe, path) =
+        survey_fixture("water", include_str!("../../../scenes/river.jsonl"));
+    let world = recipe.build().unwrap();
+    let mut stops = vec![];
+    for line in include_str!("../../../tests/traces/river-survey.jsonl").lines() {
+        let frame = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
+        if frame.view.png_base64.is_none() {
+            continue;
+        }
+        let s = frame.view.regions.unwrap();
+        assert!(s.ready && s.covered);
+        let camera = frame.view.camera.unwrap();
+        stops.push(camera.target.map(|v| v.round() as i32));
+        if stops.len() < 4 {
+            assert!(
+                world
+                    .water(glam::DVec2::from(camera.target.map(f64::from)))
+                    .depth
+                    > 0.
+            );
+        }
+        let v = &mut driver.viewer;
+        let actual = v
+            .renderer
+            .png_base64(&v.surface.as_ref().unwrap().0.output)
+            .unwrap();
+        let expected = v
+            .renderer
+            .capture(&world, camera, None, &Default::default())
+            .unwrap();
+        assert!(
+            actual == expected.png_base64,
+            "different pixels at {:?}",
+            camera.target
+        );
+    }
+    assert_eq!(stops, [[48, -40], [96, -77], [144, -48], [0, 0]]);
+    drop(driver);
+    std::fs::remove_file(path).unwrap();
+}
+
 fn check_relayout(driver: &mut Driver) {
     use super::{Mode, egui};
     let input = || egui::RawInput {
@@ -156,8 +200,30 @@ fn check_relayout(driver: &mut Driver) {
 #[test]
 #[ignore = "3 km offscreen traversal; requires a wgpu adapter"]
 fn long_range_survey() {
-    let (mut driver, _, path) =
-        survey_fixture("long", include_str!("../../../scenes/long-range.jsonl"));
+    cross_range("long", include_str!("../../../scenes/long-range.jsonl"));
+    cross_range(
+        "long-river",
+        include_str!("../../../scenes/long-river.jsonl"),
+    );
+}
+
+#[cfg(not(debug_assertions))]
+fn cross_range(name: &str, scene: &str) {
+    let (mut driver, recipe, path) = survey_fixture(name, scene);
+    println!("{name}");
+    if let Some(h) = recipe.hydrology {
+        let start = driver.execute(Action::Settle {}).unwrap();
+        assert_eq!(
+            start.view.camera.unwrap().target,
+            h.spillway.at.map(|v| v as f32)
+        );
+        driver
+            .execute(Action::Key {
+                key: "Home".into(),
+                hold: 0,
+            })
+            .unwrap();
+    }
     let mut stops = Vec::new();
     let mut home = None;
     for line in include_str!("../../../tests/traces/long-range.jsonl").lines() {
@@ -196,6 +262,7 @@ fn long_range_survey() {
         assert!(driver.in_flight.len() <= 3);
     }
     assert_eq!(stops.len(), 7);
+    assert_eq!(stops[0].0, glam::Vec2::ZERO);
     assert!(home.is_none());
     assert_eq!(stops[6].0, glam::Vec2::ZERO);
     let distance = stops[1].0.distance(stops[5].0);
@@ -205,6 +272,20 @@ fn long_range_survey() {
         stops[5].1 - stops[1].1
     );
     drop(driver);
+    if recipe.hydrology.is_some() {
+        // The pan itself crosses the river, not just its prefetch halo.
+        use crate::regions::{Action, Reply, Stream};
+        let (a, b) = (stops[3].0, stops[4].0);
+        let at = a.lerp(b, (91. - a.x) / (b.x - a.x)).as_dvec2().to_array();
+        let mut stream = Stream::open(&path, false).unwrap();
+        stream.execute(Action::Focus { at, pins: vec![] }).unwrap();
+        stream.execute(Action::Settle {}).unwrap();
+        let Reply::Water { sample, .. } = stream.execute(Action::Water { at }).unwrap() else {
+            unreachable!()
+        };
+        assert!(sample.depth > 0.);
+        println!("River at {at:?}: {} m deep", sample.depth);
+    }
     std::fs::remove_file(path).unwrap();
 }
 
