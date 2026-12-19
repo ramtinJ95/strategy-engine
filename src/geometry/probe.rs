@@ -1,0 +1,204 @@
+//! Continuous sweeps against the same solids and roof panels as the renderer.
+//! No route graph, camera visibility or graphics adapter is involved.
+use super::Shape;
+use crate::{Part, World};
+use glam::DVec3;
+use serde::Serialize;
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Hit {
+    pub site: String,
+    pub part: Part,
+    /// Centre of the moving box (or point on the rain ray) at first contact.
+    pub position: DVec3,
+    pub distance: f64,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Doorway {
+    pub from: DVec3,
+    pub to: DVec3,
+    pub size: DVec3,
+    pub hit: Option<Hit>,
+    pub sample: DVec3,
+    pub vertical: Option<Hit>,
+    pub driven: Option<Hit>,
+}
+
+#[derive(Clone, Copy)]
+struct Cast {
+    start: DVec3,
+    delta: DVec3,
+    half: DVec3,
+    limit: f64,
+}
+
+fn point(p: [f64; 3]) -> Result<DVec3, String> {
+    let v = DVec3::from(p);
+    if !v.is_finite() || v.abs().max_element() > 20_000. {
+        return Err("probe coordinates must be within +/-20000 m".into());
+    }
+    Ok(v)
+}
+
+impl Cast {
+    fn segment(from: DVec3, to: DVec3, size: DVec3) -> Self {
+        Self {
+            start: from,
+            delta: to - from,
+            half: size * 0.5,
+            limit: 1.,
+        }
+    }
+
+    fn rain(point: DVec3, drift: DVec3) -> Self {
+        // Trace upstream. One unit of time is one metre of vertical rise.
+        Self {
+            start: point,
+            delta: DVec3::Y - drift,
+            half: DVec3::ZERO,
+            limit: f64::INFINITY,
+        }
+    }
+
+    // Swept separating-axis test. On each axis, clip the time interval
+    // to when the projected box and obstacle overlap. The intersection
+    // covers the full motion, including thin walls between the endpoints.
+    fn contact(self, shape: Shape) -> Option<f64> {
+        let mut enter = 0.0_f64;
+        let mut leave = self.limit;
+        let mut clip = |axis: DVec3, min: f64, max: f64| {
+            // A point crosses a thin roof at one instant. Parallel axes can
+            // round that instant in opposite directions, leaving false holes.
+            // Expand by a nanometre in world units, not a fraction of travel.
+            let radius = axis.abs().dot(self.half) + 1e-9 * axis.length();
+            let speed = axis.dot(self.delta);
+            let (low, high) = (min - radius, max + radius);
+            if speed == 0. {
+                return low <= 0. && high >= 0.;
+            }
+            let (a, b) = (low / speed, high / speed);
+            enter = enter.max(a.min(b));
+            leave = leave.min(a.max(b));
+            enter <= leave
+        };
+        let axes = [DVec3::X, DVec3::Y, DVec3::Z];
+        let overlaps = match shape {
+            Shape::Block {
+                center,
+                axes: half_axes,
+            } => {
+                let offset = center.as_dvec3() - self.start;
+                let [x, y, z] = half_axes.map(|v| v.as_dvec3());
+                let mut test = |axis: DVec3| {
+                    let mid = axis.dot(offset);
+                    let r = axis.dot(x).abs() + axis.dot(y).abs() + axis.dot(z).abs();
+                    clip(axis, mid - r, mid + r)
+                };
+                // Blocks only turn about Y. Both frames share the vertical
+                // axis; their remaining separating axes lie in XZ.
+                axes.into_iter().all(&mut test) && test(x) && test(z)
+            }
+            Shape::Triangle(points) => {
+                let [a, b, c] = points.map(|p| p.as_dvec3() - self.start);
+                let mut test = |axis: DVec3| {
+                    let dots = DVec3::new(axis.dot(a), axis.dot(b), axis.dot(c));
+                    clip(axis, dots.min_element(), dots.max_element())
+                };
+                axes.into_iter().all(&mut test)
+                    && test((b - a).cross(c - a))
+                    && [b - a, c - b, a - c]
+                        .into_iter()
+                        .all(|edge| axes.into_iter().all(|axis| test(edge.cross(axis))))
+            }
+        };
+        overlaps.then_some(enter)
+    }
+}
+
+impl World {
+    // Test related probes in one pass over the current assemblies.
+    fn trace<const N: usize>(&self, casts: [Cast; N]) -> [Option<Hit>; N] {
+        let mut nearest = [None; N];
+        for (id, site) in &self.sites {
+            for section in &site.model.sections {
+                for &(shape, _) in &site.model.pieces[section.range.clone()] {
+                    for (cast, best) in casts.iter().zip(&mut nearest) {
+                        if let Some(t) = cast.contact(shape)
+                            && best.is_none_or(|(old, _, _)| t < old)
+                        {
+                            *best = Some((t, id, section.part));
+                        }
+                    }
+                }
+            }
+        }
+        std::array::from_fn(|i| {
+            let (time, id, part) = nearest[i]?;
+            let travel = casts[i].delta * time;
+            Some(Hit {
+                site: id.clone(),
+                part,
+                position: casts[i].start + travel,
+                distance: travel.length(),
+            })
+        })
+    }
+
+    pub fn sweep(
+        &self,
+        from: [f64; 3],
+        to: [f64; 3],
+        size: [f64; 3],
+    ) -> Result<Option<Hit>, String> {
+        if !size.iter().all(|n| (0.01..=100.).contains(n)) {
+            return Err("sweep dimensions must be 0.01..100 m".into());
+        }
+        let [hit] = self.trace([Cast::segment(point(from)?, point(to)?, size.into())]);
+        Ok(hit)
+    }
+
+    pub fn shelter(&self, at: [f64; 3], drift: [f64; 2]) -> Result<Option<Hit>, String> {
+        if !drift.iter().all(|n| (-10.0..=10.).contains(n)) {
+            return Err("rain drift must be within +/-10 m per metre of fall".into());
+        }
+        let [cover] = self.trace([Cast::rain(point(at)?, DVec3::new(drift[0], 0., drift[1]))]);
+        Ok(cover)
+    }
+
+    pub fn doorway(&self, id: &str, width: f64, height: f64) -> Result<Doorway, String> {
+        if !(0.1..=2.).contains(&width) || !(0.5..=3.).contains(&height) {
+            return Err("doorway width must be 0.1..2 m and height 0.5..3 m".into());
+        }
+        let (door, outside) = self
+            .sites
+            .get(id)
+            .and_then(|s| s.entrance())
+            .ok_or_else(|| format!("doorway requires a building: {id}"))?;
+        let n = (outside - door).normalize();
+        let outward = DVec3::new(n.x, 0., n.y);
+        let threshold = DVec3::new(door.x, 0., door.y);
+        // Flat-scene clearance test, not a step solver. Leave 4 cm above
+        // the raised floor for the rug and keep the full test box intact.
+        let bottom = f64::from(super::house::FLOOR) + 0.04;
+        let size = DVec3::new(width, height, width);
+        let center = threshold + DVec3::Y * (bottom + height * 0.5);
+        let from = center + outward * 1.5;
+        let to = center - outward * 0.5;
+        let sample = DVec3::new(to.x, 0.55, to.z);
+        let [hit, vertical, driven] = self.trace([
+            Cast::segment(from, to, size),
+            Cast::rain(sample, DVec3::ZERO),
+            Cast::rain(sample, -outward),
+        ]);
+        Ok(Doorway {
+            from,
+            to,
+            size,
+            hit,
+            sample,
+            vertical,
+            driven,
+        })
+    }
+}
