@@ -32,6 +32,8 @@ pub struct Motion {
     pub tick: u64,
     pub speed: f64,
     pub size: DVec3,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub between: Option<[String; 2]>,
     pub points: Vec<DVec3>,
     pub position: DVec3,
     pub distance: f64,
@@ -55,6 +57,7 @@ impl Motion {
             return Err("speed must be 0.1..120 m/s".into());
         }
         let (size, y) = geometry::body(width, height)?;
+        let mut between = None;
         let lift = |p: DVec2| DVec3::new(p.x, y + world.surface(p).0, p.y);
         let points: Vec<_> = match route {
             Route::Doorway(id) => {
@@ -76,6 +79,7 @@ impl Motion {
                 let (_, origin) = world.entry_line(&from, y)?;
                 let (_, destination) = world.entry_line(&to, y)?;
                 let route = world.snapshot().between(&from, &to)?;
+                between = Some([from, to]);
                 std::iter::once(origin)
                     .chain(route.into_iter().map(lift))
                     .chain([destination])
@@ -106,6 +110,7 @@ impl Motion {
             tick: 0,
             speed,
             size,
+            between,
             points,
             position,
             distance: 0.,
@@ -130,6 +135,43 @@ impl Motion {
         delta.normalize()
     }
 
+    // The layout is static during a trial. Sweep each straight leg once,
+    // even for very long trips, and invert the same clock used by step.
+    pub fn forecast(
+        world: &World,
+        route: Route,
+        speed: f64,
+        width: f64,
+        height: f64,
+    ) -> Result<Self, String> {
+        let mut trip = Self::start(world, route, speed, width, height)?;
+        if trip.moving() {
+            trip.advance_to(world, f64::INFINITY);
+            let estimate = (trip.distance * f64::from(TICK_HZ) / speed).ceil() as u64;
+            // At a tick boundary the inverse can round either way.
+            trip.tick = if estimate > 0 && trip.goal(estimate - 1) >= trip.distance {
+                estimate - 1
+            } else if trip.goal(estimate) < trip.distance {
+                estimate + 1
+            } else {
+                estimate
+            };
+        }
+        Ok(trip)
+    }
+
+    #[cfg(feature = "viewer")]
+    pub(crate) fn travelled(&self) -> impl Iterator<Item = DVec3> + '_ {
+        self.points[..self.next]
+            .iter()
+            .copied()
+            .chain((self.next < self.points.len()).then_some(self.position))
+    }
+
+    fn goal(&self, tick: u64) -> f64 {
+        tick as f64 * self.speed / f64::from(TICK_HZ)
+    }
+
     pub(crate) fn advance(&mut self, world: &World, ticks: u32) {
         for _ in 0..ticks {
             if !self.moving() {
@@ -138,37 +180,40 @@ impl Motion {
             self.tick += 1;
             // Use the absolute tick, not repeated subtraction of dt. Sweep
             // each sub-leg so even a fast body cannot cut across a corner.
-            let goal = self.tick as f64 * self.speed / f64::from(TICK_HZ);
-            while self.distance < goal {
-                let start = self.points[self.next - 1];
-                let end = self.points[self.next];
-                let length = start.distance(end);
-                let leg_end = self.leg_start + length;
-                let finish_leg = goal >= leg_end;
-                let target = if finish_leg {
-                    end
-                } else {
-                    start.lerp(end, (goal - self.leg_start) / length)
-                };
-                if let Some(mut hit) = world
-                    .sweep(self.position.into(), target.into(), self.size.into())
-                    .expect("validated body and endpoints")
-                {
-                    hit.distance += self.distance;
-                    self.distance = hit.distance;
-                    self.position = hit.position;
-                    self.status = MotionStatus::Blocked { hit };
+            self.advance_to(world, self.goal(self.tick));
+        }
+    }
+
+    fn advance_to(&mut self, world: &World, goal: f64) {
+        while self.distance < goal {
+            let start = self.points[self.next - 1];
+            let end = self.points[self.next];
+            let length = start.distance(end);
+            let leg_end = self.leg_start + length;
+            let finish_leg = goal >= leg_end;
+            let target = if finish_leg {
+                end
+            } else {
+                start.lerp(end, (goal - self.leg_start) / length)
+            };
+            if let Some(mut hit) = world
+                .sweep(self.position.into(), target.into(), self.size.into())
+                .expect("validated body and endpoints")
+            {
+                hit.distance += self.distance;
+                self.distance = hit.distance;
+                self.position = hit.position;
+                self.status = MotionStatus::Blocked { hit };
+                break;
+            }
+            self.position = target;
+            self.distance = goal.min(leg_end);
+            if finish_leg {
+                self.next += 1;
+                self.leg_start = leg_end;
+                if self.next == self.points.len() {
+                    self.status = MotionStatus::Arrived;
                     break;
-                }
-                self.position = target;
-                self.distance = goal.min(leg_end);
-                if finish_leg {
-                    self.next += 1;
-                    self.leg_start = leg_end;
-                    if self.next == self.points.len() {
-                        self.status = MotionStatus::Arrived;
-                        break;
-                    }
                 }
             }
         }

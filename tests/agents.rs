@@ -500,6 +500,47 @@ mod drive {
 
     #[test]
     #[ignore = "requires a wgpu adapter; no window or desktop input"]
+    fn pinned_trip_recomputes_after_edits_without_advancing_the_clock() {
+        let f = run(
+            drive("scenes/courtyard.json"),
+            include_str!("traces/compare.jsonl"),
+            true,
+        );
+        assert!(f.iter().all(|r| r["editor_error"].is_null()));
+        for r in &f[1..11] {
+            assert_eq!(r["frame"], 0);
+            assert_eq!(r["comparison"]["baseline"]["tick"], 649);
+            assert_eq!(r["comparison"]["baseline"]["status"], "arrived");
+        }
+        assert_eq!(f[0]["motion"], f[2]["motion"]);
+        assert_eq!(f[0]["world"], f[2]["world"]);
+        assert!(f[4]["motion"].is_null());
+        assert_eq!(f[4]["comparison"]["current"]["tick"], 570);
+        assert_eq!(f[4]["comparison"]["current"]["distance"], 19.);
+        let stop = &f[7]["comparison"]["current"];
+        assert_eq!(stop["status"], "blocked");
+        assert_eq!(stop["hit"]["part"], "door");
+        assert_eq!(
+            f[9]["comparison"]["current"]["error"],
+            "mill disconnected from roads"
+        );
+        assert_eq!(*stop, f[10]["comparison"]["current"]);
+        assert!(f[11]["comparison"].is_null());
+        let actual = &f.last().unwrap()["motion"];
+        assert_eq!(actual["tick"], stop["tick"]);
+        assert_eq!(actual["hit"]["site"], stop["hit"]["site"]);
+        assert_eq!(actual["hit"]["part"], stop["hit"]["part"]);
+        // The middle of the straight road changes from a clear cyan
+        // route to a red stop, then has no current line at all.
+        let [open, closed, missing] = [4, 7, 9].map(|i| decode_png(&f[i], [1160, 740]));
+        let sample = (370 * 1160 + 702) * 4;
+        assert!(open[sample + 2] > open[sample].saturating_add(100));
+        assert!(closed[sample] > closed[sample + 2].saturating_add(100));
+        assert_ne!(closed[sample..sample + 3], missing[sample..sample + 3]);
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter; no window or desktop input"]
     fn rejected_inputs_do_not_mutate_the_viewer_and_a_slider_changes_the_walk() {
         let replies = run(
             drive("scenes/courtyard.json"),

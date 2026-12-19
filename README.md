@@ -38,6 +38,16 @@ door and run it again: the walker stops at the door.
 
 ![The test walker following the generated bend past the fountain](scenes/crossing.jpg)
 
+### Compare an edit without waiting for a walk
+
+Select **bakery**, choose **To mill**, then press **T** to pin the trip.
+Drag the fountain north. Gold shows the previous route, cyan the new one.
+In this layout the shortcut saves 1.32 seconds. Close the mill door and
+the route stops at a red cross instead of showing an arrival time.
+Press **T** again to unpin. Agents can [forecast the same trip](docs/testing.md#compare-two-door-to-door-routes).
+
+![The original bend and the new straight road with travel times](scenes/compare.jpg)
+
 ### Climb to the upper road
 
 Open `--viewer scenes/hillside.json`. With **bakery** selected, click
@@ -66,6 +76,7 @@ onto the road is rejected rather than moving the road.
 | Rotate selected building clockwise | R |
 | Lift or lower the selected roof | L |
 | Play or pause a walk | P |
+| Pin or unpin a building-to-building trip | T |
 | Pause and advance one tick | N |
 | Show [frame and renderer counters](docs/testing.md#read-frame-and-renderer-counters) | F4 |
 | Cancel a move | Esc |

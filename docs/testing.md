@@ -31,6 +31,7 @@ underscores or hyphens. Edits replace an object of the same kind and ID in full.
 | `shelter` | Trace upstream from a point to the nearest surface blocking rain. |
 | `doorway` | Check straight entry and two rain directions at a building's entrance. |
 | `travel` | Start or replace the session's single movement trial, at tick zero. |
+| `forecast` | Predict arrival or first contact on the current layout without changing the trial. |
 | `step` | Advance up to 3,600 ticks at 60 Hz. Zero reads the current trial. |
 | `clear_motion` | Discard the trial, keeping the layout. |
 
@@ -332,6 +333,19 @@ requires a new `travel`. Map exports contain no runtime state.
 
 ### Compare two door-to-door routes
 
+For an immediate result, use `forecast` with the same arguments as
+`travel`. It sweeps complete legs on a static layout, then reports the
+first tick that reaches the destination or blocker at the requested speed.
+The reply has `result: "forecast"` and the terminal motion fields. As with
+a walk, `points` describes the planned route; `position` is where the body
+actually stops. An absent connection is an error, not a physical collision.
+
+```jsonl
+{"op":"forecast","route":{"between":{"from":"bakery","to":"mill"}},"speed":2,"width":0.6,"height":1.8}
+```
+
+In the courtyard this gives tick 649. Verify against actual walking:
+
 ```sh
 {
   jq -c '{op:"map",plan:.}' scenes/courtyard.json
@@ -420,11 +434,20 @@ actions on stdin, one JSON object per line. Each returns a flushed frame:
 
 Coordinates start at the top left of the 1,160 × 740 image. `viewport`
 gives the scene rectangle. Replies include the authored world, camera,
-selection, cutaway, playback state, motion, profiler flag and last paint's
+selection, cutaway, playback state, motion, comparison, profiler flag and last paint's
 draw stats. An input may cause several paints at one virtual time, so the
 last can be cached. Check `editor_error` for in-view rejections like an
 invalid placement. Malformed actions use the normal error reply and nonzero
 exit at EOF. Drain stdout as you go, especially for captures.
+
+Run [compare.jsonl](../tests/traces/compare.jsonl) with `--drive scenes/courtyard.json`.
+**Pin trip** (T) keeps the original door pair, body and speed as the layout
+changes. `comparison.baseline` retains the 649-tick forecast even when an edit
+clears the walker. `comparison.current` first drops to 570 ticks, then reports
+a door hit at tick 542 and finally an `error` when the mill opts out. Reconnecting
+and walking reproduces the predicted blockage. All comparisons are relative to
+the start of the trip, not the current tick. Unpinning, starting a new trial,
+clearing it or resetting the layout removes the comparison. Pins are not saved.
 
 The 60 Hz clock is synthetic. F4 labels it as such: this is **not** an FPS
 benchmark. CPU timings, text and pixels can vary. The driver cannot verify

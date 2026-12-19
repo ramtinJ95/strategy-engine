@@ -73,6 +73,13 @@ pub enum Command {
         width: f64,
         height: f64,
     },
+    /// Predict the terminal motion on this layout without starting or changing a trial.
+    Forecast {
+        route: Route,
+        speed: f64,
+        width: f64,
+        height: f64,
+    },
     /// Advance up to 3600 fixed ticks. Zero observes without advancing.
     Step {
         ticks: u32,
@@ -261,6 +268,7 @@ pub enum Reply<'a> {
     },
     Doorway(Box<Doorway>),
     Motion(&'a Motion),
+    Forecast(Box<Motion>),
     Capture(Capture),
     Pick {
         site: Option<String>,
@@ -454,6 +462,16 @@ impl Session {
             } => {
                 let motion = Motion::start(world, route, speed, width, height)?;
                 return Ok(Reply::Motion(self.motion.insert(motion)));
+            }
+            Command::Forecast {
+                route,
+                speed,
+                width,
+                height,
+            } => {
+                return Motion::forecast(world, route, speed, width, height)
+                    .map(Box::new)
+                    .map(Reply::Forecast);
             }
             Command::Step { ticks } => {
                 if ticks > 3600 {

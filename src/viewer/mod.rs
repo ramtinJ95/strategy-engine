@@ -1,4 +1,5 @@
 //! Native placement workbench. egui composites the scene texture on the GPU.
+mod comparison;
 pub mod drive;
 mod editor;
 mod navigation;
@@ -329,6 +330,7 @@ fn sidebar(
         }
         if ui.button("Reset layout").clicked() {
             playback.pause();
+            playback.comparison = None;
             editor.reset();
             nav.home();
         }
@@ -439,7 +441,14 @@ fn interact(response: &egui::Response, editor: &mut Editor, nav: &mut Navigation
     }
 }
 
-fn overlay(ui: &Ui, rect: Rect, editor: &Editor, camera: Camera, probe: &Probe) {
+fn overlay(
+    ui: &Ui,
+    rect: Rect,
+    editor: &Editor,
+    camera: Camera,
+    probe: &Probe,
+    pinned: Option<&comparison::Comparison>,
+) {
     let painter = ui.painter_at(rect);
     let project = |point| {
         let p = camera.project(point);
@@ -470,7 +479,11 @@ fn overlay(ui: &Ui, rect: Rect, editor: &Editor, camera: Camera, probe: &Probe) 
             }
         }
     }
-    probe.paint(&painter, rect, project);
+    if let Some(trip) = pinned {
+        trip.paint(&painter, rect, project);
+    } else {
+        probe.paint(&painter, rect, project);
+    }
     let status = editor.error.clone().unwrap_or_else(|| {
         if editor.dragging() {
             "Release to place   /   Esc to cancel".to_owned()
@@ -592,6 +605,9 @@ impl Viewer {
         self.navigation
             .resize(viewport_size(rect, ui.ctx().pixels_per_point()));
         interact(&response, &mut self.editor, &mut self.navigation);
+        if let Some(trip) = &mut self.playback.comparison {
+            trip.refresh(&self.editor);
+        }
         self.probe.refresh(&self.editor);
         let camera = self.navigation.camera();
         let render_start = start.map(|_| Instant::now());
@@ -604,7 +620,14 @@ impl Viewer {
             Color32::WHITE,
         );
         let render = render_start.map(|t| t.elapsed());
-        overlay(ui, rect, &self.editor, camera, &self.probe);
+        overlay(
+            ui,
+            rect,
+            &self.editor,
+            camera,
+            &self.probe,
+            self.playback.comparison.as_ref(),
+        );
         if let (Some(start), Some(render)) = (start, render) {
             self.profiler.paint(
                 ui,

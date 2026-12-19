@@ -63,6 +63,13 @@ impl Snapshot<'_> {
         if from == to {
             return Err("choose two different buildings".into());
         }
+        // Opting out the destination can also leave the origin with no
+        // generated road. Name the edit that broke the pair first.
+        for id in [from, to] {
+            if self.world.sites.get(id).is_some_and(|s| s.disconnected) {
+                return Err(format!("{id} disconnected from roads"));
+            }
+        }
         let start = self.path(from)?;
         let end = self.path(to)?;
         let mut nodes = vec![*start.last().unwrap(), *end.last().unwrap()];

@@ -61,6 +61,7 @@ impl Editor {
                     | Command::Sweep { .. }
                     | Command::Shelter { .. }
                     | Command::Doorway { .. }
+                    | Command::Forecast { .. }
                     | Command::Pick { .. }
                     | Command::Capture { .. }
             ) {
