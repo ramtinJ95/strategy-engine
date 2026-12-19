@@ -750,6 +750,41 @@ mod drive {
 
     #[test]
     #[ignore = "requires a wgpu adapter; no window or desktop input"]
+    fn reframe_rebake_and_restore_the_same_highland_plots() {
+        let f = run(
+            drive("scenes/highlands.jsonl"),
+            include_str!("traces/highlands.jsonl"),
+            true,
+        );
+        assert!(f.iter().all(|r| r["editor_error"].is_null()));
+        assert_eq!(f[0]["world"]["relief"]["seed"], 73);
+        assert!(f[3]["camera"]["span"].as_f64().unwrap() > 100.);
+        assert_eq!(f[5]["world"]["relief"]["seed"], 74);
+        assert_eq!(f[5]["world"]["sites"], f[0]["world"]["sites"]);
+        assert_eq!(f[5]["world"]["roads"], f[0]["world"]["roads"]);
+        assert_eq!(f[8]["world"], f[0]["world"]);
+        let [original, reroll, restored] = [3, 5, 8].map(|i| decode_png(&f[i], [1160, 740]));
+        let canvas = |img: &[u8]| {
+            img.as_chunks::<{ 1160 * 4 }>()
+                .0
+                .iter()
+                .flat_map(|row| row[244 * 4..].iter().copied())
+                .collect::<Vec<_>>()
+        };
+        let original = canvas(&original);
+        assert!(original == canvas(&restored));
+        assert!(
+            original
+                .iter()
+                .zip(canvas(&reroll))
+                .filter(|(a, b)| a.abs_diff(*b) > 25)
+                .count()
+                > 50000
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter; no window or desktop input"]
     fn edit_a_generated_asset_replace_the_map_and_dispatch_walkers() {
         let f = run(
             drive("scenes/village.jsonl"),

@@ -133,13 +133,10 @@ impl Editor {
     }
 
     fn select_settlement(&mut self) {
-        self.title = if self
-            .recipe
-            .is_some_and(|r| r.landscape == crate::Landscape::Town)
-        {
-            "Town"
-        } else {
-            "Village"
+        self.title = match self.recipe.map(|r| r.landscape) {
+            Some(crate::Landscape::Highlands) => "Highlands",
+            Some(crate::Landscape::Town) => "Town",
+            _ => "Village",
         };
         self.selected = self
             .session

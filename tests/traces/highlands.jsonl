@@ -1,0 +1,9 @@
+{"op":"capture"}
+{"op":"click","label":"Frame terrain"}
+{"op":"advance","frames":100}
+{"op":"capture"}
+{"op":"click","label":"Reroll ridges"}
+{"op":"capture"}
+{"op":"click","label":"Reset layout"}
+{"op":"advance","frames":100}
+{"op":"capture"}
