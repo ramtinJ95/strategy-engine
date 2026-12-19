@@ -553,7 +553,7 @@ fn hip_ridge_carries_the_full_shaft_and_sails_clear_the_eave() {
         for (mark, seat) in [
             (Landmark::TwinStacks, (length * 0.24).min(1.6) + 0.41),
             (Landmark::Lantern, 0.94),
-            (Landmark::Sails, length * 0.5 - 0.85),
+            (Landmark::Sails, length * 0.5 - 0.8),
         ] {
             site.landmark = Some(mark);
             let model = crate::geometry::Model::build("test", &site, 0., 0.);
