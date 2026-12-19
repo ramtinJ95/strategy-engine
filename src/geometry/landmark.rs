@@ -9,28 +9,42 @@ const COPPER: Paint = [81, 148, 127, 3];
 const CANVAS: Paint = [255, 236, 178, 0];
 const IRON: Paint = [49, 50, 55, 0];
 
+impl RoofFrame {
+    fn stack_offset(&self) -> f32 {
+        (self.width * 0.24).min(1.6)
+    }
+
+    /// Minimum half-ridge: clear both 82 cm shafts, the framed lantern
+    /// or the bearing tower centred 85 cm inboard of the end wall.
+    pub(super) fn seat(&self, landmark: Option<Landmark>) -> f32 {
+        match landmark {
+            Some(Landmark::TwinStacks) => self.stack_offset() + 0.45,
+            Some(Landmark::Lantern) => 1.,
+            Some(Landmark::Sails) => self.width * 0.5 - 0.8,
+            None => 0.,
+        }
+    }
+}
+
 impl Model {
     pub(super) fn landmark(&mut self, kit: Landmark, roof: &RoofFrame) {
         let RoofFrame {
             eaves,
             axis,
             width: length,
-            depth,
             rise,
             plaster,
-            fitted,
+            ..
         } = *roof;
         let ridge = eaves + UP * rise;
         match kit {
             Landmark::Sails => {
                 let end = ridge + axis * (length * 0.5);
-                // The cap reaches another 0.385 m beyond the hub.
-                let offset = if fitted { 0.35 } else { 0.61 };
-                self.sails(end, axis, (depth * 0.5).min(3.2), rise, offset, plaster);
+                self.sails(end, roof);
             }
             Landmark::TwinStacks => {
                 for side in [-1., 1.] {
-                    let foot = ridge + axis * (side * (length * 0.24).min(1.6));
+                    let foot = ridge + axis * (side * roof.stack_offset());
                     self.block(
                         foot + UP * ((1.93 - rise) * 0.5),
                         Vec3::new(0.82, 1.93 + rise, 0.82),
@@ -89,7 +103,19 @@ impl Model {
         self.block(ridge + UP * 2.94, Vec3::splat(0.25), [236, 171, 48, 0]);
     }
 
-    fn sails(&mut self, end: Vec3, n: Vec3, radius: f32, rise: f32, offset: f32, plaster: Paint) {
+    fn sails(&mut self, end: Vec3, roof: &RoofFrame) {
+        let RoofFrame {
+            axis: n,
+            depth,
+            rise,
+            plaster,
+            fitted,
+            lip,
+            ..
+        } = *roof;
+        let radius = (depth * 0.5).min(3.2);
+        // Clear the 7.5 cm fascia and 7.2 cm spar with 2.3 cm to spare.
+        let offset = if fitted { lip + 0.17 } else { 0.61 };
         // Seat the bearing on a timber-framed tower at the gable. The
         // outboard wheel stays above the walls even on a shallow roof.
         let hub = end + UP * (radius - 0.42) + n * offset;
@@ -103,7 +129,8 @@ impl Model {
             plaster,
         );
         self.block(post + UP * 0.33, Vec3::new(1.92, 0.16, 1.92), TIMBER);
-        self.block(hub - n * 0.34, Vec3::splat(0.36) + n.abs() * 0.68, IRON);
+        let bearing = if fitted { 0.40 } else { 0.34 };
+        self.block(hub - n * bearing, Vec3::splat(0.36) + n.abs() * 0.68, IRON);
         let side = UP.cross(n);
         for arm in 0..4 {
             let (s, c) = (34. + 90. * arm as f32).to_radians().sin_cos();
@@ -135,7 +162,17 @@ impl Model {
                 );
             }
         }
-        self.block(hub, Vec3::splat(0.49), TIMBER);
-        self.block(hub + n * 0.26, Vec3::splat(0.25), [226, 159, 61, 0]);
+        if fitted {
+            // Shorten the axle, not the blades. Cap projects 21.5 cm.
+            self.block(hub, Vec3::splat(0.49) - n.abs() * 0.21, TIMBER);
+            self.block(
+                hub + n * 0.155,
+                Vec3::splat(0.25) - n.abs() * 0.13,
+                [226, 159, 61, 0],
+            );
+        } else {
+            self.block(hub, Vec3::splat(0.49), TIMBER);
+            self.block(hub + n * 0.26, Vec3::splat(0.25), [226, 159, 61, 0]);
+        }
     }
 }

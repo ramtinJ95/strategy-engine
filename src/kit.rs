@@ -130,7 +130,22 @@ pub(crate) fn kit() -> Result<&'static BuildingKit, String> {
         .map_err(|e| format!("assets/buildings.json: {e}"))
 }
 
+// Projecting plate beyond the parcel wall. Overhang is measured from here.
+pub(crate) const PLATE: f32 = 0.03;
+
 impl BuildingKit {
+    pub(crate) fn lip(&self, form: Roof) -> f32 {
+        PLATE
+            + match form {
+                Roof::Gable => self.gable.overhang,
+                Roof::Hip => self.hip.overhang,
+            }
+    }
+
+    fn clears_door(&self, form: Roof, span: f32, wall: f32, rise: f32) -> bool {
+        wall - rise * self.lip(form) / (span * 0.5) > self.door.head + 0.08
+    }
+
     fn load(json: &str) -> Result<Self, String> {
         let kit: Self = serde_json::from_str(json).map_err(|e| e.to_string())?;
         // A 4 m wall may fit three bays. Keep room for posts and both
@@ -150,8 +165,12 @@ impl BuildingKit {
             }
         }
         for (name, overhang) in [("gable", kit.gable.overhang), ("hip", kit.hip.overhang)] {
-            if !(0.15..=0.5).contains(&overhang) {
-                return Err(format!("{name} overhang must be 0.15..0.5 m"));
+            // 3 cm plate + overhang + 17 cm wheel clearance + 21.5 cm cap
+            // stay inside the 75 cm setback, even when sails are added later.
+            if !(0.15..=0.32).contains(&overhang) {
+                return Err(format!(
+                    "{name} eaves overhang must be 0.15..0.32 m to fit sails"
+                ));
             }
         }
         if !(0.2..=0.8).contains(&kit.hip.ridge_fraction) {
@@ -181,13 +200,13 @@ impl BuildingKit {
             }
             // The steepest pitch over a minimum 4 m plot must still clear
             // the swinging leaves below the 16 cm eaves beam.
-            for form in &b.roofs {
-                let lip = match form {
-                    Roof::Gable => kit.gable.overhang,
-                    Roof::Hip => kit.hip.overhang,
-                };
-                let lowest = f32::from(b.wall_cm[0]) - f32::from(b.rise_cm[1]) * lip / 2.;
-                if lowest <= kit.door.head * 100. + 8. {
+            for &form in &b.roofs {
+                if !kit.clears_door(
+                    form,
+                    4.,
+                    f32::from(b.wall_cm[0]) / 100.,
+                    f32::from(b.rise_cm[1]) / 100.,
+                ) {
                     return Err(format!(
                         "{name} {form:?} eaves obstruct the doorway; reduce rise or overhang"
                     ));
@@ -234,11 +253,11 @@ impl BuildingKit {
             Some(Side::East | Side::West) => site.size.x,
             None => return Err("kit requires a door".into()),
         };
-        let (lip, span) = match c.roof {
-            Roof::Gable => (self.gable.overhang, depth),
-            Roof::Hip => (self.hip.overhang, site.size.min_element()),
+        let span = match c.roof {
+            Roof::Gable => depth,
+            Roof::Hip => site.size.min_element(),
         };
-        if wall - rise * lip / (span as f32 * 0.5) <= self.door.head + 0.08 {
+        if !self.clears_door(c.roof, span as f32, wall, rise) {
             return Err("eaves obstruct the doorway; raise wall_height or lower roof_rise".into());
         }
         Ok(())

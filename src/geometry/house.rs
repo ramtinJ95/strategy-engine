@@ -2,7 +2,7 @@
 use super::{Model, Paint, Part, STONE, Site, TIMBER, Vec3, ground};
 use crate::{
     Bay, Finish, Roof,
-    kit::{BuildingKit, kit},
+    kit::{BuildingKit, PLATE, kit},
 };
 
 pub(super) const FLOOR: f32 = 0.18;
@@ -34,6 +34,7 @@ pub(super) struct RoofFrame {
     pub rise: f32,
     pub plaster: Paint,
     pub fitted: bool,
+    pub lip: f32,
 }
 
 fn bays(length: f32) -> u32 {
@@ -134,7 +135,9 @@ impl Model {
         self.section(Part::Roof, |m| {
             let eaves = c + UP * wall;
             let rise = site.rise();
-            let (axis, width, depth) = if fitted || site.landmark.is_some() {
+            let (axis, width, depth) = if form == Roof::Hip && depth > width {
+                (front, depth, width)
+            } else if fitted || site.landmark.is_some() {
                 (UP.cross(front), width, depth)
             } else {
                 (Vec3::X, w, d)
@@ -147,8 +150,9 @@ impl Model {
                 rise,
                 plaster,
                 fitted,
+                lip: kit.lip(form),
             };
-            m.roof(&frame, kit, form, tile);
+            m.roof(&frame, kit, site, tile);
             if let Some(landmark) = site.landmark {
                 m.landmark(landmark, &frame);
             }
@@ -167,7 +171,7 @@ impl Model {
         });
     }
 
-    fn roof(&mut self, frame: &RoofFrame, kit: &BuildingKit, form: Roof, tile: Paint) {
+    fn roof(&mut self, frame: &RoofFrame, kit: &BuildingKit, site: &Site, tile: Paint) {
         let RoofFrame {
             eaves,
             axis,
@@ -176,48 +180,64 @@ impl Model {
             rise,
             plaster,
             fitted,
+            lip,
         } = *frame;
         let up = UP;
         let across = axis.cross(up);
         let ridge = eaves + up * rise;
         let timber = kit.frame.paint();
-        // Extend both slopes from the same wall plate. For a hip the end
-        // pitches have a shorter run but must drop by exactly the same amount.
         let half = w * 0.5;
         let run = d * 0.5;
-        let (ridge_half, edge_half, reach, drop) = match form {
-            Roof::Gable if !fitted => (half + 0.23, half + 0.23, run + 0.25, 0.15),
-            Roof::Gable => {
-                let lip = kit.gable.overhang;
-                (half + lip, half + lip, run + lip, rise * lip / run)
-            }
-            Roof::Hip => {
-                let tip = half * kit.hip.ridge_fraction;
-                let scale = kit.hip.overhang / run.max(half - tip);
-                (
-                    tip,
-                    half + (half - tip) * scale,
-                    run * (1. + scale),
-                    rise * scale,
-                )
-            }
+        let hip = site.construction.is_some_and(|c| c.roof == Roof::Hip);
+        let (edge_half, reach, drop) = if fitted {
+            (half + lip, run + lip, rise * lip / run)
+        } else {
+            (half + 0.23, run + 0.25, 0.15)
+        };
+        let ridge_half = if hip {
+            // Run along the long axis. Only the square at each end needs
+            // shortening; reserve a full seat for the selected attachment.
+            (half - run * (1. - kit.hip.ridge_fraction)).max(frame.seat(site.landmark))
+        } else {
+            edge_half
         };
         let x = axis * ridge_half;
         let corner = axis * edge_half;
         let beam = |w: f32, h: f32, d: f32| axis.abs() * w + up * h + across.abs() * d;
         for sign in [-1., 1.] {
             let edge = eaves + across * sign * reach - up * drop;
-            self.quad([ridge - x, ridge + x, edge + corner, edge - corner], tile);
+            if !hip {
+                self.quad([ridge - x, ridge + x, edge + corner, edge - corner], tile);
+            }
             let span = if fitted {
                 2. * edge_half + 0.06
             } else {
                 w + 0.52
             };
             self.block(edge, beam(span, 0.16, 0.15), timber);
-            if form == Roof::Hip {
+            if hip {
+                // End and side slopes differ. Join them at the wall corners
+                // and use a separate, constant-width skirt all the way round.
+                let side = eaves + across * sign * run;
+                let inner = axis * half;
+                self.quad([ridge - x, ridge + x, side + inner, side - inner], tile);
+                self.quad(
+                    [side - inner, side + inner, edge + corner, edge - corner],
+                    tile,
+                );
+                let base = eaves + inner * sign;
                 let end = eaves + corner * sign - up * drop;
                 self.triangle(
-                    [end - across * reach, end + across * reach, ridge + x * sign],
+                    [base - across * run, base + across * run, ridge + x * sign],
+                    tile,
+                );
+                self.quad(
+                    [
+                        base - across * run,
+                        base + across * run,
+                        end + across * reach,
+                        end - across * reach,
+                    ],
                     tile,
                 );
                 self.block(end, beam(0.15, 0.16, reach * 2.), timber);
@@ -276,9 +296,13 @@ impl Model {
         let (plate, span) = if fitted && gable_end {
             (wall - 0.1, length)
         } else {
-            (post_height - 0.08, length + 0.1)
+            (
+                post_height - 0.08,
+                length + if fitted { 2. * PLATE } else { 0.1 },
+            )
         };
-        self.block(line + UP * plate, size(span, 0.20, 0.29), timber);
+        let thickness = if fitted { THICKNESS + 2. * PLATE } else { 0.29 };
+        self.block(line + UP * plate, size(span, 0.20, thickness), timber);
         for i in 0..=count {
             let post = line + t * (i as f32 * bay - length * 0.5);
             self.block(

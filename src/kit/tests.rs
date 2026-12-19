@@ -137,6 +137,8 @@ fn invalid_parts_and_edits_have_named_errors() {
         ("/hip/ridge_fraction", json!(1.25), "ridge_fraction"),
         ("/hip/overhang", json!(0.5), "eaves"),
         ("/gable/overhang", json!(0.8), "overhang"),
+        ("/gable/overhang", json!(0.33), "sails"),
+        ("/house/rise_cm", json!([105, 400]), "eaves"),
         ("/house/wall_cm", json!([490, 300]), "wall_cm"),
         ("/mill/tiles", json!([]), "mill.tiles"),
         ("/mill/front_bays", json!(["absent"]), "absent"),
@@ -395,6 +397,165 @@ fn street_sweep() {
 fn street_haul_delivers_every_crate() {
     let mut s = street(recipe().seed);
     haul(&mut s, 12);
+}
+
+const SIZES: [[f64; 2]; 5] = [[4., 4.], [4., 16.], [20., 4.], [6., 5.25], [20., 20.]];
+
+#[test]
+fn loaded_entrances_fit_all_roofs_and_landmarks() {
+    let template = street(25).world.sites["mill"].plan.clone();
+    for size in SIZES {
+        for side in [Side::North, Side::East, Side::South, Side::West] {
+            for form in [Roof::Hip, Roof::Gable] {
+                for landmark in [
+                    None,
+                    Some(Landmark::TwinStacks),
+                    Some(Landmark::Lantern),
+                    Some(Landmark::Sails),
+                ] {
+                    let mut s = Session::default();
+                    let mut site = template.clone();
+                    site.size = size.into();
+                    site.door = Some(side);
+                    site.landmark = landmark;
+                    site.construction.as_mut().unwrap().roof = form;
+                    // Opposite doors, 4 m back from a shared centreline.
+                    site.center = glam::DVec2::ZERO;
+                    let normal = site.entrance().unwrap().0.normalize();
+                    let road = normal.perp() * 5.;
+                    s.execute(Command::Road {
+                        id: "lane".into(),
+                        points: vec![(-road).into(), road.into()],
+                    })
+                    .unwrap();
+                    site.center = -normal * (site.size * 0.5 + glam::DVec2::splat(4.));
+                    for id in ["mill", "bakery"] {
+                        s.execute(Command::Site {
+                            id: id.into(),
+                            site: site.clone(),
+                        })
+                        .unwrap();
+                        inside_setback(&s.world, id);
+                        for width in [0.8, 0.859] {
+                            let probe = s.world.doorway(id, width, 1.8).unwrap();
+                            assert!(probe.hit.is_none(), "{site:?} {probe:?}");
+                        }
+                        assert_eq!(
+                            s.world.doorway(id, 0.861, 1.8).unwrap().hit.unwrap().part,
+                            Part::Door
+                        );
+                        site.center = -site.center;
+                        site.door = Some(match side {
+                            Side::North => Side::South,
+                            Side::South => Side::North,
+                            Side::West => Side::East,
+                            Side::East => Side::West,
+                        });
+                    }
+                    haul(&mut s, 1);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn hip_ridge_carries_the_full_shaft_and_sails_clear_the_eave() {
+    use crate::geometry::Shape;
+    let mut site = street(25).world.sites["bakery"].plan.clone();
+    site.center = glam::DVec2::ZERO;
+    site.door = Some(Side::South);
+    site.construction.as_mut().unwrap().roof = Roof::Hip;
+    for (mark, size, seat) in [
+        (Landmark::TwinStacks, [6., 5.25], 1.44 + 0.41),
+        (Landmark::Lantern, [4., 4.], 0.94),
+        (Landmark::Sails, [4., 4.], 2. - 0.85),
+    ] {
+        site.size = size.into();
+        site.landmark = Some(mark);
+        let model = crate::geometry::Model::build("test", &site, 0.);
+        let ridge = site.wall_height.unwrap() + site.rise();
+        // The hip's two top corners are at the ends of the tile ridge.
+        let mut ends = Vec::new();
+        for &(shape, _) in &model.pieces {
+            if let Shape::Triangle(points) = shape {
+                for p in points {
+                    if p.y == ridge && p.z == 0. {
+                        ends.push(p.x);
+                    }
+                }
+            }
+        }
+        assert!(ends.iter().any(|&x| x >= seat));
+        assert!(ends.iter().any(|&x| x <= -seat));
+        if mark == Landmark::Sails {
+            let rim = 2. + kit().unwrap().lip(Roof::Hip) + 0.075;
+            let mut spars = 0;
+            for &(shape, _) in &model.pieces {
+                if let Shape::Block { center, axes } = shape
+                    && axes[0].y != 0.
+                    && axes[0].z != 0.
+                {
+                    assert!(center.x - axes[2].x.abs() > rim);
+                    spars += 1;
+                }
+            }
+            assert_eq!(spars, 20);
+            assert!(model.bounds[1].x < 2.75);
+        }
+    }
+}
+
+#[test]
+fn both_roofs_cover_the_room_and_the_full_perimeter() {
+    let mut s = Session::default();
+    let mut site = street(25).world.sites["home1"].plan.clone();
+    site.center = glam::DVec2::ZERO;
+    site.door = Some(Side::South);
+    site.door_angle = Some(0.);
+    site.wall_height = Some(2.9);
+    site.roof_rise = Some(3.2);
+    for size in SIZES {
+        site.size = size.into();
+        let [x, z] = size.map(|v| v * 0.5);
+        for roof in [Roof::Hip, Roof::Gable] {
+            site.construction.as_mut().unwrap().roof = roof;
+            s.execute(Command::Site {
+                id: "roof".into(),
+                site: site.clone(),
+            })
+            .unwrap();
+            let check = |at| {
+                let hit = s.world.shelter(at, [0.; 2]).unwrap();
+                assert_eq!(
+                    hit.map(|h| h.part),
+                    Some(Part::Roof),
+                    "{size:?} {roof:?} at {at:?}"
+                );
+            };
+            if size == [4., 16.] && roof == Roof::Hip {
+                check([2.05, 2.5, 0.]);
+            }
+            // Stay above the floor furnishings and clear of the flue.
+            for i in -10..=10 {
+                for j in -10..=10 {
+                    check([
+                        (x - 1.) * f64::from(i) / 10.,
+                        2.5,
+                        (z - 1.) * f64::from(j) / 10.,
+                    ]);
+                }
+            }
+            let lip = f64::from(kit().unwrap().lip(roof)) - 0.001;
+            for sign in [-1., 1.] {
+                for i in -100..=100 {
+                    let t = f64::from(i) / 100.;
+                    check([sign * (x + lip), 2., t * (z + lip)]);
+                    check([t * (x + lip), 2., sign * (z + lip)]);
+                }
+            }
+        }
+    }
 }
 
 fn haul(s: &mut Session, count: u16) {
