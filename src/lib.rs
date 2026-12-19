@@ -118,6 +118,15 @@ pub enum Part {
     Stairs,
 }
 
+/// Architectural kit, independent of the site's name or simulation role.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Landmark {
+    Sails,
+    TwinStacks,
+    Lantern,
+}
+
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Site {
@@ -137,6 +146,9 @@ pub struct Site {
     /// Authored outward hinge angle in degrees (0 closed, 90 fully open).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub door_angle: Option<f32>,
+    /// Optional roof kit, for buildings at least 4 m on both sides.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub landmark: Option<Landmark>,
 }
 
 impl Site {
@@ -149,12 +161,18 @@ impl Site {
             wall_height: None,
             roof_rise: None,
             door_angle: None,
+            landmark: None,
         }
     }
 
     pub fn rise(&self) -> f32 {
+        // A landmark's ridge follows the facade through a quarter turn.
+        let depth = match (self.landmark, self.door) {
+            (Some(_), Some(Side::East | Side::West)) => self.size.x,
+            _ => self.size.y,
+        };
         self.roof_rise
-            .unwrap_or_else(|| (self.size.y as f32 * 0.42).clamp(0.65, 3.))
+            .unwrap_or_else(|| (depth as f32 * 0.42).clamp(0.65, 3.))
     }
 }
 
@@ -349,11 +367,15 @@ impl Session {
                 }
                 if site.door.is_none()
                     && (site.disconnected
+                        || site.landmark.is_some()
                         || site.wall_height.is_some()
                         || site.roof_rise.is_some()
                         || site.door_angle.is_some())
                 {
                     return Err("building settings require a door".into());
+                }
+                if site.landmark.is_some() && site.size.min_element() < 4. {
+                    return Err("roof landmarks need at least 4 m of width and depth".into());
                 }
                 if site
                     .door_angle

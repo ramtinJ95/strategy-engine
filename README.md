@@ -48,6 +48,11 @@ door adds 115 ticks to the same delivery route.
 
 ![The walker partway up the only route to the high ground](scenes/hillside.jpg)
 
+Look for the bakery's red twin stacks, the mill's canvas sails and the
+store's green roof lantern. Select a building and scroll to **Roof landmark**
+in the inspector to swap the kit. **R** rotates the kit with the entrance.
+These are static architectural parts, not production or wind simulation.
+
 ### Compare a hand-drawn road
 
 Launch with just `--viewer` to open the
@@ -198,7 +203,7 @@ After building, run this from the repository root with `jq` and `base64`:
 
 Open `target/terrace.png`. To look back from the other side, replace the
 last JSON command with `{"op":"capture","camera":{"yaw":158,"span":48}}`.
-The renderer fits a timber-framed house to each site with a door, and
+The renderer fits a timber-framed building to each site with a door, and
 uses a stone basin as a placeholder for any obstacle without one.
 Footprints are axis-aligned and stand on level ground. A map can have
 [one raised terrace](docs/testing.md#cross-a-terrace). There is a single

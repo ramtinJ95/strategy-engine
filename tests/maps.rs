@@ -26,6 +26,34 @@ fn finish(s: &mut Session) -> Value {
 }
 
 #[test]
+fn landmarks_are_plan_data_not_site_names_and_do_not_reroute_walkers() {
+    let plan = courtyard();
+    let mut plain = load(plan.clone());
+    edit(&mut plain, between("bakery", "mill")).unwrap();
+    let travel = finish(&mut plain);
+    for kit in ["sails", "lantern", "twin_stacks"] {
+        let mut marked = plan.clone();
+        marked["sites"]["bakery"]["landmark"] = json!(kit);
+        let mut s = load(marked);
+        let exported = serde_json::to_value(&s.world).unwrap();
+        assert_eq!(exported["sites"]["bakery"]["landmark"], kit);
+        assert_eq!(
+            serde_json::to_value(load(exported.clone()).world).unwrap(),
+            exported
+        );
+        edit(&mut s, between("bakery", "mill")).unwrap();
+        assert_eq!(finish(&mut s), travel);
+        for bad in [
+            json!({"op":"site","id":"bakery","center":[-12,0],"size":[3,4],"door":"east","landmark":kit}),
+            json!({"op":"site","id":"bakery","center":[-12,0],"size":[5,5],"landmark":kit}),
+        ] {
+            assert!(edit(&mut s, bad).is_err());
+            assert_eq!(serde_json::to_value(&s.world).unwrap(), exported);
+        }
+    }
+}
+
+#[test]
 fn courtyard_walk_uses_every_sample_and_tracks_a_moved_fountain() {
     let mut s = load(courtyard());
     let walk = between("bakery", "mill");

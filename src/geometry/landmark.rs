@@ -1,0 +1,129 @@
+//! Roof assemblies live in the parent roof section: the same parts are
+//! visible, selectable, solid and shadow-casting. No separate icon pass.
+use super::{LIME, Model, Paint, STONE, TIMBER, Vec3};
+use crate::Landmark;
+
+const UP: Vec3 = Vec3::Y;
+const BRICK: Paint = [172, 73, 45, 4];
+const COPPER: Paint = [81, 148, 127, 3];
+const CANVAS: Paint = [255, 236, 178, 0];
+const IRON: Paint = [49, 50, 55, 0];
+
+impl Model {
+    pub(super) fn landmark(
+        &mut self,
+        kit: Landmark,
+        eaves: Vec3,
+        axis: Vec3,
+        length: f32,
+        depth: f32,
+        rise: f32,
+    ) {
+        let ridge = eaves + UP * rise;
+        match kit {
+            Landmark::Sails => {
+                let end = ridge + axis * (length * 0.5);
+                self.sails(end, axis, (depth * 0.5).min(3.2), rise);
+            }
+            Landmark::TwinStacks => {
+                for side in [-1., 1.] {
+                    let foot = ridge + axis * (side * (length * 0.24).min(1.6));
+                    self.block(
+                        foot + UP * ((1.93 - rise) * 0.5),
+                        Vec3::new(0.82, 1.93 + rise, 0.82),
+                        BRICK,
+                    );
+                    self.block(foot + UP * 1.48, Vec3::new(0.92, 0.17, 0.92), STONE);
+                    self.block(foot + UP * 1.98, Vec3::new(1.06, 0.2, 1.06), BRICK);
+                    self.block(foot + UP * 2.09, Vec3::new(0.72, 0.04, 0.72), IRON);
+                }
+            }
+            Landmark::Lantern => self.lantern(ridge, rise),
+        }
+    }
+
+    fn tower(&mut self, base: Vec3, height: f32, overhang: f32, peak: f32, tile: Paint) {
+        let center = base + UP * (height * 0.5);
+        let crown = base + UP * height;
+        self.block(center, Vec3::new(1.8, height, 1.8), LIME);
+        self.block(crown, Vec3::new(2. * overhang, 0.14, 2. * overhang), TIMBER);
+        for n in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
+            let t = n.cross(UP);
+            self.block(
+                center + (n + t) * 0.86,
+                Vec3::new(0.16, height, 0.16),
+                TIMBER,
+            );
+            let edge = crown + n * overhang;
+            self.triangle(
+                [edge - t * overhang, edge + t * overhang, crown + UP * peak],
+                tile,
+            );
+        }
+    }
+
+    fn lantern(&mut self, ridge: Vec3, rise: f32) {
+        self.tower(ridge - UP * rise, rise + 1.18, 1.21, 1.72, COPPER);
+        for n in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
+            let t = n.cross(UP);
+            let edge = ridge + n * 0.9;
+            for h in [0.35, 0.6, 0.85] {
+                self.block(
+                    edge + UP * h,
+                    t.abs() * 1.3 + n.abs() * 0.12 + UP * 0.14,
+                    TIMBER,
+                );
+            }
+        }
+        self.block(ridge + UP * 2.94, Vec3::splat(0.25), [236, 171, 48, 0]);
+    }
+
+    fn sails(&mut self, end: Vec3, n: Vec3, radius: f32, rise: f32) {
+        // Seat the bearing on a timber-framed tower at the gable. The
+        // outboard wheel stays above the walls even on a shallow roof.
+        let hub = end + UP * (radius - 0.42) + n * 0.61;
+        let post = end - n * 0.85;
+        self.tower(
+            post - UP * rise,
+            radius + rise,
+            1.02,
+            0.88,
+            [118, 57, 38, 3],
+        );
+        self.block(post + UP * 0.33, Vec3::new(1.92, 0.16, 1.92), TIMBER);
+        self.block(hub - n * 0.34, Vec3::splat(0.36) + n.abs() * 0.68, IRON);
+        let side = UP.cross(n);
+        for arm in 0..4 {
+            let (s, c) = (34. + 90. * arm as f32).to_radians().sin_cos();
+            let radial = side * c + UP * s;
+            let tangent = UP * c - side * s;
+            let spar = radial * radius;
+            self.oriented_block(
+                hub + spar * 0.5,
+                spar * 0.5,
+                tangent * 0.072,
+                n * 0.072,
+                TIMBER,
+            );
+            let cloth = hub + spar * 0.67 + tangent * (radius * 0.13);
+            self.oriented_block(
+                cloth,
+                spar * 0.32,
+                tangent * (radius * 0.12),
+                n * 0.03,
+                CANVAS,
+            );
+            for offset in [-0.31, 0., 0.31] {
+                self.oriented_block(
+                    cloth + spar * offset,
+                    radial * 0.038,
+                    tangent * (radius * 0.13),
+                    n * 0.046,
+                    TIMBER,
+                );
+            }
+        }
+        self.block(hub, Vec3::splat(0.49), TIMBER);
+        self.block(hub + n * 0.26, Vec3::splat(0.25), [226, 159, 61, 0]);
+    }
+}

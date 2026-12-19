@@ -2,9 +2,9 @@
   "terrace": { "edge_z": -3, "stair_x": 2, "steps": 16 },
   "auto_roads": true,
   "sites": {
-    "bakery": { "center": [-12, 8], "size": [6, 5], "door": "east", "door_angle": 90 },
+    "bakery": { "center": [-12, 8], "size": [6, 5], "door": "east", "door_angle": 90, "landmark": "twin_stacks" },
     "fountain": { "center": [-4, 7], "size": [3, 3] },
-    "mill": { "center": [11, -8], "size": [6, 6], "door": "west", "door_angle": 90, "wall_height": 3.8 },
-    "store": { "center": [-8, -9], "size": [6, 5], "door": "east", "door_angle": 90 }
+    "mill": { "center": [11, -8], "size": [6, 6], "door": "west", "door_angle": 90, "wall_height": 3.8, "landmark": "sails" },
+    "store": { "center": [-8, -9], "size": [6, 5], "door": "east", "door_angle": 90, "landmark": "lantern" }
   }
 }

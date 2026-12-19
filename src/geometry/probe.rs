@@ -95,9 +95,10 @@ impl Cast {
                     let r = axis.dot(x).abs() + axis.dot(y).abs() + axis.dot(z).abs();
                     clip(axis, mid - r, mid + r)
                 };
-                // Blocks only turn about Y. Both frames share the vertical
-                // axis; their remaining separating axes lie in XZ.
-                axes.into_iter().all(&mut test) && test(x) && test(z)
+                // Every current block rotates around one world axis. For
+                // hinges that's Y, but for sails it's X or Z. Test all
+                // local normals; the common axis makes edge crosses redundant.
+                axes.into_iter().all(&mut test) && [x, y, z].into_iter().all(test)
             }
             Shape::Triangle(points) => {
                 let [a, b, c] = points.map(|p| p.as_dvec3() - self.start);

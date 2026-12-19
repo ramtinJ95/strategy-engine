@@ -116,10 +116,11 @@ fn heading(ui: &mut Ui, title: &str) {
 fn dimensions(ui: &mut Ui, site: &mut crate::Site) -> bool {
     ui.spacing_mut().slider_width = 91.;
     let mut changed = false;
+    let minimum = if site.landmark.is_some() { 4. } else { 1. };
     for (name, value) in [("Width", &mut site.size.x), ("Depth", &mut site.size.y)] {
         changed |= ui
             .add(
-                egui::Slider::new(value, 1.0..=20.0)
+                egui::Slider::new(value, minimum..=20.0)
                     .clamping(egui::SliderClamping::Edits)
                     .step_by(0.1)
                     .suffix(" m")
@@ -285,6 +286,27 @@ fn sidebar(
                 }
                 if ui.button("Frame room").clicked() {
                     nav.frame_room(target, elevation, diagonal);
+                }
+            });
+            ui.add_enabled_ui(!editor.dragging(), |ui| {
+                use crate::Landmark;
+                let (id, site) = editor.selection().unwrap();
+                let mut kit = site.landmark;
+                heading(ui, "ROOF LANDMARK");
+                ui.horizontal_wrapped(|ui| {
+                    for (label, value) in [
+                        ("Plain", None),
+                        ("Sails", Some(Landmark::Sails)),
+                        ("Twin stacks", Some(Landmark::TwinStacks)),
+                        ("Lantern", Some(Landmark::Lantern)),
+                    ] {
+                        ui.selectable_value(&mut kit, value, label);
+                    }
+                });
+                if kit != site.landmark {
+                    let mut candidate = site.clone();
+                    candidate.landmark = kit;
+                    editor.apply(id.to_owned(), candidate);
                 }
             });
         }

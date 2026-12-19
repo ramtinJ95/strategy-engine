@@ -2,6 +2,7 @@
 //! solid until the renderer needs triangles; in particular, the hinge must
 //! transform the entire leaf, including the knob and braces, just once.
 mod house;
+mod landmark;
 mod probe;
 use crate::{Part, Site};
 use glam::{DVec2, DVec3, Vec3};
@@ -57,7 +58,13 @@ impl Model {
         if let Some((door, _)) = site.entrance() {
             // Inserting another site must not recolour existing roofs.
             let variant = id.bytes().map(usize::from).sum::<usize>() % ROOFS.len();
-            model.house(site, ground(door, 0.), ROOFS[variant]);
+            let tile = match site.landmark {
+                Some(crate::Landmark::Sails) => ROOFS[1],
+                Some(crate::Landmark::TwinStacks) => ROOFS[2],
+                Some(crate::Landmark::Lantern) => [51, 105, 94, 3],
+                None => ROOFS[variant],
+            };
+            model.house(site, ground(door, 0.), tile);
         } else {
             model.section(Part::Basin, |m| m.basin(site));
         }
@@ -103,6 +110,12 @@ impl Model {
     }
 
     fn oriented_block(&mut self, center: Vec3, x: Vec3, y: Vec3, z: Vec3, paint: Paint) {
+        // The reduced separating-axis test in probe requires one shared axis.
+        debug_assert!(
+            [x, y, z]
+                .iter()
+                .any(|a| a.to_array().into_iter().filter(|v| *v != 0.).count() == 1)
+        );
         self.pieces.push((
             Shape::Block {
                 center,

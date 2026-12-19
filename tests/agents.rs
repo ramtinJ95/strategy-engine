@@ -201,6 +201,34 @@ fn pick_follows_the_hinge_through_the_actual_opening_on_all_four_sides() {
 }
 
 #[test]
+fn windmill_hub_has_one_location_for_picking_shelter_and_collision() {
+    let replies = run(
+        engine(),
+        r#"{"op":"site","id":"a","center":[0,0],"size":[6,6],"door":"west","roof_rise":2,"landmark":"sails"}
+{"op":"pick","camera":{"target":[0,3.61],"target_y":7.58,"yaw":0},"pixel":[480,300]}
+{"op":"pick","camera":{"target":[0,3.61],"target_y":7.58,"yaw":0},"pixel":[480,300],"cutaway":"a"}
+{"op":"sweep","from":[0,7.58,5],"to":[0,7.58,3.61],"size":[0.05,0.05,0.05]}
+{"op":"shelter","at":[0,7,3.61]}
+{"op":"site","id":"a","center":[0,0],"size":[6,6],"door":"north","roof_rise":2,"landmark":"sails"}
+{"op":"shelter","at":[0,7,3.61]}
+{"op":"shelter","at":[-3.61,7,0]}"#,
+        true,
+    );
+    assert_eq!(replies[1]["part"], "roof");
+    assert_eq!(replies[2]["part"], "floor");
+    assert_eq!(replies[3]["hit"]["part"], "roof");
+    assert_eq!(replies[4]["cover"]["part"], "roof");
+    // The gap between the diagonal spars must stay clear all the
+    // way up to the underside of the hub, in both orientations.
+    for i in [4, 7] {
+        let distance = replies[i]["cover"]["distance"].as_f64().unwrap();
+        assert!((distance - 0.335).abs() < 0.0001, "{distance}");
+    }
+    assert!(replies[6]["cover"].is_null());
+    assert_eq!(replies[7]["cover"]["part"], "roof");
+}
+
+#[test]
 fn cutaways_are_validated_and_apply_to_one_view_only() {
     let replies = run(
         engine(),
@@ -420,6 +448,54 @@ mod drive {
         assert_eq!(end["motion"]["tick"], 1078);
         assert_eq!(end["camera"]["target"], json!([11., -8.]));
         assert_eq!(end["camera"]["target_y"], 2.88);
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter; no window or desktop input"]
+    fn roof_kits_change_the_silhouette_and_restore_the_exact_scene() {
+        let f = run(
+            drive("scenes/hillside.json"),
+            include_str!("traces/landmarks.jsonl"),
+            true,
+        );
+        assert!(
+            f.iter()
+                .all(|r| r["editor_error"].is_null() && r["cutaway"].is_null())
+        );
+        for (i, kit) in [
+            (5, "sails"),
+            (9, "sails"),
+            (11, "sails"),
+            (13, "lantern"),
+            (15, "twin_stacks"),
+        ] {
+            assert_eq!(f[i]["world"]["sites"]["mill"]["landmark"], kit);
+            assert_eq!(f[i]["camera"], f[5]["camera"]);
+        }
+        assert!(f[7]["world"]["sites"]["mill"]["landmark"].is_null());
+        assert_eq!(f[11]["world"]["sites"]["mill"]["door"], "north");
+        let [sails, plain, restored, rotated, lantern, stacks] =
+            [5, 7, 9, 11, 13, 15].map(|i| decode_png(&f[i], [1160, 740]));
+        for y in 0..740 {
+            let row = (y * 1160 + 244) * 4..(y + 1) * 1160 * 4;
+            assert!(
+                sails[row.clone()] == restored[row],
+                "viewport changed on row {y}"
+            );
+        }
+        // Count changed pixels in the scene only, never inspector labels.
+        for (a, b) in [
+            (&sails, &plain),
+            (&sails, &rotated),
+            (&rotated, &lantern),
+            (&lantern, &stacks),
+        ] {
+            let changes = (210..365)
+                .flat_map(|y| (610..810).map(move |x| (y * 1160 + x) * 4))
+                .filter(|&i| a[i..i + 3] != b[i..i + 3])
+                .count();
+            assert!(changes > 500, "only {changes} roof pixels changed");
+        }
     }
 
     #[test]
