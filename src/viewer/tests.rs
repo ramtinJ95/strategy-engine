@@ -120,7 +120,7 @@ fn egui_walk_clock_respects_pause_focus_step_and_terminal_state() {
 #[test]
 fn walk_buttons_start_a_trial_then_clear_it_without_a_layout_edit() {
     let ctx = Context::default();
-    let mut editor = Editor::map(include_str!("../../scenes/workshop.json")).unwrap();
+    let mut editor = Editor::map(include_str!("../../scenes/courtyard.json")).unwrap();
     editor.dirty = false;
     let mut playback = Playback::default();
     let mut probe = Probe::default();
@@ -152,6 +152,7 @@ fn walk_buttons_start_a_trial_then_clear_it_without_a_layout_edit() {
     };
     let (labels, tick) = frame(vec![]);
     assert_eq!(tick, None);
+    assert!(!labels.contains_key("To store"));
     let mut click = |p| {
         frame(vec![Event::PointerMoved(p), button(p, true)]);
         frame(vec![button(p, false)])
@@ -160,8 +161,13 @@ fn walk_buttons_start_a_trial_then_clear_it_without_a_layout_edit() {
     assert_eq!(tick, Some(0));
     let (labels, tick) = click(labels["+1 N"]);
     assert_eq!(tick, Some(1));
-    let (_, tick) = click(labels["Clear"]);
+    let (labels, tick) = click(labels["Clear"]);
     assert_eq!(tick, None);
+    let (_, tick) = click(labels["To mill"]);
+    assert_eq!(tick, Some(0));
+    let points = &editor.session.motion().unwrap().points;
+    assert_eq!(points[0].x, -9.5);
+    assert_eq!(points.last().unwrap().x, 9.5);
 }
 
 #[test]

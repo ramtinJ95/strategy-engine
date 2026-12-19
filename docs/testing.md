@@ -229,6 +229,9 @@ Choose one route:
   Turns leave 1.5 m of straight approach for the hinge where space permits.
   A connection is not a guarantee of clearance.
 - `{"doorway":"mill"}` uses the exact segment of the doorway probe.
+- `{"between":{"from":"bakery","to":"mill"}}` walks from 0.5 m inside
+  the bakery out to the road, follows the shortest connected road centre
+  line to the mill path, then walks to 0.5 m inside the mill.
 - `{"points":[[0,0],[1,0],[1,3]]}` visits 2–4,096 ground coordinates
   in order, within ±10,000 m, with no consecutive duplicates.
 
@@ -243,6 +246,33 @@ There is no random input or wall clock. Replaying a command prefix in a
 fresh process on the same build restores the trial. A rejected command or
 query leaves it intact. Committing a layout edit clears it; `step` then
 requires a new `travel`. Map exports contain no runtime state.
+
+### Compare two door-to-door routes
+
+```sh
+{
+  jq -c '{op:"map",plan:.}' scenes/courtyard.json
+  for run in bend straight; do
+    if [ "$run" = straight ]; then
+      echo '{"op":"site","id":"fountain","center":[0,-6],"size":[4,4]}'
+    fi
+    echo '{"op":"travel","route":{"between":{"from":"bakery","to":"mill"}},"speed":2,"width":0.6,"height":1.8}'
+    echo '{"op":"step","ticks":1200}'
+  done
+} | target/debug/strategy-engine |
+  jq -c 'select(.result=="motion" and .status!="moving") | [.status,.tick,.distance]'
+```
+
+Expect arrival at ticks 649 and 570. The first walk follows every sample
+of the bend in `inspect`; the second covers 19 m. Try closing either door:
+the route still exists, but the body should report which leaf blocked it.
+
+The road graph is built on demand for up to 1,024 authored and generated
+segments combined. It splits at path projections, crossings, T-junctions
+and collinear overlaps, not just road vertices. Crossing centre lines
+connect on this flat map; touching pavement edges do not. Missing paths,
+separate road networks and identical endpoints are errors, not permission
+to cross grass. It doesn't search for shortcuts on other footpaths.
 
 ### Watch the trial
 

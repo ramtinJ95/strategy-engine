@@ -27,7 +27,20 @@ network changes. Resize a building or adjust its walls and roof. Use
 **Copy map JSON** to keep your edits in a new `.json` file. Only authored
 choices are copied, not the generated bends.
 
-For comparison, launch with just `--viewer` to open the
+### Walk from the bakery to the mill
+
+In the courtyard, **Reset layout**, select **bakery**, click **To mill**
+and press **P**. The walker leaves the bakery and rounds the fountain
+on the generated road. Select **mill** from the list and press **L** to
+see the arrival inside. Move the fountain clear of the route, then repeat.
+The straight walk takes 570 ticks instead of 649. Close the mill door and
+run it again: the walker stops at the door.
+
+![The test walker following the generated bend past the fountain](scenes/crossing.jpg)
+
+### Compare a hand-drawn road
+
+Launch with just `--viewer` to open the
 [market road scene](scenes/terrace.jsonl). This road is hand-drawn.
 The bakery path bends around the fountain, but dragging the fountain
 onto the road is rejected rather than moving the road.
