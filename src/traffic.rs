@@ -3,7 +3,7 @@
 //! copy of its waypoints or a scan of every building on every tick.
 use crate::{
     Motion, MotionStatus, Route, TICK_HZ, World,
-    render::{MAX_WALKERS, Walker},
+    render::{MAX_WALKERS, Poses, Walker},
 };
 use glam::DVec3;
 use schemars::JsonSchema;
@@ -15,7 +15,25 @@ const HEIGHT: f64 = 1.8;
 // Keep one tick of travel per body in reserve, including at a corner.
 // Neither body can cross that margin between consecutive samples.
 const RESERVE: f64 = 2. * SPEED / TICK_HZ as f64;
-const GAP: DVec3 = DVec3::new(WIDTH + RESERVE, HEIGHT + RESERVE, WIDTH + RESERVE);
+
+fn gap(width: f64) -> DVec3 {
+    DVec3::new(width + RESERVE, HEIGHT + RESERVE, width + RESERVE)
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cargo {
+    Crate,
+}
+
+/// One item per assigned carrier. Queued items stay at the origin and
+/// stalled carriers keep their load. Only arrival credits a delivery.
+#[derive(Clone, Debug, Serialize)]
+pub struct Manifest {
+    pub at_source: u16,
+    pub carried: u16,
+    pub delivered: u16,
+}
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -24,6 +42,8 @@ pub struct Flow {
     pub to: String,
     pub count: u16,
     pub interval_ticks: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cargo: Option<Cargo>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -31,6 +51,8 @@ struct Lane {
     #[serde(flatten)]
     flow: Flow,
     forecast: Motion,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    manifest: Option<Manifest>,
     #[serde(skip)]
     offsets: Vec<f64>,
 }
@@ -41,12 +63,23 @@ impl Lane {
             from: flow.from.clone(),
             to: flow.to.clone(),
         };
-        let forecast = Motion::forecast(world, route, SPEED, WIDTH, HEIGHT)?;
+        // A rigid pack needs a wider turning envelope even at an open door.
+        let width = match flow.cargo {
+            Some(Cargo::Crate) => 0.8,
+            None => WIDTH,
+        };
+        let forecast = Motion::forecast(world, route, SPEED, width, HEIGHT)?;
+        let manifest = flow.cargo.map(|_| Manifest {
+            at_source: flow.count,
+            carried: 0,
+            delivered: 0,
+        });
         let mut offsets = vec![0.];
         for pair in forecast.points.windows(2) {
             offsets.push(offsets.last().unwrap() + pair[0].distance(pair[1]));
         }
         Ok(Self {
+            manifest,
             flow,
             forecast,
             offsets,
@@ -95,7 +128,8 @@ impl Lane {
             remaining -= length;
             start = end;
         }
-        Some((lo - GAP, hi + GAP))
+        let clearance = gap(self.forecast.size.x);
+        Some((lo - clearance, hi + clearance))
     }
 }
 
@@ -184,6 +218,12 @@ impl Traffic {
         self.status == TrafficStatus::Running
     }
 
+    pub fn shipments(&self) -> impl Iterator<Item = (&Flow, &Manifest)> {
+        self.lanes
+            .iter()
+            .filter_map(|l| Some((&l.flow, l.manifest.as_ref()?)))
+    }
+
     pub(crate) fn advance(&mut self, ticks: u32) {
         for _ in 0..ticks {
             if !self.moving() {
@@ -200,7 +240,7 @@ impl Traffic {
         // their new positions, later bodies still hold the previous ones.
         let mut occupied = [None; MAX_WALKERS];
         for (slot, a) in occupied.iter_mut().zip(&self.agents) {
-            *slot = a.position;
+            *slot = a.position.map(|p| (p, self.lanes[a.lane].forecast.size.x));
         }
         let occupied = &mut occupied[..self.agents.len()];
         let mut ahead: Option<(usize, DVec3, DVec3)> = None;
@@ -218,7 +258,9 @@ impl Traffic {
                 continue;
             }
             let elapsed = a.elapsed + u64::from(a.position.is_some());
-            let (point, next, state) = self.lanes[a.lane].sample(elapsed);
+            let lane = &mut self.lanes[a.lane];
+            let width = lane.forecast.size.x;
+            let (point, next, state) = lane.sample(elapsed);
             occupied[i] = None;
             let turn = ahead.is_some_and(|(lane, lo, hi)| {
                 lane == a.lane && point.cmpgt(lo).all() && point.cmplt(hi).all()
@@ -227,7 +269,7 @@ impl Traffic {
                 || occupied
                     .iter()
                     .flatten()
-                    .any(|other| (*other - point).abs().cmplt(GAP).all())
+                    .any(|&(other, w)| (other - point).abs().cmplt(gap((width + w) * 0.5)).all())
             {
                 if a.position.is_some() {
                     a.state = State::Waiting;
@@ -238,6 +280,16 @@ impl Traffic {
                 }
             } else {
                 progress = true;
+                if let Some(load) = &mut lane.manifest {
+                    if a.position.is_none() {
+                        load.at_source -= 1;
+                        load.carried += 1;
+                    }
+                    if state == State::Arrived {
+                        load.carried -= 1;
+                        load.delivered += 1;
+                    }
+                }
                 a.elapsed = elapsed;
                 a.next = next;
                 a.state = state;
@@ -250,10 +302,8 @@ impl Traffic {
                 }
             }
             a.wait_ticks = self.tick - a.release - a.elapsed;
-            occupied[i] = a.position;
-            ahead = self.lanes[a.lane]
-                .turn_space(a)
-                .map(|(lo, hi)| (a.lane, lo, hi));
+            occupied[i] = a.position.map(|p| (p, width));
+            ahead = lane.turn_space(a).map(|(lo, hi)| (a.lane, lo, hi));
         }
         if self.arrived == self.agents.len() {
             self.status = TrafficStatus::Complete;
@@ -271,17 +321,19 @@ impl Traffic {
             })
     }
 
-    pub(crate) fn poses(&self, output: &mut Vec<Walker>) {
-        output.extend(self.agents.iter().filter_map(|a| {
-            let p = a.position?;
-            let trip = &self.lanes[a.lane].forecast;
-            Some(Walker::pose(
+    pub(crate) fn poses(&self, output: &mut Poses) {
+        for a in &self.agents {
+            let Some(p) = a.position else { continue };
+            let lane = &self.lanes[a.lane];
+            let trip = &lane.forecast;
+            let pose = Walker::pose(
                 p,
-                trip.size,
+                DVec3::new(WIDTH, HEIGHT, WIDTH),
                 trip.heading_at(a.next),
                 trip.goal(a.elapsed),
                 a.state == State::Walking,
-            ))
-        }));
+            );
+            output.push(pose, lane.flow.cargo.is_some());
+        }
     }
 }

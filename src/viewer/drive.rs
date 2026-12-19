@@ -299,19 +299,24 @@ fn pixel(p: [f32; 2]) -> Result<Pos2, String> {
 #[test]
 #[ignore = "release performance probe; requires a wgpu adapter"]
 fn benchmark_highroad() {
-    for count in [1, 50] {
-        benchmark_walk("scenes/highroad.json", count, 1440);
-    }
+    benchmark_walk("scenes/highroad.json", None, 1440, 1..=1);
+    benchmark_walk("scenes/highroad.json", Some("Send 50"), 1440, 50..=50);
 }
 
 #[test]
 #[ignore = "release performance probe; requires a wgpu adapter"]
 fn benchmark_village() {
-    benchmark_walk("scenes/village.jsonl", 50, 800);
+    benchmark_walk("scenes/village.jsonl", Some("Send 50"), 800, 20..=50);
+    benchmark_walk("scenes/village.jsonl", Some("Haul 12"), 650, 12..=12);
 }
 
 #[cfg(test)]
-fn benchmark_walk(scene: &str, count: u64, warmup: u32) {
+fn benchmark_walk(
+    scene: &str,
+    dispatch: Option<&str>,
+    warmup: u32,
+    expected: std::ops::RangeInclusive<u64>,
+) {
     use std::time::{Duration, Instant};
     let mut driver = Driver::new(Some(Path::new(scene))).unwrap();
     driver
@@ -319,10 +324,10 @@ fn benchmark_walk(scene: &str, count: u64, warmup: u32) {
             label: "To mill".into(),
         })
         .unwrap();
-    if count == 50 {
+    if let Some(label) = dispatch {
         driver
             .execute(Action::Click {
-                label: "Send 50".into(),
+                label: label.into(),
             })
             .unwrap();
     }
@@ -356,11 +361,10 @@ fn benchmark_walk(scene: &str, count: u64, warmup: u32) {
         assert!(driver.viewer.playback.playing());
         assert_eq!(driver.viewer.stats.draw_calls, 4);
         let visible = driver.viewer.last_poses.len() as u64;
-        if scene == "scenes/highroad.json" {
-            assert_eq!(visible, count);
-        } else {
-            assert!((20..=count).contains(&visible));
-        }
+        assert!(
+            expected.contains(&visible),
+            "{visible} visible, expected {expected:?}"
+        );
         assert_eq!(driver.viewer.stats.dynamic_upload_bytes, 144 + visible * 32);
     }
     let report = |mut samples: Vec<Duration>| {
@@ -369,9 +373,10 @@ fn benchmark_walk(scene: &str, count: u64, warmup: u32) {
             .map(|p| samples[(samples.len() * p).div_ceil(100) - 1].as_secs_f64() * 1000.)
     };
     eprintln!(
-        "{scene} {} {:?}, {count} dispatched, ms [p50,p95,p99,max] frame {:.4?} simulation {:.4?}, {:?}",
+        "{scene} {} {:?}, {}, ms [p50,p95,p99,max] frame {:.4?} simulation {:.4?}, {:?}",
         driver.viewer.renderer.backend,
         WINDOW_SIZE,
+        dispatch.unwrap_or("solo"),
         report(total),
         report(simulation),
         driver.viewer.stats

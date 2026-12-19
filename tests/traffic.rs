@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use strategy_engine::{
     Command, Part, Session,
-    traffic::{Flow, State, TrafficStatus},
+    traffic::{Cargo, Flow, State, TrafficStatus},
 };
 
 fn setup(map: &str) -> Session {
@@ -18,6 +18,7 @@ fn flow(count: u16, interval_ticks: u32) -> Flow {
         to: "mill".into(),
         count,
         interval_ticks,
+        cargo: None,
     }
 }
 fn step(s: &mut Session, ticks: u32) {
@@ -104,6 +105,92 @@ fn stairs_follow_the_solo_forecast_and_opposing_flows_do_not_pass_through_each_o
     let frozen = snapshot(&s);
     step(&mut s, 20);
     assert_eq!(snapshot(&s), frozen);
+}
+
+#[test]
+fn freight_is_conserved_in_queues_at_the_door_and_on_arrival() {
+    for (depth, expected) in [(4., TrafficStatus::Stalled), (5., TrafficStatus::Complete)] {
+        let mut s = Session::default();
+        s.execute(serde_json::from_str(include_str!("../scenes/village.jsonl")).unwrap())
+            .unwrap();
+        let mut map = serde_json::to_value(&s.world).unwrap();
+        map["sites"]["mill"]["size"][1] = json!(depth);
+        let mut s = setup(&map.to_string());
+        let load = Flow {
+            cargo: Some(Cargo::Crate),
+            ..flow(12, 1)
+        };
+        s.execute(Command::Traffic {
+            flows: vec![load.clone()],
+        })
+        .unwrap();
+        for _ in 0..2000 {
+            let t = s.traffic().unwrap();
+            let (_, manifest) = t.shipments().next().unwrap();
+            let count = |state| t.agents.iter().filter(|a| a.state == state).count() as u16;
+            assert_eq!(manifest.at_source, count(State::Queued));
+            assert_eq!(manifest.delivered, count(State::Arrived));
+            assert_eq!(
+                manifest.carried,
+                t.agents.iter().filter(|a| a.position.is_some()).count() as u16
+            );
+            assert_eq!(
+                manifest.at_source + manifest.carried + manifest.delivered,
+                12
+            );
+            if !t.moving() {
+                break;
+            }
+            step(&mut s, 1);
+        }
+        let t = s.traffic().unwrap();
+        assert_eq!(t.status, expected);
+        if expected == TrafficStatus::Stalled {
+            assert_eq!(t.first_blocker().unwrap().part, Part::Door);
+            assert_eq!(t.arrived, 0);
+        } else {
+            assert_eq!(t.arrived, 12);
+        }
+        let mut batch = setup(&map.to_string());
+        batch
+            .execute(Command::Traffic { flows: vec![load] })
+            .unwrap();
+        step(&mut batch, 3600);
+        assert_eq!(snapshot(&batch), snapshot(&s));
+    }
+}
+
+#[test]
+fn loaded_and_empty_walkers_share_clearance_but_not_deliveries() {
+    let mut s = setup(include_str!("../scenes/highroad.json"));
+    s.execute(Command::Traffic {
+        flows: vec![
+            flow(1, 1),
+            Flow {
+                from: "mill".into(),
+                to: "bakery".into(),
+                cargo: Some(Cargo::Crate),
+                ..flow(1, 1)
+            },
+        ],
+    })
+    .unwrap();
+    for _ in 0..3000 {
+        let t = s.traffic().unwrap();
+        let delta = (t.agents[0].position.unwrap() - t.agents[1].position.unwrap()).abs();
+        assert!(delta.max_element() >= 0.7);
+        if !t.moving() {
+            break;
+        }
+        step(&mut s, 1);
+    }
+    let t = s.traffic().unwrap();
+    assert_eq!(t.status, TrafficStatus::Stalled);
+    assert_eq!(t.shipments().count(), 1);
+    let (lane, manifest) = t.shipments().next().unwrap();
+    assert_eq!(lane.from, "mill");
+    assert_eq!(manifest.carried, 1);
+    assert_eq!(manifest.delivered, 0);
 }
 
 #[test]

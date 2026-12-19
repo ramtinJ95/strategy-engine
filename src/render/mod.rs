@@ -65,6 +65,34 @@ impl DrawStats {
 
 pub(crate) const MAX_WALKERS: usize = 128;
 
+// Keep loaded instances first so both variants use a single upload and
+// one shared vertex buffer. Never reorder the underlying simulation.
+#[derive(Default, PartialEq)]
+pub(crate) struct Poses {
+    walkers: Vec<Walker>,
+    loaded: usize,
+}
+
+impl Poses {
+    pub fn clear(&mut self) {
+        self.walkers.clear();
+        self.loaded = 0;
+    }
+
+    pub fn push(&mut self, pose: Walker, loaded: bool) {
+        let end = self.walkers.len();
+        self.walkers.push(pose);
+        if loaded {
+            self.walkers.swap(end, self.loaded);
+            self.loaded += 1;
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.walkers.len()
+    }
+}
+
 struct Batch {
     pipeline: gpu::RenderPipeline,
     group: gpu::BindGroup,
@@ -379,7 +407,7 @@ impl Renderer {
         camera: Camera,
         target: &Target,
         cutaway: Option<&str>,
-        walkers: &[Walker],
+        poses: &Poses,
     ) -> DrawStats {
         // RGBA8 and Depth32 each cost four logical bytes per sample.
         // Count MSAA colour + depth, resolved colour, and the sun map once.
@@ -395,11 +423,11 @@ impl Renderer {
                 + self.instances.size(),
             ..DrawStats::default()
         };
-        if !walkers.is_empty() {
-            assert!(walkers.len() <= MAX_WALKERS);
-            let poses = bytemuck::cast_slice(walkers);
-            stats.dynamic_upload_bytes += poses.len() as u64;
-            self.queue.write_buffer(&self.instances, 0, poses);
+        if !poses.walkers.is_empty() {
+            assert!(poses.len() <= MAX_WALKERS);
+            let bytes = bytemuck::cast_slice(&poses.walkers);
+            stats.dynamic_upload_bytes += bytes.len() as u64;
+            self.queue.write_buffer(&self.instances, 0, bytes);
         }
         let hidden = cutaway.map(|id| &geometry.roofs[id]);
         let [view, light] = camera.matrices();
@@ -448,11 +476,19 @@ impl Renderer {
             } else {
                 stats.record(&mut pass, 0..geometry.count, 1);
             }
-            if !walkers.is_empty() {
+            if !poses.walkers.is_empty() {
                 batches.walkers.bind(&mut pass);
                 pass.set_vertex_buffer(0, self.template.slice(..));
-                pass.set_vertex_buffer(1, self.instances.slice(..));
-                stats.record(&mut pass, 0..Walker::VERTICES as u32, walkers.len() as u32);
+                for (first, count, vertices) in [
+                    (0, poses.loaded, Walker::PACKED_VERTICES),
+                    (poses.loaded, poses.len() - poses.loaded, Walker::VERTICES),
+                ] {
+                    if count > 0 {
+                        let offset = (first * size_of::<Walker>()) as u64;
+                        pass.set_vertex_buffer(1, self.instances.slice(offset..));
+                        stats.record(&mut pass, 0..vertices as u32, count as u32);
+                    }
+                }
             }
         }
         self.queue.submit([encoder.finish()]);
@@ -464,11 +500,11 @@ impl Renderer {
         scene: &Snapshot<'_>,
         camera: Camera,
         cutaway: Option<String>,
-        walkers: &[Walker],
+        poses: &Poses,
     ) -> Result<Capture, String> {
         let geometry = self.upload(scene)?;
         let target = self.target(camera.size);
-        let stats = self.draw(&geometry, camera, &target, cutaway.as_deref(), walkers);
+        let stats = self.draw(&geometry, camera, &target, cutaway.as_deref(), poses);
         Ok(Capture {
             camera,
             cutaway,

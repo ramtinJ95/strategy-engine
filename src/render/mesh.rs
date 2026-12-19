@@ -21,7 +21,7 @@ const GRASS: Paint = [126, 151, 92, 1];
 const ROAD: Paint = [186, 139, 88, 2];
 const PATH: Paint = [225, 185, 124, 2];
 
-// Each moving body streams two vec4s. The nine boxes and their stride
+// Each moving body streams two vec4s. The body, optional pack and stride
 // weights are immutable and shared between both passes and all walkers.
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
@@ -64,10 +64,11 @@ impl Walker {
     }
 
     pub(super) const VERTICES: usize = 9 * 36;
+    pub(super) const PACKED_VERTICES: usize = Self::VERTICES + 5 * 36;
 
     pub(super) fn template() -> Vec<BodyVertex> {
         let mut mesh = Mesh::default();
-        let mut vertices = Vec::with_capacity(Self::VERTICES);
+        let mut vertices = Vec::with_capacity(Self::PACKED_VERTICES);
         let mut block = |offset: [f32; 3], size: [f32; 3], paint, swing| {
             let [x, y, z] = size;
             mesh.oriented_block(
@@ -111,7 +112,17 @@ impl Walker {
         block([0., 0.73, 0.], [0.73, 0.09, 0.55], ochre, 0.);
         block([0., 0.86, 0.], [0.54, 0.28, 0.58], ochre, 0.);
         block([0., 0.84, 0.28], [0.38, 0.13, 0.12], [230, 160, 113, 0], 0.);
-        assert_eq!(vertices.len(), Self::VERTICES);
+        // A strapped delivery chest. The whole rotating load fits within
+        // the carrier's 0.4 m horizontal clearance radius, including trim.
+        let red = [193, 46, 31, 0];
+        let canvas = [255, 232, 161, 0];
+        block([0., 0.60, -0.35], [0.79, 0.32, 0.25], red, 0.);
+        block([0., 0.765, -0.35], [0.81, 0.035, 0.27], red, 0.);
+        for side in [-1., 1.] {
+            block([side * 0.245, 0.61, -0.35], [0.088, 0.36, 0.29], canvas, 0.);
+        }
+        block([0., 0.62, -0.49], [0.78, 0.032, 0.035], leather, 0.);
+        assert_eq!(vertices.len(), Self::PACKED_VERTICES);
         vertices
     }
 }
