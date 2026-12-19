@@ -31,7 +31,8 @@ underscores or hyphens. Edits replace an object of the same kind and ID in full.
 | `sweep` | Move a test box along a straight segment and return the first contact. |
 | `shelter` | Trace upstream from a point to the nearest surface blocking rain. |
 | `doorway` | Check straight entry and two rain directions at a building's entrance. |
-| `travel` | Start or replace the session's single movement trial, at tick zero. |
+| `travel` | Start or replace the session's trial with one walker, at tick zero. |
+| `traffic` | Replace the trial with up to 128 walkers sharing the route network and clock. |
 | `forecast` | Predict arrival or first contact on the current layout without changing the trial. |
 | `step` | Advance up to 3,600 ticks at 60 Hz. Zero reads the current trial. |
 | `clear_motion` | Discard the trial, keeping the layout. |
@@ -214,13 +215,20 @@ cargo test --release --locked --lib benchmark_highroad -- --ignored --nocapture
 ```
 
 This benchmark uses the real offscreen viewer and [highroad](../scenes/highroad.json).
-It warms up for 1,440 frames, drains the queue and measures 240 frames with
+It compares one walker with 50 on the same road. For each run it warms
+up for 1,440 frames, drains the queue and measures 240 frames with
 a GPU completion wait after each frame. It prints p50, p95, p99 and max
 wall times in ms for the full frame and its CPU simulation step. The waits
 are test-only. Includes the 916×740 scene and 1,160×740 composite, not
 window presentation, PNG readback or JSON encoding. This measures serialized
 latency, **not** display FPS or per-pass GPU time. Compare several release
 runs on the same hardware; don't gate CI on a machine-specific time.
+
+The test asserts four settlement draws for both runs and 176 vs 1,744
+dynamic bytes per frame. A group reuses a swept route; the solo probe
+sweeps each partial leg as it goes. The group step can therefore cost
+less on this small layout. Scene setup and the initial sweep are outside
+the timed interval.
 
 ## Compare a cutaway with a physical edit
 
@@ -356,7 +364,35 @@ Initial overlap blocks at tick zero. Both terminal states freeze the clock.
 There is no random input or wall clock. Replaying a command prefix in a
 fresh process on the same build restores the trial. A rejected command or
 query leaves it intact. Committing a layout edit clears it; `step` then
-requires a new `travel`. Map exports contain no runtime state.
+requires a new `travel` or `traffic`. Map exports contain no runtime state.
+
+### Queue a group
+
+On [highroad](../scenes/highroad.json), send:
+
+```jsonl
+{"op":"traffic","flows":[{"from":"bakery","to":"mill","count":50,"interval_ticks":24}]}
+{"op":"step","ticks":1560}
+{"op":"step","ticks":3600}
+```
+
+Or use [the viewer trace](../tests/traces/highroad.jsonl) with
+`--drive scenes/highroad.json`. **Send 50** uses standard 0.6 × 1.8 m
+bodies at 2 m/s, released 24 ticks apart regardless of the probe sliders.
+All 50 are on the road at tick 1,560. At tick 4,619 the trial freezes
+with 50 arrivals. Inspect `traffic` on driver frames or the `traffic`
+reply in a session. The agent array is in stable priority order. Compare
+the last agent's `arrived_at` with its scheduled `release` plus the
+lane's unobstructed duration: the extra 833 ticks are its `wait_ticks`.
+
+Use 1–16 flows, 1–128 agents total and intervals of 1–3,600 ticks. Each
+lane shares a static forecast. Agents wait off the road until their
+entrance clears, reserve space for turns, and leave the scene on arrival.
+The model is single-file: no passing, steering or dynamic rerouting.
+Opposing flows can stall. A physical obstruction leaves the front walker
+`blocked` at the lane forecast's hit; a head-on jam leaves walkers
+`waiting`. A stalled trial stops when nothing can advance. Successful
+layout edits discard the trial. A cancelled drag restores it.
 
 ### Compare two door-to-door routes
 
@@ -461,7 +497,7 @@ actions on stdin, one JSON object per line. Each returns a flushed frame:
 
 Coordinates start at the top left of the 1,160 × 740 image. `viewport`
 gives the scene rectangle. Replies include the authored world, camera,
-selection, cutaway, playback state, motion, comparison, profiler flag and last paint's
+selection, cutaway, playback state, motion or traffic, comparison, profiler flag and last paint's
 draw stats. An input may cause several paints at one virtual time, so the
 last can be cached. Check `editor_error` for in-view rejections like an
 invalid placement. Malformed actions use the normal error reply and nonzero

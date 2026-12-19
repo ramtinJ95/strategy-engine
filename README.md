@@ -38,6 +38,16 @@ door and run it again: the walker stops at the door.
 
 ![The test walker following the generated bend past the fountain](scenes/crossing.jpg)
 
+### Watch 50 walkers queue at the bends
+
+Open `--viewer scenes/highroad.json`. Select **bakery**, choose **To mill**,
+then **Send 50** and **P**. Watch the line compress on the approach to each
+turn and spread out again. The first walker arrives at tick 2,610, the last
+at 4,619. [Replay the traffic trial](docs/testing.md#queue-a-group) or
+[measure completed frames](docs/testing.md#measure-completed-viewer-frames).
+
+![A queue of 50 walkers taking the switchback](scenes/highroad.jpg)
+
 ### Compare an edit without waiting for a walk
 
 Select **bakery**, choose **To mill**, then press **T** to pin the trip.
@@ -224,8 +234,8 @@ last JSON command with `{"op":"capture","camera":{"yaw":158,"span":48}}`.
 The renderer fits a timber-framed building to each site with a door, and
 uses a stone basin as a placeholder for any obstacle without one.
 Footprints are axis-aligned and stand on level ground. A map can have
-[one raised terrace](docs/testing.md#cross-a-terrace). There is a single
-walking trial, not a population or a general terrain solver.
+[one raised terrace](docs/testing.md#cross-a-terrace). Movement trials
+can run one walker or a group, not a persistent population.
 
 See [agent control and quality checks](docs/testing.md) for the protocol,
 parallel sessions and how new features should be tested.
