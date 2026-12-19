@@ -285,10 +285,10 @@ impl Trial {
         }
     }
 
-    fn poses(trial: Option<&Self>, output: &mut Vec<render::Walker>) {
+    fn poses(trial: Option<&Self>, output: &mut render::Poses) {
         output.clear();
         match trial {
-            Some(Self::Solo(m)) => output.push(m.pose()),
+            Some(Self::Solo(m)) => output.push(m.pose(), false),
             Some(Self::Traffic(t)) => t.poses(output),
             None => {}
         }
@@ -657,7 +657,7 @@ impl Session {
                     Some(renderer) => renderer,
                     None => self.renderer.insert(render::Renderer::new()?),
                 };
-                let mut poses = Vec::new();
+                let mut poses = render::Poses::default();
                 Trial::poses(self.trial.as_ref(), &mut poses);
                 return renderer
                     .capture(&world.snapshot(), camera, cutaway, &poses)

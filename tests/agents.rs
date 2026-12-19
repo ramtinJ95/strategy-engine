@@ -21,7 +21,19 @@ fn run(mut child: Child, input: &str, success: bool) -> Vec<Value> {
         .write_all(input.as_bytes())
         .unwrap();
     let output = child.wait_with_output().unwrap();
-    assert_eq!(output.status.success(), success, "{output:?}");
+    if output.status.success() != success {
+        let errors = output
+            .stdout
+            .split(|b| *b == b'\n')
+            .filter_map(|line| serde_json::from_slice::<Value>(line).ok())
+            .filter_map(|reply| reply["error"].as_str().map(str::to_owned))
+            .collect::<Vec<_>>();
+        panic!(
+            "unexpected {}: {errors:?} {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
     let replies: Vec<_> = String::from_utf8(output.stdout)
         .unwrap()
         .lines()
@@ -564,6 +576,51 @@ mod drive {
 
     #[test]
     #[ignore = "requires a wgpu adapter; no window or desktop input"]
+    fn a_wider_mill_admits_the_same_crates() {
+        let f = run(
+            drive("scenes/village.jsonl"),
+            include_str!("traces/haul.jsonl"),
+            true,
+        );
+        assert!(f.iter().all(|r| r["editor_error"].is_null()));
+        let manifest = |i: usize| &f[i]["traffic"]["lanes"][0]["manifest"];
+        assert_eq!(
+            manifest(1),
+            &json!({"at_source":11,"carried":1,"delivered":0})
+        );
+        assert_eq!(f[4]["stats"]["draw_calls"], 4);
+        assert_eq!(f[4]["stats"]["dynamic_upload_bytes"], 144 + 12 * 32);
+        let crossing = decode_png(&f[4], [1160, 740]);
+        let red = (321..431)
+            .flat_map(|y| (630..704).map(move |x| (y * 1160 + x) * 4))
+            .filter(|&i| {
+                crossing[i] > 100
+                    && crossing[i] > crossing[i + 1].saturating_add(65)
+                    && crossing[i] > crossing[i + 2].saturating_add(65)
+                    && crossing[i + 1] < 90
+            })
+            .count();
+        assert!(red > 30, "only {red} red pack pixels on stairs");
+        assert_eq!(f[6]["traffic"]["status"], "stalled");
+        assert_eq!(
+            f[6]["traffic"]["lanes"][0]["forecast"]["hit"]["part"],
+            "door"
+        );
+        assert_eq!(
+            manifest(6),
+            &json!({"at_source":0,"carried":12,"delivered":0})
+        );
+        assert_eq!(f[9]["world"]["sites"]["mill"]["size"], json!([6., 5.]));
+        assert_eq!(manifest(15)["delivered"], 2);
+        assert_eq!(
+            manifest(17),
+            &json!({"at_source":0,"carried":0,"delivered":12})
+        );
+        assert_eq!(f[17]["traffic"]["tick"], 1669);
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter; no window or desktop input"]
     fn edit_a_generated_asset_replace_the_map_and_dispatch_walkers() {
         let f = run(
             drive("scenes/village.jsonl"),
@@ -719,7 +776,7 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
     assert_eq!(replies[3], replies[5]);
     // Two ground triangles per pass. The shared template and capacity
     // for 128 poses stay allocated; only the active 32-byte pose moves.
-    let bytes = 320 * 224 * 36 + 2048 * 2048 * 4 + 96 + 144 + 9 * 36 * 24 + 128 * 32;
+    let bytes = 320 * 224 * 36 + 2048 * 2048 * 4 + 96 + 144 + 14 * 36 * 24 + 128 * 32;
     assert_eq!(
         replies[0]["stats"],
         json!({

@@ -12,7 +12,7 @@ mod village;
 
 use crate::{
     Camera,
-    render::{Geometry, Renderer, Target, Walker},
+    render::{Geometry, Poses, Renderer, Target},
 };
 use editor::Editor;
 use eframe::egui::{self, Color32, Key, PointerButton, Pos2, Rect, RichText, Stroke, Ui};
@@ -107,8 +107,8 @@ struct Viewer {
     geometry: Option<Geometry>,
     surface: Option<(Target, egui::TextureId)>,
     rendered: Option<(Camera, Option<String>)>,
-    poses: Vec<Walker>,
-    last_poses: Vec<Walker>,
+    poses: Poses,
+    last_poses: Poses,
     screenshot: Option<mpsc::Sender<Result<Arc<egui::ColorImage>, String>>>,
 }
 
@@ -554,8 +554,8 @@ impl Viewer {
             geometry: None,
             surface: None,
             rendered: None,
-            poses: Vec::new(),
-            last_poses: Vec::new(),
+            poses: Poses::default(),
+            last_poses: Poses::default(),
             screenshot: None,
         }
     }

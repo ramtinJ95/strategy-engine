@@ -1,0 +1,18 @@
+{"op":"click","label":"To mill"}
+{"op":"click","label":"Haul 12"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":705}
+{"op":"capture"}
+{"op":"advance","frames":825}
+{"op":"capture"}
+{"op":"click","label":"Clear"}
+{"op":"click","label":"mill"}
+{"op":"drag","from":[24,669],"to":[29,669]}
+{"op":"click","label":"bakery"}
+{"op":"click","label":"To mill"}
+{"op":"click","label":"Haul 12"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":1150}
+{"op":"capture"}
+{"op":"advance","frames":700}
+{"op":"capture"}

@@ -28,6 +28,16 @@ and builds the new village. **Reset layout** restores the file as opened.
 Use **Copy map JSON** before replacing a layout you want to keep.
 [Generate, save and replay without a window](docs/testing.md#generate-an-editable-village).
 
+### Can the delivery fit through the door?
+
+On the original village, try **To mill → Haul 12 → P**. The walkers
+fit on their own, but the red packs need more room. All 12 carriers
+queue outside the mill and no delivery is credited.
+
+Click **Clear**, select **mill** and increase **Depth** from 4 to 5 m.
+This widens its west entrance. Select **bakery** and repeat the trial:
+[all 12 deliveries now arrive](docs/testing.md#haul-crates-through-a-tight-entrance).
+
 ## Try the placement sandbox
 
 Launch the native viewer with the [courtyard map](scenes/courtyard.json):

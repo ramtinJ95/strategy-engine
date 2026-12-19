@@ -100,7 +100,9 @@ The destination sweep forecasts from the bakery to every other building
 over 10,000 dense recipes in release (10 in debug). The CPU timing probe
 reports generation, a fresh network snapshot and a forecast including
 routing separately. The [completed-frame benchmark](#measure-completed-viewer-frames)
-samples frames 801–1,040 with 50 dispatched, not all on the road at once.
+samples frames 801–1,040 with 50 dispatched (not all on the road at once),
+then frames 651–890 of a fresh [cargo trial](#haul-crates-through-a-tight-entrance)
+with 12 visible carriers.
 
 ## Author a map
 
@@ -259,8 +261,10 @@ To compare the same settlement counters without a desktop:
 - `draw_calls` and `triangles` count submissions in both light and camera
   passes. Clearing the walker removes two draws and 216 triangles.
 - `dynamic_upload_bytes` includes the 144-byte uniform and a 32-byte
-  pose per visible walker. The two passes share one immutable 7,776-byte
-  template. `scene_vertex_bytes` is the static settlement mesh size, not
+  pose per visible walker. The two passes share one immutable 12,096-byte
+  template, including 4,320 bytes for the pack. Loaded and unloaded groups
+  each take one draw per pass; no extra per-carrier upload is needed.
+  `scene_vertex_bytes` is the static settlement mesh size, not
   per-frame traffic. Captures build a fresh mesh. The viewer reuses it
   until an edit. A cached image has zero draws and dynamic uploads.
 - `estimated_renderer_bytes` counts those buffers (walker capacity even
@@ -454,6 +458,38 @@ Opposing flows can stall. A physical obstruction leaves the front walker
 `blocked` at the lane forecast's hit; a head-on jam leaves walkers
 `waiting`. A stalled trial stops when nothing can advance. Successful
 layout edits discard the trial. A cancelled drag restores it.
+
+### Haul crates through a tight entrance
+
+Add `"cargo":"crate"` to a flow to give each walker one strapped chest.
+The walker stays the same size, but the pack needs a 0.8 m square
+clearance envelope rather than 0.6 m, including when reserving turns.
+The collision proxy is conservative; these are not articulated cargo bodies.
+Each `lanes[i].manifest` counts `at_source`, `carried` and `delivered`.
+An item stays at source while its assigned agent is queued, moves with that
+agent (including while blocked) and is credited only on arrival. The three
+counts always sum to the flow size. This is a trial, not persistent stock.
+Starting another trial or committing a layout change discards it.
+
+```sh
+{
+  cat scenes/village.jsonl
+  echo '{"op":"traffic","flows":[{"from":"bakery","to":"mill","count":12,"interval_ticks":24,"cargo":"crate"}]}'
+  echo '{"op":"step","ticks":2000}'
+} | target/release/strategy-engine |
+  jq 'select(.result=="traffic") | {tick,status,load:.lanes[0].manifest}'
+```
+
+Expect 11 at source and one carried at tick zero. At tick 1,313 all 12 are
+carried and none delivered. The lead pack catches the open mill door.
+The [viewer trace](../tests/traces/haul.jsonl) then changes the mill depth
+from 4 to 5 m, widening the entrance on its west face. Repeating the trial
+delivers two crates by tick 1,150 and all 12 by tick 1,669.
+
+```sh
+target/release/strategy-engine --drive scenes/village.jsonl < tests/traces/haul.jsonl |
+  jq -c 'select(.traffic) | [.traffic.tick,.traffic.status,.traffic.lanes[0].manifest]'
+```
 
 ### Compare two door-to-door routes
 

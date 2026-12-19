@@ -151,7 +151,12 @@ impl Playback {
                 };
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(GOLD, state);
-                    if let Some([from, to]) = &m.between {
+                    ui.monospace(format!("Tick {tick} · {:.2} m", m.distance));
+                });
+                if let Some([from, to]) = &m.between {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().button_padding.x = 3.;
+                        ui.spacing_mut().item_spacing.x = 5.;
                         let label = if self.comparison.is_some() {
                             "Unpin   T"
                         } else {
@@ -169,23 +174,31 @@ impl Playback {
                                 Some(Comparison::pin(&editor.session.world, m))
                             };
                         }
-                        if ui
-                            .add_enabled(enabled, egui::Button::new("Send 50"))
-                            .on_hover_text(
-                                "Start a traffic trial: 50 standard walkers, 0.4 s apart",
-                            )
-                            .clicked()
-                        {
-                            dispatch = Some(crate::traffic::Flow {
-                                from: from.clone(),
-                                to: to.clone(),
-                                count: 50,
-                                interval_ticks: 24,
-                            });
+                        for (label, hint, count, cargo) in [
+                            ("Send 50", "50 standard walkers, 0.4 s apart", 50, None),
+                            (
+                                "Haul 12",
+                                "12 crates, one per carrier · needs 0.8 m clearance",
+                                12,
+                                Some(crate::traffic::Cargo::Crate),
+                            ),
+                        ] {
+                            if ui
+                                .add_enabled(enabled, egui::Button::new(label))
+                                .on_hover_text(hint)
+                                .clicked()
+                            {
+                                dispatch = Some(crate::traffic::Flow {
+                                    from: from.clone(),
+                                    to: to.clone(),
+                                    count,
+                                    interval_ticks: 24,
+                                    cargo,
+                                });
+                            }
                         }
-                    }
-                });
-                ui.monospace(format!("Tick {tick} · {:.2} m", m.distance));
+                    });
+                }
             }
             Trial::Traffic(t) => {
                 let on_road = t.agents.iter().filter(|a| a.position.is_some()).count();
@@ -201,6 +214,13 @@ impl Playback {
                     format!("{label} · {} / {} arrived", t.arrived, t.agents.len()),
                 );
                 ui.label(format!("{on_road} on road · {queued} queued"));
+                for (flow, load) in t.shipments() {
+                    ui.colored_label(GOLD, format!("Crates · {} to {}", flow.from, flow.to));
+                    ui.label(format!(
+                        "{} ready · {} carried · {} delivered",
+                        load.at_source, load.carried, load.delivered
+                    ));
+                }
                 let waiting = t
                     .agents
                     .iter()
