@@ -1239,6 +1239,40 @@ the original record. The viewer never writes back to the input file.
 
 ## What we verify now
 
+The [Engine workflow](../.github/workflows/engine.yml) runs on pull
+requests and pushes to main. It checks formatting, strict Clippy, both
+feature configurations and selected offscreen tests on Linux. A real
+PNG request must report Vulkan through Mesa's CPU driver (lavapipe).
+The graphics suite compares culled and uncropped draws, incremental and
+fresh uploads, shadows, walker motion, orbit, routing and editor replies.
+It doesn't benchmark a hardware GPU or replace the full graphics run.
+
+To reproduce the CI regression tests on a graphics host:
+
+```sh
+cargo test --locked --lib work_budget -- --nocapture
+cargo test --locked --lib -- --ignored --test-threads=1 render::tests:: vary_one_tree_and_restore
+cargo test --locked --test agents -- --ignored --test-threads=1 captures_show cutaway_keeps capture_follows compact_viewer_frames
+```
+
+The debug tests count work on fixed scenes rather than timing shared CI
+machines. Counters are local to the measuring thread, not part of release
+or normal engine builds. The movement test uses the serial schedule.
+
+| Probe | Ceiling |
+| --- | ---: |
+| Town with a blocked bakery approach | 1,000 footprint clips |
+| Same town, no pinned roads, generate the network | 4,000,000 clips |
+| 96 entrances behind one 380 m wall | 400,000 clips |
+| Avenues ticks 481–504 | 8 bucket visits per final on-road walker per tick, averaged |
+| 384 m range initial static upload | 7 MiB |
+| Vary tree140 and restore it | 64 KiB per edit, one page, no routing or terrain upload |
+
+These are regression alarms for specific workloads, not player-facing
+limits. If a probe trips, compare input, output and counters before
+changing the budget. Recheck the relevant release benchmark on the
+same hardware; an extra draw or clip is not itself a frame-time estimate.
+
 - Run `cargo test --locked`. The process tests launch four live engine sessions,
   compare identical runs byte for byte, and remove a road in only two of them.
   This tests isolation and replay on the same build, not cross-platform float
