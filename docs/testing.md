@@ -186,6 +186,65 @@ framing the town and warming up with the local orders. The viewer trace
 stages a meadow, replaces it, builds a town again and restores the original
 shift before starting playback.
 
+### Walk under a roadside tree
+
+Open [the forest town](../scenes/forest.jsonl) and choose **Frame sites**.
+Find the northern market street. Can you trace it past the mill without
+lifting the roofs? Try the same seed with **Forest** off and **Roadside**
+at zero in **Map settings**, then **Replace map**.
+
+`roadside` takes the first 0–64 of the town's `trees` slots, never more
+than the total. `forest: true` groups the rest along the north edge. In
+the Highlands, `forest` raises the crowns but keeps the usual scatter;
+`roadside` is town only. Both settings default to off. Save the plan to
+keep each tree's size, species, `high_crown` flag and local seed.
+
+The [viewer trace](../tests/traces/forest.jsonl) picks `tree95`, varies
+it and restores the original. Expect one page per edit, no rerouting.
+On the street below `tree1`, check for rain cover, sweep along the verge,
+then turn into the trunk. Expect foliage, a clear sweep and a trunk hit.
+
+```sh
+bin=target/release/strategy-engine
+"$bin" --drive scenes/forest.jsonl < tests/traces/forest.jsonl |
+  jq -c '[.selected,.world.sites.tree95.asset_seed,.stats.last_upload,.editor_error]'
+for planted in false true; do
+  {
+    jq -c --argjson on "$planted" 'if $on then . else del(.recipe.forest,.recipe.roadside) end' scenes/forest.jsonl
+    echo '{"op":"capture","camera":{"target":[0,-41],"span":174,"yaw":0,"tilt":63,"size":[1440,900]}}'
+  } | "$bin" | jq 'select(.result=="capture") | .stats'
+done
+{
+  cat scenes/forest.jsonl
+  echo '{"op":"shelter","at":[-13.25,1,-50.85],"drift":[0,0]}'
+  echo '{"op":"sweep","from":[-14.25,1.72,-50.85],"to":[-12.25,1.72,-50.85],"size":[0.8,3,0.8]}'
+  echo '{"op":"sweep","from":[-13.25,1.72,-50.25],"to":[-13.25,1.72,-51.75],"size":[0.8,3,0.8]}'
+} | "$bin" | tail -3
+cargo test --locked --lib forest -- --nocapture
+cargo test --release --locked --lib forest_sweep -- --ignored
+cargo test --locked --test regions high_crowns
+```
+
+The tests probe all 112 doors and forecast walks from the bakery with a
+0.6 × 1.8 m walker for seeds 0–199. The ignored sweep adds 200–1,999.
+The wider 0.8 × 3 m box tests the road, not the door openings.
+
+With 240 trees and 36 rocks, count trunks in the same 72 × 26 m patch
+(x −36 to 36, z −86 to −60). Seed 17 goes from 11 to 173 trees, or
+59 to 924 per hectare. This compares two planting patterns, not the
+maximum possible density. The forest recipe with 48 roadside trees
+tries 1,111 prop positions and checks 208,716 pairs of plots including
+the buildings, down from 2,752 and 339,310. Each attempt now assembles
+the prop before checking clearance.
+
+The 388 sites, ground and ribbons use 3,434,192 vertex bytes and
+3,361,056 index bytes for 280,088 static triangles in release on Metal.
+The 147 oaks average 5,461 bytes and 200 triangles each; the 93 firs
+average 1,910 bytes and 68 triangles. Vertex reuse can vary by build.
+At this camera stop the smaller [upload pages](#measure-the-static-mesh)
+cost draws: 102 with the forest and roadside trees versus 19 without
+those settings.
+
 ## Author a map
 
 Open [courtyard.json](../scenes/courtyard.json) with
@@ -209,8 +268,12 @@ the fields of a `site` command without `op` or `id`. For sites with doors:
   road also has a null path, but no opt-out flag.
 
 Without a door, set `prop` to `oak`, `fir` or `boulder`; omit it for a
-basin. The parcel reserves the crown as well as the trunk. Trees scale
-to the smaller dimension. `asset_seed` sets local shape and colouring
+basin. Trees scale to the smaller dimension. By default the parcel
+reserves the crown as well as the trunk. Set `high_crown: true` on an
+oak or fir to lift the limbs and foliage above traffic. Only the trunk
+reserves ground clearance. Crowns may overlap one another but must
+stay outside the top-down bounds of the whole building, including the
+roof, open door and attachments. `asset_seed` sets local shape and colouring
 on props, and finish on buildings. The `vary` command also generates new
 wall and roof heights for buildings, retaining the kit, hinge and entrance.
 
@@ -667,8 +730,10 @@ The viewer still scans the ordered plots on an edit. Moving an obstacle,
 changing an entrance or editing a road can affect distant connections,
 so those edits rebuild the ribbon layer. Changing the terrain also rebuilds
 the ground. Each site page keeps the references to the immutable models
-it drew: a change to any member replaces the whole page, and a move
-between pages can change two.
+it drew: a change to any member replaces the whole page. Within each
+64 m square, high-crowned trees use separate pages of up to six trees
+in ID order to keep a variation below 64 KiB. This costs draws. Moving
+or removing a member can also shift later trees between pages.
 
 ### Measure completed viewer frames
 
