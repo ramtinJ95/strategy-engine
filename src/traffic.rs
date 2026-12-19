@@ -663,82 +663,83 @@ impl Traffic {
 
 fn move_agents(
     grid: &mut space::Grid,
-    lanes: &mut [Lane],
-    agents: &mut [Agent],
-    first_lane: usize,
+    groups: &mut [space::Group<'_>],
     tick: u64,
 ) -> (usize, bool) {
-    grid.reset(agents, lanes, first_lane);
+    grid.reset(groups);
     let mut arrived = 0;
     let mut progress = false;
-    let mut ahead: Option<(usize, DVec3, DVec3)> = None;
-    let mut queued_lane = None;
-    for (i, a) in agents.iter_mut().enumerate() {
-        if matches!(a.state, State::Idle | State::Arrived | State::Blocked) {
-            continue;
-        }
-        let lane = &mut lanes[a.lane - first_lane];
-        if lane.held || lane.yield_to.is_some() {
-            a.wait_ticks = tick.saturating_sub(a.release + a.elapsed);
-            // A held crew can still receive orders, even if the group it
-            // yields to has hit an obstacle. Yielding alone is not progress.
-            progress |= lane.held;
-            continue;
-        }
-        if queued_lane == Some(a.lane) {
-            a.wait_ticks = tick.saturating_sub(a.release);
-            continue;
-        }
-        if a.release > tick {
-            // A shorter preparation may finish first, but must not jump
-            // the line or invalidate same-lane turn reservations.
-            queued_lane = Some(a.lane);
-            progress = true; // a future release can still change this trial
-            continue;
-        }
-        let elapsed = a.elapsed + u64::from(a.position.is_some());
-        let width = lane.leg.forecast.size.x;
-        let (point, next, state) = lane.leg.sample(elapsed);
-        let turn = ahead.is_some_and(|(lane, lo, hi)| {
-            lane == a.lane && point.cmpgt(lo).all() && point.cmplt(hi).all()
-        });
-        if turn || grid.occupied(i, point, width) {
-            if a.position.is_some() {
-                a.state = State::Waiting;
-            } else {
-                // This entrance remains occupied; later departures
-                // cannot skip the person at the front of the queue.
-                queued_lane = Some(a.lane);
+    let mut offset = 0;
+    for group in groups {
+        let lane = &mut *group.lane;
+        let mut ahead: Option<(DVec3, DVec3)> = None;
+        let mut queued = false;
+        for (local, a) in group.agents.iter_mut().enumerate() {
+            let i = offset + local;
+            if matches!(a.state, State::Idle | State::Arrived | State::Blocked) {
+                continue;
             }
-        } else {
-            progress = true;
-            if !lane.returning
-                && let Some(load) = &mut lane.manifest
-            {
-                if a.position.is_none() {
-                    load.at_source -= 1;
-                    load.carried += 1;
+            if lane.held || lane.yield_to.is_some() {
+                a.wait_ticks = tick.saturating_sub(a.release + a.elapsed);
+                // A held crew can still receive orders, even if the group it
+                // yields to has hit an obstacle. Yielding alone is not progress.
+                progress |= lane.held;
+                continue;
+            }
+            if queued {
+                a.wait_ticks = tick.saturating_sub(a.release);
+                continue;
+            }
+            if a.release > tick {
+                // A shorter preparation may finish first, but must not jump
+                // the line or invalidate same-lane turn reservations.
+                queued = true;
+                progress = true; // a future release can still change this trial
+                continue;
+            }
+            let elapsed = a.elapsed + u64::from(a.position.is_some());
+            let width = lane.leg.forecast.size.x;
+            let (point, next, state) = lane.leg.sample(elapsed);
+            let turn = ahead.is_some_and(|(lo, hi)| point.cmpgt(lo).all() && point.cmplt(hi).all());
+            if turn || grid.occupied(i, point, width) {
+                if a.position.is_some() {
+                    a.state = State::Waiting;
+                } else {
+                    // This entrance remains occupied; later departures
+                    // cannot skip the person at the front of the queue.
+                    queued = true;
                 }
+            } else {
+                progress = true;
+                if !lane.returning
+                    && let Some(load) = &mut lane.manifest
+                {
+                    if a.position.is_none() {
+                        load.at_source -= 1;
+                        load.carried += 1;
+                    }
+                    if state == State::Arrived {
+                        load.carried -= 1;
+                        load.delivered += 1;
+                    }
+                }
+                a.elapsed = elapsed;
+                a.next = next;
+                a.state = state;
                 if state == State::Arrived {
-                    load.carried -= 1;
-                    load.delivered += 1;
+                    arrived += 1;
+                    lane.arrive(a, tick);
+                    a.arrived_at = Some(tick);
+                    a.position = None;
+                } else {
+                    a.position = Some(point);
                 }
             }
-            a.elapsed = elapsed;
-            a.next = next;
-            a.state = state;
-            if state == State::Arrived {
-                arrived += 1;
-                lane.arrive(a, tick);
-                a.arrived_at = Some(tick);
-                a.position = None;
-            } else {
-                a.position = Some(point);
-            }
+            a.wait_ticks = tick - a.release - a.elapsed;
+            grid.set(i, a.position, width);
+            ahead = lane.leg.turn_space(a);
         }
-        a.wait_ticks = tick - a.release - a.elapsed;
-        grid.set(i, a.position, width);
-        ahead = lane.leg.turn_space(a).map(|(lo, hi)| (a.lane, lo, hi));
+        offset += group.agents.len();
     }
 
     (arrived, progress)
@@ -789,20 +790,49 @@ mod scale {
     }
 
     #[test]
-    fn disjoint_updates_match_one_serial_grid() {
+    fn one_cross_town_route_keeps_unrelated_wards_parallel() {
         let mut s = Session::default();
-        // Lanes 0 and 2 now overlap, despite a disjoint lane in between.
-        for line in include_str!("../scenes/avenues.jsonl").lines() {
+        for line in include_str!("../scenes/town.jsonl").lines() {
             let mut command = serde_json::from_str(line).unwrap();
             if let crate::Command::Traffic { flows } = &mut command {
-                flows[2] = flows[0].clone();
+                let mut cross = flows[0].clone();
+                cross.count = 1;
+                cross.to = "mill-16".into();
+                cross.orders.clear();
+                flows.push(cross);
             }
             s.execute(command).unwrap();
         }
         let mut split = s.traffic().unwrap().clone();
-        assert_eq!(split.districts.len(), 62);
+        assert!((2..16).contains(&split.districts.len()));
         let mut serial = split.clone();
-        serial.districts = vec![District::single(serial.agents.len())];
+        serial.districts = vec![District::single(serial.lanes.len(), serial.agents.len())];
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        for ticks in [60, 120, 240] {
+            serial.run_ticks(ticks, false);
+            pool.install(|| split.run_ticks(ticks, true));
+            serial.assert_same_state(&split);
+        }
+    }
+
+    #[test]
+    fn disjoint_updates_match_one_serial_grid() {
+        let mut s = Session::default();
+        // The first and last lanes overlap. All intervening lanes stay independent.
+        for line in include_str!("../scenes/avenues.jsonl").lines() {
+            let mut command = serde_json::from_str(line).unwrap();
+            if let crate::Command::Traffic { flows } = &mut command {
+                flows[63] = flows[0].clone();
+            }
+            s.execute(command).unwrap();
+        }
+        let mut split = s.traffic().unwrap().clone();
+        assert_eq!(split.districts.len(), 63);
+        let mut serial = split.clone();
+        serial.districts = vec![District::single(serial.lanes.len(), serial.agents.len())];
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(4)
             .build()
@@ -812,7 +842,7 @@ mod scale {
             pool.install(|| split.run_ticks(ticks, true));
             serial.assert_same_state(&split);
         }
-        assert!(split.agents[256].wait_ticks > 0);
+        assert!(split.agents[63 * 128].wait_ticks > 0);
         assert_eq!(avenues().agents.len(), 8192);
     }
 

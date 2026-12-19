@@ -23,104 +23,166 @@ pub(super) fn worker_bit(parallel: bool) -> u64 {
     }
 }
 
+// Route envelopes are a cheap rejection. Check individual swept segments
+// before joining districts: an L-shaped cross-town route need not serialize
+// residents on every street inside its bounding rectangle.
+struct Corridor {
+    bounds: (DVec3, DVec3),
+    segments: Vec<(DVec3, DVec3)>,
+}
+
+impl Corridor {
+    fn new(lane: &Lane) -> Self {
+        let mut segments = Vec::new();
+        let mut bounds = (DVec3::INFINITY, DVec3::NEG_INFINITY);
+        // Keep reverse and original paths covered even across a leg change.
+        for leg in std::iter::once(&lane.leg)
+            .chain(&lane.reverse)
+            .chain(lane.detour.iter().map(|d| &d.original))
+        {
+            let half = gap(leg.forecast.size.x) * 0.5 + DVec3::splat(1e-7);
+            bounds.0 = bounds.0.min(leg.bounds.0 - half);
+            bounds.1 = bounds.1.max(leg.bounds.1 + half);
+            // Bound pairwise setup even on long, highly tessellated paths.
+            // Coalescing adjacent segments can only add candidate conflicts.
+            let points = &leg.forecast.points;
+            let stride = (points.len() - 1).div_ceil(64);
+            for i in (0..points.len() - 1).step_by(stride) {
+                let mut lo = points[i];
+                let mut hi = lo;
+                for &q in &points[i + 1..=(i + stride).min(points.len() - 1)] {
+                    lo = lo.min(q);
+                    hi = hi.max(q);
+                }
+                segments.push((lo - half, hi + half));
+            }
+        }
+        Self { bounds, segments }
+    }
+
+    fn overlaps(&self, other: &Self) -> bool {
+        let intersects =
+            |(a, b): (DVec3, DVec3), (c, d): (DVec3, DVec3)| a.cmple(d).all() && b.cmpge(c).all();
+        intersects(self.bounds, other.bounds)
+            && self.segments.iter().any(|&a| {
+                intersects(a, other.bounds) && other.segments.iter().any(|&b| intersects(a, b))
+            })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct District {
-    first_lane: usize,
-    first_agent: usize,
+    ids: Vec<usize>,
     grid: Grid,
+}
+
+pub(super) struct Group<'a> {
+    pub lane: &'a mut Lane,
+    pub agents: &'a mut [Agent],
 }
 
 impl District {
     #[cfg(test)]
-    pub(super) fn single(len: usize) -> Self {
+    pub(super) fn single(count: usize, len: usize) -> Self {
         Self {
-            first_lane: 0,
-            first_agent: 0,
+            ids: (0..count).collect(),
             grid: Grid::new(len),
         }
     }
 
     pub fn partition(lanes: &[Lane]) -> Vec<Self> {
-        // Keep agents and lanes in their public priority order. Any cut
-        // crossed by even one pair of overlapping swept route bounds is
-        // forbidden. This can over-merge, never split a potential conflict.
-        let bounds: Vec<_> = lanes
-            .iter()
-            .map(|lane| {
-                // Equal-length choices can differ by direction. Reserve
-                // both swept routes before we ever split mutable slices.
-                let (lo, hi) = lane
-                    .reverse
-                    .iter()
-                    .chain(lane.detour.iter().map(|d| &d.original))
-                    .fold(lane.leg.bounds, |(lo, hi), leg| {
-                        (lo.min(leg.bounds.0), hi.max(leg.bounds.1))
-                    });
-                let half = gap(lane
-                    .leg
-                    .forecast
-                    .size
-                    .x
-                    .max(lane.reverse.as_ref().map_or(0., |l| l.forecast.size.x)))
-                    * 0.5;
-                (lo - half, hi + half)
-            })
-            .collect();
-        let mut districts = Vec::new();
-        let mut first = 0;
-        let mut offset = 0;
-        let mut last = 0;
-        for (i, &(lo, hi)) in bounds.iter().enumerate() {
-            for j in (last.max(i) + 1..lanes.len()).rev() {
-                let (min, max) = bounds[j];
-                if lo.cmple(max).all() && min.cmple(hi).all() {
-                    last = j;
-                    break;
+        let bounds: Vec<_> = lanes.iter().map(Corridor::new).collect();
+        // <=256 lanes. Merge components, not the intervening lane indices.
+        let mut labels: Vec<_> = (0..lanes.len()).collect();
+        for (i, a) in bounds.iter().enumerate() {
+            for (j, b) in bounds[..i].iter().enumerate() {
+                if labels[i] != labels[j] && a.overlaps(b) {
+                    let lo = labels[i].min(labels[j]);
+                    let hi = labels[i].max(labels[j]);
+                    for id in &mut labels[..=i] {
+                        if *id == hi {
+                            *id = lo;
+                        }
+                    }
                 }
             }
-            if i >= last {
-                let len = lanes[first..=i]
-                    .iter()
-                    .map(|l| usize::from(l.flow.count))
-                    .sum();
-                districts.push(Self {
-                    first_lane: first,
-                    first_agent: offset,
-                    grid: Grid::new(len),
-                });
-                offset += len;
-                first = i + 1;
-            }
         }
-        districts
+        let mut parts = vec![Vec::new(); lanes.len()];
+        for (i, id) in labels.into_iter().enumerate() {
+            parts[id].push(i);
+        }
+        parts
+            .into_iter()
+            .filter(|v| !v.is_empty())
+            .map(|ids| {
+                let count = ids.iter().map(|&i| usize::from(lanes[i].flow.count)).sum();
+                Self {
+                    ids,
+                    grid: Grid::new(count),
+                }
+            })
+            .collect()
     }
 
     pub fn step(
         districts: &mut [Self],
         lanes: &mut [Lane],
-        agents: &mut [Agent],
+        mut agents: &mut [Agent],
         tick: u64,
         parallel: bool,
     ) -> (usize, bool, u64) {
-        let start = districts[0].first_lane;
-        if districts.len() == 1 {
-            let (arrived, progress) =
-                super::move_agents(&mut districts[0].grid, lanes, agents, start, tick);
-            return (arrived, progress, worker_bit(parallel));
+        // Reorder short-lived exclusive borrows, never the public lane or
+        // resident arrays. Within each component priority stays in ID order.
+        let mut ordered = Vec::with_capacity(lanes.len());
+        let mut by_id = [const { None }; super::MAX_FLOWS];
+        for (slot, lane) in by_id.iter_mut().zip(lanes) {
+            let group = agents
+                .split_off_mut(..usize::from(lane.flow.count))
+                .unwrap();
+            *slot = Some(Group {
+                lane,
+                agents: group,
+            });
         }
+        for &id in districts.iter().flat_map(|d| &d.ids) {
+            ordered.push(by_id[id].take().unwrap());
+        }
+        Self::run(districts, &mut ordered, tick, parallel)
+    }
 
-        // Splitting the slices gives each worker exclusive ownership.
-        // No locks, atomics or scheduling-dependent reduction of floats.
-        let mid = districts.len() / 2;
-        let (a, b) = lanes.split_at_mut(districts[mid].first_lane - start);
-        let (x, y) = agents.split_at_mut(districts[mid].first_agent - districts[0].first_agent);
-        let split = parallel && x.len() + y.len() >= 512;
+    fn run(
+        districts: &mut [Self],
+        groups: &mut [Group<'_>],
+        tick: u64,
+        parallel: bool,
+    ) -> (usize, bool, u64) {
+        if districts.len() == 1 {
+            let (n, p) = super::move_agents(&mut districts[0].grid, groups, tick);
+            return (n, p, worker_bit(parallel));
+        }
+        // Split near half the population, not half the number of streets.
+        let total: usize = districts.iter().map(|d| d.grid.entries.len()).sum();
+        let mut count = 0;
+        let mut mid = 0;
+        let mut boundary = 0;
+        for d in &districts[..districts.len() - 1] {
+            count += d.grid.entries.len();
+            boundary += d.ids.len();
+            mid += 1;
+            if count * 2 >= total {
+                break;
+            }
+        }
         let (left, right) = districts.split_at_mut(mid);
-        let mut l = || Self::step(left, a, x, tick, parallel);
-        let mut r = || Self::step(right, b, y, tick, parallel);
-        let ((n, p, left_mask), (m, q, right_mask)) =
-            if split { rayon::join(l, r) } else { (l(), r()) };
-        (n + m, p || q, left_mask | right_mask)
+        let (a, b) = groups.split_at_mut(boundary);
+        let mut l = || Self::run(left, a, tick, parallel);
+        let mut r = || Self::run(right, b, tick, parallel);
+        let ((n, p, x), (m, q, y)) = if parallel && total >= 512 {
+            rayon::join(l, r)
+        } else {
+            (l(), r())
+        };
+        (n + m, p || q, x | y)
     }
 }
 
@@ -157,14 +219,19 @@ impl Grid {
         ((key ^ (key >> 16)) as usize) & (self.heads.len() - 1)
     }
 
-    pub fn reset(&mut self, agents: &[Agent], lanes: &[Lane], first: usize) {
+    pub fn reset(&mut self, groups: &[Group<'_>]) {
         self.heads.fill(EMPTY);
-        for (i, a) in agents.iter().enumerate() {
-            self.entries[i].body = None;
-            if let Some(p) = a.position {
-                self.set(i, Some(p), lanes[a.lane - first].leg.forecast.size.x);
+        let mut i = 0;
+        for g in groups {
+            for a in g.agents.iter() {
+                self.entries[i].body = None;
+                if let Some(p) = a.position {
+                    self.set(i, Some(p), g.lane.leg.forecast.size.x);
+                }
+                i += 1;
             }
         }
+        debug_assert_eq!(i, self.entries.len());
     }
 
     pub fn set(&mut self, i: usize, p: Option<DVec3>, width: f64) {
