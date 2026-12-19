@@ -52,6 +52,8 @@ pub struct Frame<'a> {
     comparison: Option<&'a super::comparison::Comparison>,
     editor_error: Option<&'a str>,
     world: &'a World,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recipe: Option<crate::Recipe>,
     labels: &'a [(String, [f32; 2])],
     stats: DrawStats,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -176,6 +178,7 @@ impl Driver {
             comparison: v.playback.comparison.as_ref(),
             editor_error: v.editor.error.as_deref(),
             world: &v.editor.session.world,
+            recipe: v.editor.recipe,
             labels: &self.labels,
             stats: v.stats,
             png_base64,
@@ -297,14 +300,20 @@ fn pixel(p: [f32; 2]) -> Result<Pos2, String> {
 #[ignore = "release performance probe; requires a wgpu adapter"]
 fn benchmark_highroad() {
     for count in [1, 50] {
-        highroad(count);
+        benchmark_walk("scenes/highroad.json", count, 1440);
     }
 }
 
+#[test]
+#[ignore = "release performance probe; requires a wgpu adapter"]
+fn benchmark_village() {
+    benchmark_walk("scenes/village.jsonl", 50, 800);
+}
+
 #[cfg(test)]
-fn highroad(count: u64) {
+fn benchmark_walk(scene: &str, count: u64, warmup: u32) {
     use std::time::{Duration, Instant};
-    let mut driver = Driver::new(Some(Path::new("scenes/highroad.json"))).unwrap();
+    let mut driver = Driver::new(Some(Path::new(scene))).unwrap();
     driver
         .execute(Action::Click {
             label: "To mill".into(),
@@ -323,7 +332,7 @@ fn highroad(count: u64) {
             hold: 0,
         })
         .unwrap();
-    driver.advance(1440).unwrap();
+    driver.advance(warmup).unwrap();
     let drain = |driver: &Driver| {
         driver
             .viewer
@@ -346,7 +355,13 @@ fn highroad(count: u64) {
         simulation.push(driver.viewer.playback.step_time);
         assert!(driver.viewer.playback.playing());
         assert_eq!(driver.viewer.stats.draw_calls, 4);
-        assert_eq!(driver.viewer.stats.dynamic_upload_bytes, 144 + count * 32);
+        let visible = driver.viewer.last_poses.len() as u64;
+        if scene == "scenes/highroad.json" {
+            assert_eq!(visible, count);
+        } else {
+            assert!((20..=count).contains(&visible));
+        }
+        assert_eq!(driver.viewer.stats.dynamic_upload_bytes, 144 + visible * 32);
     }
     let report = |mut samples: Vec<Duration>| {
         samples.sort_unstable();
@@ -354,7 +369,7 @@ fn highroad(count: u64) {
             .map(|p| samples[(samples.len() * p).div_ceil(100) - 1].as_secs_f64() * 1000.)
     };
     eprintln!(
-        "{} {:?}, {count} walkers, ms [p50,p95,p99,max] frame {:.4?} simulation {:.4?}, {:?}",
+        "{scene} {} {:?}, {count} dispatched, ms [p50,p95,p99,max] frame {:.4?} simulation {:.4?}, {:?}",
         driver.viewer.renderer.backend,
         WINDOW_SIZE,
         report(total),
