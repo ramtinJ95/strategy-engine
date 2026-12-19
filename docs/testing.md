@@ -390,8 +390,8 @@ To compare the same settlement counters without a desktop:
   pose per visible walker. The two passes share one immutable 12,096-byte
   template, including 4,320 bytes for the pack. Loaded and unloaded groups
   each take one draw per pass; no extra per-carrier upload is needed.
-  `scene_vertex_bytes` is the static settlement mesh size, not
-  per-frame traffic. Captures build a fresh mesh. The viewer reuses it
+  Add `scene_vertex_bytes` and `scene_index_bytes` for the static mesh
+  size shown in F4. Captures build a fresh mesh. The viewer reuses it
   until an edit. A cached image has zero draws and dynamic uploads.
 - `estimated_renderer_bytes` counts those buffers (walker capacity even
   when unused), a 2,048² depth map, 4× colour and depth and resolved colour
@@ -431,6 +431,32 @@ times a full orbit of 120 pairs at 960 × 600. Reported p50/p95 times
 include submission and a wait for GPU completion for both passes, without
 simulation, UI, readback or presentation. Compare timings as well as
 triangle counts: at wide zoom the extra checks may save little or nothing.
+
+### Measure the static mesh
+
+A scene triangle references three 32-bit indices. Each index points to a
+16-byte vertex (position plus paint). A ridge sample has one vertex even
+at a tile seam. Axis-aligned blocks share eight corners, while rotated
+faces preserve their own corner calculations. Neighbouring foliage and
+rock triangles can share exact matches, never just nearby positions.
+
+```sh
+{
+  cat scenes/highlands.jsonl
+  echo '{"op":"capture","camera":{"span":106,"tilt":46,"yaw":0}}'
+} | target/release/strategy-engine | jq '
+  select(.result=="capture") | .stats |
+  {mesh_bytes:(.scene_vertex_bytes + .scene_index_bytes),
+   unindexed_bytes:(.last_static.uploaded * 3 * 16)}'
+cargo test --locked --release --lib benchmark_scene_upload -- --ignored --nocapture
+```
+
+Compare the two byte counts for the same triangles. Neither is total
+device residency. The release benchmark starts with an existing snapshot
+and measures 50 fresh mesh builds and buffer uploads after five warmups.
+It includes a device wait, not generation, routing, drawing or presentation.
+Sharing vertices can cost extra CPU work on a scenery-heavy edit. Orbiting
+doesn't repeat that work.
 
 ### Measure completed viewer frames
 
