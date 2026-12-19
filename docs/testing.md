@@ -253,8 +253,9 @@ JSON output took 1.51 s versus 1.49 s before the feature and 2.82 s
 when assembling every attempt. These are provisional wall times,
 the median of three runs per build on a shared Mac.
 
-The 388 sites, ground and ribbons use 3,412,032 vertex bytes and
-3,361,056 index bytes for 280,088 static triangles in release on Metal.
+The 388 sites, ground and ribbons use 3,412,112 vertex bytes with both
+settings on and 3,435,632 with both off. Each uses 3,361,056 index bytes
+for 280,088 static triangles in release on Metal.
 Each of the 147 oaks uses 5,344 bytes and 200 triangles; each of the
 93 firs uses 1,856 bytes and 68 triangles. Smaller spatial
 [upload pages](#measure-the-static-mesh) still cost draws. Compare the
