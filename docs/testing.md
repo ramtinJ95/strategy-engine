@@ -469,6 +469,27 @@ Roads and paths are not selectable. To replay a move, send the same `site`
 ID with a new centre and all the other original site fields. A clockwise quarter
 turn swaps the dimensions and advances the door north → east → south → west.
 
+Try the starting [highlands](../scenes/highlands.jsonl) view:
+
+```sh
+{
+  cat scenes/highlands.jsonl
+  echo '{"op":"pick","camera":{"target_y":4,"yaw":338,"span":87,"tilt":42,"size":[916,740]},"pixel":[140,255]}'
+} | target/release/strategy-engine | jq -c 'select(.result=="pick")'
+cargo test --release --locked --test generation benchmark_picking -- --ignored --nocapture
+```
+
+Expect foliage on `tree17`, with the ray reaching the ridge behind it
+at about 10.70 m. In the 1160 × 740 driver, the equivalent click is at
+[384,255] including the sidebar. **Focus** centres the fir at its own
+base elevation (7.83 m), not the ground behind the canopy.
+
+The release benchmark times 2,160 CPU picks per landscape: a 24 × 15
+pixel grid at six headings in a dense town and on the highlands. It
+includes terrain and site intersections, not generation, JSON, rendering
+or input latency. The picker still scans site bounds; only intersecting
+assemblies need their triangles built and tested.
+
 ## Test passage and rain cover
 
 The renderer, picker and physical queries share one assembly per placed
@@ -516,7 +537,7 @@ For arbitrary locations use **[x,y,z]** in metres, Y up, coordinates within
   and raised terrain (site `$terrain`, part `terrace`, `stairs` or `relief`).
   Roads, footpaths and the base plane are not obstacles. There is no
   material permeability, general step solver or deflection model. The current
-  implementation scans scene parts and is intended for small layouts.
+  implementation scans site bounds before testing individual parts.
 
 ## Replay a walk
 
