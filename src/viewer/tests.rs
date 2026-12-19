@@ -455,7 +455,7 @@ fn inspector_edits_match_replay_and_survive_rotation_and_export() {
             |ui| {
                 let (id, site) = editor.selection().unwrap();
                 let mut candidate = site.clone();
-                if dimensions(ui, &mut candidate) {
+                if dimensions(ui, &editor.session.world, id, &mut candidate) {
                     editor.apply(id.to_owned(), candidate);
                 }
             },

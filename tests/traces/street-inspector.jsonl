@@ -1,0 +1,28 @@
+{"op":"click","label":"mill"}
+{"op":"scroll","at":[118,485],"delta":-330}
+{"op":"advance","frames":36}
+{"op":"click","label":"Plain"}
+{"op":"click","label":"Lantern"}
+{"op":"click","label":"Twin stacks"}
+{"op":"click","label":"Sails"}
+{"op":"click","label":"home1"}
+{"op":"drag","from":[60,468],"to":[122,468]}
+{"op":"drag","from":[60,416],"to":[0,416]}
+{"op":"click","label":"Sails"}
+{"op":"drag","from":[60,442],"to":[0,442]}
+{"op":"drag","from":[60,494],"to":[122,494]}
+{"op":"drag","from":[60,468],"to":[0,468]}
+{"op":"drag","from":[60,494],"to":[0,494]}
+{"op":"drag","from":[60,468],"to":[0,468]}
+{"op":"drag","from":[60,494],"to":[122,494]}
+{"op":"drag","from":[60,416],"to":[122,416]}
+{"op":"drag","from":[60,442],"to":[122,442]}
+{"op":"scroll","at":[118,485],"delta":400}
+{"op":"advance","frames":36}
+{"op":"click","label":"Map settings"}
+{"op":"advance","frames":36}
+{"op":"click","label":"Meadow"}
+{"op":"click","label":"Replace map"}
+{"op":"click","label":"Street"}
+{"op":"click","label":"Replace map"}
+{"op":"capture"}

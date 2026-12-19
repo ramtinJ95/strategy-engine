@@ -30,6 +30,7 @@ pub(super) fn recipe(
                 ui.selectable_value(&mut recipe.landscape, Landscape::Meadow, "Meadow");
                 ui.selectable_value(&mut recipe.landscape, Landscape::Town, "Town");
                 ui.selectable_value(&mut recipe.landscape, Landscape::Highlands, "Highlands");
+                ui.selectable_value(&mut recipe.landscape, Landscape::Street, "Street");
             });
             if recipe.landscape == Landscape::Highlands {
                 ui.spacing_mut().slider_width = 66.;
@@ -170,7 +171,7 @@ pub(super) fn variation(ui: &mut Ui, editor: &mut Editor) {
             if ui
                 .button("Vary asset")
                 .on_hover_text(
-                    "Keep the plot and connections. Buildings get new wall and roof heights.",
+                    "Keep the plot and connections. Reroll wall and roof heights; kit buildings also reroll bays, roof form and finishes.",
                 )
                 .clicked()
             {
