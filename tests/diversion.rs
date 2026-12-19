@@ -147,6 +147,29 @@ fn detour_merges_new_conflicts_but_does_not_hold_unrelated_workers() {
 }
 
 #[test]
+fn disjoint_crews_run_together_and_a_detour_cannot_take_a_reserved_road() {
+    let mut s = scene(1, true);
+    s.execute(serde_json::from_value(json!({"op":"supply","plan":{
+        "crews":[{"home":"bakery","count":1},{"home":"west_gate","count":1}],
+        "stock":[{"site":"bakery","good":"bread","units":1},{"site":"west_gate","good":"timber","units":1}],
+        "requests":[{"from":"bakery","to":"mill","good":"bread","units":1},
+            {"from":"west_gate","to":"east_gate","good":"timber","units":1}]
+    }})).unwrap()).unwrap();
+    step(&mut s, 100);
+    assert_eq!(s.traffic().unwrap().census().on_road, 2);
+    issue(&mut s, Control::Hold);
+    rejected(&mut s, 0, Control::Avoid("bridge".into()), "right of way");
+    step(&mut s, 1600);
+    assert_eq!(s.traffic().unwrap().agents[1].state, State::Idle);
+    issue(&mut s, Control::Avoid("bridge".into()));
+    issue(&mut s, Control::Release);
+    step(&mut s, 3000);
+    let t = s.traffic().unwrap();
+    assert_eq!(t.status, TrafficStatus::Complete);
+    assert_eq!(t.census().supply.unwrap().delivered, 2);
+}
+
+#[test]
 fn one_detour_expires_before_the_empty_return() {
     let mut s = scene(2, false);
     issue(&mut s, Control::Hold);

@@ -158,6 +158,8 @@ pub struct Resident<'a> {
     pub trips: u16,
     pub returning: bool,
     pub held: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub yield_to: Option<usize>,
     pub carrying: bool,
     pub from: &'a str,
     pub to: &'a str,

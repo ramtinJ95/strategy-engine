@@ -23,6 +23,7 @@ pub(super) struct Detour {
 #[cfg(feature = "viewer")]
 pub(crate) struct Convoy<'a> {
     pub request: Option<usize>,
+    pub yield_to: Option<usize>,
     pub returning: bool,
     pub held: bool,
     pub arrived: bool,
@@ -41,6 +42,7 @@ impl Traffic {
         let lane = self.lanes.get(index)?;
         Some(Convoy {
             request: lane.delivery.as_ref().map(|d| d.request),
+            yield_to: lane.yield_to,
             returning: lane.returning,
             held: lane.held,
             arrived: lane.arrived == lane.active,
@@ -72,13 +74,12 @@ impl Traffic {
             .map(|l| usize::from(l.flow.count))
             .sum();
         let people = &mut self.agents[begin..begin + usize::from(lane.flow.count)];
-        let lane = &mut self.lanes[index];
         match action {
             Control::Hold => {
                 if people.iter().any(|a| a.state == State::Blocked) {
                     return Err("convoy already physically blocked".into());
                 }
-                lane.held = true;
+                self.lanes[index].held = true;
                 for a in people {
                     if a.state == State::Walking {
                         a.state = State::Waiting;
@@ -89,7 +90,7 @@ impl Traffic {
                 if !lane.held {
                     return Err("convoy is not held".into());
                 }
-                lane.held = false;
+                self.lanes[index].held = false;
             }
             Control::Avoid(road) => {
                 if !lane.held {
@@ -124,6 +125,10 @@ impl Traffic {
                 {
                     return Err("convoy has already passed the fork".into());
                 }
+                let reserve = self.supply.as_ref().is_some_and(|s| s.right_of_way);
+                if reserve {
+                    super::priority::check_detour(&self.lanes, index, &next)?;
+                }
                 // No mutations until all checks pass. Preserve even the
                 // exact stored positions. Collinear cuts may have changed.
                 for person in people {
@@ -131,6 +136,7 @@ impl Traffic {
                         person.next = next.sample(person.elapsed).1;
                     }
                 }
+                let lane = &mut self.lanes[index];
                 let original = std::mem::replace(&mut lane.leg, next);
                 lane.detour = Some(Box::new(Detour {
                     avoid: road,
@@ -139,6 +145,9 @@ impl Traffic {
                 // A new route can now conflict with a formerly disjoint
                 // street. Keep its original bounds for later trips too.
                 self.districts = District::partition(&self.lanes);
+                if reserve {
+                    super::priority::admit(&mut self.lanes, None);
+                }
             }
         }
         Ok(())

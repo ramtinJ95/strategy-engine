@@ -77,12 +77,13 @@ impl District {
             .map(|lane| {
                 // Equal-length choices can differ by direction. Reserve
                 // both swept routes before we ever split mutable slices.
-                let path = &lane.leg.forecast.points;
-                let (lo, hi) = path
+                let (lo, hi) = lane
+                    .reverse
                     .iter()
-                    .chain(lane.reverse.iter().flat_map(|leg| &leg.forecast.points))
-                    .chain(lane.detour.iter().flat_map(|d| &d.original.forecast.points))
-                    .fold((path[0], path[0]), |(lo, hi), &p| (lo.min(p), hi.max(p)));
+                    .chain(lane.detour.iter().map(|d| &d.original))
+                    .fold(lane.leg.bounds, |(lo, hi), leg| {
+                        (lo.min(leg.bounds.0), hi.max(leg.bounds.1))
+                    });
                 let half = gap(lane
                     .leg
                     .forecast
