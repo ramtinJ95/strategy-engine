@@ -149,8 +149,10 @@ edit by rerolling the mill and saving the resulting plan:
 
 Expect `[null,"roof"]` and a path to the same west door. From the original
 street, select **bakery → To mill → Haul 12** and press **P**. All twelve
-crates arrive at tick 1,525. At 90° the paired leaves open outwards with
-the pulls outside the passage. Two 7 cm braces leave 86 cm of the 1 m
+crates arrive at tick 1,525. Paired leaves swing into the room from
+27 cm behind the wall face. This leaves the shared 75 cm setback free
+even where a path turns immediately or passes a neighbour's door.
+At 90° two 7 cm braces leave 86 cm of the 1 m
 opening clear: 3 cm each side of an 80 cm load. Intermediate hinge angles
 are physical poses, not an open/closed flag; probe before dispatch.
 
@@ -172,6 +174,10 @@ physical fit, not the current roll distribution or `asset_seed`. See
 `$defs.BuildingKit` and `$defs.Construction` in `--schema`.
 
 Hip ridges follow the long axis and extend to seat the chosen landmark.
+On deep hips the wheel mounts at the rear, away from the door. On wide
+or square hips the ridge runs parallel to the entrance wall and the wheel
+sits on a side wall. Width and depth drags on hips commit on release,
+so crossing square repeatedly during one drag won't spin the roof.
 Separate eave panels carry the full overhang past the 3 cm wall plate on
 every side. Both roof forms allow 15–32 cm of overhang. The sail hub sits
 17 cm beyond the roof edge, keeping the cap within the 75 cm setback.
@@ -185,6 +191,7 @@ ray starts just outside the long wall; it should hit `roof`, not `wall`.
 
 ```sh
 cargo test --locked --lib kit:: -- --nocapture
+cargo test --locked --lib street_verges
 cargo test --locked --test agents capture_follows_kit -- --ignored
 cargo test --release --locked --no-default-features --lib street_sweep -- --ignored
 for layout in meadow street; do
@@ -201,8 +208,19 @@ The [tests](../src/kit/tests.rs) reroll all seven plots over 256 seeds
 walks from the road and 0.8 m trips between buildings. Separate tests
 haul crates through 160 combinations of footprint, entrance side, roof
 and landmark, sample rain cover inside and around both roof forms,
-deliver on populated streets with 0–3 homes and reject invalid edits
-without losing an active trip. For the two views above, count building pieces
+deliver on populated streets with 0–4 homes and reject invalid edits
+without losing an active trip. The setback test puts a road beside a
+4 × 4 m house and checks both directions of travel on its path and its
+neighbour's, turning left or right from all four door sides.
+
+Open [the planted street](../scenes/street-verge.jsonl) to repeat the
+walk under an oak and fir planted by `site` commands on opposite verges.
+The [forest test](../src/generate/forest.rs) rerolls both trees and all
+seven buildings 32 times. It checks the 7 m clear sight line along every
+approach, loaded arrivals and crown clearance over the full roof assembly,
+including the mill sails, store lantern and bakery stacks.
+
+For the two views above, count building pieces
 in the test and [static triangles and bytes](#measure-the-static-mesh)
 for the whole capture, including ground and roads:
 
@@ -384,7 +402,8 @@ the fields of a `site` command without `op` or `id`. For sites with doors:
   doors, a roof and named finishes. It requires both heights and at least
   4 m on each side. Omit it for the original single door and variations.
 - `door_angle` is the authored hinge position from 0° (closed, default)
-  to 90° (open outwards). It is part of the plan, not a play save.
+  to 90° (fully open). Single doors swing outwards and paired kit doors
+  swing inwards. It is part of the plan, not a play save.
 - `landmark` selects `sails`, `twin_stacks` or `lantern` for a building
   at least 4 m on both sides. Omit for a plain roof. Marked gable ridges
   run parallel to the entrance wall, and automatic rise uses the perpendicular
@@ -400,7 +419,9 @@ reserves the crown as well as the trunk. Set `high_crown: true` on an
 oak or fir to lift the limbs and foliage above traffic. Only the trunk
 reserves ground clearance. Crowns may overlap one another but must
 stay outside the top-down bounds of the whole building, including the
-roof, open door and attachments. Reserve half the tree width in each
+roof, open door and attachments. For kit buildings keep the entire
+75 cm setback clear of crowns so a future reroll or new set of sails
+still fits. Reserve half the tree width in each
 direction for every crown variation, regardless of species or seed.
 The plan preview shows the solid trunk through the translucent crown.
 

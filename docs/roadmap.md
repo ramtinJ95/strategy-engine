@@ -68,7 +68,10 @@ uses the original variations.
    and issue the same command. Both plans reload with the same paths.
    The [kit tests](../src/kit/tests.rs) check rejected edits during travel,
    independent landmarks and roll lists, roof coverage and a loaded
-   0.8 m passage through the paired doors.
+   0.8 m passage through the paired doors, including turns at the setback.
+   On the [planted street](../scenes/street-verge.jsonl), the
+   [forest tests](../src/generate/forest.rs) check crown clearance and
+   7 m sight lines at all seven entrances after rerolls.
 2. **Next: extend the kit to the town.** Fit the [16 pixels per metre surface convention](engine-direction.md#3-asset-construction-and-the-painted-surface),
    reuse geometry and materials across instances and simplify distant detail.
    - Retire the temporary `Street` opt-in and the `fitted` branches in
@@ -84,9 +87,10 @@ At the [forest edge](testing.md#walk-under-a-roadside-tree), crowns overlap
 one another and hang over paths. Trunks leave the routes clear. The region
 baker uses the same bounds across seams. Each tree still has its own mesh.
 
-**Next check:** repeat the forest walk with the new house and mill.
-Keep the road and trees fixed. Check the roof attachments for clearance
-and ask a player to trace the approach before showing any labels.
+**Next check:** repeat the planted street walk across the forest town
+with the kit in every ward. Keep roads and trees fixed. Check the roof
+attachments for clearance and ask a player to trace the approach before
+showing any labels.
 
 **Exit checks:**
 
