@@ -17,6 +17,8 @@ underscores or hyphens. Edits replace an object of the same kind and ID in full.
 
 | Operation | Effect |
 | --- | --- |
+| `generate` | Replace the map from a seeded `recipe`. Returns `generated` with an editable `plan`. |
+| `vary` | Reroll one building or prop using `id` and `seed`, preserving its parcel. |
 | `map` | Replace the entire layout with a validated `plan`. Any failure rejects the whole edit. |
 | `move_stairs` | Shift the flight to `x` on an existing terrace. Reconnect the roads on both levels. |
 | `road` | Set a 2 m wide road through two or more points. Each segment must be at least 1 cm long. |
@@ -41,11 +43,64 @@ Centers and road points are limited to ±10,000 m, site dimensions to 1–10,000
 Sites reserve 0.75 m on each side for 1 m wide footpaths. Roads cannot cross
 a site's footprint expanded by 1 m. These are prototype constraints.
 
-Edits return `{"result":"applied"}` or `{"result":"error","error":"..."}`.
+Edits other than `generate` return `{"result":"applied"}` on success.
+Failures return `{"result":"error","error":"..."}`.
 A rejected edit leaves the previous layout intact. The stream stays usable
 but exits nonzero at EOF if any command failed. Treat a missing reply or an
 unexpected exit as a failure. A client should bound waits and retain the failing
 input rather than retry silently.
+
+## Generate an editable village
+
+```sh
+cargo build --release --locked
+target/release/strategy-engine < scenes/village.jsonl |
+  jq -e 'select(.result == "generated") | .plan' > target/village.json
+{
+  jq -c '{op:"map",plan:.}' target/village.json
+  echo '{"op":"vary","id":"home1","seed":42}'
+  echo '{"op":"inspect"}'
+} | target/release/strategy-engine | jq 'select(.result == "snapshot") | .sites.home1'
+```
+
+A recipe is a one-line command, for example:
+
+```json
+{"op":"generate","recipe":{"seed":17,"landscape":"hillside","homes":2,"trees":16,"rocks":6}}
+```
+
+The fields inside `recipe` are optional. Defaults are as shown except seed
+defaults to 1. Seeds are unsigned 32-bit integers. Choose `hillside` or
+`meadow`, 0–4 extra homes, 0–28 trees and 0–10 rocks. Expect a bakery, mill
+and store, parcels on two sides of a street and, on hillsides, a stair
+crossing between streets. The generator pins the major roads, solves the
+approaches and reserves their clearance before scattering props. The
+search has a placement limit; failure rejects the whole recipe.
+
+Replay a seed on the same build. Save the **plan**, not the seed, to keep
+edits or reload without rerunning the generator. Ordinary edits do not
+respawn trees or change neighbouring buildings. The derived road network
+can still change. This is a village template, not streamed terrain, weather
+or a growth simulation.
+
+The [viewer trace](../tests/traces/village.jsonl) varies the bakery, picks
+an oak and turns it into a fir, stages a meadow, replaces the map, then
+restores the original hillside. `recipe` in each frame reports staged
+settings; `world` is the committed map. All 50 walkers arrive at tick 3,057.
+
+```sh
+target/release/strategy-engine --drive scenes/village.jsonl < tests/traces/village.jsonl |
+  jq -c '[.recipe.seed,.selected,.traffic.tick,.traffic.arrived,.editor_error]'
+cargo test --release --locked --test generation village_destinations
+cargo test --release --locked --test generation village_sweep -- --ignored --nocapture
+cargo test --release --locked --lib benchmark_village -- --ignored --nocapture
+```
+
+The destination sweep forecasts from the bakery to every other building
+over 10,000 dense recipes in release (10 in debug). The CPU timing probe
+reports generation, a fresh network snapshot and a forecast including
+routing separately. The [completed-frame benchmark](#measure-completed-viewer-frames)
+samples frames 801–1,040 with 50 dispatched, not all on the road at once.
 
 ## Author a map
 
@@ -68,6 +123,12 @@ the fields of a `site` command without `op` or `id`. For sites with doors:
 - `disconnected: true` excludes this entrance from roads and paths.
   The building still blocks routes. An enabled entrance without a reachable
   road also has a null path, but no opt-out flag.
+
+Without a door, set `prop` to `oak`, `fir` or `boulder`; omit it for a
+basin. The parcel reserves the crown as well as the trunk. Trees scale
+to the smaller dimension. `asset_seed` sets local shape and colouring
+on props, and finish on buildings. The `vary` command also generates new
+wall and roof heights for buildings, retaining the kit, hinge and entrance.
 
 The viewer's **Copy map JSON** and Rust's serialized `session.world` contain
 the authored layout only. Reload either as a plan, not an `inspect` reply.
@@ -271,7 +332,7 @@ coordinates for subpixel queries. The right and bottom bounds are exclusive.
 
 In the market scene this returns `site: "fountain"` and a ground point near
 `[-6,2]`. The nearest visible `part` is one of `floor`, `wall`, `roof`, `door`,
-`interior` or `basin`. A miss returns null for both site and part.
+`interior`, `basin`, `trunk`, `foliage` or `rock`. A miss returns null for both site and part.
 Use the same `cutaway` as the capture. A roof can hide the ground beneath it;
 selection tests the actual triangles, not the footprint at the ground point.
 Roads and paths are not selectable. To replay a move, send the same `site`
