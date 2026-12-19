@@ -124,9 +124,10 @@ impl BuildingKit {
     fn load(json: &str) -> Result<Self, String> {
         let kit: Self = serde_json::from_str(json).map_err(|e| e.to_string())?;
         // A 4 m wall may fit three bays. Keep room for posts and both
-        // jambs, the swept handles, the walker and the top beam.
-        if !(0.9..=1.04).contains(&kit.door.width) || !(2.1..=2.3).contains(&kit.door.head) {
-            return Err("door needs width 0.9..1.04 m and head 2.1..2.3 m".into());
+        // jambs and the top beam. Two open braces take 7 cm each, leaving
+        // at least 86 cm clear for an 80 cm load.
+        if !(1.0..=1.04).contains(&kit.door.width) || !(2.1..=2.3).contains(&kit.door.head) {
+            return Err("door needs width 1..1.04 m and head 2.1..2.3 m".into());
         }
         for (name, bay) in [("window", &kit.window), ("slit", &kit.slit)] {
             if !(0.25..=0.95).contains(&bay.width)

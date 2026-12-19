@@ -103,7 +103,6 @@ impl Model {
             }
         });
         self.section(Part::Door, |m| {
-            let angle = site.door_angle.unwrap_or(0.);
             let t = UP.cross(front);
             if fitted {
                 // Two outward leaves keep the whole swing inside the 75 cm setback.
@@ -115,11 +114,11 @@ impl Model {
                         front,
                         along,
                         opening * 0.5,
-                        angle,
+                        site,
                     );
                 }
             } else {
-                m.leaf(kit, door, front, t, opening, angle);
+                m.leaf(kit, door, front, t, opening, site);
             }
         });
 
@@ -358,7 +357,8 @@ impl Model {
         }
     }
 
-    fn leaf(&mut self, kit: &BuildingKit, door: Vec3, n: Vec3, t: Vec3, width: f32, angle: f32) {
+    fn leaf(&mut self, kit: &BuildingKit, door: Vec3, n: Vec3, t: Vec3, width: f32, site: &Site) {
+        let angle = site.door_angle.unwrap_or(0.);
         let head = kit.door.head;
         let (sin, cos) = angle.to_radians().sin_cos();
         let along = t * cos + n * sin;
@@ -376,11 +376,18 @@ impl Model {
         for y in [0.55, 1.87] {
             self.oriented_block(mid + UP * y, half, UP * 0.05, out * 0.07, kit.frame.paint());
         }
+        // On paired leaves use an exterior pull, not a knob projecting
+        // into the passage. At 90° the braces set the clear width.
+        let (offset, depth) = if site.construction.is_some() {
+            (0.075, 0.035)
+        } else {
+            (0., 0.11)
+        };
         self.oriented_block(
-            mid + UP * 1.17 + along * (width * 0.32),
+            mid + UP * 1.17 + along * (width * 0.32) + out * offset,
             along * 0.055,
             UP * 0.06,
-            out * 0.11,
+            out * depth,
             kit.door.handle.paint(),
         );
     }

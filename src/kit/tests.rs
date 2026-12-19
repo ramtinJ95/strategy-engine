@@ -123,6 +123,7 @@ fn invalid_parts_and_edits_have_named_errors() {
     let original = serde_json::to_value(&s.world).unwrap();
     for (path, replacement, message) in [
         ("/door/width", json!(1.7), "door"),
+        ("/door/width", json!(0.94), "door"),
         ("/window/head", json!(0.9), "window"),
         ("/hip/ridge_fraction", json!(1.25), "ridge_fraction"),
         ("/hip/overhang", json!(0.5), "eaves"),
@@ -223,6 +224,25 @@ fn sweep(count: u32) {
             assert!(probe.driven.is_none_or(|hit| hit.site != *id));
             let trip = Motion::forecast(&s.world, Route::Path(id.clone()), 2., 0.6, 1.8).unwrap();
             assert_eq!(trip.status, MotionStatus::Arrived, "seed {seed}, {id}");
+            let loaded = s.world.doorway(id, 0.8, 1.8).unwrap();
+            assert!(loaded.hit.is_none(), "seed {seed}, {id}: {loaded:?}");
+            let from = if id == "bakery" { "mill" } else { "bakery" };
+            let trip = Motion::forecast(
+                &s.world,
+                Route::Between {
+                    from: from.into(),
+                    to: id.clone(),
+                },
+                2.,
+                0.8,
+                1.8,
+            )
+            .unwrap();
+            assert_eq!(
+                trip.status,
+                MotionStatus::Arrived,
+                "loaded seed {seed}, {id}"
+            );
         }
         let after = s.world.snapshot();
         assert_eq!(original.roads, s.world.roads);
@@ -242,6 +262,24 @@ fn street_entrances_and_silhouettes() {
 #[ignore = "extended street variation and doorway sweep"]
 fn street_sweep() {
     sweep(10_000);
+}
+
+#[test]
+fn street_haul_delivers_every_crate() {
+    let mut s = street(recipe().seed);
+    haul(&mut s, 12);
+}
+
+fn haul(s: &mut Session, count: u16) {
+    let trial = json!({"op":"traffic","flows":[{
+        "from":"bakery","to":"mill","count":count,"interval_ticks":24,"cargo":"crate"
+    }]});
+    s.execute(serde_json::from_value(trial).unwrap()).unwrap();
+    s.execute(Command::Step { ticks: 3600 }).unwrap();
+    let census = s.traffic().unwrap().census();
+    assert_eq!(census.blocked, 0);
+    assert_eq!(census.arrived, usize::from(count));
+    assert_eq!(census.cargo.unwrap().delivered, u32::from(count));
 }
 
 #[test]
