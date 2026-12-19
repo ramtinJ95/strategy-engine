@@ -9,8 +9,11 @@ use glam::DVec3;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::sync::OnceLock;
 
-pub(super) fn pool(agents: usize, districts: usize) -> Result<Option<&'static ThreadPool>, String> {
-    if agents < 2048 || districts < 2 {
+pub(super) fn pool(
+    agents: usize,
+    independent: bool,
+) -> Result<Option<&'static ThreadPool>, String> {
+    if agents < 2048 || !independent {
         return Ok(None);
     }
     static WORKERS: OnceLock<Result<Option<ThreadPool>, String>> = OnceLock::new();
@@ -38,6 +41,14 @@ pub(super) fn pool(agents: usize, districts: usize) -> Result<Option<&'static Th
             .map_err(|e| format!("simulation worker pool: {e}"))
     });
     result.as_ref().map(Option::as_ref).map_err(Clone::clone)
+}
+
+pub(super) fn worker_bit(parallel: bool) -> u64 {
+    if parallel {
+        1 << rayon::current_thread_index().expect("installed pool")
+    } else {
+        1
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -112,12 +123,7 @@ impl District {
         if districts.len() == 1 {
             let (arrived, progress) =
                 super::move_agents(&mut districts[0].grid, lanes, agents, start, tick);
-            let worker = if parallel {
-                rayon::current_thread_index().expect("installed pool")
-            } else {
-                0
-            };
-            return (arrived, progress, 1 << worker);
+            return (arrived, progress, worker_bit(parallel));
         }
 
         // Splitting the slices gives each worker exclusive ownership.

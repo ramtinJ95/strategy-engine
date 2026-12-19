@@ -2,6 +2,7 @@
 //! against static geometry once. Walkers then share that route, not a
 //! copy of its waypoints or a scan of every building on every tick.
 mod space;
+mod work;
 use crate::{
     Motion, MotionStatus, Route, TICK_HZ, World,
     render::{Poses, Walker},
@@ -10,6 +11,7 @@ use glam::DVec3;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use space::District;
+pub use work::{Assignment, Order, Phase, Resident, Work};
 
 pub const MAX_AGENTS: usize = 16_384;
 pub const MAX_FLOWS: usize = 256;
@@ -48,6 +50,9 @@ pub struct Flow {
     pub interval_ticks: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cargo: Option<Cargo>,
+    /// Repeat this pattern in departure order; omit for travel only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub orders: Vec<Order>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -155,6 +160,8 @@ pub struct Agent {
     pub position: Option<DVec3>,
     pub wait_ticks: u64,
     pub arrived_at: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<Assignment>,
     #[serde(skip)]
     elapsed: u64,
     #[serde(skip)]
@@ -173,6 +180,9 @@ pub enum TrafficStatus {
 #[derive(Clone, Debug, Serialize)]
 pub struct Census {
     pub tick: u64,
+    pub status: TrafficStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work: Option<Work>,
     pub total: usize,
     pub on_road: usize,
     pub queued: usize,
@@ -182,6 +192,7 @@ pub struct Census {
     pub districts: usize,
     pub worker_limit: usize,
     pub workers_last_tick: u32,
+    pub task_workers_last_tick: u32,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -190,6 +201,8 @@ pub struct Traffic {
     pub status: TrafficStatus,
     pub arrived: usize,
     pub agents: Vec<Agent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work: Option<Work>,
     lanes: Vec<Lane>,
     #[serde(skip)]
     districts: Vec<District>,
@@ -197,6 +210,8 @@ pub struct Traffic {
     pool: Option<&'static rayon::ThreadPool>,
     #[serde(skip)]
     workers_last_tick: u32,
+    #[serde(skip)]
+    task_workers_last_tick: u32,
 }
 
 impl Traffic {
@@ -211,14 +226,29 @@ impl Traffic {
                 "traffic requires 1..{MAX_FLOWS} flows, 1..{MAX_AGENTS} walkers total and intervals of 1..3600 ticks"
             ));
         }
+        let has_orders = flows.iter().any(|f| !f.orders.is_empty());
+        for flow in &flows {
+            if flow.orders.len() > usize::from(flow.count) {
+                return Err("more orders in pattern than people in flow".into());
+            }
+            for order in &flow.orders {
+                order.validate()?;
+            }
+        }
         let map = world.snapshot();
         let mut lanes = Vec::with_capacity(flows.len());
         let mut agents = Vec::with_capacity(flows.iter().map(|f| usize::from(f.count)).sum());
         for (lane, flow) in flows.into_iter().enumerate() {
             for i in 0..flow.count {
+                let task = (!flow.orders.is_empty())
+                    .then(|| Assignment::new(usize::from(i) % flow.orders.len()));
+                let preparation = task
+                    .as_ref()
+                    .map_or(0, |t| u64::from(flow.orders[t.order].prepare_ticks));
                 agents.push(Agent {
                     lane,
-                    release: u64::from(i) * u64::from(flow.interval_ticks),
+                    release: preparation.max(u64::from(i) * u64::from(flow.interval_ticks)),
+                    task,
                     state: State::Queued,
                     position: None,
                     wait_ticks: 0,
@@ -234,8 +264,10 @@ impl Traffic {
             tick: 0,
             status: TrafficStatus::Running,
             arrived: 0,
-            pool: space::pool(agents.len(), districts.len())?,
+            work: has_orders.then(Work::default),
+            pool: space::pool(agents.len(), has_orders || districts.len() > 1)?,
             workers_last_tick: 0,
+            task_workers_last_tick: 0,
             districts,
             lanes,
             agents,
@@ -244,9 +276,27 @@ impl Traffic {
         Ok(traffic)
     }
 
+    pub fn resident(&self, id: usize) -> Result<Resident<'_>, String> {
+        let agent = self
+            .agents
+            .get(id)
+            .ok_or_else(|| format!("unknown resident {id}"))?;
+        let flow = &self.lanes[agent.lane].flow;
+        Ok(Resident {
+            tick: self.tick,
+            id,
+            from: &flow.from,
+            to: &flow.to,
+            agent,
+            order: agent.task.as_ref().map(|t| &flow.orders[t.order]),
+        })
+    }
+
     pub fn census(&self) -> Census {
         let mut result = Census {
             tick: self.tick,
+            status: self.status,
+            work: self.work,
             total: self.agents.len(),
             on_road: 0,
             queued: 0,
@@ -256,6 +306,7 @@ impl Traffic {
             districts: self.districts.len(),
             worker_limit: self.pool.map_or(1, rayon::ThreadPool::current_num_threads),
             workers_last_tick: self.workers_last_tick,
+            task_workers_last_tick: self.task_workers_last_tick,
         };
         for a in &self.agents {
             result.queued += usize::from(a.state == State::Queued);
@@ -280,7 +331,11 @@ impl Traffic {
         if ticks == 0 || !self.moving() {
             return;
         }
-        if let Some(pool) = self.pool {
+        // A long queue is not thousands of independent decisions. Don't
+        // wake a pool for one contested lane with mostly idle residents.
+        let busy =
+            self.districts.len() > 1 || self.work.is_some_and(|w| w.preparing + w.working >= 2048);
+        if let Some(pool) = self.pool.filter(|_| busy) {
             pool.install(|| self.run_ticks(ticks, true));
         } else {
             self.run_ticks(ticks, false);
@@ -298,18 +353,27 @@ impl Traffic {
     }
 
     fn update(&mut self, parallel: bool) {
-        let (arrived, progress, mask) = District::step(
-            &mut self.districts,
-            &mut self.lanes,
-            &mut self.agents,
-            self.tick,
-            parallel,
-        );
-        self.workers_last_tick = mask.count_ones();
+        let (arrived, progress, mask) = if self.arrived == self.agents.len() {
+            (0, false, 0)
+        } else {
+            District::step(
+                &mut self.districts,
+                &mut self.lanes,
+                &mut self.agents,
+                self.tick,
+                parallel,
+            )
+        };
+        let mut work_mask = 0;
+        if let Some(work) = &mut self.work {
+            (*work, work_mask) = Work::step(&mut self.agents, &self.lanes, self.tick, parallel);
+        }
+        self.task_workers_last_tick = work_mask.count_ones();
+        self.workers_last_tick = (mask | work_mask).count_ones();
         self.arrived += arrived;
-        if self.arrived == self.agents.len() {
+        if self.arrived == self.agents.len() && self.work.is_none_or(|w| w.finished == w.assigned) {
             self.status = TrafficStatus::Complete;
-        } else if !progress {
+        } else if !progress && self.work.is_none_or(|w| w.preparing == 0 && w.working == 0) {
             self.status = TrafficStatus::Stalled;
         }
     }
@@ -364,6 +428,9 @@ fn move_agents(
             continue;
         }
         if a.release > tick {
+            // A shorter preparation may finish first, but must not jump
+            // the line or invalidate same-lane turn reservations.
+            queued_lane = Some(a.lane);
             progress = true; // a future release can still change this trial
             continue;
         }

@@ -1,0 +1,2 @@
+{"op":"generate","recipe":{"seed":17}}
+{"op":"traffic","flows":[{"from":"bakery","to":"mill","count":12,"interval_ticks":24,"orders":[{"job":"mill","prepare_ticks":120,"unit_ticks":90,"units":8},{"job":"bag","prepare_ticks":30,"unit_ticks":45,"units":6}]}]}
