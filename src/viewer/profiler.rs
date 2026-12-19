@@ -21,6 +21,7 @@ pub(super) struct Sample {
     pub render: Duration,
     pub draws: DrawStats,
     pub rebuilt: bool,
+    pub streaming: Option<(usize, usize)>,
 }
 
 impl Profiler {
@@ -177,7 +178,11 @@ impl Profiler {
             ),
             GOLD,
         );
-        text(201., "GPU time / streaming: unavailable".into(), MUTED);
+        let line = match sample.streaming {
+            Some((count, missing)) => format!("GPU n/a · {count} loaded · {missing} needed"),
+            None => "GPU time / streaming: unavailable".into(),
+        };
+        text(201., line, MUTED);
     }
 }
 

@@ -61,7 +61,7 @@ fn main() -> io::Result<ExitCode> {
             [file] if !file.starts_with('-') => Some(std::path::Path::new(file)),
             _ => {
                 eprintln!(
-                    "usage: strategy-engine --drive [--compact] [MAP.json|SCENE.jsonl] or --drive --schema"
+                    "usage: strategy-engine --drive [--compact] [MAP.json|SCENE.jsonl|MAP.sqlite] or --drive --schema"
                 );
                 return Ok(ExitCode::from(2));
             }
@@ -88,7 +88,7 @@ fn main() -> io::Result<ExitCode> {
             }
             _ => {
                 eprintln!(
-                    "usage: strategy-engine --viewer [MAP.json|SCENE.jsonl] [--screenshot FILE.png]"
+                    "usage: strategy-engine --viewer [MAP.json|SCENE.jsonl|MAP.sqlite] [--screenshot FILE.png]"
                 );
                 return Ok(ExitCode::from(2));
             }
@@ -112,10 +112,12 @@ fn main() -> io::Result<ExitCode> {
             "       strategy-engine --regions [--render] REGION.sqlite or --regions --schema"
         );
         #[cfg(feature = "viewer")]
-        eprintln!("       strategy-engine --viewer [MAP.json|SCENE.jsonl] [--screenshot FILE.png]");
+        eprintln!(
+            "       strategy-engine --viewer [MAP.json|SCENE.jsonl|MAP.sqlite] [--screenshot FILE.png]"
+        );
         #[cfg(feature = "viewer")]
         eprintln!(
-            "       strategy-engine --drive [--compact] [MAP.json|SCENE.jsonl] or --drive --schema"
+            "       strategy-engine --drive [--compact] [MAP.json|SCENE.jsonl|MAP.sqlite] or --drive --schema"
         );
         return Ok(ExitCode::from(2));
     }

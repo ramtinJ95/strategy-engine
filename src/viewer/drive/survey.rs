@@ -1,0 +1,150 @@
+use super::Driver;
+#[cfg(not(debug_assertions))]
+use super::{Action, Event, Key, Mode, Modifiers, Viewer};
+
+fn survey_fixture(name: &str) -> (Driver, crate::World, std::path::PathBuf) {
+    let crate::Command::Generate { recipe } =
+        serde_json::from_str(include_str!("../../../scenes/range.jsonl")).unwrap()
+    else {
+        unreachable!()
+    };
+    let path = std::env::temp_dir().join(format!("survey-{}-{name}.sqlite", std::process::id()));
+    crate::regions::bake(recipe, &path).unwrap();
+    let driver = Driver::new(Some(&path)).unwrap();
+    let mut session = crate::Session::default();
+    session
+        .execute(crate::Command::Generate { recipe })
+        .unwrap();
+    (driver, session.world, path)
+}
+
+#[test]
+#[ignore = "streamed viewer and full-map oracle; requires a wgpu adapter"]
+fn survey_holds_last_image_until_the_new_camera_is_covered() {
+    let (mut driver, world, path) = survey_fixture("parity");
+    let mut captures = 0;
+    let mut home = None;
+    for line in include_str!("../../../tests/traces/survey.jsonl").lines() {
+        let frame = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
+        let s = frame.view.regions.unwrap();
+        assert!(frame.world.is_none() && s.resident.len() <= 25);
+        assert!(s.gpu_bytes < 3 * 1024 * 1024);
+        let stats = frame.view.stats;
+        assert_eq!(
+            s.gpu_bytes,
+            stats.scene_vertex_bytes + stats.scene_index_bytes
+        );
+        if frame.view.png_base64.is_none() {
+            continue;
+        }
+        let camera = frame.view.camera.unwrap();
+        if captures == 1 {
+            assert!(!s.covered && !s.ready);
+            assert_eq!(s.requested, [96., -96.]);
+            assert_eq!(camera.target, [0., 0.]);
+            assert_eq!(frame.view.stats.draw_calls, 0);
+        } else {
+            assert!(s.covered && s.ready);
+            assert_eq!(camera.target, s.requested);
+        }
+        if captures > 0 {
+            let counts = format!("{} loaded · {} needed", s.resident.len(), s.missing.len());
+            assert!(frame.view.labels.iter().any(|(s, _)| s.ends_with(&counts)));
+        }
+        match captures {
+            2 => {
+                assert_eq!(camera.target, [96., -96.]);
+                assert!(camera.target_y > 1.);
+                assert!(s.evicted > 0);
+            }
+            3 => assert!(camera.target[0] < 96. && camera.target[1] < -96.),
+            4 => assert!(camera.span < 40. && camera.yaw < 320.),
+            5 => assert_eq!(camera.target, [0., 0.]),
+            _ => {}
+        }
+        // Compare the actual scene texture under the egui overlays, not
+        // a second render of the streamed window.
+        let v = &mut driver.viewer;
+        let actual = v
+            .renderer
+            .png_base64(&v.surface.as_ref().unwrap().0.output)
+            .unwrap();
+        let full = v
+            .renderer
+            .capture(&world, camera, None, &Default::default())
+            .unwrap();
+        assert!(
+            actual == full.png_base64,
+            "survey image {captures} differed"
+        );
+        if captures == 0 {
+            home = Some(actual.clone());
+        }
+        assert_eq!(
+            home.as_ref() == Some(&actual),
+            matches!(captures, 0 | 1 | 5)
+        );
+        captures += 1;
+    }
+    assert_eq!(captures, 6);
+    drop(driver);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+#[ignore = "release survey sweep; requires a wgpu adapter"]
+fn benchmark_survey() {
+    use std::time::{Duration, Instant};
+    let (mut driver, _, path) = survey_fixture("sweep");
+    driver.execute(Action::Settle {}).unwrap();
+    let drain = |v: &Viewer| {
+        v.renderer
+            .device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(Duration::from_secs(10)),
+            })
+            .unwrap();
+    };
+    drain(&driver.viewer);
+    let mut times = Vec::new();
+    let mut held = 0;
+    let mut peak = 0;
+    let mut published = 0;
+    for key in [Key::D, Key::A] {
+        let event = |pressed| Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        driver.paint(vec![event(true)]).unwrap();
+        drain(&driver.viewer);
+        for _ in 0..300 {
+            let t = Instant::now();
+            driver.advance(1).unwrap();
+            drain(&driver.viewer);
+            times.push(t.elapsed());
+            let Mode::Survey(s) = &driver.viewer.mode else {
+                unreachable!()
+            };
+            let status = s.status.as_ref().unwrap();
+            if !status.covered {
+                held += 1;
+            }
+            peak = peak.max(status.gpu_bytes);
+            published = status.published;
+        }
+        driver.paint(vec![event(false)]).unwrap();
+    }
+    times.sort();
+    println!(
+        "{} survey: 600 frames, p50 {:?} p95 {:?} p99 {:?}, {held} held, {published} published, {peak} peak static bytes",
+        driver.viewer.renderer.backend, times[300], times[570], times[594]
+    );
+    assert!(published > 30 && peak < 3 * 1024 * 1024);
+    drop(driver);
+    std::fs::remove_file(path).unwrap();
+}
