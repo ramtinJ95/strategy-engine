@@ -122,44 +122,13 @@ impl World {
 
     /// Intersect a ray or swept box against the terrain. Keep bounds
     /// in double precision even for a shelf thousands of metres across.
-    pub(crate) fn land_hit(
-        &self,
-        origin: DVec3,
-        delta: DVec3,
-        half: DVec3,
-        limit: f64,
-    ) -> Option<(f64, Part)> {
+    pub(crate) fn land_hit(&self, cast: crate::geometry::Cast) -> Option<(f64, Part)> {
         if let Some(field) = &self.relief {
-            return field.hit(crate::geometry::Cast {
-                start: origin,
-                delta,
-                half,
-                limit,
-            });
+            return field.hit(cast);
         }
         self.terrace?
             .slabs()
-            .filter_map(|s| {
-                let lo = s.min - half;
-                let hi = s.max + half;
-                let (mut enter, mut exit) = (0_f64, limit);
-                for axis in 0..3 {
-                    if delta[axis] == 0. {
-                        if !(lo[axis]..=hi[axis]).contains(&origin[axis]) {
-                            return None;
-                        }
-                    } else {
-                        let a = (lo[axis] - origin[axis]) / delta[axis];
-                        let b = (hi[axis] - origin[axis]) / delta[axis];
-                        enter = enter.max(a.min(b));
-                        exit = exit.min(a.max(b));
-                        if enter > exit {
-                            return None;
-                        }
-                    }
-                }
-                Some((enter, s.part))
-            })
+            .filter_map(|s| cast.entry([s.min, s.max]).map(|t| (t, s.part)))
             .min_by(|a, b| a.0.total_cmp(&b.0))
     }
 }

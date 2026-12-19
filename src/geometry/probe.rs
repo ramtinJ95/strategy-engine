@@ -61,21 +61,37 @@ impl Cast {
         }
     }
 
-    // Conservative swept bounds. Avoid delta * infinity for rain rays;
-    // only the sign of the ray matters on an unbounded axis.
-    pub(crate) fn reaches(self, [lo, hi]: [DVec3; 2]) -> bool {
-        let padding = self.half + DVec3::splat(1e-8);
-        let mut start = self.start;
-        let mut end = self.start + self.delta;
-        if self.limit.is_infinite() {
-            start = DVec3::select(
-                self.delta.cmplt(DVec3::ZERO),
-                DVec3::NEG_INFINITY,
-                self.start,
-            );
-            end = DVec3::select(self.delta.cmpgt(DVec3::ZERO), DVec3::INFINITY, self.start);
+    // Clip to the interval in which the cast overlaps all three slabs
+    // simultaneously. A long diagonal camera ray can span the whole map
+    // on each axis separately but pass through just one terrain tile.
+    pub(crate) fn entry(self, [lo, hi]: [DVec3; 2]) -> Option<f64> {
+        let lo = lo - self.half;
+        let hi = hi + self.half;
+        let (mut enter, mut exit) = (0_f64, self.limit);
+        for axis in 0..3 {
+            let origin = self.start[axis];
+            let delta = self.delta[axis];
+            if delta == 0. {
+                if !(lo[axis]..=hi[axis]).contains(&origin) {
+                    return None;
+                }
+            } else {
+                let a = (lo[axis] - origin) / delta;
+                let b = (hi[axis] - origin) / delta;
+                enter = enter.max(a.min(b));
+                exit = exit.min(a.max(b));
+                if enter > exit {
+                    return None;
+                }
+            }
         }
-        (start.min(end) - padding).cmple(hi).all() && (start.max(end) + padding).cmpge(lo).all()
+        Some(enter)
+    }
+
+    pub(crate) fn reaches(mut self, bounds: [DVec3; 2]) -> bool {
+        // Conservative relative to the nanometre tolerance in contact().
+        self.half += DVec3::splat(1e-8);
+        self.entry(bounds).is_some()
     }
 
     // Swept separating-axis test. On each axis, clip the time interval
@@ -138,7 +154,7 @@ impl World {
     // Test related probes in one pass over the current assemblies.
     fn trace<const N: usize>(&self, casts: [Cast; N]) -> [Option<Hit>; N] {
         let mut nearest = casts.map(|cast| {
-            self.land_hit(cast.start, cast.delta, cast.half, cast.limit)
+            self.land_hit(cast)
                 .map(|(time, part)| (time, "$terrain", part))
         });
         for (id, site) in &self.sites {

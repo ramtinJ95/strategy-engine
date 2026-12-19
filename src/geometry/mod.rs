@@ -52,7 +52,7 @@ pub(crate) struct Section {
 pub(crate) struct Model {
     pub pieces: Vec<(Shape, Paint)>,
     pub sections: Vec<Section>,
-    bounds: [DVec3; 2],
+    pub bounds: [DVec3; 2],
 }
 
 impl Model {
