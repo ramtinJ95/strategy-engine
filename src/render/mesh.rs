@@ -302,16 +302,16 @@ impl<'a> Mesh<'a> {
     fn span(&mut self, id: &'a str, span: crate::Span) {
         let links = span.links();
         let [west, east, cap] = span.slabs();
-        self.rock(west);
-        self.rock(east);
+        self.rock(west, finish::ROCK);
+        self.rock(east, finish::ROCK);
         if let Some(f) = span.flight() {
-            self.stairs(f, span.height);
+            self.stairs(f, span.height, finish::STONE);
         }
         self.ribbon(&links.ground, ROAD_RADIUS as f32, 0.02, ROAD);
         // The cap and its road are one eye-only exclusion. The sun
         // still sees the entire terrain page and casts into the passage.
         let start = self.indices.len();
-        self.rock(cap);
+        self.rock(cap, finish::STONE);
         self.ribbon(
             &links.upper,
             ROAD_RADIUS as f32,
@@ -325,13 +325,13 @@ impl<'a> Mesh<'a> {
         });
     }
 
-    fn rock(&mut self, s: crate::terrain::Slab) {
+    fn rock(&mut self, s: crate::terrain::Slab, finish: u8) {
         let b = s.max.as_vec3();
         let size = b - s.min.as_vec3();
         let x = Vec3::X * size.x;
         let z = Vec3::Z * size.z;
         let h = Vec3::Y * size.y;
-        let stone = [148, 135, 118, 4];
+        let stone = [148, 135, 118, finish];
         let top = [b - x - z, b - z, b, b - x];
         self.quad(top, GRASS);
         self.quad(top.map(|p| p - h), stone);
@@ -350,10 +350,10 @@ impl<'a> Mesh<'a> {
         let h = Vec3::Y * b.y;
         self.quad([b - x - z, b - z, b, b - x], GRASS);
         self.quad([b - x - h, b - h, b, b - x], [148, 135, 118, finish::STONE]);
-        self.stairs(t.flight(), t.rise());
+        self.stairs(t.flight(), t.rise(), finish::PLAIN);
     }
 
-    fn stairs(&mut self, t: crate::terrain::Flight, height: f64) {
+    fn stairs(&mut self, t: crate::terrain::Flight, height: f64, tread: u8) {
         let stone = [148, 135, 118, finish::STONE];
         for (i, s) in t.treads().enumerate() {
             let a = s.min.as_vec3();
@@ -362,9 +362,9 @@ impl<'a> Mesh<'a> {
             let z = Vec3::Z * (b.z - a.z);
             let h = Vec3::Y * b.y;
             let surface = if i % 2 == 1 {
-                [211, 191, 151, finish::PLAIN]
+                [211, 191, 151, tread]
             } else {
-                [193, 175, 139, finish::PLAIN]
+                [193, 175, 139, tread]
             };
             self.quad([b - x - z, b - z, b, b - x], surface);
             self.quad([b - x - h, b - h, b, b - x], stone);
@@ -623,6 +623,14 @@ mod tests {
             ..World::default()
         };
         let mesh = Mesh::ground(&world);
+        assert_eq!(mesh.moving_vertices, 0);
+        for paint in [
+            [148, 135, 118, finish::ROCK],
+            [148, 135, 118, finish::STONE],
+            [211, 191, 151, finish::STONE],
+        ] {
+            assert!(mesh.vertices.iter().any(|v| v.paint == paint));
+        }
         // Probe the mouth, side, ceiling and top away from road paint.
         for (at, delta) in [
             ([7., 1., 3.], -DVec3::Z),
