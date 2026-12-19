@@ -1,0 +1,11 @@
+{
+  "sites": {
+    "hall": {
+      "center": [0, 0],
+      "size": [7, 6],
+      "door": "west",
+      "door_angle": 90,
+      "roof_rise": 2.3
+    }
+  }
+}
