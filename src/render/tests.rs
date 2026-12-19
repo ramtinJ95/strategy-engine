@@ -51,6 +51,35 @@ fn vary_one_tree_in_a_dense_stand() {
         assert!(!upload.rerouted);
         assert_eq!((upload.terrain_bytes, upload.ribbon_bytes), (0, 0));
     }
+
+    // Both cells contain multiple pages. Leave the first, fill a
+    // vacancy in the second, remove the tree and then plant it again.
+    let mut moved = original.clone();
+    let mut tree = original.sites[id].plan.clone();
+    tree.center = [0., -94.].into();
+    moved.place(id.into(), tree.clone()).unwrap();
+    let changed = renderer.upload(&moved, Some(&restored)).unwrap();
+    moved.sites.remove(id);
+    let removed = renderer.upload(&moved, Some(&changed)).unwrap();
+    moved.place(id.into(), tree).unwrap();
+    let added = renderer.upload(&moved, Some(&removed)).unwrap();
+    for (upload, pages) in [(changed.upload, 2), (removed.upload, 1), (added.upload, 1)] {
+        eprintln!("{upload:?}");
+        assert_eq!(upload.site_pages, pages);
+        assert!((1..=pages as u64 * 64 * 1024).contains(&upload.site_bytes));
+    }
+
+    // Fill two adjacent overflow pages entirely with full-size oaks.
+    let mut grove = crate::World::default();
+    for i in 0..24 {
+        let mut oak = original.sites[id].plan.clone();
+        oak.center = [f64::from(i % 6) * 2.5, f64::from(i / 6) * 2.5].into();
+        oak.asset_seed = Some(i);
+        grove.place(format!("oak{i}"), oak).unwrap();
+    }
+    let packed = renderer.upload(&grove, None).unwrap();
+    assert_eq!(packed.upload.site_pages, 2);
+    assert_eq!(packed.upload.site_bytes, 24 * 5_344);
 }
 
 fn scene(landscape: Landscape, side: u16) -> crate::World {
