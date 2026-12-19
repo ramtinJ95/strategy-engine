@@ -7,6 +7,14 @@ use serde::{Deserialize, Serialize};
 pub const TICK_HZ: u32 = 60;
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Waypoint {
+    pub at: [f64; 2],
+    /// Omit only at an unambiguous point.
+    pub level: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Route {
     /// Straight entry using the same endpoints as the doorway probe.
@@ -22,6 +30,40 @@ pub enum Route {
         level: String,
         points: Vec<[f64; 2]>,
     },
+    /// Mixed levels. Adjacent waypoints can switch only via stair landings.
+    Via(Vec<Waypoint>),
+}
+
+impl Route {
+    fn requested(&self, index: usize) -> Option<&str> {
+        match self {
+            Self::On { level, .. } => Some(level),
+            Self::Via(points) => points[index].level.as_deref(),
+            _ => None,
+        }
+    }
+
+    fn custom_points(
+        &self,
+        world: &World,
+        lift: f64,
+        points: impl ExactSizeIterator<Item = [f64; 2]>,
+    ) -> Result<Vec<DVec3>, String> {
+        const LIMIT: &str = "travel requires 2..4096 points within +/-10000 m";
+        if !(2..=4096).contains(&points.len()) {
+            return Err(LIMIT.into());
+        }
+        points
+            .enumerate()
+            .map(|(i, at)| {
+                if !in_bounds(at.into()) {
+                    return Err(LIMIT.into());
+                }
+                let h = world.surface_at(at.into(), self.requested(i))?.elevation;
+                Ok(DVec3::new(at[0], lift + h, at[1]))
+            })
+            .collect()
+    }
 }
 
 #[cfg_attr(test, derive(PartialEq))]
@@ -78,11 +120,11 @@ impl Levels {
         &mut self,
         world: &World,
         input: Vec<DVec3>,
-        requested: Option<&str>,
+        route: &Route,
         lift: f64,
         width: f64,
-        explicit: bool,
     ) -> Result<Vec<DVec3>, String> {
+        let explicit = matches!(route, Route::Points(_) | Route::On { .. } | Route::Via(_));
         if world.spans.is_empty() && world.terrace.is_none() {
             if explicit && let Some(field) = &world.relief {
                 return field.profile(input, lift);
@@ -90,7 +132,7 @@ impl Levels {
             return Ok(input);
         }
         let mut path = vec![input[0]];
-        let mut owner = world.surface_at(input[0].xz(), requested)?.level;
+        let mut owner = world.surface_at(input[0].xz(), route.requested(0))?.level;
         if !world.spans.is_empty() {
             self.0.push((0, owner.into()));
         }
@@ -101,9 +143,9 @@ impl Levels {
                 .map(crate::Terrace::flight)
                 .chain(world.spans.values().filter_map(|s| s.flight()))
         };
-        for pair in input.windows(2) {
+        for (i, pair) in input.windows(2).enumerate() {
             let (a, b) = (pair[0].xz(), pair[1].xz());
-            let next = world.surface_at(b, requested)?.level;
+            let next = world.surface_at(b, route.requested(i + 1))?.level;
             if let Some((flight, up)) = flights().find_map(|f| f.direction(a, b).map(|up| (f, up)))
             {
                 let first = path.len();
@@ -162,25 +204,20 @@ impl Motion {
             return Err("speed must be 0.1..120 m/s".into());
         }
         let (size, y) = geometry::body(width, height)?;
-        let requested = match &route {
-            Route::On { level, .. } => Some(level.clone()),
-            _ => None,
-        };
-        let explicit = matches!(route, Route::Points(_) | Route::On { .. });
         let mut between = None;
         let lift = |p: DVec2| {
-            let height = world.surface_at(p, requested.as_deref())?.elevation;
+            let height = world.surface_at(p, None)?.elevation;
             Ok::<_, String>(DVec3::new(p.x, y + height, p.y))
         };
-        let points: Vec<_> = match route {
+        let points: Vec<_> = match &route {
             Route::Doorway(id) => {
-                let (from, to) = world.entry_line(&id, y)?;
+                let (from, to) = world.entry_line(id, y)?;
                 vec![from, to]
             }
             Route::Path(id) => {
-                let (_, inside) = world.entry_line(&id, y)?;
+                let (_, inside) = world.entry_line(id, y)?;
                 let snapshot = world.snapshot();
-                let path = snapshot.path(&id)?;
+                let path = snapshot.path(id)?;
                 path.iter()
                     .rev()
                     .copied()
@@ -189,35 +226,28 @@ impl Motion {
                     .collect::<Result<_, _>>()?
             }
             Route::Between { from, to } => {
-                let (_, origin) = world.entry_line(&from, y)?;
-                let (_, destination) = world.entry_line(&to, y)?;
+                let (_, origin) = world.entry_line(from, y)?;
+                let (_, destination) = world.entry_line(to, y)?;
                 let route = match map {
-                    Some(snapshot) => snapshot.between(&from, &to)?,
-                    None => world.snapshot().between(&from, &to)?,
+                    Some(snapshot) => snapshot.between(from, to)?,
+                    None => world.snapshot().between(from, to)?,
                 };
-                between = Some([from, to]);
+                between = Some([from.clone(), to.clone()]);
                 std::iter::once(Ok(origin))
                     .chain(route.into_iter().map(lift))
                     .chain([Ok(destination)])
                     .collect::<Result<_, _>>()?
             }
             Route::Points(points) | Route::On { points, .. } => {
-                if !(2..=4096).contains(&points.len())
-                    || !points.iter().all(|&p| in_bounds(p.into()))
-                {
-                    return Err("travel requires 2..4096 points within +/-10000 m".into());
-                }
-                points
-                    .into_iter()
-                    .map(|p| lift(p.into()))
-                    .collect::<Result<_, _>>()?
+                route.custom_points(world, y, points.iter().copied())?
             }
+            Route::Via(points) => route.custom_points(world, y, points.iter().map(|p| p.at))?,
         };
         if points.windows(2).any(|p| p[0] == p[1]) {
             return Err("travel legs must have nonzero length".into());
         }
         let mut levels = Levels::default();
-        let points = levels.profile(world, points, requested.as_deref(), y, width, explicit)?;
+        let points = levels.profile(world, points, &route, y, width)?;
         let position = points[0];
         let status = match world.sweep(position.into(), position.into(), size.into())? {
             Some(hit) => MotionStatus::Blocked { hit },

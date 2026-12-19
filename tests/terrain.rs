@@ -194,6 +194,37 @@ fn randomized_walks_have_support_at_the_centre_and_both_shoulders() {
 }
 
 #[test]
+fn mixed_waypoints_can_revisit_the_same_point_only_by_taking_the_stairs() {
+    let mut s = ridge();
+    let mut route = json!({"via":[{"at":[0,0],"level":"ground"},{"at":[0,7]},{"at":[-3.75,7]},{"at":[-3.75,21]},{"at":[-7,21]},{"at":[-7,5]},{"at":[-7,0]},{"at":[0,0],"level":"ridge"}]});
+    for (from, to) in [("ground", "ridge"), ("ridge", "ground")] {
+        let mut cmd = trip(route.clone(), 0.6);
+        let start = send(&mut s, cmd.clone());
+        assert_eq!(start["level"], from);
+        cmd["op"] = json!("forecast");
+        let expected = send(&mut s, cmd);
+        let end = send(&mut s, json!({"op":"step","ticks":3600}));
+        assert_eq!(end["level"], to);
+        assert_eq!(end["status"], "arrived");
+        assert_eq!(expected["tick"], end["tick"]);
+        assert_eq!(expected["position"], end["position"]);
+        route["via"].as_array_mut().unwrap().reverse();
+    }
+    route["via"].as_array_mut().unwrap().remove(4);
+    reject(&mut s, trip(route.clone(), 0.6), "no connection");
+    route["via"][0].as_object_mut().unwrap().remove("level");
+    reject(&mut s, trip(route, 0.6), "ambiguous");
+    reject(
+        &mut s,
+        trip(
+            json!({"via":[{"at":[0,0],"level":"ground"},{"at":[0,0],"level":"ridge"}]}),
+            0.6,
+        ),
+        "no connection",
+    );
+}
+
+#[test]
 fn stairs_are_the_only_link_for_deliveries_and_single_walkers() {
     let supply = json!({"op":"supply","plan":{
         "crews":[{"home":"north","count":1}],
