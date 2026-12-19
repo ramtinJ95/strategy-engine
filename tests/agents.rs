@@ -206,6 +206,34 @@ fn cutaways_are_validated_and_apply_to_one_view_only() {
     assert_eq!(replies[3], replies[10]);
 }
 
+#[test]
+fn probes_are_read_only_and_invalid_queries_do_not_poison_the_stream() {
+    let replies = run(
+        engine(),
+        r#"{"op":"site","id":"hall","center":[0,0],"size":[7,6],"door":"west","door_angle":90}
+{"op":"inspect"}
+{"op":"doorway","id":"hall","width":0.6,"height":1.8}
+{"op":"sweep","from":[-5,1,0],"to":[-3,1,0],"size":[0.6,1.5,0.6]}
+{"op":"shelter","at":[-3,0.55,0]}
+{"op":"shelter","at":[-3,0.55,0],"drift":[1,0]}
+{"op":"doorway","id":"missing","width":0.6,"height":1.8}
+{"op":"sweep","from":[0,1,0],"to":[1,1,0],"size":[0,1,1]}
+{"op":"shelter","at":[0,1,0],"drift":[11,0]}
+{"op":"shelter","at":[0,1,0],"cutaway":"hall"}
+{"op":"inspect"}"#,
+        false,
+    );
+    assert_eq!(replies[2]["result"], "doorway");
+    assert_eq!(replies[3], json!({"result":"sweep","hit":null}));
+    assert_eq!(replies[4]["cover"]["part"], "roof");
+    assert_eq!(replies[2]["vertical"], replies[4]["cover"]);
+    assert_eq!(replies[5], json!({"result":"shelter","cover":null}));
+    for rejected in &replies[6..10] {
+        assert_eq!(rejected["result"], "error");
+    }
+    assert_eq!(replies[1], replies[10]);
+}
+
 fn decode_png(reply: &Value, size: [u32; 2]) -> Vec<u8> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use std::io::Cursor;
