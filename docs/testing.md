@@ -24,6 +24,7 @@ underscores or hyphens. Edits replace an object of the same kind and ID in full.
 | `inspect` | Return roads, sites and path points by site ID in a snapshot. A door with no route has a null path. |
 | `preview` | Return a diagnostic SVG of that same layout. A disconnected door is marked red. |
 | `capture` | Render one orthographic 3D view and return a PNG in the reply. |
+| `pick` | Return the nearest site at a camera pixel and the ground point under that ray. |
 
 Centers and road points are limited to ±10,000 m, site dimensions to 1–10,000 m.
 Sites reserve 0.75 m on each side for 1 m wide footpaths. Roads cannot cross
@@ -63,6 +64,45 @@ Only capture opens a graphics device. An unavailable adapter is an error,
 not an empty picture. In Rust, use `Session::execute` for commands and
 `session.world.snapshot()` for a GPU-independent layout.
 
+## Pick a site
+
+Use the same camera as the capture. Pixel coordinates start at the top
+left of the scene image and exclude the editor sidebar. Use fractional
+coordinates for subpixel queries. The right and bottom bounds are exclusive.
+
+```jsonl
+{"op":"pick","camera":{"target":[-6,2],"size":[800,600]},"pixel":[400,300]}
+```
+
+In the market scene this returns `site: "fountain"` and a ground point near
+`[-6,2]`. A miss returns `site: null`. A roof can hide the ground beneath it;
+selection tests the actual triangles, not the footprint at the ground point.
+Roads and paths are not selectable. To replay a move, send the same `site`
+ID with a new centre and the original size and door. A clockwise quarter
+turn swaps the dimensions and advances the door north → east → south → west.
+
+## Replay a layout in the viewer
+
+With the default build and a desktop display, replay a command file to
+inspect the resulting scene. This applies edits in order, ignoring observation
+commands (`inspect`, `preview`, `capture`, `pick`). A parse error or rejected
+edit stops loading with the failing line number. Use the original JSONL
+driver, not this importer, to test errors and inspect intermediate replies.
+
+```sh
+{
+  cat scenes/terrace.jsonl
+  echo '{"op":"site","id":"fountain","center":[0,2],"size":[4,4]}'
+} > target/moved.jsonl
+target/debug/strategy-engine --viewer target/moved.jsonl --screenshot target/moved.png
+```
+
+The screenshot includes the editor and closes the window. Choose a new
+filename on each run; existing files are not overwritten. Omit `--screenshot`
+to interact. The viewer previews each valid move via the same `site` command.
+An invalid drop, release outside the scene, lost focus or Escape restores
+the original record. The viewer never writes back to the input file.
+
 ## What we verify now
 
 - Run `cargo test --locked`. The process tests launch four live engine sessions,
@@ -71,6 +111,10 @@ not an empty picture. In Rust, use `Session::execute` for commands and
   determinism or simultaneous writes to a shared world.
 - Placement tests exercise all four door orientations and 25 obstacle positions
   per orientation. They check actual routes exist before sampling clearance.
+- Viewer tests feed pointer and keyboard events to egui at simulated 2× scale.
+  They cover rotation, preview, rejection, cancellation and navigation.
+  Camera tests compare damping at 30, 60 and 120 Hz. Check motion comfort,
+  actual input latency and native device gestures on hardware.
 - The default suite also checks the camera projection, rejected requests and
   WGSL validation without opening a device. On a graphics host, run
   `cargo test --locked -- --include-ignored` to also decode real PNGs,
@@ -85,7 +129,8 @@ not an empty picture. In Rust, use `Session::execute` for commands and
 target/debug/strategy-engine < scenes/terrace.jsonl | jq -r 'select(.result == "preview").svg' > target/terrace.svg
 ```
 
-Routing currently recomputes on observation. It tests lines of sight between
+The viewer reuses uploaded geometry while navigating. Layout changes and
+fresh snapshots rebuild routes; picking skips routing. Routing tests lines of sight between
 padded corners and projected points on roads, then finds detours back from
 the roads. Checking every corner pair against every footprint can cost cubic
 time. Use this for small layouts, not a city-scale performance claim.
@@ -93,7 +138,7 @@ time. Use this for small layouts, not a city-scale performance claim.
 ## Requirements for later features
 
 Every new player or editor action needs a typed engine command, an observable
-result and a replayable example. The future UI and agent driver should call the
+result and a replayable example. The UI and agent driver should call the
 same handlers. A direct command tests the rule; a separate raw-input test must
 cover picking, focus and mapping to that command. No hidden agent-only rule
 changes. A shared-world test would need one ordered command stream with

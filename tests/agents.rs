@@ -113,6 +113,29 @@ fn scene_preview_uses_inspected_paths_and_edits_reconnect() {
 }
 
 #[test]
+fn picking_uses_the_nearest_visible_site_not_the_ground_footprint() {
+    let replies = run(
+        engine(),
+        r#"{"op":"site","id":"back","size":[4,4],"door":"south","center":[0,-6]}
+{"op":"site","id":"front","size":[4,4],"door":"south","center":[0,0]}
+{"op":"pick","camera":{"target":[0,-6],"tilt":30,"yaw":0},"pixel":[480,300]}
+{"op":"pick","camera":{"target":[0,-6],"tilt":30,"yaw":180},"pixel":[480,300]}
+{"op":"pick","pixel":[4,4]}
+{"op":"pick","pixel":[960,300]}"#,
+        false,
+    );
+    for reply in &replies[2..4] {
+        assert_eq!(reply["result"], "pick");
+        assert!((reply["ground"][1].as_f64().unwrap() + 6.).abs() < 1e-4);
+    }
+    assert_eq!(replies[2]["site"], "front");
+    assert_eq!(replies[3]["site"], "back");
+    assert_eq!(replies[4]["result"], "pick");
+    assert_eq!(replies[4]["site"], Value::Null);
+    assert_eq!(replies[5]["result"], "error");
+}
+
+#[test]
 fn rejected_cameras_leave_the_layout_available_without_a_gpu() {
     let input = format!(
         "{}\n{}",

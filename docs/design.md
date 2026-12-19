@@ -109,12 +109,12 @@ the remnants are already gathering for another night.
 
 ## What we can test today
 
-We're building the [Rust engine](../README.md) first. The current headless
-sandbox fits independent footpaths from doors on flat, rectangular sites
-to major roads. It returns a layout snapshot, a diagnostic SVG and optional
-[3D stills](../scenes/terrace.jpg) from the same layout. The buildings are
-procedural stand-ins. There is no live camera, moving population, economy
-or combat yet.
+We're building the [Rust engine](../README.md) first. The [live viewer](../scenes/viewer.jpg)
+lets you orbit the settlement, drag buildings and rotate them in quarter turns.
+Watch a path reconnect to its doorway as you move a house. The headless sandbox
+can inspect and [render](../scenes/terrace.jpg) the same layout. Sites are flat
+rectangles and the buildings are procedural stand-ins. There is no moving
+population, economy or combat yet.
 
 Agents can run isolated sessions in parallel. Give each the same
 [market road layout](../scenes/terrace.jsonl), move the fountain in one
@@ -124,8 +124,9 @@ for the protocol and how to test the controls themselves.
 
 ## Questions for human playtests
 
-- Looking at the plan, where do you expect the bakery path to go if you
-  move the fountain? What surprised you?
+- Where do you expect the bakery path to go if you move the fountain?
+  Can you select the same building after rotating behind it? Does zooming
+  keep the point you were watching under the pointer?
 - In a 3D trial, can you follow a carrier from the mill to the terrace
   after rotating the camera? What disappears at night?
 - After a siege, what would you change about the town you built? What

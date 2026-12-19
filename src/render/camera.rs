@@ -1,8 +1,8 @@
-use glam::{Mat4, Vec3, camera::rh};
+use glam::{Mat4, Vec2, Vec3, camera::rh};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Camera {
     /// Ground point [x,z] at the image centre, in metres.
@@ -50,6 +50,32 @@ impl Camera {
 
     pub(super) fn center(self) -> Vec3 {
         Vec3::new(self.target[0], 0., self.target[1])
+    }
+
+    // The camera is resolved before projection or picking. Pixel coordinates
+    // start at the top left of the scene texture, excluding any editor panels.
+    pub(super) fn ray(self, pixel: Vec2) -> (Vec3, Vec3) {
+        let ndc = pixel / Vec2::new(self.size[0] as f32, self.size[1] as f32) * Vec2::new(2., -2.)
+            + Vec2::new(-1., 1.);
+        let inverse = self.matrices()[0].inverse();
+        let near = inverse.transform_point3(ndc.extend(0.));
+        let step = inverse.transform_vector3(Vec3::Z);
+        (near, step)
+    }
+
+    pub(crate) fn ground(self, pixel: Vec2) -> Vec2 {
+        let (origin, step) = self.ray(pixel);
+        let p = origin - step * (origin.y / step.y);
+        Vec2::new(p.x, p.z)
+    }
+
+    #[cfg(feature = "viewer")]
+    pub(crate) fn project(self, point: Vec3) -> Vec2 {
+        let p = self.matrices()[0].transform_point3(point);
+        Vec2::new(
+            (1. + p.x) * 0.5 * self.size[0] as f32,
+            (1. - p.y) * 0.5 * self.size[1] as f32,
+        )
     }
 
     fn half_height(self) -> f32 {
