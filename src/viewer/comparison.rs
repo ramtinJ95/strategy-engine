@@ -6,7 +6,7 @@ use eframe::egui::{self, Color32, Painter, Pos2, Rect, Stroke};
 use glam::Vec3;
 use serde::Serialize;
 
-const CLEAR: Color32 = Color32::from_rgb(89, 234, 224);
+pub(super) const CLEAR: Color32 = Color32::from_rgb(89, 234, 224);
 const STOP: Color32 = Color32::from_rgb(255, 121, 97);
 
 #[derive(Serialize)]
@@ -33,6 +33,24 @@ fn predict(world: &World, source: &Motion) -> Result<Motion, String> {
     )
 }
 
+pub(super) fn draw_route(
+    painter: &Painter,
+    project: &impl Fn(Vec3) -> Pos2,
+    trip: &Motion,
+    width: f32,
+    color: Color32,
+) {
+    // Draw at the feet rather than the centre of the body.
+    let drop = Vec3::Y * (trip.size.y * 0.5 + crate::geometry::BODY_CLEARANCE) as f32;
+    let path: Vec<_> = trip
+        .travelled()
+        .map(|p| project(p.as_vec3() - drop))
+        .collect();
+    for stroke in [Stroke::new(width + 2., INK), Stroke::new(width, color)] {
+        painter.add(egui::Shape::line(path.clone(), stroke));
+    }
+}
+
 impl Comparison {
     pub fn pin(world: &World, source: &Motion) -> Self {
         let baseline = predict(world, source).expect("active trip on this layout");
@@ -52,16 +70,10 @@ impl Comparison {
     }
 
     pub fn paint(&self, painter: &Painter, rect: Rect, project: impl Fn(Vec3) -> Pos2) {
-        // Draw the route at the feet rather than the centre of the test
-        // box. Otherwise the line floats off the road when viewed at an angle.
+        let draw =
+            |trip: &Motion, width: f32, color| draw_route(painter, &project, trip, width, color);
         let drop = Vec3::Y * (self.baseline.size.y * 0.5 + crate::geometry::BODY_CLEARANCE) as f32;
         let project = |p: glam::DVec3| project(p.as_vec3() - drop);
-        let draw = |trip: &Motion, width: f32, color| {
-            let path: Vec<_> = trip.travelled().map(project).collect();
-            for stroke in [Stroke::new(width + 2., INK), Stroke::new(width, color)] {
-                painter.add(egui::Shape::line(path.clone(), stroke));
-            }
-        };
         let report = |m: &Motion| match &m.status {
             MotionStatus::Blocked { hit } => format!("Blocked · {} / {:?}", hit.site, hit.part),
             MotionStatus::Arrived => format!(

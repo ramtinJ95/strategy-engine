@@ -426,6 +426,28 @@ mod drive {
 
     #[test]
     #[ignore = "requires a wgpu adapter; no window or desktop input"]
+    fn hold_then_choose_the_ridge_without_restarting_the_clock() {
+        let f = run(
+            drive("scenes/diversion.jsonl"),
+            include_str!("traces/diversion.jsonl"),
+            true,
+        );
+        assert!(f.iter().all(|r| r["editor_error"].is_null()));
+        assert_eq!(f[0]["traffic"]["lanes"][0]["held"], true);
+        assert_eq!(f[2]["traffic"]["lanes"][0]["forecast"]["distance"], 35.);
+        assert_eq!(f[4]["traffic"]["tick"], 280);
+        assert_eq!(
+            f[4]["traffic"]["agents"][0]["position"],
+            f[0]["traffic"]["agents"][0]["position"]
+        );
+        assert_eq!(f[9]["traffic"]["agents"][0]["position"][2], -6.);
+        assert_eq!(f[9]["traffic"]["lanes"][0]["manifest"]["carried"], 4);
+        assert_eq!(f[11]["traffic"]["tick"], 1386);
+        assert_eq!(f[11]["traffic"]["lanes"][0]["manifest"]["delivered"], 4);
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter; no window or desktop input"]
     fn return_leg_removes_packs_from_the_render_batch() {
         let frames = run(
             drive("scenes/shuttle.jsonl"),
