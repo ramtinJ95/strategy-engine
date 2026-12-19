@@ -506,6 +506,7 @@ fn zoom_changes_static_submission_without_reloading_or_advancing() {
 fn vary_one_tree_and_restore_the_forest() {
     let mut driver = Driver::new(Some(Path::new("scenes/forest.jsonl"))).unwrap();
     let mut original = None;
+    let mut before = None;
     for (i, line) in include_str!("../../tests/traces/forest.jsonl")
         .lines()
         .enumerate()
@@ -534,7 +535,23 @@ fn vary_one_tree_and_restore_the_forest() {
             }
             _ => {}
         }
+        // Compare the rendered scene beneath the changing selection
+        // and button highlights, not the composite with those overlays.
+        if matches!(i, 2 | 5 | 7) {
+            assert!(frame.view.png_base64.is_some());
+            let viewer = &driver.viewer;
+            let pixels = viewer
+                .renderer
+                .png_base64(&viewer.surface.as_ref().unwrap().0.output)
+                .unwrap();
+            if i == 2 {
+                before = Some(pixels);
+            } else {
+                assert_eq!(before.as_ref() == Some(&pixels), i == 7);
+            }
+        }
     }
+    assert!(before.is_some());
 }
 
 #[test]
