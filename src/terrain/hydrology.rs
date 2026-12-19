@@ -1,16 +1,20 @@
-//! Drain once at 4 m. A reach can subsequently be rasterized into any
-//! one-metre window; no regional solve or read from a neighbouring mesh.
+//! Drain once at 4 m. Fit and contain the 1 m corridor before slicing
+//! windows; no regional solve or read from a neighbouring mesh.
 use super::relief::{noise, smooth};
-use crate::spatial::{Bounds, Index};
-use glam::{DVec2, Vec2};
+use glam::{DVec2, IVec2, Vec2};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::{cmp::Reverse, collections::BinaryHeap};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, BinaryHeap, HashMap},
+};
 
 const STEP: i32 = 4;
 const ABSENT: u32 = u32::MAX;
 const UNSEEN: u32 = ABSENT - 1;
 pub(super) const MARGIN: f64 = 10.;
+// Ten micrometres: enough for a signed bed and a depth rounded to f32.
+const TOLERANCE: f64 = 1e-5;
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -181,7 +185,8 @@ impl Drainage {
         if path.len() < 4 {
             return Err("spillway needs three reaches inside the outlet setback".into());
         }
-        let river = River::fit(path, seed, &height);
+        let mut river = River::fit(path, seed, &height);
+        river.contain(&height)?;
         river.check_profile(height)?;
         Ok(river)
     }
@@ -206,7 +211,8 @@ impl Station {
 
 pub(crate) struct River {
     path: Vec<Station>,
-    index: Index,
+    // Sparse rows in world (z, x) order, including both banks.
+    corridor: BTreeMap<(i32, i32), (f32, Sample)>,
     seed: u32,
 }
 
@@ -216,6 +222,23 @@ impl River {
     // the actual rasterized stations with a single tile of scratch space,
     // also when baking out of core. Never publish a broken channel.
     fn check_profile(&self, height: impl Fn(DVec2) -> f64) -> Result<(), String> {
+        // Check the final bed, including diagonal neighbours and clipped
+        // banks. A centreline-only check misses water perched on a cliff.
+        for (&(z, x), &(bed, sample)) in &self.corridor {
+            if sample.depth <= 0. {
+                continue;
+            }
+            let stage = f64::from(bed) + f64::from(sample.depth);
+            for q in neighbours(IVec2::new(x, z)) {
+                if !self
+                    .corridor
+                    .get(&(q.y, q.x))
+                    .is_some_and(|&(y, s)| s.depth > 0. || f64::from(y) + TOLERANCE >= stage)
+                {
+                    return Err(format!("uncontained spillway near [{x},{z}]"));
+                }
+            }
+        }
         let mut tile = None;
         let mut previous = f64::INFINITY;
         for s in &self.path {
@@ -232,7 +255,7 @@ impl River {
             }
             let water = tile.as_ref().unwrap().1.water_at(s.at);
             match water.surface_elevation {
-                Some(y) if y <= previous + 1e-5 => previous = y,
+                Some(y) if y <= previous + TOLERANCE => previous = y,
                 _ => {
                     return Err(format!(
                         "spillway cannot sustain a descending channel near [{:.1},{:.1}]",
@@ -275,17 +298,24 @@ impl River {
         for station in &mut path {
             let p = station.at.round();
             let mut low = height(p);
+            let mut throat = low;
             for z in -5..=5 {
                 for x in -5..=5 {
                     if x * x + z * z <= 25 {
-                        low = low.min(height(p + DVec2::new(x.into(), z.into())));
+                        let at = p + DVec2::new(x.into(), z.into());
+                        let y = height(at);
+                        low = low.min(y);
+                        if station.at.distance_squared(at) <= 2.5 * 2.5 {
+                            throat = throat.min(y);
+                        }
                     }
                 }
             }
-            // The spring is a shallow cut following the existing hillside,
-            // not a slot excavated down to the valley floor.
+            // Fit the narrow spring to the lowest bank around the core,
+            // then widen the control section downstream. Never drape a
+            // cross-section over individual ground heights.
             let incised = smooth(station.at.distance(source) / 18.);
-            station.head = (height(station.at) - 0.08) * (1. - incised) + (low - 0.45) * incised;
+            station.head = (throat - 0.08) * (1. - incised) + (low - 0.45) * incised;
         }
         let fall = (0.65 / end as f64).min(0.005);
         for i in 1..=end {
@@ -300,18 +330,9 @@ impl River {
             };
             path[i].head = path[i].head.min(path[i + 1].head + drop);
         }
-        let bounds: Vec<_> = path
-            .windows(2)
-            .map(|p| {
-                let mut b = Bounds::segment(p[0].at, p[1].at);
-                b.min -= DVec2::splat(MARGIN);
-                b.max += DVec2::splat(MARGIN);
-                b
-            })
-            .collect();
         Self {
             path,
-            index: Index::new(&bounds),
+            corridor: BTreeMap::new(),
             seed,
         }
     }
@@ -342,14 +363,10 @@ impl River {
         // A broad fold into the original slope, then a rounded
         // thalweg. The shoreline is the intersection with the fitted
         // water level, never a fixed offset or a raised rim.
-        // Side slopes can fall away faster than the first reach.
-        // Never project a perched water plane across them.
         let native = f64::from(*land);
-        let rise = (native - s.head).max(0.10);
-        let rise = rise * (1. - spring) + rise.min(0.18) * spring;
-        let stage = native - rise;
+        let rise = (native - s.head).max(0.);
         let valley = 1. - smooth(d / MARGIN);
-        let fold = 0.6 * (1. - spring) * rise;
+        let fold = 0.6 * rise;
         let channel = fold + (rise - fold + depth) * (-r * r).exp();
         // The last reaches spread into one level, elongated basin.
         // A shallow, weathered shelf floods first on the low side.
@@ -360,9 +377,16 @@ impl River {
             .max(0.);
         let shelf = (rise * 0.69 + 0.87 + 0.22 * broad + 0.09 * grit)
             * (1. - smooth((d + 0.45 * excess - 2. - 1.8 * broad - 0.6 * grit) / 7.));
-        let cut = (valley * channel).max(lake * shelf);
+        // Keep a connected core even on steep diagonal facets. Both
+        // channel and shelf meet the exterior with zero cut and slope.
+        let core = (rise + 0.35 * depth) * (1. - smooth((d - 0.75) / 0.75));
+        let edge = MARGIN - d;
+        let cut = (valley * channel)
+            .max(lake * shelf * smooth(edge / 5.))
+            .max(core)
+            .min(0.10 * edge * edge * (1. + 0.10 * edge));
         *land = (native - cut) as f32;
-        let submergence = stage - f64::from(*land);
+        let submergence = s.head - f64::from(*land);
         let damp = 1. - smooth(-submergence / (0.62 + 0.18 * flow));
         let spread = 1. - smooth((d - radius - lake * 4.) / 3.);
         let wetness = damp * spread * (0.65 + 0.18 * flow).min(1.);
@@ -375,41 +399,131 @@ impl River {
         }
     }
 
-    pub(crate) fn carve(&self, origin: DVec2, stride: usize, heights: &mut [f32]) -> Vec<Sample> {
-        let mut water = vec![Sample::default(); heights.len()];
-        let window = Bounds {
-            min: origin,
-            max: origin + DVec2::splat((stride - 1) as f64),
-        };
-        let mut reaches: Vec<_> = self.index.candidates(window).collect();
-        reaches.sort_unstable();
-        let mut nearest = vec![(f64::INFINITY, 0, 0.); heights.len()];
-        for i in reaches {
+    fn sections(&self) -> HashMap<IVec2, (f64, usize, f64)> {
+        // Visit reaches in flow order; exact ties belong to the upstream
+        // reach. Only the support of the path needs 1 m scratch space.
+        let mut nearest = HashMap::new();
+        for i in 0..self.path.len() - 1 {
             let (a, b) = (self.path[i], self.path[i + 1]);
             let delta = b.at - a.at;
-            let min = (a.at.min(b.at) - DVec2::splat(MARGIN)).max(window.min);
-            let max = (a.at.max(b.at) + DVec2::splat(MARGIN)).min(window.max);
+            let min = a.at.min(b.at) - DVec2::splat(MARGIN);
+            let max = a.at.max(b.at) + DVec2::splat(MARGIN);
             for z in min.y.ceil() as i32..=max.y.floor() as i32 {
                 for x in min.x.ceil() as i32..=max.x.floor() as i32 {
                     let at = DVec2::new(x.into(), z.into());
-                    let local = at - origin;
-                    let k = local.y as usize * stride + local.x as usize;
                     let t = ((at - a.at).dot(delta) / delta.length_squared()).clamp(0., 1.);
                     let d = a.at.lerp(b.at, t).distance(at);
-                    if d < MARGIN && d < nearest[k].0 {
-                        nearest[k] = (d, i, t);
+                    if d < MARGIN {
+                        let old = nearest.entry(IVec2::new(x, z)).or_insert((d, i, t));
+                        if d < old.0 {
+                            *old = (d, i, t);
+                        }
                     }
                 }
             }
         }
-        for (k, (d, i, t)) in nearest.into_iter().enumerate() {
-            if d.is_finite() {
-                let at = origin + DVec2::new((k % stride) as f64, (k / stride) as f64);
-                water[k] = self.channel(at, &mut heights[k], i, t, d);
+        nearest
+    }
+
+    fn contain(&mut self, height: impl Fn(DVec2) -> f64) -> Result<(), String> {
+        let source = self.path[0].at;
+        // The spring must open downhill on the original 1 m facet.
+        if height(self.path[1].at) > height(source) + TOLERANCE {
+            return Err("spillway cannot sustain a descending channel at the spring".into());
+        }
+        struct Point {
+            native: f32,
+            bed: f32,
+            sample: Sample,
+            stage: f64,
+            filled: bool,
+        }
+        let mut points: HashMap<_, _> = self
+            .sections()
+            .into_iter()
+            .map(|(p, (d, i, t))| {
+                let at = p.as_dvec2();
+                let native = height(at) as f32;
+                let mut bed = native;
+                let sample = self.channel(at, &mut bed, i, t, d);
+                let stage = self.path[i].between(self.path[i + 1], t).head;
+                (
+                    p,
+                    Point {
+                        native,
+                        bed,
+                        sample,
+                        stage,
+                        filled: false,
+                    },
+                )
+            })
+            .collect();
+        // Only flood from the spring, across shared grid edges. A low
+        // point behind a dry ridge does not belong to this body of water.
+        // A bank can be cut back less, but cannot be built up as a dam.
+        let mut stack = vec![source.as_ivec2()];
+        while let Some(p) = stack.pop() {
+            let Some(point) = points.get(&p) else {
+                continue;
+            };
+            if point.filled
+                || point.sample.depth <= 0.
+                || !neighbours(p).all(|q| {
+                    points
+                        .get(&q)
+                        .is_some_and(|n| f64::from(n.native) >= point.stage)
+                })
+            {
+                continue;
+            }
+            points.get_mut(&p).unwrap().filled = true;
+            stack.extend([p + IVec2::X, p - IVec2::X, p + IVec2::Y, p - IVec2::Y]);
+        }
+        for (&p, point) in &points {
+            let mut sample = point.sample;
+            let mut bed = point.bed;
+            if point.filled {
+                let surface = f64::from(bed) + f64::from(sample.depth);
+                if (surface - point.stage).abs() > TOLERANCE
+                    || surface > self.path[0].head + TOLERANCE
+                {
+                    return Err(format!("invalid spillway stage at {p:?}"));
+                }
+            } else {
+                let bank = neighbours(p)
+                    .filter_map(|q| points.get(&q).filter(|n| n.filled))
+                    .map(|n| n.stage as f32)
+                    .fold(f32::NEG_INFINITY, f32::max);
+                if sample.depth > 0. {
+                    bed = point.native;
+                    sample.wetness = 0.;
+                }
+                bed = bed.max(bank);
+                sample.depth = (point.stage as f32 - bed).min(0.);
+            }
+            self.corridor.insert((p.y, p.x), (bed, sample));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn carve(&self, origin: DVec2, stride: usize, heights: &mut [f32]) -> Vec<Sample> {
+        let mut water = vec![Sample::default(); heights.len()];
+        let [x, z] = origin.as_ivec2().to_array();
+        for row in 0..stride {
+            let j = z + row as i32;
+            for (&(_, i), &(bed, sample)) in self.corridor.range((j, x)..(j, x + stride as i32)) {
+                let k = row * stride + (i - x) as usize;
+                heights[k] = bed;
+                water[k] = sample;
             }
         }
         water
     }
+}
+
+fn neighbours(p: IVec2) -> impl Iterator<Item = IVec2> {
+    (-1..=1).flat_map(move |z| (-1..=1).map(move |x| p + IVec2::new(x, z)))
 }
 
 #[cfg(test)]

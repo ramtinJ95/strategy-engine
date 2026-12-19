@@ -97,6 +97,108 @@ fn fitted_profile_conserves_release_and_water_stays_above_the_cut() {
 }
 
 #[test]
+fn wet_footprint_is_connected_level_and_contained_to_the_last_bank() {
+    // Include the steep spring, isolated cliff sheet and shelf cutoff
+    // regressions. None of these cases may pass by rejecting the plan.
+    for (side, seed, half_pass, at) in [
+        (96, 1, 8, [20, 28]),
+        (96, 3, 10, [24, -16]),
+        (96, 12, 10, [24, -16]),
+        (192, 7, 10, [56, 32]),
+        (384, 1, 10, [80, -40]),
+        (384, 73, 10, [48, -40]),
+        (384, 74, 10, [48, -40]),
+    ] {
+        let relief = crate::Relief {
+            side,
+            seed,
+            half_pass,
+            peak: 14.,
+        };
+        let land = relief.bake().unwrap();
+        let graph = relief.drainage(|p| land.height(p) as f32);
+        for (release_lps, runoff_mm_day) in [(50, 0), (50, 100), (8000, 0), (8000, 100), (1450, 20)]
+        {
+            let plan = Hydrology {
+                spillway: Spillway {
+                    id: 1,
+                    at,
+                    release_lps,
+                },
+                runoff_mm_day,
+            };
+            let river = graph
+                .river(plan, seed, |p| land.height(p))
+                .unwrap_or_else(|e| panic!("{relief:?}, {plan:?}: {e}"));
+            check_footprint(&river, &land);
+            if side == 96 && seed == 12 && release_lps == 1450 {
+                assert!(river.corridor[&(-3, 38)].1.depth > 0.);
+                assert!(river.corridor[&(-3, 41)].1.depth <= 0.);
+            }
+        }
+    }
+}
+
+fn check_footprint(river: &River, land: &crate::terrain::Field) {
+    use std::collections::HashSet;
+    let source = river.path[0];
+    let mut wet = HashSet::new();
+    for (&(z, x), &(bed, sample)) in &river.corridor {
+        let p = IVec2::new(x, z);
+        let cut = land.height(p.as_dvec2()) - f64::from(bed);
+        assert!(cut >= 0.);
+        assert!(p.abs().max_element() < land.plan.half());
+        if sample.depth <= 0. {
+            // A neighbour outside support is uncut. For each axial
+            // step the last metre of the envelope cuts at most 11 cm.
+            for d in [IVec2::X, -IVec2::X, IVec2::Y, -IVec2::Y] {
+                let q = p + d;
+                if !river.corridor.contains_key(&(q.y, q.x)) {
+                    assert!(cut <= 0.11 + TOLERANCE, "cut {cut} at {p:?}");
+                }
+            }
+            continue;
+        }
+        wet.insert(p);
+        let surface = f64::from(bed) + f64::from(sample.depth);
+        // Independently project onto the closest section. Elevation
+        // depends only on distance along the reach, not lateral offset.
+        let (_, head, upstream) = river
+            .path
+            .windows(2)
+            .map(|w| {
+                let delta = w[1].at - w[0].at;
+                let t =
+                    ((p.as_dvec2() - w[0].at).dot(delta) / delta.length_squared()).clamp(0., 1.);
+                let s = w[0].between(w[1], t);
+                (s.at.distance(p.as_dvec2()), s.head, w[0].head)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap();
+        assert!(
+            (surface - head).abs() <= TOLERANCE,
+            "tilted section at {p:?}"
+        );
+        assert!(surface <= upstream + TOLERANCE && surface <= source.head + TOLERANCE);
+        for q in neighbours(p) {
+            let (y, s) = river.corridor[&(q.y, q.x)];
+            assert!(
+                s.depth > 0. || f64::from(y) + TOLERANCE >= surface,
+                "open bank at {p:?} -> {q:?}"
+            );
+        }
+    }
+    assert!(wet.contains(&source.at.as_ivec2()));
+    let mut queue = vec![source.at.as_ivec2()];
+    while let Some(p) = queue.pop() {
+        if wet.remove(&p) {
+            queue.extend([p + IVec2::X, p - IVec2::X, p + IVec2::Y, p - IVec2::Y]);
+        }
+    }
+    assert!(wet.is_empty(), "isolated water: {wet:?}");
+}
+
+#[test]
 fn reject_a_spring_that_would_have_to_run_uphill() {
     let mut recipe = recipe();
     recipe.side = 96;
