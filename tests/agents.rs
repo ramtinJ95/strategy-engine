@@ -111,3 +111,94 @@ fn scene_preview_uses_inspected_paths_and_edits_reconnect() {
     assert_eq!(replies[7]["paths"]["bakery"].as_array().unwrap().len(), 3);
     assert_eq!(replies[4]["paths"]["mill"], replies[7]["paths"]["mill"]);
 }
+
+#[test]
+fn rejected_cameras_leave_the_layout_available_without_a_gpu() {
+    let input = format!(
+        "{}\n{}",
+        SCENE.trim_end(),
+        r#"{"op":"capture","camera":{"size":[128,0]}}
+{"op":"capture","camera":{"size":[2049,128]}}
+{"op":"capture","camera":{"span":0}}
+{"op":"capture","camera":{"tilt":89}}
+{"op":"capture","camera":{"target":[10001,0]}}
+{"op":"capture","camera":{"fov":60}}
+{"op":"inspect"}"#
+    );
+    let replies = run(engine(), &input, false);
+    for reply in &replies[6..12] {
+        assert_eq!(reply["result"], "error");
+        assert!(
+            reply["error"].as_str().unwrap().contains("camera")
+                || reply["error"].as_str().unwrap().contains("fov")
+        );
+    }
+    assert_eq!(replies[4], replies[12]);
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter; run explicitly on a graphics host"]
+fn capture_follows_rerouting_and_orbit_without_changing_the_world() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::io::Cursor;
+
+    // The bakery detour is at x=-8.75, z=2. Aim there, not at a mock colour patch.
+    // A non-aligned width exercises padding removal in the GPU readback.
+    let capture = |yaw| {
+        json!({"op":"capture","camera":{
+            "target":[-8.75,2], "size":[321,241], "span":24, "tilt":73, "yaw":yaw
+        }})
+    };
+    let mut input = SCENE.trim_end().to_owned();
+    for command in [
+        capture(0),
+        capture(90),
+        json!({"op":"inspect"}),
+        json!({"op":"site","id":"fountain","center":[0,2],"size":[4,4]}),
+        capture(0),
+    ] {
+        input.push('\n');
+        input.push_str(&command.to_string());
+    }
+    let replies = run(engine(), &input, true);
+    assert_eq!(replies[4], replies[8]);
+    let decode = |index: usize| {
+        let reply = &replies[index];
+        assert_eq!(reply["result"], "capture");
+        assert!(!reply["backend"].as_str().unwrap().is_empty());
+        let bytes = STANDARD
+            .decode(reply["png_base64"].as_str().unwrap())
+            .unwrap();
+        let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
+        let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut rgba).unwrap();
+        assert_eq!(
+            (info.width, info.height, info.color_type),
+            (321, 241, png::ColorType::Rgba)
+        );
+        assert!(rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+        rgba
+    };
+    let before = decode(6);
+    let rotated = decode(7);
+    let after = decode(10);
+    assert!(
+        before
+            .iter()
+            .zip(&rotated)
+            .filter(|(a, b)| a.abs_diff(**b) > 40)
+            .count()
+            > 1000
+    );
+    let middle = (120 * 321 + 160) * 4;
+    for pixels in [&before, &rotated] {
+        assert!(
+            pixels[middle] > pixels[middle + 1],
+            "expected warm dirt at the target"
+        );
+    }
+    assert!(
+        after[middle] < after[middle + 1],
+        "expected grass where the detour used to be"
+    );
+}
