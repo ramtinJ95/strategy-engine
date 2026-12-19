@@ -32,21 +32,24 @@ fn relative(p: vec3f) -> vec3f {
 struct Surface {
     @builtin(position) clip: vec4f,
     @location(0) relative: vec3f,
-    @location(1) @interpolate(flat) paint: vec4f,
+    @location(1) @interpolate(flat) pigment: vec3f,
     @location(2) quad: vec2f,
+    @location(3) @interpolate(flat) finish_flags: u32,
 }
 
 @vertex fn project(v: Vertex, @builtin(vertex_index) index: u32,
                    @builtin(instance_index) first_moving: u32) -> Surface {
     let p = relative(v.world);
-    // Static faces get zero. Each moving quad has its four own corners,
-    // in the same order for both triangles and at every hinge angle.
+    // Keep the moving bit above the flat finish byte. At an MSAA edge
+    // the pixel centre can be outside the quad, so its UV isn't a flag.
+    var flags = u32(round(v.paint.a * 255.));
     var quad = vec2f(0.);
     if index >= first_moving {
+        flags |= 1u << 8u;
         let corner = (index - first_moving) % 4u;
-        quad = array(vec2f(1,1), vec2f(2,1), vec2f(2,2), vec2f(1,2))[corner];
+        quad = array(vec2f(0,0), vec2f(1,0), vec2f(1,1), vec2f(0,1))[corner];
     }
-    return Surface(scene.view * vec4f(p, 1.), p, v.paint, quad);
+    return Surface(scene.view * vec4f(p, 1.), p, v.paint.rgb, quad, flags);
 }
 
 struct Body {
@@ -71,7 +74,8 @@ fn pose(b: Body) -> vec3f {
 
 @vertex fn body_project(b: Body) -> Surface {
     let p = relative(pose(b));
-    return Surface(scene.view * vec4f(p, 1.), p, b.paint, vec2f(0.));
+    let finish = u32(round(b.paint.a * 255.));
+    return Surface(scene.view * vec4f(p, 1.), p, b.paint.rgb, vec2f(0.), finish);
 }
 
 fn hash(p: vec2f) -> f32 {
@@ -136,11 +140,11 @@ fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
     let uv = light.xy * vec2f(0.5, -0.5) + 0.5;
     let inside = all(uv >= vec2f(0.)) && all(uv <= vec2f(1.)) && light.z >= 0. && light.z <= 1.;
     let visibility = select(1., textureSampleCompare(shadow_map, shadow_sampler, uv, light.z), inside);
-    var rgb = s.paint.rgb;
+    var rgb = s.pigment;
     var normal = n;
     var cavity = 1.;
     var sun = 1.;
-    let material = u32(round(s.paint.a * 255.));
+    let material = s.finish_flags & 255u;
     if material == GRASS || material == SCREE {
         let p = s.relative + vec3f(scene.origin.x, 0., scene.origin.y);
         // At regional zoom the small grass patches read as a grid.
@@ -162,16 +166,25 @@ fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
             rgb = mix(rgb, stone, smoothstep(0.15,0.37,exposure));
         }
     } else if material != PLAIN {
-        var m = mapping(p, n, material);
-        if s.quad.x > 0.5 {
+        var m: Mapping;
+        if s.finish_flags <= 255u {
+            m = mapping(p, n, material);
+        } else {
             // Invert the interpolated unit square to recover the two face
             // vectors in metres. This includes the leaf's top, sides, braces
             // and fittings without assuming any particular material.
             let det = qx.x * qy.y - qx.y * qy.x;
-            let u = (dx * qy.y - dy * qx.y) / det;
-            let v = (dy * qx.x - dx * qy.x) / det;
-            let t = (s.quad - 1.) * vec2f(length(u), length(v));
-            m = Mapping(t * 16., normalize(u), normalize(v));
+            let u = dx * qy.y - dy * qx.y;
+            let v = dy * qx.x - dx * qy.x;
+            let lengths = vec2f(length(u), length(v));
+            // A collapsed basis has no recoverable direction. Keep the
+            // face's own origin and suppress tangential relief.
+            if abs(det) > 1e-12 && all(lengths > vec2f(1e-12)) {
+                let t = s.quad * (lengths / abs(det));
+                m = Mapping(t * 16., u * (sign(det) / lengths.x), v * (sign(det) / lengths.y));
+            } else {
+                m = Mapping();
+            }
         }
         const side = 64.;
         let layer = i32(material) * 2;

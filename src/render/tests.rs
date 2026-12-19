@@ -335,6 +335,70 @@ fn door_quads_carry_paint_through_rotation_and_distant_orbit() {
 }
 
 #[test]
+#[ignore = "grazing door coverage under 4x MSAA; requires a wgpu adapter"]
+fn partial_door_pixels_never_use_world_mapping() {
+    let mut renderer = Renderer::new().unwrap();
+    // At grazing angles even a wrong coordinate can sample the same 1x1
+    // mip. Compare shade() against a probe that marks just the world path.
+    let source = include_str!("settlement.wgsl").replace(
+        "m = mapping(p, n, material);",
+        "return vec4f(1., 0., 1., 1.);",
+    );
+    let mut probe = Renderer::with_shader(
+        renderer.device.clone(),
+        renderer.queue.clone(),
+        renderer.backend.clone(),
+        gpu::ShaderModuleDescriptor {
+            label: Some("world mapping marker"),
+            source: gpu::ShaderSource::Wgsl(source.into()),
+        },
+    )
+    .unwrap();
+    let mut world = World::default();
+    let mut hut = crate::Site::new([0., 0.], [6., 6.], Some(crate::Side::South));
+    hut.door_angle = Some(45.);
+    world.place("hut".into(), hut).unwrap();
+    let size = [321, 129];
+    let target = renderer.target(size);
+    for part in [Part::Door, Part::Wall] {
+        let model =
+            std::sync::Arc::get_mut(&mut world.sites.get_mut("hut").unwrap().model).unwrap();
+        model.sections.retain(|s| s.part == Part::Door);
+        // Make even the normally flat knob exercise the mapping branch.
+        for i in model.sections[0].range.clone() {
+            model.pieces[i].1[3] = crate::geometry::finish::OAK;
+        }
+        // Same geometry as a static part is the positive control: each
+        // view must contain visible fragments and detect the marker.
+        model.sections[0].part = part;
+        let geometry = renderer.upload(&world, None).unwrap();
+        for yaw in [45., 44.9, 45.1, 44., 46.] {
+            for shift in [0., 0.055, 0.11] {
+                let camera = Camera {
+                    size,
+                    yaw,
+                    span: 64.,
+                    tilt: Some(57.),
+                    target: [shift, -3.],
+                    target_y: 1.2,
+                }
+                .resolve()
+                .unwrap();
+                let draw = |r: &mut Renderer| {
+                    r.draw(&geometry, camera, &target, None, &Poses::default());
+                    r.readback(&target.output).unwrap()
+                };
+                assert_eq!(
+                    draw(&mut renderer) == draw(&mut probe),
+                    part == Part::Door,
+                    "{part:?} yaw {yaw} shift {shift}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn forest_mesh_cost_per_tree() {
     let mut s = crate::Session::default();
     s.execute(serde_json::from_str(include_str!("../../scenes/forest.jsonl")).unwrap())

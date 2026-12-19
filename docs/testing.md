@@ -685,7 +685,7 @@ crawling mortar, flickering leaves and changes of scale across roof seams:
     done
   done
 cargo test --locked --lib render::atlas::
-cargo test --locked --lib -- --ignored --test-threads=1 painted_metres brush_crosses door_quads
+cargo test --locked --lib -- --ignored --test-threads=1 painted_metres brush_crosses door_quads partial_door_pixels
 ```
 
 For the [forest](../scenes/forest.jsonl), look between the trunks at
@@ -718,18 +718,25 @@ Axis-aligned walls keep level courses. Slopes unfold at surface scale,
 not ground scale. Thin trim takes a strip at the same scale. Leaf clusters
 unfold per facet, even on vertical faces. Door quads sit at the end of
 each page's vertex buffer. The draw's first instance marks that boundary.
+The vertex shader passes the moving bit alongside the finish without
+interpolation, even when only part of a pixel covers a door edge.
 From the four corner indices the shader interpolates a unit square and
 recovers its dimensions in metres from screen derivatives. Boards,
 braces and fittings turn together, regardless of finish.
 
 The shader holds the centre of a magnified texel and blends continuously
 at its edges. From one texel per pixel it uses trilinear filtering with
-the longer screen derivative as the footprint. The graphics tests change
+the longer screen derivative as the footprint. The atlas ramp tests change
 the atlas bytes, not the shader. They read back lit ramps on a wall and
 pitched roof at four yaws (exactly 16 steps per metre on each axis),
 check both triangles of moving door faces out to the 10 km boundary,
 and pan over the tile repeat at several scales. Changing neighbouring
 slices must not change the edge pixels. Changing cavity must change them.
+
+The edge-on door test compares the shipped shader with a probe that
+marks the world-mapped branch in magenta. At a 64 m span the moving
+leaf must match pixel for pixel. Treating the same blocks as a static
+wall must reveal the marker in every view.
 
 ## Read frame and renderer counters
 

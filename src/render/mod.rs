@@ -288,9 +288,23 @@ impl Renderer {
         queue: gpu::Queue,
         backend: String,
     ) -> Result<Self, String> {
+        Self::with_shader(
+            device,
+            queue,
+            backend,
+            gpu::include_wgsl!("settlement.wgsl"),
+        )
+    }
+
+    fn with_shader(
+        device: gpu::Device,
+        queue: gpu::Queue,
+        backend: String,
+        source: gpu::ShaderModuleDescriptor<'_>,
+    ) -> Result<Self, String> {
         let (paint, atlas) = atlas::upload(&device, &queue)?;
         let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
-        let shader = device.create_shader_module(gpu::include_wgsl!("settlement.wgsl"));
+        let shader = device.create_shader_module(source);
         let shadow = texture(
             &device,
             "sun depth",
