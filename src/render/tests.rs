@@ -38,7 +38,7 @@ fn high_focus_keeps_the_picked_door_visible() {
         let mesh = renderer.upload(&w.snapshot()).unwrap();
         renderer.draw(&mesh, camera, &target, None, &Poses::default());
         let image = renderer.readback(&target.output).unwrap();
-        assert!(image.chunks_exact(4).all(|p| p[..3] != [0, 0, 0]));
+        assert!(image.as_chunks::<4>().0.iter().all(|p| p[..3] != [0, 0, 0]));
         image[4 * (64 * 128 + 64)..][..3].to_vec()
     };
     let grass = render(&world);
