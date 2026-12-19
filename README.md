@@ -10,13 +10,38 @@ to choose a question and a comparison when working on a specific system.
 
 ## Try the placement sandbox
 
-The bakery path detours around the fountain; the mill has a clear route
-to the market road. The [layout](scenes/terrace.jsonl) runs without a
-window. Only the optional 3D capture needs a graphics adapter.
+Launch the native viewer with the [market road scene](scenes/terrace.jsonl):
 
-![Offscreen 3D capture of the bakery, mill and fountain](scenes/terrace.jpg)
+```sh
+cargo run --release --locked -- --viewer
+```
 
-Compare this image with the [diagnostic plan](scenes/terrace.svg).
+![Terrace viewer with the fountain selected and both paths visible](scenes/viewer.jpg)
+
+Drag the fountain to the right. The path from the red-roofed bakery
+should straighten before you release the mouse. Drag the fountain onto
+the road instead: the editor explains the conflict and restores the
+original placement on release.
+
+| Action | Control |
+| --- | --- |
+| Select or move a site | Left click or drag |
+| Rotate selected building clockwise | R |
+| Cancel a move | Esc |
+| Pan | WASD or right drag |
+| Orbit | Q / E or middle drag |
+| Zoom around the pointer | Scroll or pinch |
+| Return to the starting camera | Home |
+
+Use the site list and **Focus** to find a hidden building. **Reset layout**
+restores the scene you opened. Edits are in memory only. Pass a JSON Lines
+file after `--viewer` to [open your own layout](docs/testing.md#replay-a-layout-in-the-viewer).
+
+## Run without a window
+
+The [diagnostic plan](scenes/terrace.svg), layout edits and picking run
+without a graphics adapter. Add `--no-default-features` to the Cargo build
+to omit the desktop viewer entirely.
 
 ```sh
 cargo build --locked
@@ -52,7 +77,7 @@ last JSON command with `{"op":"capture","camera":{"yaw":158,"span":48}}`.
 The renderer fits a timber-framed house to each site with a door, and
 uses a stone basin as a placeholder for any obstacle without one.
 The scene is flat, with axis-aligned footprints and independent paths.
-There is no interactive window, elevation or pedestrian simulation yet.
+There is no elevation or pedestrian simulation yet.
 
 See [agent control and quality checks](docs/testing.md) for the protocol,
 parallel sessions and how new features should be tested.
@@ -66,7 +91,7 @@ parallel sessions and how new features should be tested.
 | Rendering | Custom 3D renderer |
 | Physics and simulation | Custom Rust |
 | World editor | egui |
-| Windowing | winit |
+| Windowing | winit via eframe |
 | Controllers | gilrs |
 | Audio | Kira |
 | Math | glam |
@@ -75,8 +100,8 @@ parallel sessions and how new features should be tested.
 | Animation references | CMU Motion Capture Library |
 | Build and tests | Cargo |
 
-Use the egui integrations to choose compatible graphics and windowing versions.
-For egui 0.38.1, egui-wgpu targets wgpu 30 and egui-winit targets winit 0.30.13.
+The viewer and headless captures use the same wgpu 30 drawing code.
+The viewer displays the GPU texture directly rather than encoding a PNG per frame.
 
 ## Working camera direction
 
