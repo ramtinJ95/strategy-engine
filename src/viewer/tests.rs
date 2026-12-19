@@ -434,6 +434,48 @@ fn lifting_a_roof_is_not_a_layout_edit_or_a_geometry_upload() {
 }
 
 #[test]
+fn hip_resize_crosses_square_once_on_release() {
+    let mut editor = Editor::load(include_str!("../../scenes/street.jsonl")).unwrap();
+    editor.selected = Some("home1".into());
+    let id = "home1";
+    let mut home = editor.selection().unwrap().1.clone();
+    home.size = glam::DVec2::splat(5.);
+    assert_eq!(home.construction.unwrap().roof, crate::Roof::Hip);
+    editor.apply(id.into(), home.clone());
+    for (axis, y) in [(0, 9.), (1, 35.)] {
+        let ctx = Context::default();
+        let mut candidate = home.clone();
+        let mut frame = |events| {
+            let mut edited = false;
+            let mut output = ctx.run_ui(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(244., 240.))),
+                    events,
+                    focused: true,
+                    ..Default::default()
+                },
+                |ui| {
+                    edited |= dimensions(ui, &editor.session.world, id, &mut candidate);
+                },
+            );
+            output.textures_delta.clear();
+            (edited, candidate.size)
+        };
+        let (low, high) = (egui::pos2(5., y), egui::pos2(87., y));
+        frame(vec![]);
+        frame(vec![Event::PointerMoved(low)]);
+        assert_eq!(frame(vec![button(low, true)]), (false, home.size));
+        for p in [high, low, high, low] {
+            assert_eq!(frame(vec![Event::PointerMoved(p)]), (false, home.size));
+        }
+        let (edited, size) = frame(vec![button(low, false)]);
+        assert!(edited);
+        assert_eq!(size[axis], 4.);
+        assert_eq!(size[1 - axis], 5.);
+    }
+}
+
+#[test]
 fn inspector_edits_match_replay_and_survive_rotation_and_export() {
     let source = include_str!("../../scenes/courtyard.json");
     let mut editor = Editor::map(source).unwrap();

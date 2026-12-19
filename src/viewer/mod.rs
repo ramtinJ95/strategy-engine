@@ -196,17 +196,26 @@ fn dimensions(ui: &mut Ui, world: &crate::World, id: &str, site: &mut crate::Sit
             trial.size[axis] = value;
             crate::validate_site(trial).is_ok() && world.check_plot(id, trial).is_ok()
         });
-        if ui
-            .add(
-                egui::Slider::new(&mut site.size[axis], range.clone())
-                    .clamping(egui::SliderClamping::Edits)
-                    .step_by(0.1)
-                    .suffix(" m")
-                    .text(name),
-            )
-            .changed()
-        {
-            site.size[axis] = site.size[axis].clamp(*range.start(), *range.end());
+        // A hip changes ridge direction at a square. Let the thumb move
+        // freely across that boundary but commit only once, on release.
+        let hip = site
+            .construction
+            .is_some_and(|c| c.roof == crate::Roof::Hip);
+        let key = ui.make_persistent_id((id, name));
+        let mut value = ui
+            .data_mut(|d| d.remove_temp::<f64>(key))
+            .unwrap_or(site.size[axis]);
+        let slider = ui.add(
+            egui::Slider::new(&mut value, range.clone())
+                .clamping(egui::SliderClamping::Edits)
+                .step_by(0.1)
+                .suffix(" m")
+                .text(name),
+        );
+        if hip && slider.dragged() {
+            ui.data_mut(|d| d.insert_temp(key, value));
+        } else if (slider.changed() || slider.drag_stopped()) && value != site.size[axis] {
+            site.size[axis] = value.clamp(*range.start(), *range.end());
             changed = true;
         }
     }

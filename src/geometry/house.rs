@@ -135,8 +135,10 @@ impl Model {
         self.section(Part::Roof, |m| {
             let eaves = c + UP * wall;
             let rise = site.rise();
+            // The positive ridge end carries the wheel. Put it at the
+            // back on deep hips; ties run across the entrance as on gables.
             let (axis, width, depth) = if form == Roof::Hip && depth > width {
-                (front, depth, width)
+                (-front, depth, width)
             } else if fitted || site.landmark.is_some() {
                 (UP.cross(front), width, depth)
             } else {

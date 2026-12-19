@@ -466,42 +466,55 @@ fn hip_ridge_carries_the_full_shaft_and_sails_clear_the_eave() {
     site.center = glam::DVec2::ZERO;
     site.door = Some(Side::South);
     site.construction.as_mut().unwrap().roof = Roof::Hip;
-    for (mark, size, seat) in [
-        (Landmark::TwinStacks, [6., 5.25], 1.44 + 0.41),
-        (Landmark::Lantern, [4., 4.], 0.94),
-        (Landmark::Sails, [4., 4.], 2. - 0.85),
+    use glam::Vec3;
+    for (size, axis) in [
+        ([6., 5.25], Vec3::X),
+        ([4.01, 4.], Vec3::X),
+        ([4., 4.], Vec3::X),
+        ([4., 4.01], Vec3::NEG_Z),
+        ([4., 16.], Vec3::NEG_Z),
     ] {
         site.size = size.into();
-        site.landmark = Some(mark);
-        let model = crate::geometry::Model::build("test", &site, 0.);
-        let ridge = site.wall_height.unwrap() + site.rise();
-        // The hip's two top corners are at the ends of the tile ridge.
-        let mut ends = Vec::new();
-        for &(shape, _) in &model.pieces {
-            if let Shape::Triangle(points) = shape {
-                for p in points {
-                    if p.y == ridge && p.z == 0. {
-                        ends.push(p.x);
+        let length = site.size.max_element() as f32;
+        for (mark, seat) in [
+            (Landmark::TwinStacks, (length * 0.24).min(1.6) + 0.41),
+            (Landmark::Lantern, 0.94),
+            (Landmark::Sails, length * 0.5 - 0.85),
+        ] {
+            site.landmark = Some(mark);
+            let model = crate::geometry::Model::build("test", &site, 0.);
+            let ridge = site.wall_height.unwrap() + site.rise();
+            // The hip's two top corners are at the ends of the tile ridge.
+            let mut ends = Vec::new();
+            for &(shape, _) in &model.pieces {
+                if let Shape::Triangle(points) = shape {
+                    for p in points {
+                        if p.y == ridge && p.dot(axis.cross(Vec3::Y)) == 0. {
+                            ends.push(p.dot(axis));
+                        }
                     }
                 }
             }
-        }
-        assert!(ends.iter().any(|&x| x >= seat));
-        assert!(ends.iter().any(|&x| x <= -seat));
-        if mark == Landmark::Sails {
-            let rim = 2. + kit().unwrap().lip(Roof::Hip) + 0.075;
-            let mut spars = 0;
-            for &(shape, _) in &model.pieces {
-                if let Shape::Block { center, axes } = shape
-                    && axes[0].y != 0.
-                    && axes[0].z != 0.
-                {
-                    assert!(center.x - axes[2].x.abs() > rim);
-                    spars += 1;
+            assert!(ends.iter().any(|&x| x >= seat));
+            assert!(ends.iter().any(|&x| x <= -seat));
+            if mark == Landmark::Sails {
+                let rim = length * 0.5 + kit().unwrap().lip(Roof::Hip) + 0.075;
+                let mut spars = 0;
+                for &(shape, _) in &model.pieces {
+                    if let Shape::Block { center, axes } = shape
+                        && axes[0].y != 0.
+                        && axes[0].dot(axis.cross(Vec3::Y)) != 0.
+                    {
+                        assert!(center.dot(axis) - axes[2].dot(axis).abs() > rim);
+                        let extent: f32 = axes.iter().map(|a| a.z.abs()).sum();
+                        assert!(center.z + extent < size[1] as f32 * 0.5);
+                        spars += 1;
+                    }
                 }
+                assert_eq!(spars, 20);
+                assert!(model.bounds[1].x < size[0] * 0.5 + 0.75);
+                assert!(model.bounds[0].z > -size[1] * 0.5 - 0.75);
             }
-            assert_eq!(spars, 20);
-            assert!(model.bounds[1].x < 2.75);
         }
     }
 }
