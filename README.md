@@ -36,6 +36,7 @@ onto the road is rejected rather than moving the road.
 | --- | --- |
 | Select or move a site | Left click or drag |
 | Rotate selected building clockwise | R |
+| Lift or lower the selected roof | L |
 | Cancel a move | Esc |
 | Pan | WASD or right drag |
 | Orbit | Q / E or middle drag |
@@ -46,6 +47,25 @@ Use the site list and **Focus** to find a hidden building. **Reset layout**
 restores the scene you opened. The viewer never overwrites your file.
 Open a [JSON map](docs/testing.md#author-a-map) or
 [replay JSON Lines](docs/testing.md#replay-a-layout-in-the-viewer).
+
+## Look inside a building
+
+```sh
+cargo run --release --locked -- --viewer scenes/workshop.json
+```
+
+Click **Frame room**, then press **L**. Watch the roof shadow on the
+grass: it should stay put. Drag **Hinge** from 90° to 0° and watch the
+sunlight disappear from the floor. Press **L** again to replace the roof.
+
+![Same workshop with and without its roof visible; the shadow stays put](scenes/workshop.jpg)
+
+The room is always there. The camera can skip the roof, gables and upper
+chimney without removing them from the sun's view. The hinged door, by
+contrast, moves in both views. [Reproduce the comparison without a window](docs/testing.md#compare-a-cutaway-with-a-physical-edit).
+
+This prototype has one storey, direct shadows and ambient fill. It does
+not yet simulate collision, rain shelter, structural support or bounced light.
 
 ## Run without a window
 

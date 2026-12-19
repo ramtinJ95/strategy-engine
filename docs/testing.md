@@ -48,6 +48,8 @@ the fields of a `site` command without `op` or `id`. For sites with doors:
 - `wall_height` is 2.6–6 m (default 3). `roof_rise` is 0.5–4 m above
   the walls. Omit it to fit the roof to the depth; using its slider sets
   an explicit rise. The footprint sliders cover 1–20 m.
+- `door_angle` is the authored hinge position from 0° (closed, default)
+  to 90° (open outwards). It is part of the plan, not a play save.
 - `disconnected: true` excludes this entrance from roads and paths.
   The building still blocks routes. An enabled entrance without a reachable
   road also has a null path, but no opt-out flag.
@@ -104,6 +106,35 @@ Only capture opens a graphics device. An unavailable adapter is an error,
 not an empty picture. In Rust, use `Session::execute` for commands and
 `session.world.snapshot()` for a GPU-independent layout.
 
+## Compare a cutaway with a physical edit
+
+Set `cutaway` to a building ID on a single `capture` or `pick` request.
+The capture echoes the ID. Other buildings keep their roofs. Omit the
+field for a normal view. Unknown IDs and sites without doors are errors.
+No view setting is written to the plan or carried to the next request.
+
+Replay the [workshop](../scenes/workshop.json) with a fixed camera:
+
+```sh
+{
+  jq -c '{op:"map",plan:.}' scenes/workshop.json
+  echo '{"op":"capture","camera":{"yaw":-22,"tilt":70,"span":15.5,"size":[736,638]}}'
+  echo '{"op":"capture","cutaway":"hall","camera":{"yaw":-22,"tilt":70,"span":15.5,"size":[736,638]}}'
+  jq -c '.sites.hall + {op:"site",id:"hall",door_angle:0}' scenes/workshop.json
+  echo '{"op":"capture","cutaway":"hall","camera":{"yaw":-22,"tilt":70,"span":15.5,"size":[736,638]}}'
+} | target/debug/strategy-engine |
+  jq -r 'select(.result == "capture") | .png_base64' |
+  for view in roof lifted closed; do
+    read -r png && echo "$png" | base64 -d > "target/room-$view.png"
+  done
+```
+
+The first two views should match [the comparison](../scenes/workshop.jpg):
+different visible parts, same shadow on the grass. In the third, look for
+the loss of direct light on the boards inside the west door. The room
+uses the original walls, not a replacement model. Houses at least 3 m
+on each side fit a hearth; at 4.5 m they also fit a table and rug.
+
 ## Pick a site
 
 Use the same camera as the capture. Pixel coordinates start at the top
@@ -115,7 +146,9 @@ coordinates for subpixel queries. The right and bottom bounds are exclusive.
 ```
 
 In the market scene this returns `site: "fountain"` and a ground point near
-`[-6,2]`. A miss returns `site: null`. A roof can hide the ground beneath it;
+`[-6,2]`. The nearest visible `part` is one of `floor`, `wall`, `roof`, `door`,
+`interior` or `basin`. A miss returns null for both site and part.
+Use the same `cutaway` as the capture. A roof can hide the ground beneath it;
 selection tests the actual triangles, not the footprint at the ground point.
 Roads and paths are not selectable. To replay a move, send the same `site`
 ID with a new centre and all the other original site fields. A clockwise quarter
@@ -162,7 +195,10 @@ the original record. The viewer never writes back to the input file.
   WGSL validation without opening a device. On a graphics host, run
   `cargo test --locked -- --include-ignored` to also decode real PNGs,
   orbit around the bakery detour and check that moving the fountain
-  changes that patch of dirt back to grass. Do not compare compressed
+  changes that patch of dirt back to grass. The workshop test checks that
+  a camera cutaway leaves the shadow unchanged, lowering the physical ridge
+  changes the shadow, and closing the door shades a lit floorboard.
+  Do not compare compressed
   image bytes across drivers. The README image is illustrative.
 - Compare the SVG to [the reviewed plan](../scenes/terrace.svg). To inspect a
   proposed change, run the command below and open the result before updating
