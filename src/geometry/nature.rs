@@ -83,19 +83,16 @@ impl Model {
         };
         let base = c + Vec3::Y * lift;
         let trunk = 0.64 * h + lift;
-        let start = self.pieces.len();
+        let mut upright = self.pieces.len()..self.pieces.len();
         self.section(Part::Trunk, |m| {
             m.block(
                 c + Vec3::Y * (0.5 * trunk),
                 Vec3::new(site.trunk_width(), trunk, site.trunk_width()),
                 TIMBER,
             );
-        });
-        let upright = start..self.pieces.len();
-        let head = self.pieces.len();
-        if !fir {
+            upright.end = m.pieces.len();
             // Limbs pick as timber but belong to the overhead volume.
-            self.section(Part::Trunk, |m| {
+            if !fir {
                 for axis in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
                     let limb = (axis * width + Vec3::Y * h) * 0.12;
                     let side = axis.cross(Vec3::Y) * radius;
@@ -107,8 +104,8 @@ impl Model {
                         TIMBER,
                     );
                 }
-            });
-        }
+            }
+        });
         self.section(Part::Foliage, |m| {
             if fir {
                 let greens = [
@@ -148,8 +145,8 @@ impl Model {
             }
         });
         site.high_crown.then_some(TreeRanges {
+            crown: upright.end..self.pieces.len(),
             trunk: upright,
-            crown: head..self.pieces.len(),
         })
     }
 
