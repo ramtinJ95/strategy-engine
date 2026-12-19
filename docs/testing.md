@@ -244,6 +244,25 @@ fresh process on the same build restores the trial. A rejected command or
 query leaves it intact. Committing a layout edit clears it; `step` then
 requires a new `travel`. Map exports contain no runtime state.
 
+### Watch the trial
+
+`--viewer scenes/walk.jsonl` opens paused at tick 180. **P** toggles
+playback, **N** pauses and advances one tick. Losing focus, dragging a site
+or falling more than 15 ticks behind pauses playback instead of jumping.
+**Reset layout** restores the trace and its original tick.
+
+Append a capture after any step to see the same pose without opening a
+window. For example, at tick 180:
+
+```jsonl
+{"op":"capture","camera":{"target":[-8.75,2],"span":11,"size":[650,480],"yaw":-117,"tilt":36}}
+```
+
+The blue figure is a visual marker, not a rig or an extra obstacle.
+It faces the current segment and swings its limbs with distance. Its
+boots extend below the clearance box to meet the ground. It casts shadows
+but does not intercept site picking, rain or other probes.
+
 ## Replay a layout in the viewer
 
 With the default build and a desktop display, replay a command file to
@@ -283,6 +302,8 @@ the original record. The viewer never writes back to the input file.
   resizing, cutaways and reset.
 - Viewer tests feed pointer and keyboard events to egui at simulated 2× scale.
   They cover rotation, preview, rejection, cancellation and navigation.
+  Playback tests click the trial controls, feed irregular frame times and
+  check focus loss, pause, single stepping and arrival against the trace.
   Camera tests compare damping at 30, 60 and 120 Hz. Check motion comfort,
   actual input latency and native device gestures on hardware.
 - The default suite also checks the camera projection, rejected requests and

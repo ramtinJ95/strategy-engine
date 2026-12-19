@@ -27,6 +27,10 @@ impl Default for Probe {
 }
 
 impl Probe {
+    pub fn dimensions(&self) -> (f64, f64) {
+        (self.width, self.height)
+    }
+
     pub fn controls(&mut self, ui: &mut Ui) {
         ui.add_space(6.);
         ui.separator();
@@ -53,7 +57,7 @@ impl Probe {
     pub fn refresh(&mut self, editor: &Editor) {
         let Some((id, _)) = editor
             .selection()
-            .filter(|(_, s)| self.enabled && s.door.is_some())
+            .filter(|(_, s)| self.enabled && s.door.is_some() && editor.session.motion().is_none())
         else {
             self.cached = None;
             return;

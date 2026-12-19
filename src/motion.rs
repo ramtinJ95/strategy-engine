@@ -106,6 +106,11 @@ impl Motion {
         matches!(self.status, MotionStatus::Moving)
     }
 
+    pub(crate) fn heading(&self) -> DVec3 {
+        let end = self.next.min(self.points.len() - 1);
+        (self.points[end] - self.points[end - 1]).normalize()
+    }
+
     pub(crate) fn advance(&mut self, world: &World, ticks: u32) {
         for _ in 0..ticks {
             if !self.moving() {
