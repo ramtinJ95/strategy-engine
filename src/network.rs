@@ -211,6 +211,9 @@ impl Network {
         let mut parent = vec![None; self.nodes.len()];
         let mut queue = BinaryHeap::new();
         for i in origins.iter().flat_map(neighbours) {
+            if cost[i].is_finite() {
+                continue;
+            }
             cost[i] = self.nodes[i].distance(start);
             queue.push(Reverse((cost[i].to_bits(), i)));
         }

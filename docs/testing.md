@@ -1233,7 +1233,8 @@ target/debug/strategy-engine < scenes/terrace.jsonl | jq -r 'select(.result == "
 The viewer reuses uploaded geometry while navigating. Layout changes and
 fresh snapshots rebuild routes; picking skips routing. A spatial index
 filters footprint checks. Blocked entrances search successively larger
-discs until the shortest detour fits or all corners are included. When
+discs until the shortest detour fits. Large or exhaustive searches switch
+to one reverse search shared across entrances for that set of roads. When
 growing roads, a new branch only invalidates a cached connection if the
 branch could be closer. Disconnected or dense maps can still force an
 exhaustive search. Measure the town fixture with a blocked entrance,
