@@ -36,6 +36,8 @@ pub enum Phase {
     Ready,
     Travelling,
     Working,
+    AwaitingReturn,
+    Returning,
     Finished,
 }
 
@@ -44,7 +46,7 @@ pub struct Assignment {
     /// Index in the lane's order pattern.
     pub order: usize,
     pub phase: Phase,
-    pub units_done: u16,
+    pub units_done: u32,
     /// Time left on the current preparation or production unit.
     pub ticks_left: u32,
 }
@@ -59,24 +61,35 @@ impl Assignment {
         }
     }
 
-    fn update(&mut self, order: &Order, tick: u64, arrived: Option<u64>, on_road: bool) {
+    fn update(&mut self, lane: &Lane, tick: u64, arrived: Option<u64>, on_road: bool) {
+        let order = &lane.flow.orders[self.order];
+        let units = u32::from(order.units);
+        self.units_done = u32::from(lane.trip - 1) * units;
         // Absolute ticks: finishing preparation permits departure this tick.
         // On arrival, the first whole unit still costs its full duration.
         self.ticks_left = 0;
-        self.phase = if let Some(start) = arrived {
+        self.phase = if lane.returning {
+            self.units_done += units;
+            Phase::Returning
+        } else if let Some(start) = arrived {
             let elapsed = tick - start;
             let duration = u64::from(order.unit_ticks);
-            self.units_done = (elapsed / duration).min(u64::from(order.units)) as u16;
-            if self.units_done == order.units {
-                Phase::Finished
+            let done = (elapsed / duration).min(u64::from(units)) as u32;
+            self.units_done += done;
+            if done == units {
+                if lane.needs_turn() {
+                    Phase::AwaitingReturn
+                } else {
+                    Phase::Finished
+                }
             } else {
                 self.ticks_left = order.unit_ticks - (elapsed % duration) as u32;
                 Phase::Working
             }
         } else if on_road {
             Phase::Travelling
-        } else if tick < u64::from(order.prepare_ticks) {
-            self.ticks_left = order.prepare_ticks - tick as u32;
+        } else if tick - lane.started_at < u64::from(order.prepare_ticks) {
+            self.ticks_left = order.prepare_ticks - (tick - lane.started_at) as u32;
             Phase::Preparing
         } else {
             Phase::Ready
@@ -104,8 +117,7 @@ impl Work {
             let mut work = Self::default();
             for a in agents {
                 let Some(task) = &mut a.task else { continue };
-                let order = &lanes[a.lane].flow.orders[task.order];
-                task.update(order, tick, a.arrived_at, a.position.is_some());
+                task.update(&lanes[a.lane], tick, a.arrived_at, a.position.is_some());
                 work.assigned += 1;
                 work.preparing += usize::from(task.phase == Phase::Preparing);
                 work.working += usize::from(task.phase == Phase::Working);
@@ -140,6 +152,10 @@ impl Work {
 pub struct Resident<'a> {
     pub tick: u64,
     pub id: usize,
+    pub trip: u16,
+    pub trips: u16,
+    pub returning: bool,
+    pub carrying: bool,
     pub from: &'a str,
     pub to: &'a str,
     pub agent: &'a Agent,
@@ -183,6 +199,7 @@ mod tests {
                 to: "mill".into(),
                 count,
                 interval_ticks: 1,
+                trips: 1,
                 cargo: None,
                 orders: orders(),
             }],

@@ -98,6 +98,10 @@ the stairs to the mill. At tick 1,800 everyone is inside but eight are
 still working. The last job finishes at 2,337.
 [Inspect a resident or benchmark 8,192 assignments](docs/testing.md#follow-individual-work-orders).
 
+In `--viewer scenes/shuttle.jsonl`, four carriers make three deliveries
+each. Press **P** and watch the red packs go up the stairs and the same
+people come back empty. [Trace the return trips](docs/testing.md#make-the-return-trip).
+
 ### Compare an edit without waiting for a walk
 
 Select **bakery**, choose **To mill**, then press **T** to pin the trip.

@@ -613,8 +613,8 @@ units and ticks left on the current preparation or unit.
   only then does the first production interval begin.
 - Arrivals include both working and finished residents. An obstruction
   doesn't stop other residents from finishing. Units count completed
-  intervals, **not** persistent inventory. These are one-shot orders,
-  not autonomous job selection, resource recipes or a save system.
+  intervals, **not** persistent inventory. The engine executes assigned
+  jobs, not an economy, resource recipes or a save system.
 
 For large runs, `step_census` advances the same clock as `step` without
 serializing thousands of agents. The release benchmark below times 480
@@ -629,6 +629,42 @@ for n in 1 4; do
 done
 ```
 
+### Make the return trip
+
+Add `"trips":3` to an ordinary flow to repeat its assignment three times
+(default 1, range 1–256). At the end of each outbound leg the group waits
+until its final arrival and all destination work is done. It then walks
+back empty at normal body width. Only when everyone is home does fresh
+preparation start. The final trip ends at the destination. This policy
+prevents a single-file group meeting itself head-on; separate flows can
+still block one another. It is not autonomous job selection.
+
+In [the shuttle](../scenes/shuttle.jsonl), watch resident 0 on the stairs:
+
+```sh
+{
+  cat scenes/shuttle.jsonl
+  for ticks in 640 1380 920 3600 300; do
+    echo "{\"op\":\"step_census\",\"ticks\":$ticks}"
+    echo '{"op":"resident","id":0}'
+  done
+} | target/release/strategy-engine | jq -c 'select(.result=="resident") |
+  [.tick,.trip,.from,.to,.carrying,.agent.task.units_done]'
+
+target/release/strategy-engine --drive scenes/shuttle.jsonl < tests/traces/shuttle.jsonl |
+  jq -c 'select(.png_base64) | [.traffic.tick,.traffic.lanes[0].manifest,.traffic.work]'
+```
+
+Four loaded walkers climb at tick 640. At 2,020 the same four are on
+their way down without packs. At 2,940 they are carrying four more.
+The last work finishes at 6,737: 12 deliveries, 36 completed units, four
+residents. The original `from` and `to` on a lane name the outbound route.
+Its `forecast` and the resident query follow the **current** direction.
+`trip` counts outbound runs from 1. `returning` in the census counts
+people assigned to a return leg, including those waiting at either end.
+Arrival count, release and wait times describe the current leg. The
+manifest and work units accumulate; only the last run credits finished jobs.
+
 ### Haul crates through a tight entrance
 
 Add `"cargo":"crate"` to a flow to give each walker one strapped chest.
@@ -638,7 +674,8 @@ The collision proxy is conservative; these are not articulated cargo bodies.
 Each `lanes[i].manifest` counts `at_source`, `carried` and `delivered`.
 An item stays at source while its assigned agent is queued, moves with that
 agent (including while blocked) and is credited only on arrival. The three
-counts always sum to the flow size. This is a trial, not persistent stock.
+counts always sum to `count × trips`. Census cargo totals cover all flows.
+This is a trial, not persistent stock.
 Starting another trial or committing a layout change discards it.
 
 ```sh

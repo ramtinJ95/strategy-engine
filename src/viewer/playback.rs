@@ -205,6 +205,7 @@ impl Playback {
                                     to: to.clone(),
                                     count,
                                     interval_ticks: 24,
+                                    trips: 1,
                                     cargo,
                                     orders: Vec::new(),
                                 });
@@ -246,16 +247,24 @@ impl Playback {
                         c.districts, c.workers_last_tick, c.worker_limit
                     ));
                 }
-                if let Some((flow, load)) = t.shipments().next() {
-                    let mut total = load.clone();
-                    let mut count = 1;
-                    for (_, other) in t.shipments().skip(1) {
-                        count += 1;
-                        total.at_source += other.at_source;
-                        total.carried += other.carried;
-                        total.delivered += other.delivered;
-                    }
-                    let title = if count == 1 {
+                if let Some(first) = t.single_trip_progress() {
+                    let direction = if first.returning {
+                        "Return empty"
+                    } else {
+                        "Outbound"
+                    };
+                    ui.colored_label(
+                        GOLD,
+                        format!("Trip {} / {} · {direction}", first.trip, first.trips),
+                    );
+                } else if c.returning > 0 {
+                    ui.label(format!("{} on return duty", c.returning));
+                }
+                if let Some(total) = c.cargo {
+                    let count = t.shipments().count();
+                    let title = if count == 1
+                        && let Some((flow, _)) = t.shipments().next()
+                    {
                         format!("Crates · {} to {}", flow.from, flow.to)
                     } else {
                         format!("Crates · {count} routes")

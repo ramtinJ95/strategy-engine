@@ -32,13 +32,13 @@ pub enum Cargo {
     Crate,
 }
 
-/// One item per assigned carrier. Queued items stay at the origin and
+/// One item per assigned carrier per trip. Queued items stay at the origin and
 /// stalled carriers keep their load. Only arrival credits a delivery.
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct Manifest {
-    pub at_source: u16,
-    pub carried: u16,
-    pub delivered: u16,
+    pub at_source: u32,
+    pub carried: u32,
+    pub delivered: u32,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
@@ -48,6 +48,10 @@ pub struct Flow {
     pub to: String,
     pub count: u16,
     pub interval_ticks: u32,
+    /// Number of outbound trips per person. Return empty between trips.
+    #[serde(default = "one_trip")]
+    #[schemars(range(min = 1, max = 256))]
+    pub trips: u16,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cargo: Option<Cargo>,
     /// Repeat this pattern in departure order; omit for travel only.
@@ -55,44 +59,136 @@ pub struct Flow {
     pub orders: Vec<Order>,
 }
 
+fn one_trip() -> u16 {
+    1
+}
+
 #[derive(Clone, Debug, Serialize)]
 struct Lane {
     #[serde(flatten)]
     flow: Flow,
-    forecast: Motion,
+    #[serde(flatten)]
+    leg: Leg,
+    #[serde(skip)]
+    reverse: Option<Leg>,
     #[serde(skip_serializing_if = "Option::is_none")]
     manifest: Option<Manifest>,
+    trip: u16,
+    returning: bool,
+    started_at: u64,
+    arrived: u16,
     #[serde(skip)]
-    offsets: Vec<f64>,
+    ready_at: u64,
 }
 
 impl Lane {
     fn new(map: &crate::Snapshot<'_>, flow: Flow) -> Result<Self, String> {
-        let route = Route::Between {
-            from: flow.from.clone(),
-            to: flow.to.clone(),
-        };
-        // A rigid pack needs a wider turning envelope even at an open door.
-        let width = match flow.cargo {
-            Some(Cargo::Crate) => 0.8,
-            None => WIDTH,
-        };
-        let forecast = Motion::forecast_on(map.world, route, SPEED, width, HEIGHT, Some(map))?;
+        let width = if flow.cargo.is_some() { 0.8 } else { WIDTH };
+        let leg = Leg::between(map, &flow.from, &flow.to, width)?;
+        let reverse = (flow.trips > 1)
+            .then(|| Leg::between(map, &flow.to, &flow.from, WIDTH))
+            .transpose()?;
         let manifest = flow.cargo.map(|_| Manifest {
-            at_source: flow.count,
+            at_source: u32::from(flow.count) * u32::from(flow.trips),
             carried: 0,
             delivered: 0,
         });
+        Ok(Self {
+            flow,
+            leg,
+            reverse,
+            manifest,
+            trip: 1,
+            returning: false,
+            started_at: 0,
+            arrived: 0,
+            ready_at: 0,
+        })
+    }
+
+    fn agent(&self, lane: usize, i: usize) -> Agent {
+        let task =
+            (!self.flow.orders.is_empty()).then(|| Assignment::new(i % self.flow.orders.len()));
+        let preparation = if self.returning {
+            0
+        } else {
+            task.as_ref()
+                .map_or(0, |t| u64::from(self.flow.orders[t.order].prepare_ticks))
+        };
+        Agent {
+            lane,
+            release: self.started_at
+                + preparation.max(i as u64 * u64::from(self.flow.interval_ticks)),
+            task,
+            state: State::Queued,
+            position: None,
+            wait_ticks: 0,
+            arrived_at: None,
+            elapsed: 0,
+            next: 1,
+        }
+    }
+
+    fn needs_turn(&self) -> bool {
+        self.trip < self.flow.trips
+    }
+
+    // One single-file road cannot safely reverse while the tail is still
+    // outbound. Only this flow waits for its last worker, not the town.
+    fn turn(&mut self, agents: &mut [Agent], tick: u64) {
+        let other = self
+            .reverse
+            .as_mut()
+            .expect("repeated flow has a return route");
+        std::mem::swap(&mut self.leg, other);
+        if self.returning {
+            self.trip += 1;
+        }
+        self.returning = !self.returning;
+        self.started_at = tick;
+        self.arrived = 0;
+        self.ready_at = 0;
+        for (i, a) in agents.iter_mut().enumerate() {
+            *a = self.agent(a.lane, i);
+        }
+    }
+
+    fn arrive(&mut self, a: &Agent, tick: u64) {
+        self.arrived += 1;
+        if !self.returning
+            && let Some(task) = &a.task
+        {
+            let order = &self.flow.orders[task.order];
+            let finish = tick + u64::from(order.unit_ticks) * u64::from(order.units);
+            self.ready_at = self.ready_at.max(finish);
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct Leg {
+    forecast: Motion,
+    #[serde(skip)]
+    offsets: Vec<f64>,
+}
+
+impl Leg {
+    fn between(
+        map: &crate::Snapshot<'_>,
+        from: &str,
+        to: &str,
+        width: f64,
+    ) -> Result<Self, String> {
+        let route = Route::Between {
+            from: from.into(),
+            to: to.into(),
+        };
+        let forecast = Motion::forecast_on(map.world, route, SPEED, width, HEIGHT, Some(map))?;
         let mut offsets = vec![0.];
         for pair in forecast.points.windows(2) {
             offsets.push(offsets.last().unwrap() + pair[0].distance(pair[1]));
         }
-        Ok(Self {
-            manifest,
-            flow,
-            forecast,
-            offsets,
-        })
+        Ok(Self { forecast, offsets })
     }
 
     fn sample(&self, elapsed: u64) -> (DVec3, usize, State) {
@@ -183,6 +279,9 @@ pub enum TrafficStatus {
 #[derive(Clone, Debug, Serialize)]
 pub struct Census {
     pub tick: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cargo: Option<Manifest>,
+    pub returning: usize,
     pub status: TrafficStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work: Option<Work>,
@@ -231,6 +330,9 @@ impl Traffic {
         }
         let has_orders = flows.iter().any(|f| !f.orders.is_empty());
         for flow in &flows {
+            if !(1..=256).contains(&flow.trips) {
+                return Err("trips must be 1..256".into());
+            }
             if flow.orders.len() > usize::from(flow.count) {
                 return Err("more orders in pattern than people in flow".into());
             }
@@ -241,26 +343,10 @@ impl Traffic {
         let map = world.snapshot();
         let mut lanes = Vec::with_capacity(flows.len());
         let mut agents = Vec::with_capacity(flows.iter().map(|f| usize::from(f.count)).sum());
-        for (lane, flow) in flows.into_iter().enumerate() {
-            for i in 0..flow.count {
-                let task = (!flow.orders.is_empty())
-                    .then(|| Assignment::new(usize::from(i) % flow.orders.len()));
-                let preparation = task
-                    .as_ref()
-                    .map_or(0, |t| u64::from(flow.orders[t.order].prepare_ticks));
-                agents.push(Agent {
-                    lane,
-                    release: preparation.max(u64::from(i) * u64::from(flow.interval_ticks)),
-                    task,
-                    state: State::Queued,
-                    position: None,
-                    wait_ticks: 0,
-                    arrived_at: None,
-                    elapsed: 0,
-                    next: 1,
-                });
-            }
-            lanes.push(Lane::new(&map, flow)?);
+        for (id, flow) in flows.into_iter().enumerate() {
+            let lane = Lane::new(&map, flow)?;
+            agents.extend((0..usize::from(lane.flow.count)).map(|i| lane.agent(id, i)));
+            lanes.push(lane);
         }
         let districts = District::partition(&lanes);
         let mut traffic = Self {
@@ -284,20 +370,37 @@ impl Traffic {
             .agents
             .get(id)
             .ok_or_else(|| format!("unknown resident {id}"))?;
-        let flow = &self.lanes[agent.lane].flow;
+        let lane = &self.lanes[agent.lane];
+        let flow = &lane.flow;
+        let [from, to] = lane.leg.forecast.between.as_ref().expect("building route");
         Ok(Resident {
             tick: self.tick,
             id,
-            from: &flow.from,
-            to: &flow.to,
+            from,
+            to,
+            trip: lane.trip,
+            trips: flow.trips,
+            returning: lane.returning,
+            carrying: flow.cargo.is_some() && !lane.returning && agent.position.is_some(),
             agent,
             order: agent.task.as_ref().map(|t| &flow.orders[t.order]),
         })
     }
 
+    #[cfg(feature = "viewer")]
+    pub(crate) fn single_trip_progress(&self) -> Option<Resident<'_>> {
+        if self.lanes.len() == 1 && self.lanes[0].flow.trips > 1 {
+            Some(self.resident(0).expect("nonempty lane"))
+        } else {
+            None
+        }
+    }
+
     pub fn census(&self) -> Census {
         let mut result = Census {
             tick: self.tick,
+            cargo: None,
+            returning: 0,
             status: self.status,
             work: self.work,
             total: self.agents.len(),
@@ -311,6 +414,17 @@ impl Traffic {
             workers_last_tick: self.workers_last_tick,
             task_workers_last_tick: self.task_workers_last_tick,
         };
+        for lane in &self.lanes {
+            if lane.returning {
+                result.returning += usize::from(lane.flow.count);
+            }
+            if let Some(load) = &lane.manifest {
+                let total = result.cargo.get_or_insert_default();
+                total.at_source += load.at_source;
+                total.carried += load.carried;
+                total.delivered += load.delivered;
+            }
+        }
         for a in &self.agents {
             result.queued += usize::from(a.state == State::Queued);
             result.waiting += usize::from(a.state == State::Waiting);
@@ -356,6 +470,15 @@ impl Traffic {
     }
 
     fn update(&mut self, parallel: bool) {
+        let mut offset = 0;
+        for lane in &mut self.lanes {
+            let n = usize::from(lane.flow.count);
+            if lane.needs_turn() && lane.arrived == lane.flow.count && self.tick > lane.ready_at {
+                lane.turn(&mut self.agents[offset..offset + n], self.tick);
+                self.arrived -= n;
+            }
+            offset += n;
+        }
         let (arrived, progress, mask) = if self.arrived == self.agents.len() {
             (0, false, 0)
         } else {
@@ -374,6 +497,13 @@ impl Traffic {
         self.task_workers_last_tick = work_mask.count_ones();
         self.workers_last_tick = (mask | work_mask).count_ones();
         self.arrived += arrived;
+        let turning = self
+            .lanes
+            .iter()
+            .any(|l| l.needs_turn() && l.arrived == l.flow.count);
+        if turning {
+            return;
+        }
         if self.arrived == self.agents.len() && self.work.is_none_or(|w| w.finished == w.assigned) {
             self.status = TrafficStatus::Complete;
         } else if !progress && self.work.is_none_or(|w| w.preparing == 0 && w.working == 0) {
@@ -384,7 +514,7 @@ impl Traffic {
     pub fn first_blocker(&self) -> Option<&crate::Hit> {
         self.agents
             .iter()
-            .find_map(|agent| match &self.lanes[agent.lane].forecast.status {
+            .find_map(|agent| match &self.lanes[agent.lane].leg.forecast.status {
                 MotionStatus::Blocked { hit } if agent.state == State::Blocked => Some(hit),
                 _ => None,
             })
@@ -397,7 +527,7 @@ impl Traffic {
                 continue;
             };
             let lane = &self.lanes[a.lane];
-            let trip = &lane.forecast;
+            let trip = &lane.leg.forecast;
             let pose = Walker::pose(
                 p,
                 DVec3::new(WIDTH, HEIGHT, WIDTH),
@@ -405,7 +535,7 @@ impl Traffic {
                 trip.goal(a.elapsed),
                 a.state == State::Walking,
             );
-            output.push(pose, lane.flow.cargo.is_some());
+            output.push(pose, !lane.returning && lane.flow.cargo.is_some());
         }
     }
 }
@@ -439,8 +569,8 @@ fn move_agents(
         }
         let elapsed = a.elapsed + u64::from(a.position.is_some());
         let lane = &mut lanes[a.lane - first_lane];
-        let width = lane.forecast.size.x;
-        let (point, next, state) = lane.sample(elapsed);
+        let width = lane.leg.forecast.size.x;
+        let (point, next, state) = lane.leg.sample(elapsed);
         let turn = ahead.is_some_and(|(lane, lo, hi)| {
             lane == a.lane && point.cmpgt(lo).all() && point.cmplt(hi).all()
         });
@@ -454,7 +584,9 @@ fn move_agents(
             }
         } else {
             progress = true;
-            if let Some(load) = &mut lane.manifest {
+            if !lane.returning
+                && let Some(load) = &mut lane.manifest
+            {
                 if a.position.is_none() {
                     load.at_source -= 1;
                     load.carried += 1;
@@ -469,6 +601,7 @@ fn move_agents(
             a.state = state;
             if state == State::Arrived {
                 arrived += 1;
+                lane.arrive(a, tick);
                 a.arrived_at = Some(tick);
                 a.position = None;
             } else {
@@ -477,7 +610,7 @@ fn move_agents(
         }
         a.wait_ticks = tick - a.release - a.elapsed;
         grid.set(i, a.position, width);
-        ahead = lane.turn_space(a).map(|(lo, hi)| (a.lane, lo, hi));
+        ahead = lane.leg.turn_space(a).map(|(lo, hi)| (a.lane, lo, hi));
     }
 
     (arrived, progress)
