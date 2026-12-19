@@ -17,6 +17,116 @@ fn load(plan: Value) -> Session {
     session
 }
 
+fn between(from: &str, to: &str) -> Value {
+    json!({"op":"travel","route":{"between":{"from":from,"to":to}},"speed":2,"width":0.6,"height":1.8})
+}
+
+fn finish(s: &mut Session) -> Value {
+    serde_json::to_value(s.execute(Command::Step { ticks: 1200 }).unwrap()).unwrap()
+}
+
+#[test]
+fn courtyard_walk_uses_every_sample_and_tracks_a_moved_fountain() {
+    let mut s = load(courtyard());
+    let walk = between("bakery", "mill");
+    edit(&mut s, walk.clone()).unwrap();
+    let before = finish(&mut s);
+    assert_eq!(before["status"], "arrived");
+    let snapshot = s.world.snapshot();
+    let road = &snapshot.generated_roads[0];
+    let actual = &s.motion().unwrap().points;
+    let offset = snapshot.paths["bakery"].as_ref().unwrap().len();
+    for (p, q) in road.iter().rev().zip(&actual[offset..offset + road.len()]) {
+        assert_eq!([p.x, p.y], [q.x, q.z]);
+    }
+    assert_eq!(before["tick"], 649);
+    edit(&mut s, between("mill", "bakery")).unwrap();
+    let reverse = finish(&mut s);
+    assert_eq!(reverse["status"], "arrived");
+    assert!(
+        reverse["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .eq(before["points"].as_array().unwrap())
+    );
+    edit(
+        &mut s,
+        json!({"op":"site","id":"fountain","center":[0,-6],"size":[4,4]}),
+    )
+    .unwrap();
+    assert!(s.motion().is_none());
+    edit(&mut s, walk).unwrap();
+    let direct = finish(&mut s);
+    assert_eq!(direct["status"], "arrived");
+    assert_eq!(direct["distance"], 19.);
+    assert_eq!(direct["tick"], 570);
+}
+
+#[test]
+fn a_closed_leaf_stops_departure_or_arrival_but_does_not_change_the_route() {
+    for id in ["bakery", "mill"] {
+        let mut plan = courtyard();
+        plan["sites"][id]["door_angle"] = json!(0);
+        let mut s = load(plan);
+        edit(&mut s, between("bakery", "mill")).unwrap();
+        let reply = finish(&mut s);
+        assert_eq!(reply["status"], "blocked");
+        assert_eq!(reply["hit"]["site"], id);
+        assert_eq!(reply["hit"]["part"], "door");
+        assert_eq!(reply["distance"].as_f64().unwrap() < 0.5, id == "bakery");
+    }
+}
+
+#[test]
+fn junctions_split_at_projections_crossings_and_collinear_overlaps() {
+    // The projected approaches are (-6,0) and (0,6). The main route
+    // crosses at (0,0); an alternate, longer road goes around the outside.
+    let mut s = load(json!({"sites":{
+        "a":{"center":[-6,-6],"size":[4,4],"door":"south","door_angle":90},
+        "b":{"center":[6,6],"size":[4,4],"door":"west","door_angle":90}
+    },"roads":{
+        "west":[[-10,0],[-2,0]], "overlap":[[3,0],[-4,0]],
+        "south":[[0,-2],[0,10]], "long":[[-9,0],[-9,9],[0,9]]
+    }}));
+    edit(&mut s, between("a", "b")).unwrap();
+    let short = finish(&mut s);
+    assert_eq!(short["status"], "arrived");
+    assert_eq!(short["distance"], 21.);
+    assert!(
+        s.motion()
+            .unwrap()
+            .points
+            .iter()
+            .any(|p| p.x == 0. && p.z == 0.)
+    );
+    edit(&mut s, json!({"op":"remove","id":"overlap"})).unwrap();
+    edit(&mut s, between("a", "b")).unwrap();
+    let long = finish(&mut s);
+    assert_eq!(long["status"], "arrived");
+    assert_eq!(long["distance"], 33.);
+}
+
+#[test]
+fn disconnected_networks_and_bad_endpoints_leave_the_previous_trial_intact() {
+    let mut s = load(json!({"sites":{
+        "a":{"center":[-6,5],"size":[4,4],"door":"north"},
+        "b":{"center":[6,5],"size":[4,4],"door":"north"},
+        "c":{"center":[0,-5],"size":[4,4],"door":"south","disconnected":true}
+    },"roads":{"a1":[[-9,0],[0,0]],"b1":[[0.01,0],[9,0]]}}));
+    edit(
+        &mut s,
+        json!({"op":"travel","route":{"path":"a"},"speed":2,"width":0.6,"height":1.8}),
+    )
+    .unwrap();
+    let before = serde_json::to_value(s.motion()).unwrap();
+    for id in ["b", "c", "a", "missing"] {
+        assert!(edit(&mut s, between("a", id)).is_err());
+        assert_eq!(serde_json::to_value(s.motion()).unwrap(), before);
+    }
+}
+
 #[test]
 fn generated_roads_detour_clear_and_return_without_changing_the_plan() {
     let mut session = load(courtyard());
@@ -118,6 +228,10 @@ fn pinned_roads_seed_the_network_and_rejected_edits_are_atomic() {
     let mut plan = courtyard();
     plan["roads"] = json!({"main":[[-20,-9],[20,-9]]});
     let mut session = load(plan.clone());
+    edit(&mut session, between("bakery", "mill")).unwrap();
+    let trip = finish(&mut session);
+    assert_eq!(trip["status"], "arrived");
+    assert_eq!(trip["distance"], 37.);
     let before = serde_json::to_value(session.world.snapshot()).unwrap();
     assert_eq!(before["roads"], json!({"main":[[-20.,-9.],[20.,-9.]]}));
     assert!(
