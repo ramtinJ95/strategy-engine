@@ -1,6 +1,7 @@
 //! The same command surface is available in-process and over JSON Lines.
 mod geometry;
 mod motion;
+mod network;
 mod preview;
 mod render;
 mod routes;

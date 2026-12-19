@@ -63,28 +63,39 @@ impl Playback {
         }
         ui.add_space(6.);
         ui.separator();
-        if let Some((id, _)) = building {
-            let id = id.to_owned();
-            let route = ui
-                .horizontal(|ui| {
-                    ui.label("Walk");
-                    if ui
-                        .button("Door")
-                        .on_hover_text("Straight entry · 2 m/s")
-                        .clicked()
-                    {
-                        Some(Route::Doorway(id))
-                    } else if ui
-                        .button("From road")
-                        .on_hover_text("Follow this building's path · 2 m/s")
-                        .clicked()
-                    {
-                        Some(Route::Path(id))
-                    } else {
-                        None
+        if let Some((id, origin)) = building {
+            let mut route = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Walk");
+                if ui
+                    .button("Door")
+                    .on_hover_text("Straight entry · 2 m/s")
+                    .clicked()
+                {
+                    route = Some(Route::Doorway(id.into()));
+                }
+                if ui
+                    .button("From road")
+                    .on_hover_text("Follow this building's path · 2 m/s")
+                    .clicked()
+                {
+                    route = Some(Route::Path(id.into()));
+                }
+                if !origin.disconnected {
+                    for (to, site) in &editor.session.world.sites {
+                        if to != id
+                            && site.door.is_some()
+                            && !site.disconnected
+                            && ui.button(format!("To {to}")).clicked()
+                        {
+                            route = Some(Route::Between {
+                                from: id.into(),
+                                to: to.clone(),
+                            });
+                        }
                     }
-                })
-                .inner;
+                }
+            });
             if let Some(route) = route.filter(|_| enabled) {
                 let (width, height) = probe.dimensions();
                 editor.error = editor

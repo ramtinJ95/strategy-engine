@@ -193,7 +193,7 @@ pub(super) fn generate(world: &World) -> Vec<Vec<DVec2>> {
     generated
 }
 
-// Sample the same quadratic for the mesh, preview and future traversal.
+// Sample the same quadratic for the mesh, preview and traversal.
 // Retain the safe angular route if rounding would violate a setback.
 fn round_bends(world: &World, points: Vec<DVec2>) -> Vec<DVec2> {
     if points.len() <= 2 {

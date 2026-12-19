@@ -7,12 +7,14 @@ use serde::{Deserialize, Serialize};
 pub const TICK_HZ: u32 = 60;
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Route {
     /// Straight entry using the same endpoints as the doorway probe.
     Doorway(String),
     /// From the road along the inspected path, ending just inside the door.
     Path(String),
+    /// Walk from inside one door to the other via the road network.
+    Between { from: String, to: String },
     /// Explicit ground waypoints [x,z], in metres.
     Points(Vec<[f64; 2]>),
 }
@@ -62,14 +64,21 @@ impl Motion {
             Route::Path(id) => {
                 let (_, inside) = world.entry_line(&id, y)?;
                 let snapshot = world.snapshot();
-                let path = snapshot.paths[id.as_str()]
-                    .as_ref()
-                    .ok_or_else(|| format!("no connected path for {id}"))?;
+                let path = snapshot.path(&id)?;
                 path.iter()
                     .rev()
                     .copied()
                     .map(lift)
                     .chain([inside])
+                    .collect()
+            }
+            Route::Between { from, to } => {
+                let (_, origin) = world.entry_line(&from, y)?;
+                let (_, destination) = world.entry_line(&to, y)?;
+                let route = world.snapshot().between(&from, &to)?;
+                std::iter::once(origin)
+                    .chain(route.into_iter().map(lift))
+                    .chain([destination])
                     .collect()
             }
             Route::Points(points) => {
