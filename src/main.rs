@@ -1,7 +1,7 @@
 use serde::Serialize;
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
-use strategy_engine::{Command, World};
+use strategy_engine::{Command, Session};
 
 #[derive(Serialize)]
 struct ErrorReply<'a> {
@@ -21,14 +21,14 @@ fn main() -> io::Result<ExitCode> {
         return Ok(ExitCode::from(2));
     }
 
-    let mut world = World::default();
+    let mut session = Session::default();
     let mut output = io::stdout().lock();
     let mut status = ExitCode::SUCCESS;
     for line in io::stdin().lock().lines() {
         let line = line?;
         let reply = serde_json::from_str::<Command>(&line)
             .map_err(|e| e.to_string())
-            .and_then(|cmd| world.execute(cmd).map_err(str::to_owned));
+            .and_then(|cmd| session.execute(cmd));
         match reply {
             Ok(reply) => serde_json::to_writer(&mut output, &reply)?,
             Err(error) => {

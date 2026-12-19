@@ -5,7 +5,12 @@ edition = "2024"
 publish = false
 
 [dependencies]
+base64 = "0.22"
+bytemuck = { version = "1", features = ["derive"] }
 glam = { version = "0.34", features = ["serde"] }
+png = "0.18"
+pollster = "0.4"
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+wgpu = "30"
