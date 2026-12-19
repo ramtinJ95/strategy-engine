@@ -10,6 +10,7 @@ impl crate::World {
             || self.terrace.map_or(0., |t| t.rise() as f32),
             |f| f.plan.peak,
         );
+        let surface = self.ridge.map_or(surface, |_| crate::Ridge::HEIGHT as f32);
         self.sites.values().fold(surface + 4., |top, site| {
             top.max(site.model.bounds[1].y as f32)
         })
@@ -87,14 +88,18 @@ impl Camera {
         self,
         world: &crate::World,
         pixel: Vec2,
+        cutaway: Option<&str>,
     ) -> (Vec3, f32, Option<crate::Part>) {
         let (origin, step) = self.ray(pixel, world.ceiling());
-        if let Some((depth, part)) = world.land_hit(crate::geometry::Cast {
-            start: origin.as_dvec3(),
-            delta: step.as_dvec3(),
-            half: glam::DVec3::ZERO,
-            limit: 1.,
-        }) {
+        if let Some((depth, part)) = world.visible_land_hit(
+            crate::geometry::Cast {
+                start: origin.as_dvec3(),
+                delta: step.as_dvec3(),
+                half: glam::DVec3::ZERO,
+                limit: 1.,
+            },
+            cutaway,
+        ) {
             return (origin + step * depth as f32, depth as f32, Some(part));
         }
         let depth = -origin.y / step.y;

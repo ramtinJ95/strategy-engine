@@ -244,7 +244,8 @@ impl Editor {
                 original,
                 last,
             } => {
-                let (point, _, _) = camera.terrain(&self.session.world, pixel);
+                let (point, _, _) =
+                    camera.terrain(&self.session.world, pixel, self.cutaway.as_deref());
                 let candidate = Vec2::new(point.x, point.z) + *offset;
                 if candidate.distance(*last) < 0.001 {
                     return;

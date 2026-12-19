@@ -583,7 +583,7 @@ fn high_focus_keeps_the_picked_door_visible() {
     };
     let grass = render(&world);
     world.place("hut".into(), hut).unwrap();
-    let (_, depth, _) = camera.terrain(&world, pixel);
+    let (_, depth, _) = camera.terrain(&world, pixel, None);
     assert!(depth < 1.);
     assert_eq!(
         Mesh::pick(&world, camera, pixel, None, depth),

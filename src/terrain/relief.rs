@@ -376,6 +376,9 @@ impl Field {
 
 impl World {
     pub(crate) fn set_relief(&mut self, plan: Relief) -> Result<(), String> {
+        if self.ridge.is_some() {
+            return Err("a plan cannot combine relief with a ridge".into());
+        }
         if self.terrace.is_some() {
             return Err("a plan cannot combine relief with a terrace".into());
         }

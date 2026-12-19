@@ -26,7 +26,7 @@ pub use render::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
-pub use terrain::{Relief, Terrace};
+pub use terrain::{Crossing, Level, Relief, Ridge, Terrace};
 use traffic::{Flow, Traffic};
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -75,6 +75,8 @@ pub enum Command {
     /// Terrain height and support at [x,z], excluding buildings.
     Surface {
         at: [f64; 2],
+        /// Required where two surfaces overlap.
+        level: Option<Level>,
     },
     /// Sweep an axis-aligned box between two centre positions [x,y,z] in metres.
     Sweep {
@@ -153,7 +155,7 @@ pub enum Command {
     Capture {
         #[serde(default)]
         camera: Camera,
-        /// Hide just this building's roof in the camera, not in the sun view.
+        /// Hide a building roof or the tunnel cap ($terrain) in the camera only.
         cutaway: Option<String>,
     },
     /// Hit-test visible site geometry at a pixel measured from the top left.
@@ -189,6 +191,7 @@ pub enum Part {
     Rock,
     Relief,
     Terrace,
+    Ridge,
     Stairs,
 }
 
@@ -280,6 +283,7 @@ impl Site {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
+    pub ridge: Option<Ridge>,
     pub terrace: Option<Terrace>,
     pub relief: Option<Relief>,
     #[serde(default)]
@@ -317,6 +321,8 @@ impl std::ops::Deref for PlacedSite {
 
 #[derive(Clone, Default, Debug, Serialize)]
 pub struct World {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ridge: Option<Ridge>,
     #[serde(skip_serializing_if = "Option::is_none")]
     relief: Option<terrain::Field>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -380,6 +386,8 @@ pub struct Snapshot<'a> {
     pub paths: BTreeMap<&'a str, Option<Vec<DVec2>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stair_link: Option<[DVec2; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crossing: Option<Crossing>,
 }
 
 impl Snapshot<'_> {
@@ -403,6 +411,8 @@ pub enum Reply<'a> {
     Surface {
         elevation: f64,
         part: Option<Part>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        level: Option<Level>,
     },
     Snapshot(Snapshot<'a>),
     Preview {
@@ -430,6 +440,8 @@ pub enum Reply<'a> {
         ground: [f32; 2],
         elevation: f32,
         terrain: Option<Part>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        level: Option<Level>,
     },
 }
 
@@ -577,6 +589,9 @@ impl World {
         if self.terrace.is_some_and(|t| t.conflicts(site)) {
             return Err("site too close to the terrace edge, stairs or landing");
         }
+        if self.ridge.is_some_and(|r| r.conflicts(site)) {
+            return Err("site too close to the ridge edge or crossing");
+        }
         if self.relief.as_ref().is_some_and(|f| f.plan.conflicts(site)) {
             return Err("rigid plots require level ground outside the relief bands");
         }
@@ -584,6 +599,9 @@ impl World {
     }
 
     fn validate_cutaway(&self, id: Option<&str>) -> Result<(), String> {
+        if id == Some("$terrain") && self.ridge.is_some() {
+            return Ok(());
+        }
         if let Some(id) = id
             && self.sites.get(id).and_then(|s| s.door).is_none()
         {
@@ -600,6 +618,7 @@ impl World {
             avoid_road: None,
             world: self,
             stair_link: self.terrace.map(Terrace::landings),
+            crossing: self.ridge.map(Ridge::links),
             generated_roads,
             paths,
         }
@@ -632,6 +651,13 @@ impl Session {
             }
             Command::Map { plan } => {
                 let mut next = Session::default();
+                if let Some(r) = plan.ridge {
+                    if plan.terrace.is_some() {
+                        return Err("a plan cannot combine a ridge with a terrace".into());
+                    }
+                    r.validate()?;
+                    next.world.ridge = Some(r);
+                }
                 if let Some(t) = plan.terrace {
                     t.validate()?;
                     next.world.terrace = Some(t);
@@ -690,6 +716,9 @@ impl Session {
                 if world.terrace.is_some_and(|t| t.blocks_road(&points)) {
                     return Err("road would cross the terrace edge or stairs".into());
                 }
+                if world.ridge.is_some_and(|r| r.blocks_road(&points)) {
+                    return Err("road would cross the ridge edge or reserved crossing".into());
+                }
                 if world
                     .relief
                     .as_ref()
@@ -719,12 +748,17 @@ impl Session {
             }
             Command::Reset {} => *world = World::default(),
             Command::Inspect {} => return Ok(Reply::Snapshot(world.snapshot())),
-            Command::Surface { at } => {
+            Command::Surface { at, level } => {
                 if !in_bounds(at.into()) {
                     return Err("surface query outside +/-10000 m".into());
                 }
-                let (elevation, part) = world.surface(at.into());
-                return Ok(Reply::Surface { elevation, part });
+                let (elevation, part) = world.surface_at(at.into(), level)?;
+                let level = world.ridge.map(|_| Level::from_part(part));
+                return Ok(Reply::Surface {
+                    elevation,
+                    part,
+                    level,
+                });
             }
             Command::Preview {} => {
                 return Ok(Reply::Preview {
@@ -849,7 +883,7 @@ impl Session {
                     return Err("pixel is outside the camera image".into());
                 }
                 let pixel = pixel.into();
-                let (ground, depth, terrain) = camera.terrain(world, pixel);
+                let (ground, depth, terrain) = camera.terrain(world, pixel, cutaway.as_deref());
                 let (site, part) =
                     render::pick(world, camera, pixel, cutaway.as_deref(), depth).unzip();
                 return Ok(Reply::Pick {
@@ -858,6 +892,7 @@ impl Session {
                     ground: [ground.x, ground.z],
                     elevation: ground.y,
                     terrain,
+                    level: world.ridge.map(|_| Level::from_part(terrain)),
                 });
             }
             Command::Capture { camera, cutaway } => {

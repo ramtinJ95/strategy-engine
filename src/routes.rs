@@ -171,13 +171,48 @@ impl crate::Terrace {
     }
 }
 
-// Use the landings as point targets, never project onto the middle of
-// the flight. Its through-link is added only in the traversal network.
+impl crate::Ridge {
+    // Reserve the rim and crossing for terrain links. Thus every ordinary
+    // road, footprint and doorway path is entirely on one unambiguous level.
+    fn blocked(self, clearance: f64) -> [Bounds; 5] {
+        let [a, b, c, d] = self.bounds().corners();
+        let expand = |b: Bounds| Bounds {
+            min: b.min - clearance,
+            max: b.max + clearance,
+        };
+        [
+            expand(Bounds::segment(a, b)),
+            expand(Bounds::segment(b, c)),
+            expand(Bounds::segment(c, d)),
+            expand(Bounds::segment(d, a)),
+            expand(self.opening()),
+        ]
+    }
+
+    pub(crate) fn conflicts(self, site: &Site) -> bool {
+        let plot = site.parcel(2.);
+        self.blocked(0.).iter().any(|b| plot.crowds(*b))
+    }
+
+    pub(crate) fn blocks_road(self, points: &[DVec2]) -> bool {
+        let bounds = self.blocked(ROAD_RADIUS);
+        points
+            .windows(2)
+            .any(|p| bounds.iter().any(|b| b.cuts(p[0], p[1])))
+    }
+}
+
+// Use the landings as point targets. Through-links are added only in
+// the traversal network, never as projection targets for a new path.
 fn portals(world: &World) -> Vec<[DVec2; 2]> {
     world
         .terrace
         .into_iter()
         .flat_map(|t| t.landings())
+        .chain(world.ridge.into_iter().flat_map(|r| {
+            let links = r.links();
+            links.ground.into_iter().chain(links.ridge)
+        }))
         .map(|p| [p, p])
         .collect()
 }
@@ -360,6 +395,7 @@ fn round_bends(world: &World, points: Vec<DVec2>) -> Vec<DVec2> {
     rounded.push(*points.last().unwrap());
     if world.sites.values().any(|s| s.blocks(&rounded))
         || world.terrace.is_some_and(|t| t.blocks_road(&rounded))
+        || world.ridge.is_some_and(|r| r.blocks_road(&rounded))
         || world
             .relief
             .as_ref()
@@ -391,6 +427,17 @@ impl Visibility {
             bounds.extend(t.blocked(clearance));
             let [_, _, right, left] = t.blocked(clearance + extra)[1].corners();
             corners.extend([left, right]);
+        }
+        if let Some(r) = world.ridge {
+            bounds.extend(r.blocked(clearance));
+            let b = r.bounds();
+            corners.extend(
+                Bounds {
+                    min: b.min - clearance - extra,
+                    max: b.max + clearance + extra,
+                }
+                .corners(),
+            );
         }
         if let Some(f) = &world.relief {
             bounds.extend(f.plan.bands(clearance));

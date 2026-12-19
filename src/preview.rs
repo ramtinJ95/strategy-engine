@@ -26,10 +26,16 @@ impl Snapshot<'_> {
             max = DVec2::splat(f64::from(field.plan.half()));
             min = -max;
         }
+        if let Some(r) = self.world.ridge {
+            let b = r.bounds();
+            min = b.min;
+            max = b.max;
+        }
         for &p in self
             .roads()
             .flatten()
             .chain(self.stair_link.iter().flatten())
+            .chain(self.crossing.iter().flat_map(|c| &c.ground))
         {
             min = min.min(p);
             max = max.max(p);
@@ -74,6 +80,19 @@ impl Snapshot<'_> {
                 }
             }
             svg.push_str(r#""/>"#);
+        }
+        if let Some(r) = self.world.ridge {
+            let b = r.bounds();
+            let [w, h] = r.size;
+            write!(svg, r##"<rect x="{}" y="{}" width="{w}" height="{h}" fill="#829761" stroke="#675f52" stroke-width=".28"/>"##, b.min.x, b.min.y).unwrap();
+            let links = r.links();
+            svg.push_str(
+                r#"<g stroke-linecap="butt" stroke-dasharray=".9 .35"><title>Tunnel</title>"#,
+            );
+            stroke(&mut svg, &links.ground, ROAD_RADIUS, "#534940");
+            svg.push_str("</g>");
+            stroke(&mut svg, &links.ridge, ROAD_RADIUS + 0.2, "#f5e1b5");
+            stroke(&mut svg, &links.ridge, ROAD_RADIUS, "#b08a5f");
         }
         if let Some(t) = self.world.terrace {
             stroke(

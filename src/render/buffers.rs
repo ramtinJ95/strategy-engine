@@ -232,7 +232,7 @@ impl Ribbons {
 
 pub(crate) struct Geometry {
     pub(super) ceiling: f32,
-    terrain: (Option<Relief>, Option<Terrace>),
+    terrain: (Option<Relief>, Option<Terrace>, Option<crate::Ridge>),
     ribbons: Arc<Ribbons>,
     sites: BTreeMap<PageKey, Arc<Sites>>,
     pub upload: StaticUpload,
@@ -405,7 +405,11 @@ impl Renderer {
         groups: Groups<'_>,
     ) -> Result<Geometry, String> {
         let mut upload = StaticUpload::default();
-        let terrain = (world.relief.as_ref().map(|f| f.plan), world.terrace);
+        let terrain = (
+            world.relief.as_ref().map(|f| f.plan),
+            world.terrace,
+            world.ridge,
+        );
         // In a one-page village the two species draws would otherwise
         // cost more than all the plots. Fold the small plane/terrace and
         // paths into the plot draw. Never copy a relief field for an edit.

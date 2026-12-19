@@ -1,9 +1,11 @@
 //! Terrain queries use the same treads and hillside facets as the renderer.
 mod relief;
+mod ridge;
 use crate::{Part, World};
 use glam::{DVec2, DVec3};
 pub use relief::Relief;
 pub(crate) use relief::{Field, Lattice};
+pub use ridge::{Crossing, Level, Ridge};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -105,7 +107,29 @@ impl Terrace {
 }
 
 impl World {
+    /// Resolve a walking surface, rejecting an unspecified level at an overlap.
+    pub fn surface_at(
+        &self,
+        p: DVec2,
+        level: Option<Level>,
+    ) -> Result<(f64, Option<Part>), String> {
+        if let Some(ridge) = self.ridge {
+            return Ok(match ridge.resolve(p, level)? {
+                Level::Ground => (0., None),
+                Level::Ridge => (Ridge::HEIGHT, Some(Part::Ridge)),
+            });
+        }
+        if level == Some(Level::Ridge) {
+            return Err("map has no ridge".into());
+        }
+        Ok(self.surface(p))
+    }
+
+    /// Topmost support (e.g. for seating plots). Use surface_at for walking.
     pub fn surface(&self, p: DVec2) -> (f64, Option<Part>) {
+        if self.ridge.is_some_and(|r| r.supports_top(p)) {
+            return (Ridge::HEIGHT, Some(Part::Ridge));
+        }
         if let Some(field) = &self.relief {
             let y = field.height(p);
             return (y, (y > 0.).then_some(Part::Relief));
@@ -123,11 +147,24 @@ impl World {
     /// Intersect a ray or swept box against the terrain. Keep bounds
     /// in double precision even for a shelf thousands of metres across.
     pub(crate) fn land_hit(&self, cast: crate::geometry::Cast) -> Option<(f64, Part)> {
+        self.visible_land_hit(cast, None)
+    }
+
+    pub(crate) fn visible_land_hit(
+        &self,
+        cast: crate::geometry::Cast,
+        cutaway: Option<&str>,
+    ) -> Option<(f64, Part)> {
         if let Some(field) = &self.relief {
             return field.hit(cast);
         }
-        self.terrace?
-            .slabs()
+        let slabs = self.terrace.into_iter().flat_map(Terrace::slabs).chain(
+            self.ridge
+                .into_iter()
+                .flat_map(Ridge::slabs)
+                .filter(|s| cutaway != Some("$terrain") || s.min.y == 0.),
+        );
+        slabs
             .filter_map(|s| cast.entry([s.min, s.max]).map(|t| (t, s.part)))
             .min_by(|a, b| a.0.total_cmp(&b.0))
     }
