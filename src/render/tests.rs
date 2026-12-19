@@ -66,6 +66,9 @@ fn visibility_matches_the_full_mesh_during_orbit_and_cutaway() {
             assert_eq!(u64::from(last.camera + last.shadow), stats.triangles);
             assert!(stats.triangles <= reference.triangles);
             assert_eq!(stats.scene_vertex_bytes, reference.scene_vertex_bytes);
+            assert_eq!(stats.scene_index_bytes, 12 * u64::from(last.uploaded));
+            let expanded = u64::from(last.uploaded) * 3 * size_of::<Vertex>() as u64;
+            assert!(stats.scene_vertex_bytes + stats.scene_index_bytes < expanded * 3 / 5);
             reduced |= stats.triangles * 2 < reference.triangles;
         }
         assert!(reduced, "no effective clipping on {landscape:?}");
@@ -112,6 +115,44 @@ fn an_invisible_house_can_still_shadow_the_view() {
         .filter(|(a, b)| a[1] > b[1].saturating_add(20))
         .count();
     assert!(darkened > 500, "only {darkened} shadow pixels");
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+#[ignore = "offscreen release rebuild costs; requires a wgpu adapter"]
+fn benchmark_scene_upload() {
+    use std::time::Instant;
+    let renderer = Renderer::new().unwrap();
+    for landscape in [Landscape::Town, Landscape::Highlands] {
+        let world = scene(landscape);
+        let snapshot = world.snapshot();
+        let mut times = Vec::new();
+        for i in 0..55 {
+            let start = Instant::now();
+            let geometry = renderer.upload(&snapshot).unwrap();
+            renderer
+                .device
+                .poll(gpu::PollType::Wait {
+                    submission_index: None,
+                    timeout: Some(WAIT),
+                })
+                .unwrap();
+            if i >= 5 {
+                times.push(start.elapsed());
+            }
+            std::hint::black_box(geometry);
+        }
+        times.sort_unstable();
+        let stats = renderer.upload(&snapshot).unwrap();
+        eprintln!(
+            "{landscape:?} static bytes {} + {} = {}, rebuild with upload p50 {:?} p95 {:?}",
+            stats.vertices.size(),
+            stats.indices.size(),
+            stats.vertices.size() + stats.indices.size(),
+            times[24],
+            times[47]
+        );
+    }
 }
 
 #[cfg(not(debug_assertions))]

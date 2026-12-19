@@ -128,36 +128,40 @@ impl Relief {
 }
 
 impl Field {
-    fn vertex(&self, x: usize, z: usize) -> Vec3 {
+    pub(crate) fn vertex(&self, index: usize) -> Vec3 {
         Vec3::new(
-            (x as i32 - HALF) as f32,
-            self.heights[z * STRIDE + x],
-            (z as i32 - HALF) as f32,
+            ((index % STRIDE) as i32 - HALF) as f32,
+            self.heights[index],
+            ((index / STRIDE) as i32 - HALF) as f32,
         )
     }
 
-    fn tile<'a>(&'a self, t: &'a Tile) -> impl Iterator<Item = [Vec3; 3]> + 'a {
+    pub(crate) fn sample_count(&self) -> usize {
+        self.heights.len()
+    }
+
+    fn tile<'a>(&'a self, t: &'a Tile) -> impl Iterator<Item = [usize; 3]> + 'a {
         (t.z..t.z + TILE)
             .flat_map(move |z| {
                 (t.x..t.x + TILE).flat_map(move |x| {
-                    let a = self.vertex(x, z);
-                    let b = self.vertex(x + 1, z);
-                    let c = self.vertex(x + 1, z + 1);
-                    let d = self.vertex(x, z + 1);
-                    [[a, b, c], [a, c, d]]
+                    let a = z * STRIDE + x;
+                    let d = a + STRIDE;
+                    [[a, a + 1, d + 1], [a, d + 1, d]]
                 })
             })
-            .filter(|p| p.iter().any(|v| v.y > 0.))
+            .filter(|p| p.iter().any(|&i| self.heights[i] > 0.))
     }
 
     pub(crate) fn patches(
         &self,
-    ) -> impl Iterator<Item = ([DVec3; 2], impl Iterator<Item = [Vec3; 3]> + '_)> + '_ {
+    ) -> impl Iterator<Item = ([DVec3; 2], impl Iterator<Item = [usize; 3]> + '_)> + '_ {
         self.tiles.iter().map(|t| (t.bounds, self.tile(t)))
     }
 
     pub(crate) fn triangles(&self) -> impl Iterator<Item = [Vec3; 3]> + '_ {
-        self.patches().flat_map(|(_, triangles)| triangles)
+        self.patches()
+            .flat_map(|(_, triangles)| triangles)
+            .map(|p| p.map(|i| self.vertex(i)))
     }
 
     pub(crate) fn height(&self, p: DVec2) -> f64 {
@@ -236,7 +240,8 @@ impl Field {
     pub(super) fn hit(&self, cast: Cast) -> Option<(f64, Part)> {
         let mut best = None;
         for t in self.tiles.iter().filter(|t| cast.reaches(t.bounds)) {
-            for tri in self.tile(t) {
+            for indices in self.tile(t) {
+                let tri = indices.map(|i| self.vertex(i));
                 let [a, b, c] = tri;
                 if !cast.reaches([a.min(b).min(c).as_dvec3(), a.max(b).max(c).as_dvec3()]) {
                     continue;

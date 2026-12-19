@@ -78,17 +78,21 @@ impl Walker {
                 Vec3::Z * (z * 0.5),
                 paint,
             );
-            vertices.extend(mesh.vertices.drain(..).map(|vertex| BodyVertex {
-                vertex,
-                swing,
-                // Boots extend below the clearance box by a fixed number
-                // of metres, not a fraction of the body's height.
-                sole: if vertex.position[1] <= -0.499 {
-                    crate::geometry::BODY_CLEARANCE as f32
-                } else {
-                    0.
-                },
+            vertices.extend(mesh.indices.drain(..).map(|index| {
+                let vertex = mesh.vertices[index as usize];
+                BodyVertex {
+                    vertex,
+                    swing,
+                    // Boots extend below the clearance box by a fixed number
+                    // of metres, not a fraction of the body's height.
+                    sole: if vertex.position[1] <= -0.499 {
+                        crate::geometry::BODY_CLEARANCE as f32
+                    } else {
+                        0.
+                    },
+                }
             }));
+            mesh.vertices.clear();
         };
         let blue = [31, 123, 184, 0];
         let leather = [65, 43, 41, 0];
@@ -136,6 +140,8 @@ pub(super) struct Section<'a> {
 #[derive(Default)]
 pub(super) struct Mesh<'a> {
     pub vertices: Vec<Vertex>,
+    // Both section and visibility ranges address this index stream.
+    pub indices: Vec<u32>,
     pub chunks: Vec<Chunk>,
     pub sections: Vec<Section<'a>>,
 }
@@ -149,13 +155,19 @@ impl<'a> Mesh<'a> {
         let z = Vec3::Z * 30_000.;
         mesh.quad([-x - z, x - z, x + z, -x + z], GRASS);
         if let Some(field) = &scene.world.relief {
+            // One vertex per referenced lattice point, even on tile seams.
+            let mut corners = vec![None; field.sample_count()];
             for (bounds, triangles) in field.patches() {
-                let start = mesh.vertices.len();
+                let start = mesh.indices.len();
                 for triangle in triangles {
-                    mesh.triangle(triangle, [126, 151, 92, 10]);
+                    let face = triangle.map(|i| {
+                        *corners[i]
+                            .get_or_insert_with(|| mesh.vertex(field.vertex(i), [126, 151, 92, 10]))
+                    });
+                    mesh.indices.extend(face);
                 }
                 mesh.chunks
-                    .push(Chunk::new(start, mesh.vertices.len(), bounds));
+                    .push(Chunk::new(start, mesh.indices.len(), bounds));
             }
         }
         if let Some(t) = scene.world.terrace {
@@ -174,7 +186,7 @@ impl<'a> Mesh<'a> {
         let key = |p: DVec2| ((p.y / 16.).floor() as i32, (p.x / 16.).floor() as i32);
         sites.sort_by_key(|(_, site)| key(site.center));
         for group in sites.chunk_by(|a, b| key(a.1.center) == key(b.1.center)) {
-            let start = mesh.vertices.len();
+            let start = mesh.indices.len();
             let [mut lo, mut hi] = group[0].1.model.bounds;
             for &(id, site) in group {
                 mesh.site(id, &site.model);
@@ -182,7 +194,7 @@ impl<'a> Mesh<'a> {
                 hi = hi.max(site.model.bounds[1]);
             }
             mesh.chunks
-                .push(Chunk::new(start, mesh.vertices.len(), [lo, hi]));
+                .push(Chunk::new(start, mesh.indices.len(), [lo, hi]));
         }
         mesh
     }
@@ -223,11 +235,18 @@ impl<'a> Mesh<'a> {
     }
 
     fn site(&mut self, id: &'a str, model: &Model) {
+        // Adjacent facets on a crown or rock share many corners. A
+        // collision only evicts a candidate; reuse requires an exact
+        // match of position and material.
+        let mut recent = [u32::MAX; 128];
         for section in &model.sections {
-            let start = self.vertices.len();
+            let start = self.indices.len();
             for &(shape, paint) in &model.pieces[section.range.clone()] {
                 match shape {
-                    Shape::Triangle(points) => self.triangle(points, paint),
+                    Shape::Triangle(points) => {
+                        let face = points.map(|p| self.corner(p, paint, &mut recent));
+                        self.indices.extend(face);
+                    }
                     Shape::Block {
                         center,
                         axes: [x, y, z],
@@ -237,7 +256,7 @@ impl<'a> Mesh<'a> {
             self.sections.push(Section {
                 id,
                 part: section.part,
-                range: start..self.vertices.len(),
+                range: start..self.indices.len(),
             });
         }
     }
@@ -271,14 +290,16 @@ impl<'a> Mesh<'a> {
                 continue;
             }
             mesh.vertices.clear();
+            mesh.indices.clear();
             mesh.sections.clear();
             mesh.site(id, &site.model);
             for section in &mesh.sections {
                 if section.part == Part::Roof && Some(section.id) == cutaway {
                     continue;
                 }
-                for triangle in mesh.vertices[section.range.clone()].as_chunks::<3>().0 {
-                    let [a, b, c] = triangle.map(|v| Vec3::from(v.position));
+                for triangle in mesh.indices[section.range.clone()].as_chunks::<3>().0 {
+                    let [a, b, c] =
+                        triangle.map(|i| Vec3::from(mesh.vertices[i as usize].position));
                     let edge = b - a;
                     let cross = step.cross(c - a);
                     let determinant = edge.dot(cross);
@@ -306,19 +327,63 @@ impl<'a> Mesh<'a> {
         selected.map(|(id, part)| (id.clone(), part))
     }
 
-    fn triangle(&mut self, points: [Vec3; 3], paint: Paint) {
-        self.vertices.extend(points.map(|v| Vertex {
-            position: v.to_array(),
-            paint,
-        }));
+    fn corner(&mut self, point: Vec3, paint: Paint, recent: &mut [u32; 128]) -> u32 {
+        let [x, y, z] = point.to_array().map(f32::to_bits);
+        let key = x ^ y.rotate_left(11) ^ z.rotate_left(22) ^ u32::from_le_bytes(paint);
+        let slot = &mut recent[(key.wrapping_mul(0x9e3779b9) >> 25) as usize];
+        if let Some(old) = self.vertices.get(*slot as usize)
+            && old.paint == paint
+            && old.position == point.to_array()
+        {
+            return *slot;
+        }
+        *slot = self.vertex(point, paint);
+        *slot
     }
 
-    fn quad(&mut self, [a, b, c, d]: [Vec3; 4], paint: Paint) {
-        self.triangle([a, b, c], paint);
-        self.triangle([a, c, d], paint);
+    fn vertex(&mut self, point: Vec3, paint: Paint) -> u32 {
+        let index = self.vertices.len() as u32;
+        self.vertices.push(Vertex {
+            position: point.to_array(),
+            paint,
+        });
+        index
+    }
+
+    fn face(&mut self, [a, b, c, d]: [u32; 4]) {
+        self.indices.extend([a, b, c, a, c, d]);
+    }
+
+    fn quad(&mut self, points: [Vec3; 4], paint: Paint) {
+        let face = points.map(|v| self.vertex(v, paint));
+        self.face(face);
     }
 
     fn oriented_block(&mut self, center: Vec3, x: Vec3, y: Vec3, z: Vec3, paint: Paint) {
+        // Axis-aligned faces share the exact same eight corners. Keep the
+        // old per-face evaluation order on rotated parts where reassociating
+        // f32 additions can move a corner (and change a hit at a seam).
+        if x.y == 0. && x.z == 0. && y.x == 0. && y.z == 0. && z.x == 0. && z.y == 0. {
+            let base = self.vertices.len() as u32;
+            for dz in [-z, z] {
+                for dy in [-y, y] {
+                    self.vertex(center + dz + dy - x, paint);
+                    self.vertex(center + dz + dy + x, paint);
+                }
+            }
+            // Bits 0,1,2 select the positive X,Y,Z side respectively.
+            for face in [
+                [4, 5, 7, 6],
+                [0, 1, 3, 2],
+                [1, 5, 7, 3],
+                [0, 4, 6, 2],
+                [2, 3, 7, 6],
+                [0, 1, 5, 4],
+            ] {
+                self.face(face.map(|index| base + index));
+            }
+            return;
+        }
         for (u, v, axis) in [(x, y, z), (z, y, x), (x, z, y)] {
             for origin in [center + axis, center - axis] {
                 self.quad(
@@ -348,8 +413,12 @@ impl<'a> Mesh<'a> {
                 let (sin, cos) = (TAU * i as f32 / 16.).sin_cos();
                 c + Vec3::new(cos, 0., sin) * radius
             };
-            for i in 0..16 {
-                self.triangle([c, ring(i), ring(i + 1)], paint);
+            let center = self.vertex(c, paint);
+            let mut a = self.vertex(ring(0), paint);
+            for i in 1..=16 {
+                let b = self.vertex(ring(i), paint);
+                self.indices.extend([center, a, b]);
+                a = b;
             }
         }
     }
@@ -360,6 +429,96 @@ mod tests {
     use super::*;
     use crate::{Landscape, Recipe};
     use std::sync::Arc;
+
+    #[test]
+    fn indexed_site_stream_preserves_every_corner_and_paint() {
+        let world = Recipe {
+            seed: 73,
+            landscape: Landscape::Highlands,
+            homes: 4,
+            trees: 20,
+            rocks: 10,
+        }
+        .build()
+        .unwrap();
+        let mesh = Mesh::from_snapshot(&world.snapshot());
+        for section in &mesh.sections {
+            let model = &world.sites[section.id].model;
+            let source = model
+                .sections
+                .iter()
+                .find(|s| s.part == section.part)
+                .unwrap();
+            let mut corners = mesh.indices[section.range.clone()]
+                .iter()
+                .map(|&i| mesh.vertices[i as usize]);
+            for &(shape, paint) in &model.pieces[source.range.clone()] {
+                let mut check = |p: Vec3| {
+                    let actual = corners.next().unwrap();
+                    assert_eq!(actual.paint, paint);
+                    assert_eq!(actual.position, p.to_array());
+                };
+                match shape {
+                    Shape::Triangle(points) => points.into_iter().for_each(check),
+                    Shape::Block {
+                        center,
+                        axes: [x, y, z],
+                    } => {
+                        // Expand the six faces independently, as before indexing.
+                        for (u, v, axis) in [(x, y, z), (z, y, x), (x, z, y)] {
+                            for o in [center + axis, center - axis] {
+                                for p in [
+                                    o - u - v,
+                                    o + u - v,
+                                    o + u + v,
+                                    o - u - v,
+                                    o + u + v,
+                                    o - u + v,
+                                ] {
+                                    check(p);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(corners.next().is_none());
+        }
+    }
+
+    #[test]
+    fn terrain_shares_every_lattice_corner_across_tile_seams() {
+        let world = Recipe {
+            seed: 73,
+            landscape: Landscape::Highlands,
+            trees: 0,
+            rocks: 0,
+            homes: 0,
+        }
+        .build()
+        .unwrap();
+        let mesh = Mesh::from_snapshot(&world.snapshot());
+        let field = world.relief.as_ref().unwrap();
+        let mut seen = std::collections::BTreeMap::new();
+        // The base plane occupies the first two triangles.
+        let mut stream = mesh.indices[6..].iter();
+        for p in field.triangles().flatten() {
+            let index = *stream.next().unwrap();
+            let v = mesh.vertices[index as usize];
+            assert_eq!(v.position, p.to_array());
+            assert_eq!(v.paint[3], 10);
+            assert_eq!(
+                *seen.entry((p.x as i32, p.z as i32)).or_insert(index),
+                index
+            );
+        }
+        assert!(seen.len() > 3000);
+        // No other relief vertices precede the road.
+        assert_eq!(
+            mesh.vertices.iter().filter(|v| v.paint[3] == 10).count(),
+            seen.len()
+        );
+    }
 
     #[test]
     fn clipped_picker_matches_exhaustive_site_triangles() {
