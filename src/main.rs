@@ -14,24 +14,34 @@ fn main() -> io::Result<ExitCode> {
     #[cfg(feature = "viewer")]
     if args.first().is_some_and(|s| s == "--drive") {
         use strategy_engine::viewer::drive::{Action, Driver};
-        let path = match &args[1..] {
+        let (compact, rest) = match &args[1..] {
+            [flag, rest @ ..] if flag == "--compact" => (true, rest),
+            rest => (false, rest),
+        };
+        let path = match rest {
             [] => None,
-            [flag] if flag == "--schema" => {
+            [flag] if !compact && flag == "--schema" => {
                 serde_json::to_writer(io::stdout().lock(), &schemars::schema_for!(Action))?;
                 println!();
                 return Ok(ExitCode::SUCCESS);
             }
             [file] if !file.starts_with('-') => Some(std::path::Path::new(file)),
             _ => {
-                eprintln!("usage: strategy-engine --drive [MAP.json|SCENE.jsonl|--schema]");
+                eprintln!(
+                    "usage: strategy-engine --drive [--compact] [MAP.json|SCENE.jsonl] or --drive --schema"
+                );
                 return Ok(ExitCode::from(2));
             }
         };
         let mut driver = Driver::new(path).map_err(io::Error::other)?;
         return stream(|action, out| {
-            driver
-                .execute(action)
-                .map(|reply| serde_json::to_writer(out, &reply))
+            let summary = compact && !matches!(action, Action::Inspect {});
+            let reply = driver.execute(action)?;
+            Ok(if summary {
+                serde_json::to_writer(out, &reply.compact())
+            } else {
+                serde_json::to_writer(out, &reply)
+            })
         });
     }
     #[cfg(feature = "viewer")]
@@ -67,7 +77,9 @@ fn main() -> io::Result<ExitCode> {
         #[cfg(feature = "viewer")]
         eprintln!("       strategy-engine --viewer [MAP.json|SCENE.jsonl] [--screenshot FILE.png]");
         #[cfg(feature = "viewer")]
-        eprintln!("       strategy-engine --drive [MAP.json|SCENE.jsonl|--schema]");
+        eprintln!(
+            "       strategy-engine --drive [--compact] [MAP.json|SCENE.jsonl] or --drive --schema"
+        );
         return Ok(ExitCode::from(2));
     }
 

@@ -15,6 +15,8 @@ use std::path::Path;
 pub enum Action {
     /// Read the last frame without advancing time.
     Observe {},
+    /// Full inspection, even under --compact. Never repaints or advances.
+    Inspect {},
     /// Primary click at the centre of one exact, visible text label.
     Click { label: String },
     /// A key press and release (e.g. P, N, L, F4 or Home).
@@ -37,6 +39,16 @@ pub enum Action {
 
 #[derive(Serialize)]
 pub struct Frame<'a> {
+    #[serde(flatten)]
+    view: View<'a>,
+    motion: Option<&'a Motion>,
+    traffic: Option<&'a crate::traffic::Traffic>,
+    comparison: Option<&'a super::comparison::Comparison>,
+    world: &'a World,
+}
+
+#[derive(Serialize)]
+struct View<'a> {
     result: &'static str,
     backend: &'a str,
     size: [u32; 2],
@@ -47,17 +59,57 @@ pub struct Frame<'a> {
     cutaway: Option<&'a str>,
     playing: bool,
     profiler: bool,
-    motion: Option<&'a Motion>,
-    traffic: Option<&'a crate::traffic::Traffic>,
-    comparison: Option<&'a super::comparison::Comparison>,
     editor_error: Option<&'a str>,
-    world: &'a World,
     #[serde(skip_serializing_if = "Option::is_none")]
     recipe: Option<crate::Recipe>,
     labels: &'a [(String, [f32; 2])],
     stats: DrawStats,
     #[serde(skip_serializing_if = "Option::is_none")]
     png_base64: Option<String>,
+}
+
+impl Frame<'_> {
+    /// Project the borrowed frame directly. No full traffic JSON, copied
+    /// route points, world snapshot or second paint.
+    pub fn compact(&self) -> impl Serialize + '_ {
+        #[derive(Serialize)]
+        struct Walker<'a> {
+            tick: u64,
+            position: glam::DVec3,
+            distance: f64,
+            #[serde(flatten)]
+            status: &'a crate::MotionStatus,
+        }
+        #[derive(Serialize)]
+        struct Summary<'a> {
+            #[serde(flatten)]
+            view: &'a View<'a>,
+            site_count: usize,
+            road_count: usize,
+            selected_site: Option<&'a crate::Site>,
+            pinned: bool,
+            motion: Option<Walker<'a>>,
+            census: Option<crate::traffic::Census>,
+        }
+        Summary {
+            view: &self.view,
+            site_count: self.world.sites.len(),
+            road_count: self.world.roads.len(),
+            selected_site: self
+                .view
+                .selected
+                .and_then(|id| self.world.sites.get(id))
+                .map(|s| &s.plan),
+            pinned: self.comparison.is_some(),
+            motion: self.motion.map(|m| Walker {
+                tick: m.tick,
+                position: m.position,
+                distance: m.distance,
+                status: &m.status,
+            }),
+            census: self.traffic.map(crate::traffic::Traffic::census),
+        }
+    }
 }
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -111,7 +163,7 @@ impl Driver {
     pub fn execute(&mut self, action: Action) -> Result<Frame<'_>, String> {
         let mut png_base64 = None;
         match action {
-            Action::Observe {} => {}
+            Action::Observe {} | Action::Inspect {} => {}
             Action::Capture {} => png_base64 = Some(self.viewer.renderer.png_base64(&self.output)?),
             Action::Click { label } => {
                 let mut matches = self.labels.iter().filter(|(s, _)| *s == label);
@@ -166,25 +218,27 @@ impl Driver {
         }
         let v = &self.viewer;
         Ok(Frame {
-            result: "frame",
-            backend: &v.renderer.backend,
-            size: WINDOW_SIZE,
-            frame: self.clock,
-            viewport: [self.viewport.min.into(), self.viewport.max.into()],
-            camera: v.navigation.camera(),
-            selected: v.editor.selected.as_deref(),
-            cutaway: v.editor.cutaway.as_deref(),
-            playing: v.playback.playing(),
-            profiler: v.profiler.enabled(),
             motion: v.editor.session.motion(),
             traffic: v.editor.session.traffic(),
             comparison: v.playback.comparison.as_ref(),
-            editor_error: v.editor.error.as_deref(),
             world: &v.editor.session.world,
-            recipe: v.editor.recipe,
-            labels: &self.labels,
-            stats: v.stats,
-            png_base64,
+            view: View {
+                result: "frame",
+                backend: &v.renderer.backend,
+                size: WINDOW_SIZE,
+                frame: self.clock,
+                viewport: [self.viewport.min.into(), self.viewport.max.into()],
+                camera: v.navigation.camera(),
+                selected: v.editor.selected.as_deref(),
+                cutaway: v.editor.cutaway.as_deref(),
+                playing: v.playback.playing(),
+                profiler: v.profiler.enabled(),
+                editor_error: v.editor.error.as_deref(),
+                recipe: v.editor.recipe,
+                labels: &self.labels,
+                stats: v.stats,
+                png_base64,
+            },
         })
     }
 
@@ -378,11 +432,11 @@ fn zoom_changes_static_submission_without_reloading_or_advancing() {
     let mut counts = Vec::new();
     for line in include_str!("../../tests/traces/visibility.jsonl").lines() {
         let f = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
-        assert_eq!(f.editor_error, None);
-        assert!(f.profiler);
+        assert_eq!(f.view.editor_error, None);
+        assert!(f.view.profiler);
         assert_eq!(f.traffic.unwrap().tick, 0);
-        if f.png_base64.is_some() {
-            counts.push(f.stats.last_static);
+        if f.view.png_base64.is_some() {
+            counts.push(f.view.stats.last_static);
         }
     }
     let [home, wide, street]: [_; 3] = counts.try_into().unwrap();
@@ -405,18 +459,19 @@ fn vary_one_tree_and_restore_without_rebuilding_the_range() {
         .enumerate()
     {
         let frame = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
-        assert_eq!(frame.editor_error, None);
-        let upload = frame.stats.last_upload;
+        assert_eq!(frame.view.editor_error, None);
+        let upload = frame.view.stats.last_upload;
         let seed = frame.world.sites["tree140"].asset_seed.unwrap();
         if i == 0 {
-            assert_eq!(frame.selected, Some("tree140"));
+            assert_eq!(frame.view.selected, Some("tree140"));
             assert!(upload.terrain_bytes > 5_000_000 && upload.site_pages > 1 && upload.rerouted);
             original = Some(seed);
         } else {
             assert_eq!(seed == original.unwrap(), i >= 3);
             assert_eq!(upload.site_pages, 1);
             assert!(
-                upload.site_bytes > 0 && upload.site_bytes < frame.stats.scene_vertex_bytes / 10
+                upload.site_bytes > 0
+                    && upload.site_bytes < frame.view.stats.scene_vertex_bytes / 10
             );
             assert!(!upload.rerouted);
             assert_eq!((upload.terrain_bytes, upload.ribbon_bytes), (0, 0));
@@ -435,34 +490,34 @@ fn frame_zoom_replace_and_restore_a_range() {
         .enumerate()
     {
         let f = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
-        assert_eq!(f.editor_error, None);
+        assert_eq!(f.view.editor_error, None);
         assert_eq!(
-            f.recipe.unwrap().side,
+            f.view.recipe.unwrap().side,
             if (10..14).contains(&i) { 192 } else { 384 }
         );
         assert_eq!(
             f.world.relief.as_ref().unwrap().plan.side,
             if (11..14).contains(&i) { 192 } else { 384 }
         );
-        if f.png_base64.is_none() {
+        if f.view.png_base64.is_none() {
             continue;
         }
-        let counts = f.stats.last_static;
+        let counts = f.view.stats.last_static;
         let plan = serde_json::to_value(f.world).unwrap();
         if i == 13 {
             assert!(counts.uploaded < wide.unwrap());
-            assert!((f.camera.span - 212.).abs() < 0.1);
+            assert!((f.view.camera.span - 212.).abs() < 0.1);
             continue;
         }
         assert_eq!(original.get_or_insert_with(|| plan.clone()), &plan);
         match i {
             4 | 16 => {
-                assert!((f.camera.span - 424.).abs() < 0.1);
+                assert!((f.view.camera.span - 424.).abs() < 0.1);
                 assert_eq!(counts.camera, counts.uploaded);
                 assert_eq!(*wide.get_or_insert(counts.uploaded), counts.uploaded);
             }
             7 => {
-                assert!(f.camera.target[0] > 120. && f.camera.target[1] < -100.);
+                assert!(f.view.camera.target[0] > 120. && f.view.camera.target[1] < -100.);
                 assert_eq!(Some(counts.uploaded), wide);
                 assert!(counts.camera * 20 < counts.uploaded);
                 assert!(counts.shadow * 5 < counts.uploaded);
@@ -481,10 +536,10 @@ fn replace_and_restore_a_town_shift() {
         .enumerate()
     {
         let f = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
-        assert_eq!(f.editor_error, None);
+        assert_eq!(f.view.editor_error, None);
         match i {
             2 => {
-                assert_eq!(f.recipe.unwrap().landscape, crate::Landscape::Meadow);
+                assert_eq!(f.view.recipe.unwrap().landscape, crate::Landscape::Meadow);
                 assert_eq!(f.world.sites.len(), 348);
             }
             3 => assert_eq!(f.world.sites.len(), 45),
@@ -496,8 +551,8 @@ fn replace_and_restore_a_town_shift() {
                 assert_eq!(f.world.sites.len(), 348);
                 assert_eq!(f.traffic.unwrap().tick, 210);
                 assert_eq!(f.traffic.unwrap().work.unwrap().assigned, 8192);
-                assert!(f.camera.span > 175.);
-                assert_eq!(f.stats.draw_calls, 24);
+                assert!(f.view.camera.span > 175.);
+                assert_eq!(f.view.stats.draw_calls, 24);
             }
             _ => {}
         }

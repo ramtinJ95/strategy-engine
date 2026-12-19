@@ -319,6 +319,8 @@ cargo test --locked --test agents drive:: -- --include-ignored
 
 The tests inspect the resulting state **and** pixels, including the sidebar
 and profiler. Each process has its own clock, input and rendering target.
+Use `--drive --compact scenes/town.jsonl` for traffic totals instead of
+8,192 individual records. Send `{"op":"inspect"}` for a full frame at the same tick.
 See [how to drive the viewer](docs/testing.md#drive-the-viewer-without-a-window)
 to replay the trace or branch an experiment.
 
