@@ -686,7 +686,9 @@ impl Viewer {
                     self.stats = s.draw(&mut self.renderer, camera, target, self.stats);
                 }
             }
-        } else if let Mode::Survey(s) = &self.mode {
+        } else if let Mode::Survey(s) = &self.mode
+            && ui.ctx().current_pass_index() == 0
+        {
             // Keep the previous complete texture, even if its regions were
             // evicted or the viewport resized while the worker was busy.
             self.stats = s.held(

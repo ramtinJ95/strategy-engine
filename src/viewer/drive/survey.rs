@@ -52,6 +52,7 @@ fn survey_holds_last_image_until_the_new_camera_is_covered() {
             assert!(frame.view.labels.iter().any(|(s, _)| s.ends_with(&counts)));
         }
         match captures {
+            0 => assert!(frame.view.frame <= s.published, "settle spun on the worker"),
             2 => {
                 assert_eq!(camera.target, [96., -96.]);
                 assert!(camera.target_y > 1.);
@@ -110,8 +111,48 @@ fn survey_holds_last_image_until_the_new_camera_is_covered() {
             .camera,
         Some(zoomed)
     );
+    check_relayout(&mut driver);
     drop(driver);
     std::fs::remove_file(path).unwrap();
+}
+
+fn check_relayout(driver: &mut Driver) {
+    use super::{Mode, egui};
+    let input = || egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(1024., 720.),
+        )),
+        ..Default::default()
+    };
+    let mut draws = 0;
+    let mut passes = 0;
+    let _ = driver.ctx.run_ui(input(), |ui| {
+        if passes == 1 {
+            ui.set_max_width(920.);
+        }
+        driver.viewer.show(ui).unwrap();
+        if passes == 0 {
+            draws = driver.viewer.stats.draw_calls;
+            assert!(draws > 0);
+            ui.ctx().request_discard("simulate a sizing pass");
+        }
+        passes += 1;
+    });
+    assert_eq!(passes, 2);
+    assert_eq!(driver.viewer.stats.draw_calls, draws);
+    let Mode::Survey(s) = &driver.viewer.mode else {
+        unreachable!()
+    };
+    assert!(!s.ready());
+    let _ = driver.ctx.run_ui(input(), |ui| {
+        ui.set_max_width(920.);
+        driver.viewer.show(ui).unwrap();
+    });
+    let Mode::Survey(s) = &driver.viewer.mode else {
+        unreachable!()
+    };
+    assert_eq!(s.displayed.unwrap().size, [676, 720]);
 }
 
 #[cfg(not(debug_assertions))]

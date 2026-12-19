@@ -19,7 +19,6 @@ pub(super) struct Survey {
     pub displayed: Option<Camera>,
     panel: Option<(egui::Painter, Rect)>,
     moving: bool,
-    changed: bool,
 }
 
 impl Survey {
@@ -31,12 +30,15 @@ impl Survey {
             displayed: None,
             panel: None,
             moving: false,
-            changed: false,
         })
     }
 
     pub fn ready(&self) -> bool {
-        !self.moving && !self.changed && self.status.as_ref().is_some_and(|s| s.ready)
+        !self.moving && self.status.as_ref().is_some_and(|s| s.ready)
+    }
+
+    pub fn stage(&mut self, deadline: std::time::Instant) -> Result<(), String> {
+        self.cache.stage(deadline)
     }
 
     pub fn prepare(
@@ -45,20 +47,20 @@ impl Survey {
         response: &egui::Response,
         [w, h]: [u32; 2],
     ) -> Result<Option<Camera>, String> {
-        // egui may rerun layout. Never drain a second upload in the same frame.
+        // Never repeat input or uploads during a layout rerun. If the final
+        // viewport changed, schedule a fresh frame before taking a screenshot.
+        let size = [w.max(h.div_ceil(18)), h];
         if response.ctx.current_pass_index() != 0 {
+            if size != self.navigation.camera().size {
+                self.moving = true;
+                response.ctx.request_repaint();
+            }
             return Ok(None);
         }
         // Keep both axes within 72 m, even in a tall portrait viewport.
-        self.navigation.resize([w.max(h.div_ceil(18)), h]);
+        self.navigation.resize(size);
         self.moving = self.navigation.survey_input(response, self.cache.side());
         let (status, camera) = self.cache.follow(renderer, self.navigation.camera())?;
-        self.changed = self.status.as_ref().is_none_or(|old| {
-            old.published != status.published
-                || old.evicted != status.evicted
-                || old.discarded != status.discarded
-                || old.requested != status.requested
-        });
         self.status = Some(status);
         if !self.ready() {
             response.ctx.request_repaint();
@@ -85,8 +87,10 @@ impl Survey {
         target: &Target,
         previous: DrawStats,
     ) -> DrawStats {
-        if self.displayed == Some(camera) && !self.changed {
-            return previous.cached();
+        // The package is immutable here. New pages outside a previously
+        // covered lens cannot change its image, only its residency counters.
+        if self.displayed == Some(camera) {
+            return self.held(renderer, Some(target), previous);
         }
         self.displayed = Some(camera);
         renderer.draw(self.cache.scene(), camera, target, None, &Poses::default())
@@ -112,7 +116,9 @@ impl Survey {
         heading(ui, "GO TO LOCATION");
         let (map, response) =
             ui.allocate_exact_size(egui::Vec2::splat(200.), egui::Sense::click_and_drag());
-        if (response.clicked() || response.dragged())
+        let first = ui.ctx().current_pass_index() == 0;
+        if first
+            && (response.clicked() || response.dragged())
             && let Some(pos) = response.interact_pointer_pos()
         {
             let target = (map.clamp(pos) - map.center()) * (s.side as f32 / map.width());
@@ -121,7 +127,7 @@ impl Survey {
         ui.allocate_space(egui::vec2(map.width(), 60.));
         self.panel = Some((ui.painter().clone(), map));
         ui.add_space(10.);
-        if ui.button("Return to pass").clicked() {
+        if ui.button("Return to pass").clicked() && first {
             self.navigation = Navigation::survey();
         }
         ui.add_space(10.);
@@ -168,10 +174,11 @@ impl Survey {
             let [w, h] = shown.size.map(|n| n as f32);
             let corners = [[0., 0.], [w, 0.], [w, h], [0., h]]
                 .map(|xy| point(shown.plane(xy.into(), shown.target_y).into()));
-            p.with_clip_rect(*map).add(egui::Shape::closed_line(
-                corners.to_vec(),
-                egui::Stroke::new(1.5, Color32::WHITE),
-            ));
+            p.with_clip_rect(p.clip_rect().intersect(*map))
+                .add(egui::Shape::closed_line(
+                    corners.to_vec(),
+                    egui::Stroke::new(1.5, Color32::WHITE),
+                ));
             let at = point(shown.target);
             p.circle_filled(at, 5., INK);
             p.circle_filled(at, 3.5, Color32::WHITE);

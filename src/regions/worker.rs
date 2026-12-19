@@ -20,6 +20,7 @@ pub(super) struct Worker {
     thread: Option<thread::JoinHandle<()>>,
     jobs: SyncSender<Job>,
     ready: Receiver<Loaded>,
+    staged: Option<Loaded>,
     pub pending: Option<(Key, i64)>,
 }
 
@@ -57,6 +58,7 @@ impl Worker {
             thread: Some(thread),
             jobs,
             ready,
+            staged: None,
             pending: None,
         })
     }
@@ -70,12 +72,27 @@ impl Worker {
         Ok(())
     }
 
-    pub fn take(&mut self, wait: bool) -> Result<Option<(Key, i64, Loaded)>, String> {
+    // Explicit tool barriers only. Stage the one outstanding result
+    // between frames; publication still goes through the normal pump.
+    pub fn stage(&mut self, deadline: Option<std::time::Instant>) -> Result<(), String> {
+        if self.pending.is_some() && self.staged.is_none() {
+            self.staged = Some(match deadline {
+                Some(end) => self
+                    .ready
+                    .recv_timeout(end.saturating_duration_since(std::time::Instant::now()))
+                    .map_err(|e| format!("waiting for region: {e}"))?,
+                None => self.ready.recv().map_err(|e| e.to_string())?,
+            });
+        }
+        Ok(())
+    }
+
+    pub fn take(&mut self) -> Result<Option<(Key, i64, Loaded)>, String> {
         let Some((key, revision)) = self.pending else {
             return Ok(None);
         };
-        let result = if wait {
-            self.ready.recv().map_err(|e| e.to_string())?
+        let result = if let Some(result) = self.staged.take() {
+            result
         } else {
             match self.ready.try_recv() {
                 Ok(data) => data,

@@ -30,6 +30,10 @@ impl Cache {
         &self.window
     }
 
+    pub(crate) fn stage(&mut self, deadline: std::time::Instant) -> Result<(), String> {
+        self.worker.stage(Some(deadline))
+    }
+
     /// The request includes a prefetch margin. Crossing a cell edge need
     /// not hold the image while the far strip loads, provided no missing
     /// parcel can contribute geometry or cast a shadow in this view.
@@ -45,7 +49,7 @@ impl Cache {
             return Err("view exceeds the region prefetch margin".into());
         }
         self.focus(at, vec![], prefetch)?;
-        self.pump(false, Some(renderer))?;
+        self.pump(Some(renderer))?;
         let missing: Vec<_> = self.missing().collect();
         let covered = missing.iter().all(|&key| {
             let min = start(self.side, key);

@@ -268,9 +268,9 @@ impl Cache {
         Ok(())
     }
 
-    fn pump(&mut self, wait: bool, renderer: Option<&Renderer>) -> Result<(), String> {
+    fn pump(&mut self, renderer: Option<&Renderer>) -> Result<(), String> {
         self.schedule()?;
-        if let Some((key, revision, result)) = self.worker.take(wait)? {
+        if let Some((key, revision, result)) = self.worker.take()? {
             if revision != self.revision || !self.wanted.contains(&key) {
                 self.discarded += 1;
             } else {
@@ -314,13 +314,14 @@ impl Cache {
         let inspect = matches!(action, Action::Inspect {});
         match action {
             Action::Focus { at, pins } => self.focus(at.into(), pins, 0.)?,
-            Action::Pump {} => self.pump(false, renderer.as_deref())?,
+            Action::Pump {} => self.pump(renderer.as_deref())?,
             Action::Settle {} => {
                 if self.focus.is_none() {
                     return Err("choose a focus first".into());
                 }
                 while !self.settled() {
-                    self.pump(true, renderer.as_deref())?;
+                    self.worker.stage(None)?;
+                    self.pump(renderer.as_deref())?;
                 }
             }
             Action::Inspect {} => {}
