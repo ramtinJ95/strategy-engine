@@ -737,7 +737,7 @@ fn move_agents(
                 } else {
                     a.position = Some(point);
                 }
-                let id = a.position.and_then(|_| lane.leg.forecast.level_at(next));
+                let id = a.position.and_then(|p| lane.leg.forecast.level_at(next, p));
                 if a.level.as_deref() != id {
                     a.level = id.map(str::to_owned);
                 }

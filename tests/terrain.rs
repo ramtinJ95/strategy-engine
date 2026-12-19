@@ -40,6 +40,160 @@ fn reject(s: &mut Session, input: Value, reason: &str) {
 }
 
 #[test]
+fn the_foot_belongs_to_ground_and_the_top_landing_to_the_shelf() {
+    for (mut s, x, edge, toe, part, height) in [
+        (ridge(), -7., 6., 20., "span", 5.),
+        (hillside(), 2., -3., 5., "terrace", 2.88),
+    ] {
+        let surface = |s: &mut Session, z| send(s, json!({"op":"surface","at":[x,z]}));
+        let top = surface(&mut s, edge);
+        assert_eq!(top["part"], part);
+        near(&top["elevation"], height);
+        assert_eq!(surface(&mut s, edge + 0.001)["part"], "stairs");
+        let last = surface(&mut s, toe - 0.001);
+        assert_eq!(last["part"], "stairs");
+        near(
+            &surface(&mut s, toe - 0.5)["elevation"],
+            last["elevation"].as_f64().unwrap(),
+        );
+        let foot = surface(&mut s, toe);
+        near(&foot["elevation"], 0.);
+        assert!(foot["part"].is_null());
+        assert_eq!(
+            send(
+                &mut s,
+                json!({"op":"surface","at":[x,toe],"level":"ground"})
+            ),
+            foot
+        );
+        if part == "span" {
+            assert_eq!(foot["level"], "ground");
+            reject(
+                &mut s,
+                json!({"op":"surface","at":[x,toe],"level":"ridge"}),
+                "outside span",
+            );
+        } else {
+            assert!(foot.get("level").is_none());
+        }
+    }
+}
+
+#[test]
+fn custom_routes_cannot_use_tread_edges_or_overhang_the_rim() {
+    let mut s = ridge();
+    for points in [
+        [[-5.75, 6.5], [17., 6.]],
+        [[-17., 6.], [-8.25, 6.5]],
+        [[-8.25, 5.], [-8.25, 6.5]],
+        [[-5.75, 6.49], [17., 5.]],
+        [[4., 5.71], [9., 5.71]],
+        [[17.71, -4.], [17.71, 4.]],
+    ] {
+        for route in [
+            json!({"points":points}),
+            json!({"on":{"level":"ridge","points":points}}),
+        ] {
+            let mut cmd = trip(route, 0.6);
+            reject(&mut s, cmd.clone(), "full-width support");
+            cmd["op"] = json!("forecast");
+            reject(&mut s, cmd, "full-width support");
+        }
+    }
+    // The last tread is lower than body clearance. A shoulder brushing
+    // its side cannot rely on the obstacle sweep to keep it on ground.
+    reject(
+        &mut s,
+        trip(json!({"points":[[-5.5,19.8],[-5.5,21]]}), 0.5),
+        "full-width support",
+    );
+    send(&mut s, trip(json!({"points":[[4,5.7],[9,5.7]]}), 0.6));
+    let mut s = hillside();
+    for points in [
+        [[0.75, -2.5], [-10., -3.]],
+        [[3.25, -2.51], [10., -4.]],
+        [[0.75, -4.], [0.75, -2.5]],
+        [[4., -3.1], [6., -3.1]],
+    ] {
+        reject(
+            &mut s,
+            trip(json!({"points":points}), 0.6),
+            "full-width support",
+        );
+    }
+}
+
+#[test]
+fn randomized_walks_have_support_at_the_centre_and_both_shoulders() {
+    use glam::{DVec2, Vec3Swizzles};
+    use strategy_engine::{Motion, MotionStatus, Route};
+    let mut spans = Session::default();
+    spans
+        .execute(
+            serde_json::from_str(
+                include_str!("../scenes/spans.jsonl")
+                    .lines()
+                    .next()
+                    .unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    let mut seed = 109_u32;
+    let mut rand = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        f64::from(seed) / f64::from(u32::MAX)
+    };
+    for (s, levels) in [
+        (ridge(), &["ground", "ridge"][..]),
+        (spans, &["ground", "chalk", "basalt"][..]),
+        (hillside(), &["ground"][..]),
+    ] {
+        for &level in levels {
+            let mut checked = 0;
+            for _ in 0..1500 {
+                let width = 0.1 + rand() * 1.9;
+                let a = DVec2::new(40. * rand() - 20., 32. * rand() - 12.);
+                let b = a + DVec2::new(10. * rand() - 5., 10. * rand() - 5.);
+                let route = Route::On {
+                    level: level.into(),
+                    points: vec![a.into(), b.into()],
+                };
+                let Ok(m) = Motion::forecast(&s.world, route, 2., width, 1.8) else {
+                    continue;
+                };
+                let id = m.level.as_deref().unwrap_or("ground");
+                assert_eq!(id, level);
+                let shoulder = (b - a).normalize().perp() * (width * 0.5);
+                // Sweep may stop at a solid face. Sample the whole travelled
+                // leg, excluding the contact itself (or a blocked start).
+                if m.distance == 0. {
+                    continue;
+                }
+                let end = if matches!(m.status, MotionStatus::Arrived) {
+                    16
+                } else {
+                    15
+                };
+                for i in 0..=end {
+                    let p = m.points[0].lerp(m.position, f64::from(i) / 16.);
+                    for at in [p.xz(), p.xz() - shoulder, p.xz() + shoulder] {
+                        let ground = s.world.surface_at(at, Some(id)).unwrap();
+                        assert_eq!(ground.level, id);
+                        assert!(
+                            (ground.elevation + 1.12 - p.y).abs() < 1e-7,
+                            "{id} {a} -> {b} at {at}"
+                        );
+                    }
+                }
+                checked += 1;
+            }
+            assert!(checked > 20, "too few accepted legs on {level}: {checked}");
+        }
+    }
+}
+
+#[test]
 fn stairs_are_the_only_link_for_deliveries_and_single_walkers() {
     let supply = json!({"op":"supply","plan":{
         "crews":[{"home":"north","count":1}],
@@ -89,12 +243,8 @@ fn stairs_are_the_only_link_for_deliveries_and_single_walkers() {
             assert!((6.5..=20.).contains(&p.z));
             climbed = true;
         }
-        // At the toe the outgoing leg is already the first vertical riser.
-        let owner = if p.y > 1.12 + 1e-8 || (p.x == -7. && p.z == 20.) {
-            "ridge"
-        } else {
-            "ground"
-        };
+        // At the foot of the first riser the walker still stands on ground.
+        let owner = if p.y > 1.12 + 1e-8 { "ridge" } else { "ground" };
         assert_eq!(a.level.as_deref(), Some(owner), "{p}");
         traffic.execute(Command::Step { ticks: 1 }).unwrap();
         solo.execute(Command::Step { ticks: 1 }).unwrap();

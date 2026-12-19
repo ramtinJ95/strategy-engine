@@ -84,6 +84,15 @@ pub(crate) struct Flight {
 }
 
 impl Flight {
+    // The toe itself is ground, but the sides belong to the flight.
+    // Bounds::cuts normally permits touching either padded side.
+    fn blocks_walk(self, a: DVec2, b: DVec2, half: f64) -> bool {
+        let mut bnd = self.bounds(half);
+        bnd.min.x = bnd.min.x.next_down();
+        bnd.max.x = bnd.max.x.next_up();
+        bnd.cuts(a, b)
+    }
+
     pub(crate) fn toe(self) -> f64 {
         self.edge_z + RUN * f64::from(self.steps)
     }
@@ -144,7 +153,15 @@ impl Slab {
     }
 
     fn contains(&self, p: DVec2) -> bool {
-        (self.min.x..=self.max.x).contains(&p.x) && (self.min.z..=self.max.z).contains(&p.y)
+        // Landings own both ends: shelf first at edge_z, ground at toe.
+        // Within a flight the lower (south) tread owns a shared riser.
+        (self.min.x..=self.max.x).contains(&p.x)
+            && self.min.z <= p.y
+            && if self.role == Role::Tread {
+                p.y < self.max.z
+            } else {
+                p.y <= self.max.z
+            }
     }
 }
 
@@ -155,6 +172,33 @@ pub struct Support<'a> {
 }
 
 impl World {
+    // Outside complete stair links, the only raised supports are convex:
+    // the inset rectangle/half-plane contains the entire swept footprint
+    // iff it contains both centres. Never extend a shelf onto its top tread.
+    // Ground continues under solid rock; the body sweep stops at its face.
+    pub(crate) fn supports_leg(&self, level: &str, a: DVec2, b: DVec2, width: f64) -> bool {
+        let half = width * 0.5;
+        if level != GROUND {
+            let bounds = self.spans[level].bounds();
+            return [a, b]
+                .into_iter()
+                .all(|p| (p - half).cmpge(bounds.min).all() && (p + half).cmple(bounds.max).all());
+        }
+        if let Some(t) = self.terrace {
+            if a.y.max(b.y) + half <= t.edge_z {
+                return true;
+            }
+            if a.y.min(b.y) - half <= t.edge_z || t.flight().blocks_walk(a, b, half) {
+                return false;
+            }
+        }
+        !self
+            .spans
+            .values()
+            .filter_map(|s| s.flight())
+            .any(|f| f.blocks_walk(a, b, half))
+    }
+
     fn span_solids(
         &self,
         include: impl Fn(&str, &Span) -> bool,

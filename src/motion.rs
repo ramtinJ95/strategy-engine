@@ -63,9 +63,15 @@ pub struct Motion {
 struct Levels(Vec<(usize, String)>);
 
 impl Levels {
-    fn at(&self, next: usize) -> Option<&str> {
+    fn at(&self, next: usize, points: &[DVec3], position: DVec3) -> Option<&str> {
         let n = self.0.partition_point(|(start, _)| *start < next);
-        self.0[..n].last().map(|(_, id)| id.as_str())
+        let (start, id) = self.0[..n].last()?;
+        // The foot of an ascending riser is still the lower landing.
+        // Change owner as soon as the walker actually starts to rise.
+        if *start != 0 && id != crate::terrain::GROUND && position == points[*start] {
+            return Some(crate::terrain::GROUND);
+        }
+        Some(id)
     }
 
     fn profile(
@@ -113,11 +119,10 @@ impl Levels {
                 return Err(format!(
                     "no connection between {owner} and {next} on this leg; use both stair landings"
                 ));
-            } else if ((world.terrace.is_some() || owner != crate::terrain::GROUND)
-                && pair[0].y != pair[1].y)
-                || flights().any(|f| f.bounds(0.).cuts(a, b))
-            {
-                return Err("change level only through the two stair landings".into());
+            } else if !world.supports_leg(owner, a, b, width) {
+                return Err(format!(
+                    "leg lacks full-width support on {owner}; use both stair landings to change elevation"
+                ));
             } else if explicit
                 && owner == crate::terrain::GROUND
                 && let Some(field) = &world.relief
@@ -223,9 +228,9 @@ impl Motion {
             speed,
             size,
             between,
+            level: levels.at(1, &points, position).map(str::to_owned),
             points,
             position,
-            level: levels.at(1).map(str::to_owned),
             levels,
             distance: 0.,
             status,
@@ -238,8 +243,8 @@ impl Motion {
         matches!(self.status, MotionStatus::Moving)
     }
 
-    pub(crate) fn level_at(&self, next: usize) -> Option<&str> {
-        self.levels.at(next)
+    pub(crate) fn level_at(&self, next: usize, position: DVec3) -> Option<&str> {
+        self.levels.at(next, &self.points, position)
     }
 
     pub(crate) fn heading_at(&self, next: usize) -> DVec3 {
@@ -349,16 +354,16 @@ impl Motion {
             self.distance = goal.min(leg_end);
             if finish_leg {
                 self.next += 1;
-                let id = self.levels.at(self.next);
-                if self.level.as_deref() != id {
-                    self.level = id.map(str::to_owned);
-                }
                 self.leg_start = leg_end;
                 if self.next == self.points.len() {
                     self.status = MotionStatus::Arrived;
                     break;
                 }
             }
+        }
+        let id = self.level_at(self.next, self.position);
+        if self.level.as_deref() != id {
+            self.level = id.map(str::to_owned);
         }
     }
 }
