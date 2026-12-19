@@ -1,8 +1,8 @@
 # Engine roadmap
 
-**Current: Phase 2 — procedural asset construction.** The camera can cross a
-streamed landscape. The next question is whether you can recognise the mill
-and follow its road through a varied town with the roofs on.
+**Current: Phase 2 — procedural asset construction.** Walkers can reach
+the town's doors under roadside trees. Can you recognise the mill at the
+forest edge and follow its road through a varied town with the roofs on?
 
 **Game development: not ready.** The editable town supports crowd trials,
 but the streamed landscape does not. We start building the game when the
@@ -57,6 +57,9 @@ and Phase 6 must restore them after a restart.
 and [112-building town](testing.md#compare-local-and-shared-mills) use
 seeded houses, landmark roof details, trees and rocks. The same building
 parts already support picking, collision, shadows and shelter.
+At the [forest edge](testing.md#walk-under-a-roadside-tree), crowns overlap
+one another and hang over paths. Trunks leave the routes clear. The region
+baker uses the same bounds across seams. Each tree still has its own mesh.
 
 **Build next, in order:**
 
@@ -67,8 +70,10 @@ parts already support picking, collision, shadows and shelter.
 2. Expose the kit through editor sliders and equivalent agent commands.
    Save and reload a variation, then extend the kit to the town. Reuse
    geometry and materials across instances and simplify distant detail.
-3. Give trees trunk and crown bounds. Test dense forest and roadside
-   detail against existing roads and entrances in the resident town.
+
+**Next check:** repeat the forest walk with the new house and mill.
+Keep the road and trees fixed. Check the roof attachments for clearance
+and ask a player to trace the approach before showing any labels.
 
 **Exit checks:**
 

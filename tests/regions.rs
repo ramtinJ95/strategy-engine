@@ -240,10 +240,18 @@ fn edge_plots_are_not_lost_on_the_smallest_range() {
 #[test]
 #[ignore = "real streamed frames compared against the full map; requires a wgpu adapter"]
 fn region_captures_match_whole_map_before_and_after_eviction() {
-    let pkg = Package::new(range());
+    compare_captures(range());
+    compare_captures(Recipe {
+        forest: true,
+        ..range()
+    });
+}
+
+fn compare_captures(recipe: Recipe) {
+    let pkg = Package::new(recipe);
     let mut stream = Stream::open(&pkg.0, true).unwrap();
     let mut all = Session::default();
-    all.execute(Command::Generate { recipe: range() }).unwrap();
+    all.execute(Command::Generate { recipe }).unwrap();
     let mut images = Vec::new();
     for line in include_str!("traces/regions.jsonl").lines() {
         let action: regions::Action = serde_json::from_str(line).unwrap();
@@ -318,6 +326,55 @@ fn malformed_building_and_ambiguous_revision_are_rejected() {
     db.execute("INSERT INTO clock VALUES(2)", []).unwrap();
     drop(db);
     assert!(Stream::open(&pkg.0, false).is_err());
+}
+
+#[test]
+fn high_crowns_can_share_a_sector_seam_but_trunks_cannot() {
+    let pkg = Package::new(Recipe {
+        forest: true,
+        side: 768,
+        homes: 4,
+        seed: 1,
+        ..range()
+    });
+    let mut stream = pkg.open();
+    focus(&mut stream, [-65., 0.]);
+    let reply = send(&mut stream, json!({"op":"inspect"}));
+    let sites = &reply["sites"];
+    let trees: std::collections::BTreeMap<String, strategy_engine::Site> =
+        serde_json::from_value(sites.clone()).unwrap();
+    let (a, south, mut b) = trees
+        .values()
+        .filter(|a| a.high_crown && a.center.y < 0.)
+        .find_map(|a| {
+            trees
+                .iter()
+                .find(|(_, b)| {
+                    b.high_crown
+                        && b.center.y > 0.
+                        && ((a.center - b.center).abs() - (a.size + b.size) * 0.5).max_element()
+                            < 0.
+                })
+                .map(|(id, b)| (a, id, b.clone()))
+        })
+        .expect("overlap across the sector seam");
+    assert!(a.high_crown && b.high_crown);
+    assert!(a.center.y < 0. && b.center.y > 0.);
+    assert!(((a.center - b.center).abs() - (a.size + b.size) * 0.5).max_element() < 0.);
+    // Replay both sides together through resident placement, then try
+    // moving just the southern trunk into the northern one's setback.
+    let mut s = Session::default();
+    s.execute(serde_json::from_value(json!({"op":"map","plan":{"sites":sites}})).unwrap())
+        .unwrap();
+    b.center = DVec2::new(a.center.x, 0.25);
+    assert!(b.center.y > 0.);
+    assert!(
+        s.execute(Command::Site {
+            id: south.into(),
+            site: b
+        })
+        .is_err()
+    );
 }
 
 #[test]

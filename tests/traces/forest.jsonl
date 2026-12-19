@@ -1,0 +1,14 @@
+{"op":"click","label":"Frame sites"}
+{"op":"advance","frames":90}
+{"op":"capture"}
+{"op":"drag","from":[671,120],"to":[671,120]}
+{"op":"click","label":"Vary asset"}
+{"op":"capture"}
+{"op":"click","label":"Reset layout"}
+{"op":"capture"}
+{"op":"click","label":"Map settings"}
+{"op":"advance","frames":20}
+{"op":"click","label":"Forest"}
+{"op":"drag","from":[102,322],"to":[38,322]}
+{"op":"click","label":"Replace map"}
+{"op":"click","label":"Reset layout"}

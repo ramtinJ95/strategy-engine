@@ -53,11 +53,19 @@ pub(crate) struct Model {
     pub pieces: Vec<(Shape, Paint)>,
     pub sections: Vec<Section>,
     pub bounds: [DVec3; 2],
+    pub tree: Option<TreeBounds>,
+}
+
+#[derive(Debug)]
+pub(crate) struct TreeBounds {
+    pub trunk: [DVec3; 2],
+    pub crown: [DVec3; 2],
 }
 
 impl Model {
-    pub fn build(id: &str, site: &Site, elevation: f32) -> Self {
+    pub fn build(id: &str, site: &Site, elevation: f32, crown_rise: f32) -> Self {
         let mut model = Self::default();
+        let mut tree = None;
         if let Some((door, _)) = site.entrance() {
             // Inserting another site must not recolour existing roofs.
             let variant = site.asset_seed.map_or_else(
@@ -85,7 +93,7 @@ impl Model {
                 }
             }
         } else if let Some(prop) = site.prop {
-            model.nature(site, prop);
+            tree = model.nature(site, prop, crown_rise);
         } else {
             model.section(Part::Basin, |m| m.basin(site));
         }
@@ -101,11 +109,24 @@ impl Model {
                 }
             }
         }
-        // Include roof overhangs, open leaves and attachments outside
-        // the parcel. Use the same double precision as the sweep.
+        model.bounds = if let Some(tree) = tree {
+            let trunk = Self::extent(&model.pieces[tree.trunk]);
+            let crown = Self::extent(&model.pieces[tree.crown]);
+            debug_assert!(crown[0].y - f64::from(elevation + crown_rise) > BODY_CLEARANCE + 3.);
+            model.tree = Some(TreeBounds { trunk, crown });
+            [trunk[0].min(crown[0]), trunk[1].max(crown[1])]
+        } else {
+            Self::extent(&model.pieces)
+        };
+        model
+    }
+
+    // Include roof overhangs, open leaves and attachments outside
+    // the parcel. Use the same double precision as the sweep.
+    fn extent(pieces: &[(Shape, Paint)]) -> [DVec3; 2] {
         let mut lo = DVec3::splat(f64::INFINITY);
         let mut hi = -lo;
-        for &(piece, _) in &model.pieces {
+        for &(piece, _) in pieces {
             match piece {
                 Shape::Block { center, axes } => {
                     let extent: DVec3 = axes.iter().map(|axis| axis.as_dvec3().abs()).sum();
@@ -120,8 +141,7 @@ impl Model {
                 }
             }
         }
-        model.bounds = [lo, hi];
-        model
+        [lo, hi]
     }
 
     fn section(&mut self, part: Part, emit: impl FnOnce(&mut Self)) {

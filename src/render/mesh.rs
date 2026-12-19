@@ -258,15 +258,16 @@ impl<'a> Mesh<'a> {
 
     fn site(&mut self, id: &'a str, model: &Model) {
         // Adjacent facets on a crown or rock share many corners. A
-        // collision only evicts a candidate; reuse requires an exact
-        // match of position and material.
+        // match requires identical position and material. Raised crowns
+        // retain all their corners to bound the upload size of a page.
         let mut recent = [u32::MAX; 128];
         for section in &model.sections {
             let start = self.indices.len();
             for &(shape, paint) in &model.pieces[section.range.clone()] {
                 match shape {
                     Shape::Triangle(points) => {
-                        let face = points.map(|p| self.corner(p, paint, &mut recent));
+                        let face = points
+                            .map(|p| self.corner(p, paint, &mut recent, model.tree.is_some()));
                         self.indices.extend(face);
                     }
                     Shape::Block {
@@ -350,18 +351,24 @@ impl<'a> Mesh<'a> {
         selected.map(|(id, part)| (id.clone(), part))
     }
 
-    fn corner(&mut self, point: Vec3, paint: Paint, recent: &mut [u32; 128]) -> u32 {
+    fn corner(&mut self, point: Vec3, paint: Paint, recent: &mut [u32; 128], retain: bool) -> u32 {
         let [x, y, z] = point.to_array().map(f32::to_bits);
         let key = x ^ y.rotate_left(11) ^ z.rotate_left(22) ^ u32::from_le_bytes(paint);
-        let slot = &mut recent[(key.wrapping_mul(0x9e3779b9) >> 25) as usize];
-        if let Some(old) = self.vertices.get(*slot as usize)
-            && old.paint == paint
-            && old.position == point.to_array()
-        {
-            return *slot;
+        let mut i = (key.wrapping_mul(0x9e3779b9) >> 25) as usize;
+        for _ in 0..recent.len() {
+            let Some(old) = self.vertices.get(recent[i] as usize) else {
+                break;
+            };
+            if old.paint == paint && old.position == point.to_array() {
+                return recent[i];
+            }
+            if !retain {
+                break;
+            }
+            i = (i + 1) % recent.len();
         }
-        *slot = self.vertex(point, paint);
-        *slot
+        recent[i] = self.vertex(point, paint);
+        recent[i]
     }
 
     fn vertex(&mut self, point: Vec3, paint: Paint) -> u32 {

@@ -180,6 +180,30 @@ impl Relief {
 }
 
 impl Lattice {
+    // The highest vertex of every cell touched by the crown bounds the
+    // entire triangulated surface. Include the centre of any legal body
+    // touching the skirt (up to 1 m away). Exterior ground is level.
+    pub(crate) fn crown_rise(&self, site: &crate::Site, root: f32) -> f32 {
+        if !site.high_crown {
+            return 0.;
+        }
+        let b = site.crown_envelope();
+        let edge = DVec2::splat((self.stride - 1) as f64);
+        let lo = (b.min - 1. - self.origin)
+            .floor()
+            .clamp(DVec2::ZERO, edge)
+            .as_usizevec2();
+        let hi = (b.max + 1. - self.origin)
+            .ceil()
+            .clamp(DVec2::ZERO, edge)
+            .as_usizevec2();
+        (lo.y..=hi.y)
+            .flat_map(|z| &self.heights[z * self.stride + lo.x..=z * self.stride + hi.x])
+            .copied()
+            .fold(root, f32::max)
+            - root
+    }
+
     pub(crate) fn new(start: DVec2, side: usize, halo: usize, heights: Vec<f32>) -> Self {
         let stride = side + 1 + 2 * halo;
         assert_eq!(stride * stride, heights.len());
@@ -367,7 +391,8 @@ impl World {
         for (id, site) in &mut self.sites {
             if site.prop.is_some() {
                 let y = terrain.height(site.center) as f32;
-                site.model = Arc::new(crate::geometry::Model::build(id, site, y));
+                let rise = terrain.grid.crown_rise(site, y);
+                site.model = Arc::new(crate::geometry::Model::build(id, site, y, rise));
             }
         }
         self.relief = Some(terrain);

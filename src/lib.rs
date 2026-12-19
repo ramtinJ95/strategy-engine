@@ -230,6 +230,10 @@ pub struct Site {
     /// Outdoor assembly instead of a basin. Incompatible with a door.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prop: Option<Prop>,
+    /// Raise the branches over traffic and reserve only the trunk at ground level.
+    /// Omit for the original full-parcel oak or fir.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub high_crown: bool,
     /// Local variation, independent of placement and other assets.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub asset_seed: Option<u32>,
@@ -247,6 +251,7 @@ impl Site {
             door_angle: None,
             landmark: None,
             prop: None,
+            high_crown: false,
             asset_seed: None,
         }
     }
@@ -283,6 +288,14 @@ struct PlacedSite {
     plan: Site,
     #[serde(skip)]
     model: Arc<geometry::Model>,
+}
+
+impl PlacedSite {
+    fn assemble(id: &str, plan: Site, elevation: f32, grid: Option<&terrain::Lattice>) -> Self {
+        let rise = grid.map_or(0., |g| g.crown_rise(&plan, elevation));
+        let model = Arc::new(geometry::Model::build(id, &plan, elevation, rise));
+        Self { plan, model }
+    }
 }
 
 impl std::ops::Deref for PlacedSite {
@@ -428,6 +441,9 @@ fn in_bounds(point: DVec2) -> bool {
 }
 
 fn validate_site(site: &Site) -> Result<(), String> {
+    if site.high_crown && !matches!(site.prop, Some(Prop::Oak | Prop::Fir)) {
+        return Err("high_crown requires an oak or fir".into());
+    }
     if site.prop.is_some() && site.door.is_some() {
         return Err("outdoor props cannot have a door".into());
     }
@@ -464,29 +480,51 @@ fn validate_site(site: &Site) -> Result<(), String> {
 }
 
 impl World {
+    fn assemble(&self, id: &str, site: Site) -> PlacedSite {
+        let elevation = self.surface(site.center).0 as f32;
+        PlacedSite::assemble(
+            id,
+            site,
+            elevation,
+            self.relief.as_ref().map(|f| f.grid.as_ref()),
+        )
+    }
+
     fn place(&mut self, id: String, site: Site) -> Result<(), String> {
         validate_id(&id)?;
         if self.roads.contains_key(&id) {
             return Err("id already used by a road".into());
         }
         validate_site(&site)?;
-        self.check_plot(&id, &site)?;
-        let model = Arc::new(geometry::Model::build(
-            &id,
-            &site,
-            self.surface(site.center).0 as f32,
-        ));
-        self.sites.insert(id, PlacedSite { plan: site, model });
+        let placed = self.assemble(&id, site);
+        self.check_plot(&id, &placed)?;
+        if placed.door.is_some() {
+            let building = routes::projection(placed.model.bounds);
+            if self.sites.iter().any(|(key, tree)| {
+                key != &id && tree.high_crown && building.overlaps(tree.crown_envelope())
+            }) {
+                return Err("building or its attachments would intersect a tree".into());
+            }
+        }
+        self.sites.insert(id, placed);
         Ok(())
     }
 
     fn check_plot(&self, id: &str, site: &Site) -> Result<(), &'static str> {
-        if self
-            .sites
-            .iter()
-            .any(|(key, other)| key != id && site.crowds(other))
-        {
-            return Err("sites require 1.5 m of clearance");
+        let setback = site.setback();
+        let crown = site.high_crown.then(|| site.crown_envelope());
+        for (key, other) in &self.sites {
+            if key == id {
+                continue;
+            }
+            if setback.crowds(other.setback()) {
+                return Err("sites require 1.5 m of clearance");
+            }
+            if other.door.is_some()
+                && crown.is_some_and(|c| c.overlaps(routes::projection(other.model.bounds)))
+            {
+                return Err("tree would intersect a building or its attachments");
+            }
         }
         if self.roads.values().any(|road| site.blocks(road)) {
             return Err("site would overlap a road or its setback");

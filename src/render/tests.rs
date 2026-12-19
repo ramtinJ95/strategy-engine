@@ -1,6 +1,87 @@
 use super::*;
 use crate::{Landscape, Recipe};
 
+#[test]
+fn forest_mesh_cost_per_tree() {
+    let mut s = crate::Session::default();
+    s.execute(serde_json::from_str(include_str!("../../scenes/forest.jsonl")).unwrap())
+        .unwrap();
+    for species in [crate::Prop::Oak, crate::Prop::Fir] {
+        let mut trees: Vec<_> = s
+            .world
+            .sites
+            .iter()
+            .filter(|(_, s)| s.prop == Some(species))
+            .map(|(id, s)| (id.as_str(), s))
+            .collect();
+        let count = trees.len();
+        let mesh = Mesh::sites(&mut trees);
+        let bytes =
+            mesh.vertices.len() * size_of::<Vertex>() + mesh.indices.len() * size_of::<u32>();
+        eprintln!(
+            "{count} {species:?}: {bytes} static bytes, {} bytes/tree, {} triangles/tree",
+            bytes / count,
+            mesh.indices.len() / 3 / count
+        );
+    }
+}
+
+#[test]
+#[ignore = "dense stand edit; requires a wgpu adapter"]
+fn vary_one_tree_in_a_dense_stand() {
+    let renderer = Renderer::new().unwrap();
+    let mut s = crate::Session::default();
+    s.execute(serde_json::from_str(include_str!("../../scenes/forest.jsonl")).unwrap())
+        .unwrap();
+    let original = s.world.clone();
+    let first = renderer.upload(&original, None).unwrap();
+    let id = "tree95";
+    let seed = original.sites[id].asset_seed.unwrap().wrapping_add(1);
+    s.execute(crate::Command::Vary {
+        id: id.into(),
+        seed,
+    })
+    .unwrap();
+    let edited = renderer.upload(&s.world, Some(&first)).unwrap();
+    let restored = renderer.upload(&original, Some(&edited)).unwrap();
+    for upload in [edited.upload, restored.upload] {
+        eprintln!("{upload:?}");
+        assert_eq!(upload.site_pages, 1);
+        assert!((1..=64 * 1024).contains(&upload.site_bytes));
+        assert!(!upload.rerouted);
+        assert_eq!((upload.terrain_bytes, upload.ribbon_bytes), (0, 0));
+    }
+
+    // Both cells contain multiple pages. Leave the first, fill a
+    // vacancy in the second, remove the tree and then plant it again.
+    let mut moved = original.clone();
+    let mut tree = original.sites[id].plan.clone();
+    tree.center = [0., -94.].into();
+    moved.place(id.into(), tree.clone()).unwrap();
+    let changed = renderer.upload(&moved, Some(&restored)).unwrap();
+    moved.sites.remove(id);
+    let removed = renderer.upload(&moved, Some(&changed)).unwrap();
+    moved.place(id.into(), tree).unwrap();
+    let added = renderer.upload(&moved, Some(&removed)).unwrap();
+    for (upload, pages) in [(changed.upload, 2), (removed.upload, 1), (added.upload, 1)] {
+        eprintln!("{upload:?}");
+        assert_eq!(upload.site_pages, pages);
+        assert!((1..=pages as u64 * 64 * 1024).contains(&upload.site_bytes));
+    }
+
+    // Fill two adjacent overflow pages entirely with full-size oaks.
+    let mut grove = crate::World::default();
+    for i in 0..24 {
+        let mut oak = original.sites[id].plan.clone();
+        oak.center = [f64::from(i % 6) * 2.5, f64::from(i / 6) * 2.5].into();
+        oak.asset_seed = Some(i);
+        grove.place(format!("oak{i}"), oak).unwrap();
+    }
+    let packed = renderer.upload(&grove, None).unwrap();
+    assert_eq!(packed.upload.site_pages, 2);
+    assert_eq!(packed.upload.site_bytes, 24 * 5_344);
+}
+
 fn scene(landscape: Landscape, side: u16) -> crate::World {
     Recipe {
         seed: 73,
@@ -9,6 +90,7 @@ fn scene(landscape: Landscape, side: u16) -> crate::World {
         homes: 4,
         trees: 240,
         rocks: 64,
+        ..Recipe::default()
     }
     .build()
     .unwrap()

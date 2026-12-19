@@ -36,6 +36,70 @@ struct Sites {
     page: Page,
 }
 
+// An oak has 8 trunk vertices, 4 rotated limbs of 24, 5 clusters of
+// 16 distinct corners and 200 triangles: 5,344 bytes. A fir is smaller.
+const TREES_PER_PAGE: usize = 12; // 64,128 bytes, even after species swaps
+type PageKey = (i32, i32, usize);
+type Groups<'a> = BTreeMap<PageKey, Vec<(&'a str, &'a PlacedSite)>>;
+
+fn site_groups<'a>(world: &'a World, previous: Option<&Geometry>) -> Groups<'a> {
+    let mut groups = Groups::new();
+    // Keep existing trees in their spatial cell's overflow pages. A
+    // deletion leaves a reusable vacancy, never a cascade of renumbering.
+    let mut old = BTreeMap::new();
+    if let Some(previous) = previous {
+        for (&key, page) in &previous.sites {
+            if key.2 != 0 {
+                for (id, _) in &page.members {
+                    old.insert(id.as_str(), key);
+                }
+            }
+        }
+    }
+    let mut incoming = Vec::new();
+    for (id, site) in &world.sites {
+        let member = (id.as_str(), site);
+        if !site.high_crown {
+            let page = |x: f64| ((x + 32.) / 64.).floor() as i32;
+            groups
+                .entry((page(site.center.y), page(site.center.x), 0))
+                .or_default()
+                .push(member);
+            continue;
+        }
+        let cell = |x: f64| ((x + 16.) / 32.).floor() as i32;
+        let (z, x) = (cell(site.center.y), cell(site.center.x));
+        if let Some(&key) = old.get(id.as_str()).filter(|k| (k.0, k.1) == (z, x)) {
+            groups.entry(key).or_default().push(member);
+        } else {
+            incoming.push(((z, x), member));
+        }
+    }
+    // Fill neighbouring stands together on the first upload. Within a
+    // page the mesh still culls individual 16 m chunks.
+    incoming.sort_by_key(|&(cell, (_, site))| {
+        let p = (site.center / 8.).floor().as_ivec2();
+        (cell, p.y, p.x)
+    });
+    let mut next = BTreeMap::new();
+    for ((z, x), member) in incoming {
+        let slot = next.entry((z, x)).or_insert(1);
+        while groups
+            .get(&(z, x, *slot))
+            .is_some_and(|g| g.len() == TREES_PER_PAGE)
+        {
+            *slot += 1;
+        }
+        groups.entry((z, x, *slot)).or_default().push(member);
+    }
+    for ((_, _, slot), group) in &mut groups {
+        if *slot != 0 {
+            group.sort_by_key(|&(id, _)| id);
+        }
+    }
+    groups
+}
+
 impl Sites {
     fn matches(&self, group: &[(&str, &PlacedSite)]) -> bool {
         self.members.len() == group.len()
@@ -51,8 +115,8 @@ impl Sites {
 // wall kits, door swings or paint. Terrain changes also invalidate ribbons.
 #[derive(Clone, Copy, PartialEq)]
 struct Plot {
-    center: DVec2,
-    size: DVec2,
+    min: DVec2,
+    max: DVec2,
     door: Option<Side>,
     disconnected: bool,
 }
@@ -66,11 +130,14 @@ struct Ribbons {
 
 impl Ribbons {
     fn plots(world: &World) -> impl Iterator<Item = Plot> {
-        world.sites.values().map(|s| Plot {
-            center: s.center,
-            size: s.size,
-            door: s.door,
-            disconnected: s.disconnected,
+        world.sites.values().map(|s| {
+            let bounds = s.setback();
+            Plot {
+                min: bounds.min,
+                max: bounds.max,
+                door: s.door,
+                disconnected: s.disconnected,
+            }
         })
     }
 
@@ -86,7 +153,7 @@ pub(crate) struct Geometry {
     terrain: (Option<Relief>, Option<Terrace>),
     ground: Arc<Page>,
     ribbons: Arc<Ribbons>,
-    sites: BTreeMap<(i32, i32), Arc<Sites>>,
+    sites: BTreeMap<PageKey, Arc<Sites>>,
     pub upload: StaticUpload,
     #[cfg(test)]
     pub(super) disable_culling: bool,
@@ -191,17 +258,8 @@ impl Renderer {
             })
         };
 
-        // One buffer pair per occupied 64 m square, not per draw or prop.
-        let mut groups = BTreeMap::<_, Vec<_>>::new();
-        for (id, site) in &world.sites {
-            let page = |x: f64| ((x + 32.) / 64.).floor() as i32;
-            groups
-                .entry((page(site.center.y), page(site.center.x)))
-                .or_default()
-                .push((id.as_str(), site));
-        }
         let mut sites = BTreeMap::new();
-        for (key, mut group) in groups {
+        for (key, mut group) in site_groups(world, previous) {
             let old = previous.and_then(|g| g.sites.get(&key));
             let batch = if let Some(old) = old.filter(|s| s.matches(&group)) {
                 old.clone()

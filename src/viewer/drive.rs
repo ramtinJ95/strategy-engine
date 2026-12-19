@@ -502,6 +502,42 @@ fn zoom_changes_static_submission_without_reloading_or_advancing() {
 }
 
 #[test]
+#[ignore = "forest planting and edit trace; requires a wgpu adapter"]
+fn vary_one_tree_and_restore_the_forest() {
+    let mut driver = Driver::new(Some(Path::new("scenes/forest.jsonl"))).unwrap();
+    let mut original = None;
+    for (i, line) in include_str!("../../tests/traces/forest.jsonl")
+        .lines()
+        .enumerate()
+    {
+        let frame = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
+        assert_eq!(frame.view.editor_error, None);
+        let world = frame.world.unwrap();
+        let recipe = frame.view.recipe.unwrap();
+        assert_eq!(recipe.forest, !(10..=12).contains(&i));
+        assert_eq!(recipe.roadside, if (11..=12).contains(&i) { 0 } else { 48 });
+        assert_eq!(
+            world.sites.values().filter(|s| s.high_crown).count(),
+            if i == 12 { 0 } else { 240 }
+        );
+        match i {
+            3 => {
+                assert_eq!(frame.view.selected, Some("tree95"));
+                original = world.sites["tree95"].asset_seed;
+            }
+            4 | 6 => {
+                let expected = original.unwrap().wrapping_add(u32::from(i == 4));
+                assert_eq!(world.sites["tree95"].asset_seed, Some(expected));
+                let upload = frame.view.stats.last_upload;
+                assert!(!upload.rerouted && upload.site_pages == 1);
+                assert!((1..=64 * 1024).contains(&upload.site_bytes));
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
 #[ignore = "offscreen tree edit; requires a wgpu adapter"]
 fn vary_one_tree_and_restore_without_rebuilding_the_range() {
     let mut driver = Driver::new(Some(Path::new("scenes/range.jsonl"))).unwrap();

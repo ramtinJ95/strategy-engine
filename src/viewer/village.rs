@@ -51,6 +51,19 @@ pub(super) fn recipe(
             ui.add(egui::Slider::new(&mut recipe.homes, 0..=4).text(homes));
             ui.add(egui::Slider::new(&mut recipe.trees, 0..=trees).text("Trees"));
             ui.add(egui::Slider::new(&mut recipe.rocks, 0..=rocks).text("Rocks"));
+            if matches!(recipe.landscape, Landscape::Town | Landscape::Highlands) {
+                ui.checkbox(&mut recipe.forest, "Forest");
+            } else {
+                recipe.forest = false;
+            }
+            if recipe.landscape == Landscape::Town {
+                ui.add(
+                    egui::Slider::new(&mut recipe.roadside, 0..=recipe.trees.min(64))
+                        .text("Roadside"),
+                );
+            } else {
+                recipe.roadside = 0;
+            }
         });
         ui.horizontal(|ui| {
             replace = ui
@@ -141,6 +154,9 @@ pub(super) fn variation(ui: &mut Ui, editor: &mut Editor) {
                     {
                         let mut updated = site.clone();
                         updated.prop = Some(choice);
+                        if choice == Prop::Boulder {
+                            updated.high_crown = false;
+                        }
                         command = Some(Command::Site {
                             id: id.clone(),
                             site: updated,
