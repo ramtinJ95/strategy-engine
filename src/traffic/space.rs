@@ -133,16 +133,18 @@ impl District {
     ) -> (usize, bool, u64) {
         // Reorder short-lived exclusive borrows, never the public lane or
         // resident arrays. Within each component priority stays in ID order.
-        let mut ordered = Vec::with_capacity(lanes.len());
-        let mut by_id = [const { None }; super::MAX_FLOWS];
-        for (slot, lane) in by_id.iter_mut().zip(lanes) {
+        // Both schedules are bounded by the validated lane count. Touch
+        // only those slots; no allocation or 256-slot clear on small ticks.
+        let mut ordered = arrayvec::ArrayVec::<_, { super::MAX_FLOWS }>::new();
+        let mut by_id = arrayvec::ArrayVec::<_, { super::MAX_FLOWS }>::new();
+        for lane in lanes {
             let group = agents
                 .split_off_mut(..usize::from(lane.flow.count))
                 .unwrap();
-            *slot = Some(Group {
+            by_id.push(Some(Group {
                 lane,
                 agents: group,
-            });
+            }));
         }
         for &id in districts.iter().flat_map(|d| &d.ids) {
             ordered.push(by_id[id].take().unwrap());
