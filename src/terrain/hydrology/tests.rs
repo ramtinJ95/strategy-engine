@@ -139,6 +139,34 @@ fn wet_footprint_is_connected_level_and_contained_to_the_last_bank() {
     }
 }
 
+#[test]
+fn carve_support_fades_on_varied_shores() {
+    let mut accepted = 0;
+    for seed in 0..64 {
+        let relief = crate::Relief {
+            side: 96,
+            seed,
+            half_pass: 10,
+            peak: 14.,
+        };
+        let land = relief.bake().unwrap();
+        let mut plan = recipe().hydrology.unwrap();
+        plan.spillway.at = [24, -16];
+        let graph = relief.drainage(|p| land.height(p) as f32);
+        match graph.river(plan, seed, |p| land.height(p)) {
+            Ok(river) => {
+                check_footprint(&river, &land);
+                accepted += 1;
+            }
+            Err(error) => assert!(
+                error.contains("descending channel") || error.contains("outlet setback"),
+                "{seed}: {error}"
+            ),
+        }
+    }
+    assert!(accepted >= 20, "only {accepted} accepted seeds");
+}
+
 fn check_footprint(river: &River, land: &crate::terrain::Field) {
     use std::collections::HashSet;
     let source = river.path[0];
@@ -151,10 +179,14 @@ fn check_footprint(river: &River, land: &crate::terrain::Field) {
         if sample.depth <= 0. {
             // A neighbour outside support is uncut. For each axial
             // step the last metre of the envelope cuts at most 11 cm.
-            for d in [IVec2::X, -IVec2::X, IVec2::Y, -IVec2::Y] {
-                let q = p + d;
+            for q in neighbours(p) {
                 if !river.corridor.contains_key(&(q.y, q.x)) {
-                    assert!(cut <= 0.11 + TOLERANCE, "cut {cut} at {p:?}");
+                    let bound = if (p - q).length_squared() == 1 {
+                        0.11
+                    } else {
+                        0.23
+                    };
+                    assert!(cut <= bound + TOLERANCE, "cut {cut} at {p:?}");
                 }
             }
             continue;

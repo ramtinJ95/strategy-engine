@@ -1308,9 +1308,8 @@ Leave at least 12 m from the pass and the outer edge, and room for three
 drainage links before the lake. The first reach must open downhill. A
 blocked or uphill profile rejects the edit. A river that would flood an
 existing parcel names the conflicting site and leaves the old map and
-trial intact. Only generating a new map
-scatters new scenery. Wet terrain changes use authored commands, not a
-viewer slider or background simulation.
+trial intact. Only generating a new map scatters new scenery. Wet terrain
+changes use authored commands, not a viewer slider or background simulation.
 
 Drainage accumulates over 4 m samples before any roads or sites are placed.
 The channel cuts the 1 m ground triangles, sometimes below zero. This is
@@ -1326,7 +1325,9 @@ to the spring through shared grid edges remains. Check all eight neighbours
 of each wet vertex: no dry bed may be lower than its water level by more
 than 0.00001 m (rounding tolerance). Run
 `cargo test --locked --lib wet_footprint_is_connected` to check the whole
-channel, including the spring, lake and carve boundary.
+channel, including the spring, lake and carve boundary. The last metre of
+support cuts at most 11 cm. `cargo test --locked --lib carve_support_fades`
+checks the boundary over 64 seeds.
 
 `surface`, terrain picks and `sweep` test the bed, not the water. A
 `travel` or `forecast` leg from `[96,-84]` to `[96,-70]` fails even though
