@@ -39,6 +39,12 @@ fn release_reaches_the_other_bank_and_leaves_other_catchments_alone() {
     }
     for i in [3, 5, 6, 7] {
         assert_ne!(a[i]["current"], b[i]["current"]);
+        let speed = |v: &Value| {
+            serde_json::from_value::<glam::DVec2>(v["current"].clone())
+                .unwrap()
+                .length()
+        };
+        assert!(speed(&b[i]) > speed(&a[i]));
     }
     assert!(a[4]["surface_elevation"].is_null() && b[4]["surface_elevation"].is_null());
     assert!(b[4]["wetness"].as_f64().unwrap() > a[4]["wetness"].as_f64().unwrap());
@@ -85,6 +91,15 @@ fn rejected_changes_keep_world_and_trial() {
     assert!(before["sites"].get(id).is_some());
     assert_eq!(send(&mut s, json!({"op":"inspect"})), before);
     assert_eq!(send(&mut s, json!({"op":"step","ticks":0})), trial);
+    let edit = TRACE
+        .lines()
+        .find(|line| line.contains("hydrology"))
+        .unwrap();
+    assert_eq!(
+        send(&mut s, serde_json::from_str(edit).unwrap())["result"],
+        "applied"
+    );
+    assert!(reject(&mut s, json!({"op":"step","ticks":1})).contains("start a travel"));
 }
 
 #[test]
@@ -128,6 +143,66 @@ fn the_footprint_not_just_the_centre_must_stay_on_dry_land() {
         send(&mut s, json!({"op":"step","ticks":400}))["status"],
         "arrived"
     );
+}
+
+#[test]
+fn wet_and_dry_pass_and_flat_border_have_no_obstacle_or_cover() {
+    for scene in [RIVER, include_str!("../scenes/range.jsonl")] {
+        let mut s = Session::default();
+        s.execute(serde_json::from_str(scene).unwrap()).unwrap();
+        for [x, z] in [[0, 0], [192, -89]] {
+            let surface = send(&mut s, json!({"op":"surface","at":[x,z]}));
+            assert_eq!(surface["elevation"], 0.);
+            assert!(surface["part"].is_null());
+            let picked = send(
+                &mut s,
+                json!({"op":"pick","camera":{"target":[x,z]},"pixel":[480,300]}),
+            );
+            assert_eq!(picked["elevation"], 0.);
+            assert!(picked["terrain"].is_null());
+            let sweep = send(
+                &mut s,
+                json!({"op":"sweep","from":[x,0.5,z-2],"to":[x,0.5,z+2],"size":[1,1,1]}),
+            );
+            assert!(sweep["hit"].is_null());
+            assert!(send(&mut s, json!({"op":"shelter","at":[x,0,z]}))["cover"].is_null());
+        }
+    }
+}
+
+#[test]
+fn walker_follows_dry_bank_below_zero() {
+    let mut s = river();
+    let trial = send(
+        &mut s,
+        json!({"op":"travel","route":{"points":[[150,-49],[152,-49]]},"speed":2,"width":0.35,"height":1.8}),
+    );
+    for p in trial["points"].as_array().unwrap() {
+        let sample = s.world.water(glam::DVec2::new(
+            p[0].as_f64().unwrap(),
+            p[2].as_f64().unwrap(),
+        ));
+        assert!(sample.bed_elevation < 0. && sample.depth == 0.);
+        assert!((sample.bed_elevation + 1.12 - p[1].as_f64().unwrap()).abs() < 1e-6);
+    }
+    assert_eq!(
+        send(&mut s, json!({"op":"step","ticks":150}))["status"],
+        "arrived"
+    );
+}
+
+#[test]
+fn resident_only_baker_rejects_wet_recipes_before_creating_a_file() {
+    let dest =
+        std::env::temp_dir().join(format!("unsupported-river-{}.sqlite", std::process::id()));
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_strategy-engine"))
+        .args(["--bake-regions", "scenes/river.jsonl"])
+        .arg(&dest)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("hydrology requires a resident map"));
+    assert!(!dest.exists());
 }
 
 #[test]
