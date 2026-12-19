@@ -487,12 +487,6 @@ fn validate_site(site: &Site) -> Result<(), String> {
     {
         return Err("door angle must be 0..90 degrees".into());
     }
-    if site.door.is_some() {
-        let kit = kit::kit()?;
-        if let Some(construction) = site.construction {
-            kit.validate(site, construction)?;
-        }
-    }
     if site.wall_height.is_some_and(|h| !(2.6..=6.).contains(&h))
         || site.roof_rise.is_some_and(|h| !(0.5..=4.).contains(&h))
     {
@@ -500,6 +494,12 @@ fn validate_site(site: &Site) -> Result<(), String> {
     }
     if !in_bounds(site.center) || !in_bounds(site.size) || site.size.min_element() < 1.0 {
         return Err("site center must be within +/-10000 m and dimensions in 1..10000 m".into());
+    }
+    if let Some(door) = site.door {
+        let kit = kit::kit()?;
+        if let Some(construction) = site.construction {
+            kit.validate(site, door, construction)?;
+        }
     }
     Ok(())
 }

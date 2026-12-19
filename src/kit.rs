@@ -150,9 +150,10 @@ impl BuildingKit {
         let kit: Self = serde_json::from_str(json).map_err(|e| e.to_string())?;
         // A 4 m wall may fit three bays. Keep room for posts and both
         // jambs and the top beam. Two open braces take 7 cm each, leaving
-        // at least 86 cm clear for an 80 cm load.
-        if !(1.0..=1.04).contains(&kit.door.width) || !(2.1..=2.3).contains(&kit.door.head) {
-            return Err("door needs width 1..1.04 m and head 2.1..2.3 m".into());
+        // at least 86 cm clear for an 80 cm load. The plate underside
+        // on the lowest allowed wall is 2.60 - 0.14 - 0.08 - 0.10 m.
+        if !(1.0..=1.04).contains(&kit.door.width) || !(2.1..=2.28).contains(&kit.door.head) {
+            return Err("door needs width 1..1.04 m and head 2.1..2.28 m".into());
         }
         for (name, bay) in [("window", &kit.window), ("slit", &kit.slit)] {
             if !(0.25..=0.95).contains(&bay.width)
@@ -241,17 +242,16 @@ impl BuildingKit {
         });
     }
 
-    pub(crate) fn validate(&self, site: &Site, c: Construction) -> Result<(), String> {
+    pub(crate) fn validate(&self, site: &Site, door: Side, c: Construction) -> Result<(), String> {
         if site.size.min_element() < 4. {
             return Err("kit buildings need at least 4 m of width and depth".into());
         }
         // Saved plans name parts, not entries in a generation distribution.
         let wall = site.wall_height.ok_or("kit requires wall_height")?;
         let rise = site.roof_rise.ok_or("kit requires roof_rise")?;
-        let depth = match site.door {
-            Some(Side::North | Side::South) => site.size.y,
-            Some(Side::East | Side::West) => site.size.x,
-            None => return Err("kit requires a door".into()),
+        let depth = match door {
+            Side::North | Side::South => site.size.y,
+            Side::East | Side::West => site.size.x,
         };
         let span = match c.roof {
             Roof::Gable => depth,

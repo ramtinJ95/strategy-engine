@@ -133,6 +133,7 @@ fn invalid_parts_and_edits_have_named_errors() {
     for (path, replacement, message) in [
         ("/door/width", json!(1.7), "door"),
         ("/door/width", json!(0.94), "door"),
+        ("/door/head", json!(2.29), "2.28"),
         ("/window/head", json!(0.9), "window"),
         ("/hip/ridge_fraction", json!(1.25), "ridge_fraction"),
         ("/hip/overhang", json!(0.5), "eaves"),
@@ -152,6 +153,9 @@ fn invalid_parts_and_edits_have_named_errors() {
     }
     for (path, replacement, message) in [
         ("/wall_height", json!(null), "wall_height"),
+        ("/wall_height", json!(2.), "2.6..6"),
+        ("/wall_height", json!(7.), "2.6..6"),
+        ("/roof_rise", json!(8.), "0.5..4"),
         ("/roof_rise", json!(null), "roof_rise"),
         ("/construction/roof", json!("unknown_roof"), "roof"),
         (
@@ -208,7 +212,9 @@ fn roll_filters_are_not_save_constraints() {
     let narrowed = BuildingKit::load(&data.to_string()).unwrap();
     let plan: crate::Plan = serde_json::from_slice(&bytes).unwrap();
     for site in plan.sites.values() {
-        narrowed.validate(site, site.construction.unwrap()).unwrap();
+        narrowed
+            .validate(site, site.door.unwrap(), site.construction.unwrap())
+            .unwrap();
     }
     let mut edited = plan.sites["mill"].clone();
     assert_eq!(edited.construction.unwrap().tile, Finish::Slate);
@@ -279,7 +285,7 @@ fn landmarks_never_select_an_archetype() {
 
 #[test]
 fn populated_short_streets_still_deliver() {
-    for homes in 0..=3 {
+    for homes in 0..=4 {
         let mut s = Session::default();
         s.execute(Command::Generate {
             recipe: Recipe {
