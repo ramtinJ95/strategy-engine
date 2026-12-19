@@ -75,6 +75,15 @@ fn pigment(s: Surface, n: vec3f) -> vec3f {
             let ripples = noise(p.xz * vec2f(2.,11.));
             rgb += vec3f(0.18 * ripples - 0.06 + 0.24 * smoothstep(0.82,1.,ripples));
         }
+        case 7u: {
+            let row = floor(p.z * 4.);
+            let plank = vec2f(p.x * 0.42 + hash(vec2f(row, 2.)), p.z * 4.);
+            let edge = min(fract(plank.x) * 9., fract(plank.y));
+            let grain = noise(p.xz * vec2f(2., 38.)) * 0.1;
+            let shade = (0.86 + hash(floor(plank)) * 0.17 + grain)
+                      * mix(0.55, 1., smoothstep(0., 0.082, edge));
+            rgb *= mix(shade, 0.96, smoothstep(0.035, 0.16, footprint));
+        }
         default: {}
     }
     // Decode the sRGB swatch before lighting. The sRGB attachment encodes once.

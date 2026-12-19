@@ -41,12 +41,16 @@ pub enum Command {
     Capture {
         #[serde(default)]
         camera: Camera,
+        /// Hide just this building's roof in the camera, not in the sun view.
+        cutaway: Option<String>,
     },
     /// Hit-test visible site geometry at a pixel measured from the top left.
     Pick {
         #[serde(default)]
         camera: Camera,
         pixel: [f32; 2],
+        /// Match the cutaway used by the capture being queried.
+        cutaway: Option<String>,
     },
 }
 
@@ -57,6 +61,17 @@ pub enum Side {
     East,
     South,
     West,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Part {
+    Floor,
+    Wall,
+    Roof,
+    Door,
+    Interior,
+    Basin,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
@@ -75,6 +90,9 @@ pub struct Site {
     /// Ridge height above the walls (0.5..4 m); defaults to fitting the depth.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub roof_rise: Option<f32>,
+    /// Authored outward hinge angle in degrees (0 closed, 90 fully open).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub door_angle: Option<f32>,
 }
 
 impl Site {
@@ -86,6 +104,7 @@ impl Site {
             disconnected: false,
             wall_height: None,
             roof_rise: None,
+            door_angle: None,
         }
     }
 
@@ -147,6 +166,7 @@ pub enum Reply<'a> {
     Capture(Capture),
     Pick {
         site: Option<String>,
+        part: Option<Part>,
         ground: [f32; 2],
     },
 }
@@ -168,6 +188,15 @@ fn in_bounds(point: DVec2) -> bool {
 }
 
 impl World {
+    fn validate_cutaway(&self, id: Option<&str>) -> Result<(), String> {
+        if let Some(id) = id
+            && self.sites.get(id).and_then(|s| s.door).is_none()
+        {
+            return Err(format!("cutaway requires a building: {id}"));
+        }
+        Ok(())
+    }
+
     pub fn snapshot(&self) -> Snapshot<'_> {
         let generated_roads = routes::generate(self);
         let paths = routes::connect(self, &generated_roads);
@@ -226,9 +255,18 @@ impl Session {
                     return Err("id already used by a road".into());
                 }
                 if site.door.is_none()
-                    && (site.disconnected || site.wall_height.is_some() || site.roof_rise.is_some())
+                    && (site.disconnected
+                        || site.wall_height.is_some()
+                        || site.roof_rise.is_some()
+                        || site.door_angle.is_some())
                 {
                     return Err("building settings require a door".into());
+                }
+                if site
+                    .door_angle
+                    .is_some_and(|angle| !(0.0..=90.0).contains(&angle))
+                {
+                    return Err("door angle must be 0..90 degrees".into());
                 }
                 if site.wall_height.is_some_and(|h| !(2.6..=6.).contains(&h))
                     || site.roof_rise.is_some_and(|h| !(0.5..=4.).contains(&h))
@@ -265,8 +303,13 @@ impl Session {
                     svg: world.snapshot().svg(),
                 });
             }
-            Command::Pick { camera, pixel } => {
+            Command::Pick {
+                camera,
+                pixel,
+                cutaway,
+            } => {
                 let camera = camera.resolve()?;
+                world.validate_cutaway(cutaway.as_deref())?;
                 if !pixel
                     .iter()
                     .zip(camera.size)
@@ -275,19 +318,22 @@ impl Session {
                     return Err("pixel is outside the camera image".into());
                 }
                 let pixel = pixel.into();
+                let (site, part) = render::pick(world, camera, pixel, cutaway.as_deref()).unzip();
                 return Ok(Reply::Pick {
-                    site: render::pick(world, camera, pixel),
+                    site,
+                    part,
                     ground: camera.ground(pixel).to_array(),
                 });
             }
-            Command::Capture { camera } => {
+            Command::Capture { camera, cutaway } => {
                 let camera = camera.resolve()?;
+                world.validate_cutaway(cutaway.as_deref())?;
                 let renderer = match &mut self.renderer {
                     Some(renderer) => renderer,
                     None => self.renderer.insert(render::Renderer::new()?),
                 };
                 return renderer
-                    .capture(&world.snapshot(), camera)
+                    .capture(&world.snapshot(), camera, cutaway)
                     .map(Reply::Capture);
             }
         }

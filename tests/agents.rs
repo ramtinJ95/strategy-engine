@@ -160,11 +160,119 @@ fn rejected_cameras_leave_the_layout_available_without_a_gpu() {
 }
 
 #[test]
-#[ignore = "requires a wgpu adapter; run explicitly on a graphics host"]
-fn capture_follows_rerouting_and_orbit_without_changing_the_world() {
+fn pick_follows_the_hinge_through_the_actual_opening_on_all_four_sides() {
+    let mut commands = Vec::new();
+    for (door, yaw, target) in [
+        ("south", 0, [0., 1.9]),
+        ("east", 90, [1.9, 0.]),
+        ("north", 180, [0., -1.9]),
+        ("west", 270, [-1.9, 0.]),
+    ] {
+        for angle in [0, 90] {
+            commands.push(json!({"op":"site","id":"hall","door":door,"center":[0,0],"size":[6,6],"door_angle":angle}).to_string());
+            commands.push(json!({"op":"pick","camera":{"target":target,"yaw":yaw,"tilt":45,"span":9},"pixel":[480,300]}).to_string());
+        }
+    }
+    for replies in run(engine(), &commands.join("\n"), true).as_chunks::<4>().0 {
+        assert_eq!(replies[1]["part"], "door");
+        assert_eq!(replies[3]["part"], "floor");
+    }
+}
+
+#[test]
+fn cutaways_are_validated_and_apply_to_one_view_only() {
+    let replies = run(
+        engine(),
+        r#"{"op":"site","id":"hall","door":"west","size":[7,6],"center":[0,0]}
+{"op":"site","id":"well","center":[7,0],"size":[2,2]}
+{"op":"site","id":"shop","door":"east","size":[7,6],"center":[-9,0]}
+{"op":"inspect"}
+{"op":"pick","camera":{"tilt":76,"yaw":0},"pixel":[480,300],"cutaway":"hall"}
+{"op":"pick","camera":{"tilt":76,"yaw":0},"pixel":[480,300]}
+{"op":"pick","camera":{"tilt":76,"yaw":0},"pixel":[480,300],"cutaway":"shop"}
+{"op":"capture","cutaway":"well"}
+{"op":"pick","pixel":[480,300],"cutaway":"missing"}
+{"op":"site","id":"hall","door":"west","size":[7,6],"center":[0,0],"door_angle":91}
+{"op":"inspect"}"#,
+        false,
+    );
+    assert_eq!(replies[4]["part"], "interior");
+    assert_eq!(replies[5]["part"], "roof");
+    assert_eq!(replies[6]["part"], "roof");
+    for reply in &replies[7..9] {
+        assert!(reply["error"].as_str().unwrap().contains("cutaway"));
+    }
+    assert_eq!(replies[9]["result"], "error");
+    assert_eq!(replies[3], replies[10]);
+}
+
+fn decode_png(reply: &Value, size: [u32; 2]) -> Vec<u8> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use std::io::Cursor;
 
+    assert_eq!(reply["result"], "capture");
+    assert!(!reply["backend"].as_str().unwrap().is_empty());
+    let bytes = STANDARD
+        .decode(reply["png_base64"].as_str().unwrap())
+        .unwrap();
+    let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
+    let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut rgba).unwrap();
+    assert_eq!([info.width, info.height], size);
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    assert!(rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+    rgba
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter; run explicitly on a graphics host"]
+fn cutaway_keeps_the_roof_shadow_but_opening_the_door_admits_sun() {
+    let plan: Value = serde_json::from_str(include_str!("../scenes/workshop.json")).unwrap();
+    let camera = json!({"tilt":76,"yaw":0,"span":16,"size":[640,448]});
+    let inside = json!({"op":"capture","camera":camera,"cutaway":"hall"});
+    let input = [
+        json!({"op":"map","plan":plan}),
+        json!({"op":"capture","camera":camera}),
+        inside.clone(),
+        json!({"op":"capture","camera":camera}),
+        json!({"op":"site","id":"hall","center":[0,0],"door":"west","size":[7,6],"roof_rise":2.3,"door_angle":0}),
+        inside.clone(),
+        json!({"op":"site","id":"hall","center":[0,0],"door":"west","size":[7,6],"roof_rise":0.5,"door_angle":0}),
+        inside,
+    ].map(|cmd|cmd.to_string()).join("\n");
+    let replies = run(engine(), &input, true);
+    assert_eq!(replies[2]["cutaway"], "hall");
+    assert!(
+        replies[1]["png_base64"] == replies[3]["png_base64"],
+        "cutaway leaked into the next capture"
+    );
+    let [roof, lifted, shut, low] = [1, 2, 5, 7].map(|i| decode_png(&replies[i], [640, 448]));
+    assert!(roof != lifted, "cutaway did not change the colour pass");
+    // At 40 px/m with yaw zero, x > 4 m is clear of every building part.
+    // This strip must actually contain the roof's shadow: lowering the
+    // physical ridge brightens the grass, lifting it for the camera does not.
+    let mut brighter = 0;
+    for y in 0..448 {
+        for x in 481..640 {
+            let i = (640 * y + x) * 4;
+            assert_eq!(roof[i..i + 4], lifted[i..i + 4]);
+            if low[i + 1] > shut[i + 1].saturating_add(20) {
+                brighter += 1;
+            }
+        }
+    }
+    assert!(brighter > 100, "missing roof shadow: {brighter}");
+    // A floorboard inside the west door, clear of the leaf and the rug.
+    let board = (640 * 201 + 214) * 4;
+    assert!(
+        lifted[board] > shut[board].saturating_add(25),
+        "no sun through the doorway"
+    );
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter; run explicitly on a graphics host"]
+fn capture_follows_rerouting_and_orbit_without_changing_the_world() {
     // The bakery detour is at x=-8.75, z=2. Aim there, not at a mock colour patch.
     // A non-aligned width exercises padding removal in the GPU readback.
     let capture = |yaw| {
@@ -185,26 +293,7 @@ fn capture_follows_rerouting_and_orbit_without_changing_the_world() {
     }
     let replies = run(engine(), &input, true);
     assert_eq!(replies[4], replies[8]);
-    let decode = |index: usize| {
-        let reply = &replies[index];
-        assert_eq!(reply["result"], "capture");
-        assert!(!reply["backend"].as_str().unwrap().is_empty());
-        let bytes = STANDARD
-            .decode(reply["png_base64"].as_str().unwrap())
-            .unwrap();
-        let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
-        let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
-        let info = reader.next_frame(&mut rgba).unwrap();
-        assert_eq!(
-            (info.width, info.height, info.color_type),
-            (321, 241, png::ColorType::Rgba)
-        );
-        assert!(rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
-        rgba
-    };
-    let before = decode(6);
-    let rotated = decode(7);
-    let after = decode(10);
+    let [before, rotated, after] = [6, 7, 10].map(|i| decode_png(&replies[i], [321, 241]));
     assert!(
         before
             .iter()
