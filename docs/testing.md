@@ -30,7 +30,7 @@ underscores or hyphens. Edits replace an object of the same kind and ID in full.
 | `preview` | Return an SVG of the same layout. Grey doors opt out; red doors want a route but have none. |
 | `capture` | Render one orthographic 3D view and return a PNG in the reply. |
 | `pick` | Return the nearest visible site and part at a camera pixel, plus the terrain intersection (`ground`, `elevation`, `terrain`) under that ray. |
-| `surface` | Return the terrain height and supporting part directly under `at: [x,z]`, ignoring sites. |
+| `surface` | Return terrain height and support at `at: [x,z]`, ignoring sites. Supply `level` at an [overlap](#cross-above-a-tunnel). |
 | `sweep` | Move a test box along a straight segment and return the first contact. |
 | `shelter` | Trace upstream from a point to the nearest surface blocking rain. |
 | `doorway` | Check straight entry and two rain directions at a building's entrance. |
@@ -1158,6 +1158,84 @@ At a fixed camera, restoring the sails should restore the viewport exactly.
 Only the inspector hover state may differ. The plain and marked sites have
 the same door, footprint and connections.
 
+## Cross above a tunnel
+
+Can two deliveries cross without either crew waiting? The [ridge scene](../scenes/ridge.jsonl)
+starts two walkers 12 m from the crossing. The west–east road runs over
+the north–south tunnel. They meet at `[0,0]` on tick 360, with body
+centres at 6.12 and 1.12 m. Both arrive on tick 720 with zero wait.
+
+```sh
+cargo build --locked
+bin=target/debug/strategy-engine
+{
+  cat scenes/ridge.jsonl
+  echo '{"op":"step","ticks":360}'
+  echo '{"op":"step","ticks":360}'
+} | "$bin" | jq -c 'select(.agents) | [.tick,.status,.agents]'
+"$bin" --drive scenes/ridge.jsonl < tests/traces/ridge.jsonl > target/ridge.jsonl
+jq -r 'select(.png_base64) | .png_base64' target/ridge.jsonl |
+  for name in ridge tunnel; do
+    read -r png && echo "$png" | base64 -d > "target/$name.png"
+  done
+{ head -1 scenes/ridge.jsonl; echo '{"op":"preview"}'; } | "$bin" |
+  jq -r 'select(.svg) | .svg' > target/ridge.svg
+```
+
+The [trace](../tests/traces/ridge.jsonl) pauses at the crossing. **Reveal
+tunnel** hides the cap and the strip of road on it for the camera, not
+for the sun, rain or movement. Look for two blue tunics, one in shadow.
+**Restore ridge** brings the cap back at the same tick. The SVG shows
+the lower road dashed. For a single `capture` or `pick`, use
+`"cutaway":"$terrain"` on a ridge map.
+
+Append these probes to the scene in a normal session:
+
+```jsonl
+{"op":"surface","at":[0,0],"level":"ground"}
+{"op":"surface","at":[0,0],"level":"ridge"}
+{"op":"pick","camera":{"tilt":75,"yaw":0},"pixel":[480,300],"cutaway":"$terrain"}
+{"op":"shelter","at":[0,1,0]}
+{"op":"shelter","at":[0,6,0]}
+{"op":"sweep","from":[0,1,0],"to":[0,6,0],"size":[0.4,0.5,0.4]}
+{"op":"travel","route":{"on":{"level":"ground","points":[[0,-8],[0,0],[0,8]]}},"speed":2,"width":0.6,"height":1.8}
+{"op":"step","ticks":240}
+```
+
+Expect elevations 0 and 5 m, a ground pick, cover at `y=3.25` inside the
+tunnel and none above. The box centre hits at 3 m. Omitting `level` at
+an ambiguous sample or using bare `points` with a waypoint there is an
+error. Use `on` for waypoints on a named level. At unique points the
+engine can infer the level; a leg cannot change height by crossing an
+edge. A ground walk must fit through the mouths or it hits rock.
+On these maps `level` accompanies surface and terrain pick replies,
+walks, forecasts and positioned traffic agents. Body positions remain
+`[x,y,z]`; a pick reports the actual face hit, including cliff sides.
+
+The plan stores only `"ridge":{"center":[0,0],"size":[36,12]}` for
+this landform. Choose a length of 16–256 m east–west and a depth of
+6–64 m. The ridge is 5 m high, with a centred 5 m wide opening.
+Sites keep 2 m clear of the rim and crossing strip; ordinary roads keep
+1 m clear. `inspect` shows the two derived `crossing` links. Paths
+can join their ends, but the crossing is not a junction. There is no
+climb here: west to south returns no road connection. Use one ridge
+instead of relief or a terrace, on a resident map only.
+
+At tick 360, a fresh Metal `capture` at 916 × 740 with the default 44 m
+span used 230,136 static bytes (3,000 terrain, 10,656 ribbons, 216,480
+sites), 8 draws and 208 dynamic bytes. Lifting the cap reduced camera
+triangles from 9,418 to 9,372; the shadow pass kept all 9,418.
+Measure fresh draws rather than cached viewer frames:
+
+```sh
+{
+  cat scenes/ridge.jsonl
+  echo '{"op":"step","ticks":360}'
+  echo '{"op":"capture","camera":{"size":[916,740]}}'
+  echo '{"op":"capture","camera":{"size":[916,740]},"cutaway":"$terrain"}'
+} | target/debug/strategy-engine | jq -c 'select(.stats) | [.backend,.stats]'
+```
+
 ## Capture a view
 
 Append these lines to a running market scene to compare two views of the
@@ -1568,7 +1646,7 @@ For arbitrary locations use **[x,y,z]** in metres, Y up, coordinates within
   of **fall** (each component −10 to 10). Positive X means rain moves east.
   The engine traces the reverse direction to find the nearest cover.
 - Both test all generated site parts, including trim, furniture and basins,
-  and raised terrain (site `$terrain`, part `terrace`, `stairs` or `relief`).
+  and raised terrain (site `$terrain`, part `terrace`, `stairs`, `ridge` or `relief`).
   Roads, footpaths and the base plane are not obstacles. There is no
   material permeability, general step solver or deflection model. The current
   implementation scans site bounds before testing individual parts.
@@ -1601,6 +1679,8 @@ Choose one route:
   in order, within ±10,000 m, with no consecutive duplicates. On relief,
   the engine inserts waypoints at facet crossings to follow the surface
   (4,096 points maximum after splitting). A wide box can hit a steep slope.
+- `{"on":{"level":"ridge","points":[[-4,0],[0,0],[4,0]]}}` names
+  the support for every waypoint at a [layered crossing](#cross-above-a-tunnel).
 
 Speed is 0.1–120 m/s. Width (0.1–2 m) sets both horizontal dimensions;
 height is 0.5–3 m. The box stays at the same raised height as the doorway

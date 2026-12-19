@@ -6,9 +6,9 @@ for trees and buildings. Next, measure building reuse and distant detail
 against [separate copies](testing.md#separate-building-copies).
 Can you recognise a mill and follow its road without labels?
 
-**Game development: not ready.** The editable town supports crowd trials,
-but the streamed landscape does not. We start building the game when the
-systems pass [one riverside settlement test](#when-the-engine-is-ready).
+**Game development: not ready.** Crowd trials and a two-level crossing
+work on resident maps, not the streamed landscape. We start building the
+game when the systems pass [one riverside settlement test](#when-the-engine-is-ready).
 
 This page owns priorities, dependencies and completion decisions. The
 [engine brief](engine-direction.md) owns technical and artistic targets;
@@ -19,7 +19,7 @@ The [game design](design.md) explains why these capabilities matter.
 | --- | --- | --- | --- |
 | 1 | [World architecture and streaming](#1-world-architecture-and-streaming) | Passed (camera travel) | A large map with a bounded working set |
 | 2 | [Procedural asset construction](#2-procedural-asset-construction) | In progress | Reusable parts, footprints and entrances for world generation |
-| 3 | [Terrain, water and navigation](#3-terrain-water-and-navigation) | Foundations only | A connected riverside settlement |
+| 3 | [Terrain, water and navigation](#3-terrain-water-and-navigation) | Foundations only (resident crossing) | A connected riverside settlement |
 | 4 | [Rendering and environment](#4-rendering-and-environment) | Foundations only | Readable streets in motion, weather and darkness |
 | 5 | [Physics, animation and population](#5-physics-animation-and-population) | Foundations only | A living settlement independent of the camera |
 | 6 | [Persistence, tooling and performance](#6-persistence-tooling-and-performance) | Foundations only | A reproducible test of the whole engine |
@@ -142,7 +142,14 @@ and trees fixed and repeat the joint and clearance checks.
 **Today:** [seeded slopes](testing.md#inspect-a-generated-pass),
 [a terrace with stairs](testing.md#cross-a-terrace) and
 [automatic road connections](testing.md#author-a-map) work in separate
-layouts. One height per location cannot represent a bridge above a river.
+layouts. In the [resident ridge trial](testing.md#cross-above-a-tunnel)
+two walkers cross at the same horizontal point on tick 360, 5 m apart
+vertically. Neither switches levels or waits. This checks one authored
+tunnel, not generated caves or streamed navigation.
+
+**Next check:** carry two separate route links across a region boundary.
+Evict and reload the crossing without losing either surface or adding
+a junction. Bridge closure, flow and wetness still need a river crossing.
 
 **Build:** use Phase 1 boundaries and Phase 2 footprints. Generate drainage,
 riverbeds, cliffs and overlapping walkable surfaces first. Fit foundations,
