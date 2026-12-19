@@ -427,46 +427,49 @@ fn in_bounds(point: DVec2) -> bool {
     point.is_finite() && point.abs().max_element() <= 10_000.0
 }
 
+fn validate_site(site: &Site) -> Result<(), String> {
+    if site.prop.is_some() && site.door.is_some() {
+        return Err("outdoor props cannot have a door".into());
+    }
+    if site.asset_seed.is_some() && site.prop.is_none() && site.door.is_none() {
+        return Err("asset_seed requires a building or outdoor prop".into());
+    }
+    if site.door.is_none()
+        && (site.disconnected
+            || site.landmark.is_some()
+            || site.wall_height.is_some()
+            || site.roof_rise.is_some()
+            || site.door_angle.is_some())
+    {
+        return Err("building settings require a door".into());
+    }
+    if site.landmark.is_some() && site.size.min_element() < 4. {
+        return Err("roof landmarks need at least 4 m of width and depth".into());
+    }
+    if site
+        .door_angle
+        .is_some_and(|angle| !(0.0..=90.0).contains(&angle))
+    {
+        return Err("door angle must be 0..90 degrees".into());
+    }
+    if site.wall_height.is_some_and(|h| !(2.6..=6.).contains(&h))
+        || site.roof_rise.is_some_and(|h| !(0.5..=4.).contains(&h))
+    {
+        return Err("wall height must be 2.6..6 m and roof rise 0.5..4 m".into());
+    }
+    if !in_bounds(site.center) || !in_bounds(site.size) || site.size.min_element() < 1.0 {
+        return Err("site center must be within +/-10000 m and dimensions in 1..10000 m".into());
+    }
+    Ok(())
+}
+
 impl World {
     fn place(&mut self, id: String, site: Site) -> Result<(), String> {
         validate_id(&id)?;
         if self.roads.contains_key(&id) {
             return Err("id already used by a road".into());
         }
-        if site.prop.is_some() && site.door.is_some() {
-            return Err("outdoor props cannot have a door".into());
-        }
-        if site.asset_seed.is_some() && site.prop.is_none() && site.door.is_none() {
-            return Err("asset_seed requires a building or outdoor prop".into());
-        }
-        if site.door.is_none()
-            && (site.disconnected
-                || site.landmark.is_some()
-                || site.wall_height.is_some()
-                || site.roof_rise.is_some()
-                || site.door_angle.is_some())
-        {
-            return Err("building settings require a door".into());
-        }
-        if site.landmark.is_some() && site.size.min_element() < 4. {
-            return Err("roof landmarks need at least 4 m of width and depth".into());
-        }
-        if site
-            .door_angle
-            .is_some_and(|angle| !(0.0..=90.0).contains(&angle))
-        {
-            return Err("door angle must be 0..90 degrees".into());
-        }
-        if site.wall_height.is_some_and(|h| !(2.6..=6.).contains(&h))
-            || site.roof_rise.is_some_and(|h| !(0.5..=4.).contains(&h))
-        {
-            return Err("wall height must be 2.6..6 m and roof rise 0.5..4 m".into());
-        }
-        if !in_bounds(site.center) || !in_bounds(site.size) || site.size.min_element() < 1.0 {
-            return Err(
-                "site center must be within +/-10000 m and dimensions in 1..10000 m".into(),
-            );
-        }
+        validate_site(&site)?;
         self.check_plot(&id, &site)?;
         let model = Arc::new(geometry::Model::build(
             &id,

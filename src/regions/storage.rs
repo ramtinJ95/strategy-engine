@@ -96,7 +96,9 @@ pub(super) fn bake(recipe: Recipe, path: &Path) -> Result<usize> {
         Ok(())
     };
     if let Err(e) = write() {
-        std::fs::remove_file(path)?;
+        if let Err(cleanup) = std::fs::remove_file(path) {
+            return Err(format!("{e}; failed to remove incomplete package: {cleanup}").into());
+        }
         return Err(e);
     }
     Ok((count * count) as usize)
@@ -124,7 +126,11 @@ impl Store {
             db.query_row("SELECT ceiling, roads, paths FROM routes", [], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })?;
-        let revision = db.query_row("SELECT revision FROM clock", [], |r| r.get(0))?;
+        let revision = db.query_row(
+            "SELECT min(revision) FROM clock HAVING count(*)=1",
+            [],
+            |r| r.get(0),
+        )?;
         let header = Header {
             recipe,
             ceiling,
@@ -179,9 +185,9 @@ impl Store {
         while let Some(row) = rows.next()? {
             let id: String = row.get(0)?;
             let mut plan: Site = serde_json::from_str(&row.get::<_, String>(1)?)?;
-            if !crate::in_bounds(plan.center)
-                || owner(self.side, plan.center) != coord
-                || plan.size.min_element() < 1.
+            crate::validate_id(&id)?;
+            crate::validate_site(&plan)?;
+            if owner(self.side, plan.center) != coord
                 || plan.size.max_element() > 5.
                 || plan.prop.is_some() == plan.door.is_some()
             {

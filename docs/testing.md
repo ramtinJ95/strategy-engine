@@ -344,7 +344,8 @@ PNGs against full-map renders at the same camera and checks a fresh reopen.
   (96, 192 or 384 m). Baking builds the full map offline. The SQLite
   package records the recipe, fixed roads and paths, site plans keyed by
   ID and 48 m terrain regions with one metre of extra samples on each side.
-  IDs are stable **within this bake**. Do not copy saves between seeds or
+  Use trusted local bakes. IDs are stable **within this bake**.
+  Do not copy saves between seeds or
   assume a migration across builds. The source and baked rows stay unchanged.
 - **Working set.** `focus` takes world `at:[x,z]` in metres and replaces
   the optional `pins` (up to four actor positions). Returned region keys

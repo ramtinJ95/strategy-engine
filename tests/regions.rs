@@ -298,6 +298,29 @@ fn region_captures_match_whole_map_before_and_after_eviction() {
 }
 
 #[test]
+fn malformed_building_and_ambiguous_revision_are_rejected() {
+    let pkg = Package::new(Recipe {
+        homes: 1,
+        ..range()
+    });
+    let db = rusqlite::Connection::open(&pkg.0).unwrap();
+    db.execute(
+        "UPDATE sites SET plan=json_set(plan, '$.wall_height', 99) WHERE id='plot1'",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let mut s = pkg.open();
+    send(&mut s, json!({"op":"focus","at":[5,-6]}));
+    assert!(reject(&mut s, json!({"op":"settle"})).contains("wall height"));
+    drop(s);
+    let db = rusqlite::Connection::open(&pkg.0).unwrap();
+    db.execute("INSERT INTO clock VALUES(2)", []).unwrap();
+    drop(db);
+    assert!(Stream::open(&pkg.0, false).is_err());
+}
+
+#[test]
 fn missing_region_never_publishes_fake_ground() {
     let pkg = Package::new(range());
     let db = rusqlite::Connection::open(&pkg.0).unwrap();
