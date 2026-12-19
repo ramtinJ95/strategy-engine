@@ -16,16 +16,16 @@ pub struct StaticUpload {
     pub rerouted: bool,
 }
 
-pub(super) struct Page {
-    pub vertices: gpu::Buffer,
-    pub indices: gpu::Buffer,
-    pub count: u32,
-    pub chunks: Vec<Chunk>,
-    pub roofs: BTreeMap<String, Range<u32>>,
+pub(crate) struct Page {
+    pub(super) vertices: gpu::Buffer,
+    pub(super) indices: gpu::Buffer,
+    pub(super) count: u32,
+    pub(super) chunks: Vec<Chunk>,
+    pub(super) roofs: BTreeMap<String, Range<u32>>,
 }
 
 impl Page {
-    fn bytes(&self) -> u64 {
+    pub(crate) fn bytes(&self) -> u64 {
         self.vertices.size() + self.indices.size()
     }
 }
@@ -92,17 +92,36 @@ pub(crate) struct Geometry {
     pub(super) disable_culling: bool,
 }
 
-impl Geometry {
-    pub(super) fn pages(&self) -> impl Iterator<Item = &Page> {
+pub(crate) trait Scene {
+    fn pages(&self) -> impl Iterator<Item = &Page>;
+    fn ceiling(&self) -> f32;
+    fn last_upload(&self) -> StaticUpload;
+    #[cfg(test)]
+    fn disable_culling(&self) -> bool {
+        false
+    }
+    fn sizes(&self) -> (u64, u64) {
+        self.pages().fold((0, 0), |(v, i), p| {
+            (v + p.vertices.size(), i + p.indices.size())
+        })
+    }
+}
+
+impl Scene for Geometry {
+    fn pages(&self) -> impl Iterator<Item = &Page> {
         std::iter::once(self.ground.as_ref())
             .chain(&self.ribbons.page)
             .chain(self.sites.values().map(|s| &s.page))
     }
-
-    pub(super) fn sizes(&self) -> (u64, u64) {
-        self.pages().fold((0, 0), |(v, i), p| {
-            (v + p.vertices.size(), i + p.indices.size())
-        })
+    fn ceiling(&self) -> f32 {
+        self.ceiling
+    }
+    fn last_upload(&self) -> StaticUpload {
+        self.upload
+    }
+    #[cfg(test)]
+    fn disable_culling(&self) -> bool {
+        self.disable_culling
     }
 }
 

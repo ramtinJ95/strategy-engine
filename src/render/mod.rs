@@ -8,8 +8,8 @@ mod visibility;
 
 use crate::{Part, World};
 use base64::{Engine, engine::general_purpose::STANDARD};
-pub(crate) use buffers::Geometry;
 pub use buffers::StaticUpload;
+pub(crate) use buffers::{Geometry, Scene};
 pub use camera::Camera;
 pub(crate) use mesh::Walker;
 use mesh::{BodyVertex, Mesh, Vertex};
@@ -395,7 +395,7 @@ impl Renderer {
 
     pub fn draw(
         &mut self,
-        geometry: &Geometry,
+        geometry: &impl Scene,
         camera: Camera,
         target: &Target,
         cutaway: Option<&str>,
@@ -410,7 +410,7 @@ impl Renderer {
         let attachments = 4 * (pixels * u64::from(2 * SAMPLES + 1) + u64::from(SHADOW_SIDE).pow(2));
         let (scene_vertex_bytes, scene_index_bytes) = geometry.sizes();
         let mut stats = DrawStats {
-            last_upload: geometry.upload,
+            last_upload: geometry.last_upload(),
             dynamic_upload_bytes: self.uniform.size(),
             scene_vertex_bytes,
             scene_index_bytes,
@@ -427,7 +427,7 @@ impl Renderer {
             stats.dynamic_upload_bytes += bytes.len() as u64;
             self.queue.write_buffer(&self.instances, 0, bytes);
         }
-        let [view, light] = camera.matrices(geometry.ceiling);
+        let [view, light] = camera.matrices(geometry.ceiling());
         let data = SceneUniform {
             view: view.to_cols_array(),
             light: light.to_cols_array(),
@@ -486,7 +486,7 @@ impl Renderer {
                 let hidden = skip.and_then(|id| page.roofs.get(id));
                 let chunks = page.chunks.as_slice();
                 #[cfg(test)]
-                let chunks = if geometry.disable_culling {
+                let chunks = if geometry.disable_culling() {
                     &[]
                 } else {
                     chunks
@@ -532,8 +532,18 @@ impl Renderer {
         poses: &Poses,
     ) -> Result<Capture, String> {
         let geometry = self.upload(world, None)?;
+        self.capture_scene(&geometry, camera, cutaway, poses)
+    }
+
+    pub(crate) fn capture_scene(
+        &mut self,
+        geometry: &impl Scene,
+        camera: Camera,
+        cutaway: Option<String>,
+        poses: &Poses,
+    ) -> Result<Capture, String> {
         let target = self.target(camera.size);
-        let stats = self.draw(&geometry, camera, &target, cutaway.as_deref(), poses);
+        let stats = self.draw(geometry, camera, &target, cutaway.as_deref(), poses);
         Ok(Capture {
             camera,
             cutaway,

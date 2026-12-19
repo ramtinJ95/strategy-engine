@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 impl crate::World {
     // Include a moving body (3 m plus clearance) at the highest walkable point.
     // Authored trees in particular have no fixed maximum height in metres.
-    pub(super) fn ceiling(&self) -> f32 {
+    pub(crate) fn ceiling(&self) -> f32 {
         let surface = self.relief.as_ref().map_or_else(
             || self.terrace.map_or(0., |t| t.rise() as f32),
             |f| f.plan.peak,
