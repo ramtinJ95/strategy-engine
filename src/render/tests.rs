@@ -1,0 +1,184 @@
+use super::*;
+use crate::{Landscape, Recipe};
+
+fn scene(landscape: Landscape) -> crate::World {
+    Recipe {
+        seed: 73,
+        landscape,
+        homes: 4,
+        trees: 240,
+        rocks: 64,
+    }
+    .build()
+    .unwrap()
+}
+
+#[test]
+#[ignore = "offscreen colour and shadow comparison; requires a wgpu adapter"]
+fn visibility_matches_the_full_mesh_during_orbit_and_cutaway() {
+    let mut renderer = Renderer::new().unwrap();
+    let size = [480, 320];
+    let target = renderer.target(size);
+    let poses = Poses::default();
+    for landscape in [Landscape::Town, Landscape::Highlands] {
+        let world = scene(landscape);
+        let mut geometry = renderer.upload(&world.snapshot()).unwrap();
+        let town = landscape == Landscape::Town;
+        let mut reduced = false;
+        for (i, (yaw, span, tilt)) in [
+            (0., 14., 60.),
+            (22., 44., 30.),
+            (91., 26., 80.),
+            (130., 17., 46.),
+            (315., 212., 70.),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let cutaway = (i == 3).then_some(if town { "mill" } else { "plot1" });
+            let center = if let Some(id) = cutaway {
+                world.sites[id].center.as_vec2().to_array()
+            } else if town {
+                [-20., -17.]
+            } else {
+                [24., -16.]
+            };
+            let camera = Camera {
+                size,
+                target: center,
+                span,
+                yaw,
+                tilt: Some(tilt),
+                ..Camera::default()
+            }
+            .resolve()
+            .unwrap();
+            let stats = renderer.draw(&geometry, camera, &target, cutaway, &poses);
+            let clipped = renderer.readback(&target.output).unwrap();
+            let chunks = std::mem::take(&mut geometry.chunks);
+            let reference = renderer.draw(&geometry, camera, &target, cutaway, &poses);
+            assert!(
+                clipped == renderer.readback(&target.output).unwrap(),
+                "{camera:?}"
+            );
+            geometry.chunks = chunks;
+            let last = stats.last_static;
+            assert_eq!(u64::from(last.camera + last.shadow), stats.triangles);
+            assert!(stats.triangles <= reference.triangles);
+            assert_eq!(stats.scene_vertex_bytes, reference.scene_vertex_bytes);
+            reduced |= stats.triangles * 2 < reference.triangles;
+        }
+        assert!(reduced, "no effective clipping on {landscape:?}");
+    }
+}
+
+#[test]
+#[ignore = "offscreen shadow caster; requires a wgpu adapter"]
+fn an_invisible_house_can_still_shadow_the_view() {
+    let mut renderer = Renderer::new().unwrap();
+    let camera = Camera {
+        size: [256, 256],
+        span: 6.,
+        yaw: 0.,
+        tilt: Some(70.),
+        ..Camera::default()
+    }
+    .resolve()
+    .unwrap();
+    let target = renderer.target(camera.size);
+    let mut world = crate::World::default();
+    let mut render = |world: &crate::World| {
+        let geometry = renderer.upload(&world.snapshot()).unwrap();
+        let stats = renderer.draw(&geometry, camera, &target, None, &Poses::default());
+        (
+            stats.last_static,
+            renderer.readback(&target.output).unwrap(),
+        )
+    };
+    let (_, sunlit) = render(&world);
+    for (id, x) in [("near", -7.), ("far", -14.)] {
+        let mut site = crate::Site::new([x, 3.], [5., 5.], Some(crate::Side::North));
+        site.wall_height = Some(6.);
+        world.place(id.into(), site).unwrap();
+    }
+    let (counts, shade) = render(&world);
+    assert_eq!(counts.camera, 2, "only ground is visible");
+    assert_eq!(counts.shadow, counts.uploaded);
+    let darkened = sunlit
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(shade.as_chunks::<4>().0)
+        .filter(|(a, b)| a[1] > b[1].saturating_add(20))
+        .count();
+    assert!(darkened > 500, "only {darkened} shadow pixels");
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+#[ignore = "offscreen release render latency; requires a wgpu adapter"]
+fn benchmark_visibility() {
+    use std::time::Instant;
+    let mut renderer = Renderer::new().unwrap();
+    let target = renderer.target([960, 600]);
+    let poses = Poses::default();
+    for (landscape, center, spans) in [
+        (Landscape::Town, [-20., -17.], &[14., 44., 232.][..]),
+        (Landscape::Highlands, [25., -10.], &[26., 120.][..]),
+    ] {
+        let world = scene(landscape);
+        let mut geometry = renderer.upload(&world.snapshot()).unwrap();
+        let mut disabled = Vec::new();
+        for &span in spans {
+            let mut times = [Vec::new(), Vec::new()];
+            let mut triangles = [0, 0];
+            let mut draws = [0, 0];
+            for step in -30..120 {
+                let camera = Camera {
+                    target: if span < 100. { center } else { [0.; 2] },
+                    span,
+                    yaw: step as f32 * 3.,
+                    ..Camera::default()
+                }
+                .resolve()
+                .unwrap();
+                // Both paths share the upload. Alternate order within pairs.
+                for i in [step & 1, 1 - (step & 1)] {
+                    let i = i as usize;
+                    if i == 0 {
+                        std::mem::swap(&mut geometry.chunks, &mut disabled);
+                    }
+                    let start = Instant::now();
+                    let stats = renderer.draw(&geometry, camera, &target, None, &poses);
+                    renderer
+                        .device
+                        .poll(gpu::PollType::Wait {
+                            submission_index: None,
+                            timeout: Some(WAIT),
+                        })
+                        .unwrap();
+                    if step >= 0 {
+                        times[i].push(start.elapsed());
+                        triangles[i] += stats.triangles;
+                        draws[i] += stats.draw_calls;
+                    }
+                    if i == 0 {
+                        std::mem::swap(&mut geometry.chunks, &mut disabled);
+                    }
+                }
+            }
+            for (i, times) in times.iter_mut().enumerate() {
+                times.sort_unstable();
+                eprintln!(
+                    "{} {landscape:?} {span}m {} avg {} triangles, {:.1} draws, p50 {:?} p95 {:?}",
+                    renderer.backend,
+                    ["all", "culled"][i],
+                    triangles[i] / 120,
+                    draws[i] as f64 / 120.,
+                    times[59],
+                    times[113]
+                );
+            }
+        }
+    }
+}

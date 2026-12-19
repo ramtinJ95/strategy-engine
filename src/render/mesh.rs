@@ -1,6 +1,6 @@
 //! Tessellate shared site assemblies and the ground for drawing and picking.
 
-use super::Camera;
+use super::{Camera, visibility::Chunk};
 use crate::{
     Part, Snapshot, World,
     geometry::{Cast, Model, Paint, Shape, ground},
@@ -136,6 +136,7 @@ pub(super) struct Section<'a> {
 #[derive(Default)]
 pub(super) struct Mesh<'a> {
     pub vertices: Vec<Vertex>,
+    pub chunks: Vec<Chunk>,
     pub sections: Vec<Section<'a>>,
 }
 
@@ -148,8 +149,13 @@ impl<'a> Mesh<'a> {
         let z = Vec3::Z * 30_000.;
         mesh.quad([-x - z, x - z, x + z, -x + z], GRASS);
         if let Some(field) = &scene.world.relief {
-            for triangle in field.triangles() {
-                mesh.triangle(triangle, [126, 151, 92, 10]);
+            for (bounds, triangles) in field.patches() {
+                let start = mesh.vertices.len();
+                for triangle in triangles {
+                    mesh.triangle(triangle, [126, 151, 92, 10]);
+                }
+                mesh.chunks
+                    .push(Chunk::new(start, mesh.vertices.len(), bounds));
             }
         }
         if let Some(t) = scene.world.terrace {
@@ -162,8 +168,21 @@ impl<'a> Mesh<'a> {
         for path in scene.paths.values().flatten() {
             mesh.ribbon(path, PATH_RADIUS as f32, elevation(path[0]) + 0.012, PATH);
         }
-        for (id, site) in &scene.world.sites {
-            mesh.site(id, &site.model);
+        // Bake nearby assemblies together, retaining ID order within each
+        // cell. Bounds include overhangs, not just the nominal 16 m cell.
+        let mut sites: Vec<_> = scene.world.sites.iter().collect();
+        let key = |p: DVec2| ((p.y / 16.).floor() as i32, (p.x / 16.).floor() as i32);
+        sites.sort_by_key(|(_, site)| key(site.center));
+        for group in sites.chunk_by(|a, b| key(a.1.center) == key(b.1.center)) {
+            let start = mesh.vertices.len();
+            let [mut lo, mut hi] = group[0].1.model.bounds;
+            for &(id, site) in group {
+                mesh.site(id, &site.model);
+                lo = lo.min(site.model.bounds[0]);
+                hi = hi.max(site.model.bounds[1]);
+            }
+            mesh.chunks
+                .push(Chunk::new(start, mesh.vertices.len(), [lo, hi]));
         }
         mesh
     }

@@ -1,0 +1,9 @@
+{"op":"key","key":"F4"}
+{"op":"capture"}
+{"op":"click","label":"Frame sites"}
+{"op":"advance","frames":100}
+{"op":"capture"}
+{"op":"scroll","at":[535,274],"delta":760}
+{"op":"advance","frames":100}
+{"op":"key","key":"E","hold":16}
+{"op":"capture"}

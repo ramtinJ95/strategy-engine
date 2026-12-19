@@ -15,7 +15,7 @@ pub use generate::{Landscape, Recipe};
 pub use geometry::{Doorway, Hit};
 use glam::DVec2;
 pub use motion::{Motion, MotionStatus, Route, TICK_HZ};
-pub use render::{Camera, Capture, DrawStats};
+pub use render::{Camera, Capture, DrawStats, StaticTriangles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};

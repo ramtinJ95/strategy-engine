@@ -379,7 +379,7 @@ mod drive {
                 > 1000
         );
         assert!(
-            count(&mid, 890, 572, 230, 18, |r, g, b| g > 150
+            count(&mid, 890, 555, 230, 18, |r, g, b| g > 150
                 && b > 130
                 && r < 140)
                 > 1200
@@ -945,6 +945,7 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
         replies[0]["stats"],
         json!({
             "draw_calls":2,"triangles":4,"scene_vertex_bytes":96,
+            "last_static":{"uploaded":2,"camera":2,"shadow":2},
             "dynamic_upload_bytes":144,"estimated_renderer_bytes":bytes
         })
     );
@@ -952,6 +953,7 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
         replies[2]["stats"],
         json!({
             "draw_calls":4,"triangles":220,"scene_vertex_bytes":96,
+            "last_static":{"uploaded":2,"camera":2,"shadow":2},
             "dynamic_upload_bytes":144+32,"estimated_renderer_bytes":bytes
         })
     );
