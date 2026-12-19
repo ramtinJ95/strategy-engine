@@ -169,3 +169,67 @@ fn wasd_orbit_and_pinch_change_view_not_layout() {
         serde_json::to_value(editor.session.world.snapshot()).unwrap()
     );
 }
+
+#[test]
+fn inspector_edits_match_replay_and_survive_rotation_and_export() {
+    let source = include_str!("../../scenes/courtyard.json");
+    let mut editor = Editor::map(source).unwrap();
+    let mut bakery = editor.selection().unwrap().1.clone();
+    bakery.wall_height = Some(3.37);
+    bakery.roof_rise = None;
+    bakery.size.y = 5.13;
+    editor.apply("bakery".into(), bakery.clone());
+    let initial = serde_json::to_value(&editor.session.world).unwrap();
+    let ctx = Context::default();
+    let frame = |editor: &mut Editor, events| {
+        let mut output = ctx.run_ui(
+            RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(244., 240.))),
+                events,
+                focused: true,
+                ..Default::default()
+            },
+            |ui| {
+                let (id, site) = editor.selection().unwrap();
+                let mut candidate = site.clone();
+                if dimensions(ui, &mut candidate) {
+                    editor.apply(id.to_owned(), candidate);
+                }
+            },
+        );
+        output.textures_delta.clear();
+    };
+    frame(&mut editor, vec![]);
+    assert_eq!(
+        initial,
+        serde_json::to_value(&editor.session.world).unwrap(),
+        "viewing must not round values or lock the automatic roof"
+    );
+    let p = egui::pos2(52., 9.);
+    frame(&mut editor, vec![Event::PointerMoved(p)]);
+    frame(&mut editor, vec![button(p, true)]);
+    frame(&mut editor, vec![button(p, false)]);
+    assert_ne!(editor.selection().unwrap().1.size.x, bakery.size.x);
+    let mut tuned = serde_json::to_value(editor.selection().unwrap().1).unwrap();
+    tuned["op"] = "site".into();
+    tuned["id"] = "bakery".into();
+    let replay = Editor::load(&format!(
+        "{}\n{}",
+        serde_json::json!({"op":"map", "plan":initial}),
+        tuned
+    ))
+    .unwrap();
+    let snapshot = |e: &Editor| serde_json::to_value(e.session.world.snapshot()).unwrap();
+    assert_eq!(snapshot(&editor), snapshot(&replay));
+    editor.rotate();
+    let site = editor.selection().unwrap().1;
+    assert_eq!(site.wall_height, Some(3.37));
+    assert_eq!(site.roof_rise, None);
+    let exported = serde_json::to_string_pretty(&editor.session.world).unwrap();
+    assert_eq!(
+        snapshot(&editor),
+        snapshot(&Editor::map(&exported).unwrap())
+    );
+    editor.reset();
+    assert_eq!(snapshot(&editor), snapshot(&Editor::map(source).unwrap()));
+}

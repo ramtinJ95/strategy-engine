@@ -17,12 +17,13 @@ underscores or hyphens. Edits replace an object of the same kind and ID in full.
 
 | Operation | Effect |
 | --- | --- |
+| `map` | Replace the entire layout with a validated `plan`. Any failure rejects the whole edit. |
 | `road` | Set a 2 m wide road through two or more points. Each segment must be at least 1 cm long. |
 | `site` | Set center, size and optional midpoint door (north/east/south/west). Omit the door for an obstacle. |
 | `remove` | Remove a known ID. |
 | `reset` | Clear this world. |
-| `inspect` | Return roads, sites and path points by site ID in a snapshot. A door with no route has a null path. |
-| `preview` | Return a diagnostic SVG of that same layout. A disconnected door is marked red. |
+| `inspect` | Return sites, authored roads, generated roads (if any) and paths by site ID. A door with no path has a null entry. |
+| `preview` | Return an SVG of the same layout. Grey doors opt out; red doors want a route but have none. |
 | `capture` | Render one orthographic 3D view and return a PNG in the reply. |
 | `pick` | Return the nearest site at a camera pixel and the ground point under that ray. |
 
@@ -35,6 +36,45 @@ A rejected edit leaves the previous layout intact. The stream stays usable
 but exits nonzero at EOF if any command failed. Treat a missing reply or an
 unexpected exit as a failure. A client should bound waits and retain the failing
 input rather than retry silently.
+
+## Author a map
+
+Open [courtyard.json](../scenes/courtyard.json) with
+`target/debug/strategy-engine --viewer scenes/courtyard.json`. A map has a
+required `sites` object keyed by ID, optional `roads` mapping IDs to point
+lists, and an optional `auto_roads` boolean (default false). Each site holds
+the fields of a `site` command without `op` or `id`. For sites with doors:
+
+- `wall_height` is 2.6–6 m (default 3). `roof_rise` is 0.5–4 m above
+  the walls. Omit it to fit the roof to the depth; using its slider sets
+  an explicit rise. The footprint sliders cover 1–20 m.
+- `disconnected: true` excludes this entrance from roads and paths.
+  The building still blocks routes. An enabled entrance without a reachable
+  road also has a null path, but no opt-out flag.
+
+The viewer's **Copy map JSON** and Rust's serialized `session.world` contain
+the authored layout only. Reload either as a plan, not an `inspect` reply.
+For agents, send the plan in one line and then use ordinary edits:
+
+```sh
+{
+  jq -c '{op:"map",plan:.}' scenes/courtyard.json
+  echo '{"op":"inspect"}'
+  echo '{"op":"site","id":"fountain","center":[0,-6],"size":[4,4]}'
+  echo '{"op":"inspect"}'
+} | target/debug/strategy-engine |
+  jq 'select(.result == "snapshot") | {roads, generated_roads, paths}'
+```
+
+Expect one curved connector, then one straight segment. Both times
+`roads` is empty: no authored road was changed. When `auto_roads` is on,
+the solver starts at pinned roads or the first usable entrance in ID order.
+It repeatedly joins the nearest reachable approach to that network.
+The 2 m wide connectors round corners only when the samples keep clearance.
+Door paths then target the combined network. A lone site without a road
+has no connection. This is a greedy solver for small flat layouts, not
+a guarantee of optimal routes or a way to join separate pinned networks.
+Tight spaces can leave an approach without enough room for a road.
 
 ## Capture a view
 
@@ -78,7 +118,7 @@ In the market scene this returns `site: "fountain"` and a ground point near
 `[-6,2]`. A miss returns `site: null`. A roof can hide the ground beneath it;
 selection tests the actual triangles, not the footprint at the ground point.
 Roads and paths are not selectable. To replay a move, send the same `site`
-ID with a new centre and the original size and door. A clockwise quarter
+ID with a new centre and all the other original site fields. A clockwise quarter
 turn swaps the dimensions and advances the door north → east → south → west.
 
 ## Replay a layout in the viewer
@@ -111,6 +151,9 @@ the original record. The viewer never writes back to the input file.
   determinism or simultaneous writes to a shared world.
 - Placement tests exercise all four door orientations and 25 obstacle positions
   per orientation. They check actual routes exist before sampling clearance.
+- Map tests sweep the fountain across the generated road, sample clearance,
+  reconnect an opted-out building, check facing doors in narrow lanes and
+  reject invalid replacements without mutating pinned roads or the previous plan.
 - Viewer tests feed pointer and keyboard events to egui at simulated 2× scale.
   They cover rotation, preview, rejection, cancellation and navigation.
   Camera tests compare damping at 30, 60 and 120 Hz. Check motion comfort,

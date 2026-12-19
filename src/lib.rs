@@ -14,6 +14,10 @@ use std::collections::BTreeMap;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    /// Validate and replace the entire authored layout in one edit.
+    Map {
+        plan: Plan,
+    },
     /// Add or replace a major road. Points are [x, z] in metres.
     Road {
         id: String,
@@ -22,9 +26,8 @@ pub enum Command {
     /// Add or replace a rectangular footprint. Omit door for an obstacle.
     Site {
         id: String,
-        center: [f64; 2],
-        size: [f64; 2],
-        door: Option<Side>,
+        #[serde(flatten)]
+        site: Site,
     },
     Remove {
         id: String,
@@ -56,15 +59,57 @@ pub enum Side {
     West,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct Site {
+    #[schemars(with = "[f64; 2]")]
     pub center: DVec2,
+    #[schemars(with = "[f64; 2]")]
     pub size: DVec2,
     pub door: Option<Side>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub disconnected: bool,
+    /// Wall height in metres (2.6..6); defaults to 3.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wall_height: Option<f32>,
+    /// Ridge height above the walls (0.5..4 m); defaults to fitting the depth.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub roof_rise: Option<f32>,
+}
+
+impl Site {
+    pub fn new(center: [f64; 2], size: [f64; 2], door: Option<Side>) -> Self {
+        Self {
+            center: center.into(),
+            size: size.into(),
+            door,
+            disconnected: false,
+            wall_height: None,
+            roof_rise: None,
+        }
+    }
+
+    pub fn rise(&self) -> f32 {
+        self.roof_rise
+            .unwrap_or_else(|| (self.size.y as f32 * 0.42).clamp(0.65, 3.))
+    }
+}
+
+/// Unvalidated input. Never contains the generated network or walking paths.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Plan {
+    #[serde(default)]
+    pub auto_roads: bool,
+    #[serde(default)]
+    pub roads: BTreeMap<String, Vec<[f64; 2]>>,
+    pub sites: BTreeMap<String, Site>,
 }
 
 #[derive(Clone, Default, Debug, Serialize)]
 pub struct World {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    auto_roads: bool,
     roads: BTreeMap<String, Vec<DVec2>>,
     sites: BTreeMap<String, Site>,
 }
@@ -80,7 +125,15 @@ pub struct Session {
 pub struct Snapshot<'a> {
     #[serde(flatten)]
     pub world: &'a World,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub generated_roads: Vec<Vec<DVec2>>,
     pub paths: BTreeMap<&'a str, Option<Vec<DVec2>>>,
+}
+
+impl Snapshot<'_> {
+    fn roads(&self) -> impl Iterator<Item = &Vec<DVec2>> {
+        self.world.roads.values().chain(&self.generated_roads)
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -116,9 +169,12 @@ fn in_bounds(point: DVec2) -> bool {
 
 impl World {
     pub fn snapshot(&self) -> Snapshot<'_> {
+        let generated_roads = routes::generate(self);
+        let paths = routes::connect(self, &generated_roads);
         Snapshot {
             world: self,
-            paths: routes::connect(self),
+            generated_roads,
+            paths,
         }
     }
 }
@@ -128,6 +184,25 @@ impl Session {
     pub fn execute(&mut self, command: Command) -> Result<Reply<'_>, String> {
         let world = &mut self.world;
         match command {
+            Command::Map { plan } => {
+                let mut next = Session::default();
+                next.world.auto_roads = plan.auto_roads;
+                for (id, points) in plan.roads {
+                    next.execute(Command::Road {
+                        id: id.clone(),
+                        points,
+                    })
+                    .map_err(|e| format!("road {id}: {e}"))?;
+                }
+                for (id, site) in plan.sites {
+                    next.execute(Command::Site {
+                        id: id.clone(),
+                        site,
+                    })
+                    .map_err(|e| format!("site {id}: {e}"))?;
+                }
+                *world = next.world;
+            }
             Command::Road { id, points } => {
                 validate_id(&id)?;
                 if world.sites.contains_key(&id) {
@@ -145,21 +220,21 @@ impl Session {
                 }
                 world.roads.insert(id, points);
             }
-            Command::Site {
-                id,
-                center,
-                size,
-                door,
-            } => {
+            Command::Site { id, site } => {
                 validate_id(&id)?;
                 if world.roads.contains_key(&id) {
                     return Err("id already used by a road".into());
                 }
-                let site = Site {
-                    center: center.into(),
-                    size: size.into(),
-                    door,
-                };
+                if site.door.is_none()
+                    && (site.disconnected || site.wall_height.is_some() || site.roof_rise.is_some())
+                {
+                    return Err("building settings require a door".into());
+                }
+                if site.wall_height.is_some_and(|h| !(2.6..=6.).contains(&h))
+                    || site.roof_rise.is_some_and(|h| !(0.5..=4.).contains(&h))
+                {
+                    return Err("wall height must be 2.6..6 m and roof rise 0.5..4 m".into());
+                }
                 if !in_bounds(site.center) || !in_bounds(site.size) || site.size.min_element() < 1.0
                 {
                     return Err(

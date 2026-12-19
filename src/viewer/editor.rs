@@ -29,6 +29,21 @@ impl Editor {
         editor
     }
 
+    pub fn map(source: &str) -> Result<Self, String> {
+        let plan = serde_json::from_str(source).map_err(|e| format!("map: {e}"))?;
+        let mut session = Session::default();
+        session.execute(Command::Map { plan })?;
+        let mut editor = Self::new("Map", session);
+        editor.selected = editor
+            .session
+            .world
+            .sites
+            .iter()
+            .find(|(_, site)| site.door.is_some())
+            .map(|(id, _)| id.clone());
+        Ok(editor)
+    }
+
     pub fn load(source: &str) -> Result<Self, String> {
         let mut session = Session::default();
         for (i, line) in source.lines().enumerate() {
@@ -49,15 +64,19 @@ impl Editor {
                 .execute(cmd)
                 .map_err(|e| format!("scene line {}: {e}", i + 1))?;
         }
-        Ok(Self {
-            title: "Replay",
+        Ok(Self::new("Replay", session))
+    }
+
+    fn new(title: &'static str, session: Session) -> Self {
+        Self {
+            title,
             initial: session.world.clone(),
             session,
             selected: None,
             error: None,
             dirty: true,
             drag: None,
-        })
+        }
     }
 
     pub fn reset(&mut self) {
@@ -97,13 +116,8 @@ impl Editor {
         }
     }
 
-    fn apply(&mut self, id: String, site: Site) {
-        let command = Command::Site {
-            id,
-            center: site.center.into(),
-            size: site.size.into(),
-            door: site.door,
-        };
+    pub fn apply(&mut self, id: String, site: Site) {
+        let command = Command::Site { id, site };
         self.error = self.session.execute(command).err();
         self.dirty |= self.error.is_none();
     }

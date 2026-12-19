@@ -5,23 +5,32 @@ places buildings and major roads freely. The engine fits connecting paths
 and, eventually, local details to those choices.
 
 See the [game design](docs/design.md) for how the town you build by day
-shapes the battles you fight at night. Use the [concepts reference](docs/concepts.md)
+shapes the battles you fight at night. The [engine direction](docs/engine-direction.md)
+records the technical targets, visual references and open questions for
+world generation and authoring. Use the [concepts reference](docs/concepts.md)
 to choose a question and a comparison when working on a specific system.
 
 ## Try the placement sandbox
 
-Launch the native viewer with the [market road scene](scenes/terrace.jsonl):
+Launch the native viewer with the [courtyard map](scenes/courtyard.json):
 
 ```sh
-cargo run --release --locked -- --viewer
+cargo run --release --locked -- --viewer scenes/courtyard.json
 ```
 
-![Terrace viewer with the fountain selected and both paths visible](scenes/viewer.jpg)
+![Building sliders and the generated road around the fountain](scenes/viewer.jpg)
 
-Drag the fountain to the right. The path from the red-roofed bakery
-should straighten before you release the mouse. Drag the fountain onto
-the road instead: the editor explains the conflict and restores the
-original placement on release.
+The map contains no road points. Move the fountain clear of the line
+between the bakery and mill. The road should straighten while you drag.
+Select **store** and uncheck **Disconnect from roads** to see how the
+network changes. Resize a building or adjust its walls and roof. Use
+**Copy map JSON** to keep your edits in a new `.json` file. Only authored
+choices are copied, not the generated bends.
+
+For comparison, launch with just `--viewer` to open the
+[market road scene](scenes/terrace.jsonl). This road is hand-drawn.
+The bakery path bends around the fountain, but dragging the fountain
+onto the road is rejected rather than moving the road.
 
 | Action | Control |
 | --- | --- |
@@ -34,8 +43,9 @@ original placement on release.
 | Return to the starting camera | Home |
 
 Use the site list and **Focus** to find a hidden building. **Reset layout**
-restores the scene you opened. Edits are in memory only. Pass a JSON Lines
-file after `--viewer` to [open your own layout](docs/testing.md#replay-a-layout-in-the-viewer).
+restores the scene you opened. The viewer never overwrites your file.
+Open a [JSON map](docs/testing.md#author-a-map) or
+[replay JSON Lines](docs/testing.md#replay-a-layout-in-the-viewer).
 
 ## Run without a window
 
@@ -76,7 +86,7 @@ Open `target/terrace.png`. To look back from the other side, replace the
 last JSON command with `{"op":"capture","camera":{"yaw":158,"span":48}}`.
 The renderer fits a timber-framed house to each site with a door, and
 uses a stone basin as a placeholder for any obstacle without one.
-The scene is flat, with axis-aligned footprints and independent paths.
+The scene is flat, with axis-aligned footprints and door-to-road paths.
 There is no elevation or pedestrian simulation yet.
 
 See [agent control and quality checks](docs/testing.md) for the protocol,

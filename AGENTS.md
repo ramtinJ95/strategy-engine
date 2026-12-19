@@ -1,6 +1,7 @@
 # Working on the engine
 
-- Read [the game direction](docs/design.md) and the relevant section of the
+- Read [the game direction](docs/design.md), [engine targets and open
+  questions](docs/engine-direction.md) and the relevant section of the
   [concepts reference](docs/concepts.md). Pick a player-visible question
   and a way to test it. The list is not a feature backlog.
 - Keep player and editor actions accessible to agents through the same
