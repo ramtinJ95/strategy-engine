@@ -65,6 +65,7 @@ fn check(seed: u32) {
         interlocks > 100,
         "seed {seed}: {interlocks} overlapping pairs"
     );
+    check_verges(&world, recipe.roadside);
 
     // Sample the verge of a real market street under the first tree.
     let DVec2 { x, y: z } = world.sites["tree1"].center;
@@ -80,11 +81,98 @@ fn check(seed: u32) {
     assert_eq!((hit.site.as_str(), hit.part), ("tree1", Part::Trunk));
 }
 
+fn check_verges(world: &World, count: u8) {
+    let map = world.snapshot();
+    for i in 1..=count {
+        let tree = &world.sites[&format!("tree{i}")];
+        assert!(
+            map.paths
+                .values()
+                .flatten()
+                .all(|p| !tree.obstructs(p, 3.5))
+        );
+    }
+    // Both verge tracks and the centre, on every pinned segment.
+    for road in map.roads() {
+        for pair in road.windows(2) {
+            let normal = (pair[1] - pair[0]).normalize().perp();
+            for offset in [-0.6, 0., 0.6] {
+                let at = |p: DVec2| {
+                    let p = p + normal * offset;
+                    [p.x, 1.72, p.y]
+                };
+                let hit = world
+                    .sweep(at(pair[0]), at(pair[1]), [0.8, 3., 0.8])
+                    .unwrap();
+                assert!(hit.is_none(), "{pair:?}: {hit:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn maximum_verges_and_rocks_leave_roads_open() {
+    let recipe = Recipe {
+        roadside: 64,
+        rocks: 64,
+        ..forest()
+    };
+    let world = recipe.build().unwrap();
+    assert_eq!(world.sites.len(), 112 + 240 + 64);
+    check_verges(&world, recipe.roadside);
+}
+
 #[test]
 fn forest_entrances() {
     for seed in 0..200 {
         check(seed);
     }
+}
+
+#[test]
+fn all_crown_variations_fit_the_same_plan() {
+    let mut session = Session::default();
+    session
+        .execute(Command::Generate { recipe: forest() })
+        .unwrap();
+    let original = session.world.clone();
+    let svg = original.snapshot().svg();
+    assert_eq!(svg.matches("fill-opacity=\".12\"").count(), 240);
+    for (id, tree) in original.sites.iter().filter(|(_, s)| s.high_crown) {
+        let envelope = tree.crown_envelope();
+        let trunk = tree.trunk();
+        for species in [Prop::Oak, Prop::Fir] {
+            let mut site = tree.plan.clone();
+            site.prop = Some(species);
+            session
+                .execute(Command::Site {
+                    id: id.clone(),
+                    site,
+                })
+                .unwrap();
+            for delta in 1..=20 {
+                let seed = tree.asset_seed.unwrap().wrapping_add(delta);
+                session
+                    .execute(Command::Vary {
+                        id: id.clone(),
+                        seed,
+                    })
+                    .unwrap();
+                let placed = &session.world.sites[id];
+                let actual = placed.model.tree.as_ref().unwrap();
+                let ground = crate::routes::projection(actual.trunk);
+                assert_eq!((ground.min, ground.max), (trunk.min, trunk.max));
+                for part in [actual.trunk, actual.crown] {
+                    let b = crate::routes::projection(part);
+                    assert!(
+                        envelope.min.cmple(b.min).all() && envelope.max.cmpge(b.max).all(),
+                        "{id}, {species:?}, {seed}"
+                    );
+                }
+            }
+        }
+    }
+    assert_eq!(original.snapshot().paths, session.world.snapshot().paths);
 }
 
 #[test]

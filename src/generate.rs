@@ -43,7 +43,7 @@ pub struct Recipe {
     /// High crowns in the Highlands or a stand along the north edge of town.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub forest: bool,
-    /// Reserve the first N town tree slots for the verges of the market streets.
+    /// Reserve the first N town tree slots for the verges of the streets.
     #[schemars(range(max = 64))]
     #[serde(skip_serializing_if = "no_roadside")]
     pub roadside: u8,
@@ -410,14 +410,23 @@ impl Recipe {
                 let prop = site.prop.unwrap();
                 let id = format!("{prefix}{}", i + 1);
                 let market = roadside.then(|| world.roads[&format!("market-{}", i % 4 + 1)][0].y);
+                let link = roadside.then(|| &world.roads[&format!("link-{}", i % 3 + 1)]);
                 // Bounded rejection, expanding into the outskirts on dense maps.
-                let found = (0..256).find_map(|attempt| {
+                let found = (0..256).any(|attempt| {
                     #[cfg(test)]
                     ATTEMPTS.set(ATTEMPTS.get() + 1);
                     let extra = (attempt / 16) * 4;
-                    site.center = if let Some(street) = market {
+                    site.center = if let (Some(street), Some(link)) = (market, link) {
                         let sign = if roll.pick(2) == 0 { -1. } else { 1. };
-                        [roll.offset(312), street + sign * 1.5]
+                        // Try the cross streets too; a crowded frontage
+                        // never forces a narrower doorway sight line.
+                        if i >= 4 && attempt >= 5 && roll.pick(2) == 0 {
+                            let j = roll.pick(3) as usize;
+                            let p = link[j].lerp(link[j + 1], f64::from(roll.pick(128)) / 128.);
+                            [p.x + sign * 1.5, p.y]
+                        } else {
+                            [roll.offset(312), street + sign * 1.5]
+                        }
                     } else if self.landscape == Landscape::Town && site.high_crown {
                         // Taper the edges of the stand; expand away from
                         // the houses as the middle fills up.
@@ -434,18 +443,23 @@ impl Recipe {
                     if let Some(field) = &world.relief
                         && !site.on_slope(prop, |p| field.height(p))
                     {
-                        return None;
+                        return false;
                     }
-                    let placed = PlacedSite::assemble(
-                        &id,
-                        site.clone(),
-                        world.surface(site.center).0 as f32,
-                    );
-                    (!lanes.iter().any(|lane| placed.blocks(lane))
-                        && world.check_plot(&id, &placed).is_ok())
-                    .then_some(placed)
+                    // Keep the planted verge out of a seven-metre-wide
+                    // sight line along each approach, including its door.
+                    let clearance = if roadside {
+                        3.5
+                    } else {
+                        crate::routes::ROAD_RADIUS
+                    };
+                    !lanes.iter().any(|lane| site.obstructs(lane, clearance))
+                        && world.check_plot(&id, &site).is_ok()
                 });
-                let placed = found.ok_or_else(|| format!("no clear plot for {id}"))?;
+                if !found {
+                    return Err(format!("no clear plot for {id}"));
+                }
+                let elevation = world.surface(site.center).0 as f32;
+                let placed = PlacedSite::assemble(&id, site, elevation);
                 world.sites.insert(id, placed);
             }
         }
