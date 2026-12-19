@@ -17,6 +17,10 @@ pub(super) fn recipe(
     let mut replace = false;
     let mut restore = false;
     ui.add_enabled_ui(enabled, |ui| {
+        if recipe.hydrology.is_some() {
+            restore = ui.button("Reset layout").clicked();
+            return;
+        }
         ui.horizontal(|ui| {
             ui.label("Seed");
             ui.add(egui::DragValue::new(&mut recipe.seed));
@@ -107,6 +111,18 @@ pub(super) fn relief(
     };
     ui.add_enabled_ui(!editor.dragging(), |ui| {
         ui.colored_label(super::GOLD, format!("Relief · seed {}", plan.seed));
+        if let Some(h) = editor.session.world.hydrology {
+            // Until the editor can stage a new solve off the frame
+            // thread, only load hydrology edits from authored input.
+            ui.label(format!(
+                "Spillway {} · {} L/s",
+                h.spillway.id, h.spillway.release_lps
+            ));
+            if ui.button("Frame terrain").clicked() {
+                nav.frame_terrain(plan.side);
+            }
+            return;
+        }
         ui.horizontal(|ui| {
             if ui.button("Frame terrain").clicked() {
                 nav.frame_terrain(plan.side);

@@ -1,0 +1,4 @@
+{"op":"capture"}
+{"op":"click","label":"Frame terrain"}
+{"op":"advance","frames":100}
+{"op":"capture"}
