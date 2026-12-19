@@ -14,6 +14,7 @@ use wgpu::{self as gpu, util::DeviceExt};
 const COLOR: gpu::TextureFormat = gpu::TextureFormat::Rgba8UnormSrgb;
 const DEPTH: gpu::TextureFormat = gpu::TextureFormat::Depth32Float;
 const SAMPLES: u32 = 4;
+const SHADOW_SIDE: u32 = 2048;
 const WAIT: Duration = Duration::from_secs(10);
 
 // Mirrors Scene in settlement.wgsl with two column-major matrices.
@@ -31,7 +32,35 @@ pub struct Capture {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cutaway: Option<String>,
     pub backend: String,
+    pub stats: DrawStats,
     pub png_base64: String,
+}
+
+/// One settlement draw, including the sun pass. Not the UI or PNG readback.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct DrawStats {
+    pub draw_calls: u32,
+    pub triangles: u64,
+    pub dynamic_upload_bytes: u64,
+    pub scene_vertex_bytes: u64,
+    pub estimated_renderer_bytes: u64,
+}
+
+impl DrawStats {
+    fn record(&mut self, pass: &mut gpu::RenderPass<'_>, vertices: Range<u32>) {
+        self.draw_calls += 1;
+        self.triangles += (vertices.len() / 3) as u64;
+        pass.draw(vertices, 0..1);
+    }
+
+    #[cfg(feature = "viewer")]
+    pub(crate) fn cached(self) -> Self {
+        Self {
+            scene_vertex_bytes: self.scene_vertex_bytes,
+            estimated_renderer_bytes: self.estimated_renderer_bytes,
+            ..Self::default()
+        }
+    }
 }
 
 pub(crate) struct Renderer {
@@ -171,7 +200,7 @@ impl Renderer {
         let shadow = texture(
             &device,
             "sun depth",
-            [2048; 2],
+            [SHADOW_SIDE; 2],
             DEPTH,
             1,
             gpu::TextureUsages::TEXTURE_BINDING,
@@ -299,8 +328,22 @@ impl Renderer {
         target: &Target,
         cutaway: Option<&str>,
         walker: Option<Walker>,
-    ) {
+    ) -> DrawStats {
+        // RGBA8 and Depth32 each cost four logical bytes per sample.
+        // Count MSAA colour + depth, resolved colour, and the sun map once.
+        let pixels = u64::from(target.output.width()) * u64::from(target.output.height());
+        let attachments = 4 * (pixels * u64::from(2 * SAMPLES + 1) + u64::from(SHADOW_SIDE).pow(2));
+        let mut stats = DrawStats {
+            dynamic_upload_bytes: self.uniform.size(),
+            scene_vertex_bytes: geometry.vertices.size(),
+            estimated_renderer_bytes: attachments
+                + geometry.vertices.size()
+                + self.uniform.size()
+                + self.walker.size(),
+            ..DrawStats::default()
+        };
         if let Some(body) = walker {
+            stats.dynamic_upload_bytes += self.walker.size();
             self.queue
                 .write_buffer(&self.walker, 0, bytemuck::cast_slice(&body.vertices()));
         }
@@ -351,19 +394,20 @@ impl Renderer {
             pass.set_bind_group(0, group, &[]);
             pass.set_vertex_buffer(0, geometry.vertices.slice(..));
             if let Some(range) = skip {
-                pass.draw(0..range.start, 0..1);
+                stats.record(&mut pass, 0..range.start);
                 if range.end < geometry.count {
-                    pass.draw(range.end..geometry.count, 0..1);
+                    stats.record(&mut pass, range.end..geometry.count);
                 }
             } else {
-                pass.draw(0..geometry.count, 0..1);
+                stats.record(&mut pass, 0..geometry.count);
             }
             if walker.is_some() {
                 pass.set_vertex_buffer(0, self.walker.slice(..));
-                pass.draw(0..Walker::VERTICES as u32, 0..1);
+                stats.record(&mut pass, 0..Walker::VERTICES as u32);
             }
         }
         self.queue.submit([encoder.finish()]);
+        stats
     }
 
     pub fn capture(
@@ -375,7 +419,7 @@ impl Renderer {
     ) -> Result<Capture, String> {
         let geometry = self.upload(scene)?;
         let target = self.target(camera.size);
-        self.draw(&geometry, camera, &target, cutaway.as_deref(), walker);
+        let stats = self.draw(&geometry, camera, &target, cutaway.as_deref(), walker);
         let rgba = self.readback(&target.output)?;
         let mut png = Vec::new();
         {
@@ -390,6 +434,7 @@ impl Renderer {
             camera,
             cutaway,
             backend: self.backend.clone(),
+            stats,
             png_base64: STANDARD.encode(png),
         })
     }
