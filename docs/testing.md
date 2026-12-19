@@ -1305,8 +1305,12 @@ The same `hydrology` object is optional on a Highlands recipe or beside
 `relief` in a map. The spillway uses a stable positive 32-bit integer ID,
 a position on the 4 m grid and 50–8,000 litres/s. Runoff is 0–100 mm/day.
 Leave at least 12 m from the pass and the outer edge, and room for three
-drainage links before the lake. The first reach must open downhill. A
-blocked or uphill profile rejects the edit. A river that would flood an
+drainage links before the lake. The carve can absorb a rise of up to
+14 cm in the first metre, but the finished profile must drain downhill.
+If the full reach would require a deep or uncontained cut, the solver
+tries a shallower channel, then a short pool at the third receiver. Its
+shelf may taper towards the map edge; the pool centre stays at least 8 m
+inland. If none fits, the edit fails. A river that would flood an
 existing parcel names the conflicting site and leaves the old map and
 trial intact. Only generating a new map scatters new scenery. Wet terrain
 changes use authored commands, not a viewer slider or background simulation.
@@ -1326,8 +1330,17 @@ of each wet vertex: no dry bed may be lower than its water level by more
 than 0.00001 m (rounding tolerance). Run
 `cargo test --locked --lib wet_footprint_is_connected` to check the whole
 channel, including the spring, lake and carve boundary. The last metre of
-support cuts at most 11 cm. `cargo test --locked --lib carve_support_fades`
-checks the boundary over 64 seeds.
+support cuts at most 11 cm. The cut is at most 4.5 m deep. Relative to
+the original ground, adjacent cuts differ by at most 90 cm along an
+edge or 1.273 m diagonally. Wetness fades by at most 0.25 per metre.
+These limits constrain the added bank slope, not natural cliffs.
+
+Dry corners carry a nonpositive signed depth so the shared water mesh
+and query surface cannot climb above the highest wet corner of a face
+(same 0.00001 m tolerance). Run
+`cargo test --locked --release --lib -- --ignored --nocapture bank_survey spillway_survey`
+for whole-map adjacency, clipped shoreline and spillway acceptance sweeps.
+`cargo test --locked --lib carve_support_fades` checks the boundary over 64 seeds.
 
 `surface`, terrain picks and `sweep` test the bed, not the water. A
 `travel` or `forecast` leg from `[96,-84]` to `[96,-70]` fails even though
