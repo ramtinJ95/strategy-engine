@@ -347,6 +347,8 @@ pub struct Session {
 #[derive(Debug, Serialize)]
 pub struct Snapshot<'a> {
     #[serde(skip)]
+    network: std::sync::OnceLock<Result<network::Network, String>>,
+    #[serde(skip)]
     avoid_road: Option<&'a str>,
     #[serde(flatten)]
     pub world: &'a World,
@@ -507,6 +509,7 @@ impl World {
         let generated_roads = routes::generate(self);
         let paths = routes::connect(self, &generated_roads);
         Snapshot {
+            network: Default::default(),
             avoid_road: None,
             world: self,
             stair_link: self.terrace.map(Terrace::landings),

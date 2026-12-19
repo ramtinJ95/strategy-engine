@@ -15,7 +15,7 @@ impl Bounds {
             max: a.max(b),
         }
     }
-    fn overlaps(self, other: Self) -> bool {
+    pub fn overlaps(self, other: Self) -> bool {
         self.min.cmple(other.max).all() && self.max.cmpge(other.min).all()
     }
 }
