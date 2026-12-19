@@ -15,25 +15,29 @@ The [game design](design.md) explains why these capabilities matter.
 
 | Order | Milestone | Status | What it unlocks |
 | --- | --- | --- | --- |
-| 1 | [World architecture and streaming](#1-world-architecture-and-streaming) | Passed for camera travel | A large map with a bounded working set |
+| 1 | [World architecture and streaming](#1-world-architecture-and-streaming) | Passed (camera travel) | A large map with a bounded working set |
 | 2 | [Procedural asset construction](#2-procedural-asset-construction) | In progress | Reusable parts, footprints and entrances for world generation |
 | 3 | [Terrain, water and navigation](#3-terrain-water-and-navigation) | Foundations only | A connected riverside settlement |
 | 4 | [Rendering and environment](#4-rendering-and-environment) | Foundations only | Readable streets in motion, weather and darkness |
-| 5 | [Physics, animation and population](#5-physics-animation-and-population) | Isolated trials | A living settlement independent of the camera |
+| 5 | [Physics, animation and population](#5-physics-animation-and-population) | Foundations only | A living settlement independent of the camera |
 | 6 | [Persistence, tooling and performance](#6-persistence-tooling-and-performance) | Foundations only | A reproducible test of the whole engine |
 
-The order is for integration, not a reason to postpone testing. Add stable
-identities, save coverage, agent controls and performance measurements with
-each system. A phase passes only when its exit checks have evidence. Existing
-experiments in later phases do not mean those phases have passed.
+**Foundations only** means individual capabilities work in isolation.
+**In progress** marks the current integration work. **Passed** requires
+evidence for the stated exit checks. Add stable identities, save coverage,
+agent controls and performance measurements with each system.
 
 ## 1. World architecture and streaming
 
-**Passed:** travel more than 3 km without loading the whole world. In the
-[long crossing](testing.md#cross-three-kilometres), the camera travelled
-3,168 m across a 3,072 m square. At most 25 of 4,096 regions were resident.
-The release test checks that static geometry stays below 4 MiB on this
-trace and that returning Home reproduces the initial scene exactly.
+**Exit checks (passed):** travel more than 3 km on the
+[long crossing](testing.md#cross-three-kilometres) with at most 25 resident
+regions and less than 4 MiB of resident static geometry. Return Home and
+match the original scene pixel for pixel.
+
+**Evidence:** the release replay travelled 3,168 m across a 3,072 m square
+and peaked at 25 of 4,096 regions and 2,775,312 bytes. Run this release-only
+test explicitly when changing streaming. CI checks the smaller survey,
+not the long crossing.
 
 [Region storage](https://github.com/ramtinJ95/strategy-engine/pull/41),
 [the survey viewer](https://github.com/ramtinJ95/strategy-engine/pull/42)
@@ -58,21 +62,26 @@ parts already support picking, collision, shadows and shelter.
 
 1. Start with one street. Extend the existing house generator to fit a
    house and mill from shared wall bays, doors, roof sections and finishes
-   defined in JSON. Vary the silhouette without moving the parcel, entrance
-   or player-drawn road.
+   defined in JSON. Design for the [16 pixels per metre surface convention](engine-direction.md#3-asset-construction-and-the-painted-surface).
+   Vary the silhouette without moving the parcel, entrance or player-drawn road.
 2. Expose the kit through editor sliders and equivalent agent commands.
    Save and reload a variation, then extend the kit to the town. Reuse
    geometry and materials across instances and simplify distant detail.
-3. Populate the outskirts with dense forest and roadside detail. Reserve
-   room for trunks, crowns, entrances and travel across region edges.
+3. Give trees trunk and crown bounds. Test dense forest and roadside
+   detail against existing roads and entrances in the resident town.
 
-**Exit checks:** the same seed on the same build must produce the same plan.
-Change one building and verify unrelated plots and pinned roads are unchanged.
-Walk to every connected entrance, compare
-[cutaway and physical edits](testing.md#compare-a-cutaway-with-a-physical-edit)
-and check for blocked lanes at forest borders. Record draw calls, geometry
-bytes and uploads at street and town zoom. In unlabelled captures, have a
-person identify the mill and trace its approach without lifting roofs.
+**Exit checks:**
+
+- Repeat a seed on the same build and compare plans. Apply the same edit by
+  slider and command. Both must save and reload the same edited plan, leave
+  unrelated plots and pinned roads alone and reject invalid values without
+  changing the plan.
+- Walk to every connected entrance, including at the forest edge. Compare
+  [cutaway and physical edits](testing.md#compare-a-cutaway-with-a-physical-edit).
+- At fixed camera stops, show that reuse lowers geometry bytes versus
+  separate copies and distant detail reduces submitted triangles versus
+  full detail. Record draws and uploads. In unlabelled town captures,
+  have a person identify the mill and trace its approach with roofs on.
 
 ## 3. Terrain, water and navigation
 
@@ -83,12 +92,15 @@ layouts. One height per location cannot represent a bridge above a river.
 
 **Build:** use Phase 1 boundaries and Phase 2 footprints. Generate drainage,
 riverbeds, cliffs and overlapping walkable surfaces first. Fit foundations,
-graded roads and bridges to them. Place vegetation last. Preserve authored
-buildings and major roads when regenerating secondary paths.
+graded roads and bridges to them. Connect routes across regions, then place
+vegetation. Preserve authored buildings and major roads when regenerating
+secondary paths.
 
-**Exit checks:** walk a ridge and a cave beneath it without switching floors
-at the same horizontal position. Put a crossing on a region boundary.
-Follow a walker on the visible deck and sample flow beneath it.
+**Exit checks:** route two walkers through the same horizontal position,
+one on a ridge and one in the cave below. Neither may jump between levels.
+Put a crossing on a region boundary.
+Follow a walker on the visible deck and sample flow beneath it. Check
+that trunks and crowns on either bank respect paths across the seam.
 Close the bridge: return a usable detour or an explicit obstruction. Reopen
 it and restore access. Change an upstream spillway and verify flow and
 wetness agree on both sides of the seam. Moving a tree must not carve a
@@ -100,17 +112,19 @@ new river or overwrite a pinned road.
 [rain-cover probes](testing.md#test-passage-and-rain-cover) work. A cover
 query does not simulate weather.
 
-**Build:** apply the [painted surface convention](engine-direction.md#3-asset-construction-and-the-painted-surface)
-to Phase 2 assets in the Phase 3 landscape. Add day and night lighting,
-wind, rain, water motion and environmental sound. Drive related effects
-from shared fields rather than independent animations.
+**Build:** light the painted Phase 2 assets in the Phase 3 landscape.
+Add day and night lighting, wind, rain, water motion and environmental
+sound. Drive related effects from shared fields rather than independent
+animations.
 
 **Exit checks:** replay the same moving shot at noon, dusk and night,
 dry and in rain. Inspect roof edges, shadow leaks and foliage shimmer.
 Reverse a gust: smoke, cloth, branches and waves should respond while
-the river still runs downstream. Check shelter with a hidden roof and a
-physically missing one. Have a person locate the gate, queue and river
-crossing at night without selection outlines or audio cues.
+the river still runs downstream. A camera cutaway must keep shelter;
+a roofless test plan must let rain in. Listen for the change in rain
+sound under cover and check that river sound follows the river as the
+camera moves. With audio and selection outlines off, have a person
+locate the gate, queue and river crossing at night.
 
 ## 5. Physics, animation and population
 
@@ -142,14 +156,24 @@ parts should fall, and affected routes must update or report a blockage.
 Keep authored plans, rebuildable regions and play saves separate. Expose
 save, reload, diagnostics and comparisons to agents and the desktop viewer.
 
-**Exit checks:** save during a delivery with a changed door, harvested
-tree and damaged structure. Evict, quit, reopen and compare the resumed
-run with uninterrupted play, including regrowth deadlines. Interrupt a save:
-recover the previous or new transaction, never a mixture. Verify the source
-plan is unchanged and parallel sessions using separate saves cannot interfere.
+**Exit checks:**
+
+- Save during a delivery with a changed door, harvested tree and damaged
+  structure. Evict, quit, reopen and compare with uninterrupted play,
+  including regrowth deadlines. Interrupt a save: recover the previous
+  or new transaction, never a mixture. Verify the source plan is unchanged
+  and parallel sessions using separate saves cannot interfere.
+- Compare the viewer and agent reports for the same save and camera stops.
+  Check revision, active work and resident regions. Measure profiler
+  overhead on the same trace. Never wait for GPU results on the frame
+  thread to update the profiler; label unavailable counters explicitly.
+- Pan back and forth across one seam. After warmup, regions inside the
+  retention window must not repeatedly unload and reload. During cold
+  jumps, verify that database reads and generation stay off the frame
+  thread and uploads and frame times stay within the agreed limits.
 
 **Open performance decisions:** before judging the demo, agree on reference
-devices, resolution, quality, view distance, workload, frame-time and hitch
+devices, resolution, quality, view distance, workload, upload, frame-time and hitch
 limits, and what counts toward the [roughly 400 MiB PC VRAM target](engine-direction.md#1-engine-and-performance-envelope).
 Record cold and warm runs, p50/p99 frame times, CPU and GPU timings, peak
 memory and streaming stalls. Separate estimates from hardware measurements.
@@ -172,17 +196,19 @@ Separate passing benchmarks are not a substitute.
    alone on the agreed hardware. Review the moving scene and controls with
    a person, not just the counters.
 
-**Pass only when** all six phases meet their exit checks, the integrated replay and
-hardware results are linked here, and human review confirms the settlement
-is readable and responsive. Record the decision before starting the game.
+**Pass only when** all six phases meet their exit checks, the integrated
+replay and passing hardware results are linked here, and human review
+confirms the settlement is readable and responsive. Record the decision
+before starting the game.
+
 Combat, horde behaviour, campaign progression and economy balancing are
 outside this gate. Existing logistics examples are engine test cases.
 
 ## Keeping this page current
 
-In every PR that changes a milestone, update the affected section and the
-status table together. State what now works, what remains and the next
-test. Link the replay, measurement or review that supports a pass. If a
+In every PR that changes a milestone, keep the opening summary, status
+table and affected phase in sync. State what now works, what remains and
+the next test. Link the replay, measurement or review behind a pass. If a
 check regresses, reopen it. Keep detailed commands in
 [testing.md](testing.md) and changes to design targets in
 [engine-direction.md](engine-direction.md).
