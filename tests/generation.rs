@@ -21,6 +21,7 @@ fn benchmark_picking() {
                 homes: 4,
                 trees: 240,
                 rocks: 64,
+                ..Recipe::default()
             },
         })
         .unwrap();
@@ -200,6 +201,7 @@ fn village_destinations() {
             } else {
                 Landscape::Hillside
             },
+            ..Recipe::default()
         };
         s.execute(Command::Generate { recipe }).unwrap();
         let snapshot = s.world.snapshot();
@@ -237,6 +239,7 @@ fn village_sweep() {
                 rocks,
                 homes,
                 landscape,
+                ..Recipe::default()
             };
             let now = Instant::now();
             s.execute(Command::Generate { recipe }).unwrap();

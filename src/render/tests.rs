@@ -1,10 +1,11 @@
 use super::*;
 use crate::{Landscape, Recipe};
 
-fn scene(landscape: Landscape) -> crate::World {
+fn scene(landscape: Landscape, side: u16) -> crate::World {
     Recipe {
         seed: 73,
         landscape,
+        side,
         homes: 4,
         trees: 240,
         rocks: 64,
@@ -20,8 +21,12 @@ fn visibility_matches_the_full_mesh_during_orbit_and_cutaway() {
     let size = [480, 320];
     let target = renderer.target(size);
     let poses = Poses::default();
-    for landscape in [Landscape::Town, Landscape::Highlands] {
-        let world = scene(landscape);
+    for (landscape, side) in [
+        (Landscape::Town, 96),
+        (Landscape::Highlands, 96),
+        (Landscape::Highlands, 384),
+    ] {
+        let world = scene(landscape, side);
         let mut geometry = renderer.upload(&world.snapshot()).unwrap();
         let town = landscape == Landscape::Town;
         let mut reduced = false;
@@ -40,6 +45,8 @@ fn visibility_matches_the_full_mesh_during_orbit_and_cutaway() {
                 world.sites[id].center.as_vec2().to_array()
             } else if town {
                 [-20., -17.]
+            } else if side == 384 {
+                [148., -124.]
             } else {
                 [24., -16.]
             };
@@ -124,7 +131,7 @@ fn benchmark_scene_upload() {
     use std::time::Instant;
     let renderer = Renderer::new().unwrap();
     for landscape in [Landscape::Town, Landscape::Highlands] {
-        let world = scene(landscape);
+        let world = scene(landscape, 96);
         let snapshot = world.snapshot();
         let mut times = Vec::new();
         for i in 0..55 {
@@ -163,11 +170,12 @@ fn benchmark_visibility() {
     let mut renderer = Renderer::new().unwrap();
     let target = renderer.target([960, 600]);
     let poses = Poses::default();
-    for (landscape, center, spans) in [
-        (Landscape::Town, [-20., -17.], &[14., 44., 232.][..]),
-        (Landscape::Highlands, [25., -10.], &[26., 120.][..]),
+    for (landscape, side, center, spans) in [
+        (Landscape::Town, 96, [-20., -17.], &[14., 44., 232.][..]),
+        (Landscape::Highlands, 96, [25., -10.], &[26., 120.][..]),
+        (Landscape::Highlands, 384, [148., -124.], &[36., 424.][..]),
     ] {
-        let world = scene(landscape);
+        let world = scene(landscape, side);
         let mut geometry = renderer.upload(&world.snapshot()).unwrap();
         let mut disabled = Vec::new();
         for &span in spans {
@@ -211,7 +219,7 @@ fn benchmark_visibility() {
             for (i, times) in times.iter_mut().enumerate() {
                 times.sort_unstable();
                 eprintln!(
-                    "{} {landscape:?} {span}m {} avg {} triangles, {:.1} draws, p50 {:?} p95 {:?}",
+                    "{} {landscape:?} side={side} span={span}m {} avg {} triangles, {:.1} draws, p50 {:?} p95 {:?}",
                     renderer.backend,
                     ["all", "culled"][i],
                     triangles[i] / 120,

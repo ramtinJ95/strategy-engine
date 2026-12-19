@@ -7,13 +7,11 @@ use crate::{
     geometry::{Cast, Shape},
 };
 use glam::{DVec2, DVec3, Vec3};
+use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-pub(crate) const HALF: i32 = 48;
-const SIDE: usize = 2 * HALF as usize;
-const STRIDE: usize = SIDE + 1;
 const TILE: usize = 8;
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
@@ -27,6 +25,12 @@ pub struct Relief {
     /// Keep a flat central pass from -half_pass to +half_pass in X.
     #[schemars(range(min = 4, max = 18))]
     pub half_pass: u8,
+    /// Square side in metres: 96 (default), 192 or 384.
+    #[serde(
+        default = "Relief::default_side",
+        skip_serializing_if = "Relief::is_default_side"
+    )]
+    pub side: u16,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -66,51 +70,109 @@ fn noise(seed: u32, p: DVec2, period: f64) -> f64 {
 }
 
 impl Relief {
+    pub(crate) const fn default_side() -> u16 {
+        96
+    }
+
+    pub(crate) fn is_default_side(side: &u16) -> bool {
+        *side == Self::default_side()
+    }
+
+    pub(crate) fn half(self) -> i32 {
+        i32::from(self.side) / 2
+    }
+
+    fn stride(self) -> usize {
+        usize::from(self.side) + 1
+    }
+
+    fn sample(self, p: DVec2) -> f32 {
+        let half = f64::from(self.half());
+        let gap = p.x.abs() - f64::from(self.half_pass);
+        if gap <= 0. {
+            return 0.;
+        }
+        let broad = noise(self.seed, p, 18.);
+        let fold = noise(self.seed ^ 0x852d, p, 8.);
+        let grit = noise(self.seed ^ 0xfcb1, p, 3.);
+        let bend = noise(self.seed ^ 0x8db3, p, 14.);
+        let flank = if Self::is_default_side(&self.side) {
+            // The original pair of ridges, warped away from the straight pass.
+            let width = half - f64::from(self.half_pass);
+            let across = gap * 2. / width - 1.;
+            let along = p.y / half;
+            let r = across + (1. - across.abs()) * 0.55 * bend;
+            let radius = r * r + along * along;
+            smooth((1. - radius) * (1.32 + 0.45 * fold))
+        } else {
+            // New ridges and basins instead of stretching two hills to fit.
+            // Keep every noise period in metres and taper the outer boundary.
+            let edge = gap.min(half - p.abs().max_element());
+            let mass = noise(self.seed ^ 0x41b7, p, 43.);
+            smooth((edge - 2. * (1. + bend)) / 13.) * smooth(0.64 + 0.6 * mass + 0.23 * bend)
+        };
+        let ridge = flank * (0.65 + 0.4 * broad + 0.16 * fold + 0.06 * grit);
+        let ledge = smooth((ridge - 0.35) * 10.) + smooth((ridge - 0.66) * 11.);
+        (ridge + 0.15 * ledge) as f32
+    }
+
     pub(crate) fn bake(self) -> Result<Field, String> {
         if !(1.0..=16.).contains(&self.peak) || !(4..=18).contains(&self.half_pass) {
             return Err("relief needs a 1..16 m peak and a 4..18 m half_pass".into());
         }
-        let mut heights = vec![0f32; STRIDE * STRIDE];
-        let mut max = 0f32;
-        for z in 1..SIDE {
-            for x in 1..SIDE {
-                let p = DVec2::new(x as f64, z as f64) - DVec2::splat(f64::from(HALF));
-                let gap = p.x.abs() - f64::from(self.half_pass);
-                if gap <= 0. {
-                    continue;
-                }
-                // Warp the spine of each ridge without moving the boundary
-                // of the buildable pass. Fade to grass at the ends too.
-                let width = f64::from(HALF - i32::from(self.half_pass));
-                let broad = noise(self.seed, p, 18.);
-                let fold = noise(self.seed ^ 0x852d, p, 8.);
-                let grit = noise(self.seed ^ 0xfcb1, p, 3.);
-                let bend = noise(self.seed ^ 0x8db3, p, 14.);
-                let across = gap * 2. / width - 1.;
-                let along = p.y / f64::from(HALF);
-                let r = across + (1. - across.abs()) * 0.55 * bend;
-                let radius = r * r + along * along;
-                let flank = smooth((1. - radius) * (1.32 + 0.45 * fold));
-                let ridge = flank * (0.65 + 0.4 * broad + 0.16 * fold + 0.06 * grit);
-                let ledge = smooth((ridge - 0.35) * 10.) + smooth((ridge - 0.66) * 11.);
-                let h = (ridge + 0.15 * ledge) as f32;
-                heights[z * STRIDE + x] = h;
-                max = max.max(h);
-            }
+        if !matches!(self.side, 96 | 192 | 384) {
+            return Err("terrain side must be 96, 192 or 384 m".into());
         }
+        let pool = if self.side > Self::default_side() {
+            crate::workers::pool()?
+        } else {
+            None
+        };
+        Ok(self.build(pool))
+    }
+
+    fn build(self, pool: Option<&rayon::ThreadPool>) -> Field {
+        let side = usize::from(self.side);
+        let stride = self.stride();
+        let half = f64::from(self.half());
+        let mut heights = vec![0f32; stride * stride];
+        let row = |(z, row): (usize, &mut [f32])| {
+            let mut max = 0f32;
+            for (x, y) in row.iter_mut().enumerate().take(side).skip(1) {
+                *y = self.sample(DVec2::new(x as f64 - half, (z + 1) as f64 - half));
+                max = max.max(*y);
+            }
+            max
+        };
+        // Exterior samples stay at sea level. Independent rows and a max
+        // reduction give the same f32 lattice regardless of scheduling.
+        let interior = &mut heights[stride..side * stride];
+        let max = match pool {
+            Some(pool) => pool.install(|| {
+                interior
+                    .par_chunks_mut(stride)
+                    .enumerate()
+                    .map(row)
+                    .reduce(|| 0f32, f32::max)
+            }),
+            None => interior
+                .chunks_mut(stride)
+                .enumerate()
+                .map(row)
+                .fold(0f32, f32::max),
+        };
         for y in &mut heights {
             *y = (*y / max) * self.peak;
         }
         let mut tiles = Vec::new();
-        for z in (0..SIDE).step_by(TILE) {
-            for x in (0..SIDE).step_by(TILE) {
+        for z in (0..side).step_by(TILE) {
+            for x in (0..side).step_by(TILE) {
                 let hi = (z..=z + TILE)
-                    .flat_map(|j| &heights[j * STRIDE + x..=j * STRIDE + x + TILE])
+                    .flat_map(|j| &heights[j * stride + x..=j * stride + x + TILE])
                     .copied()
                     .fold(0f32, f32::max);
                 if hi > 0. {
-                    let min =
-                        DVec3::new(x as f64 - f64::from(HALF), 0., z as f64 - f64::from(HALF));
+                    let min = DVec3::new(x as f64 - half, 0., z as f64 - half);
                     tiles.push(Tile {
                         x,
                         z,
@@ -119,20 +181,22 @@ impl Relief {
                 }
             }
         }
-        Ok(Field {
+        Field {
             plan: self,
             heights: heights.into(),
             tiles: tiles.into(),
-        })
+        }
     }
 }
 
 impl Field {
     pub(crate) fn vertex(&self, index: usize) -> Vec3 {
+        let stride = self.plan.stride();
+        let half = self.plan.half();
         Vec3::new(
-            ((index % STRIDE) as i32 - HALF) as f32,
+            ((index % stride) as i32 - half) as f32,
             self.heights[index],
-            ((index / STRIDE) as i32 - HALF) as f32,
+            ((index / stride) as i32 - half) as f32,
         )
     }
 
@@ -141,11 +205,12 @@ impl Field {
     }
 
     fn tile<'a>(&'a self, t: &'a Tile) -> impl Iterator<Item = [usize; 3]> + 'a {
+        let stride = self.plan.stride();
         (t.z..t.z + TILE)
             .flat_map(move |z| {
                 (t.x..t.x + TILE).flat_map(move |x| {
-                    let a = z * STRIDE + x;
-                    let d = a + STRIDE;
+                    let a = z * stride + x;
+                    let d = a + stride;
                     [[a, a + 1, d + 1], [a, d + 1, d]]
                 })
             })
@@ -165,20 +230,24 @@ impl Field {
     }
 
     pub(crate) fn height(&self, p: DVec2) -> f64 {
-        if p.abs().max_element() >= f64::from(HALF) {
+        let half = f64::from(self.plan.half());
+        let stride = self.plan.stride();
+        if p.abs().max_element() >= half {
             return 0.;
         }
-        let local = p + DVec2::splat(f64::from(HALF));
-        let coord = local.floor().min(DVec2::splat((SIDE - 1) as f64));
+        let local = p + DVec2::splat(half);
+        let coord = local
+            .floor()
+            .min(DVec2::splat(f64::from(self.plan.side - 1)));
         let uv = local - coord;
-        let i = coord.y as usize * STRIDE + coord.x as usize;
+        let i = coord.y as usize * stride + coord.x as usize;
         let h = |k| f64::from(self.heights[i + k]);
         let (u, v, corner) = if uv.x >= uv.y {
             (uv.x, uv.y, 1)
         } else {
-            (uv.y, uv.x, STRIDE)
+            (uv.y, uv.x, stride)
         };
-        h(0) * (1. - u) + h(corner) * (u - v) + h(STRIDE + 1) * v
+        h(0) * (1. - u) + h(corner) * (u - v) + h(stride + 1) * v
     }
 
     // Along a straight segment the height is linear until we cross a cell
@@ -187,14 +256,15 @@ impl Field {
     pub(crate) fn profile(&self, points: Vec<DVec3>, lift: f64) -> Result<Vec<DVec3>, String> {
         let mut path = vec![points[0]];
         let mut cuts = Vec::new();
-        let range = f64::from(HALF);
+        let half = self.plan.half();
+        let range = f64::from(half);
         for pair in points.windows(2) {
             let [a, b] = [pair[0], pair[1]].map(|p| DVec2::new(p.x, p.z));
             cuts.clear();
             for (start, end, limit) in [
-                (a.x, b.x, HALF),
-                (a.y, b.y, HALF),
-                (a.x - a.y, b.x - b.y, 2 * HALF),
+                (a.x, b.x, half),
+                (a.y, b.y, half),
+                (a.x - a.y, b.x - b.y, 2 * half),
             ] {
                 let lo = (start.min(end).floor() as i32 + 1).max(-limit);
                 let hi = (start.max(end).ceil() as i32 - 1).min(limit);
@@ -286,9 +356,68 @@ impl World {
 mod tests {
     use super::*;
 
+    fn range() -> Relief {
+        Relief {
+            side: 384,
+            seed: 73,
+            peak: 14.,
+            half_pass: 10,
+        }
+    }
+
+    #[test]
+    fn parallel_bake_preserves_every_sample() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        let plan = range();
+        let field = plan.build(None);
+        assert_eq!(field.heights, plan.build(Some(&pool)).heights);
+        assert_eq!(field.sample_count(), 385 * 385);
+        assert!(field.heights.contains(&plan.peak));
+        for i in 0..field.sample_count() {
+            let p = field.vertex(i);
+            assert!((0.0..=plan.peak).contains(&p.y));
+            if p.x.abs() <= 10. || p.x.abs().max(p.z.abs()) == 192. {
+                assert_eq!(p.y, 0.);
+            }
+        }
+    }
+
+    #[cfg(not(debug_assertions))]
+    #[test]
+    #[ignore = "release terrain generation timing"]
+    fn benchmark_relief() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        let mut times = [Vec::new(), Vec::new()];
+        for step in 0..55 {
+            for i in [step % 2, 1 - step % 2] {
+                let start = std::time::Instant::now();
+                let field = range().build((i == 1).then_some(&pool));
+                let elapsed = start.elapsed();
+                std::hint::black_box(field);
+                if step >= 5 {
+                    times[i].push(elapsed);
+                }
+            }
+        }
+        for (workers, mut samples) in [1, 4].into_iter().zip(times) {
+            samples.sort_unstable();
+            eprintln!(
+                "384 m, {workers} workers: p50 {:?} p95 {:?}",
+                samples[24], samples[47]
+            );
+        }
+    }
+
     #[test]
     fn clipped_queries_match_exhaustive_relief_triangles() {
         let field = Relief {
+            side: 96,
             seed: 73,
             peak: 16.,
             half_pass: 10,

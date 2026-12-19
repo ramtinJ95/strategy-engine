@@ -274,14 +274,43 @@ splits along its northwest–southeast diagonal. Height queries interpolate
 within the rendered triangle; picks and sweeps test the raised surface,
 not a solid volume under it. The SVG draws contours every 2 m.
 
-The same three fields go under `relief` in a map plan: unsigned 32-bit
-`seed`, `peak` (1–16 m) and `half_pass` (4–18 m). The plan stores the
+The same fields go under `relief` in a map plan: unsigned 32-bit
+`seed`, `peak` (1–16 m), `half_pass` (4–18 m) and optional `side`
+(96, 192 or 384 m; omitted at the 96 m default). The plan stores the
 parameters rather than baked vertices. Replay on the same build. The
 centre strip (|x| ≤ half_pass) and ground outside the patch are level.
 Roads and paths avoid both entire side bands, even their flat areas.
 Rigid plots require 2 m extra clearance. An incompatible road, plot or
 existing terrace rejects the edit without changing the map or trial.
 There is no grading or streaming yet.
+
+### Zoom from a region to a single ridge
+
+Open [the range](../scenes/range.jsonl) in the viewer. Choose **Frame
+terrain** and zoom into the northeast corner. **Map settings → 192 m**
+stages a smaller highlands recipe. **Replace map** applies it and **Reset
+layout** restores the 384 m square. Both larger sizes generate additional
+ridges at the same one-metre resolution, not a stretched version of the
+96 m hills. The prop limits stay the same, so the forest gets sparser.
+
+```sh
+target/release/strategy-engine --drive scenes/range.jsonl < tests/traces/range.jsonl |
+  jq -c 'select(.png_base64) | [.world.relief.side,.camera.span,.stats.last_static]'
+cargo test --locked --release --lib benchmark_relief -- --ignored --nocapture
+```
+
+In the [replay](../tests/traces/range.jsonl), framing the range submits
+all 306,055 static triangles. Zooming to a 36 m view submits 5,056 for
+the camera and 25,441 for shadows. The entire mesh stays resident.
+Use [the orbit benchmark](#compare-static-geometry-at-different-zoom-levels)
+to compare actual draw times with and without clipping.
+
+The 192 and 384 m fields share the engine worker pool (`STRATEGY_WORKERS`,
+default up to four). The original 96 m field always runs inline.
+`benchmark_relief` times only the 384 m height samples, normalization and
+tile bounds. It alternates inline and four-worker runs for 50 pairs after
+five warmup pairs, excluding pool creation, scattering and mesh upload.
+The regression test compares every height between both schedules.
 
 ## Cross a terrace
 

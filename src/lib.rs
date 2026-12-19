@@ -10,6 +10,7 @@ mod terrain;
 pub mod traffic;
 #[cfg(feature = "viewer")]
 pub mod viewer;
+mod workers;
 
 pub use generate::{Landscape, Recipe};
 pub use geometry::{Doorway, Hit};

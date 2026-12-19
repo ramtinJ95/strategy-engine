@@ -22,6 +22,10 @@ Choose **Frame terrain → Reroll ridges** to change the slopes under the
 same trees and boulders. Adjust **Peak** or widen the flat pass. The
 renderer, picker and collision probes use [the same terrain surface](docs/testing.md#inspect-a-generated-pass).
 
+For a larger landscape, open `--viewer scenes/range.jsonl`. **Frame terrain**
+shows the 384 m square. Press **F4** and zoom in on a distant ridge to
+see how much of the mesh the camera and shadows still need.
+
 ## Generate a village
 
 ```sh

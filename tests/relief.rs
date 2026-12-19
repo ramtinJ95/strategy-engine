@@ -10,6 +10,7 @@ fn field() -> Session {
     let mut s = Session::default();
     s.execute(Command::Relief {
         plan: Relief {
+            side: 96,
             seed: 73,
             peak: 14.,
             half_pass: 10,
@@ -99,8 +100,17 @@ fn shared_facets_agree_at_interiors_seams_and_the_peak() {
 #[test]
 fn traverse_each_facet_instead_of_joining_waypoints_in_the_air() {
     let mut s = field();
-    let route = json!({"op":"travel","route":{"points":[[-62.5,13.3],[61.,-8.],[20.,15.],[0.,-5.]]},"speed":5,"height":1.8,"width":0.1});
-    let trip = send(&mut s, route);
+    check_profile(
+        &mut s,
+        json!([[-62.5, 13.3], [61., -8.], [20., 15.], [0., -5.]]),
+    );
+}
+
+fn check_profile(s: &mut Session, route: Value) {
+    let trip = send(
+        s,
+        json!({"op":"travel","route":{"points":route},"speed":5,"height":1.8,"width":0.1}),
+    );
     let points = trip["points"].as_array().unwrap();
     let lift = points[0][1].as_f64().unwrap();
     assert!(points.len() > 100);
@@ -110,9 +120,55 @@ fn traverse_each_facet_instead_of_joining_waypoints_in_the_air() {
         assert_ne!(a, b);
         for t in [0., 0.25, 0.5, 0.75, 1.] {
             let p = a.lerp(b, t);
-            assert!((height(&s, p.x, p.z) + lift - p.y).abs() < 1e-8, "{p}");
+            assert!((height(s, p.x, p.z) + lift - p.y).abs() < 1e-8, "{p}");
         }
     }
+}
+
+#[test]
+fn distant_ridges_support_picks_collision_and_travel_after_reload() {
+    let mut s = Session::default();
+    send(
+        &mut s,
+        json!({"op":"relief","plan":{"seed":73,"peak":14,"half_pass":10,"side":384}}),
+    );
+    let plan = serde_json::to_value(&s.world).unwrap();
+    assert_eq!(plan["relief"]["side"], 384);
+    send(&mut s, json!({"op":"map","plan":plan}));
+    for edit in [
+        json!({"op":"relief","plan":{"seed":73,"peak":14,"half_pass":10,"side":385}}),
+        json!({"op":"generate","recipe":{"landscape":"town","side":192}}),
+        json!({"op":"site","id":"plot","center":[160,-125],"size":[3,3]}),
+        json!({"op":"road","id":"lane","points":[[160,-125],[164,-125]]}),
+    ] {
+        assert!(s.execute(serde_json::from_value(edit).unwrap()).is_err());
+    }
+    assert_eq!(serde_json::to_value(&s.world).unwrap(), plan);
+    // The entire footprint sits on one triangle. First contact occurs
+    // at its highest corner, not at the height under the box centre.
+    let (x, z) = (160.75, -124.75);
+    let y = height(&s, x, z);
+    assert!(y > 5.);
+    let pick = send(
+        &mut s,
+        json!({"op":"pick","camera":{"target":[x,z],"target_y":y,"yaw":32,"tilt":80},"pixel":[480,300]}),
+    );
+    assert_eq!(pick["terrain"], "relief");
+    assert!((pick["elevation"].as_f64().unwrap() - y).abs() < 0.0002);
+    let mut top = 0_f64;
+    for dx in [-0.125, 0.125] {
+        for dz in [-0.125, 0.125] {
+            top = top.max(height(&s, x + dx, z + dz));
+        }
+    }
+    let hit = s
+        .world
+        .sweep([x, 30., z], [x, 0., z], [0.25, 2., 0.25])
+        .unwrap()
+        .unwrap();
+    assert_eq!(hit.part, Part::Relief);
+    assert!((hit.position.y - top - 1.).abs() < 1e-7);
+    check_profile(&mut s, json!([[200., -124.75], [5., -120.25]]));
 }
 
 #[test]
@@ -195,6 +251,7 @@ fn dense_recipes_are_repeatable_and_keep_approaches_clear() {
             homes: 4,
             trees: 240,
             rocks: 64,
+            ..Recipe::default()
         };
         s.execute(Command::Generate { recipe }).unwrap();
         let plan = serde_json::to_value(&s.world).unwrap();

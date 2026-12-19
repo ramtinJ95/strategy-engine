@@ -2,8 +2,8 @@
 mod relief;
 use crate::{Part, World};
 use glam::{DVec2, DVec3};
+pub(crate) use relief::Field;
 pub use relief::Relief;
-pub(crate) use relief::{Field, HALF};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 

@@ -31,7 +31,17 @@ pub(super) fn recipe(
                 ui.selectable_value(&mut recipe.landscape, Landscape::Town, "Town");
                 ui.selectable_value(&mut recipe.landscape, Landscape::Highlands, "Highlands");
             });
-            ui.spacing_mut().slider_width = 92.;
+            if recipe.landscape == Landscape::Highlands {
+                ui.spacing_mut().slider_width = 66.;
+                ui.horizontal(|ui| {
+                    for side in [96, 192, 384] {
+                        ui.selectable_value(&mut recipe.side, side, format!("{side} m"));
+                    }
+                });
+            } else {
+                ui.spacing_mut().slider_width = 92.;
+                recipe.side = crate::Relief::default_side();
+            }
             let homes = match recipe.landscape {
                 Landscape::Town => "Homes / ward",
                 Landscape::Highlands => "Test plots",
@@ -63,8 +73,8 @@ pub(super) fn recipe(
         if editor.error.is_none() {
             playback.pause();
             playback.comparison = None;
-            if editor.session.world.relief.is_some() {
-                nav.frame_terrain();
+            if let Some(field) = &editor.session.world.relief {
+                nav.frame_terrain(field.plan.side);
             } else {
                 nav.home();
             }
@@ -85,7 +95,7 @@ pub(super) fn relief(
         ui.colored_label(super::GOLD, format!("Relief · seed {}", plan.seed));
         ui.horizontal(|ui| {
             if ui.button("Frame terrain").clicked() {
-                nav.frame_terrain();
+                nav.frame_terrain(plan.side);
             }
             if ui
                 .button("Reroll ridges")
@@ -95,7 +105,7 @@ pub(super) fn relief(
                 plan.seed = plan.seed.wrapping_add(1);
             }
         });
-        ui.spacing_mut().slider_width = 90.;
+        ui.spacing_mut().slider_width = 66.;
         ui.add(
             egui::Slider::new(&mut plan.peak, 1.0..=16.)
                 .text("Peak (m)")

@@ -72,10 +72,15 @@ fn pigment(s: Surface, n: vec3f) -> vec3f {
     let material = u32(round(s.paint.a * 255.));
     switch material {
         case 1u, 10u: {
-            let meadow = noise(p.xz * 0.24);
+            // At regional zoom the small grass patches read as a grid.
+            // Fade toward broader, rotated washes and suppress fine grain.
+            let far = smoothstep(0.18, 0.5, footprint);
+            let wash = noise(vec2f(p.x + 0.52*p.z, p.z - 0.52*p.x) * 0.044);
+            let meadow = mix(noise(p.xz * 0.24), 0.1 + 0.72 * wash, far * 0.86);
             rgb += mix(vec3f(-0.15, -0.07, 0.02), vec3f(0.2, 0.09, -0.06), meadow);
-            rgb += (noise(p.xz * 2.8) - 0.5) * 0.08 + (noise(p.xz * 8.) - 0.5) * 0.07;
+            rgb += ((noise(p.xz * 2.8) - 0.5) * 0.08 + (noise(p.xz * 8.) - 0.5) * 0.07) * (1. - far);
             if material == 10u {
+                rgb += vec3f(-0.11, -0.07, 0.02) * far * smoothstep(1., 9., p.y);
                 // Grass thins on scree and steep exposed rock. Keep grain
                 // world-anchored so it doesn't swim while orbiting.
                 let grain = noise(p.xz * 2.7 + p.y * vec2f(0.4,1.3));

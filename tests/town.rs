@@ -30,6 +30,7 @@ fn the_town_is_connected_and_scenery_does_not_move_doorsteps() {
             trees: 0,
             rocks: 0,
             landscape: Landscape::Town,
+            ..Recipe::default()
         };
         s.execute(Command::Generate { recipe }).unwrap();
         let bare = serde_json::to_value(s.world.snapshot()).unwrap();

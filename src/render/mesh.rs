@@ -438,6 +438,7 @@ mod tests {
             homes: 4,
             trees: 20,
             rocks: 10,
+            ..Recipe::default()
         }
         .build()
         .unwrap();
@@ -494,6 +495,7 @@ mod tests {
             trees: 0,
             rocks: 0,
             homes: 0,
+            ..Recipe::default()
         }
         .build()
         .unwrap();
