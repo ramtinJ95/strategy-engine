@@ -15,7 +15,7 @@ impl RoofFrame {
     }
 
     /// Minimum half-ridge: clear both 82 cm shafts, the framed lantern
-    /// or the bearing tower centred 85 cm inboard of the end wall.
+    /// or the bearing tower with 20 cm of ridge beyond its centre.
     pub(super) fn seat(&self, landmark: Option<Landmark>) -> f32 {
         match landmark {
             Some(Landmark::TwinStacks) => self.stack_offset() + 0.45,
@@ -33,7 +33,6 @@ impl Model {
             axis,
             width: length,
             rise,
-            plaster,
             ..
         } = *roof;
         let ridge = eaves + UP * rise;
@@ -55,7 +54,7 @@ impl Model {
                     self.block(foot + UP * 2.09, Vec3::new(0.72, 0.04, 0.72), IRON);
                 }
             }
-            Landmark::Lantern => self.lantern(ridge, rise, plaster),
+            Landmark::Lantern => self.lantern(ridge, roof),
         }
     }
 
@@ -66,19 +65,18 @@ impl Model {
         overhang: f32,
         peak: f32,
         tile: Paint,
-        plaster: Paint,
+        roof: &RoofFrame,
     ) {
         let center = base + UP * (height * 0.5);
         let crown = base + UP * height;
-        self.block(center, Vec3::new(1.8, height, 1.8), plaster);
+        self.block(center, Vec3::new(1.8, height, 1.8), roof.plaster);
         self.block(crown, Vec3::new(2. * overhang, 0.14, 2. * overhang), TIMBER);
+        // Sink the posts into the roof and cap instead of sharing the
+        // plaster's end faces.
+        let post = if roof.fitted { height + 0.04 } else { height };
         for n in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
             let t = n.cross(UP);
-            self.block(
-                center + (n + t) * 0.86,
-                Vec3::new(0.16, height, 0.16),
-                TIMBER,
-            );
+            self.block(center + (n + t) * 0.86, Vec3::new(0.16, post, 0.16), TIMBER);
             let edge = crown + n * overhang;
             self.triangle(
                 [edge - t * overhang, edge + t * overhang, crown + UP * peak],
@@ -87,8 +85,15 @@ impl Model {
         }
     }
 
-    fn lantern(&mut self, ridge: Vec3, rise: f32, plaster: Paint) {
-        self.tower(ridge - UP * rise, rise + 1.18, 1.21, 1.72, COPPER, plaster);
+    fn lantern(&mut self, ridge: Vec3, roof: &RoofFrame) {
+        self.tower(
+            ridge - UP * roof.rise,
+            roof.rise + 1.18,
+            1.21,
+            1.72,
+            COPPER,
+            roof,
+        );
         for n in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
             let t = n.cross(UP);
             let edge = ridge + n * 0.9;
@@ -108,7 +113,6 @@ impl Model {
             axis: n,
             depth,
             rise,
-            plaster,
             fitted,
             lip,
             ..
@@ -119,14 +123,16 @@ impl Model {
         // Seat the bearing on a timber-framed tower at the gable. The
         // outboard wheel stays above the walls even on a shallow roof.
         let hub = end + UP * (radius - 0.42) + n * offset;
-        let post = end - n * 0.85;
+        // Even the outer corners of the 94 cm half-frame sit 6 cm
+        // inside the wall. Keep the hub at the eave, not on the tower.
+        let post = end - n * if fitted { 1. } else { 0.85 };
         self.tower(
             post - UP * rise,
             radius + rise,
             1.02,
             0.88,
             [118, 57, 38, 3],
-            plaster,
+            roof,
         );
         self.block(post + UP * 0.33, Vec3::new(1.92, 0.16, 1.92), TIMBER);
         let bearing = if fitted { 0.40 } else { 0.34 };
