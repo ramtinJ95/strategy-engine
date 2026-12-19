@@ -1639,7 +1639,9 @@ resident regions and under 4 MiB of static geometry for this trip.
 
 The test repeats the trip on [a river map](../scenes/long-river.jsonl).
 It starts at the spillway, presses Home, then uses the unmodified trace.
-The third pan crosses the stream near [91, 39.7]. To replay that run:
+The third pan crosses the stream near [91, 39.7]. This is a long pan,
+not a 3 km river: on this terrain the 4.5 m cut limit puts the terminal
+pool about 63 m from the spring. To replay that run:
 
 ```sh
 "$bin" --bake-regions scenes/long-river.jsonl "$dir/wet.sqlite"
