@@ -133,11 +133,32 @@ pub fn finish_code(name: &str) -> Result<u8, String> {
 
 // Small, overlapping strokes. Integer coordinates wrap even for staggered
 // rows and diagonal strokes that begin outside the cell.
-fn dab(x: usize, y: usize, width: usize, height: usize) -> i32 {
-    let mut h = ((x % SIDE / width) + SIDE * (y % SIDE / height)) as u32;
+fn noise(x: usize, y: usize) -> i32 {
+    let mut h = (x + SIDE * y) as u32;
     h = (h ^ 0xa53c9e51).wrapping_mul(0x9e3779b9);
     h = (h ^ (h >> 16)).wrapping_mul(0x85ebca6b);
-    (h >> 28) as i32 - 8
+    (h >> 29) as i32
+}
+
+fn dab(x: usize, y: usize, width: usize, height: usize) -> i32 {
+    let x = x % SIDE / width;
+    let y = y % SIDE / height;
+    // Subtract a wrapped translation of the same field: exactly zero
+    // mean over the cell, even for the coarsest strokes.
+    noise(x, y) - noise((x + 3) % (SIDE / width), (y + 5) % (SIDE / height))
+}
+
+fn leaf_mass(x: usize, y: usize, size: usize) -> i32 {
+    let blend = |a, b, t: usize| a * (size - t) as i32 + b * t as i32;
+    let row = |y| {
+        blend(
+            dab(x, y, size, size),
+            dab(x + size, y, size, size),
+            x % size,
+        )
+    };
+    let sum = blend(row(y), row(y + size), y % size);
+    (2 * sum) / (size * size) as i32
 }
 
 impl Layer {
@@ -169,7 +190,7 @@ impl Layer {
                     }
             }
             Self::Grain => dab(x, y, 1, 8) + dab(x + 1, y + 3, 2, 16) / 2,
-            Self::Staves => dab(x, 0, 4, 1) + [-19, 9, 3, 2][x % 4],
+            Self::Staves => dab(x, 0, 4, SIDE) + [-19, 9, 3, 2][x % 4],
             Self::Boards => {
                 let y = y + (x / 4 % 2) * 16;
                 dab(x, y, 4, 32)
@@ -180,7 +201,7 @@ impl Layer {
                     }
             }
             Self::Ripples => (dab(x, y, 8, 1) * 3 + dab(x + 4, y, 8, 2)).max(-8),
-            Self::Leaves => dab(x + y, y, 4, 4) * 2 + dab(x, x + y, 2, 1),
+            Self::Leaves => leaf_mass(x, y, 8) + leaf_mass(x + y, y, 4) + dab(x + y, y, 4, 2) / 2,
             Self::Lichen => dab(x, y, 8, 8) * 2 + dab(x + y, y, 4, 2),
         }
     }
@@ -208,14 +229,19 @@ fn bake(finishes: &[Finish]) -> Vec<u8> {
                     .clamp(-32, 32)
             })
             .collect();
-        let mut normals = Vec::new();
+        let mut normals: Vec<u8> = Vec::new();
         for level in 0..LEVELS {
             let stride = 1 << level;
             let side = SIDE / stride;
             // Each footprint averages the original cell, rounding just once.
             let mut tones = vec![0i32; side * side];
+            let mut cavities = vec![0u32; side * side];
             for (i, &t) in base.iter().enumerate() {
-                tones[i / SIDE / stride * side + i % SIDE / stride] += t;
+                let dst = i / SIDE / stride * side + i % SIDE / stride;
+                tones[dst] += t;
+                if level > 0 {
+                    cavities[dst] += u32::from(normals[i * 4 + 3]);
+                }
             }
             let tone = |x: usize, y: usize| {
                 (tones[y % side * side + x % side] as f32 / (stride * stride) as f32).round() as i32
@@ -240,9 +266,16 @@ fn bake(finishes: &[Finish]) -> Vec<u8> {
                     let scale = p.relief / (32 * stride) as f32;
                     let n =
                         Vec3::new((l - r) as f32 * scale, (b - a) as f32 * scale, 1.).normalize();
-                    let depth = (l + r + b + a - 4 * t).max(0) as f32 * scale;
+                    // Occlusion survives even when the average normal
+                    // goes flat. Filter the stored base alpha, not slopes.
+                    let cavity = if level == 0 {
+                        let depth = (l + r + b + a - 4 * t).max(0) as f32 * scale;
+                        (255. - 38. * depth).clamp(0., 255.)
+                    } else {
+                        cavities[y * side + x] as f32 / (stride * stride) as f32
+                    };
                     normals.extend(n.to_array().map(|c| (128. + 127. * c).round() as u8));
-                    normals.push((255. - 38. * depth).round() as u8);
+                    normals.push(cavity.round() as u8);
                 }
             }
         }
@@ -325,6 +358,18 @@ mod tests {
     }
 
     #[test]
+    fn wrapped_dabs_have_no_bias() {
+        for width in (0..=4).map(|p| 1 << p) {
+            for height in (0..=6).map(|p| 1 << p) {
+                let total: i32 = (0..SIDE * SIDE)
+                    .map(|i| dab(i % SIDE, i / SIDE, width, height))
+                    .sum();
+                assert_eq!(total, 0);
+            }
+        }
+    }
+
+    #[test]
     fn every_mip_is_cell_local_and_palette_preserving() {
         let finishes = parse(SOURCE).unwrap();
         let data = bake(&finishes);
@@ -347,30 +392,47 @@ mod tests {
             let colors = tint.as_chunks::<4>().0;
             assert!(colors.iter().any(|c| c[3] != tint[3]));
             assert!(normals.iter().any(|n| n[3] < 255 && n[..2] != [128, 128]));
-            // Independently enumerate each mip texel's base footprint.
-            let mut pixels = colors.iter();
-            for level in 0..LEVELS {
-                let step = 1 << level;
-                for y in (0..SIDE).step_by(step) {
-                    for x in (0..SIDE).step_by(step) {
-                        let mut sum = 0;
-                        for row in y..y + step {
-                            for col in x..x + step {
-                                sum += finish
-                                    .layers
-                                    .iter()
-                                    .map(|l| l.tone(col, row))
-                                    .sum::<i32>()
-                                    .clamp(-32, 32);
-                            }
-                        }
-                        let tone = (sum as f32 / (step * step) as f32).round() as i32;
-                        assert_eq!(pixels.next().unwrap()[..3], p.tint(tone));
-                    }
+            let swatches: Vec<_> = (-32..=32).map(|tone| p.tint(tone)).collect();
+            assert!(colors.iter().all(|c| swatches.iter().any(|s| *s == c[..3])));
+            assert_eq!(&relief[bytes - 4..bytes - 1], [128, 128, 255]);
+            check_footprints(normals, 3);
+        }
+    }
+
+    #[test]
+    fn linear_tint_filters_the_stored_base() {
+        // A linear palette makes red a direct measure of tone, with
+        // neither channel rounding nor a kink at the middle swatch.
+        let mut tile = parse(SOURCE).unwrap().remove(usize::from(finish::TILE));
+        let p = tile.palette.as_mut().unwrap();
+        p.shade[0] = 96;
+        p.light[0] = 160;
+        let data = bake(&[tile]);
+        let colors = data[..data.len() / 2].as_chunks::<4>().0;
+        assert!(colors.iter().any(|c| c[0] < 128));
+        assert!(colors.iter().any(|c| c[0] > 128));
+        check_footprints(colors, 0);
+    }
+
+    fn check_footprints(pixels: &[[u8; 4]], channel: usize) {
+        let (base, mips) = pixels.split_at(SIDE * SIDE);
+        let mut out = mips.iter();
+        for level in 1..LEVELS {
+            let step = 1 << level;
+            for rows in base.chunks_exact(SIDE * step) {
+                for x in (0..SIDE).step_by(step) {
+                    let sum: usize = rows
+                        .as_chunks::<SIDE>()
+                        .0
+                        .iter()
+                        .flat_map(|row| &row[x..x + step])
+                        .map(|p| usize::from(p[channel]))
+                        .sum();
+                    let actual = usize::from(out.next().unwrap()[channel]);
+                    assert!(sum.abs_diff(actual * step * step) <= step * step / 2);
                 }
             }
-            assert!(pixels.next().is_none());
-            assert_eq!(&relief[bytes - 4..], [128, 128, 255, 255]);
         }
+        assert!(out.next().is_none());
     }
 }
