@@ -31,16 +31,16 @@ pub struct Recipe {
     #[schemars(range(max = 4294967295_u32))]
     pub seed: u32,
     pub landscape: Landscape,
-    /// Highlands only. Square side in metres: 96 (default), 192 or 384.
+    /// Highlands side in metres: 96 (default), 192, 384; 768, 1536, 3072 for region baking only.
     #[serde(skip_serializing_if = "crate::Relief::is_default_side")]
     pub side: u16,
     /// Extra houses (0..4) per ward, or test plots along the highland pass.
     #[schemars(range(max = 4))]
     pub homes: u8,
-    /// 0..28, or 0..240 in towns and highlands.
+    /// 0..28, or 0..240 in towns and highlands (per 384 m square for large bakes).
     #[schemars(range(max = 240))]
     pub trees: u8,
-    /// 0..10, or 0..64 in towns and highlands.
+    /// 0..10, or 0..64 in towns and highlands (per 384 m square for large bakes).
     #[schemars(range(max = 64))]
     pub rocks: u8,
 }
@@ -79,12 +79,46 @@ impl Stream {
         ((u64::from(self.next()) * u64::from(count)) >> 32) as u32
     }
 
+    pub(crate) fn scenery(&mut self, rock: bool) -> Site {
+        let (prop, width) = if rock {
+            (Prop::Boulder, 1.75 + self.offset(3))
+        } else if self.pick(3) == 0 {
+            (Prop::Fir, 2.25 + self.offset(2))
+        } else {
+            (Prop::Oak, 3. + self.offset(3))
+        };
+        let mut site = Site::new([0.; 2], [width; 2], None);
+        site.prop = Some(prop);
+        site.asset_seed = Some(self.next());
+        site
+    }
+
     fn offset(&mut self, quarters: u32) -> f64 {
         (f64::from(self.pick(quarters * 2 + 1)) - f64::from(quarters)) * 0.25
     }
 }
 
 impl Site {
+    pub(crate) fn on_slope(&mut self, prop: Prop, height: impl Fn(glam::DVec2) -> f64) -> bool {
+        if prop == Prop::Boulder {
+            return true;
+        }
+        let h = height(self.center);
+        // Keep crowns off cliff faces. Firs take the higher ground.
+        if [glam::DVec2::X, glam::DVec2::Y]
+            .into_iter()
+            .any(|d| (height(self.center + d) - height(self.center - d)).abs() > 1.4)
+        {
+            return false;
+        }
+        if h > 6. {
+            self.prop = Some(Prop::Fir);
+        } else {
+            self.prop = Some(prop);
+        }
+        true
+    }
+
     /// Reroll the superstructure without changing the existing parcel,
     /// entrance, hinge or connection settings.
     pub(crate) fn vary_building(&mut self, seed: u32) -> Result<(), &'static str> {
@@ -105,7 +139,11 @@ impl Site {
 }
 
 impl Recipe {
-    pub(crate) fn build(self) -> Result<World, String> {
+    pub(crate) fn bake_only(side: u16) -> bool {
+        matches!(side, 768 | 1536 | 3072)
+    }
+
+    pub(crate) fn validate(self) -> Result<(), String> {
         if self.landscape != Landscape::Highlands && self.side != crate::Relief::default_side() {
             return Err("only highlands support changing terrain side".into());
         }
@@ -115,23 +153,37 @@ impl Recipe {
                 "recipe supports 0..4 homes per ward, 0..{trees} trees and 0..{rocks} rocks"
             ));
         }
+        Ok(())
+    }
+
+    pub(crate) fn build(self) -> Result<World, String> {
+        self.validate()?;
         let mut session = Session::default();
         match self.landscape {
             Landscape::Town => self.town(&mut session)?,
-            Landscape::Highlands => self.highlands(&mut session)?,
+            Landscape::Highlands => {
+                if Self::bake_only(self.side) {
+                    return Err("large highlands require --bake-regions; open the resulting .sqlite package".into());
+                }
+                session.world.set_relief(self.highland_relief())?;
+                self.pass(&mut session)?;
+            }
             _ => self.village(&mut session)?,
         }
         self.scatter(&mut session.world)?;
         Ok(session.world)
     }
 
-    fn highlands(self, session: &mut Session) -> Result<(), String> {
-        session.world.set_relief(crate::Relief {
+    pub(crate) fn highland_relief(self) -> crate::Relief {
+        crate::Relief {
             seed: self.seed,
             side: self.side,
             peak: 14.,
             half_pass: 10,
-        })?;
+        }
+    }
+
+    pub(crate) fn pass(self, session: &mut Session) -> Result<(), String> {
         let half = f64::from(self.side) / 2.;
         session.execute(Command::Road {
             id: "pass".into(),
@@ -324,16 +376,8 @@ impl Recipe {
         for (prefix, count, first) in [("tree", self.trees, 100), ("rock", self.rocks, rock_seed)] {
             for i in 0..count {
                 let mut roll = Stream::new(self.seed, first + u32::from(i));
-                let (prop, width) = if prefix == "rock" {
-                    (Prop::Boulder, 1.75 + roll.offset(3))
-                } else if roll.pick(3) == 0 {
-                    (Prop::Fir, 2.25 + roll.offset(2))
-                } else {
-                    (Prop::Oak, 3. + roll.offset(3))
-                };
-                let mut site = Site::new([0.; 2], [width; 2], None);
-                site.prop = Some(prop);
-                site.asset_seed = Some(roll.next());
+                let mut site = roll.scenery(prefix == "rock");
+                let prop = site.prop.unwrap();
                 let id = format!("{prefix}{}", i + 1);
                 // Bounded rejection, expanding into the outskirts on dense maps.
                 let found = (0..256).any(|attempt| {
@@ -341,21 +385,9 @@ impl Recipe {
                     site.center =
                         [roll.offset(extent_x + extra), roll.offset(extent_z + extra)].into();
                     if let Some(field) = &world.relief
-                        && prop != Prop::Boulder
+                        && !site.on_slope(prop, |p| field.height(p))
                     {
-                        let h = field.height(site.center);
-                        // Keep crowns off cliff faces. Firs take the higher ground.
-                        if [glam::DVec2::X, glam::DVec2::Y].into_iter().any(|d| {
-                            (field.height(site.center + d) - field.height(site.center - d)).abs()
-                                > 1.4
-                        }) {
-                            return false;
-                        }
-                        if h > 6. {
-                            site.prop = Some(Prop::Fir);
-                        } else {
-                            site.prop = Some(prop);
-                        }
+                        return false;
                     }
                     !lanes.iter().any(|lane| site.blocks(lane))
                         && world.check_plot(&id, &site).is_ok()

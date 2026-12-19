@@ -26,17 +26,18 @@ For a larger landscape, open `--viewer scenes/range.jsonl`. **Frame terrain**
 shows the 384 m square. Press **F4** and zoom in on a distant ridge to
 see how much of the mesh the camera and shadows still need.
 
-To [survey the same range](docs/testing.md#survey-a-streaming-map-in-the-viewer)
+To [survey a 3.072 km square](docs/testing.md#cross-three-kilometres)
 without keeping the whole map in memory, bake it once and open the package:
 
 ```sh
 dir=$(mktemp -d)
-target/release/strategy-engine --bake-regions scenes/range.jsonl "$dir/map.sqlite"
+target/release/strategy-engine --bake-regions scenes/long-range.jsonl "$dir/map.sqlite"
 target/release/strategy-engine --viewer "$dir/map.sqlite"
 ```
 
-Click the grid to jump to a ridge. Pan with **WASD**, orbit with **Q/E**
-and press **F4** to watch regions load. This view shows
+Click the shaded map to jump to a ridge. Pan with **WASD**, orbit with **Q/E**
+and press **F4** to watch regions load. **Home** returns to the pass.
+This view shows
 [saved changes](docs/testing.md#stream-a-mountain-pass-and-revisit-a-save)
 but does not edit the map or run a simulation.
 
