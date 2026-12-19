@@ -1,0 +1,3 @@
+{"op":"map","plan":{"roads":{"approach":[[-9,0],[-4,0]],"bridge":[[-4,0],[4,0]],"east":[[4,0],[9,0]],"ridge":[[-4,0],[-4,-6],[4,-6],[4,0]]},"sites":{"bakery":{"center":[-14,0],"size":[6,6],"door":"east","door_angle":90,"landmark":"twin_stacks"},"mill":{"center":[14,0],"size":[6,6],"door":"west","door_angle":90,"landmark":"sails"},"well":{"center":[0,-3],"size":[2.5,2.5]},"oak":{"prop":"oak","center":[-7,4],"size":[3,3],"asset_seed":15},"fir":{"prop":"fir","center":[8,-6],"size":[3,3],"asset_seed":30},"store":{"center":[1,7],"size":[6,5],"door":"north","door_angle":90,"landmark":"lantern"}}}}
+{"op":"traffic","flows":[{"from":"bakery","to":"mill","count":4,"interval_ticks":30,"cargo":"crate","orders":[{"job":"sort","unit_ticks":30,"units":2}]}]}
+{"op":"step","ticks":160}

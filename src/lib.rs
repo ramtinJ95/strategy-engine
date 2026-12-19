@@ -95,6 +95,11 @@ pub enum Command {
         #[schemars(length(min = 1, max = 256))]
         flows: Vec<Flow>,
     },
+    /// Hold, divert or release a zero-based traffic lane without discarding cargo.
+    Convoy {
+        lane: usize,
+        action: traffic::Control,
+    },
     /// Read population and worker counts without serializing every person.
     Census {},
     /// Step traffic by 0..3600 ticks and return only the census.
@@ -316,6 +321,8 @@ pub struct Session {
 
 #[derive(Debug, Serialize)]
 pub struct Snapshot<'a> {
+    #[serde(skip)]
+    avoid_road: Option<&'a str>,
     #[serde(flatten)]
     pub world: &'a World,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -327,7 +334,12 @@ pub struct Snapshot<'a> {
 
 impl Snapshot<'_> {
     fn roads(&self) -> impl Iterator<Item = &Vec<DVec2>> {
-        self.world.roads.values().chain(&self.generated_roads)
+        self.world
+            .roads
+            .iter()
+            .filter(|(id, _)| Some(id.as_str()) != self.avoid_road)
+            .map(|(_, road)| road)
+            .chain(&self.generated_roads)
     }
 }
 
@@ -464,6 +476,7 @@ impl World {
         let generated_roads = routes::generate(self);
         let paths = routes::connect(self, &generated_roads);
         Snapshot {
+            avoid_road: None,
             world: self,
             stair_link: self.terrace.map(Terrace::landings),
             generated_roads,
@@ -611,6 +624,13 @@ impl Session {
             Command::Traffic { flows } => {
                 let traffic = Traffic::start(world, flows)?;
                 return Ok(self.trial.insert(Trial::Traffic(traffic)).reply());
+            }
+            Command::Convoy { lane, action } => {
+                let Some(Trial::Traffic(t)) = &mut self.trial else {
+                    return Err("start a traffic trial first".into());
+                };
+                t.control(world, lane, action)?;
+                return Ok(Reply::Traffic(t));
             }
             Command::Resident { id } => {
                 let Some(Trial::Traffic(t)) = &self.trial else {

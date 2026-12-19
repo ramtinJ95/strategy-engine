@@ -155,6 +155,7 @@ pub struct Resident<'a> {
     pub trip: u16,
     pub trips: u16,
     pub returning: bool,
+    pub held: bool,
     pub carrying: bool,
     pub from: &'a str,
     pub to: &'a str,

@@ -482,7 +482,7 @@ fn overlay(
     editor: &Editor,
     camera: Camera,
     probe: &Probe,
-    pinned: Option<&comparison::Comparison>,
+    playback: &Playback,
 ) {
     let painter = ui.painter_at(rect);
     let project = |point| {
@@ -514,7 +514,17 @@ fn overlay(
             }
         }
     }
-    if let Some(trip) = pinned {
+    if let Some(route) = editor
+        .session
+        .traffic()
+        .and_then(|t| t.convoy(playback.lane))
+        .filter(|r| r.held)
+    {
+        if let Some((_, original)) = route.detour {
+            comparison::draw_route(&painter, &project, original, 2., GOLD);
+        }
+        comparison::draw_route(&painter, &project, route.current, 3.2, comparison::CLEAR);
+    } else if let Some(trip) = &playback.comparison {
         trip.paint(&painter, rect, project);
     } else {
         probe.paint(&painter, rect, project);
@@ -658,14 +668,7 @@ impl Viewer {
             Color32::WHITE,
         );
         let render = render_start.map(|t| t.elapsed());
-        overlay(
-            ui,
-            rect,
-            &self.editor,
-            camera,
-            &self.probe,
-            self.playback.comparison.as_ref(),
-        );
+        overlay(ui, rect, &self.editor, camera, &self.probe, &self.playback);
         if let (Some(start), Some(render)) = (start, render) {
             self.profiler.paint(
                 ui,

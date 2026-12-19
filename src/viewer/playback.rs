@@ -12,6 +12,7 @@ pub(super) struct Playback {
     started: Option<(f64, u64)>,
     pub step_time: Duration,
     pub comparison: Option<Comparison>,
+    pub lane: usize,
 }
 
 impl Playback {
@@ -219,8 +220,7 @@ impl Playback {
                 let label = match t.status {
                     TrafficStatus::Complete => "Complete",
                     TrafficStatus::Stalled => "Stalled",
-                    TrafficStatus::Running if self.playing() && c.work.is_some() => "Active",
-                    TrafficStatus::Running if self.playing() => "Walking",
+                    TrafficStatus::Running if self.playing() => "Running",
                     TrafficStatus::Running => "Paused",
                 };
                 ui.colored_label(
@@ -228,6 +228,9 @@ impl Playback {
                     format!("{label} · {} / {} arrived", t.arrived, t.agents.len()),
                 );
                 ui.label(format!("{} on road · {} queued", c.on_road, c.queued));
+                if c.held_lanes > 0 {
+                    ui.colored_label(GOLD, format!("Convoys on hold: {}", c.held_lanes));
+                }
                 if let Some(work) = c.work {
                     ui.label(format!(
                         "{} preparing · {} working",
@@ -318,7 +321,86 @@ impl Playback {
                 }
             });
         });
+        self.convoy_controls(ui, editor, enabled);
         if self.started.is_some() {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    fn convoy_controls(&mut self, ui: &mut Ui, editor: &mut Editor, enabled: bool) {
+        use crate::traffic::Control;
+        let Some(t) = editor.session.traffic().filter(|t| t.moving()) else {
+            return;
+        };
+        let count = t.flows().len();
+        self.lane = self.lane.min(count - 1);
+        let mut order = None;
+        ui.add_enabled_ui(enabled, |ui| {
+            if count > 1 {
+                egui::ComboBox::from_id_salt("convoy")
+                    .selected_text(format!("Convoy {} of {count}", self.lane + 1))
+                    .show_ui(ui, |ui| {
+                        for (i, flow) in t.flows().enumerate() {
+                            ui.selectable_value(
+                                &mut self.lane,
+                                i,
+                                format!("{} · {} to {}", i + 1, flow.from, flow.to),
+                            );
+                        }
+                    });
+            }
+            let route = t.convoy(self.lane).expect("bounded lane");
+            if route.arrived {
+                return;
+            }
+            if !route.held {
+                if ui
+                    .button("Hold convoy")
+                    .on_hover_text("Keep its cargo and position. Other work continues.")
+                    .clicked()
+                {
+                    order = Some(Control::Hold);
+                }
+                return;
+            }
+            if ui.button("Release convoy").clicked() {
+                order = Some(Control::Release);
+            }
+            if let Some((avoid, old)) = route.detour {
+                ui.colored_label(GOLD, format!("Avoiding {avoid}"));
+                ui.label(format!(
+                    "{:.1} m to {:.1} m",
+                    old.distance, route.current.distance
+                ));
+            } else {
+                let roads = &editor.session.world.roads;
+                let mut options = |ui: &mut Ui| {
+                    for id in roads.keys() {
+                        if ui.button(format!("Avoid {id}")).clicked() {
+                            order = Some(Control::Avoid(id.clone()));
+                            if roads.len() > 5 {
+                                ui.close();
+                            }
+                        }
+                    }
+                };
+                if roads.len() > 5 {
+                    egui::ComboBox::from_id_salt("detour")
+                        .selected_text("Avoid road…")
+                        .show_ui(ui, options);
+                } else {
+                    ui.horizontal_wrapped(&mut options);
+                }
+            }
+        });
+        if let Some(action) = order {
+            editor.error = editor
+                .session
+                .execute(Command::Convoy {
+                    lane: self.lane,
+                    action,
+                })
+                .err();
             ui.ctx().request_repaint();
         }
     }

@@ -35,6 +35,7 @@ underscores or hyphens. Edits replace an object of the same kind and ID in full.
 | `doorway` | Check straight entry and two rain directions at a building's entrance. |
 | `travel` | Start or replace the session's trial with one walker, at tick zero. |
 | `traffic` | Replace the trial with up to 16,384 walkers sharing the route network and clock. |
+| `convoy` | Hold, divert or release one zero-based traffic `lane`. Returns the full traffic state. |
 | `census` | Read population, road occupancy, queues, arrivals and CPU worker usage without the agent list. |
 | `step_census` | Advance traffic by 0–3,600 ticks and return only the census, including work totals. |
 | `resident` | Look up one traffic agent and their order by zero-based integer `id`. |
@@ -529,7 +530,7 @@ lane's unobstructed duration: the extra 833 ticks are its `wait_ticks`.
 Use 1–256 flows, 1–16,384 agents total and intervals of 1–3,600 ticks. Each
 lane shares a static forecast. Agents wait off the road until their
 entrance clears, reserve space for turns, and leave the scene on arrival.
-The model is single-file: no passing, steering or dynamic rerouting.
+The model is single-file: no passing, steering or automatic rerouting.
 Opposing flows can stall. A physical obstruction leaves the front walker
 `blocked` at the lane forecast's hit; a head-on jam leaves walkers
 `waiting`. A stalled trial stops when nothing can advance. Successful
@@ -664,6 +665,46 @@ Its `forecast` and the resident query follow the **current** direction.
 people assigned to a return leg, including those waiting at either end.
 Arrival count, release and wait times describe the current leg. The
 manifest and work units accumulate; only the last run credits finished jobs.
+
+### Divert a loaded convoy
+
+The [fork scene](../scenes/diversion.jsonl) starts at tick 160. Four crates
+are already on the road. In the viewer, **Hold convoy** stops this group,
+not the clock. **Avoid bridge** excludes the named middle road for this
+leg alone. Compare the old route (gold) with the detour (cyan) before
+choosing **Release convoy**. **P** controls the clock independently.
+
+```sh
+{
+  cat scenes/diversion.jsonl
+  echo '{"op":"convoy","lane":0,"action":"hold"}'
+  echo '{"op":"convoy","lane":0,"action":{"avoid":"bridge"}}'
+  echo '{"op":"step","ticks":120}'
+  echo '{"op":"convoy","lane":0,"action":"release"}'
+  echo '{"op":"step","ticks":360}'
+  echo '{"op":"step","ticks":820}'
+} | target/release/strategy-engine | jq -c 'select(.result=="traffic") |
+  [.tick,.lanes[0].held,.lanes[0].forecast.distance,.lanes[0].manifest,.work.units_done]'
+
+target/release/strategy-engine --drive scenes/diversion.jsonl < tests/traces/diversion.jsonl |
+  jq -c 'select(.png_base64) | [.traffic.tick,.traffic.lanes[0].manifest,.editor_error]'
+```
+
+The route grows from 23 m to 35 m. Nobody moves during the 120-tick hold.
+At 640 all four crates are on the far side of the well. The last of eight
+work units finishes at 1,386, versus 840 if you simply play the original.
+
+The session numbers lanes from zero in input order; the viewer numbers
+convoys from one. Held bodies still occupy road space. Departures wait,
+but preparation, work at the destination and other convoys can continue.
+Check `held_lanes` in the census or `held` on an individual resident.
+
+You can divert a held convoy once per leg, before any arrivals or physical
+blockage. The shortest route excluding that authored road must be clear
+of static obstacles and follow the entire path already walked. Try holding
+at tick 225 instead: the leader can still turn. At 226 the order fails
+without changing the held convoy. The road remains available to other
+flows and on later legs. This is not a map edit or automatic hazard detection.
 
 ### Haul crates through a tight entrance
 

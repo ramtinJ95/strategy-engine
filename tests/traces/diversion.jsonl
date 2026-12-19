@@ -1,0 +1,12 @@
+{"op":"click","label":"Hold convoy"}
+{"op":"click","label":"Avoid bridge"}
+{"op":"capture"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":120}
+{"op":"key","key":"P"}
+{"op":"click","label":"Release convoy"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":360}
+{"op":"capture"}
+{"op":"advance","frames":820}
+{"op":"capture"}

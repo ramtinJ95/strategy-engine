@@ -81,6 +81,7 @@ impl District {
                 let (lo, hi) = path
                     .iter()
                     .chain(lane.reverse.iter().flat_map(|leg| &leg.forecast.points))
+                    .chain(lane.detour.iter().flat_map(|d| &d.original.forecast.points))
                     .fold((path[0], path[0]), |(lo, hi), &p| (lo.min(p), hi.max(p)));
                 let half = gap(lane
                     .leg
