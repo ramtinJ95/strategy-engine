@@ -21,22 +21,34 @@ const GRASS: Paint = [126, 151, 92, 1];
 const ROAD: Paint = [186, 139, 88, 2];
 const PATH: Paint = [225, 185, 124, 2];
 
-// Presentation only. The heading and stride never feed back into the
-// axis-aligned clearance test, and the marker isn't part of site picking.
-#[derive(Clone, Copy, PartialEq)]
+// Each moving body streams two vec4s. The nine boxes and their stride
+// weights are immutable and shared between both passes and all walkers.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
 pub(crate) struct Walker {
-    center: Vec3,
-    size: Vec3,
-    forward: Vec3,
+    center: [f32; 3],
+    width: f32,
+    forward: [f32; 2],
+    height: f32,
     stride: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(super) struct BodyVertex {
+    vertex: Vertex,
+    swing: f32,
+    sole: f32,
 }
 
 impl From<&crate::Motion> for Walker {
     fn from(m: &crate::Motion) -> Self {
+        let heading = m.heading().as_vec3();
         Self {
-            center: m.position.as_vec3(),
-            size: m.size.as_vec3(),
-            forward: m.heading().as_vec3(),
+            center: m.position.as_vec3().to_array(),
+            width: m.size.x as f32,
+            forward: [heading.x, heading.z],
+            height: m.size.y as f32,
             stride: if m.moving() {
                 (m.distance * std::f64::consts::TAU / 1.4).sin() as f32
             } else {
@@ -49,47 +61,54 @@ impl From<&crate::Motion> for Walker {
 impl Walker {
     pub(super) const VERTICES: usize = 9 * 36;
 
-    pub(super) fn vertices(self) -> Vec<Vertex> {
-        let mut mesh = Mesh {
-            vertices: Vec::with_capacity(Self::VERTICES),
-            ..Default::default()
-        };
-        let x = self.forward.cross(Vec3::Y) * self.size.x;
-        let y = Vec3::Y * self.size.y;
-        let z = self.forward * self.size.z;
-        let mut block = |offset: [f32; 3], size: [f32; 3], paint| {
-            let [u, v, w] = offset;
-            let center = self.center + x * u + y * (v - 0.5) + z * w;
+    pub(super) fn template() -> Vec<BodyVertex> {
+        let mut mesh = Mesh::default();
+        let mut vertices = Vec::with_capacity(Self::VERTICES);
+        let mut block = |offset: [f32; 3], size: [f32; 3], paint, swing| {
+            let [x, y, z] = size;
             mesh.oriented_block(
-                center,
-                x * (size[0] * 0.5),
-                y * (size[1] * 0.5),
-                z * (size[2] * 0.5),
+                Vec3::from(offset) - Vec3::Y * 0.5,
+                Vec3::X * (x * 0.5),
+                Vec3::Y * (y * 0.5),
+                Vec3::Z * (z * 0.5),
                 paint,
             );
+            vertices.extend(mesh.vertices.drain(..).map(|vertex| BodyVertex {
+                vertex,
+                swing,
+                // Boots extend below the clearance box by a fixed number
+                // of metres, not a fraction of the body's height.
+                sole: if vertex.position[1] <= -0.499 {
+                    crate::geometry::BODY_CLEARANCE as f32
+                } else {
+                    0.
+                },
+            }));
         };
         let blue = [31, 123, 184, 0];
         let leather = [65, 43, 41, 0];
         let ochre = [255, 178, 49, 0];
-        // The probe clears the raised floor everywhere. Extend the boots
-        // down to the ground; the path, tread and floor occlude them.
-        let boot = crate::geometry::BODY_CLEARANCE as f32 / self.size.y;
         for side in [-1., 1.] {
-            let swing = self.stride * side;
             block(
-                [side * 0.16, (0.36 - boot) * 0.5, swing * 0.14],
-                [0.23, 0.36 + boot, 0.31],
+                [side * 0.16, 0.18, 0.],
+                [0.23, 0.36, 0.31],
                 leather,
+                side * 0.14,
             );
-            block([side * 0.34, 0.54, -swing * 0.10], [0.15, 0.30, 0.22], blue);
+            block(
+                [side * 0.34, 0.54, 0.],
+                [0.15, 0.30, 0.22],
+                blue,
+                -side * 0.10,
+            );
         }
-        block([0., 0.51, 0.], [0.62, 0.42, 0.44], blue);
-        block([0., 0.45, 0.], [0.65, 0.045, 0.47], leather);
-        block([0., 0.73, 0.], [0.73, 0.09, 0.55], ochre);
-        block([0., 0.86, 0.], [0.54, 0.28, 0.58], ochre);
-        block([0., 0.84, 0.28], [0.38, 0.13, 0.12], [230, 160, 113, 0]);
-        assert_eq!(mesh.vertices.len(), Self::VERTICES);
-        mesh.vertices
+        block([0., 0.51, 0.], [0.62, 0.42, 0.44], blue, 0.);
+        block([0., 0.45, 0.], [0.65, 0.045, 0.47], leather, 0.);
+        block([0., 0.73, 0.], [0.73, 0.09, 0.55], ochre, 0.);
+        block([0., 0.86, 0.], [0.54, 0.28, 0.58], ochre, 0.);
+        block([0., 0.84, 0.28], [0.38, 0.13, 0.12], [230, 160, 113, 0], 0.);
+        assert_eq!(vertices.len(), Self::VERTICES);
+        vertices
     }
 }
 

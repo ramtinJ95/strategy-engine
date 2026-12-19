@@ -578,7 +578,7 @@ impl Viewer {
                 camera,
                 target,
                 cutaway,
-                walker,
+                walker.as_slice(),
             );
             self.rendered = Some((camera, self.editor.cutaway.clone(), walker));
         } else {

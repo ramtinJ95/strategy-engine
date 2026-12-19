@@ -6,7 +6,7 @@ use crate::{Part, Snapshot};
 use base64::{Engine, engine::general_purpose::STANDARD};
 pub use camera::Camera;
 pub(crate) use mesh::Walker;
-use mesh::{Mesh, Vertex};
+use mesh::{BodyVertex, Mesh, Vertex};
 use serde::Serialize;
 use std::{collections::BTreeMap, ops::Range, sync::mpsc, time::Duration};
 use wgpu::{self as gpu, util::DeviceExt};
@@ -47,10 +47,10 @@ pub struct DrawStats {
 }
 
 impl DrawStats {
-    fn record(&mut self, pass: &mut gpu::RenderPass<'_>, vertices: Range<u32>) {
+    fn record(&mut self, pass: &mut gpu::RenderPass<'_>, vertices: Range<u32>, count: u32) {
         self.draw_calls += 1;
-        self.triangles += (vertices.len() / 3) as u64;
-        pass.draw(vertices, 0..1);
+        self.triangles += (vertices.len() / 3) as u64 * u64::from(count);
+        pass.draw(vertices, 0..count);
     }
 
     #[cfg(feature = "viewer")]
@@ -63,17 +63,35 @@ impl DrawStats {
     }
 }
 
+pub(crate) const MAX_WALKERS: usize = 128;
+
+struct Batch {
+    pipeline: gpu::RenderPipeline,
+    group: gpu::BindGroup,
+}
+
+impl Batch {
+    fn bind(&self, pass: &mut gpu::RenderPass<'_>) {
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.group, &[]);
+    }
+}
+
+struct Pass {
+    scene: Batch,
+    walkers: Batch,
+}
+
 pub(crate) struct Renderer {
     pub(crate) device: gpu::Device,
     pub(crate) queue: gpu::Queue,
     pub(crate) backend: String,
-    sun: gpu::RenderPipeline,
-    color: gpu::RenderPipeline,
+    sun: Pass,
+    color: Pass,
     shadow: gpu::TextureView,
     uniform: gpu::Buffer,
-    walker: gpu::Buffer,
-    sun_group: gpu::BindGroup,
-    color_group: gpu::BindGroup,
+    template: gpu::Buffer,
+    instances: gpu::Buffer,
 }
 
 pub(crate) struct Geometry {
@@ -128,8 +146,35 @@ pub(crate) fn texture(
     })
 }
 
-fn pipeline(device: &gpu::Device, shader: &gpu::ShaderModule, shadow: bool) -> gpu::RenderPipeline {
-    let entry = if shadow { "shadow" } else { "project" };
+fn pipeline(
+    device: &gpu::Device,
+    shader: &gpu::ShaderModule,
+    shadow: bool,
+    walkers: bool,
+) -> gpu::RenderPipeline {
+    let entry = match (shadow, walkers) {
+        (true, false) => "shadow",
+        (false, false) => "project",
+        (true, true) => "body_shadow",
+        (false, true) => "body_project",
+    };
+    let scene_layout = [Some(gpu::VertexBufferLayout {
+        array_stride: size_of::<Vertex>() as u64,
+        step_mode: gpu::VertexStepMode::Vertex,
+        attributes: &gpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4],
+    })];
+    let body_layout = [
+        Some(gpu::VertexBufferLayout {
+            array_stride: size_of::<BodyVertex>() as u64,
+            step_mode: gpu::VertexStepMode::Vertex,
+            attributes: &gpu::vertex_attr_array![0=>Float32x3,1=>Unorm8x4,2=>Float32x2],
+        }),
+        Some(gpu::VertexBufferLayout {
+            array_stride: size_of::<Walker>() as u64,
+            step_mode: gpu::VertexStepMode::Instance,
+            attributes: &gpu::vertex_attr_array![3=>Float32x4,4=>Float32x4],
+        }),
+    ];
     device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
         label: Some(entry),
         layout: None,
@@ -137,11 +182,7 @@ fn pipeline(device: &gpu::Device, shader: &gpu::ShaderModule, shadow: bool) -> g
             module: shader,
             entry_point: Some(entry),
             compilation_options: Default::default(),
-            buffers: &[Some(gpu::VertexBufferLayout {
-                array_stride: size_of::<Vertex>() as u64,
-                step_mode: gpu::VertexStepMode::Vertex,
-                attributes: &gpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4],
-            })],
+            buffers: if walkers { &body_layout } else { &scene_layout },
         },
         primitive: Default::default(),
         depth_stencil: Some(gpu::DepthStencilState {
@@ -196,8 +237,6 @@ impl Renderer {
     ) -> Result<Self, String> {
         let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
         let shader = device.create_shader_module(gpu::include_wgsl!("settlement.wgsl"));
-        let sun = pipeline(&device, &shader, true);
-        let color = pipeline(&device, &shader, false);
         let shadow = texture(
             &device,
             "sun depth",
@@ -213,9 +252,6 @@ impl Renderer {
             min_filter: gpu::FilterMode::Linear,
             ..Default::default()
         });
-        if let Some(err) = pollster::block_on(scope.pop()) {
-            return Err(err.to_string());
-        }
         let uniform = device.create_buffer(&gpu::BufferDescriptor {
             label: Some("camera and sun"),
             size: size_of::<SceneUniform>() as u64,
@@ -226,43 +262,58 @@ impl Renderer {
             binding: 0,
             resource: uniform.as_entire_binding(),
         };
-        let sun_group = device.create_bind_group(&gpu::BindGroupDescriptor {
-            label: Some("light view"),
-            layout: &sun.get_bind_group_layout(0),
-            entries: std::slice::from_ref(&scene_binding),
+        let entries = [
+            scene_binding,
+            gpu::BindGroupEntry {
+                binding: 1,
+                resource: gpu::BindingResource::TextureView(&shadow),
+            },
+            gpu::BindGroupEntry {
+                binding: 2,
+                resource: gpu::BindingResource::Sampler(&sampler),
+            },
+        ];
+        let make_pass = |light: bool| {
+            let batch = |walkers| {
+                let pipeline = pipeline(&device, &shader, light, walkers);
+                let group = device.create_bind_group(&gpu::BindGroupDescriptor {
+                    label: Some(if light { "light view" } else { "camera view" }),
+                    layout: &pipeline.get_bind_group_layout(0),
+                    entries: if light { &entries[..1] } else { &entries },
+                });
+                Batch { pipeline, group }
+            };
+            Pass {
+                scene: batch(false),
+                walkers: batch(true),
+            }
+        };
+        let sun = make_pass(true);
+        let color = make_pass(false);
+        let template = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+            label: Some("shared walker"),
+            contents: bytemuck::cast_slice(&Walker::template()),
+            usage: gpu::BufferUsages::VERTEX,
         });
-        let color_group = device.create_bind_group(&gpu::BindGroupDescriptor {
-            label: Some("camera view"),
-            layout: &color.get_bind_group_layout(0),
-            entries: &[
-                scene_binding,
-                gpu::BindGroupEntry {
-                    binding: 1,
-                    resource: gpu::BindingResource::TextureView(&shadow),
-                },
-                gpu::BindGroupEntry {
-                    binding: 2,
-                    resource: gpu::BindingResource::Sampler(&sampler),
-                },
-            ],
-        });
-        let walker = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("walking trial"),
-            size: (Walker::VERTICES * size_of::<Vertex>()) as u64,
+        let instances = device.create_buffer(&gpu::BufferDescriptor {
+            label: Some("walker poses"),
+            size: (MAX_WALKERS * size_of::<Walker>()) as u64,
             usage: gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        if let Some(err) = pollster::block_on(scope.pop()) {
+            return Err(err.to_string());
+        }
         Ok(Self {
             device,
             queue,
             backend,
-            walker,
+            template,
+            instances,
             sun,
             color,
             shadow,
             uniform,
-            sun_group,
-            color_group,
         })
     }
 
@@ -328,7 +379,7 @@ impl Renderer {
         camera: Camera,
         target: &Target,
         cutaway: Option<&str>,
-        walker: Option<Walker>,
+        walkers: &[Walker],
     ) -> DrawStats {
         // RGBA8 and Depth32 each cost four logical bytes per sample.
         // Count MSAA colour + depth, resolved colour, and the sun map once.
@@ -340,13 +391,15 @@ impl Renderer {
             estimated_renderer_bytes: attachments
                 + geometry.vertices.size()
                 + self.uniform.size()
-                + self.walker.size(),
+                + self.template.size()
+                + self.instances.size(),
             ..DrawStats::default()
         };
-        if let Some(body) = walker {
-            stats.dynamic_upload_bytes += self.walker.size();
-            self.queue
-                .write_buffer(&self.walker, 0, bytemuck::cast_slice(&body.vertices()));
+        if !walkers.is_empty() {
+            assert!(walkers.len() <= MAX_WALKERS);
+            let poses = bytemuck::cast_slice(walkers);
+            stats.dynamic_upload_bytes += poses.len() as u64;
+            self.queue.write_buffer(&self.instances, 0, poses);
         }
         let hidden = cutaway.map(|id| &geometry.roofs[id]);
         let [view, light] = camera.matrices();
@@ -369,15 +422,9 @@ impl Renderer {
         })];
         // A cutaway only skips a contiguous range in the colour pass. Neither
         // the uploaded building nor its shadow caster changes between views.
-        for (pipeline, group, depth_view, colors, skip) in [
-            (&self.sun, &self.sun_group, &self.shadow, &[][..], None),
-            (
-                &self.color,
-                &self.color_group,
-                &target.depth,
-                &attachments[..],
-                hidden,
-            ),
+        for (batches, depth_view, colors, skip) in [
+            (&self.sun, &self.shadow, &[][..], None),
+            (&self.color, &target.depth, &attachments[..], hidden),
         ] {
             let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 color_attachments: colors,
@@ -391,20 +438,21 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, group, &[]);
+            batches.scene.bind(&mut pass);
             pass.set_vertex_buffer(0, geometry.vertices.slice(..));
             if let Some(range) = skip {
-                stats.record(&mut pass, 0..range.start);
+                stats.record(&mut pass, 0..range.start, 1);
                 if range.end < geometry.count {
-                    stats.record(&mut pass, range.end..geometry.count);
+                    stats.record(&mut pass, range.end..geometry.count, 1);
                 }
             } else {
-                stats.record(&mut pass, 0..geometry.count);
+                stats.record(&mut pass, 0..geometry.count, 1);
             }
-            if walker.is_some() {
-                pass.set_vertex_buffer(0, self.walker.slice(..));
-                stats.record(&mut pass, 0..Walker::VERTICES as u32);
+            if !walkers.is_empty() {
+                batches.walkers.bind(&mut pass);
+                pass.set_vertex_buffer(0, self.template.slice(..));
+                pass.set_vertex_buffer(1, self.instances.slice(..));
+                stats.record(&mut pass, 0..Walker::VERTICES as u32, walkers.len() as u32);
             }
         }
         self.queue.submit([encoder.finish()]);
@@ -416,11 +464,11 @@ impl Renderer {
         scene: &Snapshot<'_>,
         camera: Camera,
         cutaway: Option<String>,
-        walker: Option<Walker>,
+        walkers: &[Walker],
     ) -> Result<Capture, String> {
         let geometry = self.upload(scene)?;
         let target = self.target(camera.size);
-        let stats = self.draw(&geometry, camera, &target, cutaway.as_deref(), walker);
+        let stats = self.draw(&geometry, camera, &target, cutaway.as_deref(), walkers);
         Ok(Capture {
             camera,
             cutaway,

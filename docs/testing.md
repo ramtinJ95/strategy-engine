@@ -196,8 +196,9 @@ To compare the same settlement counters without a desktop:
 
 - `draw_calls` and `triangles` count submissions in both light and camera
   passes. Clearing the walker removes two draws and 216 triangles.
-- `dynamic_upload_bytes` includes the 144-byte uniform and the 5,184-byte
-  walker when present. `scene_vertex_bytes` is the static mesh size, not
+- `dynamic_upload_bytes` includes the 144-byte uniform and a 32-byte
+  pose per visible walker. The two passes share one immutable 7,776-byte
+  template. `scene_vertex_bytes` is the static settlement mesh size, not
   per-frame traffic. Captures build a fresh mesh. The viewer reuses it
   until an edit. A cached image has zero draws and dynamic uploads.
 - `estimated_renderer_bytes` counts those buffers (walker capacity even
@@ -205,6 +206,21 @@ To compare the same settlement counters without a desktop:
   at the requested size. This is a logical allocation estimate. It omits
   driver overhead, UI, staging/readback, swap chain and resources still in
   flight. It cannot establish the full game's VRAM budget.
+
+### Measure completed viewer frames
+
+```sh
+cargo test --release --locked --lib benchmark_highroad -- --ignored --nocapture
+```
+
+This benchmark uses the real offscreen viewer and [highroad](../scenes/highroad.json).
+It warms up for 1,440 frames, drains the queue and measures 240 frames with
+a GPU completion wait after each frame. It prints p50, p95, p99 and max
+wall times in ms for the full frame and its CPU simulation step. The waits
+are test-only. Includes the 916×740 scene and 1,160×740 composite, not
+window presentation, PNG readback or JSON encoding. This measures serialized
+latency, **not** display FPS or per-pass GPU time. Compare several release
+runs on the same hardware; don't gate CI on a machine-specific time.
 
 ## Compare a cutaway with a physical edit
 
