@@ -150,8 +150,14 @@ impl Field {
             .filter(|p| p.iter().any(|v| v.y > 0.))
     }
 
+    pub(crate) fn patches(
+        &self,
+    ) -> impl Iterator<Item = ([DVec3; 2], impl Iterator<Item = [Vec3; 3]> + '_)> + '_ {
+        self.tiles.iter().map(|t| (t.bounds, self.tile(t)))
+    }
+
     pub(crate) fn triangles(&self) -> impl Iterator<Item = [Vec3; 3]> + '_ {
-        self.tiles.iter().flat_map(|t| self.tile(t))
+        self.patches().flat_map(|(_, triangles)| triangles)
     }
 
     pub(crate) fn height(&self, p: DVec2) -> f64 {

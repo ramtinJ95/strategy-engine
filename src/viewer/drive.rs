@@ -333,7 +333,14 @@ fn benchmark_walk(
             })
             .unwrap();
     }
-    measure(driver, scene, dispatch.unwrap_or("solo"), warmup, expected);
+    measure(
+        driver,
+        scene,
+        dispatch.unwrap_or("solo"),
+        warmup,
+        expected,
+        4,
+    );
 }
 
 #[cfg(not(debug_assertions))]
@@ -353,13 +360,39 @@ fn benchmark_avenues() {
                 })
                 .unwrap();
         }
-        let (view, range) = if wide {
-            ("all", 8192..=8192)
+        // The close view cuts two gaps around distant houses in the
+        // shadow pass. Both views keep one walker draw per pass.
+        let (view, range, draws) = if wide {
+            ("all", 8192..=8192, 4)
         } else {
-            ("local", 1..=1024)
+            ("local", 1..=1024, 6)
         };
-        measure(driver, "avenues", view, 90, range);
+        measure(driver, "avenues", view, 90, range, draws);
     }
+}
+
+#[test]
+#[ignore = "offscreen town visibility trace; requires a wgpu adapter"]
+fn zoom_changes_static_submission_without_reloading_or_advancing() {
+    let mut driver = Driver::new(Some(Path::new("scenes/town.jsonl"))).unwrap();
+    let mut counts = Vec::new();
+    for line in include_str!("../../tests/traces/visibility.jsonl").lines() {
+        let f = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
+        assert_eq!(f.editor_error, None);
+        assert!(f.profiler);
+        assert_eq!(f.traffic.unwrap().tick, 0);
+        if f.png_base64.is_some() {
+            counts.push(f.stats.last_static);
+        }
+    }
+    let [home, wide, street]: [_; 3] = counts.try_into().unwrap();
+    assert_eq!(wide.camera, wide.uploaded);
+    assert_eq!(wide.shadow, wide.uploaded);
+    for clipped in [home, street] {
+        assert_eq!(clipped.uploaded, wide.uploaded);
+        assert!(clipped.camera < clipped.shadow && clipped.shadow < wide.uploaded);
+    }
+    assert!(street.camera < home.camera);
 }
 
 #[test]
@@ -408,7 +441,7 @@ fn benchmark_town_frames() {
             label: "Frame sites".into(),
         })
         .unwrap();
-    measure(driver, "town", "local mills", 90, 400..=500);
+    measure(driver, "town", "local mills", 90, 400..=500, 4);
 }
 
 #[cfg(test)]
@@ -418,6 +451,7 @@ fn measure(
     label: &str,
     warmup: u32,
     expected: std::ops::RangeInclusive<u64>,
+    expected_draws: u32,
 ) {
     use std::time::{Duration, Instant};
     driver
@@ -448,7 +482,11 @@ fn measure(
         total.push(start.elapsed());
         simulation.push(driver.viewer.playback.step_time);
         assert!(driver.viewer.playback.playing());
-        assert_eq!(driver.viewer.stats.draw_calls, 4);
+        assert_eq!(driver.viewer.stats.draw_calls, expected_draws);
+        if expected_draws > 4 {
+            let last = driver.viewer.stats.last_static;
+            assert!(last.camera + last.shadow < last.uploaded / 4);
+        }
         let visible = driver.viewer.last_poses.len() as u64;
         assert!(
             expected.contains(&visible),

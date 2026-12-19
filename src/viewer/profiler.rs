@@ -82,8 +82,8 @@ impl Profiler {
 
     pub fn paint(&self, ui: &Ui, rect: Rect, sample: Sample) {
         let p = ui.painter_at(rect);
-        let origin = rect.right_bottom() - egui::vec2(286., 224.);
-        let panel = Rect::from_min_size(origin, egui::vec2(274., 212.));
+        let origin = rect.right_bottom() - egui::vec2(286., 241.);
+        let panel = Rect::from_min_size(origin, egui::vec2(274., 229.));
         p.rect_filled(panel, 6., INK);
         let text = |y, label: String, color| {
             p.text(
@@ -166,7 +166,18 @@ impl Profiler {
             ),
             Color32::WHITE,
         );
-        text(184., "GPU time / streaming: unavailable".into(), MUTED);
+        let last = d.last_static;
+        let pct = |n: u32| 100. * f64::from(n) / f64::from(last.uploaded.max(1));
+        text(
+            184.,
+            format!(
+                "Last mesh: view {:.0}%  shadow {:.0}%",
+                pct(last.camera),
+                pct(last.shadow)
+            ),
+            GOLD,
+        );
+        text(201., "GPU time / streaming: unavailable".into(), MUTED);
     }
 }
 
@@ -176,7 +187,7 @@ mod tests {
     use egui::{Context, Event, RawInput};
 
     #[test]
-    fn slow_frames_count_and_cached_scene_retains_only_memory() {
+    fn slow_frames_count_and_cached_scene_keeps_last_visibility() {
         let p = Profiler {
             intervals: std::iter::repeat_n(0.01, 198).chain([0.04, 0.06]).collect(),
             ..Default::default()
@@ -185,11 +196,17 @@ mod tests {
         let cached = DrawStats {
             draw_calls: 4,
             triangles: 500,
+            last_static: crate::StaticTriangles {
+                uploaded: 250,
+                camera: 100,
+                shadow: 184,
+            },
             dynamic_upload_bytes: 144,
             scene_vertex_bytes: 12000,
             estimated_renderer_bytes: 26000000,
         }
         .cached();
+        assert_eq!(cached.last_static.shadow, 184);
         assert_eq!(
             (
                 cached.draw_calls,

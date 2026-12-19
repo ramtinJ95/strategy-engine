@@ -399,6 +399,39 @@ To compare the same settlement counters without a desktop:
   driver overhead, UI, staging/readback, swap chain and resources still in
   flight. It cannot establish the full game's VRAM budget.
 
+### Compare static geometry at different zoom levels
+
+Open `--viewer scenes/town.jsonl`, turn on **F4**, choose **Frame sites**,
+then zoom onto one street and orbit. **Last mesh** shows the percentage
+of uploaded static triangles submitted to the camera and shadow map for
+the displayed image. A house outside the view may still cast a shadow
+into it. The two percentages are independent, not parts of a total.
+
+```sh
+target/release/strategy-engine --drive scenes/town.jsonl < tests/traces/visibility.jsonl |
+  jq -c 'select(.png_base64) | [.camera.span,.stats.last_static,.traffic.tick]'
+cargo test --locked --release --lib benchmark_visibility -- --ignored --nocapture
+```
+
+The [trace](../tests/traces/visibility.jsonl) goes from a 44 m view to the
+entire town and back to a single street without advancing the simulation.
+`last_static.uploaded` stays constant while `camera` and `shadow` rise
+to the full count and fall again. These counts exclude walkers and survive
+cached frames, when current draws and uploads are zero.
+
+The renderer groups sites by 16 m cells with bounds expanded to the actual
+assemblies. It tests these groups and 8 m terrain tiles against each pass
+separately. Ground and road ribbons stay in the draw. Small gaps of less
+than 2,048 rejected triangles stay batched to avoid extra draw calls. This
+saves vertex work, not resident memory. It doesn't test occlusion.
+
+The release benchmark compares the same uploaded mesh with and without
+clipping. It alternates order at each angle, warms up for 30 pairs and
+times a full orbit of 120 pairs at 960 × 600. Reported p50/p95 times
+include submission and a wait for GPU completion for both passes, without
+simulation, UI, readback or presentation. Compare timings as well as
+triangle counts: at wide zoom the extra checks may save little or nothing.
+
 ### Measure completed viewer frames
 
 ```sh

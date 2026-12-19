@@ -202,6 +202,10 @@ view needs no settlement draws. Walking updates a small separate vertex
 buffer. Dragging rebuilds the layout. The memory estimate covers the
 renderer resources listed in the testing guide, not total VRAM.
 
+On the town map, choose **Frame sites** and zoom back into one street.
+**Last mesh** compares how much [static geometry](docs/testing.md#compare-static-geometry-at-different-zoom-levels)
+the camera and shadow passes submit. An offscreen roof can still shade the road.
+
 Use the site list and **Focus** to find a hidden building. **Reset layout**
 restores the scene you opened. The viewer never overwrites your file.
 Open a [JSON map](docs/testing.md#author-a-map) or

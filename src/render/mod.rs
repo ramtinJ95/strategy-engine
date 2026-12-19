@@ -1,6 +1,9 @@
 //! Shared drawing path for native viewports and offscreen captures.
 mod camera;
 mod mesh;
+#[cfg(test)]
+mod tests;
+mod visibility;
 
 use crate::{Part, Snapshot};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -36,11 +39,20 @@ pub struct Capture {
     pub png_base64: String,
 }
 
+/// Static triangles for the last image, excluding moving instances.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct StaticTriangles {
+    pub uploaded: u32,
+    pub camera: u32,
+    pub shadow: u32,
+}
+
 /// One settlement draw, including the sun pass. Not the UI or PNG readback.
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 pub struct DrawStats {
     pub draw_calls: u32,
     pub triangles: u64,
+    pub last_static: StaticTriangles,
     pub dynamic_upload_bytes: u64,
     pub scene_vertex_bytes: u64,
     pub estimated_renderer_bytes: u64,
@@ -56,6 +68,7 @@ impl DrawStats {
     #[cfg(feature = "viewer")]
     pub(crate) fn cached(self) -> Self {
         Self {
+            last_static: self.last_static,
             scene_vertex_bytes: self.scene_vertex_bytes,
             estimated_renderer_bytes: self.estimated_renderer_bytes,
             ..Self::default()
@@ -125,6 +138,7 @@ pub(crate) struct Renderer {
 pub(crate) struct Geometry {
     vertices: gpu::Buffer,
     count: u32,
+    chunks: Vec<visibility::Chunk>,
     roofs: BTreeMap<String, Range<u32>>,
 }
 
@@ -356,6 +370,7 @@ impl Renderer {
         Ok(Geometry {
             vertices,
             count: mesh.vertices.len() as u32,
+            chunks: mesh.chunks,
             roofs: mesh
                 .sections
                 .into_iter()
@@ -454,11 +469,29 @@ impl Renderer {
                 store: gpu::StoreOp::Discard,
             },
         })];
-        // A cutaway only skips a contiguous range in the colour pass. Neither
-        // the uploaded building nor its shadow caster changes between views.
-        for (batches, depth_view, colors, skip) in [
-            (&self.sun, &self.shadow, &[][..], None),
-            (&self.color, &target.depth, &attachments[..], hidden),
+        // Off-camera objects can still cast shadows. Clip against the
+        // light's matrix independently, and hide roofs only for the eye.
+        let mut submitted = StaticTriangles {
+            uploaded: geometry.count / 3,
+            ..Default::default()
+        };
+        for (batches, depth_view, colors, matrix, skip, total) in [
+            (
+                &self.sun,
+                &self.shadow,
+                &[][..],
+                light,
+                None,
+                &mut submitted.shadow,
+            ),
+            (
+                &self.color,
+                &target.depth,
+                &attachments[..],
+                view,
+                hidden,
+                &mut submitted.camera,
+            ),
         ] {
             let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 color_attachments: colors,
@@ -474,14 +507,10 @@ impl Renderer {
             });
             batches.scene.bind(&mut pass);
             pass.set_vertex_buffer(0, geometry.vertices.slice(..));
-            if let Some(range) = skip {
-                stats.record(&mut pass, 0..range.start, 1);
-                if range.end < geometry.count {
-                    stats.record(&mut pass, range.end..geometry.count, 1);
-                }
-            } else {
-                stats.record(&mut pass, 0..geometry.count, 1);
-            }
+            visibility::ranges(&geometry.chunks, geometry.count, matrix, skip, |range| {
+                *total += range.len() as u32 / 3;
+                stats.record(&mut pass, range, 1);
+            });
             if !poses.walkers.is_empty() {
                 batches.walkers.bind(&mut pass);
                 pass.set_vertex_buffer(0, self.template.slice(..));
@@ -497,6 +526,7 @@ impl Renderer {
                 }
             }
         }
+        stats.last_static = submitted;
         self.queue.submit([encoder.finish()]);
         stats
     }
