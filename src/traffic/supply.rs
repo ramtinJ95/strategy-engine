@@ -1,0 +1,362 @@
+//! Freight is claimed before parallel movement and credited after it.
+//! Workers never race a shared inventory or pick a job in completion order.
+use super::{
+    Cargo, District, Flow, Lane, Leg, MAX_AGENTS, MAX_FLOWS, Manifest, Traffic, TrafficStatus,
+    WIDTH, World,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Crew {
+    pub home: String,
+    pub count: u16,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stock {
+    pub site: String,
+    pub good: String,
+    pub units: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Demand {
+    pub from: String,
+    pub to: String,
+    pub good: String,
+    pub units: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SupplyPlan {
+    pub crews: Vec<Crew>,
+    pub stock: Vec<Stock>,
+    pub requests: Vec<Demand>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Request {
+    #[serde(flatten)]
+    pub demand: Demand,
+    pub unclaimed: u32,
+    pub delivered: u32,
+    #[serde(skip)]
+    source: usize,
+    #[serde(skip)]
+    target: usize,
+    #[serde(skip)]
+    route: Lane,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub(super) struct Delivery {
+    pub request: usize,
+    #[serde(skip)]
+    credited: u16,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Supply {
+    pub stock: Vec<Stock>,
+    pub requests: Vec<Request>,
+    #[serde(skip)]
+    choices: Vec<Vec<usize>>,
+    #[serde(skip)]
+    wake: bool,
+    #[serde(skip)]
+    total: u32,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct SupplyTotals {
+    pub idle: usize,
+    pub available: u32,
+    pub reserved: u32,
+    pub carried: u32,
+    pub unclaimed: u64,
+    pub delivered: u64,
+}
+
+fn bin(stock: &mut Vec<Stock>, site: &str, good: &str) -> usize {
+    if let Some(i) = stock.iter().position(|s| s.site == site && s.good == good) {
+        return i;
+    }
+    stock.push(Stock {
+        site: site.into(),
+        good: good.into(),
+        units: 0,
+    });
+    stock.len() - 1
+}
+
+impl Traffic {
+    pub(crate) fn supply(world: &World, plan: SupplyPlan) -> Result<Self, String> {
+        let SupplyPlan {
+            crews,
+            stock: initial,
+            requests: demands,
+        } = plan;
+        if !(1..=MAX_FLOWS).contains(&crews.len())
+            || !(1..=MAX_FLOWS).contains(&demands.len())
+            || initial.len() > MAX_FLOWS * 2
+            || crews.iter().any(|c| c.count == 0)
+            || crews.iter().map(|c| usize::from(c.count)).sum::<usize>() > MAX_AGENTS
+        {
+            return Err(format!(
+                "supply requires 1..{MAX_FLOWS} crews and requests, 1..{MAX_AGENTS} residents and up to {} stock entries",
+                MAX_FLOWS * 2
+            ));
+        }
+        let map = world.snapshot();
+        let mut stock = Vec::new();
+        let mut requests = Vec::new();
+        for demand in demands {
+            crate::validate_id(&demand.good)?;
+            if !crews.iter().any(|c| c.home == demand.from) {
+                return Err(format!("no crew at {}", demand.from));
+            }
+            let source = bin(&mut stock, &demand.from, &demand.good);
+            let target = bin(&mut stock, &demand.to, &demand.good);
+            let mut route = Lane::new(
+                &map,
+                Flow {
+                    from: demand.from.clone(),
+                    to: demand.to.clone(),
+                    count: 1,
+                    trips: 1,
+                    interval_ticks: 30,
+                    cargo: Some(Cargo::Crate),
+                    orders: Vec::new(),
+                },
+            )?;
+            route.reverse = Some(Leg::between(&map, &demand.to, &demand.from, WIDTH)?);
+            route.active = 0;
+            route.manifest = None;
+            requests.push(Request {
+                source,
+                target,
+                route,
+                unclaimed: demand.units,
+                delivered: 0,
+                demand,
+            });
+        }
+        let mut choices = Vec::new();
+        let mut lanes = Vec::new();
+        for crew in crews {
+            let ids: Vec<_> = requests
+                .iter()
+                .enumerate()
+                .filter_map(|(id, r)| (r.demand.from == crew.home).then_some(id))
+                .collect();
+            let Some(&first) = ids.first() else {
+                return Err(format!("no request originates at {}", crew.home));
+            };
+            let mut lane = requests[first].route.clone();
+            lane.flow.count = crew.count;
+            lanes.push(lane);
+            choices.push(ids);
+        }
+        let mut board = Box::new(Supply {
+            stock,
+            requests,
+            choices,
+            wake: true,
+            total: 0,
+        });
+        for item in initial {
+            board.add_stock(item)?;
+        }
+        Self::with_lanes(lanes, false, Some(board))
+    }
+
+    pub(crate) fn restock(&mut self, item: Stock) -> Result<(), String> {
+        if item.units == 0 {
+            return Err("restock needs positive units".into());
+        }
+        let board = self.supply.as_mut().ok_or("start a supply trial first")?;
+        board.add_stock(item)?;
+        board.wake = true;
+        self.status = TrafficStatus::Running;
+        Ok(())
+    }
+
+    pub(crate) fn reorder(&mut self, request: usize, units: u32) -> Result<(), String> {
+        if units == 0 {
+            return Err("reorder needs positive units".into());
+        }
+        let board = self.supply.as_mut().ok_or("start a supply trial first")?;
+        let r = board.requests.get_mut(request).ok_or("unknown request")?;
+        r.demand.units = r
+            .demand
+            .units
+            .checked_add(units)
+            .ok_or("too many units requested")?;
+        r.unclaimed += units;
+        board.wake = true;
+        self.status = TrafficStatus::Running;
+        Ok(())
+    }
+
+    pub(crate) fn supply_plan(&self) -> Result<SupplyPlan, String> {
+        let board = self.supply.as_ref().ok_or("start a supply trial first")?;
+        if self.lanes.iter().any(|l| l.delivery.is_some()) {
+            return Err("cannot export supplies until all crews are home".into());
+        }
+        Ok(SupplyPlan {
+            crews: self
+                .lanes
+                .iter()
+                .map(|l| Crew {
+                    home: l.flow.from.clone(),
+                    count: l.flow.count,
+                })
+                .collect(),
+            stock: board.stock.clone(),
+            requests: board
+                .requests
+                .iter()
+                .map(|r| Demand {
+                    units: r.unclaimed,
+                    ..r.demand.clone()
+                })
+                .collect(),
+        })
+    }
+
+    pub(super) fn dispatch(&mut self) {
+        let board = self.supply.as_mut().expect("supply trial");
+        if !std::mem::take(&mut board.wake) {
+            return;
+        }
+        let mut offset = 0;
+        let mut rerouted = false;
+        for (index, lane) in self.lanes.iter_mut().enumerate() {
+            let n = usize::from(lane.flow.count);
+            let people = &mut self.agents[offset..offset + n];
+            offset += n;
+            if lane.arrived != lane.active {
+                continue;
+            }
+            if lane.delivery.is_some() {
+                self.arrived -= usize::from(lane.arrived);
+                if !lane.returning {
+                    lane.turn(people, self.tick);
+                    continue;
+                }
+                // The tail is home. Only now is this crew available again.
+                lane.active = 0;
+                lane.turn(people, self.tick);
+                lane.manifest = None;
+                lane.delivery = None;
+            }
+            let Some(&id) = board.choices[index].iter().find(|&&id| {
+                let r = &board.requests[id];
+                r.unclaimed != 0 && board.stock[r.source].units != 0
+            }) else {
+                continue;
+            };
+            let r = &mut board.requests[id];
+            let stock = &mut board.stock[r.source].units;
+            let claim = r.unclaimed.min(*stock).min(u32::from(lane.flow.count));
+            *stock -= claim;
+            r.unclaimed -= claim;
+            if lane.flow.to != r.demand.to {
+                let count = lane.flow.count;
+                lane.clone_from(&r.route);
+                lane.flow.count = count;
+                rerouted = true;
+            }
+            lane.delivery = Some(Delivery {
+                request: id,
+                credited: 0,
+            });
+            lane.manifest = Some(Manifest {
+                at_source: claim,
+                ..Manifest::default()
+            });
+            lane.active = claim as u16;
+            lane.restart(people, self.tick);
+        }
+        if rerouted {
+            self.districts = District::partition(&self.lanes);
+        }
+    }
+}
+
+impl Supply {
+    #[cfg(feature = "viewer")]
+    pub(crate) fn bins(&self, request: usize) -> (&Stock, &Stock) {
+        let r = &self.requests[request];
+        (&self.stock[r.source], &self.stock[r.target])
+    }
+
+    fn add_stock(&mut self, item: Stock) -> Result<(), String> {
+        let bin = self
+            .stock
+            .iter_mut()
+            .find(|s| s.site == item.site && s.good == item.good)
+            .ok_or_else(|| format!("no request uses {} at {}", item.good, item.site))?;
+        self.total = self
+            .total
+            .checked_add(item.units)
+            .ok_or("too many stocked units")?;
+        bin.units += item.units;
+        Ok(())
+    }
+
+    pub(super) fn settle(
+        &mut self,
+        lanes: &mut [Lane],
+        arrivals: usize,
+        progress: bool,
+    ) -> TrafficStatus {
+        if arrivals != 0 {
+            // Only the delta is new inventory. Arrived carriers can wait
+            // many ticks for the rest of the crew to reach this door.
+            self.wake = true;
+            for l in lanes.iter_mut().filter(|l| !l.returning && l.arrived != 0) {
+                let d = l.delivery.as_mut().expect("outbound assignment");
+                let n = u32::from(l.arrived - d.credited);
+                let r = &mut self.requests[d.request];
+                r.delivered += n;
+                self.stock[r.target].units += n;
+                d.credited = l.arrived;
+            }
+        }
+        if progress {
+            return TrafficStatus::Running;
+        }
+        if lanes.iter().any(|l| l.delivery.is_some()) {
+            return TrafficStatus::Stalled;
+        }
+        if self.requests.iter().any(|r| r.unclaimed != 0) {
+            TrafficStatus::Shortage
+        } else {
+            TrafficStatus::Complete
+        }
+    }
+
+    pub(super) fn totals(&self, lanes: &[Lane]) -> SupplyTotals {
+        let mut s = SupplyTotals::default();
+        for l in lanes {
+            s.idle += usize::from(l.flow.count - l.active);
+            if let Some(m) = &l.manifest {
+                s.carried += m.carried;
+                s.reserved += m.at_source;
+            }
+        }
+        s.available = self.stock.iter().map(|b| b.units).sum();
+        for r in &self.requests {
+            s.delivered += u64::from(r.delivered);
+            s.unclaimed += u64::from(r.unclaimed);
+        }
+        debug_assert_eq!(s.available + s.carried + s.reserved, self.total);
+        s
+    }
+}

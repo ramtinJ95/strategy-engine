@@ -22,6 +22,8 @@ pub(super) struct Detour {
 
 #[cfg(feature = "viewer")]
 pub(crate) struct Convoy<'a> {
+    pub request: Option<usize>,
+    pub returning: bool,
     pub held: bool,
     pub arrived: bool,
     pub current: &'a crate::Motion,
@@ -38,8 +40,10 @@ impl Traffic {
     pub(crate) fn convoy(&self, index: usize) -> Option<Convoy<'_>> {
         let lane = self.lanes.get(index)?;
         Some(Convoy {
+            request: lane.delivery.as_ref().map(|d| d.request),
+            returning: lane.returning,
             held: lane.held,
-            arrived: lane.arrived == lane.flow.count,
+            arrived: lane.arrived == lane.active,
             current: &lane.leg.forecast,
             detour: lane
                 .detour
@@ -60,7 +64,7 @@ impl Traffic {
         let Some(lane) = self.lanes.get(index) else {
             return Err(format!("unknown lane {index}"));
         };
-        if lane.arrived == lane.flow.count {
+        if lane.arrived == lane.active {
             return Err("convoy already at destination".into());
         }
         let begin: usize = self.lanes[..index]

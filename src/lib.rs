@@ -95,6 +95,21 @@ pub enum Command {
         #[schemars(length(min = 1, max = 256))]
         flows: Vec<Flow>,
     },
+    /// Assign idle crews to delivery requests using finite inventory.
+    Supply {
+        plan: traffic::SupplyPlan,
+    },
+    /// Add goods to a site without interrupting active deliveries.
+    Restock {
+        stock: traffic::Stock,
+    },
+    /// Increase demand on one existing request by zero-based index.
+    Reorder {
+        request: usize,
+        units: u32,
+    },
+    /// Export available inventory and unmet requests when all carriers are home.
+    SupplyPlan {},
     /// Hold, divert or release a zero-based traffic lane without discarding cargo.
     Convoy {
         lane: usize,
@@ -367,6 +382,9 @@ pub enum Reply<'a> {
     Doorway(Box<Doorway>),
     Motion(&'a Motion),
     Traffic(&'a Traffic),
+    SupplyPlan {
+        plan: traffic::SupplyPlan,
+    },
     Census(traffic::Census),
     Resident(traffic::Resident<'a>),
     Forecast(Box<Motion>),
@@ -624,6 +642,32 @@ impl Session {
             Command::Traffic { flows } => {
                 let traffic = Traffic::start(world, flows)?;
                 return Ok(self.trial.insert(Trial::Traffic(traffic)).reply());
+            }
+            Command::Supply { plan } => {
+                let traffic = Traffic::supply(world, plan)?;
+                return Ok(self.trial.insert(Trial::Traffic(traffic)).reply());
+            }
+            Command::SupplyPlan {} => {
+                let Some(Trial::Traffic(t)) = &self.trial else {
+                    return Err("start a supply trial first".into());
+                };
+                return Ok(Reply::SupplyPlan {
+                    plan: t.supply_plan()?,
+                });
+            }
+            Command::Restock { stock } => {
+                let Some(Trial::Traffic(t)) = &mut self.trial else {
+                    return Err("start a supply trial first".into());
+                };
+                t.restock(stock)?;
+                return Ok(Reply::Traffic(t));
+            }
+            Command::Reorder { request, units } => {
+                let Some(Trial::Traffic(t)) = &mut self.trial else {
+                    return Err("start a supply trial first".into());
+                };
+                t.reorder(request, units)?;
+                return Ok(Reply::Traffic(t));
             }
             Command::Convoy { lane, action } => {
                 let Some(Trial::Traffic(t)) = &mut self.trial else {

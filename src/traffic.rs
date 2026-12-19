@@ -4,6 +4,8 @@
 mod control;
 pub use control::Control;
 mod space;
+mod supply;
+pub use supply::{Crew, Demand, Stock, Supply, SupplyPlan, SupplyTotals};
 mod work;
 use crate::{
     Motion, MotionStatus, Route, TICK_HZ, World,
@@ -73,6 +75,10 @@ struct Lane {
     leg: Leg,
     #[serde(skip)]
     reverse: Option<Leg>,
+    // A depot can send a partial crew. The unused slots keep their IDs.
+    active: u16,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delivery: Option<supply::Delivery>,
     held: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     detour: Option<Box<control::Detour>>,
@@ -99,6 +105,8 @@ impl Lane {
             delivered: 0,
         });
         Ok(Self {
+            active: flow.count,
+            delivery: None,
             flow,
             leg,
             reverse,
@@ -127,7 +135,11 @@ impl Lane {
             release: self.started_at
                 + preparation.max(i as u64 * u64::from(self.flow.interval_ticks)),
             task,
-            state: State::Queued,
+            state: if i < usize::from(self.active) {
+                State::Queued
+            } else {
+                State::Idle
+            },
             position: None,
             wait_ticks: 0,
             arrived_at: None,
@@ -151,10 +163,14 @@ impl Lane {
             .as_mut()
             .expect("repeated flow has a return route");
         std::mem::swap(&mut self.leg, other);
-        if self.returning {
+        if self.returning && self.delivery.is_none() {
             self.trip += 1;
         }
         self.returning = !self.returning;
+        self.restart(agents, tick);
+    }
+
+    fn restart(&mut self, agents: &mut [Agent], tick: u64) {
         self.started_at = tick;
         self.arrived = 0;
         self.ready_at = 0;
@@ -259,6 +275,7 @@ impl Leg {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
+    Idle,
     Queued,
     Walking,
     Waiting,
@@ -287,6 +304,7 @@ pub struct Agent {
 pub enum TrafficStatus {
     Running,
     Complete,
+    Shortage,
     Stalled,
 }
 
@@ -294,6 +312,8 @@ pub enum TrafficStatus {
 #[derive(Clone, Debug, Serialize)]
 pub struct Census {
     pub tick: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supply: Option<SupplyTotals>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cargo: Option<Manifest>,
     pub returning: usize,
@@ -316,6 +336,8 @@ pub struct Census {
 #[derive(Clone, Debug, Serialize)]
 pub struct Traffic {
     pub tick: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supply: Option<Box<Supply>>,
     pub status: TrafficStatus,
     pub arrived: usize,
     pub agents: Vec<Agent>,
@@ -358,19 +380,32 @@ impl Traffic {
         }
         let map = world.snapshot();
         let mut lanes = Vec::with_capacity(flows.len());
-        let mut agents = Vec::with_capacity(flows.iter().map(|f| usize::from(f.count)).sum());
-        for (id, flow) in flows.into_iter().enumerate() {
-            let lane = Lane::new(&map, flow)?;
+        for flow in flows {
+            lanes.push(Lane::new(&map, flow)?);
+        }
+        Self::with_lanes(lanes, has_orders, None)
+    }
+
+    fn with_lanes(
+        lanes: Vec<Lane>,
+        has_orders: bool,
+        supply: Option<Box<Supply>>,
+    ) -> Result<Self, String> {
+        let mut agents = Vec::with_capacity(lanes.iter().map(|l| usize::from(l.flow.count)).sum());
+        for (id, lane) in lanes.iter().enumerate() {
             agents.extend((0..usize::from(lane.flow.count)).map(|i| lane.agent(id, i)));
-            lanes.push(lane);
         }
         let districts = District::partition(&lanes);
         let mut traffic = Self {
             tick: 0,
+            pool: space::pool(
+                agents.len(),
+                has_orders || districts.len() > 1 || supply.is_some(),
+            )?,
+            supply,
             status: TrafficStatus::Running,
             arrived: 0,
             work: has_orders.then(Work::default),
-            pool: space::pool(agents.len(), has_orders || districts.len() > 1)?,
             workers_last_tick: 0,
             task_workers_last_tick: 0,
             districts,
@@ -389,15 +424,17 @@ impl Traffic {
         let lane = &self.lanes[agent.lane];
         let flow = &lane.flow;
         let [from, to] = lane.leg.forecast.between.as_ref().expect("building route");
+        let idle = agent.state == State::Idle;
         Ok(Resident {
             tick: self.tick,
             id,
-            from,
-            to,
+            from: if idle { &flow.from } else { from },
+            to: if idle { &flow.from } else { to },
+            request: lane.delivery.as_ref().filter(|_| !idle).map(|d| d.request),
             trip: lane.trip,
             trips: flow.trips,
-            returning: lane.returning,
-            held: lane.held,
+            returning: !idle && lane.returning,
+            held: !idle && lane.held,
             carrying: flow.cargo.is_some() && !lane.returning && agent.position.is_some(),
             agent,
             order: agent.task.as_ref().map(|t| &flow.orders[t.order]),
@@ -416,6 +453,7 @@ impl Traffic {
     pub fn census(&self) -> Census {
         let mut result = Census {
             tick: self.tick,
+            supply: self.supply.as_ref().map(|s| s.totals(&self.lanes)),
             cargo: None,
             returning: 0,
             held_lanes: 0,
@@ -435,7 +473,7 @@ impl Traffic {
         for lane in &self.lanes {
             result.held_lanes += usize::from(lane.held);
             if lane.returning {
-                result.returning += usize::from(lane.flow.count);
+                result.returning += usize::from(lane.active);
             }
             if let Some(load) = &lane.manifest {
                 let total = result.cargo.get_or_insert_default();
@@ -489,14 +527,10 @@ impl Traffic {
     }
 
     fn update(&mut self, parallel: bool) {
-        let mut offset = 0;
-        for lane in &mut self.lanes {
-            let n = usize::from(lane.flow.count);
-            if lane.needs_turn() && lane.arrived == lane.flow.count && self.tick > lane.ready_at {
-                lane.turn(&mut self.agents[offset..offset + n], self.tick);
-                self.arrived -= n;
-            }
-            offset += n;
+        if self.supply.is_some() {
+            self.dispatch();
+        } else {
+            self.turn_shuttles();
         }
         let (arrived, progress, mask) = if self.arrived == self.agents.len() {
             (0, false, 0)
@@ -509,13 +543,18 @@ impl Traffic {
                 parallel,
             )
         };
+        self.arrived += arrived;
+        if let Some(board) = &mut self.supply {
+            self.workers_last_tick = mask.count_ones();
+            self.status = board.settle(&mut self.lanes, arrived, progress);
+            return;
+        }
         let mut work_mask = 0;
         if let Some(work) = &mut self.work {
             (*work, work_mask) = Work::step(&mut self.agents, &self.lanes, self.tick, parallel);
         }
         self.task_workers_last_tick = work_mask.count_ones();
         self.workers_last_tick = (mask | work_mask).count_ones();
-        self.arrived += arrived;
         let turning = self
             .lanes
             .iter()
@@ -527,6 +566,18 @@ impl Traffic {
             self.status = TrafficStatus::Complete;
         } else if !progress && self.work.is_none_or(|w| w.preparing == 0 && w.working == 0) {
             self.status = TrafficStatus::Stalled;
+        }
+    }
+
+    fn turn_shuttles(&mut self) {
+        let mut offset = 0;
+        for lane in &mut self.lanes {
+            let n = usize::from(lane.flow.count);
+            if lane.needs_turn() && lane.arrived == lane.flow.count && self.tick > lane.ready_at {
+                lane.turn(&mut self.agents[offset..offset + n], self.tick);
+                self.arrived -= n;
+            }
+            offset += n;
         }
     }
 
@@ -572,7 +623,7 @@ fn move_agents(
     let mut ahead: Option<(usize, DVec3, DVec3)> = None;
     let mut queued_lane = None;
     for (i, a) in agents.iter_mut().enumerate() {
-        if matches!(a.state, State::Arrived | State::Blocked) {
+        if matches!(a.state, State::Idle | State::Arrived | State::Blocked) {
             continue;
         }
         if lanes[a.lane - first_lane].held {
