@@ -256,10 +256,12 @@ pub(super) fn generate(world: &World) -> Vec<Vec<DVec2>> {
         .collect();
 
     while !pending.is_empty() {
-        let roads: Vec<_> = pinned
+        let authored = world.roads.len();
+        let roads: Vec<_> = pinned[..authored]
             .iter()
             .copied()
             .chain(generated.iter().map(Vec::as_slice))
+            .chain(pinned[authored..].iter().copied())
             .collect();
         let mut order: Vec<_> = (0..pending.len()).collect();
         order.sort_by(|&a, &b| pending[a].cost.total_cmp(&pending[b].cost));
@@ -290,7 +292,7 @@ pub(super) fn generate(world: &World) -> Vec<Vec<DVec2>> {
             let road = round_bends(world, a.path.unwrap());
             for other in &mut pending {
                 let distance = nearest(other.start, &[&road]).unwrap().distance;
-                if distance < other.cost {
+                if distance <= other.cost {
                     other.cost = distance;
                     other.path = None;
                 }
@@ -505,4 +507,45 @@ fn project(from: DVec2, pair: &[DVec2]) -> Link {
 
 fn nearest(from: DVec2, roads: &[&[DVec2]]) -> Option<Link> {
     projections(from, roads).min_by(|a, b| a.distance.total_cmp(&b.distance))
+}
+
+#[test]
+fn local_detours_match_a_full_corner_search() {
+    let mut world = World::default();
+    for (i, p) in [
+        [-6., 0.],
+        [0., 0.],
+        [6., 0.],
+        [-3., 5.],
+        [3., 5.],
+        [0., 10.],
+        [20., 12.],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        world
+            .place(format!("block{i}"), Site::new(p, [3., 3.], None))
+            .unwrap();
+    }
+    let road = [DVec2::new(-16., -4.), DVec2::new(16., -4.)];
+    let roads = [road.as_slice()];
+    let graph = Visibility::new(&world, SETBACK, 0.);
+    let mut blocked = 0;
+    for x in -18..=18 {
+        for z in [3., 8., 13.] {
+            let start = DVec2::new(f64::from(x), z);
+            let end = nearest(start, &roads).unwrap().next;
+            let obstructed = graph.bounds.iter().any(|b| b.cuts(start, end));
+            assert_eq!(graph.blocked(start, end), obstructed);
+            if obstructed {
+                blocked += 1;
+                assert_eq!(
+                    graph.route(start, &roads),
+                    graph.detour(start, &roads, &graph.corners)
+                );
+            }
+        }
+    }
+    assert!(blocked > 40);
 }
