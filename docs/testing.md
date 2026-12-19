@@ -29,6 +29,9 @@ underscores or hyphens. Edits replace an object of the same kind and ID in full.
 | `sweep` | Move a test box along a straight segment and return the first contact. |
 | `shelter` | Trace upstream from a point to the nearest surface blocking rain. |
 | `doorway` | Check straight entry and two rain directions at a building's entrance. |
+| `travel` | Start or replace the session's single movement trial, at tick zero. |
+| `step` | Advance up to 3,600 ticks at 60 Hz. Zero reads the current trial. |
+| `clear_motion` | Discard the trial, keeping the layout. |
 
 Centers and road points are limited to ±10,000 m, site dimensions to 1–10,000 m.
 Sites reserve 0.75 m on each side for 1 m wide footpaths. Roads cannot cross
@@ -205,10 +208,46 @@ For arbitrary locations use **[x,y,z]** in metres, Y up, coordinates within
   material permeability, step solver or deflection model. The current
   implementation scans scene parts and is intended for small layouts.
 
+## Replay a walk
+
+Run [walk.jsonl](../scenes/walk.jsonl) and append the following lines.
+After 180 ticks the body has covered 6 m. At 414 it should still be moving.
+One more tick should return `arrived`. The last line checks a closed door
+at 120 m/s: even a two-metre tick must stop at first contact.
+
+```jsonl
+{"op":"step","ticks":234}
+{"op":"step","ticks":1}
+{"op":"travel","route":{"doorway":"mill"},"speed":120,"width":0.6,"height":1.8}
+{"op":"step","ticks":1}
+```
+
+Choose one route:
+
+- `{"path":"bakery"}` follows the inspected path **in reverse**, from the
+  road to the threshold, then 0.5 m inside. A missing path is an error.
+  Turns leave 1.5 m of straight approach for the hinge where space permits.
+  A connection is not a guarantee of clearance.
+- `{"doorway":"mill"}` uses the exact segment of the doorway probe.
+- `{"points":[[0,0],[1,0],[1,3]]}` visits 2–4,096 ground coordinates
+  in order, within ±10,000 m, with no consecutive duplicates.
+
+Speed is 0.1–120 m/s. Width (0.1–2 m) sets both horizontal dimensions;
+height is 0.5–3 m. The box stays at the same raised height as the doorway
+probe. Each tick sweeps every traversed segment, including partial ones.
+The motion reply gives 3D centre positions, total distance and status.
+`blocked` includes the first `hit` with distance from the **route start**.
+Initial overlap blocks at tick zero. Both terminal states freeze the clock.
+
+There is no random input or wall clock. Replaying a command prefix in a
+fresh process on the same build restores the trial. A rejected command or
+query leaves it intact. Committing a layout edit clears it; `step` then
+requires a new `travel`. Map exports contain no runtime state.
+
 ## Replay a layout in the viewer
 
 With the default build and a desktop display, replay a command file to
-inspect the resulting scene. This applies edits in order, ignoring observation
+inspect the resulting scene. This applies edits and movement in order, ignoring observation
 commands (`inspect`, `preview`, `capture`, `pick`, `sweep`, `shelter`, `doorway`). A parse error or rejected
 edit stops loading with the failing line number. Use the original JSONL
 driver, not this importer, to test errors and inspect intermediate replies.
@@ -280,7 +319,7 @@ explicit conflict handling; isolated trials do not require multiplayer netcode.
 
 | Area | First experiment and evidence |
 | --- | --- |
-| Simulation and liveness | Add explicit seeds and fixed-tick stepping before autonomous movement. Pause, step, save and replay a route. Check arrival within a bound or a reported obstruction, not just absence of crashes. Fuzz edits and save minimal failing traces. |
+| Simulation and liveness | Add explicit seeds before introducing randomness. Check arrival within a bound or a reported obstruction, not just absence of crashes. Fuzz edits and save minimal failing traces. |
 | Game feel and responsiveness | Drag a road through a tight gap. Show a responsive preview, explain invalid placement and preserve player intent. Measure input-to-preview delay. Compare camera damping and acceleration on identical pans and zooms. |
 | Interface and accessibility | Place a building by mouse and controller. Verify focus, remapping, text at settlement zoom, non-colour error cues and reduced motion. Check longer translated labels. |
 | Geometry, nature and materials | Move and rotate a house next to stairs. Check doorway alignment, slope limits, seams, ground blending, repeated textures and vegetation obstructing paths. Verify that a walker uses the visible surface. |
