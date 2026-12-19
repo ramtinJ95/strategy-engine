@@ -13,6 +13,7 @@ pub enum Control {
     Avoid(String),
 }
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct Detour {
     pub avoid: String,

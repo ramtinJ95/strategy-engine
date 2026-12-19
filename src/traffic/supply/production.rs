@@ -5,6 +5,7 @@ use crate::World;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Amount {
@@ -12,6 +13,7 @@ pub struct Amount {
     pub units: u32,
 }
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Process {
@@ -22,6 +24,7 @@ pub struct Process {
     pub ticks: u32,
 }
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Serialize)]
 pub struct Station {
     #[serde(flatten)]

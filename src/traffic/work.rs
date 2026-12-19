@@ -6,6 +6,7 @@ use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Order {
@@ -41,6 +42,7 @@ pub enum Phase {
     Finished,
 }
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Serialize)]
 pub struct Assignment {
     /// Index in the lane's order pattern.
@@ -224,7 +226,7 @@ mod tests {
         for ticks in [30, 30, 10] {
             serial.run_ticks(ticks, false);
             pool.install(|| t.run_ticks(ticks, true));
-            assert!(serde_json::to_vec(&t).unwrap() == serde_json::to_vec(&serial).unwrap());
+            serial.assert_same_state(&t);
         }
         assert_eq!(t.census().districts, 1);
         assert!(t.census().queued > 2000);
@@ -275,7 +277,7 @@ mod tests {
                 assert!(c.work.unwrap().working > 2000 && c.on_road > 2000);
             }
             serial.run_ticks(warm + 480, false);
-            assert!(serde_json::to_vec(&serial).unwrap() == serde_json::to_vec(&t).unwrap());
+            serial.assert_same_state(&t);
         }
     }
 }

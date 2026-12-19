@@ -5,6 +5,7 @@ use crate::{Part, World};
 use glam::DVec3;
 use serde::Serialize;
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Serialize)]
 pub struct Hit {
     pub site: String,
