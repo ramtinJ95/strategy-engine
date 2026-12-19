@@ -181,12 +181,21 @@ impl<'a> Mesh<'a> {
     }
 
     pub fn ribbons(scene: &Snapshot<'_>) -> Self {
+        Self::ribbons_at(scene.roads(), scene.paths.values().flatten(), |p| {
+            scene.world.surface(p).0 as f32
+        })
+    }
+
+    pub fn ribbons_at<'r>(
+        roads: impl Iterator<Item = &'r Vec<DVec2>>,
+        paths: impl Iterator<Item = &'r Vec<DVec2>>,
+        elevation: impl Fn(DVec2) -> f32,
+    ) -> Self {
         let mut mesh = Self::default();
-        let elevation = |p| scene.world.surface(p).0 as f32;
-        for road in scene.roads() {
+        for road in roads {
             mesh.ribbon(road, ROAD_RADIUS as f32, elevation(road[0]) + 0.02, ROAD);
         }
-        for path in scene.paths.values().flatten() {
+        for path in paths {
             mesh.ribbon(path, PATH_RADIUS as f32, elevation(path[0]) + 0.012, PATH);
         }
         mesh

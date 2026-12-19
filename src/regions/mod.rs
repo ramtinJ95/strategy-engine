@@ -1,0 +1,372 @@
+//! A bounded working set over existing Highlands recipes. Baking and explicit
+//! save/settle are barriers; focus and pump never wait for the storage worker.
+mod storage;
+mod worker;
+
+use crate::{
+    Camera, Capture, PlacedSite, Recipe, Site,
+    render::{Page, Poses, Renderer, Scene, StaticUpload},
+    terrain::Lattice,
+};
+use glam::DVec2;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
+use worker::Worker;
+
+const SIDE: i32 = 48;
+type Key = [i32; 2];
+
+fn start(side: i32, [x, z]: Key) -> DVec2 {
+    DVec2::new((x * SIDE - side / 2).into(), (z * SIDE - side / 2).into())
+}
+
+// Generated scenery can extend onto the level ground just beyond the
+// lattice. The nearest edge chunk owns those plots; queries stay in bounds.
+fn owner(side: i32, at: DVec2) -> Key {
+    at.to_array()
+        .map(|n| ((n.floor() as i32 + side / 2) / SIDE).clamp(0, side / SIDE - 1))
+}
+
+pub fn bake(recipe: Recipe, path: &Path) -> Result<usize, String> {
+    storage::bake(recipe, path).map_err(|e| e.to_string())
+}
+
+#[derive(Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Change {
+    Door { id: String, angle: f32 },
+    Prop { id: String, removed: bool },
+}
+
+impl Change {
+    fn id(&self) -> &str {
+        match self {
+            Self::Door { id, .. } | Self::Prop { id, .. } => id,
+        }
+    }
+
+    fn apply(&self, site: &mut Site) -> Result<bool, String> {
+        match self {
+            Self::Door { angle, .. } if site.door.is_some() && (0.0..=90.0).contains(angle) => {
+                site.door_angle = Some(*angle);
+                Ok(true)
+            }
+            Self::Prop { removed, .. } if site.prop.is_some() => Ok(!removed),
+            _ => Err(format!("invalid change for {}", self.id())),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    /// Replace the focus and up to four independent actor pins.
+    Focus {
+        at: [f64; 2],
+        #[serde(default)]
+        pins: Vec<[f64; 2]>,
+    },
+    /// Nonblocking. Publish at most one finished chunk.
+    Pump {},
+    /// Wait for all requested chunks. For tools, never a frame update.
+    Settle {},
+    Inspect {},
+    Surface {
+        at: [f64; 2],
+    },
+    /// Commit all changes together, including changes to absent chunks.
+    Save {
+        changes: Vec<Change>,
+    },
+    Capture {},
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum Reply {
+    Regions {
+        side: i32,
+        revision: i64,
+        focus: Option<DVec2>,
+        pins: Vec<Key>,
+        pending: Option<Key>,
+        missing: Vec<Key>,
+        ready: bool,
+        resident: Vec<Key>,
+        published: u64,
+        evicted: u64,
+        discarded: u64,
+        gpu_bytes: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        sites: Option<BTreeMap<String, Site>>,
+    },
+    Surface {
+        at: DVec2,
+        elevation: f64,
+        gradient: [f64; 2],
+        owner: Key,
+    },
+    Capture(Box<Capture>),
+}
+
+struct Chunk {
+    grid: Lattice,
+    sites: BTreeMap<String, PlacedSite>,
+}
+struct Resident {
+    chunk: Chunk,
+    pages: Vec<Page>,
+}
+struct Window {
+    residents: BTreeMap<Key, Resident>,
+    fixed: Vec<Page>,
+    ceiling: f32,
+    upload: StaticUpload,
+}
+impl Scene for Window {
+    fn pages(&self) -> impl Iterator<Item = &Page> {
+        self.fixed
+            .iter()
+            .chain(self.residents.values().flat_map(|r| &r.pages))
+    }
+    fn ceiling(&self) -> f32 {
+        self.ceiling
+    }
+    fn last_upload(&self) -> StaticUpload {
+        self.upload
+    }
+}
+
+pub struct Stream {
+    worker: Worker,
+    renderer: Option<Renderer>,
+    window: Window,
+    side: i32,
+    revision: i64,
+    focus: Option<DVec2>,
+    pins: Vec<Key>,
+    wanted: Vec<Key>,
+    published: u64,
+    evicted: u64,
+    discarded: u64,
+}
+
+impl Stream {
+    pub fn open(path: &Path, render: bool) -> Result<Self, String> {
+        let (store, header) = storage::Store::open(path).map_err(|e| e.to_string())?;
+        let renderer = render.then(Renderer::new).transpose()?;
+        let mut upload = StaticUpload::default();
+        let fixed = if let Some(r) = &renderer {
+            let pages = r.region_base(&header.roads, &header.paths)?;
+            upload.terrain_bytes = pages[0].bytes();
+            upload.ribbon_bytes = pages[1].bytes();
+            pages
+        } else {
+            Vec::new()
+        };
+        Ok(Self {
+            worker: Worker::spawn(store, render)?,
+            renderer,
+            window: Window {
+                residents: BTreeMap::new(),
+                fixed,
+                ceiling: header.ceiling,
+                upload,
+            },
+            side: header.recipe.side.into(),
+            revision: header.revision,
+            focus: None,
+            pins: Vec::new(),
+            wanted: Vec::new(),
+            published: 0,
+            evicted: 0,
+            discarded: 0,
+        })
+    }
+
+    fn key(&self, p: DVec2) -> Result<Key, String> {
+        if !p.is_finite() || p.abs().max_element() > f64::from(self.side / 2) {
+            return Err("point outside baked terrain".into());
+        }
+        Ok(owner(self.side, p))
+    }
+
+    fn focus(&mut self, at: DVec2, pins: Vec<[f64; 2]>) -> Result<(), String> {
+        if pins.len() > 4 {
+            return Err("at most four actor pins".into());
+        }
+        let center = self.key(at)?;
+        let pins = pins
+            .into_iter()
+            .map(|p| self.key(p.into()))
+            .collect::<Result<BTreeSet<_>, _>>()?;
+        // Rank actor chunks ahead of the visible centre and its neighbours.
+        let mut wanted: Vec<_> = pins.iter().copied().collect();
+        let [x, z] = center;
+        let edge = 0..self.side / SIDE;
+        for key in std::iter::once(center)
+            .chain((z - 1..=z + 1).flat_map(|j| (x - 1..=x + 1).map(move |i| [i, j])))
+        {
+            if edge.contains(&key[0]) && edge.contains(&key[1]) && !wanted.contains(&key) {
+                wanted.push(key);
+            }
+        }
+        // Keep one spare ring. Crossing a boundary back and forth need
+        // not churn the two outer strips or evict a remote actor.
+        self.retain(|key| pins.contains(key) || (key[0] - x).abs().max((key[1] - z).abs()) <= 2);
+        self.pins = pins.into_iter().collect();
+        self.wanted = wanted;
+        self.focus = Some(at);
+        self.schedule()
+    }
+
+    fn retain(&mut self, keep: impl Fn(&Key) -> bool) {
+        let residents = &mut self.window.residents;
+        let n = residents.len();
+        residents.retain(|key, _| keep(key));
+        self.evicted += (n - residents.len()) as u64;
+    }
+
+    fn missing(&self) -> impl Iterator<Item = Key> + '_ {
+        self.wanted
+            .iter()
+            .copied()
+            .filter(|key| !self.window.residents.contains_key(key))
+    }
+
+    fn schedule(&mut self) -> Result<(), String> {
+        if self.worker.pending.is_none() {
+            let next = self.missing().next();
+            if let Some(key) = next {
+                self.worker.request(key, self.revision)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn pump(&mut self, wait: bool) -> Result<(), String> {
+        self.schedule()?;
+        if let Some((key, revision, result)) = self.worker.take(wait)? {
+            if revision != self.revision || !self.wanted.contains(&key) {
+                self.discarded += 1;
+            } else {
+                let (chunk, meshes) = result?;
+                let pages = if let Some(renderer) = &self.renderer {
+                    let (pages, upload) = renderer.region_pages(
+                        meshes.expect("worker stages graphics for a rendering stream"),
+                    )?;
+                    self.window.upload = upload;
+                    pages
+                } else {
+                    Vec::new()
+                };
+                self.window.residents.insert(key, Resident { chunk, pages });
+                self.published += 1;
+            }
+            self.schedule()?;
+        }
+        Ok(())
+    }
+
+    fn grid(&self, at: DVec2) -> Result<(Key, &Lattice), String> {
+        let key = self.key(at)?;
+        let resident = self
+            .window
+            .residents
+            .get(&key)
+            .ok_or_else(|| format!("region {key:?} not resident"))?;
+        Ok((key, &resident.chunk.grid))
+    }
+
+    fn settled(&self) -> bool {
+        self.worker.pending.is_none() && self.missing().next().is_none()
+    }
+
+    pub fn execute(&mut self, action: Action) -> Result<Reply, String> {
+        let inspect = matches!(action, Action::Inspect {});
+        match action {
+            Action::Focus { at, pins } => self.focus(at.into(), pins)?,
+            Action::Pump {} => self.pump(false)?,
+            Action::Settle {} => {
+                if self.focus.is_none() {
+                    return Err("choose a focus first".into());
+                }
+                while !self.settled() {
+                    self.pump(true)?;
+                }
+            }
+            Action::Inspect {} => {}
+            Action::Surface { at } => {
+                let at = at.into();
+                let (owner, grid) = self.grid(at)?;
+                // Central differences read the halo without requiring a
+                // neighbouring page, including at a pinned boundary.
+                let gradient =
+                    [DVec2::X, DVec2::Y].map(|d| (grid.height(at + d) - grid.height(at - d)) * 0.5);
+                return Ok(Reply::Surface {
+                    at,
+                    owner,
+                    elevation: grid.height(at),
+                    gradient,
+                });
+            }
+            Action::Save { changes } => {
+                let (revision, touched) = self.worker.save(changes)?;
+                self.revision = revision;
+                self.retain(|key| !touched.contains(key));
+                self.schedule()?;
+            }
+            Action::Capture {} => {
+                let at = self.focus.ok_or("choose a focus first")?;
+                if !self.settled() {
+                    return Err("waiting for regions; pump or settle first".into());
+                }
+                // The fixed close lens keeps both receivers and casters
+                // inside the loaded ring even at the edge of a cell.
+                let camera = Camera {
+                    target: at.as_vec2().to_array(),
+                    target_y: self.grid(at)?.1.height(at) as f32,
+                    span: 24.,
+                    tilt: Some(65.),
+                    size: [480, 320],
+                    ..Camera::default()
+                }
+                .resolve()?;
+                let renderer = self
+                    .renderer
+                    .as_mut()
+                    .ok_or("capture requires --regions --render")?;
+                let image =
+                    renderer.capture_scene(&self.window, camera, None, &Poses::default())?;
+                return Ok(Reply::Capture(Box::new(image)));
+            }
+        }
+        let sites = inspect.then(|| {
+            self.window
+                .residents
+                .values()
+                .flat_map(|r| &r.chunk.sites)
+                .map(|(id, site)| (id.clone(), site.plan.clone()))
+                .collect()
+        });
+        Ok(Reply::Regions {
+            side: self.side,
+            revision: self.revision,
+            focus: self.focus,
+            pins: self.pins.clone(),
+            pending: self.worker.pending.map(|(key, _)| key),
+            missing: self.missing().collect(),
+            ready: self.focus.is_some() && self.settled(),
+            resident: self.window.residents.keys().copied().collect(),
+            published: self.published,
+            evicted: self.evicted,
+            discarded: self.discarded,
+            gpu_bytes: self.window.pages().map(Page::bytes).sum(),
+            sites,
+        })
+    }
+}

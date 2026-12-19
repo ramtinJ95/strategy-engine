@@ -125,6 +125,39 @@ impl Scene for Geometry {
     }
 }
 
+/// CPU staging runs on the region worker. Roof sections borrow site IDs;
+/// streamed previews are roofs-on and need no per-site draw exclusions.
+pub(crate) struct RegionMeshes {
+    terrain: Mesh<'static>,
+    sites: Mesh<'static>,
+}
+
+impl RegionMeshes {
+    pub(crate) fn prepare(
+        grid: &crate::terrain::Lattice,
+        sites: &BTreeMap<String, PlacedSite>,
+    ) -> Self {
+        let mut terrain = Mesh::default();
+        terrain.add_terrain(grid);
+        let mut members: Vec<_> = sites.iter().map(|(id, s)| (id.as_str(), s)).collect();
+        let Mesh {
+            vertices,
+            indices,
+            chunks,
+            ..
+        } = Mesh::sites(&mut members);
+        Self {
+            terrain,
+            sites: Mesh {
+                vertices,
+                indices,
+                chunks,
+                ..Default::default()
+            },
+        }
+    }
+}
+
 impl Renderer {
     pub(crate) fn upload(
         &self,
@@ -194,6 +227,39 @@ impl Renderer {
             #[cfg(test)]
             disable_culling: false,
         })
+    }
+
+    // The Highlands pass stays at y=0. Only the small baked road network
+    // and ground plane are always resident. No whole-world route query.
+    pub(crate) fn region_base(
+        &self,
+        roads: &[Vec<DVec2>],
+        paths: &[Vec<DVec2>],
+    ) -> Result<Vec<Page>, String> {
+        Ok(vec![
+            self.page(Mesh::ground(&World::default()))?,
+            self.page(Mesh::ribbons_at(roads.iter(), paths.iter(), |_| 0.))?,
+        ])
+    }
+
+    pub(crate) fn region_pages(
+        &self,
+        meshes: RegionMeshes,
+    ) -> Result<(Vec<Page>, StaticUpload), String> {
+        let mut pages = Vec::with_capacity(2);
+        let mut upload = StaticUpload::default();
+        if !meshes.terrain.indices.is_empty() {
+            let page = self.page(meshes.terrain)?;
+            upload.terrain_bytes = page.bytes();
+            pages.push(page);
+        }
+        if !meshes.sites.indices.is_empty() {
+            let page = self.page(meshes.sites)?;
+            upload.site_bytes = page.bytes();
+            upload.site_pages = 1;
+            pages.push(page);
+        }
+        Ok((pages, upload))
     }
 
     fn page(&self, mesh: Mesh<'_>) -> Result<Page, String> {

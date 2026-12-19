@@ -8,8 +8,10 @@ mod visibility;
 
 use crate::{Part, World};
 use base64::{Engine, engine::general_purpose::STANDARD};
+#[cfg(any(feature = "viewer", test))]
+pub(crate) use buffers::Geometry;
 pub use buffers::StaticUpload;
-pub(crate) use buffers::{Geometry, Scene};
+pub(crate) use buffers::{Page, RegionMeshes, Scene};
 pub use camera::Camera;
 pub(crate) use mesh::Walker;
 use mesh::{BodyVertex, Mesh, Vertex};

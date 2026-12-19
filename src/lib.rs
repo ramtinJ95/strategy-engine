@@ -4,6 +4,7 @@ mod geometry;
 mod motion;
 mod network;
 mod preview;
+pub mod regions;
 mod render;
 mod routes;
 mod spatial;
