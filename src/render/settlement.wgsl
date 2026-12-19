@@ -153,17 +153,17 @@ fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
         }
     } else {
         let m = mapping(p - s.anchor, n, material);
-        let side = f32(textureDimensions(atlas, 0).x);
+        const side = 64.;
         let layer = i32(material) * 2;
         // Hold the middle of a magnified brush mark, with at least a
         // pixel of transition. Return to trilinear before minification.
-        let span = 1.5 * footprint * 16.;
+        let span = footprint * 16.;
         let width = clamp(span, 0.3, 1.);
-        let margin = vec2f(0.5 * (1. - width));
+        let margin = vec2f(0.5 * width);
         let f = fract(m.texels);
         let edge = (f - clamp(f, margin, 1. - margin)) / width;
         let st = (floor(m.texels) + 0.5 + edge) / side;
-        let lod = log2(span);
+        let lod = log2(max(1., span));
         let tint = textureSampleLevel(atlas, brush, st, layer, lod);
         let relief = textureSampleLevel(atlas, brush, st, layer + 1, lod);
         rgb = min(vec3f(1.), rgb * tint.rgb * (255. / 128.));

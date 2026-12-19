@@ -1,6 +1,128 @@
 use super::*;
 use crate::{Landscape, Recipe};
 
+// Exercise the real material lookup, filtering, relief and lighting. Only the
+// texel data changes; the sampler, bindings and both passes are unmodified.
+fn paint_layer(renderer: &Renderer, layer: u32, pixel: impl Fn(u32, u32, u32) -> [u8; 4]) {
+    let texture = renderer.paint.texture();
+    for level in 0..texture.mip_level_count() {
+        let side = texture.width() >> level;
+        let data: Vec<_> = (0..side * side)
+            .flat_map(|i| pixel(level, i % side, i / side))
+            .collect();
+        renderer.queue.write_texture(
+            gpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: level,
+                origin: gpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: layer,
+                },
+                aspect: gpu::TextureAspect::All,
+            },
+            &data,
+            gpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(side * 4),
+                rows_per_image: None,
+            },
+            gpu::Extent3d {
+                width: side,
+                height: side,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+}
+
+#[test]
+#[ignore = "pan over a roof through the production shader; requires a wgpu adapter"]
+fn brush_crosses_the_repeat_edge_continuously_at_every_scale() {
+    let mut renderer = Renderer::new().unwrap();
+    let mut world = crate::World::default();
+    let mut hut = crate::Site::new([-2.5, 0.], [6., 6.], Some(crate::Side::North));
+    hut.roof_rise = Some(2.2875);
+    world.place("hut".into(), hut).unwrap();
+    let geometry = renderer.upload(&world, None).unwrap();
+    let tile = 2 * u32::from(finish_code("tile").unwrap());
+    // At every mip the last column is dark, the first is bright and
+    // green identifies the mip.
+    paint_layer(&renderer, tile, |level, x, _| {
+        let r = if x == 0 {
+            180
+        } else if x + 1 == 64 >> level {
+            36
+        } else {
+            96
+        };
+        [r, (64 + level * 40) as u8, 128, 128]
+    });
+    paint_layer(&renderer, tile + 1, |_, _, _| [128, 128, 255, 255]);
+    let size = [257, 65];
+    let target = renderer.target(size);
+    let sample = |renderer: &mut Renderer, span, offset| {
+        let camera = Camera {
+            size,
+            span,
+            yaw: 0.,
+            tilt: Some(53.1301),
+            target: [-4. + offset, 1.5],
+            target_y: 4.1625,
+        }
+        .resolve()
+        .unwrap();
+        renderer.draw(&geometry, camera, &target, None, &Poses::default());
+        let rgba = renderer.readback(&target.output).unwrap();
+        let [r, g, b, _] = rgba.as_chunks::<4>().0[32 * 257 + 128];
+        [r, g, b]
+    };
+    let mut last_green = 0;
+    for footprint in [0.25f32, 0.4, 0.6, 0.8, 1., 2., 4., 8.] {
+        let span = footprint * 257. / 16.;
+        let step = footprint.max(1.) / 16.;
+        let row: Vec<_> = (-4..=4)
+            .map(|i| sample(&mut renderer, span, step * i as f32 / 8.))
+            .collect();
+        let [mid, g, b] = row[4];
+        let contrast = i32::from(row[8][0]) - i32::from(row[0][0]);
+        assert!(contrast > 70, "{footprint}: {row:?}");
+        assert!(
+            row.windows(2).all(|p| p[0][0] <= p[1][0] + 1),
+            "{footprint}: {row:?}"
+        );
+        assert!(
+            (2 * i32::from(mid) - i32::from(row[0][0]) - i32::from(row[8][0])).abs() < 5,
+            "{footprint}: {row:?}"
+        );
+        if footprint >= 1. {
+            assert!(row.windows(2).all(|p| p[0][0] + 3 < p[1][0]), "{row:?}");
+            assert!(g > last_green + 8, "{row:?}");
+            last_green = g;
+        }
+        assert!(
+            row.iter()
+                .all(|c| c[1].abs_diff(g) <= 1 && c[2].abs_diff(b) <= 1),
+            "{row:?}"
+        );
+    }
+    let edges =
+        |renderer: &mut Renderer| [4., 16., 32., 64., 128.].map(|span| sample(renderer, span, 0.));
+    let reference = edges(&mut renderer);
+    for layer in [tile - 2, tile - 1, tile + 2, tile + 3] {
+        paint_layer(&renderer, layer, |_, _, _| [0, 0, 255, 255]);
+    }
+    assert_eq!(reference, edges(&mut renderer), "neighbour leaked");
+    paint_layer(&renderer, tile + 1, |_, _, _| [128, 128, 255, 128]);
+    assert!(
+        edges(&mut renderer)
+            .iter()
+            .zip(reference)
+            .all(|(a, b)| a[0] + 10 < b[0]),
+        "cavity not applied"
+    );
+}
+
 #[test]
 #[ignore = "read atlas coordinates from real wall and roof fragments; requires a wgpu adapter"]
 fn painted_metres_stay_put_during_orbit() {

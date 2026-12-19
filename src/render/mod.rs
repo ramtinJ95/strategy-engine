@@ -142,6 +142,8 @@ pub(crate) struct Renderer {
     pub(crate) queue: gpu::Queue,
     pub(crate) backend: String,
     atlas: AtlasStats,
+    #[cfg(test)]
+    paint: gpu::TextureView,
     sun: Pass,
     color: Pass,
     shadow: gpu::TextureView,
@@ -372,6 +374,8 @@ impl Renderer {
             queue,
             backend,
             atlas,
+            #[cfg(test)]
+            paint,
             template,
             instances,
             sun,
