@@ -27,8 +27,8 @@ const HEIGHT: f64 = 1.8;
 // Neither body can cross that margin between consecutive samples.
 const RESERVE: f64 = 2. * SPEED / TICK_HZ as f64;
 
-fn gap(width: f64) -> DVec3 {
-    DVec3::new(width + RESERVE, HEIGHT + RESERVE, width + RESERVE)
+fn gap(size: DVec3) -> DVec3 {
+    size + RESERVE
 }
 
 #[cfg_attr(test, derive(PartialEq))]
@@ -288,7 +288,7 @@ impl Leg {
             remaining -= length;
             start = end;
         }
-        let clearance = gap(self.forecast.size.x);
+        let clearance = gap(self.forecast.size);
         Some((lo - clearance, hi + clearance))
     }
 }
@@ -701,10 +701,10 @@ fn move_agents(
                 continue;
             }
             let elapsed = a.elapsed + u64::from(a.position.is_some());
-            let width = lane.leg.forecast.size.x;
+            let size = lane.leg.forecast.size;
             let (point, next, state) = lane.leg.sample(elapsed);
             let turn = ahead.is_some_and(|(lo, hi)| point.cmpgt(lo).all() && point.cmplt(hi).all());
-            if turn || grid.occupied(i, point, width) {
+            if turn || grid.occupied(i, point, size) {
                 if a.position.is_some() {
                     a.state = State::Waiting;
                 } else {
@@ -743,7 +743,7 @@ fn move_agents(
                 }
             }
             a.wait_ticks = tick - a.release - a.elapsed;
-            grid.set(i, a.position, width);
+            grid.set(i, a.position, size);
             ahead = lane.leg.turn_space(a);
         }
         offset += group.agents.len();

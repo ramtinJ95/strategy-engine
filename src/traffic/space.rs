@@ -40,7 +40,7 @@ impl Corridor {
             .chain(&lane.reverse)
             .chain(lane.detour.iter().map(|d| &d.original))
         {
-            let half = gap(leg.forecast.size.x) * 0.5 + DVec3::splat(1e-7);
+            let half = gap(leg.forecast.size) * 0.5 + DVec3::splat(1e-7);
             bounds.0 = bounds.0.min(leg.bounds.0 - half);
             bounds.1 = bounds.1.max(leg.bounds.1 + half);
             // Bound pairwise setup even on long, highly tessellated paths.
@@ -195,7 +195,7 @@ thread_local! { pub(super) static CANDIDATES: std::cell::Cell<usize> = const { s
 
 #[derive(Clone, Debug)]
 struct Entry {
-    body: Option<(DVec3, f64)>,
+    body: Option<(DVec3, DVec3)>,
     next: usize,
 }
 
@@ -231,7 +231,7 @@ impl Grid {
             for a in g.agents.iter() {
                 self.entries[i].body = None;
                 if let Some(p) = a.position {
-                    self.set(i, Some(p), g.lane.leg.forecast.size.x);
+                    self.set(i, Some(p), g.lane.leg.forecast.size);
                 }
                 i += 1;
             }
@@ -239,7 +239,7 @@ impl Grid {
         debug_assert_eq!(i, self.entries.len());
     }
 
-    pub fn set(&mut self, i: usize, p: Option<DVec3>, width: f64) {
+    pub fn set(&mut self, i: usize, p: Option<DVec3>, size: DVec3) {
         if let Some(pos) = p
             && self.entries[i].body.is_none()
         {
@@ -247,10 +247,10 @@ impl Grid {
             self.entries[i].next = self.heads[bucket];
             self.heads[bucket] = i;
         }
-        self.entries[i].body = p.map(|p| (p, width));
+        self.entries[i].body = p.map(|p| (p, size));
     }
 
-    pub fn occupied(&self, i: usize, p: DVec3, width: f64) -> bool {
+    pub fn occupied(&self, i: usize, p: DVec3, size: DVec3) -> bool {
         // Bucket by start-of-tick position. A committed body moves at
         // most 1/30 m. Even including that step and the safety reserve,
         // possible blockers are within 1 m on each axis (0.8 + 3/30).
@@ -266,8 +266,11 @@ impl Grid {
                     CANDIDATES.set(CANDIDATES.get() + 1);
                     let entry = &self.entries[j];
                     if j != i
-                        && let Some((other, w)) = entry.body
-                        && (other - p).abs().cmplt(gap((width + w) * 0.5)).all()
+                        && let Some((other, other_size)) = entry.body
+                        && (other - p)
+                            .abs()
+                            .cmplt(gap((size + other_size) * 0.5))
+                            .all()
                     {
                         return true;
                     }
@@ -280,18 +283,37 @@ impl Grid {
 }
 
 #[test]
+fn lowest_span_separates_even_the_tallest_body_but_stair_feet_still_interact() {
+    // Level names do not suppress physical conflicts. Both the shared
+    // reservation grid and the district broad phase use the actual boxes.
+    let mut grid = Grid::new(2);
+    let (tall, y) = crate::geometry::body(0.8, crate::geometry::MAX_BODY_HEIGHT).unwrap();
+    let (walker, centre) = crate::geometry::body(super::WIDTH, super::HEIGHT).unwrap();
+    grid.set(0, Some(DVec3::Y * y), tall);
+    for (size, lift) in [(walker, centre), (tall, y)] {
+        let above = DVec3::Y * (crate::Span::MIN_HEIGHT + lift);
+        assert!(!grid.occupied(1, above, size));
+        assert!(grid.occupied(1, DVec3::Y * (lift + 0.18), size));
+    }
+    // This would miss a tall blocker if occupancy assumed two 1.8 m bodies.
+    assert!(grid.occupied(1, DVec3::Y * (y + 2.2), walker));
+    assert!(gap(tall).y + 2e-7 < crate::Span::MIN_HEIGHT);
+}
+
+#[test]
 fn grid_matches_full_scan_through_cell_edges_and_removals() {
     let mut grid = Grid::new(173);
     for i in 0..173 {
         let x = (i % 19) as f64 - 9.01;
         let z = (i / 19) as f64 - 4.99;
         let width = if i % 2 == 0 { 0.6 } else { 0.8 };
+        let size = DVec3::new(width, super::HEIGHT, width);
         let p = DVec3::new(x, (i % 4) as f64, z);
-        grid.set(i, Some(p), width);
+        grid.set(i, Some(p), size);
         grid.set(
             i,
             (i % 7 != 0).then_some(p + DVec3::new(0.02, 0., -0.02)),
-            width,
+            size,
         );
     }
     for i in 0..4000 {
@@ -301,12 +323,13 @@ fn grid_matches_full_scan_through_cell_edges_and_removals() {
             (i % 59) as f64 * 0.197 - 5.7,
         );
         let width = if i % 3 == 0 { 0.8 } else { 0.6 };
+        let size = DVec3::new(width, super::HEIGHT, width);
         let expected = grid.entries.iter().enumerate().any(|(j, entry)| {
             i != j
                 && entry
                     .body
-                    .is_some_and(|(q, w)| (q - p).abs().cmplt(gap((w + width) * 0.5)).all())
+                    .is_some_and(|(q, other)| (q - p).abs().cmplt(gap((other + size) * 0.5)).all())
         });
-        assert_eq!(grid.occupied(i, p, width), expected, "{p:?}");
+        assert_eq!(grid.occupied(i, p, size), expected, "{p:?}");
     }
 }

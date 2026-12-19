@@ -31,6 +31,8 @@ pub struct Crossing {
 }
 
 impl Span {
+    pub(crate) const MIN_HEIGHT: f64 = 3.5;
+
     pub(crate) fn bounds(self) -> Bounds {
         let c = DVec2::from(self.center);
         let half = DVec2::from(self.size) * 0.5;
@@ -125,7 +127,7 @@ impl Span {
         if !(16.0..=256.).contains(&self.size[0])
             || !(6.0..=64.).contains(&self.size[1])
             || !(2.5..=self.size[0] - 8.).contains(&self.opening_width)
-            || !(3.5..=8.).contains(&self.height)
+            || !(Self::MIN_HEIGHT..=8.).contains(&self.height)
             || !(self.clear_height
                 > crate::geometry::BODY_CLEARANCE + crate::geometry::MAX_BODY_HEIGHT
                 && self.clear_height <= self.height - 0.25)
