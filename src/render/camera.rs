@@ -2,6 +2,20 @@ use glam::{Mat4, Vec2, Vec3, camera::rh};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+impl crate::World {
+    // Include a moving body (3 m plus clearance) at the highest walkable point.
+    // Authored trees in particular have no fixed maximum height in metres.
+    pub(super) fn ceiling(&self) -> f32 {
+        let surface = self.relief.as_ref().map_or_else(
+            || self.terrace.map_or(0., |t| t.rise() as f32),
+            |f| f.plan.peak,
+        );
+        self.sites.values().fold(surface + 4., |top, site| {
+            top.max(site.model.bounds[1].y as f32)
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Camera {
@@ -60,10 +74,10 @@ impl Camera {
 
     // The camera is resolved before projection or picking. Pixel coordinates
     // start at the top left of the scene texture, excluding any editor panels.
-    pub(super) fn ray(self, pixel: Vec2) -> (Vec3, Vec3) {
+    pub(super) fn ray(self, pixel: Vec2, top: f32) -> (Vec3, Vec3) {
         let ndc = pixel / Vec2::new(self.size[0] as f32, self.size[1] as f32) * Vec2::new(2., -2.)
             + Vec2::new(-1., 1.);
-        let inverse = self.matrices()[0].inverse();
+        let inverse = self.view(top).inverse();
         let near = inverse.transform_point3(ndc.extend(0.));
         let step = inverse.transform_vector3(Vec3::Z);
         (near, step)
@@ -74,7 +88,7 @@ impl Camera {
         world: &crate::World,
         pixel: Vec2,
     ) -> (Vec3, f32, Option<crate::Part>) {
-        let (origin, step) = self.ray(pixel);
+        let (origin, step) = self.ray(pixel, world.ceiling());
         if let Some((depth, part)) = world.land_hit(crate::geometry::Cast {
             start: origin.as_dvec3(),
             delta: step.as_dvec3(),
@@ -85,19 +99,19 @@ impl Camera {
         }
         let depth = -origin.y / step.y;
         let p = origin + step * depth;
-        (Vec3::new(p.x, 0., p.z), depth, None)
+        (Vec3::new(p.x, 0., p.z), depth.clamp(0., 1.), None)
     }
 
     #[cfg(feature = "viewer")]
     pub(crate) fn plane(self, pixel: Vec2, y: f32) -> Vec2 {
-        let (origin, step) = self.ray(pixel);
+        let (origin, step) = self.ray(pixel, y);
         let p = origin - step * ((origin.y - y) / step.y);
         Vec2::new(p.x, p.z)
     }
 
     #[cfg(feature = "viewer")]
     pub(crate) fn project(self, point: Vec3) -> Vec2 {
-        let p = self.matrices()[0].transform_point3(point);
+        let p = self.view(point.y).transform_point3(point);
         Vec2::new(
             (1. + p.x) * 0.5 * self.size[0] as f32,
             (1. - p.y) * 0.5 * self.size[1] as f32,
@@ -109,7 +123,7 @@ impl Camera {
     /// travels less than 1 m horizontally per metre of height; include
     /// the vertical displacement as well as a body/pack radius.
     pub(crate) fn traffic_view(self) -> impl Fn(glam::DVec3) -> bool {
-        let view = self.matrices()[0];
+        let view = self.view(0.);
         let scale = Vec2::new(2. / self.span, 1. / self.half_height());
         move |p| {
             let clip = view.transform_point3(p.as_vec3());
@@ -130,21 +144,45 @@ impl Camera {
         (self.span * 0.5).hypot(2. * self.half_height()) + 8.
     }
 
-    pub(super) fn matrices(self) -> [Mat4; 2] {
+    fn direction(self) -> Vec3 {
         let (sin, cos) = self.yaw.to_radians().sin_cos();
         let (up, horizontal) = self.tilt.unwrap().to_radians().sin_cos();
-        let extent = self.extent();
-        let view = |dir: Vec3, w: f32, h: f32| {
-            let eye = self.center() + dir * (extent * 2.);
-            // WebGPU uses Y-up and a [0,1] clip depth on every backend.
-            rh::proj::directx::orthographic(-w, w, -h, h, 0.1, extent * 4.)
-                * rh::view::look_at_mat4(eye, self.center(), Vec3::Y)
-        };
-        let direction = Vec3::new(sin * horizontal, up, cos * horizontal);
-        [
-            view(direction, self.span * 0.5, self.half_height()),
-            view(SUN.normalize(), extent, extent),
-        ]
+        Vec3::new(sin * horizontal, up, cos * horizontal)
+    }
+
+    fn projection(self, dir: Vec3, w: f32, h: f32, top: f32) -> Mat4 {
+        // The top/bottom rays start at most h*cos(tilt) above/below
+        // target_y. Follow each ray far enough to span the full height slab.
+        let rise = self.target_y.max(top - self.target_y);
+        let depth = ((rise + h * dir.x.hypot(dir.z)) / dir.y + 1.).max(self.extent() * 2.);
+        // Translate in view space so changing depth cannot rotate the camera.
+        rh::proj::directx::orthographic(-w, w, -h, h, 0.1, 2. * depth)
+            * Mat4::from_translation(-Vec3::Z * depth)
+            * rh::view::look_at_mat4(Vec3::ZERO, -dir, Vec3::Y)
+            * Mat4::from_translation(-self.center())
+    }
+
+    fn view(self, top: f32) -> Mat4 {
+        self.projection(self.direction(), self.span * 0.5, self.half_height(), top)
+    }
+
+    pub(super) fn matrices(self, top: f32) -> [Mat4; 2] {
+        // At fixed world Y the visible rectangle has half-height h/sin(tilt).
+        // Its centre moves along the view ray as Y increases. Project both
+        // end rectangles into the sun's basis. A caster shares the receiver's
+        // light-space XY, and projection() covers their full depth interval.
+        let dir = self.direction();
+        let right = Vec3::Y.cross(dir).normalize();
+        let sun = SUN.normalize();
+        let light = rh::view::look_at_mat4(Vec3::ZERO, -sun, Vec3::Y);
+        let offset = light.transform_vector3(dir / dir.y);
+        let radius = light.transform_vector3(right * (self.span * 0.5)).abs()
+            + light
+                .transform_vector3(right.cross(Vec3::Y) * (self.half_height() / dir.y))
+                .abs();
+        let bounds = radius + offset.abs() * self.target_y.max(top - self.target_y);
+        let side = self.extent().max(bounds.x.max(bounds.y) * 1.002 + 0.1);
+        [self.view(top), self.projection(sun, side, side, top)]
     }
 }
 
@@ -153,6 +191,51 @@ pub(super) const SUN: Vec3 = Vec3::new(-0.65, 1., 0.42);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_passes_cover_the_visible_height_slab() {
+        let top = 29.;
+        for (span, tilt, size) in [
+            (4., 30., [256, 160]),
+            (12., 80., [160, 256]),
+            (512., 30., [64, 2048]),
+        ] {
+            for yaw in (0..360).step_by(15) {
+                for target_y in [0., 16.] {
+                    let camera = Camera {
+                        target_y,
+                        span,
+                        tilt: Some(tilt),
+                        size,
+                        yaw: yaw as f32,
+                        ..Camera::default()
+                    }
+                    .resolve()
+                    .unwrap();
+                    let [view, light] = camera.matrices(top);
+                    for x in [-1., 1.] {
+                        for y in [-1., 1.] {
+                            let p = view.inverse().transform_point3(Vec3::new(x, y, 0.5));
+                            let eye = camera.direction();
+                            for h in [0., top] {
+                                let receiver = p + eye * ((h - p.y) / eye.y);
+                                assert!((0.0..1.).contains(&view.transform_point3(receiver).z));
+                                for q in [receiver, receiver + SUN * (top - h)] {
+                                    let s = light.transform_point3(q);
+                                    assert!(
+                                        s.truncate().abs().max_element() < 1.
+                                            && (0.0..1.).contains(&s.z),
+                                        "{camera:?}: {s}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn orbit_keeps_target_centered_and_north_up_at_zero() {
         for yaw in [0., 90., 180., 270., 360.] {
@@ -163,7 +246,7 @@ mod tests {
             }
             .resolve()
             .unwrap();
-            let [view, _] = camera.matrices();
+            let [view, _] = camera.matrices(16.);
             let center = view.transform_point3(camera.center());
             assert!(center.truncate().length() < 1e-5 && (0.0..1.0).contains(&center.z));
             if yaw == 0. || yaw == 360. {

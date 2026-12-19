@@ -137,6 +137,7 @@ pub(crate) struct Renderer {
 }
 
 pub(crate) struct Geometry {
+    ceiling: f32,
     vertices: gpu::Buffer,
     indices: gpu::Buffer,
     count: u32,
@@ -380,6 +381,7 @@ impl Renderer {
                 usage: gpu::BufferUsages::INDEX,
             });
         Ok(Geometry {
+            ceiling: scene.world.ceiling(),
             vertices,
             indices,
             count: mesh.indices.len() as u32,
@@ -466,7 +468,7 @@ impl Renderer {
             self.queue.write_buffer(&self.instances, 0, bytes);
         }
         let hidden = cutaway.map(|id| &geometry.roofs[id]);
-        let [view, light] = camera.matrices();
+        let [view, light] = camera.matrices(geometry.ceiling);
         let data = SceneUniform {
             view: view.to_cols_array(),
             light: light.to_cols_array(),

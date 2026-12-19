@@ -149,7 +149,8 @@ fn pigment(s: Surface, n: vec3f) -> vec3f {
     let normal = normalize(cross(dpdy(s.world), dpdx(s.world)));
     let light = scene.light * vec4f(s.world, 1.);
     let uv = light.xy * vec2f(0.5, -0.5) + 0.5;
-    let visibility = textureSampleCompare(shadow_map, shadow_sampler, uv, light.z);
+    let inside = all(uv >= vec2f(0.)) && all(uv <= vec2f(1.)) && light.z >= 0. && light.z <= 1.;
+    let visibility = select(1., textureSampleCompare(shadow_map, shadow_sampler, uv, light.z), inside);
     let direct = max(0., dot(normal, scene.sun.xyz)) * visibility;
     let sky = vec3f(0.44, 0.49, 0.60) * (0.84 + 0.16 * normal.y);
     return vec4f(pigment(s,normal) * (sky + direct * vec3f(0.93, 0.79, 0.54)), 1.);

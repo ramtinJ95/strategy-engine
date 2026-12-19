@@ -268,7 +268,8 @@ impl<'a> Mesh<'a> {
         cutaway: Option<&str>,
         mut nearest: f32,
     ) -> Option<(String, Part)> {
-        let (origin, step) = camera.ray(pixel);
+        let (origin, step) = camera.ray(pixel, world.ceiling());
+        nearest = nearest.min(1.);
         // Model bounds include overhangs and open leaves. Allow for f32
         // rounding of the rendered corners and the triangle depth test,
         // especially far from the origin or with a very wide view.
@@ -534,7 +535,11 @@ mod tests {
         // Keep the triangle and cutaway tests identical, but force every
         // assembly through them on the reference path.
         for site in reference.sites.values_mut() {
-            Arc::get_mut(&mut site.model).unwrap().bounds = [DVec3::NEG_INFINITY, DVec3::INFINITY];
+            // Disable spatial pruning without changing the camera height range.
+            let bounds = &mut Arc::get_mut(&mut site.model).unwrap().bounds;
+            bounds[0] = DVec3::NEG_INFINITY;
+            bounds[1].x = f64::INFINITY;
+            bounds[1].z = f64::INFINITY;
         }
         let mut hits = 0;
         for (yaw, tilt, span) in [
