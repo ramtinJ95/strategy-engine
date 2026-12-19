@@ -53,6 +53,13 @@ pub(crate) struct Model {
     pub pieces: Vec<(Shape, Paint)>,
     pub sections: Vec<Section>,
     pub bounds: [DVec3; 2],
+    pub tree: Option<TreeBounds>,
+}
+
+#[derive(Debug)]
+pub(crate) struct TreeBounds {
+    pub trunk: [DVec3; 2],
+    pub crown: [DVec3; 2],
 }
 
 impl Model {
@@ -101,11 +108,26 @@ impl Model {
                 }
             }
         }
-        // Include roof overhangs, open leaves and attachments outside
-        // the parcel. Use the same double precision as the sweep.
+        // The upright is the first piece. Limbs are picked as timber but
+        // count towards the overhead volume, just like foliage.
+        model.bounds = if site.high_crown {
+            let trunk = Self::extent(&model.pieces[..1]);
+            let crown = Self::extent(&model.pieces[1..]);
+            debug_assert!(crown[0].y - f64::from(elevation) > BODY_CLEARANCE + 3.);
+            model.tree = Some(TreeBounds { trunk, crown });
+            [trunk[0].min(crown[0]), trunk[1].max(crown[1])]
+        } else {
+            Self::extent(&model.pieces)
+        };
+        model
+    }
+
+    // Include roof overhangs, open leaves and attachments outside
+    // the parcel. Use the same double precision as the sweep.
+    fn extent(pieces: &[(Shape, Paint)]) -> [DVec3; 2] {
         let mut lo = DVec3::splat(f64::INFINITY);
         let mut hi = -lo;
-        for &(piece, _) in &model.pieces {
+        for &(piece, _) in pieces {
             match piece {
                 Shape::Block { center, axes } => {
                     let extent: DVec3 = axes.iter().map(|axis| axis.as_dvec3().abs()).sum();
@@ -120,8 +142,7 @@ impl Model {
                 }
             }
         }
-        model.bounds = [lo, hi];
-        model
+        [lo, hi]
     }
 
     fn section(&mut self, part: Part, emit: impl FnOnce(&mut Self)) {

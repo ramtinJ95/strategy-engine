@@ -1,5 +1,4 @@
-//! Outdoor props share the site's triangle and block assembly. The crown,
-//! not just the trunk, stays inside the reserved parcel.
+//! Outdoor props share the site's triangle and block assembly.
 use super::{Model, Paint, Part, Site, TIMBER, Vec3, ground};
 use crate::{Prop, generate::Stream};
 
@@ -27,18 +26,31 @@ impl Model {
 
         let fir = prop == Prop::Fir;
         let h = if fir { h * 1.33 } else { h };
+        // Lift the whole head, not just the leaves. An oak's lowest limb
+        // starts one beam radius below its centreline at most.
+        let branch = 0.33 * h;
+        let radius = width * 0.035;
+        let skirt = 0.16;
+        let lift = if site.high_crown {
+            let lowest = if fir { skirt * h } else { branch - radius };
+            (3.4 - lowest).max(0.)
+        } else {
+            0.
+        };
+        let base = c + Vec3::Y * lift;
+        let trunk = 0.64 * h + lift;
         self.section(Part::Trunk, |m| {
             m.block(
-                c + Vec3::Y * (0.32 * h),
-                Vec3::new(0.13 * width, 0.64 * h, 0.13 * width),
+                c + Vec3::Y * (0.5 * trunk),
+                Vec3::new(0.13 * width, trunk, 0.13 * width),
                 TIMBER,
             );
             if !fir {
                 for axis in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
                     let limb = (axis * width + Vec3::Y * h) * 0.12;
-                    let side = axis.cross(Vec3::Y) * width * 0.035;
+                    let side = axis.cross(Vec3::Y) * radius;
                     m.oriented_block(
-                        c + Vec3::Y * (0.33 * h) + limb,
+                        base + Vec3::Y * branch + limb,
                         limb,
                         side,
                         limb.cross(side).normalize() * side.length(),
@@ -56,7 +68,7 @@ impl Model {
                     [114, 147, 84, 8],
                 ];
                 for (i, paint) in greens.into_iter().enumerate() {
-                    let base = c + Vec3::Y * h * (0.16 + i as f32 * 0.17);
+                    let base = base + Vec3::Y * h * (skirt + i as f32 * 0.17);
                     let radius = width * (0.5 - i as f32 * 0.085);
                     let ring = rim(&mut roll, base, radius, radius);
                     for (a, b) in edges(ring) {
@@ -72,12 +84,12 @@ impl Model {
                 ][roll.pick(3) as usize];
                 for axis in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
                     let level = 0.42 + roll.pick(5) as f32 * 0.035;
-                    let base = c + axis * width * 0.21 + Vec3::Y * h * level;
+                    let base = base + axis * width * 0.21 + Vec3::Y * h * level;
                     m.cluster(&mut roll, base, width * 0.29, width * 0.29, h * 0.33, shade);
                 }
                 m.cluster(
                     &mut roll,
-                    c + Vec3::Y * h * 0.59,
+                    base + Vec3::Y * h * 0.59,
                     width * 0.38,
                     width * 0.38,
                     h * 0.41,

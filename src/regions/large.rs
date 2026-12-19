@@ -2,7 +2,7 @@
 //! reduction needs no lattice. The second pass holds one row of terrain and
 //! the neighbouring plots needed to resolve cross-border clearance.
 use super::{Key, SIDE, start};
-use crate::{Recipe, Relief, Site, World, generate::Stream, geometry::Model, terrain::Lattice};
+use crate::{PlacedSite, Recipe, Relief, Site, World, generate::Stream, terrain::Lattice};
 use glam::DVec2;
 use rayon::prelude::*;
 use rusqlite::{Transaction, params};
@@ -39,7 +39,9 @@ pub(super) fn write(
     let mut ceiling = pass.ceiling().max(terrain.peak + 4.);
     let width = side as usize / STEP;
     let mut overview = vec![0u8; width * width];
-    let mut recent = BTreeMap::<Key, Vec<Site>>::new();
+    // The pass owns all buildings. Among neighbouring props only the
+    // ground setbacks matter; don't retain two rows of assemblies.
+    let mut recent = BTreeMap::<Key, Vec<crate::spatial::Bounds>>::new();
     let mut insert_grid = tx.prepare("INSERT INTO terrain VALUES(?,?,?)")?;
     let mut insert_site = tx.prepare("INSERT INTO sites VALUES(?,?,?,?)")?;
     for z in 0..count {
@@ -70,25 +72,29 @@ pub(super) fn write(
             for (id, mut site, mut roll) in candidates(recipe, [x, z]) {
                 let prop = site.prop.unwrap();
                 let mut offset = || f64::from(roll.pick(SIDE as u32 * 4)) / 4.;
-                let found = (0..256).any(|_| {
+                let found = (0..256).find_map(|_| {
                     site.center = origin + DVec2::new(offset(), offset());
-                    site.on_slope(prop, |p| grid.height(p))
-                        && pass.check_plot(&id, &site).is_ok()
+                    if !site.on_slope(prop, |p| grid.height(p)) {
+                        return None;
+                    }
+                    let site =
+                        PlacedSite::assemble(&id, site.clone(), grid.height(site.center) as f32);
+                    let setback = site.setback();
+                    (pass.check_plot(&id, &site).is_ok()
                         && !paths.iter().any(|path| site.blocks(path))
-                        && !here.iter().any(|other| site.crowds(other))
+                        && !here.iter().any(|&other| setback.crowds(other))
                         && ![[x - 1, z], [x - 1, z - 1], [x, z - 1], [x + 1, z - 1]]
                             .iter()
                             .filter_map(|k| recent.get(k))
                             .flatten()
-                            .any(|other| site.crowds(other))
+                            .any(|&other| setback.crowds(other)))
+                    .then_some(site)
                 });
-                if !found {
-                    return Err(format!("no clear plot for {id} in region [{x},{z}]").into());
-                }
-                let model = Model::build(&id, &site, grid.height(site.center) as f32);
-                ceiling = ceiling.max(model.bounds[1].y as f32);
+                let site =
+                    found.ok_or_else(|| format!("no clear plot for {id} in region [{x},{z}]"))?;
+                ceiling = ceiling.max(site.model.bounds[1].y as f32);
                 insert_site.execute(params![id, x, z, serde_json::to_string(&site)?])?;
-                here.push(site);
+                here.push(site.setback());
             }
             recent.insert([x, z], here);
         }
@@ -128,7 +134,7 @@ fn candidates(recipe: Recipe, [x, z]: Key) -> impl Iterator<Item = (String, Site
                 if roll.pick((EDGE * EDGE) as u32) != local {
                     return None;
                 }
-                let site = roll.scenery(kind == "rock");
+                let site = roll.scenery(kind == "rock", recipe.forest);
                 Some((format!("{kind}{}_{}", sector + 1, i + 1), site, roll))
             })
         })

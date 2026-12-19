@@ -1,6 +1,6 @@
 //! Settlement recipes. Output is an ordinary plan, not a second
 //! world representation. Regeneration is always an explicit whole-map edit.
-use crate::{Command, Landmark, Prop, Session, Side, Site, Terrace, World};
+use crate::{Command, Landmark, PlacedSite, Prop, Session, Side, Site, Terrace, World};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -40,9 +40,20 @@ pub struct Recipe {
     /// 0..28, or 0..240 in towns and highlands (per 384 m square for large bakes).
     #[schemars(range(max = 240))]
     pub trees: u8,
+    /// High crowns in the Highlands or a stand along the north edge of town.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub forest: bool,
+    /// Reserve the first N town tree slots for the verges of the market streets.
+    #[schemars(range(max = 64))]
+    #[serde(skip_serializing_if = "no_roadside")]
+    pub roadside: u8,
     /// 0..10, or 0..64 in towns and highlands (per 384 m square for large bakes).
     #[schemars(range(max = 64))]
     pub rocks: u8,
+}
+
+fn no_roadside(count: &u8) -> bool {
+    *count == 0
 }
 
 impl Default for Recipe {
@@ -53,6 +64,8 @@ impl Default for Recipe {
             side: crate::Relief::default_side(),
             homes: 2,
             trees: 16,
+            forest: false,
+            roadside: 0,
             rocks: 6,
         }
     }
@@ -79,9 +92,16 @@ impl Stream {
         ((u64::from(self.next()) * u64::from(count)) >> 32) as u32
     }
 
-    pub(crate) fn scenery(&mut self, rock: bool) -> Site {
+    pub(crate) fn scenery(&mut self, rock: bool, high_crown: bool) -> Site {
         let (prop, width) = if rock {
             (Prop::Boulder, 1.75 + self.offset(3))
+        } else if high_crown {
+            let prop = if self.pick(3) == 0 {
+                Prop::Fir
+            } else {
+                Prop::Oak
+            };
+            (prop, 3.75 + self.offset(2))
         } else if self.pick(3) == 0 {
             (Prop::Fir, 2.25 + self.offset(2))
         } else {
@@ -89,6 +109,7 @@ impl Stream {
         };
         let mut site = Site::new([0.; 2], [width; 2], None);
         site.prop = Some(prop);
+        site.high_crown = !rock && high_crown;
         site.asset_seed = Some(self.next());
         site
     }
@@ -144,6 +165,14 @@ impl Recipe {
     }
 
     pub(crate) fn validate(self) -> Result<(), String> {
+        if self.forest && !matches!(self.landscape, Landscape::Town | Landscape::Highlands) {
+            return Err("forest requires town or highlands".into());
+        }
+        if self.roadside > self.trees.min(64)
+            || (self.roadside > 0 && self.landscape != Landscape::Town)
+        {
+            return Err("roadside uses up to 64 of the town's tree slots".into());
+        }
         if self.landscape != Landscape::Highlands && self.side != crate::Relief::default_side() {
             return Err("only highlands support changing terrain side".into());
         }
@@ -376,28 +405,53 @@ impl Recipe {
         for (prefix, count, first) in [("tree", self.trees, 100), ("rock", self.rocks, rock_seed)] {
             for i in 0..count {
                 let mut roll = Stream::new(self.seed, first + u32::from(i));
-                let mut site = roll.scenery(prefix == "rock");
+                let roadside = prefix == "tree" && i < self.roadside;
+                let mut site = roll.scenery(prefix == "rock", self.forest || roadside);
                 let prop = site.prop.unwrap();
                 let id = format!("{prefix}{}", i + 1);
+                let market = roadside.then(|| world.roads[&format!("market-{}", i % 4 + 1)][0].y);
                 // Bounded rejection, expanding into the outskirts on dense maps.
-                let found = (0..256).any(|attempt| {
+                let found = (0..256).find_map(|attempt| {
+                    #[cfg(test)]
+                    ATTEMPTS.set(ATTEMPTS.get() + 1);
                     let extra = (attempt / 16) * 4;
-                    site.center =
-                        [roll.offset(extent_x + extra), roll.offset(extent_z + extra)].into();
+                    site.center = if let Some(street) = market {
+                        let sign = if roll.pick(2) == 0 { -1. } else { 1. };
+                        [roll.offset(312), street + sign * 1.5]
+                    } else if self.landscape == Landscape::Town && site.high_crown {
+                        // Taper the edges of the stand; expand away from
+                        // the houses as the middle fills up.
+                        [
+                            roll.offset(120 + extra) + roll.offset(40),
+                            -73. - f64::from(extra) * 0.25
+                                + roll.offset(44 + extra)
+                                + roll.offset(20),
+                        ]
+                    } else {
+                        [roll.offset(extent_x + extra), roll.offset(extent_z + extra)]
+                    }
+                    .into();
                     if let Some(field) = &world.relief
                         && !site.on_slope(prop, |p| field.height(p))
                     {
-                        return false;
+                        return None;
                     }
-                    !lanes.iter().any(|lane| site.blocks(lane))
-                        && world.check_plot(&id, &site).is_ok()
+                    let placed = PlacedSite::assemble(
+                        &id,
+                        site.clone(),
+                        world.surface(site.center).0 as f32,
+                    );
+                    (!lanes.iter().any(|lane| placed.blocks(lane))
+                        && world.check_plot(&id, &placed).is_ok())
+                    .then_some(placed)
                 });
-                if !found {
-                    return Err(format!("no clear plot for {id}"));
-                }
-                world.place(id, site)?;
+                let placed = found.ok_or_else(|| format!("no clear plot for {id}"))?;
+                world.sites.insert(id, placed);
             }
         }
         Ok(())
     }
 }
+
+#[cfg(test)]
+thread_local! { static ATTEMPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }

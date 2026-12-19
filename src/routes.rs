@@ -1,5 +1,6 @@
-use super::{DVec2, Side, Site, World};
+use super::{DVec2, PlacedSite, Side, Site, World};
 use crate::spatial::{Bounds, Index};
+use glam::{DVec3, Vec3Swizzles};
 use std::{
     cell::{Cell, OnceCell},
     collections::BTreeMap,
@@ -10,6 +11,12 @@ pub(crate) const PATH_RADIUS: f64 = 0.5;
 const SETBACK: f64 = PATH_RADIUS + 0.25;
 
 impl Bounds {
+    pub(crate) fn crowds(self, other: Self) -> bool {
+        #[cfg(test)]
+        PAIRS.set(PAIRS.get() + 1);
+        self.min.cmplt(other.max).all() && other.min.cmplt(self.max).all()
+    }
+
     // Clip a segment to the open interior. Touching a padded edge is legal:
     // that's precisely where a detour follows the side of a building.
     fn cuts(&self, a: DVec2, b: DVec2) -> bool {
@@ -42,24 +49,54 @@ impl Bounds {
     }
 }
 
-impl Site {
+impl PlacedSite {
     fn padded(&self, margin: f64) -> Bounds {
-        let half = self.size * 0.5 + DVec2::splat(margin);
+        let Some(tree) = &self.model.tree else {
+            return self.parcel(margin);
+        };
+        let b = projection(tree.trunk);
         Bounds {
-            min: self.center - half,
-            max: self.center + half,
+            min: b.min - margin,
+            max: b.max + margin,
         }
     }
 
-    pub(super) fn crowds(&self, other: &Self) -> bool {
-        let a = self.padded(SETBACK);
-        let b = other.padded(SETBACK);
-        a.min.cmplt(b.max).all() && b.min.cmplt(a.max).all()
+    pub(crate) fn setback(&self) -> Bounds {
+        self.padded(SETBACK)
+    }
+
+    pub(super) fn clips_building(&self, other: &Self) -> bool {
+        // A building reserves the projection of its complete assembly,
+        // including eaves and attachments, even if terrain is later refit.
+        let (tree, building) = match (&self.model.tree, &other.model.tree) {
+            (Some(tree), _) if other.door.is_some() => (tree, other),
+            (_, Some(tree)) if self.door.is_some() => (tree, self),
+            _ => return false,
+        };
+        let occupied = projection(building.model.bounds);
+        occupied.overlaps(projection(tree.crown)) || occupied.overlaps(projection(tree.trunk))
     }
 
     pub(super) fn blocks(&self, road: &[DVec2]) -> bool {
         let bounds = self.padded(ROAD_RADIUS);
         road.windows(2).any(|p| bounds.cuts(p[0], p[1]))
+    }
+}
+
+fn projection([lo, hi]: [DVec3; 2]) -> Bounds {
+    Bounds {
+        min: lo.xz(),
+        max: hi.xz(),
+    }
+}
+
+impl Site {
+    fn parcel(&self, margin: f64) -> Bounds {
+        let half = self.size * 0.5 + DVec2::splat(margin);
+        Bounds {
+            min: self.center - half,
+            max: self.center + half,
+        }
     }
 
     // The first short segment leaves the door perpendicular to the wall.
@@ -68,7 +105,7 @@ impl Site {
     }
 
     fn approach(&self, margin: f64) -> Option<DVec2> {
-        let b = self.padded(margin);
+        let b = self.parcel(margin);
         Some(match self.door? {
             Side::North => DVec2::new(self.center.x, b.min.y),
             Side::East => DVec2::new(b.max.x, self.center.y),
@@ -91,7 +128,7 @@ impl crate::Relief {
     }
 
     pub(crate) fn conflicts(self, site: &Site) -> bool {
-        let plot = site.padded(2.);
+        let plot = site.parcel(2.);
         site.prop.is_none()
             && self
                 .bands(0.)
@@ -135,7 +172,7 @@ impl crate::Terrace {
 
     pub(crate) fn conflicts(self, site: &Site) -> bool {
         // Keep the entire footprint, doorstep and road end caps on a level.
-        let a = site.padded(2.);
+        let a = site.parcel(2.);
         self.blocked(0.)
             .iter()
             .any(|b| a.min.cmplt(b.max).all() && b.min.cmplt(a.max).all())
@@ -538,6 +575,9 @@ fn nearest(from: DVec2, roads: &[&[DVec2]]) -> Option<Link> {
 
 #[cfg(all(test, debug_assertions))]
 thread_local! { static CLIPS: Cell<usize> = const { Cell::new(0) }; }
+
+#[cfg(test)]
+thread_local! { pub(crate) static PAIRS: Cell<usize> = const { Cell::new(0) }; }
 
 #[cfg(all(test, debug_assertions))]
 #[test]

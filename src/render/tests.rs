@@ -9,6 +9,7 @@ fn scene(landscape: Landscape, side: u16) -> crate::World {
         homes: 4,
         trees: 240,
         rocks: 64,
+        ..Recipe::default()
     }
     .build()
     .unwrap()

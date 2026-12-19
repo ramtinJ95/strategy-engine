@@ -51,8 +51,8 @@ impl Sites {
 // wall kits, door swings or paint. Terrain changes also invalidate ribbons.
 #[derive(Clone, Copy, PartialEq)]
 struct Plot {
-    center: DVec2,
-    size: DVec2,
+    min: DVec2,
+    max: DVec2,
     door: Option<Side>,
     disconnected: bool,
 }
@@ -66,11 +66,14 @@ struct Ribbons {
 
 impl Ribbons {
     fn plots(world: &World) -> impl Iterator<Item = Plot> {
-        world.sites.values().map(|s| Plot {
-            center: s.center,
-            size: s.size,
-            door: s.door,
-            disconnected: s.disconnected,
+        world.sites.values().map(|s| {
+            let bounds = s.setback();
+            Plot {
+                min: bounds.min,
+                max: bounds.max,
+                door: s.door,
+                disconnected: s.disconnected,
+            }
         })
     }
 
