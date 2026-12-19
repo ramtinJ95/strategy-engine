@@ -77,6 +77,52 @@ impl Site {
     }
 }
 
+impl crate::Terrace {
+    fn blocked(self, clearance: f64) -> [Bounds; 2] {
+        let w = crate::terrain::HALF_WIDTH + clearance;
+        [
+            Bounds {
+                min: DVec2::new(-30000., self.edge_z - clearance),
+                max: DVec2::new(30000., self.edge_z + clearance),
+            },
+            Bounds {
+                min: DVec2::new(self.stair_x - w, self.edge_z - clearance),
+                max: DVec2::new(self.stair_x + w, self.toe() + clearance),
+            },
+        ]
+    }
+
+    pub(crate) fn crosses_stairs(self, a: DVec2, b: DVec2) -> bool {
+        self.blocked(0.)[1].cuts(a, b)
+    }
+
+    pub(crate) fn blocks_road(self, points: &[DVec2]) -> bool {
+        let bounds = self.blocked(ROAD_RADIUS);
+        points
+            .windows(2)
+            .any(|p| bounds.iter().any(|b| b.cuts(p[0], p[1])))
+    }
+
+    pub(crate) fn conflicts(self, site: &Site) -> bool {
+        // Keep the entire footprint, doorstep and road end caps on a level.
+        let a = site.padded(2.);
+        self.blocked(0.)
+            .iter()
+            .any(|b| a.min.cmplt(b.max).all() && b.min.cmplt(a.max).all())
+    }
+}
+
+// Use the landings as point targets, never project onto the middle of
+// the flight. Its through-link is added only in the traversal network.
+fn portals(world: &World) -> Vec<[DVec2; 2]> {
+    world
+        .terrace
+        .into_iter()
+        .flat_map(|t| t.landings())
+        .map(|p| [p, p])
+        .collect()
+}
+
 struct Link {
     distance: f64,
     next: DVec2,
@@ -88,11 +134,13 @@ pub(super) fn connect<'a>(
     world: &'a World,
     generated: &[Vec<DVec2>],
 ) -> BTreeMap<&'a str, Option<Vec<DVec2>>> {
+    let portals = portals(world);
     let roads: Vec<_> = world
         .roads
         .values()
         .chain(generated)
         .map(Vec::as_slice)
+        .chain(portals.iter().map(|p| p.as_slice()))
         .collect();
     let graph = Visibility::new(world, SETBACK, 0.);
     let route = graph.router(&roads);
@@ -162,7 +210,8 @@ pub(super) fn generate(world: &World) -> Vec<Vec<DVec2>> {
     if anchors.is_empty() {
         return generated;
     }
-    let seed = world.roads.is_empty().then(|| [anchors.remove(0); 2]);
+    let portals = portals(world);
+    let seed = (world.roads.is_empty() && portals.is_empty()).then(|| [anchors.remove(0); 2]);
     while !anchors.is_empty() {
         let best = {
             let roads: Vec<_> = world
@@ -171,6 +220,7 @@ pub(super) fn generate(world: &World) -> Vec<Vec<DVec2>> {
                 .chain(&generated)
                 .map(Vec::as_slice)
                 .chain(seed.as_ref().map(|p| p.as_slice()))
+                .chain(portals.iter().map(|p| p.as_slice()))
                 .collect();
             let route = graph.router(&roads);
             anchors
@@ -210,7 +260,9 @@ fn round_bends(world: &World, points: Vec<DVec2>) -> Vec<DVec2> {
         }
     }
     rounded.push(*points.last().unwrap());
-    if world.sites.values().any(|s| s.blocks(&rounded)) {
+    if world.sites.values().any(|s| s.blocks(&rounded))
+        || world.terrace.is_some_and(|t| t.blocks_road(&rounded))
+    {
         points
     } else {
         rounded
@@ -226,12 +278,17 @@ struct Visibility {
 
 impl Visibility {
     fn new(world: &World, clearance: f64, extra: f64) -> Self {
-        let bounds = world.sites.values().map(|s| s.padded(clearance)).collect();
-        let corners = world
+        let mut bounds: Vec<_> = world.sites.values().map(|s| s.padded(clearance)).collect();
+        let mut corners: Vec<_> = world
             .sites
             .values()
             .flat_map(|s| s.padded(clearance + extra).corners())
             .collect();
+        if let Some(t) = world.terrace {
+            bounds.extend(t.blocked(clearance));
+            let [_, _, right, left] = t.blocked(clearance + extra)[1].corners();
+            corners.extend([left, right]);
+        }
         Self { bounds, corners }
     }
 

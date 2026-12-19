@@ -67,7 +67,12 @@ impl Snapshot<'_> {
         let end = self.path(to)?;
         let mut nodes = vec![*start.last().unwrap(), *end.last().unwrap()];
         let mut segments = Vec::new();
-        for pair in self.roads().flat_map(|road| road.windows(2)) {
+        for pair in self
+            .roads()
+            .map(Vec::as_slice)
+            .chain(self.stair_link.as_ref().map(|p| p.as_slice()))
+            .flat_map(|road| road.windows(2))
+        {
             if pair[0] == pair[1] {
                 continue;
             }

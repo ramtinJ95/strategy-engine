@@ -22,7 +22,11 @@ impl Snapshot<'_> {
     pub fn svg(&self) -> String {
         let mut min = DVec2::splat(f64::INFINITY);
         let mut max = -min;
-        for &p in self.roads().flatten() {
+        for &p in self
+            .roads()
+            .flatten()
+            .chain(self.stair_link.iter().flatten())
+        {
             min = min.min(p);
             max = max.max(p);
         }
@@ -48,6 +52,26 @@ impl Snapshot<'_> {
             min.x,
             min.y
         );
+        if let Some(t) = self.world.terrace {
+            stroke(
+                &mut svg,
+                &[DVec2::new(min.x, t.edge_z), DVec2::new(max.x, t.edge_z)],
+                0.12,
+                "#625045",
+            );
+            stroke(&mut svg, &t.landings(), ROAD_RADIUS, "#b08a5f");
+            for step in t.slabs().skip(1) {
+                stroke(
+                    &mut svg,
+                    &[
+                        DVec2::new(step.min.x, step.max.z),
+                        DVec2::new(step.max.x, step.max.z),
+                    ],
+                    0.09,
+                    "#eee0c2",
+                );
+            }
+        }
         for road in self.roads() {
             stroke(&mut svg, road, ROAD_RADIUS, "#b08a5f");
         }

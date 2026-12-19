@@ -259,9 +259,9 @@ fn probes_are_read_only_and_invalid_queries_do_not_poison_the_stream() {
 mod drive {
     use super::*;
 
-    fn courtyard() -> Child {
+    fn drive(map: &str) -> Child {
         Command::new(ENGINE)
-            .args(["--drive", "scenes/courtyard.json"])
+            .args(["--drive", map])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -288,7 +288,11 @@ mod drive {
     #[test]
     #[ignore = "requires a wgpu adapter; no window or desktop input"]
     fn replay_the_complete_viewer_and_check_composited_pixels() {
-        let frames = run(courtyard(), include_str!("traces/courtyard.jsonl"), true);
+        let frames = run(
+            drive("scenes/courtyard.json"),
+            include_str!("traces/courtyard.jsonl"),
+            true,
+        );
         for f in &frames {
             assert_eq!(f["result"], "frame");
             assert!(f["editor_error"].is_null());
@@ -348,7 +352,11 @@ mod drive {
     #[test]
     #[ignore = "requires a wgpu adapter; no window or desktop input"]
     fn dragging_the_fountain_in_the_viewport_shortens_the_walk() {
-        let replies = run(courtyard(), include_str!("traces/settlement.jsonl"), true);
+        let replies = run(
+            drive("scenes/courtyard.json"),
+            include_str!("traces/settlement.jsonl"),
+            true,
+        );
         for reply in &replies {
             assert!(reply["cutaway"].is_null());
             assert!(reply["editor_error"].is_null());
@@ -378,9 +386,47 @@ mod drive {
 
     #[test]
     #[ignore = "requires a wgpu adapter; no window or desktop input"]
+    fn hillside_walker_is_visible_on_the_flight_before_focus_moves_uphill() {
+        let frames = run(
+            drive("scenes/hillside.json"),
+            include_str!("traces/hillside.jsonl"),
+            true,
+        );
+        assert!(
+            frames
+                .iter()
+                .all(|f| f["editor_error"].is_null() && f["cutaway"].is_null())
+        );
+        let climb = &frames[3];
+        assert_eq!(climb["motion"]["tick"], 620);
+        let p = &climb["motion"]["position"];
+        assert_eq!(p[0], 2.);
+        assert!((2.38..2.56).contains(&p[1].as_f64().unwrap()));
+        assert_eq!(p[2], 1.5);
+        let rgba = decode_png(climb, [1160, 740]);
+        let mut blue = 0;
+        let mut stone = 0;
+        for y in 326..382 {
+            for x in 738..766 {
+                let i = (y * 1160 + x) * 4;
+                let [r, g, b] = [rgba[i], rgba[i + 1], rgba[i + 2]];
+                blue += usize::from(b > r.saturating_add(50));
+                stone += usize::from(r > 160 && r > g && g > b);
+            }
+        }
+        assert!(blue > 10 && stone > 500, "walker {blue}, stairs {stone}");
+        let end = frames.last().unwrap();
+        assert_eq!(end["motion"]["status"], "arrived");
+        assert_eq!(end["motion"]["tick"], 1078);
+        assert_eq!(end["camera"]["target"], json!([11., -8.]));
+        assert_eq!(end["camera"]["target_y"], 2.88);
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter; no window or desktop input"]
     fn rejected_inputs_do_not_mutate_the_viewer_and_a_slider_changes_the_walk() {
         let replies = run(
-            courtyard(),
+            drive("scenes/courtyard.json"),
             r#"{"op":"observe"}
 {"op":"click","label":"missing"}
 {"op":"drag","from":[20,125],"to":[1160,128]}

@@ -5,6 +5,7 @@ mod network;
 mod preview;
 mod render;
 mod routes;
+mod terrain;
 #[cfg(feature = "viewer")]
 pub mod viewer;
 
@@ -15,6 +16,7 @@ pub use render::{Camera, Capture, DrawStats};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
+pub use terrain::Terrace;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -42,6 +44,10 @@ pub enum Command {
     Inspect {},
     /// Return a top-down SVG of the same geometry used by inspect.
     Preview {},
+    /// Terrain height and support at [x,z], excluding buildings.
+    Surface {
+        at: [f64; 2],
+    },
     /// Sweep an axis-aligned box between two centre positions [x,y,z] in metres.
     Sweep {
         from: [f64; 3],
@@ -108,6 +114,8 @@ pub enum Part {
     Door,
     Interior,
     Basin,
+    Terrace,
+    Stairs,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
@@ -154,6 +162,7 @@ impl Site {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
+    pub terrace: Option<Terrace>,
     #[serde(default)]
     pub auto_roads: bool,
     #[serde(default)]
@@ -181,6 +190,8 @@ impl std::ops::Deref for PlacedSite {
 
 #[derive(Clone, Default, Debug, Serialize)]
 pub struct World {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    terrace: Option<Terrace>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     auto_roads: bool,
     roads: BTreeMap<String, Vec<DVec2>>,
@@ -202,6 +213,8 @@ pub struct Snapshot<'a> {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub generated_roads: Vec<Vec<DVec2>>,
     pub paths: BTreeMap<&'a str, Option<Vec<DVec2>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stair_link: Option<[DVec2; 2]>,
 }
 
 impl Snapshot<'_> {
@@ -214,6 +227,10 @@ impl Snapshot<'_> {
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Reply<'a> {
     Applied,
+    Surface {
+        elevation: f64,
+        part: Option<Part>,
+    },
     Snapshot(Snapshot<'a>),
     Preview {
         svg: String,
@@ -231,6 +248,7 @@ pub enum Reply<'a> {
         site: Option<String>,
         part: Option<Part>,
         ground: [f32; 2],
+        elevation: f32,
     },
 }
 
@@ -265,6 +283,7 @@ impl World {
         let paths = routes::connect(self, &generated_roads);
         Snapshot {
             world: self,
+            stair_link: self.terrace.map(Terrace::landings),
             generated_roads,
             paths,
         }
@@ -282,6 +301,10 @@ impl Session {
         match command {
             Command::Map { plan } => {
                 let mut next = Session::default();
+                if let Some(t) = plan.terrace {
+                    t.validate()?;
+                    next.world.terrace = Some(t);
+                }
                 next.world.auto_roads = plan.auto_roads;
                 for (id, points) in plan.roads {
                     next.execute(Command::Road {
@@ -310,6 +333,9 @@ impl Session {
                 }
                 if points.windows(2).any(|p| p[0].distance(p[1]) < 0.01) {
                     return Err("road segments must be at least 0.01 m long".into());
+                }
+                if world.terrace.is_some_and(|t| t.blocks_road(&points)) {
+                    return Err("road would cross the terrace edge or stairs".into());
                 }
                 if world.sites.values().any(|s| s.blocks(&points)) {
                     return Err("road would intersect a site or its setback".into());
@@ -356,7 +382,14 @@ impl Session {
                 if world.roads.values().any(|road| site.blocks(road)) {
                     return Err("site would overlap a road or its setback".into());
                 }
-                let model = Arc::new(geometry::Model::build(&id, &site));
+                if world.terrace.is_some_and(|t| t.conflicts(&site)) {
+                    return Err("site too close to the terrace edge, stairs or landing".into());
+                }
+                let model = Arc::new(geometry::Model::build(
+                    &id,
+                    &site,
+                    world.surface(site.center).0 as f32,
+                ));
                 world.sites.insert(id, PlacedSite { plan: site, model });
             }
             Command::Remove { id } => {
@@ -366,6 +399,13 @@ impl Session {
             }
             Command::Reset {} => *world = World::default(),
             Command::Inspect {} => return Ok(Reply::Snapshot(world.snapshot())),
+            Command::Surface { at } => {
+                if !in_bounds(at.into()) {
+                    return Err("surface query outside +/-10000 m".into());
+                }
+                let (elevation, part) = world.surface(at.into());
+                return Ok(Reply::Surface { elevation, part });
+            }
             Command::Preview {} => {
                 return Ok(Reply::Preview {
                     svg: world.snapshot().svg(),
@@ -417,11 +457,14 @@ impl Session {
                     return Err("pixel is outside the camera image".into());
                 }
                 let pixel = pixel.into();
-                let (site, part) = render::pick(world, camera, pixel, cutaway.as_deref()).unzip();
+                let (ground, depth) = camera.terrain(world, pixel);
+                let (site, part) =
+                    render::pick(world, camera, pixel, cutaway.as_deref(), depth).unzip();
                 return Ok(Reply::Pick {
                     site,
                     part,
-                    ground: camera.ground(pixel).to_array(),
+                    ground: [ground.x, ground.z],
+                    elevation: ground.y,
                 });
             }
             Command::Capture { camera, cutaway } => {

@@ -1,0 +1,9 @@
+{"op":"click","label":"To mill"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":620}
+{"op":"capture"}
+{"op":"advance","frames":480}
+{"op":"click","label":"mill"}
+{"op":"click","label":"Focus"}
+{"op":"advance","frames":60}
+{"op":"capture"}
