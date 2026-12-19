@@ -1,9 +1,11 @@
 //! Freight is claimed before parallel movement and credited after it.
 //! Workers never race a shared inventory or pick a job in completion order.
+mod production;
 use super::{
     Cargo, District, Flow, Lane, Leg, MAX_AGENTS, MAX_FLOWS, Manifest, Traffic, TrafficStatus,
     WIDTH, World,
 };
+pub use production::{Amount, Process, Station};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +42,8 @@ pub struct SupplyPlan {
     pub crews: Vec<Crew>,
     pub stock: Vec<Stock>,
     pub requests: Vec<Demand>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub production: Vec<Process>,
 }
 
 fn reserve_routes() -> bool {
@@ -72,6 +76,12 @@ pub struct Supply {
     pub right_of_way: bool,
     pub stock: Vec<Stock>,
     pub requests: Vec<Request>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub production: Vec<Station>,
+    #[serde(skip)]
+    next_due: Option<u64>,
+    #[serde(skip)]
+    pending_output: u32,
     #[serde(skip)]
     choices: Vec<Vec<usize>>,
     #[serde(skip)]
@@ -89,6 +99,9 @@ pub struct SupplyTotals {
     pub carried: u32,
     pub unclaimed: u64,
     pub delivered: u64,
+    pub processing: usize,
+    pub consumed: u64,
+    pub produced: u64,
 }
 
 fn bin(stock: &mut Vec<Stock>, site: &str, good: &str) -> usize {
@@ -105,21 +118,26 @@ fn bin(stock: &mut Vec<Stock>, site: &str, good: &str) -> usize {
 
 impl Traffic {
     pub(crate) fn supply(world: &World, plan: SupplyPlan) -> Result<Self, String> {
+        // Two endpoints per request, eight inputs + one output per station.
+        const MAX_BINS: usize = MAX_FLOWS * (2 + 8 + 1);
         let SupplyPlan {
             right_of_way,
             crews,
             stock: initial,
             requests: demands,
+            production: processes,
         } = plan;
+        if processes.len() > MAX_FLOWS {
+            return Err(format!("at most {MAX_FLOWS} production jobs"));
+        }
         if !(1..=MAX_FLOWS).contains(&crews.len())
             || !(1..=MAX_FLOWS).contains(&demands.len())
-            || initial.len() > MAX_FLOWS * 2
+            || initial.len() > MAX_BINS
             || crews.iter().any(|c| c.count == 0)
             || crews.iter().map(|c| usize::from(c.count)).sum::<usize>() > MAX_AGENTS
         {
             return Err(format!(
-                "supply requires 1..{MAX_FLOWS} crews and requests, 1..{MAX_AGENTS} residents and up to {} stock entries",
-                MAX_FLOWS * 2
+                "supply requires 1..{MAX_FLOWS} crews and requests, 1..{MAX_AGENTS} residents and up to {MAX_BINS} stock entries"
             ));
         }
         let map = world.snapshot();
@@ -156,6 +174,16 @@ impl Traffic {
                 demand,
             });
         }
+        let mut production = Vec::new();
+        let mut pending_output = 0u32;
+        for process in processes {
+            let job = Station::compile(world, &mut stock, process)?;
+            pending_output = job
+                .remaining_output()
+                .and_then(|n| pending_output.checked_add(n))
+                .ok_or("too many planned output units")?;
+            production.push(job);
+        }
         let mut choices = Vec::new();
         let mut lanes = Vec::new();
         for crew in crews {
@@ -174,6 +202,9 @@ impl Traffic {
         }
         let mut board = Box::new(Supply {
             right_of_way,
+            production,
+            pending_output,
+            next_due: None,
             stock,
             requests,
             choices,
@@ -219,8 +250,19 @@ impl Traffic {
         if self.lanes.iter().any(|l| l.delivery.is_some()) {
             return Err("cannot export supplies until all crews are home".into());
         }
+        if board.next_due.is_some() {
+            return Err("cannot export a supply plan during a production batch".into());
+        }
         Ok(SupplyPlan {
             right_of_way: board.right_of_way,
+            production: board
+                .production
+                .iter()
+                .map(|j| Process {
+                    batches: j.process.batches - j.finished,
+                    ..j.process.clone()
+                })
+                .collect(),
             crews: self
                 .lanes
                 .iter()
@@ -243,9 +285,10 @@ impl Traffic {
 
     pub(super) fn dispatch(&mut self) {
         let board = self.supply.as_mut().expect("supply trial");
-        if !std::mem::take(&mut board.wake) {
+        if !std::mem::take(&mut board.wake) && board.next_due != Some(self.tick) {
             return;
         }
+        board.produce(self.tick);
         let mut offset = 0;
         let mut rerouted = false;
         let mut changed = false;
@@ -319,10 +362,11 @@ impl Supply {
             .stock
             .iter_mut()
             .find(|s| s.site == item.site && s.good == item.good)
-            .ok_or_else(|| format!("no request uses {} at {}", item.good, item.site))?;
+            .ok_or_else(|| format!("no request or process uses {} at {}", item.good, item.site))?;
         self.total = self
             .total
             .checked_add(item.units)
+            .filter(|&n| n.checked_add(self.pending_output).is_some())
             .ok_or("too many stocked units")?;
         bin.units += item.units;
         Ok(())
@@ -347,13 +391,18 @@ impl Supply {
                 d.credited = l.arrived;
             }
         }
-        if progress {
+        if progress || self.next_due.is_some() {
             return TrafficStatus::Running;
         }
         if lanes.iter().any(|l| l.delivery.is_some()) {
             return TrafficStatus::Stalled;
         }
-        if self.requests.iter().any(|r| r.unclaimed != 0) {
+        if self.requests.iter().any(|r| r.unclaimed != 0)
+            || self
+                .production
+                .iter()
+                .any(|p| p.finished != p.process.batches)
+        {
             TrafficStatus::Shortage
         } else {
             TrafficStatus::Complete
@@ -371,6 +420,18 @@ impl Supply {
             }
         }
         s.available = self.stock.iter().map(|b| b.units).sum();
+        for job in &self.production {
+            s.processing += usize::from(job.due.is_some());
+            let started = u64::from(job.finished) + u64::from(job.due.is_some());
+            s.consumed += started
+                * job
+                    .process
+                    .inputs
+                    .iter()
+                    .map(|a| u64::from(a.units))
+                    .sum::<u64>();
+            s.produced += u64::from(job.finished) * u64::from(job.process.output.units);
+        }
         for r in &self.requests {
             s.delivered += u64::from(r.delivered);
             s.unclaimed += u64::from(r.unclaimed);

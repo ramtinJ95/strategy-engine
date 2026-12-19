@@ -410,6 +410,55 @@ impl Playback {
                     });
                 }
             });
+            if !board.production.is_empty() {
+                ui.colored_label(GOLD, "Production");
+                let mut stations = |ui: &mut Ui| {
+                    for job in &board.production {
+                        let process = &job.process;
+                        let site = &process.site;
+                        let missing = job.missing(&board.stock);
+                        let state = if let Some(due) = job.due {
+                            format!("{} ticks left", due - t.tick)
+                        } else if let Some(item) = missing {
+                            format!("needs {}", item.good)
+                        } else if job.finished < process.batches {
+                            "ready".into()
+                        } else {
+                            "done".into()
+                        };
+                        ui.label(format!(
+                            "{site} · {} {}/{} · {state}",
+                            process.output.good, job.finished, process.batches
+                        ))
+                        .on_hover_text(format!(
+                            "{} ticks per batch · {} {} produced per batch",
+                            process.ticks, process.output.units, process.output.good
+                        ));
+                        if let Some(item) = missing
+                            && t.status == TrafficStatus::Shortage
+                            && ui
+                                .button(format!("Add 1 {} at {site}", item.good))
+                                .clicked()
+                        {
+                            command = Some(Command::Restock {
+                                stock: crate::traffic::Stock {
+                                    site: site.clone(),
+                                    good: item.good.clone(),
+                                    units: 1,
+                                },
+                            });
+                        }
+                    }
+                };
+                if board.production.len() > 3 {
+                    egui::ScrollArea::vertical()
+                        .id_salt("production")
+                        .max_height(130.)
+                        .show(ui, stations);
+                } else {
+                    stations(ui);
+                }
+            }
             if !t.moving()
                 && t.status != TrafficStatus::Stalled
                 && ui.button("Copy supply plan").clicked()

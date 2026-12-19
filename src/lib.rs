@@ -108,7 +108,7 @@ pub enum Command {
         request: usize,
         units: u32,
     },
-    /// Export available inventory and unmet requests when all carriers are home.
+    /// Export inventory and remaining jobs when crews are home and machines idle.
     SupplyPlan {},
     /// Hold, divert or release a zero-based traffic lane without discarding cargo.
     Convoy {

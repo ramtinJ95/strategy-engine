@@ -700,23 +700,60 @@ the first request and **P** finish the missing delivery and return at
 
 - Give each crew a home and a positive headcount. Each home needs at least
   one outgoing request. Use 1–256 crews and requests, at most 16,384 people
-  and up to 512 initial stock rows for site/good pairs used by requests.
-  Goods are IDs. The stock total and each request fit in unsigned 32 bits.
+  and up to 2,816 stock rows for site/good pairs used by requests or
+  production. Goods are IDs. Each request and the total of current stock
+  plus all planned outputs must fit in unsigned 32 bits.
 - Crews claim in input order. Each takes the first outstanding request at
   home with available stock. One batch goes to one destination, up to one
   crate per person. Spare members stay idle until that crew is back.
-  Deliveries can supply another crew from the next tick. No occupation
-  selection, crafting or consumption is implied.
+  Deliveries can supply another crew from the next tick.
 - The census's `supply.available + supply.reserved + supply.carried` equals
-  starting stock plus restocks. Reservations are still at the source but
+  starting stock plus restocks plus `produced` minus `consumed`.
+  Reservations are still at the source but
   cannot be claimed again. `delivered` counts transfers, **not** extra goods.
   For balances by site read `supply.stock` on a full traffic reply. Lane
   manifests cover the current batch; `resident.request` names its job.
 - **Copy supply plan** or the `plan` from `supply_plan` can seed a fresh
-  `supply` command on the same layout. It preserves stock and unmet demand,
-  not elapsed time or delivery history. Export fails while crews are out.
+  `supply` command on the same layout. It preserves stock, unfilled requests
+  and remaining batches, not elapsed time or history. Export fails while
+  crews are out or batches are running.
   Clearing the trial, starting another or editing the map discards the live
   ledger. For exact mid-trip replay, keep the command stream.
+
+### Run a production chain
+
+In [the production trial](../scenes/production.jsonl), two grain make
+one flour at the mill. One flour and one fuel make two bread at the
+bakery. Six carriers connect the stations; the recipes are scenario
+data, not built-in building behaviour.
+
+```sh
+{
+  cat scenes/production.jsonl
+  for n in 563 1 300 3600 3600 1000; do
+    echo "{\"op\":\"step_census\",\"ticks\":$n}"
+  done
+  echo '{"op":"restock","stock":{"site":"bakery","good":"fuel","units":1}}'
+  echo '{"op":"step_census","ticks":3600}'
+} | target/release/strategy-engine | jq -c 'select(.result=="census") |
+  [.tick,.status,.supply.processing,.supply.consumed,.supply.produced,.supply.delivered]'
+target/release/strategy-engine --drive scenes/production.jsonl < tests/traces/production.jsonl |
+  jq -c 'select(.png_base64) | [.traffic.tick,[.traffic.supply.production[].due],.editor_error]'
+```
+
+The second grain arrives at 563. The mill consumes both at 564 and
+releases flour at 864, not a tick earlier. At 8,911 the bakery still
+has flour, but lacks fuel. Add one fuel and let the oven run even though
+all six carriers are idle. At 11,747 all four bread are in the store.
+
+Use up to 256 entries in `plan.production`. Each runs one batch at a time
+at a building, with 1–8 distinct local inputs, one output, positive
+quantities and a positive duration in ticks. `batches` is a finite count.
+Each tick publishes all due outputs, starts eligible jobs in list order,
+then admits freight. A start takes **all** inputs or none. Goods arriving
+during movement become available for the next tick. The full reply gives
+each station's `finished` batch count and absolute `due` tick (null if
+idle). Processes model elapsed time, not worker staffing or a labour cost.
 
 ### Share a single-file road
 

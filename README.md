@@ -114,6 +114,14 @@ Now try `--viewer scenes/crossing.jsonl`. Grain goes downhill and bread
 goes uphill on the same stairs. Watch convoy 1 wait at the bakery for
 convoy 2 before heading home. [Compare with an unregulated crossing](docs/testing.md#share-a-single-file-road).
 
+### Follow grain from the store to the oven
+
+Play `--viewer scenes/production.jsonl`. Grain goes to the mill, flour
+down the steps to the bakery and bread back to the store. Only half the
+bread arrives. The bakery still has flour: **Add 1 fuel at bakery** and
+press **P** to bake and deliver the second batch.
+[Trace each transfer and batch](docs/testing.md#run-a-production-chain).
+
 ### Divert a loaded convoy
 
 Open `--viewer scenes/diversion.jsonl`. Before pressing **P**, click
