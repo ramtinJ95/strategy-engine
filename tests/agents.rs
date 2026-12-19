@@ -255,11 +255,163 @@ fn probes_are_read_only_and_invalid_queries_do_not_poison_the_stream() {
     assert_eq!(replies[1], replies[10]);
 }
 
+#[cfg(feature = "viewer")]
+mod drive {
+    use super::*;
+
+    fn courtyard() -> Child {
+        Command::new(ENGINE)
+            .args(["--drive", "scenes/courtyard.json"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    #[test]
+    fn viewer_actions_have_a_separate_schema_without_a_device() {
+        let out = Command::new(ENGINE)
+            .args(["--drive", "--schema"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let schema: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(
+            schema["oneOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["properties"]["op"]["const"] == "click")
+        );
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter; no window or desktop input"]
+    fn replay_the_complete_viewer_and_check_composited_pixels() {
+        let frames = run(courtyard(), include_str!("traces/courtyard.jsonl"), true);
+        for f in &frames {
+            assert_eq!(f["result"], "frame");
+            assert!(f["editor_error"].is_null());
+            assert_eq!(f["world"], frames[0]["world"]);
+        }
+        assert_eq!(frames[2]["motion"]["tick"], 0);
+        assert_eq!(frames[4]["motion"]["tick"], 124);
+        assert_eq!(frames[5]["playing"], false);
+        assert_eq!(frames[6]["motion"]["tick"], 125);
+        let mid = &frames[12];
+        assert_eq!(mid["profiler"], true);
+        assert_eq!(mid["cutaway"], "mill");
+        assert_eq!(mid["motion"]["tick"], 324);
+        assert_eq!(mid["stats"]["draw_calls"], 5);
+        assert_eq!(mid["motion"], frames[11]["motion"], "capture advanced time");
+        let end = frames.last().unwrap();
+        assert_eq!(end["motion"]["status"], "arrived");
+        assert_eq!(end["motion"]["tick"], 649);
+        assert_eq!(end["playing"], false);
+        assert_eq!(end["camera"]["target"], json!([12., 0.]));
+        assert_eq!(end["camera"]["tilt"], 74.);
+        assert!((end["camera"]["yaw"].as_f64().unwrap() - 89.).abs() < 3.);
+        let mid = decode_png(mid, [1160, 740]);
+        let end = decode_png(end, [1160, 740]);
+        // The gold selected site, green F4 history and the blue figure at
+        // the bend then inside the mill must actually be in the PNG.
+        let count =
+            |image: &[u8], x: usize, y: usize, w: usize, h: usize, test: fn(u8, u8, u8) -> bool| {
+                (y..y + h)
+                    .map(|row| {
+                        (x..x + w)
+                            .filter(|col| {
+                                let i = (row * 1160 + col) * 4;
+                                test(image[i], image[i + 1], image[i + 2])
+                            })
+                            .count()
+                    })
+                    .sum::<usize>()
+            };
+        assert!(
+            count(&mid, 100, 378, 100, 15, |r, g, b| r > 200
+                && g > 160
+                && b < 155)
+                > 1000
+        );
+        assert!(
+            count(&mid, 890, 572, 230, 18, |r, g, b| g > 150
+                && b > 130
+                && r < 140)
+                > 1200
+        );
+        let blue = |r: u8, _g: u8, b: u8| b > r.saturating_add(50);
+        assert!(count(&mid, 654, 278, 45, 58, blue) > 10);
+        assert!(count(&end, 665, 163, 75, 90, blue) > 25);
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter; no window or desktop input"]
+    fn dragging_the_fountain_in_the_viewport_shortens_the_walk() {
+        let replies = run(
+            courtyard(),
+            r#"{"op":"drag","from":[702,370],"to":[655,280]}
+{"op":"click","label":"bakery"}
+{"op":"click","label":"To mill"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":600}"#,
+            true,
+        );
+        assert_eq!(replies[0]["selected"], "fountain");
+        let end = replies.last().unwrap();
+        assert!(
+            end["world"]["sites"]["fountain"]["center"][1]
+                .as_f64()
+                .unwrap()
+                < -5.9
+        );
+        assert_eq!(end["motion"]["status"], "arrived");
+        assert_eq!(end["motion"]["tick"], 570);
+        assert_eq!(end["motion"]["distance"], 19.);
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter; no window or desktop input"]
+    fn rejected_inputs_do_not_mutate_the_viewer_and_a_slider_changes_the_walk() {
+        let replies = run(
+            courtyard(),
+            r#"{"op":"observe"}
+{"op":"click","label":"missing"}
+{"op":"drag","from":[20,125],"to":[1160,128]}
+{"op":"advance","frames":1201}
+{"op":"key","key":"P","hold":1201}
+{"op":"key","key":"bogus"}
+{"op":"observe"}
+{"op":"click","label":"mill"}
+{"op":"drag","from":[102,580],"to":[18,580]}
+{"op":"click","label":"bakery"}
+{"op":"click","label":"To mill"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":650}"#,
+            false,
+        );
+        for rejected in &replies[1..6] {
+            assert_eq!(rejected["result"], "error");
+        }
+        assert_eq!(replies[0], replies[6]);
+        assert_eq!(replies[8]["world"]["sites"]["mill"]["door_angle"], 0.);
+        let end = replies.last().unwrap();
+        assert_eq!(end["playing"], false);
+        assert_eq!(end["motion"]["status"], "blocked");
+        assert_eq!(end["motion"]["hit"]["site"], "mill");
+        assert_eq!(end["motion"]["hit"]["part"], "door");
+        assert_eq!(end["motion"]["tick"], 621);
+    }
+}
+
 fn decode_png(reply: &Value, size: [u32; 2]) -> Vec<u8> {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use std::io::Cursor;
 
-    assert_eq!(reply["result"], "capture");
+    assert!(matches!(
+        reply["result"].as_str(),
+        Some("capture" | "frame")
+    ));
     assert!(!reply["backend"].as_str().unwrap().is_empty());
     let bytes = STANDARD
         .decode(reply["png_base64"].as_str().unwrap())
