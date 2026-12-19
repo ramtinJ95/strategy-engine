@@ -146,7 +146,7 @@ impl BuildingKit {
         wall - rise * self.lip(form) / (span * 0.5) > self.door.head + 0.08
     }
 
-    fn load(json: &str) -> Result<Self, String> {
+    pub(crate) fn load(json: &str) -> Result<Self, String> {
         let kit: Self = serde_json::from_str(json).map_err(|e| e.to_string())?;
         // A 4 m wall may fit three bays. Keep room for posts and both
         // jambs and the top beam. Two open braces take 7 cm each, leaving

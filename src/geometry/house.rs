@@ -2,7 +2,7 @@
 use super::{Model, Paint, Part, STONE, Site, TIMBER, Vec3, ground, painted};
 use crate::{
     Bay, Finish, Roof,
-    kit::{BuildingKit, PLATE, kit},
+    kit::{BuildingKit, PLATE},
 };
 
 pub(super) const FLOOR: f32 = 0.18;
@@ -17,8 +17,8 @@ enum Panel {
     Bay(Bay),
 }
 
-struct Facade {
-    kit: &'static BuildingKit,
+struct Facade<'a> {
+    kit: &'a BuildingKit,
     fitted: bool,
     gable_end: bool,
     plaster: Paint,
@@ -42,8 +42,14 @@ fn bays(length: f32) -> u32 {
 }
 
 impl Model {
-    pub(super) fn house(&mut self, site: &Site, door: Vec3, plaster: Paint, tile: Paint) {
-        let kit = kit().expect("building kit validated at placement");
+    pub(super) fn house(
+        &mut self,
+        site: &Site,
+        door: Vec3,
+        plaster: Paint,
+        tile: Paint,
+        kit: &BuildingKit,
+    ) {
         let c = ground(site.center, 0.);
         let w = site.size.x as f32;
         let d = site.size.y as f32;
@@ -103,17 +109,17 @@ impl Model {
                 );
             }
         });
-        self.section(Part::Door, |m| {
-            let t = UP.cross(front);
-            if fitted {
-                // Open into the room, never into a shared path along the wall.
-                for sign in [-1., 1.] {
+        let t = UP.cross(front);
+        if fitted {
+            // Each section is one rigid leaf, including its hardware.
+            for sign in [-1., 1.] {
+                self.section(Part::Door, |m| {
                     m.inward_leaf(kit, door, -front, t * sign, site.door_angle.unwrap_or(0.));
-                }
-            } else {
-                m.leaf(kit, door, front, t, opening, site);
+                });
             }
-        });
+        } else {
+            self.section(Part::Door, |m| m.leaf(kit, door, front, t, opening, site));
+        }
 
         if let Some(back) = hearth {
             self.section(Part::Interior, |m| {

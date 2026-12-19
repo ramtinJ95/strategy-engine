@@ -120,7 +120,8 @@ impl Model {
         let mut tree = None;
         if let Some((door, _)) = site.entrance() {
             let (plaster, tile) = pigments(id, site);
-            model.house(site, ground(door, 0.), plaster, tile);
+            let kit = crate::kit::kit().expect("building kit validated at placement");
+            model.house(site, ground(door, 0.), plaster, tile, kit);
         } else if let Some(prop) = site.prop {
             tree = model.nature(site, prop, crown_rise);
         } else {
