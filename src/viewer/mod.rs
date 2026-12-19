@@ -1,6 +1,7 @@
 //! Native placement workbench. egui composites the scene texture on the GPU.
 mod editor;
 mod navigation;
+mod probe;
 #[cfg(test)]
 mod tests;
 
@@ -12,6 +13,7 @@ use editor::Editor;
 use eframe::egui::{self, Color32, Key, PointerButton, Pos2, Rect, RichText, Stroke, Ui};
 use glam::{Vec2, Vec3};
 use navigation::Navigation;
+use probe::Probe;
 use std::{
     path::Path,
     sync::{Arc, mpsc},
@@ -59,6 +61,7 @@ pub fn run(scene: Option<&Path>, screenshot: Option<&Path>) -> Result<(), String
                 renderer,
                 editor,
                 navigation: Navigation::default(),
+                probe: Probe::default(),
                 geometry: None,
                 surface: None,
                 rendered: None,
@@ -88,6 +91,7 @@ struct Viewer {
     renderer: Renderer,
     editor: Editor,
     navigation: Navigation,
+    probe: Probe,
     geometry: Option<Geometry>,
     surface: Option<(Target, egui::TextureId)>,
     rendered: Option<(Camera, Option<String>)>,
@@ -163,7 +167,7 @@ fn dimensions(ui: &mut Ui, site: &mut crate::Site) -> bool {
     changed
 }
 
-fn sidebar(ui: &mut Ui, editor: &mut Editor, nav: &mut Navigation) {
+fn sidebar(ui: &mut Ui, editor: &mut Editor, nav: &mut Navigation, probe: &mut Probe) {
     ui.spacing_mut().item_spacing = egui::vec2(8., 6.);
     heading(ui, "STRATEGY ENGINE");
     ui.label(
@@ -288,6 +292,12 @@ fn sidebar(ui: &mut Ui, editor: &mut Editor, nav: &mut Navigation) {
             nav.home();
         }
     });
+    if editor
+        .selection()
+        .is_some_and(|(_, site)| site.door.is_some())
+    {
+        probe.controls(ui);
+    }
     ui.add_space(8.);
     ui.separator();
     ui.add_space(6.);
@@ -383,18 +393,21 @@ fn interact(response: &egui::Response, editor: &mut Editor, nav: &mut Navigation
     }
 }
 
-fn overlay(ui: &Ui, rect: Rect, editor: &Editor, camera: Camera) {
+fn overlay(ui: &Ui, rect: Rect, editor: &Editor, camera: Camera, probe: &Probe) {
     let painter = ui.painter_at(rect);
+    let project = |point| {
+        let p = camera.project(point);
+        rect.min
+            + egui::vec2(
+                p.x * rect.width() / camera.size[0] as f32,
+                p.y * rect.height() / camera.size[1] as f32,
+            )
+    };
     if let Some((_, site)) = editor.selection() {
         let to_screen = |corner: Vec2| {
             let v =
                 site.center.as_vec2() + corner * (site.size.as_vec2() * 0.5 + Vec2::splat(0.23));
-            let p = camera.project(Vec3::new(v.x, 0., v.y));
-            rect.min
-                + egui::vec2(
-                    p.x * rect.width() / camera.size[0] as f32,
-                    p.y * rect.height() / camera.size[1] as f32,
-                )
+            project(Vec3::new(v.x, 0., v.y))
         };
         for x in [-1., 1.] {
             for z in [-1., 1.] {
@@ -407,6 +420,7 @@ fn overlay(ui: &Ui, rect: Rect, editor: &Editor, camera: Camera) {
             }
         }
     }
+    probe.paint(&painter, rect, project);
     let status = editor.error.clone().unwrap_or_else(|| {
         if editor.dragging() {
             "Release to place   /   Esc to cancel".to_owned()
@@ -486,8 +500,9 @@ impl eframe::App for Viewer {
             .resizable(false)
             .frame(egui::Frame::NONE.fill(INK).inner_margin(18))
             .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .show(ui, |ui| sidebar(ui, &mut self.editor, &mut self.navigation));
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    sidebar(ui, &mut self.editor, &mut self.navigation, &mut self.probe)
+                });
             });
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
@@ -497,6 +512,7 @@ impl eframe::App for Viewer {
         self.navigation
             .resize(viewport_size(rect, ui.ctx().pixels_per_point()));
         interact(&response, &mut self.editor, &mut self.navigation);
+        self.probe.refresh(&self.editor);
         let camera = self.navigation.camera();
         match self.draw(frame, camera) {
             Ok(id) => ui.painter().image(
@@ -521,7 +537,7 @@ impl eframe::App for Viewer {
                 return;
             }
         };
-        overlay(ui, rect, &self.editor, camera);
+        overlay(ui, rect, &self.editor, camera, &self.probe);
         if let Some(send) = self.screenshot.take() {
             let ctx = ui.ctx().clone();
             ui.ctx().request_screenshot(move |image| {
