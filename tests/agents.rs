@@ -660,6 +660,32 @@ mod drive {
     }
 
     #[test]
+    #[ignore = "offscreen stair ascent; requires a wgpu adapter"]
+    fn captures_show_the_walker_switching_to_the_named_span() {
+        let frames = run(
+            drive("scenes/ridge.jsonl"),
+            include_str!("traces/climb.jsonl"),
+            true,
+        );
+        assert!(frames.iter().all(|f| f["editor_error"].is_null()));
+        assert_eq!(frames[4]["motion"]["level"], "ground");
+        let mid = &frames[6];
+        assert_eq!(mid["motion"]["level"], "ridge");
+        assert_eq!(mid["motion"]["tick"], 1400);
+        assert_eq!(mid["motion"]["position"][0], -7.);
+        let pixels = decode_png(mid, [1160, 740]);
+        let blue = (596..630)
+            .flat_map(|y| (680..702).map(move |x| (y * 1160 + x) * 4))
+            .filter(|&i| pixels[i + 2] > pixels[i].saturating_add(35))
+            .count();
+        assert!(blue > 10, "missing walker on the lower treads");
+        let end = &frames.last().unwrap()["motion"];
+        assert_eq!(end["level"], "ridge");
+        assert_eq!(end["status"], "arrived");
+        assert_eq!(end["tick"], 2131);
+    }
+
+    #[test]
     #[ignore = "offscreen ridge cutaway; requires a wgpu adapter"]
     fn captures_show_both_walkers_when_only_the_tunnel_cap_is_lifted() {
         let frames = run(
