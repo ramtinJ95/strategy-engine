@@ -12,12 +12,14 @@ pub enum Landscape {
     Meadow,
     /// Sixteen wards on connected market streets.
     Town,
+    /// A pair of rocky ridges around a clear pass, with optional test plots.
+    Highlands,
 }
 
 impl Landscape {
     pub fn scenery_limits(self) -> (u8, u8) {
         match self {
-            Self::Town => (240, 64),
+            Self::Town | Self::Highlands => (240, 64),
             Self::Hillside | Self::Meadow => (28, 10),
         }
     }
@@ -29,13 +31,13 @@ pub struct Recipe {
     #[schemars(range(max = 4294967295_u32))]
     pub seed: u32,
     pub landscape: Landscape,
-    /// Extra houses in addition to the three landmarks per ward (0..4).
+    /// Extra houses (0..4) per ward, or test plots along the highland pass.
     #[schemars(range(max = 4))]
     pub homes: u8,
-    /// 0..28, or 0..240 in a town.
+    /// 0..28, or 0..240 in towns and highlands.
     #[schemars(range(max = 240))]
     pub trees: u8,
-    /// 0..10, or 0..64 in a town.
+    /// 0..10, or 0..64 in towns and highlands.
     #[schemars(range(max = 64))]
     pub rocks: u8,
 }
@@ -107,13 +109,45 @@ impl Recipe {
             ));
         }
         let mut session = Session::default();
-        if self.landscape == Landscape::Town {
-            self.town(&mut session)?;
-        } else {
-            self.village(&mut session)?;
+        match self.landscape {
+            Landscape::Town => self.town(&mut session)?,
+            Landscape::Highlands => self.highlands(&mut session)?,
+            _ => self.village(&mut session)?,
         }
         self.scatter(&mut session.world)?;
         Ok(session.world)
+    }
+
+    fn highlands(self, session: &mut Session) -> Result<(), String> {
+        session.world.set_relief(crate::Relief {
+            seed: self.seed,
+            peak: 14.,
+            half_pass: 10,
+        })?;
+        session.execute(Command::Road {
+            id: "pass".into(),
+            points: vec![
+                [1., -48.],
+                [-1., -29.],
+                [0., -13.],
+                [0., 13.],
+                [1., 30.],
+                [-1., 48.],
+            ],
+        })?;
+        for i in 0..self.homes {
+            let east = i % 2 == 0;
+            let z = [-6., 6., 6., -6.][i as usize];
+            let mut plot = Site::new(
+                [if east { 5. } else { -5. }, z],
+                [5., 5.],
+                Some(if east { Side::West } else { Side::East }),
+            );
+            plot.door_angle = Some(90.);
+            plot.vary_building(Stream::new(self.seed, u32::from(i) + 1).next())?;
+            session.world.place(format!("plot{}", i + 1), plot)?;
+        }
+        Ok(())
     }
 
     // Four connected market streets. Pin the through roads and leave
@@ -272,6 +306,7 @@ impl Recipe {
             .collect();
         let (extent_x, extent_z, rock_seed) = match self.landscape {
             Landscape::Town => (336, 266, 400),
+            Landscape::Highlands => (186, 186, 400),
             _ => (75, 56, 200),
         };
         for (prefix, count, first) in [("tree", self.trees, 100), ("rock", self.rocks, rock_seed)] {
@@ -293,6 +328,23 @@ impl Recipe {
                     let extra = (attempt / 16) * 4;
                     site.center =
                         [roll.offset(extent_x + extra), roll.offset(extent_z + extra)].into();
+                    if let Some(field) = &world.relief
+                        && prop != Prop::Boulder
+                    {
+                        let h = field.height(site.center);
+                        // Keep crowns off cliff faces. Firs take the higher ground.
+                        if [glam::DVec2::X, glam::DVec2::Y].into_iter().any(|d| {
+                            (field.height(site.center + d) - field.height(site.center - d)).abs()
+                                > 1.4
+                        }) {
+                            return false;
+                        }
+                        if h > 6. {
+                            site.prop = Some(Prop::Fir);
+                        } else {
+                            site.prop = Some(prop);
+                        }
+                    }
                     !lanes.iter().any(|lane| site.blocks(lane))
                         && world.check_plot(&id, &site).is_ok()
                 });

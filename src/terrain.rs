@@ -1,7 +1,9 @@
-//! A bounded first terrain primitive: a north shelf with one stone flight.
-//! All physical queries use the same boxes as the visible treads.
+//! Terrain queries use the same treads and hillside facets as the renderer.
+mod relief;
 use crate::{Part, World};
 use glam::{DVec2, DVec3};
+pub use relief::Relief;
+pub(crate) use relief::{Field, HALF};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -104,6 +106,10 @@ impl Terrace {
 
 impl World {
     pub fn surface(&self, p: DVec2) -> (f64, Option<Part>) {
+        if let Some(field) = &self.relief {
+            let y = field.height(p);
+            return (y, (y > 0.).then_some(Part::Relief));
+        }
         if let Some(t) = self.terrace {
             for s in t.slabs() {
                 if (s.min.x..=s.max.x).contains(&p.x) && (s.min.z..=s.max.z).contains(&p.y) {
@@ -114,7 +120,7 @@ impl World {
         (0., None)
     }
 
-    /// Intersect a ray or swept box against the terrace. Keep bounds
+    /// Intersect a ray or swept box against the terrain. Keep bounds
     /// in double precision even for a shelf thousands of metres across.
     pub(crate) fn land_hit(
         &self,
@@ -123,6 +129,14 @@ impl World {
         half: DVec3,
         limit: f64,
     ) -> Option<(f64, Part)> {
+        if let Some(field) = &self.relief {
+            return field.hit(crate::geometry::Cast {
+                start: origin,
+                delta,
+                half,
+                limit,
+            });
+        }
         self.terrace?
             .slabs()
             .filter_map(|s| {

@@ -26,11 +26,11 @@ pub struct Doorway {
 }
 
 #[derive(Clone, Copy)]
-struct Cast {
-    start: DVec3,
-    delta: DVec3,
-    half: DVec3,
-    limit: f64,
+pub(crate) struct Cast {
+    pub(crate) start: DVec3,
+    pub(crate) delta: DVec3,
+    pub(crate) half: DVec3,
+    pub(crate) limit: f64,
 }
 
 fn point(p: [f64; 3]) -> Result<DVec3, String> {
@@ -63,7 +63,7 @@ impl Cast {
 
     // Conservative swept bounds. Avoid delta * infinity for rain rays;
     // only the sign of the ray matters on an unbounded axis.
-    fn reaches(self, [lo, hi]: [DVec3; 2]) -> bool {
+    pub(crate) fn reaches(self, [lo, hi]: [DVec3; 2]) -> bool {
         let padding = self.half + DVec3::splat(1e-8);
         let mut start = self.start;
         let mut end = self.start + self.delta;
@@ -81,7 +81,7 @@ impl Cast {
     // Swept separating-axis test. On each axis, clip the time interval
     // to when the projected box and obstacle overlap. The intersection
     // covers the full motion, including thin walls between the endpoints.
-    fn contact(self, shape: Shape) -> Option<f64> {
+    pub(crate) fn contact(self, shape: Shape) -> Option<f64> {
         let mut enter = 0.0_f64;
         let mut leave = self.limit;
         let mut clip = |axis: DVec3, min: f64, max: f64| {

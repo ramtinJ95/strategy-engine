@@ -68,6 +68,7 @@ impl Motion {
             return Err("speed must be 0.1..120 m/s".into());
         }
         let (size, y) = geometry::body(width, height)?;
+        let explicit = matches!(route, Route::Points(_));
         let mut between = None;
         let lift = |p: DVec2| DVec3::new(p.x, y + world.surface(p).0, p.y);
         let points: Vec<_> = match route {
@@ -111,9 +112,10 @@ impl Motion {
         if points.windows(2).any(|p| p[0] == p[1]) {
             return Err("travel legs must have nonzero length".into());
         }
-        let points = match world.terrace {
-            Some(t) => t.profile(points, y, width)?,
-            None => points,
+        let points = match (&world.relief, world.terrace) {
+            (Some(field), _) if explicit => field.profile(points, y)?,
+            (_, Some(t)) => t.profile(points, y, width)?,
+            _ => points,
         };
         let position = points[0];
         let status = match world.sweep(position.into(), position.into(), size.into())? {
