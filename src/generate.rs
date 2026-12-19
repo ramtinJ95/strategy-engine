@@ -52,6 +52,8 @@ pub struct Recipe {
     /// 0..10, or 0..64 in towns and highlands (per 384 m square for large bakes).
     #[schemars(range(max = 64))]
     pub rocks: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hydrology: Option<crate::Hydrology>,
 }
 
 fn no_roadside(count: &u8) -> bool {
@@ -69,6 +71,7 @@ impl Default for Recipe {
             forest: false,
             roadside: 0,
             rocks: 6,
+            hydrology: None,
         }
     }
 }
@@ -190,6 +193,9 @@ impl Recipe {
         {
             return Err("roadside uses up to 64 of the town's tree slots".into());
         }
+        if self.hydrology.is_some() && self.landscape != Landscape::Highlands {
+            return Err("hydrology requires highlands".into());
+        }
         if self.landscape != Landscape::Highlands && self.side != crate::Relief::default_side() {
             return Err("only highlands support changing terrain side".into());
         }
@@ -211,7 +217,9 @@ impl Recipe {
                 if Self::bake_only(self.side) {
                     return Err("large highlands require --bake-regions; open the resulting .sqlite package".into());
                 }
-                session.world.set_relief(self.highland_relief())?;
+                session
+                    .world
+                    .set_terrain(self.highland_relief(), self.hydrology)?;
                 self.pass(&mut session)?;
             }
             _ => self.village(&mut session)?,

@@ -313,10 +313,13 @@ fn slopes_keep_cargo_clear_after_refitting_the_terrain() {
     for seed in [73, 74] {
         if seed != recipe.seed {
             world
-                .set_relief(crate::Relief {
-                    seed,
-                    ..recipe.highland_relief()
-                })
+                .set_terrain(
+                    crate::Relief {
+                        seed,
+                        ..recipe.highland_relief()
+                    },
+                    None,
+                )
                 .unwrap();
         }
         let mut uphill = 0;
