@@ -188,8 +188,11 @@ impl Survey {
             p.rect_filled(patch(*key).shrink(gap), round, LOADED);
         }
         for key in &s.missing {
-            let color = if s.pending == Some(*key) { GOLD } else { MUTED };
-            p.rect_filled(patch(*key).shrink(gap), round, color);
+            p.rect_filled(patch(*key).shrink(gap), round, MUTED);
+        }
+        // After a jump the worker may still be finishing an old request.
+        if let Some(key) = s.pending {
+            p.rect_filled(patch(key).shrink(gap), round, GOLD);
         }
         let point =
             |[x, z]: [f32; 2]| map.center() + egui::vec2(x, z) * (map.width() / s.side as f32);

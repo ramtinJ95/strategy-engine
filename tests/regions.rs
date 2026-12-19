@@ -404,6 +404,18 @@ fn wide_bake_has_continuous_halos_clear_plots_and_one_peak_scale() {
         sample["elevation"].as_f64().unwrap(),
         f64::from(surface[58 * 771 + 85].unwrap())
     );
+    drop(stream);
+
+    for sql in [
+        "INSERT INTO overview SELECT heights FROM overview",
+        "DELETE FROM overview; INSERT INTO overview VALUES(zeroblob(16))",
+        "DELETE FROM overview",
+    ] {
+        let db = rusqlite::Connection::open(&pkg.0).unwrap();
+        db.execute_batch(sql).unwrap();
+        drop(db);
+        assert!(Stream::open(&pkg.0, false).is_err(), "{sql}");
+    }
 }
 
 #[test]

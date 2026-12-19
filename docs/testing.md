@@ -455,8 +455,10 @@ west, pans 3,168 m in four legs and returns Home. The release test checks
 that the final scene matches the first pixel for pixel. It also checks
 the peaks across **all** survey frames, not just captures: at most 25
 resident regions and under 4 MiB of static geometry for this trip.
-`uncovered_frames` includes startup and jumps. Subtract the second
-capture's count from the sixth to measure frames held during the pan.
+`uncovered_frames` counts viewer redraws without coverage, including
+startup, jumps and input events that do not advance the virtual clock.
+Subtract the second capture's count from the sixth to measure redraws
+held during the pan. This is not a duration in simulation ticks.
 Offscreen `--drive` keeps at most three frames in flight so long replays
 cannot indefinitely queue GPU work. A ten-second wait for the oldest
 frame fails the replay rather than dropping input.

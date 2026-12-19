@@ -138,6 +138,18 @@ impl Store {
         {
             return Err("invalid region source".into());
         }
+        if Recipe::bake_only(recipe.side) {
+            let valid: bool = db
+                .query_one(
+                    "SELECT typeof(heights)='blob' AND length(heights)=? FROM overview",
+                    [(i32::from(recipe.side) / super::large::STEP as i32).pow(2)],
+                    |row| row.get(0),
+                )
+                .map_err(|e| format!("invalid region overview: {e}"))?;
+            if !valid {
+                return Err("invalid region overview data".into());
+            }
+        }
         let (ceiling, roads, paths): (f32, String, String) =
             db.query_row("SELECT ceiling, roads, paths FROM routes", [], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
@@ -178,13 +190,11 @@ impl Store {
         if !Recipe::bake_only(self.side as u16) {
             return Ok(None);
         }
-        let pixels: Vec<u8> = self
-            .db
-            .query_row("SELECT heights FROM overview", [], |row| row.get(0))?;
-        if pixels.len() != (self.side as usize / super::large::STEP).pow(2) {
-            return Err("wrong region overview size".into());
-        }
-        Ok(Some(pixels))
+        Ok(Some(self.db.query_one(
+            "SELECT heights FROM overview",
+            [],
+            |row| row.get(0),
+        )?))
     }
 
     pub fn load(&self, coord: Key) -> Result<Chunk> {
