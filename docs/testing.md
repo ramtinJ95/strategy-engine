@@ -345,18 +345,20 @@ Run one process per independent trial.
 cargo build --locked --release
 target/release/strategy-engine --drive --schema
 target/release/strategy-engine --drive scenes/courtyard.json \
-  < tests/traces/courtyard.jsonl > target/review.jsonl
+  < tests/traces/settlement.jsonl > target/review.jsonl
 jq -c '[.frame,.selected,.motion.tick,.motion.status,.editor_error]' target/review.jsonl
-jq -r 'select(.png_base64) | .png_base64' target/review.jsonl | tail -1 | base64 -d > target/arrival.png
+jq -r 'select(.png_base64) | .png_base64' target/review.jsonl | tail -1 | base64 -d > target/straight.png
 ```
 
-The [trace](../tests/traces/courtyard.jsonl) clicks **To mill**, pauses
-at tick 124, steps once, lifts the mill roof and captures the bend at tick
-324. It checks arrival at tick 649, then scrolls to **Frame room** and
-holds E to look back through the doorway. The [automated tests](../tests/agents.rs)
-check the figure, selected site and profiler in the actual PNGs. Run
-`cargo test --locked --test agents drive:: -- --include-ignored` for these
-checks and the closed-door and moved-fountain comparisons.
+The [settlement trace](../tests/traces/settlement.jsonl) keeps both roofs
+and the camera fixed. Compare the halfway captures at walk ticks 324 and
+285. Where there was water, there should now be a straight road. The
+walker should arrive 79 ticks earlier (570 instead of 649).
+
+Run `cargo test --locked --test agents drive:: -- --include-ignored` to
+check the times and rendered pixels. A separate [diagnostic trace](../tests/traces/courtyard.jsonl)
+exercises pause, single stepping, cutaway, F4, scrolling and camera orbit.
+The closed-door test uses the hinge slider to block the same route.
 
 The optional startup file is a map or engine command trace, as for
 `--viewer`. With no file the driver opens the terrace. Send **viewer**

@@ -11,6 +11,13 @@ problem, alternatives, test scene, hardware or playtest evidence, and what
 changed. Link the relevant PR. A limitation of a prototype is not a new design
 decision.
 
+**Priority: the settlement with roofs on.** Spend engine and art time first
+on terrain, building silhouettes, roads, visible traffic, supply bottlenecks
+and defensive sightlines. At strategy zoom, can a player tell what changed,
+which route is affected and where to intervene? A cutaway is useful for
+debugging. Room detail is low priority unless it changes a decision at
+settlement scale.
+
 ## 1. Engine and performance envelope
 
 Build a custom Rust 2024 engine using wgpu and WGSL, not a third-party game
@@ -38,7 +45,8 @@ architectural plan. Describe wings, storeys, foundations, roofs, window shapes,
 materials and style overrides in JSON. Do not rely on pre-baked building meshes
 or swap an exterior shell for an unrelated interior.
 
-One construction pass should emit both faces of walls, floors, stairs, eaves,
+Where interior geometry is needed, the same construction pass should emit
+both faces of walls, floors, stairs, eaves,
 chimneys, hearths, climbing ivy, hinged doors and shutters, attachment and
 support links, collision bounds and per-storey cutaway ranges. Interior rooms
 occupy their physical place in the world. The same parts supply picking,

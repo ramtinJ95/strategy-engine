@@ -54,6 +54,11 @@ torches draw the eye, but keep the breach, the approaching horde and the
 route back to safety legible outside the pools of light. Sound can call
 attention to danger; the scene should still tell you where it is.
 
+The player manages a settlement, not individual rooms. A queue of carts
+outside the mill should tell you more about a supply problem than a look
+inside it. Give roads, working yards, entrances and defensive approaches
+the detail needed to make decisions with the roofs on.
+
 ### The cost of holding on
 
 - **Goods have a location.** A full granary does little for a hungry

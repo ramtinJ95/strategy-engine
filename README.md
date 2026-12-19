@@ -31,10 +31,10 @@ choices are copied, not the generated bends.
 
 In the courtyard, **Reset layout**, select **bakery**, click **To mill**
 and press **P**. The walker leaves the bakery and rounds the fountain
-on the generated road. Select **mill** from the list and press **L** to
-see the arrival inside. Move the fountain clear of the route, then repeat.
-The straight walk takes 570 ticks instead of 649. Close the mill door and
-run it again: the walker stops at the door.
+on the generated road. Keep the camera still and the roofs on. Once the
+sidebar reports **Arrived**, move the fountain clear of the route and
+repeat. The straight walk takes 570 ticks instead of 649. Close the mill
+door and run it again: the walker stops at the door.
 
 ![The test walker following the generated bend past the fountain](scenes/crossing.jpg)
 
@@ -69,7 +69,8 @@ restores the scene you opened. The viewer never overwrites your file.
 Open a [JSON map](docs/testing.md#author-a-map) or
 [replay JSON Lines](docs/testing.md#replay-a-layout-in-the-viewer).
 
-## Look inside a building
+<details>
+<summary>Optional building diagnostics: cutaways, shadows and rain</summary>
 
 ```sh
 cargo run --release --locked -- --viewer scenes/workshop.json
@@ -87,7 +88,7 @@ contrast, moves in both views. [Reproduce the comparison without a window](docs/
 
 ### Can rain get in before you can?
 
-In the workshop, leave **Doorway probe** at 0.60 m wide and 1.80 m tall.
+In the workshop, enable **Doorway probe** and leave it at 0.60 m wide and 1.80 m tall.
 Try the **Hinge** slider at three angles:
 
 | Door | Straight entry | Vertical rain | Rain driven into the doorway |
@@ -106,6 +107,8 @@ These are geometric queries, not simulated weather.
 The prototype has one storey, direct shadows and ambient fill. It does
 not yet simulate collision response, wetness, structural support or bounced light.
 
+</details>
+
 ## Follow a path one tick at a time
 
 The [walk trace](scenes/walk.jsonl) sends a test body along the bakery path
@@ -115,11 +118,11 @@ at 2 m/s, stopping the clock beside the fountain.
 cargo run --release --locked -- --viewer scenes/walk.jsonl
 ```
 
-Select **bakery** in the sidebar. Lift the roof with **L**, then press
-**P** to continue. Pause near the door and tap **N** to step through it.
+Select **bakery** in the sidebar and press **P** to continue. Pause
+near the turn and tap **N** to advance one tick at a time.
 Use **From road** to restart at the road or **Door** to test just the last
 two metres. Both start paused with the current probe dimensions.
-**Clear** removes the walker and restores the probe overlay.
+**Clear** removes the walker and restores the probe overlay if enabled.
 
 To run the same walk without a window:
 
@@ -159,9 +162,9 @@ second snapshot. The bakery path should straighten. The mill should not move.
 
 ## Test the viewer without opening a window
 
-The [courtyard review](tests/traces/courtyard.jsonl) clicks the same
-controls as a player, pauses and single-steps the walker, lifts the roof,
-opens F4 and orbits the room. Run the viewer tests on a graphics host:
+The [settlement review](tests/traces/settlement.jsonl) walks the same
+route before and after dragging the fountain aside. It checks both the
+visible change and the time saved. Run the viewer tests on a graphics host:
 
 ```sh
 cargo test --locked --test agents drive:: -- --include-ignored
