@@ -228,6 +228,11 @@ impl Playback {
                     TrafficStatus::Running => "Paused",
                 };
                 if let Some(s) = &c.supply {
+                    if t.supply.as_ref().is_some_and(|board| !board.right_of_way) {
+                        ui.colored_label(GOLD, "Right of way off");
+                    } else if s.yielding_crews > 0 {
+                        ui.colored_label(GOLD, format!("Yielding convoys: {}", s.yielding_crews));
+                    }
                     ui.colored_label(GOLD, format!("{label} · {} / {} idle", s.idle, c.total));
                     ui.label(format!("{} reserved · {} carried", s.reserved, s.carried));
                     ui.label(format!(
@@ -291,7 +296,7 @@ impl Playback {
                         total.at_source, total.carried, total.delivered
                     ));
                 }
-                ui.monospace(format!("Tick {tick} · {} waiting", c.waiting));
+                ui.monospace(format!("Tick {tick} · {} stopped", c.waiting + c.blocked));
                 if let Some(hit) = t.first_blocker() {
                     ui.colored_label(GOLD, format!("Blocked · {} / {:?}", hit.site, hit.part));
                 } else if t.status == TrafficStatus::Stalled {
@@ -447,7 +452,9 @@ impl Playback {
                 && let Some(id) = route.request
             {
                 let job = &board.requests[id].demand;
-                let label = if route.returning {
+                let label = if let Some(other) = route.yield_to {
+                    format!("Waiting for convoy {}", other + 1)
+                } else if route.returning {
                     format!("Returning to {}", job.from)
                 } else {
                     format!("Hauling {} to {}", job.good, job.to)

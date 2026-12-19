@@ -110,6 +110,10 @@ to grain for the bakery. When everyone is home, select the timber request,
 click **Restock +1** and press **P**. The outstanding delivery resumes.
 [Inspect the stock ledger or carry it into another run](docs/testing.md#dispatch-from-finite-stock).
 
+Now try `--viewer scenes/crossing.jsonl`. Grain goes downhill and bread
+goes uphill on the same stairs. Watch convoy 1 wait at the bakery for
+convoy 2 before heading home. [Compare with an unregulated crossing](docs/testing.md#share-a-single-file-road).
+
 ### Divert a loaded convoy
 
 Open `--viewer scenes/diversion.jsonl`. Before pressing **P**, click

@@ -520,7 +520,7 @@ fn overlay(
         .session
         .traffic()
         .and_then(|t| t.convoy(playback.lane))
-        .filter(|r| r.held)
+        .filter(|r| r.held || r.yield_to.is_some())
     {
         if let Some((_, original)) = route.detour {
             comparison::draw_route(&painter, &project, original, 2., GOLD);

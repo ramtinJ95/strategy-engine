@@ -34,9 +34,16 @@ pub struct Demand {
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SupplyPlan {
+    /// Reserve shared single-file segments at the door. Disable for comparison.
+    #[serde(default = "reserve_routes")]
+    pub right_of_way: bool,
     pub crews: Vec<Crew>,
     pub stock: Vec<Stock>,
     pub requests: Vec<Demand>,
+}
+
+fn reserve_routes() -> bool {
+    true
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -62,6 +69,7 @@ pub(super) struct Delivery {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Supply {
+    pub right_of_way: bool,
     pub stock: Vec<Stock>,
     pub requests: Vec<Request>,
     #[serde(skip)]
@@ -75,6 +83,7 @@ pub struct Supply {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct SupplyTotals {
     pub idle: usize,
+    pub yielding_crews: usize,
     pub available: u32,
     pub reserved: u32,
     pub carried: u32,
@@ -97,6 +106,7 @@ fn bin(stock: &mut Vec<Stock>, site: &str, good: &str) -> usize {
 impl Traffic {
     pub(crate) fn supply(world: &World, plan: SupplyPlan) -> Result<Self, String> {
         let SupplyPlan {
+            right_of_way,
             crews,
             stock: initial,
             requests: demands,
@@ -163,6 +173,7 @@ impl Traffic {
             choices.push(ids);
         }
         let mut board = Box::new(Supply {
+            right_of_way,
             stock,
             requests,
             choices,
@@ -209,6 +220,7 @@ impl Traffic {
             return Err("cannot export supplies until all crews are home".into());
         }
         Ok(SupplyPlan {
+            right_of_way: board.right_of_way,
             crews: self
                 .lanes
                 .iter()
@@ -236,6 +248,7 @@ impl Traffic {
         }
         let mut offset = 0;
         let mut rerouted = false;
+        let mut changed = false;
         for (index, lane) in self.lanes.iter_mut().enumerate() {
             let n = usize::from(lane.flow.count);
             let people = &mut self.agents[offset..offset + n];
@@ -244,6 +257,7 @@ impl Traffic {
                 continue;
             }
             if lane.delivery.is_some() {
+                changed = true;
                 self.arrived -= usize::from(lane.arrived);
                 if !lane.returning {
                     lane.turn(people, self.tick);
@@ -262,6 +276,7 @@ impl Traffic {
                 continue;
             };
             let r = &mut board.requests[id];
+            changed = true;
             let stock = &mut board.stock[r.source].units;
             let claim = r.unclaimed.min(*stock).min(u32::from(lane.flow.count));
             *stock -= claim;
@@ -285,6 +300,9 @@ impl Traffic {
         }
         if rerouted {
             self.districts = District::partition(&self.lanes);
+        }
+        if changed && board.right_of_way {
+            super::priority::admit(&mut self.lanes, Some(self.tick));
         }
     }
 }
@@ -346,6 +364,7 @@ impl Supply {
         let mut s = SupplyTotals::default();
         for l in lanes {
             s.idle += usize::from(l.flow.count - l.active);
+            s.yielding_crews += usize::from(l.yield_to.is_some());
             if let Some(m) = &l.manifest {
                 s.carried += m.carried;
                 s.reserved += m.at_source;

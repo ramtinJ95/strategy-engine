@@ -3,6 +3,7 @@
 //! copy of its waypoints or a scan of every building on every tick.
 mod control;
 pub use control::Control;
+mod priority;
 mod space;
 mod supply;
 pub use supply::{Crew, Demand, Stock, Supply, SupplyPlan, SupplyTotals};
@@ -79,6 +80,8 @@ struct Lane {
     active: u16,
     #[serde(skip_serializing_if = "Option::is_none")]
     delivery: Option<supply::Delivery>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    yield_to: Option<usize>,
     held: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     detour: Option<Box<control::Detour>>,
@@ -107,6 +110,7 @@ impl Lane {
         Ok(Self {
             active: flow.count,
             delivery: None,
+            yield_to: None,
             flow,
             leg,
             reverse,
@@ -171,6 +175,7 @@ impl Lane {
     }
 
     fn restart(&mut self, agents: &mut [Agent], tick: u64) {
+        self.yield_to = None;
         self.started_at = tick;
         self.arrived = 0;
         self.ready_at = 0;
@@ -195,6 +200,8 @@ impl Lane {
 struct Leg {
     forecast: Motion,
     #[serde(skip)]
+    bounds: (DVec3, DVec3),
+    #[serde(skip)]
     offsets: Vec<f64>,
 }
 
@@ -211,10 +218,18 @@ impl Leg {
         };
         let forecast = Motion::forecast_on(map.world, route, SPEED, width, HEIGHT, Some(map))?;
         let mut offsets = vec![0.];
+        let start = forecast.points[0];
+        let mut bounds = (start, start);
         for pair in forecast.points.windows(2) {
+            bounds.0 = bounds.0.min(pair[1]);
+            bounds.1 = bounds.1.max(pair[1]);
             offsets.push(offsets.last().unwrap() + pair[0].distance(pair[1]));
         }
-        Ok(Self { forecast, offsets })
+        Ok(Self {
+            forecast,
+            offsets,
+            bounds,
+        })
     }
 
     fn sample(&self, elapsed: u64) -> (DVec3, usize, State) {
@@ -435,6 +450,7 @@ impl Traffic {
             trips: flow.trips,
             returning: !idle && lane.returning,
             held: !idle && lane.held,
+            yield_to: if idle { None } else { lane.yield_to },
             carrying: flow.cargo.is_some() && !lane.returning && agent.position.is_some(),
             agent,
             order: agent.task.as_ref().map(|t| &flow.orders[t.order]),
@@ -626,7 +642,12 @@ fn move_agents(
         if matches!(a.state, State::Idle | State::Arrived | State::Blocked) {
             continue;
         }
-        if lanes[a.lane - first_lane].held {
+        let lane = &mut lanes[a.lane - first_lane];
+        if lane.yield_to.is_some() {
+            a.wait_ticks = tick.saturating_sub(a.release);
+            continue;
+        }
+        if lane.held {
             a.wait_ticks = tick.saturating_sub(a.release + a.elapsed);
             progress = true; // deliberately waiting for release; the clock still runs
             continue;
@@ -643,7 +664,6 @@ fn move_agents(
             continue;
         }
         let elapsed = a.elapsed + u64::from(a.position.is_some());
-        let lane = &mut lanes[a.lane - first_lane];
         let width = lane.leg.forecast.size.x;
         let (point, next, state) = lane.leg.sample(elapsed);
         let turn = ahead.is_some_and(|(lane, lo, hi)| {

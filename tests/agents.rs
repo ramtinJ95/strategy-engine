@@ -426,6 +426,28 @@ mod drive {
 
     #[test]
     #[ignore = "requires a wgpu adapter; no window or desktop input"]
+    fn the_viewer_shows_the_right_of_way_handoff() {
+        let frames = run(
+            drive("scenes/crossing.jsonl"),
+            include_str!("traces/crossing.jsonl"),
+            true,
+        );
+        assert!(frames.iter().all(|f| f["editor_error"].is_null()));
+        assert_eq!(frames[2]["traffic"]["lanes"][1]["yield_to"], 0);
+        assert_eq!(frames[4]["traffic"]["lanes"][0]["yield_to"], 1);
+        assert!(
+            frames[4]["labels"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v[0] == "Waiting for convoy 2")
+        );
+        assert_eq!(frames[8]["traffic"]["tick"], 4676);
+        assert_eq!(frames[8]["traffic"]["status"], "complete");
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter; no window or desktop input"]
     fn refill_the_mill_and_finish_the_missing_delivery() {
         let frames = run(
             drive("scenes/supply.jsonl"),

@@ -718,6 +718,56 @@ the first request and **P** finish the missing delivery and return at
   Clearing the trial, starting another or editing the map discards the live
   ledger. For exact mid-trip replay, keep the command stream.
 
+### Share a single-file road
+
+[Two depots](../scenes/crossing.jsonl) need the same stair. Run once
+without right of way, then with the default supply rule:
+
+```sh
+for mode in false true; do
+  {
+    jq -c --argjson on "$mode" 'if .op=="supply" then .plan.right_of_way=$on else . end' scenes/crossing.jsonl
+    for n in 610 1130 3000; do
+      echo "{\"op\":\"step_census\",\"ticks\":$n}"
+    done
+  } | target/release/strategy-engine | jq -c 'select(.result=="census") |
+    [.tick,.status,.supply.yielding_crews,.supply.reserved,.supply.carried,.supply.delivered]'
+done
+
+target/release/strategy-engine --drive scenes/crossing.jsonl < tests/traces/crossing.jsonl |
+  jq -c 'select(.png_base64) | [.traffic.tick,[.traffic.lanes[].yield_to],.editor_error]'
+```
+
+Without a reservation the groups stall at tick 558 with all six goods
+on the road. With reservations the mill sends grain first. At 610 the
+bakery's bread is still reserved at the source. When the last grain
+arrives, the bread goes uphill before the first crew can return. At
+1,740 the viewer shows **Waiting for convoy 2** and the selected crew's
+route in cyan. Both crews are home at 4,676. Session `yield_to` on a lane
+or resident is the **zero-based** lane they are waiting for.
+
+This is deliberately conservative. Supply crews sharing any stretch of
+the same 3D centreline take turns for the **whole leg**, including empty
+returns. This also keeps same-direction groups from interleaving at tight
+turns. A convoy already admitted keeps its place even on hold. Earlier
+requests for passage go first, then crew index. A detour cannot take a
+road another crew already holds. Separate routes can run concurrently.
+A point intersection alone does not grant right of way; collisions and
+other jams are still possible. Plain `traffic` remains an unregulated test.
+
+To scale the experiment to 16 wards with 256 carriers in each direction:
+
+```sh
+for n in 1 4; do
+  STRATEGY_WORKERS=$n cargo test --release --locked --test crossing benchmark_crossing -- --ignored --nocapture
+done
+```
+
+The benchmark times 480 simulation steps after tick 3,120, excluding
+setup, drawing and JSON. At 3,600 there are 8,192 residents, 350 on the
+road and 16 crews yielding. It also checks all 8,192 deliveries and
+empty returns by tick 51,111.
+
 ### Divert a loaded convoy
 
 The [fork scene](../scenes/diversion.jsonl) starts at tick 160. Four crates

@@ -1,0 +1,83 @@
+//! Grant one convoy at a time on shared single-file segments. Even two
+//! groups going the same way can interleave and steal each other's turning
+//! space. Arbitrate only when legs change, never per person or per step.
+use super::{Lane, Leg};
+use glam::DVec3;
+
+impl Leg {
+    // Look for a common line segment walked in either direction.
+    // Different routes may split the same road at different junctions.
+    fn shares_road(&self, other: &Self) -> bool {
+        let (lo, hi) = self.bounds;
+        let (min, max) = other.bounds;
+        if lo.cmpgt(max).any() || min.cmpgt(hi).any() {
+            return false;
+        }
+        let a = &self.forecast.points;
+        let b = &other.forecast.points;
+        a.windows(2).any(|s| {
+            let axis = s[1] - s[0];
+            let length = axis.length();
+            let unit = axis / length;
+            b.windows(2)
+                .any(|t| overlap(s[0], unit, length, t[0], t[1]))
+        })
+    }
+}
+
+fn overlap(origin: DVec3, unit: DVec3, length: f64, start: DVec3, end: DVec3) -> bool {
+    const EPS: f64 = 1e-7;
+    let a = start - origin;
+    let b = end - origin;
+    let s = a.dot(unit);
+    let t = b.dot(unit);
+    s.max(t).min(length) - s.min(t).max(0.) > EPS
+        && (a - s * unit).length_squared() < EPS * EPS
+        && (b - t * unit).length_squared() < EPS * EPS
+}
+
+// Legs in progress keep their grant. Waiting groups are ordered by the
+// tick they first requested passage, then by crew ID. A later departure
+// cannot keep joining a stream and starve an older opposing request.
+pub(super) fn admit(lanes: &mut [Lane], started_now: Option<u64>) {
+    let mut order: Vec<_> = (0..lanes.len())
+        .filter(|&i| lanes[i].active > lanes[i].arrived)
+        .collect();
+    let pending = |l: &Lane| l.yield_to.is_some() || Some(l.started_at) == started_now;
+    order.sort_unstable_by_key(|&i| (pending(&lanes[i]), lanes[i].started_at, i));
+    for (rank, &i) in order.iter().enumerate() {
+        if !pending(&lanes[i]) {
+            continue;
+        }
+        lanes[i].yield_to = order[..rank]
+            .iter()
+            .copied()
+            .find(|&j| lanes[i].leg.shares_road(&lanes[j].leg));
+    }
+}
+
+// A carrier already on the road cannot be sent back to the queue. A
+// waiting crew, however, can change its request and arbitrate again.
+pub(super) fn check_detour(lanes: &[Lane], i: usize, next: &Leg) -> Result<(), String> {
+    if lanes[i].yield_to.is_none()
+        && let Some((j, _)) = lanes.iter().enumerate().find(|(j, l)| {
+            i != *j && l.active > l.arrived && l.yield_to.is_none() && next.shares_road(&l.leg)
+        })
+    {
+        return Err(format!("detour conflicts with lane {j} right of way"));
+    }
+    Ok(())
+}
+
+#[test]
+fn shared_road_requires_more_than_a_crossing_or_touch() {
+    let check = |a, b| overlap(DVec3::ZERO, DVec3::X, 4., a, b);
+    let x = DVec3::X;
+    let y = DVec3::Y;
+    assert!(check(x * 5., x * 3.));
+    assert!(check(x * 3., -x));
+    assert!(check(x, x * 3.));
+    assert!(!check(x * 5., x * 4.));
+    assert!(!check(x * 3. + y, x - y));
+    assert!(!check(x * 3. + y, x + y));
+}
