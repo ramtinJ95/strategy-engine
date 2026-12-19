@@ -15,6 +15,44 @@ fn scene(landscape: Landscape, side: u16) -> crate::World {
 }
 
 #[test]
+#[ignore = "close camera clipping regression; requires a wgpu adapter"]
+fn high_focus_keeps_the_picked_door_visible() {
+    let mut renderer = Renderer::new().unwrap();
+    let size = [128, 128];
+    let target = renderer.target(size);
+    let camera = Camera {
+        target: [0., 27.712812],
+        target_y: 16.,
+        yaw: 0.,
+        tilt: Some(30.),
+        span: 4.,
+        size,
+    }
+    .resolve()
+    .unwrap();
+    let mut world = crate::World::default();
+    let mut hut = crate::Site::new([0., 0.], [5., 5.], Some(crate::Side::South));
+    hut.door_angle = Some(0.);
+    let pixel = glam::Vec2::splat(64.);
+    let mut render = |w: &crate::World| {
+        let mesh = renderer.upload(&w.snapshot()).unwrap();
+        renderer.draw(&mesh, camera, &target, None, &Poses::default());
+        let image = renderer.readback(&target.output).unwrap();
+        assert!(image.chunks_exact(4).all(|p| p[..3] != [0, 0, 0]));
+        image[4 * (64 * 128 + 64)..][..3].to_vec()
+    };
+    let grass = render(&world);
+    world.place("hut".into(), hut).unwrap();
+    let (_, depth, _) = camera.terrain(&world, pixel);
+    assert!(depth < 1.);
+    assert_eq!(
+        Mesh::pick(&world, camera, pixel, None, depth),
+        Some(("hut".into(), Part::Door))
+    );
+    assert_ne!(render(&world), grass);
+}
+
+#[test]
 #[ignore = "offscreen colour and shadow comparison; requires a wgpu adapter"]
 fn visibility_matches_the_full_mesh_during_orbit_and_cutaway() {
     let mut renderer = Renderer::new().unwrap();
