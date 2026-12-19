@@ -200,6 +200,7 @@ mod tests {
         assert_eq!(p.rates(), "96.2 fps   1% low 20.0");
         let cached = DrawStats {
             draw_calls: 4,
+            bind_group_sets: 2,
             triangles: 500,
             last_upload: Default::default(),
             last_static: crate::StaticTriangles {
@@ -215,6 +216,7 @@ mod tests {
         .cached();
         assert_eq!(cached.last_static.shadow, 184);
         assert_eq!(cached.scene_index_bytes, 3000);
+        assert_eq!(cached.bind_group_sets, 0);
         assert_eq!(
             (
                 cached.draw_calls,

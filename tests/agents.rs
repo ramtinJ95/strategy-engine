@@ -987,6 +987,7 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
         replies[0]["stats"],
         json!({
             "draw_calls":2,"triangles":4,"scene_vertex_bytes":64,"scene_index_bytes":24,
+            "bind_group_sets":2,
             "last_upload":{"terrain_bytes":88,"ribbon_bytes":0,"site_bytes":0,"site_pages":0,"rerouted":true},
             "last_static":{"uploaded":2,"camera":2,"shadow":2},
             "dynamic_upload_bytes":144,"estimated_renderer_bytes":bytes
@@ -996,6 +997,7 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
         replies[2]["stats"],
         json!({
             "draw_calls":4,"triangles":220,"scene_vertex_bytes":64,"scene_index_bytes":24,
+            "bind_group_sets":4,
             "last_upload":{"terrain_bytes":88,"ribbon_bytes":0,"site_bytes":0,"site_pages":0,"rerouted":true},
             "last_static":{"uploaded":2,"camera":2,"shadow":2},
             "dynamic_upload_bytes":144+32,"estimated_renderer_bytes":bytes

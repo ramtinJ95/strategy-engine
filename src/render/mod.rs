@@ -56,6 +56,7 @@ pub struct StaticTriangles {
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 pub struct DrawStats {
     pub draw_calls: u32,
+    pub bind_group_sets: u32,
     pub triangles: u64,
     pub last_static: StaticTriangles,
     pub last_upload: StaticUpload,
@@ -120,9 +121,10 @@ struct Batch {
 }
 
 impl Batch {
-    fn bind(&self, pass: &mut gpu::RenderPass<'_>) {
+    fn bind(&self, pass: &mut gpu::RenderPass<'_>, stats: &mut DrawStats) {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.group, &[]);
+        stats.bind_group_sets += 1;
     }
 }
 
@@ -495,7 +497,7 @@ impl Renderer {
                 }),
                 ..Default::default()
             });
-            batches.scene.bind(&mut pass);
+            batches.scene.bind(&mut pass, &mut stats);
             for page in geometry.pages() {
                 let hidden = skip.and_then(|id| page.roofs.get(id));
                 let chunks = page.chunks.as_slice();
@@ -518,7 +520,7 @@ impl Renderer {
                 });
             }
             if !poses.walkers.is_empty() {
-                batches.walkers.bind(&mut pass);
+                batches.walkers.bind(&mut pass, &mut stats);
                 pass.set_vertex_buffer(0, self.template.slice(..));
                 for (first, count, vertices) in [
                     (0, poses.loaded, Walker::PACKED_VERTICES),
