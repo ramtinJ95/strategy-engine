@@ -420,8 +420,9 @@ To compare the same settlement counters without a desktop:
   template, including 4,320 bytes for the pack. Loaded and unloaded groups
   each take one draw per pass; no extra per-carrier upload is needed.
   Add `scene_vertex_bytes` and `scene_index_bytes` for the static mesh
-  size shown in F4. Captures build a fresh mesh. The viewer reuses it
-  until an edit. A cached image has zero draws and dynamic uploads.
+  size shown in F4. Session captures build a fresh mesh. The viewer
+  replaces only changed buffers. A cached image has zero draws and
+  dynamic uploads. `last_upload` persists until the next static update.
 - `estimated_renderer_bytes` counts those buffers (walker capacity even
   when unused), a 2,048² depth map, 4× colour and depth and resolved colour
   at the requested size. This is a logical allocation estimate. It omits
@@ -450,7 +451,7 @@ cached frames, when current draws and uploads are zero.
 
 The renderer groups sites by 16 m cells with bounds expanded to the actual
 assemblies. It tests these groups and 8 m terrain tiles against each pass
-separately. Ground and road ribbons stay in the draw. Small gaps of less
+separately. Ground and road ribbons stay in the draw. Interior gaps of less
 than 2,048 rejected triangles stay batched to avoid extra draw calls. This
 saves vertex work, not resident memory. It doesn't test occlusion.
 
@@ -481,11 +482,31 @@ cargo test --locked --release --lib benchmark_scene_upload -- --ignored --nocapt
 ```
 
 Compare the two byte counts for the same triangles. Neither is total
-device residency. The release benchmark starts with an existing snapshot
-and measures 50 fresh mesh builds and buffer uploads after five warmups.
-It includes a device wait, not generation, routing, drawing or presentation.
-Sharing vertices can cost extra CPU work on a scenery-heavy edit. Orbiting
-doesn't repeat that work.
+device residency. The release benchmark compares 50 fresh uploads with
+50 updates to one tree after five warmups each. Both start with an edited
+world and wait for device completion. The fresh build includes routing;
+neither times world generation, drawing or presentation.
+
+Replay [a tree edit and reset](../tests/traces/edit-tree.jsonl):
+
+```sh
+target/release/strategy-engine --drive scenes/range.jsonl < tests/traces/edit-tree.jsonl |
+  jq -c '[.selected,.world.sites.tree140.asset_seed,.stats.last_upload]'
+```
+
+The initial upload covers terrain, road and path ribbons, and all occupied
+64 m site pages. **Vary asset** and **Reset layout** each replace one page
+with no rerouting. The counts measure new buffer contents, not allocation
+overhead or the cost of retaining unchanged pages. An emptied page drops
+out without uploading a replacement. More pages mean more draws when
+zoomed out; they aren't individual draw calls per tree.
+
+The viewer still scans the ordered plots on an edit. Moving an obstacle,
+changing an entrance or editing a road can affect distant connections,
+so those edits rebuild the ribbon layer. Changing the terrain also rebuilds
+the ground. Each site page keeps the references to the immutable models
+it drew: a change to any member replaces the whole page, and a move
+between pages can change two.
 
 ### Measure completed viewer frames
 
@@ -503,7 +524,7 @@ window presentation, PNG readback or JSON encoding. This measures serialized
 latency, **not** display FPS or per-pass GPU time. Compare several release
 runs on the same hardware; don't gate CI on a machine-specific time.
 
-The test asserts four settlement draws for both runs and 176 vs 1,744
+The test asserts eight settlement draws for both runs and 176 vs 1,744
 dynamic bytes per frame. A group reuses a swept route; the solo probe
 sweeps each partial leg as it goes. The group step can therefore cost
 less on this small layout. Scene setup and the initial sweep are outside
@@ -719,7 +740,8 @@ cargo test --release --locked --lib benchmark_avenues -- --ignored --nocapture
 The first probe times 480 individual steps and checks serial replay at
 tick 3,680 and after all arrivals. The second uses the same synchronized
 [frame method](#measure-completed-viewer-frames) with 90 warmup frames
-at each zoom. It checks all 8,192 poses fit in four draws at wide zoom;
+at each zoom. It checks all 8,192 poses fit in two walker draws at wide
+zoom (34 draws including terrain, ribbons and site pages);
 a closer view only submits potential visible bodies and shadow casters.
 The pose buffer grows in powers of two from 128. Simulation doesn't
 depend on the camera. Neither benchmark times JSON output or route setup.
@@ -1230,8 +1252,8 @@ the original record. The viewer never writes back to the input file.
 target/debug/strategy-engine < scenes/terrace.jsonl | jq -r 'select(.result == "preview").svg' > target/terrace.svg
 ```
 
-The viewer reuses uploaded geometry while navigating. Layout changes and
-fresh snapshots rebuild routes; picking skips routing. A spatial index
+The viewer reuses uploaded geometry while navigating. Routing input changes
+and fresh snapshots rebuild routes; picking skips routing. A spatial index
 filters footprint checks. Blocked entrances search successively larger
 discs until the shortest detour fits. Large or exhaustive searches switch
 to one reverse search shared across entrances for that set of roads. When

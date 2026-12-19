@@ -147,14 +147,14 @@ pub(super) struct Mesh<'a> {
 }
 
 impl<'a> Mesh<'a> {
-    pub fn from_snapshot(scene: &Snapshot<'a>) -> Self {
+    pub fn ground(world: &World) -> Self {
         let mut mesh = Self::default();
         // Cover the allowed camera targets plus the widest orthographic view.
         // The entire vertex buffer can then be reused while the camera moves.
         let x = Vec3::X * 30_000.;
         let z = Vec3::Z * 30_000.;
         mesh.quad([-x - z, x - z, x + z, -x + z], GRASS);
-        if let Some(field) = &scene.world.relief {
+        if let Some(field) = &world.relief {
             // One vertex per referenced lattice point, even on tile seams.
             let mut corners = vec![None; field.sample_count()];
             for (bounds, triangles) in field.patches() {
@@ -170,9 +170,14 @@ impl<'a> Mesh<'a> {
                     .push(Chunk::new(start, mesh.indices.len(), bounds));
             }
         }
-        if let Some(t) = scene.world.terrace {
+        if let Some(t) = world.terrace {
             mesh.terrace(t);
         }
+        mesh
+    }
+
+    pub fn ribbons(scene: &Snapshot<'_>) -> Self {
+        let mut mesh = Self::default();
         let elevation = |p| scene.world.surface(p).0 as f32;
         for road in scene.roads() {
             mesh.ribbon(road, ROAD_RADIUS as f32, elevation(road[0]) + 0.02, ROAD);
@@ -180,9 +185,13 @@ impl<'a> Mesh<'a> {
         for path in scene.paths.values().flatten() {
             mesh.ribbon(path, PATH_RADIUS as f32, elevation(path[0]) + 0.012, PATH);
         }
+        mesh
+    }
+
+    pub fn sites(sites: &mut [(&'a str, &crate::PlacedSite)]) -> Self {
+        let mut mesh = Self::default();
         // Bake nearby assemblies together, retaining ID order within each
         // cell. Bounds include overhangs, not just the nominal 16 m cell.
-        let mut sites: Vec<_> = scene.world.sites.iter().collect();
         let key = |p: DVec2| ((p.y / 16.).floor() as i32, (p.x / 16.).floor() as i32);
         sites.sort_by_key(|(_, site)| key(site.center));
         for group in sites.chunk_by(|a, b| key(a.1.center) == key(b.1.center)) {
@@ -443,7 +452,8 @@ mod tests {
         }
         .build()
         .unwrap();
-        let mesh = Mesh::from_snapshot(&world.snapshot());
+        let mut sites: Vec<_> = world.sites.iter().map(|(id, s)| (id.as_str(), s)).collect();
+        let mesh = Mesh::sites(&mut sites);
         for section in &mesh.sections {
             let model = &world.sites[section.id].model;
             let source = model
@@ -500,7 +510,7 @@ mod tests {
         }
         .build()
         .unwrap();
-        let mesh = Mesh::from_snapshot(&world.snapshot());
+        let mesh = Mesh::ground(&world);
         let field = world.relief.as_ref().unwrap();
         let mut seen = std::collections::BTreeMap::new();
         // The base plane occupies the first two triangles.

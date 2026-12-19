@@ -35,7 +35,7 @@ fn high_focus_keeps_the_picked_door_visible() {
     hut.door_angle = Some(0.);
     let pixel = glam::Vec2::splat(64.);
     let mut render = |w: &crate::World| {
-        let mesh = renderer.upload(&w.snapshot()).unwrap();
+        let mesh = renderer.upload(w, None).unwrap();
         renderer.draw(&mesh, camera, &target, None, &Poses::default());
         let image = renderer.readback(&target.output).unwrap();
         assert!(image.as_chunks::<4>().0.iter().all(|p| p[..3] != [0, 0, 0]));
@@ -65,7 +65,7 @@ fn visibility_matches_the_full_mesh_during_orbit_and_cutaway() {
         (Landscape::Highlands, 384),
     ] {
         let world = scene(landscape, side);
-        let mut geometry = renderer.upload(&world.snapshot()).unwrap();
+        let mut geometry = renderer.upload(&world, None).unwrap();
         let town = landscape == Landscape::Town;
         let mut reduced = false;
         for (i, (yaw, span, tilt)) in [
@@ -100,13 +100,13 @@ fn visibility_matches_the_full_mesh_during_orbit_and_cutaway() {
             .unwrap();
             let stats = renderer.draw(&geometry, camera, &target, cutaway, &poses);
             let clipped = renderer.readback(&target.output).unwrap();
-            let chunks = std::mem::take(&mut geometry.chunks);
+            geometry.disable_culling = true;
             let reference = renderer.draw(&geometry, camera, &target, cutaway, &poses);
             assert!(
                 clipped == renderer.readback(&target.output).unwrap(),
                 "{camera:?}"
             );
-            geometry.chunks = chunks;
+            geometry.disable_culling = false;
             let last = stats.last_static;
             assert_eq!(u64::from(last.camera + last.shadow), stats.triangles);
             assert!(stats.triangles <= reference.triangles);
@@ -136,7 +136,7 @@ fn an_invisible_house_can_still_shadow_the_view() {
     let target = renderer.target(camera.size);
     let mut world = crate::World::default();
     let mut render = |world: &crate::World| {
-        let geometry = renderer.upload(&world.snapshot()).unwrap();
+        let geometry = renderer.upload(world, None).unwrap();
         let stats = renderer.draw(&geometry, camera, &target, None, &Poses::default());
         (
             stats.last_static,
@@ -168,36 +168,103 @@ fn an_invisible_house_can_still_shadow_the_view() {
 fn benchmark_scene_upload() {
     use std::time::Instant;
     let renderer = Renderer::new().unwrap();
-    for landscape in [Landscape::Town, Landscape::Highlands] {
-        let world = scene(landscape, 96);
-        let snapshot = world.snapshot();
-        let mut times = Vec::new();
-        for i in 0..55 {
-            let start = Instant::now();
-            let geometry = renderer.upload(&snapshot).unwrap();
-            renderer
-                .device
-                .poll(gpu::PollType::Wait {
-                    submission_index: None,
-                    timeout: Some(WAIT),
-                })
-                .unwrap();
-            if i >= 5 {
-                times.push(start.elapsed());
+    for (landscape, side) in [(Landscape::Town, 96), (Landscape::Highlands, 384)] {
+        let world = scene(landscape, side);
+        let mut varied = world.clone();
+        let mut tree = world.sites["tree1"].plan.clone();
+        tree.asset_seed = Some(42);
+        varied.place("tree1".into(), tree).unwrap();
+        let previous = renderer.upload(&world, None).unwrap();
+        for old in [None, Some(&previous)] {
+            let mut times = Vec::new();
+            for i in 0..55 {
+                let start = Instant::now();
+                let geometry = renderer.upload(&varied, old).unwrap();
+                renderer
+                    .device
+                    .poll(gpu::PollType::Wait {
+                        submission_index: None,
+                        timeout: Some(WAIT),
+                    })
+                    .unwrap();
+                if i >= 5 {
+                    times.push(start.elapsed());
+                }
+                std::hint::black_box(geometry);
             }
-            std::hint::black_box(geometry);
+            times.sort_unstable();
+            let delta = renderer.upload(&varied, old).unwrap().upload;
+            eprintln!(
+                "{landscape:?} incremental={} {delta:?} p50 {:?} p95 {:?}",
+                old.is_some(),
+                times[24],
+                times[47]
+            );
         }
-        times.sort_unstable();
-        let stats = renderer.upload(&snapshot).unwrap();
-        eprintln!(
-            "{landscape:?} static bytes {} + {} = {}, rebuild with upload p50 {:?} p95 {:?}",
-            stats.vertices.size(),
-            stats.indices.size(),
-            stats.vertices.size() + stats.indices.size(),
-            times[24],
-            times[47]
-        );
     }
+}
+
+#[test]
+#[ignore = "incremental versus fresh scene; requires a wgpu adapter"]
+fn edited_pages_match_fresh_pixels_after_moves_deletion_and_reset() {
+    let mut renderer = Renderer::new().unwrap();
+    let camera = Camera {
+        size: [512, 320],
+        span: 172.,
+        ..Camera::default()
+    }
+    .resolve()
+    .unwrap();
+    let target = renderer.target(camera.size);
+    let mut world = crate::World::default();
+    let hut = |x| crate::Site::new([x, 0.], [6., 6.], Some(crate::Side::South));
+    world.place("left".into(), hut(-42.)).unwrap();
+    world.place("right".into(), hut(42.)).unwrap();
+    world.place("other".into(), hut(50.)).unwrap();
+    world.roads.insert(
+        "main".into(),
+        vec![glam::DVec2::new(-65., 8.), glam::DVec2::new(65., 8.)],
+    );
+    let initial = world.clone();
+    let mut geometry = renderer.upload(&world, None).unwrap();
+    let mut verify = |world: &crate::World, pages, rerouted| {
+        let next = renderer.upload(world, Some(&geometry)).unwrap();
+        assert_eq!(next.upload.site_pages, pages);
+        assert_eq!(next.upload.rerouted, rerouted);
+        assert_eq!(next.upload.terrain_bytes, 0);
+        assert_eq!(
+            next.upload.ribbon_bytes > 0,
+            rerouted && !world.roads.is_empty()
+        );
+        let reference = renderer.upload(world, None).unwrap();
+        for cutaway in [None, Some("right")] {
+            let draw = |renderer: &mut Renderer, g: &Geometry| {
+                let stats = renderer.draw(g, camera, &target, cutaway, &Poses::default());
+                (
+                    stats.triangles,
+                    stats.draw_calls,
+                    g.sizes(),
+                    renderer.readback(&target.output).unwrap(),
+                )
+            };
+            assert!(draw(&mut renderer, &next) == draw(&mut renderer, &reference));
+        }
+        geometry = next;
+    };
+    verify(&world, 0, false);
+    let mut tall = hut(42.);
+    tall.wall_height = Some(6.);
+    world.place("right".into(), tall).unwrap();
+    verify(&world, 1, false);
+    world.place("other".into(), hut(-52.)).unwrap();
+    verify(&world, 2, true);
+    world.sites.remove("left");
+    verify(&world, 1, true);
+    world.sites.remove("other");
+    verify(&world, 0, true);
+    world.roads.clear();
+    verify(&world, 0, true);
+    verify(&initial, 2, true);
 }
 
 #[cfg(not(debug_assertions))]
@@ -214,8 +281,7 @@ fn benchmark_visibility() {
         (Landscape::Highlands, 384, [148., -124.], &[36., 424.][..]),
     ] {
         let world = scene(landscape, side);
-        let mut geometry = renderer.upload(&world.snapshot()).unwrap();
-        let mut disabled = Vec::new();
+        let mut geometry = renderer.upload(&world, None).unwrap();
         for &span in spans {
             let mut times = [Vec::new(), Vec::new()];
             let mut triangles = [0, 0];
@@ -232,9 +298,7 @@ fn benchmark_visibility() {
                 // Both paths share the upload. Alternate order within pairs.
                 for i in [step & 1, 1 - (step & 1)] {
                     let i = i as usize;
-                    if i == 0 {
-                        std::mem::swap(&mut geometry.chunks, &mut disabled);
-                    }
+                    geometry.disable_culling = i == 0;
                     let start = Instant::now();
                     let stats = renderer.draw(&geometry, camera, &target, None, &poses);
                     renderer
@@ -248,9 +312,6 @@ fn benchmark_visibility() {
                         times[i].push(start.elapsed());
                         triangles[i] += stats.triangles;
                         draws[i] += stats.draw_calls;
-                    }
-                    if i == 0 {
-                        std::mem::swap(&mut geometry.chunks, &mut disabled);
                     }
                 }
             }

@@ -17,7 +17,7 @@ pub use generate::{Landscape, Recipe};
 pub use geometry::{Doorway, Hit};
 use glam::DVec2;
 pub use motion::{Motion, MotionStatus, Route, TICK_HZ};
-pub use render::{Camera, Capture, DrawStats, StaticTriangles};
+pub use render::{Camera, Capture, DrawStats, StaticTriangles, StaticUpload};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
@@ -161,7 +161,7 @@ pub enum Command {
     },
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {
     North,
@@ -783,7 +783,7 @@ impl Session {
                 let mut poses = render::Poses::default();
                 Trial::poses(self.trial.as_ref(), &mut poses, camera);
                 return renderer
-                    .capture(&world.snapshot(), camera, cutaway, &poses)
+                    .capture(world, camera, cutaway, &poses)
                     .map(Reply::Capture);
             }
         }

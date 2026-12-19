@@ -346,7 +346,7 @@ mod drive {
         assert_eq!(mid["profiler"], true);
         assert_eq!(mid["cutaway"], "mill");
         assert_eq!(mid["motion"]["tick"], 324);
-        assert_eq!(mid["stats"]["draw_calls"], 5);
+        assert_eq!(mid["stats"]["draw_calls"], 9);
         assert_eq!(mid["motion"], frames[11]["motion"], "capture advanced time");
         let end = frames.last().unwrap();
         assert_eq!(end["motion"]["status"], "arrived");
@@ -568,7 +568,7 @@ mod drive {
         let agents = mid["traffic"]["agents"].as_array().unwrap();
         assert_eq!(agents.len(), 50);
         assert!(agents.iter().all(|a| a["position"].is_array()));
-        assert_eq!(mid["stats"]["draw_calls"], 4);
+        assert_eq!(mid["stats"]["draw_calls"], 8);
         assert_eq!(mid["stats"]["dynamic_upload_bytes"], 144 + 50 * 32);
         let end = f.last().unwrap();
         assert_eq!(end["traffic"]["arrived"], 50);
@@ -717,7 +717,7 @@ mod drive {
             manifest(1),
             &json!({"at_source":11,"carried":1,"delivered":0})
         );
-        assert_eq!(f[4]["stats"]["draw_calls"], 4);
+        assert_eq!(f[4]["stats"]["draw_calls"], 8);
         assert_eq!(f[4]["stats"]["dynamic_upload_bytes"], 144 + 12 * 32);
         let crossing = decode_png(&f[4], [1160, 740]);
         let red = (321..431)
@@ -816,7 +816,7 @@ mod drive {
         assert_ne!(f[10]["world"]["sites"]["mill"], initial["sites"]["mill"]);
         assert_eq!(f[11]["world"], *initial);
         assert_eq!(f[11]["recipe"], f[0]["recipe"]);
-        assert_eq!(f[18]["stats"]["draw_calls"], 4);
+        assert_eq!(f[18]["stats"]["draw_calls"], 8);
         assert_eq!(f[18]["traffic"]["tick"], 865);
         assert_eq!(f[20]["traffic"]["arrived"], 50);
         assert_eq!(f[20]["traffic"]["tick"], 3057);
@@ -945,6 +945,7 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
         replies[0]["stats"],
         json!({
             "draw_calls":2,"triangles":4,"scene_vertex_bytes":64,"scene_index_bytes":24,
+            "last_upload":{"terrain_bytes":88,"ribbon_bytes":0,"site_bytes":0,"site_pages":0,"rerouted":true},
             "last_static":{"uploaded":2,"camera":2,"shadow":2},
             "dynamic_upload_bytes":144,"estimated_renderer_bytes":bytes
         })
@@ -953,6 +954,7 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
         replies[2]["stats"],
         json!({
             "draw_calls":4,"triangles":220,"scene_vertex_bytes":64,"scene_index_bytes":24,
+            "last_upload":{"terrain_bytes":88,"ribbon_bytes":0,"site_bytes":0,"site_pages":0,"rerouted":true},
             "last_static":{"uploaded":2,"camera":2,"shadow":2},
             "dynamic_upload_bytes":144+32,"estimated_renderer_bytes":bytes
         })

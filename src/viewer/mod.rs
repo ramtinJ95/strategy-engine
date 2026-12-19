@@ -589,7 +589,7 @@ impl Viewer {
             self.rendered = None;
             self.geometry = Some(
                 self.renderer
-                    .upload(&self.editor.session.world.snapshot())?,
+                    .upload(&self.editor.session.world, self.geometry.as_ref())?,
             );
             self.editor.dirty = false;
         }

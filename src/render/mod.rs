@@ -1,17 +1,20 @@
 //! Shared drawing path for native viewports and offscreen captures.
+mod buffers;
 mod camera;
 mod mesh;
 #[cfg(test)]
 mod tests;
 mod visibility;
 
-use crate::{Part, Snapshot};
+use crate::{Part, World};
 use base64::{Engine, engine::general_purpose::STANDARD};
+pub(crate) use buffers::Geometry;
+pub use buffers::StaticUpload;
 pub use camera::Camera;
 pub(crate) use mesh::Walker;
 use mesh::{BodyVertex, Mesh, Vertex};
 use serde::Serialize;
-use std::{collections::BTreeMap, ops::Range, sync::mpsc, time::Duration};
+use std::{sync::mpsc, time::Duration};
 use wgpu::{self as gpu, util::DeviceExt};
 
 const COLOR: gpu::TextureFormat = gpu::TextureFormat::Rgba8UnormSrgb;
@@ -53,6 +56,7 @@ pub struct DrawStats {
     pub draw_calls: u32,
     pub triangles: u64,
     pub last_static: StaticTriangles,
+    pub last_upload: StaticUpload,
     pub dynamic_upload_bytes: u64,
     pub scene_vertex_bytes: u64,
     pub scene_index_bytes: u64,
@@ -69,6 +73,7 @@ impl DrawStats {
     pub(crate) fn cached(self) -> Self {
         Self {
             last_static: self.last_static,
+            last_upload: self.last_upload,
             scene_vertex_bytes: self.scene_vertex_bytes,
             scene_index_bytes: self.scene_index_bytes,
             estimated_renderer_bytes: self.estimated_renderer_bytes,
@@ -134,15 +139,6 @@ pub(crate) struct Renderer {
     uniform: gpu::Buffer,
     template: gpu::Buffer,
     instances: gpu::Buffer,
-}
-
-pub(crate) struct Geometry {
-    ceiling: f32,
-    vertices: gpu::Buffer,
-    indices: gpu::Buffer,
-    count: u32,
-    chunks: Vec<visibility::Chunk>,
-    roofs: BTreeMap<String, Range<u32>>,
 }
 
 pub(crate) struct Target {
@@ -357,44 +353,6 @@ impl Renderer {
         })
     }
 
-    pub fn upload(&self, scene: &Snapshot<'_>) -> Result<Geometry, String> {
-        let mesh = Mesh::from_snapshot(scene);
-        let bytes = bytemuck::cast_slice(&mesh.vertices);
-        let index_bytes = bytemuck::cast_slice(&mesh.indices);
-        if bytes.len().max(index_bytes.len()) as u64 > self.device.limits().max_buffer_size
-            || mesh.indices.len() > u32::MAX as usize
-        {
-            return Err("scene exceeds the device vertex or index buffer limit".into());
-        }
-        let vertices = self
-            .device
-            .create_buffer_init(&gpu::util::BufferInitDescriptor {
-                label: Some("settlement"),
-                contents: bytes,
-                usage: gpu::BufferUsages::VERTEX,
-            });
-        let indices = self
-            .device
-            .create_buffer_init(&gpu::util::BufferInitDescriptor {
-                label: Some("settlement indices"),
-                contents: index_bytes,
-                usage: gpu::BufferUsages::INDEX,
-            });
-        Ok(Geometry {
-            ceiling: scene.world.ceiling(),
-            vertices,
-            indices,
-            count: mesh.indices.len() as u32,
-            chunks: mesh.chunks,
-            roofs: mesh
-                .sections
-                .into_iter()
-                .filter(|s| s.part == Part::Roof)
-                .map(|s| (s.id.to_owned(), s.range.start as u32..s.range.end as u32))
-                .collect(),
-        })
-    }
-
     pub fn target(&self, size: [u32; 2]) -> Target {
         let msaa = |format| {
             texture(
@@ -450,13 +408,15 @@ impl Renderer {
         // Count MSAA colour + depth, resolved colour, and the sun map once.
         let pixels = u64::from(target.output.width()) * u64::from(target.output.height());
         let attachments = 4 * (pixels * u64::from(2 * SAMPLES + 1) + u64::from(SHADOW_SIDE).pow(2));
+        let (scene_vertex_bytes, scene_index_bytes) = geometry.sizes();
         let mut stats = DrawStats {
+            last_upload: geometry.upload,
             dynamic_upload_bytes: self.uniform.size(),
-            scene_vertex_bytes: geometry.vertices.size(),
-            scene_index_bytes: geometry.indices.size(),
+            scene_vertex_bytes,
+            scene_index_bytes,
             estimated_renderer_bytes: attachments
-                + geometry.vertices.size()
-                + geometry.indices.size()
+                + scene_vertex_bytes
+                + scene_index_bytes
                 + self.uniform.size()
                 + self.template.size()
                 + self.instances.size(),
@@ -467,7 +427,6 @@ impl Renderer {
             stats.dynamic_upload_bytes += bytes.len() as u64;
             self.queue.write_buffer(&self.instances, 0, bytes);
         }
-        let hidden = cutaway.map(|id| &geometry.roofs[id]);
         let [view, light] = camera.matrices(geometry.ceiling);
         let data = SceneUniform {
             view: view.to_cols_array(),
@@ -489,7 +448,7 @@ impl Renderer {
         // Off-camera objects can still cast shadows. Clip against the
         // light's matrix independently, and hide roofs only for the eye.
         let mut submitted = StaticTriangles {
-            uploaded: geometry.count / 3,
+            uploaded: (scene_index_bytes / 12) as u32,
             ..Default::default()
         };
         for (batches, depth_view, colors, matrix, skip, total) in [
@@ -506,7 +465,7 @@ impl Renderer {
                 &target.depth,
                 &attachments[..],
                 view,
-                hidden,
+                cutaway,
                 &mut submitted.camera,
             ),
         ] {
@@ -523,13 +482,27 @@ impl Renderer {
                 ..Default::default()
             });
             batches.scene.bind(&mut pass);
-            pass.set_vertex_buffer(0, geometry.vertices.slice(..));
-            pass.set_index_buffer(geometry.indices.slice(..), gpu::IndexFormat::Uint32);
-            visibility::ranges(&geometry.chunks, geometry.count, matrix, skip, |range| {
-                *total += range.len() as u32 / 3;
-                stats.record(range.len(), 1);
-                pass.draw_indexed(range, 0, 0..1);
-            });
+            for page in geometry.pages() {
+                let hidden = skip.and_then(|id| page.roofs.get(id));
+                let chunks = page.chunks.as_slice();
+                #[cfg(test)]
+                let chunks = if geometry.disable_culling {
+                    &[]
+                } else {
+                    chunks
+                };
+                let mut bound = false;
+                visibility::ranges(chunks, page.count, matrix, hidden, |range| {
+                    if !bound {
+                        pass.set_vertex_buffer(0, page.vertices.slice(..));
+                        pass.set_index_buffer(page.indices.slice(..), gpu::IndexFormat::Uint32);
+                        bound = true;
+                    }
+                    *total += range.len() as u32 / 3;
+                    stats.record(range.len(), 1);
+                    pass.draw_indexed(range, 0, 0..1);
+                });
+            }
             if !poses.walkers.is_empty() {
                 batches.walkers.bind(&mut pass);
                 pass.set_vertex_buffer(0, self.template.slice(..));
@@ -553,12 +526,12 @@ impl Renderer {
 
     pub fn capture(
         &mut self,
-        scene: &Snapshot<'_>,
+        world: &World,
         camera: Camera,
         cutaway: Option<String>,
         poses: &Poses,
     ) -> Result<Capture, String> {
-        let geometry = self.upload(scene)?;
+        let geometry = self.upload(world, None)?;
         let target = self.target(camera.size);
         let stats = self.draw(&geometry, camera, &target, cutaway.as_deref(), poses);
         Ok(Capture {

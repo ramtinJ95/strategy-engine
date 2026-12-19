@@ -72,7 +72,12 @@ pub(super) fn ranges(
         {
             end = next.range.end;
         }
-        if end - chunk.range.start >= 3 * MIN_GAP_TRIANGLES {
+        // Trimming a prefix or suffix never adds a draw. In particular,
+        // don't bind a small page just to draw an entirely hidden group.
+        if chunk.range.start == first
+            || end == count
+            || end - chunk.range.start >= 3 * MIN_GAP_TRIANGLES
+        {
             draw(first..chunk.range.start);
             first = end;
         }
