@@ -232,7 +232,11 @@ impl Ribbons {
 
 pub(crate) struct Geometry {
     pub(super) ceiling: f32,
-    terrain: (Option<Relief>, Option<Terrace>, Option<crate::Ridge>),
+    terrain: (
+        Option<Relief>,
+        Option<Terrace>,
+        BTreeMap<String, crate::Span>,
+    ),
     ribbons: Arc<Ribbons>,
     sites: BTreeMap<PageKey, Arc<Sites>>,
     pub upload: StaticUpload,
@@ -408,7 +412,7 @@ impl Renderer {
         let terrain = (
             world.relief.as_ref().map(|f| f.plan),
             world.terrace,
-            world.ridge,
+            world.spans.clone(),
         );
         // In a one-page village the two species draws would otherwise
         // cost more than all the plots. Fold the small plane/terrace and

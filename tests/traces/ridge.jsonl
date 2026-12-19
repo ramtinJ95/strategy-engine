@@ -2,8 +2,8 @@
 {"op":"key","key":"P"}
 {"op":"advance","frames":360}
 {"op":"key","key":"P"}
-{"op":"click","label":"Reveal tunnel"}
+{"op":"click","label":"Reveal tunnel: ridge"}
 {"op":"capture"}
-{"op":"click","label":"Restore ridge"}
+{"op":"click","label":"Restore: ridge"}
 {"op":"key","key":"P"}
 {"op":"advance","frames":360}

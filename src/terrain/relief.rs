@@ -376,13 +376,11 @@ impl Field {
 
 impl World {
     pub(crate) fn set_relief(&mut self, plan: Relief) -> Result<(), String> {
-        if self.ridge.is_some() {
-            return Err("a plan cannot combine relief with a ridge".into());
-        }
         if self.terrace.is_some() {
             return Err("a plan cannot combine relief with a terrace".into());
         }
         let terrain = plan.bake()?;
+        self.check_span_relief(&terrain)?;
         if self.roads.values().any(|r| plan.blocks_road(r)) {
             return Err("relief would intersect a road".into());
         }
@@ -392,7 +390,7 @@ impl World {
         // Only props can lie on slopes. Refitting preserves authored
         // positions and every asset seed, including across undo/reset.
         for (id, site) in &mut self.sites {
-            if site.prop.is_some() {
+            if site.prop.is_some() && !self.spans.values().any(|s| s.covers(site.center)) {
                 let y = terrain.height(site.center) as f32;
                 let rise = terrain.grid.crown_rise(site, y);
                 site.model = Arc::new(crate::geometry::Model::build(id, site, y, rise));

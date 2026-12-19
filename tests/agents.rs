@@ -670,7 +670,7 @@ mod drive {
         assert!(frames.iter().all(|f| f["editor_error"].is_null()));
         let lifted = &frames[5];
         assert_eq!(lifted["traffic"]["tick"], 360);
-        assert_eq!(lifted["cutaway"], "$terrain");
+        assert_eq!(lifted["cutaway"], "ridge");
         assert_eq!(lifted["traffic"], frames[6]["traffic"]);
         assert!(frames[6]["cutaway"].is_null());
         assert_eq!(frames.last().unwrap()["traffic"]["arrived"], 2);

@@ -312,7 +312,7 @@ pub struct Agent {
     pub state: State,
     pub position: Option<DVec3>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub level: Option<crate::Level>,
+    pub level: Option<String>,
     pub wait_ticks: u64,
     pub arrived_at: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -737,7 +737,10 @@ fn move_agents(
                 } else {
                     a.position = Some(point);
                 }
-                a.level = a.position.and(lane.leg.forecast.level);
+                let id = a.position.and_then(|_| lane.leg.forecast.level_at(next));
+                if a.level.as_deref() != id {
+                    a.level = id.map(str::to_owned);
+                }
             }
             a.wait_ticks = tick - a.release - a.elapsed;
             grid.set(i, a.position, width);

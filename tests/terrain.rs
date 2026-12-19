@@ -32,15 +32,124 @@ fn ridge() -> Session {
     s
 }
 
+fn reject(s: &mut Session, input: Value, reason: &str) {
+    let err = s
+        .execute(serde_json::from_value(input.clone()).unwrap())
+        .unwrap_err();
+    assert!(err.contains(reason), "{input}: {err}");
+}
+
+#[test]
+fn distinct_spans_share_neither_identity_nor_cutaway_even_at_equal_height() {
+    let mut s = Session::default();
+    let mut lines = include_str!("../scenes/spans.jsonl").lines();
+    let mut map: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    send(&mut s, map.clone());
+    for (line, (id, y)) in lines.zip([("chalk", 4.), ("basalt", 6.), ("ground", 0.)]) {
+        let support = send(&mut s, serde_json::from_str(line).unwrap());
+        assert_eq!(support["level"], id);
+        near(&support["elevation"], y);
+    }
+    map["plan"]["spans"]["chalk"]["height"] = json!(6);
+    send(&mut s, map);
+    reject(
+        &mut s,
+        json!({"op":"surface","at":[11,0],"level":"chalk"}),
+        "outside span chalk",
+    );
+    reject(
+        &mut s,
+        trip(json!({"points":[[-5,0],[5,0]]}), 0.6),
+        "no connection",
+    );
+    for (x, id, y) in [(-11, "ground", 0.), (11, "basalt", 6.)] {
+        let pick = send(
+            &mut s,
+            json!({"op":"pick","camera":{"target":[x,0],"target_y":y,"tilt":75,"yaw":0},"pixel":[480,300],"cutaway":"chalk"}),
+        );
+        assert_eq!(pick["level"], id);
+        near(&pick["elevation"], y);
+    }
+}
+
+fn one_span() -> Value {
+    json!({"op":"map","plan":{"sites":{},"spans":{"high":{
+        "center":[0,0],"size":[16,8],"height":3.5,"clear_height":3.25,"opening_width":2.5
+    }}}})
+}
+
+#[test]
+fn authored_opening_passes_the_largest_body_and_rejects_bad_geometry() {
+    let mut s = Session::default();
+    send(&mut s, one_span());
+    let mut cargo = trip(json!({"points":[[0,-6],[0,6]]}), 2.);
+    cargo["height"] = json!(3.);
+    send(&mut s, cargo);
+    assert_eq!(
+        send(&mut s, json!({"op":"step","ticks":360}))["status"],
+        "arrived"
+    );
+    for (field, v) in [
+        ("height", 3.4),
+        ("height", 8.1),
+        ("clear_height", 3.21),
+        ("clear_height", 3.3),
+        ("opening_width", 2.4),
+        ("opening_width", 8.1),
+    ] {
+        let mut bad = one_span();
+        bad["plan"]["spans"]["high"][field] = json!(v);
+        reject(&mut s, bad, "span high");
+    }
+    for (key, reason) in [("ground", "reserved"), ("other", "overlaps another span")] {
+        let mut bad = one_span();
+        bad["plan"]["spans"][key] = bad["plan"]["spans"]["high"].clone();
+        reject(&mut s, bad, reason);
+    }
+}
+
+#[test]
+fn spans_keep_existing_ground_and_require_flat_footings_and_landings() {
+    let mut s = Session::default();
+    let mut map = one_span();
+    map["plan"]["terrace"] = json!({"edge_z":-8,"stair_x":16,"steps":12});
+    send(&mut s, map.clone());
+    let shelf = send(&mut s, json!({"op":"surface","at":[0,-9],"level":"ground"}));
+    near(&shelf["elevation"], 2.16);
+    assert_eq!(shelf["level"], "ground");
+    reject(
+        &mut s,
+        json!({"op":"move_stairs","x":0}),
+        "overlaps raised terrace",
+    );
+    map["plan"]["terrace"]["edge_z"] = json!(-5.5);
+    reject(&mut s, map, "overlaps raised terrace");
+
+    let mut map = one_span();
+    map["plan"]["relief"] = json!({"seed":73,"peak":7,"half_pass":10});
+    send(&mut s, map);
+    let hill = send(&mut s, json!({"op":"surface","at":[27,0],"level":"ground"}));
+    assert_eq!(hill["part"], "relief");
+    assert!(hill["elevation"].as_f64().unwrap() > 0.);
+    let lower = send(&mut s, json!({"op":"surface","at":[0,0],"level":"ground"}));
+    near(&lower["elevation"], 0.);
+    reject(
+        &mut s,
+        json!({"op":"relief","plan":{"seed":73,"peak":7,"half_pass":4}}),
+        "overlaps raised relief",
+    );
+    assert_eq!(send(&mut s, json!({"op":"surface","at":[27,0]})), hill);
+}
+
 #[test]
 fn ridge_and_tunnel_share_xz_at_tick_360_but_not_right_of_way() {
     let mut s = ridge();
     let plan = serde_json::to_value(&s.world).unwrap();
-    assert!(plan.get("crossing").is_none());
+    assert!(plan.get("crossings").is_none());
     let map = send(&mut s, json!({"op":"inspect"}));
     assert_eq!(
-        map["crossing"],
-        json!({"ground":[[0.,-7.],[0.,7.]],"ridge":[[-3.5,0.],[3.5,0.]]})
+        map["crossings"]["ridge"],
+        json!({"ground":[[0.,-7.],[0.,7.]],"upper":[[-3.5,0.],[3.5,0.]]})
     );
     let check = |s: &mut Session| {
         let middle = send(s, json!({"op":"step","ticks":360}));
@@ -98,7 +207,7 @@ fn ridge_rejects_ambiguous_points_false_junctions_and_illegal_edits_atomically()
         ),
         (
             json!({"op":"surface","at":[0,8],"level":"ridge"}),
-            "outside ridge",
+            "outside span ridge",
         ),
         (trip(json!({"points":[[0,0],[0,8]]}), 0.6), "ambiguous"),
         (trip(json!({"points":[[4,0],[0,8]]}), 0.6), "no connection"),
@@ -108,23 +217,23 @@ fn ridge_rejects_ambiguous_points_false_junctions_and_illegal_edits_atomically()
         ),
         (
             json!({"op":"site","id":"hut","center":[0,0],"size":[2,2]}),
-            "ridge",
+            "span",
         ),
         (
             json!({"op":"road","id":"cut","points":[[-4,1],[4,1]]}),
-            "ridge",
+            "span",
         ),
         (
             json!({"op":"road","id":"drop","points":[[5,3],[5,9]]}),
-            "ridge",
+            "span",
         ),
         (
-            json!({"op":"map","plan":{"sites":{},"ridge":{"center":[0,0],"size":[6,6]}}}),
-            "ridge",
+            json!({"op":"map","plan":{"sites":{},"spans":{"ridge":{"center":[0,0],"size":[6,6],"height":5,"clear_height":3.25,"opening_width":5}}}}),
+            "span",
         ),
         (
             json!({"op":"relief","plan":{"seed":73,"peak":7,"half_pass":10}}),
-            "ridge",
+            "span",
         ),
     ] {
         let error = s
@@ -138,7 +247,7 @@ fn ridge_rejects_ambiguous_points_false_junctions_and_illegal_edits_atomically()
 #[test]
 fn ridge_support_walk_pick_sweep_and_rain_agree_through_a_cutaway() {
     let mut s = ridge();
-    for (level, y, cutaway) in [("ridge", 5., None), ("ground", 0., Some("$terrain"))] {
+    for (level, y, cutaway) in [("ridge", 5., None), ("ground", 0., Some("ridge"))] {
         let support = send(&mut s, json!({"op":"surface","at":[0,0],"level":level}));
         let pick = send(
             &mut s,
@@ -165,14 +274,14 @@ fn ridge_support_walk_pick_sweep_and_rain_agree_through_a_cutaway() {
         );
     }
     let cover = send(&mut s, json!({"op":"shelter","at":[0,1,0]}));
-    assert_eq!(cover["cover"]["part"], "ridge");
+    assert_eq!(cover["cover"]["part"], "span");
     near(&cover["cover"]["position"][1], 3.25);
     assert!(send(&mut s, json!({"op":"shelter","at":[0,6,0]}))["cover"].is_null());
     let hit = send(
         &mut s,
         json!({"op":"sweep","from":[0,1,0],"to":[0,6,0],"size":[0.4,0.5,0.4]}),
     );
-    assert_eq!(hit["hit"]["part"], "ridge");
+    assert_eq!(hit["hit"]["part"], "span");
     near(&hit["hit"]["position"][1], 3.);
     for (x, status) in [(0, "arrived"), (4, "blocked")] {
         let mut walk = trip(json!({"points":[[x,-8],[x,8]]}), 0.6);
@@ -181,7 +290,7 @@ fn ridge_support_walk_pick_sweep_and_rain_agree_through_a_cutaway() {
         let end = send(&mut s, json!({"op":"step","ticks":8}));
         assert_eq!(end["status"], status);
         if x == 4 {
-            assert_eq!(end["hit"]["part"], "ridge");
+            assert_eq!(end["hit"]["part"], "span");
             near(&end["position"][2], -6.3);
         }
     }

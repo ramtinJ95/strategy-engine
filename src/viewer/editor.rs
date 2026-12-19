@@ -189,8 +189,11 @@ impl Editor {
                 site,
                 ground,
                 terrain,
+                level,
                 ..
             }) => {
+                let terrace_step = terrain == Some(Part::Stairs)
+                    && level.is_none_or(|id| id == crate::terrain::GROUND);
                 self.selected = site;
                 let grab = if let Some((id, site)) = self.selection() {
                     Grab::Site {
@@ -199,7 +202,7 @@ impl Editor {
                         offset: site.center.as_vec2() - Vec2::from(ground),
                         last: site.center.as_vec2(),
                     }
-                } else if terrain == Some(Part::Stairs) {
+                } else if terrace_step {
                     // Resolve pointer motion along the projected wall. A
                     // second ground pick would jump to a different height
                     // as soon as the cursor left the original flight.
@@ -244,7 +247,7 @@ impl Editor {
                 original,
                 last,
             } => {
-                let (point, _, _) =
+                let (point, _, _, _) =
                     camera.terrain(&self.session.world, pixel, self.cutaway.as_deref());
                 let candidate = Vec2::new(point.x, point.z) + *offset;
                 if candidate.distance(*last) < 0.001 {

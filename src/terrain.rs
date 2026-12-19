@@ -1,13 +1,13 @@
 //! Terrain queries use the same treads and hillside facets as the renderer.
 mod relief;
-mod ridge;
+mod span;
 use crate::{Part, World};
 use glam::{DVec2, DVec3};
 pub use relief::Relief;
 pub(crate) use relief::{Field, Lattice};
-pub use ridge::{Crossing, Level, Ridge};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+pub use span::{Crossing, GROUND, Span};
 
 pub(crate) const HALF_WIDTH: f64 = 1.25;
 const RUN: f64 = 0.5;
@@ -64,27 +64,6 @@ impl Terrace {
             part: Part::Terrace,
         };
         std::iter::once(shelf).chain(self.flight().treads())
-    }
-
-    pub(crate) fn profile(
-        self,
-        points: Vec<DVec3>,
-        center_y: f64,
-        width: f64,
-    ) -> Result<Vec<DVec3>, String> {
-        let flight = self.flight();
-        let xz = |p: DVec3| DVec2::new(p.x, p.z);
-        let mut path = vec![points[0]];
-        for pair in points.windows(2) {
-            let (a, b) = (xz(pair[0]), xz(pair[1]));
-            if let Some(up) = flight.direction(a, b) {
-                flight.append(&mut path, center_y, width, up);
-            } else if pair[0].y != pair[1].y || flight.bounds(0.).cuts(a, b) {
-                return Err("change level only through the two stair landings".into());
-            }
-            path.push(pair[1]);
-        }
-        Ok(path)
     }
 }
 
@@ -147,37 +126,90 @@ impl Flight {
     }
 }
 
+impl Slab {
+    fn contains(&self, p: DVec2) -> bool {
+        (self.min.x..=self.max.x).contains(&p.x) && (self.min.z..=self.max.z).contains(&p.y)
+    }
+}
+
+pub struct Support<'a> {
+    pub level: &'a str,
+    pub elevation: f64,
+    pub part: Option<Part>,
+}
+
 impl World {
-    /// Resolve a walking surface, rejecting an unspecified level at an overlap.
-    pub fn surface_at(
-        &self,
-        p: DVec2,
-        level: Option<Level>,
-    ) -> Result<(f64, Option<Part>), String> {
-        if let Some(ridge) = self.ridge {
-            return Ok(match ridge.resolve(p, level)? {
-                Level::Ground => (0., None),
-                Level::Ridge => (Ridge::HEIGHT, Some(Part::Ridge)),
-            });
+    fn span_solids(&self, at: Option<DVec2>) -> impl Iterator<Item = (&str, Slab)> {
+        self.spans
+            .iter()
+            .filter(move |(_, span)| {
+                at.is_none_or(|p| {
+                    span.footprint()
+                        .any(|b| p.cmpge(b.min).all() && p.cmple(b.max).all())
+                })
+            })
+            .flat_map(|(id, span)| span.slabs().into_iter().map(move |s| (id.as_str(), s)))
+    }
+
+    fn upper_at(&self, p: DVec2) -> Option<Support<'_>> {
+        let (level, s) = self.span_solids(Some(p)).find(|(_, s)| s.contains(p))?;
+        Some(Support {
+            level,
+            elevation: s.max.y,
+            part: Some(s.part),
+        })
+    }
+
+    /// Resolve a walking surface, rejecting an unspecified ID at an overlap.
+    pub fn surface_at(&self, p: DVec2, requested: Option<&str>) -> Result<Support<'_>, String> {
+        if let Some(upper) = self.upper_at(p) {
+            let gap = self.spans[upper.level].opening();
+            let open = gap.min.x < p.x && p.x < gap.max.x;
+            match requested {
+                None if open => {
+                    return Err(format!(
+                        "ambiguous surface: specify level ground or {}",
+                        upper.level
+                    ));
+                }
+                None => return Ok(upper),
+                Some(id) if id == upper.level => return Ok(upper),
+                Some(GROUND) if !open => {
+                    return Err(format!(
+                        "ground is inside solid rock or stairs of {}",
+                        upper.level
+                    ));
+                }
+                _ => {}
+            }
         }
-        if level == Some(Level::Ridge) {
-            return Err("map has no ridge".into());
+        if let Some(id) = requested
+            && id != GROUND
+        {
+            return Err(format!("point outside span {id} or unknown level"));
         }
-        Ok(self.surface(p))
+        let (elevation, part) = self.base_surface(p);
+        Ok(Support {
+            level: GROUND,
+            elevation,
+            part,
+        })
     }
 
     /// Topmost support (e.g. for seating plots). Use surface_at for walking.
     pub fn surface(&self, p: DVec2) -> (f64, Option<Part>) {
-        if self.ridge.is_some_and(|r| r.supports_top(p)) {
-            return (Ridge::HEIGHT, Some(Part::Ridge));
-        }
+        self.upper_at(p)
+            .map_or_else(|| self.base_surface(p), |s| (s.elevation, s.part))
+    }
+
+    fn base_surface(&self, p: DVec2) -> (f64, Option<Part>) {
         if let Some(field) = &self.relief {
             let y = field.height(p);
             return (y, (y > 0.).then_some(Part::Relief));
         }
         if let Some(t) = self.terrace {
             for s in t.slabs() {
-                if (s.min.x..=s.max.x).contains(&p.x) && (s.min.z..=s.max.z).contains(&p.y) {
+                if s.contains(p) {
                     return (s.max.y, Some(s.part));
                 }
             }
@@ -185,28 +217,34 @@ impl World {
         (0., None)
     }
 
-    /// Intersect a ray or swept box against the terrain. Keep bounds
-    /// in double precision even for a shelf thousands of metres across.
     pub(crate) fn land_hit(&self, cast: crate::geometry::Cast) -> Option<(f64, Part)> {
         self.visible_land_hit(cast, None)
+            .map(|(t, part, _)| (t, part))
     }
 
+    // Carry the owner through the cast; a part kind cannot identify a span.
     pub(crate) fn visible_land_hit(
         &self,
         cast: crate::geometry::Cast,
         cutaway: Option<&str>,
-    ) -> Option<(f64, Part)> {
-        if let Some(field) = &self.relief {
-            return field.hit(cast);
-        }
-        let slabs = self.terrace.into_iter().flat_map(Terrace::slabs).chain(
-            self.ridge
-                .into_iter()
-                .flat_map(Ridge::slabs)
-                .filter(|s| cutaway != Some("$terrain") || s.min.y == 0.),
-        );
+    ) -> Option<(f64, Part, &str)> {
+        let base = self
+            .relief
+            .as_ref()
+            .and_then(|field| field.hit(cast))
+            .map(|(t, part)| (t, part, GROUND));
+        let slabs = self
+            .terrace
+            .into_iter()
+            .flat_map(Terrace::slabs)
+            .map(|s| (GROUND, s))
+            .chain(
+                self.span_solids(None)
+                    .filter(|(id, s)| cutaway != Some(*id) || s.min.y == 0.),
+            );
         slabs
-            .filter_map(|s| cast.entry([s.min, s.max]).map(|t| (t, s.part)))
+            .filter_map(|(id, s)| cast.entry([s.min, s.max]).map(|t| (t, s.part, id)))
+            .chain(base)
             .min_by(|a, b| a.0.total_cmp(&b.0))
     }
 }

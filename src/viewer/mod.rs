@@ -310,17 +310,11 @@ fn sidebar(
     );
     village::recipe(ui, editor, playback, nav);
     village::relief(ui, editor, playback, nav);
-    if editor.session.world.ridge.is_some() {
-        let lifted = editor.cutaway.as_deref() == Some("$terrain");
-        if ui
-            .button(if lifted {
-                "Restore ridge"
-            } else {
-                "Reveal tunnel"
-            })
-            .clicked()
-        {
-            editor.cutaway = (!lifted).then(|| "$terrain".into());
+    for id in editor.session.world.spans.keys() {
+        let lifted = editor.cutaway.as_ref() == Some(id);
+        let action = if lifted { "Restore" } else { "Reveal tunnel" };
+        if ui.button(format!("{action}: {id}")).clicked() {
+            editor.cutaway = (!lifted).then(|| id.clone());
         }
     }
     playback.controls(ui, editor, probe);
@@ -471,7 +465,7 @@ fn sidebar(
     }
     if editor.cutaway != editor.selected
         && let Some(id) = &editor.cutaway
-        && id != "$terrain"
+        && !editor.session.world.spans.contains_key(id)
         && ui.button(format!("Lower roof: {id}")).clicked()
     {
         editor.cutaway = None;

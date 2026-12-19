@@ -1,15 +1,17 @@
 //! Route on the actual road centre lines. Pavement overlap alone does not
 //! authorize a shortcut. Share junctions across queries on one snapshot.
+use crate::Snapshot;
 use crate::spatial::{Bounds, Index};
-use crate::{Level, Snapshot};
 use glam::DVec2;
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 const EPS: f64 = 1e-8;
 
 #[derive(Debug)]
-struct Segment {
-    level: Level,
+struct Segment<'a> {
+    // Borrow stable surface IDs from the immutable world. A flight is
+    // the only segment whose two ends can have different owners.
+    levels: [&'a str; 2],
     a: DVec2,
     b: DVec2,
     // Node IDs, including both endpoints. Coincident nodes on the same
@@ -17,29 +19,36 @@ struct Segment {
     cuts: Vec<usize>,
 }
 
-impl Segment {
-    fn contains(&self, p: DVec2) -> bool {
+impl Segment<'_> {
+    fn contains(&self, p: DVec2, level: &str) -> bool {
+        if self.levels[0] != self.levels[1] {
+            return (level == self.levels[0] && p.distance(self.a) <= EPS)
+                || (level == self.levels[1] && p.distance(self.b) <= EPS);
+        }
+        if level != self.levels[0] {
+            return false;
+        }
         let v = self.b - self.a;
         let t = (p - self.a).dot(v) / v.length_squared();
         (self.a + v * t.clamp(0., 1.)).distance(p) <= EPS
     }
 
-    fn insert_if_on(&mut self, node: usize, p: DVec2) {
-        if self.contains(p) {
+    fn insert_if_on(&mut self, node: usize, p: DVec2, level: &str) {
+        if self.contains(p, level) {
             self.cuts.push(node);
         }
     }
 
     fn intersect(&mut self, other: &mut Self, nodes: &mut Vec<DVec2>) {
-        if self.level != other.level {
-            return;
-        }
         // Endpoint contacts also cover T junctions, reversed and overlapping
         // collinear roads, and neighbouring samples on the same bend.
         for i in 0..2 {
             let (a, b) = (self.cuts[i], other.cuts[i]);
-            self.insert_if_on(b, nodes[b]);
-            other.insert_if_on(a, nodes[a]);
+            self.insert_if_on(b, nodes[b], other.levels[i]);
+            other.insert_if_on(a, nodes[a], self.levels[i]);
+        }
+        if self.levels != other.levels || self.levels[0] != self.levels[1] {
+            return;
         }
         let u = self.b - self.a;
         let v = other.b - other.a;
@@ -89,12 +98,19 @@ impl Snapshot<'_> {
             .map_err(Clone::clone)?;
         let endpoint = |path: &[DVec2]| {
             let p = *path.last().unwrap();
-            let (_, part) = self.world.surface_at(p, None)?;
-            Ok::<_, String>((p, Level::from_part(part)))
+            Ok::<_, String>((p, self.world.surface_at(p, None)?.level))
         };
-        let road = graph
-            .shortest(endpoint(start)?, endpoint(end)?)
-            .ok_or_else(|| format!("no road connection from {from} to {to}"))?;
+        let (a, b) = (endpoint(start)?, endpoint(end)?);
+        let road = graph.shortest(a, b).ok_or_else(|| {
+            let mut reason = format!("no road connection from {from} to {to}");
+            if a.1 != b.1 {
+                reason.push_str(&format!(
+                    ": no connected stairs between {} and {}",
+                    a.1, b.1
+                ));
+            }
+            reason
+        })?;
         let mut route = start.to_vec();
         route.extend(road);
         route.extend(end.iter().rev());
@@ -107,24 +123,24 @@ impl Snapshot<'_> {
 // forecasts). Keep the two query-specific path projections out of the
 // graph: unrelated doorsteps must not add waypoints or change tie breaks.
 #[derive(Debug)]
-pub(crate) struct Network {
+pub(crate) struct Network<'a> {
     nodes: Vec<DVec2>,
     edges: Vec<Vec<usize>>,
-    segments: Vec<Segment>,
+    segments: Vec<Segment<'a>>,
     index: Index,
 }
 
-impl Network {
-    fn build(map: &Snapshot<'_>) -> Result<Self, String> {
+impl<'a> Network<'a> {
+    fn build(map: &Snapshot<'a>) -> Result<Self, String> {
         let mut segments = Vec::<Segment>::new();
         let pairs: Vec<_> = map
             .roads()
             .map(Vec::as_slice)
             .chain(map.stair_link.as_ref().map(|p| p.as_slice()))
             .chain(
-                map.crossing
-                    .iter()
-                    .flat_map(|c| [c.ground.as_slice(), c.ridge.as_slice()]),
+                map.crossings
+                    .values()
+                    .flat_map(|c| [c.ground.as_slice(), c.upper.as_slice()].into_iter()),
             )
             .flat_map(|road| road.windows(2))
             .filter(|p| p[0] != p[1])
@@ -137,10 +153,10 @@ impl Network {
         for (i, p) in pairs.into_iter().enumerate() {
             let mut segment = Segment {
                 // Approaches and link ends are outside the overlap.
-                level: match map.world.ridge {
-                    Some(r) => r.resolve(p[0], None)?,
-                    None => Level::Ground,
-                },
+                levels: [
+                    map.world.surface_at(p[0], None)?.level,
+                    map.world.surface_at(p[1], None)?.level,
+                ],
                 a: p[0],
                 b: p[1],
                 cuts: vec![nodes.len(), nodes.len() + 1],
@@ -189,12 +205,12 @@ impl Network {
 
     // A projection attaches to the adjacent cuts on each segment it
     // touches, including collinear overlaps and T junctions.
-    fn attach(&self, p: DVec2, level: Level) -> Vec<(usize, usize)> {
+    fn attach(&self, p: DVec2, level: &str) -> Vec<(usize, usize)> {
         self.index
             .candidates(Bounds::segment(p, p).padded())
             .filter_map(|id| {
                 let s = &self.segments[id];
-                if s.level != level || !s.contains(p) {
+                if !s.contains(p, level) {
                     return None;
                 }
                 let d = p.distance_squared(s.a);
@@ -208,8 +224,8 @@ impl Network {
 
     fn shortest(
         &self,
-        (start, from): (DVec2, Level),
-        (end, to): (DVec2, Level),
+        (start, from): (DVec2, &str),
+        (end, to): (DVec2, &str),
     ) -> Option<Vec<DVec2>> {
         let origins = self.attach(start, from);
         let ends = self.attach(end, to);

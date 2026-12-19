@@ -1,6 +1,6 @@
 //! One replayable, fixed-step movement trial. No wall clock, RNG or renderer.
-use crate::{Hit, Level, World, geometry, in_bounds};
-use glam::{DVec2, DVec3};
+use crate::{Hit, World, geometry, in_bounds};
+use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -18,7 +18,10 @@ pub enum Route {
     /// Explicit ground waypoints [x,z], in metres.
     Points(Vec<[f64; 2]>),
     /// Explicit waypoints on one level, including inside the overlap.
-    On { level: Level, points: Vec<[f64; 2]> },
+    On {
+        level: String,
+        points: Vec<[f64; 2]>,
+    },
 }
 
 #[cfg_attr(test, derive(PartialEq))]
@@ -41,7 +44,9 @@ pub struct Motion {
     pub points: Vec<DVec3>,
     pub position: DVec3,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub level: Option<Level>,
+    pub level: Option<String>,
+    #[serde(skip)]
+    levels: Levels,
     pub distance: f64,
     #[serde(flatten)]
     pub status: MotionStatus,
@@ -49,6 +54,70 @@ pub struct Motion {
     next: usize,
     #[serde(skip)]
     leg_start: f64,
+}
+
+// Changes are keyed by waypoint, not by elevation. Two disjoint spans
+// can have exactly the same height. A shared forecast keeps this list
+// once per lane; walkers only copy an ID when they actually change level.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Levels(Vec<(usize, String)>);
+
+impl Levels {
+    fn at(&self, next: usize) -> Option<&str> {
+        let n = self.0.partition_point(|(start, _)| *start < next);
+        self.0[..n].last().map(|(_, id)| id.as_str())
+    }
+
+    fn profile(
+        &mut self,
+        world: &World,
+        input: Vec<DVec3>,
+        requested: Option<&str>,
+        lift: f64,
+        width: f64,
+        explicit: bool,
+    ) -> Result<Vec<DVec3>, String> {
+        if world.spans.is_empty() && world.terrace.is_none() {
+            if explicit && let Some(field) = &world.relief {
+                return field.profile(input, lift);
+            }
+            return Ok(input);
+        }
+        let mut path = vec![input[0]];
+        let owner = world.surface_at(input[0].xz(), requested)?.level;
+        if !world.spans.is_empty() {
+            self.0.push((0, owner.into()));
+        }
+        let flights = || world.terrace.into_iter().map(crate::Terrace::flight);
+        for pair in input.windows(2) {
+            let (a, b) = (pair[0].xz(), pair[1].xz());
+            let next = world.surface_at(b, requested)?.level;
+            if let Some((flight, up)) = flights().find_map(|f| f.direction(a, b).map(|up| (f, up)))
+            {
+                flight.append(&mut path, lift, width, up);
+            } else if owner != next {
+                return Err(format!(
+                    "no connection between {owner} and {next} on this leg; use both stair landings"
+                ));
+            } else if ((world.terrace.is_some() || owner != crate::terrain::GROUND)
+                && pair[0].y != pair[1].y)
+                || flights().any(|f| f.bounds(0.).cuts(a, b))
+            {
+                return Err("change level only through the two stair landings".into());
+            } else if explicit
+                && owner == crate::terrain::GROUND
+                && let Some(field) = &world.relief
+            {
+                let leg = field.profile(pair.to_vec(), lift)?;
+                path.extend_from_slice(&leg[1..leg.len() - 1]);
+            }
+            path.push(pair[1]);
+            if !world.spans.is_empty() && path.len() > 4096 {
+                return Err("terrain profile exceeds 4096 points".into());
+            }
+        }
+        Ok(path)
+    }
 }
 
 impl Motion {
@@ -75,13 +144,13 @@ impl Motion {
         }
         let (size, y) = geometry::body(width, height)?;
         let requested = match &route {
-            Route::On { level, .. } => Some(*level),
+            Route::On { level, .. } => Some(level.clone()),
             _ => None,
         };
         let explicit = matches!(route, Route::Points(_) | Route::On { .. });
         let mut between = None;
         let lift = |p: DVec2| {
-            let (height, _) = world.surface_at(p, requested)?;
+            let height = world.surface_at(p, requested.as_deref())?.elevation;
             Ok::<_, String>(DVec3::new(p.x, y + height, p.y))
         };
         let points: Vec<_> = match route {
@@ -128,17 +197,8 @@ impl Motion {
         if points.windows(2).any(|p| p[0] == p[1]) {
             return Err("travel legs must have nonzero length".into());
         }
-        // The shelf is convex. A ground leg may run through either mouth;
-        // the continuous sweep stops it at solid rock, even at 120 m/s.
-        // There is no climb link on this landform.
-        if world.ridge.is_some() && points.windows(2).any(|p| p[0].y != p[1].y) {
-            return Err("no connection between ground and ridge".into());
-        }
-        let points = match (&world.relief, world.terrace) {
-            (Some(field), _) if explicit => field.profile(points, y)?,
-            (_, Some(t)) => t.profile(points, y, width)?,
-            _ => points,
-        };
+        let mut levels = Levels::default();
+        let points = levels.profile(world, points, requested.as_deref(), y, width, explicit)?;
         let position = points[0];
         let status = match world.sweep(position.into(), position.into(), size.into())? {
             Some(hit) => MotionStatus::Blocked { hit },
@@ -151,10 +211,8 @@ impl Motion {
             between,
             points,
             position,
-            level: world
-                .ridge
-                .map(|r| r.resolve(DVec2::new(position.x, position.z), requested))
-                .transpose()?,
+            level: levels.at(1).map(str::to_owned),
+            levels,
             distance: 0.,
             status,
             next: 1,
@@ -164,6 +222,10 @@ impl Motion {
 
     pub fn moving(&self) -> bool {
         matches!(self.status, MotionStatus::Moving)
+    }
+
+    pub(crate) fn level_at(&self, next: usize) -> Option<&str> {
+        self.levels.at(next)
     }
 
     pub(crate) fn heading_at(&self, next: usize) -> DVec3 {
@@ -273,6 +335,10 @@ impl Motion {
             self.distance = goal.min(leg_end);
             if finish_leg {
                 self.next += 1;
+                let id = self.levels.at(self.next);
+                if self.level.as_deref() != id {
+                    self.level = id.map(str::to_owned);
+                }
                 self.leg_start = leg_end;
                 if self.next == self.points.len() {
                     self.status = MotionStatus::Arrived;

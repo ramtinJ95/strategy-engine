@@ -26,16 +26,16 @@ impl Snapshot<'_> {
             max = DVec2::splat(f64::from(field.plan.half()));
             min = -max;
         }
-        if let Some(r) = self.world.ridge {
+        for r in self.world.spans.values() {
             let b = r.bounds();
-            min = b.min;
-            max = b.max;
+            min = min.min(b.min);
+            max = max.max(b.max);
         }
         for &p in self
             .roads()
             .flatten()
             .chain(self.stair_link.iter().flatten())
-            .chain(self.crossing.iter().flat_map(|c| &c.ground))
+            .chain(self.crossings.values().flat_map(|c| c.ground.iter()))
         {
             min = min.min(p);
             max = max.max(p);
@@ -81,7 +81,7 @@ impl Snapshot<'_> {
             }
             svg.push_str(r#""/>"#);
         }
-        if let Some(r) = self.world.ridge {
+        for r in self.world.spans.values() {
             let b = r.bounds();
             let [w, h] = r.size;
             write!(svg, r##"<rect x="{}" y="{}" width="{w}" height="{h}" fill="#829761" stroke="#675f52" stroke-width=".28"/>"##, b.min.x, b.min.y).unwrap();
@@ -91,8 +91,8 @@ impl Snapshot<'_> {
             );
             stroke(&mut svg, &links.ground, ROAD_RADIUS, "#534940");
             svg.push_str("</g>");
-            stroke(&mut svg, &links.ridge, ROAD_RADIUS + 0.2, "#f5e1b5");
-            stroke(&mut svg, &links.ridge, ROAD_RADIUS, "#b08a5f");
+            stroke(&mut svg, &links.upper, ROAD_RADIUS + 0.2, "#f5e1b5");
+            stroke(&mut svg, &links.upper, ROAD_RADIUS, "#b08a5f");
         }
         if let Some(t) = self.world.terrace {
             stroke(
@@ -101,8 +101,10 @@ impl Snapshot<'_> {
                 0.12,
                 "#625045",
             );
+        }
+        for t in self.world.terrace.into_iter().map(crate::Terrace::flight) {
             stroke(&mut svg, &t.landings(), ROAD_RADIUS, "#b08a5f");
-            for step in t.slabs().skip(1) {
+            for step in t.treads() {
                 stroke(
                     &mut svg,
                     &[

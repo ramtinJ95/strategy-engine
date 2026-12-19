@@ -202,7 +202,7 @@ pub(super) struct Mesh<'a> {
 }
 
 impl<'a> Mesh<'a> {
-    pub fn ground(world: &World) -> Self {
+    pub fn ground(world: &'a World) -> Self {
         let mut mesh = Self::default();
         // Cover the allowed camera targets plus the widest orthographic view.
         // The entire vertex buffer can then be reused while the camera moves.
@@ -215,8 +215,8 @@ impl<'a> Mesh<'a> {
         if let Some(t) = world.terrace {
             mesh.terrace(t);
         }
-        if let Some(ridge) = world.ridge {
-            mesh.ridge(ridge);
+        for (id, span) in &world.spans {
+            mesh.span(id, *span);
         }
         mesh
     }
@@ -291,38 +291,43 @@ impl<'a> Mesh<'a> {
         self
     }
 
-    fn ridge(&mut self, ridge: crate::Ridge) {
-        let links = ridge.links();
-        let block = |mesh: &mut Self, s: crate::terrain::Slab| {
-            let center = ((s.max + s.min) * 0.5).as_vec3();
-            let half = ((s.max - s.min) * 0.5).as_vec3();
-            mesh.oriented_block(
-                center,
-                Vec3::X * half.x,
-                Vec3::Y * half.y,
-                Vec3::Z * half.z,
-                [126, 151, 92, 10],
-            );
-        };
-        let [west, east, cap] = ridge.slabs();
-        block(self, west);
-        block(self, east);
+    fn span(&mut self, id: &'a str, span: crate::Span) {
+        let links = span.links();
+        let [west, east, cap] = span.slabs();
+        self.rock(west);
+        self.rock(east);
         self.ribbon(&links.ground, ROAD_RADIUS as f32, 0.02, ROAD);
         // The cap and its road are one eye-only exclusion. The sun
         // still sees the entire terrain page and casts into the passage.
         let start = self.indices.len();
-        block(self, cap);
+        self.rock(cap);
         self.ribbon(
-            &links.ridge,
+            &links.upper,
             ROAD_RADIUS as f32,
-            crate::Ridge::HEIGHT as f32 + 0.02,
+            span.height as f32 + 0.02,
             ROAD,
         );
         self.sections.push(Section {
-            id: "$terrain",
+            id,
             part: Part::Roof,
             range: start..self.indices.len(),
         });
+    }
+
+    fn rock(&mut self, s: crate::terrain::Slab) {
+        let b = s.max.as_vec3();
+        let size = b - s.min.as_vec3();
+        let x = Vec3::X * size.x;
+        let z = Vec3::Z * size.z;
+        let h = Vec3::Y * size.y;
+        let stone = [148, 135, 118, 4];
+        let top = [b - x - z, b - z, b, b - x];
+        self.quad(top, GRASS);
+        self.quad(top.map(|p| p - h), stone);
+        for i in 0..4 {
+            let (a, b) = (top[i], top[(i + 1) % 4]);
+            self.quad([a - h, b - h, b, a], stone);
+        }
     }
 
     fn terrace(&mut self, t: crate::Terrace) {
@@ -592,10 +597,17 @@ mod tests {
     #[test]
     fn ridge_casts_match_drawn_rock_faces() {
         let world = World {
-            ridge: Some(crate::Ridge {
-                center: [7., -4.],
-                size: [32., 10.],
-            }),
+            spans: [(
+                "shelf".into(),
+                crate::Span {
+                    center: [7., -4.],
+                    size: [32., 10.],
+                    height: 5.,
+                    clear_height: 3.25,
+                    opening_width: 5.,
+                },
+            )]
+            .into(),
             ..World::default()
         };
         let mesh = Mesh::ground(&world);
@@ -605,7 +617,7 @@ mod tests {
             ([7., 1., -4.], DVec3::X),
             ([7., 1., -4.], DVec3::Y),
             ([9., 9., -2.], -DVec3::Y),
-            ([12., 1., 3.], -DVec3::Z),
+            ([15., 1., 3.], -DVec3::Z),
         ] {
             for half in [DVec3::ZERO, DVec3::splat(0.25)] {
                 let cast = Cast {
@@ -774,7 +786,7 @@ mod tests {
                 for x in 0..10 {
                     let pixel = Vec2::new(48. + x as f32 * 96., 50. + y as f32 * 100.);
                     let cutaway = (x % 2 == 0).then_some("mill");
-                    let (_, depth, _) = camera.terrain(&world, pixel, cutaway);
+                    let (_, depth, _, _) = camera.terrain(&world, pixel, cutaway);
                     let pick = |w| Mesh::pick(w, camera, pixel, cutaway, depth);
                     let expected = pick(&reference);
                     hits += usize::from(expected.is_some());

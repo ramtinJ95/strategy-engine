@@ -163,7 +163,7 @@ impl Navigation {
             && response.hovered()
             && zoom != 1.
         {
-            let (anchor, _, _) = camera.terrain(world, pixel, cutaway);
+            let (anchor, _, _, _) = camera.terrain(world, pixel, cutaway);
             self.zoom(pixel, anchor.y, zoom);
         }
         if self.advance(dt) || active {

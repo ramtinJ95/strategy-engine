@@ -1,0 +1,4 @@
+{"op":"map","plan":{"sites":{},"spans":{"chalk":{"center":[-11,0],"size":[16,8],"height":4,"clear_height":3.4,"opening_width":3},"basalt":{"center":[11,0],"size":[16,8],"height":6,"clear_height":4,"opening_width":6}}}}
+{"op":"surface","at":[-11,0],"level":"chalk"}
+{"op":"surface","at":[11,0],"level":"basalt"}
+{"op":"surface","at":[11,0],"level":"ground"}

@@ -173,10 +173,10 @@ impl crate::Terrace {
     }
 }
 
-impl crate::Ridge {
+impl crate::Span {
     // Reserve the rim and crossing for terrain links. Thus every ordinary
     // road, footprint and doorway path is entirely on one unambiguous level.
-    fn blocked(self, clearance: f64) -> [Bounds; 5] {
+    fn blocked(self, clearance: f64) -> impl Iterator<Item = Bounds> {
         let [a, b, c, d] = self.bounds().corners();
         let expand = |b: Bounds| Bounds {
             min: b.min - clearance,
@@ -189,18 +189,17 @@ impl crate::Ridge {
             expand(Bounds::segment(d, a)),
             expand(self.opening()),
         ]
+        .into_iter()
     }
 
     pub(crate) fn conflicts(self, site: &Site) -> bool {
         let plot = site.parcel(2.);
-        self.blocked(0.).iter().any(|b| plot.crowds(*b))
+        self.blocked(0.).any(|b| plot.crowds(b))
     }
 
     pub(crate) fn blocks_road(self, points: &[DVec2]) -> bool {
-        let bounds = self.blocked(ROAD_RADIUS);
-        points
-            .windows(2)
-            .any(|p| bounds.iter().any(|b| b.cuts(p[0], p[1])))
+        self.blocked(ROAD_RADIUS)
+            .any(|b| points.windows(2).any(|p| b.cuts(p[0], p[1])))
     }
 }
 
@@ -211,9 +210,9 @@ fn portals(world: &World) -> Vec<[DVec2; 2]> {
         .terrace
         .into_iter()
         .flat_map(|t| t.landings())
-        .chain(world.ridge.into_iter().flat_map(|r| {
+        .chain(world.spans.values().flat_map(|r| {
             let links = r.links();
-            links.ground.into_iter().chain(links.ridge)
+            links.ground.into_iter().chain(links.upper)
         }))
         .map(|p| [p, p])
         .collect()
@@ -397,7 +396,7 @@ fn round_bends(world: &World, points: Vec<DVec2>) -> Vec<DVec2> {
     rounded.push(*points.last().unwrap());
     if world.sites.values().any(|s| s.blocks(&rounded))
         || world.terrace.is_some_and(|t| t.blocks_road(&rounded))
-        || world.ridge.is_some_and(|r| r.blocks_road(&rounded))
+        || world.spans.values().any(|s| s.blocks_road(&rounded))
         || world
             .relief
             .as_ref()
@@ -430,7 +429,7 @@ impl Visibility {
             let [_, _, right, left] = t.blocked(clearance + extra)[1].corners();
             corners.extend([left, right]);
         }
-        if let Some(r) = world.ridge {
+        for r in world.spans.values() {
             bounds.extend(r.blocked(clearance));
             let b = r.bounds();
             corners.extend(
