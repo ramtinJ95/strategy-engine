@@ -63,17 +63,17 @@ impl Site {
 
     // The first short segment leaves the door perpendicular to the wall.
     pub(super) fn entrance(&self) -> Option<(DVec2, DVec2)> {
-        let side = self.door?;
-        let point = |margin| {
-            let b = self.padded(margin);
-            match side {
-                Side::North => DVec2::new(self.center.x, b.min.y),
-                Side::East => DVec2::new(b.max.x, self.center.y),
-                Side::South => DVec2::new(self.center.x, b.max.y),
-                Side::West => DVec2::new(b.min.x, self.center.y),
-            }
-        };
-        Some((point(0.0), point(SETBACK)))
+        Some((self.approach(0.)?, self.approach(SETBACK)?))
+    }
+
+    fn approach(&self, margin: f64) -> Option<DVec2> {
+        let b = self.padded(margin);
+        Some(match self.door? {
+            Side::North => DVec2::new(self.center.x, b.min.y),
+            Side::East => DVec2::new(b.max.x, self.center.y),
+            Side::South => DVec2::new(self.center.x, b.max.y),
+            Side::West => DVec2::new(b.min.x, self.center.y),
+        })
     }
 }
 
@@ -84,92 +84,223 @@ struct Link {
     corner: Option<usize>,
 }
 
-pub(super) fn connect(world: &World) -> BTreeMap<&str, Option<Vec<DVec2>>> {
-    let bounds: Vec<_> = world.sites.values().map(|s| s.padded(SETBACK)).collect();
-    let corners: Vec<_> = bounds.iter().flat_map(Bounds::corners).collect();
-    // Clip only if this leg could actually shorten the route.
-    let improve = |best: &mut Option<Link>, from: DVec2, candidate: Link| {
-        if best
-            .as_ref()
-            .is_none_or(|old| candidate.distance < old.distance)
-            && !bounds.iter().any(|bnd| bnd.cuts(from, candidate.next))
-        {
-            *best = Some(candidate);
-        }
-    };
-
-    // Project onto segments, not just road vertices. A blocked projection
-    // needs a detour via one of the visible footprint corners instead.
-    let direct = |from: DVec2| {
-        let mut best = None;
-        for road in world.roads.values() {
-            for pair in road.windows(2) {
-                let delta = pair[1] - pair[0];
-                let t = (from - pair[0]).dot(delta) / delta.length_squared();
-                let next = pair[0] + delta * t.clamp(0.0, 1.0);
-                improve(
-                    &mut best,
-                    from,
-                    Link {
-                        distance: from.distance(next),
-                        next,
-                        corner: None,
-                    },
-                );
-            }
-        }
-        best
-    };
-
-    // Multi-source Dijkstra, working back from all roads. Each settled
-    // corner can be shared by every doorstep. Stable ID order breaks ties.
-    let mut links: Vec<_> = corners.iter().copied().map(direct).collect();
-    let mut settled = vec![false; corners.len()];
-    let via = |from: DVec2, i: usize, remaining: f64| Link {
-        distance: from.distance(corners[i]) + remaining,
-        next: corners[i],
-        corner: Some(i),
-    };
-    while let Some((i, distance)) = links
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| !settled[*i])
-        .filter_map(|(i, link)| Some((i, link.as_ref()?.distance)))
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-    {
-        settled[i] = true;
-        for (j, &point) in corners.iter().enumerate() {
-            if !settled[j] {
-                improve(&mut links[j], point, via(point, i, distance));
-            }
-        }
-    }
-
-    let route = |door, start| {
-        let mut best = direct(start);
-        for (i, link) in links.iter().enumerate() {
-            if let Some(link) = link {
-                improve(&mut best, start, via(start, i, link.distance));
-            }
-        }
-        let mut path = vec![door, start];
-        let mut link = best.as_ref()?;
-        loop {
-            if path.last() != Some(&link.next) {
-                path.push(link.next);
-            }
-            let Some(i) = link.corner else {
-                return Some(path);
-            };
-            link = links[i].as_ref().expect("only settled corners are linked");
-        }
-    };
+pub(super) fn connect<'a>(
+    world: &'a World,
+    generated: &[Vec<DVec2>],
+) -> BTreeMap<&'a str, Option<Vec<DVec2>>> {
+    let roads: Vec<_> = world
+        .roads
+        .values()
+        .chain(generated)
+        .map(Vec::as_slice)
+        .collect();
+    let graph = Visibility::new(world, SETBACK, 0.);
+    let route = graph.router(&roads);
     world
         .sites
         .iter()
         .filter_map(|(id, site)| {
             let (door, start) = site.entrance()?;
-            Some((id.as_str(), route(door, start)))
+            let path = if site.disconnected {
+                None
+            } else {
+                route(start).map(|(_, mut points)| {
+                    points.insert(0, door);
+                    points
+                })
+            };
+            Some((id.as_str(), path))
         })
         .collect()
+}
+
+// For small plans, grow a tree by the shortest visible connection to any
+// point on the existing network. Pinned roads are immutable seeds. Without
+// them, the first usable entrance in ID order seeds a point, not a road.
+pub(super) fn generate(world: &World) -> Vec<Vec<DVec2>> {
+    let mut generated = Vec::new();
+    if !world.auto_roads {
+        return generated;
+    }
+    let graph = Visibility::new(world, ROAD_RADIUS, 0.45);
+    let mut anchors: Vec<DVec2> = Vec::new();
+    for site in world
+        .sites
+        .values()
+        .filter(|s| s.door.is_some() && !s.disconnected)
+    {
+        // Shorten the doorstep in tight lanes. Two facing doors can otherwise
+        // request exactly the same seed point and produce no road at all.
+        if let Some(p) = [2.25, 1.5, ROAD_RADIUS]
+            .into_iter()
+            .filter_map(|margin| site.approach(margin))
+            .find(|&p| {
+                !graph.bounds.iter().any(|b| b.cuts(p, p))
+                    && anchors.iter().all(|a| a.distance(p) >= 0.01)
+            })
+        {
+            anchors.push(p);
+        }
+    }
+    if anchors.is_empty() {
+        return generated;
+    }
+    let seed = world.roads.is_empty().then(|| [anchors.remove(0); 2]);
+    while !anchors.is_empty() {
+        let best = {
+            let roads: Vec<_> = world
+                .roads
+                .values()
+                .chain(&generated)
+                .map(Vec::as_slice)
+                .chain(seed.as_ref().map(|p| p.as_slice()))
+                .collect();
+            let route = graph.router(&roads);
+            anchors
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &p)| {
+                    let (length, points) = route(p)?;
+                    Some((i, length, points))
+                })
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+        };
+        let Some((i, length, points)) = best else {
+            break;
+        };
+        anchors.remove(i);
+        if length >= 0.01 {
+            generated.push(round_bends(world, points));
+        }
+    }
+    generated
+}
+
+// Sample the same quadratic for the mesh, preview and future traversal.
+// Retain the safe angular route if rounding would violate a setback.
+fn round_bends(world: &World, points: Vec<DVec2>) -> Vec<DVec2> {
+    if points.len() <= 2 {
+        return points;
+    }
+    let mut rounded = vec![points[0]];
+    for tri in points.windows(3) {
+        let pivot = tri[1];
+        let trim = |p: DVec2| pivot.lerp(p, (1.5 / pivot.distance(p)).min(0.4));
+        let (a, b) = (trim(tri[0]), trim(tri[2]));
+        for i in 0..=6 {
+            let t = i as f64 / 6.;
+            rounded.push(a.lerp(pivot, t).lerp(pivot.lerp(b, t), t));
+        }
+    }
+    rounded.push(*points.last().unwrap());
+    if world.sites.values().any(|s| s.blocks(&rounded)) {
+        points
+    } else {
+        rounded
+    }
+}
+
+// Share one visibility graph across every start for this set of targets.
+// Extra corner space lets wider roads turn without clipping a footprint.
+struct Visibility {
+    bounds: Vec<Bounds>,
+    corners: Vec<DVec2>,
+}
+
+impl Visibility {
+    fn new(world: &World, clearance: f64, extra: f64) -> Self {
+        let bounds = world.sites.values().map(|s| s.padded(clearance)).collect();
+        let corners = world
+            .sites
+            .values()
+            .flat_map(|s| s.padded(clearance + extra).corners())
+            .collect();
+        Self { bounds, corners }
+    }
+
+    fn router(&self, roads: &[&[DVec2]]) -> impl Fn(DVec2) -> Option<(f64, Vec<DVec2>)> {
+        let Self { bounds, corners } = self;
+        // Clip only if this leg could actually shorten the route.
+        let improve = move |best: &mut Option<Link>, from: DVec2, candidate: Link| {
+            if best
+                .as_ref()
+                .is_none_or(|old| candidate.distance < old.distance)
+                && !bounds.iter().any(|bnd| bnd.cuts(from, candidate.next))
+            {
+                *best = Some(candidate);
+            }
+        };
+
+        // Project onto segments, not just road vertices. A blocked projection
+        // needs a detour via one of the visible footprint corners instead.
+        let direct = move |from: DVec2| {
+            let mut best = None;
+            for road in roads {
+                for pair in road.windows(2) {
+                    let delta = pair[1] - pair[0];
+                    let t = if delta == DVec2::ZERO {
+                        0.
+                    } else {
+                        (from - pair[0]).dot(delta) / delta.length_squared()
+                    };
+                    let next = pair[0] + delta * t.clamp(0.0, 1.0);
+                    improve(
+                        &mut best,
+                        from,
+                        Link {
+                            distance: from.distance(next),
+                            next,
+                            corner: None,
+                        },
+                    );
+                }
+            }
+            best
+        };
+
+        // Multi-source Dijkstra, working back from all roads. Each settled
+        // corner can be shared by every doorstep. Stable ID order breaks ties.
+        let mut links: Vec<_> = corners.iter().copied().map(direct).collect();
+        let mut settled = vec![false; corners.len()];
+        let via = move |from: DVec2, i: usize, remaining: f64| Link {
+            distance: from.distance(corners[i]) + remaining,
+            next: corners[i],
+            corner: Some(i),
+        };
+        while let Some((i, distance)) = links
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| !settled[*i])
+            .filter_map(|(i, link)| Some((i, link.as_ref()?.distance)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+        {
+            settled[i] = true;
+            for (j, &point) in corners.iter().enumerate() {
+                if !settled[j] {
+                    improve(&mut links[j], point, via(point, i, distance));
+                }
+            }
+        }
+
+        move |start| {
+            let mut best = direct(start);
+            for (i, link) in links.iter().enumerate() {
+                if let Some(link) = link {
+                    improve(&mut best, start, via(start, i, link.distance));
+                }
+            }
+            let mut path = vec![start];
+            let mut link = best.as_ref()?;
+            let length = link.distance;
+            loop {
+                if path.last() != Some(&link.next) {
+                    path.push(link.next);
+                }
+                let Some(i) = link.corner else {
+                    return Some((length, path));
+                };
+                link = links[i].as_ref().expect("only settled corners are linked");
+            }
+        }
+    }
 }

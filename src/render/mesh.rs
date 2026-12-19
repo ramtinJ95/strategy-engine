@@ -42,7 +42,7 @@ impl Mesh {
         let x = Vec3::X * 30_000.;
         let z = Vec3::Z * 30_000.;
         mesh.quad([-x - z, x - z, x + z, -x + z], GRASS);
-        for road in scene.world.roads.values() {
+        for road in scene.roads() {
             mesh.ribbon(road, ROAD_RADIUS as f32, 0.02, ROAD);
         }
         for path in scene.paths.values().flatten() {
@@ -161,15 +161,16 @@ impl Mesh {
         let w = site.size.x as f32;
         let d = site.size.y as f32;
         let up = Vec3::Y;
-        let eaves = c + 3. * up;
-        self.block(c + 1.5 * up, Vec3::new(w, 3., d), LIME);
+        let wall = site.wall_height.unwrap_or(3.);
+        let eaves = c + wall * up;
+        self.block(c + wall * 0.5 * up, Vec3::new(w, wall, d), LIME);
         self.block(c + 0.22 * up, Vec3::new(w + 0.09, 0.44, d + 0.09), STONE);
         self.block(
             eaves - 0.18 * up,
             Vec3::new(w + 0.12, 0.18, d + 0.12),
             TIMBER,
         );
-        let rise = (d * 0.42).clamp(0.65, 3.);
+        let rise = site.rise();
         let ridge = eaves + up * rise;
         let x = Vec3::X * (w * 0.5 + 0.23);
         for sign in [-1., 1.] {
@@ -212,7 +213,7 @@ impl Mesh {
             let spacing = length / bays as f32;
             for i in 0..=bays {
                 let base = face + tangent * (i as f32 * spacing - length * 0.5);
-                self.block(base + up * 1.5, size(0.13, 3., 0.13), TIMBER);
+                self.block(base + up * (wall * 0.5), size(0.13, wall, 0.13), TIMBER);
                 if i == bays {
                     break;
                 }

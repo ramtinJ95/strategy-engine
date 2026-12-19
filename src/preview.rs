@@ -22,7 +22,7 @@ impl Snapshot<'_> {
     pub fn svg(&self) -> String {
         let mut min = DVec2::splat(f64::INFINITY);
         let mut max = -min;
-        for &p in self.world.roads.values().flatten() {
+        for &p in self.roads().flatten() {
             min = min.min(p);
             max = max.max(p);
         }
@@ -48,7 +48,7 @@ impl Snapshot<'_> {
             min.x,
             min.y
         );
-        for road in self.world.roads.values() {
+        for road in self.roads() {
             stroke(&mut svg, road, ROAD_RADIUS, "#b08a5f");
         }
         for path in self.paths.values().flatten() {
@@ -63,7 +63,9 @@ impl Snapshot<'_> {
             };
             write!(svg, r##"<rect x="{}" y="{}" width="{}" height="{}" fill="{fill}" stroke="#3b3631" stroke-width=".12"/>"##, origin.x, origin.y, site.size.x, site.size.y).unwrap();
             if let Some((door, _)) = site.entrance() {
-                let fill = if self.paths[id.as_str()].is_some() {
+                let fill = if site.disconnected {
+                    "#879498"
+                } else if self.paths[id.as_str()].is_some() {
                     "#fff6ce"
                 } else {
                     "#e04226"

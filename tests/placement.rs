@@ -1,5 +1,5 @@
 use glam::DVec2;
-use strategy_engine::{Command, Session, Side};
+use strategy_engine::{Command, Session, Side, Site};
 
 fn road() -> Command {
     Command::Road {
@@ -11,18 +11,14 @@ fn road() -> Command {
 fn house(side: Side) -> Command {
     Command::Site {
         id: "house".into(),
-        center: [0.0, 0.0],
-        size: [4.0, 4.0],
-        door: Some(side),
+        site: Site::new([0., 0.], [4., 4.], Some(side)),
     }
 }
 
 fn obstacle(center: [f64; 2]) -> Command {
     Command::Site {
         id: "well".into(),
-        center,
-        size: [2.0, 2.0],
-        door: None,
+        site: Site::new(center, [2., 2.], None),
     }
 }
 
