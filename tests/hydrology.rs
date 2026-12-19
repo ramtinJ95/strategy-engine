@@ -103,6 +103,32 @@ fn rejected_changes_keep_world_and_trial() {
 }
 
 #[test]
+fn rejected_crest_cuts_keep_the_old_relief_and_live_walk() {
+    for (seed, peak, at, release, runoff, reason) in [
+        (8, 14, [24, 24], 1450, 20, "escape over the bank"),
+        (1, 16, [-24, 12], 8000, 100, "cut exceeds 4.5 m"),
+    ] {
+        let mut s = Session::default();
+        send(
+            &mut s,
+            json!({"op":"relief","plan":{"side":96,"seed":seed,"half_pass":10,"peak":peak}}),
+        );
+        let before = send(&mut s, json!({"op":"inspect"}));
+        let trial = send(
+            &mut s,
+            json!({"op":"travel","route":{"points":[[0,0],[0,6]]},"speed":1,"width":0.5,"height":1.8}),
+        );
+        let error = reject(
+            &mut s,
+            json!({"op":"hydrology","plan":{"spillway":{"id":1,"at":at,"release_lps":release},"runoff_mm_day":runoff}}),
+        );
+        assert!(error.contains(reason), "{error}");
+        assert_eq!(send(&mut s, json!({"op":"inspect"})), before);
+        assert_eq!(send(&mut s, json!({"op":"step","ticks":0})), trial);
+    }
+}
+
+#[test]
 fn the_footprint_not_just_the_centre_must_stay_on_dry_land() {
     let mut s = Session::default();
     let Command::Generate { mut recipe } = serde_json::from_str(RIVER).unwrap() else {

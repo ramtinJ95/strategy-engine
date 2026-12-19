@@ -10,6 +10,193 @@ fn recipe() -> Recipe {
     recipe
 }
 
+// Inspect the whole baked lattice, not just the distance cutoff. Four
+// forward edges cover all undirected axial and diagonal pairs exactly once.
+#[derive(Default, Debug)]
+struct Coverage {
+    maps: usize,
+    pairs: usize,
+    faces: usize,
+    max_cut: f64,
+    axial: f64,
+    diagonal: f64,
+    damp: f64,
+}
+
+impl Coverage {
+    fn check(&mut self, river: &River, land: &crate::terrain::Field) {
+        check_footprint(river, land);
+        let side = usize::from(land.plan.side);
+        let stride = side + 1;
+        let origin = DVec2::splat(-f64::from(land.plan.half()));
+        let mut bed: Vec<_> = (0..stride * stride)
+            .map(|i| land.grid.vertex(i).y)
+            .collect();
+        let water = river.carve(origin, stride, &mut bed);
+        let cut = |i| f64::from(land.grid.vertex(i).y) - f64::from(bed[i]);
+        for z in 0..=side {
+            for x in 0..=side {
+                let i = z * stride + x;
+                let a = cut(i);
+                assert!((0.0..=4.5 + TOLERANCE).contains(&a));
+                self.max_cut = self.max_cut.max(a);
+                if x.abs_diff(side / 2) <= usize::from(land.plan.half_pass)
+                    || x == 0
+                    || x == side
+                    || z == 0
+                    || z == side
+                {
+                    assert_eq!(
+                        (bed[i], water[i].depth.max(0.), water[i].wetness),
+                        (0., 0., 0.)
+                    );
+                }
+                let mut compare = |j: usize, diagonal: bool| {
+                    let delta = (a - cut(j)).abs();
+                    let distance = if diagonal {
+                        std::f64::consts::SQRT_2
+                    } else {
+                        1.
+                    };
+                    let damp = f64::from((water[i].wetness - water[j].wetness).abs()) / distance;
+                    self.pairs += 1;
+                    self.damp = self.damp.max(damp);
+                    let max = if diagonal {
+                        &mut self.diagonal
+                    } else {
+                        &mut self.axial
+                    };
+                    *max = max.max(delta);
+                    assert!(
+                        delta <= 0.9 * distance + TOLERANCE && damp <= 0.25 + TOLERANCE,
+                        "{i} -> {j}: cut {delta} damp {damp}"
+                    );
+                };
+                if x < side {
+                    compare(i + 1, false);
+                }
+                if z < side {
+                    compare(i + stride, false);
+                    if x < side {
+                        compare(i + stride + 1, true);
+                    }
+                    if x > 0 {
+                        compare(i + stride - 1, true);
+                    }
+                }
+            }
+        }
+        let grid = crate::terrain::Lattice::with_water(origin, side, 0, bed, Some(water));
+        self.faces += check_water_faces(&grid);
+        self.maps += 1;
+    }
+}
+
+fn check_water_faces(grid: &crate::terrain::Lattice) -> usize {
+    let samples = grid.water.as_ref().unwrap();
+    let mut faces = 0;
+    for (_, triangles) in grid.patches() {
+        for face in triangles {
+            let wet = face.into_iter().filter(|&i| samples[i].depth > 0.);
+            let Some(top) = wet
+                .map(|i| f64::from(grid.vertex(i).y) + f64::from(samples[i].depth))
+                .reduce(f64::max)
+            else {
+                continue;
+            };
+            let clipped = grid.water_faces(face);
+            assert!(!clipped.is_empty());
+            for tri in clipped {
+                // Affine interpolation cannot exceed the largest corner.
+                assert!(tri.iter().all(|v| f64::from(v.y) <= top + TOLERANCE));
+                let [a, b, c] = tri.map(|v| v.as_dvec3());
+                let p = (a + b + c) / 3.;
+                let reply = grid.water_at(DVec2::new(p.x, p.z));
+                let y = reply.surface_elevation.unwrap();
+                assert!(y <= top + TOLERANCE);
+                // GPU mesh positions have f32 world coordinates.
+                assert!((y - p.y).abs() < 0.0002, "{p:?}: {y}");
+                faces += 1;
+            }
+        }
+    }
+    assert!(faces > 0);
+    faces
+}
+
+#[test]
+#[ignore = "release sweep over every adjacent pair on varied relief"]
+fn bank_survey() {
+    let mut coverage = Coverage::default();
+    for side in [96, 192, 384] {
+        for seed in 0..64 {
+            let half_pass = [4, 8, 10, 18][seed as usize % 4];
+            let peak = [1., 7., 14., 16.][seed as usize / 4 % 4];
+            let relief = crate::Relief {
+                side,
+                seed,
+                half_pass,
+                peak,
+            };
+            let land = relief.bake().unwrap();
+            let graph = relief.drainage(|p| land.height(p) as f32);
+            let mut plan = recipe().hydrology.unwrap();
+            let x = (i32::from(half_pass) + 15) / 4 * 4;
+            plan.spillway.at = [
+                if seed % 3 == 0 { -x } else { x },
+                (seed as i32 % 11 - 5) * 4,
+            ];
+            for (release, runoff) in [(50, 0), (50, 100), (1450, 20), (8000, 0), (8000, 100)] {
+                plan.spillway.release_lps = release;
+                plan.runoff_mm_day = runoff;
+                if let Ok(river) = graph.river(plan, seed, |p| land.height(p)) {
+                    coverage.check(&river, &land);
+                }
+            }
+        }
+        println!("{side} cumulative {coverage:?}");
+    }
+    assert!(coverage.maps > 400);
+}
+
+#[test]
+#[ignore = "release sweep of well-inset high ground"]
+fn spillway_survey() {
+    for side in [96, 192, 384] {
+        let mut results = BTreeMap::new();
+        for seed in 0..64 {
+            let relief = crate::Relief {
+                side,
+                seed,
+                half_pass: 10,
+                peak: 14.,
+            };
+            let land = relief.bake().unwrap();
+            let graph = relief.drainage(|p| land.height(p) as f32);
+            let candidates: Vec<_> = (0..graph.nodes.len())
+                .map(|i| graph.point(i as u32))
+                .filter(|p| {
+                    p.abs().max_element() <= f64::from(relief.half() - 20)
+                        && p.x.abs() >= 24.
+                        && land.height(*p) >= 4.
+                })
+                .collect();
+            let n = 8.min(candidates.len());
+            for i in 0..n {
+                let p = candidates[(i * candidates.len() + seed as usize % candidates.len()) / n];
+                let mut plan = recipe().hydrology.unwrap();
+                plan.spillway.at = p.as_ivec2().to_array();
+                let reason = match graph.river(plan, seed, |p| land.height(p)) {
+                    Ok(_) => "accepted".to_string(),
+                    Err(error) => error.split(" near").next().unwrap().to_string(),
+                };
+                *results.entry(reason).or_insert(0) += 1;
+            }
+        }
+        println!("{side}: {results:?}");
+    }
+}
+
 #[test]
 fn no_cycles_and_each_confluence_and_outlet_conserves_runoff() {
     let relief = recipe().highland_relief();
@@ -131,6 +318,20 @@ fn wet_footprint_is_connected_level_and_contained_to_the_last_bank() {
                 .river(plan, seed, |p| land.height(p))
                 .unwrap_or_else(|e| panic!("{relief:?}, {plan:?}: {e}"));
             check_footprint(&river, &land);
+            let cut = |x, z| {
+                land.height(IVec2::new(x, z).as_dvec2()) - f64::from(river.corridor[&(z, x)].0)
+            };
+            if side == 96 && seed == 1 && release_lps == 50 && runoff_mm_day == 0 {
+                assert!((cut(35, 40) - cut(35, 41)).abs() < 0.5);
+            }
+            if side == 384 && seed == 73 && release_lps == 1450 {
+                assert!((cut(48, -50) - cut(48, -49)).abs() < 0.4);
+            }
+            if side == 192 && seed == 7 && release_lps == 8000 && runoff_mm_day == 100 {
+                let damp = |x, z| river.corridor[&(z, x)].1.wetness;
+                assert!(damp(58, 27) > 0.);
+                assert!((damp(59, 28) - damp(58, 27)).abs() < 0.36);
+            }
             if side == 96 && seed == 12 && release_lps == 1450 {
                 assert!(river.corridor[&(-3, 38)].1.depth > 0.);
                 assert!(river.corridor[&(-3, 41)].1.depth <= 0.);
@@ -175,6 +376,18 @@ fn check_footprint(river: &River, land: &crate::terrain::Field) {
         let p = IVec2::new(x, z);
         let cut = land.height(p.as_dvec2()) - f64::from(bed);
         assert!(cut >= 0.);
+        assert!(cut <= 4.5 + TOLERANCE);
+        for q in neighbours(p) {
+            let (other, damp) = river.corridor.get(&(q.y, q.x)).map_or((0., 0.), |(y, s)| {
+                (land.height(q.as_dvec2()) - f64::from(*y), s.wetness)
+            });
+            let distance = (p - q).as_dvec2().length();
+            assert!(
+                (other - cut).abs() <= 0.9 * distance + TOLERANCE,
+                "{p:?} -> {q:?}: {cut}, {other}"
+            );
+            assert!(f64::from((sample.wetness - damp).abs()) <= 0.25 * distance + TOLERANCE);
+        }
         assert!(p.abs().max_element() < land.plan.half());
         if sample.depth <= 0. {
             // A neighbour outside support is uncut. For each axial
@@ -228,6 +441,50 @@ fn check_footprint(river: &River, land: &crate::terrain::Field) {
         }
     }
     assert!(wet.is_empty(), "isolated water: {wet:?}");
+}
+
+#[test]
+fn shoreline_facets_never_climb_towards_a_dry_corner() {
+    let relief = crate::Relief {
+        side: 96,
+        seed: 7,
+        half_pass: 10,
+        peak: 14.,
+    };
+    let mut world = World::default();
+    let mut h = recipe().hydrology.unwrap();
+    h.spillway.at = [24, -24];
+    h.spillway.release_lps = 8000;
+    h.runoff_mm_day = 100;
+    world.set_terrain(relief, Some(h)).unwrap();
+    let grid = &world.relief.as_ref().unwrap().grid;
+    check_water_faces(grid);
+    let at = |x| grid.water_at(DVec2::new(x, -25.)).surface_elevation;
+    let level = at(24.).unwrap();
+    assert!(at(23.).is_none());
+    assert!(at(23.9).is_some());
+    for i in 1..100 {
+        if let Some(y) = at(23. + f64::from(i) / 100.) {
+            assert!(y <= level + TOLERANCE);
+        }
+    }
+}
+
+#[test]
+fn local_grit_does_not_disqualify_a_descending_spillway() {
+    let relief = crate::Relief {
+        side: 96,
+        seed: 51,
+        half_pass: 10,
+        peak: 14.,
+    };
+    let land = relief.bake().unwrap();
+    let graph = relief.drainage(|p| land.height(p) as f32);
+    let mut h = recipe().hydrology.unwrap();
+    h.spillway.at = [24, -16];
+    let river = graph.river(h, 51, |p| land.height(p)).unwrap();
+    assert!(land.height(river.path[1].at) > land.height(river.path[0].at));
+    check_footprint(&river, &land);
 }
 
 #[test]
