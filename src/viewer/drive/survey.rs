@@ -2,26 +2,23 @@ use super::{Action, Driver};
 #[cfg(not(debug_assertions))]
 use super::{Event, Key, Mode, Modifiers, Viewer};
 
-fn survey_fixture(name: &str) -> (Driver, crate::World, std::path::PathBuf) {
-    let crate::Command::Generate { recipe } =
-        serde_json::from_str(include_str!("../../../scenes/range.jsonl")).unwrap()
-    else {
+const RANGE: &str = include_str!("../../../scenes/range.jsonl");
+
+fn survey_fixture(name: &str, scene: &str) -> (Driver, crate::Recipe, std::path::PathBuf) {
+    let crate::Command::Generate { recipe } = serde_json::from_str(scene).unwrap() else {
         unreachable!()
     };
     let path = std::env::temp_dir().join(format!("survey-{}-{name}.sqlite", std::process::id()));
     crate::regions::bake(recipe, &path).unwrap();
     let driver = Driver::new(Some(&path)).unwrap();
-    let mut session = crate::Session::default();
-    session
-        .execute(crate::Command::Generate { recipe })
-        .unwrap();
-    (driver, session.world, path)
+    (driver, recipe, path)
 }
 
 #[test]
 #[ignore = "streamed viewer and full-map oracle; requires a wgpu adapter"]
 fn survey_holds_last_image_until_the_new_camera_is_covered() {
-    let (mut driver, world, path) = survey_fixture("parity");
+    let (mut driver, recipe, path) = survey_fixture("parity", RANGE);
+    let world = recipe.build().unwrap();
     let mut captures = 0;
     let mut home = None;
     for line in include_str!("../../../tests/traces/survey.jsonl").lines() {
@@ -157,10 +154,66 @@ fn check_relayout(driver: &mut Driver) {
 
 #[cfg(not(debug_assertions))]
 #[test]
+#[ignore = "3 km offscreen traversal; requires a wgpu adapter"]
+fn long_range_survey() {
+    let (mut driver, _, path) =
+        survey_fixture("long", include_str!("../../../scenes/long-range.jsonl"));
+    let mut stops = Vec::new();
+    let mut home = None;
+    for line in include_str!("../../../tests/traces/long-range.jsonl").lines() {
+        let f = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
+        let s = f.view.regions.unwrap();
+        assert_eq!(s.cells, 64);
+        assert!(s.peak_resident <= 25);
+        assert!(s.peak_gpu_bytes < 4 * 1024 * 1024);
+        if f.view.png_base64.is_none() {
+            continue;
+        }
+        let camera = f.view.camera.unwrap();
+        assert!(s.ready && s.covered);
+        stops.push((glam::Vec2::from(camera.target), s.uncovered_frames));
+        println!(
+            "{:?}: {} regions published, {} evicted, peak {} regions / {} bytes, {} uncovered frames",
+            camera.target,
+            s.published,
+            s.evicted,
+            s.peak_resident,
+            s.peak_gpu_bytes,
+            s.uncovered_frames
+        );
+        if camera.target == [0., 0.] {
+            let v = &driver.viewer;
+            let image = v
+                .renderer
+                .png_base64(&v.surface.as_ref().unwrap().0.output)
+                .unwrap();
+            if let Some(first) = home.take() {
+                assert!(image == first, "different view after returning to the pass");
+            } else {
+                home = Some(image);
+            }
+        }
+        assert!(driver.in_flight.len() <= 3);
+    }
+    assert_eq!(stops.len(), 7);
+    assert!(home.is_none());
+    assert_eq!(stops[6].0, glam::Vec2::ZERO);
+    let distance = stops[1].0.distance(stops[5].0);
+    assert!(distance > 3000.);
+    println!(
+        "{distance:.1} m travelled, {} frames held during pan",
+        stops[5].1 - stops[1].1
+    );
+    drop(driver);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
 #[ignore = "release survey sweep; requires a wgpu adapter"]
 fn benchmark_survey() {
     use std::time::{Duration, Instant};
-    let (mut driver, _, path) = survey_fixture("sweep");
+    let (mut driver, _, path) = survey_fixture("sweep", RANGE);
     driver.execute(Action::Settle {}).unwrap();
     let drain = |v: &Viewer| {
         v.renderer

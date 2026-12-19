@@ -340,8 +340,9 @@ returns. Compare captures 1 and 2 for the missing tree and shadow. Frames
 2 and 4 should match exactly. The graphics test also compares all four
 PNGs against full-map renders at the same camera and checks a fresh reopen.
 
-- **Source and bake.** Input is a single Highlands `generate` command
-  (96, 192 or 384 m). Baking builds the full map offline. The SQLite
+- **Source and bake.** Input is a single Highlands `generate` command.
+  At 96, 192 or 384 m the baker slices the same world as the editor.
+  [Larger maps](#cross-three-kilometres) are baked in strips. The SQLite
   package records the recipe, fixed roads and paths, site plans keyed by
   ID and 48 m terrain regions with one metre of extra samples on each side.
   Use trusted local bakes. IDs are stable **within this bake**.
@@ -398,8 +399,8 @@ shows the displayed footprint on a horizontal plane at the camera target.
 Use WASD or right drag to pan, Q/E or middle drag to orbit, scroll to
 zoom about the centre, Home to return to the pass. F4 shows live counts.
 The target follows ground height, with a 60° tilt and a 4–72 m view width
-(the maximum is lower in portrait). For the entire range use the resident
-JSONL viewer instead.
+(the maximum is lower in portrait). For a full 3D view of maps up to
+384 m use the resident JSONL viewer instead.
 
 The [survey trace](../tests/traces/survey.jsonl) jumps to a four-region
 corner at [96, −96], pans across a seam, orbits, zooms and returns. Compare
@@ -433,6 +434,43 @@ It measures UI, streaming updates, drawing and GPU completion, not desktop
 presentation, JSON or PNG readback. It reports held frames, published
 regions (including startup), peak static geometry bytes and frame percentiles.
 
+### Cross three kilometres
+
+The [long range](../scenes/long-range.jsonl) is 3,072 m on each side.
+Its 4,096 regions contain 19,456 trees and rocks and four houses. Click
+the shaded overview to pick a destination, or run the same viewer offscreen:
+
+```sh
+cargo build --locked --release
+bin=target/release/strategy-engine
+dir=$(mktemp -d)
+"$bin" --bake-regions scenes/long-range.jsonl "$dir/map.sqlite"
+"$bin" --drive --compact "$dir/map.sqlite" < tests/traces/long-range.jsonl |
+  jq -c 'select(.png_base64) | [.camera.target,.regions.peak_resident,.regions.peak_gpu_bytes,.regions.uncovered_frames]'
+cargo test --locked --release --lib long_range_survey -- --ignored --nocapture
+```
+
+The [trace](../tests/traces/long-range.jsonl) starts at the pass, jumps
+west, pans 3,168 m in four legs and returns Home. The release test checks
+that the final scene matches the first pixel for pixel. It also checks
+the peaks across **all** survey frames, not just captures: at most 25
+resident regions and under 4 MiB of static geometry for this trip.
+`uncovered_frames` includes startup and jumps. Subtract the second
+capture's count from the sixth to measure frames held during the pan.
+Offscreen `--drive` keeps at most three frames in flight so long replays
+cannot indefinitely queue GPU work. A ten-second wait for the oldest
+frame fails the replay rather than dropping input.
+
+Highlands sides **768, 1536 and 3072** are exclusive to `--bake-regions`.
+Open the resulting SQLite package, not the recipe. The baker first finds
+one peak for the whole field, then writes one row of 48 m regions at a
+time. Neighbours share identical edge samples. The overview samples
+elevation every 12 m; the actual ground still uses one-metre cells.
+
+On these larger maps `trees` and `rocks` are counts **per 384 m square**.
+`homes` is still the total along the central pass. Placement checks
+clearance across region and sector borders. Use `inspect` for local IDs
+before saving changes; for example, `tree2_3` is tree slot 3 in sector 2.
 
 ## Cross a terrace
 
