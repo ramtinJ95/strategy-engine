@@ -2,13 +2,31 @@
 
 A custom Rust engine for a colony survival and strategy game. The player
 places buildings and major roads freely. The engine fits connecting paths
-and, eventually, local details to those choices.
+and can generate an editable village from a seed.
 
 See the [game design](docs/design.md) for how the town you build by day
 shapes the battles you fight at night. The [engine direction](docs/engine-direction.md)
 records the technical targets, visual references and open questions for
 world generation and authoring. Use the [concepts reference](docs/concepts.md)
 to choose a question and a comparison when working on a specific system.
+
+## Generate a village
+
+```sh
+cargo run --release --locked -- --viewer scenes/village.jsonl
+```
+
+![Walkers climbing through a generated hillside village](scenes/village.jpg)
+
+Start with **To mill → Send 50 → P**. Watch the line turn onto the stairs.
+Pick a tree in the scene to change its species or drag it to another plot.
+**Vary asset** rebuilds just the selected tree, boulder or building.
+
+Try **Next** or open **Map settings** to stage a different seed, landscape
+or number of homes, trees and rocks. **Replace map** discards current edits
+and builds the new village. **Reset layout** restores the file as opened.
+Use **Copy map JSON** before replacing a layout you want to keep.
+[Generate, save and replay without a window](docs/testing.md#generate-an-editable-village).
 
 ## Try the placement sandbox
 
@@ -231,8 +249,8 @@ After building, run this from the repository root with `jq` and `base64`:
 
 Open `target/terrace.png`. To look back from the other side, replace the
 last JSON command with `{"op":"capture","camera":{"yaw":158,"span":48}}`.
-The renderer fits a timber-framed building to each site with a door, and
-uses a stone basin as a placeholder for any obstacle without one.
+The engine fits a timber-framed building to each site with a door.
+Sites without doors can be oaks, firs, boulders or a default stone basin.
 Footprints are axis-aligned and stand on level ground. A map can have
 [one raised terrace](docs/testing.md#cross-a-terrace). Movement trials
 can run one walker or a group, not a persistent population.

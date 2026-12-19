@@ -564,6 +564,45 @@ mod drive {
 
     #[test]
     #[ignore = "requires a wgpu adapter; no window or desktop input"]
+    fn edit_a_generated_asset_replace_the_map_and_dispatch_walkers() {
+        let f = run(
+            drive("scenes/village.jsonl"),
+            include_str!("traces/village.jsonl"),
+            true,
+        );
+        assert!(f.iter().all(|r| r["editor_error"].is_null()));
+        let initial = &f[0]["world"];
+        let bakery = &initial["sites"]["bakery"];
+        let changed = &f[1]["world"]["sites"]["bakery"];
+        assert_ne!(changed["roof_rise"], bakery["roof_rise"]);
+        assert_eq!(changed["center"], bakery["center"]);
+        assert_eq!(f[2]["selected"], "tree6");
+        assert_eq!(initial["sites"]["tree6"]["prop"], "oak");
+        assert_eq!(f[4]["world"]["sites"]["tree6"]["prop"], "fir");
+        let [oak, fir] = [0, 4].map(|i| decode_png(&f[i], [1160, 740]));
+        let pixels = (445..495)
+            .flat_map(|y| (364..402).map(move |x| (y * 1160 + x) * 4))
+            .filter(|&i| oak[i..i + 3] != fir[i..i + 3])
+            .count();
+        assert!(pixels > 500);
+        assert_eq!(f[8]["recipe"]["seed"], 18);
+        assert_eq!(
+            f[8]["world"], f[4]["world"],
+            "staged changes don't regenerate"
+        );
+        assert_eq!(f[10]["recipe"]["landscape"], "meadow");
+        assert!(f[10]["world"]["terrace"].is_null());
+        assert_ne!(f[10]["world"]["sites"]["mill"], initial["sites"]["mill"]);
+        assert_eq!(f[11]["world"], *initial);
+        assert_eq!(f[11]["recipe"], f[0]["recipe"]);
+        assert_eq!(f[18]["stats"]["draw_calls"], 4);
+        assert_eq!(f[18]["traffic"]["tick"], 865);
+        assert_eq!(f[20]["traffic"]["arrived"], 50);
+        assert_eq!(f[20]["traffic"]["tick"], 3057);
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter; no window or desktop input"]
     fn pinned_trip_recomputes_after_edits_without_advancing_the_clock() {
         let f = run(
             drive("scenes/courtyard.json"),

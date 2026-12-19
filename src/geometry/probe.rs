@@ -61,6 +61,23 @@ impl Cast {
         }
     }
 
+    // Conservative swept bounds. Avoid delta * infinity for rain rays;
+    // only the sign of the ray matters on an unbounded axis.
+    fn reaches(self, [lo, hi]: [DVec3; 2]) -> bool {
+        let padding = self.half + DVec3::splat(1e-8);
+        let mut start = self.start;
+        let mut end = self.start + self.delta;
+        if self.limit.is_infinite() {
+            start = DVec3::select(
+                self.delta.cmplt(DVec3::ZERO),
+                DVec3::NEG_INFINITY,
+                self.start,
+            );
+            end = DVec3::select(self.delta.cmpgt(DVec3::ZERO), DVec3::INFINITY, self.start);
+        }
+        (start.min(end) - padding).cmple(hi).all() && (start.max(end) + padding).cmpge(lo).all()
+    }
+
     // Swept separating-axis test. On each axis, clip the time interval
     // to when the projected box and obstacle overlap. The intersection
     // covers the full motion, including thin walls between the endpoints.
@@ -125,6 +142,9 @@ impl World {
                 .map(|(time, part)| (time, "$terrain", part))
         });
         for (id, site) in &self.sites {
+            if !casts.iter().any(|cast| cast.reaches(site.model.bounds)) {
+                continue;
+            }
             for section in &site.model.sections {
                 for &(shape, _) in &site.model.pieces[section.range.clone()] {
                     for (cast, best) in casts.iter().zip(&mut nearest) {

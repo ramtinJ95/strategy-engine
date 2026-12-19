@@ -1,0 +1,112 @@
+//! Village controls stage a recipe. Only an explicit replacement discards
+//! the working plan; picking and varying a prop never rebakes the map.
+use super::{Editor, MUTED, Navigation, Playback};
+use crate::{Command, Landscape, Prop};
+use eframe::egui::{self, Ui};
+
+pub(super) fn recipe(
+    ui: &mut Ui,
+    editor: &mut Editor,
+    playback: &mut Playback,
+    nav: &mut Navigation,
+) {
+    let enabled = !editor.dragging();
+    let Some(recipe) = &mut editor.recipe else {
+        return;
+    };
+    let mut replace = false;
+    let mut restore = false;
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Seed");
+            ui.add(egui::DragValue::new(&mut recipe.seed));
+            if ui.button("Next").clicked() {
+                recipe.seed = recipe.seed.wrapping_add(1);
+            }
+        });
+        ui.collapsing("Map settings", |ui| {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut recipe.landscape, Landscape::Hillside, "Hillside");
+                ui.selectable_value(&mut recipe.landscape, Landscape::Meadow, "Meadow");
+            });
+            ui.spacing_mut().slider_width = 92.;
+            ui.add(egui::Slider::new(&mut recipe.homes, 0..=4).text("Homes"));
+            ui.add(egui::Slider::new(&mut recipe.trees, 0..=28).text("Trees"));
+            ui.add(egui::Slider::new(&mut recipe.rocks, 0..=10).text("Rocks"));
+        });
+        ui.horizontal(|ui| {
+            replace = ui
+                .button("Replace map")
+                .on_hover_text("Discard edits and generate the recipe above")
+                .clicked();
+            restore = ui
+                .button("Reset layout")
+                .on_hover_text("Return to the file as opened")
+                .clicked();
+        });
+    });
+    if replace || restore {
+        if restore {
+            editor.reset();
+        } else {
+            let next = *recipe;
+            editor.regenerate(next);
+        }
+        if editor.error.is_none() {
+            playback.pause();
+            playback.comparison = None;
+            nav.home();
+        }
+    }
+}
+
+pub(super) fn variation(ui: &mut Ui, editor: &mut Editor) {
+    let Some((id, site)) = editor.selection() else {
+        return;
+    };
+    if site.prop.is_none() && site.door.is_none() {
+        return;
+    }
+    let id = id.to_owned();
+    let mut command = None;
+    ui.add_enabled_ui(!editor.dragging(), |ui| {
+        if let Some(mut prop) = site.prop {
+            ui.horizontal(|ui| {
+                for choice in [Prop::Oak, Prop::Fir, Prop::Boulder] {
+                    if ui
+                        .selectable_value(&mut prop, choice, format!("{choice:?}"))
+                        .changed()
+                    {
+                        let mut updated = site.clone();
+                        updated.prop = Some(choice);
+                        command = Some(Command::Site {
+                            id: id.clone(),
+                            site: updated,
+                        });
+                    }
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            let seed = site.asset_seed.unwrap_or_default();
+            if ui
+                .button("Vary asset")
+                .on_hover_text(
+                    "Keep the plot and connections. Buildings get new wall and roof heights.",
+                )
+                .clicked()
+            {
+                command = Some(Command::Vary {
+                    id,
+                    seed: seed.wrapping_add(1),
+                });
+            }
+            if site.asset_seed.is_some() {
+                ui.colored_label(MUTED, seed.to_string());
+            }
+        });
+    });
+    if let Some(command) = command {
+        editor.edit(command);
+    }
+}

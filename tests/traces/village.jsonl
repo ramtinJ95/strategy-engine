@@ -1,0 +1,21 @@
+{"op":"capture"}
+{"op":"click","label":"Vary asset"}
+{"op":"drag","from":[388,473],"to":[388,473]}
+{"op":"click","label":"Fir"}
+{"op":"capture"}
+{"op":"click","label":"Next"}
+{"op":"click","label":"Map settings"}
+{"op":"advance","frames":20}
+{"op":"click","label":"Meadow"}
+{"op":"click","label":"Replace map"}
+{"op":"capture"}
+{"op":"click","label":"Reset layout"}
+{"op":"click","label":"Map settings"}
+{"op":"advance","frames":20}
+{"op":"click","label":"To mill"}
+{"op":"click","label":"Send 50"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":865}
+{"op":"capture"}
+{"op":"advance","frames":1200}
+{"op":"advance","frames":1200}

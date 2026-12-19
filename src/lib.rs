@@ -1,4 +1,5 @@
 //! The same command surface is available in-process and over JSON Lines.
+mod generate;
 mod geometry;
 mod motion;
 mod network;
@@ -10,6 +11,7 @@ pub mod traffic;
 #[cfg(feature = "viewer")]
 pub mod viewer;
 
+pub use generate::{Landscape, Recipe};
 pub use geometry::{Doorway, Hit};
 use glam::DVec2;
 pub use motion::{Motion, MotionStatus, Route, TICK_HZ};
@@ -23,6 +25,15 @@ use traffic::{Flow, Traffic};
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
+    /// Replace the scene with a seeded, editable settlement. Returns a map plan.
+    Generate {
+        recipe: Recipe,
+    },
+    /// Rebuild one asset in place. Buildings get new wall/roof heights and finish.
+    Vary {
+        id: String,
+        seed: u32,
+    },
     /// Validate and replace the entire authored layout in one edit.
     Map {
         plan: Plan,
@@ -131,6 +142,9 @@ pub enum Part {
     Door,
     Interior,
     Basin,
+    Trunk,
+    Foliage,
+    Rock,
     Terrace,
     Stairs,
 }
@@ -142,6 +156,14 @@ pub enum Landmark {
     Sails,
     TwinStacks,
     Lantern,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Prop {
+    Oak,
+    Fir,
+    Boulder,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
@@ -166,6 +188,12 @@ pub struct Site {
     /// Optional roof kit, for buildings at least 4 m on both sides.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub landmark: Option<Landmark>,
+    /// Outdoor assembly instead of a basin. Incompatible with a door.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prop: Option<Prop>,
+    /// Local variation, independent of placement and other assets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asset_seed: Option<u32>,
 }
 
 impl Site {
@@ -179,6 +207,8 @@ impl Site {
             roof_rise: None,
             door_angle: None,
             landmark: None,
+            prop: None,
+            asset_seed: None,
         }
     }
 
@@ -294,6 +324,9 @@ impl Snapshot<'_> {
 #[serde(tag = "result", rename_all = "snake_case")]
 pub enum Reply<'a> {
     Applied,
+    Generated {
+        plan: &'a World,
+    },
     Surface {
         elevation: f64,
         part: Option<Part>,
@@ -339,6 +372,72 @@ fn in_bounds(point: DVec2) -> bool {
 }
 
 impl World {
+    fn place(&mut self, id: String, site: Site) -> Result<(), String> {
+        validate_id(&id)?;
+        if self.roads.contains_key(&id) {
+            return Err("id already used by a road".into());
+        }
+        if site.prop.is_some() && site.door.is_some() {
+            return Err("outdoor props cannot have a door".into());
+        }
+        if site.asset_seed.is_some() && site.prop.is_none() && site.door.is_none() {
+            return Err("asset_seed requires a building or outdoor prop".into());
+        }
+        if site.door.is_none()
+            && (site.disconnected
+                || site.landmark.is_some()
+                || site.wall_height.is_some()
+                || site.roof_rise.is_some()
+                || site.door_angle.is_some())
+        {
+            return Err("building settings require a door".into());
+        }
+        if site.landmark.is_some() && site.size.min_element() < 4. {
+            return Err("roof landmarks need at least 4 m of width and depth".into());
+        }
+        if site
+            .door_angle
+            .is_some_and(|angle| !(0.0..=90.0).contains(&angle))
+        {
+            return Err("door angle must be 0..90 degrees".into());
+        }
+        if site.wall_height.is_some_and(|h| !(2.6..=6.).contains(&h))
+            || site.roof_rise.is_some_and(|h| !(0.5..=4.).contains(&h))
+        {
+            return Err("wall height must be 2.6..6 m and roof rise 0.5..4 m".into());
+        }
+        if !in_bounds(site.center) || !in_bounds(site.size) || site.size.min_element() < 1.0 {
+            return Err(
+                "site center must be within +/-10000 m and dimensions in 1..10000 m".into(),
+            );
+        }
+        self.check_plot(&id, &site)?;
+        let model = Arc::new(geometry::Model::build(
+            &id,
+            &site,
+            self.surface(site.center).0 as f32,
+        ));
+        self.sites.insert(id, PlacedSite { plan: site, model });
+        Ok(())
+    }
+
+    fn check_plot(&self, id: &str, site: &Site) -> Result<(), &'static str> {
+        if self
+            .sites
+            .iter()
+            .any(|(key, other)| key != id && site.crowds(other))
+        {
+            return Err("sites require 1.5 m of clearance");
+        }
+        if self.roads.values().any(|road| site.blocks(road)) {
+            return Err("site would overlap a road or its setback");
+        }
+        if self.terrace.is_some_and(|t| t.conflicts(site)) {
+            return Err("site too close to the terrace edge, stairs or landing");
+        }
+        Ok(())
+    }
+
     fn validate_cutaway(&self, id: Option<&str>) -> Result<(), String> {
         if let Some(id) = id
             && self.sites.get(id).and_then(|s| s.door).is_none()
@@ -379,6 +478,11 @@ impl Session {
     pub fn execute(&mut self, command: Command) -> Result<Reply<'_>, String> {
         let world = &mut self.world;
         match command {
+            Command::Generate { recipe } => {
+                *world = recipe.build()?;
+                self.trial = None;
+                return Ok(Reply::Generated { plan: world });
+            }
             Command::Map { plan } => {
                 let mut next = Session::default();
                 if let Some(t) = plan.terrace {
@@ -440,59 +544,15 @@ impl Session {
                 }
                 world.roads.insert(id, points);
             }
-            Command::Site { id, site } => {
-                validate_id(&id)?;
-                if world.roads.contains_key(&id) {
-                    return Err("id already used by a road".into());
+            Command::Site { id, site } => world.place(id, site)?,
+            Command::Vary { id, seed } => {
+                let mut site = world.sites.get(&id).ok_or("unknown site")?.plan.clone();
+                if site.prop.is_some() {
+                    site.asset_seed = Some(seed);
+                } else {
+                    site.vary_building(seed)?;
                 }
-                if site.door.is_none()
-                    && (site.disconnected
-                        || site.landmark.is_some()
-                        || site.wall_height.is_some()
-                        || site.roof_rise.is_some()
-                        || site.door_angle.is_some())
-                {
-                    return Err("building settings require a door".into());
-                }
-                if site.landmark.is_some() && site.size.min_element() < 4. {
-                    return Err("roof landmarks need at least 4 m of width and depth".into());
-                }
-                if site
-                    .door_angle
-                    .is_some_and(|angle| !(0.0..=90.0).contains(&angle))
-                {
-                    return Err("door angle must be 0..90 degrees".into());
-                }
-                if site.wall_height.is_some_and(|h| !(2.6..=6.).contains(&h))
-                    || site.roof_rise.is_some_and(|h| !(0.5..=4.).contains(&h))
-                {
-                    return Err("wall height must be 2.6..6 m and roof rise 0.5..4 m".into());
-                }
-                if !in_bounds(site.center) || !in_bounds(site.size) || site.size.min_element() < 1.0
-                {
-                    return Err(
-                        "site center must be within +/-10000 m and dimensions in 1..10000 m".into(),
-                    );
-                }
-                if world
-                    .sites
-                    .iter()
-                    .any(|(key, other)| key != &id && site.crowds(other))
-                {
-                    return Err("sites require 1.5 m of clearance".into());
-                }
-                if world.roads.values().any(|road| site.blocks(road)) {
-                    return Err("site would overlap a road or its setback".into());
-                }
-                if world.terrace.is_some_and(|t| t.conflicts(&site)) {
-                    return Err("site too close to the terrace edge, stairs or landing".into());
-                }
-                let model = Arc::new(geometry::Model::build(
-                    &id,
-                    &site,
-                    world.surface(site.center).0 as f32,
-                ));
-                world.sites.insert(id, PlacedSite { plan: site, model });
+                world.place(id, site)?;
             }
             Command::Remove { id } => {
                 if world.sites.remove(&id).is_none() && world.roads.remove(&id).is_none() {

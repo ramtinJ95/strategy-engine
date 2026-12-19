@@ -1,0 +1,208 @@
+use serde_json::{Value, json};
+use strategy_engine::{Command, Landscape, Motion, MotionStatus, Part, Recipe, Route, Session};
+
+fn send(s: &mut Session, input: Value) -> Value {
+    serde_json::to_value(s.execute(serde_json::from_value(input).unwrap()).unwrap()).unwrap()
+}
+
+#[test]
+fn generation_is_repeatable_and_the_result_is_a_normal_editable_plan() {
+    let mut s = Session::default();
+    let input: Value = serde_json::from_str(include_str!("../scenes/village.jsonl")).unwrap();
+    let initial = send(&mut s, input.clone());
+    assert_eq!(initial["result"], "generated");
+    let plan = &initial["plan"];
+    assert_eq!(plan["sites"].as_object().unwrap().len(), 27);
+    assert!(plan.get("paths").is_none() && plan.get("generated_roads").is_none());
+    let first = send(&mut s, json!({"op":"inspect"}));
+    let bare = send(
+        &mut s,
+        json!({"op":"generate","recipe":{"seed":17,"trees":0,"rocks":0}}),
+    );
+    for (id, site) in bare["plan"]["sites"].as_object().unwrap() {
+        assert_eq!(*site, plan["sites"][id]);
+    }
+    let empty = send(&mut s, json!({"op":"inspect"}));
+    assert_eq!(empty["generated_roads"], first["generated_roads"]);
+    assert_eq!(empty["paths"], first["paths"]);
+    let other = send(&mut s, json!({"op":"generate","recipe":{"seed":18}}));
+    assert_ne!(other["plan"]["sites"]["home1"], plan["sites"]["home1"]);
+    assert_eq!(send(&mut s, input), initial);
+    send(&mut s, json!({"op":"vary","id":"home1","seed":42}));
+    send(&mut s, json!({"op":"remove","id":"tree1"}));
+    let edited = serde_json::to_value(&s.world).unwrap();
+    assert_eq!(edited["sites"]["bakery"], plan["sites"]["bakery"]);
+    assert_eq!(edited["sites"]["home1"]["asset_seed"], 42);
+    assert!(edited["sites"].get("tree1").is_none());
+    let mut restored = Session::default();
+    send(&mut restored, json!({"op":"map","plan":edited}));
+    assert_eq!(
+        send(&mut restored, json!({"op":"inspect"})),
+        send(&mut s, json!({"op":"inspect"}))
+    );
+    assert_eq!(
+        journey(&s.world, "mill").tick,
+        journey(&restored.world, "mill").tick
+    );
+}
+
+#[test]
+fn invalid_generation_preserves_the_world_and_live_trial() {
+    let mut s = Session::default();
+    send(&mut s, json!({"op":"generate","recipe":{}}));
+    send(
+        &mut s,
+        json!({"op":"travel","route":{"between":{"from":"bakery","to":"mill"}},"speed":2,"width":0.6,"height":1.8}),
+    );
+    let before = send(&mut s, json!({"op":"step","ticks":4}));
+    let plan = serde_json::to_value(&s.world).unwrap();
+    for invalid in [
+        json!({"op":"generate","recipe":{"trees":29}}),
+        json!({"op":"generate","recipe":{"rocks":11}}),
+        json!({"op":"generate","recipe":{"homes":5}}),
+        json!({"op":"site","id":"mill","prop":"oak","center":[0,0],"size":[3,3],"door":"south"}),
+        json!({"op":"vary","id":"missing","seed":4}),
+    ] {
+        assert!(s.execute(serde_json::from_value(invalid).unwrap()).is_err());
+    }
+    assert!(serde_json::from_str::<Command>(r#"{"op":"generate","recipe":{"tree":1}}"#).is_err());
+    assert_eq!(plan, serde_json::to_value(&s.world).unwrap());
+    assert_eq!(send(&mut s, json!({"op":"step","ticks":0})), before);
+    send(
+        &mut s,
+        json!({"op":"generate","recipe":{"seed":4294967295_u32}}),
+    );
+    assert!(s.motion().is_none());
+}
+
+#[test]
+fn foliage_trunks_and_rocks_have_physical_geometry() {
+    let mut s = Session::default();
+    send(
+        &mut s,
+        json!({"op":"site","id":"oak","center":[0,0],"size":[3,3],"prop":"oak","asset_seed":10}),
+    );
+    let hit = s
+        .world
+        .sweep([-4., 0.4, 0.], [4., 0.4, 0.], [0.1; 3])
+        .unwrap()
+        .unwrap();
+    assert_eq!(hit.part, Part::Trunk);
+    let rain = s.world.shelter([0.66, 0.2, 0.], [0.; 2]).unwrap().unwrap();
+    assert_eq!(rain.part, Part::Foliage);
+    let pick = send(
+        &mut s,
+        json!({"op":"pick","camera":{"span":12,"yaw":0,"target_y":3.0},"pixel":[480,300]}),
+    );
+    assert_eq!(pick["part"], "foliage");
+    send(&mut s, json!({"op":"vary","id":"oak","seed":7}));
+    let changed = s.world.shelter([0.66, 0.2, 0.], [0.; 2]).unwrap().unwrap();
+    assert_ne!(changed.distance, rain.distance);
+    send(
+        &mut s,
+        json!({"op":"site","id":"rock","center":[-6,0],"size":[2,2],"prop":"boulder"}),
+    );
+    let hit = s
+        .world
+        .sweep([-9., 0.3, 0.], [0., 0.3, 0.], [0.1; 3])
+        .unwrap()
+        .unwrap();
+    assert_eq!(hit.part, Part::Rock);
+}
+
+fn journey(world: &strategy_engine::World, to: &str) -> Motion {
+    Motion::forecast(
+        world,
+        Route::Between {
+            from: "bakery".into(),
+            to: to.into(),
+        },
+        2.,
+        0.6,
+        1.8,
+    )
+    .unwrap()
+}
+
+#[test]
+fn village_destinations() {
+    let mut s = Session::default();
+    let samples = if cfg!(debug_assertions) { 10 } else { 10_000 };
+    for seed in 0..samples {
+        let recipe = Recipe {
+            seed,
+            homes: (seed % 5) as u8,
+            trees: 28,
+            rocks: 10,
+            landscape: if seed % 2 == 0 {
+                Landscape::Meadow
+            } else {
+                Landscape::Hillside
+            },
+        };
+        s.execute(Command::Generate { recipe }).unwrap();
+        let snapshot = s.world.snapshot();
+        assert_eq!(snapshot.paths.len(), 3 + usize::from(recipe.homes));
+        for &id in snapshot.paths.keys().filter(|&&id| id != "bakery") {
+            let trip = journey(&s.world, id);
+            assert!(
+                matches!(trip.status, MotionStatus::Arrived),
+                "{recipe:?} {id} {:?}",
+                trip.status
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "release stress and timing probe"]
+fn village_sweep() {
+    use std::time::Instant;
+    for (trees, rocks, homes) in [(16, 6, 2), (28, 10, 4)] {
+        let mut bake = Vec::new();
+        let mut routes = Vec::new();
+        let mut trips = Vec::new();
+        let mut s = Session::default();
+        let samples = if cfg!(debug_assertions) { 5 } else { 200 };
+        for seed in 0..samples {
+            let landscape = if seed % 2 == 0 {
+                Landscape::Meadow
+            } else {
+                Landscape::Hillside
+            };
+            let recipe = Recipe {
+                seed,
+                trees,
+                rocks,
+                homes,
+                landscape,
+            };
+            let now = Instant::now();
+            s.execute(Command::Generate { recipe }).unwrap();
+            bake.push(now.elapsed());
+            let now = Instant::now();
+            let snap = std::hint::black_box(s.world.snapshot());
+            routes.push(now.elapsed());
+            assert!(snap.paths.values().all(Option::is_some), "{recipe:?}");
+            let now = Instant::now();
+            let trip = journey(&s.world, "mill");
+            trips.push(now.elapsed());
+            assert!(
+                matches!(trip.status, MotionStatus::Arrived),
+                "{recipe:?} {:?}",
+                trip.status
+            );
+        }
+        for (name, mut results) in [
+            ("generation", bake),
+            ("snapshot", routes),
+            ("forecast", trips),
+        ] {
+            results.sort_unstable();
+            eprintln!(
+                "{trees} trees {name} p50/p95/max: {:?}",
+                [50, 95, 100].map(|p| results[(results.len() * p).div_ceil(100) - 1])
+            );
+        }
+    }
+}

@@ -3,6 +3,7 @@
 //! transform the entire leaf, including the knob and braces, just once.
 mod house;
 mod landmark;
+mod nature;
 mod probe;
 use crate::{Part, Site};
 use glam::{DVec2, DVec3, Vec3};
@@ -50,6 +51,7 @@ pub(crate) struct Section {
 pub(crate) struct Model {
     pub pieces: Vec<(Shape, Paint)>,
     pub sections: Vec<Section>,
+    bounds: [DVec3; 2],
 }
 
 impl Model {
@@ -57,7 +59,10 @@ impl Model {
         let mut model = Self::default();
         if let Some((door, _)) = site.entrance() {
             // Inserting another site must not recolour existing roofs.
-            let variant = id.bytes().map(usize::from).sum::<usize>() % ROOFS.len();
+            let variant = site.asset_seed.map_or_else(
+                || id.bytes().map(usize::from).sum::<usize>(),
+                |seed| seed as usize,
+            ) % ROOFS.len();
             let tile = match site.landmark {
                 Some(crate::Landmark::Sails) => ROOFS[1],
                 Some(crate::Landmark::TwinStacks) => ROOFS[2],
@@ -65,6 +70,21 @@ impl Model {
                 None => ROOFS[variant],
             };
             model.house(site, ground(door, 0.), tile);
+            if let Some(seed) = site.asset_seed {
+                let plaster = [
+                    LIME,
+                    [230, 187, 131, 0],
+                    [205, 218, 198, 0],
+                    [243, 219, 194, 0],
+                ];
+                for (_, paint) in &mut model.pieces {
+                    if *paint == LIME {
+                        *paint = plaster[seed as usize % plaster.len()];
+                    }
+                }
+            }
+        } else if let Some(prop) = site.prop {
+            model.nature(site, prop);
         } else {
             model.section(Part::Basin, |m| m.basin(site));
         }
@@ -80,6 +100,26 @@ impl Model {
                 }
             }
         }
+        // Include roof overhangs, open leaves and attachments outside
+        // the parcel. Use the same double precision as the sweep.
+        let mut lo = DVec3::splat(f64::INFINITY);
+        let mut hi = -lo;
+        for &(piece, _) in &model.pieces {
+            match piece {
+                Shape::Block { center, axes } => {
+                    let extent: DVec3 = axes.iter().map(|axis| axis.as_dvec3().abs()).sum();
+                    lo = lo.min(center.as_dvec3() - extent);
+                    hi = hi.max(center.as_dvec3() + extent);
+                }
+                Shape::Triangle(points) => {
+                    for p in points {
+                        lo = lo.min(p.as_dvec3());
+                        hi = hi.max(p.as_dvec3());
+                    }
+                }
+            }
+        }
+        model.bounds = [lo, hi];
         model
     }
 

@@ -1,4 +1,4 @@
-use crate::{Camera, Command, Part, Reply, Session, Side, Site, Trial, World};
+use crate::{Camera, Command, Part, Recipe, Reply, Session, Side, Site, Trial, World};
 use glam::{Vec2, Vec3};
 
 struct Drag {
@@ -29,6 +29,8 @@ pub(super) struct Editor {
     pub cutaway: Option<String>,
     pub error: Option<String>,
     pub dirty: bool,
+    pub recipe: Option<Recipe>,
+    initial_recipe: Option<Recipe>,
     drag: Option<Drag>,
     initial: World,
     initial_trial: Option<Trial>,
@@ -60,6 +62,7 @@ impl Editor {
 
     pub fn load(source: &str) -> Result<Self, String> {
         let mut session = Session::default();
+        let mut recipe = None;
         for (i, line) in source.lines().enumerate() {
             let cmd =
                 serde_json::from_str(line).map_err(|e| format!("scene line {}: {e}", i + 1))?;
@@ -79,11 +82,23 @@ impl Editor {
             ) {
                 continue;
             }
+            match cmd {
+                Command::Generate { recipe: r } => recipe = Some(r),
+                Command::Reset {} | Command::Map { .. } => recipe = None,
+                _ => {}
+            }
             session
                 .execute(cmd)
                 .map_err(|e| format!("scene line {}: {e}", i + 1))?;
         }
-        Ok(Self::new("Replay", session))
+        let mut editor = Self::new("Replay", session);
+        if recipe.is_some() {
+            editor.title = "Village";
+            editor.recipe = recipe;
+            editor.initial_recipe = recipe;
+            editor.select_bakery();
+        }
+        Ok(editor)
     }
 
     fn new(title: &'static str, session: Session) -> Self {
@@ -91,6 +106,8 @@ impl Editor {
             title,
             initial: session.world.clone(),
             initial_trial: session.trial.clone(),
+            initial_recipe: None,
+            recipe: None,
             session,
             selected: None,
             cutaway: None,
@@ -103,10 +120,31 @@ impl Editor {
     pub fn reset(&mut self) {
         self.session.world.clone_from(&self.initial);
         self.session.trial.clone_from(&self.initial_trial);
+        self.recipe = self.initial_recipe;
+        if self.recipe.is_some() {
+            self.select_bakery();
+        }
         self.cutaway = None;
         self.drag = None;
         self.dirty = true;
         self.error = None;
+    }
+
+    fn select_bakery(&mut self) {
+        self.selected = self
+            .session
+            .world
+            .sites
+            .contains_key("bakery")
+            .then(|| "bakery".into());
+    }
+
+    pub fn regenerate(&mut self, recipe: Recipe) {
+        self.edit(Command::Generate { recipe });
+        if self.error.is_none() {
+            self.cutaway = None;
+            self.select_bakery();
+        }
     }
 
     pub fn selection(&self) -> Option<(&str, &Site)> {
@@ -177,7 +215,7 @@ impl Editor {
         self.edit(Command::Site { id, site });
     }
 
-    fn edit(&mut self, command: Command) {
+    pub fn edit(&mut self, command: Command) {
         self.error = self.session.execute(command).err();
         self.dirty |= self.error.is_none();
     }

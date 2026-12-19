@@ -8,6 +8,7 @@ mod probe;
 mod profiler;
 #[cfg(test)]
 mod tests;
+mod village;
 
 use crate::{
     Camera,
@@ -206,13 +207,17 @@ fn sidebar(
             "Placement sandbox"
         },
     );
+    village::recipe(ui, editor, playback, nav);
     playback.controls(ui, editor, probe);
     ui.add_space(10.);
     ui.separator();
     ui.add_space(6.);
     heading(ui, "SITES");
-    for id in editor.session.world.sites.keys() {
+    for (id, site) in &editor.session.world.sites {
         let selected = editor.selected.as_ref() == Some(id);
+        if site.prop.is_some() && !selected {
+            continue;
+        }
         let button = egui::Button::new(RichText::new(id).size(16.).color(if selected {
             INK
         } else {
@@ -231,6 +236,13 @@ fn sidebar(
     }
     ui.add_space(10.);
     heading(ui, "INSPECTOR");
+    if editor.recipe.is_some()
+        || editor
+            .selection()
+            .is_some_and(|(_, site)| site.prop.is_some())
+    {
+        village::variation(ui, editor);
+    }
     if let Some((id, site)) = editor.selection() {
         let side = site
             .door
@@ -338,13 +350,20 @@ fn sidebar(
         if ui.button("Home view").clicked() {
             nav.home();
         }
-        if ui.button("Reset layout").clicked() {
+        if editor.recipe.is_none() && ui.button("Reset layout").clicked() {
             playback.pause();
             playback.comparison = None;
             editor.reset();
             nav.home();
         }
     });
+    if editor.recipe.is_none()
+        && editor
+            .selection()
+            .is_some_and(|(_, site)| site.door.is_some())
+    {
+        village::variation(ui, editor);
+    }
     if editor
         .selection()
         .is_some_and(|(_, site)| site.door.is_some())
