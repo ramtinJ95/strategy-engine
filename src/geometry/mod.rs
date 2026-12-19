@@ -1,6 +1,8 @@
 //! One site assembly for rendering, picking and physical queries. Keep boxes
 //! solid until the renderer needs triangles; in particular, the hinge must
 //! transform the entire leaf, including the knob and braces, just once.
+#[cfg(test)]
+mod assembly;
 mod house;
 mod landmark;
 mod nature;
