@@ -57,6 +57,11 @@ the fields of a `site` command without `op` or `id`. For sites with doors:
   an explicit rise. The footprint sliders cover 1–20 m.
 - `door_angle` is the authored hinge position from 0° (closed, default)
   to 90° (open outwards). It is part of the plan, not a play save.
+- `landmark` selects `sails`, `twin_stacks` or `lantern` for a building
+  at least 4 m on both sides. Omit for a plain roof. Marked ridges run
+  parallel to the entrance wall, and automatic rise uses the perpendicular
+  depth. The sails are static. Kits are part of the roof for picking,
+  collision, rain, shadows and cutaways. Names do not select a kit.
 - `disconnected: true` excludes this entrance from roads and paths.
   The building still blocks routes. An enabled entrance without a reachable
   road also has a null path, but no opt-out flag.
@@ -113,6 +118,13 @@ and inside the mill at tick 1,078. The viewer trace captures that climb
 and focuses on the mill at 2.88 m. Each vertical rise contributes to
 distance. Wide boxes start lifting sooner to keep their leading edge
 clear. This is a prescribed flight, not free movement over arbitrary steps.
+
+Replay [the roof inspector comparison](../tests/traces/landmarks.jsonl)
+on the same map with `--drive`. The six captures show the mill, its plain
+alternative, the restored sails, a quarter turn, a lantern and twin stacks.
+At a fixed camera, restoring the sails should restore the viewport exactly.
+Only the inspector hover state may differ. The plain and marked sites have
+the same door, footprint and connections.
 
 ## Capture a view
 
