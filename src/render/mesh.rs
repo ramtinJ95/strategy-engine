@@ -221,7 +221,20 @@ impl<'a> Mesh<'a> {
         // The entire vertex buffer can then be reused while the camera moves.
         let x = Vec3::X * 30_000.;
         let z = Vec3::Z * 30_000.;
-        mesh.quad([-x - z, x - z, x + z, -x + z], GRASS);
+        if let Some(field) = &world.relief
+            && field.grid.water.is_some()
+        {
+            // Wet patches supply their own complete ground, including
+            // the level pass. Leave the bed visible below the datum.
+            let a = Vec3::X * field.plan.half() as f32;
+            let b = Vec3::Z * field.plan.half() as f32;
+            mesh.quad([-x - z, x - z, x - b, -x - b], GRASS);
+            mesh.quad([-x + b, x + b, x + z, -x + z], GRASS);
+            mesh.quad([-x - b, -a - b, -a + b, -x + b], GRASS);
+            mesh.quad([a - b, x - b, x + b, a + b], GRASS);
+        } else {
+            mesh.quad([-x - z, x - z, x + z, -x + z], GRASS);
+        }
         if let Some(field) = &world.relief {
             mesh.add_terrain(&field.grid);
         }
@@ -255,10 +268,41 @@ impl<'a> Mesh<'a> {
             for triangle in triangles {
                 let face = triangle.map(|i| {
                     *corners[i].get_or_insert_with(|| {
-                        self.vertex(field.vertex(i), [126, 151, 92, finish::SCREE])
+                        let w = field.water.as_ref().map_or(0., |s| s[i].wetness);
+                        self.vertex(
+                            field.vertex(i),
+                            [
+                                (126. - 15. * w) as u8,
+                                (151. - 35. * w) as u8,
+                                (92. - 12. * w) as u8,
+                                finish::SCREE,
+                            ],
+                        )
                     })
                 });
                 self.indices.extend(face);
+                if let Some(samples) = &field.water {
+                    for tri in field.water_faces(triangle) {
+                        let deep = (triangle
+                            .map(|i| samples[i].depth.max(0.))
+                            .iter()
+                            .sum::<f32>()
+                            * 0.62)
+                            .min(1.);
+                        let water = tri.map(|p| {
+                            self.vertex(
+                                p,
+                                [
+                                    (76. - 23. * deep) as u8,
+                                    (141. - 25. * deep) as u8,
+                                    (138. - 10. * deep) as u8,
+                                    finish::WATER,
+                                ],
+                            )
+                        });
+                        self.indices.extend(water);
+                    }
+                }
             }
             self.chunks
                 .push(Chunk::new(start, self.indices.len(), bounds));
@@ -609,7 +653,7 @@ impl<'a> Mesh<'a> {
         cutaway: Option<&str>,
         mut nearest: f32,
     ) -> Option<(String, Part)> {
-        let (origin, step) = camera.ray(pixel, world.ceiling());
+        let (origin, step) = camera.ray(pixel, world.height_bounds());
         nearest = nearest.min(1.);
         // Model bounds include overhangs and open leaves. Allow for f32
         // rounding of the rendered corners and the triangle depth test,

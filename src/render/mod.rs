@@ -568,7 +568,7 @@ impl Renderer {
             target: std::array::from_fn(|i| camera.target[i] - origin[i]),
             ..camera
         };
-        let [view, light] = local.matrices(geometry.ceiling());
+        let [view, light] = local.matrices(geometry.height_bounds());
         let pixel = camera.span / target.output.width() as f32;
         let data = SceneUniform {
             view: view.to_cols_array(),

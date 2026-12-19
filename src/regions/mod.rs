@@ -136,8 +136,8 @@ impl Scene for Window {
             .iter()
             .chain(self.residents.values().flat_map(|r| &r.pages))
     }
-    fn ceiling(&self) -> f32 {
-        self.ceiling
+    fn height_bounds(&self) -> [f32; 2] {
+        [0., self.ceiling]
     }
     fn last_upload(&self) -> StaticUpload {
         self.upload

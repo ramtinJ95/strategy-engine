@@ -610,6 +610,41 @@ fn scene(landscape: Landscape, side: u16) -> crate::World {
 }
 
 #[test]
+#[ignore = "resident river edits; requires a wgpu adapter"]
+fn tree_edits_never_upload_water_but_a_release_does() {
+    let renderer = Renderer::new().unwrap();
+    let mut session = crate::Session::default();
+    session
+        .execute(serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap())
+        .unwrap();
+    let mut geometry = renderer.upload(&session.world, None).unwrap();
+    assert!(geometry.upload.terrain_bytes > 0);
+    let id = String::from("tree1");
+    let mut site = session.world.sites[&id].plan.clone();
+    site.center = glam::DVec2::new(-203., -20.);
+    for edit in [
+        crate::Command::Site {
+            id: id.clone(),
+            site,
+        },
+        crate::Command::Vary {
+            id: id.clone(),
+            seed: 511,
+        },
+        crate::Command::Remove { id },
+    ] {
+        session.execute(edit).unwrap();
+        geometry = renderer.upload(&session.world, Some(&geometry)).unwrap();
+        assert_eq!(geometry.upload.terrain_bytes, 0);
+    }
+    let mut plan = session.world.hydrology.unwrap();
+    plan.spillway.release_lps = 2600;
+    session.execute(crate::Command::Hydrology { plan }).unwrap();
+    geometry = renderer.upload(&session.world, Some(&geometry)).unwrap();
+    assert!(geometry.upload.terrain_bytes > 0);
+}
+
+#[test]
 #[ignore = "close camera clipping regression; requires a wgpu adapter"]
 fn high_focus_keeps_the_picked_door_visible() {
     let mut renderer = Renderer::new().unwrap();
