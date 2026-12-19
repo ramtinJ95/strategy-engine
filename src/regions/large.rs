@@ -72,26 +72,26 @@ pub(super) fn write(
             for (id, mut site, mut roll) in candidates(recipe, [x, z]) {
                 let prop = site.prop.unwrap();
                 let mut offset = || f64::from(roll.pick(SIDE as u32 * 4)) / 4.;
-                let found = (0..256).find_map(|_| {
+                let found = (0..256).any(|_| {
                     site.center = origin + DVec2::new(offset(), offset());
                     if !site.on_slope(prop, |p| grid.height(p)) {
-                        return None;
+                        return false;
                     }
-                    let site =
-                        PlacedSite::assemble(&id, site.clone(), grid.height(site.center) as f32);
                     let setback = site.setback();
-                    (pass.check_plot(&id, &site).is_ok()
+                    pass.check_plot(&id, &site).is_ok()
                         && !paths.iter().any(|path| site.blocks(path))
                         && !here.iter().any(|&other| setback.crowds(other))
                         && ![[x - 1, z], [x - 1, z - 1], [x, z - 1], [x + 1, z - 1]]
                             .iter()
                             .filter_map(|k| recent.get(k))
                             .flatten()
-                            .any(|&other| setback.crowds(other)))
-                    .then_some(site)
+                            .any(|&other| setback.crowds(other))
                 });
-                let site =
-                    found.ok_or_else(|| format!("no clear plot for {id} in region [{x},{z}]"))?;
+                if !found {
+                    return Err(format!("no clear plot for {id} in region [{x},{z}]").into());
+                }
+                let elevation = grid.height(site.center) as f32;
+                let site = PlacedSite::assemble(&id, site, elevation);
                 ceiling = ceiling.max(site.model.bounds[1].y as f32);
                 insert_site.execute(params![id, x, z, serde_json::to_string(&site)?])?;
                 here.push(site.setback());

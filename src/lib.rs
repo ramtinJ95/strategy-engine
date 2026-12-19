@@ -488,12 +488,21 @@ impl World {
         let elevation = self.surface(site.center).0 as f32;
         let placed = PlacedSite::assemble(&id, site, elevation);
         self.check_plot(&id, &placed)?;
+        if placed.door.is_some() {
+            let building = routes::projection(placed.model.bounds);
+            if self.sites.iter().any(|(key, tree)| {
+                key != &id && tree.high_crown && building.overlaps(tree.crown_envelope())
+            }) {
+                return Err("building or its attachments would intersect a tree".into());
+            }
+        }
         self.sites.insert(id, placed);
         Ok(())
     }
 
-    fn check_plot(&self, id: &str, site: &PlacedSite) -> Result<(), &'static str> {
+    fn check_plot(&self, id: &str, site: &Site) -> Result<(), &'static str> {
         let setback = site.setback();
+        let crown = site.high_crown.then(|| site.crown_envelope());
         for (key, other) in &self.sites {
             if key == id {
                 continue;
@@ -501,7 +510,9 @@ impl World {
             if setback.crowds(other.setback()) {
                 return Err("sites require 1.5 m of clearance");
             }
-            if site.clips_building(other) {
+            if other.door.is_some()
+                && crown.is_some_and(|c| c.overlaps(routes::projection(other.model.bounds)))
+            {
                 return Err("tree would intersect a building or its attachments");
             }
         }

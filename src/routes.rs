@@ -1,4 +1,4 @@
-use super::{DVec2, PlacedSite, Side, Site, World};
+use super::{DVec2, Side, Site, World};
 use crate::spatial::{Bounds, Index};
 use glam::{DVec3, Vec3Swizzles};
 use std::{
@@ -49,12 +49,12 @@ impl Bounds {
     }
 }
 
-impl PlacedSite {
+impl Site {
     fn padded(&self, margin: f64) -> Bounds {
-        let Some(tree) = &self.model.tree else {
+        if !self.high_crown {
             return self.parcel(margin);
-        };
-        let b = projection(tree.trunk);
+        }
+        let b = self.trunk();
         Bounds {
             min: b.min - margin,
             max: b.max + margin,
@@ -65,25 +65,17 @@ impl PlacedSite {
         self.padded(SETBACK)
     }
 
-    pub(super) fn clips_building(&self, other: &Self) -> bool {
-        // A building reserves the projection of its complete assembly,
-        // including eaves and attachments, even if terrain is later refit.
-        let (tree, building) = match (&self.model.tree, &other.model.tree) {
-            (Some(tree), _) if other.door.is_some() => (tree, other),
-            (_, Some(tree)) if self.door.is_some() => (tree, self),
-            _ => return false,
-        };
-        let occupied = projection(building.model.bounds);
-        occupied.overlaps(projection(tree.crown)) || occupied.overlaps(projection(tree.trunk))
+    pub(super) fn blocks(&self, road: &[DVec2]) -> bool {
+        self.obstructs(road, ROAD_RADIUS)
     }
 
-    pub(super) fn blocks(&self, road: &[DVec2]) -> bool {
-        let bounds = self.padded(ROAD_RADIUS);
+    pub(super) fn obstructs(&self, road: &[DVec2], clearance: f64) -> bool {
+        let bounds = self.padded(clearance);
         road.windows(2).any(|p| bounds.cuts(p[0], p[1]))
     }
 }
 
-fn projection([lo, hi]: [DVec3; 2]) -> Bounds {
+pub(super) fn projection([lo, hi]: [DVec3; 2]) -> Bounds {
     Bounds {
         min: lo.xz(),
         max: hi.xz(),

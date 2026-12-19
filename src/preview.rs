@@ -102,6 +102,15 @@ impl Snapshot<'_> {
             stroke(&mut svg, path, PATH_RADIUS, "#ffe1a3");
         }
         for (id, site) in &self.world.sites {
+            if let Some(tree) = &site.model.tree {
+                let crown = crate::routes::projection(tree.crown);
+                let trunk = crate::routes::projection(tree.trunk);
+                let width = trunk.max - trunk.min;
+                let span = crown.max - crown.min;
+                write!(svg, r##"<g><title>{id}</title><rect x="{}" y="{}" width="{}" height="{}" fill="#386041" fill-opacity=".12" stroke="#386041" stroke-width=".08"/><rect x="{}" y="{}" width="{}" height="{}" fill="#5b382a"/></g>"##,
+                    crown.min.x, crown.min.y, span.x, span.y, trunk.min.x, trunk.min.y, width.x, width.y).unwrap();
+                continue;
+            }
             let origin = site.center - site.size * 0.5;
             let fill = match site.prop {
                 Some(crate::Prop::Boulder) => "#827964",

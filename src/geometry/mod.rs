@@ -65,6 +65,7 @@ pub(crate) struct TreeBounds {
 impl Model {
     pub fn build(id: &str, site: &Site, elevation: f32) -> Self {
         let mut model = Self::default();
+        let mut tree = None;
         if let Some((door, _)) = site.entrance() {
             // Inserting another site must not recolour existing roofs.
             let variant = site.asset_seed.map_or_else(
@@ -92,7 +93,7 @@ impl Model {
                 }
             }
         } else if let Some(prop) = site.prop {
-            model.nature(site, prop);
+            tree = model.nature(site, prop);
         } else {
             model.section(Part::Basin, |m| m.basin(site));
         }
@@ -108,11 +109,9 @@ impl Model {
                 }
             }
         }
-        // The upright is the first piece. Limbs are picked as timber but
-        // count towards the overhead volume, just like foliage.
-        model.bounds = if site.high_crown {
-            let trunk = Self::extent(&model.pieces[..1]);
-            let crown = Self::extent(&model.pieces[1..]);
+        model.bounds = if let Some(tree) = tree {
+            let trunk = Self::extent(&model.pieces[tree.trunk]);
+            let crown = Self::extent(&model.pieces[tree.crown]);
             debug_assert!(crown[0].y - f64::from(elevation) > BODY_CLEARANCE + 3.);
             model.tree = Some(TreeBounds { trunk, crown });
             [trunk[0].min(crown[0]), trunk[1].max(crown[1])]
