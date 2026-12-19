@@ -426,6 +426,27 @@ mod drive {
 
     #[test]
     #[ignore = "requires a wgpu adapter; no window or desktop input"]
+    fn return_leg_removes_packs_from_the_render_batch() {
+        let frames = run(
+            drive("scenes/shuttle.jsonl"),
+            include_str!("traces/shuttle.jsonl"),
+            true,
+        );
+        assert!(frames.iter().all(|f| f["editor_error"].is_null()));
+        let shots: Vec<_> = frames
+            .iter()
+            .filter(|f| f["png_base64"].is_string())
+            .collect();
+        let triangles = |i: usize| shots[i]["stats"]["triangles"].as_u64().unwrap();
+        assert_eq!(shots[1]["traffic"]["lanes"][0]["returning"], true);
+        assert_eq!(triangles(0), triangles(1) + 4 * 120);
+        assert_eq!(triangles(0), triangles(2));
+        assert_eq!(shots[3]["traffic"]["lanes"][0]["manifest"]["delivered"], 12);
+        assert_eq!(shots[3]["playing"], false);
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter; no window or desktop input"]
     fn playback_keeps_running_after_the_last_worker_arrives() {
         let f = run(
             drive("scenes/shift.jsonl"),

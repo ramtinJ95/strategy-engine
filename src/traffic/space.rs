@@ -75,11 +75,20 @@ impl District {
         let bounds: Vec<_> = lanes
             .iter()
             .map(|lane| {
-                let path = &lane.forecast.points;
+                // Equal-length choices can differ by direction. Reserve
+                // both swept routes before we ever split mutable slices.
+                let path = &lane.leg.forecast.points;
                 let (lo, hi) = path
                     .iter()
+                    .chain(lane.reverse.iter().flat_map(|leg| &leg.forecast.points))
                     .fold((path[0], path[0]), |(lo, hi), &p| (lo.min(p), hi.max(p)));
-                let half = gap(lane.forecast.size.x) * 0.5;
+                let half = gap(lane
+                    .leg
+                    .forecast
+                    .size
+                    .x
+                    .max(lane.reverse.as_ref().map_or(0., |l| l.forecast.size.x)))
+                    * 0.5;
                 (lo - half, hi + half)
             })
             .collect();
@@ -179,7 +188,7 @@ impl Grid {
         for (i, a) in agents.iter().enumerate() {
             self.entries[i].body = None;
             if let Some(p) = a.position {
-                self.set(i, Some(p), lanes[a.lane - first].forecast.size.x);
+                self.set(i, Some(p), lanes[a.lane - first].leg.forecast.size.x);
             }
         }
     }

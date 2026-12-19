@@ -18,6 +18,7 @@ fn flow(count: u16, interval_ticks: u32) -> Flow {
         to: "mill".into(),
         count,
         interval_ticks,
+        trips: 1,
         cargo: None,
         orders: Vec::new(),
     }
@@ -128,12 +129,12 @@ fn freight_is_conserved_in_queues_at_the_door_and_on_arrival() {
         for _ in 0..2000 {
             let t = s.traffic().unwrap();
             let (_, manifest) = t.shipments().next().unwrap();
-            let count = |state| t.agents.iter().filter(|a| a.state == state).count() as u16;
+            let count = |state| t.agents.iter().filter(|a| a.state == state).count() as u32;
             assert_eq!(manifest.at_source, count(State::Queued));
             assert_eq!(manifest.delivered, count(State::Arrived));
             assert_eq!(
                 manifest.carried,
-                t.agents.iter().filter(|a| a.position.is_some()).count() as u16
+                t.agents.iter().filter(|a| a.position.is_some()).count() as u32
             );
             assert_eq!(
                 manifest.at_source + manifest.carried + manifest.delivered,
