@@ -585,7 +585,7 @@ mod tests {
             let index = *stream.next().unwrap();
             let v = mesh.vertices[index as usize];
             assert_eq!(v.position, p.to_array());
-            assert_eq!(v.paint[3], 10);
+            assert_eq!(v.paint[3], finish::SCREE);
             assert_eq!(
                 *seen.entry((p.x as i32, p.z as i32)).or_insert(index),
                 index
@@ -594,7 +594,10 @@ mod tests {
         assert!(seen.len() > 3000);
         // No other relief vertices precede the road.
         assert_eq!(
-            mesh.vertices.iter().filter(|v| v.paint[3] == 10).count(),
+            mesh.vertices
+                .iter()
+                .filter(|v| v.paint[3] == finish::SCREE)
+                .count(),
             seen.len()
         );
     }

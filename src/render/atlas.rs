@@ -327,13 +327,25 @@ mod tests {
     #[test]
     fn finish_codes_are_stable_and_invalid_definitions_fail() {
         assert_eq!(size_of::<super::super::Vertex>(), 16);
-        let shader = include_str!("settlement.wgsl");
         for (i, &(code, name)) in finish::BUILTINS.iter().enumerate() {
             assert_eq!(code, i as u8);
             assert_eq!(finish_code(name).unwrap(), i as u8);
-            if matches!(name, "plain" | "grass" | "tile" | "scree" | "foliage") {
-                assert!(shader.contains(&format!("const {} = {code}u;", name.to_uppercase())));
-            }
+        }
+        // All module-scope constants in the shader are built-in finish bytes.
+        // Check the declarations, not a second list of shader special cases.
+        let shader = gpu::naga::front::wgsl::parse_str(include_str!("settlement.wgsl")).unwrap();
+        for (_, constant) in shader.constants.iter() {
+            let name = constant.name.as_deref().unwrap();
+            let gpu::naga::Expression::Literal(gpu::naga::Literal::U32(code)) =
+                shader.global_expressions[constant.init]
+            else {
+                panic!("{name} must be a finish byte");
+            };
+            let &(expected, builtin) = finish::BUILTINS
+                .get(code as usize)
+                .unwrap_or_else(|| panic!("unknown shader finish {name} = {code}"));
+            assert_eq!(code, u32::from(expected));
+            assert_eq!(name, builtin.to_uppercase());
         }
         assert!(finish_code("unknown").is_err());
         for (field, value, message) in [
