@@ -1,0 +1,13 @@
+{"op":"observe"}
+{"op":"click","label":"To mill"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":324}
+{"op":"capture"}
+{"op":"advance","frames":325}
+{"op":"drag","from":[702,370],"to":[655,280]}
+{"op":"click","label":"bakery"}
+{"op":"click","label":"To mill"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":285}
+{"op":"capture"}
+{"op":"advance","frames":285}

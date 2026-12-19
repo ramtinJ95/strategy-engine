@@ -4,6 +4,9 @@
   questions](docs/engine-direction.md) and the relevant section of the
   [concepts reference](docs/concepts.md). Pick a player-visible question
   and a way to test it. The list is not a feature backlog.
+- Start at settlement zoom with roofs on. Prioritize readable buildings,
+  terrain, movement, supply routes and defensive approaches. Treat interiors
+  and cutaways as secondary unless a specific strategy decision needs them.
 - Keep player and editor actions accessible to agents through the same
   engine rules. Include a replayable example and an observable result.
   Follow [the session and verification guide](docs/testing.md).

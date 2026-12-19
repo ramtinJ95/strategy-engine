@@ -348,16 +348,22 @@ mod drive {
     #[test]
     #[ignore = "requires a wgpu adapter; no window or desktop input"]
     fn dragging_the_fountain_in_the_viewport_shortens_the_walk() {
-        let replies = run(
-            courtyard(),
-            r#"{"op":"drag","from":[702,370],"to":[655,280]}
-{"op":"click","label":"bakery"}
-{"op":"click","label":"To mill"}
-{"op":"key","key":"P"}
-{"op":"advance","frames":600}"#,
-            true,
-        );
-        assert_eq!(replies[0]["selected"], "fountain");
+        let replies = run(courtyard(), include_str!("traces/settlement.jsonl"), true);
+        for reply in &replies {
+            assert!(reply["cutaway"].is_null());
+            assert!(reply["editor_error"].is_null());
+            assert_eq!(reply["camera"], replies[0]["camera"]);
+        }
+        assert_eq!(replies[5]["motion"]["status"], "arrived");
+        assert_eq!(replies[5]["motion"]["tick"], 649);
+        assert_eq!(replies[6]["selected"], "fountain");
+        assert!(replies[6]["motion"].is_null());
+        // At settlement zoom the same point should change from the
+        // fountain's water to the new road through the centre of town.
+        let [before, after] = [4, 11].map(|i| decode_png(&replies[i], [1160, 740]));
+        let sample = (370 * 1160 + 730) * 4;
+        assert!(before[sample + 2] > before[sample]);
+        assert!(after[sample] > after[sample + 2]);
         let end = replies.last().unwrap();
         assert!(
             end["world"]["sites"]["fountain"]["center"][1]

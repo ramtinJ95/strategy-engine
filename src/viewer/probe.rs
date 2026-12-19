@@ -18,7 +18,7 @@ pub(super) struct Probe {
 impl Default for Probe {
     fn default() -> Self {
         Self {
-            enabled: true,
+            enabled: false,
             width: 0.6,
             height: 1.8,
             cached: None,
@@ -154,6 +154,9 @@ fn cached_probe_tracks_edit_resize_reset_and_cutaway() {
     let mut editor = Editor::map(include_str!("../../scenes/workshop.json")).unwrap();
     let mut probe = Probe::default();
     let report = |probe: &Probe| serde_json::to_value(&probe.cached.as_ref().unwrap().1).unwrap();
+    probe.refresh(&editor);
+    assert!(probe.cached.is_none());
+    probe.enabled = true;
     probe.refresh(&editor);
     let initial = report(&probe);
     assert!(initial["hit"].is_null());
