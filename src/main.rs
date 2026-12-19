@@ -21,7 +21,9 @@ fn main() -> io::Result<ExitCode> {
                 (Some(file), Some(out))
             }
             _ => {
-                eprintln!("usage: strategy-engine --viewer [SCENE.jsonl] [--screenshot FILE.png]");
+                eprintln!(
+                    "usage: strategy-engine --viewer [MAP.json|SCENE.jsonl] [--screenshot FILE.png]"
+                );
                 return Ok(ExitCode::from(2));
             }
         };
@@ -40,7 +42,7 @@ fn main() -> io::Result<ExitCode> {
     if !args.is_empty() {
         eprintln!("usage: strategy-engine [--schema]  (reads JSON Lines from stdin)");
         #[cfg(feature = "viewer")]
-        eprintln!("       strategy-engine --viewer [SCENE.jsonl] [--screenshot FILE.png]");
+        eprintln!("       strategy-engine --viewer [MAP.json|SCENE.jsonl] [--screenshot FILE.png]");
         return Ok(ExitCode::from(2));
     }
 

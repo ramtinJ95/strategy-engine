@@ -23,9 +23,15 @@ const GOLD: Color32 = Color32::from_rgb(248, 204, 120);
 
 pub fn run(scene: Option<&Path>, screenshot: Option<&Path>) -> Result<(), String> {
     let editor = match scene {
-        Some(path) => Editor::load(
-            &std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?,
-        )?,
+        Some(path) => {
+            let source =
+                std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            if path.extension().is_some_and(|s| s == "json") {
+                Editor::map(&source)?
+            } else {
+                Editor::load(&source)?
+            }
+        }
         None => Editor::terrace(),
     };
     let (tx, rx) = mpsc::channel();
@@ -93,6 +99,56 @@ fn heading(ui: &mut Ui, title: &str) {
     ui.add_space(6.);
 }
 
+fn dimensions(ui: &mut Ui, site: &mut crate::Site) -> bool {
+    ui.spacing_mut().slider_width = 91.;
+    let mut changed = false;
+    for (name, value) in [("Width", &mut site.size.x), ("Depth", &mut site.size.y)] {
+        changed |= ui
+            .add(
+                egui::Slider::new(value, 1.0..=20.0)
+                    .clamping(egui::SliderClamping::Edits)
+                    .step_by(0.1)
+                    .suffix(" m")
+                    .text(name),
+            )
+            .changed();
+    }
+    if site.door.is_some() {
+        let mut wall = site.wall_height.unwrap_or(3.);
+        let mut rise = site.rise();
+        if ui
+            .add(
+                egui::Slider::new(&mut wall, 2.6..=6.)
+                    .clamping(egui::SliderClamping::Edits)
+                    .step_by(0.1)
+                    .suffix(" m")
+                    .text("Wall"),
+            )
+            .changed()
+        {
+            site.wall_height = Some(wall);
+            changed = true;
+        }
+        if ui
+            .add(
+                egui::Slider::new(&mut rise, 0.5..=4.)
+                    .clamping(egui::SliderClamping::Edits)
+                    .step_by(0.1)
+                    .suffix(" m")
+                    .text("Roof rise"),
+            )
+            .changed()
+        {
+            site.roof_rise = Some(rise);
+            changed = true;
+        }
+        changed |= ui
+            .checkbox(&mut site.disconnected, "Disconnect from roads")
+            .changed();
+    }
+    changed
+}
+
 fn sidebar(ui: &mut Ui, editor: &mut Editor, nav: &mut Navigation) {
     ui.spacing_mut().item_spacing = egui::vec2(8., 6.);
     heading(ui, "STRATEGY ENGINE");
@@ -102,7 +158,14 @@ fn sidebar(ui: &mut Ui, editor: &mut Editor, nav: &mut Navigation) {
             .strong()
             .color(Color32::WHITE),
     );
-    ui.colored_label(MUTED, "Placement sandbox");
+    ui.colored_label(
+        MUTED,
+        if editor.session.world.auto_roads {
+            "Automatic roads"
+        } else {
+            "Placement sandbox"
+        },
+    );
     ui.add_space(10.);
     ui.separator();
     ui.add_space(6.);
@@ -127,7 +190,7 @@ fn sidebar(ui: &mut Ui, editor: &mut Editor, nav: &mut Navigation) {
     }
     ui.add_space(10.);
     heading(ui, "INSPECTOR");
-    if let Some((_, site)) = editor.selection() {
+    if let Some((id, site)) = editor.selection() {
         let side = site
             .door
             .map(|door| format!("{door:?}"))
@@ -140,7 +203,6 @@ fn sidebar(ui: &mut Ui, editor: &mut Editor, nav: &mut Navigation) {
                         "Centre",
                         format!("{:.1}, {:.1} m", site.center.x, site.center.y),
                     ),
-                    ("Footprint", format!("{} × {} m", site.size.x, site.size.y)),
                     ("Door", side),
                 ] {
                     ui.colored_label(MUTED, field);
@@ -150,6 +212,13 @@ fn sidebar(ui: &mut Ui, editor: &mut Editor, nav: &mut Navigation) {
             });
         let can_rotate = site.door.is_some() || site.size.x != site.size.y;
         let target = site.center.as_vec2().to_array();
+        let mut candidate = site.clone();
+        if ui
+            .add_enabled_ui(!editor.dragging(), |ui| dimensions(ui, &mut candidate))
+            .inner
+        {
+            editor.apply(id.to_owned(), candidate);
+        }
         ui.horizontal(|ui| {
             if ui.button("Focus").clicked() {
                 nav.focus(target);
@@ -166,6 +235,10 @@ fn sidebar(ui: &mut Ui, editor: &mut Editor, nav: &mut Navigation) {
         });
     } else {
         ui.colored_label(MUTED, "Select a site to inspect it.");
+    }
+    if ui.button("Copy map JSON").clicked() {
+        let plan = serde_json::to_string_pretty(&editor.session.world).expect("serializable world");
+        ui.ctx().copy_text(plan);
     }
     ui.add_space(8.);
     ui.separator();
