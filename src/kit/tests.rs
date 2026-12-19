@@ -554,7 +554,7 @@ fn hip_ridge_carries_the_full_shaft_and_sails_clear_the_eave() {
             (Landmark::Sails, length * 0.5 - 0.85),
         ] {
             site.landmark = Some(mark);
-            let model = crate::geometry::Model::build("test", &site, 0.);
+            let model = crate::geometry::Model::build("test", &site, 0., 0.);
             let ridge = site.wall_height.unwrap() + site.rise();
             // The hip's two top corners are at the ends of the tile ridge.
             let mut ends = Vec::new();

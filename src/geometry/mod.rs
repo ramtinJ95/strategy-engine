@@ -94,7 +94,7 @@ pub(crate) struct Model {
     pub tree: Option<TreeBounds>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct TreeBounds {
     pub trunk: [DVec3; 2],
     pub crown: [DVec3; 2],
