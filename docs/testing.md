@@ -114,6 +114,77 @@ samples frames 801–1,040 with 50 dispatched (not all on the road at once),
 then frames 651–890 of a fresh [cargo trial](#haul-crates-through-a-tight-entrance)
 with 12 visible carriers.
 
+### Reroll one street
+
+Start with the roofs on. The [street](../scenes/street.jsonl) uses the
+same seven plots and pinned road as `meadow` with seed 25. Can you find
+the mill and follow its approach without selecting it?
+
+```sh
+cargo build --locked
+target/debug/strategy-engine --viewer scenes/street.jsonl
+target/debug/strategy-engine --drive scenes/street.jsonl < tests/traces/street.jsonl |
+  jq -c '[.selected,.world.sites.mill.roof_rise,.cutaway,.stats.last_static,.editor_error]'
+```
+
+The [trace](../tests/traces/street.jsonl) varies the mill, lifts its roof
+with **L**, puts it back and resets the layout. The cutaway removes
+triangles from the camera pass, not the shadow pass. Compare a physical
+edit by rerolling the mill and saving the resulting plan:
+
+```sh
+{
+  cat scenes/street.jsonl
+  echo '{"op":"vary","id":"mill","seed":98}'
+  echo '{"op":"inspect"}'
+} | target/debug/strategy-engine |
+  jq -e 'select(.result=="snapshot") | {auto_roads,roads,sites}' > target/street.json
+{
+  jq -c '{op:"map",plan:.}' target/street.json
+  echo '{"op":"doorway","id":"mill","width":0.6,"height":1.8}'
+  echo '{"op":"inspect"}'
+} | target/debug/strategy-engine | jq -c 'select(.result!="applied") |
+  if .result=="doorway" then [.hit,.vertical.part] else [.sites.mill,.paths.mill] end'
+```
+
+Expect `[null,"roof"]` and a path to the same west door. `street` uses
+the village limits. On a kit site, `wall_height` and `roof_rise` are
+required in metres. `construction` stores the roof form, front and side
+bays, plaster and tile. `landmark: "sails"` selects the mill ranges.
+Other buildings use the house ranges. See [the kit](../assets/buildings.json)
+for allowed choices and inclusive height ranges in centimetres. For the
+two formats, look under `$defs.BuildingKit` and `$defs.Construction` in
+`--schema`. The paired leaves share the hinge angle. Both sides of the
+plot must be at least 4 m. Loading the plan doesn't rerun `asset_seed`.
+Plans without `construction` keep their single leaf and original variations.
+
+```sh
+cargo test --locked --lib kit:: -- --nocapture
+cargo test --release --locked --no-default-features --lib street_sweep -- --ignored
+for layout in meadow street; do
+  {
+    jq -c --arg layout "$layout" '.recipe.landscape=$layout' scenes/street.jsonl
+    echo '{"op":"capture","camera":{"target_y":3,"yaw":-16,"tilt":48,"span":62,"size":[1152,720]}}'
+    echo '{"op":"capture","camera":{"target":[0,-5],"target_y":3,"yaw":-10,"tilt":35,"span":40,"size":[1152,720]}}'
+  } | target/debug/strategy-engine | jq -c 'select(.result=="capture") | [.camera.span,.stats]'
+done
+```
+
+The [tests](../src/kit/tests.rs) compare saved plans, reloaded assemblies
+and paths. They reroll all seven plots over 256 seeds (10,000 in the
+extended sweep), check the 0.75 m setback, forecast from the road and
+probe passage and shelter. For the two views above, count building pieces
+in the test and [static triangles and bytes](#measure-the-static-mesh)
+for the whole capture, including ground and roads:
+
+| Layout | Pieces | Uploaded triangles | Camera + shadow | Vertex bytes | Index bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Meadow | 1,330 | 15,432 | 30,864 | 184,000 | 185,184 |
+| Street | 1,254 | 14,784 | 29,568 | 183,632 | 177,408 |
+
+Both views took six draw calls on Metal. These counts reflect different bays
+and roof forms, not savings from reuse or distance simplification.
+
 ### Compare local and shared mills
 
 Open `--viewer scenes/town.jsonl`, choose **Frame sites**, then press
