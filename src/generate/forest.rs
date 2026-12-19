@@ -340,8 +340,17 @@ fn wet_forest_refits_after_a_release_without_moving_roots_into_water() {
     let mut plan = recipe.hydrology.unwrap();
     plan.spillway.release_lps = 2600;
     session.execute(Command::Hydrology { plan }).unwrap();
-    let after = &session.world;
-    for world in [&before, after] {
+    let release = session.world.clone();
+    let mut relief = recipe.highland_relief();
+    relief.peak = 13.;
+    session.execute(Command::Relief { plan: relief }).unwrap();
+    let peak = session.world.clone();
+    assert_eq!(peak.relief.as_ref().unwrap().plan, relief);
+    relief.seed = 75;
+    session.execute(Command::Relief { plan: relief }).unwrap();
+    let reseeded = &session.world;
+    assert_eq!(reseeded.relief.as_ref().unwrap().plan, relief);
+    for world in [&before, &release, &peak, reseeded] {
         check_crown_clearance(world);
         let grid = &world.relief.as_ref().unwrap().grid;
         let mut trees = 0;
@@ -356,6 +365,13 @@ fn wet_forest_refits_after_a_release_without_moving_roots_into_water() {
         }
         assert_eq!(trees, 240);
     }
+    for (before, after) in [(&before, &release), (&release, &peak), (&peak, reseeded)] {
+        assert_eq!(after.hydrology, Some(plan));
+        check_refits(before, after);
+    }
+}
+
+fn check_refits(before: &World, after: &World) {
     let mut refits = 0;
     for (id, site) in &after.sites {
         let Some(tree) = &site.model.tree else {

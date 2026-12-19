@@ -689,12 +689,21 @@ fn visibility_matches_the_full_mesh_during_orbit_and_cutaway() {
     let size = [480, 320];
     let target = renderer.target(size);
     let poses = Poses::default();
-    for (landscape, side) in [
-        (Landscape::Town, 96),
-        (Landscape::Highlands, 96),
-        (Landscape::Highlands, 384),
+    for (landscape, side, wet) in [
+        (Landscape::Town, 96, false),
+        (Landscape::Highlands, 96, false),
+        (Landscape::Highlands, 384, false),
+        (Landscape::Highlands, 384, true),
     ] {
-        let world = scene(landscape, side);
+        let world = if wet {
+            let mut session = crate::Session::default();
+            session
+                .execute(serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap())
+                .unwrap();
+            session.world
+        } else {
+            scene(landscape, side)
+        };
         let mut geometry = renderer.upload(&world, None).unwrap();
         let town = landscape == Landscape::Town;
         let mut reduced = false;
@@ -713,6 +722,8 @@ fn visibility_matches_the_full_mesh_during_orbit_and_cutaway() {
                 world.sites[id].center.as_vec2().to_array()
             } else if town {
                 [-20., -17.]
+            } else if wet {
+                [96., -76.]
             } else if side == 384 {
                 [148., -124.]
             } else {
@@ -721,10 +732,16 @@ fn visibility_matches_the_full_mesh_during_orbit_and_cutaway() {
             let camera = Camera {
                 size,
                 target: center,
+                target_y: if wet && cutaway.is_none() {
+                    let y = world.surface(glam::Vec2::from(center).as_dvec2()).0 as f32;
+                    assert!(y < 0.);
+                    y
+                } else {
+                    0.
+                },
                 span,
                 yaw,
                 tilt: Some(tilt),
-                ..Camera::default()
             }
             .resolve()
             .unwrap();
