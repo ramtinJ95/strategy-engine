@@ -71,6 +71,7 @@ impl Editor {
             if matches!(
                 cmd,
                 Command::Inspect {}
+                    | Command::Census {}
                     | Command::Surface { .. }
                     | Command::Preview {}
                     | Command::Sweep { .. }

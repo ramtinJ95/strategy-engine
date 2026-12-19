@@ -1,14 +1,18 @@
 //! A bounded traffic trial on an immutable layout. Sweep each route
 //! against static geometry once. Walkers then share that route, not a
 //! copy of its waypoints or a scan of every building on every tick.
+mod space;
 use crate::{
     Motion, MotionStatus, Route, TICK_HZ, World,
-    render::{MAX_WALKERS, Poses, Walker},
+    render::{Poses, Walker},
 };
 use glam::DVec3;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use space::District;
 
+pub const MAX_AGENTS: usize = 16_384;
+pub const MAX_FLOWS: usize = 256;
 const SPEED: f64 = 2.;
 const WIDTH: f64 = 0.6;
 const HEIGHT: f64 = 1.8;
@@ -58,7 +62,7 @@ struct Lane {
 }
 
 impl Lane {
-    fn new(world: &World, flow: Flow) -> Result<Self, String> {
+    fn new(map: &crate::Snapshot<'_>, flow: Flow) -> Result<Self, String> {
         let route = Route::Between {
             from: flow.from.clone(),
             to: flow.to.clone(),
@@ -68,7 +72,7 @@ impl Lane {
             Some(Cargo::Crate) => 0.8,
             None => WIDTH,
         };
-        let forecast = Motion::forecast(world, route, SPEED, width, HEIGHT)?;
+        let forecast = Motion::forecast_on(map.world, route, SPEED, width, HEIGHT, Some(map))?;
         let manifest = flow.cargo.map(|_| Manifest {
             at_source: flow.count,
             carried: 0,
@@ -165,6 +169,21 @@ pub enum TrafficStatus {
     Stalled,
 }
 
+/// Execution telemetry is deliberately excluded from replay state.
+#[derive(Clone, Debug, Serialize)]
+pub struct Census {
+    pub tick: u64,
+    pub total: usize,
+    pub on_road: usize,
+    pub queued: usize,
+    pub arrived: usize,
+    pub waiting: usize,
+    pub blocked: usize,
+    pub districts: usize,
+    pub worker_limit: usize,
+    pub workers_last_tick: u32,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Traffic {
     pub tick: u64,
@@ -172,22 +191,29 @@ pub struct Traffic {
     pub arrived: usize,
     pub agents: Vec<Agent>,
     lanes: Vec<Lane>,
+    #[serde(skip)]
+    districts: Vec<District>,
+    #[serde(skip)]
+    pool: Option<&'static rayon::ThreadPool>,
+    #[serde(skip)]
+    workers_last_tick: u32,
 }
 
 impl Traffic {
     pub(crate) fn start(world: &World, flows: Vec<Flow>) -> Result<Self, String> {
-        if !(1..=16).contains(&flows.len())
+        if !(1..=MAX_FLOWS).contains(&flows.len())
             || flows
                 .iter()
                 .any(|f| f.count == 0 || !(1..=3600).contains(&f.interval_ticks))
-            || flows.iter().map(|f| usize::from(f.count)).sum::<usize>() > MAX_WALKERS
+            || flows.iter().map(|f| usize::from(f.count)).sum::<usize>() > MAX_AGENTS
         {
             return Err(format!(
-                "traffic requires 1..16 flows, 1..{MAX_WALKERS} walkers total and intervals of 1..3600 ticks"
+                "traffic requires 1..{MAX_FLOWS} flows, 1..{MAX_AGENTS} walkers total and intervals of 1..3600 ticks"
             ));
         }
-        let mut lanes = Vec::new();
-        let mut agents = Vec::new();
+        let map = world.snapshot();
+        let mut lanes = Vec::with_capacity(flows.len());
+        let mut agents = Vec::with_capacity(flows.iter().map(|f| usize::from(f.count)).sum());
         for (lane, flow) in flows.into_iter().enumerate() {
             for i in 0..flow.count {
                 agents.push(Agent {
@@ -201,17 +227,43 @@ impl Traffic {
                     next: 1,
                 });
             }
-            lanes.push(Lane::new(world, flow)?);
+            lanes.push(Lane::new(&map, flow)?);
         }
+        let districts = District::partition(&lanes);
         let mut traffic = Self {
             tick: 0,
             status: TrafficStatus::Running,
             arrived: 0,
+            pool: space::pool(agents.len(), districts.len())?,
+            workers_last_tick: 0,
+            districts,
             lanes,
             agents,
         };
-        traffic.update();
+        traffic.update(false);
         Ok(traffic)
+    }
+
+    pub fn census(&self) -> Census {
+        let mut result = Census {
+            tick: self.tick,
+            total: self.agents.len(),
+            on_road: 0,
+            queued: 0,
+            waiting: 0,
+            blocked: 0,
+            arrived: self.arrived,
+            districts: self.districts.len(),
+            worker_limit: self.pool.map_or(1, rayon::ThreadPool::current_num_threads),
+            workers_last_tick: self.workers_last_tick,
+        };
+        for a in &self.agents {
+            result.queued += usize::from(a.state == State::Queued);
+            result.waiting += usize::from(a.state == State::Waiting);
+            result.blocked += usize::from(a.state == State::Blocked);
+            result.on_road += usize::from(a.position.is_some());
+        }
+        result
     }
 
     pub fn moving(&self) -> bool {
@@ -225,86 +277,36 @@ impl Traffic {
     }
 
     pub(crate) fn advance(&mut self, ticks: u32) {
+        if ticks == 0 || !self.moving() {
+            return;
+        }
+        if let Some(pool) = self.pool {
+            pool.install(|| self.run_ticks(ticks, true));
+        } else {
+            self.run_ticks(ticks, false);
+        }
+    }
+
+    fn run_ticks(&mut self, ticks: u32, parallel: bool) {
         for _ in 0..ticks {
             if !self.moving() {
                 break;
             }
             self.tick += 1;
-            self.update();
+            self.update(parallel);
         }
     }
 
-    fn update(&mut self) {
-        let mut progress = false;
-        // Array index is the stable tie breaker. Earlier bodies reserve
-        // their new positions, later bodies still hold the previous ones.
-        let mut occupied = [None; MAX_WALKERS];
-        for (slot, a) in occupied.iter_mut().zip(&self.agents) {
-            *slot = a.position.map(|p| (p, self.lanes[a.lane].forecast.size.x));
-        }
-        let occupied = &mut occupied[..self.agents.len()];
-        let mut ahead: Option<(usize, DVec3, DVec3)> = None;
-        let mut queued_lane = None;
-        for (i, a) in self.agents.iter_mut().enumerate() {
-            if matches!(a.state, State::Arrived | State::Blocked) {
-                continue;
-            }
-            if queued_lane == Some(a.lane) {
-                a.wait_ticks = self.tick.saturating_sub(a.release);
-                continue;
-            }
-            if a.release > self.tick {
-                progress = true; // a future release can still change this trial
-                continue;
-            }
-            let elapsed = a.elapsed + u64::from(a.position.is_some());
-            let lane = &mut self.lanes[a.lane];
-            let width = lane.forecast.size.x;
-            let (point, next, state) = lane.sample(elapsed);
-            occupied[i] = None;
-            let turn = ahead.is_some_and(|(lane, lo, hi)| {
-                lane == a.lane && point.cmpgt(lo).all() && point.cmplt(hi).all()
-            });
-            if turn
-                || occupied
-                    .iter()
-                    .flatten()
-                    .any(|&(other, w)| (other - point).abs().cmplt(gap((width + w) * 0.5)).all())
-            {
-                if a.position.is_some() {
-                    a.state = State::Waiting;
-                } else {
-                    // This entrance remains occupied; later departures
-                    // cannot skip the person at the front of the queue.
-                    queued_lane = Some(a.lane);
-                }
-            } else {
-                progress = true;
-                if let Some(load) = &mut lane.manifest {
-                    if a.position.is_none() {
-                        load.at_source -= 1;
-                        load.carried += 1;
-                    }
-                    if state == State::Arrived {
-                        load.carried -= 1;
-                        load.delivered += 1;
-                    }
-                }
-                a.elapsed = elapsed;
-                a.next = next;
-                a.state = state;
-                if state == State::Arrived {
-                    self.arrived += 1;
-                    a.arrived_at = Some(self.tick);
-                    a.position = None;
-                } else {
-                    a.position = Some(point);
-                }
-            }
-            a.wait_ticks = self.tick - a.release - a.elapsed;
-            occupied[i] = a.position.map(|p| (p, width));
-            ahead = lane.turn_space(a).map(|(lo, hi)| (a.lane, lo, hi));
-        }
+    fn update(&mut self, parallel: bool) {
+        let (arrived, progress, mask) = District::step(
+            &mut self.districts,
+            &mut self.lanes,
+            &mut self.agents,
+            self.tick,
+            parallel,
+        );
+        self.workers_last_tick = mask.count_ones();
+        self.arrived += arrived;
         if self.arrived == self.agents.len() {
             self.status = TrafficStatus::Complete;
         } else if !progress {
@@ -321,9 +323,12 @@ impl Traffic {
             })
     }
 
-    pub(crate) fn poses(&self, output: &mut Poses) {
+    pub(crate) fn poses(&self, output: &mut Poses, camera: crate::Camera) {
+        let visible = camera.traffic_view();
         for a in &self.agents {
-            let Some(p) = a.position else { continue };
+            let Some(p) = a.position.filter(|p| visible(*p)) else {
+                continue;
+            };
             let lane = &self.lanes[a.lane];
             let trip = &lane.forecast;
             let pose = Walker::pose(
@@ -335,5 +340,149 @@ impl Traffic {
             );
             output.push(pose, lane.flow.cargo.is_some());
         }
+    }
+}
+
+fn move_agents(
+    grid: &mut space::Grid,
+    lanes: &mut [Lane],
+    agents: &mut [Agent],
+    first_lane: usize,
+    tick: u64,
+) -> (usize, bool) {
+    grid.reset(agents, lanes, first_lane);
+    let mut arrived = 0;
+    let mut progress = false;
+    let mut ahead: Option<(usize, DVec3, DVec3)> = None;
+    let mut queued_lane = None;
+    for (i, a) in agents.iter_mut().enumerate() {
+        if matches!(a.state, State::Arrived | State::Blocked) {
+            continue;
+        }
+        if queued_lane == Some(a.lane) {
+            a.wait_ticks = tick.saturating_sub(a.release);
+            continue;
+        }
+        if a.release > tick {
+            progress = true; // a future release can still change this trial
+            continue;
+        }
+        let elapsed = a.elapsed + u64::from(a.position.is_some());
+        let lane = &mut lanes[a.lane - first_lane];
+        let width = lane.forecast.size.x;
+        let (point, next, state) = lane.sample(elapsed);
+        let turn = ahead.is_some_and(|(lane, lo, hi)| {
+            lane == a.lane && point.cmpgt(lo).all() && point.cmplt(hi).all()
+        });
+        if turn || grid.occupied(i, point, width) {
+            if a.position.is_some() {
+                a.state = State::Waiting;
+            } else {
+                // This entrance remains occupied; later departures
+                // cannot skip the person at the front of the queue.
+                queued_lane = Some(a.lane);
+            }
+        } else {
+            progress = true;
+            if let Some(load) = &mut lane.manifest {
+                if a.position.is_none() {
+                    load.at_source -= 1;
+                    load.carried += 1;
+                }
+                if state == State::Arrived {
+                    load.carried -= 1;
+                    load.delivered += 1;
+                }
+            }
+            a.elapsed = elapsed;
+            a.next = next;
+            a.state = state;
+            if state == State::Arrived {
+                arrived += 1;
+                a.arrived_at = Some(tick);
+                a.position = None;
+            } else {
+                a.position = Some(point);
+            }
+        }
+        a.wait_ticks = tick - a.release - a.elapsed;
+        grid.set(i, a.position, width);
+        ahead = lane.turn_space(a).map(|(lo, hi)| (a.lane, lo, hi));
+    }
+
+    (arrived, progress)
+}
+
+#[cfg(test)]
+mod scale {
+    use super::*;
+    use crate::Session;
+
+    fn avenues() -> Traffic {
+        let mut s = Session::default();
+        for line in include_str!("../scenes/avenues.jsonl").lines() {
+            s.execute(serde_json::from_str(line).unwrap()).unwrap();
+        }
+        let t = s.traffic().unwrap();
+        assert_eq!(t.census().total, 8192);
+        assert_eq!(t.census().districts, 64);
+        t.clone()
+    }
+
+    #[test]
+    fn disjoint_updates_match_one_serial_grid() {
+        let mut s = Session::default();
+        // Lanes 0 and 2 now overlap, despite a disjoint lane in between.
+        for line in include_str!("../scenes/avenues.jsonl").lines() {
+            let mut command = serde_json::from_str(line).unwrap();
+            if let crate::Command::Traffic { flows } = &mut command {
+                flows[2] = flows[0].clone();
+            }
+            s.execute(command).unwrap();
+        }
+        let mut split = s.traffic().unwrap().clone();
+        assert_eq!(split.districts.len(), 62);
+        let mut serial = split.clone();
+        serial.districts = vec![District::single(serial.agents.len())];
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        for ticks in [1, 25, 50] {
+            serial.run_ticks(ticks, false);
+            pool.install(|| split.run_ticks(ticks, true));
+            assert!(serde_json::to_vec(&serial).unwrap() == serde_json::to_vec(&split).unwrap());
+        }
+        assert!(split.agents[256].wait_ticks > 0);
+        assert_eq!(avenues().agents.len(), 8192);
+    }
+
+    #[cfg(not(debug_assertions))]
+    #[test]
+    #[ignore = "release traffic benchmark"]
+    fn city_ticks() {
+        use std::time::Instant;
+        let mut t = avenues();
+        let mut serial = t.clone();
+        t.advance(3200);
+        let mut samples = Vec::with_capacity(480);
+        for _ in 0..480 {
+            let start = Instant::now();
+            t.advance(1);
+            samples.push(start.elapsed());
+            assert!(t.agents.iter().all(|a| a.state == State::Walking));
+        }
+        samples.sort_unstable();
+        eprintln!(
+            "{:?} [p50,p95,p99,max] {:?}",
+            t.census(),
+            [50, 95, 99, 100].map(|p| samples[(samples.len() * p).div_ceil(100) - 1])
+        );
+        serial.run_ticks(3680, false);
+        assert!(serde_json::to_vec(&serial).unwrap() == serde_json::to_vec(&t).unwrap());
+        t.advance(5000);
+        serial.run_ticks(5000, false);
+        assert_eq!(t.arrived, 8192);
+        assert!(serde_json::to_vec(&serial).unwrap() == serde_json::to_vec(&t).unwrap());
     }
 }

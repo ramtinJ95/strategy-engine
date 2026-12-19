@@ -73,7 +73,10 @@ pub struct Driver {
 
 impl Driver {
     pub fn new(scene: Option<&Path>) -> Result<Self, String> {
-        let editor = open(scene)?;
+        Self::from_editor(open(scene)?)
+    }
+
+    fn from_editor(editor: super::Editor) -> Result<Self, String> {
         let renderer = Renderer::new()?;
         let registry = egui_wgpu::Renderer::new(&renderer.device, FORMAT, Default::default());
         let output = render::texture(
@@ -317,7 +320,6 @@ fn benchmark_walk(
     warmup: u32,
     expected: std::ops::RangeInclusive<u64>,
 ) {
-    use std::time::{Duration, Instant};
     let mut driver = Driver::new(Some(Path::new(scene))).unwrap();
     driver
         .execute(Action::Click {
@@ -331,6 +333,44 @@ fn benchmark_walk(
             })
             .unwrap();
     }
+    measure(driver, scene, dispatch.unwrap_or("solo"), warmup, expected);
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+#[ignore = "release capacity probe; requires a wgpu adapter"]
+fn benchmark_avenues() {
+    let source = concat!(
+        include_str!("../../scenes/avenues.jsonl"),
+        r#"{"op":"step","ticks":3200}"#
+    );
+    for wide in [false, true] {
+        let mut driver = Driver::from_editor(super::Editor::load(source).unwrap()).unwrap();
+        if wide {
+            driver
+                .execute(Action::Click {
+                    label: "Frame sites".into(),
+                })
+                .unwrap();
+        }
+        let (view, range) = if wide {
+            ("all", 8192..=8192)
+        } else {
+            ("local", 1..=1024)
+        };
+        measure(driver, "avenues", view, 90, range);
+    }
+}
+
+#[cfg(test)]
+fn measure(
+    mut driver: Driver,
+    scene: &str,
+    label: &str,
+    warmup: u32,
+    expected: std::ops::RangeInclusive<u64>,
+) {
+    use std::time::{Duration, Instant};
     driver
         .execute(Action::Key {
             key: "P".into(),
@@ -376,7 +416,7 @@ fn benchmark_walk(
         "{scene} {} {:?}, {}, ms [p50,p95,p99,max] frame {:.4?} simulation {:.4?}, {:?}",
         driver.viewer.renderer.backend,
         WINDOW_SIZE,
-        dispatch.unwrap_or("solo"),
+        label,
         report(total),
         report(simulation),
         driver.viewer.stats

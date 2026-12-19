@@ -94,17 +94,29 @@ impl Playback {
                     route = Some(Route::Path(id.into()));
                 }
                 if !origin.disconnected {
-                    for (to, site) in &editor.session.world.sites {
-                        if to != id
-                            && site.door.is_some()
-                            && !site.disconnected
-                            && ui.button(format!("To {to}")).clicked()
-                        {
-                            route = Some(Route::Between {
-                                from: id.into(),
-                                to: to.clone(),
-                            });
+                    let mut destinations = |ui: &mut Ui| {
+                        for (to, site) in &editor.session.world.sites {
+                            if to != id
+                                && site.door.is_some()
+                                && !site.disconnected
+                                && ui.button(format!("To {to}")).clicked()
+                            {
+                                route = Some(Route::Between {
+                                    from: id.into(),
+                                    to: to.clone(),
+                                });
+                                if editor.session.world.sites.len() > 64 {
+                                    ui.close();
+                                }
+                            }
                         }
+                    };
+                    if editor.session.world.sites.len() > 64 {
+                        egui::ComboBox::from_id_salt("destinations")
+                            .selected_text("To…")
+                            .show_ui(ui, destinations);
+                    } else {
+                        destinations(ui);
                     }
                 }
             });
@@ -201,8 +213,7 @@ impl Playback {
                 }
             }
             Trial::Traffic(t) => {
-                let on_road = t.agents.iter().filter(|a| a.position.is_some()).count();
-                let queued = t.agents.len() - on_road - t.arrived;
+                let c = t.census();
                 let label = match t.status {
                     TrafficStatus::Complete => "Complete",
                     TrafficStatus::Stalled => "Stalled",
@@ -213,20 +224,34 @@ impl Playback {
                     GOLD,
                     format!("{label} · {} / {} arrived", t.arrived, t.agents.len()),
                 );
-                ui.label(format!("{on_road} on road · {queued} queued"));
-                for (flow, load) in t.shipments() {
-                    ui.colored_label(GOLD, format!("Crates · {} to {}", flow.from, flow.to));
+                ui.label(format!("{} on road · {} queued", c.on_road, c.queued));
+                if c.total >= 2048 {
                     ui.label(format!(
-                        "{} ready · {} carried · {} delivered",
-                        load.at_source, load.carried, load.delivered
+                        "{} districts · {}/{} workers",
+                        c.districts, c.workers_last_tick, c.worker_limit
                     ));
                 }
-                let waiting = t
-                    .agents
-                    .iter()
-                    .filter(|a| a.state == crate::traffic::State::Waiting)
-                    .count();
-                ui.monospace(format!("Tick {tick} · {waiting} waiting"));
+                if let Some((flow, load)) = t.shipments().next() {
+                    let mut total = load.clone();
+                    let mut count = 1;
+                    for (_, other) in t.shipments().skip(1) {
+                        count += 1;
+                        total.at_source += other.at_source;
+                        total.carried += other.carried;
+                        total.delivered += other.delivered;
+                    }
+                    let title = if count == 1 {
+                        format!("Crates · {} to {}", flow.from, flow.to)
+                    } else {
+                        format!("Crates · {count} routes")
+                    };
+                    ui.colored_label(GOLD, title);
+                    ui.label(format!(
+                        "{} ready · {} carried · {} delivered",
+                        total.at_source, total.carried, total.delivered
+                    ));
+                }
+                ui.monospace(format!("Tick {tick} · {} waiting", c.waiting));
                 if let Some(hit) = t.first_blocker() {
                     ui.colored_label(GOLD, format!("Blocked · {} / {:?}", hit.site, hit.part));
                 } else if t.status == TrafficStatus::Stalled {

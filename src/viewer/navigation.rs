@@ -36,6 +36,36 @@ impl Navigation {
         self.zoom_anchor = None;
     }
 
+    pub fn frame_sites(&mut self, world: &crate::World) {
+        let mut min = Vec2::splat(f32::INFINITY);
+        let mut max = -min;
+        for site in world.sites.values() {
+            let margin = site.size.as_vec2() * 0.5;
+            min = min.min(site.center.as_vec2() - margin);
+            max = max.max(site.center.as_vec2() + margin);
+        }
+        if world.sites.is_empty() {
+            return;
+        }
+        self.home();
+        self.focus(
+            ((min + max) * 0.5)
+                .clamp(Vec2::splat(-10_000.), Vec2::splat(10_000.))
+                .into(),
+            0.,
+        );
+        let size = max - min + Vec2::splat(12.);
+        let [w, h] = self.current.size;
+        let span = |x: f32, z: f32| x.max(z * w as f32 / h as f32);
+        let (width, yaw) = if span(size.x, size.y) < span(size.y, size.x) {
+            (span(size.x, size.y), 0.)
+        } else {
+            (span(size.y, size.x), 90.)
+        };
+        self.goal.yaw = yaw + ((self.current.yaw - yaw) / 360.).round() * 360.;
+        self.goal.span = width.clamp(4., 512.);
+    }
+
     pub fn focus(&mut self, target: [f32; 2], elevation: f32) {
         self.goal.target = target;
         self.goal.target_y = elevation;

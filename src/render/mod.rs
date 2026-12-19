@@ -63,7 +63,7 @@ impl DrawStats {
     }
 }
 
-pub(crate) const MAX_WALKERS: usize = 128;
+const INITIAL_WALKERS: usize = 128;
 
 // Keep loaded instances first so both variants use a single upload and
 // one shared vertex buffer. Never reorder the underlying simulation.
@@ -323,12 +323,7 @@ impl Renderer {
             contents: bytemuck::cast_slice(&Walker::template()),
             usage: gpu::BufferUsages::VERTEX,
         });
-        let instances = device.create_buffer(&gpu::BufferDescriptor {
-            label: Some("walker poses"),
-            size: (MAX_WALKERS * size_of::<Walker>()) as u64,
-            usage: gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let instances = Self::pose_buffer(&device, INITIAL_WALKERS);
         if let Some(err) = pollster::block_on(scope.pop()) {
             return Err(err.to_string());
         }
@@ -401,14 +396,26 @@ impl Renderer {
         }
     }
 
+    fn pose_buffer(device: &gpu::Device, count: usize) -> gpu::Buffer {
+        device.create_buffer(&gpu::BufferDescriptor {
+            label: Some("walker poses"),
+            size: (count * size_of::<Walker>()) as u64,
+            usage: gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
     pub fn draw(
-        &self,
+        &mut self,
         geometry: &Geometry,
         camera: Camera,
         target: &Target,
         cutaway: Option<&str>,
         poses: &Poses,
     ) -> DrawStats {
+        if (poses.len() * size_of::<Walker>()) as u64 > self.instances.size() {
+            self.instances = Self::pose_buffer(&self.device, poses.len().next_power_of_two());
+        }
         // RGBA8 and Depth32 each cost four logical bytes per sample.
         // Count MSAA colour + depth, resolved colour, and the sun map once.
         let pixels = u64::from(target.output.width()) * u64::from(target.output.height());
@@ -424,7 +431,6 @@ impl Renderer {
             ..DrawStats::default()
         };
         if !poses.walkers.is_empty() {
-            assert!(poses.len() <= MAX_WALKERS);
             let bytes = bytemuck::cast_slice(&poses.walkers);
             stats.dynamic_upload_bytes += bytes.len() as u64;
             self.queue.write_buffer(&self.instances, 0, bytes);
@@ -496,7 +502,7 @@ impl Renderer {
     }
 
     pub fn capture(
-        &self,
+        &mut self,
         scene: &Snapshot<'_>,
         camera: Camera,
         cutaway: Option<String>,
