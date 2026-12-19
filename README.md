@@ -4,6 +4,9 @@ A custom Rust engine for a colony survival and strategy game. The player
 places buildings and major roads freely. The engine fits connecting paths
 and can generate an editable village or town from a seed.
 
+Start with the [engine roadmap](docs/roadmap.md) for what works now,
+what to build next and how we'll decide when to start the game.
+
 See the [game design](docs/design.md) for how the town you build by day
 shapes the battles you fight at night. The [engine direction](docs/engine-direction.md)
 records the technical targets, visual references and open questions for

@@ -1,5 +1,8 @@
 # Working on the engine
 
+- Start with the [engine roadmap](docs/roadmap.md). In any PR that changes
+  milestone progress, update the affected phase, status and next check.
+  Link evidence before marking a milestone passed.
 - Read [the game direction](docs/design.md), [engine targets and open
   questions](docs/engine-direction.md) and the relevant section of the
   [concepts reference](docs/concepts.md). Pick a player-visible question
