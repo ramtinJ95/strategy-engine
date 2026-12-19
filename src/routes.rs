@@ -13,6 +13,8 @@ impl Bounds {
     // Clip a segment to the open interior. Touching a padded edge is legal:
     // that's precisely where a detour follows the side of a building.
     fn cuts(&self, a: DVec2, b: DVec2) -> bool {
+        #[cfg(all(test, debug_assertions))]
+        CLIPS.set(CLIPS.get() + 1);
         let (mut enter, mut exit) = (0.0_f64, 1.0_f64);
         for axis in 0..2 {
             let delta = b[axis] - a[axis];
@@ -532,6 +534,63 @@ fn project(from: DVec2, pair: &[DVec2]) -> Link {
 
 fn nearest(from: DVec2, roads: &[&[DVec2]]) -> Option<Link> {
     projections(from, roads).min_by(|a, b| a.distance.total_cmp(&b.distance))
+}
+
+#[cfg(all(test, debug_assertions))]
+thread_local! { static CLIPS: Cell<usize> = const { Cell::new(0) }; }
+
+#[cfg(all(test, debug_assertions))]
+#[test]
+fn routing_work_budget_for_local_and_shared_detours() {
+    // Count exact footprint clips, not milliseconds on a shared runner.
+    let measure = |world: &World, entrances, limit| {
+        CLIPS.set(0);
+        let map = world.snapshot();
+        let clips = CLIPS.get();
+        assert_eq!(map.paths.len(), entrances);
+        assert!(map.paths.values().all(Option::is_some));
+        eprintln!("{entrances} entrances: {clips} clips");
+        assert!(
+            (1..=limit).contains(&clips),
+            "{clips} footprint clips (budget {limit})"
+        );
+    };
+    let mut town = crate::Session::default();
+    town.execute(
+        serde_json::from_str(include_str!("../scenes/town.jsonl").lines().next().unwrap()).unwrap(),
+    )
+    .unwrap();
+    town.world
+        .place("block".into(), Site::new([-71.75, -48.25], [1., 1.], None))
+        .unwrap();
+    assert!(
+        town.world.snapshot().paths["bakery"]
+            .as_ref()
+            .unwrap()
+            .len()
+            > 3
+    );
+    measure(&town.world, 112, 1_000);
+    town.world.roads.clear();
+    town.world.auto_roads = true;
+    measure(&town.world, 112, 4_000_000);
+
+    let mut wall = World::default();
+    wall.roads.insert(
+        "main".into(),
+        vec![DVec2::new(-200., -20.), DVec2::new(200., -20.)],
+    );
+    wall.place("wall".into(), Site::new([0., 0.], [380., 6.], None))
+        .unwrap();
+    for i in 0..96 {
+        let center = [f64::from(i % 24 - 12) * 8., 10. + f64::from(i / 24) * 8.];
+        wall.place(
+            format!("hut{i}"),
+            Site::new(center, [4., 4.], Some(Side::North)),
+        )
+        .unwrap();
+    }
+    measure(&wall, 96, 400_000);
 }
 
 #[test]

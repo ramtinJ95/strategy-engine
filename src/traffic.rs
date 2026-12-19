@@ -761,6 +761,25 @@ mod scale {
         t.clone()
     }
 
+    #[cfg(debug_assertions)]
+    #[test]
+    fn movement_work_budget_on_busy_avenues() {
+        let mut t = avenues();
+        // Keep the measuring thread fixed and exercise the real movement
+        // loop with a mix of queued and walking agents.
+        t.run_ticks(480, false);
+        space::CANDIDATES.set(0);
+        t.run_ticks(24, false);
+        let visits = space::CANDIDATES.get();
+        let walkers = t.census().on_road;
+        eprintln!("{walkers} walkers: {visits} bucket candidates in 24 ticks");
+        assert!(walkers >= 1200);
+        assert!(
+            (1..=walkers * 24 * 8).contains(&visits),
+            "{visits} bucket candidates for {walkers} walkers"
+        );
+    }
+
     #[test]
     fn replay_includes_hidden_clocks_and_dispatch_state() {
         let pool = rayon::ThreadPoolBuilder::new()
