@@ -669,12 +669,13 @@ mod drive {
         );
         assert!(frames.iter().all(|f| f["editor_error"].is_null()));
         assert_eq!(frames[4]["motion"]["level"], "ground");
-        let mid = &frames[6];
+        let mid = &frames[7];
+        assert!(mid["camera"]["span"].as_f64().unwrap() > 54.);
         assert_eq!(mid["motion"]["level"], "ridge");
         assert_eq!(mid["motion"]["tick"], 1400);
         assert_eq!(mid["motion"]["position"][0], -7.);
         let pixels = decode_png(mid, [1160, 740]);
-        let blue = (596..630)
+        let blue = (560..594)
             .flat_map(|y| (680..702).map(move |x| (y * 1160 + x) * 4))
             .filter(|&i| pixels[i + 2] > pixels[i].saturating_add(35))
             .count();
