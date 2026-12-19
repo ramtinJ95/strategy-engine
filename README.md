@@ -203,7 +203,8 @@ onto the road is rejected rather than moving the road.
 
 With **F4** open, compare the still view, a walk and a site drag. A cached
 view needs no settlement draws. Walking updates a small separate vertex
-buffer. Dragging rebuilds the layout. The memory estimate covers the
+buffer. Dragging updates nearby [site buffers](docs/testing.md#measure-the-static-mesh)
+and recalculates paths, without re-uploading unchanged terrain. The memory estimate covers the
 renderer resources listed in the testing guide, not total VRAM.
 
 On the town map, choose **Frame sites** and zoom back into one street.
