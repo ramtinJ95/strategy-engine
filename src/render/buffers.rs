@@ -89,7 +89,7 @@ pub(crate) struct Geometry {
     terrain: (Option<Relief>, Option<Terrace>),
     ground: Arc<Page>,
     ribbons: Arc<Ribbons>,
-    sites: BTreeMap<(i32, i32), Arc<Sites>>,
+    sites: BTreeMap<(i32, i32, usize), Arc<Sites>>,
     pub upload: StaticUpload,
     #[cfg(test)]
     pub(super) disable_culling: bool,
@@ -194,12 +194,24 @@ impl Renderer {
             })
         };
 
-        // One buffer pair per occupied 64 m square, not per draw or prop.
+        // Keep ordinary plots together by 64 m square. Dense stands use
+        // smaller ID-ordered pages: six oaks fit in 64 KiB even without
+        // any corner reuse on their 140 foliage triangles.
         let mut groups = BTreeMap::<_, Vec<_>>::new();
+        let mut trees = BTreeMap::<_, usize>::new();
         for (id, site) in &world.sites {
             let page = |x: f64| ((x + 32.) / 64.).floor() as i32;
+            let (z, x) = (page(site.center.y), page(site.center.x));
+            let batch = if site.high_crown {
+                let count = trees.entry((z, x)).or_default();
+                let batch = 1 + *count / 6;
+                *count += 1;
+                batch
+            } else {
+                0
+            };
             groups
-                .entry((page(site.center.y), page(site.center.x)))
+                .entry((z, x, batch))
                 .or_default()
                 .push((id.as_str(), site));
         }

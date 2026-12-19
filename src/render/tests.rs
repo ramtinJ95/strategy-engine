@@ -1,6 +1,58 @@
 use super::*;
 use crate::{Landscape, Recipe};
 
+#[test]
+fn forest_mesh_cost_per_tree() {
+    let mut s = crate::Session::default();
+    s.execute(serde_json::from_str(include_str!("../../scenes/forest.jsonl")).unwrap())
+        .unwrap();
+    for species in [crate::Prop::Oak, crate::Prop::Fir] {
+        let mut trees: Vec<_> = s
+            .world
+            .sites
+            .iter()
+            .filter(|(_, s)| s.prop == Some(species))
+            .map(|(id, s)| (id.as_str(), s))
+            .collect();
+        let count = trees.len();
+        let mesh = Mesh::sites(&mut trees);
+        let bytes =
+            mesh.vertices.len() * size_of::<Vertex>() + mesh.indices.len() * size_of::<u32>();
+        eprintln!(
+            "{count} {species:?}: {bytes} static bytes, {} bytes/tree, {} triangles/tree",
+            bytes / count,
+            mesh.indices.len() / 3 / count
+        );
+    }
+}
+
+#[test]
+#[ignore = "dense stand edit; requires a wgpu adapter"]
+fn vary_one_tree_in_a_dense_stand() {
+    let renderer = Renderer::new().unwrap();
+    let mut s = crate::Session::default();
+    s.execute(serde_json::from_str(include_str!("../../scenes/forest.jsonl")).unwrap())
+        .unwrap();
+    let original = s.world.clone();
+    let first = renderer.upload(&original, None).unwrap();
+    let id = "tree95";
+    let seed = original.sites[id].asset_seed.unwrap().wrapping_add(1);
+    s.execute(crate::Command::Vary {
+        id: id.into(),
+        seed,
+    })
+    .unwrap();
+    let edited = renderer.upload(&s.world, Some(&first)).unwrap();
+    let restored = renderer.upload(&original, Some(&edited)).unwrap();
+    for upload in [edited.upload, restored.upload] {
+        eprintln!("{upload:?}");
+        assert_eq!(upload.site_pages, 1);
+        assert!((1..=64 * 1024).contains(&upload.site_bytes));
+        assert!(!upload.rerouted);
+        assert_eq!((upload.terrain_bytes, upload.ribbon_bytes), (0, 0));
+    }
+}
+
 fn scene(landscape: Landscape, side: u16) -> crate::World {
     Recipe {
         seed: 73,
