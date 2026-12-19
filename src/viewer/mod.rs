@@ -1,18 +1,20 @@
 //! Native placement workbench. egui composites the scene texture on the GPU.
 mod editor;
 mod navigation;
+mod playback;
 mod probe;
 #[cfg(test)]
 mod tests;
 
 use crate::{
     Camera,
-    render::{Geometry, Renderer, Target},
+    render::{Geometry, Renderer, Target, Walker},
 };
 use editor::Editor;
 use eframe::egui::{self, Color32, Key, PointerButton, Pos2, Rect, RichText, Stroke, Ui};
 use glam::{Vec2, Vec3};
 use navigation::Navigation;
+use playback::Playback;
 use probe::Probe;
 use std::{
     path::Path,
@@ -62,6 +64,7 @@ pub fn run(scene: Option<&Path>, screenshot: Option<&Path>) -> Result<(), String
                 editor,
                 navigation: Navigation::default(),
                 probe: Probe::default(),
+                playback: Playback::default(),
                 geometry: None,
                 surface: None,
                 rendered: None,
@@ -92,9 +95,10 @@ struct Viewer {
     editor: Editor,
     navigation: Navigation,
     probe: Probe,
+    playback: Playback,
     geometry: Option<Geometry>,
     surface: Option<(Target, egui::TextureId)>,
-    rendered: Option<(Camera, Option<String>)>,
+    rendered: Option<(Camera, Option<String>, Option<Walker>)>,
     screenshot: Option<mpsc::Sender<Result<Arc<egui::ColorImage>, String>>>,
 }
 
@@ -167,7 +171,13 @@ fn dimensions(ui: &mut Ui, site: &mut crate::Site) -> bool {
     changed
 }
 
-fn sidebar(ui: &mut Ui, editor: &mut Editor, nav: &mut Navigation, probe: &mut Probe) {
+fn sidebar(
+    ui: &mut Ui,
+    editor: &mut Editor,
+    nav: &mut Navigation,
+    probe: &mut Probe,
+    playback: &mut Playback,
+) {
     ui.spacing_mut().item_spacing = egui::vec2(8., 6.);
     heading(ui, "STRATEGY ENGINE");
     ui.label(
@@ -184,6 +194,7 @@ fn sidebar(ui: &mut Ui, editor: &mut Editor, nav: &mut Navigation, probe: &mut P
             "Placement sandbox"
         },
     );
+    playback.controls(ui, editor, probe);
     ui.add_space(10.);
     ui.separator();
     ui.add_space(6.);
@@ -288,6 +299,7 @@ fn sidebar(ui: &mut Ui, editor: &mut Editor, nav: &mut Navigation, probe: &mut P
             nav.home();
         }
         if ui.button("Reset layout").clicked() {
+            playback.pause();
             editor.reset();
             nav.home();
         }
@@ -326,6 +338,12 @@ fn viewport_size(rect: Rect, pixels_per_point: f32) -> [u32; 2] {
     [rect.width(), rect.height()].map(|n| (n * scale).round().clamp(64., 2048.) as u32)
 }
 
+fn pressed_once(input: &egui::InputState, wanted: Key) -> bool {
+    input.events.iter().any(|e| {
+        matches!(e, egui::Event::Key { key, pressed: true, repeat: false, .. } if *key == wanted)
+    })
+}
+
 fn interact(response: &egui::Response, editor: &mut Editor, nav: &mut Navigation) {
     let rect = response.rect;
     let camera = nav.camera();
@@ -335,17 +353,14 @@ fn interact(response: &egui::Response, editor: &mut Editor, nav: &mut Navigation
     );
     let (pos, press, down, released, cancel, rotate, lift, home) = response.ctx.input(|input| {
         let p = &input.pointer;
-        let pressed_once = |wanted| input.events.iter().any(|e| {
-            matches!(e, egui::Event::Key { key, pressed: true, repeat: false, .. } if *key == wanted)
-        });
         (
             p.interact_pos(),
             p.button_pressed(PointerButton::Primary),
             p.primary_down(),
             p.primary_released(),
             !input.focused || input.key_pressed(Key::Escape),
-            pressed_once(Key::R),
-            pressed_once(Key::L),
+            pressed_once(input, Key::R),
+            pressed_once(input, Key::L),
             input.key_pressed(Key::Home),
         )
     });
@@ -480,14 +495,18 @@ impl Viewer {
         }
         let (target, id) = self.surface.as_ref().unwrap();
         let cutaway = self.editor.cutaway.as_deref();
-        if self
-            .rendered
-            .as_ref()
-            .is_none_or(|(last, roof)| *last != camera || roof.as_deref() != cutaway)
-        {
-            self.renderer
-                .draw(self.geometry.as_ref().unwrap(), camera, target, cutaway);
-            self.rendered = Some((camera, self.editor.cutaway.clone()));
+        let walker = self.editor.session.motion().map(Walker::from);
+        if self.rendered.as_ref().is_none_or(|(last, roof, body)| {
+            *last != camera || roof.as_deref() != cutaway || *body != walker
+        }) {
+            self.renderer.draw(
+                self.geometry.as_ref().unwrap(),
+                camera,
+                target,
+                cutaway,
+                walker,
+            );
+            self.rendered = Some((camera, self.editor.cutaway.clone(), walker));
         }
         Ok(*id)
     }
@@ -501,7 +520,13 @@ impl eframe::App for Viewer {
             .frame(egui::Frame::NONE.fill(INK).inner_margin(18))
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    sidebar(ui, &mut self.editor, &mut self.navigation, &mut self.probe)
+                    sidebar(
+                        ui,
+                        &mut self.editor,
+                        &mut self.navigation,
+                        &mut self.probe,
+                        &mut self.playback,
+                    )
                 });
             });
         let (rect, response) =

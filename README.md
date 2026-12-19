@@ -37,6 +37,8 @@ onto the road is rejected rather than moving the road.
 | Select or move a site | Left click or drag |
 | Rotate selected building clockwise | R |
 | Lift or lower the selected roof | L |
+| Play or pause a walk | P |
+| Pause and advance one tick | N |
 | Cancel a move | Esc |
 | Pan | WASD or right drag |
 | Orbit | Q / E or middle drag |
@@ -88,7 +90,19 @@ not yet simulate collision response, wetness, structural support or bounced ligh
 ## Follow a path one tick at a time
 
 The [walk trace](scenes/walk.jsonl) sends a test body along the bakery path
-at 2 m/s, stopping the clock beside the fountain. Advance it to the door:
+at 2 m/s, stopping the clock beside the fountain.
+
+```sh
+cargo run --release --locked -- --viewer scenes/walk.jsonl
+```
+
+Select **bakery** in the sidebar. Lift the roof with **L**, then press
+**P** to continue. Pause near the door and tap **N** to step through it.
+Use **From road** to restart at the road or **Door** to test just the last
+two metres. Both start paused with the current probe dimensions.
+**Clear** removes the walker and restores the probe overlay.
+
+To run the same walk without a window:
 
 ```sh
 cargo build --locked

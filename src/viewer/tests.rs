@@ -60,6 +60,111 @@ fn key(key: Key) -> Event {
 }
 
 #[test]
+fn egui_walk_clock_respects_pause_focus_step_and_terminal_state() {
+    let ctx = Context::default();
+    let mut playback = Playback::default();
+    let mut editor = Editor::load(include_str!("../../scenes/walk.jsonl")).unwrap();
+    editor.dirty = false;
+    let mut frame = |time, focused, event: Option<Key>| {
+        let input = RawInput {
+            time: Some(time),
+            focused,
+            events: event
+                .into_iter()
+                .flat_map(|key| {
+                    [true, false].map(|pressed| Event::Key {
+                        key,
+                        pressed,
+                        physical_key: None,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    })
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            playback.controls(ui, &mut editor, &Probe::default());
+        });
+        out.textures_delta.clear();
+        assert!(!editor.dirty, "a tick should not rebuild the scene");
+        editor.session.motion().unwrap().tick
+    };
+    assert_eq!(frame(0., true, None), 180);
+    assert_eq!(frame(1., true, Some(Key::P)), 180);
+    assert_eq!(frame(1.01, true, None), 180);
+    assert_eq!(frame(1.02, true, None), 181);
+    assert_eq!(frame(1.125, true, None), 187);
+    assert_eq!(frame(1.25, true, Some(Key::P)), 195);
+    assert_eq!(frame(2., true, None), 195);
+    assert_eq!(frame(3., true, Some(Key::N)), 196);
+    assert_eq!(frame(4., true, Some(Key::P)), 196);
+    assert_eq!(frame(4.125, false, Some(Key::N)), 196);
+    assert_eq!(frame(5., true, None), 196);
+    assert_eq!(frame(6., true, Some(Key::P)), 196);
+    assert_eq!(frame(60., true, None), 196);
+    assert_eq!(frame(61., true, Some(Key::P)), 196);
+    for i in 1..=15 {
+        assert_eq!(
+            frame(61. + i as f64 * 0.25, true, None),
+            (196 + i * 15).min(415)
+        );
+    }
+    assert_eq!(frame(65., true, Some(Key::N)), 415);
+    assert!(matches!(
+        editor.session.motion().unwrap().status,
+        crate::MotionStatus::Arrived
+    ));
+}
+
+#[test]
+fn walk_buttons_start_a_trial_then_clear_it_without_a_layout_edit() {
+    let ctx = Context::default();
+    let mut editor = Editor::map(include_str!("../../scenes/workshop.json")).unwrap();
+    editor.dirty = false;
+    let mut playback = Playback::default();
+    let mut probe = Probe::default();
+    let mut frame = |events| {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(208., 380.))),
+            events,
+            focused: true,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            playback.controls(ui, &mut editor, &probe);
+        });
+        out.textures_delta.clear();
+        probe.refresh(&editor);
+        assert!(!editor.dirty);
+        let labels = out
+            .shapes
+            .into_iter()
+            .filter_map(|s| {
+                if let egui::Shape::Text(t) = s.shape {
+                    Some((t.galley.text().to_string(), t.pos + t.galley.size() * 0.5))
+                } else {
+                    None
+                }
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        (labels, editor.session.motion().map(|m| m.tick))
+    };
+    let (labels, tick) = frame(vec![]);
+    assert_eq!(tick, None);
+    let mut click = |p| {
+        frame(vec![Event::PointerMoved(p), button(p, true)]);
+        frame(vec![button(p, false)])
+    };
+    let (labels, tick) = click(labels["Door"]);
+    assert_eq!(tick, Some(0));
+    let (labels, tick) = click(labels["+1 N"]);
+    assert_eq!(tick, Some(1));
+    let (_, tick) = click(labels["Clear"]);
+    assert_eq!(tick, None);
+}
+
+#[test]
 fn replay_keeps_the_trial_on_cancel_and_restores_it_on_reset() {
     let mut editor = Editor::load(include_str!("../../scenes/walk.jsonl")).unwrap();
     let mut input = Input::default();
