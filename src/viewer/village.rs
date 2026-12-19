@@ -29,12 +29,13 @@ pub(super) fn recipe(
                 ui.selectable_value(&mut recipe.landscape, Landscape::Hillside, "Hillside");
                 ui.selectable_value(&mut recipe.landscape, Landscape::Meadow, "Meadow");
                 ui.selectable_value(&mut recipe.landscape, Landscape::Town, "Town");
+                ui.selectable_value(&mut recipe.landscape, Landscape::Highlands, "Highlands");
             });
             ui.spacing_mut().slider_width = 92.;
-            let homes = if recipe.landscape == Landscape::Town {
-                "Homes / ward"
-            } else {
-                "Homes"
+            let homes = match recipe.landscape {
+                Landscape::Town => "Homes / ward",
+                Landscape::Highlands => "Test plots",
+                _ => "Homes",
             };
             let (trees, rocks) = recipe.landscape.scenery_limits();
             ui.add(egui::Slider::new(&mut recipe.homes, 0..=4).text(homes));
@@ -62,7 +63,51 @@ pub(super) fn recipe(
         if editor.error.is_none() {
             playback.pause();
             playback.comparison = None;
-            nav.home();
+            if editor.session.world.relief.is_some() {
+                nav.frame_terrain();
+            } else {
+                nav.home();
+            }
+        }
+    }
+}
+
+pub(super) fn relief(
+    ui: &mut Ui,
+    editor: &mut Editor,
+    playback: &mut Playback,
+    nav: &mut Navigation,
+) {
+    let Some(mut plan) = editor.session.world.relief.as_ref().map(|f| f.plan) else {
+        return;
+    };
+    ui.add_enabled_ui(!editor.dragging(), |ui| {
+        ui.colored_label(super::GOLD, format!("Relief · seed {}", plan.seed));
+        ui.horizontal(|ui| {
+            if ui.button("Frame terrain").clicked() {
+                nav.frame_terrain();
+            }
+            if ui
+                .button("Reroll ridges")
+                .on_hover_text("Change terrain only; keep prop positions and asset seeds")
+                .clicked()
+            {
+                plan.seed = plan.seed.wrapping_add(1);
+            }
+        });
+        ui.spacing_mut().slider_width = 90.;
+        ui.add(
+            egui::Slider::new(&mut plan.peak, 1.0..=16.)
+                .text("Peak (m)")
+                .step_by(0.5),
+        );
+        ui.add(egui::Slider::new(&mut plan.half_pass, 4..=18).text("Half-pass (m)"));
+    });
+    if editor.session.world.relief.as_ref().unwrap().plan != plan {
+        editor.edit(Command::Relief { plan });
+        if editor.error.is_none() {
+            playback.pause();
+            playback.comparison = None;
         }
     }
 }

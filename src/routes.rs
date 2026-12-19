@@ -77,6 +77,35 @@ impl Site {
     }
 }
 
+impl crate::Relief {
+    // Ribbons and foundations are horizontal. Reserve both ungraded
+    // bands even where a particular seed happens to leave a flat spot.
+    fn bands(self, pad: f64) -> [Bounds; 2] {
+        let outer = f64::from(crate::terrain::HALF) + pad;
+        let inner = f64::from(self.half_pass) - pad;
+        [(-outer, -inner), (inner, outer)].map(|(x0, x1)| Bounds {
+            min: DVec2::new(x0, -outer),
+            max: DVec2::new(x1, outer),
+        })
+    }
+
+    pub(crate) fn conflicts(self, site: &Site) -> bool {
+        let plot = site.padded(2.);
+        site.prop.is_none()
+            && self
+                .bands(0.)
+                .iter()
+                .any(|b| plot.min.cmplt(b.max).all() && b.min.cmplt(plot.max).all())
+    }
+
+    pub(crate) fn blocks_road(self, points: &[DVec2]) -> bool {
+        let bounds = self.bands(ROAD_RADIUS);
+        points
+            .windows(2)
+            .any(|p| bounds.iter().any(|b| b.cuts(p[0], p[1])))
+    }
+}
+
 impl crate::Terrace {
     fn blocked(self, clearance: f64) -> [Bounds; 2] {
         let w = crate::terrain::HALF_WIDTH + clearance;
@@ -262,6 +291,10 @@ fn round_bends(world: &World, points: Vec<DVec2>) -> Vec<DVec2> {
     rounded.push(*points.last().unwrap());
     if world.sites.values().any(|s| s.blocks(&rounded))
         || world.terrace.is_some_and(|t| t.blocks_road(&rounded))
+        || world
+            .relief
+            .as_ref()
+            .is_some_and(|f| f.plan.blocks_road(&rounded))
     {
         points
     } else {
@@ -288,6 +321,15 @@ impl Visibility {
             bounds.extend(t.blocked(clearance));
             let [_, _, right, left] = t.blocked(clearance + extra)[1].corners();
             corners.extend([left, right]);
+        }
+        if let Some(f) = &world.relief {
+            bounds.extend(f.plan.bands(clearance));
+            corners.extend(
+                f.plan
+                    .bands(clearance + extra)
+                    .iter()
+                    .flat_map(Bounds::corners),
+            );
         }
         Self { bounds, corners }
     }

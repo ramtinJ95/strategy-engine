@@ -12,6 +12,17 @@ pub(super) struct Navigation {
 }
 
 impl Navigation {
+    pub fn for_world(world: &crate::World) -> Self {
+        let mut nav = Self::default();
+        if world.relief.is_some() {
+            nav.goal.span = 87.;
+            nav.goal.target_y = 4.;
+            nav.goal.tilt = Some(42.);
+            nav.current = nav.goal;
+        }
+        nav
+    }
+
     pub fn camera(&self) -> Camera {
         self.current.resolve().expect("bounded editor camera")
     }
@@ -34,6 +45,16 @@ impl Navigation {
     pub fn stop(&mut self) {
         self.goal = self.current;
         self.zoom_anchor = None;
+    }
+
+    pub fn frame_terrain(&mut self) {
+        self.home();
+        self.goal.yaw = (self.current.yaw / 360.).round() * 360.;
+        let [w, h] = self.current.size;
+        self.current.tilt = Some(46.);
+        self.goal.tilt = self.current.tilt;
+        self.goal.target_y = 3.;
+        self.goal.span = (84. * w as f32 / h as f32).clamp(106., 512.);
     }
 
     pub fn frame_sites(&mut self, world: &crate::World) {

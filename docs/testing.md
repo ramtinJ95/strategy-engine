@@ -20,6 +20,7 @@ underscores or hyphens. Edits replace an object of the same kind and ID in full.
 | `generate` | Replace the map from a seeded `recipe`. Returns `generated` with an editable `plan`. |
 | `vary` | Reroll one building or prop using `id` and `seed`, preserving its parcel. |
 | `map` | Replace the entire layout with a validated `plan`. Any failure rejects the whole edit. |
+| `relief` | Rebake the [hills](#inspect-a-generated-pass) from `plan` and reseat props without rescattering them. |
 | `move_stairs` | Shift the flight to `x` on an existing terrace. Reconnect the roads on both levels. |
 | `road` | Set a 2 m wide road through two or more points. Each segment must be at least 1 cm long. |
 | `site` | Set center, size and optional midpoint door (north/east/south/west). Omit the door for an obstacle. |
@@ -238,6 +239,50 @@ or landing has no connection. This is a greedy solver for small layouts, not
 a guarantee of optimal routes or a way to join separate pinned networks.
 Tight spaces can leave an approach without enough room for a road.
 
+## Inspect a generated pass
+
+Open `--viewer scenes/highlands.jsonl`. **Frame terrain** shows the whole
+96 × 96 m patch. **Reroll ridges** increments only the relief seed. Trees
+and rocks retain their coordinates, species and asset seeds, but move
+vertically with the ground at their centres. Rerolling doesn't recheck
+tree slope preferences or fit every root or rock face. **Reset layout**
+restores the original plan. Replay [the controls](../tests/traces/highlands.jsonl):
+
+```sh
+target/release/strategy-engine --drive scenes/highlands.jsonl < tests/traces/highlands.jsonl |
+  jq -c 'select(.png_base64) | [.world.relief.seed, (.world.sites|length), .camera.span, .editor_error]'
+```
+
+Expect seeds 73, 73, 74, 73 and 212 props throughout. To scatter new
+scenery as well, use **Next → Replace map**. A `highlands` recipe accepts
+0–4 test plots (`homes`), 0–240 trees and 0–64 rocks. It generates a
+north–south road but no fixed landmarks.
+
+Start an empty session to probe just the terrain:
+
+```jsonl
+{"op":"relief","plan":{"seed":73,"peak":14,"half_pass":10}}
+{"op":"surface","at":[29,0]}
+{"op":"sweep","from":[0,1,0],"to":[60,1,0],"size":[0.5,1.8,0.5]}
+{"op":"relief","plan":{"seed":73,"peak":7,"half_pass":10}}
+{"op":"surface","at":[29,0]}
+```
+
+The sample drops from 6.648 m to 3.324 m. The box first touches the east
+slope after 9.984 m, before its centre leaves the pass. Each metre cell
+splits along its northwest–southeast diagonal. Height queries interpolate
+within the rendered triangle; picks and sweeps test the raised surface,
+not a solid volume under it. The SVG draws contours every 2 m.
+
+The same three fields go under `relief` in a map plan: unsigned 32-bit
+`seed`, `peak` (1–16 m) and `half_pass` (4–18 m). The plan stores the
+parameters rather than baked vertices. Replay on the same build. The
+centre strip (|x| ≤ half_pass) and ground outside the patch are level.
+Roads and paths avoid both entire side bands, even their flat areas.
+Rigid plots require 2 m extra clearance. An incompatible road, plot or
+existing terrace rejects the edit without changing the map or trial.
+There is no grading or streaming yet.
+
 ## Cross a terrace
 
 The optional plan field `"terrace":{"edge_z":-3,"stair_x":2,"steps":16}`
@@ -295,7 +340,7 @@ same approach. No command changes the camera of a subsequent request.
 
 All camera fields are optional. The defaults are shown in `--schema`.
 
-- `target` is the [x,z] at image centre. Set `target_y` (0–10 m,
+- `target` is the [x,z] at image centre. Set `target_y` (0–16 m,
   default 0) to aim above the base plane, for example on a terrace.
   `yaw` orbits that point in degrees. At 0° north is up;
   at 90° the camera looks from the east.
@@ -468,7 +513,7 @@ For arbitrary locations use **[x,y,z]** in metres, Y up, coordinates within
   of **fall** (each component −10 to 10). Positive X means rain moves east.
   The engine traces the reverse direction to find the nearest cover.
 - Both test all generated site parts, including trim, furniture and basins,
-  and raised terrain (site `$terrain`, part `terrace` or `stairs`).
+  and raised terrain (site `$terrain`, part `terrace`, `stairs` or `relief`).
   Roads, footpaths and the base plane are not obstacles. There is no
   material permeability, general step solver or deflection model. The current
   implementation scans scene parts and is intended for small layouts.
@@ -498,7 +543,9 @@ Choose one route:
   the bakery out to the road, follows the shortest connected road centre
   line to the mill path, then walks to 0.5 m inside the mill.
 - `{"points":[[0,0],[1,0],[1,3]]}` visits 2–4,096 ground coordinates
-  in order, within ±10,000 m, with no consecutive duplicates.
+  in order, within ±10,000 m, with no consecutive duplicates. On relief,
+  the engine inserts waypoints at facet crossings to follow the surface
+  (4,096 points maximum after splitting). A wide box can hit a steep slope.
 
 Speed is 0.1–120 m/s. Width (0.1–2 m) sets both horizontal dimensions;
 height is 0.5–3 m. The box stays at the same raised height as the doorway

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub struct Camera {
     /// Horizontal point [x,z] at the image centre, in metres.
     pub target: [f32; 2],
-    /// Height at the image centre in metres, 0..10.
+    /// Height at the image centre in metres, 0..16.
     pub target_y: f32,
     /// Orbit in degrees. At zero, north is up. Positive moves the eye east.
     pub yaw: f32,
@@ -40,8 +40,8 @@ impl Camera {
         if !self.target.iter().all(|v| v.abs() <= 10_000.) || !self.yaw.is_finite() {
             return Err("camera requires a finite yaw and a target within +/-10000 m");
         }
-        if !(0.0..=10.).contains(&self.target_y) {
-            return Err("camera target_y must be 0..10 m");
+        if !(0.0..=16.).contains(&self.target_y) {
+            return Err("camera target_y must be 0..16 m");
         }
         if !(4.0..=512.0).contains(&self.span) {
             return Err("camera span must be 4..512 m");

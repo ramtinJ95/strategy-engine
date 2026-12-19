@@ -201,6 +201,8 @@ fn sidebar(
         MUTED,
         if editor.session.traffic().is_some_and(|t| t.supply.is_some()) {
             "Map edits clear supplies"
+        } else if editor.session.world.relief.is_some() {
+            "96 m terrain · 1 m cells"
         } else if editor.session.world.terrace.is_some() {
             "Drag stairs along the wall"
         } else if editor.session.world.auto_roads {
@@ -210,6 +212,7 @@ fn sidebar(
         },
     );
     village::recipe(ui, editor, playback, nav);
+    village::relief(ui, editor, playback, nav);
     playback.controls(ui, editor, probe);
     ui.add_space(10.);
     ui.separator();
@@ -501,7 +504,7 @@ fn overlay(
                 site.center.as_vec2() + corner * (site.size.as_vec2() * 0.5 + Vec2::splat(0.23));
             project(Vec3::new(
                 v.x,
-                editor.session.world.surface(site.center).0 as f32,
+                editor.session.world.surface(v.as_dvec2()).0 as f32,
                 v.y,
             ))
         };
@@ -564,8 +567,8 @@ impl Viewer {
         Self {
             renderer,
             registry,
+            navigation: Navigation::for_world(&editor.session.world),
             editor,
-            navigation: Navigation::default(),
             probe: Probe::default(),
             playback: Playback::default(),
             profiler: Profiler::default(),

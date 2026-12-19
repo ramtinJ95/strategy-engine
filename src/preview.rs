@@ -22,6 +22,10 @@ impl Snapshot<'_> {
     pub fn svg(&self) -> String {
         let mut min = DVec2::splat(f64::INFINITY);
         let mut max = -min;
+        if self.world.relief.is_some() {
+            max = DVec2::splat(f64::from(crate::terrain::HALF));
+            min = -max;
+        }
         for &p in self
             .roads()
             .flatten()
@@ -52,6 +56,25 @@ impl Snapshot<'_> {
             min.x,
             min.y
         );
+        if let Some(field) = &self.world.relief {
+            // Trace the same facets as the renderer, at two-metre intervals.
+            svg.push_str(r##"<path fill="none" stroke="#766847" stroke-width=".11" d=""##);
+            for [a, b, c] in field.triangles() {
+                let mut y = 2.;
+                while y <= a.y.max(b.y).max(c.y) {
+                    let mut op = 'M';
+                    for (p, q) in [(a, b), (b, c), (c, a)] {
+                        if (p.y < y) != (q.y < y) {
+                            let v = p.lerp(q, (y - p.y) / (q.y - p.y));
+                            write!(svg, "{op}{:.2},{:.2}", v.x, v.z).unwrap();
+                            op = 'L';
+                        }
+                    }
+                    y += 2.;
+                }
+            }
+            svg.push_str(r#""/>"#);
+        }
         if let Some(t) = self.world.terrace {
             stroke(
                 &mut svg,

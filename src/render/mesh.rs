@@ -147,6 +147,11 @@ impl<'a> Mesh<'a> {
         let x = Vec3::X * 30_000.;
         let z = Vec3::Z * 30_000.;
         mesh.quad([-x - z, x - z, x + z, -x + z], GRASS);
+        if let Some(field) = &scene.world.relief {
+            for triangle in field.triangles() {
+                mesh.triangle(triangle, [126, 151, 92, 10]);
+            }
+        }
         if let Some(t) = scene.world.terrace {
             mesh.terrace(t);
         }

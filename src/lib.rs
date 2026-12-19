@@ -19,7 +19,7 @@ pub use render::{Camera, Capture, DrawStats};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
-pub use terrain::Terrace;
+pub use terrain::{Relief, Terrace};
 use traffic::{Flow, Traffic};
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -37,6 +37,10 @@ pub enum Command {
     /// Validate and replace the entire authored layout in one edit.
     Map {
         plan: Plan,
+    },
+    /// Rebake a pair of ridges, keeping authored plots, roads and prop seeds.
+    Relief {
+        plan: Relief,
     },
     /// Slide the terrace flight along its edge to this x coordinate.
     MoveStairs {
@@ -176,6 +180,7 @@ pub enum Part {
     Trunk,
     Foliage,
     Rock,
+    Relief,
     Terrace,
     Stairs,
 }
@@ -259,6 +264,7 @@ impl Site {
 #[serde(deny_unknown_fields)]
 pub struct Plan {
     pub terrace: Option<Terrace>,
+    pub relief: Option<Relief>,
     #[serde(default)]
     pub auto_roads: bool,
     #[serde(default)]
@@ -286,6 +292,8 @@ impl std::ops::Deref for PlacedSite {
 
 #[derive(Clone, Default, Debug, Serialize)]
 pub struct World {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    relief: Option<terrain::Field>,
     #[serde(skip_serializing_if = "Option::is_none")]
     terrace: Option<Terrace>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -478,6 +486,9 @@ impl World {
         if self.terrace.is_some_and(|t| t.conflicts(site)) {
             return Err("site too close to the terrace edge, stairs or landing");
         }
+        if self.relief.as_ref().is_some_and(|f| f.plan.conflicts(site)) {
+            return Err("rigid plots require level ground outside the relief bands");
+        }
         Ok(())
     }
 
@@ -534,6 +545,9 @@ impl Session {
                     next.world.terrace = Some(t);
                 }
                 next.world.auto_roads = plan.auto_roads;
+                if let Some(relief) = plan.relief {
+                    next.world.set_relief(relief)?;
+                }
                 for (id, points) in plan.roads {
                     next.execute(Command::Road {
                         id: id.clone(),
@@ -550,6 +564,7 @@ impl Session {
                 }
                 *world = next.world;
             }
+            Command::Relief { plan } => world.set_relief(plan)?,
             Command::MoveStairs { x } => {
                 let mut next = world.terrace.ok_or("moving stairs requires a terrace")?;
                 next.stair_x = x;
@@ -582,6 +597,13 @@ impl Session {
                 }
                 if world.terrace.is_some_and(|t| t.blocks_road(&points)) {
                     return Err("road would cross the terrace edge or stairs".into());
+                }
+                if world
+                    .relief
+                    .as_ref()
+                    .is_some_and(|f| f.plan.blocks_road(&points))
+                {
+                    return Err("road would enter an ungraded relief band".into());
                 }
                 if world.sites.values().any(|s| s.blocks(&points)) {
                     return Err("road would intersect a site or its setback".into());
