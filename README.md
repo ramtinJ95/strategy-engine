@@ -26,6 +26,11 @@ For a larger landscape, open `--viewer scenes/range.jsonl`. **Frame terrain**
 shows the 384 m square. Press **F4** and zoom in on a distant ridge to
 see how much of the mesh the camera and shadows still need.
 
+To try the same landscape without loading every region, follow the
+[streaming replay](docs/testing.md#stream-a-mountain-pass-and-revisit-a-save).
+It bakes the range to SQLite, removes a tree and checks the change after
+eviction and restart. This runs separately from the desktop viewer.
+
 ## Generate a village
 
 ```sh
@@ -360,7 +365,7 @@ parallel sessions and how new features should be tested.
 | Audio | Kira |
 | Math | glam |
 | World definitions | JSON and Serde |
-| Save games | SQLite |
+| Regional saves | SQLite (door angles and prop overrides) |
 | Animation references | CMU Motion Capture Library |
 | Build and tests | Cargo |
 

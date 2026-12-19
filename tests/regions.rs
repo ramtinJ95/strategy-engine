@@ -1,0 +1,315 @@
+use glam::DVec2;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use strategy_engine::{
+    Command, Landscape, Recipe, Session,
+    regions::{self, Stream},
+};
+
+struct Package(PathBuf);
+
+impl Package {
+    fn new(recipe: Recipe) -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "engine-{}-{}.sqlite",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let count = regions::bake(recipe, &path).unwrap();
+        assert_eq!(count, usize::from(recipe.side / 48).pow(2));
+        Self(path)
+    }
+
+    fn open(&self) -> Stream {
+        Stream::open(&self.0, false).unwrap()
+    }
+}
+
+impl Drop for Package {
+    fn drop(&mut self) {
+        std::fs::remove_file(&self.0).unwrap();
+    }
+}
+
+fn range() -> Recipe {
+    let Command::Generate { recipe } =
+        serde_json::from_str(include_str!("../scenes/range.jsonl")).unwrap()
+    else {
+        unreachable!()
+    };
+    recipe
+}
+
+fn send(stream: &mut Stream, action: Value) -> Value {
+    serde_json::to_value(
+        stream
+            .execute(serde_json::from_value(action).unwrap())
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+fn reject(stream: &mut Stream, action: Value) -> String {
+    stream
+        .execute(serde_json::from_value(action).unwrap())
+        .unwrap_err()
+}
+
+fn focus(stream: &mut Stream, at: [f64; 2]) -> Value {
+    send(stream, json!({"op":"focus","at":at}));
+    send(stream, json!({"op":"settle"}))
+}
+
+#[test]
+fn seams_match_the_source_field_even_from_a_single_pinned_chunk() {
+    let recipe = range();
+    let pkg = Package::new(recipe);
+    let mut source = Session::default();
+    source.execute(Command::Generate { recipe }).unwrap();
+    let height = |p| source.world.surface(p).0;
+    let mut stream = pkg.open();
+    let mut relief = false;
+    for z in -4..4 {
+        for x in -4..4 {
+            let at = [x * 48, z * 48];
+            let away = if x >= 0 { [-180, -180] } else { [180, 180] };
+            let request = send(&mut stream, json!({"op":"focus","at":away,"pins":[at]}));
+            if let Some(first) = request["missing"].as_array().unwrap().first() {
+                assert_eq!(request["pending"], *first);
+            }
+            let state = send(&mut stream, json!({"op":"settle"}));
+            assert!(state["resident"].as_array().unwrap().len() <= 6);
+            assert_eq!(state["gpu_bytes"], 0);
+            for offset in [[0., 0.], [0.25, 0.75], [47.99, 47.25], [23.25, 0.]] {
+                let p = DVec2::from(at.map(f64::from)) + DVec2::from(offset);
+                let sample = send(&mut stream, json!({"op":"surface","at":p}));
+                assert_eq!(sample["owner"], json!([x + 4, z + 4]));
+                let h = sample["elevation"].as_f64().unwrap();
+                relief |= h > 1.;
+                assert!((h - height(p)).abs() < 1e-10);
+                for (i, d) in [DVec2::X, DVec2::Y].into_iter().enumerate() {
+                    let actual = sample["gradient"][i].as_f64().unwrap();
+                    assert!((actual - (height(p + d) - height(p - d)) * 0.5).abs() < 1e-10);
+                }
+            }
+        }
+    }
+    assert!(relief);
+}
+
+#[test]
+fn rapid_refocus_budget_pins_and_hysteresis() {
+    let pkg = Package::new(range());
+    let mut s = pkg.open();
+    assert!(reject(&mut s, json!({"op":"surface","at":[0,0]})).contains("not resident"));
+    send(&mut s, json!({"op":"focus","at":[-170,-170]}));
+    let state = send(
+        &mut s,
+        json!({"op":"focus","at":[48,48],"pins":[[-150,160]]}),
+    );
+    assert_eq!(state["published"], 0);
+    assert_eq!(state["missing"][0], json!([0, 7]));
+    assert!(reject(&mut s, json!({"op":"focus","at":[0,0],"pins":[[300,1]]})).contains("outside"));
+    let first = send(&mut s, json!({"op":"pump"}));
+    assert_eq!(first["published"], 0, "stale load");
+    assert_eq!(first["focus"], json!([48., 48.]));
+    let settled = send(&mut s, json!({"op":"settle"}));
+    assert_eq!(settled["published"], 10);
+    assert_eq!(settled["discarded"], 1);
+    assert_eq!(settled["resident"].as_array().unwrap().len(), 10);
+    send(&mut s, json!({"op":"surface","at":[-150,160]}));
+    focus(&mut s, [47., 48.]);
+    let now = focus(&mut s, [48., 48.]);
+    for x in [47., 48., 47., 48.] {
+        let next = focus(&mut s, [x, 48.]);
+        assert_eq!(next["published"], now["published"]);
+        assert_eq!(next["evicted"], now["evicted"]);
+    }
+    assert!(reject(&mut s, json!({"op":"surface","at":[-150,160]})).contains("not resident"));
+    // A pump may see an empty channel. Even with the producer ahead,
+    // a region is the publication unit and never an unbounded drain.
+    send(&mut s, json!({"op":"focus","at":[-170,-170]}));
+    let mut last = now["published"].as_u64().unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let progress = send(&mut s, json!({"op":"pump"}));
+        let n = progress["published"].as_u64().unwrap();
+        assert!((last..=last + 1).contains(&n));
+        last = n;
+        if progress["ready"] == true {
+            break;
+        }
+        assert!(std::time::Instant::now() < end);
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn save_is_atomic_and_wins_against_loading_eviction_and_reopen() {
+    let recipe = Recipe {
+        homes: 4,
+        ..range()
+    };
+    let pkg = Package::new(recipe);
+    assert!(regions::bake(recipe, &pkg.0).is_err());
+    let mut s = pkg.open();
+    assert!(
+        Stream::open(&pkg.0, false).is_err(),
+        "must not allow concurrent writers"
+    );
+    let inspect = json!({"op":"inspect"});
+    let door = json!({"kind":"door","id":"plot1","angle":0});
+    let remove = json!({"kind":"prop","id":"tree1","removed":true});
+    // A result for the plot is queued before the transaction. Don't let
+    // it resurrect the original door when the controller eventually pumps.
+    send(&mut s, json!({"op":"focus","at":[5,-6]}));
+    let save = send(&mut s, json!({"op":"save","changes":[door,remove]}));
+    assert_eq!(save["revision"], 1);
+    let settled = send(&mut s, json!({"op":"settle"}));
+    assert_eq!(settled["discarded"], 1);
+    assert_eq!(
+        send(&mut s, inspect.clone())["sites"]["plot1"]["door_angle"],
+        0.
+    );
+    let invalid = json!({"op":"save","changes":[{"kind":"door","id":"plot1","angle":45},{"kind":"prop","id":"plot2","removed":true}]});
+    assert!(reject(&mut s, invalid).contains("plot2"));
+    focus(&mut s, [170., 170.]);
+    assert!(
+        send(&mut s, inspect.clone())["sites"]
+            .get("plot1")
+            .is_none()
+    );
+    drop(s);
+    let db = rusqlite::Connection::open(&pkg.0).unwrap();
+    let source: String = db
+        .query_row("SELECT recipe FROM source", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&source).unwrap(),
+        json!(recipe)
+    );
+    let baked = |id| -> Value {
+        let plan: String = db
+            .query_row("SELECT plan FROM sites WHERE id=?", [id], |row| row.get(0))
+            .unwrap();
+        serde_json::from_str(&plan).unwrap()
+    };
+    assert_eq!(baked("plot1")["door_angle"], 90.);
+    let tree = baked("tree1");
+    let at = serde_json::from_value(tree["center"].clone()).unwrap();
+    drop(db);
+    let mut s = pkg.open();
+    let loaded = focus(&mut s, [5., -6.]);
+    assert_eq!(loaded["revision"], 1);
+    assert_eq!(
+        send(&mut s, inspect.clone())["sites"]["plot1"]["door_angle"],
+        0.
+    );
+    focus(&mut s, at);
+    assert!(
+        send(&mut s, inspect.clone())["sites"]
+            .get("tree1")
+            .is_none()
+    );
+    send(
+        &mut s,
+        json!({"op":"save","changes":[{"kind":"prop","id":"tree1","removed":false}]}),
+    );
+    send(&mut s, json!({"op":"settle"}));
+    assert_eq!(send(&mut s, inspect)["sites"]["tree1"], tree);
+}
+
+#[test]
+fn edge_plots_are_not_lost_on_the_smallest_range() {
+    let recipe = Recipe {
+        landscape: Landscape::Highlands,
+        homes: 4,
+        side: 96,
+        ..range()
+    };
+    let pkg = Package::new(recipe);
+    let mut s = pkg.open();
+    let state = focus(&mut s, [48., 48.]);
+    assert_eq!(state["resident"].as_array().unwrap().len(), 4);
+    let sites = send(&mut s, json!({"op":"inspect"}));
+    assert_eq!(sites["sites"].as_object().unwrap().len(), 308);
+}
+
+#[test]
+#[ignore = "real streamed frames compared against the full map; requires a wgpu adapter"]
+fn region_captures_match_whole_map_before_and_after_eviction() {
+    let pkg = Package::new(range());
+    let mut stream = Stream::open(&pkg.0, true).unwrap();
+    let mut all = Session::default();
+    all.execute(Command::Generate { recipe: range() }).unwrap();
+    let mut images = Vec::new();
+    for line in include_str!("traces/regions.jsonl").lines() {
+        let action: regions::Action = serde_json::from_str(line).unwrap();
+        if matches!(action, regions::Action::Save { .. }) {
+            all.execute(Command::Remove {
+                id: "tree140".into(),
+            })
+            .unwrap();
+        }
+        let reply = stream.execute(action).unwrap();
+        match reply {
+            regions::Reply::Regions {
+                resident,
+                gpu_bytes,
+                ..
+            } => {
+                assert!(resident.len() <= 29);
+                assert!(gpu_bytes < 2 * 1024 * 1024);
+            }
+            regions::Reply::Capture(image) => {
+                let strategy_engine::Reply::Capture(full) = all
+                    .execute(Command::Capture {
+                        camera: image.camera,
+                        cutaway: None,
+                    })
+                    .unwrap()
+                else {
+                    unreachable!()
+                };
+                assert!(
+                    image.png_base64 == full.png_base64,
+                    "different pixels at {:?}",
+                    image.camera.target
+                );
+                assert!(image.stats.scene_index_bytes < full.stats.scene_index_bytes / 3);
+                images.push(image.png_base64);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(images.len(), 4);
+    assert!(images[0] != images[1], "missing tree edit");
+    assert!(images[1] == images[3], "tree returned after eviction");
+    drop(stream);
+    let mut reopened = Stream::open(&pkg.0, true).unwrap();
+    focus(&mut reopened, [-8., -1.75]);
+    let regions::Reply::Capture(image) = reopened.execute(regions::Action::Capture {}).unwrap()
+    else {
+        unreachable!()
+    };
+    assert!(images[1] == image.png_base64);
+}
+
+#[test]
+fn missing_region_never_publishes_fake_ground() {
+    let pkg = Package::new(range());
+    let db = rusqlite::Connection::open(&pkg.0).unwrap();
+    db.execute(
+        "UPDATE terrain SET samples=zeroblob(4) WHERE x=0 AND z=0",
+        [],
+    )
+    .unwrap();
+    drop(db);
+    let mut s = pkg.open();
+    send(&mut s, json!({"op":"focus","at":[-170,-170]}));
+    assert!(reject(&mut s, json!({"op":"settle"})).contains("sample count"));
+    assert!(reject(&mut s, json!({"op":"surface","at":[-170,-170]})).contains("not resident"));
+    assert_eq!(focus(&mut s, [0., 0.])["ready"], true);
+}

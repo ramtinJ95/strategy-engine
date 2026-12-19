@@ -56,3 +56,4 @@ jobs:
             jq -e '.backend == "Vulkan" and (.png_base64 | length > 0)'
           cargo test --locked --lib -- --ignored --test-threads=1 render::tests:: vary_one_tree_and_restore
           cargo test --locked --test agents -- --ignored --test-threads=1 captures_show cutaway_keeps capture_follows compact_viewer_frames
+          cargo test --locked --test regions -- --ignored --test-threads=1

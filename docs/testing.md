@@ -282,7 +282,7 @@ centre strip (|x| ≤ half_pass) and ground outside the patch are level.
 Roads and paths avoid both entire side bands, even their flat areas.
 Rigid plots require 2 m extra clearance. An incompatible road, plot or
 existing terrace rejects the edit without changing the map or trial.
-There is no grading or streaming yet.
+There is no grading. The viewer keeps the full terrain in memory.
 
 ### Zoom from a region to a single ridge
 
@@ -301,7 +301,7 @@ cargo test --locked --release --lib benchmark_relief -- --ignored --nocapture
 
 In the [replay](../tests/traces/range.jsonl), framing the range submits
 all 306,055 static triangles. Zooming to a 36 m view submits 5,056 for
-the camera and 25,441 for shadows. The entire mesh stays resident.
+the camera and 22,061 for shadows. The entire mesh stays resident.
 Use [the orbit benchmark](#compare-static-geometry-at-different-zoom-levels)
 to compare actual draw times with and without clipping.
 
@@ -311,6 +311,68 @@ default up to four). The original 96 m field always runs inline.
 tile bounds. It alternates inline and four-worker runs for 50 pairs after
 five warmup pairs, excluding pool creation, scattering and mesh upload.
 The regression test compares every height between both schedules.
+
+### Stream a mountain pass and revisit a save
+
+Can a tree stay gone after we leave its region, evict it and return?
+Bake the [range](../scenes/range.jsonl) **once**. Use a fresh path: baking
+never overwrites a file. A running stream locks the package exclusively;
+give parallel experiments separate copies made while it is closed.
+
+```sh
+cargo build --locked --release
+bin=target/release/strategy-engine
+dir=$(mktemp -d)
+"$bin" --bake-regions scenes/range.jsonl "$dir/map.sqlite"
+"$bin" --regions --render "$dir/map.sqlite" < tests/traces/regions.jsonl |
+  jq -c 'if .result=="regions" then [.revision,.ready,(.resident|length),.evicted,.gpu_bytes] else del(.png_base64,.stats) end'
+# Reopen without a graphics adapter; expect true, then false.
+head -3 tests/traces/regions.jsonl | "$bin" --regions "$dir/map.sqlite" |
+  jq 'select(.sites) | (.revision==1), (.sites|has("tree140"))'
+"$bin" --regions --schema
+```
+
+The [trace](../tests/traces/regions.jsonl) starts with 9 of 64 regions
+and 881,128 bytes of static vertex and index data instead of 6,381,300
+for the whole scene. It removes `tree140`, pins its region while crossing
+a four-way seam, then releases the pin, travels to the far corner and
+returns. Compare captures 1 and 2 for the missing tree and shadow. Frames
+2 and 4 should match exactly. The graphics test also compares all four
+PNGs against full-map renders at the same camera and checks a fresh reopen.
+
+- **Source and bake.** Input is a single Highlands `generate` command
+  (96, 192 or 384 m). Baking builds the full map offline. The SQLite
+  package records the recipe, fixed roads and paths, site plans keyed by
+  ID and 48 m terrain regions with one metre of extra samples on each side.
+  IDs are stable **within this bake**. Do not copy saves between seeds or
+  assume a migration across builds. The source and baked rows stay unchanged.
+- **Working set.** `focus` takes world `at:[x,z]` in metres and replaces
+  the optional `pins` (up to four actor positions). Returned region keys
+  count from zero at the negative corner. Pinned regions take priority,
+  then the centre and its eight neighbours, clipped at the map edge.
+  Keep already loaded regions within a 5×5 square to avoid reloading
+  when moving back and forth. At most 29 regions are resident plus one
+  load in flight. The flat ground and pass network stay resident.
+- **Frame loop.** Call `pump` once per frame. Neither it nor `focus` waits
+  for the worker reading SQLite and building meshes. One pump publishes
+  at most one region, dropping obsolete results. Check `ready`, `missing`,
+  `pending`, `published`, `discarded` and `evicted`. This bounds region
+  count, not upload time. `gpu_bytes` counts resident static geometry,
+  not driver allocations or total memory; it is zero without `--render`.
+  Use blocking `settle` for repeatable tests, not in a frame loop.
+- **Queries.** `inspect` includes only resident sites. `surface` returns
+  elevation and a centred gradient using the extra samples; it rejects
+  absent regions instead of inventing ground. `capture` requires
+  `--render` and a ready window. The lens is fixed at 24 m, roofs on.
+- **Save barrier.** `save` writes one transaction of 1–308 distinct site
+  overrides, even for absent regions: door angle (0–90 degrees) or prop
+  removal/restoration. Any invalid edit rejects the batch. Success advances
+  the revision, evicts affected regions and invalidates older pending work.
+  Pump or settle before capturing again.
+
+This is a separate streaming session, not a save of a running trial.
+Pins are explicit, not driven by live actors. The ordinary viewer, editor,
+simulation and `--drive` still use a fully resident world.
 
 ## Cross a terrace
 
@@ -1244,7 +1306,8 @@ requests and pushes to main. It checks formatting, strict Clippy, both
 feature configurations and selected offscreen tests on Linux. A real
 PNG request must report Vulkan through Mesa's CPU driver (lavapipe).
 The graphics suite compares culled and uncropped draws, incremental and
-fresh uploads, shadows, walker motion, orbit, routing and editor replies.
+fresh uploads, streamed and complete regions, shadows, walker motion,
+orbit, routing and editor replies.
 It doesn't benchmark a hardware GPU or replace the full graphics run.
 
 To reproduce the CI regression tests on a graphics host:
@@ -1253,6 +1316,7 @@ To reproduce the CI regression tests on a graphics host:
 cargo test --locked --lib work_budget -- --nocapture
 cargo test --locked --lib -- --ignored --test-threads=1 render::tests:: vary_one_tree_and_restore
 cargo test --locked --test agents -- --ignored --test-threads=1 captures_show cutaway_keeps capture_follows compact_viewer_frames
+cargo test --locked --test regions -- --ignored --test-threads=1
 ```
 
 The debug tests count work on fixed scenes rather than timing shared CI
