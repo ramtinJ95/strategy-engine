@@ -1,0 +1,8 @@
+{"op":"click","label":"Frame sites"}
+{"op":"advance","frames":90}
+{"op":"capture"}
+{"op":"drag","from":[671,120],"to":[671,120]}
+{"op":"click","label":"Vary asset"}
+{"op":"capture"}
+{"op":"click","label":"Reset layout"}
+{"op":"capture"}
