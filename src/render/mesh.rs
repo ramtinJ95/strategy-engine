@@ -1,9 +1,9 @@
-//! Small procedural models for inspecting actual footprints and entrances.
-mod house;
+//! Tessellate shared site assemblies and the ground for drawing and picking.
 
 use super::Camera;
 use crate::{
-    Part, Site, Snapshot, World,
+    Part, Snapshot, World,
+    geometry::{Model, Paint, Shape, ground},
     routes::{PATH_RADIUS, ROAD_RADIUS},
 };
 use bytemuck::{Pod, Zeroable};
@@ -17,19 +17,9 @@ pub(super) struct Vertex {
     paint: [u8; 4],
 }
 
-// sRGB pigments; fourth byte selects the surface pattern in settlement.wgsl.
-type Paint = [u8; 4];
 const GRASS: Paint = [126, 151, 92, 1];
 const ROAD: Paint = [186, 139, 88, 2];
 const PATH: Paint = [225, 185, 124, 2];
-const ROOFS: [Paint; 3] = [[138, 82, 56, 3], [77, 99, 125, 3], [173, 73, 42, 3]];
-const STONE: Paint = [154, 147, 132, 4];
-const TIMBER: Paint = [91, 56, 42, 0];
-const LIME: Paint = [238, 210, 164, 0];
-
-fn ground(p: DVec2, elevation: f32) -> Vec3 {
-    Vec3::new(p.x as f32, elevation, p.y as f32)
-}
 
 pub(super) struct Section<'a> {
     pub id: &'a str,
@@ -58,28 +48,28 @@ impl<'a> Mesh<'a> {
             mesh.ribbon(path, PATH_RADIUS as f32, 0.012, PATH);
         }
         for (id, site) in &scene.world.sites {
-            mesh.site(id, site);
+            mesh.site(id, &site.model);
         }
         mesh
     }
 
-    fn section(&mut self, id: &'a str, part: Part, emit: impl FnOnce(&mut Self)) {
-        let start = self.vertices.len();
-        emit(self);
-        self.sections.push(Section {
-            id,
-            part,
-            range: start..self.vertices.len(),
-        });
-    }
-
-    fn site(&mut self, id: &'a str, site: &Site) {
-        if let Some((door, _)) = site.entrance() {
-            // Inserting another site must not recolour existing roofs.
-            let variant = id.bytes().map(usize::from).sum::<usize>() % ROOFS.len();
-            self.house(id, site, ground(door, 0.), ROOFS[variant]);
-        } else {
-            self.section(id, Part::Basin, |m| m.basin(site));
+    fn site(&mut self, id: &'a str, model: &Model) {
+        for section in &model.sections {
+            let start = self.vertices.len();
+            for &(shape, paint) in &model.pieces[section.range.clone()] {
+                match shape {
+                    Shape::Triangle(points) => self.triangle(points, paint),
+                    Shape::Block {
+                        center,
+                        axes: [x, y, z],
+                    } => self.oriented_block(center, x, y, z, paint),
+                }
+            }
+            self.sections.push(Section {
+                id,
+                part: section.part,
+                range: start..self.vertices.len(),
+            });
         }
     }
 
@@ -100,7 +90,7 @@ impl<'a> Mesh<'a> {
         for (id, site) in &world.sites {
             mesh.vertices.clear();
             mesh.sections.clear();
-            mesh.site(id, site);
+            mesh.site(id, &site.model);
             for section in &mesh.sections {
                 if section.part == Part::Roof && Some(section.id) == cutaway {
                     continue;
@@ -146,14 +136,6 @@ impl<'a> Mesh<'a> {
         self.triangle([a, c, d], paint);
     }
 
-    fn block(&mut self, center: Vec3, size: Vec3, paint: Paint) {
-        let d = size * 0.5;
-        let x = Vec3::X * d.x;
-        let y = Vec3::Y * d.y;
-        let z = Vec3::Z * d.z;
-        self.oriented_block(center, x, y, z, paint);
-    }
-
     fn oriented_block(&mut self, center: Vec3, x: Vec3, y: Vec3, z: Vec3, paint: Paint) {
         for (u, v, axis) in [(x, y, z), (z, y, x), (x, z, y)] {
             for origin in [center + axis, center - axis] {
@@ -188,31 +170,5 @@ impl<'a> Mesh<'a> {
                 self.triangle([c, ring(i), ring(i + 1)], paint);
             }
         }
-    }
-
-    fn basin(&mut self, site: &Site) {
-        let c = ground(site.center, 0.);
-        let w = site.size.x as f32;
-        let d = site.size.y as f32;
-        self.block(c + Vec3::Y * 0.35, Vec3::new(w, 0.7, d), STONE);
-        self.block(
-            c + Vec3::Y * 0.71,
-            Vec3::new(w - 0.36, 0.04, d - 0.36),
-            [65, 157, 167, 6],
-        );
-        for sign in [-1., 1.] {
-            self.block(
-                c + Vec3::Y * 0.76 + Vec3::X * sign * (w - 0.18) * 0.5,
-                Vec3::new(0.18, 0.12, d),
-                STONE,
-            );
-            self.block(
-                c + Vec3::Y * 0.76 + Vec3::Z * sign * (d - 0.18) * 0.5,
-                Vec3::new(w - 0.36, 0.12, 0.18),
-                STONE,
-            );
-        }
-        self.block(c + Vec3::Y, Vec3::new(0.48, 1., 0.48), STONE);
-        self.block(c + Vec3::Y * 1.5, Vec3::new(0.82, 0.18, 0.82), STONE);
     }
 }

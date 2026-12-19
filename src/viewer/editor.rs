@@ -56,6 +56,9 @@ impl Editor {
                 cmd,
                 Command::Inspect {}
                     | Command::Preview {}
+                    | Command::Sweep { .. }
+                    | Command::Shelter { .. }
+                    | Command::Doorway { .. }
                     | Command::Pick { .. }
                     | Command::Capture { .. }
             ) {

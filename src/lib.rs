@@ -1,15 +1,17 @@
 //! The same command surface is available in-process and over JSON Lines.
+mod geometry;
 mod preview;
 mod render;
 mod routes;
 #[cfg(feature = "viewer")]
 pub mod viewer;
 
+pub use geometry::{Doorway, Hit};
 use glam::DVec2;
 pub use render::{Camera, Capture};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -37,6 +39,24 @@ pub enum Command {
     Inspect {},
     /// Return a top-down SVG of the same geometry used by inspect.
     Preview {},
+    /// Sweep an axis-aligned box between two centre positions [x,y,z] in metres.
+    Sweep {
+        from: [f64; 3],
+        to: [f64; 3],
+        size: [f64; 3],
+    },
+    /// Check cover at [x,y,z]. Drift is horizontal [x,z] travel per metre of fall.
+    Shelter {
+        at: [f64; 3],
+        #[serde(default)]
+        drift: [f64; 2],
+    },
+    /// Test a straight entry and cover just inside a building. Dimensions in metres.
+    Doorway {
+        id: String,
+        width: f64,
+        height: f64,
+    },
     /// Render this layout to an offscreen 3D PNG. The camera applies to this request only.
     Capture {
         #[serde(default)]
@@ -125,12 +145,30 @@ pub struct Plan {
     pub sites: BTreeMap<String, Site>,
 }
 
+/// Publish validated plan and derived geometry together. Only the plan is
+/// exported. Cloned editor states share the immutable geometry until an edit.
+#[derive(Clone, Debug, Serialize)]
+#[serde(transparent)]
+struct PlacedSite {
+    plan: Site,
+    #[serde(skip)]
+    model: Arc<geometry::Model>,
+}
+
+impl std::ops::Deref for PlacedSite {
+    type Target = Site;
+
+    fn deref(&self) -> &Site {
+        &self.plan
+    }
+}
+
 #[derive(Clone, Default, Debug, Serialize)]
 pub struct World {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     auto_roads: bool,
     roads: BTreeMap<String, Vec<DVec2>>,
-    sites: BTreeMap<String, Site>,
+    sites: BTreeMap<String, PlacedSite>,
 }
 
 /// One isolated command stream. Layout queries never require an adapter.
@@ -163,6 +201,13 @@ pub enum Reply<'a> {
     Preview {
         svg: String,
     },
+    Sweep {
+        hit: Option<Hit>,
+    },
+    Shelter {
+        cover: Option<Hit>,
+    },
+    Doorway(Box<Doorway>),
     Capture(Capture),
     Pick {
         site: Option<String>,
@@ -289,7 +334,8 @@ impl Session {
                 if world.roads.values().any(|road| site.blocks(road)) {
                     return Err("site would overlap a road or its setback".into());
                 }
-                world.sites.insert(id, site);
+                let model = Arc::new(geometry::Model::build(&id, &site));
+                world.sites.insert(id, PlacedSite { plan: site, model });
             }
             Command::Remove { id } => {
                 if world.sites.remove(&id).is_none() && world.roads.remove(&id).is_none() {
@@ -302,6 +348,19 @@ impl Session {
                 return Ok(Reply::Preview {
                     svg: world.snapshot().svg(),
                 });
+            }
+            Command::Sweep { from, to, size } => {
+                return Ok(Reply::Sweep {
+                    hit: world.sweep(from, to, size)?,
+                });
+            }
+            Command::Shelter { at, drift } => {
+                return Ok(Reply::Shelter {
+                    cover: world.shelter(at, drift)?,
+                });
+            }
+            Command::Doorway { id, width, height } => {
+                return Ok(Reply::Doorway(Box::new(world.doorway(&id, width, height)?)));
             }
             Command::Pick {
                 camera,

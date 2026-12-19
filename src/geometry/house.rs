@@ -1,7 +1,7 @@
-//! A single construction pass emits the surfaces for both views and picking.
-use super::{LIME, Mesh, Paint, Part, STONE, Site, TIMBER, Vec3, ground};
+//! Emit the same parts for drawing, picking, collision and rain cover.
+use super::{LIME, Model, Paint, Part, STONE, Site, TIMBER, Vec3, ground};
 
-const FLOOR: f32 = 0.18;
+pub(super) const FLOOR: f32 = 0.18;
 const THICKNESS: f32 = 0.16;
 const HEAD: f32 = 2.24;
 const OAK: Paint = [169, 99, 51, 5];
@@ -19,8 +19,8 @@ fn bays(length: f32) -> u32 {
     ((length / 2.).round() as u32).clamp(1, 11) | 1
 }
 
-impl<'a> Mesh<'a> {
-    pub(super) fn house(&mut self, id: &'a str, site: &Site, door: Vec3, tile: Paint) {
+impl Model {
+    pub(super) fn house(&mut self, site: &Site, door: Vec3, tile: Paint) {
         let c = ground(site.center, 0.);
         let w = site.size.x as f32;
         let d = site.size.y as f32;
@@ -29,11 +29,11 @@ impl<'a> Mesh<'a> {
         let (width, depth) = if front.x == 0. { (w, d) } else { (d, w) };
         let opening = (width / bays(width) as f32).min(1.6) * 0.68;
         let hearth = (w.min(d) >= 3.).then(|| c - front * (depth * 0.5 - 0.55));
-        self.section(id, Part::Floor, |m| {
+        self.section(Part::Floor, |m| {
             m.block(c + UP * 0.07, Vec3::new(w + 0.09, 0.14, d + 0.09), STONE);
             m.block(c + UP * 0.16, Vec3::new(w, 0.04, d), [187, 131, 79, 7]);
         });
-        self.section(id, Part::Wall, |m| {
+        self.section(Part::Wall, |m| {
             for n in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
                 let (length, across) = if n.x == 0. { (w, d) } else { (d, w) };
                 let face = c + n * (across * 0.5);
@@ -47,12 +47,12 @@ impl<'a> Mesh<'a> {
                 m.facade(face, n, length, wall, center);
             }
         });
-        self.section(id, Part::Door, |m| {
+        self.section(Part::Door, |m| {
             m.leaf(door, front, opening, site.door_angle.unwrap_or(0.));
         });
 
         if let Some(back) = hearth {
-            self.section(id, Part::Interior, |m| {
+            self.section(Part::Interior, |m| {
                 m.hearth(back, front, wall);
                 if w.min(d) >= 4.5 {
                     m.table(c + UP * FLOOR, front);
@@ -60,7 +60,7 @@ impl<'a> Mesh<'a> {
             });
         }
         // Gables and the upper chimney belong to the roof, not the room.
-        self.section(id, Part::Roof, |m| {
+        self.section(Part::Roof, |m| {
             let eaves = c + UP * wall;
             let rise = site.rise();
             m.roof(eaves, w, d, rise, tile);

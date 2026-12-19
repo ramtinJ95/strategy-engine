@@ -25,7 +25,10 @@ underscores or hyphens. Edits replace an object of the same kind and ID in full.
 | `inspect` | Return sites, authored roads, generated roads (if any) and paths by site ID. A door with no path has a null entry. |
 | `preview` | Return an SVG of the same layout. Grey doors opt out; red doors want a route but have none. |
 | `capture` | Render one orthographic 3D view and return a PNG in the reply. |
-| `pick` | Return the nearest site at a camera pixel and the ground point under that ray. |
+| `pick` | Return the nearest visible site and part at a camera pixel and the ground point under that ray. |
+| `sweep` | Move a test box along a straight segment and return the first contact. |
+| `shelter` | Trace upstream from a point to the nearest surface blocking rain. |
+| `doorway` | Check straight entry and two rain directions at a building's entrance. |
 
 Centers and road points are limited to ±10,000 m, site dimensions to 1–10,000 m.
 Sites reserve 0.75 m on each side for 1 m wide footpaths. Roads cannot cross
@@ -154,11 +157,59 @@ Roads and paths are not selectable. To replay a move, send the same `site`
 ID with a new centre and all the other original site fields. A clockwise quarter
 turn swaps the dimensions and advances the door north → east → south → west.
 
+## Test passage and rain cover
+
+The renderer, picker and physical queries share one assembly per placed
+site. A valid replacement builds a new assembly. Only the plan is exported.
+The checks are read-only and need no GPU. Camera cutaways never affect them.
+
+```sh
+{
+  for angle in 0 70 90; do
+    jq -c --argjson angle "$angle" '.sites.hall.door_angle = $angle | {op:"map",plan:.}' scenes/workshop.json
+    echo '{"op":"doorway","id":"hall","width":0.6,"height":1.8}'
+  done
+} | target/debug/strategy-engine |
+  jq -c 'select(.result == "doorway") | [.hit.part, .vertical.part, .driven.part]'
+```
+
+Expect `["door","roof","door"]`, `["door","roof",null]`, then
+`[null,"roof",null]`. A null hit means clear passage; null cover means
+exposure. A contact reports the site, part, distance travelled in metres
+and position (box centre or rain interception point).
+
+`doorway` sweeps a square footprint straight from 1.5 m outside to 0.5 m
+inside, with its bottom 4 cm above the 18 cm floor. Width is 0.1–2 m and
+height is 0.5–3 m. The two rain checks start at the inside endpoint, 0.55 m
+above ground, for vertical rain and rain falling inward at 45°. This tests
+one approach, not whether a different path exists. The reply includes
+`from`, `to`, `size` and `sample` for repeating the individual checks.
+
+For arbitrary locations use **[x,y,z]** in metres, Y up, coordinates within
+±20,000 m. For example, with the west-facing workshop door open:
+
+```jsonl
+{"op":"sweep","from":[-5,1.12,0],"to":[-3,1.12,0],"size":[0.6,1.8,0.6]}
+{"op":"shelter","at":[-3,0.55,0]}
+{"op":"shelter","at":[-3,0.55,0],"drift":[1,0]}
+```
+
+- `sweep` tests an axis-aligned box between two centre positions. Each
+  full dimension is 0.01–100 m. Initial overlap and touching count. The
+  complete segment is tested, not a series of discrete samples.
+- `shelter` takes optional horizontal `drift` [x,z] in metres per metre
+  of **fall** (each component −10 to 10). Positive X means rain moves east.
+  The engine traces the reverse direction to find the nearest cover.
+- Both test all generated site parts, including trim, furniture and basins.
+  Roads, footpaths and the ground plane are not obstacles. There is no
+  material permeability, step solver or deflection model. The current
+  implementation scans scene parts and is intended for small layouts.
+
 ## Replay a layout in the viewer
 
 With the default build and a desktop display, replay a command file to
 inspect the resulting scene. This applies edits in order, ignoring observation
-commands (`inspect`, `preview`, `capture`, `pick`). A parse error or rejected
+commands (`inspect`, `preview`, `capture`, `pick`, `sweep`, `shelter`, `doorway`). A parse error or rejected
 edit stops loading with the failing line number. Use the original JSONL
 driver, not this importer, to test errors and inspect intermediate replies.
 
@@ -187,6 +238,10 @@ the original record. The viewer never writes back to the input file.
 - Map tests sweep the fountain across the generated road, sample clearance,
   reconnect an opted-out building, check facing doors in narrow lanes and
   reject invalid replacements without mutating pinned roads or the previous plan.
+- Physical tests cover all four hinge orientations, initial overlap and
+  long sweeps, a falling box against a sloping roof and 635 cover samples
+  across both roof pitches. The viewer checks probe refresh after edits,
+  resizing, cutaways and reset.
 - Viewer tests feed pointer and keyboard events to egui at simulated 2× scale.
   They cover rotation, preview, rejection, cancellation and navigation.
   Camera tests compare damping at 30, 60 and 120 Hz. Check motion comfort,
