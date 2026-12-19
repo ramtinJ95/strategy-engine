@@ -171,6 +171,36 @@ fn wasd_orbit_and_pinch_change_view_not_layout() {
 }
 
 #[test]
+fn lifting_a_roof_is_not_a_layout_edit_or_a_geometry_upload() {
+    let mut editor = Editor::map(include_str!("../../scenes/workshop.json")).unwrap();
+    let mut input = Input::default();
+    let before = serde_json::to_value(editor.session.world.snapshot()).unwrap();
+    editor.dirty = false;
+    input.send(&mut editor, key(Key::L));
+    assert_eq!(editor.cutaway.as_deref(), Some("hall"));
+    input.send(&mut editor, key(Key::L)); // key repeat
+    assert_eq!(editor.cutaway.as_deref(), Some("hall"));
+    assert!(!editor.dirty);
+    assert_eq!(
+        serde_json::to_value(editor.session.world.snapshot()).unwrap(),
+        before
+    );
+    input.nav.frame_room([0., 0.], 9.);
+    input.send(&mut editor, Event::PointerMoved(input.pos(0., 0.)));
+    assert_eq!(input.nav.camera().tilt, Some(74.));
+    input.send(&mut editor, key(Key::Home));
+    assert!(input.nav.camera().tilt.unwrap() < 74.);
+    editor.rotate();
+    assert_eq!(editor.selection().unwrap().1.door_angle, Some(90.));
+    editor.reset();
+    assert!(editor.cutaway.is_none());
+    assert_eq!(
+        serde_json::to_value(editor.session.world.snapshot()).unwrap(),
+        before
+    );
+}
+
+#[test]
 fn inspector_edits_match_replay_and_survive_rotation_and_export() {
     let source = include_str!("../../scenes/courtyard.json");
     let mut editor = Editor::map(source).unwrap();

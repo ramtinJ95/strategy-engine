@@ -22,6 +22,7 @@ impl Navigation {
     }
 
     pub fn home(&mut self) {
+        self.current.tilt = None;
         self.goal = Camera {
             size: self.current.size,
             ..Camera::default()
@@ -38,6 +39,15 @@ impl Navigation {
     pub fn focus(&mut self, target: [f32; 2]) {
         self.goal.target = target;
         self.zoom_anchor = None;
+    }
+
+    pub fn frame_room(&mut self, target: [f32; 2], diagonal: f32) {
+        self.focus(target);
+        self.current.tilt = Some(74.);
+        self.goal.tilt = self.current.tilt;
+        let [w, h] = self.current.size;
+        // A 6 m wall projects up to 1.66 m above its footprint at this tilt.
+        self.goal.span = ((diagonal + 3.75) * (w as f32 / h as f32).max(1.)).clamp(4., 512.);
     }
 
     fn pan(&mut self, delta: Vec2) {

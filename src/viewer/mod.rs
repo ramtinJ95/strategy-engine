@@ -90,7 +90,7 @@ struct Viewer {
     navigation: Navigation,
     geometry: Option<Geometry>,
     surface: Option<(Target, egui::TextureId)>,
-    rendered: Option<Camera>,
+    rendered: Option<(Camera, Option<String>)>,
     screenshot: Option<mpsc::Sender<Result<Arc<egui::ColorImage>, String>>>,
 }
 
@@ -140,6 +140,20 @@ fn dimensions(ui: &mut Ui, site: &mut crate::Site) -> bool {
             .changed()
         {
             site.roof_rise = Some(rise);
+            changed = true;
+        }
+        let mut angle = site.door_angle.unwrap_or(0.);
+        if ui
+            .add(
+                egui::Slider::new(&mut angle, 0.0..=90.0)
+                    .clamping(egui::SliderClamping::Edits)
+                    .step_by(1.)
+                    .suffix("°")
+                    .text("Hinge"),
+            )
+            .changed()
+        {
+            site.door_angle = Some(angle);
             changed = true;
         }
         changed |= ui
@@ -211,6 +225,7 @@ fn sidebar(ui: &mut Ui, editor: &mut Editor, nav: &mut Navigation) {
                 }
             });
         let can_rotate = site.door.is_some() || site.size.x != site.size.y;
+        let room = site.door.map(|_| site.size.length() as f32);
         let target = site.center.as_vec2().to_array();
         let mut candidate = site.clone();
         if ui
@@ -233,13 +248,46 @@ fn sidebar(ui: &mut Ui, editor: &mut Editor, nav: &mut Navigation) {
                 editor.rotate();
             }
         });
+        if let Some(diagonal) = room {
+            ui.horizontal(|ui| {
+                let lifted = editor.cutaway == editor.selected;
+                if ui
+                    .button(if lifted {
+                        "Lower roof   L"
+                    } else {
+                        "Lift roof   L"
+                    })
+                    .clicked()
+                {
+                    editor.toggle_roof();
+                }
+                if ui.button("Frame room").clicked() {
+                    nav.frame_room(target, diagonal);
+                }
+            });
+        }
     } else {
         ui.colored_label(MUTED, "Select a site to inspect it.");
+    }
+    if editor.cutaway != editor.selected
+        && let Some(id) = &editor.cutaway
+        && ui.button(format!("Lower roof: {id}")).clicked()
+    {
+        editor.cutaway = None;
     }
     if ui.button("Copy map JSON").clicked() {
         let plan = serde_json::to_string_pretty(&editor.session.world).expect("serializable world");
         ui.ctx().copy_text(plan);
     }
+    ui.horizontal(|ui| {
+        if ui.button("Home view").clicked() {
+            nav.home();
+        }
+        if ui.button("Reset layout").clicked() {
+            editor.reset();
+            nav.home();
+        }
+    });
     ui.add_space(8.);
     ui.separator();
     ui.add_space(6.);
@@ -259,16 +307,6 @@ fn sidebar(ui: &mut Ui, editor: &mut Editor, nav: &mut Navigation) {
                 ui.end_row();
             }
         });
-    ui.add_space(12.);
-    ui.horizontal(|ui| {
-        if ui.button("Home view").clicked() {
-            nav.home();
-        }
-        if ui.button("Reset layout").clicked() {
-            editor.reset();
-            nav.home();
-        }
-    });
 }
 
 /// Map the logical egui viewport to the physical texture, including high DPI
@@ -285,25 +323,19 @@ fn interact(response: &egui::Response, editor: &mut Editor, nav: &mut Navigation
         camera.size[0] as f32 / rect.width(),
         camera.size[1] as f32 / rect.height(),
     );
-    let (pos, press, down, released, cancel, rotate, home) = response.ctx.input(|input| {
+    let (pos, press, down, released, cancel, rotate, lift, home) = response.ctx.input(|input| {
         let p = &input.pointer;
+        let pressed_once = |wanted| input.events.iter().any(|e| {
+            matches!(e, egui::Event::Key { key, pressed: true, repeat: false, .. } if *key == wanted)
+        });
         (
             p.interact_pos(),
             p.button_pressed(PointerButton::Primary),
             p.primary_down(),
             p.primary_released(),
             !input.focused || input.key_pressed(Key::Escape),
-            input.events.iter().any(|e| {
-                matches!(
-                    e,
-                    egui::Event::Key {
-                        key: Key::R,
-                        pressed: true,
-                        repeat: false,
-                        ..
-                    }
-                )
-            }),
+            pressed_once(Key::R),
+            pressed_once(Key::L),
             input.key_pressed(Key::Home),
         )
     });
@@ -338,6 +370,10 @@ fn interact(response: &egui::Response, editor: &mut Editor, nav: &mut Navigation
     } else {
         if rotate {
             editor.rotate();
+            response.ctx.request_repaint();
+        }
+        if lift {
+            editor.toggle_roof();
             response.ctx.request_repaint();
         }
         if home {
@@ -429,10 +465,15 @@ impl Viewer {
             self.surface = Some((target, id));
         }
         let (target, id) = self.surface.as_ref().unwrap();
-        if self.rendered != Some(camera) {
+        let cutaway = self.editor.cutaway.as_deref();
+        if self
+            .rendered
+            .as_ref()
+            .is_none_or(|(last, roof)| *last != camera || roof.as_deref() != cutaway)
+        {
             self.renderer
-                .draw(self.geometry.as_ref().unwrap(), camera, target);
-            self.rendered = Some(camera);
+                .draw(self.geometry.as_ref().unwrap(), camera, target, cutaway);
+            self.rendered = Some((camera, self.editor.cutaway.clone()));
         }
         Ok(*id)
     }
