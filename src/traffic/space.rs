@@ -190,6 +190,9 @@ impl District {
 
 const EMPTY: usize = usize::MAX;
 
+#[cfg(all(test, debug_assertions))]
+thread_local! { pub(super) static CANDIDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 #[derive(Clone, Debug)]
 struct Entry {
     body: Option<(DVec3, f64)>,
@@ -259,6 +262,8 @@ impl Grid {
             for dz in 0..=1 {
                 let mut j = self.heads[self.bucket(x + dx, z + dz)];
                 while j != EMPTY {
+                    #[cfg(all(test, debug_assertions))]
+                    CANDIDATES.set(CANDIDATES.get() + 1);
                     let entry = &self.entries[j];
                     if j != i
                         && let Some((other, w)) = entry.body

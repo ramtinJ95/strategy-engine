@@ -465,14 +465,14 @@ fn vary_one_tree_and_restore_without_rebuilding_the_range() {
         if i == 0 {
             assert_eq!(frame.view.selected, Some("tree140"));
             assert!(upload.terrain_bytes > 5_000_000 && upload.site_pages > 1 && upload.rerouted);
+            assert!(
+                upload.terrain_bytes + upload.ribbon_bytes + upload.site_bytes < 7 * 1024 * 1024
+            );
             original = Some(seed);
         } else {
             assert_eq!(seed == original.unwrap(), i >= 3);
             assert_eq!(upload.site_pages, 1);
-            assert!(
-                upload.site_bytes > 0
-                    && upload.site_bytes < frame.view.stats.scene_vertex_bytes / 10
-            );
+            assert!((1..=64 * 1024).contains(&upload.site_bytes));
             assert!(!upload.rerouted);
             assert_eq!((upload.terrain_bytes, upload.ribbon_bytes), (0, 0));
         }
