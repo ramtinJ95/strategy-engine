@@ -58,7 +58,8 @@ and [112-building town](testing.md#compare-local-and-shared-mills) use
 seeded houses, landmark roof details, trees and rocks. The same building
 parts already support picking, collision, shadows and shelter. Buildings,
 props and trees share [generated finishes at 16 pixels per metre](testing.md#inspect-painted-surfaces).
-These stand in for hand-painted art.
+These stand in for hand-painted art. Built-in parts still select finishes
+by code; the kit can now look them up by name.
 
 At the [forest edge](testing.md#walk-under-a-roadside-tree), crowns overlap
 one another and hang over paths. Trunks leave the routes clear. The region
@@ -117,10 +118,11 @@ new river or overwrite a pinned road.
 
 ## 4. Rendering and environment
 
-**Today:** the angled 3D camera, direct shadows,
-[surface relief and filtered detail](testing.md#inspect-painted-surfaces), cutaways and
-[rain-cover probes](testing.md#test-passage-and-rain-cover) work. A cover
-query does not simulate weather.
+**Today:** the angled 3D camera shows direct shadows and
+[painted surfaces](testing.md#inspect-painted-surfaces) with relief.
+Fine strokes blend into coarser detail as the camera pulls back.
+Cutaways and [rain-cover probes](testing.md#test-passage-and-rain-cover)
+work. A cover query does not simulate weather.
 
 **Build:** light the painted Phase 2 assets in the Phase 3 landscape.
 Add day and night lighting, wind, rain, water motion and environmental

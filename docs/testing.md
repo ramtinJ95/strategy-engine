@@ -684,29 +684,51 @@ crawling mortar, flickering leaves and changes of scale across roof seams:
     done
   done
 cargo test --locked --lib render::atlas::
-cargo test --locked --lib painted_metres -- --ignored
+cargo test --locked --lib -- --ignored --test-threads=1 painted_metres brush_crosses door_quads
 ```
+
+For the [forest](../scenes/forest.jsonl), look between the trunks at
+`[0,-73]` (24 m span, tilt 40°, yaw 0°). Compare the crowns with the
+[roadside view](#walk-under-a-roadside-tree). Check for stripes on steep
+facets. To look for doubled edges on individual brush marks, repeat the
+[workshop cutaway](#compare-a-cutaway-with-a-physical-edit) at spans 4,
+6 and 12 with a 1,440 × 900 camera.
 
 The [finish definitions](../assets/finishes.json) are compiled into the
 binary. Rebuild after edits. `finish_code("tile")` resolves a name to the
-fourth paint byte. The other three bytes tint the generated strokes, which
-stand in for hand-painted art. At load time each finish gets a 4 m square:
-64 texels across gives room for several courses without a texture per
-building. Grass and scree keep their broad washes and slope response
-rather than repeating a 4 m stamp across the landscape.
+fourth paint byte. Built-in geometry still uses [constants](../src/geometry/finish.rs).
+`finish_codes_are_stable_and_invalid_definitions_fail` checks them and the
+shader's special cases against the file. The other three bytes tint the
+finish. Plain (0) stays flat. Grass (1) and scree (10) keep their broad
+procedural washes and slope response rather than repeating a small stamp.
 
-Vertical walls use level courses. Slopes unfold at surface scale, not
-ground scale. Coplanar parts share coordinates; a door uses its own corner
-so the boards turn with the leaf. Thin trim takes a strip at the same
-scale. Leaf clusters map per facet, not continuously around the crown.
-The graphics probe reads integer texel addresses on a wall and pitched
-roof at four yaws. It requires exactly 16 steps per metre along each
-axis and no change of address as the camera turns.
+Each painted finish combines a palette with a list of names drawn from
+eleven fixed pattern functions. There are no per-layer parameters. These
+generated strokes stand in for hand-painted art. At load time each finish
+gets a 4 m square: 64 texels across gives room for several courses without
+a texture per building. The baker averages base tones within that square,
+rounds to one of 65 swatches and derives roughness and normals at each
+scale. Cavity is averaged from the base map so it doesn't disappear with
+distance. CPU tests check palette membership, footprint averages and
+isolation of each pair of slices.
 
-The CPU test checks each mip against its own base texels. Average the
-tone indices and round to the nearest of 65 swatches, then derive normals,
-cavity and roughness at that scale. Separate array layers prevent bleeding;
-the sampler can blend between swatches and levels as the view widens.
+Both passes subtract a common origin snapped to whole 4 m repeats.
+Axis-aligned walls keep level courses. Slopes unfold at surface scale,
+not ground scale. Thin trim takes a strip at the same scale. Leaf clusters
+unfold per facet, even on vertical faces. Door quads sit at the end of
+each page's vertex buffer. The draw's first instance marks that boundary.
+From the four corner indices the shader interpolates a unit square and
+recovers its dimensions in metres from screen derivatives. Boards,
+braces and fittings turn together, regardless of finish.
+
+The shader holds the centre of a magnified texel and blends continuously
+at its edges. From one texel per pixel it uses trilinear filtering with
+the longer screen derivative as the footprint. The graphics tests change
+the atlas bytes, not the shader. They read back lit ramps on a wall and
+pitched roof at four yaws (exactly 16 steps per metre on each axis),
+check both triangles of moving door faces out to the 10 km boundary,
+and pan over the tile repeat at several scales. Changing neighbouring
+slices must not change the edge pixels. Changing cavity must change them.
 
 ## Read frame and renderer counters
 
@@ -746,10 +768,10 @@ To compare the same settlement counters without a desktop:
   size shown in F4. Session captures build a fresh mesh. The viewer
   replaces only changed buffers. A cached image has zero draws and
   dynamic uploads. `last_upload` persists until the next static update.
-- `atlas.estimated_resident_bytes` counts 524,256 bytes of texture data,
-  uploaded once per renderer. The 64 × 64 Rgba8Unorm array has 24 layers
-  (tint/roughness and normal/cavity for each code, including two reserved
-  terrain pairs), each with seven levels down to 1 × 1. F4 shows the
+- `atlas.estimated_resident_bytes` counts 567,944 bytes of texture data,
+  uploaded once per renderer. The 64 × 64 Rgba8Unorm array has 26 layers
+  (tint/roughness and normal/cavity for each code, including the unused
+  plain, grass and scree pairs), each with seven levels down to 1 × 1. F4 shows the
   estimate in MiB, not measured VRAM.
 - `estimated_renderer_bytes` counts the atlas, those buffers (walker capacity
   even when unused), a 2,048² depth map, 4× colour and depth and resolved colour
@@ -794,9 +816,10 @@ triangle counts: at wide zoom the extra checks may save little or nothing.
 
 A scene triangle references three 32-bit indices. Each index points to a
 16-byte vertex (position plus paint). A ridge sample has one vertex even
-at a tile seam. Axis-aligned blocks share eight corners, while rotated
-faces preserve their own corner calculations. Neighbouring foliage and
-rock triangles can share exact matches, never just nearby positions.
+at a tile seam. Static axis-aligned blocks share eight corners, while
+rotated faces preserve their own corner calculations. Door blocks use
+four ordered corners per face even when closed. Neighbouring foliage
+and rock triangles can share exact matches, never just nearby positions.
 
 ```sh
 {
