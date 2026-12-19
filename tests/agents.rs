@@ -426,6 +426,30 @@ mod drive {
 
     #[test]
     #[ignore = "requires a wgpu adapter; no window or desktop input"]
+    fn refill_the_mill_and_finish_the_missing_delivery() {
+        let frames = run(
+            drive("scenes/supply.jsonl"),
+            include_str!("traces/supply.jsonl"),
+            true,
+        );
+        assert!(frames.iter().all(|f| f["editor_error"].is_null()));
+        let frames: Vec<_> = frames
+            .iter()
+            .filter(|f| f["png_base64"].is_string())
+            .map(|f| &f["traffic"])
+            .collect();
+        assert_eq!(frames[0]["lanes"][0]["delivery"]["request"], 1);
+        assert_eq!(frames[0]["lanes"][0]["manifest"]["carried"], 3);
+        assert_eq!(frames[1]["status"], "shortage");
+        assert_eq!(frames[1]["supply"]["requests"][0]["unclaimed"], 1);
+        assert_eq!(frames[2]["tick"], 6691);
+        assert_eq!(frames[2]["status"], "complete");
+        assert_eq!(frames[2]["supply"]["requests"][0]["delivered"], 2);
+        assert_eq!(frames[2]["supply"]["requests"][1]["delivered"], 5);
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter; no window or desktop input"]
     fn hold_then_choose_the_ridge_without_restarting_the_clock() {
         let f = run(
             drive("scenes/diversion.jsonl"),
