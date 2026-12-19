@@ -545,6 +545,17 @@ impl World {
             if setback.crowds(other.setback()) {
                 return Err("sites require 1.5 m of clearance");
             }
+            // Kit roofs and landmarks may change without replanting. Keep
+            // the entire attachment setback free in either insertion order,
+            // including when the inspector is testing a proposed resize.
+            if (site.construction.is_some()
+                && other.high_crown
+                && setback.overlaps(other.crown_envelope()))
+                || (other.construction.is_some()
+                    && crown.is_some_and(|c| c.overlaps(other.setback())))
+            {
+                return Err("tree would intersect the building's kit setback");
+            }
             if other.door.is_some()
                 && crown.is_some_and(|c| c.overlaps(routes::projection(other.model.bounds)))
             {
