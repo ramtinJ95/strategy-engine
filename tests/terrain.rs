@@ -196,6 +196,49 @@ fn authored_opening_passes_the_largest_body_and_rejects_bad_geometry() {
 }
 
 #[test]
+fn ground_approaches_cannot_touch_or_look_joined_without_a_road() {
+    let mut s = Session::default();
+    for stairs in [false, true] {
+        for gap in [2.000000001, 2.01, 4., 4.01] {
+            let mut map = one_span();
+            let spans = &mut map["plan"]["spans"];
+            spans["south"] = spans["high"].clone();
+            // A 3.5 m rise has twenty half-metre treads.
+            let (x, toe) = if stairs {
+                spans["high"]["stair_x"] = json!(-5.);
+                (-5., 10.)
+            } else {
+                (0., 0.)
+            };
+            spans["south"]["center"] = json!([x, 8. + toe + gap]);
+            if gap <= 4. {
+                reject(&mut s, map, "overlaps another span");
+            } else {
+                send(&mut s, map);
+            }
+        }
+    }
+}
+
+#[test]
+fn span_validation_matches_the_road_bands_and_validates_the_terrace_first() {
+    let mut s = Session::default();
+    let mut map = one_span();
+    map["plan"]["terrace"] = json!({"edge_z":0,"stair_x":0,"steps":25});
+    reject(&mut s, map, "terrace needs 2..24 steps");
+
+    let mut map = one_span();
+    map["plan"]["spans"]["high"]["center"] = json!([46, -46]);
+    map["plan"]["relief"] = json!({"seed":73,"peak":7,"half_pass":10});
+    reject(&mut s, map.clone(), "ungraded relief band");
+    // Only the ground landing enters the band.
+    map["plan"]["spans"]["high"]["center"] = json!([24, -53]);
+    reject(&mut s, map.clone(), "ungraded relief band");
+    map["plan"]["spans"]["high"]["center"] = json!([24, -55]);
+    send(&mut s, map);
+}
+
+#[test]
 fn spans_keep_existing_ground_and_require_flat_footings_and_landings() {
     let mut s = Session::default();
     let mut map = one_span();

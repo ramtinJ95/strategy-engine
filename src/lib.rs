@@ -659,12 +659,12 @@ impl Session {
             }
             Command::Map { plan } => {
                 let mut next = Session::default();
-                next.world.spans = plan.spans;
-                next.world.check_spans(plan.terrace)?;
                 if let Some(t) = plan.terrace {
                     t.validate()?;
                     next.world.terrace = Some(t);
                 }
+                next.world.spans = plan.spans;
+                next.world.check_spans(plan.terrace)?;
                 next.world.auto_roads = plan.auto_roads;
                 if let Some(relief) = plan.relief {
                     next.world.set_relief(relief)?;

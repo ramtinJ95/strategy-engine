@@ -144,22 +144,18 @@ impl Span {
 }
 
 impl World {
-    // Test actual raised triangles, not the entire ungraded relief bands.
-    // Each footprint is wider than a lattice cell, so overlap with an
-    // open rectangle necessarily puts a facet edge inside it.
+    // Reserve the same ungraded bands as roads and rigid plots. A flat
+    // patch inside a band would leave the span's approaches unusable.
     pub(crate) fn check_span_relief(&self, field: &super::Field) -> Result<(), String> {
-        use glam::Vec3Swizzles;
+        let bands = field.plan.bands(0.);
         for (id, span) in &self.spans {
-            for b in span.base() {
-                if field.grid.patches().any(|([lo, hi], mut triangles)| {
-                    b.crowds(Bounds::segment(lo.xz(), hi.xz()))
-                        && triangles.any(|indices| {
-                            let [p, q, r] = indices.map(|i| field.grid.vertex(i).as_dvec3().xz());
-                            b.cuts(p, q) || b.cuts(q, r) || b.cuts(r, p)
-                        })
-                }) {
-                    return Err(format!("span {id} overlaps raised relief"));
-                }
+            if span
+                .base()
+                .any(|b| bands.iter().any(|&band| b.crowds(band)))
+            {
+                return Err(format!(
+                    "span {id} overlaps raised relief or its ungraded relief band"
+                ));
             }
         }
         Ok(())
@@ -176,9 +172,12 @@ impl World {
                 return Err("ground is reserved for the base surface".into());
             }
             span.validate().map_err(|e| format!("span {id}: {e}"))?;
-            for b in span.footprint() {
+            // Both sides reserve their approaches, including the road caps.
+            for b in span.base() {
                 if occupied.iter().any(|&a| b.overlaps(a)) {
-                    return Err(format!("span {id} overlaps another span or stairs"));
+                    return Err(format!(
+                        "span {id} overlaps another span, stairs or landing"
+                    ));
                 }
             }
             if let Some(t) = terrace {
@@ -194,11 +193,7 @@ impl World {
                     return Err(format!("span {id} overlaps raised terrace or stairs"));
                 }
             }
-            // Keep the 1 m approaches to both spans out of each other.
-            occupied.extend(span.footprint().map(|b| Bounds {
-                min: b.min - 2.,
-                max: b.max + 2.,
-            }));
+            occupied.extend(span.base());
         }
         Ok(())
     }
