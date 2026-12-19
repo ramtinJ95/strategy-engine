@@ -1293,7 +1293,7 @@ actions on stdin, one JSON object per line. Each returns a flushed frame:
 | `{"op":"drag","from":[702,370],"to":[655,280]}` | Left drag in full-frame pixels. This moves the courtyard fountain clear. Use equal points for a coordinate click. |
 | `{"op":"scroll","at":[118,485],"delta":-510}` | Scroll the inspector or zoom at a scene pixel. Delta is in points, ±2,000. Advance to allow smoothing to settle. |
 | `{"op":"advance","frames":60}` | Advance 1–1,200 display frames. Held keys also advance the clock. |
-| `{"op":"settle"}` | SQLite survey only. Advance display frames until motion and prefetch finish (10 s timeout). |
+| `{"op":"settle"}` | SQLite survey only. Advance at least one display frame, then until motion and prefetch finish (10 s timeout). |
 | `{"op":"capture"}` | Include `png_base64` for the whole viewer without advancing or repainting. |
 
 Coordinates start at the top left of the 1,160 × 740 image. `viewport`

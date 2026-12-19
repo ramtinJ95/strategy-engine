@@ -172,18 +172,20 @@ impl Driver {
         match action {
             Action::Observe {} | Action::Inspect {} => {}
             Action::Settle {} => {
+                if !matches!(self.viewer.mode, Mode::Survey(_)) {
+                    return Err("settle requires a .sqlite survey".into());
+                }
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
                 loop {
-                    let Mode::Survey(s) = &self.viewer.mode else {
-                        return Err("settle requires a .sqlite survey".into());
-                    };
-                    if s.ready() {
+                    // A wheel event at the current virtual timestamp can
+                    // have zero delta until egui sees a positive timestep.
+                    self.advance(1)?;
+                    if matches!(&self.viewer.mode, Mode::Survey(s) if s.ready()) {
                         break;
                     }
                     if std::time::Instant::now() >= deadline {
                         return Err("survey did not settle within 10 seconds".into());
                     }
-                    self.advance(1)?;
                 }
             }
             Action::Capture {} => png_base64 = Some(self.viewer.renderer.png_base64(&self.output)?),

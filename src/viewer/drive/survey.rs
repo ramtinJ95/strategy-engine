@@ -1,6 +1,6 @@
-use super::Driver;
+use super::{Action, Driver};
 #[cfg(not(debug_assertions))]
-use super::{Action, Event, Key, Mode, Modifiers, Viewer};
+use super::{Event, Key, Mode, Modifiers, Viewer};
 
 fn survey_fixture(name: &str) -> (Driver, crate::World, std::path::PathBuf) {
     let crate::Command::Generate { recipe } =
@@ -87,6 +87,29 @@ fn survey_holds_last_image_until_the_new_camera_is_covered() {
         captures += 1;
     }
     assert_eq!(captures, 6);
+    // No other input or damping to keep the driver advancing after a
+    // wheel event at the same timestamp as the last settled frame.
+    driver
+        .execute(Action::Scroll {
+            at: [600., 400.],
+            delta: 400.,
+        })
+        .unwrap();
+    let zoomed = driver
+        .execute(Action::Settle {})
+        .unwrap()
+        .view
+        .camera
+        .unwrap();
+    assert!(zoomed.span < 17.);
+    assert_eq!(
+        driver
+            .execute(Action::Advance { frames: 3 })
+            .unwrap()
+            .view
+            .camera,
+        Some(zoomed)
+    );
     drop(driver);
     std::fs::remove_file(path).unwrap();
 }
