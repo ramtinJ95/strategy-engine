@@ -56,7 +56,10 @@ and Phase 6 must restore them after a restart.
 **Today:** the [editable village](testing.md#generate-an-editable-village)
 and [112-building town](testing.md#compare-local-and-shared-mills) use
 seeded houses, landmark roof details, trees and rocks. The same building
-parts already support picking, collision, shadows and shelter.
+parts already support picking, collision, shadows and shelter. Buildings,
+props and trees share [generated finishes at 16 pixels per metre](testing.md#inspect-painted-surfaces).
+These stand in for hand-painted art.
+
 At the [forest edge](testing.md#walk-under-a-roadside-tree), crowns overlap
 one another and hang over paths. Trunks leave the routes clear. The region
 baker uses the same bounds across seams. Each tree still has its own mesh.
@@ -64,8 +67,9 @@ baker uses the same bounds across seams. Each tree still has its own mesh.
 **Build next, in order:**
 
 1. Start with one street. Extend the existing house generator to fit a
-   house and mill from shared wall bays, doors, roof sections and finishes
-   defined in JSON. Design for the [16 pixels per metre surface convention](engine-direction.md#3-asset-construction-and-the-painted-surface).
+   house and mill from shared wall bays, doors and roof sections defined in
+   JSON. Select [finishes](../assets/finishes.json) by name and check seams
+   across adjoining parts during a slow orbit.
    Vary the silhouette without moving the parcel, entrance or player-drawn road.
 2. Expose the kit through editor sliders and equivalent agent commands.
    Save and reload a variation, then extend the kit to the town. Reuse
@@ -113,7 +117,8 @@ new river or overwrite a pinned road.
 
 ## 4. Rendering and environment
 
-**Today:** the angled 3D camera, direct shadows, cutaways and
+**Today:** the angled 3D camera, direct shadows,
+[surface relief and filtered detail](testing.md#inspect-painted-surfaces), cutaways and
 [rain-cover probes](testing.md#test-passage-and-rain-cover) work. A cover
 query does not simulate weather.
 

@@ -648,6 +648,66 @@ Only capture opens a graphics device. An unavailable adapter is an error,
 not an empty picture. In Rust, use `Session::execute` for commands and
 `session.world.snapshot()` for a GPU-independent layout.
 
+### Inspect painted surfaces
+
+Follow the road to the mill with the roofs on. Then look for tile rows,
+timber grain, plaster and stone courses on the same street:
+
+```sh
+cargo build --locked --release
+{
+  cat scenes/village.jsonl
+  echo '{"op":"capture","camera":{"span":64,"tilt":57,"yaw":-12,"size":[1440,900]}}'
+  echo '{"op":"capture","camera":{"target":[7,-7],"target_y":4,"span":25,"tilt":31,"yaw":-19,"size":[1440,900]}}'
+} | target/release/strategy-engine | jq -r 'select(.result=="capture").png_base64' |
+  for view in settlement street; do
+    read -r png && printf '%s' "$png" | base64 -d > "target/$view.png"
+  done
+```
+
+For the [town](../scenes/town.jsonl), use a 186 m span, then aim the
+street view at `[25,-23]` with `target_y: 2`. Inspect at output size and
+reduced size. Compare consecutive frames of this slow orbit and pan for
+crawling mortar, flickering leaves and changes of scale across roof seams:
+
+```sh
+{
+  cat scenes/town.jsonl
+  jq -nc 'range(12) as $i |
+    ({yaw:(-21+0.32*$i),target:[17,-17]},
+     {yaw:-21,target:[17+0.086*$i,-17+0.041*$i]}) |
+    {op:"capture",camera:(. + {span:84,tilt:49,size:[1120,700]})}'
+} | target/release/strategy-engine | jq -r 'select(.result=="capture").png_base64' |
+  for i in $(seq 0 11); do
+    for move in orbit pan; do
+      read -r png && printf '%s' "$png" | base64 -d > "target/$move-$i.png"
+    done
+  done
+cargo test --locked --lib render::atlas::
+cargo test --locked --lib painted_metres -- --ignored
+```
+
+The [finish definitions](../assets/finishes.json) are compiled into the
+binary. Rebuild after edits. `finish_code("tile")` resolves a name to the
+fourth paint byte. The other three bytes tint the generated strokes, which
+stand in for hand-painted art. At load time each finish gets a 4 m square:
+64 texels across gives room for several courses without a texture per
+building. Grass and scree keep their broad washes and slope response
+rather than repeating a 4 m stamp across the landscape.
+
+Vertical walls use level courses. Slopes unfold at surface scale, not
+ground scale. Coplanar parts share coordinates; a door uses its own corner
+so the boards turn with the leaf. Thin trim takes a strip at the same
+scale. Leaf clusters map per facet, not continuously around the crown.
+The graphics probe reads integer texel addresses on a wall and pitched
+roof at four yaws. It requires exactly 16 steps per metre along each
+axis and no change of address as the camera turns.
+
+The CPU test checks each mip against its own base texels. Average the
+tone indices and round to the nearest of 65 swatches, then derive normals,
+cavity and roughness at that scale. Separate array layers prevent bleeding;
+the sampler can blend between swatches and levels as the view widens.
+
 ## Read frame and renderer counters
 
 Press **F4** in the focused viewer. The panel requests continuous UI
@@ -676,7 +736,8 @@ To compare the same settlement counters without a desktop:
 ```
 
 - `draw_calls` and `triangles` count submissions in both light and camera
-  passes. Clearing the walker removes two draws and 216 triangles.
+  passes. `bind_group_sets` counts calls to bind a group, not allocations.
+  Clearing the walker removes two draws, two bindings and 216 triangles.
 - `dynamic_upload_bytes` includes the 144-byte uniform and a 32-byte
   pose per visible walker. The two passes share one immutable 12,096-byte
   template, including 4,320 bytes for the pack. Loaded and unloaded groups
@@ -685,8 +746,13 @@ To compare the same settlement counters without a desktop:
   size shown in F4. Session captures build a fresh mesh. The viewer
   replaces only changed buffers. A cached image has zero draws and
   dynamic uploads. `last_upload` persists until the next static update.
-- `estimated_renderer_bytes` counts those buffers (walker capacity even
-  when unused), a 2,048² depth map, 4× colour and depth and resolved colour
+- `atlas.estimated_resident_bytes` counts 524,256 bytes of texture data,
+  uploaded once per renderer. The 64 × 64 Rgba8Unorm array has 24 layers
+  (tint/roughness and normal/cavity for each code, including two reserved
+  terrain pairs), each with seven levels down to 1 × 1. F4 shows the
+  estimate in MiB, not measured VRAM.
+- `estimated_renderer_bytes` counts the atlas, those buffers (walker capacity
+  even when unused), a 2,048² depth map, 4× colour and depth and resolved colour
   at the requested size. This is a logical allocation estimate. It omits
   driver overhead, UI, staging/readback, swap chain and resources still in
   flight. It cannot establish the full game's VRAM budget.
@@ -780,9 +846,10 @@ last two edits also rebuilt the ribbons.
 
 ```sh
 cargo test --release --locked --lib benchmark_highroad -- --ignored --nocapture
+cargo test --release --locked --lib benchmark_town_frames -- --ignored --nocapture
 ```
 
-This benchmark uses the real offscreen viewer and [highroad](../scenes/highroad.json).
+The first benchmark uses the real offscreen viewer and [highroad](../scenes/highroad.json).
 It compares one walker with 50 on the same road. For each run it warms
 up for 1,440 frames, drains the queue and measures 240 frames with
 a GPU completion wait after each frame. It prints p50, p95, p99 and max
@@ -797,6 +864,11 @@ dynamic bytes per frame. A group reuses a swept route; the solo probe
 sweeps each partial leg as it goes. The group step can therefore cost
 less on this small layout. Scene setup and the initial sweep are outside
 the timed interval.
+
+The second frames the [town](../scenes/town.jsonl) after 3,200 ticks and
+warms up for 90 frames. Compare the same 240 completed frames and the
+last draw counters. Expect 24 draws and four group bindings. The atlas
+doesn't add a per-frame upload.
 
 ## Compare a cutaway with a physical edit
 
