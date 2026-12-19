@@ -1077,8 +1077,12 @@ Expect arrival at ticks 649 and 570. The first walk follows every sample
 of the bend in `inspect`; the second covers 19 m. Try closing either door:
 the route still exists, but the body should report which leaf blocked it.
 
-The road graph is built on demand for up to 1,024 authored and generated
-segments combined. It splits at path projections, crossings, T-junctions
+The first trip on a snapshot builds the road graph. All further queries
+on that snapshot reuse it, including return routes and other lanes.
+The spatial index skips disjoint segments. To bound dense intersection
+work, traversal rejects graphs with over one million segment pairs whose
+bounding boxes overlap (within the 1e-8 m junction tolerance), rather
+than rejecting long sparse roads by length. The graph splits at crossings, T-junctions
 and collinear overlaps, not just road vertices. Crossing centre lines
 connect on this flat map; touching pavement edges do not. Missing paths,
 separate road networks and identical endpoints are errors, not permission
@@ -1227,10 +1231,18 @@ target/debug/strategy-engine < scenes/terrace.jsonl | jq -r 'select(.result == "
 ```
 
 The viewer reuses uploaded geometry while navigating. Layout changes and
-fresh snapshots rebuild routes; picking skips routing. Routing tests lines of sight between
-padded corners and projected points on roads, then finds detours back from
-the roads. Checking every corner pair against every footprint can cost cubic
-time. Use this for small layouts, not a city-scale performance claim.
+fresh snapshots rebuild routes; picking skips routing. A spatial index
+filters footprint checks. Blocked entrances search successively larger
+discs until the shortest detour fits. Large or exhaustive searches switch
+to one reverse search shared across entrances for that set of roads. When
+growing roads, a new branch only invalidates a cached connection if the
+branch could be closer. Disconnected or dense maps can still force an
+exhaustive search. Measure the town fixture with a blocked entrance,
+with and without pinned roads, separately from rendering:
+
+```sh
+cargo test --locked --release --test maps benchmark_blocked_town -- --ignored --nocapture
+```
 
 ## Requirements for later features
 

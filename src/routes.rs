@@ -1,14 +1,13 @@
 use super::{DVec2, Side, Site, World};
-use std::collections::BTreeMap;
+use crate::spatial::{Bounds, Index};
+use std::{
+    cell::{Cell, OnceCell},
+    collections::BTreeMap,
+};
 
 pub(crate) const ROAD_RADIUS: f64 = 1.0;
 pub(crate) const PATH_RADIUS: f64 = 0.5;
 const SETBACK: f64 = PATH_RADIUS + 0.25;
-
-struct Bounds {
-    min: DVec2,
-    max: DVec2,
-}
 
 impl Bounds {
     // Clip a segment to the open interior. Touching a padded edge is legal:
@@ -191,10 +190,8 @@ pub(super) fn connect<'a>(
                         let landing = door + forward * 1.5;
                         if forward.perp_dot(next - start).abs() > 1e-8
                             && forward.dot(next - landing) >= 0.
-                            && !graph
-                                .bounds
-                                .iter()
-                                .any(|b| b.cuts(start, landing) || b.cuts(landing, next))
+                            && !graph.blocked(start, landing)
+                            && !graph.blocked(landing, next)
                         {
                             points[0] = landing;
                         }
@@ -228,10 +225,7 @@ pub(super) fn generate(world: &World) -> Vec<Vec<DVec2>> {
         if let Some(p) = [2.25, 1.5, ROAD_RADIUS]
             .into_iter()
             .filter_map(|margin| site.approach(margin))
-            .find(|&p| {
-                !graph.bounds.iter().any(|b| b.cuts(p, p))
-                    && anchors.iter().all(|a| a.distance(p) >= 0.01)
-            })
+            .find(|&p| !graph.blocked(p, p) && anchors.iter().all(|a| a.distance(p) >= 0.01))
         {
             anchors.push(p);
         }
@@ -241,32 +235,76 @@ pub(super) fn generate(world: &World) -> Vec<Vec<DVec2>> {
     }
     let portals = portals(world);
     let seed = (world.roads.is_empty() && portals.is_empty()).then(|| [anchors.remove(0); 2]);
-    while !anchors.is_empty() {
-        let best = {
-            let roads: Vec<_> = world
-                .roads
-                .values()
-                .chain(&generated)
-                .map(Vec::as_slice)
-                .chain(seed.as_ref().map(|p| p.as_slice()))
-                .chain(portals.iter().map(|p| p.as_slice()))
-                .collect();
+    // Track a lower bound for each start. Adding a road cannot invalidate a
+    // known connection unless the new segment itself could be closer. Only
+    // solve detours that could still win this round of the greedy tree.
+    struct Anchor {
+        start: DVec2,
+        cost: f64,
+        path: Option<Vec<DVec2>>,
+    }
+    let pinned: Vec<&[DVec2]> = world
+        .roads
+        .values()
+        .map(Vec::as_slice)
+        .chain(seed.as_ref().map(|p| p.as_slice()))
+        .chain(portals.iter().map(|p| p.as_slice()))
+        .collect();
+    let mut pending: Vec<_> = anchors
+        .into_iter()
+        .map(|start| Anchor {
+            start,
+            cost: nearest(start, &pinned).unwrap().distance,
+            path: None,
+        })
+        .collect();
+
+    while !pending.is_empty() {
+        let authored = world.roads.len();
+        let roads: Vec<_> = pinned[..authored]
+            .iter()
+            .copied()
+            .chain(generated.iter().map(Vec::as_slice))
+            .chain(pinned[authored..].iter().copied())
+            .collect();
+        let mut order: Vec<_> = (0..pending.len()).collect();
+        order.sort_by(|&a, &b| pending[a].cost.total_cmp(&pending[b].cost));
+        let mut best = (f64::INFINITY, usize::MAX);
+        {
             let route = graph.router(&roads);
-            anchors
-                .iter()
-                .enumerate()
-                .filter_map(|(i, &p)| {
-                    let (length, points) = route(p)?;
-                    Some((i, length, points))
-                })
-                .min_by(|a, b| a.1.total_cmp(&b.1))
-        };
-        let Some((i, length, points)) = best else {
+            for i in order {
+                let a = &mut pending[i];
+                if a.cost > best.0 || !a.cost.is_finite() {
+                    break;
+                }
+                if a.path.is_none() {
+                    if let Some((cost, path)) = route(a.start) {
+                        a.cost = cost;
+                        a.path = Some(path);
+                    } else {
+                        a.cost = f64::INFINITY;
+                        continue;
+                    }
+                }
+                if (a.cost, i) < best {
+                    best = (a.cost, i);
+                }
+            }
+        }
+        if !best.0.is_finite() {
             break;
-        };
-        anchors.remove(i);
-        if length >= 0.01 {
-            generated.push(round_bends(world, points));
+        }
+        let a = pending.remove(best.1);
+        if a.cost >= 0.01 {
+            let road = round_bends(world, a.path.unwrap());
+            for other in &mut pending {
+                let distance = nearest(other.start, &[&road]).unwrap().distance;
+                if distance <= other.cost {
+                    other.cost = distance;
+                    other.path = None;
+                }
+            }
+            generated.push(road);
         }
     }
     generated
@@ -305,6 +343,7 @@ fn round_bends(world: &World, points: Vec<DVec2>) -> Vec<DVec2> {
 // Share one visibility graph across every start for this set of targets.
 // Extra corner space lets wider roads turn without clipping a footprint.
 struct Visibility {
+    index: Index,
     bounds: Vec<Bounds>,
     corners: Vec<DVec2>,
 }
@@ -331,110 +370,207 @@ impl Visibility {
                     .flat_map(Bounds::corners),
             );
         }
-        Self { bounds, corners }
+        Self {
+            index: Index::new(&bounds),
+            bounds,
+            corners,
+        }
+    }
+
+    fn blocked(&self, a: DVec2, b: DVec2) -> bool {
+        self.index
+            .candidates(Bounds::segment(a, b))
+            .any(|i| self.bounds[i].cuts(a, b))
     }
 
     fn router(&self, roads: &[&[DVec2]]) -> impl Fn(DVec2) -> Option<(f64, Vec<DVec2>)> {
-        let Self { bounds, corners } = self;
-        // Clip only if this leg could actually shorten the route.
-        let improve = move |best: &mut Option<Link>, from: DVec2, candidate: Link| {
+        // A full reverse search serves every entrance for this exact road
+        // set. A new generation round gets a new cache, even on failure.
+        let full = OnceCell::new();
+        let budget = Cell::new(self.corners.len().saturating_pow(2));
+        move |start| {
+            let near = nearest(start, roads)?;
+            if !self.blocked(start, near.next) {
+                let mut path = vec![start];
+                if near.next != start {
+                    path.push(near.next);
+                }
+                return Some((near.distance, path));
+            }
+            // Every corner on a path of length <= radius lies within that
+            // distance of the start. Double until proven optimal or exhaustive.
+            // Keep original corner order for deterministic equal-length detours.
+            let mut radius = (near.distance * 1.5).max(4.);
+            loop {
+                let mut corners: Vec<_> = self
+                    .corners
+                    .iter()
+                    .copied()
+                    .filter(|p| p.distance_squared(start) <= radius * radius)
+                    .collect();
+                if full.get().is_some() || corners.len() == self.corners.len() {
+                    return self.detour(start, roads, &self.corners, &full);
+                }
+                // A reachable endpoint has to be in the same disc. Even
+                // without obstacles, reaching a corner and then the closest
+                // road must fit the budget too. These are lower bounds only.
+                let local: Vec<_> = roads
+                    .iter()
+                    .flat_map(|r| r.windows(2))
+                    .filter(|pair| project(start, pair).distance <= radius)
+                    .collect();
+                corners.retain(|p| {
+                    nearest(*p, &local)
+                        .is_some_and(|next| p.distance(start) + next.distance <= radius)
+                });
+                // Cap cumulative local corner pairs at one full search.
+                // An absolute cutoff penalizes isolated detours in large towns.
+                let remaining = budget.get().saturating_sub(corners.len().saturating_pow(2));
+                budget.set(remaining);
+                if remaining == 0 {
+                    return self.detour(start, roads, &self.corners, &full);
+                }
+                let result = self.detour(start, &local, &corners, &OnceCell::new());
+                if result.as_ref().is_some_and(|(d, _)| *d < radius - 1e-8) {
+                    return result;
+                }
+                radius *= 2.;
+            }
+        }
+    }
+
+    fn detour(
+        &self,
+        start: DVec2,
+        roads: &[&[DVec2]],
+        corners: &[DVec2],
+        cache: &OnceCell<Vec<Option<Link>>>,
+    ) -> Option<(f64, Vec<DVec2>)> {
+        let improve = |best: &mut Option<Link>, from: DVec2, candidate: Link| {
             if best
                 .as_ref()
                 .is_none_or(|old| candidate.distance < old.distance)
-                && !bounds.iter().any(|bnd| bnd.cuts(from, candidate.next))
+                && !self.blocked(from, candidate.next)
             {
                 *best = Some(candidate);
             }
         };
-
-        // Project onto segments, not just road vertices. A blocked projection
-        // needs a detour via one of the visible footprint corners instead.
-        let direct = move |from: DVec2, check_clearance: bool| {
+        let direct = |p| {
             let mut best = None;
-            for road in roads {
-                for pair in road.windows(2) {
-                    let delta = pair[1] - pair[0];
-                    let t = if delta == DVec2::ZERO {
-                        0.
-                    } else {
-                        (from - pair[0]).dot(delta) / delta.length_squared()
-                    };
-                    let next = pair[0] + delta * t.clamp(0.0, 1.0);
-                    let candidate = Link {
-                        distance: from.distance(next),
-                        next,
-                        corner: None,
-                    };
-                    if check_clearance {
-                        improve(&mut best, from, candidate);
-                    } else if best
-                        .as_ref()
-                        .is_none_or(|old| candidate.distance < old.distance)
-                    {
-                        best = Some(candidate);
-                    }
-                }
+            for candidate in projections(p, roads) {
+                improve(&mut best, p, candidate);
             }
             best
         };
-
-        // Multi-source Dijkstra, working back from all roads. Each settled
-        // corner can be shared by every doorstep. Stable ID order breaks ties.
-        let via = move |from: DVec2, i: usize, remaining: f64| Link {
+        let via = |from: DVec2, i: usize, remaining: f64| Link {
             distance: from.distance(corners[i]) + remaining,
             next: corners[i],
             corner: Some(i),
         };
-        let cache = std::cell::OnceCell::new();
-        move |start| {
-            // A clear projection to the nearest point is already optimal.
-            // Don't solve every tree corner unless a detour is needed.
-            let nearest = direct(start, false)?;
-            if !bounds.iter().any(|b| b.cuts(start, nearest.next)) {
-                let mut path = vec![start];
-                if nearest.next != start {
-                    path.push(nearest.next);
-                }
-                return Some((nearest.distance, path));
-            }
-            let links = cache.get_or_init(|| {
-                let mut links: Vec<_> = corners.iter().map(|&p| direct(p, true)).collect();
-                let mut settled = vec![false; corners.len()];
-                while let Some((i, distance)) = links
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| !settled[*i])
-                    .filter_map(|(i, link)| Some((i, link.as_ref()?.distance)))
-                    .min_by(|a, b| a.1.total_cmp(&b.1))
-                {
-                    settled[i] = true;
-                    for (j, &point) in corners.iter().enumerate() {
-                        if !settled[j] {
-                            improve(&mut links[j], point, via(point, i, distance));
-                        }
+        // Multi-source Dijkstra from the roads back to every corner.
+        let links = cache.get_or_init(|| {
+            let mut links: Vec<_> = corners.iter().copied().map(direct).collect();
+            let mut settled = vec![false; corners.len()];
+            while let Some((i, distance)) = links
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !settled[*i])
+                .filter_map(|(i, l)| Some((i, l.as_ref()?.distance)))
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+            {
+                settled[i] = true;
+                for (j, &point) in corners.iter().enumerate() {
+                    if !settled[j] {
+                        improve(&mut links[j], point, via(point, i, distance));
                     }
                 }
-
-                links
-            });
-            let mut best = direct(start, true);
-            for (i, link) in links.iter().enumerate() {
-                if let Some(link) = link {
-                    improve(&mut best, start, via(start, i, link.distance));
-                }
             }
-            let mut path = vec![start];
-            let mut link = best.as_ref()?;
-            let length = link.distance;
-            loop {
-                if path.last() != Some(&link.next) {
-                    path.push(link.next);
-                }
-                let Some(i) = link.corner else {
-                    return Some((length, path));
-                };
-                link = links[i].as_ref().expect("only settled corners are linked");
+            links
+        });
+        let mut best = direct(start);
+        for (i, link) in links.iter().enumerate() {
+            if let Some(link) = link {
+                improve(&mut best, start, via(start, i, link.distance));
+            }
+        }
+        let mut path = vec![start];
+        let mut link = best.as_ref()?;
+        let length = link.distance;
+        loop {
+            if path.last() != Some(&link.next) {
+                path.push(link.next);
+            }
+            let Some(i) = link.corner else {
+                return Some((length, path));
+            };
+            link = links[i].as_ref().unwrap();
+        }
+    }
+}
+
+fn projections(from: DVec2, roads: &[&[DVec2]]) -> impl Iterator<Item = Link> {
+    roads
+        .iter()
+        .flat_map(|r| r.windows(2))
+        .map(move |pair| project(from, pair))
+}
+
+fn project(from: DVec2, pair: &[DVec2]) -> Link {
+    let delta = pair[1] - pair[0];
+    let t = if delta == DVec2::ZERO {
+        0.
+    } else {
+        (from - pair[0]).dot(delta) / delta.length_squared()
+    };
+    let next = pair[0] + delta * t.clamp(0., 1.);
+    Link {
+        distance: from.distance(next),
+        next,
+        corner: None,
+    }
+}
+
+fn nearest(from: DVec2, roads: &[&[DVec2]]) -> Option<Link> {
+    projections(from, roads).min_by(|a, b| a.distance.total_cmp(&b.distance))
+}
+
+#[test]
+fn local_detours_match_a_full_corner_search() {
+    let mut world = World::default();
+    for (i, p) in [
+        [-6., 0.],
+        [0., 0.],
+        [6., 0.],
+        [-3., 5.],
+        [3., 5.],
+        [0., 10.],
+        [20., 12.],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        world
+            .place(format!("block{i}"), Site::new(p, [3., 3.], None))
+            .unwrap();
+    }
+    let road = [DVec2::new(-16., -4.), DVec2::new(16., -4.)];
+    let roads = [road.as_slice()];
+    let graph = Visibility::new(&world, SETBACK, 0.);
+    let route = graph.router(&roads);
+    let mut blocked = 0;
+    for x in -18..=18 {
+        for z in [3., 8., 13.] {
+            let start = DVec2::new(f64::from(x), z);
+            let end = nearest(start, &roads).unwrap().next;
+            let obstructed = graph.bounds.iter().any(|b| b.cuts(start, end));
+            assert_eq!(graph.blocked(start, end), obstructed);
+            if obstructed {
+                blocked += 1;
+                let expected = graph.detour(start, &roads, &graph.corners, &OnceCell::new());
+                assert_eq!(graph.router(&roads)(start), expected);
+                assert_eq!(route(start), expected);
             }
         }
     }
+    assert!(blocked > 40);
 }
