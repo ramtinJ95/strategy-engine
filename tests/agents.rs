@@ -414,6 +414,37 @@ mod drive {
 
     #[test]
     #[ignore = "requires a wgpu adapter; no window or desktop input"]
+    fn fifty_walkers_share_two_draws_and_leave_no_stale_instances() {
+        let f = run(
+            drive("scenes/highroad.json"),
+            include_str!("traces/highroad.jsonl"),
+            true,
+        );
+        assert!(f.iter().all(|r| r["editor_error"].is_null()));
+        let mid = &f[5];
+        assert!(mid["motion"].is_null());
+        assert_eq!(mid["traffic"]["tick"], 1560);
+        let agents = mid["traffic"]["agents"].as_array().unwrap();
+        assert_eq!(agents.len(), 50);
+        assert!(agents.iter().all(|a| a["position"].is_array()));
+        assert_eq!(mid["stats"]["draw_calls"], 4);
+        assert_eq!(mid["stats"]["dynamic_upload_bytes"], 144 + 50 * 32);
+        let end = f.last().unwrap();
+        assert_eq!(end["traffic"]["arrived"], 50);
+        assert_eq!(end["traffic"]["status"], "complete");
+        assert_eq!(end["playing"], false);
+        let tunics = |frame: &Value| {
+            let rgba = decode_png(frame, [1160, 740]);
+            (110..430)
+                .flat_map(|y| (445..944).map(move |x| (y * 1160 + x) * 4))
+                .filter(|&i| rgba[i + 2] > rgba[i].saturating_add(65))
+                .count()
+        };
+        assert!(tunics(mid) > tunics(end) + 600);
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter; no window or desktop input"]
     fn shifting_the_crossing_reroutes_the_pin_and_the_next_walker() {
         let f = run(
             drive("scenes/hillside.json"),

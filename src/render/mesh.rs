@@ -7,7 +7,7 @@ use crate::{
     routes::{PATH_RADIUS, ROAD_RADIUS},
 };
 use bytemuck::{Pod, Zeroable};
-use glam::{DVec2, Vec2, Vec3};
+use glam::{DVec2, DVec3, Vec2, Vec3};
 use std::f32::consts::TAU;
 
 #[repr(C)]
@@ -41,24 +41,28 @@ pub(super) struct BodyVertex {
     sole: f32,
 }
 
-impl From<&crate::Motion> for Walker {
-    fn from(m: &crate::Motion) -> Self {
-        let heading = m.heading().as_vec3();
+impl Walker {
+    pub(crate) fn pose(
+        position: DVec3,
+        size: DVec3,
+        heading: DVec3,
+        distance: f64,
+        moving: bool,
+    ) -> Self {
+        let heading = heading.as_vec3();
         Self {
-            center: m.position.as_vec3().to_array(),
-            width: m.size.x as f32,
+            center: position.as_vec3().to_array(),
+            width: size.x as f32,
             forward: [heading.x, heading.z],
-            height: m.size.y as f32,
-            stride: if m.moving() {
-                (m.distance * std::f64::consts::TAU / 1.4).sin() as f32
+            height: size.y as f32,
+            stride: if moving {
+                (distance * std::f64::consts::TAU / 1.4).sin() as f32
             } else {
                 0.
             },
         }
     }
-}
 
-impl Walker {
     pub(super) const VERTICES: usize = 9 * 36;
 
     pub(super) fn template() -> Vec<BodyVertex> {

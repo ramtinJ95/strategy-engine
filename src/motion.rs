@@ -124,8 +124,8 @@ impl Motion {
         matches!(self.status, MotionStatus::Moving)
     }
 
-    pub(crate) fn heading(&self) -> DVec3 {
-        let end = self.next.min(self.points.len() - 1);
+    pub(crate) fn heading_at(&self, next: usize) -> DVec3 {
+        let end = next.min(self.points.len() - 1);
         let mut delta = self.points[end] - self.points[end - 1];
         if delta.x == 0. && delta.z == 0. {
             // A vertical riser keeps the heading of the next tread.
@@ -168,7 +168,17 @@ impl Motion {
             .chain((self.next < self.points.len()).then_some(self.position))
     }
 
-    fn goal(&self, tick: u64) -> f64 {
+    pub(crate) fn pose(&self) -> crate::render::Walker {
+        crate::render::Walker::pose(
+            self.position,
+            self.size,
+            self.heading_at(self.next),
+            self.distance,
+            self.moving(),
+        )
+    }
+
+    pub(crate) fn goal(&self, tick: u64) -> f64 {
         tick as f64 * self.speed / f64::from(TICK_HZ)
     }
 

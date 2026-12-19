@@ -48,6 +48,7 @@ pub struct Frame<'a> {
     playing: bool,
     profiler: bool,
     motion: Option<&'a Motion>,
+    traffic: Option<&'a crate::traffic::Traffic>,
     comparison: Option<&'a super::comparison::Comparison>,
     editor_error: Option<&'a str>,
     world: &'a World,
@@ -171,6 +172,7 @@ impl Driver {
             playing: v.playback.playing(),
             profiler: v.profiler.enabled(),
             motion: v.editor.session.motion(),
+            traffic: v.editor.session.traffic(),
             comparison: v.playback.comparison.as_ref(),
             editor_error: v.editor.error.as_deref(),
             world: &v.editor.session.world,
@@ -294,6 +296,13 @@ fn pixel(p: [f32; 2]) -> Result<Pos2, String> {
 #[test]
 #[ignore = "release performance probe; requires a wgpu adapter"]
 fn benchmark_highroad() {
+    for count in [1, 50] {
+        highroad(count);
+    }
+}
+
+#[cfg(test)]
+fn highroad(count: u64) {
     use std::time::{Duration, Instant};
     let mut driver = Driver::new(Some(Path::new("scenes/highroad.json"))).unwrap();
     driver
@@ -301,6 +310,13 @@ fn benchmark_highroad() {
             label: "To mill".into(),
         })
         .unwrap();
+    if count == 50 {
+        driver
+            .execute(Action::Click {
+                label: "Send 50".into(),
+            })
+            .unwrap();
+    }
     driver
         .execute(Action::Key {
             key: "P".into(),
@@ -330,6 +346,7 @@ fn benchmark_highroad() {
         simulation.push(driver.viewer.playback.step_time);
         assert!(driver.viewer.playback.playing());
         assert_eq!(driver.viewer.stats.draw_calls, 4);
+        assert_eq!(driver.viewer.stats.dynamic_upload_bytes, 144 + count * 32);
     }
     let report = |mut samples: Vec<Duration>| {
         samples.sort_unstable();
@@ -337,7 +354,7 @@ fn benchmark_highroad() {
             .map(|p| samples[(samples.len() * p).div_ceil(100) - 1].as_secs_f64() * 1000.)
     };
     eprintln!(
-        "{} {:?}, ms [p50,p95,p99,max] frame {:.4?} simulation {:.4?}, {:?}",
+        "{} {:?}, {count} walkers, ms [p50,p95,p99,max] frame {:.4?} simulation {:.4?}, {:?}",
         driver.viewer.renderer.backend,
         WINDOW_SIZE,
         report(total),

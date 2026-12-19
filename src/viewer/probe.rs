@@ -57,7 +57,7 @@ impl Probe {
     pub fn refresh(&mut self, editor: &Editor) {
         let Some((id, _)) = editor
             .selection()
-            .filter(|(_, s)| self.enabled && s.door.is_some() && editor.session.motion().is_none())
+            .filter(|(_, s)| self.enabled && s.door.is_some() && editor.session.trial.is_none())
         else {
             self.cached = None;
             return;
