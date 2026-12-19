@@ -1,0 +1,20 @@
+{"op":"observe"}
+{"op":"click","label":"bakery"}
+{"op":"click","label":"To mill"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":124}
+{"op":"key","key":"P"}
+{"op":"key","key":"N"}
+{"op":"key","key":"F4"}
+{"op":"click","label":"mill"}
+{"op":"key","key":"L"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":199}
+{"op":"capture"}
+{"op":"advance","frames":325}
+{"op":"scroll","at":[118,485],"delta":-510}
+{"op":"advance","frames":25}
+{"op":"click","label":"Frame room"}
+{"op":"key","key":"E","hold":70}
+{"op":"advance","frames":60}
+{"op":"capture"}

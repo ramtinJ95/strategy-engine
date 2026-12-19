@@ -14,6 +14,10 @@ pub(super) struct Playback {
 }
 
 impl Playback {
+    pub fn playing(&self) -> bool {
+        self.started.is_some()
+    }
+
     pub fn pause(&mut self) {
         self.started = None;
     }
@@ -25,7 +29,9 @@ impl Playback {
         let Some(m) = editor.session.motion().filter(|m| m.moving()) else {
             return self.pause();
         };
-        let goal = start + ((now - origin) * f64::from(TICK_HZ)).floor() as u64;
+        // Subtracting two exact frame times represented as seconds can
+        // land a few ulps below an integer tick.
+        let goal = start + ((now - origin) * f64::from(TICK_HZ) + 1e-9).floor() as u64;
         let ticks = goal.saturating_sub(m.tick);
         if ticks > 15 {
             // An OS sleep or a stalled renderer is a pause, not fast forward.

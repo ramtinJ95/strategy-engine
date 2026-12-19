@@ -7,6 +7,9 @@
 - Keep player and editor actions accessible to agents through the same
   engine rules. Include a replayable example and an observable result.
   Follow [the session and verification guide](docs/testing.md).
-- Separate automated evidence from what still needs human playtesting.
-  For visual changes, inspect captures from the changed build.
+- Run routine playthroughs yourself. Use [the offscreen viewer](docs/testing.md#drive-the-viewer-without-a-window)
+  to exercise real controls, assert outcomes and inspect captures from the
+  changed build. If a necessary action or observation is missing, add it
+  and a regression test instead of asking the user to run the check.
+  Separate that evidence from subjective playtesting and OS-specific checks.
 - Work on feature branches and open pull requests. Never push to main.

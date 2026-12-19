@@ -157,6 +157,21 @@ second snapshot. The bakery path should straighten. The mill should not move.
 } | target/debug/strategy-engine | jq 'select(.result == "snapshot") | .paths'
 ```
 
+## Test the viewer without opening a window
+
+The [courtyard review](tests/traces/courtyard.jsonl) clicks the same
+controls as a player, pauses and single-steps the walker, lifts the roof,
+opens F4 and orbits the room. Run the viewer tests on a graphics host:
+
+```sh
+cargo test --locked --test agents drive:: -- --include-ignored
+```
+
+The tests inspect the resulting state **and** pixels, including the sidebar
+and profiler. Each process has its own clock, input and rendering target.
+See [how to drive the viewer](docs/testing.md#drive-the-viewer-without-a-window)
+to replay the trace or branch an experiment.
+
 ## Capture the same layout in 3D
 
 After building, run this from the repository root with `jq` and `base64`:
@@ -173,7 +188,7 @@ last JSON command with `{"op":"capture","camera":{"yaw":158,"span":48}}`.
 The renderer fits a timber-framed house to each site with a door, and
 uses a stone basin as a placeholder for any obstacle without one.
 The scene is flat, with axis-aligned footprints and door-to-road paths.
-There is no elevation or pedestrian simulation yet.
+There is a single walking trial, not a population or elevation model.
 
 See [agent control and quality checks](docs/testing.md) for the protocol,
 parallel sessions and how new features should be tested.

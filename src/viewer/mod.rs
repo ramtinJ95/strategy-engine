@@ -1,4 +1,5 @@
 //! Native placement workbench. egui composites the scene texture on the GPU.
+pub mod drive;
 mod editor;
 mod navigation;
 mod playback;
@@ -28,8 +29,11 @@ const INK: Color32 = Color32::from_rgb(27, 36, 39);
 const MUTED: Color32 = Color32::from_rgb(162, 181, 180);
 const GOLD: Color32 = Color32::from_rgb(248, 204, 120);
 
-pub fn run(scene: Option<&Path>, screenshot: Option<&Path>) -> Result<(), String> {
-    let editor = match scene {
+const WINDOW_SIZE: [u32; 2] = [1160, 740];
+type Registry = Arc<egui::epaint::mutex::RwLock<eframe::egui_wgpu::Renderer>>;
+
+fn open(scene: Option<&Path>) -> Result<Editor, String> {
+    Ok(match scene {
         Some(path) => {
             let source =
                 std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -40,11 +44,15 @@ pub fn run(scene: Option<&Path>, screenshot: Option<&Path>) -> Result<(), String
             }
         }
         None => Editor::terrace(),
-    };
+    })
+}
+
+pub fn run(scene: Option<&Path>, screenshot: Option<&Path>) -> Result<(), String> {
+    let editor = open(scene)?;
     let (tx, rx) = mpsc::channel();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1160., 740.])
+            .with_inner_size(WINDOW_SIZE.map(|n| n as f32))
             .with_min_inner_size([790., 590.]),
         ..Default::default()
     };
@@ -62,19 +70,9 @@ pub fn run(scene: Option<&Path>, screenshot: Option<&Path>) -> Result<(), String
                 state.queue.clone(),
                 format!("{:?}", state.adapter.get_info().backend),
             )?;
-            Ok(Box::new(Viewer {
-                renderer,
-                editor,
-                navigation: Navigation::default(),
-                probe: Probe::default(),
-                playback: Playback::default(),
-                profiler: Profiler::default(),
-                stats: crate::DrawStats::default(),
-                geometry: None,
-                surface: None,
-                rendered: None,
-                screenshot: screenshot.map(|_| tx),
-            }))
+            let mut viewer = Viewer::new(editor, renderer, state.renderer.clone());
+            viewer.screenshot = screenshot.map(|_| tx);
+            Ok(Box::new(viewer))
         }),
     )
     .map_err(|e| e.to_string())?;
@@ -97,6 +95,7 @@ pub fn run(scene: Option<&Path>, screenshot: Option<&Path>) -> Result<(), String
 
 struct Viewer {
     renderer: Renderer,
+    registry: Registry,
     editor: Editor,
     navigation: Navigation,
     probe: Probe,
@@ -473,7 +472,24 @@ fn overlay(ui: &Ui, rect: Rect, editor: &Editor, camera: Camera, probe: &Probe) 
 }
 
 impl Viewer {
-    fn draw(&mut self, frame: &eframe::Frame, camera: Camera) -> Result<egui::TextureId, String> {
+    fn new(editor: Editor, renderer: Renderer, registry: Registry) -> Self {
+        Self {
+            renderer,
+            registry,
+            editor,
+            navigation: Navigation::default(),
+            probe: Probe::default(),
+            playback: Playback::default(),
+            profiler: Profiler::default(),
+            stats: crate::DrawStats::default(),
+            geometry: None,
+            surface: None,
+            rendered: None,
+            screenshot: None,
+        }
+    }
+
+    fn draw(&mut self, camera: Camera) -> Result<egui::TextureId, String> {
         if self.editor.dirty {
             self.rendered = None;
             self.geometry = Some(
@@ -487,8 +503,7 @@ impl Viewer {
             .as_ref()
             .is_none_or(|(t, _)| [t.output.width(), t.output.height()] != camera.size)
         {
-            let state = frame.wgpu_render_state().ok_or("no wgpu device")?;
-            let mut registry = state.renderer.write();
+            let mut registry = self.registry.write();
             let target = self.renderer.target(camera.size);
             let view = target.output.create_view(&wgpu::TextureViewDescriptor {
                 format: Some(wgpu::TextureFormat::Rgba8Unorm),
@@ -497,8 +512,11 @@ impl Viewer {
             if let Some((_, id)) = self.surface.take() {
                 registry.free_texture(&id);
             }
-            let id =
-                registry.register_native_texture(&state.device, &view, wgpu::FilterMode::Linear);
+            let id = registry.register_native_texture(
+                &self.renderer.device,
+                &view,
+                wgpu::FilterMode::Linear,
+            );
             self.surface = Some((target, id));
         }
         let (target, id) = self.surface.as_ref().unwrap();
@@ -520,10 +538,8 @@ impl Viewer {
         }
         Ok(*id)
     }
-}
 
-impl eframe::App for Viewer {
-    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+    fn show(&mut self, ui: &mut Ui) -> Result<Rect, String> {
         let start = self.profiler.begin(ui).then(Instant::now);
         egui::Panel::left("tools")
             .exact_size(244.)
@@ -543,7 +559,7 @@ impl eframe::App for Viewer {
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         if !rect.is_positive() {
-            return;
+            return Ok(rect);
         }
         self.navigation
             .resize(viewport_size(rect, ui.ctx().pixels_per_point()));
@@ -552,29 +568,13 @@ impl eframe::App for Viewer {
         let camera = self.navigation.camera();
         let render_start = start.map(|_| Instant::now());
         let rebuilt = self.editor.dirty;
-        match self.draw(frame, camera) {
-            Ok(id) => ui.painter().image(
-                id,
-                rect,
-                Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.)),
-                Color32::WHITE,
-            ),
-            Err(error) => {
-                if let Some(send) = self.screenshot.take() {
-                    let _ = send.send(Err(error));
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                    return;
-                }
-                ui.painter().text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    error,
-                    egui::FontId::proportional(16.),
-                    GOLD,
-                );
-                return;
-            }
-        };
+        let id = self.draw(camera)?;
+        ui.painter().image(
+            id,
+            rect,
+            Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.)),
+            Color32::WHITE,
+        );
         let render = render_start.map(|t| t.elapsed());
         overlay(ui, rect, &self.editor, camera, &self.probe);
         if let (Some(start), Some(render)) = (start, render) {
@@ -589,6 +589,27 @@ impl eframe::App for Viewer {
                     rebuilt,
                 },
             );
+        }
+        Ok(rect)
+    }
+}
+
+impl eframe::App for Viewer {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        if let Err(error) = self.show(ui) {
+            if let Some(send) = self.screenshot.take() {
+                let _ = send.send(Err(error));
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                return;
+            }
+            ui.painter().text(
+                ui.max_rect().center(),
+                egui::Align2::CENTER_CENTER,
+                error,
+                egui::FontId::proportional(16.),
+                GOLD,
+            );
+            return;
         }
         if let Some(send) = self.screenshot.take() {
             let ctx = ui.ctx().clone();
