@@ -982,8 +982,8 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
     assert_eq!(replies[3], replies[5]);
     // Two ground triangles per pass. The shared template and capacity
     // for 128 poses stay allocated; only the active 32-byte pose moves.
-    let atlas_bytes = 24 * 4 * (4096 + 1024 + 256 + 64 + 16 + 4 + 1);
-    let atlas = json!({"width":64,"height":64,"layers":24,"mip_count":7,"format":"Rgba8Unorm","estimated_resident_bytes":atlas_bytes});
+    let atlas_bytes = 26 * 4 * (4096 + 1024 + 256 + 64 + 16 + 4 + 1);
+    let atlas = json!({"width":64,"height":64,"layers":26,"mip_count":7,"format":"Rgba8Unorm","estimated_resident_bytes":atlas_bytes});
     let bytes = 320 * 224 * 36
         + 2048 * 2048 * 4
         + 4 * 16

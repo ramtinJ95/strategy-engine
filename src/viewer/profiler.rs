@@ -213,7 +213,7 @@ mod tests {
             scene_vertex_bytes: 12000,
             scene_index_bytes: 3000,
             atlas: crate::AtlasStats {
-                estimated_resident_bytes: 524256,
+                estimated_resident_bytes: 567944,
                 ..Default::default()
             },
             estimated_renderer_bytes: 26000000,
@@ -222,7 +222,7 @@ mod tests {
         assert_eq!(cached.last_static.shadow, 184);
         assert_eq!(cached.scene_index_bytes, 3000);
         assert_eq!(cached.bind_group_sets, 0);
-        assert_eq!(cached.atlas.estimated_resident_bytes, 524256);
+        assert_eq!(cached.atlas.estimated_resident_bytes, 567944);
         assert_eq!(
             (
                 cached.draw_calls,

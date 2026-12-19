@@ -172,7 +172,7 @@ fn painted_metres_stay_put_during_orbit() {
     let size = [129; 2];
     let target = renderer.target(size);
     for (code, start, uphill) in [
-        (0, Vec3::new(-0.46875, 0.78125, 3.), Vec3::Y),
+        (12, Vec3::new(-0.46875, 0.78125, 3.), Vec3::Y),
         (3, Vec3::new(1.90625, 4.1625, 1.5), Vec3::new(0., 0.6, -0.8)),
     ] {
         let mut previous = None;

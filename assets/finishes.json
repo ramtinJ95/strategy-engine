@@ -1,6 +1,5 @@
 [
-  {"code": 0, "name": "plain", "layers": ["wash", "plaster"],
-   "palette": {"shade": [76, 68, 64], "light": [163, 159, 148], "relief": 0.14, "roughness": 201}},
+  {"code": 0, "name": "plain", "layers": []},
   {"code": 1, "name": "grass", "layers": []},
   {"code": 2, "name": "dirt", "layers": ["wash", "grit"],
    "palette": {"shade": [70, 63, 52], "light": [172, 176, 178], "relief": 0.22, "roughness": 210}},
@@ -20,5 +19,7 @@
    "palette": {"shade": [66, 75, 85], "light": [104, 132, 67], "relief": 0.49, "roughness": 214}},
   {"code": 10, "name": "scree", "layers": []},
   {"code": 11, "name": "timber", "layers": ["wash", "grain"],
-   "palette": {"shade": [47, 42, 51], "light": [202, 195, 175], "relief": 0.36, "roughness": 174}}
+   "palette": {"shade": [47, 42, 51], "light": [202, 195, 175], "relief": 0.36, "roughness": 174}},
+  {"code": 12, "name": "plaster", "layers": ["wash", "plaster"],
+   "palette": {"shade": [76, 68, 64], "light": [163, 159, 148], "relief": 0.14, "roughness": 201}}
 ]

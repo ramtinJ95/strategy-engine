@@ -3,7 +3,7 @@
 use super::{Camera, visibility::Chunk};
 use crate::{
     Part, Snapshot, World,
-    geometry::{Cast, Model, Paint, Shape, ground},
+    geometry::{Cast, Model, Paint, Shape, finish, ground},
     routes::{PATH_RADIUS, ROAD_RADIUS},
 };
 use bytemuck::{Pod, Zeroable};
@@ -17,9 +17,9 @@ pub(super) struct Vertex {
     paint: [u8; 4],
 }
 
-const GRASS: Paint = [126, 151, 92, 1];
-const ROAD: Paint = [186, 139, 88, 2];
-const PATH: Paint = [225, 185, 124, 2];
+const GRASS: Paint = [126, 151, 92, finish::GRASS];
+const ROAD: Paint = [186, 139, 88, finish::DIRT];
+const PATH: Paint = [225, 185, 124, finish::DIRT];
 
 // Each moving body streams two vec4s. The body, optional pack and stride
 // weights are immutable and shared between both passes and all walkers.
@@ -94,9 +94,9 @@ impl Walker {
             }));
             mesh.vertices.clear();
         };
-        let blue = [31, 123, 184, 0];
-        let leather = [65, 43, 41, 0];
-        let ochre = [255, 178, 49, 0];
+        let blue = [31, 123, 184, finish::PLAIN];
+        let leather = [65, 43, 41, finish::PLAIN];
+        let ochre = [255, 178, 49, finish::PLAIN];
         for side in [-1., 1.] {
             block(
                 [side * 0.16, 0.18, 0.],
@@ -115,11 +115,16 @@ impl Walker {
         block([0., 0.45, 0.], [0.65, 0.045, 0.47], leather, 0.);
         block([0., 0.73, 0.], [0.73, 0.09, 0.55], ochre, 0.);
         block([0., 0.86, 0.], [0.54, 0.28, 0.58], ochre, 0.);
-        block([0., 0.84, 0.28], [0.38, 0.13, 0.12], [230, 160, 113, 0], 0.);
+        block(
+            [0., 0.84, 0.28],
+            [0.38, 0.13, 0.12],
+            [230, 160, 113, finish::PLAIN],
+            0.,
+        );
         // A strapped delivery chest. The whole rotating load fits within
         // the carrier's 0.4 m horizontal clearance radius, including trim.
-        let red = [193, 46, 31, 0];
-        let canvas = [255, 232, 161, 0];
+        let red = [193, 46, 31, finish::PLAIN];
+        let canvas = [255, 232, 161, finish::PLAIN];
         block([0., 0.60, -0.35], [0.79, 0.32, 0.25], red, 0.);
         block([0., 0.765, -0.35], [0.81, 0.035, 0.27], red, 0.);
         for side in [-1., 1.] {
@@ -170,8 +175,9 @@ impl<'a> Mesh<'a> {
             let start = self.indices.len();
             for triangle in triangles {
                 let face = triangle.map(|i| {
-                    *corners[i]
-                        .get_or_insert_with(|| self.vertex(field.vertex(i), [126, 151, 92, 10]))
+                    *corners[i].get_or_insert_with(|| {
+                        self.vertex(field.vertex(i), [126, 151, 92, finish::SCREE])
+                    })
                 });
                 self.indices.extend(face);
             }
@@ -222,7 +228,7 @@ impl<'a> Mesh<'a> {
     }
 
     fn terrace(&mut self, t: crate::Terrace) {
-        let stone = [148, 135, 118, 4];
+        let stone = [148, 135, 118, finish::STONE];
         for (i, s) in t.slabs().enumerate() {
             let a = s.min.as_vec3();
             let b = s.max.as_vec3();
@@ -232,9 +238,9 @@ impl<'a> Mesh<'a> {
             let surface = if s.part == Part::Terrace {
                 GRASS
             } else if i % 2 == 0 {
-                [211, 191, 151, 0]
+                [211, 191, 151, finish::PLAIN]
             } else {
-                [193, 175, 139, 0]
+                [193, 175, 139, finish::PLAIN]
             };
             self.quad([b - x - z, b - z, b, b - x], surface);
             self.quad([b - x - h, b - h, b, b - x], stone);
@@ -372,6 +378,7 @@ impl<'a> Mesh<'a> {
     }
 
     fn vertex(&mut self, point: Vec3, paint: Paint) -> u32 {
+        super::atlas::check_code(paint[3]);
         let index = self.vertices.len() as u32;
         self.vertices.push(Vertex {
             position: point.to_array(),
@@ -459,6 +466,12 @@ mod tests {
     use super::*;
     use crate::{Landscape, Recipe};
     use std::sync::Arc;
+
+    #[test]
+    #[should_panic(expected = "invalid mesh finish byte 255")]
+    fn invalid_finish_cannot_enter_vertex_buffer() {
+        Mesh::default().vertex(Vec3::ZERO, [128, 128, 128, 255]);
+    }
 
     #[test]
     fn indexed_site_stream_preserves_every_corner_and_paint() {

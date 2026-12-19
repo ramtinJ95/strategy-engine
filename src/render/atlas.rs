@@ -1,5 +1,6 @@
 //! One repeating 4 m square per finish. Each pair of array slices holds
 //! tint + roughness and tangent normal + cavity, including their own mips.
+use crate::geometry::finish;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
@@ -27,7 +28,7 @@ struct Finish {
     code: u8,
     name: String,
     layers: Vec<Layer>,
-    // Grass and scree retain their procedural landscape shader.
+    // Plain pigment, grass and scree bypass the atlas.
     palette: Option<Palette>,
 }
 
@@ -57,12 +58,11 @@ enum Layer {
 }
 
 fn parse(source: &str) -> Result<Vec<Finish>, String> {
-    let mut finishes: Vec<Finish> = serde_json::from_str(source).map_err(|e| e.to_string())?;
+    let finishes: Vec<Finish> = serde_json::from_str(source).map_err(|e| e.to_string())?;
     // Two slices per code, within the WebGPU minimum 256 array layers.
-    if !(12..=128).contains(&finishes.len()) {
-        return Err("expected 12..128 finishes including codes 0..11".into());
+    if !(finish::BUILTINS.len()..=128).contains(&finishes.len()) {
+        return Err("expected all built-in finishes and at most 128 codes".into());
     }
-    finishes.sort_by_key(|f| f.code);
     for (i, f) in finishes.iter().enumerate() {
         if i != usize::from(f.code) {
             return Err(format!(
@@ -79,10 +79,10 @@ fn parse(source: &str) -> Result<Vec<Finish>, String> {
                 f.name
             ));
         }
-        if matches!(i, 1 | 10) {
+        if matches!(f.code, finish::PLAIN | finish::GRASS | finish::SCREE) {
             if f.palette.is_some() || !f.layers.is_empty() {
                 return Err(format!(
-                    "{}: procedural terrain cannot have layers or palette",
+                    "{}: untextured finish cannot have layers or palette",
                     f.name
                 ));
             }
@@ -99,7 +99,25 @@ fn parse(source: &str) -> Result<Vec<Finish>, String> {
             return Err(format!("{}: relief must be in 0..1", f.name));
         }
     }
+    for (&(code, name), f) in finish::BUILTINS.iter().zip(&finishes) {
+        if f.code != code || f.name != name {
+            return Err(format!(
+                "built-in finish {code} must be {name}, got {}",
+                f.name
+            ));
+        }
+    }
     Ok(finishes)
+}
+
+// Mesh paints are internal, not user input. An invalid code would otherwise
+// silently sample the last array slice for both colour and normal.
+pub(super) fn check_code(code: u8) {
+    let index = usize::from(code);
+    assert!(
+        index < finish::BUILTINS.len() || FINISHES.as_ref().is_ok_and(|f| index < f.len()),
+        "invalid mesh finish byte {code}"
+    );
 }
 
 /// Resolve the fourth Paint byte without creating a graphics device.
@@ -276,29 +294,19 @@ mod tests {
     #[test]
     fn finish_codes_are_stable_and_invalid_definitions_fail() {
         assert_eq!(size_of::<super::super::Vertex>(), 16);
-        for (i, name) in [
-            "plain",
-            "grass",
-            "dirt",
-            "tile",
-            "stone",
-            "oak",
-            "water",
-            "floorboards",
-            "foliage",
-            "rock",
-            "scree",
-            "timber",
-        ]
-        .iter()
-        .enumerate()
-        {
+        let shader = include_str!("settlement.wgsl");
+        for (i, &(code, name)) in finish::BUILTINS.iter().enumerate() {
+            assert_eq!(code, i as u8);
             assert_eq!(finish_code(name).unwrap(), i as u8);
+            if matches!(name, "plain" | "grass" | "tile" | "scree" | "oak") {
+                assert!(shader.contains(&format!("const {} = {code}u;", name.to_uppercase())));
+            }
         }
         assert!(finish_code("unknown").is_err());
         for (field, value, message) in [
             ("code", serde_json::json!(4), "consecutive"),
             ("name", serde_json::json!("oak"), "duplicate"),
+            ("name", serde_json::json!("renamed"), "built-in"),
             ("layers", serde_json::json!([]), "layers"),
             ("layers", serde_json::json!(["typo"]), "typo"),
             ("palette", serde_json::json!(null), "missing palette"),
@@ -309,8 +317,11 @@ mod tests {
             assert!(parse(&bad.to_string()).err().unwrap().contains(message));
         }
         let mut bad: serde_json::Value = serde_json::from_str(SOURCE).unwrap();
-        bad[0]["palette"]["relief"] = serde_json::json!(-1);
+        bad[3]["palette"]["relief"] = serde_json::json!(-1);
         assert!(parse(&bad.to_string()).err().unwrap().contains("relief"));
+        let mut reordered: serde_json::Value = serde_json::from_str(SOURCE).unwrap();
+        reordered.as_array_mut().unwrap().swap(3, 4);
+        assert!(parse(&reordered.to_string()).is_err());
     }
 
     #[test]

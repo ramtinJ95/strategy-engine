@@ -9,6 +9,12 @@ struct Scene {
 @group(0) @binding(3) var atlas: texture_2d_array<f32>;
 @group(0) @binding(4) var brush: sampler;
 
+const PLAIN = 0u;
+const GRASS = 1u;
+const TILE = 3u;
+const OAK = 5u;
+const SCREE = 10u;
+
 struct Vertex {
     @location(0) world: vec3f,
     @location(1) paint: vec4f,
@@ -40,7 +46,7 @@ fn relative(p: vec3f) -> vec3f {
 @vertex fn project(v: Vertex) -> Surface {
     // Both triangles of a door quad start at the same corner. Use that
     // anchor on the rotating leaf; coplanar static parts share world zero.
-    let anchor = select(vec3f(0), v.world, round(v.paint.a * 255.) == 5.);
+    let anchor = select(vec3f(0), v.world, u32(round(v.paint.a * 255.)) == OAK);
     return Surface(scene.view * vec4f(v.world, 1.), v.world, v.paint, relative(v.world), anchor);
 }
 
@@ -106,7 +112,7 @@ fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
     let v = vec3f(0,0,1) - k.y * (n + up);
     let t = (p.xz - k * p.y) * 16.;
     // On either ridge axis, V points uphill.
-    if material == 3u && n.y < 0.99999 {
+    if material == TILE && n.y < 0.99999 {
         if abs(n.x) > abs(n.z) {
             let dir = select(1., -1., n.x > 0.);
             return Mapping(vec2f(t.y, t.x * dir), v, u * dir);
@@ -132,7 +138,7 @@ fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
     var cavity = 1.;
     var sun = 1.;
     let material = u32(round(s.paint.a * 255.));
-    if material == 1u || material == 10u {
+    if material == GRASS || material == SCREE {
         // At regional zoom the small grass patches read as a grid.
         // Fade toward broader, rotated washes and suppress fine grain.
         let far = smoothstep(0.18, 0.5, footprint);
@@ -140,7 +146,7 @@ fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
         let meadow = mix(noise(p.xz * 0.24), 0.1 + 0.72 * wash, far * 0.86);
         rgb += mix(vec3f(-0.15, -0.07, 0.02), vec3f(0.2, 0.09, -0.06), meadow);
         rgb += ((noise(p.xz * 2.8) - 0.5) * 0.08 + (noise(p.xz * 8.) - 0.5) * 0.07) * (1. - far);
-        if material == 10u {
+        if material == SCREE {
             rgb += vec3f(-0.11, -0.07, 0.02) * far * smoothstep(1., 9., p.y);
             // Grass thins on scree and steep exposed rock. Keep grain
             // world-anchored so it doesn't swim while orbiting.
@@ -151,7 +157,7 @@ fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
             let exposure = 1. - n.y + 0.20*(fleck - 0.5) + 0.13*smoothstep(5.,14.,p.y);
             rgb = mix(rgb, stone, smoothstep(0.15,0.37,exposure));
         }
-    } else {
+    } else if material != PLAIN {
         let m = mapping(p - s.anchor, n, material);
         const side = 64.;
         let layer = i32(material) * 2;
