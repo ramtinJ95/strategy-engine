@@ -1,4 +1,4 @@
-//! Frame intervals are wall time between focused UI updates, not GPU timings.
+//! Frame intervals are between focused UI updates, not GPU timings.
 use super::{GOLD, INK, MUTED, pressed_once};
 use crate::DrawStats;
 use eframe::egui::{self, Color32, Key, Rect, Stroke, Ui};
@@ -9,6 +9,7 @@ const WINDOW: usize = 240;
 #[derive(Default)]
 pub(super) struct Profiler {
     enabled: bool,
+    scripted: bool,
     last: Option<f64>,
     intervals: VecDeque<f64>,
 }
@@ -23,6 +24,17 @@ pub(super) struct Sample {
 }
 
 impl Profiler {
+    pub fn scripted() -> Self {
+        Self {
+            scripted: true,
+            ..Default::default()
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
     pub fn begin(&mut self, ui: &Ui) -> bool {
         let (toggle, focused, now) = ui.input(|i| (pressed_once(i, Key::F4), i.focused, i.time));
         if toggle {
@@ -46,6 +58,9 @@ impl Profiler {
     }
 
     fn rates(&self) -> String {
+        if self.scripted {
+            return "Virtual clock · 60 Hz".into();
+        }
         let n = self.intervals.len();
         if n == 0 {
             return "Collecting frame intervals".into();

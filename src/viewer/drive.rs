@@ -1,0 +1,287 @@
+//! A private, offscreen host for the real viewer. Input enters through egui;
+//! the driver never calls editor actions or issues simulation commands.
+use super::{Renderer, Viewer, WINDOW_SIZE, open};
+use crate::{Camera, DrawStats, Motion, World, render};
+use eframe::{
+    egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Rect},
+    egui_wgpu,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Action {
+    /// Read the last frame without advancing time.
+    Observe {},
+    /// Primary click at the centre of one exact, visible text label.
+    Click { label: String },
+    /// A key press and release (e.g. P, N, L, F4 or Home).
+    /// Hold for up to 1200 frames for continuous input like WASD or Q/E.
+    Key {
+        key: String,
+        #[serde(default)]
+        hold: u32,
+    },
+    /// Inject a primary-button drag in full-window pixel coordinates.
+    /// Use identical endpoints for a click.
+    Drag { from: [f32; 2], to: [f32; 2] },
+    /// Scroll the sidebar or zoom the scene at a window pixel.
+    Scroll { at: [f32; 2], delta: f32 },
+    /// Run 1..1200 virtual display frames at 60 Hz.
+    Advance { frames: u32 },
+    /// Read back the entire composited UI as a base64 PNG.
+    Capture {},
+}
+
+#[derive(Serialize)]
+pub struct Frame<'a> {
+    result: &'static str,
+    backend: &'a str,
+    size: [u32; 2],
+    frame: u64,
+    viewport: [[f32; 2]; 2],
+    camera: Camera,
+    selected: Option<&'a str>,
+    cutaway: Option<&'a str>,
+    playing: bool,
+    profiler: bool,
+    motion: Option<&'a Motion>,
+    editor_error: Option<&'a str>,
+    world: &'a World,
+    labels: &'a [(String, [f32; 2])],
+    stats: DrawStats,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    png_base64: Option<String>,
+}
+
+const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+
+pub struct Driver {
+    viewer: Viewer,
+    ctx: egui::Context,
+    output: wgpu::Texture,
+    clock: u64,
+    viewport: Rect,
+    labels: Vec<(String, [f32; 2])>,
+}
+
+impl Driver {
+    pub fn new(scene: Option<&Path>) -> Result<Self, String> {
+        let editor = open(scene)?;
+        let renderer = Renderer::new()?;
+        let registry = egui_wgpu::Renderer::new(&renderer.device, FORMAT, Default::default());
+        let output = render::texture(
+            &renderer.device,
+            "offscreen viewer",
+            WINDOW_SIZE,
+            FORMAT,
+            1,
+            wgpu::TextureUsages::COPY_SRC,
+        );
+        let ctx = egui::Context::default();
+        ctx.set_theme(egui::Theme::Dark);
+        let mut driver = Self {
+            viewer: Viewer::new(
+                editor,
+                renderer,
+                std::sync::Arc::new(egui::epaint::mutex::RwLock::new(registry)),
+            ),
+            ctx,
+            output,
+            clock: 0,
+            viewport: Rect::NOTHING,
+            labels: Vec::new(),
+        };
+        // Establish layout and hit regions before accepting the first click.
+        driver.viewer.profiler = super::Profiler::scripted();
+        driver.paint(vec![])?;
+        driver.paint(vec![])?;
+        Ok(driver)
+    }
+
+    pub fn execute(&mut self, action: Action) -> Result<Frame<'_>, String> {
+        let mut png_base64 = None;
+        match action {
+            Action::Observe {} => {}
+            Action::Capture {} => png_base64 = Some(self.viewer.renderer.png_base64(&self.output)?),
+            Action::Click { label } => {
+                let mut matches = self.labels.iter().filter(|(s, _)| *s == label);
+                let (_, point) = matches
+                    .next()
+                    .ok_or_else(|| format!("label not visible: {label}"))?;
+                if matches.next().is_some() {
+                    return Err(format!("ambiguous label: {label}"));
+                }
+                self.drag((*point).into(), (*point).into())?;
+            }
+            Action::Drag { from, to } => self.drag(pixel(from)?, pixel(to)?)?,
+            Action::Scroll { at, delta } => {
+                if !(-2000.0..=2000.0).contains(&delta) {
+                    return Err("scroll delta must be within +/-2000 points".into());
+                }
+                self.paint(vec![
+                    Event::PointerMoved(pixel(at)?),
+                    Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0., delta),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                        modifiers: Modifiers::NONE,
+                    },
+                ])?;
+            }
+            Action::Key { key, hold } => {
+                let key = Key::from_name(&key).ok_or_else(|| format!("unknown key: {key}"))?;
+                if hold > 1200 {
+                    return Err("hold requires 0..1200 frames".into());
+                }
+                for pressed in [true, false] {
+                    self.paint(vec![Event::Key {
+                        key,
+                        physical_key: Some(key),
+                        pressed,
+                        repeat: false,
+                        modifiers: Modifiers::NONE,
+                    }])?;
+                    if pressed {
+                        self.advance(hold)?;
+                    }
+                }
+            }
+            Action::Advance { frames } => {
+                if !(1..=1200).contains(&frames) {
+                    return Err("advance requires 1..1200 frames".into());
+                }
+                self.advance(frames)?;
+            }
+        }
+        let v = &self.viewer;
+        Ok(Frame {
+            result: "frame",
+            backend: &v.renderer.backend,
+            size: WINDOW_SIZE,
+            frame: self.clock,
+            viewport: [self.viewport.min.into(), self.viewport.max.into()],
+            camera: v.navigation.camera(),
+            selected: v.editor.selected.as_deref(),
+            cutaway: v.editor.cutaway.as_deref(),
+            playing: v.playback.playing(),
+            profiler: v.profiler.enabled(),
+            motion: v.editor.session.motion(),
+            editor_error: v.editor.error.as_deref(),
+            world: &v.editor.session.world,
+            labels: &self.labels,
+            stats: v.stats,
+            png_base64,
+        })
+    }
+
+    fn advance(&mut self, frames: u32) -> Result<(), String> {
+        for _ in 0..frames {
+            self.clock += 1;
+            self.paint(vec![])?;
+        }
+        Ok(())
+    }
+
+    fn drag(&mut self, from: Pos2, to: Pos2) -> Result<(), String> {
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        self.paint(vec![Event::PointerMoved(from), button(from, true)])?;
+        if from != to {
+            self.paint(vec![Event::PointerMoved(to)])?;
+        }
+        self.paint(vec![button(to, false)])?;
+        // A release may change a selection or expose controls above the
+        // clicked one. Return the resulting layout, not the pre-click labels.
+        self.paint(vec![])
+    }
+
+    fn paint(&mut self, events: Vec<Event>) -> Result<(), String> {
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                WINDOW_SIZE.map(|n| n as f32).into(),
+            )),
+            time: Some(self.clock as f64 / 60.),
+            focused: true,
+            events,
+            ..Default::default()
+        };
+        let mut result = Ok(Rect::NOTHING);
+        let mut out = self.ctx.run_ui(input, |ui| result = self.viewer.show(ui));
+        let renderer = &self.viewer.renderer;
+        let mut registry = self.viewer.registry.write();
+        let delta = &mut out.textures_delta;
+        for (id, updates) in delta.set.drain() {
+            for change in updates {
+                registry.update_texture(&renderer.device, &renderer.queue, id, &change);
+            }
+        }
+        self.labels.clear();
+        for clipped in &out.shapes {
+            if let egui::Shape::Text(t) = &clipped.shape {
+                let center = t.pos + t.galley.size() * 0.5;
+                if clipped.clip_rect.contains(center) {
+                    self.labels
+                        .push((t.galley.text().to_owned(), center.into()));
+                }
+            }
+        }
+        let screen = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: WINDOW_SIZE,
+            pixels_per_point: out.pixels_per_point,
+        };
+        let jobs = self.ctx.tessellate(out.shapes, out.pixels_per_point);
+        let mut encoder = renderer.device.create_command_encoder(&Default::default());
+        let buffers = registry.update_buffers(
+            &renderer.device,
+            &renderer.queue,
+            &mut encoder,
+            &jobs,
+            &screen,
+        );
+        let view = self.output.create_view(&Default::default());
+        {
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("offscreen viewer"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            registry.render(&mut pass.forget_lifetime(), &jobs, &screen);
+        }
+        renderer
+            .queue
+            .submit(buffers.into_iter().chain([encoder.finish()]));
+        for id in delta.free.drain() {
+            registry.free_texture(&id);
+        }
+        self.viewport = result?;
+        Ok(())
+    }
+}
+
+fn pixel(p: [f32; 2]) -> Result<Pos2, String> {
+    if !p
+        .iter()
+        .zip(WINDOW_SIZE)
+        .all(|(&x, n)| (0.0..n as f32).contains(&x))
+    {
+        return Err("pixel outside the viewer".into());
+    }
+    Ok(p.into())
+}

@@ -64,9 +64,9 @@ impl DrawStats {
 }
 
 pub(crate) struct Renderer {
-    device: gpu::Device,
-    queue: gpu::Queue,
-    backend: String,
+    pub(crate) device: gpu::Device,
+    pub(crate) queue: gpu::Queue,
+    pub(crate) backend: String,
     sun: gpu::RenderPipeline,
     color: gpu::RenderPipeline,
     shadow: gpu::TextureView,
@@ -98,7 +98,7 @@ pub(crate) fn pick(
     Mesh::pick(world, camera, pixel, cutaway)
 }
 
-fn texture(
+pub(crate) fn texture(
     device: &gpu::Device,
     label: &str,
     size: [u32; 2],
@@ -420,23 +420,27 @@ impl Renderer {
         let geometry = self.upload(scene)?;
         let target = self.target(camera.size);
         let stats = self.draw(&geometry, camera, &target, cutaway.as_deref(), walker);
-        let rgba = self.readback(&target.output)?;
+        Ok(Capture {
+            camera,
+            cutaway,
+            backend: self.backend.clone(),
+            stats,
+            png_base64: self.png_base64(&target.output)?,
+        })
+    }
+
+    pub(crate) fn png_base64(&self, output: &gpu::Texture) -> Result<String, String> {
+        let rgba = self.readback(output)?;
         let mut png = Vec::new();
         {
-            let mut encoder = png::Encoder::new(&mut png, camera.size[0], camera.size[1]);
+            let mut encoder = png::Encoder::new(&mut png, output.width(), output.height());
             encoder.set_color(png::ColorType::Rgba);
             encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
             let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
             writer.write_image_data(&rgba).map_err(|e| e.to_string())?;
             writer.finish().map_err(|e| e.to_string())?;
         }
-        Ok(Capture {
-            camera,
-            cutaway,
-            backend: self.backend.clone(),
-            stats,
-            png_base64: STANDARD.encode(png),
-        })
+        Ok(STANDARD.encode(png))
     }
 
     fn readback(&self, output: &gpu::Texture) -> Result<Vec<u8>, String> {
