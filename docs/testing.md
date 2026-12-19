@@ -332,6 +332,58 @@ It faces the current segment and swings its limbs with distance. Its
 boots extend below the clearance box to meet the ground. It casts shadows
 but does not intercept site picking, rain or other probes.
 
+## Drive the viewer without a window
+
+Use the ordinary JSONL commands for world rules. Use `--drive` to test
+whether the controls work and the viewer shows the result. It needs the
+default build and a wgpu adapter, but creates no desktop window. The same
+viewer receives egui input and renders the 3D scene, inspector and overlays
+into a private texture. No OS mouse, keyboard, clipboard or files are changed.
+Run one process per independent trial.
+
+```sh
+cargo build --locked --release
+target/release/strategy-engine --drive --schema
+target/release/strategy-engine --drive scenes/courtyard.json \
+  < tests/traces/courtyard.jsonl > target/review.jsonl
+jq -c '[.frame,.selected,.motion.tick,.motion.status,.editor_error]' target/review.jsonl
+jq -r 'select(.png_base64) | .png_base64' target/review.jsonl | tail -1 | base64 -d > target/arrival.png
+```
+
+The [trace](../tests/traces/courtyard.jsonl) clicks **To mill**, pauses
+at tick 124, steps once, lifts the mill roof and captures the bend at tick
+324. It checks arrival at tick 649, then scrolls to **Frame room** and
+holds E to look back through the doorway. The [automated tests](../tests/agents.rs)
+check the figure, selected site and profiler in the actual PNGs. Run
+`cargo test --locked --test agents drive:: -- --include-ignored` for these
+checks and the closed-door and moved-fountain comparisons.
+
+The optional startup file is a map or engine command trace, as for
+`--viewer`. With no file the driver opens the terrace. Send **viewer**
+actions on stdin, one JSON object per line. Each returns a flushed frame:
+
+| Action | Meaning |
+| --- | --- |
+| `{"op":"observe"}` | Read the last frame and visible text centres in `labels`. |
+| `{"op":"click","label":"To mill"}` | Press and release at a unique exact text centre. Missing or ambiguous labels are errors. Text can be non-interactive; check the resulting state. |
+| `{"op":"key","key":"E","hold":70}` | Tap an egui key or hold for 0–1,200 virtual frames. Omit `hold` for a tap. |
+| `{"op":"drag","from":[702,370],"to":[655,280]}` | Left drag in full-frame pixels. This moves the courtyard fountain clear. Use equal points for a coordinate click. |
+| `{"op":"scroll","at":[118,485],"delta":-510}` | Scroll the inspector or zoom at a scene pixel. Delta is in points, ±2,000. Advance to allow smoothing to settle. |
+| `{"op":"advance","frames":60}` | Advance 1–1,200 display frames. Only this action and held keys advance the clock. |
+| `{"op":"capture"}` | Include `png_base64` for the whole viewer without advancing or repainting. |
+
+Coordinates start at the top left of the 1,160 × 740 image. `viewport`
+gives the scene rectangle. Replies include the authored world, camera,
+selection, cutaway, playback state, motion, profiler flag and last paint's
+draw stats. An input may cause several paints at one virtual time, so the
+last can be cached. Check `editor_error` for in-view rejections like an
+invalid placement. Malformed actions use the normal error reply and nonzero
+exit at EOF. Drain stdout as you go, especially for captures.
+
+The 60 Hz clock is synthetic. F4 labels it as such: this is **not** an FPS
+benchmark. CPU timings, text and pixels can vary. The driver cannot verify
+native presentation, window focus, hardware gestures or perceived feel.
+
 ## Replay a layout in the viewer
 
 With the default build and a desktop display, replay a command file to
