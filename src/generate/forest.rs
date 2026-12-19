@@ -240,7 +240,8 @@ fn slopes_keep_cargo_clear_after_refitting_the_terrain() {
                     .sweep(at(p - delta), at(p + delta), [0.6, 3., 0.6])
                     .unwrap();
                 assert!(
-                    !matches!(hit, Some(ref h) if h.part == Part::Foliage),
+                    !matches!(hit, Some(ref h) if h.part == Part::Foliage
+                        || (h.part == Part::Trunk && h.site == *id)),
                     "{id}: {hit:?}"
                 );
             }
