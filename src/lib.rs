@@ -97,6 +97,14 @@ pub enum Command {
     },
     /// Read population and worker counts without serializing every person.
     Census {},
+    /// Step traffic by 0..3600 ticks and return only the census.
+    StepCensus {
+        ticks: u32,
+    },
+    /// Inspect one person by zero-based index in this traffic trial.
+    Resident {
+        id: usize,
+    },
     /// Predict the terminal motion on this layout without starting or changing a trial.
     Forecast {
         route: Route,
@@ -348,6 +356,7 @@ pub enum Reply<'a> {
     Motion(&'a Motion),
     Traffic(&'a Traffic),
     Census(traffic::Census),
+    Resident(traffic::Resident<'a>),
     Forecast(Box<Motion>),
     Capture(Capture),
     Pick {
@@ -603,6 +612,12 @@ impl Session {
                 let traffic = Traffic::start(world, flows)?;
                 return Ok(self.trial.insert(Trial::Traffic(traffic)).reply());
             }
+            Command::Resident { id } => {
+                let Some(Trial::Traffic(t)) = &self.trial else {
+                    return Err("start a traffic trial first".into());
+                };
+                return t.resident(id).map(Reply::Resident);
+            }
             Command::Census {} => {
                 let Some(Trial::Traffic(t)) = &self.trial else {
                     return Err("start a traffic trial first".into());
@@ -619,7 +634,7 @@ impl Session {
                     .map(Box::new)
                     .map(Reply::Forecast);
             }
-            Command::Step { ticks } => {
+            Command::Step { ticks } | Command::StepCensus { ticks } => {
                 if ticks > 3600 {
                     return Err("step requires 0..3600 ticks".into());
                 }
@@ -627,9 +642,16 @@ impl Session {
                     .trial
                     .as_mut()
                     .ok_or("start a travel or traffic trial first")?;
+                let compact = matches!(command, Command::StepCensus { .. });
                 match trial {
+                    Trial::Solo(_) if compact => return Err("start a traffic trial first".into()),
                     Trial::Solo(m) => m.advance(world, ticks),
-                    Trial::Traffic(t) => t.advance(ticks),
+                    Trial::Traffic(t) => {
+                        t.advance(ticks);
+                        if compact {
+                            return Ok(Reply::Census(t.census()));
+                        }
+                    }
                 }
                 return Ok(trial.reply());
             }

@@ -72,6 +72,7 @@ impl Editor {
                 cmd,
                 Command::Inspect {}
                     | Command::Census {}
+                    | Command::Resident { .. }
                     | Command::Surface { .. }
                     | Command::Preview {}
                     | Command::Sweep { .. }

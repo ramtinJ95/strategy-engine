@@ -19,6 +19,7 @@ fn flow(count: u16, interval_ticks: u32) -> Flow {
         count,
         interval_ticks,
         cargo: None,
+        orders: Vec::new(),
     }
 }
 fn step(s: &mut Session, ticks: u32) {

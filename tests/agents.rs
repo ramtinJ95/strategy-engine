@@ -426,6 +426,24 @@ mod drive {
 
     #[test]
     #[ignore = "requires a wgpu adapter; no window or desktop input"]
+    fn playback_keeps_running_after_the_last_worker_arrives() {
+        let f = run(
+            drive("scenes/shift.jsonl"),
+            include_str!("traces/shift.jsonl"),
+            true,
+        );
+        assert!(f.iter().all(|r| r["editor_error"].is_null()));
+        assert_eq!(f[1]["traffic"]["work"]["preparing"], 6);
+        assert_eq!(f[3]["traffic"]["arrived"], 12);
+        assert_eq!(f[3]["traffic"]["work"]["working"], 8);
+        assert_eq!(f[3]["playing"], true);
+        assert_eq!(f[5]["traffic"]["tick"], 2337);
+        assert_eq!(f[5]["traffic"]["work"]["units_done"], 84);
+        assert_eq!(f[5]["playing"], false);
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter; no window or desktop input"]
     fn fifty_walkers_share_two_draws_and_leave_no_stale_instances() {
         let f = run(
             drive("scenes/highroad.json"),

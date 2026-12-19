@@ -206,6 +206,7 @@ impl Playback {
                                     count,
                                     interval_ticks: 24,
                                     cargo,
+                                    orders: Vec::new(),
                                 });
                             }
                         }
@@ -217,6 +218,7 @@ impl Playback {
                 let label = match t.status {
                     TrafficStatus::Complete => "Complete",
                     TrafficStatus::Stalled => "Stalled",
+                    TrafficStatus::Running if self.playing() && c.work.is_some() => "Active",
                     TrafficStatus::Running if self.playing() => "Walking",
                     TrafficStatus::Running => "Paused",
                 };
@@ -225,6 +227,19 @@ impl Playback {
                     format!("{label} · {} / {} arrived", t.arrived, t.agents.len()),
                 );
                 ui.label(format!("{} on road · {} queued", c.on_road, c.queued));
+                if let Some(work) = c.work {
+                    ui.label(format!(
+                        "{} preparing · {} working",
+                        work.preparing, work.working
+                    ));
+                    ui.colored_label(
+                        GOLD,
+                        format!(
+                            "{} / {} jobs · {} units",
+                            work.finished, work.assigned, work.units_done
+                        ),
+                    );
+                }
                 if c.total >= 2048 {
                     ui.label(format!(
                         "{} districts · {}/{} workers",

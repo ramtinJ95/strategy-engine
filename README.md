@@ -81,6 +81,13 @@ For a capacity test, open `--viewer scenes/avenues.jsonl`, choose
 independent streets. **Home** zooms back in without pausing anyone.
 [Compare one worker with four](docs/testing.md#measure-thousands-of-walkers).
 
+### See when work actually finishes
+
+Open `--viewer scenes/shift.jsonl` and press **P**. Twelve people take
+the stairs to the mill. At tick 1,800 everyone is inside but eight are
+still working. The last job finishes at 2,337.
+[Inspect a resident or benchmark 8,192 assignments](docs/testing.md#follow-individual-work-orders).
+
 ### Compare an edit without waiting for a walk
 
 Select **bakery**, choose **To mill**, then press **T** to pin the trip.
