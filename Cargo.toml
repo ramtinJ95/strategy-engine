@@ -17,6 +17,7 @@ glam = { version = "0.34", features = ["serde"] }
 png = "0.18"
 pollster = "1"
 rayon = "1.12.0"
+rusqlite = { version = "0.44", features = ["bundled"] }
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }

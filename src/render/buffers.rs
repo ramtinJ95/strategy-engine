@@ -16,16 +16,16 @@ pub struct StaticUpload {
     pub rerouted: bool,
 }
 
-pub(super) struct Page {
-    pub vertices: gpu::Buffer,
-    pub indices: gpu::Buffer,
-    pub count: u32,
-    pub chunks: Vec<Chunk>,
-    pub roofs: BTreeMap<String, Range<u32>>,
+pub(crate) struct Page {
+    pub(super) vertices: gpu::Buffer,
+    pub(super) indices: gpu::Buffer,
+    pub(super) count: u32,
+    pub(super) chunks: Vec<Chunk>,
+    pub(super) roofs: BTreeMap<String, Range<u32>>,
 }
 
 impl Page {
-    fn bytes(&self) -> u64 {
+    pub(crate) fn bytes(&self) -> u64 {
         self.vertices.size() + self.indices.size()
     }
 }
@@ -92,17 +92,69 @@ pub(crate) struct Geometry {
     pub(super) disable_culling: bool,
 }
 
-impl Geometry {
-    pub(super) fn pages(&self) -> impl Iterator<Item = &Page> {
+pub(crate) trait Scene {
+    fn pages(&self) -> impl Iterator<Item = &Page>;
+    fn ceiling(&self) -> f32;
+    fn last_upload(&self) -> StaticUpload;
+    #[cfg(test)]
+    fn disable_culling(&self) -> bool {
+        false
+    }
+    fn sizes(&self) -> (u64, u64) {
+        self.pages().fold((0, 0), |(v, i), p| {
+            (v + p.vertices.size(), i + p.indices.size())
+        })
+    }
+}
+
+impl Scene for Geometry {
+    fn pages(&self) -> impl Iterator<Item = &Page> {
         std::iter::once(self.ground.as_ref())
             .chain(&self.ribbons.page)
             .chain(self.sites.values().map(|s| &s.page))
     }
+    fn ceiling(&self) -> f32 {
+        self.ceiling
+    }
+    fn last_upload(&self) -> StaticUpload {
+        self.upload
+    }
+    #[cfg(test)]
+    fn disable_culling(&self) -> bool {
+        self.disable_culling
+    }
+}
 
-    pub(super) fn sizes(&self) -> (u64, u64) {
-        self.pages().fold((0, 0), |(v, i), p| {
-            (v + p.vertices.size(), i + p.indices.size())
-        })
+/// CPU staging runs on the region worker. Roof sections borrow site IDs;
+/// streamed previews are roofs-on and need no per-site draw exclusions.
+pub(crate) struct RegionMeshes {
+    terrain: Mesh<'static>,
+    sites: Mesh<'static>,
+}
+
+impl RegionMeshes {
+    pub(crate) fn prepare(
+        grid: &crate::terrain::Lattice,
+        sites: &BTreeMap<String, PlacedSite>,
+    ) -> Self {
+        let mut terrain = Mesh::default();
+        terrain.add_terrain(grid);
+        let mut members: Vec<_> = sites.iter().map(|(id, s)| (id.as_str(), s)).collect();
+        let Mesh {
+            vertices,
+            indices,
+            chunks,
+            ..
+        } = Mesh::sites(&mut members);
+        Self {
+            terrain,
+            sites: Mesh {
+                vertices,
+                indices,
+                chunks,
+                ..Default::default()
+            },
+        }
     }
 }
 
@@ -175,6 +227,39 @@ impl Renderer {
             #[cfg(test)]
             disable_culling: false,
         })
+    }
+
+    // The Highlands pass stays at y=0. Only the small baked road network
+    // and ground plane are always resident. No whole-world route query.
+    pub(crate) fn region_base(
+        &self,
+        roads: &[Vec<DVec2>],
+        paths: &[Vec<DVec2>],
+    ) -> Result<Vec<Page>, String> {
+        Ok(vec![
+            self.page(Mesh::ground(&World::default()))?,
+            self.page(Mesh::ribbons_at(roads.iter(), paths.iter(), |_| 0.))?,
+        ])
+    }
+
+    pub(crate) fn region_pages(
+        &self,
+        meshes: RegionMeshes,
+    ) -> Result<(Vec<Page>, StaticUpload), String> {
+        let mut pages = Vec::with_capacity(2);
+        let mut upload = StaticUpload::default();
+        if !meshes.terrain.indices.is_empty() {
+            let page = self.page(meshes.terrain)?;
+            upload.terrain_bytes = page.bytes();
+            pages.push(page);
+        }
+        if !meshes.sites.indices.is_empty() {
+            let page = self.page(meshes.sites)?;
+            upload.site_bytes = page.bytes();
+            upload.site_pages = 1;
+            pages.push(page);
+        }
+        Ok((pages, upload))
     }
 
     fn page(&self, mesh: Mesh<'_>) -> Result<Page, String> {

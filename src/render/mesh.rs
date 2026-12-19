@@ -155,20 +155,7 @@ impl<'a> Mesh<'a> {
         let z = Vec3::Z * 30_000.;
         mesh.quad([-x - z, x - z, x + z, -x + z], GRASS);
         if let Some(field) = &world.relief {
-            // One vertex per referenced lattice point, even on tile seams.
-            let mut corners = vec![None; field.sample_count()];
-            for (bounds, triangles) in field.patches() {
-                let start = mesh.indices.len();
-                for triangle in triangles {
-                    let face = triangle.map(|i| {
-                        *corners[i]
-                            .get_or_insert_with(|| mesh.vertex(field.vertex(i), [126, 151, 92, 10]))
-                    });
-                    mesh.indices.extend(face);
-                }
-                mesh.chunks
-                    .push(Chunk::new(start, mesh.indices.len(), bounds));
-            }
+            mesh.add_terrain(&field.grid);
         }
         if let Some(t) = world.terrace {
             mesh.terrace(t);
@@ -176,13 +163,39 @@ impl<'a> Mesh<'a> {
         mesh
     }
 
+    pub fn add_terrain(&mut self, field: &crate::terrain::Lattice) {
+        // One vertex per referenced lattice point, even on tile seams.
+        let mut corners = vec![None; field.sample_count()];
+        for (bounds, triangles) in field.patches() {
+            let start = self.indices.len();
+            for triangle in triangles {
+                let face = triangle.map(|i| {
+                    *corners[i]
+                        .get_or_insert_with(|| self.vertex(field.vertex(i), [126, 151, 92, 10]))
+                });
+                self.indices.extend(face);
+            }
+            self.chunks
+                .push(Chunk::new(start, self.indices.len(), bounds));
+        }
+    }
+
     pub fn ribbons(scene: &Snapshot<'_>) -> Self {
+        Self::ribbons_at(scene.roads(), scene.paths.values().flatten(), |p| {
+            scene.world.surface(p).0 as f32
+        })
+    }
+
+    pub fn ribbons_at<'r>(
+        roads: impl Iterator<Item = &'r Vec<DVec2>>,
+        paths: impl Iterator<Item = &'r Vec<DVec2>>,
+        elevation: impl Fn(DVec2) -> f32,
+    ) -> Self {
         let mut mesh = Self::default();
-        let elevation = |p| scene.world.surface(p).0 as f32;
-        for road in scene.roads() {
+        for road in roads {
             mesh.ribbon(road, ROAD_RADIUS as f32, elevation(road[0]) + 0.02, ROAD);
         }
-        for path in scene.paths.values().flatten() {
+        for path in paths {
             mesh.ribbon(path, PATH_RADIUS as f32, elevation(path[0]) + 0.012, PATH);
         }
         mesh
@@ -515,7 +528,7 @@ mod tests {
         let mut seen = std::collections::BTreeMap::new();
         // The base plane occupies the first two triangles.
         let mut stream = mesh.indices[6..].iter();
-        for p in field.triangles().flatten() {
+        for p in field.grid.triangles().flatten() {
             let index = *stream.next().unwrap();
             let v = mesh.vertices[index as usize];
             assert_eq!(v.position, p.to_array());

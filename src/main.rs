@@ -1,7 +1,7 @@
 use serde::Serialize;
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
-use strategy_engine::{Command, Session};
+use strategy_engine::{Command, Session, regions};
 
 #[derive(Serialize)]
 struct ErrorReply<'a> {
@@ -11,6 +11,39 @@ struct ErrorReply<'a> {
 
 fn main() -> io::Result<ExitCode> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [flag, scene, file] = args.as_slice()
+        && flag == "--bake-regions"
+    {
+        let input = std::fs::read_to_string(scene)?;
+        let Command::Generate { recipe } = serde_json::from_str(&input)? else {
+            return Err(io::Error::other("expected one highlands generate command"));
+        };
+        let count = regions::bake(recipe, file.as_ref()).map_err(io::Error::other)?;
+        println!("{}", serde_json::json!({"result":"baked","regions":count}));
+        return Ok(ExitCode::SUCCESS);
+    }
+    if args == ["--regions", "--schema"] {
+        serde_json::to_writer(io::stdout().lock(), &schemars::schema_for!(regions::Action))?;
+        println!();
+        return Ok(ExitCode::SUCCESS);
+    }
+    let package = match args.as_slice() {
+        [flag, file] if flag == "--regions" && !file.starts_with('-') => Some((file, false)),
+        [flag, mode, file]
+            if flag == "--regions" && mode == "--render" && !file.starts_with('-') =>
+        {
+            Some((file, true))
+        }
+        _ => None,
+    };
+    if let Some((file, render)) = package {
+        let mut world = regions::Stream::open(file.as_ref(), render).map_err(io::Error::other)?;
+        return stream(|action, out| {
+            world
+                .execute(action)
+                .map(|reply| serde_json::to_writer(out, &reply))
+        });
+    }
     #[cfg(feature = "viewer")]
     if args.first().is_some_and(|s| s == "--drive") {
         use strategy_engine::viewer::drive::{Action, Driver};
@@ -74,6 +107,10 @@ fn main() -> io::Result<ExitCode> {
     }
     if !args.is_empty() {
         eprintln!("usage: strategy-engine [--schema]  (reads JSON Lines from stdin)");
+        eprintln!("       strategy-engine --bake-regions SCENE.jsonl NEW.sqlite");
+        eprintln!(
+            "       strategy-engine --regions [--render] REGION.sqlite or --regions --schema"
+        );
         #[cfg(feature = "viewer")]
         eprintln!("       strategy-engine --viewer [MAP.json|SCENE.jsonl] [--screenshot FILE.png]");
         #[cfg(feature = "viewer")]

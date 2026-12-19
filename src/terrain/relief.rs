@@ -38,9 +38,17 @@ pub struct Relief {
 pub(crate) struct Field {
     pub plan: Relief,
     #[serde(skip)]
-    heights: Arc<[f32]>,
-    #[serde(skip)]
-    tiles: Arc<[Tile]>,
+    pub(crate) grid: Arc<Lattice>,
+}
+
+/// One diagonal and one interpolation rule for whole maps and region
+/// windows. A window owns only interior tiles, never its halo cells.
+#[derive(Debug)]
+pub(crate) struct Lattice {
+    origin: DVec2,
+    stride: usize,
+    heights: Vec<f32>,
+    tiles: Vec<Tile>,
 }
 
 #[derive(Debug)]
@@ -164,15 +172,28 @@ impl Relief {
         for y in &mut heights {
             *y = (*y / max) * self.peak;
         }
+        Field {
+            plan: self,
+            grid: Arc::new(Lattice::new(DVec2::splat(-half), side, 0, heights)),
+        }
+    }
+}
+
+impl Lattice {
+    pub(crate) fn new(start: DVec2, side: usize, halo: usize, heights: Vec<f32>) -> Self {
+        let stride = side + 1 + 2 * halo;
+        assert_eq!(stride * stride, heights.len());
+        assert!(side.is_multiple_of(TILE));
+        let origin = start - DVec2::splat(halo as f64);
         let mut tiles = Vec::new();
-        for z in (0..side).step_by(TILE) {
-            for x in (0..side).step_by(TILE) {
+        for z in (halo..halo + side).step_by(TILE) {
+            for x in (halo..halo + side).step_by(TILE) {
                 let hi = (z..=z + TILE)
                     .flat_map(|j| &heights[j * stride + x..=j * stride + x + TILE])
                     .copied()
                     .fold(0f32, f32::max);
                 if hi > 0. {
-                    let min = DVec3::new(x as f64 - half, 0., z as f64 - half);
+                    let min = DVec3::new(x as f64 + origin.x, 0., z as f64 + origin.y);
                     tiles.push(Tile {
                         x,
                         z,
@@ -181,22 +202,19 @@ impl Relief {
                 }
             }
         }
-        Field {
-            plan: self,
-            heights: heights.into(),
-            tiles: tiles.into(),
+        Self {
+            origin,
+            stride,
+            heights,
+            tiles,
         }
     }
-}
 
-impl Field {
     pub(crate) fn vertex(&self, index: usize) -> Vec3 {
-        let stride = self.plan.stride();
-        let half = self.plan.half();
         Vec3::new(
-            ((index % stride) as i32 - half) as f32,
+            (self.origin.x + (index % self.stride) as f64) as f32,
             self.heights[index],
-            ((index / stride) as i32 - half) as f32,
+            (self.origin.y + (index / self.stride) as f64) as f32,
         )
     }
 
@@ -205,7 +223,7 @@ impl Field {
     }
 
     fn tile<'a>(&'a self, t: &'a Tile) -> impl Iterator<Item = [usize; 3]> + 'a {
-        let stride = self.plan.stride();
+        let stride = self.stride;
         (t.z..t.z + TILE)
             .flat_map(move |z| {
                 (t.x..t.x + TILE).flat_map(move |x| {
@@ -230,15 +248,10 @@ impl Field {
     }
 
     pub(crate) fn height(&self, p: DVec2) -> f64 {
-        let half = f64::from(self.plan.half());
-        let stride = self.plan.stride();
-        if p.abs().max_element() >= half {
-            return 0.;
-        }
-        let local = p + DVec2::splat(half);
-        let coord = local
-            .floor()
-            .min(DVec2::splat(f64::from(self.plan.side - 1)));
+        let stride = self.stride;
+        let local = p - self.origin;
+        debug_assert!(local.min_element() >= 0. && local.max_element() <= (stride - 1) as f64);
+        let coord = local.floor().min(DVec2::splat((stride - 2) as f64));
         let uv = local - coord;
         let i = coord.y as usize * stride + coord.x as usize;
         let h = |k| f64::from(self.heights[i + k]);
@@ -248,6 +261,16 @@ impl Field {
             (uv.y, uv.x, stride)
         };
         h(0) * (1. - u) + h(corner) * (u - v) + h(stride + 1) * v
+    }
+}
+
+impl Field {
+    pub(crate) fn height(&self, p: DVec2) -> f64 {
+        if p.abs().max_element() >= f64::from(self.plan.half()) {
+            0.
+        } else {
+            self.grid.height(p)
+        }
     }
 
     // Along a straight segment the height is linear until we cross a cell
@@ -309,9 +332,9 @@ impl Field {
 
     pub(super) fn hit(&self, cast: Cast) -> Option<(f64, Part)> {
         let mut best = None;
-        for t in self.tiles.iter().filter(|t| cast.reaches(t.bounds)) {
-            for indices in self.tile(t) {
-                let tri = indices.map(|i| self.vertex(i));
+        for t in self.grid.tiles.iter().filter(|t| cast.reaches(t.bounds)) {
+            for indices in self.grid.tile(t) {
+                let tri = indices.map(|i| self.grid.vertex(i));
                 let [a, b, c] = tri;
                 if !cast.reaches([a.min(b).min(c).as_dvec3(), a.max(b).max(c).as_dvec3()]) {
                     continue;
@@ -373,11 +396,11 @@ mod tests {
             .unwrap();
         let plan = range();
         let field = plan.build(None);
-        assert_eq!(field.heights, plan.build(Some(&pool)).heights);
-        assert_eq!(field.sample_count(), 385 * 385);
-        assert!(field.heights.contains(&plan.peak));
-        for i in 0..field.sample_count() {
-            let p = field.vertex(i);
+        assert_eq!(field.grid.heights, plan.build(Some(&pool)).grid.heights);
+        assert_eq!(field.grid.sample_count(), 385 * 385);
+        assert!(field.grid.heights.contains(&plan.peak));
+        for i in 0..field.grid.sample_count() {
+            let p = field.grid.vertex(i);
             assert!((0.0..=plan.peak).contains(&p.y));
             if p.x.abs() <= 10. || p.x.abs().max(p.z.abs()) == 192. {
                 assert_eq!(p.y, 0.);
@@ -454,6 +477,7 @@ mod tests {
                 },
             ] {
                 let expected = field
+                    .grid
                     .triangles()
                     .filter_map(|tri| cast.contact(Shape::Triangle(tri)))
                     .min_by(f64::total_cmp);

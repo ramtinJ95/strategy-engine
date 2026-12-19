@@ -59,7 +59,7 @@ impl Snapshot<'_> {
         if let Some(field) = &self.world.relief {
             // Trace the same facets as the renderer, at two-metre intervals.
             svg.push_str(r##"<path fill="none" stroke="#766847" stroke-width=".11" d=""##);
-            for [a, b, c] in field.triangles() {
+            for [a, b, c] in field.grid.triangles() {
                 let mut y = 2.;
                 while y <= a.y.max(b.y).max(c.y) {
                     let mut op = 'M';
