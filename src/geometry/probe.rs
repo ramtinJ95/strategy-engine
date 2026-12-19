@@ -166,10 +166,7 @@ impl World {
         Ok(cover)
     }
 
-    pub fn doorway(&self, id: &str, width: f64, height: f64) -> Result<Doorway, String> {
-        if !(0.1..=2.).contains(&width) || !(0.5..=3.).contains(&height) {
-            return Err("doorway width must be 0.1..2 m and height 0.5..3 m".into());
-        }
+    pub(crate) fn entry_line(&self, id: &str, center_y: f64) -> Result<(DVec3, DVec3), String> {
         let (door, outside) = self
             .sites
             .get(id)
@@ -177,19 +174,18 @@ impl World {
             .ok_or_else(|| format!("doorway requires a building: {id}"))?;
         let n = (outside - door).normalize();
         let outward = DVec3::new(n.x, 0., n.y);
-        let threshold = DVec3::new(door.x, 0., door.y);
-        // Flat-scene clearance test, not a step solver. Leave 4 cm above
-        // the raised floor for the rug and keep the full test box intact.
-        let bottom = f64::from(super::house::FLOOR) + 0.04;
-        let size = DVec3::new(width, height, width);
-        let center = threshold + DVec3::Y * (bottom + height * 0.5);
-        let from = center + outward * 1.5;
-        let to = center - outward * 0.5;
+        let center = DVec3::new(door.x, center_y, door.y);
+        Ok((center + outward * 1.5, center - outward * 0.5))
+    }
+
+    pub fn doorway(&self, id: &str, width: f64, height: f64) -> Result<Doorway, String> {
+        let (size, center_y) = super::body(width, height)?;
+        let (from, to) = self.entry_line(id, center_y)?;
         let sample = DVec3::new(to.x, 0.55, to.z);
         let [hit, vertical, driven] = self.trace([
             Cast::segment(from, to, size),
             Cast::rain(sample, DVec3::ZERO),
-            Cast::rain(sample, -outward),
+            Cast::rain(sample, (to - from).normalize()),
         ]);
         Ok(Doorway {
             from,

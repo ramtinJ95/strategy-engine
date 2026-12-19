@@ -81,9 +81,24 @@ walls. Press **L**: lifting the roof should never change the readings.
 Raise the probe height to 2.20 m and check the lintel with the door wide open.
 [Replay the physical checks without a window](docs/testing.md#test-passage-and-rain-cover).
 
-These are geometric queries, not moving actors or simulated weather.
+These are geometric queries, not simulated weather.
 The prototype has one storey, direct shadows and ambient fill. It does
 not yet simulate collision response, wetness, structural support or bounced light.
+
+## Follow a path one tick at a time
+
+The [walk trace](scenes/walk.jsonl) sends a test body along the bakery path
+at 2 m/s, stopping the clock beside the fountain. Advance it to the door:
+
+```sh
+cargo build --locked
+{ cat scenes/walk.jsonl; echo '{"op":"step","ticks":600}'; } |
+  target/debug/strategy-engine | jq 'select(.result=="motion") | {tick,status,position}'
+```
+
+Expect arrival inside at tick 415. Change the bakery hinge to 70° in the
+input and repeat: the path stays put but the body hits the door.
+[Movement commands and limits](docs/testing.md#replay-a-walk).
 
 ## Run without a window
 

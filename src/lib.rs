@@ -1,5 +1,6 @@
 //! The same command surface is available in-process and over JSON Lines.
 mod geometry;
+mod motion;
 mod preview;
 mod render;
 mod routes;
@@ -8,6 +9,7 @@ pub mod viewer;
 
 pub use geometry::{Doorway, Hit};
 use glam::DVec2;
+pub use motion::{Motion, MotionStatus, Route, TICK_HZ};
 pub use render::{Camera, Capture};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -57,6 +59,19 @@ pub enum Command {
         width: f64,
         height: f64,
     },
+    /// Begin a fresh movement trial. Speed in m/s, width and height in metres.
+    Travel {
+        route: Route,
+        speed: f64,
+        width: f64,
+        height: f64,
+    },
+    /// Advance up to 3600 fixed ticks. Zero observes without advancing.
+    Step {
+        ticks: u32,
+    },
+    /// Remove the trial, leaving the authored layout untouched.
+    ClearMotion {},
     /// Render this layout to an offscreen 3D PNG. The camera applies to this request only.
     Capture {
         #[serde(default)]
@@ -175,6 +190,7 @@ pub struct World {
 #[derive(Default)]
 pub struct Session {
     pub world: World,
+    motion: Option<Motion>,
     renderer: Option<render::Renderer>,
 }
 
@@ -208,6 +224,7 @@ pub enum Reply<'a> {
         cover: Option<Hit>,
     },
     Doorway(Box<Doorway>),
+    Motion(&'a Motion),
     Capture(Capture),
     Pick {
         site: Option<String>,
@@ -254,6 +271,10 @@ impl World {
 }
 
 impl Session {
+    pub fn motion(&self) -> Option<&Motion> {
+        self.motion.as_ref()
+    }
+
     /// Validate the complete edit before replacing any existing geometry.
     pub fn execute(&mut self, command: Command) -> Result<Reply<'_>, String> {
         let world = &mut self.world;
@@ -362,6 +383,24 @@ impl Session {
             Command::Doorway { id, width, height } => {
                 return Ok(Reply::Doorway(Box::new(world.doorway(&id, width, height)?)));
             }
+            Command::Travel {
+                route,
+                speed,
+                width,
+                height,
+            } => {
+                let motion = Motion::start(world, route, speed, width, height)?;
+                return Ok(Reply::Motion(self.motion.insert(motion)));
+            }
+            Command::Step { ticks } => {
+                if ticks > 3600 {
+                    return Err("step requires 0..3600 ticks".into());
+                }
+                let motion = self.motion.as_mut().ok_or("start a travel trial first")?;
+                motion.advance(world, ticks);
+                return Ok(Reply::Motion(motion));
+            }
+            Command::ClearMotion {} => {}
             Command::Pick {
                 camera,
                 pixel,
@@ -396,6 +435,9 @@ impl Session {
                     .map(Reply::Capture);
             }
         }
+        // Only committed layout edits and clear_motion reach here. A trial
+        // cannot outlive the geometry and derived paths it was built against.
+        self.motion = None;
         Ok(Reply::Applied)
     }
 }

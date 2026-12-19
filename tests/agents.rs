@@ -71,6 +71,27 @@ fn parallel_sessions_have_no_shared_world_and_replay_exactly() {
 }
 
 #[test]
+fn travel_replays_in_isolation_and_follows_the_inspected_path() {
+    let walk = include_str!("../scenes/walk.jsonl").trim_end();
+    let input = format!("{walk}\n{{\"op\":\"inspect\"}}\n{{\"op\":\"step\",\"ticks\":600}}");
+    let replies = run(engine(), &input, true);
+    assert_eq!(replies, run(engine(), &input, true));
+    let start = &replies[4];
+    assert_eq!(start["result"], "motion");
+    assert_eq!(start["tick"], 0);
+    assert_eq!(replies[5]["distance"], 6.);
+    let path = replies[6]["paths"]["bakery"].as_array().unwrap();
+    let points = start["points"].as_array().unwrap();
+    assert_eq!(points.len(), path.len() + 1);
+    for (p, q) in points.iter().zip(path.iter().rev()) {
+        assert_eq!(json!([p[0], p[2]]), *q);
+    }
+    assert_eq!(replies[7]["status"], "arrived");
+    assert_eq!(replies[7]["position"], *points.last().unwrap());
+    assert_eq!(replies[7]["tick"], 415);
+}
+
+#[test]
 fn invalid_command_fails_batch_but_next_command_still_observes_original_state() {
     let replies = run(
         engine(),
