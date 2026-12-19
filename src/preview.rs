@@ -1,0 +1,82 @@
+//! Diagnostic plan view, not a second source of placement or routing logic.
+use super::{
+    DVec2, Snapshot,
+    routes::{PATH_RADIUS, ROAD_RADIUS},
+};
+use std::fmt::Write;
+
+fn stroke(svg: &mut String, points: &[DVec2], radius: f64, color: &str) {
+    write!(
+        svg,
+        r#"<polyline fill="none" stroke="{color}" stroke-width="{}" points=""#,
+        radius * 2.0
+    )
+    .unwrap();
+    for p in points {
+        write!(svg, "{},{} ", p.x, p.y).unwrap();
+    }
+    svg.push_str(r#""/>"#);
+}
+
+impl Snapshot<'_> {
+    pub fn svg(&self) -> String {
+        let mut min = DVec2::splat(f64::INFINITY);
+        let mut max = -min;
+        for &p in self.world.roads.values().flatten() {
+            min = min.min(p);
+            max = max.max(p);
+        }
+        for site in self.world.sites.values() {
+            min = min.min(site.center - site.size * 0.5);
+            max = max.max(site.center + site.size * 0.5);
+        }
+        if !min.is_finite() {
+            min = DVec2::ZERO;
+            max = DVec2::ZERO;
+        }
+        let margin = DVec2::splat(3.0);
+        min -= margin;
+        max += margin;
+        let size = max - min;
+        let mut svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="{}" viewBox="{} {} {} {}" stroke-linecap="round" stroke-linejoin="round"><rect x="{}" y="{}" width="100%" height="100%" fill="#a5b88b"/>"##,
+            (1000.0 * size.y / size.x).round().clamp(1.0, 1500.0),
+            min.x,
+            min.y,
+            size.x,
+            size.y,
+            min.x,
+            min.y
+        );
+        for road in self.world.roads.values() {
+            stroke(&mut svg, road, ROAD_RADIUS, "#b08a5f");
+        }
+        for path in self.paths.values().flatten() {
+            stroke(&mut svg, path, PATH_RADIUS, "#ffe1a3");
+        }
+        for (id, site) in &self.world.sites {
+            let origin = site.center - site.size * 0.5;
+            let fill = if site.door.is_some() {
+                "#994d38"
+            } else {
+                "#49656c"
+            };
+            write!(svg, r##"<rect x="{}" y="{}" width="{}" height="{}" fill="{fill}" stroke="#3b3631" stroke-width=".12"/>"##, origin.x, origin.y, site.size.x, site.size.y).unwrap();
+            if let Some((door, _)) = site.entrance() {
+                let fill = if self.paths[id.as_str()].is_some() {
+                    "#fff6ce"
+                } else {
+                    "#e04226"
+                };
+                write!(svg, r##"<circle cx="{}" cy="{}" r=".3" fill="{fill}" stroke="#3b3631" stroke-width=".1"/>"##, door.x, door.y).unwrap();
+            }
+            // IDs are restricted to ASCII letters, digits, underscores and hyphens.
+            let font = (site.size.x * 1.4 / id.len() as f64)
+                .min(site.size.y * 0.6)
+                .min(1.0);
+            write!(svg, r#"<text x="{}" y="{}" font-family="sans-serif" font-size="{font}" text-anchor="middle" fill="white">{id}</text>"#, site.center.x, site.center.y + font * 0.35).unwrap();
+        }
+        svg.push_str("</svg>");
+        svg
+    }
+}
