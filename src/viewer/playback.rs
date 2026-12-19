@@ -105,13 +105,13 @@ impl Playback {
                                     from: id.into(),
                                     to: to.clone(),
                                 });
-                                if editor.session.world.sites.len() > 64 {
+                                if editor.large_map() {
                                     ui.close();
                                 }
                             }
                         }
                     };
-                    if editor.session.world.sites.len() > 64 {
+                    if editor.large_map() {
                         egui::ComboBox::from_id_salt("destinations")
                             .selected_text("To…")
                             .show_ui(ui, destinations);

@@ -95,10 +95,9 @@ impl Editor {
         }
         let mut editor = Self::new("Replay", session);
         if recipe.is_some() {
-            editor.title = "Village";
             editor.recipe = recipe;
             editor.initial_recipe = recipe;
-            editor.select_bakery();
+            editor.select_settlement();
         }
         Ok(editor)
     }
@@ -124,7 +123,7 @@ impl Editor {
         self.session.trial.clone_from(&self.initial_trial);
         self.recipe = self.initial_recipe;
         if self.recipe.is_some() {
-            self.select_bakery();
+            self.select_settlement();
         }
         self.cutaway = None;
         self.drag = None;
@@ -132,7 +131,15 @@ impl Editor {
         self.error = None;
     }
 
-    fn select_bakery(&mut self) {
+    fn select_settlement(&mut self) {
+        self.title = if self
+            .recipe
+            .is_some_and(|r| r.landscape == crate::Landscape::Town)
+        {
+            "Town"
+        } else {
+            "Village"
+        };
         self.selected = self
             .session
             .world
@@ -141,11 +148,16 @@ impl Editor {
             .then(|| "bakery".into());
     }
 
+    pub fn large_map(&self) -> bool {
+        // The largest village fits the ordinary list (7 plots + 38 props).
+        self.session.world.sites.len() > 45
+    }
+
     pub fn regenerate(&mut self, recipe: Recipe) {
         self.edit(Command::Generate { recipe });
         if self.error.is_none() {
             self.cutaway = None;
-            self.select_bakery();
+            self.select_settlement();
         }
     }
 

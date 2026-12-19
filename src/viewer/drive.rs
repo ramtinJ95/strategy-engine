@@ -362,6 +362,55 @@ fn benchmark_avenues() {
     }
 }
 
+#[test]
+#[ignore = "town recipe replay; requires a wgpu adapter"]
+fn replace_and_restore_a_town_shift() {
+    let mut driver = Driver::new(Some(Path::new("scenes/town.jsonl"))).unwrap();
+    for (i, line) in include_str!("../../tests/traces/town.jsonl")
+        .lines()
+        .enumerate()
+    {
+        let f = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
+        assert_eq!(f.editor_error, None);
+        match i {
+            2 => {
+                assert_eq!(f.recipe.unwrap().landscape, crate::Landscape::Meadow);
+                assert_eq!(f.world.sites.len(), 348);
+            }
+            3 => assert_eq!(f.world.sites.len(), 45),
+            5 => {
+                assert_eq!(f.world.sites.len(), 150);
+                assert!(f.traffic.is_none());
+            }
+            12 => {
+                assert_eq!(f.world.sites.len(), 348);
+                assert_eq!(f.traffic.unwrap().tick, 210);
+                assert_eq!(f.traffic.unwrap().work.unwrap().assigned, 8192);
+                assert!(f.camera.span > 175.);
+                assert_eq!(f.stats.draw_calls, 4);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+#[ignore = "release generated town probe; requires a wgpu adapter"]
+fn benchmark_town_frames() {
+    let source = concat!(
+        include_str!("../../scenes/town.jsonl"),
+        r#"{"op":"step_census","ticks":3200}"#
+    );
+    let mut driver = Driver::from_editor(super::Editor::load(source).unwrap()).unwrap();
+    driver
+        .execute(Action::Click {
+            label: "Frame sites".into(),
+        })
+        .unwrap();
+    measure(driver, "town", "local mills", 90, 400..=500);
+}
+
 #[cfg(test)]
 fn measure(
     mut driver: Driver,

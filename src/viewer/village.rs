@@ -25,14 +25,21 @@ pub(super) fn recipe(
             }
         });
         ui.collapsing("Map settings", |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut recipe.landscape, Landscape::Hillside, "Hillside");
                 ui.selectable_value(&mut recipe.landscape, Landscape::Meadow, "Meadow");
+                ui.selectable_value(&mut recipe.landscape, Landscape::Town, "Town");
             });
             ui.spacing_mut().slider_width = 92.;
-            ui.add(egui::Slider::new(&mut recipe.homes, 0..=4).text("Homes"));
-            ui.add(egui::Slider::new(&mut recipe.trees, 0..=28).text("Trees"));
-            ui.add(egui::Slider::new(&mut recipe.rocks, 0..=10).text("Rocks"));
+            let homes = if recipe.landscape == Landscape::Town {
+                "Homes / ward"
+            } else {
+                "Homes"
+            };
+            let (trees, rocks) = recipe.landscape.scenery_limits();
+            ui.add(egui::Slider::new(&mut recipe.homes, 0..=4).text(homes));
+            ui.add(egui::Slider::new(&mut recipe.trees, 0..=trees).text("Trees"));
+            ui.add(egui::Slider::new(&mut recipe.rocks, 0..=rocks).text("Rocks"));
         });
         ui.horizontal(|ui| {
             replace = ui

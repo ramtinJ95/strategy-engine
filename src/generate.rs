@@ -1,4 +1,4 @@
-//! A small settlement recipe. Output is an ordinary plan, not a second
+//! Settlement recipes. Output is an ordinary plan, not a second
 //! world representation. Regeneration is always an explicit whole-map edit.
 use crate::{Command, Landmark, Prop, Session, Side, Site, Terrace, World};
 use schemars::JsonSchema;
@@ -10,6 +10,17 @@ pub enum Landscape {
     #[default]
     Hillside,
     Meadow,
+    /// Sixteen wards on connected market streets.
+    Town,
+}
+
+impl Landscape {
+    pub fn scenery_limits(self) -> (u8, u8) {
+        match self {
+            Self::Town => (240, 64),
+            Self::Hillside | Self::Meadow => (28, 10),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
@@ -18,14 +29,14 @@ pub struct Recipe {
     #[schemars(range(max = 4294967295_u32))]
     pub seed: u32,
     pub landscape: Landscape,
-    /// Extra houses in addition to the three landmarks (0..4).
+    /// Extra houses in addition to the three landmarks per ward (0..4).
     #[schemars(range(max = 4))]
     pub homes: u8,
-    /// 0..28.
-    #[schemars(range(max = 28))]
+    /// 0..28, or 0..240 in a town.
+    #[schemars(range(max = 240))]
     pub trees: u8,
-    /// 0..10.
-    #[schemars(range(max = 10))]
+    /// 0..10, or 0..64 in a town.
+    #[schemars(range(max = 64))]
     pub rocks: u8,
 }
 
@@ -89,10 +100,90 @@ impl Site {
 
 impl Recipe {
     pub(crate) fn build(self) -> Result<World, String> {
-        if self.homes > 4 || self.trees > 28 || self.rocks > 10 {
-            return Err("village supports 0..4 homes, 0..28 trees and 0..10 rocks".into());
+        let (trees, rocks) = self.landscape.scenery_limits();
+        if self.homes > 4 || self.trees > trees || self.rocks > rocks {
+            return Err(format!(
+                "recipe supports 0..4 homes per ward, 0..{trees} trees and 0..{rocks} rocks"
+            ));
         }
         let mut session = Session::default();
+        if self.landscape == Landscape::Town {
+            self.town(&mut session)?;
+        } else {
+            self.village(&mut session)?;
+        }
+        self.scatter(&mut session.world)?;
+        Ok(session.world)
+    }
+
+    // Four connected market streets. Pin the through roads and leave
+    // individual door approaches to the ordinary path solver. A ward owns
+    // its plots, not a separate coordinate system or private road network.
+    fn town(self, session: &mut Session) -> Result<(), String> {
+        let mut layout = Stream::new(self.seed, 0);
+        let streets = [-51., -17., 17., 51.].map(|z| z + layout.offset(10));
+        for (row, z) in streets.into_iter().enumerate() {
+            session.execute(Command::Road {
+                id: format!("market-{}", row + 1),
+                points: vec![[-79., z], [79., z]],
+            })?;
+        }
+        // Keep cross streets in reserved gaps. Each intersects every
+        // market, so a change of destination can cross ward boundaries.
+        for (i, x) in [-40., 0., 40.].into_iter().enumerate() {
+            session.execute(Command::Road {
+                id: format!("link-{}", i + 1),
+                points: streets.map(|z| [x + layout.offset(4), z]).to_vec(),
+            })?;
+        }
+        for ward in 0..16_u32 {
+            let street = streets[(ward / 4) as usize];
+            let center = -60. + 40. * f64::from(ward % 4);
+            for slot in 0..self.homes + 3 {
+                let mut plot = Stream::new(self.seed, 1000 + ward * 8 + u32::from(slot));
+                let (mut id, kit, top, index, count) = self.plot(slot);
+                if ward > 0 {
+                    id.push_str(&format!("-{}", ward + 1));
+                }
+                let span = match count {
+                    1 => 0.,
+                    2 => 20.,
+                    3 => 23.,
+                    _ => 25.5,
+                };
+                let step = span / f64::from((count - 1).max(1));
+                let x = center - span * 0.5 + step * f64::from(index) + plot.offset(2);
+                let width = if kit.is_some() { 5.75 } else { 4.75 };
+                let size = [width + plot.offset(2), 5.25 + plot.offset(3)];
+                let gap = size[1] * 0.5 + 3.75 + plot.offset(4);
+                let (z, side) = if top {
+                    (street - gap, Side::South)
+                } else {
+                    (street + gap, Side::North)
+                };
+                let mut site = Site::new([x, z], size, Some(side));
+                site.door_angle = Some(90.);
+                site.landmark = kit;
+                site.vary_building(plot.next())?;
+                session.world.place(id, site)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn plot(self, slot: u8) -> (String, Option<Landmark>, bool, u8, u8) {
+        let upper = 2 + self.homes / 2;
+        let lower = 1 + self.homes.div_ceil(2);
+        let (id, kit, top, index) = match slot {
+            0 => ("bakery".into(), Some(Landmark::TwinStacks), false, 0),
+            1 => ("mill".into(), Some(Landmark::Sails), true, upper - 1),
+            2 => ("store".into(), Some(Landmark::Lantern), true, 0),
+            n => (format!("home{}", n - 2), None, n % 2 == 0, (n - 1) / 2),
+        };
+        (id, kit, top, index, if top { upper } else { lower })
+    }
+
+    fn village(self, session: &mut Session) -> Result<(), String> {
         let mut land = Stream::new(self.seed, 0);
         let terrace = (self.landscape == Landscape::Hillside).then(|| Terrace {
             edge_z: -2.5 + land.offset(4),
@@ -112,17 +203,9 @@ impl Recipe {
         let upper_gap = 3.75 + land.offset(1);
         let lower_gap = 3.75 + land.offset(1);
         let stagger = land.offset(6);
-        let upper = 2 + self.homes / 2;
-        let lower = 1 + self.homes.div_ceil(2);
         for slot in 0..3 + self.homes {
             let mut plot = Stream::new(self.seed, u32::from(slot) + 1);
-            let (id, kit, top, index) = match slot {
-                0 => ("bakery".into(), Some(Landmark::TwinStacks), false, 0),
-                1 => ("mill".into(), Some(Landmark::Sails), true, upper - 1),
-                2 => ("store".into(), Some(Landmark::Lantern), true, 0),
-                n => (format!("home{}", n - 2), None, n % 2 == 0, (n - 1) / 2),
-            };
-            let count = if top { upper } else { lower };
+            let (id, kit, top, index, count) = self.plot(slot);
             let spacing = match count {
                 4 => 8.5,
                 3 => 10.,
@@ -174,17 +257,24 @@ impl Recipe {
         } else {
             street("market", 0.)?;
         }
+        Ok(())
+    }
 
+    fn scatter(self, world: &mut World) -> Result<(), String> {
         // Protect the initial lane, stair approaches and footpaths. Later
         // manual edits use normal routing around the placed objects.
-        let snapshot = session.world.snapshot();
+        let snapshot = world.snapshot();
         let lanes: Vec<_> = snapshot
             .generated_roads
             .iter()
             .chain(snapshot.paths.values().flatten())
             .cloned()
             .collect();
-        for (prefix, count, first) in [("tree", self.trees, 100), ("rock", self.rocks, 200)] {
+        let (extent_x, extent_z, rock_seed) = match self.landscape {
+            Landscape::Town => (336, 266, 400),
+            _ => (75, 56, 200),
+        };
+        for (prefix, count, first) in [("tree", self.trees, 100), ("rock", self.rocks, rock_seed)] {
             for i in 0..count {
                 let mut roll = Stream::new(self.seed, first + u32::from(i));
                 let (prop, width) = if prefix == "rock" {
@@ -201,16 +291,17 @@ impl Recipe {
                 // Bounded rejection, expanding into the outskirts on dense maps.
                 let found = (0..256).any(|attempt| {
                     let extra = (attempt / 16) * 4;
-                    site.center = [roll.offset(75 + extra), roll.offset(56 + extra)].into();
+                    site.center =
+                        [roll.offset(extent_x + extra), roll.offset(extent_z + extra)].into();
                     !lanes.iter().any(|lane| site.blocks(lane))
-                        && session.world.check_plot(&id, &site).is_ok()
+                        && world.check_plot(&id, &site).is_ok()
                 });
                 if !found {
                     return Err(format!("no clear plot for {id}"));
                 }
-                session.world.place(id, site)?;
+                world.place(id, site)?;
             }
         }
-        Ok(session.world)
+        Ok(())
     }
 }

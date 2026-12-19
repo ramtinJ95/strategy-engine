@@ -213,7 +213,7 @@ fn sidebar(
     ui.separator();
     ui.add_space(6.);
     heading(ui, "SITES");
-    let large = editor.session.world.sites.len() > 64;
+    let large = editor.large_map();
     if large {
         if ui.button("Frame sites").clicked() {
             nav.frame_sites(&editor.session.world);
