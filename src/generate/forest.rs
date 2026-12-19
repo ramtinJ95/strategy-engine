@@ -111,6 +111,66 @@ fn check_verges(world: &World, count: u8) {
 }
 
 #[test]
+fn slopes_keep_cargo_clear_after_refitting_the_terrain() {
+    let recipe = Recipe {
+        landscape: Landscape::Highlands,
+        seed: 73,
+        forest: true,
+        homes: 4,
+        trees: 240,
+        rocks: 64,
+        ..Recipe::default()
+    };
+    let mut world = recipe.build().unwrap();
+    for seed in [73, 74] {
+        if seed != recipe.seed {
+            world
+                .set_relief(crate::Relief {
+                    seed,
+                    ..recipe.highland_relief()
+                })
+                .unwrap();
+        }
+        let mut uphill = 0;
+        for (id, site) in &world.sites {
+            let Some(tree) = &site.model.tree else {
+                continue;
+            };
+            let root = world.surface(site.center).0;
+            let envelope = site.crown_envelope();
+            let lo = (envelope.min - 1.).floor().as_ivec2();
+            let hi = (envelope.max + 1.).ceil().as_ivec2();
+            // Independent oracle, including terrain across lattice seams.
+            for z in lo.y..=hi.y {
+                for x in lo.x..=hi.x {
+                    let y = world.surface(DVec2::new(x.into(), z.into())).0;
+                    assert!(
+                        tree.crown[0].y > y + 3. + crate::geometry::BODY_CLEARANCE,
+                        "{id}"
+                    );
+                }
+            }
+            // Check actual swept bodies alongside each trunk on all four
+            // sides. Slopes themselves may impede travel, never the head.
+            for d in [DVec2::X, DVec2::Y, -DVec2::X, -DVec2::Y] {
+                let p = site.center + d * 1.2;
+                let at = |q: DVec2| [q.x, world.surface(q).0 + 1.72, q.y];
+                uphill += usize::from(world.surface(p).0 > root + 0.2);
+                let delta = d.perp() * 0.25;
+                let hit = world
+                    .sweep(at(p - delta), at(p + delta), [0.6, 3., 0.6])
+                    .unwrap();
+                assert!(
+                    !matches!(hit, Some(ref h) if h.part == Part::Foliage),
+                    "{id}: {hit:?}"
+                );
+            }
+        }
+        assert!(uphill > 20);
+    }
+}
+
+#[test]
 fn maximum_verges_and_rocks_leave_roads_open() {
     let recipe = Recipe {
         roadside: 64,

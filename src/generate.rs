@@ -1,6 +1,6 @@
 //! Settlement recipes. Output is an ordinary plan, not a second
 //! world representation. Regeneration is always an explicit whole-map edit.
-use crate::{Command, Landmark, PlacedSite, Prop, Session, Side, Site, Terrace, World};
+use crate::{Command, Landmark, Prop, Session, Side, Site, Terrace, World};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -120,7 +120,12 @@ impl Stream {
 }
 
 impl Site {
-    pub(crate) fn on_slope(&mut self, prop: Prop, height: impl Fn(glam::DVec2) -> f64) -> bool {
+    pub(crate) fn on_slope(
+        &mut self,
+        prop: Prop,
+        grid: &crate::terrain::Lattice,
+        height: impl Fn(glam::DVec2) -> f64,
+    ) -> bool {
         if prop == Prop::Boulder {
             return true;
         }
@@ -130,6 +135,11 @@ impl Site {
             .into_iter()
             .any(|d| (height(self.center + d) - height(self.center - d)).abs() > 1.4)
         {
+            return false;
+        }
+        // Avoid growing a second storey of trunk during generation.
+        // Later terrain edits preserve the planting and refit its head.
+        if grid.crown_rise(self, h as f32) > 3. {
             return false;
         }
         if h > 6. {
@@ -441,7 +451,7 @@ impl Recipe {
                     }
                     .into();
                     if let Some(field) = &world.relief
-                        && !site.on_slope(prop, |p| field.height(p))
+                        && !site.on_slope(prop, &field.grid, |p| field.height(p))
                     {
                         return false;
                     }
@@ -458,8 +468,7 @@ impl Recipe {
                 if !found {
                     return Err(format!("no clear plot for {id}"));
                 }
-                let elevation = world.surface(site.center).0 as f32;
-                let placed = PlacedSite::assemble(&id, site, elevation);
+                let placed = world.assemble(&id, site);
                 world.sites.insert(id, placed);
             }
         }

@@ -291,8 +291,9 @@ struct PlacedSite {
 }
 
 impl PlacedSite {
-    fn assemble(id: &str, plan: Site, elevation: f32) -> Self {
-        let model = Arc::new(geometry::Model::build(id, &plan, elevation));
+    fn assemble(id: &str, plan: Site, elevation: f32, grid: Option<&terrain::Lattice>) -> Self {
+        let rise = grid.map_or(0., |g| g.crown_rise(&plan, elevation));
+        let model = Arc::new(geometry::Model::build(id, &plan, elevation, rise));
         Self { plan, model }
     }
 }
@@ -479,14 +480,23 @@ fn validate_site(site: &Site) -> Result<(), String> {
 }
 
 impl World {
+    fn assemble(&self, id: &str, site: Site) -> PlacedSite {
+        let elevation = self.surface(site.center).0 as f32;
+        PlacedSite::assemble(
+            id,
+            site,
+            elevation,
+            self.relief.as_ref().map(|f| f.grid.as_ref()),
+        )
+    }
+
     fn place(&mut self, id: String, site: Site) -> Result<(), String> {
         validate_id(&id)?;
         if self.roads.contains_key(&id) {
             return Err("id already used by a road".into());
         }
         validate_site(&site)?;
-        let elevation = self.surface(site.center).0 as f32;
-        let placed = PlacedSite::assemble(&id, site, elevation);
+        let placed = self.assemble(&id, site);
         self.check_plot(&id, &placed)?;
         if placed.door.is_some() {
             let building = routes::projection(placed.model.bounds);

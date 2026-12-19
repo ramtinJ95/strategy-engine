@@ -42,7 +42,12 @@ impl Site {
 }
 
 impl Model {
-    pub(super) fn nature(&mut self, site: &Site, prop: Prop) -> Option<TreeRanges> {
+    pub(super) fn nature(
+        &mut self,
+        site: &Site,
+        prop: Prop,
+        crown_rise: f32,
+    ) -> Option<TreeRanges> {
         let c = ground(site.center, 0.);
         let width = site.tree_width();
         let mut roll = Stream::new(site.asset_seed.unwrap_or(0), 0);
@@ -72,7 +77,7 @@ impl Model {
         let skirt = 0.16;
         let lift = if site.high_crown {
             let lowest = if fir { skirt * h } else { branch - radius };
-            (3.4 - lowest).max(0.)
+            (3.4 + crown_rise - lowest).max(0.)
         } else {
             0.
         };

@@ -19,6 +19,7 @@ pub(super) fn write(
     paths: &[&Vec<DVec2>],
 ) -> super::storage::Result<f32> {
     let terrain = recipe.highland_relief();
+    let halo = super::storage::halo(recipe);
     let pool = crate::workers::pool()?;
     let half = terrain.half();
     let side = half * 2;
@@ -46,7 +47,7 @@ pub(super) fn write(
     let mut insert_site = tx.prepare("INSERT INTO sites VALUES(?,?,?,?)")?;
     for z in 0..count {
         recent.retain(|[_, row], _| *row >= z - 1);
-        let sample = |x| samples(terrain, start(side, [x, z]), max);
+        let sample = |x| samples(terrain, start(side, [x, z]), max, halo);
         let row: Vec<_> = match pool {
             Some(pool) => pool.install(|| (0..count).into_par_iter().map(sample).collect()),
             None => (0..count).map(sample).collect(),
@@ -57,7 +58,7 @@ pub(super) fn write(
             let bytes: Vec<_> = heights.iter().flat_map(|v| v.to_le_bytes()).collect();
             insert_grid.execute(params![x, z, bytes])?;
             let origin = start(side, [x, z]);
-            let grid = Lattice::new(origin, SIDE as usize, 1, heights);
+            let grid = Lattice::new(origin, SIDE as usize, halo as usize, heights);
             let block = SIDE as usize / STEP;
             for j in 0..block {
                 for i in 0..block {
@@ -74,7 +75,7 @@ pub(super) fn write(
                 let mut offset = || f64::from(roll.pick(SIDE as u32 * 4)) / 4.;
                 let found = (0..256).any(|_| {
                     site.center = origin + DVec2::new(offset(), offset());
-                    if !site.on_slope(prop, |p| grid.height(p)) {
+                    if !site.on_slope(prop, &grid, |p| grid.height(p)) {
                         return false;
                     }
                     let setback = site.setback();
@@ -91,7 +92,7 @@ pub(super) fn write(
                     return Err(format!("no clear plot for {id} in region [{x},{z}]").into());
                 }
                 let elevation = grid.height(site.center) as f32;
-                let site = PlacedSite::assemble(&id, site, elevation);
+                let site = PlacedSite::assemble(&id, site, elevation, Some(&grid));
                 ceiling = ceiling.max(site.model.bounds[1].y as f32);
                 insert_site.execute(params![id, x, z, serde_json::to_string(&site)?])?;
                 here.push(site.setback());
@@ -104,10 +105,10 @@ pub(super) fn write(
     Ok(ceiling)
 }
 
-fn samples(terrain: Relief, origin: DVec2, max: f32) -> Vec<f32> {
-    let mut samples = Vec::with_capacity((SIDE as usize + 3).pow(2));
-    for z in -1..=SIDE + 1 {
-        for x in -1..=SIDE + 1 {
+fn samples(terrain: Relief, origin: DVec2, max: f32, halo: i32) -> Vec<f32> {
+    let mut samples = Vec::with_capacity(((SIDE + 1 + 2 * halo) as usize).pow(2));
+    for z in -halo..=SIDE + halo {
+        for x in -halo..=SIDE + halo {
             let p = origin + DVec2::new(x.into(), z.into());
             samples.push(if p.abs().max_element() >= f64::from(terrain.half()) {
                 0.
@@ -138,4 +139,76 @@ fn candidates(recipe: Recipe, [x, z]: Key) -> impl Iterator<Item = (String, Site
                 Some((format!("{kind}{}_{}", sector + 1, i + 1), site, roll))
             })
         })
+}
+
+#[test]
+fn wide_forest_assemblies_clear_the_pass_and_share_seams() {
+    let recipe = Recipe {
+        landscape: crate::Landscape::Highlands,
+        side: 768,
+        forest: true,
+        trees: 240,
+        rocks: 64,
+        homes: 4,
+        seed: 1,
+        ..Recipe::default()
+    };
+    let path = std::env::temp_dir().join(format!("forest-wide-{}.sqlite", std::process::id()));
+    super::bake(recipe, &path).unwrap();
+    let (store, header) = super::storage::Store::open(&path).unwrap();
+    let mut sites = Vec::new();
+    for z in 0..16 {
+        for x in 0..16 {
+            let key = [x, z];
+            let chunk = store.load(key).unwrap();
+            sites.extend(chunk.sites.into_values().map(|s| (key, s)));
+        }
+    }
+    drop(store);
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(sites.len(), 4 + 4 * (240 + 64));
+    let plots: Vec<_> = sites.iter().filter(|(_, s)| s.door.is_some()).collect();
+    assert_eq!(
+        (plots.len(), header.roads.len(), header.paths.len()),
+        (4, 1, 4)
+    );
+    let sector = |[x, z]: Key| [x / 8, z / 8];
+    let mut region_pairs = 0;
+    let mut sector_pairs = 0;
+    let mut trees = 0;
+    for (i, (key, site)) in sites.iter().enumerate() {
+        for (_, other) in &sites[..i] {
+            assert!(!site.setback().crowds(other.setback()));
+        }
+        if site.prop.is_some() {
+            assert!(
+                header
+                    .roads
+                    .iter()
+                    .chain(&header.paths)
+                    .all(|p| !site.blocks(p))
+            );
+        }
+        let Some(tree) = &site.model.tree else {
+            continue;
+        };
+        trees += 1;
+        let crown = crate::routes::projection(tree.crown);
+        for (_, plot) in &plots {
+            let building = crate::routes::projection(plot.model.bounds);
+            assert!(!building.overlaps(crown));
+            assert!(!building.overlaps(site.crown_envelope()));
+        }
+        for (k, other) in &sites[..i] {
+            if k != key
+                && let Some(neighbour) = &other.model.tree
+                && crown.overlaps(crate::routes::projection(neighbour.crown))
+            {
+                region_pairs += 1;
+                sector_pairs += usize::from(sector(*key) != sector(*k));
+            }
+        }
+    }
+    assert_eq!(trees, 4 * 240);
+    assert!(region_pairs > sector_pairs && sector_pairs > 0);
 }

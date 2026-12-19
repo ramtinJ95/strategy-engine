@@ -341,10 +341,23 @@ fn high_crowns_can_share_a_sector_seam_but_trunks_cannot() {
     focus(&mut stream, [-65., 0.]);
     let reply = send(&mut stream, json!({"op":"inspect"}));
     let sites = &reply["sites"];
-    let north = "tree1_158";
-    let south = "tree3_225";
-    let a: strategy_engine::Site = serde_json::from_value(sites[north].clone()).unwrap();
-    let mut b: strategy_engine::Site = serde_json::from_value(sites[south].clone()).unwrap();
+    let trees: std::collections::BTreeMap<String, strategy_engine::Site> =
+        serde_json::from_value(sites.clone()).unwrap();
+    let (a, south, mut b) = trees
+        .values()
+        .filter(|a| a.high_crown && a.center.y < 0.)
+        .find_map(|a| {
+            trees
+                .iter()
+                .find(|(_, b)| {
+                    b.high_crown
+                        && b.center.y > 0.
+                        && ((a.center - b.center).abs() - (a.size + b.size) * 0.5).max_element()
+                            < 0.
+                })
+                .map(|(id, b)| (a, id, b.clone()))
+        })
+        .expect("overlap across the sector seam");
     assert!(a.high_crown && b.high_crown);
     assert!(a.center.y < 0. && b.center.y > 0.);
     assert!(((a.center - b.center).abs() - (a.size + b.size) * 0.5).max_element() < 0.);
@@ -353,7 +366,7 @@ fn high_crowns_can_share_a_sector_seam_but_trunks_cannot() {
     let mut s = Session::default();
     s.execute(serde_json::from_value(json!({"op":"map","plan":{"sites":sites}})).unwrap())
         .unwrap();
-    b.center = a.center + DVec2::Y;
+    b.center = DVec2::new(a.center.x, 0.25);
     assert!(b.center.y > 0.);
     assert!(
         s.execute(Command::Site {

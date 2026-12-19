@@ -63,7 +63,7 @@ pub(crate) struct TreeBounds {
 }
 
 impl Model {
-    pub fn build(id: &str, site: &Site, elevation: f32) -> Self {
+    pub fn build(id: &str, site: &Site, elevation: f32, crown_rise: f32) -> Self {
         let mut model = Self::default();
         let mut tree = None;
         if let Some((door, _)) = site.entrance() {
@@ -93,7 +93,7 @@ impl Model {
                 }
             }
         } else if let Some(prop) = site.prop {
-            tree = model.nature(site, prop);
+            tree = model.nature(site, prop, crown_rise);
         } else {
             model.section(Part::Basin, |m| m.basin(site));
         }
@@ -112,7 +112,7 @@ impl Model {
         model.bounds = if let Some(tree) = tree {
             let trunk = Self::extent(&model.pieces[tree.trunk]);
             let crown = Self::extent(&model.pieces[tree.crown]);
-            debug_assert!(crown[0].y - f64::from(elevation) > BODY_CLEARANCE + 3.);
+            debug_assert!(crown[0].y - f64::from(elevation + crown_rise) > BODY_CLEARANCE + 3.);
             model.tree = Some(TreeBounds { trunk, crown });
             [trunk[0].min(crown[0]), trunk[1].max(crown[1])]
         } else {

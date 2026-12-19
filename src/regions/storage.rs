@@ -1,19 +1,23 @@
 //! Version 1 packages are disposable bakes plus a transactional save layer.
 //! The streaming worker owns the only open connection during playback.
 use super::{Change, Chunk, Key, SIDE, owner, start};
-use crate::{Landscape, PlacedSite, Recipe, Site, geometry::Model, terrain::Lattice};
+use crate::{Landscape, PlacedSite, Recipe, Site, terrain::Lattice};
 use glam::DVec2;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
     path::Path,
-    sync::Arc,
     time::Duration,
 };
 
 pub(super) type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-const STRIDE: usize = SIDE as usize + 3; // shared edge samples + one halo on either side
+
+// Forest windows need the ground under the entire crown, even if a
+// neighbour isn't resident. 2.5 m max radius + 1 m body, rounded up.
+pub(super) fn halo(recipe: Recipe) -> i32 {
+    if recipe.forest { 4 } else { 1 }
+}
 
 pub(super) struct Header {
     pub recipe: Recipe,
@@ -75,12 +79,14 @@ pub(super) fn bake(recipe: Recipe, path: &Path) -> Result<usize> {
             super::large::write(&tx, recipe, &world, &paths)?
         } else {
             let field = world.relief.as_ref().unwrap();
+            let halo = halo(recipe);
+            let stride = (SIDE + 1 + 2 * halo) as usize;
             for z in 0..count {
                 for x in 0..count {
                     let origin = start(side, [x, z]);
-                    let mut bytes = Vec::with_capacity(STRIDE * STRIDE * 4);
-                    for j in -1..=SIDE + 1 {
-                        for i in -1..=SIDE + 1 {
+                    let mut bytes = Vec::with_capacity(stride * stride * 4);
+                    for j in -halo..=SIDE + halo {
+                        for i in -halo..=SIDE + halo {
                             let p = origin + DVec2::new(i.into(), j.into());
                             bytes.extend_from_slice(&(field.height(p) as f32).to_le_bytes());
                         }
@@ -120,6 +126,7 @@ pub(super) fn bake(recipe: Recipe, path: &Path) -> Result<usize> {
 pub(super) struct Store {
     db: Connection,
     side: i32,
+    halo: i32,
 }
 
 impl Store {
@@ -180,6 +187,7 @@ impl Store {
             Self {
                 db,
                 side: recipe.side.into(),
+                halo: halo(recipe),
             },
             header,
         ))
@@ -203,7 +211,8 @@ impl Store {
             coord,
             |row| row.get(0),
         )?;
-        if bytes.len() != STRIDE * STRIDE * 4 {
+        let stride = (SIDE + 1 + 2 * self.halo) as usize;
+        if bytes.len() != stride * stride * 4 {
             return Err("wrong region sample count".into());
         }
         let samples: Vec<_> = bytes
@@ -215,7 +224,12 @@ impl Store {
         if samples.iter().any(|h| !(0.0..=14.).contains(h)) {
             return Err("invalid terrain sample".into());
         }
-        let grid = Lattice::new(start(self.side, coord), SIDE as usize, 1, samples);
+        let grid = Lattice::new(
+            start(self.side, coord),
+            SIDE as usize,
+            self.halo as usize,
+            samples,
+        );
         let mut sites = BTreeMap::new();
         let mut query = self.db.prepare_cached(
             "SELECT id, plan, change FROM sites LEFT JOIN saves USING(id)
@@ -229,6 +243,7 @@ impl Store {
             crate::validate_site(&plan)?;
             if owner(self.side, plan.center) != coord
                 || plan.size.max_element() > 5.
+                || (plan.high_crown && self.halo < 4)
                 || plan.prop.is_some() == plan.door.is_some()
             {
                 return Err(format!("invalid baked site {id}").into());
@@ -247,8 +262,8 @@ impl Store {
             } else {
                 grid.height(plan.center) as f32
             };
-            let model = Arc::new(Model::build(&id, &plan, y));
-            sites.insert(id, PlacedSite { plan, model });
+            let placed = PlacedSite::assemble(&id, plan, y, Some(&grid));
+            sites.insert(id, placed);
         }
         Ok(Chunk { grid, sites })
     }
