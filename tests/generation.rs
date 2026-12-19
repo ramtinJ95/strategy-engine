@@ -5,6 +5,67 @@ fn send(s: &mut Session, input: Value) -> Value {
     serde_json::to_value(s.execute(serde_json::from_value(input).unwrap()).unwrap()).unwrap()
 }
 
+#[cfg(not(debug_assertions))]
+#[test]
+#[ignore = "release CPU pick latency; no graphics device"]
+fn benchmark_picking() {
+    use std::time::Instant;
+    use strategy_engine::{Camera, Reply};
+
+    for (landscape, span) in [(Landscape::Town, 182.), (Landscape::Highlands, 108.)] {
+        let mut s = Session::default();
+        s.execute(Command::Generate {
+            recipe: Recipe {
+                landscape,
+                seed: 73,
+                homes: 4,
+                trees: 240,
+                rocks: 64,
+            },
+        })
+        .unwrap();
+        let mut times = Vec::new();
+        let mut sites = 0;
+        let mut slopes = 0;
+        for yaw in [0., 33., 90., 146., 225., 277.] {
+            let camera = Camera {
+                yaw,
+                span,
+                tilt: Some(48.),
+                ..Camera::default()
+            };
+            for y in 0..15 {
+                for x in 0..24 {
+                    let pixel = [20. + 40. * x as f32, 20. + 40. * y as f32];
+                    let start = Instant::now();
+                    let reply = std::hint::black_box(
+                        s.execute(Command::Pick {
+                            camera,
+                            pixel,
+                            cutaway: None,
+                        })
+                        .unwrap(),
+                    );
+                    times.push(start.elapsed());
+                    let Reply::Pick { site, terrain, .. } = reply else {
+                        unreachable!()
+                    };
+                    sites += usize::from(site.is_some());
+                    slopes += usize::from(terrain == Some(Part::Relief));
+                }
+            }
+        }
+        times.sort_unstable();
+        eprintln!(
+            "{landscape:?} {} picks, {sites} sites, {slopes} slopes; p50/p95/p99 {:?}",
+            times.len(),
+            [50, 95, 99].map(|p| times[(times.len() * p).div_ceil(100) - 1])
+        );
+        assert!(sites > 0);
+        assert_eq!(slopes > 0, landscape == Landscape::Highlands);
+    }
+}
+
 #[test]
 fn generation_is_repeatable_and_the_result_is_a_normal_editable_plan() {
     let mut s = Session::default();

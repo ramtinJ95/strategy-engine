@@ -75,9 +75,12 @@ impl Camera {
         pixel: Vec2,
     ) -> (Vec3, f32, Option<crate::Part>) {
         let (origin, step) = self.ray(pixel);
-        if let Some((depth, part)) =
-            world.land_hit(origin.as_dvec3(), step.as_dvec3(), glam::DVec3::ZERO, 1.)
-        {
+        if let Some((depth, part)) = world.land_hit(crate::geometry::Cast {
+            start: origin.as_dvec3(),
+            delta: step.as_dvec3(),
+            half: glam::DVec3::ZERO,
+            limit: 1.,
+        }) {
             return (origin + step * depth as f32, depth as f32, Some(part));
         }
         let depth = -origin.y / step.y;

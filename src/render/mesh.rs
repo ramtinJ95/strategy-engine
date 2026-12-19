@@ -3,7 +3,7 @@
 use super::Camera;
 use crate::{
     Part, Snapshot, World,
-    geometry::{Model, Paint, Shape, ground},
+    geometry::{Cast, Model, Paint, Shape, ground},
     routes::{PATH_RADIUS, ROAD_RADIUS},
 };
 use bytemuck::{Pod, Zeroable};
@@ -231,6 +231,16 @@ impl<'a> Mesh<'a> {
         mut nearest: f32,
     ) -> Option<(String, Part)> {
         let (origin, step) = camera.ray(pixel);
+        // Model bounds include overhangs and open leaves. Allow for f32
+        // rounding of the rendered corners and the triangle depth test,
+        // especially far from the origin or with a very wide view.
+        let scale = origin.abs().max_element() + step.abs().max_element();
+        let ray = Cast {
+            start: origin.as_dvec3(),
+            delta: step.as_dvec3(),
+            half: DVec3::splat(f64::from(16. * f32::EPSILON * scale)),
+            limit: f64::from(nearest),
+        };
         let mut selected = None;
         // Selection needs neither a GPU nor a route rebuild. Reuse scratch
         // space for the same site triangles used by the colour pass.
@@ -238,6 +248,9 @@ impl<'a> Mesh<'a> {
         // Double-sided ray/triangle intersection. Depth is in the same [0,1]
         // range as the render pass, including the near and far clipping planes.
         for (id, site) in &world.sites {
+            if !ray.reaches(site.model.bounds) {
+                continue;
+            }
             mesh.vertices.clear();
             mesh.sections.clear();
             mesh.site(id, &site.model);
@@ -320,5 +333,56 @@ impl<'a> Mesh<'a> {
                 self.triangle([c, ring(i), ring(i + 1)], paint);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Landscape, Recipe};
+    use std::sync::Arc;
+
+    #[test]
+    fn clipped_picker_matches_exhaustive_site_triangles() {
+        let recipe = Recipe {
+            seed: 73,
+            landscape: Landscape::Hillside,
+            ..Recipe::default()
+        };
+        let world = recipe.build().unwrap();
+        let mut reference = recipe.build().unwrap();
+        // Keep the triangle and cutaway tests identical, but force every
+        // assembly through them on the reference path.
+        for site in reference.sites.values_mut() {
+            Arc::get_mut(&mut site.model).unwrap().bounds = [DVec3::NEG_INFINITY, DVec3::INFINITY];
+        }
+        let mut hits = 0;
+        for (yaw, tilt, span) in [
+            (0., 30., 32.),
+            (64., 48., 48.),
+            (90., 80., 18.),
+            (247., 35., 34.),
+        ] {
+            let camera = Camera {
+                yaw,
+                tilt: Some(tilt),
+                span,
+                ..Camera::default()
+            }
+            .resolve()
+            .unwrap();
+            for y in 0..6 {
+                for x in 0..10 {
+                    let pixel = Vec2::new(48. + x as f32 * 96., 50. + y as f32 * 100.);
+                    let (_, depth, _) = camera.terrain(&world, pixel);
+                    let cutaway = (x % 2 == 0).then_some("mill");
+                    let pick = |w| Mesh::pick(w, camera, pixel, cutaway, depth);
+                    let expected = pick(&reference);
+                    hits += usize::from(expected.is_some());
+                    assert_eq!(pick(&world), expected, "{camera:?} at {pixel}");
+                }
+            }
+        }
+        assert!(hits > 30 && hits < 210);
     }
 }

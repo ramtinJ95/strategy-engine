@@ -270,3 +270,61 @@ impl World {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipped_queries_match_exhaustive_relief_triangles() {
+        let field = Relief {
+            seed: 73,
+            peak: 16.,
+            half_pass: 10,
+        }
+        .bake()
+        .unwrap();
+        for i in -5..=5 {
+            let z = f64::from(i) * 8.;
+            for cast in [
+                // Camera ray, unbounded rain, finite box sweep and a miss.
+                Cast {
+                    start: DVec3::new(540., 512., z - 512.),
+                    delta: DVec3::new(-1024., -1024., 1024.),
+                    half: DVec3::ZERO,
+                    limit: 1.,
+                },
+                Cast {
+                    start: DVec3::new(25., 0., z),
+                    delta: DVec3::new(0.5, 1., 0.),
+                    half: DVec3::ZERO,
+                    limit: f64::INFINITY,
+                },
+                Cast {
+                    start: DVec3::new(-66., 4., z),
+                    delta: DVec3::X * 132.,
+                    half: DVec3::new(0.5, 1., 0.5),
+                    limit: 1.,
+                },
+                Cast {
+                    start: DVec3::new(-60., 20., z),
+                    delta: DVec3::new(60., -20., 0.),
+                    half: DVec3::ZERO,
+                    limit: 0.1,
+                },
+            ] {
+                let expected = field
+                    .triangles()
+                    .filter_map(|tri| cast.contact(Shape::Triangle(tri)))
+                    .min_by(f64::total_cmp);
+                assert_eq!(
+                    expected.is_some(),
+                    cast.limit >= 1.,
+                    "z={z}, limit={}",
+                    cast.limit
+                );
+                assert_eq!(field.hit(cast).map(|(t, _)| t), expected);
+            }
+        }
+    }
+}
