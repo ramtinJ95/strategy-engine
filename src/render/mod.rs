@@ -1,0 +1,343 @@
+//! Offscreen 3D captures. No window, output files or global GPU state.
+mod camera;
+mod mesh;
+
+use crate::Snapshot;
+use base64::{Engine, engine::general_purpose::STANDARD};
+pub use camera::Camera;
+use mesh::{Mesh, Vertex};
+use serde::Serialize;
+use std::{sync::mpsc, time::Duration};
+use wgpu::{self as gpu, util::DeviceExt};
+
+const COLOR: gpu::TextureFormat = gpu::TextureFormat::Rgba8UnormSrgb;
+const DEPTH: gpu::TextureFormat = gpu::TextureFormat::Depth32Float;
+const SAMPLES: u32 = 4;
+const WAIT: Duration = Duration::from_secs(10);
+
+// Mirrors Scene in settlement.wgsl with two column-major matrices.
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+struct SceneUniform {
+    view: [f32; 16],
+    light: [f32; 16],
+    sun: [f32; 4],
+}
+
+#[derive(Debug, Serialize)]
+pub struct Capture {
+    pub camera: Camera,
+    pub backend: String,
+    pub png_base64: String,
+}
+
+pub(crate) struct Renderer {
+    device: gpu::Device,
+    queue: gpu::Queue,
+    backend: String,
+    sun: gpu::RenderPipeline,
+    color: gpu::RenderPipeline,
+    shadow: gpu::TextureView,
+    sampler: gpu::Sampler,
+}
+
+fn texture(
+    device: &gpu::Device,
+    label: &str,
+    size: [u32; 2],
+    format: gpu::TextureFormat,
+    sample_count: u32,
+    extra: gpu::TextureUsages,
+) -> gpu::Texture {
+    device.create_texture(&gpu::TextureDescriptor {
+        label: Some(label),
+        size: gpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count,
+        dimension: gpu::TextureDimension::D2,
+        format,
+        usage: gpu::TextureUsages::RENDER_ATTACHMENT | extra,
+        view_formats: &[],
+    })
+}
+
+fn pipeline(device: &gpu::Device, shader: &gpu::ShaderModule, shadow: bool) -> gpu::RenderPipeline {
+    let entry = if shadow { "shadow" } else { "project" };
+    device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+        label: Some(entry),
+        layout: None,
+        vertex: gpu::VertexState {
+            module: shader,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            buffers: &[Some(gpu::VertexBufferLayout {
+                array_stride: size_of::<Vertex>() as u64,
+                step_mode: gpu::VertexStepMode::Vertex,
+                attributes: &gpu::vertex_attr_array![0 => Float32x3, 1 => Unorm8x4],
+            })],
+        },
+        primitive: Default::default(),
+        depth_stencil: Some(gpu::DepthStencilState {
+            format: DEPTH,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(gpu::CompareFunction::Less),
+            stencil: Default::default(),
+            bias: if shadow {
+                gpu::DepthBiasState {
+                    constant: 2,
+                    slope_scale: 2.,
+                    clamp: 0.,
+                }
+            } else {
+                Default::default()
+            },
+        }),
+        multisample: gpu::MultisampleState {
+            count: if shadow { 1 } else { SAMPLES },
+            ..Default::default()
+        },
+        fragment: (!shadow).then_some(gpu::FragmentState {
+            module: shader,
+            entry_point: Some("shade"),
+            compilation_options: Default::default(),
+            targets: &[Some(gpu::ColorTargetState {
+                format: COLOR,
+                blend: None,
+                write_mask: gpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+impl Renderer {
+    pub fn new() -> Result<Self, String> {
+        let instance = gpu::Instance::new(gpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
+            .map_err(|e| format!("no offscreen adapter: {e}"))?;
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
+            .map_err(|e| format!("cannot open GPU device: {e}"))?;
+        let backend = format!("{:?}", adapter.get_info().backend);
+        let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
+        let shader = device.create_shader_module(gpu::include_wgsl!("settlement.wgsl"));
+        let sun = pipeline(&device, &shader, true);
+        let color = pipeline(&device, &shader, false);
+        let shadow = texture(
+            &device,
+            "sun depth",
+            [2048; 2],
+            DEPTH,
+            1,
+            gpu::TextureUsages::TEXTURE_BINDING,
+        )
+        .create_view(&Default::default());
+        let sampler = device.create_sampler(&gpu::SamplerDescriptor {
+            compare: Some(gpu::CompareFunction::LessEqual),
+            mag_filter: gpu::FilterMode::Linear,
+            min_filter: gpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        if let Some(err) = pollster::block_on(scope.pop()) {
+            return Err(err.to_string());
+        }
+        Ok(Self {
+            device,
+            queue,
+            backend,
+            sun,
+            color,
+            shadow,
+            sampler,
+        })
+    }
+
+    pub fn capture(&self, scene: &Snapshot<'_>, camera: Camera) -> Result<Capture, String> {
+        let mesh = Mesh::from_snapshot(scene, camera);
+        let bytes = bytemuck::cast_slice(&mesh.0);
+        if bytes.len() as u64 > self.device.limits().max_buffer_size {
+            return Err("scene exceeds the device vertex buffer limit".into());
+        }
+        let vertices = self
+            .device
+            .create_buffer_init(&gpu::util::BufferInitDescriptor {
+                label: Some("settlement"),
+                contents: bytes,
+                usage: gpu::BufferUsages::VERTEX,
+            });
+        let [view, light] = camera.matrices();
+        let data = SceneUniform {
+            view: view.to_cols_array(),
+            light: light.to_cols_array(),
+            sun: camera::SUN.normalize().extend(0.).to_array(),
+        };
+        let uniform = self
+            .device
+            .create_buffer_init(&gpu::util::BufferInitDescriptor {
+                label: Some("camera and sun"),
+                contents: bytemuck::bytes_of(&data),
+                usage: gpu::BufferUsages::UNIFORM,
+            });
+        let scene_binding = gpu::BindGroupEntry {
+            binding: 0,
+            resource: uniform.as_entire_binding(),
+        };
+        let sun_group = self.device.create_bind_group(&gpu::BindGroupDescriptor {
+            label: Some("light view"),
+            layout: &self.sun.get_bind_group_layout(0),
+            entries: std::slice::from_ref(&scene_binding),
+        });
+        let color_group = self.device.create_bind_group(&gpu::BindGroupDescriptor {
+            label: Some("camera view"),
+            layout: &self.color.get_bind_group_layout(0),
+            entries: &[
+                scene_binding,
+                gpu::BindGroupEntry {
+                    binding: 1,
+                    resource: gpu::BindingResource::TextureView(&self.shadow),
+                },
+                gpu::BindGroupEntry {
+                    binding: 2,
+                    resource: gpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        });
+        let msaa = |format| {
+            texture(
+                &self.device,
+                "multisample",
+                camera.size,
+                format,
+                SAMPLES,
+                gpu::TextureUsages::empty(),
+            )
+            .create_view(&Default::default())
+        };
+        let depth = msaa(DEPTH);
+        let color = msaa(COLOR);
+        let output = texture(
+            &self.device,
+            "capture",
+            camera.size,
+            COLOR,
+            1,
+            gpu::TextureUsages::COPY_SRC,
+        );
+        let resolved = output.create_view(&Default::default());
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        let attachments = [Some(gpu::RenderPassColorAttachment {
+            view: &color,
+            depth_slice: None,
+            resolve_target: Some(&resolved),
+            ops: gpu::Operations {
+                load: gpu::LoadOp::Clear(gpu::Color::BLACK),
+                store: gpu::StoreOp::Discard,
+            },
+        })];
+        for (pipeline, group, depth_view, colors) in [
+            (&self.sun, &sun_group, &self.shadow, &[][..]),
+            (&self.color, &color_group, &depth, &attachments[..]),
+        ] {
+            let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
+                color_attachments: colors,
+                depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
+                    view: depth_view,
+                    stencil_ops: None,
+                    depth_ops: Some(gpu::Operations {
+                        load: gpu::LoadOp::Clear(1.),
+                        store: gpu::StoreOp::Store,
+                    }),
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, group, &[]);
+            pass.set_vertex_buffer(0, vertices.slice(..));
+            pass.draw(0..mesh.0.len() as u32, 0..1);
+        }
+        let rgba = self.readback(encoder, &output)?;
+        let mut png = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut png, camera.size[0], camera.size[1]);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
+            let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
+            writer.write_image_data(&rgba).map_err(|e| e.to_string())?;
+            writer.finish().map_err(|e| e.to_string())?;
+        }
+        Ok(Capture {
+            camera,
+            backend: self.backend.clone(),
+            png_base64: STANDARD.encode(png),
+        })
+    }
+
+    fn readback(
+        &self,
+        mut encoder: gpu::CommandEncoder,
+        output: &gpu::Texture,
+    ) -> Result<Vec<u8>, String> {
+        let width_bytes = output.width() * 4;
+        let stride = width_bytes.next_multiple_of(gpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let buffer = self.device.create_buffer(&gpu::BufferDescriptor {
+            label: Some("readback"),
+            size: u64::from(stride) * u64::from(output.height()),
+            usage: gpu::BufferUsages::COPY_DST | gpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        encoder.copy_texture_to_buffer(
+            output.as_image_copy(),
+            gpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: gpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: None,
+                },
+            },
+            output.size(),
+        );
+        let index = self.queue.submit([encoder.finish()]);
+        let (tx, rx) = mpsc::channel();
+        buffer
+            .slice(..)
+            .map_async(gpu::MapMode::Read, move |result| {
+                let _ = tx.send(result);
+            });
+        self.device
+            .poll(gpu::PollType::Wait {
+                submission_index: Some(index),
+                timeout: Some(WAIT),
+            })
+            .map_err(|e| format!("capture poll failed: {e}"))?;
+        rx.recv_timeout(WAIT)
+            .map_err(|e| format!("capture callback failed: {e}"))?
+            .map_err(|e| format!("capture mapping failed: {e}"))?;
+        let mapped = buffer
+            .slice(..)
+            .get_mapped_range()
+            .map_err(|e| e.to_string())?;
+        let mut rgba = Vec::with_capacity((width_bytes * output.height()) as usize);
+        for row in mapped.chunks_exact(stride as usize) {
+            rgba.extend_from_slice(&row[..width_bytes as usize]);
+        }
+        Ok(rgba)
+    }
+}
+
+#[test]
+fn validate_shader_without_an_adapter() {
+    use gpu::naga::{
+        front::wgsl,
+        valid::{Capabilities, ValidationFlags, Validator},
+    };
+    let source = include_str!("settlement.wgsl");
+    let module = wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+    Validator::new(ValidationFlags::all(), Capabilities::empty())
+        .validate(&module)
+        .unwrap();
+}

@@ -1,0 +1,117 @@
+use glam::{Mat4, Vec3, camera::rh};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Camera {
+    /// Ground point [x,z] at the image centre, in metres.
+    pub target: [f32; 2],
+    /// Orbit in degrees. At zero, north is up. Positive moves the eye east.
+    pub yaw: f32,
+    /// Horizontal field width in metres, 4..512.
+    pub span: f32,
+    /// Angle below horizontal in degrees, 30..80. Defaults to steeper at wider spans.
+    pub tilt: Option<f32>,
+    /// Output [width, height] in pixels, each 64..2048.
+    pub size: [u32; 2],
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            target: [0., 0.],
+            yaw: -22.,
+            span: 44.,
+            tilt: None,
+            size: [960, 600],
+        }
+    }
+}
+
+impl Camera {
+    pub(crate) fn resolve(mut self) -> Result<Self, &'static str> {
+        if !self.size.iter().all(|n| (64..=2048).contains(n)) {
+            return Err("camera size must be 64..2048 pixels per side");
+        }
+        if !self.target.iter().all(|v| v.abs() <= 10_000.) || !self.yaw.is_finite() {
+            return Err("camera requires a finite yaw and a target within +/-10000 m");
+        }
+        if !(4.0..=512.0).contains(&self.span) {
+            return Err("camera span must be 4..512 m");
+        }
+        let tilt = self.tilt.get_or_insert((32. + self.span * 0.42).min(76.));
+        if !(30.0..=80.0).contains(tilt) {
+            return Err("camera tilt must be 30..80 degrees");
+        }
+        self.yaw = self.yaw.rem_euclid(360.);
+        Ok(self)
+    }
+
+    pub(super) fn center(self) -> Vec3 {
+        Vec3::new(self.target[0], 0., self.target[1])
+    }
+
+    fn half_height(self) -> f32 {
+        self.span * 0.5 * self.size[1] as f32 / self.size[0] as f32
+    }
+
+    pub(super) fn extent(self) -> f32 {
+        // At the minimum tilt of 30 degrees a pixel covers twice as much ground in Z.
+        (self.span * 0.5).hypot(2. * self.half_height()) + 8.
+    }
+
+    pub(super) fn matrices(self) -> [Mat4; 2] {
+        let (sin, cos) = self.yaw.to_radians().sin_cos();
+        let (up, horizontal) = self.tilt.unwrap().to_radians().sin_cos();
+        let extent = self.extent();
+        let view = |dir: Vec3, w: f32, h: f32| {
+            let eye = self.center() + dir * (extent * 2.);
+            // WebGPU uses Y-up and a [0,1] clip depth on every backend.
+            rh::proj::directx::orthographic(-w, w, -h, h, 0.1, extent * 4.)
+                * rh::view::look_at_mat4(eye, self.center(), Vec3::Y)
+        };
+        let direction = Vec3::new(sin * horizontal, up, cos * horizontal);
+        [
+            view(direction, self.span * 0.5, self.half_height()),
+            view(SUN.normalize(), extent, extent),
+        ]
+    }
+}
+
+pub(super) const SUN: Vec3 = Vec3::new(-0.65, 1., 0.42);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn orbit_keeps_target_centered_and_north_up_at_zero() {
+        for yaw in [0., 90., 180., 270., 360.] {
+            let camera = Camera {
+                target: [13., -7.],
+                yaw,
+                ..Camera::default()
+            }
+            .resolve()
+            .unwrap();
+            let [view, _] = camera.matrices();
+            let center = view.transform_point3(camera.center());
+            assert!(center.truncate().length() < 1e-5 && (0.0..1.0).contains(&center.z));
+            if yaw == 0. || yaw == 360. {
+                assert!(view.transform_vector3(-Vec3::Z).y > 0.);
+                assert!((view.transform_vector3(Vec3::X * camera.span * 0.5).x - 1.).abs() < 1e-5);
+            }
+        }
+        let angle = |span| {
+            Camera {
+                span,
+                ..Camera::default()
+            }
+            .resolve()
+            .unwrap()
+            .tilt
+            .unwrap()
+        };
+        assert!(angle(10.) < angle(60.));
+    }
+}

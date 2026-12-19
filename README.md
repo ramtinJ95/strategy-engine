@@ -5,14 +5,18 @@ places buildings and major roads freely. The engine fits connecting paths
 and, eventually, local details to those choices.
 
 See the [game design](docs/design.md) for how the town you build by day
-shapes the battles you fight at night.
+shapes the battles you fight at night. Use the [concepts reference](docs/concepts.md)
+to choose a question and a comparison when working on a specific system.
 
 ## Try the placement sandbox
 
-The first prototype runs without a window or GPU. The bakery path detours
-around the fountain; the mill has a clear route to the market road.
+The bakery path detours around the fountain; the mill has a clear route
+to the market road. The [layout](scenes/terrace.jsonl) runs without a
+window. Only the optional 3D capture needs a graphics adapter.
 
-![Diagnostic plan of the market road, bakery, fountain and mill](scenes/terrace.svg)
+![Offscreen 3D capture of the bakery, mill and fountain](scenes/terrace.jpg)
+
+Compare this image with the [diagnostic plan](scenes/terrace.svg).
 
 ```sh
 cargo build --locked
@@ -32,9 +36,24 @@ second snapshot. The bakery path should straighten. The mill should not move.
 } | target/debug/strategy-engine | jq 'select(.result == "snapshot") | .paths'
 ```
 
-This is a flat layout test, not the 3D renderer. Footprints are currently
-axis-aligned rectangles, major roads are polylines, and generated footpaths
-are independent. No terrain, pedestrian simulation or decoration yet.
+## Capture the same layout in 3D
+
+After building, run this from the repository root with `jq` and `base64`:
+
+```sh
+{ cat scenes/terrace.jsonl; echo '{"op":"capture"}'; } |
+  target/debug/strategy-engine |
+  jq -er 'select(.result == "capture") | .png_base64' |
+  base64 -d > target/terrace.png
+```
+
+Open `target/terrace.png`. To look back from the other side, replace the
+last JSON command with `{"op":"capture","camera":{"yaw":158,"span":48}}`.
+The renderer fits a timber-framed house to each site with a door, and
+uses a stone basin as a placeholder for any obstacle without one.
+The scene is flat, with axis-aligned footprints and independent paths.
+There is no interactive window, elevation or pedestrian simulation yet.
+
 See [agent control and quality checks](docs/testing.md) for the protocol,
 parallel sessions and how new features should be tested.
 

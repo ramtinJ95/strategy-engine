@@ -1,5 +1,5 @@
 use glam::DVec2;
-use strategy_engine::{Command, Side, World};
+use strategy_engine::{Command, Session, Side};
 
 fn road() -> Command {
     Command::Road {
@@ -28,12 +28,12 @@ fn obstacle(center: [f64; 2]) -> Command {
 
 #[test]
 fn nearest_point_is_inside_the_road_segment_and_not_a_vertex() {
-    let mut world = World::default();
-    world.execute(house(Side::South)).unwrap();
-    assert!(world.snapshot().paths["house"].is_none());
-    world.execute(road()).unwrap();
+    let mut session = Session::default();
+    session.execute(house(Side::South)).unwrap();
+    assert!(session.world.snapshot().paths["house"].is_none());
+    session.execute(road()).unwrap();
     assert_eq!(
-        world.snapshot().paths["house"].as_deref().unwrap(),
+        session.world.snapshot().paths["house"].as_deref().unwrap(),
         [
             DVec2::new(0.0, 2.0),
             DVec2::new(0.0, 2.75),
@@ -44,36 +44,39 @@ fn nearest_point_is_inside_the_road_segment_and_not_a_vertex() {
 
 #[test]
 fn no_overlap_even_when_the_road_is_placed_first() {
-    let mut world = World::default();
-    world.execute(road()).unwrap();
-    world.execute(house(Side::South)).unwrap();
-    world.execute(obstacle([0.0, 5.0])).unwrap();
-    let before = serde_json::to_value(world.snapshot()).unwrap();
+    let mut session = Session::default();
+    session.execute(road()).unwrap();
+    session.execute(house(Side::South)).unwrap();
+    session.execute(obstacle([0.0, 5.0])).unwrap();
+    let before = serde_json::to_value(session.world.snapshot()).unwrap();
     for invalid in [
         obstacle([0.0, 4.4]),
         obstacle([0.0, 8.1]),
         obstacle([0.0, 0.0]),
     ] {
-        assert!(world.execute(invalid).is_err());
-        assert_eq!(serde_json::to_value(world.snapshot()).unwrap(), before);
+        assert!(session.execute(invalid).is_err());
+        assert_eq!(
+            serde_json::to_value(session.world.snapshot()).unwrap(),
+            before
+        );
     }
 }
 
 #[test]
 fn all_door_sides_detour_without_cutting_through_either_footprint() {
-    let mut world = World::default();
-    world.execute(road()).unwrap();
+    let mut session = Session::default();
+    session.execute(road()).unwrap();
     for (side, door) in [
         (Side::North, [0., -2.]),
         (Side::West, [-2., 0.]),
         (Side::South, [0., 2.]),
         (Side::East, [2., 0.]),
     ] {
-        world.execute(house(side)).unwrap();
+        session.execute(house(side)).unwrap();
         for x in -12..=12 {
             let well = DVec2::new(x as f64 * 0.5, 5.0);
-            world.execute(obstacle(well.into())).unwrap();
-            let snapshot = world.snapshot();
+            session.execute(obstacle(well.into())).unwrap();
+            let snapshot = session.world.snapshot();
             let path = snapshot.paths["house"].as_ref().unwrap();
             assert_eq!(path[0], DVec2::from(door));
             let end = path.last().unwrap();
