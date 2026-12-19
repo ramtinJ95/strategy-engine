@@ -7,6 +7,7 @@ use crate::{
 
 pub(super) const FLOOR: f32 = 0.18;
 const THICKNESS: f32 = 0.16;
+const DOOR_FRAME: f32 = 0.25;
 const OAK: Paint = Finish::Oak.paint();
 const BRASS: Paint = Finish::Brass.paint();
 const UP: Vec3 = Vec3::Y;
@@ -108,15 +109,7 @@ impl Model {
             if fitted {
                 // Open into the room, never into a shared path along the wall.
                 for sign in [-1., 1.] {
-                    let along = t * sign;
-                    m.leaf(
-                        kit,
-                        door - along * (opening * 0.25),
-                        front,
-                        along,
-                        opening * 0.5,
-                        site,
-                    );
+                    m.inward_leaf(kit, door, -front, t * sign, site.door_angle.unwrap_or(0.));
                 }
             } else {
                 m.leaf(kit, door, front, t, opening, site);
@@ -339,6 +332,11 @@ impl Model {
             // Return the jambs into the opening. Coplanar plaster and
             // timber on the reveals flicker at an oblique street view.
             let rough = if fitted { width + 0.04 } else { width };
+            let reveal = if fitted && matches!(panel, Panel::Entrance(_)) {
+                DOOR_FRAME
+            } else {
+                0.24
+            };
             let side = (bay - rough) * 0.5;
             for sign in [-1., 1.] {
                 self.block(
@@ -348,7 +346,7 @@ impl Model {
                 );
                 self.block(
                     mid + t * (sign * (width + 0.09) * 0.5) + UP * ((top + bottom) * 0.5),
-                    size(0.09, top - bottom, 0.24),
+                    size(0.09, top - bottom, reveal),
                     timber,
                 );
             }
@@ -359,7 +357,7 @@ impl Model {
             );
             self.block(
                 mid + UP * (top + 0.05),
-                size(width + 0.18, 0.1, 0.24),
+                size(width + 0.18, 0.1, reveal),
                 timber,
             );
             if matches!(panel, Panel::Entrance(_)) {
@@ -383,18 +381,58 @@ impl Model {
         }
     }
 
+    fn inward_leaf(&mut self, kit: &BuildingKit, door: Vec3, inward: Vec3, t: Vec3, angle: f32) {
+        // The entire board lies on the room side of its hinge edge.
+        // Closed, its front face laps the backs of the jamb and lintel.
+        // Opening, even the free edge can only retreat from the centre.
+        const LAP: f32 = 1. / 32.;
+        let length = kit.door.width * 0.5 + LAP;
+        let head = kit.door.head + 0.02;
+        let back = door + inward * (THICKNESS * 0.5) + inward * (DOOR_FRAME * 0.5);
+        let hinge = back - t * length;
+        let (sin, cos) = angle.to_radians().sin_cos();
+        let along = t * cos + inward * sin;
+        let normal = inward * cos - t * sin;
+        let half = along * (length * 0.5);
+        let mid = hinge + half;
+        let depth = normal * (1. / 32.);
+        self.oriented_block(
+            mid + depth + UP * ((head + FLOOR) * 0.5),
+            half,
+            UP * ((head - FLOOR) * 0.5),
+            depth,
+            kit.door.leaf.paint(),
+        );
+        // Inset the hardware past the lap at both ends. Its outermost
+        // corner sweeps a smaller radius than the tip of the board.
+        // At 90 degrees only 7 cm per brace projects into the opening.
+        let projection = LAP + 0.07;
+        for y in [0.55, 1.87] {
+            self.oriented_block(
+                mid + UP * y - normal * (projection - 0.06),
+                half - along * 0.05,
+                UP * 0.05,
+                normal * 0.06,
+                kit.frame.paint(),
+            );
+        }
+        self.oriented_block(
+            mid + UP * 1.17 + along * 0.15 - normal * 0.035,
+            along * 0.055,
+            UP * 0.06,
+            normal * 0.05,
+            kit.door.handle.paint(),
+        );
+    }
+
+    // Legacy single leaves swing out.
     fn leaf(&mut self, kit: &BuildingKit, door: Vec3, n: Vec3, t: Vec3, width: f32, site: &Site) {
         let angle = site.door_angle.unwrap_or(0.);
         let head = kit.door.head;
-        // The jamb reaches 20 cm into the wall. Seat the paired hinges
-        // another brace thickness inside it so even a partial swing stays
-        // behind the reveal. Legacy single leaves still swing out.
-        let paired = site.construction.is_some();
-        let (n, pivot) = if paired { (-n, 0.27) } else { (n, 0.045) };
         let (sin, cos) = angle.to_radians().sin_cos();
         let along = t * cos + n * sin;
         let out = n * cos - t * sin;
-        let hinge = door - t * (width * 0.5) + n * pivot;
+        let hinge = door - t * (width * 0.5) + n * 0.045;
         let mid = hinge + along * (width * 0.5);
         let half = along * (width * 0.5);
         self.oriented_block(
@@ -407,14 +445,11 @@ impl Model {
         for y in [0.55, 1.87] {
             self.oriented_block(mid + UP * y, half, UP * 0.05, out * 0.07, kit.frame.paint());
         }
-        // Keep the outside pull shallower than the 7 cm braces, which
-        // still set the 86 cm clear width with both leaves at 90°.
-        let (offset, depth) = if paired { (-0.055, 0.012) } else { (0., 0.11) };
         self.oriented_block(
-            mid + UP * 1.17 + along * (width * 0.32) + out * offset,
+            mid + UP * 1.17 + along * (width * 0.32),
             along * 0.055,
             UP * 0.06,
-            out * depth,
+            out * 0.11,
             kit.door.handle.paint(),
         );
     }
