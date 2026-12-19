@@ -106,7 +106,7 @@ impl Model {
         self.section(Part::Door, |m| {
             let t = UP.cross(front);
             if fitted {
-                // Two outward leaves keep the whole swing inside the 75 cm setback.
+                // Open into the room, never into a shared path along the wall.
                 for sign in [-1., 1.] {
                     let along = t * sign;
                     m.leaf(
@@ -386,10 +386,15 @@ impl Model {
     fn leaf(&mut self, kit: &BuildingKit, door: Vec3, n: Vec3, t: Vec3, width: f32, site: &Site) {
         let angle = site.door_angle.unwrap_or(0.);
         let head = kit.door.head;
+        // The jamb reaches 20 cm into the wall. Seat the paired hinges
+        // another brace thickness inside it so even a partial swing stays
+        // behind the reveal. Legacy single leaves still swing out.
+        let paired = site.construction.is_some();
+        let (n, pivot) = if paired { (-n, 0.27) } else { (n, 0.045) };
         let (sin, cos) = angle.to_radians().sin_cos();
         let along = t * cos + n * sin;
         let out = n * cos - t * sin;
-        let hinge = door - t * (width * 0.5) + n * 0.045;
+        let hinge = door - t * (width * 0.5) + n * pivot;
         let mid = hinge + along * (width * 0.5);
         let half = along * (width * 0.5);
         self.oriented_block(
@@ -402,13 +407,9 @@ impl Model {
         for y in [0.55, 1.87] {
             self.oriented_block(mid + UP * y, half, UP * 0.05, out * 0.07, kit.frame.paint());
         }
-        // On paired leaves use an exterior pull, not a knob projecting
-        // into the passage. At 90° the braces set the clear width.
-        let (offset, depth) = if site.construction.is_some() {
-            (0.075, 0.035)
-        } else {
-            (0., 0.11)
-        };
+        // Keep the outside pull shallower than the 7 cm braces, which
+        // still set the 86 cm clear width with both leaves at 90°.
+        let (offset, depth) = if paired { (-0.055, 0.012) } else { (0., 0.11) };
         self.oriented_block(
             mid + UP * 1.17 + along * (width * 0.32) + out * offset,
             along * 0.055,

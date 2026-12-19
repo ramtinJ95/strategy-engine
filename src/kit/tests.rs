@@ -460,6 +460,72 @@ fn loaded_entrances_fit_all_roofs_and_landmarks() {
 }
 
 #[test]
+fn shared_setback_turns_clear_both_open_leaves() {
+    use glam::DVec2;
+    let template = street(25).world.sites["mill"].plan.clone();
+    let sides = [
+        (Side::North, -DVec2::Y),
+        (Side::East, DVec2::X),
+        (Side::South, DVec2::Y),
+        (Side::West, -DVec2::X),
+    ];
+    for (side, n) in sides {
+        for (toward_road, t) in sides {
+            if t.dot(n) != 0. {
+                continue;
+            }
+            let mut s = Session::default();
+            let road = t * 3.05;
+            s.execute(Command::Road {
+                id: "lane".into(),
+                points: vec![(road - n * 5.).into(), (road + n * 5.).into()],
+            })
+            .unwrap();
+            // a turns immediately at the 75 cm setback. b runs along
+            // that line, past both hinges, to the same point on the road.
+            let turn = n * 2.75;
+            for (id, center, door) in [("a", DVec2::ZERO, side), ("b", turn - t * 5.5, toward_road)]
+            {
+                let mut site = template.clone();
+                site.center = center;
+                site.size = DVec2::splat(4.);
+                site.door = Some(door);
+                s.execute(Command::Site {
+                    id: id.into(),
+                    site,
+                })
+                .unwrap();
+            }
+            let paths = s.world.snapshot().paths;
+            assert_eq!(paths["a"], Some(vec![n * 2., turn, turn + road]));
+            assert_eq!(
+                paths["b"],
+                Some(vec![turn - t * 3.5, turn - t * 2.75, turn + road])
+            );
+            for width in [0.6, 0.8] {
+                for id in ["a", "b"] {
+                    let inbound =
+                        Motion::forecast(&s.world, Route::Path(id.into()), 2., width, 1.8).unwrap();
+                    assert_eq!(
+                        inbound.status,
+                        MotionStatus::Arrived,
+                        "{side:?} {toward_road:?} {id} {width}"
+                    );
+                    let reverse = inbound.points.iter().rev().map(|p| [p.x, p.z]).collect();
+                    let outbound =
+                        Motion::forecast(&s.world, Route::Points(reverse), 2., width, 1.8).unwrap();
+                    assert_eq!(
+                        outbound.status,
+                        MotionStatus::Arrived,
+                        "{side:?} {toward_road:?} {id} {width}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn hip_ridge_carries_the_full_shaft_and_sails_clear_the_eave() {
     use crate::geometry::Shape;
     let mut site = street(25).world.sites["bakery"].plan.clone();

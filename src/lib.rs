@@ -225,7 +225,8 @@ pub struct Site {
     /// Ridge height above the walls (0.5..4 m); defaults to fitting the depth.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub roof_rise: Option<f32>,
-    /// Authored outward hinge angle in degrees (0 closed, 90 fully open).
+    /// Hinge angle (0 closed, 90 fully open). Paired leaves swing inward;
+    /// the original single leaf swings outward.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub door_angle: Option<f32>,
     /// Optional roof kit, for buildings at least 4 m on both sides.
