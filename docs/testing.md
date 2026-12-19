@@ -141,25 +141,51 @@ edit by rerolling the mill and saving the resulting plan:
   jq -e 'select(.result=="snapshot") | {auto_roads,roads,sites}' > target/street.json
 {
   jq -c '{op:"map",plan:.}' target/street.json
-  echo '{"op":"doorway","id":"mill","width":0.6,"height":1.8}'
+  echo '{"op":"doorway","id":"mill","width":0.8,"height":1.8}'
   echo '{"op":"inspect"}'
 } | target/debug/strategy-engine | jq -c 'select(.result!="applied") |
   if .result=="doorway" then [.hit,.vertical.part] else [.sites.mill,.paths.mill] end'
 ```
 
-Expect `[null,"roof"]` and a path to the same west door. `street` uses
-the village limits. On a kit site, `wall_height` and `roof_rise` are
-required in metres. `construction` stores the roof form, front and side
-bays, plaster and tile. `landmark: "sails"` selects the mill ranges.
-Other buildings use the house ranges. See [the kit](../assets/buildings.json)
-for allowed choices and inclusive height ranges in centimetres. For the
-two formats, look under `$defs.BuildingKit` and `$defs.Construction` in
-`--schema`. The paired leaves share the hinge angle. Both sides of the
-plot must be at least 4 m. Loading the plan doesn't rerun `asset_seed`.
-Plans without `construction` keep their single leaf and original variations.
+Expect `[null,"roof"]` and a path to the same west door. From the original
+street, select **bakery → To mill → Haul 12** and press **P**. All twelve
+crates arrive at tick 1,525. At 90° the paired leaves open outwards with
+the pulls outside the passage. Two 7 cm braces leave 86 cm of the 1 m
+opening clear: 3 cm each side of an 80 cm load. Intermediate hinge angles
+are physical poses, not an open/closed flag; probe before dispatch.
+
+**Map settings → Street → Replace map** uses the village limits. The
+[inspector replay](../tests/traces/street-inspector.jsonl) cycles the
+mill's landmarks, raises home1's wall to 6 m, adds sails, drags the
+sliders to their limits and returns via Meadow. The test compares the
+wall edit to a `site` command and reloads both plans. On a 4 × 4 m hip
+with 4 m rise the wall stops at 3.1 m to clear the doorway. Width and
+depth also stop before a neighbouring plot or road setback.
+
+On a kit site both sides must be at least 4 m. Give explicit `wall_height`
+and `roof_rise` in metres. The saved `construction` names the roof, front
+and side bays, plaster and tile. Its `archetype` (`house` by default, or
+`mill`) selects future rolls, independently of any landmark. Only generation
+and `vary` use the lists and inclusive centimetre ranges in
+[the kit](../assets/buildings.json). Loading checks known parts and
+physical fit, not the current roll distribution or `asset_seed`. See
+`$defs.BuildingKit` and `$defs.Construction` in `--schema`.
+
+Hip ridges follow the long axis and extend to seat the chosen landmark.
+Separate eave panels carry the full overhang past the 3 cm wall plate on
+every side. Both roof forms allow 15–32 cm of overhang. The sail hub sits
+17 cm beyond the roof edge, keeping the cap within the 75 cm setback.
+To check a deep plot, replay these lines in a fresh session. The last
+ray starts just outside the long wall; it should hit `roof`, not `wall`.
+
+```jsonl
+{"op":"site","id":"longhip","center":[0,0],"size":[4,16],"door":"south","door_angle":90,"wall_height":2.9,"roof_rise":3.2,"construction":{"roof":"hip","front_bay":"window","side_bay":"window","plaster":"lime","tile":"tile"}}
+{"op":"shelter","at":[2.05,2.5,0]}
+```
 
 ```sh
 cargo test --locked --lib kit:: -- --nocapture
+cargo test --locked --test agents capture_follows_kit -- --ignored
 cargo test --release --locked --no-default-features --lib street_sweep -- --ignored
 for layout in meadow street; do
   {
@@ -170,17 +196,20 @@ for layout in meadow street; do
 done
 ```
 
-The [tests](../src/kit/tests.rs) compare saved plans, reloaded assemblies
-and paths. They reroll all seven plots over 256 seeds (10,000 in the
-extended sweep), check the 0.75 m setback, forecast from the road and
-probe passage and shelter. For the two views above, count building pieces
+The [tests](../src/kit/tests.rs) reroll all seven plots over 256 seeds
+(10,000 in the extended sweep), check the setback and forecast 0.6 m
+walks from the road and 0.8 m trips between buildings. Separate tests
+haul crates through 160 combinations of footprint, entrance side, roof
+and landmark, sample rain cover inside and around both roof forms,
+deliver on populated streets with 0–3 homes and reject invalid edits
+without losing an active trip. For the two views above, count building pieces
 in the test and [static triangles and bytes](#measure-the-static-mesh)
 for the whole capture, including ground and roads:
 
 | Layout | Pieces | Uploaded triangles | Camera + shadow | Vertex bytes | Index bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Meadow | 1,330 | 15,432 | 30,864 | 184,000 | 185,184 |
-| Street | 1,254 | 14,784 | 29,568 | 183,632 | 177,408 |
+| Street | 1,278 | 14,808 | 29,616 | 183,920 | 177,696 |
 
 Both views took six draw calls on Metal. These counts reflect different bays
 and roof forms, not savings from reuse or distance simplification.
@@ -351,11 +380,14 @@ the fields of a `site` command without `op` or `id`. For sites with doors:
 - `wall_height` is 2.6–6 m (default 3). `roof_rise` is 0.5–4 m above
   the walls. Omit it to fit the roof to the depth; using its slider sets
   an explicit rise. The footprint sliders cover 1–20 m.
+- Optional [`construction`](#reroll-one-street) fits shared bays, paired
+  doors, a roof and named finishes. It requires both heights and at least
+  4 m on each side. Omit it for the original single door and variations.
 - `door_angle` is the authored hinge position from 0° (closed, default)
   to 90° (open outwards). It is part of the plan, not a play save.
 - `landmark` selects `sails`, `twin_stacks` or `lantern` for a building
-  at least 4 m on both sides. Omit for a plain roof. Marked ridges run
-  parallel to the entrance wall, and automatic rise uses the perpendicular
+  at least 4 m on both sides. Omit for a plain roof. Marked gable ridges
+  run parallel to the entrance wall, and automatic rise uses the perpendicular
   depth. The sails are static. Kits are part of the roof for picking,
   collision, rain, shadows and cutaways. Names do not select a kit.
 - `disconnected: true` excludes this entrance from roads and paths.
@@ -379,8 +411,9 @@ root. Rerolling relief keeps the tree in place and lengthens the trunk
 as needed, even beyond that limit.
 
 `asset_seed` sets local shape and colouring
-on props, and finish on buildings. The `vary` command also generates new
-wall and roof heights for buildings, retaining the kit, hinge and entrance.
+on props, and finish on original buildings. The `vary` command generates new
+wall and roof heights and rerolls kit bays, roof form and finishes, retaining
+the archetype, landmark, hinge and entrance.
 
 The viewer's **Copy map JSON** and Rust's serialized `session.world` contain
 the authored layout only. Reload either as a plan, not an `inspect` reply.

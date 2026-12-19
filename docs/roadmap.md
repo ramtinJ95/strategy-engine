@@ -1,7 +1,8 @@
 # Engine roadmap
 
 **Current: Phase 2 — procedural asset construction.** One street now uses
-shared building parts. Next, compare a slider edit with the same command.
+shared building parts. A wall edit now saves the same plan by slider and
+by command. Next, measure geometry reuse at town scale.
 Can you recognise the mill and follow its road once the kit reaches the town?
 
 **Game development: not ready.** The editable town supports crowd trials,
@@ -61,12 +62,23 @@ same parts supply picking, collision, shadows and shelter. The
 [112-building town](testing.md#compare-local-and-shared-mills) still
 uses the original variations.
 
-**Build next, in order:**
+**Steps, in order:**
 
-1. Change one kit value by slider and by command. Compare the saved plans,
-   reload both and check a rejected edit leaves the street alone.
-2. Extend the kit to the town. Fit the [16 pixels per metre surface convention](engine-direction.md#3-asset-construction-and-the-painted-surface),
+1. **Street verified.** [Drag the wall slider](testing.md#reroll-one-street)
+   and issue the same command. Both plans reload with the same paths.
+   The [kit tests](../src/kit/tests.rs) check rejected edits during travel,
+   independent landmarks and roll lists, roof coverage and a loaded
+   0.8 m passage through the paired doors.
+2. **Next: extend the kit to the town.** Fit the [16 pixels per metre surface convention](engine-direction.md#3-asset-construction-and-the-painted-surface),
    reuse geometry and materials across instances and simplify distant detail.
+   - Retire the temporary `Street` opt-in and the `fitted` branches in
+     `house.rs` and `landmark.rs` once the kit covers the town.
+   - Move chimney and landmark paint constants to named finishes with
+     the `finishes.json` integration.
+   - Choose height steps alongside instancing. At 1 cm intervals the
+     house rolls alone allow 26,136 wall/rise pairs per footprint.
+     Measure and fix the open leaves too: residual cosine at 90° misses
+     the axis-aligned `Mesh::oriented_block` path (24 vertices per block).
 
 At the [forest edge](testing.md#walk-under-a-roadside-tree), crowns overlap
 one another and hang over paths. Trunks leave the routes clear. The region
