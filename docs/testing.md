@@ -1480,12 +1480,15 @@ The graphics test compares the four scene textures to the resident map.
 
 Version 2 packages store signed bed heights and, on wet maps, signed
 depth, two current components, wetness and discharge at each metre,
-including the one-metre halo. Negative depth clips the shoreline; queries
-return zero on land. A region with all zero water samples stores an empty
-blob. Dry recipes store no water. Version 1 opens as dry without migrating
-the package or changing its saves. **Changing a release requires a new
-bake.** Door and prop overrides stay with the old file; matching site IDs
-across bakes is not supported.
+including the halo (4 m for forests, 1 m otherwise). Negative depth clips
+the shoreline; queries return zero on land. A region with all zero water
+samples stores an empty blob. Dry recipes store no water. Version 1 opens
+as dry without migrating the package or changing its saves.
+
+**Changing a release requires a new bake.** Opening a package never
+recomputes the channel, even after the carving rules change. Door and prop
+overrides stay with the old file; matching site IDs across bakes is not
+supported.
 
 ### Stream a mountain pass and revisit a save
 
@@ -1656,10 +1659,14 @@ frame fails the replay rather than dropping input.
 Highlands sides **768, 1536 and 3072** are exclusive to `--bake-regions`.
 Open the resulting SQLite package, not the recipe. The baker first finds
 one peak for the whole field. On wet maps it solves drainage once at
-4 m, then keeps the fitted river, not the drainage graph. It carves and
-writes one row of 48 m regions at a time. Neighbours share identical
-edge samples. The overview samples
-elevation every 12 m; the actual ground still uses one-metre cells.
+4 m. It fits the river to the same one-metre ground triangles as the
+resident map and checks both banks before splitting the river at seams.
+It keeps only that carved strip, not the drainage graph, while writing
+one row of 48 m regions at a time. Neighbours share identical edge
+samples. Run `cargo test --locked --lib strip_carving_matches` to compare
+the two bakes at every station and every lattice point, including halos.
+The overview samples elevation every 12 m; the actual ground still uses
+one-metre cells.
 
 On these larger maps `trees` and `rocks` are counts **per 384 m square**.
 `homes` is still the total along the central pass. Placement checks
