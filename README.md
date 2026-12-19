@@ -10,6 +10,18 @@ records the technical targets, visual references and open questions for
 world generation and authoring. Use the [concepts reference](docs/concepts.md)
 to choose a question and a comparison when working on a specific system.
 
+## Shape a mountain pass
+
+```sh
+cargo run --release --locked -- --viewer scenes/highlands.jsonl
+```
+
+![Two ridges around a road through a wooded pass](scenes/highlands.jpg)
+
+Choose **Frame terrain → Reroll ridges** to change the slopes under the
+same trees and boulders. Adjust **Peak** or widen the flat pass. The
+renderer, picker and collision probes use [the same terrain surface](docs/testing.md#inspect-a-generated-pass).
+
 ## Generate a village
 
 ```sh
@@ -316,8 +328,9 @@ Open `target/terrace.png`. To look back from the other side, replace the
 last JSON command with `{"op":"capture","camera":{"yaw":158,"span":48}}`.
 The engine fits a timber-framed building to each site with a door.
 Sites without doors can be oaks, firs, boulders or a default stone basin.
-Footprints are axis-aligned and stand on level ground. A map can have
-[one raised terrace](docs/testing.md#cross-a-terrace). Movement trials
+Footprints are axis-aligned. Rigid plots stand on level ground; props
+can sit on slopes. A map can have [seeded hills](docs/testing.md#inspect-a-generated-pass)
+or [one raised terrace](docs/testing.md#cross-a-terrace). Movement trials
 can run one walker or a group, not a persistent population.
 
 See [agent control and quality checks](docs/testing.md) for the protocol,
