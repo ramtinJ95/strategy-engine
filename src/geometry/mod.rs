@@ -4,7 +4,7 @@
 mod house;
 mod probe;
 use crate::{Part, Site};
-use glam::{DVec2, Vec3};
+use glam::{DVec2, DVec3, Vec3};
 pub use probe::{Doorway, Hit};
 use std::ops::Range;
 
@@ -17,6 +17,16 @@ const LIME: Paint = [238, 210, 164, 0];
 
 pub(crate) fn ground(p: DVec2, elevation: f32) -> Vec3 {
     Vec3::new(p.x as f32, elevation, p.y as f32)
+}
+
+/// Flat-scene clearance, not a step solver. Allow 4 cm above the raised
+/// floor for the rug. Both the probe and the moving body use this height.
+pub(crate) fn body(width: f64, height: f64) -> Result<(DVec3, f64), String> {
+    if !(0.1..=2.).contains(&width) || !(0.5..=3.).contains(&height) {
+        return Err("body width must be 0.1..2 m and height 0.5..3 m".into());
+    }
+    let bottom = f64::from(house::FLOOR) + 0.04;
+    Ok((DVec3::new(width, height, width), bottom + height * 0.5))
 }
 
 #[derive(Clone, Copy, Debug)]

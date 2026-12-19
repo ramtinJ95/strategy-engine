@@ -1,15 +1,15 @@
-use crate::{Camera, Command, Reply, Session, Side, Site, World};
+use crate::{Camera, Command, Motion, Reply, Session, Side, Site, World};
 use glam::Vec2;
 
 struct Drag {
     id: String,
     offset: Vec2,
     original: Site,
+    motion: Option<Motion>,
     last: Vec2,
 }
 
-/// A move is reversible until release. Only the small site record needs to
-/// be retained; the normal placement command also restores its route.
+/// A move is reversible until release, including a suspended travel trial.
 pub(super) struct Editor {
     pub title: &'static str,
     pub session: Session,
@@ -19,6 +19,7 @@ pub(super) struct Editor {
     pub dirty: bool,
     drag: Option<Drag>,
     initial: World,
+    initial_motion: Option<Motion>,
 }
 
 impl Editor {
@@ -50,7 +51,7 @@ impl Editor {
         for (i, line) in source.lines().enumerate() {
             let cmd =
                 serde_json::from_str(line).map_err(|e| format!("scene line {}: {e}", i + 1))?;
-            // Only replay layout changes. Inspecting an agent trace should
+            // Replay edits and movement. Inspecting an agent trace should
             // never run its captures or create a second graphics device.
             if matches!(
                 cmd,
@@ -75,6 +76,7 @@ impl Editor {
         Self {
             title,
             initial: session.world.clone(),
+            initial_motion: session.motion.clone(),
             session,
             selected: None,
             cutaway: None,
@@ -86,6 +88,7 @@ impl Editor {
 
     pub fn reset(&mut self) {
         self.session.world.clone_from(&self.initial);
+        self.session.motion.clone_from(&self.initial_motion);
         self.cutaway = None;
         self.drag = None;
         self.dirty = true;
@@ -121,6 +124,7 @@ impl Editor {
                 self.drag = self.selection().map(|(id, site)| Drag {
                     id: id.to_owned(),
                     original: site.clone(),
+                    motion: self.session.motion.clone(),
                     offset: site.center.as_vec2() - Vec2::from(ground),
                     last: site.center.as_vec2(),
                 });
@@ -155,8 +159,11 @@ impl Editor {
         {
             let reason = self.error.take();
             self.apply(drag.id, drag.original);
-            if self.error.is_none() && !cancel {
-                self.error = reason
+            if self.error.is_none() {
+                self.session.motion = drag.motion;
+                if !cancel {
+                    self.error = reason;
+                }
             }
         }
     }

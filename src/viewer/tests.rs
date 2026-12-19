@@ -60,6 +60,27 @@ fn key(key: Key) -> Event {
 }
 
 #[test]
+fn replay_keeps_the_trial_on_cancel_and_restores_it_on_reset() {
+    let mut editor = Editor::load(include_str!("../../scenes/walk.jsonl")).unwrap();
+    let mut input = Input::default();
+    let tick = |e: &Editor| e.session.motion().map(|m| m.tick);
+    assert_eq!(tick(&editor), Some(180));
+    input.press(&mut editor, input.pos(-6., 2.));
+    input.send(&mut editor, Event::PointerMoved(input.pos(0., 2.)));
+    assert_eq!(tick(&editor), None);
+    input.send(&mut editor, key(Key::Escape));
+    assert_eq!(tick(&editor), Some(180));
+    editor.rotate();
+    // The fountain is square; rotating it is a no-op.
+    assert_eq!(tick(&editor), Some(180));
+    editor.selected = Some("mill".into());
+    editor.rotate();
+    assert_eq!(tick(&editor), None);
+    editor.reset();
+    assert_eq!(tick(&editor), Some(180));
+}
+
+#[test]
 fn dragging_the_fountain_reconnects_the_bakery_before_release() {
     let mut editor = Editor::terrace();
     let mut input = Input::default();

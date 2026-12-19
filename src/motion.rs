@@ -1,0 +1,152 @@
+//! One replayable, fixed-step movement trial. No wall clock, RNG or renderer.
+use crate::{Hit, World, geometry, in_bounds};
+use glam::{DVec2, DVec3};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+pub const TICK_HZ: u32 = 60;
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Route {
+    /// Straight entry using the same endpoints as the doorway probe.
+    Doorway(String),
+    /// From the road along the inspected path, ending just inside the door.
+    Path(String),
+    /// Explicit ground waypoints [x,z], in metres.
+    Points(Vec<[f64; 2]>),
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum MotionStatus {
+    Moving,
+    Arrived,
+    Blocked { hit: Hit },
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Motion {
+    pub tick: u64,
+    pub speed: f64,
+    pub size: DVec3,
+    pub points: Vec<DVec3>,
+    pub position: DVec3,
+    pub distance: f64,
+    #[serde(flatten)]
+    pub status: MotionStatus,
+    #[serde(skip)]
+    next: usize,
+    #[serde(skip)]
+    leg_start: f64,
+}
+
+impl Motion {
+    pub(crate) fn start(
+        world: &World,
+        route: Route,
+        speed: f64,
+        width: f64,
+        height: f64,
+    ) -> Result<Self, String> {
+        if !(0.1..=120.).contains(&speed) {
+            return Err("speed must be 0.1..120 m/s".into());
+        }
+        let (size, y) = geometry::body(width, height)?;
+        let lift = |p: DVec2| DVec3::new(p.x, y, p.y);
+        let points: Vec<_> = match route {
+            Route::Doorway(id) => {
+                let (from, to) = world.entry_line(&id, y)?;
+                vec![from, to]
+            }
+            Route::Path(id) => {
+                let (_, inside) = world.entry_line(&id, y)?;
+                let snapshot = world.snapshot();
+                let path = snapshot.paths[id.as_str()]
+                    .as_ref()
+                    .ok_or_else(|| format!("no connected path for {id}"))?;
+                path.iter()
+                    .rev()
+                    .copied()
+                    .map(lift)
+                    .chain([inside])
+                    .collect()
+            }
+            Route::Points(points) => {
+                if !(2..=4096).contains(&points.len())
+                    || !points.iter().all(|&p| in_bounds(p.into()))
+                {
+                    return Err("travel requires 2..4096 points within +/-10000 m".into());
+                }
+                points.into_iter().map(|p| lift(p.into())).collect()
+            }
+        };
+        if points.windows(2).any(|p| p[0] == p[1]) {
+            return Err("travel legs must have nonzero length".into());
+        }
+        let position = points[0];
+        let status = match world.sweep(position.into(), position.into(), size.into())? {
+            Some(hit) => MotionStatus::Blocked { hit },
+            None => MotionStatus::Moving,
+        };
+        Ok(Self {
+            tick: 0,
+            speed,
+            size,
+            points,
+            position,
+            distance: 0.,
+            status,
+            next: 1,
+            leg_start: 0.,
+        })
+    }
+
+    pub fn moving(&self) -> bool {
+        matches!(self.status, MotionStatus::Moving)
+    }
+
+    pub(crate) fn advance(&mut self, world: &World, ticks: u32) {
+        for _ in 0..ticks {
+            if !self.moving() {
+                break;
+            }
+            self.tick += 1;
+            // Use the absolute tick, not repeated subtraction of dt. Sweep
+            // each sub-leg so even a fast body cannot cut across a corner.
+            let goal = self.tick as f64 * self.speed / f64::from(TICK_HZ);
+            while self.distance < goal {
+                let start = self.points[self.next - 1];
+                let end = self.points[self.next];
+                let length = start.distance(end);
+                let leg_end = self.leg_start + length;
+                let finish_leg = goal >= leg_end;
+                let target = if finish_leg {
+                    end
+                } else {
+                    start.lerp(end, (goal - self.leg_start) / length)
+                };
+                if let Some(mut hit) = world
+                    .sweep(self.position.into(), target.into(), self.size.into())
+                    .expect("validated body and endpoints")
+                {
+                    hit.distance += self.distance;
+                    self.distance = hit.distance;
+                    self.position = hit.position;
+                    self.status = MotionStatus::Blocked { hit };
+                    break;
+                }
+                self.position = target;
+                self.distance = goal.min(leg_end);
+                if finish_leg {
+                    self.next += 1;
+                    self.leg_start = leg_end;
+                    if self.next == self.points.len() {
+                        self.status = MotionStatus::Arrived;
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
