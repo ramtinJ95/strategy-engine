@@ -6,6 +6,7 @@ mod preview;
 mod render;
 mod routes;
 mod terrain;
+pub mod traffic;
 #[cfg(feature = "viewer")]
 pub mod viewer;
 
@@ -17,6 +18,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 pub use terrain::Terrace;
+use traffic::{Flow, Traffic};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
@@ -76,6 +78,10 @@ pub enum Command {
         speed: f64,
         width: f64,
         height: f64,
+    },
+    /// Send up to 128 walkers between buildings, sharing the same clock.
+    Traffic {
+        flows: Vec<Flow>,
     },
     /// Predict the terminal motion on this layout without starting or changing a trial.
     Forecast {
@@ -227,11 +233,43 @@ pub struct World {
     sites: BTreeMap<String, PlacedSite>,
 }
 
+#[derive(Clone)]
+enum Trial {
+    Solo(Motion),
+    Traffic(Traffic),
+}
+
+impl Trial {
+    #[cfg(feature = "viewer")]
+    fn clock(&self) -> (u64, bool) {
+        match self {
+            Self::Solo(m) => (m.tick, m.moving()),
+            Self::Traffic(t) => (t.tick, t.moving()),
+        }
+    }
+
+    fn reply(&self) -> Reply<'_> {
+        match self {
+            Self::Solo(m) => Reply::Motion(m),
+            Self::Traffic(t) => Reply::Traffic(t),
+        }
+    }
+
+    fn poses(trial: Option<&Self>, output: &mut Vec<render::Walker>) {
+        output.clear();
+        match trial {
+            Some(Self::Solo(m)) => output.push(m.pose()),
+            Some(Self::Traffic(t)) => t.poses(output),
+            None => {}
+        }
+    }
+}
+
 /// One isolated command stream. Layout queries never require an adapter.
 #[derive(Default)]
 pub struct Session {
     pub world: World,
-    motion: Option<Motion>,
+    trial: Option<Trial>,
     renderer: Option<render::Renderer>,
 }
 
@@ -272,6 +310,7 @@ pub enum Reply<'a> {
     },
     Doorway(Box<Doorway>),
     Motion(&'a Motion),
+    Traffic(&'a Traffic),
     Forecast(Box<Motion>),
     Capture(Capture),
     Pick {
@@ -323,7 +362,17 @@ impl World {
 
 impl Session {
     pub fn motion(&self) -> Option<&Motion> {
-        self.motion.as_ref()
+        match self.trial.as_ref()? {
+            Trial::Solo(m) => Some(m),
+            Trial::Traffic(_) => None,
+        }
+    }
+
+    pub fn traffic(&self) -> Option<&Traffic> {
+        match self.trial.as_ref()? {
+            Trial::Traffic(t) => Some(t),
+            Trial::Solo(_) => None,
+        }
     }
 
     /// Validate the complete edit before replacing any existing geometry.
@@ -484,7 +533,11 @@ impl Session {
                 height,
             } => {
                 let motion = Motion::start(world, route, speed, width, height)?;
-                return Ok(Reply::Motion(self.motion.insert(motion)));
+                return Ok(self.trial.insert(Trial::Solo(motion)).reply());
+            }
+            Command::Traffic { flows } => {
+                let traffic = Traffic::start(world, flows)?;
+                return Ok(self.trial.insert(Trial::Traffic(traffic)).reply());
             }
             Command::Forecast {
                 route,
@@ -500,9 +553,15 @@ impl Session {
                 if ticks > 3600 {
                     return Err("step requires 0..3600 ticks".into());
                 }
-                let motion = self.motion.as_mut().ok_or("start a travel trial first")?;
-                motion.advance(world, ticks);
-                return Ok(Reply::Motion(motion));
+                let trial = self
+                    .trial
+                    .as_mut()
+                    .ok_or("start a travel or traffic trial first")?;
+                match trial {
+                    Trial::Solo(m) => m.advance(world, ticks),
+                    Trial::Traffic(t) => t.advance(ticks),
+                }
+                return Ok(trial.reply());
             }
             Command::ClearMotion {} => {}
             Command::Pick {
@@ -538,19 +597,16 @@ impl Session {
                     Some(renderer) => renderer,
                     None => self.renderer.insert(render::Renderer::new()?),
                 };
+                let mut poses = Vec::new();
+                Trial::poses(self.trial.as_ref(), &mut poses);
                 return renderer
-                    .capture(
-                        &world.snapshot(),
-                        camera,
-                        cutaway,
-                        self.motion.as_ref().map(Into::into).as_slice(),
-                    )
+                    .capture(&world.snapshot(), camera, cutaway, &poses)
                     .map(Reply::Capture);
             }
         }
         // Only committed layout edits and clear_motion reach here. A trial
         // cannot outlive the geometry and derived paths it was built against.
-        self.motion = None;
+        self.trial = None;
         Ok(Reply::Applied)
     }
 }

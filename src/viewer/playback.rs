@@ -1,7 +1,7 @@
 //! The viewer supplies time, never a variable physics delta. A trace opens
 //! paused at its recorded tick. Losing focus never queues a burst of ticks.
 use super::{Editor, GOLD, Probe, comparison::Comparison, pressed_once};
-use crate::{Command, MotionStatus, Route, TICK_HZ};
+use crate::{Command, MotionStatus, Route, TICK_HZ, Trial, traffic::TrafficStatus};
 use eframe::egui::{self, Key, Ui};
 use std::time::{Duration, Instant};
 
@@ -27,13 +27,13 @@ impl Playback {
         let Some((origin, start)) = self.started else {
             return;
         };
-        let Some(m) = editor.session.motion().filter(|m| m.moving()) else {
+        let Some((tick, true)) = editor.session.trial.as_ref().map(Trial::clock) else {
             return self.pause();
         };
         // Subtracting two exact frame times represented as seconds can
         // land a few ulps below an integer tick.
         let goal = start + ((now - origin) * f64::from(TICK_HZ) + 1e-9).floor() as u64;
-        let ticks = goal.saturating_sub(m.tick);
+        let ticks = goal.saturating_sub(tick);
         if ticks > 15 {
             // An OS sleep or a stalled renderer is a pause, not fast forward.
             self.pause();
@@ -49,7 +49,7 @@ impl Playback {
             .execute(Command::Step { ticks })
             .expect("active trial and bounded step");
         self.step_time += start.elapsed();
-        if !editor.session.motion().unwrap().moving() {
+        if !editor.session.trial.as_ref().unwrap().clock().1 {
             self.pause();
         }
     }
@@ -70,7 +70,7 @@ impl Playback {
         }
         self.advance(editor, now);
         let building = editor.selection().filter(|(_, s)| s.door.is_some());
-        if building.is_none() && editor.session.motion().is_none() && self.comparison.is_none() {
+        if building.is_none() && editor.session.trial.is_none() && self.comparison.is_none() {
             return;
         }
         ui.add_space(6.);
@@ -126,7 +126,7 @@ impl Playback {
             }
         }
         let toggle = enabled && ui.input(|input| pressed_once(input, Key::T));
-        let Some(m) = editor.session.motion() else {
+        let Some(trial) = editor.session.trial.as_ref() else {
             if self.comparison.is_some()
                 && (ui
                     .add_enabled(enabled, egui::Button::new("Unpin   T"))
@@ -137,37 +137,95 @@ impl Playback {
             }
             return;
         };
-        let tick = m.tick;
-        let moving = m.moving();
-        let state = match &m.status {
-            MotionStatus::Moving if self.started.is_some() => "Walking".to_owned(),
-            MotionStatus::Moving => "Paused".to_owned(),
-            MotionStatus::Arrived => "Arrived".to_owned(),
-            MotionStatus::Blocked { hit } => format!("Blocked · {} / {:?}", hit.site, hit.part),
-        };
-        ui.horizontal_wrapped(|ui| {
-            ui.colored_label(GOLD, state);
-            if m.between.is_some() {
-                let label = if self.comparison.is_some() {
-                    "Unpin   T"
-                } else {
-                    "Pin trip   T"
+        let (tick, moving) = trial.clock();
+        let mut dispatch = None;
+        match trial {
+            Trial::Solo(m) => {
+                let state = match &m.status {
+                    MotionStatus::Moving if self.started.is_some() => "Walking".to_owned(),
+                    MotionStatus::Moving => "Paused".to_owned(),
+                    MotionStatus::Arrived => "Arrived".to_owned(),
+                    MotionStatus::Blocked { hit } => {
+                        format!("Blocked · {} / {:?}", hit.site, hit.part)
+                    }
                 };
-                if ui
-                    .add_enabled(enabled, egui::Button::new(label))
-                    .on_hover_text("Compare this trip as you edit the layout")
-                    .clicked()
-                    || toggle
-                {
-                    self.comparison = if self.comparison.is_some() {
-                        None
-                    } else {
-                        Some(Comparison::pin(&editor.session.world, m))
-                    };
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(GOLD, state);
+                    if let Some([from, to]) = &m.between {
+                        let label = if self.comparison.is_some() {
+                            "Unpin   T"
+                        } else {
+                            "Pin trip   T"
+                        };
+                        if ui
+                            .add_enabled(enabled, egui::Button::new(label))
+                            .on_hover_text("Compare this trip as you edit the layout")
+                            .clicked()
+                            || toggle
+                        {
+                            self.comparison = if self.comparison.is_some() {
+                                None
+                            } else {
+                                Some(Comparison::pin(&editor.session.world, m))
+                            };
+                        }
+                        if ui
+                            .add_enabled(enabled, egui::Button::new("Send 50"))
+                            .on_hover_text(
+                                "Start a traffic trial: 50 standard walkers, 0.4 s apart",
+                            )
+                            .clicked()
+                        {
+                            dispatch = Some(crate::traffic::Flow {
+                                from: from.clone(),
+                                to: to.clone(),
+                                count: 50,
+                                interval_ticks: 24,
+                            });
+                        }
+                    }
+                });
+                ui.monospace(format!("Tick {tick} · {:.2} m", m.distance));
+            }
+            Trial::Traffic(t) => {
+                let on_road = t.agents.iter().filter(|a| a.position.is_some()).count();
+                let queued = t.agents.len() - on_road - t.arrived;
+                let label = match t.status {
+                    TrafficStatus::Complete => "Complete",
+                    TrafficStatus::Stalled => "Stalled",
+                    TrafficStatus::Running if self.playing() => "Walking",
+                    TrafficStatus::Running => "Paused",
+                };
+                ui.colored_label(
+                    GOLD,
+                    format!("{label} · {} / {} arrived", t.arrived, t.agents.len()),
+                );
+                ui.label(format!("{on_road} on road · {queued} queued"));
+                let waiting = t
+                    .agents
+                    .iter()
+                    .filter(|a| a.state == crate::traffic::State::Waiting)
+                    .count();
+                ui.monospace(format!("Tick {tick} · {waiting} waiting"));
+                if let Some(hit) = t.first_blocker() {
+                    ui.colored_label(GOLD, format!("Blocked · {} / {:?}", hit.site, hit.part));
+                } else if t.status == TrafficStatus::Stalled {
+                    ui.colored_label(GOLD, "Traffic cannot pass");
                 }
             }
-        });
-        ui.monospace(format!("Tick {tick} · {:.2} m", m.distance));
+        }
+        if let Some(flow) = dispatch {
+            editor.error = editor
+                .session
+                .execute(Command::Traffic { flows: vec![flow] })
+                .err();
+            if editor.error.is_none() {
+                self.pause();
+                self.comparison = None;
+            }
+            ui.ctx().request_repaint();
+            return;
+        }
         ui.add_enabled_ui(enabled, |ui| {
             ui.horizontal(|ui| {
                 let label = if self.started.is_some() {

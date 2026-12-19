@@ -1,9 +1,9 @@
-use crate::{Camera, Command, Motion, Part, Reply, Session, Side, Site, World};
+use crate::{Camera, Command, Part, Reply, Session, Side, Site, Trial, World};
 use glam::{Vec2, Vec3};
 
 struct Drag {
     grab: Grab,
-    motion: Option<Motion>,
+    trial: Option<Trial>,
 }
 
 enum Grab {
@@ -31,7 +31,7 @@ pub(super) struct Editor {
     pub dirty: bool,
     drag: Option<Drag>,
     initial: World,
-    initial_motion: Option<Motion>,
+    initial_trial: Option<Trial>,
 }
 
 impl Editor {
@@ -90,7 +90,7 @@ impl Editor {
         Self {
             title,
             initial: session.world.clone(),
-            initial_motion: session.motion.clone(),
+            initial_trial: session.trial.clone(),
             session,
             selected: None,
             cutaway: None,
@@ -102,7 +102,7 @@ impl Editor {
 
     pub fn reset(&mut self) {
         self.session.world.clone_from(&self.initial);
-        self.session.motion.clone_from(&self.initial_motion);
+        self.session.trial.clone_from(&self.initial_trial);
         self.cutaway = None;
         self.drag = None;
         self.dirty = true;
@@ -165,7 +165,7 @@ impl Editor {
                 };
                 self.drag = Some(Drag {
                     grab,
-                    motion: self.session.motion.clone(),
+                    trial: self.session.trial.clone(),
                 });
             }
             Err(err) => self.error = Some(err),
@@ -231,7 +231,7 @@ impl Editor {
                 Grab::Stairs { original, .. } => Command::MoveStairs { x: original },
             });
             if self.error.is_none() {
-                self.session.motion = drag.motion;
+                self.session.trial = drag.trial;
                 if !cancel {
                     self.error = reason;
                 }

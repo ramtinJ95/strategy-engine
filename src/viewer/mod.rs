@@ -105,7 +105,9 @@ struct Viewer {
     stats: crate::DrawStats,
     geometry: Option<Geometry>,
     surface: Option<(Target, egui::TextureId)>,
-    rendered: Option<(Camera, Option<String>, Option<Walker>)>,
+    rendered: Option<(Camera, Option<String>)>,
+    poses: Vec<Walker>,
+    last_poses: Vec<Walker>,
     screenshot: Option<mpsc::Sender<Result<Arc<egui::ColorImage>, String>>>,
 }
 
@@ -533,6 +535,8 @@ impl Viewer {
             geometry: None,
             surface: None,
             rendered: None,
+            poses: Vec::new(),
+            last_poses: Vec::new(),
             screenshot: None,
         }
     }
@@ -569,18 +573,19 @@ impl Viewer {
         }
         let (target, id) = self.surface.as_ref().unwrap();
         let cutaway = self.editor.cutaway.as_deref();
-        let walker = self.editor.session.motion().map(Walker::from);
-        if self.rendered.as_ref().is_none_or(|(last, roof, body)| {
-            *last != camera || roof.as_deref() != cutaway || *body != walker
+        crate::Trial::poses(self.editor.session.trial.as_ref(), &mut self.poses);
+        if self.rendered.as_ref().is_none_or(|(last, roof)| {
+            *last != camera || roof.as_deref() != cutaway || self.poses != self.last_poses
         }) {
             self.stats = self.renderer.draw(
                 self.geometry.as_ref().unwrap(),
                 camera,
                 target,
                 cutaway,
-                walker.as_slice(),
+                &self.poses,
             );
-            self.rendered = Some((camera, self.editor.cutaway.clone(), walker));
+            std::mem::swap(&mut self.poses, &mut self.last_poses);
+            self.rendered = Some((camera, self.editor.cutaway.clone()));
         } else {
             self.stats = self.stats.cached();
         }

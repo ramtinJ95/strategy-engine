@@ -1,0 +1,10 @@
+{"op":"click","label":"To mill"}
+{"op":"click","label":"Send 50"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":800}
+{"op":"advance","frames":760}
+{"op":"capture"}
+{"op":"advance","frames":1200}
+{"op":"advance","frames":1200}
+{"op":"advance","frames":1200}
+{"op":"capture"}

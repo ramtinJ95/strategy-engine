@@ -124,7 +124,9 @@ Try the [courtyard](../scenes/courtyard.json): resize a house, adjust its
 roof or exclude it from the road network. Watch the route change without
 editing a single bend. On the [hillside](../scenes/hillside.jpg), follow
 a test walker around the fountain and up the only stairs to the mill.
-The headless sandbox can inspect and render the same layouts. Sites are
+The [switchback](../scenes/highroad.jpg) lets us compare a solo trip with
+a group queuing at the bends. These are isolated traffic trials. The
+headless sandbox can inspect and render the same layouts. Sites are
 level rectangles and the buildings are procedural stand-ins. There is no
 population, economy or combat yet.
 
