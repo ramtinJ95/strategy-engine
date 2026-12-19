@@ -1,5 +1,5 @@
 //! Outdoor props share the site's triangle and block assembly.
-use super::{Model, Paint, Part, Site, TIMBER, Vec3, ground};
+use super::{Model, Paint, Part, Site, TIMBER, Vec3, finish, ground};
 use crate::{Prop, generate::Stream, spatial::Bounds};
 use std::ops::Range;
 
@@ -53,8 +53,11 @@ impl Model {
         let mut roll = Stream::new(site.asset_seed.unwrap_or(0), 0);
         let h = width * (1.32 + roll.pick(8) as f32 * 0.08);
         if prop == Prop::Boulder {
-            let paint =
-                [[139, 128, 112, 9], [151, 148, 127, 9], [107, 111, 106, 9]][roll.pick(3) as usize];
+            let paint = [
+                [139, 128, 112, finish::ROCK],
+                [151, 148, 127, finish::ROCK],
+                [107, 111, 106, finish::ROCK],
+            ][roll.pick(3) as usize];
             self.section(Part::Rock, |m| {
                 m.cluster(
                     &mut roll,
@@ -109,10 +112,10 @@ impl Model {
         self.section(Part::Foliage, |m| {
             if fir {
                 let greens = [
-                    [35, 83, 68, 8],
-                    [52, 105, 78, 8],
-                    [74, 128, 85, 8],
-                    [114, 147, 84, 8],
+                    [35, 83, 68, finish::FOLIAGE],
+                    [52, 105, 78, finish::FOLIAGE],
+                    [74, 128, 85, finish::FOLIAGE],
+                    [114, 147, 84, finish::FOLIAGE],
                 ];
                 for (i, paint) in greens.into_iter().enumerate() {
                     let base = base + Vec3::Y * h * (skirt + i as f32 * 0.17);
@@ -125,9 +128,18 @@ impl Model {
                 }
             } else {
                 let [shade, light] = [
-                    [[82, 122, 49, 8], [138, 161, 61, 8]],
-                    [[66, 111, 55, 8], [104, 151, 63, 8]],
-                    [[112, 130, 45, 8], [169, 166, 58, 8]],
+                    [
+                        [82, 122, 49, finish::FOLIAGE],
+                        [138, 161, 61, finish::FOLIAGE],
+                    ],
+                    [
+                        [66, 111, 55, finish::FOLIAGE],
+                        [104, 151, 63, finish::FOLIAGE],
+                    ],
+                    [
+                        [112, 130, 45, finish::FOLIAGE],
+                        [169, 166, 58, finish::FOLIAGE],
+                    ],
                 ][roll.pick(3) as usize];
                 for axis in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
                     let level = 0.42 + roll.pick(5) as f32 * 0.035;

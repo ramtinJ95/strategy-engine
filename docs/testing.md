@@ -253,8 +253,9 @@ JSON output took 1.51 s versus 1.49 s before the feature and 2.82 s
 when assembling every attempt. These are provisional wall times,
 the median of three runs per build on a shared Mac.
 
-The 388 sites, ground and ribbons use 3,412,032 vertex bytes and
-3,361,056 index bytes for 280,088 static triangles in release on Metal.
+The 388 sites, ground and ribbons use 3,412,112 vertex bytes with both
+settings on and 3,435,632 with both off. Each uses 3,361,056 index bytes
+for 280,088 static triangles in release on Metal.
 Each of the 147 oaks uses 5,344 bytes and 200 triangles; each of the
 93 firs uses 1,856 bytes and 68 triangles. Smaller spatial
 [upload pages](#measure-the-static-mesh) still cost draws. Compare the
@@ -648,6 +649,95 @@ Only capture opens a graphics device. An unavailable adapter is an error,
 not an empty picture. In Rust, use `Session::execute` for commands and
 `session.world.snapshot()` for a GPU-independent layout.
 
+### Inspect painted surfaces
+
+Follow the road to the mill with the roofs on. Then look for tile rows,
+timber grain, plaster and stone courses on the same street:
+
+```sh
+cargo build --locked --release
+{
+  cat scenes/village.jsonl
+  echo '{"op":"capture","camera":{"span":64,"tilt":57,"yaw":-12,"size":[1440,900]}}'
+  echo '{"op":"capture","camera":{"target":[7,-7],"target_y":4,"span":25,"tilt":31,"yaw":-19,"size":[1440,900]}}'
+} | target/release/strategy-engine | jq -r 'select(.result=="capture").png_base64' |
+  for view in settlement street; do
+    read -r png && printf '%s' "$png" | base64 -d > "target/$view.png"
+  done
+```
+
+For the [town](../scenes/town.jsonl), use a 186 m span, then aim the
+street view at `[25,-23]` with `target_y: 2`. Inspect at output size and
+reduced size. Compare consecutive frames of this slow orbit and pan for
+crawling mortar, flickering leaves and changes of scale across roof seams:
+
+```sh
+{
+  cat scenes/town.jsonl
+  jq -nc 'range(12) as $i |
+    ({yaw:(-21+0.32*$i),target:[17,-17]},
+     {yaw:-21,target:[17+0.086*$i,-17+0.041*$i]}) |
+    {op:"capture",camera:(. + {span:84,tilt:49,size:[1120,700]})}'
+} | target/release/strategy-engine | jq -r 'select(.result=="capture").png_base64' |
+  for i in $(seq 0 11); do
+    for move in orbit pan; do
+      read -r png && printf '%s' "$png" | base64 -d > "target/$move-$i.png"
+    done
+  done
+cargo test --locked --lib render::atlas::
+cargo test --locked --lib -- --ignored --test-threads=1 painted_metres brush_crosses door_quads partial_door_pixels
+```
+
+For the [forest](../scenes/forest.jsonl), look between the trunks at
+`[0,-73]` (24 m span, tilt 40°, yaw 0°). Compare the crowns with the
+[roadside view](#walk-under-a-roadside-tree). Check for stripes on steep
+facets. To look for doubled edges on individual brush marks, repeat the
+[workshop cutaway](#compare-a-cutaway-with-a-physical-edit) at spans 4,
+6 and 12 with a 1,440 × 900 camera.
+
+The [finish definitions](../assets/finishes.json) are compiled into the
+binary. Rebuild after edits. `finish_code("tile")` resolves a name to the
+fourth paint byte. Built-in geometry still uses [constants](../src/geometry/finish.rs).
+`finish_codes_are_stable_and_invalid_definitions_fail` checks them and the
+shader's special cases against the file. The other three bytes tint the
+finish. Plain (0) stays flat. Grass (1) and scree (10) keep their broad
+procedural washes and slope response rather than repeating a small stamp.
+
+Each painted finish combines a palette with a list of names drawn from
+eleven fixed pattern functions. There are no per-layer parameters. These
+generated strokes stand in for hand-painted art. At load time each finish
+gets a 4 m square: 64 texels across gives room for several courses without
+a texture per building. The baker averages base tones within that square,
+rounds to one of 65 swatches and derives roughness and normals at each
+scale. Cavity is averaged from the base map so it doesn't disappear with
+distance. CPU tests check palette membership, footprint averages and
+isolation of each pair of slices.
+
+Both passes subtract a common origin snapped to whole 4 m repeats.
+Axis-aligned walls keep level courses. Slopes unfold at surface scale,
+not ground scale. Thin trim takes a strip at the same scale. Leaf clusters
+unfold per facet, even on vertical faces. Door quads sit at the end of
+each page's vertex buffer. The draw's first instance marks that boundary.
+The vertex shader passes the moving bit alongside the finish without
+interpolation, even when only part of a pixel covers a door edge.
+From the four corner indices the shader interpolates a unit square and
+recovers its dimensions in metres from screen derivatives. Boards,
+braces and fittings turn together, regardless of finish.
+
+The shader holds the centre of a magnified texel and blends continuously
+at its edges. From one texel per pixel it uses trilinear filtering with
+the longer screen derivative as the footprint. The atlas ramp tests change
+the atlas bytes, not the shader. They read back lit ramps on a wall and
+pitched roof at four yaws (exactly 16 steps per metre on each axis),
+check both triangles of moving door faces out to the 10 km boundary,
+and pan over the tile repeat at several scales. Changing neighbouring
+slices must not change the edge pixels. Changing cavity must change them.
+
+The edge-on door test compares the shipped shader with a probe that
+marks the world-mapped branch in magenta. At a 64 m span the moving
+leaf must match pixel for pixel. Treating the same blocks as a static
+wall must reveal the marker in every view.
+
 ## Read frame and renderer counters
 
 Press **F4** in the focused viewer. The panel requests continuous UI
@@ -676,7 +766,8 @@ To compare the same settlement counters without a desktop:
 ```
 
 - `draw_calls` and `triangles` count submissions in both light and camera
-  passes. Clearing the walker removes two draws and 216 triangles.
+  passes. `bind_group_sets` counts calls to bind a group, not allocations.
+  Clearing the walker removes two draws, two bindings and 216 triangles.
 - `dynamic_upload_bytes` includes the 144-byte uniform and a 32-byte
   pose per visible walker. The two passes share one immutable 12,096-byte
   template, including 4,320 bytes for the pack. Loaded and unloaded groups
@@ -685,8 +776,13 @@ To compare the same settlement counters without a desktop:
   size shown in F4. Session captures build a fresh mesh. The viewer
   replaces only changed buffers. A cached image has zero draws and
   dynamic uploads. `last_upload` persists until the next static update.
-- `estimated_renderer_bytes` counts those buffers (walker capacity even
-  when unused), a 2,048² depth map, 4× colour and depth and resolved colour
+- `atlas.estimated_resident_bytes` counts 567,944 bytes of texture data,
+  uploaded once per renderer. The 64 × 64 Rgba8Unorm array has 26 layers
+  (tint/roughness and normal/cavity for each code, including the unused
+  plain, grass and scree pairs), each with seven levels down to 1 × 1. F4 shows the
+  estimate in MiB, not measured VRAM.
+- `estimated_renderer_bytes` counts the atlas, those buffers (walker capacity
+  even when unused), a 2,048² depth map, 4× colour and depth and resolved colour
   at the requested size. This is a logical allocation estimate. It omits
   driver overhead, UI, staging/readback, swap chain and resources still in
   flight. It cannot establish the full game's VRAM budget.
@@ -728,9 +824,10 @@ triangle counts: at wide zoom the extra checks may save little or nothing.
 
 A scene triangle references three 32-bit indices. Each index points to a
 16-byte vertex (position plus paint). A ridge sample has one vertex even
-at a tile seam. Axis-aligned blocks share eight corners, while rotated
-faces preserve their own corner calculations. Neighbouring foliage and
-rock triangles can share exact matches, never just nearby positions.
+at a tile seam. Static axis-aligned blocks share eight corners, while
+rotated faces preserve their own corner calculations. Door blocks use
+four ordered corners per face even when closed. Neighbouring foliage
+and rock triangles can share exact matches, never just nearby positions.
 
 ```sh
 {
@@ -780,9 +877,10 @@ last two edits also rebuilt the ribbons.
 
 ```sh
 cargo test --release --locked --lib benchmark_highroad -- --ignored --nocapture
+cargo test --release --locked --lib benchmark_town_frames -- --ignored --nocapture
 ```
 
-This benchmark uses the real offscreen viewer and [highroad](../scenes/highroad.json).
+The first benchmark uses the real offscreen viewer and [highroad](../scenes/highroad.json).
 It compares one walker with 50 on the same road. For each run it warms
 up for 1,440 frames, drains the queue and measures 240 frames with
 a GPU completion wait after each frame. It prints p50, p95, p99 and max
@@ -797,6 +895,11 @@ dynamic bytes per frame. A group reuses a swept route; the solo probe
 sweeps each partial leg as it goes. The group step can therefore cost
 less on this small layout. Scene setup and the initial sweep are outside
 the timed interval.
+
+The second frames the [town](../scenes/town.jsonl) after 3,200 ticks and
+warms up for 90 frames. Compare the same 240 completed frames and the
+last draw counters. Expect 24 draws and four group bindings. The atlas
+doesn't add a per-frame upload.
 
 ## Compare a cutaway with a physical edit
 

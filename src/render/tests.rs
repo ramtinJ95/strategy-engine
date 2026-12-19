@@ -1,6 +1,403 @@
 use super::*;
 use crate::{Landscape, Recipe};
 
+// Exercise the real material lookup, filtering, relief and lighting. Only the
+// texel data changes; the sampler, bindings and both passes are unmodified.
+fn paint_layer(renderer: &Renderer, layer: u32, pixel: impl Fn(u32, u32, u32) -> [u8; 4]) {
+    let texture = renderer.paint.texture();
+    for level in 0..texture.mip_level_count() {
+        let side = texture.width() >> level;
+        let data: Vec<_> = (0..side * side)
+            .flat_map(|i| pixel(level, i % side, i / side))
+            .collect();
+        renderer.queue.write_texture(
+            gpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: level,
+                origin: gpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: layer,
+                },
+                aspect: gpu::TextureAspect::All,
+            },
+            &data,
+            gpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(side * 4),
+                rows_per_image: None,
+            },
+            gpu::Extent3d {
+                width: side,
+                height: side,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+}
+
+#[test]
+#[ignore = "pan over a roof through the production shader; requires a wgpu adapter"]
+fn brush_crosses_the_repeat_edge_continuously_at_every_scale() {
+    let mut renderer = Renderer::new().unwrap();
+    let mut world = crate::World::default();
+    let mut hut = crate::Site::new([-2.5, 0.], [6., 6.], Some(crate::Side::North));
+    hut.roof_rise = Some(2.2875);
+    world.place("hut".into(), hut).unwrap();
+    let geometry = renderer.upload(&world, None).unwrap();
+    let tile = 2 * u32::from(finish_code("tile").unwrap());
+    // At every mip the last column is dark, the first is bright and
+    // green identifies the mip.
+    paint_layer(&renderer, tile, |level, x, _| {
+        let r = if x == 0 {
+            180
+        } else if x + 1 == 64 >> level {
+            36
+        } else {
+            96
+        };
+        [r, (64 + level * 40) as u8, 128, 128]
+    });
+    paint_layer(&renderer, tile + 1, |_, _, _| [128, 128, 255, 255]);
+    let size = [257, 65];
+    let target = renderer.target(size);
+    let sample = |renderer: &mut Renderer, span, offset| {
+        let camera = Camera {
+            size,
+            span,
+            yaw: 0.,
+            tilt: Some(53.1301),
+            target: [-4. + offset, 1.5],
+            target_y: 4.1625,
+        }
+        .resolve()
+        .unwrap();
+        renderer.draw(&geometry, camera, &target, None, &Poses::default());
+        let rgba = renderer.readback(&target.output).unwrap();
+        let [r, g, b, _] = rgba.as_chunks::<4>().0[32 * 257 + 128];
+        [r, g, b]
+    };
+    let mut last_green = 0;
+    for footprint in [0.25f32, 0.4, 0.6, 0.8, 1., 2., 4., 8.] {
+        let span = footprint * 257. / 16.;
+        let step = footprint.max(1.) / 16.;
+        let row: Vec<_> = (-4..=4)
+            .map(|i| sample(&mut renderer, span, step * i as f32 / 8.))
+            .collect();
+        let [mid, g, b] = row[4];
+        let contrast = i32::from(row[8][0]) - i32::from(row[0][0]);
+        assert!(contrast > 70, "{footprint}: {row:?}");
+        assert!(
+            row.windows(2).all(|p| p[0][0] <= p[1][0] + 1),
+            "{footprint}: {row:?}"
+        );
+        assert!(
+            (2 * i32::from(mid) - i32::from(row[0][0]) - i32::from(row[8][0])).abs() < 5,
+            "{footprint}: {row:?}"
+        );
+        if footprint >= 1. {
+            assert!(row.windows(2).all(|p| p[0][0] + 3 < p[1][0]), "{row:?}");
+            assert!(g > last_green + 8, "{row:?}");
+            last_green = g;
+        }
+        assert!(
+            row.iter()
+                .all(|c| c[1].abs_diff(g) <= 1 && c[2].abs_diff(b) <= 1),
+            "{row:?}"
+        );
+    }
+    let edges =
+        |renderer: &mut Renderer| [4., 16., 32., 64., 128.].map(|span| sample(renderer, span, 0.));
+    let reference = edges(&mut renderer);
+    for layer in [tile - 2, tile - 1, tile + 2, tile + 3] {
+        paint_layer(&renderer, layer, |_, _, _| [0, 0, 255, 255]);
+    }
+    assert_eq!(reference, edges(&mut renderer), "neighbour leaked");
+    paint_layer(&renderer, tile + 1, |_, _, _| [128, 128, 255, 128]);
+    assert!(
+        edges(&mut renderer)
+            .iter()
+            .zip(reference)
+            .all(|(a, b)| a[0] + 10 < b[0]),
+        "cavity not applied"
+    );
+}
+
+// Encode addresses in actual atlas slices and read them back *after*
+// shade(), including lighting and the sRGB round trip. A 3-byte step
+// allows a one-byte conversion difference without losing a texel.
+fn address_ramp(renderer: &Renderer, code: u8) {
+    let layer = u32::from(code) * 2;
+    paint_layer(renderer, layer, |_, x, y| {
+        [32 + 3 * x as u8, 32 + 3 * y as u8, 16 * code, 128]
+    });
+    paint_layer(renderer, layer + 1, |_, _, _| [128, 128, 255, 255]);
+}
+
+fn address(
+    renderer: &mut Renderer,
+    geometry: &Geometry,
+    target: &Target,
+    camera: Camera,
+    pixel: [usize; 2],
+    normal: glam::Vec3,
+    code: u8,
+) -> [u8; 2] {
+    use glam::Vec3;
+    renderer.draw(geometry, camera, target, None, &Poses::default());
+    let rgba = renderer.readback(&target.output).unwrap();
+    let i = pixel[1] * camera.size[0] as usize + pixel[0];
+    let [r, g, b, _] = rgba.as_chunks::<4>().0[i];
+    // The test surfaces face the sky and have no shadow casters.
+    let sun = normal.dot(camera::SUN.normalize()).max(0.);
+    let light =
+        Vec3::new(0.44, 0.49, 0.60) * (0.84 + 0.16 * normal.y) + Vec3::new(0.93, 0.79, 0.54) * sun;
+    let decode = |byte: u8, illumination: f32| {
+        (f32::from(byte) + 14.025) / illumination.powf(1. / 2.4) - 14.025
+    };
+    assert_eq!((decode(b, light.z) / 16.).round() as u8, code, "{camera:?}");
+    let index = |value: f32| ((value - 32.) / 3.).round() as u8;
+    [index(decode(r, light.x)), index(decode(g, light.y))]
+}
+
+#[test]
+#[ignore = "read atlas coordinates from real wall and roof fragments; requires a wgpu adapter"]
+fn painted_metres_stay_put_during_orbit() {
+    use crate::geometry::finish::{PLASTER, TILE};
+    use glam::Vec3;
+    let mut renderer = Renderer::new().unwrap();
+    for code in [PLASTER, TILE] {
+        address_ramp(&renderer, code);
+    }
+    let size = [513, 65];
+    let target = renderer.target(size);
+    for distance in [1024., 1536., -1536., 9996., -9996.] {
+        let offset = Vec3::new(distance, 0., -distance);
+        let mut world = crate::World::default();
+        let mut hut = crate::Site::new(
+            [distance as f64, -distance as f64],
+            [6., 6.],
+            Some(crate::Side::North),
+        );
+        // Including overhang and lip, pitch is 2.4375 / 3.25 = 3/4.
+        hut.roof_rise = Some(2.2875);
+        world.place("hut".into(), hut).unwrap();
+        let model =
+            std::sync::Arc::get_mut(&mut world.sites.get_mut("hut").unwrap().model).unwrap();
+        for (_, paint) in &mut model.pieces {
+            paint[..3].fill(128);
+        }
+        let geometry = renderer.upload(&world, None).unwrap();
+        // Deliberately off-centre within each texel, including a wrap in U.
+        for (code, start, uphill) in [
+            (PLASTER, Vec3::new(-0.485, 0.765, 3.), Vec3::Y),
+            (TILE, Vec3::new(1.89, 4.1625, 1.5), Vec3::new(0., 0.6, -0.8)),
+        ] {
+            let mut previous = None;
+            for yaw in [-34., 0., 26., 43.] {
+                let points = [start, start + Vec3::X, start + uphill].map(|p| {
+                    let p = p + offset;
+                    let camera = Camera {
+                        size,
+                        yaw,
+                        span: 4.,
+                        tilt: Some(33.),
+                        target: [p.x, p.z],
+                        target_y: p.y,
+                    }
+                    .resolve()
+                    .unwrap();
+                    address(
+                        &mut renderer,
+                        &geometry,
+                        &target,
+                        camera,
+                        [256, 32],
+                        Vec3::X.cross(uphill),
+                        code,
+                    )
+                });
+                let delta =
+                    |[x, y]: [u8; 2]| [(x + 64 - points[0][0]) % 64, (y + 64 - points[0][1]) % 64];
+                assert_eq!(
+                    delta(points[1]),
+                    [16, 0],
+                    "across {code} at {yaw}: {points:?}"
+                );
+                assert_eq!(delta(points[2]), [0, 16], "up {code} at {yaw}: {points:?}");
+                if let Some(old) = previous {
+                    assert_eq!(points, old, "finish {code} at {yaw}");
+                }
+                previous = Some(points);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "read the moving panel, both braces and knob; requires a wgpu adapter"]
+fn door_quads_carry_paint_through_rotation_and_distant_orbit() {
+    use crate::geometry::{Shape, finish};
+    use glam::Vec3;
+    let mut renderer = Renderer::new().unwrap();
+    for code in [finish::OAK, finish::TIMBER, finish::PLASTER] {
+        address_ramp(&renderer, code);
+    }
+    let size = [513, 65];
+    let target = renderer.target(size);
+    for (distance, angle) in [
+        (100., 0.),
+        (100., 15.),
+        (1536., 45.),
+        (-1536., 70.),
+        (10000., 45.),
+        (-10000., 45.),
+    ] {
+        let mut world = crate::World::default();
+        let mut hut = crate::Site::new(
+            [distance, -distance + distance.signum() * 8.],
+            [6., 6.],
+            Some(crate::Side::South),
+        );
+        hut.door_angle = Some(angle);
+        world.place("hut".into(), hut).unwrap();
+        let site = world.sites.get_mut("hut").unwrap();
+        let model = std::sync::Arc::get_mut(&mut site.model).unwrap();
+        model.sections.retain(|s| s.part == Part::Door);
+        let parts = model.sections[0].range.clone();
+        assert_eq!(parts.len(), 4);
+        for i in parts {
+            // Isolate each real box so that we can see its top edge and
+            // recover lighting without any shadow from adjacent pieces.
+            let model =
+                std::sync::Arc::get_mut(&mut world.sites.get_mut("hut").unwrap().model).unwrap();
+            model.sections[0].range = i..i + 1;
+            let (
+                Shape::Block {
+                    center,
+                    axes: [x, y, z],
+                },
+                paint,
+            ) = model.pieces[i]
+            else {
+                panic!("expected door block")
+            };
+            // Brass is normally flat. Give it a diagnostic finish to ensure
+            // local mapping follows the part rather than its finish byte.
+            let code = if paint[3] == finish::PLAIN {
+                finish::PLASTER
+            } else {
+                paint[3]
+            };
+            model.pieces[i].1 = [128, 128, 128, code];
+            let geometry = renderer.upload(&world, None).unwrap();
+            for (u, v, axis) in [(x, y, z), (x, z, y)] {
+                let normal = axis.normalize();
+                for yaw in [-angle - 23., -angle + 35.] {
+                    let (sin, cos) = yaw.to_radians().sin_cos();
+                    // Offset the camera 160 pixels to expose interpolation
+                    // drift that a dead-centre probe could miss.
+                    let right = Vec3::new(cos, 0., -sin);
+                    let shift = distance.signum() as f32 * 160.;
+                    for (a, b) in [(1.25, 0.7), (0.75, 1.55)] {
+                        let uv = glam::Vec2::new(a * u.length(), b * v.length());
+                        let p = center + axis - u - v + u.normalize() * uv.x + v.normalize() * uv.y
+                            - right * (shift * 4. / 513.);
+                        let camera = Camera {
+                            size,
+                            yaw,
+                            span: 4.,
+                            tilt: Some(42.),
+                            target: [p.x, p.z],
+                            target_y: p.y,
+                        }
+                        .resolve()
+                        .unwrap();
+                        let observed = address(
+                            &mut renderer,
+                            &geometry,
+                            &target,
+                            camera,
+                            [(256. + shift) as usize, 32],
+                            normal,
+                            code,
+                        );
+                        assert_eq!(
+                            observed,
+                            (uv * 16.).to_array().map(|t| t.floor() as u8),
+                            "{distance}m door {angle}° code {code} at {yaw}° on {normal}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "grazing door coverage under 4x MSAA; requires a wgpu adapter"]
+fn partial_door_pixels_never_use_world_mapping() {
+    let mut renderer = Renderer::new().unwrap();
+    // At grazing angles even a wrong coordinate can sample the same 1x1
+    // mip. Compare shade() against a probe that marks just the world path.
+    let source = include_str!("settlement.wgsl").replace(
+        "m = mapping(p, n, material);",
+        "return vec4f(1., 0., 1., 1.);",
+    );
+    let mut probe = Renderer::with_shader(
+        renderer.device.clone(),
+        renderer.queue.clone(),
+        renderer.backend.clone(),
+        gpu::ShaderModuleDescriptor {
+            label: Some("world mapping marker"),
+            source: gpu::ShaderSource::Wgsl(source.into()),
+        },
+    )
+    .unwrap();
+    let mut world = World::default();
+    let mut hut = crate::Site::new([0., 0.], [6., 6.], Some(crate::Side::South));
+    hut.door_angle = Some(45.);
+    world.place("hut".into(), hut).unwrap();
+    let size = [321, 129];
+    let target = renderer.target(size);
+    for part in [Part::Door, Part::Wall] {
+        let model =
+            std::sync::Arc::get_mut(&mut world.sites.get_mut("hut").unwrap().model).unwrap();
+        model.sections.retain(|s| s.part == Part::Door);
+        // Make even the normally flat knob exercise the mapping branch.
+        for i in model.sections[0].range.clone() {
+            model.pieces[i].1[3] = crate::geometry::finish::OAK;
+        }
+        // Same geometry as a static part is the positive control: each
+        // view must contain visible fragments and detect the marker.
+        model.sections[0].part = part;
+        let geometry = renderer.upload(&world, None).unwrap();
+        for yaw in [45., 44.9, 45.1, 44., 46.] {
+            for shift in [0., 0.055, 0.11] {
+                let camera = Camera {
+                    size,
+                    yaw,
+                    span: 64.,
+                    tilt: Some(57.),
+                    target: [shift, -3.],
+                    target_y: 1.2,
+                }
+                .resolve()
+                .unwrap();
+                let draw = |r: &mut Renderer| {
+                    r.draw(&geometry, camera, &target, None, &Poses::default());
+                    r.readback(&target.output).unwrap()
+                };
+                assert_eq!(
+                    draw(&mut renderer) == draw(&mut probe),
+                    part == Part::Door,
+                    "{part:?} yaw {yaw} shift {shift}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn forest_mesh_cost_per_tree() {
     let mut s = crate::Session::default();

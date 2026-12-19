@@ -1,11 +1,11 @@
 //! Emit the same parts for drawing, picking, collision and rain cover.
-use super::{LIME, Model, Paint, Part, STONE, Site, TIMBER, Vec3, ground};
+use super::{LIME, Model, Paint, Part, STONE, Site, TIMBER, Vec3, finish, ground};
 
 pub(super) const FLOOR: f32 = 0.18;
 const THICKNESS: f32 = 0.16;
 const HEAD: f32 = 2.24;
-const OAK: Paint = [169, 99, 51, 5];
-const BRASS: Paint = [224, 169, 66, 0];
+const OAK: Paint = [169, 99, 51, finish::OAK];
+const BRASS: Paint = [224, 169, 66, finish::PLAIN];
 const UP: Vec3 = Vec3::Y;
 
 #[derive(Clone, Copy)]
@@ -31,7 +31,11 @@ impl Model {
         let hearth = (w.min(d) >= 3.).then(|| c - front * (depth * 0.5 - 0.55));
         self.section(Part::Floor, |m| {
             m.block(c + UP * 0.07, Vec3::new(w + 0.09, 0.14, d + 0.09), STONE);
-            m.block(c + UP * 0.16, Vec3::new(w, 0.04, d), [187, 131, 79, 7]);
+            m.block(
+                c + UP * 0.16,
+                Vec3::new(w, 0.04, d),
+                [187, 131, 79, finish::FLOORBOARDS],
+            );
         });
         self.section(Part::Wall, |m| {
             for n in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
@@ -179,7 +183,11 @@ impl Model {
                     LIME,
                 );
                 let pane = mid + UP * ((top + bottom) * 0.5);
-                self.block(pane, size(width, top - bottom, 0.04), [75, 105, 117, 0]);
+                self.block(
+                    pane,
+                    size(width, top - bottom, 0.04),
+                    [75, 105, 117, finish::PLAIN],
+                );
                 self.block(pane, size(0.065, top - bottom, 0.12), TIMBER);
                 self.block(pane, size(width, 0.07, 0.12), TIMBER);
                 self.block(mid + UP * bottom, size(0.94, 0.11, 0.36), TIMBER);
@@ -223,7 +231,7 @@ impl Model {
         self.block(
             base + UP * 0.69 + front * 0.37,
             size(0.86, 0.86, 0.05),
-            [42, 33, 30, 0],
+            [42, 33, 30, finish::PLAIN],
         );
         self.block(
             base + UP * 0.22 + front * 0.56,
@@ -243,7 +251,11 @@ impl Model {
         let t = UP.cross(front);
         let size = |w, h, d| t.abs() * w + UP * h + front.abs() * d;
         let c = floor + front * 0.28;
-        self.block(c + UP * 0.014, size(2.42, 0.028, 1.76), [151, 59, 39, 0]);
+        self.block(
+            c + UP * 0.014,
+            size(2.42, 0.028, 1.76),
+            [151, 59, 39, finish::PLAIN],
+        );
         for sign in [-1., 1.] {
             self.block(
                 c + UP * 0.032 + t * (sign * 1.08),
@@ -258,11 +270,15 @@ impl Model {
                 );
             }
         }
-        self.block(c + UP * 0.86, size(1.84, 0.12, 0.82), [192, 132, 72, 7]);
+        self.block(
+            c + UP * 0.86,
+            size(1.84, 0.12, 0.82),
+            [192, 132, 72, finish::FLOORBOARDS],
+        );
         self.block(
             c + UP * 0.94 - t * 0.28,
             size(0.56, 0.04, 0.38),
-            [242, 211, 142, 0],
+            [242, 211, 142, finish::PLAIN],
         );
         self.block(c + UP * 1.02 + t * 0.51, size(0.16, 0.2, 0.16), BRASS);
     }

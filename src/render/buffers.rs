@@ -18,6 +18,7 @@ pub struct StaticUpload {
 
 pub(crate) struct Page {
     pub(super) vertices: gpu::Buffer,
+    pub(super) first_moving: u32,
     pub(super) indices: gpu::Buffer,
     pub(super) count: u32,
     pub(super) chunks: Vec<Chunk>,
@@ -209,6 +210,7 @@ impl RegionMeshes {
         let mut members: Vec<_> = sites.iter().map(|(id, s)| (id.as_str(), s)).collect();
         let Mesh {
             vertices,
+            moving_vertices,
             indices,
             chunks,
             ..
@@ -217,6 +219,7 @@ impl RegionMeshes {
             terrain,
             sites: Mesh {
                 vertices,
+                moving_vertices,
                 indices,
                 chunks,
                 ..Default::default()
@@ -344,6 +347,7 @@ impl Renderer {
             });
         Ok(Page {
             vertices,
+            first_moving: mesh.vertices.len() as u32 - mesh.moving_vertices,
             indices,
             count: mesh.indices.len() as u32,
             chunks: mesh.chunks,

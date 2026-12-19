@@ -982,11 +982,21 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
     assert_eq!(replies[3], replies[5]);
     // Two ground triangles per pass. The shared template and capacity
     // for 128 poses stay allocated; only the active 32-byte pose moves.
-    let bytes = 320 * 224 * 36 + 2048 * 2048 * 4 + 4 * 16 + 6 * 4 + 144 + 14 * 36 * 24 + 128 * 32;
+    let atlas_bytes = 26 * 4 * (4096 + 1024 + 256 + 64 + 16 + 4 + 1);
+    let atlas = json!({"width":64,"height":64,"layers":26,"mip_count":7,"format":"Rgba8Unorm","estimated_resident_bytes":atlas_bytes});
+    let bytes = 320 * 224 * 36
+        + 2048 * 2048 * 4
+        + 4 * 16
+        + 6 * 4
+        + 144
+        + 14 * 36 * 24
+        + 128 * 32
+        + atlas_bytes;
     assert_eq!(
         replies[0]["stats"],
         json!({
             "draw_calls":2,"triangles":4,"scene_vertex_bytes":64,"scene_index_bytes":24,
+            "bind_group_sets":2,"atlas":atlas,
             "last_upload":{"terrain_bytes":88,"ribbon_bytes":0,"site_bytes":0,"site_pages":0,"rerouted":true},
             "last_static":{"uploaded":2,"camera":2,"shadow":2},
             "dynamic_upload_bytes":144,"estimated_renderer_bytes":bytes
@@ -996,6 +1006,7 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
         replies[2]["stats"],
         json!({
             "draw_calls":4,"triangles":220,"scene_vertex_bytes":64,"scene_index_bytes":24,
+            "bind_group_sets":4,"atlas":atlas,
             "last_upload":{"terrain_bytes":88,"ribbon_bytes":0,"site_bytes":0,"site_pages":0,"rerouted":true},
             "last_static":{"uploaded":2,"camera":2,"shadow":2},
             "dynamic_upload_bytes":144+32,"estimated_renderer_bytes":bytes

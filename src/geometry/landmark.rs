@@ -1,13 +1,13 @@
 //! Roof assemblies live in the parent roof section: the same parts are
 //! visible, selectable, solid and shadow-casting. No separate icon pass.
-use super::{LIME, Model, Paint, STONE, TIMBER, Vec3};
+use super::{LIME, Model, Paint, STONE, TIMBER, Vec3, finish};
 use crate::Landmark;
 
 const UP: Vec3 = Vec3::Y;
-const BRICK: Paint = [172, 73, 45, 4];
-const COPPER: Paint = [81, 148, 127, 3];
-const CANVAS: Paint = [255, 236, 178, 0];
-const IRON: Paint = [49, 50, 55, 0];
+const BRICK: Paint = [172, 73, 45, finish::STONE];
+const COPPER: Paint = [81, 148, 127, finish::TILE];
+const CANVAS: Paint = [255, 236, 178, finish::PLAIN];
+const IRON: Paint = [49, 50, 55, finish::PLAIN];
 
 impl Model {
     pub(super) fn landmark(
@@ -75,7 +75,11 @@ impl Model {
                 );
             }
         }
-        self.block(ridge + UP * 2.94, Vec3::splat(0.25), [236, 171, 48, 0]);
+        self.block(
+            ridge + UP * 2.94,
+            Vec3::splat(0.25),
+            [236, 171, 48, finish::PLAIN],
+        );
     }
 
     fn sails(&mut self, end: Vec3, n: Vec3, radius: f32, rise: f32) {
@@ -88,7 +92,7 @@ impl Model {
             radius + rise,
             1.02,
             0.88,
-            [118, 57, 38, 3],
+            [118, 57, 38, finish::TILE],
         );
         self.block(post + UP * 0.33, Vec3::new(1.92, 0.16, 1.92), TIMBER);
         self.block(hub - n * 0.34, Vec3::splat(0.36) + n.abs() * 0.68, IRON);
@@ -124,6 +128,10 @@ impl Model {
             }
         }
         self.block(hub, Vec3::splat(0.49), TIMBER);
-        self.block(hub + n * 0.26, Vec3::splat(0.25), [226, 159, 61, 0]);
+        self.block(
+            hub + n * 0.26,
+            Vec3::splat(0.25),
+            [226, 159, 61, finish::PLAIN],
+        );
     }
 }

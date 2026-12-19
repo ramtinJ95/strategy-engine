@@ -1,6 +1,7 @@
 //! One site assembly for rendering, picking and physical queries. Keep boxes
 //! solid until the renderer needs triangles; in particular, the hinge must
 //! transform the entire leaf, including the knob and braces, just once.
+pub(crate) mod finish;
 mod house;
 mod landmark;
 mod nature;
@@ -13,10 +14,14 @@ use std::ops::Range;
 
 // sRGB pigments; fourth byte selects the surface pattern in settlement.wgsl.
 pub(crate) type Paint = [u8; 4];
-const ROOFS: [Paint; 3] = [[138, 82, 56, 3], [77, 99, 125, 3], [173, 73, 42, 3]];
-const STONE: Paint = [154, 147, 132, 4];
-const TIMBER: Paint = [91, 56, 42, 0];
-const LIME: Paint = [238, 210, 164, 0];
+const ROOFS: [Paint; 3] = [
+    [138, 82, 56, finish::TILE],
+    [77, 99, 125, finish::TILE],
+    [173, 73, 42, finish::TILE],
+];
+const STONE: Paint = [154, 147, 132, finish::STONE];
+const TIMBER: Paint = [91, 56, 42, finish::TIMBER];
+const LIME: Paint = [238, 210, 164, finish::PLASTER];
 
 pub(crate) fn ground(p: DVec2, elevation: f32) -> Vec3 {
     Vec3::new(p.x as f32, elevation, p.y as f32)
@@ -75,16 +80,16 @@ impl Model {
             let tile = match site.landmark {
                 Some(crate::Landmark::Sails) => ROOFS[1],
                 Some(crate::Landmark::TwinStacks) => ROOFS[2],
-                Some(crate::Landmark::Lantern) => [51, 105, 94, 3],
+                Some(crate::Landmark::Lantern) => [51, 105, 94, finish::TILE],
                 None => ROOFS[variant],
             };
             model.house(site, ground(door, 0.), tile);
             if let Some(seed) = site.asset_seed {
                 let plaster = [
                     LIME,
-                    [230, 187, 131, 0],
-                    [205, 218, 198, 0],
-                    [243, 219, 194, 0],
+                    [230, 187, 131, finish::PLASTER],
+                    [205, 218, 198, finish::PLASTER],
+                    [243, 219, 194, finish::PLASTER],
                 ];
                 for (_, paint) in &mut model.pieces {
                     if *paint == LIME {
@@ -194,7 +199,7 @@ impl Model {
         self.block(
             c + Vec3::Y * 0.71,
             Vec3::new(w - 0.36, 0.04, d - 0.36),
-            [65, 157, 167, 6],
+            [65, 157, 167, finish::WATER],
         );
         for sign in [-1., 1.] {
             self.block(
