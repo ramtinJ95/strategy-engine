@@ -1,3 +1,4 @@
+mod vegetation;
 use super::*;
 use crate::{Landscape, Recipe};
 

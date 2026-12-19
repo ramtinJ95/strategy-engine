@@ -726,16 +726,20 @@ impl Renderer {
 
     pub(crate) fn png_base64(&self, output: &gpu::Texture) -> Result<String, String> {
         let rgba = self.readback(output)?;
+        Ok(STANDARD.encode(Self::encode_png([output.width(), output.height()], &rgba)?))
+    }
+
+    fn encode_png([width, height]: [u32; 2], rgba: &[u8]) -> Result<Vec<u8>, String> {
         let mut png = Vec::new();
         {
-            let mut encoder = png::Encoder::new(&mut png, output.width(), output.height());
+            let mut encoder = png::Encoder::new(&mut png, width, height);
             encoder.set_color(png::ColorType::Rgba);
             encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
             let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-            writer.write_image_data(&rgba).map_err(|e| e.to_string())?;
+            writer.write_image_data(rgba).map_err(|e| e.to_string())?;
             writer.finish().map_err(|e| e.to_string())?;
         }
-        Ok(STANDARD.encode(png))
+        Ok(png)
     }
 
     fn readback(&self, output: &gpu::Texture) -> Result<Vec<u8>, String> {
