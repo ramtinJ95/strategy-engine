@@ -2,6 +2,8 @@
 mod preview;
 mod render;
 mod routes;
+#[cfg(feature = "viewer")]
+pub mod viewer;
 
 use glam::DVec2;
 pub use render::{Camera, Capture};

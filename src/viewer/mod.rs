@@ -1,0 +1,420 @@
+//! Native placement workbench. egui composites the scene texture on the GPU.
+mod editor;
+mod navigation;
+#[cfg(test)]
+mod tests;
+
+use crate::{
+    Camera,
+    render::{Geometry, Renderer, Target},
+};
+use editor::Editor;
+use eframe::egui::{self, Color32, Key, PointerButton, Pos2, Rect, RichText, Stroke, Ui};
+use glam::{Vec2, Vec3};
+use navigation::Navigation;
+use std::{
+    path::Path,
+    sync::{Arc, mpsc},
+};
+
+const INK: Color32 = Color32::from_rgb(27, 36, 39);
+const MUTED: Color32 = Color32::from_rgb(162, 181, 180);
+const GOLD: Color32 = Color32::from_rgb(248, 204, 120);
+
+pub fn run(scene: Option<&Path>, screenshot: Option<&Path>) -> Result<(), String> {
+    let editor = match scene {
+        Some(path) => Editor::load(
+            &std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?,
+        )?,
+        None => Editor::terrace(),
+    };
+    let (tx, rx) = mpsc::channel();
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([1160., 740.])
+            .with_min_inner_size([790., 590.]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Strategy Engine",
+        options,
+        Box::new(move |cc| {
+            cc.egui_ctx.set_theme(egui::Theme::Dark);
+            let state = cc
+                .wgpu_render_state
+                .as_ref()
+                .ok_or("viewer requires wgpu")?;
+            let renderer = Renderer::with_device(
+                state.device.clone(),
+                state.queue.clone(),
+                format!("{:?}", state.adapter.get_info().backend),
+            )?;
+            Ok(Box::new(Viewer {
+                renderer,
+                editor,
+                navigation: Navigation::default(),
+                geometry: None,
+                surface: None,
+                rendered: None,
+                screenshot: screenshot.map(|_| tx),
+            }))
+        }),
+    )
+    .map_err(|e| e.to_string())?;
+    if let Some(path) = screenshot {
+        let image = rx
+            .try_recv()
+            .map_err(|_| "viewer closed before the screenshot arrived")??;
+        let file =
+            std::fs::File::create_new(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut png = png::Encoder::new(file, image.width() as u32, image.height() as u32);
+        png.set_color(png::ColorType::Rgba);
+        let mut writer = png.write_header().map_err(|e| e.to_string())?;
+        writer
+            .write_image_data(bytemuck::cast_slice(image.pixels()))
+            .map_err(|e| e.to_string())?;
+        writer.finish().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+struct Viewer {
+    renderer: Renderer,
+    editor: Editor,
+    navigation: Navigation,
+    geometry: Option<Geometry>,
+    surface: Option<(Target, egui::TextureId)>,
+    rendered: Option<Camera>,
+    screenshot: Option<mpsc::Sender<Result<Arc<egui::ColorImage>, String>>>,
+}
+
+fn heading(ui: &mut Ui, title: &str) {
+    ui.label(RichText::new(title).color(GOLD).size(11.).strong());
+    ui.add_space(6.);
+}
+
+fn sidebar(ui: &mut Ui, editor: &mut Editor, nav: &mut Navigation) {
+    ui.spacing_mut().item_spacing = egui::vec2(8., 6.);
+    heading(ui, "STRATEGY ENGINE");
+    ui.label(
+        RichText::new(editor.title)
+            .size(30.)
+            .strong()
+            .color(Color32::WHITE),
+    );
+    ui.colored_label(MUTED, "Placement sandbox");
+    ui.add_space(10.);
+    ui.separator();
+    ui.add_space(6.);
+    heading(ui, "SITES");
+    for id in editor.session.world.sites.keys() {
+        let selected = editor.selected.as_ref() == Some(id);
+        let button = egui::Button::new(RichText::new(id).size(16.).color(if selected {
+            INK
+        } else {
+            Color32::WHITE
+        }))
+        .fill(if selected {
+            GOLD
+        } else {
+            Color32::from_rgb(44, 58, 61)
+        })
+        .min_size(egui::vec2(ui.available_width(), 32.));
+        if ui.add(button).clicked() && !editor.dragging() {
+            editor.selected = Some(id.clone());
+            editor.error = None;
+        }
+    }
+    ui.add_space(10.);
+    heading(ui, "INSPECTOR");
+    if let Some((_, site)) = editor.selection() {
+        let side = site
+            .door
+            .map(|door| format!("{door:?}"))
+            .unwrap_or_else(|| "None".into());
+        egui::Grid::new("details")
+            .spacing([18., 6.])
+            .show(ui, |ui| {
+                for (field, value) in [
+                    (
+                        "Centre",
+                        format!("{:.1}, {:.1} m", site.center.x, site.center.y),
+                    ),
+                    ("Footprint", format!("{} × {} m", site.size.x, site.size.y)),
+                    ("Door", side),
+                ] {
+                    ui.colored_label(MUTED, field);
+                    ui.colored_label(Color32::WHITE, value);
+                    ui.end_row();
+                }
+            });
+        let can_rotate = site.door.is_some() || site.size.x != site.size.y;
+        let target = site.center.as_vec2().to_array();
+        ui.horizontal(|ui| {
+            if ui.button("Focus").clicked() {
+                nav.focus(target);
+            }
+            if ui
+                .add_enabled(
+                    can_rotate && !editor.dragging(),
+                    egui::Button::new("Rotate 90°   R"),
+                )
+                .clicked()
+            {
+                editor.rotate();
+            }
+        });
+    } else {
+        ui.colored_label(MUTED, "Select a site to inspect it.");
+    }
+    ui.add_space(8.);
+    ui.separator();
+    ui.add_space(6.);
+    heading(ui, "CONTROLS");
+    egui::Grid::new("controls")
+        .spacing([16., 6.])
+        .show(ui, |ui| {
+            for (name, key) in [
+                ("Move site", "Left drag"),
+                ("Pan", "Right drag / WASD"),
+                ("Orbit", "Q / E"),
+                ("Zoom", "Scroll / pinch"),
+                ("Cancel", "Esc"),
+            ] {
+                ui.colored_label(MUTED, name);
+                ui.colored_label(Color32::WHITE, key);
+                ui.end_row();
+            }
+        });
+    ui.add_space(12.);
+    ui.horizontal(|ui| {
+        if ui.button("Home view").clicked() {
+            nav.home();
+        }
+        if ui.button("Reset layout").clicked() {
+            editor.reset();
+            nav.home();
+        }
+    });
+}
+
+/// Map the logical egui viewport to the physical texture, including high DPI
+/// and downsampling when either side exceeds the capture resolution limit.
+fn viewport_size(rect: Rect, pixels_per_point: f32) -> [u32; 2] {
+    let scale = pixels_per_point.min(2048. / rect.width().max(rect.height()));
+    [rect.width(), rect.height()].map(|n| (n * scale).round().clamp(64., 2048.) as u32)
+}
+
+fn interact(response: &egui::Response, editor: &mut Editor, nav: &mut Navigation) {
+    let rect = response.rect;
+    let camera = nav.camera();
+    let scale = Vec2::new(
+        camera.size[0] as f32 / rect.width(),
+        camera.size[1] as f32 / rect.height(),
+    );
+    let (pos, press, down, released, cancel, rotate, home) = response.ctx.input(|input| {
+        let p = &input.pointer;
+        (
+            p.interact_pos(),
+            p.button_pressed(PointerButton::Primary),
+            p.primary_down(),
+            p.primary_released(),
+            !input.focused || input.key_pressed(Key::Escape),
+            input.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key {
+                        key: Key::R,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    }
+                )
+            }),
+            input.key_pressed(Key::Home),
+        )
+    });
+    let pixel = pos
+        .filter(|&p| rect.contains(p) && p.x < rect.max.x && p.y < rect.max.y)
+        .map(|p| {
+            let local = p - rect.min;
+            Vec2::new(local.x, local.y) * scale
+        });
+    if cancel {
+        editor.finish(true);
+        nav.stop();
+        return;
+    }
+    if press
+        && response.contains_pointer()
+        && let Some(pixel) = pixel
+    {
+        nav.stop();
+        editor.select(camera, pixel);
+    }
+    if editor.dragging() {
+        if let Some(pixel) = pixel
+            && (down || released)
+        {
+            editor.preview(camera.ground(pixel));
+        }
+        if !down || released {
+            editor.finish(pixel.is_none() || !released);
+        }
+        response.ctx.request_repaint();
+    } else {
+        if rotate {
+            editor.rotate();
+            response.ctx.request_repaint();
+        }
+        if home {
+            nav.home();
+        }
+        nav.input(response, pixel, scale);
+    }
+}
+
+fn overlay(ui: &Ui, rect: Rect, editor: &Editor, camera: Camera) {
+    let painter = ui.painter_at(rect);
+    if let Some((_, site)) = editor.selection() {
+        let to_screen = |corner: Vec2| {
+            let v =
+                site.center.as_vec2() + corner * (site.size.as_vec2() * 0.5 + Vec2::splat(0.23));
+            let p = camera.project(Vec3::new(v.x, 0., v.y));
+            rect.min
+                + egui::vec2(
+                    p.x * rect.width() / camera.size[0] as f32,
+                    p.y * rect.height() / camera.size[1] as f32,
+                )
+        };
+        for x in [-1., 1.] {
+            for z in [-1., 1.] {
+                let p = to_screen(Vec2::new(x, z));
+                for q in [to_screen(Vec2::new(-x, z)), to_screen(Vec2::new(x, -z))] {
+                    let end = p + (q - p).normalized() * 12.;
+                    painter.line_segment([p, end], Stroke::new(4., INK));
+                    painter.line_segment([p, end], Stroke::new(2., GOLD));
+                }
+            }
+        }
+    }
+    let status = editor.error.clone().unwrap_or_else(|| {
+        if editor.dragging() {
+            "Release to place   /   Esc to cancel".to_owned()
+        } else {
+            format!(
+                "{:.1} m wide     /     {:.0}° orbit",
+                camera.span, camera.yaw
+            )
+        }
+    });
+    let text = painter.layout_no_wrap(
+        status,
+        egui::FontId::proportional(14.),
+        if editor.error.is_some() {
+            GOLD
+        } else {
+            Color32::WHITE
+        },
+    );
+    let pos = rect.left_bottom() + egui::vec2(22., -22. - text.size().y);
+    painter.rect_filled(
+        Rect::from_min_size(pos, text.size()).expand2(egui::vec2(10., 6.)),
+        5.,
+        INK,
+    );
+    painter.galley(pos, text, Color32::WHITE);
+}
+
+impl Viewer {
+    fn draw(&mut self, frame: &eframe::Frame, camera: Camera) -> Result<egui::TextureId, String> {
+        if self.editor.dirty {
+            self.rendered = None;
+            self.geometry = Some(
+                self.renderer
+                    .upload(&self.editor.session.world.snapshot())?,
+            );
+            self.editor.dirty = false;
+        }
+        if self
+            .surface
+            .as_ref()
+            .is_none_or(|(t, _)| [t.output.width(), t.output.height()] != camera.size)
+        {
+            let state = frame.wgpu_render_state().ok_or("no wgpu device")?;
+            let mut registry = state.renderer.write();
+            let target = self.renderer.target(camera.size);
+            let view = target.output.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(wgpu::TextureFormat::Rgba8Unorm),
+                ..Default::default()
+            });
+            if let Some((_, id)) = self.surface.take() {
+                registry.free_texture(&id);
+            }
+            let id =
+                registry.register_native_texture(&state.device, &view, wgpu::FilterMode::Linear);
+            self.surface = Some((target, id));
+        }
+        let (target, id) = self.surface.as_ref().unwrap();
+        if self.rendered != Some(camera) {
+            self.renderer
+                .draw(self.geometry.as_ref().unwrap(), camera, target);
+            self.rendered = Some(camera);
+        }
+        Ok(*id)
+    }
+}
+
+impl eframe::App for Viewer {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        egui::Panel::left("tools")
+            .exact_size(244.)
+            .resizable(false)
+            .frame(egui::Frame::NONE.fill(INK).inner_margin(18))
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .show(ui, |ui| sidebar(ui, &mut self.editor, &mut self.navigation));
+            });
+        let (rect, response) =
+            ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+        if !rect.is_positive() {
+            return;
+        }
+        self.navigation
+            .resize(viewport_size(rect, ui.ctx().pixels_per_point()));
+        interact(&response, &mut self.editor, &mut self.navigation);
+        let camera = self.navigation.camera();
+        match self.draw(frame, camera) {
+            Ok(id) => ui.painter().image(
+                id,
+                rect,
+                Rect::from_min_max(Pos2::ZERO, egui::pos2(1., 1.)),
+                Color32::WHITE,
+            ),
+            Err(error) => {
+                if let Some(send) = self.screenshot.take() {
+                    let _ = send.send(Err(error));
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    return;
+                }
+                ui.painter().text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    error,
+                    egui::FontId::proportional(16.),
+                    GOLD,
+                );
+                return;
+            }
+        };
+        overlay(ui, rect, &self.editor, camera);
+        if let Some(send) = self.screenshot.take() {
+            let ctx = ui.ctx().clone();
+            ui.ctx().request_screenshot(move |image| {
+                let _ = send.send(Ok(image));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            });
+            ui.ctx().request_repaint();
+        }
+    }
+}

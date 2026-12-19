@@ -1,0 +1,171 @@
+use super::*;
+use egui::{Context, Event, Modifiers, RawInput};
+
+// Simulate a 2x display with an inspector to the left of the scene.
+// Exercise egui's response + coordinate mapping, not just Editor methods.
+#[derive(Default)]
+struct Input {
+    ctx: Context,
+    nav: Navigation,
+}
+
+impl Input {
+    fn send(&mut self, editor: &mut Editor, event: Event) {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                egui::pos2(200., 0.),
+                egui::vec2(480., 300.),
+            )),
+            events: vec![event],
+            focused: true,
+            ..Default::default()
+        };
+        let mut output = self.ctx.run_ui(input, |ui| {
+            let (rect, response) =
+                ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+            self.nav.resize(viewport_size(rect, 2.));
+            interact(&response, editor, &mut self.nav);
+        });
+        output.textures_delta.clear(); // No painter in the input harness.
+    }
+
+    fn pos(&self, x: f32, z: f32) -> Pos2 {
+        let p = self.nav.camera().project(Vec3::new(x, 0., z));
+        egui::pos2(200. + p.x / 2., p.y / 2.)
+    }
+
+    fn press(&mut self, editor: &mut Editor, pos: Pos2) {
+        self.send(editor, Event::PointerMoved(pos));
+        self.send(editor, button(pos, true));
+        assert!(editor.dragging());
+    }
+}
+
+fn button(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    }
+}
+fn key(key: Key) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+#[test]
+fn dragging_the_fountain_reconnects_the_bakery_before_release() {
+    let mut editor = Editor::terrace();
+    let mut input = Input::default();
+    let length = |editor: &Editor| {
+        editor.session.world.snapshot().paths["bakery"]
+            .as_ref()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(length(&editor), 5);
+    input.press(&mut editor, input.pos(-6., 2.));
+    let end = input.pos(0., 2.);
+    input.send(&mut editor, Event::PointerMoved(end));
+    assert_eq!(length(&editor), 3);
+    input.send(&mut editor, button(end, false));
+    assert!(!editor.dragging());
+    assert_eq!(length(&editor), 3);
+    assert!(
+        editor.session.world.sites["fountain"]
+            .center
+            .as_vec2()
+            .distance(Vec2::new(0., 2.))
+            < 0.001
+    );
+}
+
+#[test]
+fn escape_invalid_release_and_leaving_the_view_restore_the_original_layout() {
+    for case in 0..3 {
+        let mut editor = Editor::terrace();
+        let mut input = Input::default();
+        let snapshot =
+            |editor: &Editor| serde_json::to_value(editor.session.world.snapshot()).unwrap();
+        let before = snapshot(&editor);
+        input.press(&mut editor, input.pos(-6., 2.));
+        input.send(&mut editor, Event::PointerMoved(input.pos(0., 2.)));
+        assert_ne!(before, snapshot(&editor));
+        let end = match case {
+            0 => key(Key::Escape),
+            1 => button(input.pos(0., 8.), false),
+            _ => button(egui::pos2(50., 100.), false),
+        };
+        input.send(&mut editor, end);
+        assert_eq!(before, snapshot(&editor));
+        assert!(!editor.dragging());
+        assert_eq!(editor.error.is_some(), case == 1);
+    }
+}
+
+#[test]
+fn keyboard_rotation_updates_footprint_and_the_actual_route_start() {
+    let mut editor = Editor::terrace();
+    let mut input = Input::default();
+    let site = input.pos(-6., -6.);
+    input.press(&mut editor, site);
+    input.send(&mut editor, button(site, false));
+    assert_eq!(editor.selected.as_deref(), Some("bakery"));
+    input.send(&mut editor, key(Key::R));
+    assert_eq!(
+        editor.session.world.sites["bakery"].size.to_array(),
+        [5., 7.]
+    );
+    let snapshot = editor.session.world.snapshot();
+    assert_eq!(
+        snapshot.paths["bakery"].as_ref().unwrap()[0].to_array(),
+        [-8.5, -6.]
+    );
+    // Holding R must not spin the building using the OS key-repeat events.
+    input.send(&mut editor, key(Key::R));
+    assert_eq!(
+        editor.session.world.sites["bakery"].size.to_array(),
+        [5., 7.]
+    );
+}
+
+#[test]
+fn replay_reports_rejected_edits_and_resets_to_the_loaded_world() {
+    let scene = r#"{"op":"site","id":"shed","size":[4,2],"door":"north","center":[2,1]}
+{"op":"inspect"}
+{"op":"capture"}"#;
+    let mut editor = Editor::load(scene).unwrap();
+    assert!(editor.session.renderer.is_none());
+    editor.selected = Some("shed".into());
+    editor.rotate();
+    assert_eq!(editor.session.world.sites["shed"].size.x, 2.);
+    editor.reset();
+    assert_eq!(editor.session.world.sites["shed"].size.x, 4.);
+    let invalid = format!("{scene}\n{}", r#"{"op":"remove","id":"absent"}"#);
+    assert!(matches!(Editor::load(&invalid),Err(e) if e=="scene line 4: unknown id"));
+}
+
+#[test]
+fn wasd_orbit_and_pinch_change_view_not_layout() {
+    let mut editor = Editor::terrace();
+    let mut input = Input::default();
+    let before = serde_json::to_value(editor.session.world.snapshot()).unwrap();
+    let original = input.nav.camera();
+    input.send(&mut editor, Event::PointerMoved(input.pos(0., 0.)));
+    input.send(&mut editor, Event::Zoom(1.25));
+    assert!(input.nav.camera().span < original.span);
+    input.send(&mut editor, key(Key::W));
+    input.send(&mut editor, key(Key::E));
+    assert_ne!(input.nav.camera().target, original.target);
+    assert!(input.nav.camera().yaw > original.yaw);
+    assert_eq!(
+        before,
+        serde_json::to_value(editor.session.world.snapshot()).unwrap()
+    );
+}

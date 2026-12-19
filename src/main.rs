@@ -11,6 +11,27 @@ struct ErrorReply<'a> {
 
 fn main() -> io::Result<ExitCode> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    #[cfg(feature = "viewer")]
+    if args.first().is_some_and(|s| s == "--viewer") {
+        let (scene, shot) = match &args[1..] {
+            [] => (None, None),
+            [file] if !file.starts_with('-') => (Some(file), None),
+            [flag, out] if flag == "--screenshot" => (None, Some(out)),
+            [file, flag, out] if !file.starts_with('-') && flag == "--screenshot" => {
+                (Some(file), Some(out))
+            }
+            _ => {
+                eprintln!("usage: strategy-engine --viewer [SCENE.jsonl] [--screenshot FILE.png]");
+                return Ok(ExitCode::from(2));
+            }
+        };
+        strategy_engine::viewer::run(
+            scene.map(std::path::Path::new),
+            shot.map(std::path::Path::new),
+        )
+        .map_err(io::Error::other)?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if args == ["--schema"] {
         serde_json::to_writer(io::stdout().lock(), &schemars::schema_for!(Command))?;
         println!();
@@ -18,6 +39,8 @@ fn main() -> io::Result<ExitCode> {
     }
     if !args.is_empty() {
         eprintln!("usage: strategy-engine [--schema]  (reads JSON Lines from stdin)");
+        #[cfg(feature = "viewer")]
+        eprintln!("       strategy-engine --viewer [SCENE.jsonl] [--screenshot FILE.png]");
         return Ok(ExitCode::from(2));
     }
 
