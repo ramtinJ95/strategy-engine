@@ -1,6 +1,8 @@
 //! A bounded traffic trial on an immutable layout. Sweep each route
 //! against static geometry once. Walkers then share that route, not a
 //! copy of its waypoints or a scan of every building on every tick.
+mod control;
+pub use control::Control;
 mod space;
 mod work;
 use crate::{
@@ -71,6 +73,9 @@ struct Lane {
     leg: Leg,
     #[serde(skip)]
     reverse: Option<Leg>,
+    held: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    detour: Option<Box<control::Detour>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     manifest: Option<Manifest>,
     trip: u16,
@@ -97,6 +102,8 @@ impl Lane {
             flow,
             leg,
             reverse,
+            held: false,
+            detour: None,
             manifest,
             trip: 1,
             returning: false,
@@ -136,6 +143,9 @@ impl Lane {
     // One single-file road cannot safely reverse while the tail is still
     // outbound. Only this flow waits for its last worker, not the town.
     fn turn(&mut self, agents: &mut [Agent], tick: u64) {
+        if let Some(detour) = self.detour.take() {
+            self.leg = detour.original;
+        }
         let other = self
             .reverse
             .as_mut()
@@ -193,10 +203,7 @@ impl Leg {
 
     fn sample(&self, elapsed: u64) -> (DVec3, usize, State) {
         let distance = self.forecast.goal(elapsed).min(self.forecast.distance);
-        let end = self
-            .offsets
-            .partition_point(|&d| d <= distance)
-            .min(self.offsets.len() - 1);
+        let (point, end) = self.point(distance);
         if elapsed >= self.forecast.tick {
             let state = match self.forecast.status {
                 MotionStatus::Blocked { .. } => State::Blocked,
@@ -205,12 +212,20 @@ impl Leg {
             };
             return (self.forecast.position, end, state);
         }
+        (point, end, State::Walking)
+    }
+
+    fn point(&self, distance: f64) -> (DVec3, usize) {
+        let end = self
+            .offsets
+            .partition_point(|&d| d <= distance)
+            .min(self.offsets.len() - 1);
         let t = (distance - self.offsets[end - 1]) / (self.offsets[end] - self.offsets[end - 1]);
         let points = &self.forecast.points;
         // Keep constant coordinates exact. A weighted sum can wobble one
         // ulp into a follower's reserved gap along a perfectly straight leg.
         let start = points[end - 1];
-        (start + (points[end] - start) * t, end, State::Walking)
+        (start + (points[end] - start) * t, end)
     }
 
     // At a tight turn the leader can briefly double back in X or Z.
@@ -282,6 +297,7 @@ pub struct Census {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cargo: Option<Manifest>,
     pub returning: usize,
+    pub held_lanes: usize,
     pub status: TrafficStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub work: Option<Work>,
@@ -381,6 +397,7 @@ impl Traffic {
             trip: lane.trip,
             trips: flow.trips,
             returning: lane.returning,
+            held: lane.held,
             carrying: flow.cargo.is_some() && !lane.returning && agent.position.is_some(),
             agent,
             order: agent.task.as_ref().map(|t| &flow.orders[t.order]),
@@ -401,6 +418,7 @@ impl Traffic {
             tick: self.tick,
             cargo: None,
             returning: 0,
+            held_lanes: 0,
             status: self.status,
             work: self.work,
             total: self.agents.len(),
@@ -415,6 +433,7 @@ impl Traffic {
             task_workers_last_tick: self.task_workers_last_tick,
         };
         for lane in &self.lanes {
+            result.held_lanes += usize::from(lane.held);
             if lane.returning {
                 result.returning += usize::from(lane.flow.count);
             }
@@ -554,6 +573,11 @@ fn move_agents(
     let mut queued_lane = None;
     for (i, a) in agents.iter_mut().enumerate() {
         if matches!(a.state, State::Arrived | State::Blocked) {
+            continue;
+        }
+        if lanes[a.lane - first_lane].held {
+            a.wait_ticks = tick.saturating_sub(a.release + a.elapsed);
+            progress = true; // deliberately waiting for release; the clock still runs
             continue;
         }
         if queued_lane == Some(a.lane) {
