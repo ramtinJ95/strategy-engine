@@ -300,12 +300,54 @@ mod drive {
     use super::*;
 
     fn drive(map: &str) -> Child {
+        viewer(&[map])
+    }
+
+    fn viewer(args: &[&str]) -> Child {
         Command::new(ENGINE)
-            .args(["--drive", map])
+            .arg("--drive")
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap()
+    }
+
+    #[test]
+    #[ignore = "offscreen compact and full inspections; requires a wgpu adapter"]
+    fn compact_viewer_frames_keep_controls_and_inspect_the_same_tick() {
+        let frames = run(
+            viewer(&["--compact", "scenes/town.jsonl"]),
+            include_str!("traces/compact.jsonl"),
+            true,
+        );
+        assert_eq!(frames[0]["census"]["tick"], 0);
+        assert_eq!(frames[1]["census"]["tick"], 1);
+        let compact = &frames[2];
+        let full = &frames[3];
+        assert_eq!(compact, &frames[4]);
+        assert!(compact.get("world").is_none() && compact.get("traffic").is_none());
+        assert!(full.get("census").is_none());
+        assert_eq!(compact["census"]["total"], 8192);
+        assert_eq!(full["traffic"]["agents"].as_array().unwrap().len(), 8192);
+        assert_eq!(compact["census"]["tick"], full["traffic"]["tick"]);
+        assert_eq!(compact["selected_site"], full["world"]["sites"]["bakery"]);
+        assert_eq!(
+            compact["site_count"],
+            full["world"]["sites"].as_object().unwrap().len()
+        );
+        for key in [
+            "stats",
+            "selected",
+            "camera",
+            "frame",
+            "playing",
+            "labels",
+            "editor_error",
+        ] {
+            assert_eq!(compact[key], full[key], "{key}");
+        }
+        assert!(serde_json::to_vec(compact).unwrap().len() < 8192);
     }
 
     #[test]

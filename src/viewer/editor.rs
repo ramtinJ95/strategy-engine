@@ -3,6 +3,7 @@ use glam::{Vec2, Vec3};
 
 struct Drag {
     grab: Grab,
+    applied: bool,
     trial: Option<Trial>,
 }
 
@@ -215,7 +216,8 @@ impl Editor {
                 };
                 self.drag = Some(Drag {
                     grab,
-                    trial: self.session.trial.clone(),
+                    applied: false,
+                    trial: None,
                 });
             }
             Err(err) => self.error = Some(err),
@@ -268,13 +270,32 @@ impl Editor {
                 Command::MoveStairs { x }
             }
         };
-        self.edit(command);
+        // A successful layout command clears its trial. Move the original
+        // into the gesture instead of copying thousands of agents on press.
+        // A rejected first preview leaves that same live trial in place.
+        let live = self.session.trial.take();
+        self.error = self.session.execute(command).err();
+        if self.error.is_some() {
+            self.session.trial = live;
+            return;
+        }
+        if !drag.applied {
+            drag.trial = live;
+            drag.applied = true;
+        }
+        self.dirty = true;
     }
 
     pub fn finish(&mut self, cancel: bool) {
         if let Some(drag) = self.drag.take()
             && (cancel || self.error.is_some())
         {
+            if !drag.applied {
+                if cancel {
+                    self.error = None;
+                }
+                return;
+            }
             let reason = self.error.take();
             self.edit(match drag.grab {
                 Grab::Site { id, original, .. } => Command::Site { id, site: original },

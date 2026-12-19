@@ -1164,6 +1164,7 @@ actions on stdin, one JSON object per line. Each returns a flushed frame:
 | Action | Meaning |
 | --- | --- |
 | `{"op":"observe"}` | Read the last frame and visible text centres in `labels`. |
+| `{"op":"inspect"}` | Read one full frame even in compact mode. No repaint or clock advance. |
 | `{"op":"click","label":"To mill"}` | Press and release at a unique exact text centre. Missing or ambiguous labels are errors. Text can be non-interactive; check the resulting state. |
 | `{"op":"key","key":"E","hold":70}` | Tap an egui key or hold for 0–1,200 virtual frames. Omit `hold` for a tap. |
 | `{"op":"drag","from":[702,370],"to":[655,280]}` | Left drag in full-frame pixels. This moves the courtyard fountain clear. Use equal points for a coordinate click. |
@@ -1178,6 +1179,28 @@ draw stats. An input may cause several paints at one virtual time, so the
 last can be cached. Check `editor_error` for in-view rejections like an
 invalid placement. Malformed actions use the normal error reply and nonzero
 exit at EOF. Drain stdout as you go, especially for captures.
+
+For long runs, put `--compact` before the optional scene path:
+
+```sh
+target/release/strategy-engine --drive --compact scenes/town.jsonl < tests/traces/compact.jsonl |
+  jq -c '[.frame,.selected,.census.tick,.traffic.tick,.census.total]'
+```
+
+The [trace](../tests/traces/compact.jsonl) steps once with **N**, then
+reads the same tick in compact, full and compact form. By default every
+reply is full. Compact replies keep the controls, errors, camera, counters
+and any requested PNG. In place of `world`, `traffic` and `comparison`
+they include site and authored road counts, the selected plot, a traffic
+`census` and the `pinned` flag. Solo motion includes tick, position,
+distance and status (including a blocking hit) but no route points.
+Use `inspect` to read individual agents, routes and both pinned forecasts.
+For Rust clients, serialize `frame.compact()` or the frame itself.
+
+Selecting a site or stairs leaves the live trial in place. A valid drag
+preview suspends it without copying the crew. Escape, leaving the view
+or an invalid release restores the original trial. Committing a layout
+change still clears the trial.
 
 Run [compare.jsonl](../tests/traces/compare.jsonl) with `--drive scenes/courtyard.json`.
 **Pin trip** (T) keeps the original door pair, body and speed as the layout

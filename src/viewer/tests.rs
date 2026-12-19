@@ -192,6 +192,53 @@ fn replay_keeps_the_trial_on_cancel_and_restores_it_on_reset() {
 }
 
 #[test]
+fn selection_rejection_and_rollback_keep_the_live_crew_allocation() {
+    let source = concat!(
+        include_str!("../../scenes/terrace.jsonl"),
+        r#"{"op":"traffic","flows":[{"from":"bakery","to":"mill","count":8192,"interval_ticks":24}]}"#,
+        "\n",
+        r#"{"op":"step_census","ticks":12}"#
+    );
+    let mut editor = Editor::load(source).unwrap();
+    let agents = |e: &Editor| e.session.traffic().unwrap().agents.as_ptr();
+    let original = agents(&editor);
+    let mut input = Input::default();
+    editor.dirty = false;
+    for case in 0..5 {
+        let start = input.pos(-6., 2.);
+        let invalid = input.pos(0., 8.);
+        let valid = input.pos(0., 2.);
+        input.press(&mut editor, start);
+        assert_eq!(agents(&editor), original);
+        if case < 2 {
+            input.send(
+                &mut editor,
+                button(if case == 0 { start } else { invalid }, false),
+            );
+            assert!(!editor.dirty);
+            assert_eq!(editor.error.is_some(), case == 1);
+        } else {
+            input.send(&mut editor, Event::PointerMoved(valid));
+            assert!(editor.session.traffic().is_none());
+            input.send(
+                &mut editor,
+                match case {
+                    2 => key(Key::Escape),
+                    3 => button(invalid, false),
+                    _ => button(valid, false),
+                },
+            );
+        }
+        if case == 4 {
+            assert!(editor.session.traffic().is_none());
+        } else {
+            assert_eq!(agents(&editor), original);
+            assert_eq!(editor.session.traffic().unwrap().tick, 12);
+        }
+    }
+}
+
+#[test]
 fn dragging_the_fountain_reconnects_the_bakery_before_release() {
     let mut editor = Editor::terrace();
     let mut input = Input::default();
