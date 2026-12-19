@@ -21,6 +21,89 @@ struct Vertex {
     @location(1) paint: vec4f,
 }
 
+// Only trees have an instance-rate stream. The ordinary project entry
+// keeps its first_moving convention, including in pages adjacent to trees.
+@group(0) @binding(5) var<uniform> directions: array<vec4f,350>;
+struct Tree {
+    @location(0) corner: vec4u,
+    @location(1) root: vec4f,
+    @location(2) branch: vec4f,
+    @location(3) normal: vec4f,
+    @location(4) base0: vec4f, @location(5) form0: vec4u,
+    @location(6) base1: vec4f, @location(7) form1: vec4u,
+    @location(8) base2: vec4f, @location(9) form2: vec4u,
+    @location(10) base3: vec4f, @location(11) form3: vec4u,
+    @location(12) base4: vec4f, @location(13) form4: vec4u,
+}
+
+fn timber(t: Tree) -> vec3f {
+    let k = t.corner;
+    var c = t.root.xyz;
+    var x = vec3f(t.root.w,0.,0.);
+    var y = vec3f(0.,t.branch.x,0.);
+    var z = vec3f(0.,0.,t.root.w);
+    if k.x > 0u {
+        let d = array(vec3f(1,0,0),vec3f(-1,0,0),vec3f(0,0,1),vec3f(0,0,-1))[k.x-1u];
+        let up = vec3f(0,1,0);
+        c = vec3f(c.x,t.branch.y,c.z) + d*t.branch.z;
+        x = d*t.branch.z + up*t.branch.w;
+        y = cross(d,up)*t.normal.z;
+        z = d*t.normal.x + up*t.normal.y;
+        // Orthographic X scale is 2/span. Both passes use the eye's
+        // scale, not the changing bounds of the shadow projection.
+        let m = scene.view;
+        let span = 2./length(vec3f(m[0].x,m[1].x,m[2].x));
+        let retain = 1.-smoothstep(112.,168.,span);
+        c -= x*(1.-retain);
+        x *= retain;
+        y *= retain;
+        z *= retain;
+    }
+    let u = select(x,z,k.y/2u==1u);
+    let v = select(y,z,k.y/2u==2u);
+    let axis = array(z,x,y)[k.y/2u];
+    let o = c + select(axis,-axis,k.y%2u==1u);
+    return o + select(-u,u,k.z==1u || k.z==2u) + select(-v,v,k.z>=2u);
+}
+
+fn tree_vertex(t: Tree) -> Vertex {
+    let k = t.corner;
+    if k.x < 5u {
+        return Vertex(timber(t),unpack4x8unorm(k.w));
+    }
+    let fir = k.x==6u;
+    let b = array(t.base0,t.base1,t.base2,t.base3,t.base4)[k.y];
+    let f = array(t.form0,t.form1,t.form2,t.form3,t.form4)[k.y];
+    let h = bitcast<f32>(f.x);
+    var p = b.xyz;
+    if k.z==1u {
+        p.y += h;
+    } else if k.z>=2u {
+        let i = (k.z-2u)%7u;
+        let rot = 7u*f.y+i;
+        let pair = directions[rot/2u];
+        let d = select(pair.xy,pair.zw,rot%2u==1u);
+        let scale = 0.76 + f32((f.z>>(4u*i))&15u)*0.02;
+        p += vec3f(b.w*d.x*scale,select(h*0.34,0.,fir),b.w*d.y*scale);
+        if k.z>=9u {
+            p = b.xyz*(1.-0.72) + p*0.72 + vec3f(0.,h*0.57,0.);
+        }
+    }
+    p.y += t.normal.w;
+    return Vertex(p,unpack4x8unorm(select(f.w,t.form0.w,k.w!=0u)));
+}
+
+@vertex fn tree_shadow(t: Tree) -> @builtin(position) vec4f {
+    return scene.light * vec4f(relative(tree_vertex(t).world),1.);
+}
+
+@vertex fn tree_project(t: Tree) -> Surface {
+    let v = tree_vertex(t);
+    let p = relative(v.world);
+    let finish = u32(round(v.paint.a*255.));
+    return Surface(scene.view * vec4f(p,1.),p,v.paint.rgb,vec2f(0.),finish);
+}
+
 fn relative(p: vec3f) -> vec3f {
     return p - vec3f(scene.origin.x, 0., scene.origin.y);
 }

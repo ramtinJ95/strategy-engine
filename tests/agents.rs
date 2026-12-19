@@ -1085,6 +1085,9 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
         + 6 * 4
         + 144
         + 14 * 36 * 24
+        + (200 + 81) * 16 // shared oak and fir vertices
+        + (200 + 68) * 12 // shared indices, including close-only faces
+        + 100 * 7 * 8 // shared rim rotations, not a per-frame upload
         + 128 * 32
         + atlas_bytes;
     assert_eq!(

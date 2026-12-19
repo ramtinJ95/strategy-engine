@@ -1,6 +1,6 @@
 //! Static buffers have independent lifetimes. Build a replacement before
 //! publishing it so a failed edit cannot corrupt the last good frame.
-use super::{Mesh, Part, Renderer, gpu, visibility::Chunk};
+use super::{Mesh, Part, Renderer, gpu, trees::Stand, visibility::Chunk};
 use crate::{PlacedSite, Relief, Side, Terrace, World, geometry::Model};
 use glam::DVec2;
 use serde::Serialize;
@@ -18,16 +18,32 @@ pub struct StaticUpload {
 
 pub(crate) struct Page {
     pub(super) vertices: gpu::Buffer,
-    pub(super) first_moving: u32,
-    pub(super) indices: gpu::Buffer,
     pub(super) count: u32,
     pub(super) chunks: Vec<Chunk>,
-    pub(super) roofs: BTreeMap<String, Range<u32>>,
+    pub(super) kind: Kind,
+}
+
+pub(super) enum Kind {
+    Indexed {
+        first_moving: u32,
+        indices: gpu::Buffer,
+        roofs: BTreeMap<String, Range<u32>>,
+    },
+    Trees {
+        fir: bool,
+    },
 }
 
 impl Page {
+    fn index_bytes(&self) -> u64 {
+        match &self.kind {
+            Kind::Indexed { indices, .. } => indices.size(),
+            Kind::Trees { .. } => 0,
+        }
+    }
+
     pub(crate) fn bytes(&self) -> u64 {
-        self.vertices.size() + self.indices.size()
+        self.vertices.size() + self.index_bytes()
     }
 }
 
@@ -37,10 +53,15 @@ struct Sites {
     page: Page,
 }
 
-// An oak has 8 trunk vertices, 4 rotated limbs of 24, 5 clusters of
-// 16 distinct corners and 200 triangles: 5,344 bytes. A fir is smaller.
-const TREES_PER_PAGE: usize = 12; // 64,128 bytes, even after species swaps
-type PageKey = (i32, i32, usize);
+// Dense streets keep fine-grained edits. Sparse scenery batches by
+// species across a wider patch, still culled in 16 m chunks.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Batch {
+    Solid,
+    Stand { fir: bool, dense: bool },
+}
+type Cell = (Batch, i32, i32);
+type PageKey = (Cell, usize);
 type Groups<'a> = BTreeMap<PageKey, Vec<(&'a str, &'a PlacedSite)>>;
 
 fn site_groups<'a>(world: &'a World, previous: Option<&Geometry>) -> Groups<'a> {
@@ -50,7 +71,7 @@ fn site_groups<'a>(world: &'a World, previous: Option<&Geometry>) -> Groups<'a> 
     let mut old = BTreeMap::new();
     if let Some(previous) = previous {
         for (&key, page) in &previous.sites {
-            if key.2 != 0 {
+            if key.1 != 0 {
                 for (id, _) in &page.members {
                     old.insert(id.as_str(), key);
                 }
@@ -60,40 +81,58 @@ fn site_groups<'a>(world: &'a World, previous: Option<&Geometry>) -> Groups<'a> 
     let mut incoming = Vec::new();
     for (id, site) in &world.sites {
         let member = (id.as_str(), site);
-        if !site.high_crown {
-            let page = |x: f64| ((x + 32.) / 64.).floor() as i32;
+        let cell = |p: f64, side: f64| ((p + 0.5 * side) / side).floor() as i32;
+        let dense = site.high_crown;
+        let Some(tree) = &site.model.form else {
+            // Batch neighbouring streets now that they no longer carry
+            // tree copies. Keep the 16 m visibility and roof sections.
+            let z = cell(site.center.y, 128.);
+            let x = cell(site.center.x, 64.);
             groups
-                .entry((page(site.center.y), page(site.center.x), 0))
+                .entry(((Batch::Solid, z, x), 0))
                 .or_default()
                 .push(member);
             continue;
-        }
-        let cell = |x: f64| ((x + 16.) / 32.).floor() as i32;
-        let (z, x) = (cell(site.center.y), cell(site.center.x));
-        if let Some(&key) = old.get(id.as_str()).filter(|k| (k.0, k.1) == (z, x)) {
-            groups.entry(key).or_default().push(member);
+        };
+        let tree_cell = |p: f64| {
+            if dense {
+                (p / 64.).floor() as i32
+            } else {
+                cell(p, 256.)
+            }
+        };
+        let batch = Batch::Stand {
+            fir: tree.fir(),
+            dense,
+        };
+        let key = (batch, tree_cell(site.center.y), tree_cell(site.center.x));
+        if let Some(&page) = old.get(id.as_str()).filter(|k| k.0 == key) {
+            groups.entry(page).or_default().push(member);
         } else {
-            incoming.push(((z, x), member));
+            incoming.push((key, member));
         }
     }
-    // Finish each 16 m culling chunk before starting its neighbour.
-    // Keep nearby trees together when a chunk fills multiple pages.
     incoming.sort_by_key(|&(cell, (_, site))| {
         let p = (site.center / 8.).floor().as_ivec2();
         (cell, p.y.div_euclid(2), p.x.div_euclid(2), p.y, p.x)
     });
     let mut next = BTreeMap::new();
-    for ((z, x), member) in incoming {
-        let slot = next.entry((z, x)).or_insert(1);
+    for (key, member) in incoming {
+        let capacity = if matches!(key.0, Batch::Stand { dense: false, .. }) {
+            64
+        } else {
+            12
+        };
+        let slot = next.entry(key).or_insert(1);
         while groups
-            .get(&(z, x, *slot))
-            .is_some_and(|g| g.len() == TREES_PER_PAGE)
+            .get(&(key, *slot))
+            .is_some_and(|g| g.len() == capacity)
         {
             *slot += 1;
         }
-        groups.entry((z, x, *slot)).or_default().push(member);
+        groups.entry((key, *slot)).or_default().push(member);
     }
-    for ((_, _, slot), group) in &mut groups {
+    for ((_, slot), group) in &mut groups {
         if *slot != 0 {
             group.sort_by_key(|&(id, _)| id);
         }
@@ -170,7 +209,7 @@ pub(crate) trait Scene {
     }
     fn sizes(&self) -> (u64, u64) {
         self.pages().fold((0, 0), |(v, i), p| {
-            (v + p.vertices.size(), i + p.indices.size())
+            (v + p.vertices.size(), i + p.index_bytes())
         })
     }
 }
@@ -198,6 +237,7 @@ impl Scene for Geometry {
 pub(crate) struct RegionMeshes {
     terrain: Mesh<'static>,
     sites: Mesh<'static>,
+    stands: [Stand; 2],
 }
 
 impl RegionMeshes {
@@ -207,7 +247,15 @@ impl RegionMeshes {
     ) -> Self {
         let mut terrain = Mesh::default();
         terrain.add_terrain(grid);
-        let mut members: Vec<_> = sites.iter().map(|(id, s)| (id.as_str(), s)).collect();
+        let mut members = Vec::new();
+        let mut stands = [Vec::new(), Vec::new()];
+        for (id, s) in sites {
+            let group = match &s.model.form {
+                None => &mut members,
+                Some(t) => &mut stands[usize::from(t.fir())],
+            };
+            group.push((id.as_str(), s));
+        }
         let Mesh {
             vertices,
             moving_vertices,
@@ -217,6 +265,7 @@ impl RegionMeshes {
         } = Mesh::sites(&mut members);
         Self {
             terrain,
+            stands: stands.map(|mut group| Stand::prepare(&mut group)),
             sites: Mesh {
                 vertices,
                 moving_vertices,
@@ -233,6 +282,46 @@ impl Renderer {
         &self,
         world: &World,
         previous: Option<&Geometry>,
+    ) -> Result<Geometry, String> {
+        self.upload_sites(world, previous, site_groups(world, previous))
+    }
+
+    // The last copies-everywhere layout (4d10bda), for paired draws on
+    // the same renderer. No copies path or detail toggle in the product.
+    #[cfg(test)]
+    pub(super) fn upload_copies(&self, world: &World) -> Result<Geometry, String> {
+        let mut groups = Groups::new();
+        let mut trees = BTreeMap::<_, Vec<_>>::new();
+        for (id, site) in &world.sites {
+            let side = if site.high_crown { 32. } else { 64. };
+            let p = (site.center / side + 0.5).floor().as_ivec2();
+            let cell = (Batch::Solid, p.y, p.x);
+            let member = (id.as_str(), site);
+            if site.high_crown {
+                trees.entry(cell).or_default().push(member);
+            } else {
+                groups.entry((cell, 0)).or_default().push(member);
+            }
+        }
+        for (cell, mut members) in trees {
+            members.sort_by_key(|(_, s)| {
+                let p = (s.center / 8.).floor().as_ivec2();
+                (p.y, p.x)
+            });
+            for (i, chunk) in members.chunks(12).enumerate() {
+                let mut group = chunk.to_vec();
+                group.sort_by_key(|&(id, _)| id);
+                groups.insert((cell, i + 1), group);
+            }
+        }
+        self.upload_sites(world, None, groups)
+    }
+
+    fn upload_sites(
+        &self,
+        world: &World,
+        previous: Option<&Geometry>,
+        groups: Groups<'_>,
     ) -> Result<Geometry, String> {
         let mut upload = StaticUpload::default();
         let terrain = (world.relief.as_ref().map(|f| f.plan), world.terrace);
@@ -262,7 +351,7 @@ impl Renderer {
         };
 
         let mut sites = BTreeMap::new();
-        for (key, mut group) in site_groups(world, previous) {
+        for (key, mut group) in groups {
             let old = previous.and_then(|g| g.sites.get(&key));
             let batch = if let Some(old) = old.filter(|s| s.matches(&group)) {
                 old.clone()
@@ -271,7 +360,10 @@ impl Renderer {
                     .iter()
                     .map(|&(id, s)| (id.to_owned(), s.model.clone()))
                     .collect();
-                let page = self.page(Mesh::sites(&mut group))?;
+                let page = match key.0.0 {
+                    Batch::Solid => self.page(Mesh::sites(&mut group))?,
+                    Batch::Stand { .. } => self.stand(Stand::prepare(&mut group))?,
+                };
                 upload.site_bytes += page.bytes();
                 upload.site_pages += 1;
                 Arc::new(Sites { members, page })
@@ -320,7 +412,36 @@ impl Renderer {
             upload.site_pages = 1;
             pages.push(page);
         }
+        for stand in meshes.stands {
+            if !stand.trees.is_empty() {
+                let page = self.stand(stand)?;
+                upload.site_bytes += page.bytes();
+                upload.site_pages += 1;
+                pages.push(page);
+            }
+        }
         Ok((pages, upload))
+    }
+
+    fn stand(&self, stand: Stand) -> Result<Page, String> {
+        let contents = bytemuck::cast_slice(&stand.trees);
+        if contents.len() as u64 > self.device.limits().max_buffer_size {
+            return Err("stand exceeds the device vertex buffer limit".into());
+        }
+        let fir = stand.trees[0].fir();
+        debug_assert!(stand.trees.iter().all(|t| t.fir() == fir));
+        Ok(Page {
+            vertices: self
+                .device
+                .create_buffer_init(&gpu::util::BufferInitDescriptor {
+                    label: Some("tree poses"),
+                    contents,
+                    usage: gpu::BufferUsages::VERTEX,
+                }),
+            chunks: stand.chunks,
+            kind: Kind::Trees { fir },
+            count: stand.trees.len() as u32,
+        })
     }
 
     fn page(&self, mesh: Mesh<'_>) -> Result<Page, String> {
@@ -347,16 +468,18 @@ impl Renderer {
             });
         Ok(Page {
             vertices,
-            first_moving: mesh.vertices.len() as u32 - mesh.moving_vertices,
-            indices,
             count: mesh.indices.len() as u32,
             chunks: mesh.chunks,
-            roofs: mesh
-                .sections
-                .into_iter()
-                .filter(|s| s.part == Part::Roof)
-                .map(|s| (s.id.to_owned(), s.range.start as u32..s.range.end as u32))
-                .collect(),
+            kind: Kind::Indexed {
+                first_moving: mesh.vertices.len() as u32 - mesh.moving_vertices,
+                indices,
+                roofs: mesh
+                    .sections
+                    .into_iter()
+                    .filter(|s| s.part == Part::Roof)
+                    .map(|s| (s.id.to_owned(), s.range.start as u32..s.range.end as u32))
+                    .collect(),
+            },
         })
     }
 }

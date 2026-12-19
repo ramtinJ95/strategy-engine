@@ -142,6 +142,29 @@ pub(super) struct Section<'a> {
     pub range: std::ops::Range<usize>,
 }
 
+// Identical clipping cells for index spans and tree instance spans.
+pub(super) fn chunks<'a>(
+    sites: &mut [(&'a str, &crate::PlacedSite)],
+    mut emit: impl FnMut(&'a str, &crate::PlacedSite) -> usize,
+) -> Vec<Chunk> {
+    let key = |p: DVec2| ((p.y / 16.).floor() as i32, (p.x / 16.).floor() as i32);
+    sites.sort_by_key(|(_, s)| key(s.center));
+    let mut end = 0;
+    sites
+        .chunk_by(|a, b| key(a.1.center) == key(b.1.center))
+        .map(|group| {
+            let start = end;
+            let [mut lo, mut hi] = group[0].1.model.bounds;
+            for &(id, site) in group {
+                end = emit(id, site);
+                lo = lo.min(site.model.bounds[0]);
+                hi = hi.max(site.model.bounds[1]);
+            }
+            Chunk::new(start, end, [lo, hi])
+        })
+        .collect()
+}
+
 #[derive(Default)]
 pub(super) struct Mesh<'a> {
     pub vertices: Vec<Vertex>,
@@ -211,21 +234,10 @@ impl<'a> Mesh<'a> {
     pub fn sites(sites: &mut [(&'a str, &crate::PlacedSite)]) -> Self {
         let mut mesh = Self::default();
         let mut moving = Self::default();
-        // Bake nearby assemblies together, retaining ID order within each
-        // cell. Bounds include overhangs, not just the nominal 16 m cell.
-        let key = |p: DVec2| ((p.y / 16.).floor() as i32, (p.x / 16.).floor() as i32);
-        sites.sort_by_key(|(_, site)| key(site.center));
-        for group in sites.chunk_by(|a, b| key(a.1.center) == key(b.1.center)) {
-            let start = mesh.indices.len();
-            let [mut lo, mut hi] = group[0].1.model.bounds;
-            for &(id, site) in group {
-                mesh.site(id, &site.model, Some(&mut moving));
-                lo = lo.min(site.model.bounds[0]);
-                hi = hi.max(site.model.bounds[1]);
-            }
-            mesh.chunks
-                .push(Chunk::new(start, mesh.indices.len(), [lo, hi]));
-        }
+        mesh.chunks = chunks(sites, |id, site| {
+            mesh.site(id, &site.model, Some(&mut moving));
+            mesh.indices.len()
+        });
         // Moving quads occupy a contiguous tail of the same vertex buffer.
         // Only rebase their indices: section and culling ranges stay intact.
         let first = mesh.vertices.len() as u32;

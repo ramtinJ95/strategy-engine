@@ -492,8 +492,11 @@ fn zoom_changes_static_submission_without_reloading_or_advancing() {
         }
     }
     let [home, wide, street]: [_; 3] = counts.try_into().unwrap();
-    assert_eq!(wide.camera, wide.uploaded);
-    assert_eq!(wide.shadow, wide.uploaded);
+    // 119 oak limbs (48 triangles per tree) and 81 fir undersides (28).
+    assert_eq!(wide.uploaded, 273_672);
+    let far = wide.uploaded - 119 * 48 - 81 * 28;
+    assert_eq!(wide.camera, far);
+    assert_eq!(wide.shadow, far);
     for clipped in [home, street] {
         assert_eq!(clipped.uploaded, wide.uploaded);
         assert!(clipped.camera < clipped.shadow && clipped.shadow < wide.uploaded);
@@ -618,7 +621,8 @@ fn frame_zoom_replace_and_restore_a_range() {
         match i {
             4 | 16 => {
                 assert!((f.view.camera.unwrap().span - 424.).abs() < 0.1);
-                assert_eq!(counts.camera, counts.uploaded);
+                assert_eq!(counts.uploaded, 306_055);
+                assert_eq!(counts.camera, counts.uploaded - 114 * 48 - 126 * 28);
                 assert_eq!(*wide.get_or_insert(counts.uploaded), counts.uploaded);
             }
             7 => {

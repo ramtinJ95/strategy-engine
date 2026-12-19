@@ -464,11 +464,16 @@ fn forest_mesh_cost_per_tree() {
             .map(|(id, s)| (id.as_str(), s))
             .collect();
         let count = trees.len();
+        assert_eq!(size_of::<crate::geometry::nature::Tree>(), 208);
+        for (_, site) in &trees {
+            assert!(site.model.form.is_some());
+            assert!(site.model.pieces.is_empty() && site.model.sections.is_empty());
+        }
         let mesh = Mesh::sites(&mut trees);
         let bytes =
             mesh.vertices.len() * size_of::<Vertex>() + mesh.indices.len() * size_of::<u32>();
         eprintln!(
-            "{count} {species:?}: {bytes} static bytes, {} bytes/tree, {} triangles/tree",
+            "{count} {species:?}: {bytes} expanded bytes, {} bytes/tree, {} triangles/tree",
             bytes / count,
             mesh.indices.len() / 3 / count
         );
@@ -496,7 +501,7 @@ fn vary_one_tree_in_a_dense_stand() {
     for upload in [edited.upload, restored.upload] {
         eprintln!("{upload:?}");
         assert_eq!(upload.site_pages, 1);
-        assert!((1..=64 * 1024).contains(&upload.site_bytes));
+        assert!((1..=12 * 208).contains(&upload.site_bytes));
         assert!(!upload.rerouted);
         assert_eq!((upload.terrain_bytes, upload.ribbon_bytes), (0, 0));
     }
@@ -515,7 +520,7 @@ fn vary_one_tree_in_a_dense_stand() {
     for (upload, pages) in [(changed.upload, 2), (removed.upload, 1), (added.upload, 1)] {
         eprintln!("{upload:?}");
         assert_eq!(upload.site_pages, pages);
-        assert!((1..=pages as u64 * 64 * 1024).contains(&upload.site_bytes));
+        assert!((1..=pages as u64 * 12 * 208).contains(&upload.site_bytes));
     }
 
     // Fill two adjacent overflow pages entirely with full-size oaks.
@@ -528,7 +533,10 @@ fn vary_one_tree_in_a_dense_stand() {
     }
     let packed = renderer.upload(&grove, None).unwrap();
     assert_eq!(packed.upload.site_pages, 2);
-    assert_eq!(packed.upload.site_bytes, 24 * 5_344);
+    assert_eq!(packed.upload.site_bytes, 24 * 208);
+    // Compare the same two pages expanded, including all the old corners.
+    let copies = renderer.upload_copies(&grove).unwrap();
+    assert_eq!(copies.upload.site_bytes, 24 * 5_344);
 }
 
 fn scene(landscape: Landscape, side: u16) -> crate::World {
@@ -642,7 +650,19 @@ fn visibility_matches_the_full_mesh_during_orbit_and_cutaway() {
             assert_eq!(u64::from(last.camera + last.shadow), stats.triangles);
             assert!(stats.triangles <= reference.triangles);
             assert_eq!(stats.scene_vertex_bytes, reference.scene_vertex_bytes);
-            assert_eq!(stats.scene_index_bytes, 12 * u64::from(last.uploaded));
+            let trees: u64 = world
+                .sites
+                .values()
+                .map(|s| match s.prop {
+                    Some(crate::Prop::Oak) => 200,
+                    Some(crate::Prop::Fir) => 68,
+                    _ => 0,
+                })
+                .sum();
+            assert_eq!(
+                stats.scene_index_bytes + 12 * trees,
+                12 * u64::from(last.uploaded)
+            );
             let expanded = u64::from(last.uploaded) * 3 * size_of::<Vertex>() as u64;
             assert!(stats.scene_vertex_bytes + stats.scene_index_bytes < expanded * 3 / 5);
             reduced |= stats.triangles * 2 < reference.triangles;

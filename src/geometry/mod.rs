@@ -17,7 +17,7 @@ use std::ops::Range;
 // sRGB pigments; fourth byte selects the surface pattern in settlement.wgsl.
 pub(crate) type Paint = [u8; 4];
 const STONE: Paint = [154, 147, 132, finish::STONE];
-const TIMBER: Paint = [91, 56, 42, finish::TIMBER];
+pub(crate) const TIMBER: Paint = [91, 56, 42, finish::TIMBER];
 
 // A kit choice pairs a pigment with a named atlas surface. In
 // particular, glass, canvas and metal use the untextured plain layer.
