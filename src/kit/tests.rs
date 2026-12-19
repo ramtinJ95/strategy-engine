@@ -135,6 +135,8 @@ fn invalid_parts_and_edits_have_named_errors() {
         ("/door/width", json!(0.94), "door"),
         ("/door/head", json!(2.29), "2.28"),
         ("/window/head", json!(0.9), "window"),
+        ("/window/head", json!(2.29), "2.28"),
+        ("/slit/head", json!(2.29), "2.28"),
         ("/hip/ridge_fraction", json!(1.25), "ridge_fraction"),
         ("/hip/overhang", json!(0.5), "eaves"),
         ("/gable/overhang", json!(0.8), "overhang"),

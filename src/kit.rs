@@ -158,10 +158,10 @@ impl BuildingKit {
         for (name, bay) in [("window", &kit.window), ("slit", &kit.slit)] {
             if !(0.25..=0.95).contains(&bay.width)
                 || !(0.4..=1.8).contains(&bay.sill)
-                || !(bay.sill + 0.25..=2.3).contains(&bay.head)
+                || !(bay.sill + 0.25..=2.28).contains(&bay.head)
             {
                 return Err(format!(
-                    "{name} needs width 0.25..0.95 m, sill 0.4..1.8 m and head at least 0.25 m above sill, up to 2.3 m"
+                    "{name} needs width 0.25..0.95 m, sill 0.4..1.8 m and head at least 0.25 m above sill, up to 2.28 m"
                 ));
             }
         }
