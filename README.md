@@ -2,7 +2,7 @@
 
 A custom Rust engine for a colony survival and strategy game. The player
 places buildings and major roads freely. The engine fits connecting paths
-and can generate an editable village from a seed.
+and can generate an editable village or town from a seed.
 
 See the [game design](docs/design.md) for how the town you build by day
 shapes the battles you fight at night. The [engine direction](docs/engine-direction.md)
@@ -27,6 +27,16 @@ or number of homes, trees and rocks. **Replace map** discards current edits
 and builds the new village. **Reset layout** restores the file as opened.
 Use **Copy map JSON** before replacing a layout you want to keep.
 [Generate, save and replay without a window](docs/testing.md#generate-an-editable-village).
+
+### Where should the mills go?
+
+Open `--viewer scenes/town.jsonl`, choose **Frame sites**, then press **P**.
+The engine builds 16 connected wards and assigns 8,192 individual
+orders. With a mill in each ward, 828 jobs finish in the first minute.
+Sending everyone to four shared mills cuts that to 208, even though
+more people are on the road. [Replay both layouts](docs/testing.md#compare-local-and-shared-mills).
+
+![Generated town with local mill traffic at tick 3,600](scenes/town.jpg)
 
 ### Can the delivery fit through the door?
 

@@ -73,8 +73,9 @@ A recipe is a one-line command, for example:
 ```
 
 The fields inside `recipe` are optional. Defaults are as shown except seed
-defaults to 1. Seeds are unsigned 32-bit integers. Choose `hillside` or
-`meadow`, 0–4 extra homes, 0–28 trees and 0–10 rocks. Expect a bakery, mill
+defaults to 1. Seeds are unsigned 32-bit integers. For a village choose
+`hillside` or `meadow`, 0–4 extra homes, 0–28 trees and 0–10 rocks.
+For a larger settlement choose [`town`](#compare-local-and-shared-mills). Expect a bakery, mill
 and store, parcels on two sides of a street and, on hillsides, a stair
 crossing between streets. The generator pins the major roads, solves the
 approaches and reserves their clearance before scattering props. The
@@ -106,6 +107,78 @@ routing separately. The [completed-frame benchmark](#measure-completed-viewer-fr
 samples frames 801–1,040 with 50 dispatched (not all on the road at once),
 then frames 651–890 of a fresh [cargo trial](#haul-crates-through-a-tight-entrance)
 with 12 visible carriers.
+
+### Compare local and shared mills
+
+Open `--viewer scenes/town.jsonl`, choose **Frame sites**, then press
+**P**. Click a building in the scene to inspect it. **Map settings → Town**
+stages the same generator on any recipe; **Replace map** discards current
+edits and traffic. **Reset layout** restores the file including its trial.
+
+The `town` landscape lays out four market streets and three cross streets.
+Each of 16 wards gets a bakery, mill, store and 0–4 extra `homes`. The
+first ward uses the village IDs. The others add `-2` through `-16` in row
+order. Roads are pinned; footpaths are derived as usual. Trees (0–240)
+and rocks (0–64) are town totals. Switching back to a smaller landscape
+in the editor clamps the staged counts to its limits.
+
+[The example](../scenes/town.jsonl) generates 112 buildings, 200 trees
+and 36 rocks, then dispatches 512 people per ward. These are deliberately
+oversubscribed origins, not a population density model. To compare the
+same orders with everyone on a street going to its easternmost mill,
+change only the destinations:
+
+```sh
+for target in local shared; do
+  {
+    jq -c --arg mode "$target" '
+      if .op == "traffic" and $mode == "shared" then
+        .flows |= (to_entries | map(.value + {to: ("mill-" + (((.key / 4 | floor) + 1) * 4 | tostring))}))
+      else . end' scenes/town.jsonl
+    echo '{"op":"step_census","ticks":3600}'
+  } | target/release/strategy-engine | jq -c 'select(.result=="census") | [.arrived,.on_road,.work.finished,.work.units_done]'
+done
+```
+
+| Destinations | Arrived at tick 3,600 | On road | Finished jobs | Units | Last finish tick |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 16 local mills | 1,041 | 443 | 828 | 4,534 | 22,620 |
+| 4 shared mills | 263 | 547 | 208 | 1,145 | 84,049 |
+
+The shared streets have **more walkers visible but less work done**.
+This comparison changes both distance and contention. It doesn't isolate
+one cause. Both runs eventually finish all 8,192 jobs and 40,960 units.
+
+Double the local crews to test the 16,384-person limit. This counts
+residents, not simultaneous walkers. Expect all jobs finished at tick
+43,612 with 81,920 units.
+
+```sh
+{
+  jq -c 'if .op == "traffic" then .flows[].count = 1024 else . end' scenes/town.jsonl
+  for i in $(seq 1 13); do echo '{"op":"step_census","ticks":3600}'; done
+} | target/release/strategy-engine | tail -1 | jq -c '[.tick,.status,.arrived,.work.units_done]'
+```
+
+For timing and regression tests:
+
+```sh
+cargo test --release --locked --test town
+for n in 1 4; do
+  STRATEGY_WORKERS=$n cargo test --release --locked --test town benchmark_town_work -- --ignored --nocapture
+done
+cargo test --release --locked --lib benchmark_town_frames -- --ignored --nocapture
+target/release/strategy-engine --drive scenes/town.jsonl < tests/traces/town.jsonl |
+  jq -c '[.recipe.landscape,(.world.sites|length),.traffic.tick,.editor_error]'
+```
+
+The first test exercises 100 seeds at maximum scenery density. The work
+probe reports setup separately from 480 individual steps, checks a batched
+replay at tick 3,600 and runs through completion. The frame probe measures
+240 [GPU-synchronized frames](#measure-completed-viewer-frames) after
+framing the town and warming up with the local orders. The viewer trace
+stages a meadow, replaces it, builds a town again and restores the original
+shift before starting playback.
 
 ## Author a map
 
