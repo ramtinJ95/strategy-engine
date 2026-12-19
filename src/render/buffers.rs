@@ -76,11 +76,11 @@ fn site_groups<'a>(world: &'a World, previous: Option<&Geometry>) -> Groups<'a> 
             incoming.push(((z, x), member));
         }
     }
-    // Fill neighbouring stands together on the first upload. Within a
-    // page the mesh still culls individual 16 m chunks.
+    // Finish each 16 m culling chunk before starting its neighbour.
+    // Keep nearby trees together when a chunk fills multiple pages.
     incoming.sort_by_key(|&(cell, (_, site))| {
         let p = (site.center / 8.).floor().as_ivec2();
-        (cell, p.y, p.x)
+        (cell, p.y.div_euclid(2), p.x.div_euclid(2), p.y, p.x)
     });
     let mut next = BTreeMap::new();
     for ((z, x), member) in incoming {
