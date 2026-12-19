@@ -21,6 +21,78 @@ const GRASS: Paint = [126, 151, 92, 1];
 const ROAD: Paint = [186, 139, 88, 2];
 const PATH: Paint = [225, 185, 124, 2];
 
+// Presentation only. The heading and stride never feed back into the
+// axis-aligned clearance test, and the marker isn't part of site picking.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct Walker {
+    center: Vec3,
+    size: Vec3,
+    forward: Vec3,
+    stride: f32,
+}
+
+impl From<&crate::Motion> for Walker {
+    fn from(m: &crate::Motion) -> Self {
+        Self {
+            center: m.position.as_vec3(),
+            size: m.size.as_vec3(),
+            forward: m.heading().as_vec3(),
+            stride: if m.moving() {
+                (m.distance * std::f64::consts::TAU / 1.4).sin() as f32
+            } else {
+                0.
+            },
+        }
+    }
+}
+
+impl Walker {
+    pub(super) const VERTICES: usize = 9 * 36;
+
+    pub(super) fn vertices(self) -> Vec<Vertex> {
+        let mut mesh = Mesh {
+            vertices: Vec::with_capacity(Self::VERTICES),
+            ..Default::default()
+        };
+        let x = self.forward.cross(Vec3::Y) * self.size.x;
+        let y = Vec3::Y * self.size.y;
+        let z = self.forward * self.size.z;
+        let mut block = |offset: [f32; 3], size: [f32; 3], paint| {
+            let [u, v, w] = offset;
+            let center = self.center + x * u + y * (v - 0.5) + z * w;
+            mesh.oriented_block(
+                center,
+                x * (size[0] * 0.5),
+                y * (size[1] * 0.5),
+                z * (size[2] * 0.5),
+                paint,
+            );
+        };
+        let blue = [31, 123, 184, 0];
+        let leather = [65, 43, 41, 0];
+        let ochre = [255, 178, 49, 0];
+        // The probe clears the raised floor everywhere. Extend the boots
+        // down to the ground; the path, tread and floor occlude them.
+        let boot = (self.center.y - self.size.y * 0.5) / self.size.y;
+        for side in [-1., 1.] {
+            let swing = self.stride * side;
+            block(
+                [side * 0.16, (0.36 - boot) * 0.5, swing * 0.14],
+                [0.23, 0.36 + boot, 0.31],
+                leather,
+            );
+            block([side * 0.34, 0.54, -swing * 0.10], [0.15, 0.30, 0.22], blue);
+        }
+        block([0., 0.51, 0.], [0.62, 0.42, 0.44], blue);
+        block([0., 0.45, 0.], [0.65, 0.045, 0.47], leather);
+        block([0., 0.73, 0.], [0.73, 0.09, 0.55], ochre);
+        block([0., 0.86, 0.], [0.54, 0.28, 0.58], ochre);
+        block([0., 0.84, 0.28], [0.38, 0.13, 0.12], [230, 160, 113, 0]);
+        assert_eq!(mesh.vertices.len(), Self::VERTICES);
+        mesh.vertices
+    }
+}
+
 pub(super) struct Section<'a> {
     pub id: &'a str,
     pub part: Part,

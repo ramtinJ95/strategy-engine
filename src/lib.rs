@@ -431,7 +431,12 @@ impl Session {
                     None => self.renderer.insert(render::Renderer::new()?),
                 };
                 return renderer
-                    .capture(&world.snapshot(), camera, cutaway)
+                    .capture(
+                        &world.snapshot(),
+                        camera,
+                        cutaway,
+                        self.motion.as_ref().map(Into::into),
+                    )
                     .map(Reply::Capture);
             }
         }

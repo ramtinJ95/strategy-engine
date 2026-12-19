@@ -275,6 +275,53 @@ fn decode_png(reply: &Value, size: [u32; 2]) -> Vec<u8> {
 
 #[test]
 #[ignore = "requires a wgpu adapter; run explicitly on a graphics host"]
+fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
+    let capture = json!({"op":"capture","camera":{"target":[0,0],"size":[320,224],"yaw":0,"span":10,"tilt":65}});
+    let trial =
+        json!({"op":"travel","route":{"points":[[-2,0],[2,0]]},"speed":2,"width":0.6,"height":1.8});
+    let commands = [
+        capture.clone(),
+        trial,
+        capture.clone(),
+        json!({"op":"step","ticks":120}),
+        capture.clone(),
+        json!({"op":"step","ticks":0}),
+        json!({"op":"clear_motion"}),
+        capture,
+    ]
+    .map(|v| v.to_string())
+    .join("\n");
+    let replies = run(engine(), &commands, true);
+    assert_eq!(replies[3], replies[5]);
+    assert!(
+        replies[0] == replies[7],
+        "marker or shadow lingered after clear"
+    );
+    let [base, left, right] = [0, 2, 4].map(|i| decode_png(&replies[i], [320, 224]));
+    for (pixels, x) in [(&left, 96), (&right, 224)] {
+        let mut tunic = 0;
+        let mut shadow = 0;
+        for (i, p) in pixels.as_chunks::<4>().0.iter().enumerate() {
+            let column = i % 320;
+            if column.abs_diff(x) < 12 && p[2] > p[0].saturating_add(50) {
+                tunic += 1;
+            }
+            if (x + 15..x + 48).contains(&column) && p[1].saturating_add(16) < base[i * 4 + 1] {
+                shadow += 1;
+            }
+            if column.abs_diff(320 - x) < 12 {
+                assert_eq!(p, &base[i * 4..i * 4 + 4]);
+            }
+        }
+        assert!(
+            tunic > 25 && shadow > 25,
+            "missing body ({tunic}) or shadow ({shadow})"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter; run explicitly on a graphics host"]
 fn cutaway_keeps_the_roof_shadow_but_opening_the_door_admits_sun() {
     let plan: Value = serde_json::from_str(include_str!("../scenes/workshop.json")).unwrap();
     let camera = json!({"tilt":76,"yaw":0,"span":16,"size":[640,448]});

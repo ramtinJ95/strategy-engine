@@ -5,6 +5,7 @@ mod mesh;
 use crate::{Part, Snapshot};
 use base64::{Engine, engine::general_purpose::STANDARD};
 pub use camera::Camera;
+pub(crate) use mesh::Walker;
 use mesh::{Mesh, Vertex};
 use serde::Serialize;
 use std::{collections::BTreeMap, ops::Range, sync::mpsc, time::Duration};
@@ -41,6 +42,7 @@ pub(crate) struct Renderer {
     color: gpu::RenderPipeline,
     shadow: gpu::TextureView,
     uniform: gpu::Buffer,
+    walker: gpu::Buffer,
     sun_group: gpu::BindGroup,
     color_group: gpu::BindGroup,
 }
@@ -214,10 +216,17 @@ impl Renderer {
                 },
             ],
         });
+        let walker = device.create_buffer(&gpu::BufferDescriptor {
+            label: Some("walking trial"),
+            size: (Walker::VERTICES * size_of::<Vertex>()) as u64,
+            usage: gpu::BufferUsages::VERTEX | gpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         Ok(Self {
             device,
             queue,
             backend,
+            walker,
             sun,
             color,
             shadow,
@@ -289,7 +298,12 @@ impl Renderer {
         camera: Camera,
         target: &Target,
         cutaway: Option<&str>,
+        walker: Option<Walker>,
     ) {
+        if let Some(body) = walker {
+            self.queue
+                .write_buffer(&self.walker, 0, bytemuck::cast_slice(&body.vertices()));
+        }
         let hidden = cutaway.map(|id| &geometry.roofs[id]);
         let [view, light] = camera.matrices();
         let data = SceneUniform {
@@ -344,6 +358,10 @@ impl Renderer {
             } else {
                 pass.draw(0..geometry.count, 0..1);
             }
+            if walker.is_some() {
+                pass.set_vertex_buffer(0, self.walker.slice(..));
+                pass.draw(0..Walker::VERTICES as u32, 0..1);
+            }
         }
         self.queue.submit([encoder.finish()]);
     }
@@ -353,10 +371,11 @@ impl Renderer {
         scene: &Snapshot<'_>,
         camera: Camera,
         cutaway: Option<String>,
+        walker: Option<Walker>,
     ) -> Result<Capture, String> {
         let geometry = self.upload(scene)?;
         let target = self.target(camera.size);
-        self.draw(&geometry, camera, &target, cutaway.as_deref());
+        self.draw(&geometry, camera, &target, cutaway.as_deref(), walker);
         let rgba = self.readback(&target.output)?;
         let mut png = Vec::new();
         {
