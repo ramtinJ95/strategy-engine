@@ -827,6 +827,34 @@ mod drive {
 
     #[test]
     #[ignore = "requires a wgpu adapter; no window or desktop input"]
+    fn cutaway_keeps_the_varied_street_mill_in_the_shadow_pass() {
+        let f = run(
+            drive("scenes/street.jsonl"),
+            include_str!("traces/street.jsonl"),
+            true,
+        );
+        assert!(f.iter().all(|r| r["editor_error"].is_null()));
+        let [original, varied, lifted, reset] = [0, 3, 5, 8].map(|i| &f[i]);
+        assert_eq!(varied["selected"], "mill");
+        let mill = &varied["world"]["sites"]["mill"];
+        assert_ne!(
+            original["world"]["sites"]["mill"]["roof_rise"],
+            mill["roof_rise"]
+        );
+        let mut expected = original["world"].clone();
+        expected["sites"]["mill"] = mill.clone();
+        assert_eq!(varied["world"], expected);
+        assert_eq!(lifted["cutaway"], "mill");
+        assert_eq!(lifted["world"], expected);
+        let a = &varied["stats"]["last_static"];
+        let b = &lifted["stats"]["last_static"];
+        assert!(a["camera"].as_u64().unwrap() > b["camera"].as_u64().unwrap());
+        assert_eq!(a["shadow"], b["shadow"]);
+        assert_eq!(reset["world"], original["world"]);
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter; no window or desktop input"]
     fn edit_a_generated_asset_replace_the_map_and_dispatch_walkers() {
         let f = run(
             drive("scenes/village.jsonl"),

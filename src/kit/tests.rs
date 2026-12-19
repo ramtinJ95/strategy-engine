@@ -1,0 +1,331 @@
+use super::*;
+use crate::{
+    Camera, Command, Landscape, Motion, MotionStatus, Part, Recipe, Reply, Route, Session, Side,
+    World,
+};
+use serde_json::{Value, json};
+
+fn recipe() -> Recipe {
+    let Command::Generate { recipe } =
+        serde_json::from_str(include_str!("../../scenes/street.jsonl")).unwrap()
+    else {
+        unreachable!()
+    };
+    recipe
+}
+
+fn street(seed: u32) -> Session {
+    let mut session = Session::default();
+    session
+        .execute(Command::Generate {
+            recipe: Recipe { seed, ..recipe() },
+        })
+        .unwrap();
+    session
+}
+
+#[test]
+fn street_replays_and_reloads_without_a_random_stream() {
+    let mut s = street(recipe().seed);
+    let bytes = |world: &World| serde_json::to_vec(world).unwrap();
+    assert_eq!(bytes(&s.world), bytes(&street(recipe().seed).world));
+    let old = Recipe {
+        landscape: Landscape::Meadow,
+        ..recipe()
+    }
+    .build()
+    .unwrap();
+    for world in [&old, &s.world] {
+        let pieces: usize = world
+            .sites
+            .values()
+            .map(|site| site.model.pieces.len())
+            .sum();
+        eprintln!(
+            "{} street: {pieces} pieces",
+            if world.sites["mill"].construction.is_some() {
+                "kit"
+            } else {
+                "original"
+            }
+        );
+    }
+    assert_eq!(old.snapshot().paths, s.world.snapshot().paths);
+    assert_eq!(old.roads, s.world.roads);
+
+    s.execute(Command::Vary {
+        id: "mill".into(),
+        seed: 98,
+    })
+    .unwrap();
+    let mut restored = Session::default();
+    restored
+        .execute(Command::Map {
+            plan: serde_json::from_slice(&bytes(&s.world)).unwrap(),
+        })
+        .unwrap();
+    let inspect =
+        |s: &mut Session| serde_json::to_vec(&s.execute(Command::Inspect {}).unwrap()).unwrap();
+    assert_eq!(inspect(&mut s), inspect(&mut restored));
+    for (id, site) in &s.world.sites {
+        assert_eq!(site.model, restored.world.sites[id].model);
+        let mut edited = site.plan.clone();
+        edited.asset_seed = None;
+        restored
+            .execute(Command::Site {
+                id: id.clone(),
+                site: edited,
+            })
+            .unwrap();
+        assert_eq!(
+            site.model, restored.world.sites[id].model,
+            "{id} still needs a seed"
+        );
+    }
+}
+
+#[test]
+fn each_resolved_choice_edits_geometry_without_rerolling_the_street() {
+    let mut s = street(recipe().seed);
+    let initial = s.world.clone();
+    let snapshot = initial.snapshot();
+    let home = &initial.sites["home2"];
+    for (field, value) in [
+        ("/wall_height", json!(3.0)),
+        ("/roof_rise", json!(1.5)),
+        ("/construction/front_bay", json!("slit")),
+        ("/construction/side_bay", json!("solid")),
+        ("/construction/roof", json!("gable")),
+        ("/construction/plaster", json!("sage")),
+        ("/construction/tile", json!("slate")),
+    ] {
+        let mut edit = serde_json::to_value(home).unwrap();
+        *edit.pointer_mut(field).unwrap() = value;
+        edit["op"] = json!("site");
+        edit["id"] = json!("home2");
+        s.execute(serde_json::from_value(edit).unwrap()).unwrap();
+        let site = &s.world.sites["home2"];
+        assert_ne!(
+            home.model.pieces, site.model.pieces,
+            "unused choice {field}"
+        );
+        assert_eq!(site.asset_seed, home.asset_seed);
+        assert_eq!(site.entrance(), home.entrance());
+        assert_eq!(s.world.roads, initial.roads);
+        assert_eq!(s.world.snapshot().paths, snapshot.paths);
+        inside_setback(&s.world, "home2");
+    }
+}
+
+#[test]
+fn invalid_parts_and_edits_have_named_errors() {
+    let mut s = street(5);
+    let original = serde_json::to_value(&s.world).unwrap();
+    for (path, replacement, message) in [
+        ("/door/width", json!(1.7), "door"),
+        ("/window/head", json!(0.9), "window"),
+        ("/hip/ridge_fraction", json!(1.25), "ridge_fraction"),
+        ("/hip/overhang", json!(0.5), "eaves"),
+        ("/gable/overhang", json!(0.8), "overhang"),
+        ("/house/wall_cm", json!([490, 300]), "wall_cm"),
+        ("/mill/tiles", json!([]), "mill.tiles"),
+        ("/mill/front_bays", json!(["absent"]), "absent"),
+        ("/frame", json!("unknown"), "unknown"),
+    ] {
+        let mut data: Value =
+            serde_json::from_str(include_str!("../../assets/buildings.json")).unwrap();
+        *data.pointer_mut(path).unwrap() = replacement;
+        let err = BuildingKit::load(&data.to_string()).unwrap_err();
+        assert!(err.contains(message), "{path}: {err}");
+    }
+    for (path, replacement, message) in [
+        ("/wall_height", json!(3.6), "wall_height"),
+        ("/roof_rise", json!(null), "roof_rise"),
+        ("/construction/roof", json!("hip"), "roof"),
+        ("/construction/front_bay", json!("solid"), "front_bay"),
+        ("/construction/side_bay", json!("solid"), "side_bay"),
+        ("/construction/plaster", json!("slate"), "plaster"),
+        ("/construction/tile", json!("brass"), "tile"),
+        ("/construction/tile", json!("missing"), "missing"),
+        ("/size", json!([3.9, 5.]), "4 m"),
+    ] {
+        let mut plan = original.clone();
+        *plan["sites"]["mill"].pointer_mut(path).unwrap() = replacement;
+        let mut site = plan["sites"]["mill"].clone();
+        site["op"] = json!("site");
+        site["id"] = json!("mill");
+        for input in [site, json!({"op":"map","plan":plan})] {
+            let err = serde_json::from_value(input)
+                .map_err(|e| e.to_string())
+                .and_then(|cmd| s.execute(cmd))
+                .unwrap_err();
+            assert!(err.contains(message), "{path}: {err}");
+            assert_eq!(serde_json::to_value(&s.world).unwrap(), original);
+        }
+    }
+}
+
+fn inside_setback(world: &World, id: &str) {
+    let site = &world.sites[id];
+    let radius = site.size * 0.5 + glam::DVec2::splat(0.75);
+    for corner in site.model.bounds {
+        let offset = glam::DVec2::new(corner.x, corner.z) - site.center;
+        assert!(
+            offset.abs().cmple(radius).all(),
+            "{id}: {offset} outside {radius}"
+        );
+    }
+}
+
+fn sweep(count: u32) {
+    let mut changed = 0;
+    for seed in 0..count {
+        let mut s = street(seed);
+        let original = s.world.clone();
+        let before = original.snapshot();
+        assert_eq!(before.paths.len(), 7);
+        for (id, site) in &original.sites {
+            assert!(
+                before.paths[id.as_str()]
+                    .as_ref()
+                    .is_some_and(|p| p.len() >= 2)
+            );
+            inside_setback(&original, id);
+            s.execute(Command::Vary {
+                id: id.clone(),
+                seed,
+            })
+            .unwrap();
+            let edited = &s.world.sites[id];
+            assert_eq!(site.center, edited.center);
+            assert_eq!(site.size, edited.size);
+            assert_eq!(site.door, edited.door);
+            assert_eq!(site.entrance(), edited.entrance());
+            assert_eq!(site.door_angle, edited.door_angle);
+            assert_eq!(site.disconnected, edited.disconnected);
+            assert_eq!(site.landmark, edited.landmark);
+            assert!(edited.construction.is_some());
+            if edited.model.bounds[1].y != site.model.bounds[1].y {
+                changed += 1;
+            }
+            inside_setback(&s.world, id);
+            let probe = s.world.doorway(id, 0.6, 1.8).unwrap();
+            assert!(probe.hit.is_none(), "seed {seed}, {id}: {probe:?}");
+            let cover = s
+                .world
+                .shelter(probe.sample.into(), [0.; 2])
+                .unwrap()
+                .unwrap();
+            assert_eq!(cover.part, Part::Roof);
+            assert_eq!(&cover.site, id);
+            assert_eq!(Some(cover), probe.vertical);
+            // A neighbour across the lane can catch the driven ray.
+            assert!(probe.driven.is_none_or(|hit| hit.site != *id));
+            let trip = Motion::forecast(&s.world, Route::Path(id.clone()), 2., 0.6, 1.8).unwrap();
+            assert_eq!(trip.status, MotionStatus::Arrived, "seed {seed}, {id}");
+        }
+        let after = s.world.snapshot();
+        assert_eq!(original.roads, s.world.roads);
+        assert_eq!(before.generated_roads, after.generated_roads);
+        assert_eq!(before.paths, after.paths);
+    }
+    // A repeat is legal. Check the physical silhouette, not a change of seed.
+    assert!(changed > 6 * count);
+}
+
+#[test]
+fn street_entrances_and_silhouettes() {
+    sweep(256);
+}
+
+#[test]
+#[ignore = "extended street variation and doorway sweep"]
+fn street_sweep() {
+    sweep(10_000);
+}
+
+#[test]
+fn cutaway_and_physical_edit_on_both_roofs() {
+    let mut s = street(recipe().seed);
+    for (id, form) in [("home2", Roof::Hip), ("home4", Roof::Gable)] {
+        let mut site = s.world.sites[id].plan.clone();
+        assert_eq!(site.construction.unwrap().roof, form);
+        let camera = Camera {
+            target: site.center.as_vec2().to_array(),
+            tilt: Some(80.),
+            yaw: 0.,
+            ..Camera::default()
+        };
+        let pick = |s: &mut Session, cutaway| {
+            let Reply::Pick { part, .. } = s
+                .execute(Command::Pick {
+                    camera,
+                    pixel: [480., 300.],
+                    cutaway,
+                })
+                .unwrap()
+            else {
+                unreachable!()
+            };
+            part.unwrap()
+        };
+        let cover = |s: &Session| s.world.doorway(id, 0.6, 1.8).unwrap().vertical.unwrap();
+        let before = cover(&s);
+        assert_eq!(pick(&mut s, None), Part::Roof);
+        assert_ne!(pick(&mut s, Some(id.into())), Part::Roof);
+        assert_eq!(cover(&s), before);
+        assert_eq!(pick(&mut s, None), Part::Roof);
+        site.roof_rise = Some(3.2);
+        site.wall_height = Some(4.1);
+        s.execute(Command::Site {
+            id: id.into(),
+            site,
+        })
+        .unwrap();
+        assert!(cover(&s).position.y > before.position.y);
+    }
+}
+
+#[test]
+fn minimum_plot_preserves_the_hinge_and_opt_out() {
+    let mut s = street(3);
+    for side in [Side::North, Side::East, Side::South, Side::West] {
+        for angle in [0., 45., 90.] {
+            let mut site = s.world.sites["home1"].plan.clone();
+            site.size = glam::DVec2::splat(4.);
+            site.door = Some(side);
+            site.door_angle = Some(angle);
+            site.disconnected = true;
+            site.wall_height = Some(2.9);
+            site.roof_rise = Some(3.2);
+            site.construction.as_mut().unwrap().roof = Roof::Hip;
+            let place = |site| Command::Site {
+                id: "home1".into(),
+                site,
+            };
+            s.execute(place(site)).unwrap();
+            for vary in [false, true] {
+                if vary {
+                    s.execute(Command::Vary {
+                        id: "home1".into(),
+                        seed: 43,
+                    })
+                    .unwrap();
+                }
+                let edited = &s.world.sites["home1"];
+                assert_eq!(edited.door_angle, Some(angle));
+                assert!(edited.disconnected);
+                inside_setback(&s.world, "home1");
+                let probe = s.world.doorway("home1", 0.6, 1.8).unwrap();
+                assert_eq!(
+                    probe.hit.map(|h| h.part),
+                    (angle < 90.).then_some(Part::Door)
+                );
+                assert_eq!(
+                    probe.driven.map(|h| h.part),
+                    (angle == 0.).then_some(Part::Door)
+                );
+            }
+        }
+    }
+}

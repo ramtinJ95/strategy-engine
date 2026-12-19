@@ -246,3 +246,6 @@ impl BuildingKit {
         allowed("tile", c.tile, &b.tiles)
     }
 }
+
+#[cfg(test)]
+mod tests;
