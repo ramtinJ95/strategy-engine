@@ -6,7 +6,7 @@ pub use control::Control;
 mod priority;
 mod space;
 mod supply;
-pub use supply::{Crew, Demand, Stock, Supply, SupplyPlan, SupplyTotals};
+pub use supply::{Amount, Crew, Demand, Process, Station, Stock, Supply, SupplyPlan, SupplyTotals};
 mod work;
 use crate::{
     Motion, MotionStatus, Route, TICK_HZ, World,

@@ -135,6 +135,7 @@ fn benchmark_crossing() {
     };
     let mut plan = SupplyPlan {
         right_of_way: true,
+        production: vec![],
         crews: vec![],
         stock: vec![],
         requests: vec![],

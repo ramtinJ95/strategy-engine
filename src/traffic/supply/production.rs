@@ -1,0 +1,126 @@
+//! Finite production jobs, independent of the carrier roster. Change the
+//! ledger only at tick boundaries, never as a side effect of reading it.
+use super::{Stock, Supply, bin};
+use crate::World;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Amount {
+    pub good: String,
+    pub units: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Process {
+    pub site: String,
+    pub inputs: Vec<Amount>,
+    pub output: Amount,
+    pub batches: u32,
+    pub ticks: u32,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Station {
+    #[serde(flatten)]
+    pub process: Process,
+    pub finished: u32,
+    pub due: Option<u64>,
+    #[serde(skip)]
+    inputs: Vec<usize>,
+    #[serde(skip)]
+    output: usize,
+}
+
+impl Station {
+    pub(super) fn compile(
+        world: &World,
+        stock: &mut Vec<Stock>,
+        process: Process,
+    ) -> Result<Self, String> {
+        let site = &process.site;
+        if world.sites.get(site).is_none_or(|s| s.door.is_none()) {
+            return Err(format!("production requires a building at {site}"));
+        }
+        if !(1..=8).contains(&process.inputs.len()) || process.ticks == 0 {
+            return Err("production needs 1..8 inputs and positive ticks".into());
+        }
+        for item in process.inputs.iter().chain([&process.output]) {
+            crate::validate_id(&item.good)?;
+            if item.units == 0 {
+                return Err("production quantities must be positive".into());
+            }
+        }
+        let mut inputs = vec![];
+        for item in &process.inputs {
+            let i = bin(stock, site, &item.good);
+            if inputs.contains(&i) {
+                return Err(format!("duplicate input {}", item.good));
+            }
+            inputs.push(i);
+        }
+        let output = bin(stock, site, &process.output.good);
+        Ok(Self {
+            process,
+            finished: 0,
+            due: None,
+            inputs,
+            output,
+        })
+    }
+
+    pub(crate) fn missing(&self, stock: &[Stock]) -> Option<&Amount> {
+        if self.due.is_some() || self.finished == self.process.batches {
+            return None;
+        }
+        self.process
+            .inputs
+            .iter()
+            .zip(&self.inputs)
+            .find_map(|(a, &i)| (stock[i].units < a.units).then_some(a))
+    }
+
+    pub(super) fn remaining_output(&self) -> Option<u32> {
+        self.process
+            .output
+            .units
+            .checked_mul(self.process.batches - self.finished)
+    }
+}
+
+impl Supply {
+    pub(super) fn produce(&mut self, tick: u64) {
+        // Publish all completions before any machine claims a new batch:
+        // same-tick transfer never depends on which producer was listed first.
+        for station in &mut self.production {
+            if station.due == Some(tick) {
+                let n = station.process.output.units;
+                self.stock[station.output].units += n;
+                self.total += n;
+                self.pending_output -= n;
+                station.finished += 1;
+                station.due = None;
+            }
+        }
+        self.next_due = None;
+        for station in &mut self.production {
+            if station.finished == station.process.batches {
+                continue;
+            }
+            if station.due.is_none() {
+                if station.missing(&self.stock).is_some() {
+                    continue;
+                }
+                for (a, &i) in station.process.inputs.iter().zip(&station.inputs) {
+                    self.stock[i].units -= a.units;
+                    self.total -= a.units;
+                }
+                station.due = Some(tick + u64::from(station.process.ticks));
+            }
+            let due = station.due.expect("active batch");
+            self.next_due = Some(self.next_due.map_or(due, |d| d.min(due)));
+        }
+    }
+}
