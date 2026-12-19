@@ -321,6 +321,130 @@ fn malformed_building_and_ambiguous_revision_are_rejected() {
 }
 
 #[test]
+fn wide_bake_has_continuous_halos_clear_plots_and_one_peak_scale() {
+    // Use the smallest of the out-of-core sizes and assemble a full
+    // oracle *only* in this test. Each halo overlaps three sample rows.
+    let recipe = Recipe {
+        side: 768,
+        homes: 4,
+        ..range()
+    };
+    assert!(
+        Session::default()
+            .execute(Command::Generate { recipe })
+            .is_err()
+    );
+    let pkg = Package::new(recipe);
+    let db = rusqlite::Connection::open(&pkg.0).unwrap();
+    let mut surface = vec![None; 771 * 771];
+    let mut peak = 0f32;
+    {
+        let mut query = db.prepare("SELECT x,z,samples FROM terrain").unwrap();
+        let mut rows = query.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            let x = usize::from(row.get::<_, u16>(0).unwrap());
+            let z = usize::from(row.get::<_, u16>(1).unwrap());
+            let bytes: Vec<u8> = row.get(2).unwrap();
+            assert_eq!(bytes.len(), 51 * 51 * 4);
+            for (i, sample) in bytes.as_chunks::<4>().0.iter().enumerate() {
+                let col = x * 48 + i % 51;
+                let line = z * 48 + i / 51;
+                let h = f32::from_le_bytes(*sample);
+                assert!((0.0..=14.).contains(&h));
+                peak = peak.max(h);
+                let slot = &mut surface[line * 771 + col];
+                if let Some(old) = slot.replace(h) {
+                    assert_eq!(old, h, "seam at {col},{line}");
+                }
+            }
+        }
+    }
+    assert!(surface.iter().all(Option::is_some));
+    assert_eq!(peak, 14.);
+    let pixels: Vec<u8> = db
+        .query_row("SELECT heights FROM overview", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(pixels.len(), 64 * 64);
+    for (i, v) in pixels.iter().enumerate() {
+        let h = surface[(i / 64 * 12 + 7) * 771 + i % 64 * 12 + 7].unwrap();
+        assert_eq!(*v, (f64::from(h) * 255. / 14.).round() as u8);
+    }
+    let sites: Vec<strategy_engine::Site> = db
+        .prepare("SELECT plan FROM sites")
+        .unwrap()
+        .query_map([], |r| r.get::<_, String>(0))
+        .unwrap()
+        .map(|s| serde_json::from_str(&s.unwrap()).unwrap())
+        .collect();
+    assert_eq!(sites.len(), 4 + 4 * (240 + 64));
+    let mut crosses = 0;
+    for (i, a) in sites.iter().enumerate() {
+        for b in &sites[..i] {
+            let gap = (a.center - b.center).abs() - (a.size + b.size) * 0.5;
+            assert!(
+                gap.max_element() >= 1.5,
+                "plots too close: {:?} {:?}",
+                a.center,
+                b.center
+            );
+        }
+        let edge = (a.center / 48.).round() * 48.;
+        if ((a.center - edge).abs() - a.size * 0.5).min_element() < 0. {
+            crosses += 1;
+        }
+    }
+    assert!(crosses > 20, "artificial empty borders");
+    drop(db);
+    let mut stream = pkg.open();
+    let at = [-300., -327.];
+    let s = focus(&mut stream, at);
+    assert_eq!(s["resident"].as_array().unwrap().len(), 9);
+    let sample = send(&mut stream, json!({"op":"surface","at":at}));
+    assert_eq!(
+        sample["elevation"].as_f64().unwrap(),
+        f64::from(surface[58 * 771 + 85].unwrap())
+    );
+}
+
+#[test]
+fn wide_bake_keeps_site_identity_after_a_distant_save() {
+    let pkg = Package::new(Recipe {
+        side: 768,
+        homes: 4,
+        ..range()
+    });
+    let db = rusqlite::Connection::open(&pkg.0).unwrap();
+    let (id, plan): (String, String) = db
+        .query_row(
+            "SELECT id,plan FROM sites WHERE x<2 AND z<2 AND id LIKE 'tree%' LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    let tree: strategy_engine::Site = serde_json::from_str(&plan).unwrap();
+    drop(db);
+    let mut s = pkg.open();
+    focus(&mut s, [375., 375.]);
+    send(
+        &mut s,
+        json!({"op":"save","changes":[{"kind":"prop","id":id,"removed":true},{"kind":"door","id":"plot1","angle":12}]}),
+    );
+    drop(s);
+    let mut s = pkg.open();
+    assert_eq!(focus(&mut s, tree.center.into())["revision"], 1);
+    assert!(
+        send(&mut s, json!({"op":"inspect"}))["sites"]
+            .get(&id)
+            .is_none()
+    );
+    focus(&mut s, [0., 0.]);
+    assert_eq!(
+        send(&mut s, json!({"op":"inspect"}))["sites"]["plot1"]["door_angle"],
+        12.
+    );
+}
+
+#[test]
 fn missing_region_never_publishes_fake_ground() {
     let pkg = Package::new(range());
     let db = rusqlite::Connection::open(&pkg.0).unwrap();

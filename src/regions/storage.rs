@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub(super) type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 const STRIDE: usize = SIDE as usize + 3; // shared edge samples + one halo on either side
 
 pub(super) struct Header {
@@ -34,8 +34,15 @@ pub(super) fn bake(recipe: Recipe, path: &Path) -> Result<usize> {
     if recipe.landscape != Landscape::Highlands {
         return Err("only highlands recipes support region baking".into());
     }
-    let world = recipe.build()?;
-    let field = world.relief.as_ref().unwrap();
+    let wide = Recipe::bake_only(recipe.side);
+    let world = if wide {
+        recipe.validate()?;
+        let mut session = crate::Session::default();
+        recipe.pass(&mut session)?;
+        session.world
+    } else {
+        recipe.build()?
+    };
     let map = world.snapshot();
     let roads: Vec<_> = map.roads().collect();
     let paths: Vec<_> = map.paths.values().flatten().collect();
@@ -64,27 +71,33 @@ pub(super) fn bake(recipe: Recipe, path: &Path) -> Result<usize> {
             "INSERT INTO source VALUES(?)",
             [serde_json::to_string(&recipe)?],
         )?;
+        let ceiling = if wide {
+            super::large::write(&tx, recipe, &world, &paths)?
+        } else {
+            let field = world.relief.as_ref().unwrap();
+            for z in 0..count {
+                for x in 0..count {
+                    let origin = start(side, [x, z]);
+                    let mut bytes = Vec::with_capacity(STRIDE * STRIDE * 4);
+                    for j in -1..=SIDE + 1 {
+                        for i in -1..=SIDE + 1 {
+                            let p = origin + DVec2::new(i.into(), j.into());
+                            bytes.extend_from_slice(&(field.height(p) as f32).to_le_bytes());
+                        }
+                    }
+                    tx.execute("INSERT INTO terrain VALUES(?,?,?)", params![x, z, bytes])?;
+                }
+            }
+            world.ceiling()
+        };
         tx.execute(
             "INSERT INTO routes VALUES(?,?,?)",
             params![
-                world.ceiling(),
+                ceiling,
                 serde_json::to_string(&roads)?,
                 serde_json::to_string(&paths)?
             ],
         )?;
-        for z in 0..count {
-            for x in 0..count {
-                let origin = start(side, [x, z]);
-                let mut bytes = Vec::with_capacity(STRIDE * STRIDE * 4);
-                for j in -1..=SIDE + 1 {
-                    for i in -1..=SIDE + 1 {
-                        let p = origin + DVec2::new(i.into(), j.into());
-                        bytes.extend_from_slice(&(field.height(p) as f32).to_le_bytes());
-                    }
-                }
-                tx.execute("INSERT INTO terrain VALUES(?,?,?)", params![x, z, bytes])?;
-            }
-        }
         for (id, site) in &world.sites {
             let [x, z] = owner(side, site.center);
             tx.execute(
@@ -119,7 +132,10 @@ impl Store {
         }
         let source: String = db.query_row("SELECT recipe FROM source", [], |row| row.get(0))?;
         let recipe: Recipe = serde_json::from_str(&source)?;
-        if recipe.landscape != Landscape::Highlands || !matches!(recipe.side, 96 | 192 | 384) {
+        recipe.validate()?;
+        if recipe.landscape != Landscape::Highlands
+            || !(matches!(recipe.side, 96 | 192 | 384) || Recipe::bake_only(recipe.side))
+        {
             return Err("invalid region source".into());
         }
         let (ceiling, roads, paths): (f32, String, String) =
@@ -155,6 +171,20 @@ impl Store {
             },
             header,
         ))
+    }
+
+    #[cfg(feature = "viewer")]
+    pub fn overview(&self) -> Result<Option<Vec<u8>>> {
+        if !Recipe::bake_only(self.side as u16) {
+            return Ok(None);
+        }
+        let pixels: Vec<u8> = self
+            .db
+            .query_row("SELECT heights FROM overview", [], |row| row.get(0))?;
+        if pixels.len() != (self.side as usize / super::large::STEP).pow(2) {
+            return Err("wrong region overview size".into());
+        }
+        Ok(Some(pixels))
     }
 
     pub fn load(&self, coord: Key) -> Result<Chunk> {

@@ -17,6 +17,9 @@ pub(crate) struct Status {
     pub discarded: u64,
     pub evicted: u64,
     pub gpu_bytes: u64,
+    pub peak_resident: usize,
+    pub peak_gpu_bytes: u64,
+    pub uncovered_frames: u64,
     pub covered: bool,
     pub ready: bool,
 }
@@ -24,6 +27,12 @@ pub(crate) struct Status {
 impl Cache {
     pub(crate) fn side(&self) -> i32 {
         self.side
+    }
+
+    pub(crate) fn take_overview(&mut self) -> Option<(usize, Vec<u8>)> {
+        self.overview
+            .take()
+            .map(|pixels| (self.side as usize / super::large::STEP, pixels))
     }
 
     pub(crate) fn scene(&self) -> &impl Scene {
@@ -41,6 +50,7 @@ impl Cache {
         &mut self,
         renderer: &Renderer,
         mut camera: Camera,
+        previous: Option<&Status>,
     ) -> Result<(Status, Option<Camera>), String> {
         let at = DVec2::from(camera.target.map(f64::from));
         let radius = f64::from(camera.region_radius(self.window.ceiling));
@@ -62,6 +72,7 @@ impl Cache {
         } else {
             None
         };
+        let gpu_bytes: u64 = self.window.pages().map(super::Page::bytes).sum();
         Ok((
             Status {
                 side: self.side,
@@ -74,7 +85,14 @@ impl Cache {
                 published: self.published,
                 discarded: self.discarded,
                 evicted: self.evicted,
-                gpu_bytes: self.window.pages().map(super::Page::bytes).sum(),
+                gpu_bytes,
+                peak_resident: self
+                    .window
+                    .residents
+                    .len()
+                    .max(previous.map_or(0, |p| p.peak_resident)),
+                peak_gpu_bytes: gpu_bytes.max(previous.map_or(0, |p| p.peak_gpu_bytes)),
+                uncovered_frames: previous.map_or(0, |p| p.uncovered_frames) + u64::from(!covered),
                 covered,
                 ready: self.settled(),
             },

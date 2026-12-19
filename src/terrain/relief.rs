@@ -94,7 +94,7 @@ impl Relief {
         usize::from(self.side) + 1
     }
 
-    fn sample(self, p: DVec2) -> f32 {
+    pub(crate) fn sample(self, p: DVec2) -> f32 {
         let half = f64::from(self.half());
         let gap = p.x.abs() - f64::from(self.half_pass);
         if gap <= 0. {

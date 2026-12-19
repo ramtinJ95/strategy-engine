@@ -18,6 +18,7 @@ pub(super) struct Survey {
     pub status: Option<Status>,
     pub displayed: Option<Camera>,
     panel: Option<(egui::Painter, Rect)>,
+    relief: Option<egui::TextureHandle>,
     moving: bool,
 }
 
@@ -29,6 +30,7 @@ impl Survey {
             status: None,
             displayed: None,
             panel: None,
+            relief: None,
             moving: false,
         })
     }
@@ -60,7 +62,9 @@ impl Survey {
         // Keep both axes within 72 m, even in a tall portrait viewport.
         self.navigation.resize(size);
         self.moving = self.navigation.survey_input(response, self.cache.side());
-        let (status, camera) = self.cache.follow(renderer, self.navigation.camera())?;
+        let (status, camera) =
+            self.cache
+                .follow(renderer, self.navigation.camera(), self.status.as_ref())?;
         self.status = Some(status);
         if !self.ready() {
             response.ctx.request_repaint();
@@ -97,6 +101,13 @@ impl Survey {
     }
 
     pub fn sidebar(&mut self, ui: &mut Ui) {
+        if let Some((width, pixels)) = self.cache.take_overview() {
+            self.relief = Some(ui.ctx().load_texture(
+                "baked highlands",
+                relief_map(width, &pixels),
+                egui::TextureOptions::LINEAR,
+            ));
+        }
         heading(ui, "STRATEGY ENGINE   /   SURVEY");
         ui.label(
             RichText::new("Highlands")
@@ -110,7 +121,7 @@ impl Survey {
         };
         ui.colored_label(
             MUTED,
-            format!("{} m square  ·  Save {}  ·  Read only", s.side, s.revision),
+            format!("{} m  ·  Save {}  ·  Read only", s.side, s.revision),
         );
         ui.add_space(12.);
         heading(ui, "GO TO LOCATION");
@@ -149,24 +160,36 @@ impl Survey {
         let p = p.with_clip_rect(p.clip_rect().intersect(map.expand2(egui::vec2(0., 64.))));
 
         let cell = map.width() / s.cells as f32;
-        for z in 0..s.cells {
-            for x in 0..s.cells {
-                let key = [x, z];
-                let r = Rect::from_min_size(
-                    map.min + egui::vec2(x as f32, z as f32) * cell,
-                    egui::Vec2::splat(cell),
-                );
-                let color = if s.resident.contains(&key) {
-                    LOADED
-                } else if s.pending == Some(key) {
-                    GOLD
-                } else if s.missing.contains(&key) {
-                    MUTED
-                } else {
-                    Color32::from_rgb(51, 70, 76)
-                };
-                p.rect_filled(r.shrink(1.), 2., color);
+        let patch = |[x, z]: [i32; 2]| {
+            Rect::from_min_size(
+                map.min + egui::vec2(x as f32, z as f32) * cell,
+                egui::Vec2::splat(cell),
+            )
+        };
+        // On wide maps draw one terrain image instead of thousands of
+        // empty cells. Only the small active window changes between frames.
+        let (gap, round) = if let Some(image) = &self.relief {
+            p.image(
+                image.id(),
+                *map,
+                Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+                Color32::WHITE,
+            );
+            (0.25, 0.)
+        } else {
+            for z in 0..s.cells {
+                for x in 0..s.cells {
+                    p.rect_filled(patch([x, z]).shrink(1.), 2., Color32::from_rgb(51, 70, 76));
+                }
             }
+            (1., 2.)
+        };
+        for key in &s.resident {
+            p.rect_filled(patch(*key).shrink(gap), round, LOADED);
+        }
+        for key in &s.missing {
+            let color = if s.pending == Some(*key) { GOLD } else { MUTED };
+            p.rect_filled(patch(*key).shrink(gap), round, color);
         }
         let point =
             |[x, z]: [f32; 2]| map.center() + egui::vec2(x, z) * (map.width() / s.side as f32);
@@ -235,4 +258,27 @@ impl Survey {
         );
         p.galley(at, label, Color32::WHITE);
     }
+}
+
+// Elevation tint and northwest hillshade are a navigation aid, not
+// lighting inputs. North is at the top, like the residency overlay.
+fn relief_map(width: usize, heights: &[u8]) -> egui::ColorImage {
+    let mut rgb = Vec::with_capacity(heights.len() * 3);
+    for (i, &height) in heights.iter().enumerate() {
+        let v = f32::from(height);
+        let west = if i % width == 0 {
+            v
+        } else {
+            f32::from(heights[i - 1])
+        };
+        let north = if i < width {
+            v
+        } else {
+            f32::from(heights[i - width])
+        };
+        let sun = ((2. * v - west - north) * 0.45).clamp(-46., 54.);
+        let color = [47. + v * 0.61, 69. + v * 0.46, 65. + v * 0.32];
+        rgb.extend(color.map(|c| (c + sun) as u8));
+    }
+    egui::ColorImage::from_rgb([width, width], &rgb)
 }

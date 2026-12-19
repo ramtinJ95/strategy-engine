@@ -1,5 +1,6 @@
 //! A bounded working set over existing Highlands recipes. Baking and explicit
 //! save/settle are barriers; focus and pump never wait for the storage worker.
+mod large;
 mod storage;
 #[cfg(feature = "viewer")]
 pub(crate) mod view;
@@ -150,6 +151,8 @@ pub struct Stream {
 
 pub(crate) struct Cache {
     worker: Worker,
+    #[cfg(feature = "viewer")]
+    overview: Option<Vec<u8>>,
     window: Window,
     side: i32,
     revision: i64,
@@ -186,6 +189,8 @@ impl Cache {
             Vec::new()
         };
         Ok(Self {
+            #[cfg(feature = "viewer")]
+            overview: store.overview().map_err(|e| e.to_string())?,
             worker: Worker::spawn(store, renderer.is_some())?,
             window: Window {
                 residents: BTreeMap::new(),
