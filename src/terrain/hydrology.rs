@@ -501,6 +501,11 @@ pub(crate) struct River {
 }
 
 impl River {
+    #[cfg(test)]
+    pub(crate) fn stations(&self) -> impl Iterator<Item = DVec2> + '_ {
+        self.path.iter().map(|s| s.at)
+    }
+
     fn apply_release(&mut self, change: f64, outlet: f64) {
         for s in &mut self.path {
             s.q += change;

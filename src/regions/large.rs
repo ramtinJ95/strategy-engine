@@ -265,15 +265,36 @@ fn strip_carving_matches_every_resident_sample_and_halo() {
     else {
         unreachable!()
     };
+    let dry = recipe.highland_relief().bake().unwrap();
     for release in [1450, 2600] {
         recipe.hydrology.as_mut().unwrap().spillway.release_lps = release;
         let field = recipe.build().unwrap().relief.unwrap();
         let land = prepare(recipe).unwrap();
         let side = i32::from(recipe.side);
+        let river = land.river.as_ref().unwrap();
+        assert!(river.stations().any(|at| at != at.round()));
         for z in 0..side / SIDE {
             for x in 0..side / SIDE {
                 let origin = start(side, [x, z]);
                 let grid = land.window(origin);
+                for at in river
+                    .stations()
+                    .filter(|&p| super::owner(side, p) == [x, z])
+                {
+                    // The profile takes heights on normalized dry facets, not
+                    // analytic noise. Check the resulting wet facets too.
+                    assert_eq!(
+                        dry.height(at),
+                        Lattice::interpolate(side / 2, at, |p| land.height(p)),
+                        "{at:?}"
+                    );
+                    let resident = field.grid.water_at(at).surface_elevation.unwrap();
+                    assert_eq!(
+                        grid.water_at(at).surface_elevation,
+                        Some(resident),
+                        "{at:?}"
+                    );
+                }
                 for j in -1..=SIDE + 1 {
                     for i in -1..=SIDE + 1 {
                         let at = origin + DVec2::new(i.into(), j.into());
@@ -293,12 +314,22 @@ fn wide_package_round_trips_halos_and_keeps_plots_off_the_channel() {
         unreachable!()
     };
     recipe.side = 768;
+    for forest in [false, true] {
+        recipe.forest = forest;
+        check_wet_package(recipe);
+    }
+}
+
+#[cfg(test)]
+fn check_wet_package(recipe: Recipe) {
+    let halo = if recipe.forest { 4 } else { 1 };
     let side = i32::from(recipe.side);
     let path = std::env::temp_dir().join(format!("wide-river-{}.sqlite", std::process::id()));
     super::bake(recipe, &path).unwrap();
     let (store, _) = super::storage::Store::open(&path).unwrap();
     let land = prepare(recipe).unwrap();
     let mut wet = 0;
+    let mut crowns = 0;
     for z in 0..side / SIDE {
         for x in 0..side / SIDE {
             let chunk = store.load([x, z]).unwrap();
@@ -307,9 +338,25 @@ fn wide_package_round_trips_halos_and_keeps_plots_off_the_channel() {
             for placed in chunk.sites.values() {
                 let site = &placed.plan;
                 assert!(!grid.wet_footprint(site.center, site.center, site.size));
+                if let Some(tree) = &placed.model.tree {
+                    let envelope = site.crown_envelope();
+                    let lo = (envelope.min - 1.).floor().as_ivec2();
+                    let hi = (envelope.max + 1.).ceil().as_ivec2();
+                    for j in lo.y..=hi.y {
+                        for i in lo.x..=hi.x {
+                            let p = DVec2::new(i.into(), j.into());
+                            let y = f64::from(grid.sample(p).0);
+                            assert!(
+                                tree.crown[0].y > y + 3. + crate::geometry::BODY_CLEARANCE,
+                                "{p:?}"
+                            );
+                        }
+                    }
+                    crowns += 1;
+                }
             }
-            for j in -1..=SIDE + 1 {
-                for i in -1..=SIDE + 1 {
+            for j in -halo..=SIDE + halo {
+                for i in -halo..=SIDE + halo {
                     let p = origin + DVec2::new(i.into(), j.into());
                     let sample = chunk.grid.sample(p);
                     assert_eq!(sample, grid.sample(p), "{p:?}");
@@ -319,6 +366,14 @@ fn wide_package_round_trips_halos_and_keeps_plots_off_the_channel() {
         }
     }
     assert!(wet > 400);
+    assert_eq!(
+        crowns,
+        if recipe.forest {
+            4 * usize::from(recipe.trees)
+        } else {
+            0
+        }
+    );
     drop(store);
     std::fs::remove_file(path).unwrap();
 }
