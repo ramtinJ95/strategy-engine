@@ -1,7 +1,9 @@
 # Engine direction and decisions to revisit
 
 This is the owner's design brief for the engine, world and tools. **It describes
-the intended destination, not a list of working features.** For current commands
+the intended destination, not a list of working features.** The
+[engine roadmap](roadmap.md) tracks build order, progress and the criteria
+for starting game development. For current commands
 see the [README](../README.md) and [verification guide](testing.md). The
 [game design](design.md) explains what the player should experience. The
 [concepts reference](concepts.md) suggests comparisons and measurements.
