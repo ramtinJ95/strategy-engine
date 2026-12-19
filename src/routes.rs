@@ -84,19 +84,19 @@ struct Link {
     corner: Option<usize>,
 }
 
-fn improve(best: &mut Option<Link>, candidate: Link) {
-    if best
-        .as_ref()
-        .is_none_or(|old| candidate.distance < old.distance)
-    {
-        *best = Some(candidate);
-    }
-}
-
 pub(super) fn connect(world: &World) -> BTreeMap<&str, Option<Vec<DVec2>>> {
     let bounds: Vec<_> = world.sites.values().map(|s| s.padded(SETBACK)).collect();
     let corners: Vec<_> = bounds.iter().flat_map(Bounds::corners).collect();
-    let clear = |a, b| !bounds.iter().any(|bnd| bnd.cuts(a, b));
+    // Clip only if this leg could actually shorten the route.
+    let improve = |best: &mut Option<Link>, from: DVec2, candidate: Link| {
+        if best
+            .as_ref()
+            .is_none_or(|old| candidate.distance < old.distance)
+            && !bounds.iter().any(|bnd| bnd.cuts(from, candidate.next))
+        {
+            *best = Some(candidate);
+        }
+    };
 
     // Project onto segments, not just road vertices. A blocked projection
     // needs a detour via one of the visible footprint corners instead.
@@ -107,16 +107,15 @@ pub(super) fn connect(world: &World) -> BTreeMap<&str, Option<Vec<DVec2>>> {
                 let delta = pair[1] - pair[0];
                 let t = (from - pair[0]).dot(delta) / delta.length_squared();
                 let next = pair[0] + delta * t.clamp(0.0, 1.0);
-                if clear(from, next) {
-                    improve(
-                        &mut best,
-                        Link {
-                            distance: from.distance(next),
-                            next,
-                            corner: None,
-                        },
-                    );
-                }
+                improve(
+                    &mut best,
+                    from,
+                    Link {
+                        distance: from.distance(next),
+                        next,
+                        corner: None,
+                    },
+                );
             }
         }
         best
@@ -140,8 +139,8 @@ pub(super) fn connect(world: &World) -> BTreeMap<&str, Option<Vec<DVec2>>> {
     {
         settled[i] = true;
         for (j, &point) in corners.iter().enumerate() {
-            if !settled[j] && clear(point, corners[i]) {
-                improve(&mut links[j], via(point, i, distance));
+            if !settled[j] {
+                improve(&mut links[j], point, via(point, i, distance));
             }
         }
     }
@@ -149,10 +148,8 @@ pub(super) fn connect(world: &World) -> BTreeMap<&str, Option<Vec<DVec2>>> {
     let route = |door, start| {
         let mut best = direct(start);
         for (i, link) in links.iter().enumerate() {
-            if let Some(link) = link
-                && clear(start, corners[i])
-            {
-                improve(&mut best, via(start, i, link.distance));
+            if let Some(link) = link {
+                improve(&mut best, start, via(start, i, link.distance));
             }
         }
         let mut path = vec![door, start];
