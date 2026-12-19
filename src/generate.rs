@@ -1,6 +1,6 @@
 //! Settlement recipes. Output is an ordinary plan, not a second
 //! world representation. Regeneration is always an explicit whole-map edit.
-use crate::{Command, Landmark, Prop, Session, Side, Site, Terrace, World};
+use crate::{Archetype, Command, Landmark, Prop, Session, Side, Site, Terrace, World};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -158,8 +158,8 @@ impl Site {
         if self.door.is_none() {
             return Err("vary requires a building or outdoor prop".into());
         }
-        if self.construction.is_some() {
-            crate::kit::kit()?.roll(self, seed);
+        if let Some(c) = self.construction {
+            crate::kit::kit()?.roll(self, c.archetype, seed);
             return Ok(());
         }
         // Keep the original stream and ranges for recipes and plans without a kit.
@@ -378,7 +378,13 @@ impl Recipe {
             site.landmark = kit;
             let seed = plot.next();
             if self.landscape == Landscape::Street {
-                crate::kit::kit()?.roll(&mut site, seed);
+                // The mill belongs to plot slot 1, even if its sails are removed later.
+                let archetype = if slot == 1 {
+                    Archetype::Mill
+                } else {
+                    Archetype::House
+                };
+                crate::kit::kit()?.roll(&mut site, archetype, seed);
             } else {
                 site.vary_building(seed)?;
             }

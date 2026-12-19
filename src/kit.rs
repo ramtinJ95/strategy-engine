@@ -1,6 +1,6 @@
 //! The embedded kit describes choices, not a save format. A placed building
 //! needs only its Site and the shared part definitions, never a random stream.
-use crate::{Landmark, Site, generate::Stream};
+use crate::{Side, Site, generate::Stream};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
@@ -38,11 +38,21 @@ pub enum Finish {
     Glass,
 }
 
+/// Selects future rolls, independently of the current landmark.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Archetype {
+    #[default]
+    House,
+    Mill,
+}
+
 /// Resolved choices. Wall height and rise stay on Site, in metres.
-/// Sails selects the mill ranges; other buildings use the house ranges.
-#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Construction {
+    #[serde(default)]
+    pub archetype: Archetype,
     pub roof: Roof,
     /// Bays beside the entrance. The centre always holds the paired door.
     pub front_bay: Bay,
@@ -187,27 +197,23 @@ impl BuildingKit {
         Ok(kit)
     }
 
-    fn building(&self, site: &Site) -> &Building {
-        if site.landmark == Some(Landmark::Sails) {
-            &self.mill
-        } else {
-            &self.house
-        }
-    }
-
-    pub(crate) fn roll(&self, site: &mut Site, seed: u32) {
+    pub(crate) fn roll(&self, site: &mut Site, archetype: Archetype, seed: u32) {
         fn height([low, high]: [u16; 2], roll: &mut Stream) -> f32 {
             (u32::from(low) + roll.pick(u32::from(high - low) + 1)) as f32 / 100.
         }
         fn choose<T: Copy>(values: &[T], roll: &mut Stream) -> T {
             values[roll.pick(values.len() as u32) as usize]
         }
-        let b = self.building(site);
+        let b = match archetype {
+            Archetype::House => &self.house,
+            Archetype::Mill => &self.mill,
+        };
         let roll = &mut Stream::new(seed, 0);
         site.asset_seed = Some(seed);
         site.wall_height = Some(height(b.wall_cm, roll));
         site.roof_rise = Some(height(b.rise_cm, roll));
         site.construction = Some(Construction {
+            archetype,
             roof: choose(&b.roofs, roll),
             front_bay: choose(&b.front_bays, roll),
             side_bay: choose(&b.side_bays, roll),
@@ -220,31 +226,22 @@ impl BuildingKit {
         if site.size.min_element() < 4. {
             return Err("kit buildings need at least 4 m of width and depth".into());
         }
-        let b = self.building(site);
-        for (name, value, range) in [
-            ("wall_height", site.wall_height, b.wall_cm),
-            ("roof_rise", site.roof_rise, b.rise_cm),
-        ] {
-            let [lo, hi] = range.map(|cm| f32::from(cm) / 100.);
-            if !value.is_some_and(|v| (lo..=hi).contains(&v)) {
-                return Err(format!("kit requires {name} in {lo}..{hi} m"));
-            }
+        // Saved plans name parts, not entries in a generation distribution.
+        let wall = site.wall_height.ok_or("kit requires wall_height")?;
+        let rise = site.roof_rise.ok_or("kit requires roof_rise")?;
+        let depth = match site.door {
+            Some(Side::North | Side::South) => site.size.y,
+            Some(Side::East | Side::West) => site.size.x,
+            None => return Err("kit requires a door".into()),
+        };
+        let (lip, span) = match c.roof {
+            Roof::Gable => (self.gable.overhang, depth),
+            Roof::Hip => (self.hip.overhang, site.size.min_element()),
+        };
+        if wall - rise * lip / (span as f32 * 0.5) <= self.door.head + 0.08 {
+            return Err("eaves obstruct the doorway; raise wall_height or lower roof_rise".into());
         }
-        fn allowed<T: PartialEq + std::fmt::Debug>(
-            field: &str,
-            value: T,
-            choices: &[T],
-        ) -> Result<(), String> {
-            if !choices.contains(&value) {
-                return Err(format!("{field} must be one of {choices:?}"));
-            }
-            Ok(())
-        }
-        allowed("roof", c.roof, &b.roofs)?;
-        allowed("front_bay", c.front_bay, &b.front_bays)?;
-        allowed("side_bay", c.side_bay, &b.side_bays)?;
-        allowed("plaster", c.plaster, &b.plaster)?;
-        allowed("tile", c.tile, &b.tiles)
+        Ok(())
     }
 }
 

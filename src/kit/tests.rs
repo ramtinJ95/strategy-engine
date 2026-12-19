@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    Camera, Command, Landscape, Motion, MotionStatus, Part, Recipe, Reply, Route, Session, Side,
-    World,
+    Camera, Command, Landmark, Landscape, Motion, MotionStatus, Part, Recipe, Reply, Route,
+    Session, Side, World,
 };
 use serde_json::{Value, json};
 
@@ -120,6 +120,15 @@ fn each_resolved_choice_edits_geometry_without_rerolling_the_street() {
 #[test]
 fn invalid_parts_and_edits_have_named_errors() {
     let mut s = street(5);
+    s.execute(Command::Travel {
+        route: Route::Doorway("mill".into()),
+        speed: 2.,
+        width: 0.8,
+        height: 1.8,
+    })
+    .unwrap();
+    s.execute(Command::Step { ticks: 10 }).unwrap();
+    let active = s.motion().unwrap().clone();
     let original = serde_json::to_value(&s.world).unwrap();
     for (path, replacement, message) in [
         ("/door/width", json!(1.7), "door"),
@@ -140,13 +149,21 @@ fn invalid_parts_and_edits_have_named_errors() {
         assert!(err.contains(message), "{path}: {err}");
     }
     for (path, replacement, message) in [
-        ("/wall_height", json!(3.6), "wall_height"),
+        ("/wall_height", json!(null), "wall_height"),
         ("/roof_rise", json!(null), "roof_rise"),
-        ("/construction/roof", json!("hip"), "roof"),
-        ("/construction/front_bay", json!("solid"), "front_bay"),
-        ("/construction/side_bay", json!("solid"), "side_bay"),
-        ("/construction/plaster", json!("slate"), "plaster"),
-        ("/construction/tile", json!("brass"), "tile"),
+        ("/construction/roof", json!("unknown_roof"), "roof"),
+        (
+            "/construction/front_bay",
+            json!("unknown_front_bay"),
+            "front_bay",
+        ),
+        (
+            "/construction/side_bay",
+            json!("unknown_side_bay"),
+            "side_bay",
+        ),
+        ("/construction/plaster", json!("unknown_plaster"), "plaster"),
+        ("/construction/tile", json!("unknown_tile"), "tile"),
         ("/construction/tile", json!("missing"), "missing"),
         ("/size", json!([3.9, 5.]), "4 m"),
     ] {
@@ -162,7 +179,117 @@ fn invalid_parts_and_edits_have_named_errors() {
                 .unwrap_err();
             assert!(err.contains(message), "{path}: {err}");
             assert_eq!(serde_json::to_value(&s.world).unwrap(), original);
+            assert_eq!(s.motion(), Some(&active));
         }
+    }
+    let mut obstacle = Site::new([0.; 2], [4.; 2], None);
+    obstacle.construction = s.world.sites["mill"].construction;
+    let err = s
+        .execute(Command::Site {
+            id: "mill".into(),
+            site: obstacle,
+        })
+        .unwrap_err();
+    assert!(err.contains("door"));
+    assert_eq!(serde_json::to_value(&s.world).unwrap(), original);
+    assert_eq!(s.motion(), Some(&active));
+}
+
+#[test]
+fn roll_filters_are_not_save_constraints() {
+    let s = street(recipe().seed);
+    let bytes = serde_json::to_vec(&s.world).unwrap();
+    let mut data: Value =
+        serde_json::from_str(include_str!("../../assets/buildings.json")).unwrap();
+    data["mill"]["tiles"] = json!(["tile"]);
+    data["mill"]["wall_cm"] = json!([510, 520]);
+    let narrowed = BuildingKit::load(&data.to_string()).unwrap();
+    let plan: crate::Plan = serde_json::from_slice(&bytes).unwrap();
+    for site in plan.sites.values() {
+        narrowed.validate(site, site.construction.unwrap()).unwrap();
+    }
+    let mut edited = plan.sites["mill"].clone();
+    assert_eq!(edited.construction.unwrap().tile, Finish::Slate);
+    assert!(edited.wall_height.unwrap() < 5.1);
+    let mut restored = Session::default();
+    restored.execute(Command::Map { plan }).unwrap();
+    assert_eq!(bytes, serde_json::to_vec(&restored.world).unwrap());
+
+    // These are outside the mill roll lists, but all physically fit.
+    edited.wall_height = Some(3.6);
+    let c = edited.construction.as_mut().unwrap();
+    c.roof = Roof::Hip;
+    c.front_bay = Bay::Solid;
+    c.side_bay = Bay::Solid;
+    c.plaster = Finish::Slate;
+    c.tile = Finish::Brass;
+    restored
+        .execute(Command::Site {
+            id: "mill".into(),
+            site: edited.clone(),
+        })
+        .unwrap();
+    for seed in 0..100 {
+        narrowed.roll(&mut edited, Archetype::Mill, seed);
+        let c = edited.construction.unwrap();
+        assert!((5.1..=5.2).contains(&edited.wall_height.unwrap()));
+        assert_eq!(c.tile, Finish::Tile);
+        assert_eq!(c.roof, Roof::Gable);
+        assert_ne!(c.front_bay, Bay::Solid);
+        assert_ne!(c.side_bay, Bay::Solid);
+        assert_ne!(c.plaster, Finish::Slate);
+    }
+}
+
+#[test]
+fn landmarks_never_select_an_archetype() {
+    let mut s = street(recipe().seed);
+    for (id, kind) in [("mill", Archetype::Mill), ("home1", Archetype::House)] {
+        let mut original = s.world.sites[id].plan.clone();
+        assert_eq!(original.construction.unwrap().archetype, kind);
+        let mut reroll = original.clone();
+        reroll.vary_building(19).unwrap();
+        for mark in [
+            None,
+            Some(Landmark::Sails),
+            Some(Landmark::Lantern),
+            Some(Landmark::TwinStacks),
+        ] {
+            original.landmark = mark;
+            s.execute(Command::Site {
+                id: id.into(),
+                site: original.clone(),
+            })
+            .unwrap();
+            s.execute(Command::Vary {
+                id: id.into(),
+                seed: 19,
+            })
+            .unwrap();
+            let site = &s.world.sites[id];
+            assert_eq!(site.landmark, mark);
+            assert_eq!(site.construction, reroll.construction);
+            assert_eq!(site.wall_height, reroll.wall_height);
+            assert_eq!(site.roof_rise, reroll.roof_rise);
+        }
+    }
+}
+
+#[test]
+fn populated_short_streets_still_deliver() {
+    for homes in 0..=3 {
+        let mut s = Session::default();
+        s.execute(Command::Generate {
+            recipe: Recipe {
+                homes,
+                trees: 28,
+                rocks: 10,
+                ..recipe()
+            },
+        })
+        .unwrap();
+        assert_eq!(s.world.sites.len(), 41 + usize::from(homes));
+        haul(&mut s, 12);
     }
 }
 

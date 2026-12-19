@@ -18,7 +18,7 @@ mod workers;
 pub use generate::{Landscape, Recipe};
 pub use geometry::{Doorway, Hit};
 use glam::DVec2;
-pub use kit::{Bay, Construction, Finish, Roof};
+pub use kit::{Archetype, Bay, Construction, Finish, Roof};
 pub use motion::{Motion, MotionStatus, Route, TICK_HZ};
 pub use render::{
     AtlasStats, Camera, Capture, DrawStats, StaticTriangles, StaticUpload, finish_code,
