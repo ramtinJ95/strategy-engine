@@ -4,43 +4,15 @@
 use super::{Agent, Lane, gap};
 use glam::DVec3;
 
-// One bounded pool per process; sessions never share mutable world state.
-// Inline short updates rather than dispatching a few dozen agents to a pool.
-use rayon::{ThreadPool, ThreadPoolBuilder};
-use std::sync::OnceLock;
-
+// Inline short steps rather than dispatching a few dozen agents.
 pub(super) fn pool(
     agents: usize,
     independent: bool,
-) -> Result<Option<&'static ThreadPool>, String> {
+) -> Result<Option<&'static rayon::ThreadPool>, String> {
     if agents < 2048 || !independent {
         return Ok(None);
     }
-    static WORKERS: OnceLock<Result<Option<ThreadPool>, String>> = OnceLock::new();
-    let result = WORKERS.get_or_init(|| {
-        let n = match std::env::var("STRATEGY_WORKERS") {
-            Ok(raw) => raw
-                .parse::<usize>()
-                .ok()
-                .filter(|n| (1..=64).contains(n))
-                .ok_or("STRATEGY_WORKERS must be 1..64")?,
-            Err(std::env::VarError::NotPresent) => std::thread::available_parallelism()
-                .map_err(|e| format!("worker availability: {e}"))?
-                .get()
-                .min(4),
-            Err(e) => return Err(format!("STRATEGY_WORKERS: {e}")),
-        };
-        if n == 1 {
-            return Ok(None);
-        }
-        ThreadPoolBuilder::new()
-            .num_threads(n)
-            .thread_name(|i| format!("settlement-{i}"))
-            .build()
-            .map(Some)
-            .map_err(|e| format!("simulation worker pool: {e}"))
-    });
-    result.as_ref().map(Option::as_ref).map_err(Clone::clone)
+    crate::workers::pool()
 }
 
 pub(super) fn worker_bit(parallel: bool) -> u64 {
