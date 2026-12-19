@@ -1,0 +1,11 @@
+{
+  "roads": {
+    "switchback": [[-9,-10], [11,-10], [11,0], [-11,0], [-11,10], [9,10]]
+  },
+  "sites": {
+    "bakery": { "center": [-14,-10], "size": [6,5], "door": "east", "door_angle": 90, "landmark": "twin_stacks" },
+    "mill": { "center": [14,10], "size": [6,5], "door": "west", "door_angle": 90, "landmark": "sails" },
+    "well": { "center": [-6,5], "size": [3,3] },
+    "store": { "center": [3,-5], "size": [5,4], "door": "north", "disconnected": true, "landmark": "lantern" }
+  }
+}
