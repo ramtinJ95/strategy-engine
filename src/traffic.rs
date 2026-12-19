@@ -111,7 +111,10 @@ impl Lane {
         }
         let t = (distance - self.offsets[end - 1]) / (self.offsets[end] - self.offsets[end - 1]);
         let points = &self.forecast.points;
-        (points[end - 1].lerp(points[end], t), end, State::Walking)
+        // Keep constant coordinates exact. A weighted sum can wobble one
+        // ulp into a follower's reserved gap along a perfectly straight leg.
+        let start = points[end - 1];
+        (start + (points[end] - start) * t, end, State::Walking)
     }
 
     // At a tight turn the leader can briefly double back in X or Z.

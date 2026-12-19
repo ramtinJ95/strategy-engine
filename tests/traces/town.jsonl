@@ -1,0 +1,13 @@
+{"op":"click","label":"Map settings"}
+{"op":"advance","frames":20}
+{"op":"click","label":"Meadow"}
+{"op":"click","label":"Replace map"}
+{"op":"click","label":"Town"}
+{"op":"click","label":"Replace map"}
+{"op":"click","label":"Reset layout"}
+{"op":"click","label":"Map settings"}
+{"op":"advance","frames":20}
+{"op":"click","label":"Frame sites"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":210}
+{"op":"capture"}
