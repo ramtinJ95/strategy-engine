@@ -47,14 +47,15 @@ impl Navigation {
         self.zoom_anchor = None;
     }
 
-    pub fn frame_terrain(&mut self) {
+    pub fn frame_terrain(&mut self, side: u16) {
         self.home();
         self.goal.yaw = (self.current.yaw / 360.).round() * 360.;
         let [w, h] = self.current.size;
         self.current.tilt = Some(46.);
         self.goal.tilt = self.current.tilt;
         self.goal.target_y = 3.;
-        self.goal.span = (84. * w as f32 / h as f32).clamp(106., 512.);
+        let width = (84. * w as f32 / h as f32).max(106.);
+        self.goal.span = (width * f32::from(side) / 96.).min(512.);
     }
 
     pub fn frame_sites(&mut self, world: &crate::World) {

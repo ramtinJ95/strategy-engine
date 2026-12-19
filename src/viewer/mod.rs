@@ -197,12 +197,14 @@ fn sidebar(
             .strong()
             .color(Color32::WHITE),
     );
+    let terrain_label;
     ui.colored_label(
         MUTED,
         if editor.session.traffic().is_some_and(|t| t.supply.is_some()) {
             "Map edits clear supplies"
-        } else if editor.session.world.relief.is_some() {
-            "96 m terrain · 1 m cells"
+        } else if let Some(field) = &editor.session.world.relief {
+            terrain_label = format!("{} m terrain · 1 m cells", field.plan.side);
+            &terrain_label
         } else if editor.session.world.terrace.is_some() {
             "Drag stairs along the wall"
         } else if editor.session.world.auto_roads {

@@ -396,6 +396,54 @@ fn zoom_changes_static_submission_without_reloading_or_advancing() {
 }
 
 #[test]
+#[ignore = "offscreen terrain scale trace; requires a wgpu adapter"]
+fn frame_zoom_replace_and_restore_a_range() {
+    let mut driver = Driver::new(Some(Path::new("scenes/range.jsonl"))).unwrap();
+    let mut original = None;
+    let mut wide = None;
+    for (i, line) in include_str!("../../tests/traces/range.jsonl")
+        .lines()
+        .enumerate()
+    {
+        let f = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
+        assert_eq!(f.editor_error, None);
+        assert_eq!(
+            f.recipe.unwrap().side,
+            if (10..14).contains(&i) { 192 } else { 384 }
+        );
+        assert_eq!(
+            f.world.relief.as_ref().unwrap().plan.side,
+            if (11..14).contains(&i) { 192 } else { 384 }
+        );
+        if f.png_base64.is_none() {
+            continue;
+        }
+        let counts = f.stats.last_static;
+        let plan = serde_json::to_value(f.world).unwrap();
+        if i == 13 {
+            assert!(counts.uploaded < wide.unwrap());
+            assert!((f.camera.span - 212.).abs() < 0.1);
+            continue;
+        }
+        assert_eq!(original.get_or_insert_with(|| plan.clone()), &plan);
+        match i {
+            4 | 16 => {
+                assert!((f.camera.span - 424.).abs() < 0.1);
+                assert_eq!(counts.camera, counts.uploaded);
+                assert_eq!(*wide.get_or_insert(counts.uploaded), counts.uploaded);
+            }
+            7 => {
+                assert!(f.camera.target[0] > 120. && f.camera.target[1] < -100.);
+                assert_eq!(Some(counts.uploaded), wide);
+                assert!(counts.camera * 20 < counts.uploaded);
+                assert!(counts.shadow * 5 < counts.uploaded);
+            }
+            _ => assert_eq!(i, 1),
+        }
+    }
+}
+
+#[test]
 #[ignore = "town recipe replay; requires a wgpu adapter"]
 fn replace_and_restore_a_town_shift() {
     let mut driver = Driver::new(Some(Path::new("scenes/town.jsonl"))).unwrap();

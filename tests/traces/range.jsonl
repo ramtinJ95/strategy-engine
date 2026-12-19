@@ -1,0 +1,17 @@
+{"op":"key","key":"F4"}
+{"op":"capture"}
+{"op":"click","label":"Frame terrain"}
+{"op":"advance","frames":100}
+{"op":"capture"}
+{"op":"scroll","at":[1052,159],"delta":820}
+{"op":"advance","frames":100}
+{"op":"capture"}
+{"op":"click","label":"Map settings"}
+{"op":"advance","frames":20}
+{"op":"click","label":"192 m"}
+{"op":"click","label":"Replace map"}
+{"op":"advance","frames":100}
+{"op":"capture"}
+{"op":"click","label":"Reset layout"}
+{"op":"advance","frames":100}
+{"op":"capture"}
