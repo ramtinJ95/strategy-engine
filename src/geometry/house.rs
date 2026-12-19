@@ -1,18 +1,39 @@
 //! Emit the same parts for drawing, picking, collision and rain cover.
-use super::{LIME, Model, Paint, Part, STONE, Site, TIMBER, Vec3, finish, ground};
+use super::{Model, Paint, Part, STONE, Site, TIMBER, Vec3, ground};
+use crate::{
+    Bay, Finish, Roof,
+    kit::{BuildingKit, kit},
+};
 
 pub(super) const FLOOR: f32 = 0.18;
 const THICKNESS: f32 = 0.16;
-const HEAD: f32 = 2.24;
-const OAK: Paint = [169, 99, 51, finish::OAK];
-const BRASS: Paint = [224, 169, 66, finish::PLAIN];
+const OAK: Paint = Finish::Oak.paint();
+const BRASS: Paint = Finish::Brass.paint();
 const UP: Vec3 = Vec3::Y;
 
 #[derive(Clone, Copy)]
-enum Bay {
+enum Panel {
     Entrance(f32),
-    Window,
-    Solid,
+    Bay(Bay),
+}
+
+struct Facade {
+    kit: &'static BuildingKit,
+    fitted: bool,
+    gable_end: bool,
+    plaster: Paint,
+    center: Panel,
+    flanks: Bay,
+}
+
+pub(super) struct RoofFrame {
+    pub eaves: Vec3,
+    pub axis: Vec3,
+    pub width: f32,
+    pub depth: f32,
+    pub rise: f32,
+    pub plaster: Paint,
+    pub fitted: bool,
 }
 
 fn bays(length: f32) -> u32 {
@@ -20,39 +41,86 @@ fn bays(length: f32) -> u32 {
 }
 
 impl Model {
-    pub(super) fn house(&mut self, site: &Site, door: Vec3, tile: Paint) {
+    pub(super) fn house(&mut self, site: &Site, door: Vec3, plaster: Paint, tile: Paint) {
+        let kit = kit().expect("building kit validated at placement");
         let c = ground(site.center, 0.);
         let w = site.size.x as f32;
         let d = site.size.y as f32;
         let wall = site.wall_height.unwrap_or(3.);
         let front = (door - c).normalize();
         let (width, depth) = if front.x == 0. { (w, d) } else { (d, w) };
-        let opening = (width / bays(width) as f32).min(1.6) * 0.68;
+        let fitted = site.construction.is_some();
+        let form = site.construction.map_or(Roof::Gable, |c| c.roof);
+        let opening = if fitted {
+            kit.door.width
+        } else {
+            (width / bays(width) as f32).min(1.6) * 0.68
+        };
         let hearth = (w.min(d) >= 3.).then(|| c - front * (depth * 0.5 - 0.55));
         self.section(Part::Floor, |m| {
-            m.block(c + UP * 0.07, Vec3::new(w + 0.09, 0.14, d + 0.09), STONE);
+            m.block(
+                c + UP * 0.07,
+                Vec3::new(w + 0.09, 0.14, d + 0.09),
+                kit.foundation.paint(),
+            );
+            // Don't expose the plank edge coplanar with the outside plaster.
+            let inset = if fitted { 0.02 } else { 0. };
             m.block(
                 c + UP * 0.16,
-                Vec3::new(w, 0.04, d),
-                [187, 131, 79, finish::FLOORBOARDS],
+                Vec3::new(w - inset, 0.04, d - inset),
+                kit.floor.paint(),
             );
         });
         self.section(Part::Wall, |m| {
             for n in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
                 let (length, across) = if n.x == 0. { (w, d) } else { (d, w) };
                 let face = c + n * (across * 0.5);
-                let center = if n.dot(front) > 0. {
-                    Bay::Entrance(opening)
+                let entrance = n.dot(front) > 0.;
+                let flanks = site.construction.map_or(Bay::Window, |c| {
+                    if entrance { c.front_bay } else { c.side_bay }
+                });
+                let center = if entrance {
+                    Panel::Entrance(opening)
                 } else if hearth.is_some() && n.dot(front) < 0. {
-                    Bay::Solid
+                    Panel::Bay(Bay::Solid)
                 } else {
-                    Bay::Window
+                    Panel::Bay(flanks)
                 };
-                m.facade(face, n, length, wall, center);
+                m.facade(
+                    face,
+                    n,
+                    length,
+                    wall,
+                    Facade {
+                        kit,
+                        fitted,
+                        gable_end: form == Roof::Gable && n.dot(front) == 0.,
+                        plaster,
+                        center,
+                        flanks,
+                    },
+                );
             }
         });
         self.section(Part::Door, |m| {
-            m.leaf(door, front, opening, site.door_angle.unwrap_or(0.));
+            let angle = site.door_angle.unwrap_or(0.);
+            let t = UP.cross(front);
+            if fitted {
+                // Two outward leaves keep the whole swing inside the 75 cm setback.
+                for sign in [-1., 1.] {
+                    let along = t * sign;
+                    m.leaf(
+                        kit,
+                        door - along * (opening * 0.25),
+                        front,
+                        along,
+                        opening * 0.5,
+                        angle,
+                    );
+                }
+            } else {
+                m.leaf(kit, door, front, t, opening, angle);
+            }
         });
 
         if let Some(back) = hearth {
@@ -67,12 +135,23 @@ impl Model {
         self.section(Part::Roof, |m| {
             let eaves = c + UP * wall;
             let rise = site.rise();
-            if let Some(kit) = site.landmark {
-                let axis = UP.cross(front);
-                m.roof(eaves, axis, width, depth, rise, tile);
-                m.landmark(kit, eaves, axis, width, depth, rise);
+            let (axis, width, depth) = if fitted || site.landmark.is_some() {
+                (UP.cross(front), width, depth)
             } else {
-                m.roof(eaves, Vec3::X, w, d, rise, tile);
+                (Vec3::X, w, d)
+            };
+            let frame = RoofFrame {
+                eaves,
+                axis,
+                width,
+                depth,
+                rise,
+                plaster,
+                fitted,
+            };
+            m.roof(&frame, kit, form, tile);
+            if let Some(landmark) = site.landmark {
+                m.landmark(landmark, &frame);
             }
             if let Some(back) = hearth
                 && site.landmark.is_none()
@@ -89,114 +168,198 @@ impl Model {
         });
     }
 
-    fn roof(&mut self, eaves: Vec3, axis: Vec3, w: f32, d: f32, rise: f32, tile: Paint) {
+    fn roof(&mut self, frame: &RoofFrame, kit: &BuildingKit, form: Roof, tile: Paint) {
+        let RoofFrame {
+            eaves,
+            axis,
+            width: w,
+            depth: d,
+            rise,
+            plaster,
+            fitted,
+        } = *frame;
         let up = UP;
         let across = axis.cross(up);
         let ridge = eaves + up * rise;
-        let x = axis * (w * 0.5 + 0.23);
+        let timber = kit.frame.paint();
+        // Extend both slopes from the same wall plate. For a hip the end
+        // pitches have a shorter run but must drop by exactly the same amount.
+        let half = w * 0.5;
+        let run = d * 0.5;
+        let (ridge_half, edge_half, reach, drop) = match form {
+            Roof::Gable if !fitted => (half + 0.23, half + 0.23, run + 0.25, 0.15),
+            Roof::Gable => {
+                let lip = kit.gable.overhang;
+                (half + lip, half + lip, run + lip, rise * lip / run)
+            }
+            Roof::Hip => {
+                let tip = half * kit.hip.ridge_fraction;
+                let scale = kit.hip.overhang / run.max(half - tip);
+                (
+                    tip,
+                    half + (half - tip) * scale,
+                    run * (1. + scale),
+                    rise * scale,
+                )
+            }
+        };
+        let x = axis * ridge_half;
+        let corner = axis * edge_half;
         let beam = |w: f32, h: f32, d: f32| axis.abs() * w + up * h + across.abs() * d;
         for sign in [-1., 1.] {
-            let edge = eaves + across * sign * (d * 0.5 + 0.25) - up * 0.15;
-            self.quad([ridge - x, ridge + x, edge + x, edge - x], tile);
-            self.block(edge, beam(w + 0.52, 0.16, 0.15), TIMBER);
+            let edge = eaves + across * sign * reach - up * drop;
+            self.quad([ridge - x, ridge + x, edge + corner, edge - corner], tile);
+            let span = if fitted {
+                2. * edge_half + 0.06
+            } else {
+                w + 0.52
+            };
+            self.block(edge, beam(span, 0.16, 0.15), timber);
+            if form == Roof::Hip {
+                let end = eaves + corner * sign - up * drop;
+                self.triangle(
+                    [end - across * reach, end + across * reach, ridge + x * sign],
+                    tile,
+                );
+                self.block(end, beam(0.15, 0.16, reach * 2.), timber);
+                continue;
+            }
             let end = eaves + axis * sign * w * 0.5;
+            // End the plaster at the plate, not on top of the wall face.
+            let (base, radius) = if fitted {
+                (end, run)
+            } else {
+                (end - up * drop, reach)
+            };
             self.triangle(
                 [
-                    end - up * 0.15 - across * (d * 0.5 + 0.25),
-                    end - up * 0.15 + across * (d * 0.5 + 0.25),
+                    base - across * radius,
+                    base + across * radius,
                     end + up * rise,
                 ],
-                LIME,
+                plaster,
             );
-            self.block(end + up * rise * 0.5, beam(0.13, rise, 0.14), TIMBER);
+            self.block(end + up * rise * 0.5, beam(0.13, rise, 0.14), timber);
             for z in [-1., 1.] {
                 let tip = end + axis * sign * 0.025 + up * rise;
-                let base = tip + across * z * (d * 0.5 + 0.25) - up * (rise + 0.15);
-                self.quad([base, tip, tip - up * 0.17, base - up * 0.17], TIMBER);
+                let base = tip + across * z * reach - up * (rise + drop);
+                self.quad([base, tip, tip - up * 0.17, base - up * 0.17], timber);
             }
         }
-        self.block(ridge, beam(w + 0.5, 0.16, 0.21), TIMBER);
+        let cap = if fitted {
+            2. * ridge_half + 0.04
+        } else {
+            w + 0.5
+        };
+        self.block(ridge, beam(cap, 0.16, 0.21), timber);
     }
 
     // Work in the wall's local frame. Panels have thickness, with real
     // openings through both faces rather than paint on an unbroken block.
-    fn facade(&mut self, face: Vec3, n: Vec3, length: f32, wall: f32, center: Bay) {
+    fn facade(&mut self, face: Vec3, n: Vec3, length: f32, wall: f32, style: Facade) {
+        let Facade {
+            kit,
+            fitted,
+            gable_end,
+            plaster,
+            center,
+            flanks,
+        } = style;
+        let timber = kit.frame.paint();
         let t = UP.cross(n);
         let size = |w, h, d| t.abs() * w + UP * h + n.abs() * d;
         let count = bays(length);
         let bay = length / count as f32;
         let line = face - n * (THICKNESS * 0.5);
-        self.block(
-            line + UP * (wall - 0.08),
-            size(length + 0.1, 0.20, 0.29),
-            TIMBER,
-        );
+        // Lower projecting timber under a pitch. At a gable, seat the
+        // ridge posts on a full-height plate trimmed flush at the corners.
+        let post_height = if fitted { wall - 0.14 } else { wall };
+        let (plate, span) = if fitted && gable_end {
+            (wall - 0.1, length)
+        } else {
+            (post_height - 0.08, length + 0.1)
+        };
+        self.block(line + UP * plate, size(span, 0.20, 0.29), timber);
         for i in 0..=count {
             let post = line + t * (i as f32 * bay - length * 0.5);
-            self.block(post + UP * (wall * 0.5), size(0.13, wall, 0.27), TIMBER);
+            self.block(
+                post + UP * (post_height * 0.5),
+                size(0.13, post_height, 0.27),
+                timber,
+            );
             if i == count {
                 break;
             }
             let mid = post + t * (bay * 0.5);
-            let panel = if i == count / 2 { center } else { Bay::Window };
+            let panel = if i == count / 2 {
+                center
+            } else {
+                Panel::Bay(flanks)
+            };
             let (width, bottom, top) = match panel {
-                Bay::Entrance(width) => (width, FLOOR, HEAD),
-                Bay::Window if bay > 1. => (0.68, 1.06, 2.14),
+                Panel::Entrance(width) => (width, FLOOR, kit.door.head),
+                Panel::Bay(kind) if kind != Bay::Solid && bay > 1. => {
+                    let window = if kind == Bay::Window {
+                        &kit.window
+                    } else {
+                        &kit.slit
+                    };
+                    (window.width, window.sill, window.head)
+                }
                 _ => {
-                    self.block(mid + UP * (wall * 0.5), size(bay, wall, THICKNESS), LIME);
+                    self.block(mid + UP * (wall * 0.5), size(bay, wall, THICKNESS), plaster);
                     continue;
                 }
             };
-            let side = (bay - width) * 0.5;
+            // Return the jambs into the opening. Coplanar plaster and
+            // timber on the reveals flicker at an oblique street view.
+            let rough = if fitted { width + 0.04 } else { width };
+            let side = (bay - rough) * 0.5;
             for sign in [-1., 1.] {
                 self.block(
-                    mid + t * (sign * (width + side) * 0.5) + UP * (wall * 0.5),
+                    mid + t * (sign * (rough + side) * 0.5) + UP * (wall * 0.5),
                     size(side, wall, THICKNESS),
-                    LIME,
+                    plaster,
                 );
                 self.block(
                     mid + t * (sign * (width + 0.09) * 0.5) + UP * ((top + bottom) * 0.5),
                     size(0.09, top - bottom, 0.24),
-                    TIMBER,
+                    timber,
                 );
             }
             self.block(
                 mid + UP * ((wall + top) * 0.5),
-                size(width, wall - top, THICKNESS),
-                LIME,
+                size(rough, wall - top, THICKNESS),
+                plaster,
             );
             self.block(
                 mid + UP * (top + 0.05),
                 size(width + 0.18, 0.1, 0.24),
-                TIMBER,
+                timber,
             );
-            if matches!(panel, Bay::Entrance(_)) {
+            if matches!(panel, Panel::Entrance(_)) {
                 self.block(
                     mid + n * 0.32 + UP * (FLOOR * 0.5),
                     size(width + 0.25, FLOOR, 0.48),
-                    STONE,
+                    kit.foundation.paint(),
                 );
             } else {
                 self.block(
                     mid + UP * (bottom * 0.5),
-                    size(width, bottom, THICKNESS),
-                    LIME,
+                    size(rough, bottom, THICKNESS),
+                    plaster,
                 );
                 let pane = mid + UP * ((top + bottom) * 0.5);
-                self.block(
-                    pane,
-                    size(width, top - bottom, 0.04),
-                    [75, 105, 117, finish::PLAIN],
-                );
-                self.block(pane, size(0.065, top - bottom, 0.12), TIMBER);
-                self.block(pane, size(width, 0.07, 0.12), TIMBER);
-                self.block(mid + UP * bottom, size(0.94, 0.11, 0.36), TIMBER);
+                self.block(pane, size(width, top - bottom, 0.04), kit.glass.paint());
+                self.block(pane, size(0.065, top - bottom, 0.12), timber);
+                self.block(pane, size(width, 0.07, 0.12), timber);
+                self.block(mid + UP * bottom, size(width + 0.26, 0.11, 0.36), timber);
             }
         }
     }
 
-    fn leaf(&mut self, door: Vec3, n: Vec3, width: f32, angle: f32) {
-        let t = UP.cross(n);
+    fn leaf(&mut self, kit: &BuildingKit, door: Vec3, n: Vec3, t: Vec3, width: f32, angle: f32) {
+        let head = kit.door.head;
         let (sin, cos) = angle.to_radians().sin_cos();
         let along = t * cos + n * sin;
         let out = n * cos - t * sin;
@@ -204,21 +367,21 @@ impl Model {
         let mid = hinge + along * (width * 0.5);
         let half = along * (width * 0.5);
         self.oriented_block(
-            mid + UP * ((HEAD + FLOOR) * 0.5),
+            mid + UP * ((head + FLOOR) * 0.5),
             half,
-            UP * ((HEAD - FLOOR) * 0.5),
+            UP * ((head - FLOOR) * 0.5),
             out * 0.045,
-            OAK,
+            kit.door.leaf.paint(),
         );
         for y in [0.55, 1.87] {
-            self.oriented_block(mid + UP * y, half, UP * 0.05, out * 0.07, TIMBER);
+            self.oriented_block(mid + UP * y, half, UP * 0.05, out * 0.07, kit.frame.paint());
         }
         self.oriented_block(
             mid + UP * 1.17 + along * (width * 0.32),
             along * 0.055,
             UP * 0.06,
             out * 0.11,
-            BRASS,
+            kit.door.handle.paint(),
         );
     }
 
@@ -231,7 +394,7 @@ impl Model {
         self.block(
             base + UP * 0.69 + front * 0.37,
             size(0.86, 0.86, 0.05),
-            [42, 33, 30, finish::PLAIN],
+            [42, 33, 30, 0],
         );
         self.block(
             base + UP * 0.22 + front * 0.56,
@@ -251,11 +414,7 @@ impl Model {
         let t = UP.cross(front);
         let size = |w, h, d| t.abs() * w + UP * h + front.abs() * d;
         let c = floor + front * 0.28;
-        self.block(
-            c + UP * 0.014,
-            size(2.42, 0.028, 1.76),
-            [151, 59, 39, finish::PLAIN],
-        );
+        self.block(c + UP * 0.014, size(2.42, 0.028, 1.76), [151, 59, 39, 0]);
         for sign in [-1., 1.] {
             self.block(
                 c + UP * 0.032 + t * (sign * 1.08),
@@ -270,15 +429,11 @@ impl Model {
                 );
             }
         }
-        self.block(
-            c + UP * 0.86,
-            size(1.84, 0.12, 0.82),
-            [192, 132, 72, finish::FLOORBOARDS],
-        );
+        self.block(c + UP * 0.86, size(1.84, 0.12, 0.82), [192, 132, 72, 7]);
         self.block(
             c + UP * 0.94 - t * 0.28,
             size(0.56, 0.04, 0.38),
-            [242, 211, 142, finish::PLAIN],
+            [242, 211, 142, 0],
         );
         self.block(c + UP * 1.02 + t * 0.51, size(0.16, 0.2, 0.16), BRASS);
     }
