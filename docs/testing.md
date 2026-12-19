@@ -35,6 +35,8 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `capture` | Render one orthographic 3D view and return a PNG in the reply. |
 | `pick` | Return the nearest visible site and part at a camera pixel, plus the terrain intersection (`ground`, `elevation`, `terrain`) under that ray. |
 | `surface` | Return terrain height and support at `at: [x,z]`, ignoring sites. Supply `level` at an [overlap](#cross-above-a-tunnel). |
+| `water` | Sample the [river or bank](#follow-a-spillway-downstream) at `[x,z]`. |
+| `hydrology` | Apply a spillway and runoff `plan` to an existing relief. |
 | `sweep` | Move a test box along a straight segment and return the first contact. |
 | `shelter` | Trace upstream from a point to the nearest surface blocking rain. |
 | `doorway` | Check straight entry and two rain directions at a building's entrance. |
@@ -1272,6 +1274,62 @@ default up to four). The original 96 m field always runs inline.
 tile bounds. It alternates inline and four-worker runs for 50 pairs after
 five warmup pairs, excluding pool creation, scattering and mesh upload.
 The regression test compares every height between both schedules.
+
+### Follow a spillway downstream
+
+Open `--viewer scenes/river.jsonl`. The first view looks down on the spring.
+Choose **Frame terrain** and follow the stream east to the lake. To change
+the release, edit the plan or replay the same scene in a session:
+
+```sh
+bin=target/release/strategy-engine
+cat scenes/river.jsonl tests/traces/river.jsonl | "$bin" |
+  jq -c 'select(.result=="water") | [.at,.surface_elevation,.depth,.current,.wetness,.discharge_lps]'
+"$bin" --drive scenes/river.jsonl < tests/traces/river-view.jsonl |
+  jq -c 'select(.png_base64) | [.camera.target,.camera.span,.editor_error]'
+```
+
+The [trace](../tests/traces/river.jsonl) opens spillway 1 from 1,450 to
+2,600 litres/s. At `[96,-76]` and a quarter metre on either side, discharge
+rises by 1,150 litres/s and the current speeds up. The bank at `[82,-74]`
+gets wetter without going underwater. The probes behind the spring and
+across the pass stay dry.
+
+```jsonl
+{"op":"water","at":[96,-76]}
+{"op":"hydrology","plan":{"spillway":{"id":1,"at":[48,-40],"release_lps":2600},"runoff_mm_day":20}}
+{"op":"water","at":[96,-76]}
+```
+
+The same `hydrology` object is optional on a Highlands recipe or beside
+`relief` in a map. The spillway uses a stable positive 32-bit integer ID,
+a position on the 4 m grid and 50–8,000 litres/s. Runoff is 0–100 mm/day.
+Leave at least 12 m from the pass and the outer edge, and room for three
+drainage links before the lake. A blocked or uphill profile rejects the
+edit. A river that would flood an existing parcel names the conflicting
+site and leaves the old map and trial intact. Only generating a new map
+scatters new scenery. Wet terrain changes use authored commands, not a
+viewer slider or background simulation.
+
+Drainage accumulates over 4 m samples before any roads or sites are placed.
+The channel cuts the 1 m ground triangles, sometimes below zero. This is
+a steady flow to an inland basin, not a filling lake or an erosion model.
+`water` reports `bed_elevation`, `surface_elevation` and `depth` in metres,
+`current` in m/s `[east,south]`, discharge in litres/s and wetness from 0 to
+1. Dry ground has a null water surface, zero depth, current and discharge,
+but a damp bank can still have positive wetness.
+
+`surface`, terrain picks and `sweep` test the bed, not the water. A
+`travel` or `forecast` leg from `[96,-84]` to `[96,-70]` fails even though
+both endpoints are dry: the walking box needs a bridge or ford. A 0.35 m
+wide walker can follow the bank from `[94,-71]` to `[100,-71]`.
+
+Run `cargo test --locked --release --lib benchmark_hydrology -- --ignored --nocapture`
+for the 384 m landform, drainage solve and carving times (20 samples after
+five warmups). For the dry regression, set `STRATEGY_DRY_BASELINE` to the
+pre-hydrology executable on the same graphics host, then run
+`cargo test --locked --release --test hydrology dry_plans_bytes -- --ignored`.
+It compares generated plans, static vertex and index bytes and captures.
 
 ### Stream a mountain pass and revisit a save
 

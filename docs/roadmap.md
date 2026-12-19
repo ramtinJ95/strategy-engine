@@ -174,10 +174,18 @@ an explicit shared vertex, [ore travels below and above it via the stairs](../te
 rather than switching floors there. These are authored ridge crossings,
 not generated caves or streamed navigation.
 
-**Next check:** carry a road over water between sloping banks. Then generate a
+A [resident river](testing.md#follow-a-spillway-downstream) cuts
+below the hills. Change one spillway to alter current and bank wetness
+downstream. Walkers cannot cross the channel. The pass stays dry.
+
+**Next check:** sample that same river on both sides of a streamed region
+edge, change the release and compare again. Carry a road over water
+between sloping banks. Then generate a
 cave beneath a walkable ridge and repeat the two-walker trial on real overlapping
 terrain. Take a crossing across a region boundary. Evict and reload it without
-losing a connection or adding a junction.
+losing a connection or adding a junction. Phase 4 owns smoother
+wet banks (interpolate the pigment, not the finish ID) and streaks that
+follow the current instead of the world axes.
 
 **Before bridges:** extend the same navigation system. Keep surface IDs,
 level-aware segment intersections in `Network`, the level history shared
@@ -264,6 +272,10 @@ parts should fall, and affected routes must update or report a blockage.
 [offscreen controls](testing.md#drive-the-viewer-without-a-window),
 [frame counters](testing.md#read-frame-and-renderer-counters) and
 [CI work limits](testing.md#what-we-verify-now) provide partial coverage.
+
+Rebaking after an authored terrain change does not carry play overrides
+forward. Site IDs are stable only within one bake. Resolve identity across
+plan revisions before moving a save onto a changed river.
 
 **Build:** integrate the preceding phases into one versioned scenario.
 Keep authored plans, rebuildable regions and play saves separate. Expose
