@@ -111,8 +111,10 @@ the remnants are already gathering for another night.
 
 We're building the [Rust engine](../README.md) first. The current headless
 sandbox fits independent footpaths from doors on flat, rectangular sites
-to major roads. It returns a layout snapshot and a diagnostic SVG. There
-is no 3D scene, moving population, economy or combat yet.
+to major roads. It returns a layout snapshot, a diagnostic SVG and optional
+[3D stills](../scenes/terrace.jpg) from the same layout. The buildings are
+procedural stand-ins. There is no live camera, moving population, economy
+or combat yet.
 
 Agents can run isolated sessions in parallel. Give each the same
 [market road layout](../scenes/terrace.jsonl), move the fountain in one

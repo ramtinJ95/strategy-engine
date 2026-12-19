@@ -23,6 +23,7 @@ underscores or hyphens. Edits replace an object of the same kind and ID in full.
 | `reset` | Clear this world. |
 | `inspect` | Return roads, sites and path points by site ID in a snapshot. A door with no route has a null path. |
 | `preview` | Return a diagnostic SVG of that same layout. A disconnected door is marked red. |
+| `capture` | Render one orthographic 3D view and return a PNG in the reply. |
 
 Centers and road points are limited to ±10,000 m, site dimensions to 1–10,000 m.
 Sites reserve 0.75 m on each side for 1 m wide footpaths. Roads cannot cross
@@ -34,6 +35,34 @@ but exits nonzero at EOF if any command failed. Treat a missing reply or an
 unexpected exit as a failure. A client should bound waits and retain the failing
 input rather than retry silently.
 
+## Capture a view
+
+Append these lines to a running market scene to compare two views of the
+same approach. No command changes the camera of a subsequent request.
+
+```jsonl
+{"op":"capture","camera":{"target":[-6,1],"span":22,"yaw":0,"size":[800,600]}}
+{"op":"capture","camera":{"target":[-6,1],"span":22,"yaw":90,"size":[800,600]}}
+```
+
+All camera fields are optional. The defaults are shown in `--schema`.
+
+- `target` is the ground point at image centre, in the same coordinates
+  as a site. `yaw` orbits that point in degrees. At 0° north is up;
+  at 90° the camera looks from the east.
+- `span` is the image width in metres (4–512). Increase it to zoom out.
+  The view tilts further down as it widens unless you supply `tilt`
+  (30–80° below horizontal).
+- `size` sets width and height in pixels (64–2048 each).
+
+The reply contains `result: "capture"`, the resolved `camera`, the wgpu
+`backend` and `png_base64`. Decode the last field as standard base64, or use
+the [shell example](../README.md#capture-the-same-layout-in-3d). Read stdout
+while submitting commands: a PNG reply can exceed the OS pipe buffer.
+Only capture opens a graphics device. An unavailable adapter is an error,
+not an empty picture. In Rust, use `Session::execute` for commands and
+`session.world.snapshot()` for a GPU-independent layout.
+
 ## What we verify now
 
 - Run `cargo test --locked`. The process tests launch four live engine sessions,
@@ -42,6 +71,12 @@ input rather than retry silently.
   determinism or simultaneous writes to a shared world.
 - Placement tests exercise all four door orientations and 25 obstacle positions
   per orientation. They check actual routes exist before sampling clearance.
+- The default suite also checks the camera projection, rejected requests and
+  WGSL validation without opening a device. On a graphics host, run
+  `cargo test --locked -- --include-ignored` to also decode real PNGs,
+  orbit around the bakery detour and check that moving the fountain
+  changes that patch of dirt back to grass. Do not compare compressed
+  image bytes across drivers. The README image is illustrative.
 - Compare the SVG to [the reviewed plan](../scenes/terrace.svg). To inspect a
   proposed change, run the command below and open the result before updating
   the reference. This checks vector output, not GPU pixels.
@@ -75,7 +110,6 @@ explicit conflict handling; isolated trials do not require multiplayer netcode.
 | Performance | Record build, device, resolution, scene size and warmup. Track CPU/GPU timings, p50/p99 frame times, hitches and memory separately. Benchmark alone, not beside parallel tests. Pick budgets on target hardware before enforcing gates. |
 | Fun and player agency | Have a person lay out a settlement without instructions. Can they predict where a path will go, understand a rejection and choose a different layout? Compare alternatives in blind playtests. Agent completion does not establish fun. |
 
-Use the design vocabulary to choose experiments, not as a requirement to
-implement every technique. For example, test readable night combat before
-choosing a GI method, and measure a real bottleneck before adopting meshlets.
-Platformer jump mechanics and network prediction need a gameplay reason first.
+Use the [concepts reference](concepts.md) to choose further comparisons.
+For example, the [image stability checks](concepts.md#camera-and-image-stability)
+need a moving camera. Two stills alone cannot establish that a roof won't flicker.
