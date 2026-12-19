@@ -1,7 +1,8 @@
 struct Scene {
     view: mat4x4f,
     light: mat4x4f,
-    sun: vec4f,
+    sun_xz: vec2f,
+    origin: vec2f,
 }
 @group(0) @binding(0) var<uniform> scene: Scene;
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
@@ -12,7 +13,7 @@ struct Scene {
 const PLAIN = 0u;
 const GRASS = 1u;
 const TILE = 3u;
-const OAK = 5u;
+const FOLIAGE = 8u;
 const SCREE = 10u;
 
 struct Vertex {
@@ -20,34 +21,32 @@ struct Vertex {
     @location(1) paint: vec4f,
 }
 
+fn relative(p: vec3f) -> vec3f {
+    return p - vec3f(scene.origin.x, 0., scene.origin.y);
+}
+
 @vertex fn shadow(v: Vertex) -> @builtin(position) vec4f {
-    return scene.light * vec4f(v.world, 1.);
+    return scene.light * vec4f(relative(v.world), 1.);
 }
 
 struct Surface {
     @builtin(position) clip: vec4f,
-    @location(0) world: vec3f,
+    @location(0) relative: vec3f,
     @location(1) @interpolate(flat) paint: vec4f,
-    @location(2) relative: vec3f,
-    @location(3) @interpolate(flat) anchor: vec3f,
+    @location(2) quad: vec2f,
 }
 
-// Centre the interpolant used for derivatives near the camera. Subtracting
-// kilometre-sized interpolated positions loses the slopes of small facets.
-// The orthographic view's two horizontal row projections are perpendicular.
-fn relative(p: vec3f) -> vec3f {
-    let v = scene.view;
-    let a = vec2f(v[0].x, v[2].x);
-    let b = vec2f(v[0].y, v[2].y);
-    let q = p.xz + a * (v[3].x / dot(a,a)) + b * (v[3].y / dot(b,b));
-    return vec3f(q.x, p.y, q.y);
-}
-
-@vertex fn project(v: Vertex) -> Surface {
-    // Both triangles of a door quad start at the same corner. Use that
-    // anchor on the rotating leaf; coplanar static parts share world zero.
-    let anchor = select(vec3f(0), v.world, u32(round(v.paint.a * 255.)) == OAK);
-    return Surface(scene.view * vec4f(v.world, 1.), v.world, v.paint, relative(v.world), anchor);
+@vertex fn project(v: Vertex, @builtin(vertex_index) index: u32,
+                   @builtin(instance_index) first_moving: u32) -> Surface {
+    let p = relative(v.world);
+    // Static faces get zero. Each moving quad has its four own corners,
+    // in the same order for both triangles and at every hinge angle.
+    var quad = vec2f(0.);
+    if index >= first_moving {
+        let corner = (index - first_moving) % 4u;
+        quad = array(vec2f(1,1), vec2f(2,1), vec2f(2,2), vec2f(1,2))[corner];
+    }
+    return Surface(scene.view * vec4f(p, 1.), p, v.paint, quad);
 }
 
 struct Body {
@@ -67,13 +66,12 @@ fn pose(b: Body) -> vec3f {
 }
 
 @vertex fn body_shadow(b: Body) -> @builtin(position) vec4f {
-    return scene.light * vec4f(pose(b), 1.);
+    return scene.light * vec4f(relative(pose(b)), 1.);
 }
 
 @vertex fn body_project(b: Body) -> Surface {
-    let world = pose(b);
-    // Keep each box face's wash attached through the stride.
-    return Surface(scene.view * vec4f(world, 1.), world, b.paint, relative(world), world);
+    let p = relative(pose(b));
+    return Surface(scene.view * vec4f(p, 1.), p, b.paint, vec2f(0.));
 }
 
 fn hash(p: vec2f) -> f32 {
@@ -97,16 +95,19 @@ struct Mapping {
 
 fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
     let up = vec3f(0,1,0);
-    if abs(normal.y) < 0.001 {
-        // Keep courses level across wall blocks, even when rotated.
-        let u = normalize(cross(up, normal));
+    // Axis-aligned walls keep level courses. Never dot a noisy measured
+    // tangent against a distant world position. Foliage always unfolds,
+    // even on steep crown facets.
+    if material != FOLIAGE && max(abs(normal.x), abs(normal.z)) > 0.999999 {
+        let u = select(vec3f(sign(normal.z),0,0), vec3f(0,0,-sign(normal.x)),
+                       abs(normal.x) > abs(normal.z));
         return Mapping(vec2f(dot(p, u), p.y) * 16., u, up);
     }
 
     // Unfold the plane onto XZ without foreshortening. For an in-plane
     // step d, dot(n,d) = 0, so d.xz - k*d.y equals its projection onto
     // the orthonormal pair u,v. Only height multiplies the measured slope.
-    let n = select(-normal, normal, normal.y > 0.);
+    let n = select(-normal, normal, normal.y > -0.5);
     let k = n.xz / (1. + n.y);
     let u = vec3f(1,0,0) - k.x * (n + up);
     let v = vec3f(0,0,1) - k.y * (n + up);
@@ -128,7 +129,9 @@ fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
     let dy = dpdy(s.relative);
     let footprint = max(length(dx), length(dy));
     let n = normalize(cross(dy, dx));
-    let p = s.world;
+    let qx = dpdx(s.quad);
+    let qy = dpdy(s.quad);
+    let p = s.relative;
     let light = scene.light * vec4f(p, 1.);
     let uv = light.xy * vec2f(0.5, -0.5) + 0.5;
     let inside = all(uv >= vec2f(0.)) && all(uv <= vec2f(1.)) && light.z >= 0. && light.z <= 1.;
@@ -139,6 +142,7 @@ fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
     var sun = 1.;
     let material = u32(round(s.paint.a * 255.));
     if material == GRASS || material == SCREE {
+        let p = s.relative + vec3f(scene.origin.x, 0., scene.origin.y);
         // At regional zoom the small grass patches read as a grid.
         // Fade toward broader, rotated washes and suppress fine grain.
         let far = smoothstep(0.18, 0.5, footprint);
@@ -158,7 +162,17 @@ fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
             rgb = mix(rgb, stone, smoothstep(0.15,0.37,exposure));
         }
     } else if material != PLAIN {
-        let m = mapping(p - s.anchor, n, material);
+        var m = mapping(p, n, material);
+        if s.quad.x > 0.5 {
+            // Invert the interpolated unit square to recover the two face
+            // vectors in metres. This includes the leaf's top, sides, braces
+            // and fittings without assuming any particular material.
+            let det = qx.x * qy.y - qx.y * qy.x;
+            let u = (dx * qy.y - dy * qx.y) / det;
+            let v = (dy * qx.x - dx * qy.x) / det;
+            let t = (s.quad - 1.) * vec2f(length(u), length(v));
+            m = Mapping(t * 16., normalize(u), normalize(v));
+        }
         const side = 64.;
         let layer = i32(material) * 2;
         // Hold the middle of a magnified brush mark, with at least a
@@ -181,7 +195,8 @@ fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
     }
     // Decode the sRGB swatch before lighting. The sRGB attachment encodes once.
     let color = select(pow((rgb + 0.055) / 1.055, vec3f(2.4)), rgb / 12.92, rgb <= vec3f(0.04045));
-    let direct = max(0., dot(normal, scene.sun.xyz)) * visibility * sun;
+    let sun_dir = normalize(vec3f(scene.sun_xz.x, 1., scene.sun_xz.y));
+    let direct = max(0., dot(normal, sun_dir)) * visibility * sun;
     let sky = vec3f(0.44, 0.49, 0.60) * (0.84 + 0.16 * normal.y);
     return vec4f(color * cavity * (sky + direct * vec3f(0.93, 0.79, 0.54)), 1.);
 }

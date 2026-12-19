@@ -33,7 +33,8 @@ const WAIT: Duration = Duration::from_secs(10);
 struct SceneUniform {
     view: [f32; 16],
     light: [f32; 16],
-    sun: [f32; 4],
+    sun_xz: [f32; 2],
+    origin: [f32; 2],
 }
 
 #[derive(Debug, Serialize)]
@@ -473,12 +474,23 @@ impl Renderer {
             stats.dynamic_upload_bytes += bytes.len() as u64;
             self.queue.write_buffer(&self.instances, 0, bytes);
         }
-        let [view, light] = camera.matrices(geometry.ceiling());
+        // Centre both passes on the same whole atlas repeat. This retains
+        // low bits for interpolation and derivatives at the 10 km limit.
+        let origin = camera.target.map(|c| (c / 4.).round() * 4.);
+        let local = Camera {
+            target: std::array::from_fn(|i| camera.target[i] - origin[i]),
+            ..camera
+        };
+        let [view, light] = local.matrices(geometry.ceiling());
         let data = SceneUniform {
             view: view.to_cols_array(),
             light: light.to_cols_array(),
-            sun: camera::SUN.normalize().extend(0.).to_array(),
+            sun_xz: [camera::SUN.x / camera::SUN.y, camera::SUN.z / camera::SUN.y],
+            origin,
         };
+        // Visibility bounds are still in absolute world space.
+        let shift = glam::Mat4::from_translation(glam::Vec3::new(-origin[0], 0., -origin[1]));
+        let [view, light] = [view * shift, light * shift];
         self.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&data));
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -546,7 +558,10 @@ impl Renderer {
                     }
                     *total += range.len() as u32 / 3;
                     stats.record(range.len(), 1);
-                    pass.draw_indexed(range, 0, 0..1);
+                    // Single-instance pages use first_instance to tell the
+                    // vertex shader where locally mapped quad corners begin.
+                    let first = page.first_moving;
+                    pass.draw_indexed(range, 0, first..first + 1);
                 });
             }
             if !poses.walkers.is_empty() {

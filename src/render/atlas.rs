@@ -298,7 +298,7 @@ mod tests {
         for (i, &(code, name)) in finish::BUILTINS.iter().enumerate() {
             assert_eq!(code, i as u8);
             assert_eq!(finish_code(name).unwrap(), i as u8);
-            if matches!(name, "plain" | "grass" | "tile" | "scree" | "oak") {
+            if matches!(name, "plain" | "grass" | "tile" | "scree" | "foliage") {
                 assert!(shader.contains(&format!("const {} = {code}u;", name.to_uppercase())));
             }
         }

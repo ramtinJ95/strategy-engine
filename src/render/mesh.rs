@@ -145,6 +145,7 @@ pub(super) struct Section<'a> {
 #[derive(Default)]
 pub(super) struct Mesh<'a> {
     pub vertices: Vec<Vertex>,
+    pub moving_vertices: u32,
     // Both section and visibility ranges address this index stream.
     pub indices: Vec<u32>,
     pub chunks: Vec<Chunk>,
@@ -209,6 +210,7 @@ impl<'a> Mesh<'a> {
 
     pub fn sites(sites: &mut [(&'a str, &crate::PlacedSite)]) -> Self {
         let mut mesh = Self::default();
+        let mut moving = Self::default();
         // Bake nearby assemblies together, retaining ID order within each
         // cell. Bounds include overhangs, not just the nominal 16 m cell.
         let key = |p: DVec2| ((p.y / 16.).floor() as i32, (p.x / 16.).floor() as i32);
@@ -217,13 +219,25 @@ impl<'a> Mesh<'a> {
             let start = mesh.indices.len();
             let [mut lo, mut hi] = group[0].1.model.bounds;
             for &(id, site) in group {
-                mesh.site(id, &site.model);
+                mesh.site(id, &site.model, Some(&mut moving));
                 lo = lo.min(site.model.bounds[0]);
                 hi = hi.max(site.model.bounds[1]);
             }
             mesh.chunks
                 .push(Chunk::new(start, mesh.indices.len(), [lo, hi]));
         }
+        // Moving quads occupy a contiguous tail of the same vertex buffer.
+        // Only rebase their indices: section and culling ranges stay intact.
+        let first = mesh.vertices.len() as u32;
+        mesh.moving_vertices = moving.vertices.len() as u32;
+        for section in &mesh.sections {
+            if section.part == Part::Door {
+                for i in &mut mesh.indices[section.range.clone()] {
+                    *i += first;
+                }
+            }
+        }
+        mesh.vertices.extend(moving.vertices);
         mesh
     }
 
@@ -262,7 +276,7 @@ impl<'a> Mesh<'a> {
         }
     }
 
-    fn site(&mut self, id: &'a str, model: &Model) {
+    fn site(&mut self, id: &'a str, model: &Model, mut moving: Option<&mut Self>) {
         // Adjacent facets on a crown or rock share many corners. A
         // match requires identical position and material. Raised crowns
         // retain all their corners to bound the upload size of a page.
@@ -270,6 +284,21 @@ impl<'a> Mesh<'a> {
         for section in &model.sections {
             let start = self.indices.len();
             for &(shape, paint) in &model.pieces[section.range.clone()] {
+                if section.part == Part::Door
+                    && let Some(leaf) = moving.as_deref_mut()
+                {
+                    let Shape::Block {
+                        center,
+                        axes: [x, y, z],
+                    } = shape
+                    else {
+                        panic!("door faces require quad corners");
+                    };
+                    // Even closed, each face needs its own ordered corners.
+                    leaf.block_faces(center, x, y, z, paint);
+                    self.indices.append(&mut leaf.indices);
+                    continue;
+                }
                 match shape {
                     Shape::Triangle(points) => {
                         let face = points
@@ -322,7 +351,7 @@ impl<'a> Mesh<'a> {
             mesh.vertices.clear();
             mesh.indices.clear();
             mesh.sections.clear();
-            mesh.site(id, &site.model);
+            mesh.site(id, &site.model, None);
             for section in &mesh.sections {
                 if section.part == Part::Roof && Some(section.id) == cutaway {
                     continue;
@@ -421,6 +450,10 @@ impl<'a> Mesh<'a> {
             }
             return;
         }
+        self.block_faces(center, x, y, z, paint);
+    }
+
+    fn block_faces(&mut self, center: Vec3, x: Vec3, y: Vec3, z: Vec3, paint: Paint) {
         for (u, v, axis) in [(x, y, z), (z, y, x), (x, z, y)] {
             for origin in [center + axis, center - axis] {
                 self.quad(
