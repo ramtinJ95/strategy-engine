@@ -647,9 +647,9 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
     .join("\n");
     let replies = run(engine(), &commands, true);
     assert_eq!(replies[3], replies[5]);
-    // Two ground triangles in each pass. The walker adds nine boxes,
-    // uploaded once but drawn in both the light and camera passes.
-    let bytes = 320 * 224 * 36 + 2048 * 2048 * 4 + 96 + 144 + 9 * 36 * 16;
+    // Two ground triangles per pass. The shared template and capacity
+    // for 128 poses stay allocated; only the active 32-byte pose moves.
+    let bytes = 320 * 224 * 36 + 2048 * 2048 * 4 + 96 + 144 + 9 * 36 * 24 + 128 * 32;
     assert_eq!(
         replies[0]["stats"],
         json!({
@@ -661,7 +661,7 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
         replies[2]["stats"],
         json!({
             "draw_calls":4,"triangles":220,"scene_vertex_bytes":96,
-            "dynamic_upload_bytes":144+9*36*16,"estimated_renderer_bytes":bytes
+            "dynamic_upload_bytes":144+32,"estimated_renderer_bytes":bytes
         })
     );
     assert_eq!(replies[2]["stats"], replies[4]["stats"]);

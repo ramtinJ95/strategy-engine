@@ -543,7 +543,7 @@ impl Session {
                         &world.snapshot(),
                         camera,
                         cutaway,
-                        self.motion.as_ref().map(Into::into),
+                        self.motion.as_ref().map(Into::into).as_slice(),
                     )
                     .map(Reply::Capture);
             }

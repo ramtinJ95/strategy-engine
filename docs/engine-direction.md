@@ -11,6 +11,9 @@ problem, alternatives, test scene, hardware or playtest evidence, and what
 changed. Link the relevant PR. A limitation of a prototype is not a new design
 decision.
 
+The current input scope is mouse and keyboard. A handheld graphics
+profile is a performance comparison, not a controller support target.
+
 **Priority: the settlement with roofs on.** Spend engine and art time first
 on terrain, building silhouettes, roads, visible traffic, supply bottlenecks
 and defensive sightlines. At strategy zoom, can a player tell what changed,

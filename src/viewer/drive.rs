@@ -287,3 +287,61 @@ fn pixel(p: [f32; 2]) -> Result<Pos2, String> {
     }
     Ok(p.into())
 }
+
+// Explicit synchronized benchmark, never a fence in the normal viewer.
+// Includes the real UI, simulation, submission and GPU completion, but not
+// OS presentation, PNG readback or JSON serialization.
+#[test]
+#[ignore = "release performance probe; requires a wgpu adapter"]
+fn benchmark_highroad() {
+    use std::time::{Duration, Instant};
+    let mut driver = Driver::new(Some(Path::new("scenes/highroad.json"))).unwrap();
+    driver
+        .execute(Action::Click {
+            label: "To mill".into(),
+        })
+        .unwrap();
+    driver
+        .execute(Action::Key {
+            key: "P".into(),
+            hold: 0,
+        })
+        .unwrap();
+    driver.advance(1440).unwrap();
+    let drain = |driver: &Driver| {
+        driver
+            .viewer
+            .renderer
+            .device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(Duration::from_secs(10)),
+            })
+            .unwrap();
+    };
+    drain(&driver);
+    let mut total = Vec::with_capacity(240);
+    let mut simulation = Vec::with_capacity(240);
+    for _ in 0..240 {
+        let start = Instant::now();
+        driver.advance(1).unwrap();
+        drain(&driver);
+        total.push(start.elapsed());
+        simulation.push(driver.viewer.playback.step_time);
+        assert!(driver.viewer.playback.playing());
+        assert_eq!(driver.viewer.stats.draw_calls, 4);
+    }
+    let report = |mut samples: Vec<Duration>| {
+        samples.sort_unstable();
+        [50, 95, 99, 100]
+            .map(|p| samples[(samples.len() * p).div_ceil(100) - 1].as_secs_f64() * 1000.)
+    };
+    eprintln!(
+        "{} {:?}, ms [p50,p95,p99,max] frame {:.4?} simulation {:.4?}, {:?}",
+        driver.viewer.renderer.backend,
+        WINDOW_SIZE,
+        report(total),
+        report(simulation),
+        driver.viewer.stats
+    );
+}

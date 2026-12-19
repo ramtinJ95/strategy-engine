@@ -26,6 +26,31 @@ struct Surface {
     return Surface(scene.view * vec4f(v.world, 1.), v.world, v.paint);
 }
 
+struct Body {
+    @location(0) local: vec3f,
+    @location(1) paint: vec4f,
+    @location(2) swing_sole: vec2f,
+    @location(3) center_width: vec4f,
+    @location(4) heading_height_stride: vec4f,
+}
+
+fn pose(b: Body) -> vec3f {
+    let f = b.heading_height_stride;
+    let side = vec2f(-f.y, f.x);
+    let along = b.local.z + b.swing_sole.x * f.w;
+    let offset = (side * b.local.x + f.xy * along) * b.center_width.w;
+    return b.center_width.xyz + vec3f(offset.x, b.local.y * f.z - b.swing_sole.y, offset.y);
+}
+
+@vertex fn body_shadow(b: Body) -> @builtin(position) vec4f {
+    return scene.light * vec4f(pose(b), 1.);
+}
+
+@vertex fn body_project(b: Body) -> Surface {
+    let world = pose(b);
+    return Surface(scene.view * vec4f(world, 1.), world, b.paint);
+}
+
 fn hash(p: vec2f) -> f32 {
     var q = fract(vec3f(p.xyx) * vec3f(0.1031, 0.1030, 0.0973));
     q += dot(q, q.yzx + 33.33);
