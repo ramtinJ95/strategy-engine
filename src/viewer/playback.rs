@@ -1,6 +1,6 @@
 //! The viewer supplies time, never a variable physics delta. A trace opens
 //! paused at its recorded tick. Losing focus never queues a burst of ticks.
-use super::{Editor, GOLD, Probe, pressed_once};
+use super::{Editor, GOLD, Probe, comparison::Comparison, pressed_once};
 use crate::{Command, MotionStatus, Route, TICK_HZ};
 use eframe::egui::{self, Key, Ui};
 use std::time::{Duration, Instant};
@@ -11,6 +11,7 @@ pub(super) struct Playback {
     // time so fractional ticks aren't lost at high display refresh rates.
     started: Option<(f64, u64)>,
     pub step_time: Duration,
+    pub comparison: Option<Comparison>,
 }
 
 impl Playback {
@@ -69,7 +70,7 @@ impl Playback {
         }
         self.advance(editor, now);
         let building = editor.selection().filter(|(_, s)| s.door.is_some());
-        if building.is_none() && editor.session.motion().is_none() {
+        if building.is_none() && editor.session.motion().is_none() && self.comparison.is_none() {
             return;
         }
         ui.add_space(6.);
@@ -120,10 +121,20 @@ impl Playback {
                     .err();
                 if editor.error.is_none() {
                     self.pause();
+                    self.comparison = None;
                 }
             }
         }
+        let toggle = enabled && ui.input(|input| pressed_once(input, Key::T));
         let Some(m) = editor.session.motion() else {
+            if self.comparison.is_some()
+                && (ui
+                    .add_enabled(enabled, egui::Button::new("Unpin   T"))
+                    .clicked()
+                    || toggle)
+            {
+                self.comparison = None;
+            }
             return;
         };
         let tick = m.tick;
@@ -134,7 +145,28 @@ impl Playback {
             MotionStatus::Arrived => "Arrived".to_owned(),
             MotionStatus::Blocked { hit } => format!("Blocked · {} / {:?}", hit.site, hit.part),
         };
-        ui.colored_label(GOLD, state);
+        ui.horizontal_wrapped(|ui| {
+            ui.colored_label(GOLD, state);
+            if m.between.is_some() {
+                let label = if self.comparison.is_some() {
+                    "Unpin   T"
+                } else {
+                    "Pin trip   T"
+                };
+                if ui
+                    .add_enabled(enabled, egui::Button::new(label))
+                    .on_hover_text("Compare this trip as you edit the layout")
+                    .clicked()
+                    || toggle
+                {
+                    self.comparison = if self.comparison.is_some() {
+                        None
+                    } else {
+                        Some(Comparison::pin(&editor.session.world, m))
+                    };
+                }
+            }
+        });
         ui.monospace(format!("Tick {tick} · {:.2} m", m.distance));
         ui.add_enabled_ui(enabled, |ui| {
             ui.horizontal(|ui| {
@@ -147,6 +179,7 @@ impl Playback {
                 let next = ui.add_enabled(moving, egui::Button::new("+1 N")).clicked();
                 if ui.button("Clear").clicked() {
                     self.pause();
+                    self.comparison = None;
                     editor.session.execute(Command::ClearMotion {}).unwrap();
                     editor.error = None;
                 } else if moving && enabled && (next || single) {

@@ -22,6 +22,51 @@ fn bakery() -> Session {
 }
 
 #[test]
+fn forecast_is_read_only_and_matches_stepping_on_static_layouts() {
+    let mut s = bakery();
+    for (route, speed) in [
+        (Route::Path("bakery".into()), 2.),
+        (Route::Doorway("mill".into()), 2.),
+        (Route::Doorway("mill".into()), 120.),
+        (Route::Points(vec![[100., 0.], [119., 0.]]), 2.),
+        (Route::Points(vec![[100., 0.], [101., 0.], [101., 1.]]), 0.3),
+    ] {
+        let before = step(&mut s, 0);
+        let forecast = serde_json::to_value(
+            s.execute(Command::Forecast {
+                route: route.clone(),
+                speed,
+                width: 0.6,
+                height: 1.8,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(forecast["result"], "forecast");
+        assert_eq!(before, step(&mut s, 0));
+        s.execute(travel(route, speed)).unwrap();
+        let actual = step(&mut s, 3600);
+        for key in ["status", "tick", "points"] {
+            assert_eq!(forecast[key], actual[key], "{key}");
+        }
+        assert_eq!(forecast["hit"]["part"], actual["hit"]["part"]);
+        assert!(
+            (forecast["distance"].as_f64().unwrap() - actual["distance"].as_f64().unwrap()).abs()
+                < 1e-8
+        );
+    }
+    let long = strategy_engine::Motion::forecast(
+        &s.world,
+        Route::Points(vec![[0., 100.], [10000., 100.]]),
+        0.1,
+        0.6,
+        1.8,
+    )
+    .unwrap();
+    assert_eq!(long.tick, 6_000_000);
+}
+
+#[test]
 fn batching_does_not_change_cornering_or_finish_time() {
     let mut a = bakery();
     let mut b = bakery();
@@ -76,8 +121,12 @@ fn a_single_tick_tests_every_leg_and_includes_distance_before_the_turn() {
     let blocked = step(&mut s, 1);
     assert_eq!(blocked["hit"]["site"], "stone");
     assert!((blocked["distance"].as_f64().unwrap() - 1.3).abs() < 1e-6);
-    s.execute(travel(Route::Points(vec![[0., 0.], [8., 0.]]), 2.))
-        .unwrap();
+    let route = Route::Points(vec![[0., 0.], [8., 0.]]);
+    let forecast =
+        strategy_engine::Motion::forecast(&s.world, route.clone(), 2., 0.6, 1.8).unwrap();
+    assert_eq!(forecast.tick, 0);
+    assert!(matches!(forecast.status, MotionStatus::Blocked { .. }));
+    s.execute(travel(route, 2.)).unwrap();
     let overlap = step(&mut s, 100);
     assert_eq!(overlap["status"], "blocked");
     assert_eq!(overlap["tick"], 0);
