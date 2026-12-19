@@ -326,32 +326,40 @@ impl<'a> Mesh<'a> {
     }
 
     fn terrace(&mut self, t: crate::Terrace) {
+        let shelf = t.slabs().next().unwrap();
+        let a = shelf.min.as_vec3();
+        let b = shelf.max.as_vec3();
+        let x = Vec3::X * (b.x - a.x);
+        let z = Vec3::Z * (b.z - a.z);
+        let h = Vec3::Y * b.y;
+        self.quad([b - x - z, b - z, b, b - x], GRASS);
+        self.quad([b - x - h, b - h, b, b - x], [148, 135, 118, finish::STONE]);
+        self.stairs(t.flight(), t.rise());
+    }
+
+    fn stairs(&mut self, t: crate::terrain::Flight, height: f64) {
         let stone = [148, 135, 118, finish::STONE];
-        for (i, s) in t.slabs().enumerate() {
+        for (i, s) in t.treads().enumerate() {
             let a = s.min.as_vec3();
             let b = s.max.as_vec3();
             let x = Vec3::X * (b.x - a.x);
             let z = Vec3::Z * (b.z - a.z);
             let h = Vec3::Y * b.y;
-            let surface = if s.part == Part::Terrace {
-                GRASS
-            } else if i % 2 == 0 {
+            let surface = if i % 2 == 1 {
                 [211, 191, 151, finish::PLAIN]
             } else {
                 [193, 175, 139, finish::PLAIN]
             };
             self.quad([b - x - z, b - z, b, b - x], surface);
             self.quad([b - x - h, b - h, b, b - x], stone);
-            if s.part == Part::Stairs {
-                for side in [b - x, b] {
-                    self.quad([side - h, side - z - h, side - z, side], stone);
-                }
+            for side in [b - x, b] {
+                self.quad([side - h, side - z - h, side - z, side], stone);
             }
         }
         let [top, bottom] = t.landings();
         // Keep the ground ribbons on their level. The treads themselves
         // supply the sloping connection; never drape a road over them.
-        for (p, end, y) in [(top, t.edge_z, t.rise()), (bottom, t.toe(), 0.)] {
+        for (p, end, y) in [(top, t.edge_z, height), (bottom, t.toe(), 0.)] {
             let a = ground(p, y as f32 + 0.02);
             let b = ground(DVec2::new(t.stair_x, end), a.y);
             let x = Vec3::X * ROAD_RADIUS as f32;

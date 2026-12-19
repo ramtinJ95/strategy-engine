@@ -19,7 +19,7 @@ impl Bounds {
 
     // Clip a segment to the open interior. Touching a padded edge is legal:
     // that's precisely where a detour follows the side of a building.
-    fn cuts(&self, a: DVec2, b: DVec2) -> bool {
+    pub(crate) fn cuts(&self, a: DVec2, b: DVec2) -> bool {
         #[cfg(all(test, debug_assertions))]
         CLIPS.set(CLIPS.get() + 1);
         let (mut enter, mut exit) = (0.0_f64, 1.0_f64);
@@ -136,23 +136,25 @@ impl crate::Relief {
     }
 }
 
+impl crate::terrain::Flight {
+    pub(crate) fn bounds(self, clearance: f64) -> Bounds {
+        let w = crate::terrain::HALF_WIDTH + clearance;
+        Bounds {
+            min: DVec2::new(self.stair_x - w, self.edge_z - clearance),
+            max: DVec2::new(self.stair_x + w, self.toe() + clearance),
+        }
+    }
+}
+
 impl crate::Terrace {
     fn blocked(self, clearance: f64) -> [Bounds; 2] {
-        let w = crate::terrain::HALF_WIDTH + clearance;
         [
             Bounds {
                 min: DVec2::new(-30000., self.edge_z - clearance),
                 max: DVec2::new(30000., self.edge_z + clearance),
             },
-            Bounds {
-                min: DVec2::new(self.stair_x - w, self.edge_z - clearance),
-                max: DVec2::new(self.stair_x + w, self.toe() + clearance),
-            },
+            self.flight().bounds(clearance),
         ]
-    }
-
-    pub(crate) fn crosses_stairs(self, a: DVec2, b: DVec2) -> bool {
-        self.blocked(0.)[1].cuts(a, b)
     }
 
     pub(crate) fn blocks_road(self, points: &[DVec2]) -> bool {

@@ -36,8 +36,17 @@ impl Terrace {
         Ok(())
     }
 
+    pub(crate) fn flight(self) -> Flight {
+        Flight {
+            edge_z: self.edge_z,
+            stair_x: self.stair_x,
+            steps: self.steps,
+            rise: RISE,
+        }
+    }
+
     pub(crate) fn toe(self) -> f64 {
-        self.edge_z + RUN * f64::from(self.steps)
+        self.flight().toe()
     }
 
     pub(crate) fn rise(self) -> f64 {
@@ -45,7 +54,7 @@ impl Terrace {
     }
 
     pub(crate) fn landings(self) -> [DVec2; 2] {
-        [self.edge_z - 1., self.toe() + 1.].map(|z| DVec2::new(self.stair_x, z))
+        self.flight().landings()
     }
 
     pub(crate) fn slabs(self) -> impl Iterator<Item = Slab> {
@@ -54,55 +63,87 @@ impl Terrace {
             max: DVec3::new(30000., self.rise(), self.edge_z),
             part: Part::Terrace,
         };
-        std::iter::once(shelf).chain((0..self.steps).map(move |i| {
-            let z = self.edge_z + RUN * f64::from(i);
-            Slab {
-                min: DVec3::new(self.stair_x - HALF_WIDTH, 0., z),
-                max: DVec3::new(
-                    self.stair_x + HALF_WIDTH,
-                    RISE * f64::from(self.steps - i),
-                    z + RUN,
-                ),
-                part: Part::Stairs,
-            }
-        }))
+        std::iter::once(shelf).chain(self.flight().treads())
     }
 
-    // Only the full landing-to-landing link changes level. Walk to each
-    // riser, then change elevation. Reverse the identical polyline downhill.
     pub(crate) fn profile(
         self,
         points: Vec<DVec3>,
         center_y: f64,
         width: f64,
     ) -> Result<Vec<DVec3>, String> {
-        let [top, bottom] = self.landings();
+        let flight = self.flight();
         let xz = |p: DVec3| DVec2::new(p.x, p.z);
         let mut path = vec![points[0]];
         for pair in points.windows(2) {
             let (a, b) = (xz(pair[0]), xz(pair[1]));
-            let down = a.distance(top) < 1e-7 && b.distance(bottom) < 1e-7;
-            let up = b.distance(top) < 1e-7 && a.distance(bottom) < 1e-7;
-            if down || up {
-                // The clearance box starts 22 cm above the support point.
-                // For wide bodies lift before the leading edge can touch
-                // the second riser. No change to the actual sweep shape.
-                let shift = (width * 0.5 - RUN + 0.001).max(0.);
-                let mut flight = Vec::new();
-                for slab in self.slabs().skip(1) {
-                    let edge = DVec3::new(self.stair_x, center_y + slab.max.y, slab.max.z + shift);
-                    flight.extend([edge, edge - DVec3::Y * RISE]);
-                }
-                if up {
-                    flight.reverse();
-                }
-                path.extend(flight);
-            } else if pair[0].y != pair[1].y || self.crosses_stairs(a, b) {
+            if let Some(up) = flight.direction(a, b) {
+                flight.append(&mut path, center_y, width, up);
+            } else if pair[0].y != pair[1].y || flight.bounds(0.).cuts(a, b) {
                 return Err("change level only through the two stair landings".into());
             }
             path.push(pair[1]);
         }
         Ok(path)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Flight {
+    pub edge_z: f64,
+    pub stair_x: f64,
+    pub steps: u32,
+    rise: f64,
+}
+
+impl Flight {
+    pub(crate) fn toe(self) -> f64 {
+        self.edge_z + RUN * f64::from(self.steps)
+    }
+
+    pub(crate) fn landings(self) -> [DVec2; 2] {
+        [self.edge_z - 1., self.toe() + 1.].map(|z| DVec2::new(self.stair_x, z))
+    }
+
+    pub(crate) fn treads(self) -> impl Iterator<Item = Slab> {
+        (0..self.steps).map(move |i| {
+            let z = self.edge_z + RUN * f64::from(i);
+            Slab {
+                min: DVec3::new(self.stair_x - HALF_WIDTH, 0., z),
+                max: DVec3::new(
+                    self.stair_x + HALF_WIDTH,
+                    self.rise * f64::from(self.steps - i),
+                    z + RUN,
+                ),
+                part: Part::Stairs,
+            }
+        })
+    }
+
+    // Only the full landing-to-landing link changes level. Walk to each
+    // riser, then change elevation. Reverse the identical polyline uphill.
+    pub(crate) fn direction(self, a: DVec2, b: DVec2) -> Option<bool> {
+        let [top, bottom] = self.landings();
+        if a.distance(top) < 1e-7 && b.distance(bottom) < 1e-7 {
+            Some(false)
+        } else if b.distance(top) < 1e-7 && a.distance(bottom) < 1e-7 {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn append(self, path: &mut Vec<DVec3>, center_y: f64, width: f64, up: bool) {
+        // Lift wide bodies before the leading edge touches the second riser.
+        let shift = (width * 0.5 - RUN + 0.001).max(0.);
+        let first = path.len();
+        for slab in self.treads() {
+            let edge = DVec3::new(self.stair_x, center_y + slab.max.y, slab.max.z + shift);
+            path.extend([edge, edge - DVec3::Y * self.rise]);
+        }
+        if up {
+            path[first..].reverse();
+        }
     }
 }
 
