@@ -102,6 +102,15 @@ In `--viewer scenes/shuttle.jsonl`, four carriers make three deliveries
 each. Press **P** and watch the red packs go up the stairs and the same
 people come back empty. [Trace the return trips](docs/testing.md#make-the-return-trip).
 
+### Divert a loaded convoy
+
+Open `--viewer scenes/diversion.jsonl`. Before pressing **P**, click
+**Hold convoy** and **Avoid bridge**. The cyan route takes the long way
+around the well instead of the gold shortcut. Choose **Release convoy**
+and press **P**. [Replay the decision at the fork](docs/testing.md#divert-a-loaded-convoy).
+
+![Four loaded carriers waiting before the turn to a 35 m detour](scenes/diversion.jpg)
+
 ### Compare an edit without waiting for a walk
 
 Select **bakery**, choose **To mill**, then press **T** to pin the trip.
