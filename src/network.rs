@@ -137,11 +137,11 @@ impl<'a> Network<'a> {
             .roads()
             .map(Vec::as_slice)
             .chain(map.stair_link.as_ref().map(|p| p.as_slice()))
-            .chain(
-                map.crossings
-                    .values()
-                    .flat_map(|c| [c.ground.as_slice(), c.upper.as_slice()].into_iter()),
-            )
+            .chain(map.crossings.values().flat_map(|c| {
+                [c.ground.as_slice(), c.upper.as_slice()]
+                    .into_iter()
+                    .chain(c.stairs.as_ref().map(|p| p.as_slice()))
+            }))
             .flat_map(|road| road.windows(2))
             .filter(|p| p[0] != p[1])
             .collect();

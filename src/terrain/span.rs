@@ -1,6 +1,6 @@
 //! Authored walkable spans. The plan's map key is the persistent surface
 //! identity, independent of its shape, height or order in the map.
-use super::{Part, Slab, Terrace};
+use super::{Flight, HALF_WIDTH, Part, RISE, Slab, Terrace};
 use crate::{World, spatial::Bounds};
 use glam::{DVec2, DVec3};
 use schemars::JsonSchema;
@@ -17,12 +17,17 @@ pub struct Span {
     pub height: f64,
     pub clear_height: f64,
     pub opening_width: f64,
+    /// Optional flight descending from the south rim, at this world X.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stair_x: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct Crossing {
     pub ground: [DVec2; 2],
     pub upper: [DVec2; 2],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stairs: Option<[DVec2; 2]>,
 }
 
 impl Span {
@@ -48,17 +53,28 @@ impl Span {
         p.cmpge(b.min).all() && p.cmple(b.max).all()
     }
 
+    pub(crate) fn flight(self) -> Option<Flight> {
+        let steps = (self.height / RISE).ceil() as u32;
+        Some(Flight {
+            stair_x: self.stair_x?,
+            edge_z: self.bounds().max.y,
+            steps,
+            rise: self.height / f64::from(steps),
+        })
+    }
+
     pub(crate) fn links(self) -> Crossing {
         let b = self.opening();
         let [x, z] = self.center;
         Crossing {
             ground: [b.min.y - 1., b.max.y + 1.].map(|z| DVec2::new(x, z)),
             upper: [b.min.x - 1., b.max.x + 1.].map(|x| DVec2::new(x, z)),
+            stairs: self.flight().map(Flight::landings),
         }
     }
 
     // Shoulders and removable cap. Both the renderer and all physical
-    // casts use these solids.
+    // casts use these solids and the same Flight::treads iterator.
     pub(crate) fn slabs(self) -> [Slab; 3] {
         let b = self.bounds();
         let gap = self.opening();
@@ -75,18 +91,23 @@ impl Span {
     }
 
     pub(crate) fn footprint(self) -> impl Iterator<Item = Bounds> {
-        std::iter::once(self.bounds())
+        std::iter::once(self.bounds()).chain(self.flight().map(|f| f.bounds(0.)))
     }
 
     // The ground ribbons and their round end caps also require flat land.
     fn base(self) -> impl Iterator<Item = Bounds> {
         let links = self.links();
         let r = crate::routes::ROAD_RADIUS;
-        self.footprint()
-            .chain(links.ground.into_iter().map(move |p| Bounds {
-                min: p - r,
-                max: p + r,
-            }))
+        self.footprint().chain(
+            links
+                .ground
+                .into_iter()
+                .chain(links.stairs.map(|[_, toe]| toe))
+                .map(move |p| Bounds {
+                    min: p - r,
+                    max: p + r,
+                }),
+        )
     }
 
     fn validate(self) -> Result<(), String> {
@@ -105,9 +126,18 @@ impl Span {
         if ![b.min, b.max]
             .into_iter()
             .chain(links.ground)
+            .chain(links.stairs.into_iter().flatten())
             .all(crate::in_bounds)
         {
             return Err("span and landings must lie within +/-10000 m".into());
+        }
+        if let Some(x) = self.stair_x {
+            let offset = (x - self.center[0]).abs();
+            if !(self.opening_width * 0.5 + HALF_WIDTH..=self.size[0] * 0.5 - HALF_WIDTH)
+                .contains(&offset)
+            {
+                return Err("stairs must fit on a solid shoulder".into());
+            }
         }
         Ok(())
     }

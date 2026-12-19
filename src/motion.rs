@@ -84,17 +84,31 @@ impl Levels {
             return Ok(input);
         }
         let mut path = vec![input[0]];
-        let owner = world.surface_at(input[0].xz(), requested)?.level;
+        let mut owner = world.surface_at(input[0].xz(), requested)?.level;
         if !world.spans.is_empty() {
             self.0.push((0, owner.into()));
         }
-        let flights = || world.terrace.into_iter().map(crate::Terrace::flight);
+        let flights = || {
+            world
+                .terrace
+                .into_iter()
+                .map(crate::Terrace::flight)
+                .chain(world.spans.values().filter_map(|s| s.flight()))
+        };
         for pair in input.windows(2) {
             let (a, b) = (pair[0].xz(), pair[1].xz());
             let next = world.surface_at(b, requested)?.level;
             if let Some((flight, up)) = flights().find_map(|f| f.direction(a, b).map(|up| (f, up)))
             {
+                let first = path.len();
                 flight.append(&mut path, lift, width, up);
+                if owner != next {
+                    // Treads and vertical risers belong to the span.
+                    // The flat approach below the last riser is ground.
+                    self.0
+                        .push((if up { first } else { path.len() - 1 }, next.into()));
+                    owner = next;
+                }
             } else if owner != next {
                 return Err(format!(
                     "no connection between {owner} and {next} on this leg; use both stair landings"

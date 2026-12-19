@@ -35,7 +35,11 @@ impl Snapshot<'_> {
             .roads()
             .flatten()
             .chain(self.stair_link.iter().flatten())
-            .chain(self.crossings.values().flat_map(|c| c.ground.iter()))
+            .chain(
+                self.crossings
+                    .values()
+                    .flat_map(|c| c.ground.iter().chain(c.stairs.iter().flatten())),
+            )
         {
             min = min.min(p);
             max = max.max(p);
@@ -102,7 +106,13 @@ impl Snapshot<'_> {
                 "#625045",
             );
         }
-        for t in self.world.terrace.into_iter().map(crate::Terrace::flight) {
+        for t in self
+            .world
+            .terrace
+            .into_iter()
+            .map(crate::Terrace::flight)
+            .chain(self.world.spans.values().filter_map(|s| s.flight()))
+        {
             stroke(&mut svg, &t.landings(), ROAD_RADIUS, "#b08a5f");
             for step in t.treads() {
                 stroke(

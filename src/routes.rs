@@ -190,6 +190,7 @@ impl crate::Span {
             expand(self.opening()),
         ]
         .into_iter()
+        .chain(self.flight().map(|f| f.bounds(clearance)))
     }
 
     pub(crate) fn conflicts(self, site: &Site) -> bool {
@@ -212,7 +213,11 @@ fn portals(world: &World) -> Vec<[DVec2; 2]> {
         .flat_map(|t| t.landings())
         .chain(world.spans.values().flat_map(|r| {
             let links = r.links();
-            links.ground.into_iter().chain(links.upper)
+            links
+                .ground
+                .into_iter()
+                .chain(links.upper)
+                .chain(links.stairs.into_iter().flatten())
         }))
         .map(|p| [p, p])
         .collect()
@@ -431,6 +436,10 @@ impl Visibility {
         }
         for r in world.spans.values() {
             bounds.extend(r.blocked(clearance));
+            if let Some(f) = r.flight() {
+                let [_, _, right, left] = f.bounds(clearance + extra).corners();
+                corners.extend([left, right]);
+            }
             let b = r.bounds();
             corners.extend(
                 Bounds {

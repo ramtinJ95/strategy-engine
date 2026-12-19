@@ -296,6 +296,9 @@ impl<'a> Mesh<'a> {
         let [west, east, cap] = span.slabs();
         self.rock(west);
         self.rock(east);
+        if let Some(f) = span.flight() {
+            self.stairs(f, span.height);
+        }
         self.ribbon(&links.ground, ROAD_RADIUS as f32, 0.02, ROAD);
         // The cap and its road are one eye-only exclusion. The sun
         // still sees the entire terrain page and casts into the passage.
@@ -605,6 +608,7 @@ mod tests {
                     height: 5.,
                     clear_height: 3.25,
                     opening_width: 5.,
+                    stair_x: Some(12.),
                 },
             )]
             .into(),
@@ -618,6 +622,7 @@ mod tests {
             ([7., 1., -4.], DVec3::Y),
             ([9., 9., -2.], -DVec3::Y),
             ([15., 1., 3.], -DVec3::Z),
+            ([12., 9., 4.8], -DVec3::Y), // eighth tread, y = 3.75
         ] {
             for half in [DVec3::ZERO, DVec3::splat(0.25)] {
                 let cast = Cast {

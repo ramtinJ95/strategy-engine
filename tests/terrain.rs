@@ -40,6 +40,92 @@ fn reject(s: &mut Session, input: Value, reason: &str) {
 }
 
 #[test]
+fn stairs_are_the_only_link_for_deliveries_and_single_walkers() {
+    let supply = json!({"op":"supply","plan":{
+        "crews":[{"home":"north","count":1}],
+        "stock":[{"site":"north","good":"ore","units":1}],
+        "requests":[{"from":"north","to":"west","good":"ore","units":1}]
+    }});
+    let mut s = ridge();
+    let mut removed = serde_json::to_value(&s.world).unwrap();
+    removed["spans"]["ridge"]
+        .as_object_mut()
+        .unwrap()
+        .remove("stair_x");
+    send(&mut s, json!({"op":"map","plan":removed}));
+    reject(
+        &mut s,
+        supply.clone(),
+        "no connected stairs between ground and ridge",
+    );
+    reject(
+        &mut s,
+        trip(json!({"between":{"from":"west","to":"south"}}), 0.6),
+        "no road connection",
+    );
+    reject(
+        &mut s,
+        trip(json!({"points":[[-7,21],[-7,5]]}), 0.6),
+        "no connection",
+    );
+    assert!(s.traffic().is_none() && s.motion().is_none());
+
+    let mut traffic = ridge();
+    send(&mut traffic, supply);
+    let mut solo = ridge();
+    send(
+        &mut solo,
+        trip(json!({"between":{"from":"north","to":"west"}}), 0.8),
+    );
+    let mut climbed = false;
+    for _ in 0..2131 {
+        let a = &traffic.traffic().unwrap().agents[0];
+        let m = solo.motion().unwrap();
+        let p = a.position.unwrap();
+        assert!(p.distance(m.position) < 1e-8);
+        assert_eq!(a.level, m.level);
+        if p.y > 1.12 + 1e-8 && p.y < 6.12 - 1e-8 {
+            assert_eq!(p.x, -7.);
+            assert!((6.5..=20.).contains(&p.z));
+            climbed = true;
+        }
+        // At the toe the outgoing leg is already the first vertical riser.
+        let owner = if p.y > 1.12 + 1e-8 || (p.x == -7. && p.z == 20.) {
+            "ridge"
+        } else {
+            "ground"
+        };
+        assert_eq!(a.level.as_deref(), Some(owner), "{p}");
+        traffic.execute(Command::Step { ticks: 1 }).unwrap();
+        solo.execute(Command::Step { ticks: 1 }).unwrap();
+    }
+    assert!(climbed);
+    let result = send(&mut traffic, json!({"op":"census"}));
+    assert_eq!(result["supply"]["delivered"], 1);
+    assert_eq!(result["arrived"], 1);
+    assert_eq!(
+        send(&mut solo, json!({"op":"step","ticks":0}))["status"],
+        "arrived"
+    );
+
+    send(&mut solo, trip(json!({"points":[[-7,5],[-7,21]]}), 0.6));
+    for _ in 0..630 {
+        solo.execute(Command::Step { ticks: 1 }).unwrap();
+        let m = solo.motion().unwrap();
+        let level = if m.position.y <= 1.12 + 1e-8 {
+            "ground"
+        } else {
+            "ridge"
+        };
+        assert_eq!(m.level.as_deref(), Some(level), "{:?}", m.position);
+    }
+    assert_eq!(
+        send(&mut solo, json!({"op":"step","ticks":0}))["status"],
+        "arrived"
+    );
+}
+
+#[test]
 fn distinct_spans_share_neither_identity_nor_cutaway_even_at_equal_height() {
     let mut s = Session::default();
     let mut lines = include_str!("../scenes/spans.jsonl").lines();
@@ -96,6 +182,7 @@ fn authored_opening_passes_the_largest_body_and_rejects_bad_geometry() {
         ("clear_height", 3.3),
         ("opening_width", 2.4),
         ("opening_width", 8.1),
+        ("stair_x", 0.),
     ] {
         let mut bad = one_span();
         bad["plan"]["spans"]["high"][field] = json!(v);
@@ -149,7 +236,7 @@ fn ridge_and_tunnel_share_xz_at_tick_360_but_not_right_of_way() {
     let map = send(&mut s, json!({"op":"inspect"}));
     assert_eq!(
         map["crossings"]["ridge"],
-        json!({"ground":[[0.,-7.],[0.,7.]],"upper":[[-3.5,0.],[3.5,0.]]})
+        json!({"ground":[[0.,-7.],[0.,7.]],"upper":[[-3.5,0.],[3.5,0.]],"stairs":[[-7.,5.],[-7.,21.]]})
     );
     let check = |s: &mut Session| {
         let middle = send(s, json!({"op":"step","ticks":360}));
@@ -212,8 +299,8 @@ fn ridge_rejects_ambiguous_points_false_junctions_and_illegal_edits_atomically()
         (trip(json!({"points":[[0,0],[0,8]]}), 0.6), "ambiguous"),
         (trip(json!({"points":[[4,0],[0,8]]}), 0.6), "no connection"),
         (
-            trip(json!({"between":{"from":"west","to":"south"}}), 0.6),
-            "no road connection",
+            trip(json!({"points":[[-8.25,5],[-8.25,19]]}), 0.6),
+            "stair landings",
         ),
         (
             json!({"op":"site","id":"hut","center":[0,0],"size":[2,2]}),

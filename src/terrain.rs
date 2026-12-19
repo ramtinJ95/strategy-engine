@@ -148,7 +148,12 @@ impl World {
                         .any(|b| p.cmpge(b.min).all() && p.cmple(b.max).all())
                 })
             })
-            .flat_map(|(id, span)| span.slabs().into_iter().map(move |s| (id.as_str(), s)))
+            .flat_map(|(id, span)| {
+                span.slabs()
+                    .into_iter()
+                    .chain(span.flight().into_iter().flat_map(Flight::treads))
+                    .map(move |s| (id.as_str(), s))
+            })
     }
 
     fn upper_at(&self, p: DVec2) -> Option<Support<'_>> {
