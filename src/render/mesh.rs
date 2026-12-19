@@ -261,6 +261,11 @@ impl<'a> Mesh<'a> {
     }
 
     pub fn add_terrain(&mut self, field: &crate::terrain::Lattice) {
+        let mut recent = [u32::MAX; 128];
+        for tri in field.base_faces() {
+            let face = tri.map(|p| self.corner(p, GRASS, &mut recent, false));
+            self.indices.extend(face);
+        }
         // One vertex per referenced lattice point, even on tile seams.
         let mut corners = vec![None; field.sample_count()];
         for (bounds, triangles) in field.patches() {
@@ -289,8 +294,10 @@ impl<'a> Mesh<'a> {
                             .sum::<f32>()
                             * 0.62)
                             .min(1.);
+                        // Depth pigment is per face. Reuse an exact
+                        // position and paint, never a different shade.
                         let water = tri.map(|p| {
-                            self.vertex(
+                            self.corner(
                                 p,
                                 [
                                     (76. - 23. * deep) as u8,
@@ -298,6 +305,8 @@ impl<'a> Mesh<'a> {
                                     (138. - 10. * deep) as u8,
                                     finish::WATER,
                                 ],
+                                &mut recent,
+                                false,
                             )
                         });
                         self.indices.extend(water);

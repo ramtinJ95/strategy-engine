@@ -60,6 +60,8 @@ pub(crate) struct Lattice {
     stride: usize,
     heights: Vec<f32>,
     pub(crate) water: Option<Vec<Sample>>,
+    // Rendering only: pieces of the level base, never solid relief.
+    base: Vec<[usize; 3]>,
     tiles: Vec<Tile>,
 }
 
@@ -242,19 +244,37 @@ impl Lattice {
         assert!(side.is_multiple_of(TILE));
         let origin = start - DVec2::splat(halo as f64);
         let mut tiles = Vec::new();
+        let mut base = Vec::new();
         for z in (halo..halo + side).step_by(TILE) {
             for x in (halo..halo + side).step_by(TILE) {
                 let (lo, hi, wet) = (z..=z + TILE)
                     .flat_map(|j| j * stride + x..=j * stride + x + TILE)
-                    .fold((0f32, 0f32, false), |(lo, hi, wet), i| {
-                        let depth = water.as_ref().map_or(0., |w| w[i].depth.max(0.));
-                        (
-                            lo.min(heights[i]),
-                            hi.max(heights[i] + depth),
-                            wet || depth > 0.,
-                        )
-                    });
-                if hi > 0. || water.is_some() {
+                    .fold(
+                        (f32::INFINITY, f32::NEG_INFINITY, false),
+                        |(lo, hi, wet), i| {
+                            let depth = water.as_ref().map_or(0., |w| w[i].depth.max(0.));
+                            (
+                                lo.min(heights[i]),
+                                hi.max(heights[i] + depth),
+                                wet || depth > 0.,
+                            )
+                        },
+                    );
+                if water.is_some() && lo == 0. {
+                    // A single grass quad can underlay the entire tile.
+                    let a = z * stride + x;
+                    let b = a + TILE;
+                    let c = b + stride * TILE;
+                    let d = a + stride * TILE;
+                    base.extend([[a, b, c], [a, c, d]]);
+                } else if lo < 0. && hi >= 0. {
+                    // A plane here would cap a signed bed. Fill only
+                    // the isolated level faces around its edges.
+                    base.extend(
+                        Self::faces(x, z, stride).filter(|p| p.iter().all(|&i| heights[i] == 0.)),
+                    );
+                }
+                if hi > 0. || lo < 0. {
                     let min = DVec3::new(x as f64 + origin.x, lo.into(), z as f64 + origin.y);
                     tiles.push(Tile {
                         x,
@@ -277,6 +297,7 @@ impl Lattice {
             stride,
             heights,
             water,
+            base,
             tiles,
         }
     }
@@ -300,17 +321,24 @@ impl Lattice {
             .fold(0., f32::min)
     }
 
-    fn tile<'a>(&'a self, t: &'a Tile) -> impl Iterator<Item = [usize; 3]> + 'a {
-        let stride = self.stride;
-        (t.z..t.z + TILE)
-            .flat_map(move |z| {
-                (t.x..t.x + TILE).flat_map(move |x| {
-                    let a = z * stride + x;
-                    let d = a + stride;
-                    [[a, a + 1, d + 1], [a, d + 1, d]]
-                })
+    pub(crate) fn base_faces(&self) -> impl Iterator<Item = [Vec3; 3]> {
+        self.base
+            .iter()
+            .map(|tri| tri.map(|i| self.vertex(i).with_y(0.)))
+    }
+
+    fn faces(x: usize, z: usize, stride: usize) -> impl Iterator<Item = [usize; 3]> {
+        (z..z + TILE).flat_map(move |z| {
+            (x..x + TILE).flat_map(move |x| {
+                let a = z * stride + x;
+                let d = a + stride;
+                [[a, a + 1, d + 1], [a, d + 1, d]]
             })
-            .filter(|p| self.water.is_some() || p.iter().any(|&i| self.heights[i] > 0.))
+        })
+    }
+
+    fn tile(&self, t: &Tile) -> impl Iterator<Item = [usize; 3]> {
+        Self::faces(t.x, t.z, self.stride).filter(|p| p.iter().any(|&i| self.heights[i] != 0.))
     }
 
     /// Clip to positive depth. Always intersect from the wet endpoint so
@@ -365,7 +393,7 @@ impl Lattice {
         };
         self.tiles
             .iter()
-            .filter(|t| t.wet && cast.reaches(t.bounds))
+            .filter(|t| t.wet && cast.reaches(t.bounds.map(|p| p.with_y(0.))))
             .flat_map(|tile| self.tile(tile))
             .flat_map(|indices| self.water_faces(indices))
             .any(|face| {
@@ -626,6 +654,43 @@ mod tests {
             field.flood(plan).unwrap();
             assert_eq!(field.grid.heights, reference.grid.heights);
             assert_eq!(field.grid.water, reference.grid.water);
+        }
+    }
+
+    #[test]
+    fn signed_ground_has_tight_tiles_and_no_level_relief_faces() {
+        let crate::Command::Generate { recipe } =
+            serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap()
+        else {
+            unreachable!()
+        };
+        let grid = recipe.build().unwrap().relief.unwrap().grid;
+        assert!(grid.triangles().all(|face| face.iter().any(|v| v.y != 0.)));
+        for i in 0..grid.sample_count() {
+            let p = grid.vertex(i);
+            if p.x.abs().max(p.z.abs()) == 192. {
+                assert_eq!(p.y, 0.);
+            }
+        }
+        // A 2D footprint can hit water even if neither bed nor water
+        // bounds of its tile touch the base plane.
+        for y in [-4., 4.] {
+            let grid = Lattice::with_water(
+                DVec2::ZERO,
+                8,
+                0,
+                vec![y; 81],
+                Some(vec![
+                    Sample {
+                        depth: 0.5,
+                        ..Sample::default()
+                    };
+                    81
+                ]),
+            );
+            let [lo, hi] = grid.tiles[0].bounds;
+            assert_eq!([lo.y, hi.y], [f64::from(y), f64::from(y) + 0.5]);
+            assert!(grid.wet_footprint(DVec2::ONE, DVec2::splat(5.), DVec2::ONE));
         }
     }
 
