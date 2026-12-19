@@ -1,0 +1,16 @@
+{"op":"click","label":"mill"}
+{"op":"click","label":"Focus"}
+{"op":"advance","frames":60}
+{"op":"scroll","at":[118,485],"delta":-330}
+{"op":"advance","frames":36}
+{"op":"capture"}
+{"op":"click","label":"Plain"}
+{"op":"capture"}
+{"op":"click","label":"Sails"}
+{"op":"capture"}
+{"op":"key","key":"R"}
+{"op":"capture"}
+{"op":"click","label":"Lantern"}
+{"op":"capture"}
+{"op":"click","label":"Twin stacks"}
+{"op":"capture"}

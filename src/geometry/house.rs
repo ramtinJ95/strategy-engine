@@ -63,8 +63,16 @@ impl Model {
         self.section(Part::Roof, |m| {
             let eaves = c + UP * wall;
             let rise = site.rise();
-            m.roof(eaves, w, d, rise, tile);
-            if let Some(back) = hearth {
+            if let Some(kit) = site.landmark {
+                let axis = UP.cross(front);
+                m.roof(eaves, axis, width, depth, rise, tile);
+                m.landmark(kit, eaves, axis, width, depth, rise);
+            } else {
+                m.roof(eaves, Vec3::X, w, d, rise, tile);
+            }
+            if let Some(back) = hearth
+                && site.landmark.is_none()
+            {
                 let height = rise + 0.85;
                 let base = back + UP * wall;
                 m.block(
@@ -77,31 +85,33 @@ impl Model {
         });
     }
 
-    fn roof(&mut self, eaves: Vec3, w: f32, d: f32, rise: f32, tile: Paint) {
+    fn roof(&mut self, eaves: Vec3, axis: Vec3, w: f32, d: f32, rise: f32, tile: Paint) {
         let up = UP;
+        let across = axis.cross(up);
         let ridge = eaves + up * rise;
-        let x = Vec3::X * (w * 0.5 + 0.23);
+        let x = axis * (w * 0.5 + 0.23);
+        let beam = |w: f32, h: f32, d: f32| axis.abs() * w + up * h + across.abs() * d;
         for sign in [-1., 1.] {
-            let edge = eaves + Vec3::Z * sign * (d * 0.5 + 0.25) - up * 0.15;
+            let edge = eaves + across * sign * (d * 0.5 + 0.25) - up * 0.15;
             self.quad([ridge - x, ridge + x, edge + x, edge - x], tile);
-            self.block(edge, Vec3::new(w + 0.52, 0.16, 0.15), TIMBER);
-            let end = eaves + Vec3::X * sign * w * 0.5;
+            self.block(edge, beam(w + 0.52, 0.16, 0.15), TIMBER);
+            let end = eaves + axis * sign * w * 0.5;
             self.triangle(
                 [
-                    end - up * 0.15 - Vec3::Z * (d * 0.5 + 0.25),
-                    end - up * 0.15 + Vec3::Z * (d * 0.5 + 0.25),
+                    end - up * 0.15 - across * (d * 0.5 + 0.25),
+                    end - up * 0.15 + across * (d * 0.5 + 0.25),
                     end + up * rise,
                 ],
                 LIME,
             );
-            self.block(end + up * rise * 0.5, Vec3::new(0.13, rise, 0.14), TIMBER);
+            self.block(end + up * rise * 0.5, beam(0.13, rise, 0.14), TIMBER);
             for z in [-1., 1.] {
-                let tip = end + Vec3::X * sign * 0.025 + up * rise;
-                let base = tip + Vec3::Z * z * (d * 0.5 + 0.25) - up * (rise + 0.15);
+                let tip = end + axis * sign * 0.025 + up * rise;
+                let base = tip + across * z * (d * 0.5 + 0.25) - up * (rise + 0.15);
                 self.quad([base, tip, tip - up * 0.17, base - up * 0.17], TIMBER);
             }
         }
-        self.block(ridge, Vec3::new(w + 0.5, 0.16, 0.21), TIMBER);
+        self.block(ridge, beam(w + 0.5, 0.16, 0.21), TIMBER);
     }
 
     // Work in the wall's local frame. Panels have thickness, with real
