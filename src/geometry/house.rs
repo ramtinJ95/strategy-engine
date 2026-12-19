@@ -120,7 +120,7 @@ impl Model {
             self.section(Part::Interior, |m| {
                 m.hearth(back, front, wall);
                 if w.min(d) >= 4.5 {
-                    m.table(c + UP * FLOOR, front);
+                    m.table(c + UP * FLOOR, front, fitted);
                 }
             });
         }
@@ -210,17 +210,23 @@ impl Model {
                 w + 0.52
             };
             self.block(edge, beam(span, 0.16, 0.15), timber);
+            // Close the 12 cm between the lowered plate and each pitch.
+            // Run the apron into the timber, never along a plaster face.
+            let side = eaves + across * sign * run;
+            let inner = axis * half;
+            if fitted {
+                self.apron(side, inner, timber);
+            }
             if hip {
                 // End and side slopes differ. Join them at the wall corners
                 // and use a separate, constant-width skirt all the way round.
-                let side = eaves + across * sign * run;
-                let inner = axis * half;
                 self.quad([ridge - x, ridge + x, side + inner, side - inner], tile);
                 self.quad(
                     [side - inner, side + inner, edge + corner, edge - corner],
                     tile,
                 );
                 let base = eaves + inner * sign;
+                self.apron(base, across * run, timber);
                 let end = eaves + corner * sign - up * drop;
                 self.triangle(
                     [base - across * run, base + across * run, ridge + x * sign],
@@ -268,6 +274,14 @@ impl Model {
         self.block(ridge, beam(cap, 0.16, 0.21), timber);
     }
 
+    fn apron(&mut self, edge: Vec3, half: Vec3, timber: Paint) {
+        let bottom = edge - UP * 0.15;
+        self.quad(
+            [edge - half, edge + half, bottom + half, bottom - half],
+            timber,
+        );
+    }
+
     // Work in the wall's local frame. Panels have thickness, with real
     // openings through both faces rather than paint on an unbroken block.
     fn facade(&mut self, face: Vec3, n: Vec3, length: f32, wall: f32, style: Facade) {
@@ -285,19 +299,22 @@ impl Model {
         let count = bays(length);
         let bay = length / count as f32;
         let line = face - n * (THICKNESS * 0.5);
-        // Lower projecting timber under a pitch. At a gable, seat the
-        // ridge posts on a full-height plate trimmed flush at the corners.
+        // Keep the projecting plate clear of the pitch. At a gable, seat
+        // the ridge posts on a flush beam above it.
         let post_height = if fitted { wall - 0.14 } else { wall };
-        let (plate, span) = if fitted && gable_end {
-            (wall - 0.1, length)
-        } else {
-            (
-                post_height - 0.08,
-                length + if fitted { 2. * PLATE } else { 0.1 },
-            )
-        };
+        let plate = post_height - 0.08;
+        let span = length + if fitted { 2. * PLATE } else { 0.1 };
+        if fitted && gable_end {
+            self.block(
+                line + UP * (wall - 0.08),
+                size(length, 0.16, THICKNESS),
+                timber,
+            );
+        }
         let thickness = if fitted { THICKNESS + 2. * PLATE } else { 0.29 };
         self.block(line + UP * plate, size(span, 0.20, thickness), timber);
+        // Stop the plaster inside the plate, including on cutaway tops.
+        let wall = if fitted { plate + 0.04 } else { wall };
         for i in 0..=count {
             let post = line + t * (i as f32 * bay - length * 0.5);
             self.block(
@@ -350,9 +367,10 @@ impl Model {
                     timber,
                 );
             }
+            let above = if fitted { top + 0.02 } else { top };
             self.block(
-                mid + UP * ((wall + top) * 0.5),
-                size(rough, wall - top, THICKNESS),
+                mid + UP * ((wall + above) * 0.5),
+                size(rough, wall - above, THICKNESS),
                 plaster,
             );
             self.block(
@@ -374,8 +392,9 @@ impl Model {
                 );
                 let pane = mid + UP * ((top + bottom) * 0.5);
                 self.block(pane, size(width, top - bottom, 0.04), kit.glass.paint());
-                self.block(pane, size(0.065, top - bottom, 0.12), timber);
-                self.block(pane, size(width, 0.07, 0.12), timber);
+                let tenons = if fitted { 0.02 } else { 0. };
+                self.block(pane, size(0.065, top - bottom + tenons, 0.12), timber);
+                self.block(pane, size(width + tenons, 0.07, 0.12), timber);
                 self.block(mid + UP * bottom, size(width + 0.26, 0.11, 0.36), timber);
             }
         }
@@ -479,11 +498,12 @@ impl Model {
         }
     }
 
-    fn table(&mut self, floor: Vec3, front: Vec3) {
+    fn table(&mut self, floor: Vec3, front: Vec3, fitted: bool) {
         let t = UP.cross(front);
         let size = |w, h, d| t.abs() * w + UP * h + front.abs() * d;
         let c = floor + front * 0.28;
         self.block(c + UP * 0.014, size(2.42, 0.028, 1.76), [151, 59, 39, 0]);
+        let rug = if fitted { 0.028 } else { 0. };
         for sign in [-1., 1.] {
             self.block(
                 c + UP * 0.032 + t * (sign * 1.08),
@@ -492,8 +512,8 @@ impl Model {
             );
             for end in [-1., 1.] {
                 self.block(
-                    c + UP * 0.43 + t * (sign * 0.72) + front * (end * 0.28),
-                    size(0.1, 0.86, 0.1),
+                    c + UP * (0.43 + rug * 0.5) + t * (sign * 0.72) + front * (end * 0.28),
+                    size(0.1, 0.86 - rug, 0.1),
                     TIMBER,
                 );
             }
