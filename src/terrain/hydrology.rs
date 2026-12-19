@@ -208,10 +208,6 @@ impl Drainage {
             Ok::<_, String>(river)
         };
         // Try the same valley with a shallower incision before changing course.
-        // If a ridge blocks both, try a pool at the third receiver. Keep
-        // its catchment and discharge; straighten the bend towards that
-        // pool, testing the centre and each bank within half a grid cell.
-        // Never publish the rejected partial carve.
         let reason = match attempt(&path, 1.8, 8., true) {
             Ok(river) => return Ok(river),
             Err(error) => error,
@@ -219,6 +215,21 @@ impl Drainage {
         if let Ok(river) = attempt(&path, 1.35, 8., true) {
             return Ok(river);
         }
+        // A distant ridge should not collapse a long river to a spring.
+        // Try successively earlier basins while there is room for at
+        // least twice the minimum reach. Halving bounds the total extra
+        // length fitted here by the original length. Refit the terminal
+        // shelf each time; never publish an interrupted carve.
+        let mut reaches = (path.len() - 1) / 2;
+        while reaches >= 6 {
+            if let Ok(river) = attempt(&path[..=reaches], 1.8, 8., true) {
+                return Ok(river);
+            }
+            reaches /= 2;
+        }
+        // Last resort: a narrow pool at the third receiver. Keep its
+        // catchment and discharge; straighten the bend towards that pool,
+        // testing the centre and each bank within half a grid cell.
         let pool = &path[..4];
         if let Ok(river) = attempt(pool, 1.8, 1.45, true) {
             return Ok(river);

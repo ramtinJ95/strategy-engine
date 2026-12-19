@@ -1308,8 +1308,9 @@ Leave at least 12 m from the pass and the outer edge, and room for three
 drainage links before the lake. The carve can absorb a rise of up to
 14 cm in the first metre, but the finished profile must drain downhill.
 If the full reach would require a deep or uncontained cut, the solver
-tries a shallower channel, then a short pool at the third receiver. Its
-shelf may taper towards the map edge; the pool centre stays at least 8 m
+tries a shallower channel, then earlier pools at half the remaining
+distance in drainage links, down to a short pool at the third receiver.
+Its shelf may taper towards the map edge; the centre stays at least 8 m
 inland. If none fits, the edit fails. A river that would flood an
 existing parcel names the conflicting site and leaves the old map and
 trial intact. Only generating a new map scatters new scenery. Wet terrain
