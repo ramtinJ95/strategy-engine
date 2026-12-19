@@ -6,6 +6,7 @@ mod network;
 mod preview;
 mod render;
 mod routes;
+mod spatial;
 mod terrain;
 pub mod traffic;
 #[cfg(feature = "viewer")]
