@@ -88,6 +88,33 @@ fn a_new_destination_still_uses_the_same_stair() {
 }
 
 #[test]
+fn held_yielding_crew_can_be_released_even_after_the_leader_blocks() {
+    let mut s = Session::default();
+    for line in include_str!("../scenes/crossing.jsonl").lines() {
+        let mut v: Value = serde_json::from_str(line).unwrap();
+        if v["op"] == "map" {
+            v["plan"]["sites"]["bakery"]["door_angle"] = json!(0);
+        }
+        s.execute(serde_json::from_value(v).unwrap()).unwrap();
+    }
+    let order =
+        |action| serde_json::from_value(json!({"op":"convoy","lane":1,"action":action})).unwrap();
+    s.execute(order("hold")).unwrap();
+    step(&mut s, 3600);
+    let t = s.traffic().unwrap();
+    assert_eq!((t.tick, t.status), (3600, TrafficStatus::Running));
+    assert!(t.first_blocker().is_some());
+    let held = t.resident(3).unwrap();
+    assert!(held.held && held.yield_to == Some(0));
+    assert!(held.agent.position.is_none() && !held.carrying);
+    s.execute(order("release")).unwrap();
+    step(&mut s, 1);
+    // Releasing does not magically grant priority through a closed door.
+    let c = s.traffic().unwrap().census();
+    assert_eq!((c.status, c.held_lanes), (TrafficStatus::Stalled, 0));
+}
+
+#[test]
 fn a_held_leader_keeps_its_grant_and_no_queued_load_leaves_early() {
     let mut s = crossing(|_| {});
     step(&mut s, 250);

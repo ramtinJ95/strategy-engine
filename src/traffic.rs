@@ -31,6 +31,7 @@ fn gap(width: f64) -> DVec3 {
     DVec3::new(width + RESERVE, HEIGHT + RESERVE, width + RESERVE)
 }
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Cargo {
@@ -39,6 +40,7 @@ pub enum Cargo {
 
 /// One item per assigned carrier per trip. Queued items stay at the origin and
 /// stalled carriers keep their load. Only arrival credits a delivery.
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Manifest {
     pub at_source: u32,
@@ -46,6 +48,7 @@ pub struct Manifest {
     pub delivered: u32,
 }
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Flow {
@@ -68,6 +71,7 @@ fn one_trip() -> u16 {
     1
 }
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Serialize)]
 struct Lane {
     #[serde(flatten)]
@@ -196,6 +200,7 @@ impl Lane {
     }
 }
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Serialize)]
 struct Leg {
     forecast: Motion,
@@ -298,6 +303,7 @@ pub enum State {
     Arrived,
 }
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Serialize)]
 pub struct Agent {
     pub lane: usize,
@@ -532,6 +538,35 @@ impl Traffic {
         }
     }
 
+    // Compare future-affecting state, not just public telemetry. Grid contents
+    // are overwritten at tick start; partition and worker choice may differ.
+    #[cfg(test)]
+    fn assert_same_state(&self, other: &Self) {
+        let Self {
+            tick,
+            supply,
+            status,
+            arrived,
+            agents,
+            work,
+            lanes,
+            districts: _,
+            pool: _,
+            workers_last_tick: _,
+            task_workers_last_tick: _,
+        } = self;
+        assert_eq!(*tick, other.tick);
+        assert_eq!(*status, other.status);
+        assert_eq!(*arrived, other.arrived);
+        assert_eq!(*work, other.work);
+        assert_eq!(supply, &other.supply);
+        assert_eq!(lanes, &other.lanes);
+        assert_eq!(agents.len(), other.agents.len());
+        for (i, (a, b)) in agents.iter().zip(&other.agents).enumerate() {
+            assert_eq!(a, b, "resident {i} at tick {tick}");
+        }
+    }
+
     fn run_ticks(&mut self, ticks: u32, parallel: bool) {
         for _ in 0..ticks {
             if !self.moving() {
@@ -643,13 +678,11 @@ fn move_agents(
             continue;
         }
         let lane = &mut lanes[a.lane - first_lane];
-        if lane.yield_to.is_some() {
-            a.wait_ticks = tick.saturating_sub(a.release);
-            continue;
-        }
-        if lane.held {
+        if lane.held || lane.yield_to.is_some() {
             a.wait_ticks = tick.saturating_sub(a.release + a.elapsed);
-            progress = true; // deliberately waiting for release; the clock still runs
+            // A held crew can still receive orders, even if the group it
+            // yields to has hit an obstacle. Yielding alone is not progress.
+            progress |= lane.held;
             continue;
         }
         if queued_lane == Some(a.lane) {
@@ -728,6 +761,34 @@ mod scale {
     }
 
     #[test]
+    fn replay_includes_hidden_clocks_and_dispatch_state() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        for scene in [
+            include_str!("../scenes/production.jsonl"),
+            include_str!("../scenes/crossing.jsonl"),
+            include_str!("../scenes/shuttle.jsonl"),
+        ] {
+            let mut s = Session::default();
+            for line in scene.lines() {
+                s.execute(serde_json::from_str(line).unwrap()).unwrap();
+            }
+            let mut serial = s.traffic().unwrap().clone();
+            let mut batch = serial.clone();
+            for n in [1, 29, 250, 900, 1420, 1000, 1076, 3000, 2500] {
+                for _ in 0..n {
+                    serial.run_ticks(1, false);
+                }
+                pool.install(|| batch.run_ticks(n, true));
+                serial.assert_same_state(&batch);
+            }
+            assert!(!serial.moving());
+        }
+    }
+
+    #[test]
     fn disjoint_updates_match_one_serial_grid() {
         let mut s = Session::default();
         // Lanes 0 and 2 now overlap, despite a disjoint lane in between.
@@ -749,7 +810,7 @@ mod scale {
         for ticks in [1, 25, 50] {
             serial.run_ticks(ticks, false);
             pool.install(|| split.run_ticks(ticks, true));
-            assert!(serde_json::to_vec(&serial).unwrap() == serde_json::to_vec(&split).unwrap());
+            serial.assert_same_state(&split);
         }
         assert!(split.agents[256].wait_ticks > 0);
         assert_eq!(avenues().agents.len(), 8192);
@@ -777,10 +838,10 @@ mod scale {
             [50, 95, 99, 100].map(|p| samples[(samples.len() * p).div_ceil(100) - 1])
         );
         serial.run_ticks(3680, false);
-        assert!(serde_json::to_vec(&serial).unwrap() == serde_json::to_vec(&t).unwrap());
+        serial.assert_same_state(&t);
         t.advance(5000);
         serial.run_ticks(5000, false);
         assert_eq!(t.arrived, 8192);
-        assert!(serde_json::to_vec(&serial).unwrap() == serde_json::to_vec(&t).unwrap());
+        serial.assert_same_state(&t);
     }
 }

@@ -19,6 +19,7 @@ pub enum Route {
     Points(Vec<[f64; 2]>),
 }
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum MotionStatus {
@@ -27,6 +28,7 @@ pub enum MotionStatus {
     Blocked { hit: Hit },
 }
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Serialize)]
 pub struct Motion {
     pub tick: u64,

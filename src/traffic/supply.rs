@@ -16,6 +16,7 @@ pub struct Crew {
     pub count: u16,
 }
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stock {
@@ -24,6 +25,7 @@ pub struct Stock {
     pub units: u32,
 }
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Demand {
@@ -50,6 +52,7 @@ fn reserve_routes() -> bool {
     true
 }
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Serialize)]
 pub struct Request {
     #[serde(flatten)]
@@ -64,6 +67,7 @@ pub struct Request {
     route: Lane,
 }
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct Delivery {
     pub request: usize,
@@ -71,6 +75,7 @@ pub(super) struct Delivery {
     credited: u16,
 }
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Serialize)]
 pub struct Supply {
     pub right_of_way: bool,
