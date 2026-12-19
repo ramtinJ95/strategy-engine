@@ -30,7 +30,7 @@ jobs:
           rustup show active-toolchain
           echo "rust=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwayland-dev libxkbcommon-dev mesa-vulkan-drivers
+          sudo apt-get install -y --no-install-recommends libwayland-dev libxkbcommon-dev libvulkan1 mesa-vulkan-drivers
           driver=$(dpkg -L mesa-vulkan-drivers | grep '/lvp_icd.*json$')
           test -f "$driver"
           echo "VK_DRIVER_FILES=$driver" >> "$GITHUB_ENV"
@@ -44,6 +44,7 @@ jobs:
       - name: Style and lint
         run: |
           cargo fmt --check
+          cargo clippy --locked --no-default-features --all-targets -- -D warnings
           cargo clippy --locked --all-targets -- -D warnings
       - name: Headless, viewer and work budgets
         run: |
