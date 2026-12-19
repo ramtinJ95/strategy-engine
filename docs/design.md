@@ -29,6 +29,10 @@ around those choices. It should show where a doorway will connect before
 you commit. If there's no way through, show the obstruction and leave the
 decision with you.
 
+See the [engine direction](engine-direction.md) for how building plans,
+generated roads, weather and persistent damage should fit together, and
+which design questions to revisit when testing them.
+
 Artists make the pieces: timber bays, stone foundations, roof sections,
 doorways and steps. Procedural construction fits them to the site. A lane
 can widen where paths meet, grass can grow along the quieter edges, and
