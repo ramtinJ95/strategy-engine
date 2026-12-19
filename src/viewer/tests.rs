@@ -242,6 +242,44 @@ fn escape_invalid_release_and_leaving_the_view_restore_the_original_layout() {
 }
 
 #[test]
+fn cancelling_a_stair_drag_restores_the_route_and_live_midflight_trial() {
+    let mut editor = Editor::map(include_str!("../../scenes/hillside.json")).unwrap();
+    editor
+        .session
+        .execute(crate::Command::Travel {
+            route: crate::Route::Between {
+                from: "bakery".into(),
+                to: "mill".into(),
+            },
+            speed: 2.,
+            width: 0.6,
+            height: 1.8,
+        })
+        .unwrap();
+    editor
+        .session
+        .execute(crate::Command::Step { ticks: 620 })
+        .unwrap();
+    let state = |editor: &Editor| {
+        serde_json::json!([editor.session.world.snapshot(), editor.session.motion()])
+    };
+    let before = state(&editor);
+    let mut input = Input::default();
+    let pos = |x| {
+        let p = input.nav.camera().project(Vec3::new(x, 1.44, 1.25));
+        egui::pos2(200. + p.x / 2., p.y / 2.)
+    };
+    let (start, end) = (pos(2.), pos(9.));
+    input.press(&mut editor, start);
+    input.send(&mut editor, Event::PointerMoved(end));
+    assert!((editor.session.world.terrace.unwrap().stair_x - 9.).abs() < 0.001);
+    assert!(editor.session.motion().is_none());
+    input.send(&mut editor, key(Key::Escape));
+    assert_eq!(state(&editor), before);
+    assert!(!editor.dragging());
+}
+
+#[test]
 fn drag_onto_the_upper_level_uses_the_shelf_not_the_plane_beneath_it() {
     let mut editor = Editor::map(include_str!("../../scenes/hillside.json")).unwrap();
     let mut input = Input::default();

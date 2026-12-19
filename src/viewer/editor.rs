@@ -1,12 +1,24 @@
-use crate::{Camera, Command, Motion, Reply, Session, Side, Site, World};
-use glam::Vec2;
+use crate::{Camera, Command, Motion, Part, Reply, Session, Side, Site, World};
+use glam::{Vec2, Vec3};
 
 struct Drag {
-    id: String,
-    offset: Vec2,
-    original: Site,
+    grab: Grab,
     motion: Option<Motion>,
-    last: Vec2,
+}
+
+enum Grab {
+    Site {
+        id: String,
+        offset: Vec2,
+        original: Site,
+        last: Vec2,
+    },
+    Stairs {
+        start: Vec2,
+        metres_per_pixel: Vec2,
+        original: f64,
+        last: f64,
+    },
 }
 
 /// A move is reversible until release, including a suspended travel trial.
@@ -121,14 +133,39 @@ impl Editor {
             cutaway: self.cutaway.clone(),
         });
         match reply {
-            Ok(Reply::Pick { site, ground, .. }) => {
+            Ok(Reply::Pick {
+                site,
+                ground,
+                terrain,
+                ..
+            }) => {
                 self.selected = site;
-                self.drag = self.selection().map(|(id, site)| Drag {
-                    id: id.to_owned(),
-                    original: site.clone(),
+                let grab = if let Some((id, site)) = self.selection() {
+                    Grab::Site {
+                        id: id.to_owned(),
+                        original: site.clone(),
+                        offset: site.center.as_vec2() - Vec2::from(ground),
+                        last: site.center.as_vec2(),
+                    }
+                } else if terrain == Some(Part::Stairs) {
+                    // Resolve pointer motion along the projected wall. A
+                    // second ground pick would jump to a different height
+                    // as soon as the cursor left the original flight.
+                    let east = camera.project(Vec3::X) - camera.project(Vec3::ZERO);
+                    let original = self.session.world.terrace.unwrap().stair_x;
+                    Grab::Stairs {
+                        start: pixel,
+                        metres_per_pixel: east / east.length_squared(),
+                        original,
+                        last: original,
+                    }
+                } else {
+                    self.drag = None;
+                    return;
+                };
+                self.drag = Some(Drag {
+                    grab,
                     motion: self.session.motion.clone(),
-                    offset: site.center.as_vec2() - Vec2::from(ground),
-                    last: site.center.as_vec2(),
                 });
             }
             Err(err) => self.error = Some(err),
@@ -137,22 +174,51 @@ impl Editor {
     }
 
     pub fn apply(&mut self, id: String, site: Site) {
-        let command = Command::Site { id, site };
+        self.edit(Command::Site { id, site });
+    }
+
+    fn edit(&mut self, command: Command) {
         self.error = self.session.execute(command).err();
         self.dirty |= self.error.is_none();
     }
 
-    pub fn preview(&mut self, ground: Vec2) {
+    pub fn preview(&mut self, camera: Camera, pixel: Vec2) {
         let Some(drag) = &mut self.drag else { return };
-        let candidate = ground + drag.offset;
-        if candidate.distance(drag.last) < 0.001 {
-            return;
-        }
-        drag.last = candidate;
-        let mut site = drag.original.clone();
-        site.center = candidate.as_dvec2();
-        let id = drag.id.clone();
-        self.apply(id, site);
+        let command = match &mut drag.grab {
+            Grab::Site {
+                id,
+                offset,
+                original,
+                last,
+            } => {
+                let (point, _, _) = camera.terrain(&self.session.world, pixel);
+                let candidate = Vec2::new(point.x, point.z) + *offset;
+                if candidate.distance(*last) < 0.001 {
+                    return;
+                }
+                *last = candidate;
+                let mut site = original.clone();
+                site.center = candidate.as_dvec2();
+                Command::Site {
+                    id: id.clone(),
+                    site,
+                }
+            }
+            Grab::Stairs {
+                start,
+                metres_per_pixel,
+                original,
+                last,
+            } => {
+                let x = *original + f64::from((pixel - *start).dot(*metres_per_pixel));
+                if (x - *last).abs() < 0.001 {
+                    return;
+                }
+                *last = x;
+                Command::MoveStairs { x }
+            }
+        };
+        self.edit(command);
     }
 
     pub fn finish(&mut self, cancel: bool) {
@@ -160,7 +226,10 @@ impl Editor {
             && (cancel || self.error.is_some())
         {
             let reason = self.error.take();
-            self.apply(drag.id, drag.original);
+            self.edit(match drag.grab {
+                Grab::Site { id, original, .. } => Command::Site { id, site: original },
+                Grab::Stairs { original, .. } => Command::MoveStairs { x: original },
+            });
             if self.error.is_none() {
                 self.session.motion = drag.motion;
                 if !cancel {

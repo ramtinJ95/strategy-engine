@@ -18,6 +18,7 @@ underscores or hyphens. Edits replace an object of the same kind and ID in full.
 | Operation | Effect |
 | --- | --- |
 | `map` | Replace the entire layout with a validated `plan`. Any failure rejects the whole edit. |
+| `move_stairs` | Shift the flight to `x` on an existing terrace. Reconnect the roads on both levels. |
 | `road` | Set a 2 m wide road through two or more points. Each segment must be at least 1 cm long. |
 | `site` | Set center, size and optional midpoint door (north/east/south/west). Omit the door for an obstacle. |
 | `remove` | Remove a known ID. |
@@ -25,7 +26,7 @@ underscores or hyphens. Edits replace an object of the same kind and ID in full.
 | `inspect` | Return sites, authored roads, generated roads (if any) and paths by site ID. A door with no path has a null entry. |
 | `preview` | Return an SVG of the same layout. Grey doors opt out; red doors want a route but have none. |
 | `capture` | Render one orthographic 3D view and return a PNG in the reply. |
-| `pick` | Return the nearest visible site and part at a camera pixel, plus the terrain intersection (`ground` and `elevation`) under that ray. |
+| `pick` | Return the nearest visible site and part at a camera pixel, plus the terrain intersection (`ground`, `elevation`, `terrain`) under that ray. |
 | `surface` | Return the terrain height and supporting part directly under `at: [x,z]`, ignoring sites. |
 | `sweep` | Move a test box along a straight segment and return the first contact. |
 | `shelter` | Trace upstream from a point to the nearest surface blocking rain. |
@@ -119,6 +120,16 @@ and inside the mill at tick 1,078. The viewer trace captures that climb
 and focuses on the mill at 2.88 m. Each vertical rise contributes to
 distance. Wide boxes start lifting sooner to keep their leading edge
 clear. This is a prescribed flight, not free movement over arbitrary steps.
+
+To shift the flight without changing the level heights, send
+`{"op":"move_stairs","x":9}`. Inspect now reports `[[9,-4],[9,6]]`.
+Site setbacks, pinned roads and coordinate bounds still apply. In the
+viewer, grab a tread (`pick` returns `terrain:"stairs"` and no site).
+The drag follows the projected wall, independent of orbit. Run the
+[stairs trace](../tests/traces/stairs.jsonl) with `--drive scenes/hillside.json`.
+It checks a rejected drop near the fountain, then moves the flight to
+x ≈ 9 m. The trip forecast changes from tick 1,078 to 1,213, matching
+the new walk. Esc or an invalid drop restores the old flight and trial.
 
 Replay [the roof inspector comparison](../tests/traces/landmarks.jsonl)
 on the same map with `--drive`. The six captures show the mill, its plain

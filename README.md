@@ -58,6 +58,12 @@ door adds 115 ticks to the same delivery route.
 
 ![The walker partway up the only route to the high ground](scenes/hillside.jpg)
 
+To compare crossings, reset the layout, pin the bakery-to-mill trip
+with **T**, then drag a tread east along the wall. Moving the stairs
+7 m towards the mill **adds 2.25 seconds** to the whole trip. The
+bakery now has a longer approach. Dragging into the fountain's
+setback is rejected; **Esc** cancels a move.
+
 Look for the bakery's red twin stacks, the mill's canvas sails and the
 store's green roof lantern. Select a building and scroll to **Roof landmark**
 in the inspector to swap the kit. **R** rotates the kit with the entrance.
@@ -73,6 +79,7 @@ onto the road is rejected rather than moving the road.
 | Action | Control |
 | --- | --- |
 | Select or move a site | Left click or drag |
+| Move a terrace crossing | Drag the stairs along the wall |
 | Rotate selected building clockwise | R |
 | Lift or lower the selected roof | L |
 | Play or pause a walk | P |

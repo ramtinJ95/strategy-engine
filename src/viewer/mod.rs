@@ -196,7 +196,9 @@ fn sidebar(
     );
     ui.colored_label(
         MUTED,
-        if editor.session.world.auto_roads {
+        if editor.session.world.terrace.is_some() {
+            "Drag stairs along the wall"
+        } else if editor.session.world.auto_roads {
             "Automatic roads"
         } else {
             "Placement sandbox"
@@ -311,6 +313,12 @@ fn sidebar(
                 }
             });
         }
+    } else if let Some(t) = editor.session.world.terrace {
+        ui.label(format!("Stairs   x = {:.2} m", t.stair_x));
+        ui.colored_label(
+            MUTED,
+            format!("{} steps   ·   {:.2} m climb", t.steps, t.rise()),
+        );
     } else {
         ui.colored_label(MUTED, "Select a site to inspect it.");
     }
@@ -418,8 +426,7 @@ fn interact(response: &egui::Response, editor: &mut Editor, nav: &mut Navigation
         if let Some(pixel) = pixel
             && (down || released)
         {
-            let (point, _) = camera.terrain(&editor.session.world, pixel);
-            editor.preview(Vec2::new(point.x, point.z));
+            editor.preview(camera, pixel);
         }
         if !down || released {
             editor.finish(pixel.is_none() || !released);
