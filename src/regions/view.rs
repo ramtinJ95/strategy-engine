@@ -1,0 +1,80 @@
+//! Non-blocking view of a package on the viewer's own graphics device.
+use super::{Cache, Key, Renderer, SIDE, Scene, start};
+use crate::Camera;
+use glam::DVec2;
+use serde::Serialize;
+
+#[derive(Serialize)]
+pub(crate) struct Status {
+    pub side: i32,
+    pub cells: i32,
+    pub revision: i64,
+    pub requested: [f32; 2],
+    pub resident: Vec<Key>,
+    pub missing: Vec<Key>,
+    pub pending: Option<Key>,
+    pub published: u64,
+    pub discarded: u64,
+    pub evicted: u64,
+    pub gpu_bytes: u64,
+    pub covered: bool,
+    pub ready: bool,
+}
+
+impl Cache {
+    pub(crate) fn side(&self) -> i32 {
+        self.side
+    }
+
+    pub(crate) fn scene(&self) -> &impl Scene {
+        &self.window
+    }
+
+    /// The request includes a prefetch margin. Crossing a cell edge need
+    /// not hold the image while the far strip loads, provided no missing
+    /// parcel can contribute geometry or cast a shadow in this view.
+    pub(crate) fn follow(
+        &mut self,
+        renderer: &Renderer,
+        mut camera: Camera,
+    ) -> Result<(Status, Option<Camera>), String> {
+        let at = DVec2::from(camera.target.map(f64::from));
+        let radius = f64::from(camera.region_radius(self.window.ceiling));
+        let prefetch = radius + 8.;
+        if prefetch >= f64::from(SIDE * 2) {
+            return Err("view exceeds the region prefetch margin".into());
+        }
+        self.focus(at, vec![], prefetch)?;
+        self.pump(false, Some(renderer))?;
+        let missing: Vec<_> = self.missing().collect();
+        let covered = missing.iter().all(|&key| {
+            let min = start(self.side, key);
+            let max = min + DVec2::splat(f64::from(SIDE));
+            (at - at.clamp(min, max)).abs().max_element() > radius
+        });
+        let shown = if covered {
+            camera.target_y = self.grid(at)?.1.height(at) as f32;
+            Some(camera)
+        } else {
+            None
+        };
+        Ok((
+            Status {
+                side: self.side,
+                cells: self.side / SIDE,
+                revision: self.revision,
+                requested: camera.target,
+                resident: self.window.residents.keys().copied().collect(),
+                missing,
+                pending: self.worker.pending.map(|(key, _)| key),
+                published: self.published,
+                discarded: self.discarded,
+                evicted: self.evicted,
+                gpu_bytes: self.window.pages().map(super::Page::bytes).sum(),
+                covered,
+                ready: self.settled(),
+            },
+            shown,
+        ))
+    }
+}

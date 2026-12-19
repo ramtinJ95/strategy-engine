@@ -1,6 +1,8 @@
 //! A bounded working set over existing Highlands recipes. Baking and explicit
 //! save/settle are barriers; focus and pump never wait for the storage worker.
 mod storage;
+#[cfg(feature = "viewer")]
+pub(crate) mod view;
 mod worker;
 
 use crate::{
@@ -142,8 +144,12 @@ impl Scene for Window {
 }
 
 pub struct Stream {
-    worker: Worker,
+    cache: Cache,
     renderer: Option<Renderer>,
+}
+
+pub(crate) struct Cache {
+    worker: Worker,
     window: Window,
     side: i32,
     revision: i64,
@@ -157,10 +163,21 @@ pub struct Stream {
 
 impl Stream {
     pub fn open(path: &Path, render: bool) -> Result<Self, String> {
-        let (store, header) = storage::Store::open(path).map_err(|e| e.to_string())?;
         let renderer = render.then(Renderer::new).transpose()?;
+        let cache = Cache::open(path, renderer.as_ref())?;
+        Ok(Self { cache, renderer })
+    }
+
+    pub fn execute(&mut self, action: Action) -> Result<Reply, String> {
+        self.cache.execute(action, self.renderer.as_mut())
+    }
+}
+
+impl Cache {
+    pub(crate) fn open(path: &Path, renderer: Option<&Renderer>) -> Result<Self, String> {
+        let (store, header) = storage::Store::open(path).map_err(|e| e.to_string())?;
         let mut upload = StaticUpload::default();
-        let fixed = if let Some(r) = &renderer {
+        let fixed = if let Some(r) = renderer {
             let pages = r.region_base(&header.roads, &header.paths)?;
             upload.terrain_bytes = pages[0].bytes();
             upload.ribbon_bytes = pages[1].bytes();
@@ -169,8 +186,7 @@ impl Stream {
             Vec::new()
         };
         Ok(Self {
-            worker: Worker::spawn(store, render)?,
-            renderer,
+            worker: Worker::spawn(store, renderer.is_some())?,
             window: Window {
                 residents: BTreeMap::new(),
                 fixed,
@@ -195,7 +211,7 @@ impl Stream {
         Ok(owner(self.side, p))
     }
 
-    fn focus(&mut self, at: DVec2, pins: Vec<[f64; 2]>) -> Result<(), String> {
+    fn focus(&mut self, at: DVec2, pins: Vec<[f64; 2]>, radius: f64) -> Result<(), String> {
         if pins.len() > 4 {
             return Err("at most four actor pins".into());
         }
@@ -205,21 +221,25 @@ impl Stream {
             .map(|p| self.key(p.into()))
             .collect::<Result<BTreeSet<_>, _>>()?;
         // Rank actor chunks ahead of the visible centre and its neighbours.
-        let mut wanted: Vec<_> = pins.iter().copied().collect();
+        // A wider lens can also request part of the second ring.
+        let wanted = &mut self.wanted;
+        wanted.clear();
+        wanted.extend(pins.iter().copied());
         let [x, z] = center;
         let edge = 0..self.side / SIDE;
+        let [left, north] = owner(self.side, at - DVec2::splat(radius));
+        let [right, south] = owner(self.side, at + DVec2::splat(radius));
         for key in std::iter::once(center)
             .chain((z - 1..=z + 1).flat_map(|j| (x - 1..=x + 1).map(move |i| [i, j])))
+            .chain((north..=south).flat_map(|j| (left..=right).map(move |i| [i, j])))
         {
             if edge.contains(&key[0]) && edge.contains(&key[1]) && !wanted.contains(&key) {
                 wanted.push(key);
             }
         }
-        // Keep one spare ring. Crossing a boundary back and forth need
-        // not churn the two outer strips or evict a remote actor.
+        // Retain the full second ring even when not requested.
         self.retain(|key| pins.contains(key) || (key[0] - x).abs().max((key[1] - z).abs()) <= 2);
         self.pins = pins.into_iter().collect();
-        self.wanted = wanted;
         self.focus = Some(at);
         self.schedule()
     }
@@ -248,14 +268,14 @@ impl Stream {
         Ok(())
     }
 
-    fn pump(&mut self, wait: bool) -> Result<(), String> {
+    fn pump(&mut self, wait: bool, renderer: Option<&Renderer>) -> Result<(), String> {
         self.schedule()?;
         if let Some((key, revision, result)) = self.worker.take(wait)? {
             if revision != self.revision || !self.wanted.contains(&key) {
                 self.discarded += 1;
             } else {
                 let (chunk, meshes) = result?;
-                let pages = if let Some(renderer) = &self.renderer {
+                let pages = if let Some(renderer) = renderer {
                     let (pages, upload) = renderer.region_pages(
                         meshes.expect("worker stages graphics for a rendering stream"),
                     )?;
@@ -286,17 +306,21 @@ impl Stream {
         self.worker.pending.is_none() && self.missing().next().is_none()
     }
 
-    pub fn execute(&mut self, action: Action) -> Result<Reply, String> {
+    fn execute(
+        &mut self,
+        action: Action,
+        renderer: Option<&mut Renderer>,
+    ) -> Result<Reply, String> {
         let inspect = matches!(action, Action::Inspect {});
         match action {
-            Action::Focus { at, pins } => self.focus(at.into(), pins)?,
-            Action::Pump {} => self.pump(false)?,
+            Action::Focus { at, pins } => self.focus(at.into(), pins, 0.)?,
+            Action::Pump {} => self.pump(false, renderer.as_deref())?,
             Action::Settle {} => {
                 if self.focus.is_none() {
                     return Err("choose a focus first".into());
                 }
                 while !self.settled() {
-                    self.pump(true)?;
+                    self.pump(true, renderer.as_deref())?;
                 }
             }
             Action::Inspect {} => {}
@@ -336,10 +360,7 @@ impl Stream {
                     ..Camera::default()
                 }
                 .resolve()?;
-                let renderer = self
-                    .renderer
-                    .as_mut()
-                    .ok_or("capture requires --regions --render")?;
+                let renderer = renderer.ok_or("capture requires --regions --render")?;
                 let image =
                     renderer.capture_scene(&self.window, camera, None, &Poses::default())?;
                 return Ok(Reply::Capture(Box::new(image)));

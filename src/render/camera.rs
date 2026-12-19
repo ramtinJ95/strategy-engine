@@ -144,6 +144,19 @@ impl Camera {
         (self.span * 0.5).hypot(2. * self.half_height()) + 8.
     }
 
+    #[cfg(feature = "viewer")]
+    pub(crate) fn region_radius(self, top: f32) -> f32 {
+        // The target follows the terrain, between 0 and 14 m. Bound each
+        // horizontal axis at the receiver, then at its highest possible
+        // caster. The displacement is linear in receiver height, so check
+        // the extremes. Add 3 m for a plot straddling a region boundary.
+        let tilt = self.tilt.unwrap().to_radians();
+        let footprint = (self.span * 0.5).hypot(self.half_height() / tilt.sin());
+        let sun = SUN.x.abs().max(SUN.z.abs()) / SUN.y;
+        let view = tilt.tan().recip();
+        footprint + (top * view).max(14. * view + top * sun) + 3.
+    }
+
     fn direction(self) -> Vec3 {
         let (sin, cos) = self.yaw.to_radians().sin_cos();
         let (up, horizontal) = self.tilt.unwrap().to_radians().sin_cos();
@@ -191,6 +204,40 @@ pub(super) const SUN: Vec3 = Vec3::new(-0.65, 1., 0.42);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "viewer")]
+    #[test]
+    fn survey_prefetch_covers_receivers_and_casters_in_two_rings() {
+        for (span, size) in [(72., [1024, 1024]), (72., [2048, 64]), (4., [64, 1152])] {
+            for yaw in (0..360).step_by(10) {
+                for target_y in [0., 14.] {
+                    let camera = Camera {
+                        target_y,
+                        span,
+                        size,
+                        yaw: yaw as f32,
+                        tilt: Some(60.),
+                        ..Camera::default()
+                    }
+                    .resolve()
+                    .unwrap();
+                    let radius = camera.region_radius(32.);
+                    assert!(radius + 8. < 96.);
+                    for x in [0., size[0] as f32] {
+                        for y in [0., size[1] as f32] {
+                            for h in [0., 14., 32.] {
+                                let p = camera.plane(Vec2::new(x, y), h);
+                                let caster = p + Vec2::new(SUN.x, SUN.z) * ((32. - h) / SUN.y);
+                                for q in [p, caster] {
+                                    assert!(q.abs().max_element() + 2.5 < radius);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn both_passes_cover_the_visible_height_slab() {
