@@ -1,5 +1,5 @@
 //! Emit the same parts for drawing, picking, collision and rain cover.
-use super::{Model, Paint, Part, STONE, Site, TIMBER, Vec3, ground};
+use super::{Model, Paint, Part, STONE, Site, TIMBER, Vec3, ground, painted};
 use crate::{
     Bay, Finish, Roof,
     kit::{BuildingKit, PLATE, kit},
@@ -8,8 +8,7 @@ use crate::{
 pub(super) const FLOOR: f32 = 0.18;
 const THICKNESS: f32 = 0.16;
 const DOOR_FRAME: f32 = 0.25;
-const OAK: Paint = Finish::Oak.paint();
-const BRASS: Paint = Finish::Brass.paint();
+
 const UP: Vec3 = Vec3::Y;
 
 #[derive(Clone, Copy)]
@@ -489,7 +488,7 @@ impl Model {
         self.block(
             base + UP * 0.69 + front * 0.37,
             size(0.86, 0.86, 0.05),
-            [42, 33, 30, 0],
+            painted("plain", [42, 33, 30]),
         );
         self.block(
             base + UP * 0.22 + front * 0.56,
@@ -500,7 +499,7 @@ impl Model {
             self.block(
                 base + UP * 0.33 + front * 0.45 + t * (0.19 * i),
                 size(0.15, 0.15, 0.32),
-                OAK,
+                Finish::Oak.paint(),
             );
         }
     }
@@ -509,13 +508,17 @@ impl Model {
         let t = UP.cross(front);
         let size = |w, h, d| t.abs() * w + UP * h + front.abs() * d;
         let c = floor + front * 0.28;
-        self.block(c + UP * 0.014, size(2.42, 0.028, 1.76), [151, 59, 39, 0]);
+        self.block(
+            c + UP * 0.014,
+            size(2.42, 0.028, 1.76),
+            painted("plain", [151, 59, 39]),
+        );
         let rug = if fitted { 0.028 } else { 0. };
         for sign in [-1., 1.] {
             self.block(
                 c + UP * 0.032 + t * (sign * 1.08),
                 size(0.07, 0.01, 1.76),
-                BRASS,
+                Finish::Brass.paint(),
             );
             for end in [-1., 1.] {
                 self.block(
@@ -525,12 +528,20 @@ impl Model {
                 );
             }
         }
-        self.block(c + UP * 0.86, size(1.84, 0.12, 0.82), [192, 132, 72, 7]);
+        self.block(
+            c + UP * 0.86,
+            size(1.84, 0.12, 0.82),
+            painted("floorboards", [192, 132, 72]),
+        );
         self.block(
             c + UP * 0.94 - t * 0.28,
             size(0.56, 0.04, 0.38),
-            [242, 211, 142, 0],
+            painted("plain", [242, 211, 142]),
         );
-        self.block(c + UP * 1.02 + t * 0.51, size(0.16, 0.2, 0.16), BRASS);
+        self.block(
+            c + UP * 1.02 + t * 0.51,
+            size(0.16, 0.2, 0.16),
+            Finish::Brass.paint(),
+        );
     }
 }

@@ -1,13 +1,9 @@
 //! Roof assemblies live in the parent roof section: the same parts are
 //! visible, selectable, solid and shadow-casting. No separate icon pass.
-use super::{Model, Paint, STONE, TIMBER, Vec3, house::RoofFrame};
+use super::{Model, Paint, STONE, TIMBER, Vec3, house::RoofFrame, painted};
 use crate::Landmark;
 
 const UP: Vec3 = Vec3::Y;
-const BRICK: Paint = [172, 73, 45, 4];
-const COPPER: Paint = [81, 148, 127, 3];
-const CANVAS: Paint = [255, 236, 178, 0];
-const IRON: Paint = [49, 50, 55, 0];
 
 impl RoofFrame {
     fn stack_offset(&self) -> f32 {
@@ -47,11 +43,19 @@ impl Model {
                     self.block(
                         foot + UP * ((1.93 - rise) * 0.5),
                         Vec3::new(0.82, 1.93 + rise, 0.82),
-                        BRICK,
+                        painted("stone", [172, 73, 45]),
                     );
                     self.block(foot + UP * 1.48, Vec3::new(0.92, 0.17, 0.92), STONE);
-                    self.block(foot + UP * 1.98, Vec3::new(1.06, 0.2, 1.06), BRICK);
-                    self.block(foot + UP * 2.09, Vec3::new(0.72, 0.04, 0.72), IRON);
+                    self.block(
+                        foot + UP * 1.98,
+                        Vec3::new(1.06, 0.2, 1.06),
+                        painted("stone", [172, 73, 45]),
+                    );
+                    self.block(
+                        foot + UP * 2.09,
+                        Vec3::new(0.72, 0.04, 0.72),
+                        painted("plain", [49, 50, 55]),
+                    );
                 }
             }
             Landmark::Lantern => self.lantern(ridge, roof),
@@ -91,7 +95,7 @@ impl Model {
             roof.rise + 1.18,
             1.21,
             1.72,
-            COPPER,
+            painted("tile", [81, 148, 127]),
             roof,
         );
         for n in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
@@ -105,7 +109,11 @@ impl Model {
                 );
             }
         }
-        self.block(ridge + UP * 2.94, Vec3::splat(0.25), [236, 171, 48, 0]);
+        self.block(
+            ridge + UP * 2.94,
+            Vec3::splat(0.25),
+            painted("plain", [236, 171, 48]),
+        );
     }
 
     fn sails(&mut self, end: Vec3, roof: &RoofFrame) {
@@ -131,12 +139,16 @@ impl Model {
             radius + rise,
             1.02,
             0.88,
-            [118, 57, 38, 3],
+            painted("tile", [118, 57, 38]),
             roof,
         );
         self.block(post + UP * 0.33, Vec3::new(1.92, 0.16, 1.92), TIMBER);
         let bearing = if fitted { 0.40 } else { 0.34 };
-        self.block(hub - n * bearing, Vec3::splat(0.36) + n.abs() * 0.68, IRON);
+        self.block(
+            hub - n * bearing,
+            Vec3::splat(0.36) + n.abs() * 0.68,
+            painted("plain", [49, 50, 55]),
+        );
         let side = UP.cross(n);
         for arm in 0..4 {
             let (s, c) = (34. + 90. * arm as f32).to_radians().sin_cos();
@@ -156,7 +168,7 @@ impl Model {
                 spar * 0.32,
                 tangent * (radius * 0.12),
                 n * 0.03,
-                CANVAS,
+                painted("plain", [255, 236, 178]),
             );
             for offset in [-0.31, 0., 0.31] {
                 self.oriented_block(
@@ -174,11 +186,15 @@ impl Model {
             self.block(
                 hub + n * 0.155,
                 Vec3::splat(0.25) - n.abs() * 0.13,
-                [226, 159, 61, 0],
+                painted("plain", [226, 159, 61]),
             );
         } else {
             self.block(hub, Vec3::splat(0.49), TIMBER);
-            self.block(hub + n * 0.26, Vec3::splat(0.25), [226, 159, 61, 0]);
+            self.block(
+                hub + n * 0.26,
+                Vec3::splat(0.25),
+                painted("plain", [226, 159, 61]),
+            );
         }
     }
 }

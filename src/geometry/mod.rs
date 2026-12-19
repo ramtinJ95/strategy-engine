@@ -3,6 +3,7 @@
 //! transform the entire leaf, including the knob and braces, just once.
 #[cfg(test)]
 mod assembly;
+pub(crate) mod finish;
 mod house;
 mod landmark;
 mod nature;
@@ -15,25 +16,36 @@ use std::ops::Range;
 
 // sRGB pigments; fourth byte selects the surface pattern in settlement.wgsl.
 pub(crate) type Paint = [u8; 4];
-const STONE: Paint = Finish::Stone.paint();
-const TIMBER: Paint = Finish::Timber.paint();
+const STONE: Paint = [154, 147, 132, finish::STONE];
+const TIMBER: Paint = [91, 56, 42, finish::TIMBER];
+
+// A kit choice pairs a pigment with a named atlas surface. In
+// particular, glass, canvas and metal use the untextured plain layer.
+fn painted(surface: &str, [r, g, b]: [u8; 3]) -> Paint {
+    [
+        r,
+        g,
+        b,
+        crate::finish_code(surface).expect("built-in building finish"),
+    ]
+}
 
 impl Finish {
-    const fn paint(self) -> Paint {
+    fn paint(self) -> Paint {
         match self {
-            Self::Lime => [238, 210, 164, 0],
-            Self::Ochre => [230, 187, 131, 0],
-            Self::Sage => [205, 218, 198, 0],
-            Self::Chalk => [243, 219, 194, 0],
-            Self::Tile => [138, 82, 56, 3],
-            Self::Slate => [77, 99, 125, 3],
-            Self::Clay => [173, 73, 42, 3],
-            Self::Stone => [154, 147, 132, 4],
-            Self::Timber => [91, 56, 42, 0],
-            Self::Oak => [169, 99, 51, 5],
-            Self::Brass => [224, 169, 66, 0],
-            Self::Plank => [187, 131, 79, 7],
-            Self::Glass => [75, 105, 117, 0],
+            Self::Lime => painted("plaster", [238, 210, 164]),
+            Self::Ochre => painted("plaster", [230, 187, 131]),
+            Self::Sage => painted("plaster", [205, 218, 198]),
+            Self::Chalk => painted("plaster", [243, 219, 194]),
+            Self::Tile => painted("tile", [138, 82, 56]),
+            Self::Slate => painted("tile", [77, 99, 125]),
+            Self::Clay => painted("tile", [173, 73, 42]),
+            Self::Stone => painted("stone", [154, 147, 132]),
+            Self::Timber => painted("timber", [91, 56, 42]),
+            Self::Oak => painted("oak", [169, 99, 51]),
+            Self::Brass => painted("plain", [224, 169, 66]),
+            Self::Plank => painted("floorboards", [187, 131, 79]),
+            Self::Glass => painted("plain", [75, 105, 117]),
         }
     }
 }
@@ -49,7 +61,7 @@ fn pigments(id: &str, site: &Site) -> (Paint, Paint) {
     let tile = match site.landmark {
         Some(Landmark::Sails) => Finish::Slate.paint(),
         Some(Landmark::TwinStacks) => Finish::Clay.paint(),
-        Some(Landmark::Lantern) => [51, 105, 94, 3],
+        Some(Landmark::Lantern) => painted("tile", [51, 105, 94]),
         None => {
             let key = seed.unwrap_or_else(|| id.bytes().map(usize::from).sum());
             roofs[key % roofs.len()].paint()
@@ -211,7 +223,7 @@ impl Model {
         self.block(
             c + Vec3::Y * 0.71,
             Vec3::new(w - 0.36, 0.04, d - 0.36),
-            [65, 157, 167, 6],
+            [65, 157, 167, finish::WATER],
         );
         for sign in [-1., 1.] {
             self.block(
