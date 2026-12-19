@@ -36,6 +36,8 @@ underscores or hyphens. Edits replace an object of the same kind and ID in full.
 | `travel` | Start or replace the session's trial with one walker, at tick zero. |
 | `traffic` | Replace the trial with up to 16,384 walkers sharing the route network and clock. |
 | `census` | Read population, road occupancy, queues, arrivals and CPU worker usage without the agent list. |
+| `step_census` | Advance traffic by 0–3,600 ticks and return only the census, including work totals. |
+| `resident` | Look up one traffic agent and their order by zero-based integer `id`. |
 | `forecast` | Predict arrival or first contact on the current layout without changing the trial. |
 | `step` | Advance up to 3,600 ticks at 60 Hz. Zero reads the current trial. |
 | `clear_motion` | Discard the trial, keeping the layout. |
@@ -471,8 +473,7 @@ all 8,192 are on the road, not just scheduled. To reproduce without a window:
 ```sh
 {
   cat scenes/avenues.jsonl
-  echo '{"op":"step","ticks":3200}'
-  echo '{"op":"census"}'
+  echo '{"op":"step_census","ticks":3200}'
 } | target/release/strategy-engine | jq 'select(.result=="census")'
 
 for n in 1 4; do
@@ -492,11 +493,68 @@ depend on the camera. Neither benchmark times JSON output or route setup.
 A local grid narrows collision checks. Only independent groups of routes
 (districts) step concurrently. Overlapping route bounds keep input order
 for collisions and can group intervening routes too. Small trials (under
-2,048 people) and a single district run inline. Otherwise the process
-shares a pool of up to four workers by default; set `STRATEGY_WORKERS`
+2,048 people) run inline. A single district also runs inline unless at least
+2,048 people are preparing or working at the start of the step request.
+Personal task updates can split even when movement can't. Parallel updates
+share a pool of up to four workers by default; set `STRATEGY_WORKERS`
 to 1–64 before launch. The census includes timing-dependent worker usage;
 traffic replay state does not. This deliberately favourable layout tests
 throughput, not a town where everyone competes for the same bridge.
+
+### Follow individual work orders
+
+[Shift](../scenes/shift.jsonl) sends 12 residents to the mill with
+alternating jobs. Start the viewer with this file and press **P**, or run:
+
+```sh
+{
+  cat scenes/shift.jsonl
+  echo '{"op":"step_census","ticks":60}'
+  echo '{"op":"resident","id":1}'
+  echo '{"op":"step_census","ticks":1740}'
+  echo '{"op":"step_census","ticks":900}'
+} | target/release/strategy-engine | jq 'select(.result=="census" or .result=="resident")'
+
+target/release/strategy-engine --drive scenes/shift.jsonl < tests/traces/shift.jsonl |
+  jq -c '[.traffic.tick,.traffic.arrived,.traffic.work,.playing]'
+```
+
+At tick 60, resident 1 is ready to bag but waits for resident 0 to finish
+preparing at tick 120. At 1,800 everyone has arrived but eight still have
+work left. Playback stops at tick 2,337 with 84 units across 12 finished
+jobs. The traffic clock doesn't stop just because the road is empty.
+
+Add `orders` to an ordinary flow. One order per person gives a custom
+roster; shorter patterns repeat in order. An omitted or empty list means
+travel only. Each order has a scenario-defined `job` ID, optional
+`prepare_ticks` (default zero), positive `unit_ticks` and positive `units`.
+The resident ID is the zero-based agent index across flows, stable within
+the trial. Inspect `agent.task` for the order index, phase, completed
+units and ticks left on the current preparation or unit.
+
+- Everyone prepares from tick zero. Departure needs both readiness and
+  the scheduled departure slot. Earlier residents keep priority within
+  a lane. Preparing and ready residents both count as queued.
+- A travelling task can be waiting or blocked: check `agent.state`.
+  No output accrues until arrival. A crate is delivered on arrival;
+  only then does the first production interval begin.
+- Arrivals include both working and finished residents. An obstruction
+  doesn't stop other residents from finishing. Units count completed
+  intervals, **not** persistent inventory. These are one-shot orders,
+  not autonomous job selection, resource recipes or a save system.
+
+For large runs, `step_census` advances the same clock as `step` without
+serializing thousands of agents. The release benchmark below times 480
+single ticks after warmup and compares serialized state with serial replay.
+It alternates two jobs on the avenues and separately sends everyone to one
+stair flight on the hillside. Compare `on_road`, `queued`, `work` and
+`task_workers_last_tick` as well as time. A fast queue isn't a fast delivery.
+
+```sh
+for n in 1 4; do
+  STRATEGY_WORKERS=$n cargo test --release --locked --lib benchmark_shifts -- --ignored --nocapture
+done
+```
 
 ### Haul crates through a tight entrance
 
