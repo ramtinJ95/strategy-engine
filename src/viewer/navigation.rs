@@ -8,7 +8,7 @@ use glam::Vec2;
 pub(super) struct Navigation {
     current: Camera,
     goal: Camera,
-    zoom_anchor: Option<Vec2>,
+    zoom_anchor: Option<(Vec2, f32)>,
 }
 
 impl Navigation {
@@ -36,13 +36,14 @@ impl Navigation {
         self.zoom_anchor = None;
     }
 
-    pub fn focus(&mut self, target: [f32; 2]) {
+    pub fn focus(&mut self, target: [f32; 2], elevation: f32) {
         self.goal.target = target;
+        self.goal.target_y = elevation;
         self.zoom_anchor = None;
     }
 
-    pub fn frame_room(&mut self, target: [f32; 2], diagonal: f32) {
-        self.focus(target);
+    pub fn frame_room(&mut self, target: [f32; 2], elevation: f32, diagonal: f32) {
+        self.focus(target, elevation);
         self.current.tilt = Some(74.);
         self.goal.tilt = self.current.tilt;
         let [w, h] = self.current.size;
@@ -57,9 +58,9 @@ impl Navigation {
             .into();
     }
 
-    fn zoom(&mut self, pixel: Vec2, factor: f32) {
+    fn zoom(&mut self, pixel: Vec2, elevation: f32, factor: f32) {
         self.goal.span = (self.goal.span * factor).clamp(4., 512.);
-        self.zoom_anchor = Some(pixel);
+        self.zoom_anchor = Some((pixel, elevation));
     }
 
     fn advance(&mut self, dt: f32) -> bool {
@@ -75,9 +76,10 @@ impl Navigation {
         let old = self.camera();
         self.current.yaw = follow(self.current.yaw, self.goal.yaw);
         self.current.span = follow(self.current.span, self.goal.span);
-        if let Some(pixel) = self.zoom_anchor {
+        self.current.target_y = follow(self.current.target_y, self.goal.target_y);
+        if let Some((pixel, y)) = self.zoom_anchor {
             // Correct for both the changing span and the automatic tilt.
-            let delta = old.ground(pixel) - self.camera().ground(pixel);
+            let delta = old.plane(pixel, y) - self.camera().plane(pixel, y);
             self.pan(delta);
             self.current.target = (Vec2::from(self.current.target) + delta)
                 .clamp(Vec2::splat(-10_000.), Vec2::splat(10_000.))
@@ -90,11 +92,18 @@ impl Navigation {
             self.current.target[i] = follow(self.current.target[i], self.goal.target[i]);
         }
         self.current.target != self.goal.target
+            || self.current.target_y != self.goal.target_y
             || self.current.span != self.goal.span
             || self.current.yaw != self.goal.yaw
     }
 
-    pub fn input(&mut self, response: &egui::Response, pixel: Option<Vec2>, scale: Vec2) {
+    pub fn input(
+        &mut self,
+        response: &egui::Response,
+        pixel: Option<Vec2>,
+        scale: Vec2,
+        world: &crate::World,
+    ) {
         let camera = self.camera();
         let (dt, pan, turn, zoom) = response.ctx.input(|input| {
             let axis = |a, b| input.key_down(a) as i32 as f32 - input.key_down(b) as i32 as f32;
@@ -111,7 +120,7 @@ impl Navigation {
             shift -= Vec2::new(delta.x, delta.y) * scale;
         }
         if shift != Vec2::ZERO {
-            self.pan(camera.ground(shift) - camera.ground(Vec2::ZERO));
+            self.pan(camera.plane(shift, 0.) - camera.plane(Vec2::ZERO, 0.));
         }
         let orbit = turn * 95. * dt
             + if response.dragged_by(egui::PointerButton::Middle) {
@@ -127,7 +136,8 @@ impl Navigation {
             && response.hovered()
             && zoom != 1.
         {
-            self.zoom(pixel, zoom);
+            let (anchor, _) = camera.terrain(world, pixel);
+            self.zoom(pixel, anchor.y, zoom);
         }
         if self.advance(dt) || pan != Vec2::ZERO || turn != 0. {
             response.ctx.request_repaint();
@@ -142,11 +152,11 @@ mod tests {
     fn cursor_anchor_survives_zoom_and_auto_tilt() {
         let mut rig = Navigation::default();
         let pixel = Vec2::new(740., 125.);
-        let fixed = rig.camera().ground(pixel);
-        rig.zoom(pixel, 0.4);
+        let fixed = rig.camera().plane(pixel, 2.88);
+        rig.zoom(pixel, 2.88, 0.4);
         for _ in 0..90 {
             rig.advance(1. / 60.);
-            assert!(rig.camera().ground(pixel).distance(fixed) < 0.002);
+            assert!(rig.camera().plane(pixel, 2.88).distance(fixed) < 0.002);
         }
         assert_eq!(rig.camera().span, 44. * 0.4);
     }

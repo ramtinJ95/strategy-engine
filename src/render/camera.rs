@@ -5,8 +5,10 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Camera {
-    /// Ground point [x,z] at the image centre, in metres.
+    /// Horizontal point [x,z] at the image centre, in metres.
     pub target: [f32; 2],
+    /// Height at the image centre in metres, 0..10.
+    pub target_y: f32,
     /// Orbit in degrees. At zero, north is up. Positive moves the eye east.
     pub yaw: f32,
     /// Horizontal field width in metres, 4..512.
@@ -21,6 +23,7 @@ impl Default for Camera {
     fn default() -> Self {
         Self {
             target: [0., 0.],
+            target_y: 0.,
             yaw: -22.,
             span: 44.,
             tilt: None,
@@ -37,6 +40,9 @@ impl Camera {
         if !self.target.iter().all(|v| v.abs() <= 10_000.) || !self.yaw.is_finite() {
             return Err("camera requires a finite yaw and a target within +/-10000 m");
         }
+        if !(0.0..=10.).contains(&self.target_y) {
+            return Err("camera target_y must be 0..10 m");
+        }
         if !(4.0..=512.0).contains(&self.span) {
             return Err("camera span must be 4..512 m");
         }
@@ -49,7 +55,7 @@ impl Camera {
     }
 
     pub(super) fn center(self) -> Vec3 {
-        Vec3::new(self.target[0], 0., self.target[1])
+        Vec3::new(self.target[0], self.target_y, self.target[1])
     }
 
     // The camera is resolved before projection or picking. Pixel coordinates
@@ -63,9 +69,22 @@ impl Camera {
         (near, step)
     }
 
-    pub(crate) fn ground(self, pixel: Vec2) -> Vec2 {
+    pub(crate) fn terrain(self, world: &crate::World, pixel: Vec2) -> (Vec3, f32) {
         let (origin, step) = self.ray(pixel);
-        let p = origin - step * (origin.y / step.y);
+        if let Some((depth, _)) =
+            world.land_hit(origin.as_dvec3(), step.as_dvec3(), glam::DVec3::ZERO, 1.)
+        {
+            return (origin + step * depth as f32, depth as f32);
+        }
+        let depth = -origin.y / step.y;
+        let p = origin + step * depth;
+        (Vec3::new(p.x, 0., p.z), depth)
+    }
+
+    #[cfg(feature = "viewer")]
+    pub(crate) fn plane(self, pixel: Vec2, y: f32) -> Vec2 {
+        let (origin, step) = self.ray(pixel);
+        let p = origin - step * ((origin.y - y) / step.y);
         Vec2::new(p.x, p.z)
     }
 

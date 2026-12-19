@@ -242,6 +242,22 @@ fn escape_invalid_release_and_leaving_the_view_restore_the_original_layout() {
 }
 
 #[test]
+fn drag_onto_the_upper_level_uses_the_shelf_not_the_plane_beneath_it() {
+    let mut editor = Editor::map(include_str!("../../scenes/hillside.json")).unwrap();
+    let mut input = Input::default();
+    input.press(&mut editor, input.pos(-4., 7.));
+    assert_eq!(editor.selected.as_deref(), Some("fountain"));
+    let p = input.nav.camera().project(Vec3::new(1., 2.88, -9.));
+    let end = egui::pos2(200. + p.x / 2., p.y / 2.);
+    input.send(&mut editor, Event::PointerMoved(end));
+    input.send(&mut editor, button(end, false));
+    assert!(editor.error.is_none(), "{:?}", editor.error);
+    let at = editor.session.world.sites["fountain"].center;
+    assert!(at.as_vec2().distance(Vec2::new(1., -9.)) < 0.001);
+    assert_eq!(editor.session.world.surface(at).0, 2.88);
+}
+
+#[test]
 fn keyboard_rotation_updates_footprint_and_the_actual_route_start() {
     let mut editor = Editor::terrace();
     let mut input = Input::default();
@@ -317,7 +333,7 @@ fn lifting_a_roof_is_not_a_layout_edit_or_a_geometry_upload() {
         serde_json::to_value(editor.session.world.snapshot()).unwrap(),
         before
     );
-    input.nav.frame_room([0., 0.], 9.);
+    input.nav.frame_room([0., 0.], 0., 9.);
     input.send(&mut editor, Event::PointerMoved(input.pos(0., 0.)));
     assert_eq!(input.nav.camera().tilt, Some(74.));
     input.send(&mut editor, key(Key::Home));

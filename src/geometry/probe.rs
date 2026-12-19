@@ -119,7 +119,10 @@ impl Cast {
 impl World {
     // Test related probes in one pass over the current assemblies.
     fn trace<const N: usize>(&self, casts: [Cast; N]) -> [Option<Hit>; N] {
-        let mut nearest = [None; N];
+        let mut nearest = casts.map(|cast| {
+            self.land_hit(cast.start, cast.delta, cast.half, cast.limit)
+                .map(|(time, part)| (time, "$terrain", part))
+        });
         for (id, site) in &self.sites {
             for section in &site.model.sections {
                 for &(shape, _) in &site.model.pieces[section.range.clone()] {
@@ -127,7 +130,7 @@ impl World {
                         if let Some(t) = cast.contact(shape)
                             && best.is_none_or(|(old, _, _)| t < old)
                         {
-                            *best = Some((t, id, section.part));
+                            *best = Some((t, id.as_str(), section.part));
                         }
                     }
                 }
@@ -137,7 +140,7 @@ impl World {
             let (time, id, part) = nearest[i]?;
             let travel = casts[i].delta * time;
             Some(Hit {
-                site: id.clone(),
+                site: id.into(),
                 part,
                 position: casts[i].start + travel,
                 distance: travel.length(),
@@ -154,7 +157,8 @@ impl World {
         if !size.iter().all(|n| (0.01..=100.).contains(n)) {
             return Err("sweep dimensions must be 0.01..100 m".into());
         }
-        let [hit] = self.trace([Cast::segment(point(from)?, point(to)?, size.into())]);
+        let cast = Cast::segment(point(from)?, point(to)?, size.into());
+        let [hit] = self.trace([cast]);
         Ok(hit)
     }
 
@@ -174,14 +178,14 @@ impl World {
             .ok_or_else(|| format!("doorway requires a building: {id}"))?;
         let n = (outside - door).normalize();
         let outward = DVec3::new(n.x, 0., n.y);
-        let center = DVec3::new(door.x, center_y, door.y);
+        let center = DVec3::new(door.x, center_y + self.surface(door).0, door.y);
         Ok((center + outward * 1.5, center - outward * 0.5))
     }
 
     pub fn doorway(&self, id: &str, width: f64, height: f64) -> Result<Doorway, String> {
         let (size, center_y) = super::body(width, height)?;
         let (from, to) = self.entry_line(id, center_y)?;
-        let sample = DVec3::new(to.x, 0.55, to.z);
+        let sample = DVec3::new(to.x, to.y - center_y + 0.55, to.z);
         let [hit, vertical, driven] = self.trace([
             Cast::segment(from, to, size),
             Cast::rain(sample, DVec3::ZERO),

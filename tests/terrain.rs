@@ -1,0 +1,159 @@
+use serde_json::{Value, json};
+use strategy_engine::{Command, Session};
+
+fn hillside() -> Session {
+    let mut s = Session::default();
+    s.execute(Command::Map {
+        plan: serde_json::from_str(include_str!("../scenes/hillside.json")).unwrap(),
+    })
+    .unwrap();
+    s
+}
+
+fn send(s: &mut Session, input: Value) -> Value {
+    serde_json::to_value(s.execute(serde_json::from_value(input).unwrap()).unwrap()).unwrap()
+}
+
+fn trip(route: Value, width: f64) -> Value {
+    json!({"op":"travel","route":route,"speed":2,"width":width,"height":1.8})
+}
+
+fn near(v: &Value, n: f64) {
+    assert!((v.as_f64().unwrap() - n).abs() < 0.0001, "{v} != {n}");
+}
+
+#[test]
+fn edits_and_shortcuts_cannot_cut_the_cliff_or_erase_a_live_trial() {
+    let mut s = hillside();
+    let snapshot = send(&mut s, json!({"op":"inspect"}));
+    assert_eq!(snapshot["stair_link"], json!([[2., -4.], [2., 6.]]));
+    assert_eq!(snapshot["generated_roads"].as_array().unwrap().len(), 3);
+    for road in snapshot["generated_roads"].as_array().unwrap() {
+        let points = road.as_array().unwrap();
+        let top = points[0][1].as_f64().unwrap() < -3.;
+        assert!(points.iter().all(|p| (p[1].as_f64().unwrap() < -3.) == top));
+    }
+    let trial = send(
+        &mut s,
+        trip(json!({"between":{"from":"bakery","to":"mill"}}), 0.6),
+    );
+    for cmd in [
+        json!({"op":"map","plan":{"sites":{},"terrace":{"edge_z":0,"stair_x":0,"steps":25}}}),
+        json!({"op":"map","plan":{"sites":{},"terrace":{"edge_z":9999,"stair_x":0,"steps":3}}}),
+        json!({"op":"road","id":"cross","points":[[18,1],[18,-8]]}),
+        json!({"op":"road","id":"side","points":[[-5,2],[5,2]]}),
+        json!({"op":"site","id":"fountain","center":[-4,-3],"size":[3,3]}),
+        json!({"op":"site","id":"fountain","center":[2,6],"size":[3,3]}),
+        json!({"op":"surface","at":[10001,0]}),
+        trip(json!({"points":[[0,0],[0,-5]]}), 0.6),
+        trip(json!({"points":[[2,6],[2,2],[2,-4]]}), 0.6),
+        trip(json!({"points":[[-2,1],[5,1]]}), 0.6),
+    ] {
+        assert!(
+            s.execute(serde_json::from_value(cmd.clone()).unwrap())
+                .is_err(),
+            "{cmd}"
+        );
+    }
+    assert_eq!(send(&mut s, json!({"op":"inspect"})), snapshot);
+    assert_eq!(send(&mut s, json!({"op":"step","ticks":0})), trial);
+}
+
+#[test]
+fn surface_camera_and_solid_probes_agree_on_treads_and_shelf() {
+    let mut s = hillside();
+    for (p, y, part) in [
+        ([2., 4.75], 0.18, Some("stairs")),
+        ([2., -2.75], 2.88, Some("stairs")),
+        ([0., -5.], 2.88, Some("terrace")),
+        ([5., 2.], 0., None),
+    ] {
+        let surface = send(&mut s, json!({"op":"surface","at":p}));
+        near(&surface["elevation"], y);
+        assert_eq!(surface["part"], json!(part));
+        let pick = send(
+            &mut s,
+            json!({"op":"pick","camera":{"target":p,"target_y":y,"yaw":0},"pixel":[480,300]}),
+        );
+        near(&pick["elevation"], y);
+        near(&pick["ground"][0], p[0]);
+        near(&pick["ground"][1], p[1]);
+        assert!(pick["site"].is_null());
+    }
+    let sweep = send(
+        &mut s,
+        json!({"op":"sweep","from":[0,1,1],"to":[0,1,-6],"size":[0.6,1.5,0.6]}),
+    );
+    assert_eq!(sweep["hit"]["site"], "$terrain");
+    assert_eq!(sweep["hit"]["part"], "terrace");
+    near(&sweep["hit"]["distance"], 3.7);
+    let rain = send(
+        &mut s,
+        json!({"op":"shelter","at":[0,0.5,-2],"drift":[0,1]}),
+    );
+    assert_eq!(rain["cover"]["part"], "terrace");
+    let down = send(
+        &mut s,
+        json!({"op":"sweep","from":[2,5,4.75],"to":[2,0,4.75],"size":[0.1,0.1,0.1]}),
+    );
+    assert_eq!(down["hit"]["part"], "stairs");
+    near(&down["hit"]["position"][1], 0.23);
+    let mill = send(
+        &mut s,
+        json!({"op":"pick","camera":{"target":[11,-8],"target_y":2.88,"tilt":75},"pixel":[480,300]}),
+    );
+    assert_eq!(mill["site"], "mill");
+    assert_eq!(mill["part"], "roof");
+}
+
+#[test]
+fn ascent_and_descent_pay_for_every_riser_even_with_a_wide_body() {
+    let mut s = hillside();
+    for width in [0.1, 0.6, 1., 1.4, 2.] {
+        let mut path = vec![[2, 6], [2, -4]];
+        let mut previous = None;
+        for _ in 0..2 {
+            let start = send(&mut s, trip(json!({"points":path}), width));
+            let points = start["points"].as_array().unwrap();
+            assert_eq!(points.len(), 34);
+            for riser in points[1..33].as_chunks::<2>().0 {
+                assert_eq!(riser[0][2], riser[1][2]);
+                let dy = riser[0][1].as_f64().unwrap() - riser[1][1].as_f64().unwrap();
+                assert!((dy.abs() - 0.18).abs() < 1e-10);
+            }
+            if let Some(reverse) = previous.take() {
+                assert_eq!(*points, reverse);
+            }
+            previous = Some(points.iter().rev().cloned().collect::<Vec<_>>());
+            let end = send(&mut s, json!({"op":"step","ticks":1000}));
+            assert_eq!(end["status"], "arrived", "{end}");
+            assert_eq!(end["tick"], 387);
+            near(&end["distance"], 12.88);
+            path.reverse();
+        }
+    }
+}
+
+#[test]
+fn both_directions_use_the_landings_and_a_closed_upper_door_still_blocks_entry() {
+    let mut s = hillside();
+    for (from, to, y) in [("bakery", "mill", 4.), ("mill", "bakery", 1.12)] {
+        send(&mut s, trip(json!({"between":{"from":from,"to":to}}), 0.6));
+        let end = send(&mut s, json!({"op":"step","ticks":1500}));
+        assert_eq!(end["status"], "arrived");
+        assert_eq!(end["tick"], 1078);
+        near(&end["position"][1], y);
+    }
+    let mut plan = serde_json::to_value(&s.world).unwrap();
+    plan["sites"]["mill"]["door_angle"] = json!(0);
+    send(&mut s, json!({"op":"map","plan":plan}));
+    send(
+        &mut s,
+        trip(json!({"between":{"from":"bakery","to":"mill"}}), 0.6),
+    );
+    let end = send(&mut s, json!({"op":"step","ticks":1500}));
+    assert_eq!(end["status"], "blocked");
+    assert_eq!(end["hit"]["site"], "mill");
+    assert_eq!(end["hit"]["part"], "door");
+    near(&end["position"][1], 4.);
+}

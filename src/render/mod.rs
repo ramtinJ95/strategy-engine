@@ -94,8 +94,9 @@ pub(crate) fn pick(
     camera: Camera,
     pixel: glam::Vec2,
     cutaway: Option<&str>,
+    depth: f32,
 ) -> Option<(String, Part)> {
-    Mesh::pick(world, camera, pixel, cutaway)
+    Mesh::pick(world, camera, pixel, cutaway, depth)
 }
 
 pub(crate) fn texture(

@@ -73,7 +73,7 @@ impl Walker {
         let ochre = [255, 178, 49, 0];
         // The probe clears the raised floor everywhere. Extend the boots
         // down to the ground; the path, tread and floor occlude them.
-        let boot = (self.center.y - self.size.y * 0.5) / self.size.y;
+        let boot = crate::geometry::BODY_CLEARANCE as f32 / self.size.y;
         for side in [-1., 1.] {
             let swing = self.stride * side;
             block(
@@ -113,16 +113,55 @@ impl<'a> Mesh<'a> {
         let x = Vec3::X * 30_000.;
         let z = Vec3::Z * 30_000.;
         mesh.quad([-x - z, x - z, x + z, -x + z], GRASS);
+        if let Some(t) = scene.world.terrace {
+            mesh.terrace(t);
+        }
+        let elevation = |p| scene.world.surface(p).0 as f32;
         for road in scene.roads() {
-            mesh.ribbon(road, ROAD_RADIUS as f32, 0.02, ROAD);
+            mesh.ribbon(road, ROAD_RADIUS as f32, elevation(road[0]) + 0.02, ROAD);
         }
         for path in scene.paths.values().flatten() {
-            mesh.ribbon(path, PATH_RADIUS as f32, 0.012, PATH);
+            mesh.ribbon(path, PATH_RADIUS as f32, elevation(path[0]) + 0.012, PATH);
         }
         for (id, site) in &scene.world.sites {
             mesh.site(id, &site.model);
         }
         mesh
+    }
+
+    fn terrace(&mut self, t: crate::Terrace) {
+        let stone = [148, 135, 118, 4];
+        for (i, s) in t.slabs().enumerate() {
+            let a = s.min.as_vec3();
+            let b = s.max.as_vec3();
+            let x = Vec3::X * (b.x - a.x);
+            let z = Vec3::Z * (b.z - a.z);
+            let h = Vec3::Y * b.y;
+            let surface = if s.part == Part::Terrace {
+                GRASS
+            } else if i % 2 == 0 {
+                [211, 191, 151, 0]
+            } else {
+                [193, 175, 139, 0]
+            };
+            self.quad([b - x - z, b - z, b, b - x], surface);
+            self.quad([b - x - h, b - h, b, b - x], stone);
+            if s.part == Part::Stairs {
+                for side in [b - x, b] {
+                    self.quad([side - h, side - z - h, side - z, side], stone);
+                }
+            }
+        }
+        let [top, bottom] = t.landings();
+        // Keep the ground ribbons on their level. The treads themselves
+        // supply the sloping connection; never drape a road over them.
+        for (p, end, y) in [(top, t.edge_z, t.rise()), (bottom, t.toe(), 0.)] {
+            let a = ground(p, y as f32 + 0.02);
+            let b = ground(DVec2::new(t.stair_x, end), a.y);
+            let x = Vec3::X * ROAD_RADIUS as f32;
+            self.quad([a - x, a + x, b + x, b - x], ROAD);
+            self.ribbon(&[p], ROAD_RADIUS as f32, a.y, ROAD);
+        }
     }
 
     fn site(&mut self, id: &'a str, model: &Model) {
@@ -150,9 +189,9 @@ impl<'a> Mesh<'a> {
         camera: Camera,
         pixel: Vec2,
         cutaway: Option<&str>,
+        mut nearest: f32,
     ) -> Option<(String, Part)> {
         let (origin, step) = camera.ray(pixel);
-        let mut nearest = 1.;
         let mut selected = None;
         // Selection needs neither a GPU nor a route rebuild. Reuse scratch
         // space for the same site triangles used by the colour pass.

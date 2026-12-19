@@ -56,6 +56,7 @@ impl Editor {
             if matches!(
                 cmd,
                 Command::Inspect {}
+                    | Command::Surface { .. }
                     | Command::Preview {}
                     | Command::Sweep { .. }
                     | Command::Shelter { .. }

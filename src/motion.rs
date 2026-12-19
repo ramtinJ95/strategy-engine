@@ -55,7 +55,7 @@ impl Motion {
             return Err("speed must be 0.1..120 m/s".into());
         }
         let (size, y) = geometry::body(width, height)?;
-        let lift = |p: DVec2| DVec3::new(p.x, y, p.y);
+        let lift = |p: DVec2| DVec3::new(p.x, y + world.surface(p).0, p.y);
         let points: Vec<_> = match route {
             Route::Doorway(id) => {
                 let (from, to) = world.entry_line(&id, y)?;
@@ -93,6 +93,10 @@ impl Motion {
         if points.windows(2).any(|p| p[0] == p[1]) {
             return Err("travel legs must have nonzero length".into());
         }
+        let points = match world.terrace {
+            Some(t) => t.profile(points, y, width)?,
+            None => points,
+        };
         let position = points[0];
         let status = match world.sweep(position.into(), position.into(), size.into())? {
             Some(hit) => MotionStatus::Blocked { hit },
@@ -117,7 +121,13 @@ impl Motion {
 
     pub(crate) fn heading(&self) -> DVec3 {
         let end = self.next.min(self.points.len() - 1);
-        (self.points[end] - self.points[end - 1]).normalize()
+        let mut delta = self.points[end] - self.points[end - 1];
+        if delta.x == 0. && delta.z == 0. {
+            // A vertical riser keeps the heading of the next tread.
+            delta = self.points[end + 1] - self.points[end];
+        }
+        delta.y = 0.;
+        delta.normalize()
     }
 
     pub(crate) fn advance(&mut self, world: &World, ticks: u32) {

@@ -248,6 +248,7 @@ fn sidebar(
         let can_rotate = site.door.is_some() || site.size.x != site.size.y;
         let room = site.door.map(|_| site.size.length() as f32);
         let target = site.center.as_vec2().to_array();
+        let elevation = editor.session.world.surface(site.center).0 as f32;
         let mut candidate = site.clone();
         if ui
             .add_enabled_ui(!editor.dragging(), |ui| dimensions(ui, &mut candidate))
@@ -257,7 +258,7 @@ fn sidebar(
         }
         ui.horizontal(|ui| {
             if ui.button("Focus").clicked() {
-                nav.focus(target);
+                nav.focus(target, elevation);
             }
             if ui
                 .add_enabled(
@@ -283,7 +284,7 @@ fn sidebar(
                     editor.toggle_roof();
                 }
                 if ui.button("Frame room").clicked() {
-                    nav.frame_room(target, diagonal);
+                    nav.frame_room(target, elevation, diagonal);
                 }
             });
         }
@@ -393,7 +394,8 @@ fn interact(response: &egui::Response, editor: &mut Editor, nav: &mut Navigation
         if let Some(pixel) = pixel
             && (down || released)
         {
-            editor.preview(camera.ground(pixel));
+            let (point, _) = camera.terrain(&editor.session.world, pixel);
+            editor.preview(Vec2::new(point.x, point.z));
         }
         if !down || released {
             editor.finish(pixel.is_none() || !released);
@@ -411,7 +413,7 @@ fn interact(response: &egui::Response, editor: &mut Editor, nav: &mut Navigation
         if home {
             nav.home();
         }
-        nav.input(response, pixel, scale);
+        nav.input(response, pixel, scale, &editor.session.world);
     }
 }
 
@@ -429,7 +431,11 @@ fn overlay(ui: &Ui, rect: Rect, editor: &Editor, camera: Camera, probe: &Probe) 
         let to_screen = |corner: Vec2| {
             let v =
                 site.center.as_vec2() + corner * (site.size.as_vec2() * 0.5 + Vec2::splat(0.23));
-            project(Vec3::new(v.x, 0., v.y))
+            project(Vec3::new(
+                v.x,
+                editor.session.world.surface(site.center).0 as f32,
+                v.y,
+            ))
         };
         for x in [-1., 1.] {
             for z in [-1., 1.] {
