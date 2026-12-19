@@ -197,53 +197,76 @@ at zero in **Map settings**, then **Replace map**.
 than the total. `forest: true` groups the rest along the north edge. In
 the Highlands, `forest` raises the crowns but keeps the usual scatter;
 `roadside` is town only. Both settings default to off. Save the plan to
-keep each tree's size, species, `high_crown` flag and local seed.
+keep each tree's size, species, `high_crown` flag and local seed. Roadside
+planting leaves a 7 m wide strip clear of trunks along each approach,
+including the door. If the market street fills up, try the cross streets.
 
 The [viewer trace](../tests/traces/forest.jsonl) picks `tree95`, varies
 it and restores the original. Expect one page per edit, no rerouting.
+It then turns off Forest, drags Roadside to zero, replaces the map and
+resets it. Watch the raised tree count go from 240 to zero and back.
 On the street below `tree1`, check for rain cover, sweep along the verge,
 then turn into the trunk. Expect foliage, a clear sweep and a trunk hit.
 
 ```sh
 bin=target/release/strategy-engine
 "$bin" --drive scenes/forest.jsonl < tests/traces/forest.jsonl |
-  jq -c '[.selected,.world.sites.tree95.asset_seed,.stats.last_upload,.editor_error]'
+  jq -c '[.selected,.world.sites.tree95.asset_seed,.stats.last_upload,([.world.sites[] | select(.high_crown)] | length),.editor_error]'
 for planted in false true; do
   {
     jq -c --argjson on "$planted" 'if $on then . else del(.recipe.forest,.recipe.roadside) end' scenes/forest.jsonl
     echo '{"op":"capture","camera":{"target":[0,-41],"span":174,"yaw":0,"tilt":63,"size":[1440,900]}}'
+    echo '{"op":"capture","camera":{"target":[0,-51],"span":44,"yaw":0}}'
+    echo '{"op":"capture","camera":{"target":[0,-46],"span":24,"yaw":0}}'
+    echo '{"op":"capture","camera":{"target":[0,-73],"span":24}}'
+    echo '{"op":"capture","camera":{"target":[-12,-51],"target_y":2.4,"yaw":25,"tilt":32,"span":28,"size":[1440,900]}}'
   } | "$bin" | jq 'select(.result=="capture") | .stats'
 done
 {
   cat scenes/forest.jsonl
-  echo '{"op":"shelter","at":[-13.25,1,-50.85],"drift":[0,0]}'
-  echo '{"op":"sweep","from":[-14.25,1.72,-50.85],"to":[-12.25,1.72,-50.85],"size":[0.8,3,0.8]}'
-  echo '{"op":"sweep","from":[-13.25,1.72,-50.25],"to":[-13.25,1.72,-51.75],"size":[0.8,3,0.8]}'
+  echo '{"op":"shelter","at":[37.3,1,-49.65],"drift":[0,0]}'
+  echo '{"op":"sweep","from":[36,1.72,-49.65],"to":[38,1.72,-49.65],"size":[0.8,3,0.8]}'
+  echo '{"op":"sweep","from":[37,1.72,-50.25],"to":[37,1.72,-48.75],"size":[0.8,3,0.8]}'
 } | "$bin" | tail -3
 cargo test --locked --lib forest -- --nocapture
 cargo test --release --locked --lib forest_sweep -- --ignored
 cargo test --locked --test regions high_crowns
+cargo test --locked --lib vary_one_tree -- --ignored --test-threads=1 --nocapture
 ```
 
 The tests probe all 112 doors and forecast walks from the bakery with a
 0.6 × 1.8 m walker for seeds 0–199. The ignored sweep adds 200–1,999.
-The wider 0.8 × 3 m box tests the road, not the door openings.
+The wider 0.8 × 3 m box follows every pinned road segment, down the
+centre and 0.6 m to either side. Repeat at 64 roadside trees and 64 rocks
+on seed 17. Another test varies all 240 trees through 20 seeds each as
+both oak and fir. The paths should stay put.
 
 With 240 trees and 36 rocks, count trunks in the same 72 × 26 m patch
 (x −36 to 36, z −86 to −60). Seed 17 goes from 11 to 173 trees, or
 59 to 924 per hectare. This compares two planting patterns, not the
 maximum possible density. The forest recipe with 48 roadside trees
-tries 1,111 prop positions and checks 208,716 pairs of plots including
-the buildings, down from 2,752 and 339,310. Each attempt now assembles
-the prop before checking clearance.
+tries 1,295 prop positions and checks 212,304 pairs of plots including
+the buildings, down from 2,752 and 339,310. Assemble each prop only
+after accepting its position. For 500 towns without either setting
+(seeds 0–499, 240 trees, 64 rocks), headless release generation and
+JSON output took 1.51 s versus 1.49 s before the feature and 2.82 s
+when assembling every attempt. These are provisional wall times,
+the median of three runs per build on a shared Mac.
 
-The 388 sites, ground and ribbons use 3,434,192 vertex bytes and
+The 388 sites, ground and ribbons use 3,412,032 vertex bytes and
 3,361,056 index bytes for 280,088 static triangles in release on Metal.
-The 147 oaks average 5,461 bytes and 200 triangles each; the 93 firs
-average 1,910 bytes and 68 triangles. Vertex reuse can vary by build.
-At this camera stop the smaller [upload pages](#measure-the-static-mesh)
-cost draws: 102 with the forest and roadside trees versus 19 without
-those settings.
+Each of the 147 oaks uses 5,344 bytes and 200 triangles; each of the
+93 firs uses 1,856 bytes and 68 triangles. Smaller spatial
+[upload pages](#measure-the-static-mesh) still cost draws. Compare the
+same five stops above, with the same tree count throughout:
+
+| Target and span | Both settings off | Forest and roadside |
+|---|---:|---:|
+| Overview [0, −41], 174 m | 19 | 82 |
+| Market [0, −51], 44 m | 15 | 49 |
+| Approach [0, −46], 24 m | 15 | 36 |
+| Stand [0, −73], 24 m | 11 | 43 |
+| Street [−12, −51], 28 m | 18 | 51 |
 
 ## Author a map
 
@@ -273,7 +296,17 @@ reserves the crown as well as the trunk. Set `high_crown: true` on an
 oak or fir to lift the limbs and foliage above traffic. Only the trunk
 reserves ground clearance. Crowns may overlap one another but must
 stay outside the top-down bounds of the whole building, including the
-roof, open door and attachments. `asset_seed` sets local shape and colouring
+roof, open door and attachments. Reserve half the tree width in each
+direction for every crown variation, regardless of species or seed.
+The plan preview shows the solid trunk through the translucent crown.
+
+On slopes, keep limbs and foliage at least 3.4 m above the highest
+ground vertex under that square plus a 1 m margin for a passing body.
+Generation skips sites where that ground rises more than 3 m above the
+root. Rerolling relief keeps the tree in place and lengthens the trunk
+as needed, even beyond that limit.
+
+`asset_seed` sets local shape and colouring
 on props, and finish on buildings. The `vary` command also generates new
 wall and roof heights for buildings, retaining the kit, hinge and entrance.
 
@@ -407,7 +440,8 @@ PNGs against full-map renders at the same camera and checks a fresh reopen.
   At 96, 192 or 384 m the baker slices the same world as the editor.
   [Larger maps](#cross-three-kilometres) are baked in strips. The SQLite
   package records the recipe, fixed roads and paths, site plans keyed by
-  ID and 48 m terrain regions with one metre of extra samples on each side.
+  ID and 48 m terrain regions with one metre of extra samples on each side,
+  or four metres with Forest so the full crown can be refitted at a seam.
   Use trusted local bakes. IDs are stable **within this bake**.
   Do not copy saves between seeds or
   assume a migration across builds. The source and baked rows stay unchanged.
@@ -534,7 +568,10 @@ elevation every 12 m; the actual ground still uses one-metre cells.
 
 On these larger maps `trees` and `rocks` are counts **per 384 m square**.
 `homes` is still the total along the central pass. Placement checks
-clearance across region and sector borders. Use `inspect` for local IDs
+clearance across region and sector borders. The building check works
+because all plots are in the pass and known before planting. Scattered
+settlements would need neighbouring building bounds too.
+Use `inspect` for local IDs
 before saving changes; for example, `tree2_3` is tree slot 3 in sector 2.
 
 ## Cross a terrace
@@ -730,10 +767,14 @@ The viewer still scans the ordered plots on an edit. Moving an obstacle,
 changing an entrance or editing a road can affect distant connections,
 so those edits rebuild the ribbon layer. Changing the terrain also rebuilds
 the ground. Each site page keeps the references to the immutable models
-it drew: a change to any member replaces the whole page. Within each
-64 m square, high-crowned trees use separate pages of up to six trees
-in ID order to keep a variation below 64 KiB. This costs draws. Moving
-or removing a member can also shift later trees between pages.
+it drew: a change to any member replaces the whole page. Ordinary plots
+share a page per 64 m square. Raised trees use 32 m squares and keep
+their page within that square. Fill vacancies before adding a page;
+never move neighbours to fill a hole. Even 12 oaks fit in 64 KiB
+(64,128 bytes). In the forest trace, varying and restoring `tree95`
+each uploaded 53,664 bytes. Moving it to [0, −94] replaced two site
+pages (84,320 bytes); removing it replaced one (30,656 bytes). Those
+last two edits also rebuilt the ribbons.
 
 ### Measure completed viewer frames
 
