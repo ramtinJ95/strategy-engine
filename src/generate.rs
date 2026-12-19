@@ -10,6 +10,8 @@ pub enum Landscape {
     #[default]
     Hillside,
     Meadow,
+    /// Meadow layout with resolved wall bays, paired doors and roof sections.
+    Street,
     /// Sixteen wards on connected market streets.
     Town,
     /// Rocky ridges around a clear pass, with optional test plots.
@@ -20,7 +22,7 @@ impl Landscape {
     pub fn scenery_limits(self) -> (u8, u8) {
         match self {
             Self::Town | Self::Highlands => (240, 64),
-            Self::Hillside | Self::Meadow => (28, 10),
+            Self::Hillside | Self::Meadow | Self::Street => (28, 10),
         }
     }
 }
@@ -152,17 +154,22 @@ impl Site {
 
     /// Reroll the superstructure without changing the existing parcel,
     /// entrance, hinge or connection settings.
-    pub(crate) fn vary_building(&mut self, seed: u32) -> Result<(), &'static str> {
+    pub(crate) fn vary_building(&mut self, seed: u32) -> Result<(), String> {
         if self.door.is_none() {
-            return Err("vary requires a building or outdoor prop");
+            return Err("vary requires a building or outdoor prop".into());
         }
+        if self.construction.is_some() {
+            crate::kit::kit()?.roll(self, seed);
+            return Ok(());
+        }
+        // Keep the original stream and ranges for recipes and plans without a kit.
         let mut roll = Stream::new(seed, 0);
+        self.asset_seed = Some(seed);
         let base = match self.landmark {
             Some(Landmark::Sails) => 38,
             Some(_) => 32,
             None => 27,
         };
-        self.asset_seed = Some(seed);
         self.wall_height = Some((base + 2 * roll.pick(7)) as f32 / 10.);
         self.roof_rise = Some((12 + 2 * roll.pick(10)) as f32 / 10.);
         Ok(())
@@ -369,7 +376,12 @@ impl Recipe {
             let mut site = Site::new([x + plot.offset(2), z], size, Some(side));
             site.door_angle = Some(90.);
             site.landmark = kit;
-            site.vary_building(plot.next())?;
+            let seed = plot.next();
+            if self.landscape == Landscape::Street {
+                crate::kit::kit()?.roll(&mut site, seed);
+            } else {
+                site.vary_building(seed)?;
+            }
             session.world.place(id, site)?;
         }
 

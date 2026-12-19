@@ -1,0 +1,248 @@
+//! The embedded kit describes choices, not a save format. A placed building
+//! needs only its Site and the shared part definitions, never a random stream.
+use crate::{Landmark, Site, generate::Stream};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Bay {
+    Window,
+    Slit,
+    Solid,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Roof {
+    Gable,
+    Hip,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Finish {
+    Lime,
+    Ochre,
+    Sage,
+    Chalk,
+    Tile,
+    Clay,
+    Slate,
+    Timber,
+    Stone,
+    Oak,
+    Brass,
+    Plank,
+    Glass,
+}
+
+/// Resolved choices. Wall height and rise stay on Site, in metres.
+/// Sails selects the mill ranges; other buildings use the house ranges.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Construction {
+    pub roof: Roof,
+    /// Bays beside the entrance. The centre always holds the paired door.
+    pub front_bay: Bay,
+    /// Side and back bays, except the solid panel behind the hearth.
+    pub side_bay: Bay,
+    pub plaster: Finish,
+    pub tile: Finish,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Window {
+    pub width: f32,
+    pub sill: f32,
+    pub head: f32,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Door {
+    pub width: f32,
+    pub head: f32,
+    pub leaf: Finish,
+    pub handle: Finish,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Gable {
+    pub overhang: f32,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Hip {
+    pub overhang: f32,
+    pub ridge_fraction: f32,
+}
+
+/// Inclusive height intervals in centimetres. Other lists are uniform choices.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Building {
+    wall_cm: [u16; 2],
+    rise_cm: [u16; 2],
+    roofs: Vec<Roof>,
+    front_bays: Vec<Bay>,
+    side_bays: Vec<Bay>,
+    plaster: Vec<Finish>,
+    tiles: Vec<Finish>,
+}
+
+/// Shared part library in assets/buildings.json. Lengths in metres unless noted.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BuildingKit {
+    pub window: Window,
+    pub slit: Window,
+    pub door: Door,
+    pub frame: Finish,
+    pub foundation: Finish,
+    pub floor: Finish,
+    pub glass: Finish,
+    pub gable: Gable,
+    pub hip: Hip,
+    house: Building,
+    mill: Building,
+}
+
+static KIT: LazyLock<Result<BuildingKit, String>> =
+    LazyLock::new(|| BuildingKit::load(include_str!("../assets/buildings.json")));
+
+pub(crate) fn kit() -> Result<&'static BuildingKit, String> {
+    KIT.as_ref()
+        .map_err(|e| format!("assets/buildings.json: {e}"))
+}
+
+impl BuildingKit {
+    fn load(json: &str) -> Result<Self, String> {
+        let kit: Self = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        // A 4 m wall may fit three bays. Keep room for posts and both
+        // jambs, the swept handles, the walker and the top beam.
+        if !(0.9..=1.04).contains(&kit.door.width) || !(2.1..=2.3).contains(&kit.door.head) {
+            return Err("door needs width 0.9..1.04 m and head 2.1..2.3 m".into());
+        }
+        for (name, bay) in [("window", &kit.window), ("slit", &kit.slit)] {
+            if !(0.25..=0.95).contains(&bay.width)
+                || !(0.4..=1.8).contains(&bay.sill)
+                || !(bay.sill + 0.25..=2.3).contains(&bay.head)
+            {
+                return Err(format!(
+                    "{name} needs width 0.25..0.95 m, sill 0.4..1.8 m and head at least 0.25 m above sill, up to 2.3 m"
+                ));
+            }
+        }
+        for (name, overhang) in [("gable", kit.gable.overhang), ("hip", kit.hip.overhang)] {
+            if !(0.15..=0.5).contains(&overhang) {
+                return Err(format!("{name} overhang must be 0.15..0.5 m"));
+            }
+        }
+        if !(0.2..=0.8).contains(&kit.hip.ridge_fraction) {
+            return Err("hip ridge_fraction must be 0.2..0.8".into());
+        }
+        for (name, b) in [("house", &kit.house), ("mill", &kit.mill)] {
+            for (field, [min, max], lo, hi) in [
+                ("wall_cm", b.wall_cm, 260, 600),
+                ("rise_cm", b.rise_cm, 50, 400),
+            ] {
+                if min < lo || max > hi || min > max {
+                    return Err(format!(
+                        "{name}.{field} needs an ordered range in {lo}..{hi}"
+                    ));
+                }
+            }
+            for (field, count) in [
+                ("roofs", b.roofs.len()),
+                ("front_bays", b.front_bays.len()),
+                ("side_bays", b.side_bays.len()),
+                ("plaster", b.plaster.len()),
+                ("tiles", b.tiles.len()),
+            ] {
+                if count == 0 {
+                    return Err(format!("{name}.{field} needs at least one choice"));
+                }
+            }
+            // The steepest pitch over a minimum 4 m plot must still clear
+            // the swinging leaves below the 16 cm eaves beam.
+            for form in &b.roofs {
+                let lip = match form {
+                    Roof::Gable => kit.gable.overhang,
+                    Roof::Hip => kit.hip.overhang,
+                };
+                let lowest = f32::from(b.wall_cm[0]) - f32::from(b.rise_cm[1]) * lip / 2.;
+                if lowest <= kit.door.head * 100. + 8. {
+                    return Err(format!(
+                        "{name} {form:?} eaves obstruct the doorway; reduce rise or overhang"
+                    ));
+                }
+            }
+        }
+        Ok(kit)
+    }
+
+    fn building(&self, site: &Site) -> &Building {
+        if site.landmark == Some(Landmark::Sails) {
+            &self.mill
+        } else {
+            &self.house
+        }
+    }
+
+    pub(crate) fn roll(&self, site: &mut Site, seed: u32) {
+        fn height([low, high]: [u16; 2], roll: &mut Stream) -> f32 {
+            (u32::from(low) + roll.pick(u32::from(high - low) + 1)) as f32 / 100.
+        }
+        fn choose<T: Copy>(values: &[T], roll: &mut Stream) -> T {
+            values[roll.pick(values.len() as u32) as usize]
+        }
+        let b = self.building(site);
+        let roll = &mut Stream::new(seed, 0);
+        site.asset_seed = Some(seed);
+        site.wall_height = Some(height(b.wall_cm, roll));
+        site.roof_rise = Some(height(b.rise_cm, roll));
+        site.construction = Some(Construction {
+            roof: choose(&b.roofs, roll),
+            front_bay: choose(&b.front_bays, roll),
+            side_bay: choose(&b.side_bays, roll),
+            plaster: choose(&b.plaster, roll),
+            tile: choose(&b.tiles, roll),
+        });
+    }
+
+    pub(crate) fn validate(&self, site: &Site, c: Construction) -> Result<(), String> {
+        if site.size.min_element() < 4. {
+            return Err("kit buildings need at least 4 m of width and depth".into());
+        }
+        let b = self.building(site);
+        for (name, value, range) in [
+            ("wall_height", site.wall_height, b.wall_cm),
+            ("roof_rise", site.roof_rise, b.rise_cm),
+        ] {
+            let [lo, hi] = range.map(|cm| f32::from(cm) / 100.);
+            if !value.is_some_and(|v| (lo..=hi).contains(&v)) {
+                return Err(format!("kit requires {name} in {lo}..{hi} m"));
+            }
+        }
+        fn allowed<T: PartialEq + std::fmt::Debug>(
+            field: &str,
+            value: T,
+            choices: &[T],
+        ) -> Result<(), String> {
+            if !choices.contains(&value) {
+                return Err(format!("{field} must be one of {choices:?}"));
+            }
+            Ok(())
+        }
+        allowed("roof", c.roof, &b.roofs)?;
+        allowed("front_bay", c.front_bay, &b.front_bays)?;
+        allowed("side_bay", c.side_bay, &b.side_bays)?;
+        allowed("plaster", c.plaster, &b.plaster)?;
+        allowed("tile", c.tile, &b.tiles)
+    }
+}

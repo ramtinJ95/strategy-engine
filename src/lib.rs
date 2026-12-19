@@ -1,6 +1,7 @@
 //! The same command surface is available in-process and over JSON Lines.
 mod generate;
 mod geometry;
+mod kit;
 mod motion;
 mod network;
 mod preview;
@@ -17,6 +18,7 @@ mod workers;
 pub use generate::{Landscape, Recipe};
 pub use geometry::{Doorway, Hit};
 use glam::DVec2;
+pub use kit::{Bay, Construction, Finish, Roof};
 pub use motion::{Motion, MotionStatus, Route, TICK_HZ};
 pub use render::{
     AtlasStats, Camera, Capture, DrawStats, StaticTriangles, StaticUpload, finish_code,
@@ -229,6 +231,9 @@ pub struct Site {
     /// Optional roof kit, for buildings at least 4 m on both sides.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub landmark: Option<Landmark>,
+    /// Resolved street kit. Requires a door, explicit heights and a 4 m minimum side.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub construction: Option<Construction>,
     /// Outdoor assembly instead of a basin. Incompatible with a door.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prop: Option<Prop>,
@@ -252,6 +257,7 @@ impl Site {
             roof_rise: None,
             door_angle: None,
             landmark: None,
+            construction: None,
             prop: None,
             high_crown: false,
             asset_seed: None,
@@ -426,6 +432,15 @@ pub enum Reply<'a> {
     },
 }
 
+impl Command {
+    /// Include the embedded asset format in $defs, not as a session command.
+    pub fn schema() -> schemars::Schema {
+        let mut generator = schemars::SchemaGenerator::default();
+        generator.subschema_for::<kit::BuildingKit>();
+        generator.root_schema_for::<Self>()
+    }
+}
+
 fn validate_id(id: &str) -> Result<(), &'static str> {
     if id.is_empty()
         || id.len() > 64
@@ -455,6 +470,7 @@ fn validate_site(site: &Site) -> Result<(), String> {
     if site.door.is_none()
         && (site.disconnected
             || site.landmark.is_some()
+            || site.construction.is_some()
             || site.wall_height.is_some()
             || site.roof_rise.is_some()
             || site.door_angle.is_some())
@@ -469,6 +485,12 @@ fn validate_site(site: &Site) -> Result<(), String> {
         .is_some_and(|angle| !(0.0..=90.0).contains(&angle))
     {
         return Err("door angle must be 0..90 degrees".into());
+    }
+    if site.door.is_some() {
+        let kit = kit::kit()?;
+        if let Some(construction) = site.construction {
+            kit.validate(site, construction)?;
+        }
     }
     if site.wall_height.is_some_and(|h| !(2.6..=6.).contains(&h))
         || site.roof_rise.is_some_and(|h| !(0.5..=4.).contains(&h))

@@ -101,7 +101,7 @@ fn main() -> io::Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     if args == ["--schema"] {
-        serde_json::to_writer(io::stdout().lock(), &schemars::schema_for!(Command))?;
+        serde_json::to_writer(io::stdout().lock(), &Command::schema())?;
         println!();
         return Ok(ExitCode::SUCCESS);
     }
