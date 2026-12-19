@@ -34,7 +34,8 @@ underscores or hyphens. Edits replace an object of the same kind and ID in full.
 | `shelter` | Trace upstream from a point to the nearest surface blocking rain. |
 | `doorway` | Check straight entry and two rain directions at a building's entrance. |
 | `travel` | Start or replace the session's trial with one walker, at tick zero. |
-| `traffic` | Replace the trial with up to 128 walkers sharing the route network and clock. |
+| `traffic` | Replace the trial with up to 16,384 walkers sharing the route network and clock. |
+| `census` | Read population, road occupancy, queues, arrivals and CPU worker usage without the agent list. |
 | `forecast` | Predict arrival or first contact on the current layout without changing the trial. |
 | `step` | Advance up to 3,600 ticks at 60 Hz. Zero reads the current trial. |
 | `clear_motion` | Discard the trial, keeping the layout. |
@@ -450,7 +451,7 @@ reply in a session. The agent array is in stable priority order. Compare
 the last agent's `arrived_at` with its scheduled `release` plus the
 lane's unobstructed duration: the extra 833 ticks are its `wait_ticks`.
 
-Use 1–16 flows, 1–128 agents total and intervals of 1–3,600 ticks. Each
+Use 1–256 flows, 1–16,384 agents total and intervals of 1–3,600 ticks. Each
 lane shares a static forecast. Agents wait off the road until their
 entrance clears, reserve space for turns, and leave the scene on arrival.
 The model is single-file: no passing, steering or dynamic rerouting.
@@ -458,6 +459,44 @@ Opposing flows can stall. A physical obstruction leaves the front walker
 `blocked` at the lane forecast's hit; a head-on jam leaves walkers
 `waiting`. A stalled trial stops when nothing can advance. Successful
 layout edits discard the trial. A cancelled drag restores it.
+
+### Measure thousands of walkers
+
+[The avenues fixture](../scenes/avenues.jsonl) sends 128 people down each
+of 64 parallel roads. In the viewer, choose **Frame sites**, then **P**.
+The sidebar reports road occupancy, queues and how many CPU workers
+actually ran the last tick. Home returns to street scale. At tick 3,200
+all 8,192 are on the road, not just scheduled. To reproduce without a window:
+
+```sh
+{
+  cat scenes/avenues.jsonl
+  echo '{"op":"step","ticks":3200}'
+  echo '{"op":"census"}'
+} | target/release/strategy-engine | jq 'select(.result=="census")'
+
+for n in 1 4; do
+  STRATEGY_WORKERS=$n cargo test --release --locked --lib city_ticks -- --ignored --nocapture
+done
+cargo test --release --locked --lib benchmark_avenues -- --ignored --nocapture
+```
+
+The first probe times 480 individual steps and checks serial replay at
+tick 3,680 and after all arrivals. The second uses the same synchronized
+[frame method](#measure-completed-viewer-frames) with 90 warmup frames
+at each zoom. It checks all 8,192 poses fit in four draws at wide zoom;
+a closer view only submits potential visible bodies and shadow casters.
+The pose buffer grows in powers of two from 128. Simulation doesn't
+depend on the camera. Neither benchmark times JSON output or route setup.
+
+A local grid narrows collision checks. Only independent groups of routes
+(districts) step concurrently. Overlapping route bounds keep input order
+for collisions and can group intervening routes too. Small trials (under
+2,048 people) and a single district run inline. Otherwise the process
+shares a pool of up to four workers by default; set `STRATEGY_WORKERS`
+to 1–64 before launch. The census includes timing-dependent worker usage;
+traffic replay state does not. This deliberately favourable layout tests
+throughput, not a town where everyone competes for the same bridge.
 
 ### Haul crates through a tight entrance
 

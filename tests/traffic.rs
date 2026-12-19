@@ -208,8 +208,9 @@ fn blockages_are_physical_and_invalid_commands_preserve_all_agents() {
         vec![],
         vec![flow(0, 2)],
         vec![flow(1, 0)],
-        vec![flow(129, 1)],
-        vec![flow(1, 1); 17],
+        vec![flow(16_385, 1)],
+        vec![flow(8193, 1); 2],
+        vec![flow(1, 1); 257],
         vec![
             flow(1, 1),
             Flow {

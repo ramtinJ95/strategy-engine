@@ -213,9 +213,16 @@ fn sidebar(
     ui.separator();
     ui.add_space(6.);
     heading(ui, "SITES");
+    let large = editor.session.world.sites.len() > 64;
+    if large {
+        if ui.button("Frame sites").clicked() {
+            nav.frame_sites(&editor.session.world);
+        }
+        ui.label("Click a site in the scene to inspect.");
+    }
     for (id, site) in &editor.session.world.sites {
         let selected = editor.selected.as_ref() == Some(id);
-        if site.prop.is_some() && !selected {
+        if (large || site.prop.is_some()) && !selected {
             continue;
         }
         let button = egui::Button::new(RichText::new(id).size(16.).color(if selected {
@@ -592,7 +599,7 @@ impl Viewer {
         }
         let (target, id) = self.surface.as_ref().unwrap();
         let cutaway = self.editor.cutaway.as_deref();
-        crate::Trial::poses(self.editor.session.trial.as_ref(), &mut self.poses);
+        crate::Trial::poses(self.editor.session.trial.as_ref(), &mut self.poses, camera);
         if self.rendered.as_ref().is_none_or(|(last, roof)| {
             *last != camera || roof.as_deref() != cutaway || self.poses != self.last_poses
         }) {

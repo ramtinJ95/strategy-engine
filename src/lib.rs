@@ -90,10 +90,13 @@ pub enum Command {
         width: f64,
         height: f64,
     },
-    /// Send up to 128 walkers between buildings, sharing the same clock.
+    /// Send up to 16,384 walkers between buildings, sharing the same clock.
     Traffic {
+        #[schemars(length(min = 1, max = 256))]
         flows: Vec<Flow>,
     },
+    /// Read population and worker counts without serializing every person.
+    Census {},
     /// Predict the terminal motion on this layout without starting or changing a trial.
     Forecast {
         route: Route,
@@ -285,11 +288,11 @@ impl Trial {
         }
     }
 
-    fn poses(trial: Option<&Self>, output: &mut render::Poses) {
+    fn poses(trial: Option<&Self>, output: &mut render::Poses, camera: Camera) {
         output.clear();
         match trial {
             Some(Self::Solo(m)) => output.push(m.pose(), false),
-            Some(Self::Traffic(t)) => t.poses(output),
+            Some(Self::Traffic(t)) => t.poses(output, camera),
             None => {}
         }
     }
@@ -344,6 +347,7 @@ pub enum Reply<'a> {
     Doorway(Box<Doorway>),
     Motion(&'a Motion),
     Traffic(&'a Traffic),
+    Census(traffic::Census),
     Forecast(Box<Motion>),
     Capture(Capture),
     Pick {
@@ -599,6 +603,12 @@ impl Session {
                 let traffic = Traffic::start(world, flows)?;
                 return Ok(self.trial.insert(Trial::Traffic(traffic)).reply());
             }
+            Command::Census {} => {
+                let Some(Trial::Traffic(t)) = &self.trial else {
+                    return Err("start a traffic trial first".into());
+                };
+                return Ok(Reply::Census(t.census()));
+            }
             Command::Forecast {
                 route,
                 speed,
@@ -658,7 +668,7 @@ impl Session {
                     None => self.renderer.insert(render::Renderer::new()?),
                 };
                 let mut poses = render::Poses::default();
-                Trial::poses(self.trial.as_ref(), &mut poses);
+                Trial::poses(self.trial.as_ref(), &mut poses, camera);
                 return renderer
                     .capture(&world.snapshot(), camera, cutaway, &poses)
                     .map(Reply::Capture);

@@ -53,6 +53,17 @@ impl Motion {
         width: f64,
         height: f64,
     ) -> Result<Self, String> {
+        Self::start_on(world, route, speed, width, height, None)
+    }
+
+    fn start_on(
+        world: &World,
+        route: Route,
+        speed: f64,
+        width: f64,
+        height: f64,
+        map: Option<&crate::Snapshot<'_>>,
+    ) -> Result<Self, String> {
         if !(0.1..=120.).contains(&speed) {
             return Err("speed must be 0.1..120 m/s".into());
         }
@@ -78,7 +89,10 @@ impl Motion {
             Route::Between { from, to } => {
                 let (_, origin) = world.entry_line(&from, y)?;
                 let (_, destination) = world.entry_line(&to, y)?;
-                let route = world.snapshot().between(&from, &to)?;
+                let route = match map {
+                    Some(snapshot) => snapshot.between(&from, &to)?,
+                    None => world.snapshot().between(&from, &to)?,
+                };
                 between = Some([from, to]);
                 std::iter::once(origin)
                     .chain(route.into_iter().map(lift))
@@ -144,7 +158,18 @@ impl Motion {
         width: f64,
         height: f64,
     ) -> Result<Self, String> {
-        let mut trip = Self::start(world, route, speed, width, height)?;
+        Self::forecast_on(world, route, speed, width, height, None)
+    }
+
+    pub(crate) fn forecast_on(
+        world: &World,
+        route: Route,
+        speed: f64,
+        width: f64,
+        height: f64,
+        map: Option<&crate::Snapshot<'_>>,
+    ) -> Result<Self, String> {
+        let mut trip = Self::start_on(world, route, speed, width, height, map)?;
         if trip.moving() {
             trip.advance_to(world, f64::INFINITY);
             let estimate = (trip.distance * f64::from(TICK_HZ) / speed).ceil() as u64;

@@ -101,6 +101,23 @@ impl Camera {
         )
     }
 
+    /// Conservative traffic culling in camera space. Keep off-screen
+    /// casters if their shadow can still reach a visible point. The sun
+    /// travels less than 1 m horizontally per metre of height; include
+    /// the vertical displacement as well as a body/pack radius.
+    pub(crate) fn traffic_view(self) -> impl Fn(glam::DVec3) -> bool {
+        let view = self.matrices()[0];
+        let scale = Vec2::new(2. / self.span, 1. / self.half_height());
+        move |p| {
+            let clip = view.transform_point3(p.as_vec3());
+            let radius = 2. + 1.4 * (p.y as f32 + 1.);
+            clip.truncate()
+                .abs()
+                .cmple(Vec2::ONE + scale * radius)
+                .all()
+        }
+    }
+
     fn half_height(self) -> f32 {
         self.span * 0.5 * self.size[1] as f32 / self.size[0] as f32
     }
