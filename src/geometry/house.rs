@@ -405,14 +405,21 @@ impl Model {
         // Closed, its front face laps the backs of the jamb and lintel.
         // Opening, even the free edge can only retreat from the centre.
         const LAP: f32 = 1. / 32.;
-        let length = kit.door.width * 0.5 + LAP;
+        // Use the coarser of the two hinges' f32 grids for both boards.
+        // Independent rounding off origin can leave a ray-sized slit even
+        // though the seam is indistinguishable in the mesh.
+        let center = door.dot(t);
+        let far = center.abs() + kit.door.width * 0.5 + LAP;
+        let step = far.next_up() - far;
+        let snap = |x: f32| (x / step).round() * step;
+        let radius = snap(kit.door.width * 0.25 + LAP * 0.5);
         let head = kit.door.head + 0.02;
         let back = door + inward * (THICKNESS * 0.5) + inward * (DOOR_FRAME * 0.5);
-        let hinge = back - t * length;
+        let hinge = back - t * center + t * (snap(center) - 2. * radius);
         let (sin, cos) = angle.to_radians().sin_cos();
         let along = t * cos + inward * sin;
         let normal = inward * cos - t * sin;
-        let half = along * (length * 0.5);
+        let half = along * radius;
         let mid = hinge + half;
         let depth = normal * (1. / 32.);
         self.oriented_block(

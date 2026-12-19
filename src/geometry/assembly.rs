@@ -564,6 +564,31 @@ fn rain_cannot_slip_behind_closed_jamb() {
 }
 
 #[test]
+fn closed_boards_share_an_exact_seam_off_origin() {
+    // At 13.6 cm the two centres round in opposite directions. A gap
+    // smaller than EPS is still wide enough for a point ray.
+    for x in [0.136, -0.317, 15.99, -255.98, 9999.8] {
+        let mut site = Site::new([x, 0.], [4.; 2], Some(Side::South));
+        kit().unwrap().roll(&mut site, Archetype::House, 0);
+        site.door_angle = Some(0.);
+        let model = Model::build("b", &site, 0., 0.);
+        let door = model
+            .sections
+            .iter()
+            .find(|s| s.part == Part::Door)
+            .unwrap();
+        let mut boards: Vec<_> = model.pieces[door.range.clone()]
+            .iter()
+            .copied()
+            .filter(|(_, paint)| *paint == kit().unwrap().door.leaf.paint())
+            .map(|piece| Piece::new(Part::Door, piece))
+            .collect();
+        boards.sort_by(|a, b| a.lo.x.total_cmp(&b.lo.x));
+        assert_eq!(boards[0].hi.x, boards[1].lo.x, "centre {x}");
+    }
+}
+
+#[test]
 fn assembled_buildings() {
     matrix(false, false);
 }
