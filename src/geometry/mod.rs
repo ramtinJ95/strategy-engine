@@ -50,6 +50,19 @@ impl Finish {
     }
 }
 
+// Plans predating the store archetype have a separately painted cap,
+// including lanterns added to a house or mill in the editor.
+fn lantern_tile(site: &Site, tile: Paint) -> Paint {
+    if site
+        .construction
+        .is_some_and(|c| c.archetype == crate::Archetype::Store)
+    {
+        tile
+    } else {
+        painted("tile", [81, 148, 127])
+    }
+}
+
 fn pigments(id: &str, site: &Site) -> (Paint, Paint) {
     if let Some(c) = site.construction {
         return (c.plaster.paint(), c.tile.paint());
@@ -107,6 +120,8 @@ pub(crate) struct Model {
     pub bounds: [DVec3; 2],
     pub tree: Option<TreeBounds>,
     pub form: Option<Box<nature::Tree>>,
+    #[cfg(test)]
+    shell_end: usize,
 }
 
 #[derive(Debug, PartialEq)]

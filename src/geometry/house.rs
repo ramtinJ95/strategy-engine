@@ -189,11 +189,15 @@ impl Model {
                 rise,
                 plaster,
                 fitted,
-                lip: kit.lip(form),
+                lip: site.construction.map_or(0., |c| kit.eaves(c)),
             };
             m.roof(&frame, kit, site, tile);
+            #[cfg(test)]
+            {
+                m.shell_end = m.pieces.len();
+            }
             if let Some(landmark) = site.landmark {
-                m.landmark(landmark, &frame);
+                m.landmark(landmark, &frame, super::lantern_tile(site, tile));
             }
             if let Some(back) = hearth
                 && site.landmark.is_none()
@@ -315,10 +319,14 @@ impl Model {
                 continue;
             }
 
-            self.triangle([a, b, tip], plaster);
-            // The king post seats in the beam and ends below both slopes.
+            // Mitre two timber cheeks into a pointed head on the king
+            // post. Even at 2:1, the 20 cm head laps its flat shoulder.
+            // Share the peak and both rakes with the tiles, not a second
+            // slope computed from the pitch.
+            let shoulder = tip - UP * 0.20;
+            self.triangle([a, b, shoulder], plaster);
             let foot = eaves + axis * sign * (half - 0.065 - LAP) - UP * LAP;
-            let height = rise + LAP - 0.07 * pitch - 0.035;
+            let height = rise - 0.07 * pitch;
             self.block(
                 foot + UP * height * 0.5,
                 axis.abs() * 0.13 + UP * height + across.abs() * 0.14,
@@ -326,28 +334,11 @@ impl Model {
             );
             for z in [-1., 1.] {
                 let out = across * z;
-                self.quad(
-                    [
-                        tip,
-                        base + out * run,
-                        end + out * reach,
-                        ridge + corner * sign,
-                    ],
-                    tile,
-                );
-                // Stop the upper end just short of the peak, so the far
-                // corner cannot poke out through the opposite slope.
-                let down = out - UP * pitch;
-                let normal = (UP + out * pitch).normalize();
-                let top = ridge + axis * sign * half + down * 0.075 - UP * LAP;
-                let along = down * ((reach - 0.075) * 0.5);
-                self.oriented_block(
-                    top + along - normal * 0.085,
-                    along,
-                    normal * 0.085,
-                    axis * 0.075,
-                    timber,
-                );
+                let heel = base + out * run;
+                self.triangle([heel, shoulder, tip], timber);
+                // Return the fascia up both rakes as bargeboards. The
+                // soffits share the long mitres with the eave strips.
+                skirt(self, [tip, heel, end + out * reach, ridge + corner * sign]);
             }
         }
     }

@@ -8,13 +8,22 @@
   "glass": "glass",
   "gable": { "overhang": 0.25 },
   "hip": { "overhang": 0.32, "ridge_fraction": 0.42 },
+  "town_eave_lip": 0.25,
   "house": {
     "wall_cm": [290, 410], "rise_cm": [105, 320],
     "roofs": ["gable", "hip"],
     "front_bays": ["window", "slit"],
-    "side_bays": ["window", "slit", "solid"],
+    "side_bays": ["window", "window", "window", "window", "slit", "slit", "slit", "solid"],
     "plaster": ["lime", "ochre", "sage", "chalk"],
     "tiles": ["tile", "clay", "slate"]
+  },
+  "store": {
+    "wall_cm": [290, 410], "rise_cm": [105, 320],
+    "roofs": ["gable", "hip"],
+    "front_bays": ["window", "slit"],
+    "side_bays": ["window", "slit"],
+    "plaster": ["sage"],
+    "tiles": ["slate"]
   },
   "mill": {
     "wall_cm": [405, 535], "rise_cm": [150, 265],

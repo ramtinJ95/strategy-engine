@@ -2,7 +2,7 @@
 //! crosses a hip, and testing just the wall silhouettes misses loose ends.
 use super::*;
 
-fn protrusions(shell: &[Piece], tile: Paint) -> (f64, f64) {
+pub(super) fn protrusions(shell: &[Piece], tile: Paint) -> (f64, f64) {
     let mut wall: f64 = 0.;
     let mut trim: f64 = 0.;
     for panel in shell.iter().filter(|p| p.paint == tile) {
@@ -38,11 +38,73 @@ fn protrusions(shell: &[Piece], tile: Paint) -> (f64, f64) {
     (wall, trim)
 }
 
+fn outside(site: &Site, q: glam::Vec3) -> bool {
+    let r = (q.as_dvec3() - origin(site)).abs();
+    r.x > site.size.x * 0.5 + 0.005 || r.z > site.size.y * 0.5 + 0.005
+}
+
+// Every edge touching an outboard vertex (including the diagonals,
+// corners and ridge ends) belongs to exactly two triangles. Each strip
+// has a tile quad, fascia/bargeboard and soffit. Check the actual lower
+// vertices too: a fan closed back to a point isn't a soffit.
+fn closed_rim(site: &Site, shell: &[Piece], tile: Paint) -> bool {
+    let outer = |q| outside(site, q);
+    let rim: Vec<_> = shell
+        .iter()
+        .filter_map(|p| match p.shape {
+            Shape::Triangle(v) if p.part == Part::Roof && v.into_iter().any(outer) => {
+                Some((v, p.paint))
+            }
+            _ => None,
+        })
+        .collect();
+    let strips = if site.construction.unwrap().roof == Roof::Hip {
+        4
+    } else {
+        6
+    };
+    if rim.len() != strips * 6
+        || rim.iter().filter(|(_, paint)| *paint == tile).count() != strips * 2
+    {
+        return false;
+    }
+    for &(v, paint) in &rim {
+        if paint == tile
+            && !rim.iter().any(|(s, finish)| {
+                *finish != tile
+                    && v.iter().all(|q| {
+                        s.iter().any(|r| {
+                            r.x == q.x && r.z == q.z && (q.y - r.y - 0.08).abs() < EPS as f32
+                        })
+                    })
+            })
+        {
+            return false;
+        }
+        for i in 0..3 {
+            let (a, b) = (v[i], v[(i + 1) % 3]);
+            if (outer(a) || outer(b))
+                && rim
+                    .iter()
+                    .filter(|(u, _)| u.contains(&a) && u.contains(&b))
+                    .count()
+                    != 2
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 // A returned edge must start at the actual tile vertices and end *in*
 // the beam. The two triangles of each return must share their diagonal,
 // meet the neighbouring returns at both corners, and close the gables.
-fn closed_top(site: &Site, shell: &[Piece], tile: Paint) -> bool {
-    let wall = site.wall_height.unwrap();
+pub(super) fn closed_top(site: &Site, shell: &[Piece], tile: Paint) -> bool {
+    if !closed_rim(site, shell, tile) {
+        return false;
+    }
+    let wall = site.wall_height.unwrap() + shell[0].lo.y as f32;
     let mut tiles = Vec::new();
     let mut returns = Vec::new();
     let mut gables = Vec::new();
@@ -53,17 +115,13 @@ fn closed_top(site: &Site, shell: &[Piece], tile: Paint) -> bool {
             Shape::Triangle(v) if p.paint == site.construction.unwrap().plaster.paint() => {
                 gables.push((v, p))
             }
-            Shape::Triangle(v)
-                if v.iter().any(|q| q.y < wall)
-                    && v.iter().any(|q| q.y >= wall)
-                    && v.iter().all(|q| {
-                        let r = (q.as_dvec3() - origin(site)).abs();
-                        r.x <= site.size.x * 0.5 + 0.005 && r.z <= site.size.y * 0.5 + 0.005
-                    }) =>
-            {
-                returns.push(v)
+            Shape::Triangle(v) if !v.into_iter().any(|q| outside(site, q)) => {
+                if v.iter().any(|q| q.y < wall) && v.iter().any(|q| q.y >= wall) {
+                    returns.push(v);
+                } else {
+                    rakes.push((v, p));
+                }
             }
-            Shape::Block { .. } if !p.aligned => rakes.push(p),
             _ => {}
         }
     }
@@ -77,7 +135,28 @@ fn closed_top(site: &Site, shell: &[Piece], tile: Paint) -> bool {
     let edge = |v: &[glam::Vec3; 3], a, b| v.contains(&a) && v.contains(&b);
     let joined = |a, b| tiles.iter().any(|v| edge(v, a, b));
     for (v, panel) in &gables {
-        if rakes.iter().filter(|r| r.gap(panel) <= EPS).count() != 2 {
+        let touching: Vec<_> = rakes.iter().filter(|(_, r)| r.gap(panel) <= EPS).collect();
+        if touching.len() != 2 {
+            return false;
+        }
+        // Both rakes share the vertical mitre, meet the post and
+        // close the plaster all the way to the actual tile ridge.
+        let [left, right, shoulder] = *v;
+        let Some(&tip) = touching[0].0.iter().find(|q| q.y > shoulder.y) else {
+            return false;
+        };
+        if !touching.iter().all(|(f, _)| edge(f, shoulder, tip))
+            || !shell.iter().any(|post| {
+                post.part == Part::Roof
+                    && post.aligned
+                    && touching.iter().all(|(_, r)| r.gap(post) <= EPS)
+                    && (shoulder.as_dvec3() - post.lo)
+                        .min(post.hi - shoulder.as_dvec3())
+                        .min_element()
+                        >= 0.01 - EPS
+            })
+            || ![left, right].iter().all(|&heel| joined(heel, tip))
+        {
             return false;
         }
         for i in 0..3 {
@@ -86,7 +165,7 @@ fn closed_top(site: &Site, shell: &[Piece], tile: Paint) -> bool {
                 if !returns.iter().any(|f| edge(f, a, b)) {
                     return false;
                 }
-            } else if !joined(a, b) {
+            } else if !touching.iter().any(|(f, _)| edge(f, a, b)) {
                 return false;
             }
         }
@@ -150,24 +229,29 @@ fn wall_and_trim_stay_under_the_tile_skin() {
                         // No landmarks: only the last two pieces (flue
                         // and chimney cap) are allowed to breach the skin.
                         assert_eq!(site.landmark, None);
-                        let mut model = Model::default();
                         let (plaster, tile) = super::super::pigments("b", &site);
-                        model.house(&site, plaster, tile, &kit);
-                        let pieces = parts(&model);
-                        let (shell, flue) = pieces.split_at(pieces.len() - 2);
-                        assert_eq!(flue[0].paint, super::super::STONE);
-                        assert!(flue[1].lo.y > f64::from(wall + rise));
-                        let (a, b) = protrusions(shell, tile);
-                        failures[0] += usize::from(a > EPS);
-                        failures[1] += usize::from(b > EPS);
-                        failures[2] += usize::from(!closed_top(&site, shell, tile));
-                        worst = worst.max(a);
-                        count += 1;
+                        for steps in [0, 2, 13, 24] {
+                            let elevation = shelf(0., steps).rise() as f32;
+                            let mut model = Model::default();
+                            model.house(&site, plaster, tile, &kit);
+                            model.translate(glam::Vec3::Y * elevation);
+                            let pieces = parts(&model);
+                            let (shell, flue) = pieces.split_at(pieces.len() - 2);
+                            assert_eq!(flue[0].paint, super::super::STONE);
+                            assert!(flue[1].lo.y > f64::from(wall + rise + elevation));
+                            let (a, b) = protrusions(shell, tile);
+                            failures[0] += usize::from(a > EPS);
+                            failures[1] += usize::from(b > EPS);
+                            failures[2] += usize::from(!closed_top(&site, shell, tile));
+                            worst = worst.max(a);
+                            count += 1;
+                        }
                     }
                 }
             }
         }
     }
     eprintln!("envelope failures wall/trim/closure {failures:?} of {count}, worst wall {worst}");
+    assert_eq!(count, 320 * 4);
     assert_eq!(failures, [0; 3]);
 }

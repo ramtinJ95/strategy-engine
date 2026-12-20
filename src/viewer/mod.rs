@@ -194,7 +194,7 @@ fn dimensions(ui: &mut Ui, world: &crate::World, id: &str, site: &mut crate::Sit
     for (axis, name) in ["Width", "Depth"].into_iter().enumerate() {
         let range = kit_limits(site, site.size[axis], minimum..=20., |trial, value| {
             trial.size[axis] = value;
-            crate::validate_site(trial).is_ok() && world.check_plot(id, trial).is_ok()
+            world.prepare_site(id, trial.clone()).is_ok()
         });
         // A hip changes ridge direction at a square. Let the thumb move
         // freely across that boundary but commit only once, on release.
@@ -431,6 +431,15 @@ fn sidebar(
                         ui.selectable_value(&mut kit, value, label);
                     }
                 });
+                if let Some(c) = site.construction {
+                    let lip = crate::kit::kit().expect("validated site").eaves(c);
+                    let clearance = match c.crown_clearance {
+                        crate::CrownClearance::Model => "actual model",
+                        crate::CrownClearance::Setback => "0.75 m setback",
+                    };
+                    ui.label(format!("Eave lip   {lip:.2} m from wall"));
+                    ui.label(format!("Crowns   {clearance}"));
+                }
                 if kit != site.landmark {
                     let mut candidate = site.clone();
                     candidate.landmark = kit;

@@ -45,15 +45,31 @@ pub enum Archetype {
     #[default]
     House,
     Mill,
+    Store,
+}
+
+/// Space reserved above the plot for trees and future attachments.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrownClearance {
+    #[default]
+    Setback,
+    Model,
 }
 
 /// Resolved choices. Wall height and rise stay on Site, in metres.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Construction {
     #[serde(default)]
     pub archetype: Archetype,
     pub roof: Roof,
+    /// Total projection from the wall in metres, including the plate.
+    /// Without an override, use the chosen roof's standard overhang.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eave_lip: Option<f32>,
+    #[serde(default)]
+    pub crown_clearance: CrownClearance,
     /// Bays beside the entrance. The centre always holds the paired door.
     pub front_bay: Bay,
     /// Side and back bays, except the solid panel behind the hearth.
@@ -92,7 +108,8 @@ pub(crate) struct Hip {
     pub ridge_fraction: f32,
 }
 
-/// Inclusive height intervals in centimetres. Other lists are uniform choices.
+/// Inclusive height intervals in centimetres. Each list entry has one
+/// ticket in the draw; repeat an entry to increase its weight.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Building {
@@ -118,8 +135,11 @@ pub(crate) struct BuildingKit {
     pub glass: Finish,
     pub gable: Gable,
     pub hip: Hip,
+    /// Full lip from the wall; town plots must fit the old planting line.
+    pub town_eave_lip: f32,
     house: Building,
     mill: Building,
+    store: Building,
 }
 
 static KIT: LazyLock<Result<BuildingKit, String>> =
@@ -142,8 +162,14 @@ impl BuildingKit {
             }
     }
 
-    fn clears_door(&self, form: Roof, span: f32, wall: f32, rise: f32) -> bool {
-        wall - rise * self.lip(form) / (span * 0.5) > self.door.head + 0.08
+    pub(crate) fn eaves(&self, construction: Construction) -> f32 {
+        construction
+            .eave_lip
+            .unwrap_or_else(|| self.lip(construction.roof))
+    }
+
+    fn clears_door(&self, lip: f32, span: f32, wall: f32, rise: f32) -> bool {
+        wall - rise * lip / (span * 0.5) > self.door.head + 0.08
     }
 
     pub(crate) fn load(json: &str) -> Result<Self, String> {
@@ -174,10 +200,18 @@ impl BuildingKit {
                 ));
             }
         }
+        // The narrowest original town fascia projects 26 cm sideways.
+        if !(0.18..0.26).contains(&kit.town_eave_lip) {
+            return Err("town_eave_lip must be at least 0.18 m and below 0.26 m".into());
+        }
         if !(0.2..=0.8).contains(&kit.hip.ridge_fraction) {
             return Err("hip ridge_fraction must be 0.2..0.8".into());
         }
-        for (name, b) in [("house", &kit.house), ("mill", &kit.mill)] {
+        for (name, b) in [
+            ("house", &kit.house),
+            ("mill", &kit.mill),
+            ("store", &kit.store),
+        ] {
             for (field, [min, max], lo, hi) in [
                 ("wall_cm", b.wall_cm, 260, 600),
                 ("rise_cm", b.rise_cm, 50, 400),
@@ -203,7 +237,7 @@ impl BuildingKit {
             // plot, even though the tile bed now lifts the soffit.
             for &form in &b.roofs {
                 if !kit.clears_door(
-                    form,
+                    kit.lip(form).max(kit.town_eave_lip),
                     4.,
                     f32::from(b.wall_cm[0]) / 100.,
                     f32::from(b.rise_cm[1]) / 100.,
@@ -227,6 +261,7 @@ impl BuildingKit {
         let b = match archetype {
             Archetype::House => &self.house,
             Archetype::Mill => &self.mill,
+            Archetype::Store => &self.store,
         };
         let roll = &mut Stream::new(seed, 0);
         site.asset_seed = Some(seed);
@@ -234,6 +269,10 @@ impl BuildingKit {
         site.roof_rise = Some(height(b.rise_cm, roll));
         site.construction = Some(Construction {
             archetype,
+            eave_lip: site.construction.and_then(|c| c.eave_lip),
+            crown_clearance: site
+                .construction
+                .map_or(CrownClearance::default(), |c| c.crown_clearance),
             roof: choose(&b.roofs, roll),
             front_bay: choose(&b.front_bays, roll),
             side_bay: choose(&b.side_bays, roll),
@@ -246,6 +285,9 @@ impl BuildingKit {
         if site.size.min_element() < 4. {
             return Err("kit buildings need at least 4 m of width and depth".into());
         }
+        if c.eave_lip.is_some_and(|lip| !(0.18..=0.35).contains(&lip)) {
+            return Err("eave_lip must be 0.18..0.35 m including the plate".into());
+        }
         // Saved plans name parts, not entries in a generation distribution.
         let wall = site.wall_height.ok_or("kit requires wall_height")?;
         let rise = site.roof_rise.ok_or("kit requires roof_rise")?;
@@ -257,7 +299,7 @@ impl BuildingKit {
             Roof::Gable => depth,
             Roof::Hip => site.size.min_element(),
         };
-        if !self.clears_door(c.roof, span as f32, wall, rise) {
+        if !self.clears_door(self.eaves(c), span as f32, wall, rise) {
             return Err("eaves obstruct the doorway; raise wall_height or lower roof_rise".into());
         }
         Ok(())

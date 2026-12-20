@@ -139,11 +139,14 @@ fn invalid_parts_and_edits_have_named_errors() {
         ("/slit/head", json!(2.29), "2.28"),
         ("/hip/ridge_fraction", json!(1.25), "ridge_fraction"),
         ("/hip/overhang", json!(0.5), "eaves"),
+        ("/town_eave_lip", json!(0.26), "town_eave_lip"),
+        ("/town_eave_lip", json!(0.17), "town_eave_lip"),
         ("/gable/overhang", json!(0.8), "overhang"),
         ("/gable/overhang", json!(0.33), "sails"),
         ("/house/rise_cm", json!([105, 400]), "eaves"),
         ("/house/wall_cm", json!([490, 300]), "wall_cm"),
         ("/mill/tiles", json!([]), "mill.tiles"),
+        ("/store/side_bays", json!([]), "store.side_bays"),
         ("/mill/front_bays", json!(["absent"]), "absent"),
         ("/frame", json!("unknown"), "unknown"),
     ] {
@@ -159,6 +162,11 @@ fn invalid_parts_and_edits_have_named_errors() {
         ("/wall_height", json!(7.), "2.6..6"),
         ("/roof_rise", json!(8.), "0.5..4"),
         ("/roof_rise", json!(null), "roof_rise"),
+        (
+            "/construction/crown_clearance",
+            json!("unknown_crown_clearance"),
+            "crown_clearance",
+        ),
         ("/construction/roof", json!("unknown_roof"), "roof"),
         (
             "/construction/front_bay",
@@ -254,7 +262,11 @@ fn roll_filters_are_not_save_constraints() {
 #[test]
 fn landmarks_never_select_an_archetype() {
     let mut s = street(recipe().seed);
-    for (id, kind) in [("mill", Archetype::Mill), ("home1", Archetype::House)] {
+    for (id, kind) in [
+        ("mill", Archetype::Mill),
+        ("home1", Archetype::House),
+        ("store", Archetype::Store),
+    ] {
         let mut original = s.world.sites[id].plan.clone();
         assert_eq!(original.construction.unwrap().archetype, kind);
         let mut reroll = original.clone();
@@ -739,6 +751,110 @@ fn minimum_plot_preserves_the_hinge_and_opt_out() {
                     (angle == 0.).then_some(Part::Door)
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn separate_building_copies() {
+    for line in [
+        include_str!("../../scenes/town.jsonl"),
+        include_str!("../../scenes/forest.jsonl"),
+    ] {
+        let Command::Generate { recipe } =
+            serde_json::from_str(line.lines().next().unwrap()).unwrap()
+        else {
+            unreachable!()
+        };
+        let world = recipe.build().unwrap();
+        let buildings: Vec<_> = world.sites.values().filter(|s| s.door.is_some()).collect();
+        assert_eq!(buildings.len(), 112);
+        assert!(buildings.iter().all(|s| {
+            s.construction.is_some_and(|c| {
+                c.eave_lip == Some(kit().unwrap().town_eave_lip)
+                    && c.crown_clearance == CrownClearance::Model
+            })
+        }));
+        let pieces: usize = buildings.iter().map(|b| b.model.pieces.len()).sum();
+        eprintln!("town forest={}: {pieces} building pieces", recipe.forest);
+    }
+}
+
+#[test]
+fn model_clearance_rechecks_eaves_and_new_attachments_against_existing_crowns() {
+    // The oak clears the close eaves by 5 cm, but not a new axle.
+    let mut home = Site::new([0.; 2], [4.; 2], Some(Side::South));
+    kit().unwrap().roll(&mut home, Archetype::House, 25);
+    home.construction.as_mut().unwrap().eave_lip = Some(kit().unwrap().town_eave_lip);
+    let mut oak = Site::new([4.3, 0.], [4.; 2], None);
+    oak.prop = Some(crate::Prop::Oak);
+    oak.high_crown = true;
+    let mut world = World::default();
+    world.place("oak".into(), oak.clone()).unwrap();
+    // The lip alone never opts out of the attachment reservation.
+    assert!(
+        world
+            .place("b".into(), home.clone())
+            .unwrap_err()
+            .contains("setback")
+    );
+    home.construction.as_mut().unwrap().crown_clearance = CrownClearance::Model;
+    for seed in 0..16 {
+        home.vary_building(seed).unwrap();
+        let c = home.construction.unwrap();
+        assert_eq!(c.eave_lip, Some(kit().unwrap().town_eave_lip));
+        assert_eq!(c.crown_clearance, CrownClearance::Model);
+        world.place("b".into(), home.clone()).unwrap();
+    }
+    let before = serde_json::to_vec(&world).unwrap();
+    let mut wider = home.clone();
+    wider.construction.as_mut().unwrap().eave_lip = Some(0.35);
+    assert!(world.place("b".into(), wider).unwrap_err().contains("tree"));
+    assert_eq!(before, serde_json::to_vec(&world).unwrap());
+    home.landmark = Some(Landmark::Sails);
+    assert!(
+        world
+            .place("b".into(), home.clone())
+            .unwrap_err()
+            .contains("tree")
+    );
+    assert_eq!(before, serde_json::to_vec(&world).unwrap());
+    let mut reverse = World::default();
+    reverse.place("b".into(), home).unwrap();
+    assert!(
+        reverse
+            .place("oak".into(), oak)
+            .unwrap_err()
+            .contains("building")
+    );
+}
+
+#[test]
+fn only_the_resolved_lip_controls_door_clearance() {
+    let kit = kit().unwrap();
+    let mut site = Site::new([0.; 2], [4.; 2], Some(Side::South));
+    kit.roll(&mut site, Archetype::House, 19);
+    site.wall_height = Some(2.6);
+    site.roof_rise = Some(2.);
+    let mut c = site.construction.unwrap();
+    c.roof = Roof::Hip;
+    for policy in [CrownClearance::Setback, CrownClearance::Model] {
+        c.crown_clearance = policy;
+        c.eave_lip = None;
+        assert!(
+            kit.validate(&site, Side::South, c)
+                .unwrap_err()
+                .contains("doorway")
+        );
+        c.eave_lip = Some(kit.town_eave_lip);
+        kit.validate(&site, Side::South, c).unwrap();
+        for lip in [0.17, 0.36] {
+            c.eave_lip = Some(lip);
+            assert!(
+                kit.validate(&site, Side::South, c)
+                    .unwrap_err()
+                    .contains("eave_lip")
+            );
         }
     }
 }
