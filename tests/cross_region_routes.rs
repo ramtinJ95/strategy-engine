@@ -443,6 +443,16 @@ macro_rules! corrupt_navigation {
 }
 
 corrupt_navigation! {
+    navigation_empty_header: "DELETE FROM navigation" => "empty navigation header";
+    navigation_missing_lines: "DROP TABLE nav_lines" => "missing navigation lines";
+    navigation_missing_cover: "DROP TABLE nav_cover" => "missing navigation owner cover";
+    navigation_id_size: "UPDATE nav_lines SET id=printf('%063d',1)||'é'" => "invalid navigation id type or size";
+    navigation_level_size: "UPDATE nav_lines SET level='grounéd'" => "invalid navigation level type or size";
+    navigation_entrance_size: "UPDATE nav_lines SET entrance=printf('%08d',1) WHERE id='plot1'" => "invalid navigation entrance type or size";
+    navigation_id_type: "UPDATE nav_lines SET id=CAST(id AS BLOB)" => "invalid navigation id type or size";
+    navigation_level_type: "UPDATE nav_lines SET level=CAST(level AS BLOB)" => "invalid navigation level type or size";
+    navigation_entrance_type: "UPDATE nav_lines SET entrance=CAST(entrance AS BLOB) WHERE id='plot1'" => "invalid navigation entrance type or size";
+    navigation_short_point: "UPDATE nav_lines SET points=substr(points,1,length(points)-16) WHERE id='plot1'" => "wrong navigation blob length";
     navigation_version: "UPDATE navigation SET version=2" => "unknown navigation version";
     navigation_duplicate: "UPDATE nav_lines SET id='plot1',points=(SELECT points FROM nav_lines WHERE id='plot1')
                            WHERE id='plot3'" => "duplicate navigation key";
