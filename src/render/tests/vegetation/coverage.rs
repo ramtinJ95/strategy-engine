@@ -171,7 +171,7 @@ fn check_constants(entry: &str) {
     );
 }
 
-fn check(r: &mut Renderer, world: &World, g: &Silhouette, cam: Camera) -> u32 {
+fn check(r: &mut Renderer, world: &World, g: &Silhouette, cam: Camera) -> [u32; 2] {
     let target = r.target(cam.size);
     let stats = r.draw(g, cam, &target, None, &Poses::default());
     let rgba = r.readback(&target.output).unwrap();
@@ -216,7 +216,7 @@ fn check(r: &mut Renderer, world: &World, g: &Silhouette, cam: Camera) -> u32 {
             drawn[i], picked[i]
         );
     }
-    stats.last_static.camera
+    [stats.last_static.camera, stats.last_static.shadow]
 }
 
 #[test]
@@ -237,7 +237,7 @@ fn coarse_trees_on_decks_and_terraces_match_picks() {
         (terrace, [-8., -9.], 2.88, Part::Terrace),
     ] {
         let bare = r.upload(&ground, None).unwrap();
-        for (prop, triangles) in [(Prop::Oak, 132), (Prop::Fir, 54)] {
+        for (prop, full, coarse) in [(Prop::Oak, 200, 132), (Prop::Fir, 68, 54)] {
             let mut world = ground.clone();
             let mut tree = crate::Site::new(at, [2.25; 2], None);
             tree.prop = Some(prop);
@@ -246,24 +246,30 @@ fn coarse_trees_on_decks_and_terraces_match_picks() {
             world.place("tree".into(), tree).unwrap();
             assert_eq!(world.sites["tree"].model.bounds[0].y as f32, height as f32);
 
-            // 12 px crowns. Check the silhouette against all picks and
-            // also verify that the real deck doesn't hide the picked pixel.
-            let cam = Camera {
-                target_y: height as f32 + 2.,
-                ..camera(at.map(|v| v as f32), 180., 15., 30.)
-            };
             let g = Silhouette(r.upload(&world, None).unwrap());
-            assert_eq!(check(&mut r, &world, &g, cam), triangles);
-            assert_eq!(
-                pick(&world, cam, Vec2::new(480.5, 300.5), None, 1.),
-                Some(("tree".into(), Part::Foliage))
-            );
-            let target = r.target(cam.size);
-            let mut pixel = |geometry: &Geometry| {
-                r.draw(geometry, cam, &target, None, &Poses::default());
-                r.readback(&target.output).unwrap().as_chunks::<4>().0[300 * 960 + 480]
-            };
-            assert_ne!(pixel(&g.0), pixel(&bare), "{part:?} {prop:?}");
+            // At 960 px these crowns span 18 px mid-blend and 12 px
+            // on the short list. Check the actual raised ground too.
+            for (span, triangles) in [(120., full), (180., coarse)] {
+                let cam = Camera {
+                    target_y: height as f32 + 2.,
+                    ..camera(at.map(|v| v as f32), span, 15., 30.)
+                };
+                assert_eq!(
+                    check(&mut r, &world, &g, cam),
+                    [triangles; 2],
+                    "{part:?} {prop:?} at {span}"
+                );
+                assert_eq!(
+                    pick(&world, cam, Vec2::new(480.5, 300.5), None, 1.),
+                    Some(("tree".into(), Part::Foliage))
+                );
+                let target = r.target(cam.size);
+                let mut pixel = |geometry: &Geometry| {
+                    r.draw(geometry, cam, &target, None, &Poses::default());
+                    r.readback(&target.output).unwrap().as_chunks::<4>().0[300 * 960 + 480]
+                };
+                assert_ne!(pixel(&g.0), pixel(&bare), "{part:?} {prop:?} at {span}");
+            }
         }
     }
 }
