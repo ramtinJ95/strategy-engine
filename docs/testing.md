@@ -2348,6 +2348,23 @@ spur above the door. A crate travels 27 m to **store** at 2 m/s, arrives
 at tick 810 and the empty carrier returns at 1,621. The second delivery
 finishes at 2,432. The walker overhead arrives at 960 with or without low.
 
+Check the selection brackets with the roofs on:
+
+```sh
+target/release/strategy-engine --drive scenes/underpass-house.jsonl <<'EOF' > target/underpass-selection.jsonl
+{"op":"drag","from":[762,319],"to":[762,319]}
+{"op":"capture"}
+{"op":"click","label":"Reveal tunnel: pass"}
+{"op":"drag","from":[865,350],"to":[865,350]}
+{"op":"capture"}
+EOF
+jq -r 'select(.png_base64) | .png_base64' target/underpass-selection.jsonl | tail -1 | base64 -d > target/low.png
+```
+
+The first capture marks the boulder on the deck. After revealing the
+tunnel, the gold corners frame the base of **low**, not the deck 7 m
+above it (93 pixels higher at this zoom).
+
 Use `"level":"ground"` for a house inside the opening. The plot, actual
 assembly (including the open leaf, eaves and chimney) and 1.5 m doorstep
 with a 0.5 m path radius must clear the opening walls. The roof must stay
@@ -2355,7 +2372,16 @@ strictly below the underside. `Span::validate` already clears a 3 m body
 above the 18 cm floor and 4 cm gap. The crate carrier in `traffic.rs` is
 0.8 m wide and 1.8 m tall. A south-facing door here lets a carrier in
 straight but catches the loaded turn west: `forecast` names low's door
-and dispatch refuses the blocked leg. Explicit deck doors remain unsupported.
+and dispatch refuses the blocked leg **only if at least one endpoint has
+an explicit level**. With both sites unlevelled, a connected but blocked
+trip starts and then stalls, even if the map has a span elsewhere.
+Explicit deck doors remain unsupported.
+
+Run `cargo test --locked --test terrain underpass` for the two dispatch
+cases and a blocked approach. A 1 m ground boulder at [1.75, 3.75] lies
+beyond the apron. Forecasting the original straight approach hits the
+rock; asking for a new route between the houses takes a 29 m detour
+(870 ticks). Removing the rock restores the 27 m delivery.
 
 ### Carry a crate up the span stairs
 
