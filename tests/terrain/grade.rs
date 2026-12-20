@@ -19,6 +19,25 @@ fn delivery(turned: bool) -> [Value; 2] {
 }
 
 #[test]
+fn oblique_centre_picks_keep_the_exact_rim_on_the_deck() {
+    for (turned, target) in [(false, [-8, 0]), (true, [0, -8])] {
+        let mut s = Session::default();
+        let [map, _] = delivery(turned);
+        send(&mut s, map);
+        for (span, yaw) in [(12, 2), (36, 4), (204, 249)] {
+            let pick = send(
+                &mut s,
+                json!({"op":"pick","camera":{
+                "target":target,"target_y":5,"yaw":yaw,"tilt":75,"span":span
+            },"pixel":[480,300]}),
+            );
+            assert_eq!(pick["level"], "pass", "{pick}");
+            assert_eq!(pick["elevation"], 5.);
+        }
+    }
+}
+
+#[test]
 fn a_road_across_a_grade_link_names_both_landings_instead_of_suggesting_a_level() {
     let [mut map, _] = scene();
     map["plan"]["roads"] = json!({});

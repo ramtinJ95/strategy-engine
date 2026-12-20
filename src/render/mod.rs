@@ -224,12 +224,10 @@ pub(crate) struct Target {
 
 pub(crate) fn pick(
     world: &crate::World,
-    camera: Camera,
-    pixel: glam::Vec2,
+    ray: crate::geometry::Cast,
     cutaway: Option<&str>,
-    depth: f32,
 ) -> Option<(String, Part)> {
-    Mesh::pick(world, camera, pixel, cutaway, depth)
+    Mesh::pick(world, ray, cutaway)
 }
 
 pub(crate) fn texture(

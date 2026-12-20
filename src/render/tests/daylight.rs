@@ -248,11 +248,11 @@ fn daylight_ground_shadows_follow_the_authored_rays() {
         let mut errors = [0; 2];
         for y in (4..512).step_by(6) {
             for x in (4..512).step_by(6) {
-                let (o, v) = cam.ray(
-                    glam::Vec2::new(x as f32 + 0.5, y as f32 + 0.5),
+                let cast = cam.ray(
+                    glam::DVec2::new(x as f64 + 0.5, y as f64 + 0.5),
                     world.height_bounds(),
                 );
-                let p = (o - v * (o.y / v.y)).as_dvec3();
+                let p = cast.start - cast.delta * (cast.start.y / cast.delta.y);
                 // Ignore eye silhouettes and the two-texel transition at
                 // the shadow boundary. Classify both lit and shaded ground.
                 let hit = |p: DVec3, dir: DVec3| {
