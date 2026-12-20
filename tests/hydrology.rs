@@ -117,6 +117,31 @@ fn release_reaches_the_other_bank_and_leaves_other_catchments_alone() {
 }
 
 #[test]
+fn native_road_rejects_wet_edge_before_grade() {
+    let mut s = Session::default();
+    let hydro = serde_json::from_str::<Value>(RIVER).unwrap()["recipe"]["hydrology"].clone();
+    send(
+        &mut s,
+        json!({"op":"map","plan":{"sites":{},"hydrology":hydro,
+        "relief":{"seed":73,"side":384,"peak":14,"half_pass":10}}}),
+    );
+    for z in [-81, -80] {
+        assert_eq!(send(&mut s, json!({"op":"water","at":[96,z]}))["depth"], 0.);
+    }
+    for (width, points) in [
+        (0.1, [[96, -76], [96, -75]]),
+        (2., [[96, -81], [96, -80]]),
+        (2., [[96, -82], [96, -70]]),
+    ] {
+        let road = json!({"op":"native_road","id":"bank","native_width":width,"points":points});
+        assert_eq!(
+            reject(&mut s, road),
+            "road bank: walking footprint crosses water; no bridge or ford"
+        );
+    }
+}
+
+#[test]
 fn wet_footprint_precedes_missing_stair_only_on_wet_maps() {
     let mut map = json!({"op":"map","plan":{
         "sites":{},
