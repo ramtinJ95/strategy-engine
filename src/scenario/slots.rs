@@ -95,23 +95,31 @@ impl Play {
         let write =
             |slot: &mut Slot, new| slot.write(expected, new, &manifest, &trace.head, &bytes);
         let revision = if let Some(slot) = self.writer.as_mut().filter(|s| s.name == name) {
-            write(slot, false)?
+            write(slot, None)?
         } else {
             if expected != 0 {
                 return Err("open the slot before updating its revision".into());
             }
             let path = path(&self.directory, name, true)?;
-            // Reserve without overwriting a closed save or a concurrent creator.
-            drop(fs::File::create_new(&path).map_err(|e| format!("cannot create new slot: {e}"))?);
+            let conflict = match fs::File::create_new(&path) {
+                Ok(_) => None,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    Some(if path.with_extension("sqlite-journal").try_exists()? {
+                        "unexpected slot sidecar".to_owned()
+                    } else {
+                        format!("cannot create new slot: {e}")
+                    })
+                }
+                Err(e) => return Err(format!("cannot create new slot: {e}").into()),
+            };
             let create = || -> Result<_> {
+                regular(&path, MAX_FILE)?;
                 let mut slot = Slot::connect(&path, name)?;
-                let revision = write(&mut slot, true)?;
+                let revision = write(&mut slot, Some(&path))?;
                 Ok((slot, revision))
             };
-            let (slot, revision) = create().map_err(|e| match fs::remove_file(&path) {
-                Ok(()) => e,
-                Err(cleanup) => format!("{e}; cannot remove incomplete slot: {cleanup}").into(),
-            })?;
+            // Never unlink on failure: another creator may have won the lock.
+            let (slot, revision) = create().map_err(|e| conflict.map_or(e, Into::into))?;
             self.writer = Some(slot);
             revision
         };
@@ -180,6 +188,10 @@ fn path(dir: &Path, name: &str, create: bool) -> Result<PathBuf> {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e.into()),
             Ok(_) if !create && suffix == "-journal" => regular(&side, 2 * MAX_FILE)?,
+            Ok(_)
+                if suffix == "-journal"
+                    && regular(&path, MAX_FILE).is_ok()
+                    && regular(&side, 2 * MAX_FILE).is_ok() => {}
             Ok(_) => return Err("unexpected slot sidecar".into()),
         }
     }
@@ -309,7 +321,7 @@ impl Slot {
     fn write(
         &mut self,
         expected: u64,
-        new: bool,
+        new: Option<&Path>,
         manifest: &str,
         head: &str,
         bytes: &[u8],
@@ -317,7 +329,25 @@ impl Slot {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Exclusive)?;
-        let previous: u64 = if new {
+        let previous: u64 = if let Some(path) = new {
+            // BEGIN EXCLUSIVE recovers a hot journal. Even a fresh reservation
+            // must still be empty: create_new and locking are not atomic.
+            regular(path, MAX_FILE)?;
+            // SQLite counts an unwritten first page even in a zero-byte file.
+            let len = path.symlink_metadata()?.len() as i64;
+            let scalar = |sql| tx.query_one(sql, [], |r| r.get::<_, i64>(0));
+            if scalar("PRAGMA application_id")? != 0
+                || scalar("PRAGMA user_version")? != 0
+                || scalar("SELECT count(*) FROM sqlite_schema")? != 0
+                || (len != 0
+                    && scalar("PRAGMA page_size")?.checked_mul(scalar("PRAGMA page_count")?)
+                        != Some(len))
+                || tx.query_one("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))? != "delete"
+            {
+                return Err("slot is not empty".into());
+            }
+            #[cfg(test)]
+            tests::interrupt("empty", &tx);
             tx.pragma_update(None, "application_id", APP)?;
             tx.pragma_update(None, "user_version", VERSION)?;
             tx.execute_batch(GENERATION)?;
