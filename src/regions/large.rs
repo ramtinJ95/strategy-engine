@@ -408,12 +408,25 @@ fn long_basin_course() {
     else {
         unreachable!()
     };
-    // The previous spring shares the outlet but no longer fits. Keep
-    // exercising its rejection as well as the complete replacement.
+    // The former seed's two springs need more than 5 m/s on a wet
+    // section. Keep the cross-channel failure on that outlet covered too.
     let mut previous = recipe;
-    previous.hydrology.as_mut().unwrap().spillway.at = [96, 60];
-    let failure = prepare(previous).err().expect("unsafe bank accepted");
-    assert!(failure.to_string().contains("excessive cross-channel fall"));
+    previous.seed = 73;
+    for (at, reason) in [
+        (
+            [96, 60],
+            "section at [228.00,-84.00] cannot carry release at 5 m/s",
+        ),
+        (
+            [100, 60],
+            "section at [275.00,-183.00] cannot carry release at 5 m/s",
+        ),
+        ([104, 60], "excessive cross-channel fall near [1009,-616]"),
+    ] {
+        previous.hydrology.as_mut().unwrap().spillway.at = at;
+        let failure = prepare(previous).err().expect("unsafe bank accepted");
+        assert!(failure.to_string().contains(reason), "{at:?}: {failure}");
+    }
 
     let land = prepare(recipe).unwrap();
     let river = land.river.as_ref().unwrap();
