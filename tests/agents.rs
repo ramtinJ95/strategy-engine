@@ -18,7 +18,23 @@ fn engine() -> Child {
         .unwrap()
 }
 
-fn run_raw(mut child: Child, input: &str, success: bool) -> String {
+// Keep the wire bytes, including line endings, rather than reserializing JSON.
+fn transcript(input: &str, exit: i32) -> String {
+    let mut child = engine();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(exit));
+    let replies = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(replies.lines().count(), input.lines().count());
+    replies
+}
+
+fn run(mut child: Child, input: &str, success: bool) -> Vec<Value> {
     child
         .stdin
         .as_mut()
@@ -39,16 +55,13 @@ fn run_raw(mut child: Child, input: &str, success: bool) -> String {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    let replies = String::from_utf8(output.stdout).unwrap();
-    assert_eq!(replies.lines().count(), input.lines().count());
-    replies
-}
-
-fn run(child: Child, input: &str, success: bool) -> Vec<Value> {
-    run_raw(child, input, success)
+    let replies: Vec<_> = String::from_utf8(output.stdout)
+        .unwrap()
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
+        .collect();
+    assert_eq!(replies.len(), input.lines().count());
+    replies
 }
 
 #[test]
@@ -60,9 +73,9 @@ fn pose_reads_preserve_motion_traffic_and_fingerprint_bytes() {
         r#"{"op":"travel","route":{"points":[[0,0],[2,0]]},"speed":2,"width":0.6,"height":1.8}"#;
     for (scene, end) in [(ridge, "{\"op\":\"fingerprint\"}\n"), (solo, "")] {
         let input = format!("{scene}\n{}{end}", step.repeat(16));
-        let clean = run_raw(engine(), &input, true);
+        let clean = transcript(&input, 0);
         let interleaved = input.replace(step, &format!("{step}{pose}{pose}"));
-        let observed = run_raw(engine(), &interleaved, true);
+        let observed = transcript(&interleaved, 0);
         let mut lines = observed.split_inclusive('\n');
         for (cmd, expected) in input.split_inclusive('\n').zip(clean.split_inclusive('\n')) {
             assert_eq!(lines.next(), Some(expected), "{cmd}");
@@ -110,6 +123,11 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
     assert_eq!(one, 1);
     assert!(many > 1);
     assert_eq!(serial, parallel);
+    // Non-supply trials encode the same absent custody table.
+    assert_eq!(
+        serial["sections"]["custody"],
+        "a7420917070f82426acd20e583397dbd82bedbbd4e874b95234521f2162939ad"
+    );
 }
 
 #[test]
@@ -219,6 +237,36 @@ fn captures_show_replayable_daylight_without_advancing_a_trial() {
         assert_eq!(r[1]["stats"][key], r[3]["stats"][key]);
     }
     assert_eq!(r[3]["stats"]["dynamic_upload_bytes"], 144 + 32);
+}
+
+#[test]
+#[ignore = "resident traffic replay; requires a wgpu adapter"]
+fn captures_show_daylight_without_changing_traffic_or_fingerprints() {
+    let (generate, traffic) = include_str!("../scenes/town.jsonl")
+        .trim()
+        .split_once('\n')
+        .unwrap();
+    let step = r#"{"op":"step","ticks":60}"#;
+    let fingerprint = r#"{"op":"fingerprint"}"#;
+    let capture = r#"{"op":"capture","camera":{"span":84,"size":[480,300]}}"#;
+    for minute in [600, 720, 840] {
+        let time = json!({"op":"set_time","minute":minute});
+        let start = format!("{generate}\n{time}\n{traffic}");
+        let plain = format!("{step}\n{fingerprint}");
+        let drawn = format!("{step}\n{capture}\n{fingerprint}");
+        let a = transcript(&format!("{start}\n{plain}\n{plain}"), 0);
+        let b = transcript(&format!("{start}\n{drawn}\n{drawn}"), 0);
+        let (images, replies): (Vec<_>, Vec<_>) = b
+            .split_inclusive('\n')
+            .partition(|line| line.starts_with(r#"{"result":"capture","#));
+        assert_eq!(images.len(), 2);
+        assert!(a == replies.concat(), "traffic changed at minute {minute}");
+        for (tick, image) in [60, 120].into_iter().zip(images) {
+            let advance = json!({"op":"step","ticks":tick});
+            let fresh = transcript(&format!("{start}\n{advance}\n{capture}"), 0);
+            assert!(fresh.ends_with(image), "{minute} at tick {tick}");
+        }
+    }
 }
 
 #[test]
@@ -525,14 +573,91 @@ mod drive {
         viewer(&[map])
     }
 
-    fn viewer(args: &[&str]) -> Child {
-        Command::new(ENGINE)
-            .arg("--drive")
+    fn viewer_command(args: &[&str]) -> Command {
+        let mut cmd = Command::new(ENGINE);
+        cmd.arg("--drive")
             .args(args)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+            .stdout(Stdio::piped());
+        cmd
+    }
+
+    fn viewer(args: &[&str]) -> Child {
+        viewer_command(args).spawn().unwrap()
+    }
+
+    #[test]
+    fn invalid_drive_rate_is_rejected_before_opening_a_scene() {
+        for rate in ["", "-1", "0", "3", "1001", "60.5", "no"] {
+            let out = viewer_command(&["missing.jsonl"])
+                .env("STRATEGY_DRIVE_HZ", rate)
+                .output()
+                .unwrap();
+            assert!(!out.status.success());
+            assert!(out.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&out.stderr).contains("STRATEGY_DRIVE_HZ"));
+        }
+    }
+
+    #[test]
+    #[ignore = "offscreen display rates; requires a wgpu adapter"]
+    fn compact_viewer_frames_follow_display_rate_not_paint_count() {
+        let session = concat!(
+            include_str!("../scenes/shift.jsonl"),
+            r#"{"op":"step","ticks":120}"#
+        );
+        let mut expected = run(engine(), session, true).pop().unwrap();
+        assert_eq!(expected["tick"], 120);
+        expected.as_object_mut().unwrap().remove("result");
+
+        // 144 and 59 Hz also leave a remainder after a tick fires.
+        for hz in [30, 60, 120, 144, 59] {
+            let child = viewer_command(&["--compact", "scenes/shift.jsonl"])
+                .env("STRATEGY_DRIVE_HZ", hz.to_string())
+                .spawn()
+                .unwrap();
+            let mut input = String::from("{\"op\":\"key\",\"key\":\"P\"}\n");
+            input.push_str(&"{\"op\":\"advance\",\"frames\":1}\n".repeat(2 * hz));
+            input.push_str(
+                r#"{"op":"inspect"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":3}"#,
+            );
+            let replies = run(child, &input, true);
+            for (frame, f) in replies[..=2 * hz].iter().enumerate() {
+                assert_eq!(f["frame"], frame);
+                assert_eq!(
+                    f["census"]["tick"],
+                    frame * 60 / hz,
+                    "{hz} Hz, frame {frame}"
+                );
+            }
+            assert_eq!(replies[2 * hz + 1]["traffic"], expected);
+            let paused = replies.last().unwrap();
+            assert_eq!(paused["playing"], false);
+            assert_eq!(paused["census"]["tick"], 120);
+        }
+    }
+
+    #[test]
+    #[ignore = "offscreen terminal playback; requires a wgpu adapter"]
+    fn compact_viewer_frames_stop_on_the_first_of_two_due_ticks() {
+        let child = viewer_command(&["--compact", "scenes/walk.jsonl"])
+            .env("STRATEGY_DRIVE_HZ", "30")
             .spawn()
-            .unwrap()
+            .unwrap();
+        let frames = run(
+            child,
+            r#"{"op":"key","key":"P","hold":117}
+{"op":"advance","frames":1}
+{"op":"advance","frames":2}"#,
+            true,
+        );
+        assert_eq!(frames[0]["motion"]["tick"], 414);
+        assert_eq!(frames[1]["motion"]["tick"], 415);
+        assert_eq!(frames[1]["motion"]["status"], "arrived");
+        assert_eq!(frames[1]["playing"], false);
+        assert_eq!(frames[1]["motion"], frames[2]["motion"]);
     }
 
     #[test]

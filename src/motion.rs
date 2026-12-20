@@ -253,14 +253,13 @@ impl Levels {
         &mut self,
         world: &World,
         input: Vec<Resolved<'_>>,
-        route: &Route,
+        follow: bool,
         lift: f64,
         size: DVec3,
     ) -> Result<(Vec<DVec3>, Option<Stop>), String> {
-        let explicit = matches!(route, Route::Points(_) | Route::On { .. } | Route::Via(_));
         if world.spans.is_empty() && world.terrace.is_none() {
             let input = input.into_iter().map(|p| p.pos).collect();
-            let path = if explicit && let Some(field) = &world.relief {
+            let path = if follow && let Some(field) = &world.relief {
                 field.profile(input, lift)?
             } else {
                 input
@@ -329,13 +328,16 @@ impl Levels {
                     level: next.into(),
                     boundary: Boundary::Grade(span.bounds()),
                 });
-            } else if explicit
+            } else if follow
                 && owner == GROUND
                 && let Some(field) = &world.relief
                 && world.bank_at(a).is_none()
                 && world.bank_at(b).is_none()
             {
                 let leg = field.profile(pair.to_vec(), lift)?;
+                if path.len() + leg.len() - 1 > *Route::POINT_COUNTS.end() {
+                    return Err("terrain profile exceeds 4096 points".into());
+                }
                 path.extend_from_slice(&leg[1..leg.len() - 1]);
             } else if pair[0].y != pair[1].y {
                 // Only a flight or a relief profile may change height.
@@ -387,6 +389,15 @@ impl Motion {
             return Err("speed must be 0.1..120 m/s".into());
         }
         let (size, y) = geometry::body(width, height)?;
+        // Between routes (including traffic lanes) can now traverse relief
+        // even with two level endpoints. Keep cuts out of the XZ graph.
+        let follow = matches!(route, Route::Points(_) | Route::On { .. } | Route::Via(_))
+            || (matches!(route, Route::Between { .. })
+                && world.relief.is_some()
+                && world
+                    .roads
+                    .values()
+                    .any(|r| matches!(r, crate::Road::Native { .. })));
         let mut between = None;
         let points: Vec<_> = match &route {
             Route::Doorway(id) => {
@@ -414,6 +425,9 @@ impl Motion {
                     Some(snapshot) => snapshot.between(from, to)?,
                     None => world.snapshot().between(from, to)?,
                 };
+                if follow && route.len() + 2 > *Route::POINT_COUNTS.end() {
+                    return Err("terrain profile exceeds 4096 points".into());
+                }
                 between = Some([from.clone(), to.clone()]);
                 let start = Resolved {
                     pos: origin,
@@ -446,7 +460,7 @@ impl Motion {
             return Err("walking footprint crosses water; no bridge or ford".into());
         }
         let mut levels = Levels::default();
-        let (points, stop) = levels.profile(world, points, &route, y, size)?;
+        let (points, stop) = levels.profile(world, points, follow, y, size)?;
         let position = points[0];
         let mut trip = Self {
             tick: 0,

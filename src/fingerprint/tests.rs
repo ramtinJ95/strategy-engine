@@ -10,6 +10,25 @@ macro_rules! encode {
 }
 
 #[test]
+fn fingerprint_rejects_file_shorter_than_its_length_prefix() {
+    use std::io::{Seek, SeekFrom};
+    let mut file = std::fs::File::open("Cargo.toml").unwrap();
+    // A nonzero cursor gives a deterministic short read without a file race.
+    file.seek(SeekFrom::Start(1)).unwrap();
+    assert!(Section::new("build").file(file).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn fingerprint_rejects_file_longer_than_its_length_prefix() {
+    // The device advertises zero bytes but supplies the one-byte overrun probe.
+    let file = std::fs::File::open("/dev/zero").unwrap();
+    assert_eq!(file.metadata().unwrap().len(), 0);
+    let error = Section::new("build").file(file).unwrap_err();
+    assert_eq!(error.to_string(), "file length changed while hashing");
+}
+
+#[test]
 fn fingerprint_tags_absent_fields() {
     let some = Some(7u32);
     let none = None::<u32>;
@@ -31,7 +50,7 @@ fn fingerprint_frames_variable_length_values() {
 }
 
 #[test]
-fn fingerprint_v1_encoding_vector() {
+fn fingerprint_v2_encoding_vector() {
     let mut s = Section::new("vector");
     0x12u8.feed(&mut s);
     true.feed(&mut s);
@@ -54,7 +73,7 @@ fn fingerprint_v1_encoding_vector() {
     // Independently packed little-endian bytes and SHA-256, not a second feed walk.
     assert_eq!(
         s.finish(),
-        "e38feb1a8d81a05bebeb6505991615e0c12214499cb58286e18a6bcd30eadefe"
+        "6cc263edd7ae7116cd98fce87b792538c70b8159ca2578c7155228ea4f9f3fde"
     );
 }
 
