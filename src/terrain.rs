@@ -84,13 +84,26 @@ pub(crate) struct Flight {
 }
 
 impl Flight {
-    // The toe itself is ground, but the sides belong to the flight.
-    // Bounds::cuts normally permits touching either padded side.
     fn blocks_walk(self, a: DVec2, b: DVec2, half: f64) -> bool {
-        let mut bnd = self.bounds(half);
-        bnd.min.x = bnd.min.x.next_down();
-        bnd.max.x = bnd.max.x.next_up();
-        bnd.cuts(a, b)
+        // The centre cannot enter the flight except on its own link.
+        // Let the sweep stop shoulders at tall sides; only low treads
+        // can slip under the box and need a full-width support check.
+        let crosses = |north: f64, pad: f64| {
+            let mut bounds = self.bounds(pad);
+            // cuts() clips open bounds. Include the sides and first
+            // riser of this strip, but leave the toe itself on ground.
+            bounds.min.x = bounds.min.x.next_down();
+            bounds.max.x = bounds.max.x.next_up();
+            bounds.min.y = (north - pad).next_down();
+            bounds.cuts(a, b)
+        };
+        crosses(self.edge_z, 0.)
+            || self
+                .treads()
+                .rev()
+                .take_while(|t| t.max.y <= crate::geometry::BODY_CLEARANCE)
+                .last()
+                .is_some_and(|t| crosses(t.min.z, half))
     }
 
     pub(crate) fn toe(self) -> f64 {
@@ -101,7 +114,7 @@ impl Flight {
         [self.edge_z - 1., self.toe() + 1.].map(|z| DVec2::new(self.stair_x, z))
     }
 
-    pub(crate) fn treads(self) -> impl Iterator<Item = Slab> {
+    pub(crate) fn treads(self) -> impl DoubleEndedIterator<Item = Slab> {
         (0..self.steps).map(move |i| {
             let z = self.edge_z + RUN * f64::from(i);
             Slab {

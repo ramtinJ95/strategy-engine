@@ -124,22 +124,50 @@ fn custom_routes_cannot_use_tread_edges_or_overhang_the_rim() {
 }
 
 #[test]
-fn lower_ground_walk_stops_at_the_terrace_wall() {
+fn lower_ground_walks_stop_at_the_terrace_wall_and_tall_stair_sides() {
     let mut s = hillside();
-    let mut cmd = trip(json!({"points":[[5,0],[5,-2.8]]}), 0.6);
-    cmd["op"] = json!("forecast");
-    // Same reply as before spans: support underneath the wall does not
-    // let the box pass through it. The front stops at z = -3.
+    // Exact hillside forecasts from 4d10bda, including tangency and
+    // the tie between the cliff and the side of the flight.
     let y = 1.1200000071525573;
-    assert_eq!(
-        send(&mut s, cmd),
-        json!({
-            "result":"forecast", "tick":81, "speed":2., "size":[0.6,1.8,0.6],
-            "points":[[5.,y,0.],[5.,y,-2.8]], "position":[5.,y,-2.7],
-            "distance":2.7, "status":"blocked",
-            "hit":{"site":"$terrain","part":"terrace","position":[5.,y,-2.7],"distance":2.7}
-        })
-    );
+    for ([ax, az], [bx, bz], tick, distance, [x, z], part) in [
+        ([5., 0.], [5., -2.8], 81, 2.7, [5., -2.7], "terrace"),
+        (
+            [5., 0.],
+            [3.4, 0.],
+            44,
+            1.4500000000000002,
+            [3.55, 0.],
+            "stairs",
+        ),
+        (
+            [5., 0.],
+            [3.55, 0.],
+            44,
+            1.4500000000000002,
+            [3.55, 0.],
+            "stairs",
+        ),
+        (
+            [5.25, -1.],
+            [3.45, -2.8],
+            73,
+            2.4041630560342617,
+            [3.55, -2.7],
+            "terrace",
+        ),
+    ] {
+        let mut cmd = trip(json!({"points":[[ax,az],[bx,bz]]}), 0.6);
+        cmd["op"] = json!("forecast");
+        assert_eq!(
+            send(&mut s, cmd),
+            json!({
+                "result":"forecast", "tick":tick, "speed":2., "size":[0.6,1.8,0.6],
+                "points":[[ax,y,az],[bx,y,bz]], "position":[x,y,z],
+                "distance":distance, "status":"blocked",
+                "hit":{"site":"$terrain","part":part,"position":[x,y,z],"distance":distance}
+            })
+        );
+    }
     for z in [-3., -3.1] {
         reject(
             &mut s,
@@ -147,6 +175,69 @@ fn lower_ground_walk_stops_at_the_terrace_wall() {
             "full-width support",
         );
     }
+}
+
+#[test]
+fn lower_ground_routes_leave_solid_walls_to_the_sweep() {
+    use glam::DVec2;
+    use strategy_engine::{Motion, MotionStatus, Part, Route};
+    let s = hillside();
+    let mut seed = 641_u32;
+    let mut rand = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        f64::from(seed) / f64::from(u32::MAX)
+    };
+    let (mut stairs, mut cliff, mut low) = (0, 0, 0);
+    for _ in 0..12000 {
+        let width = 0.1 + 1.9 * rand();
+        let a = DVec2::new(8. * rand() - 2., 10. * rand() - 3.);
+        let b = DVec2::new(8. * rand() - 2., 10. * rand() - 3.);
+        if [a, b].iter().any(|&p| s.world.surface(p).0 != 0.) {
+            continue;
+        }
+        // Independent segment/rectangle test: project onto X, Z and the
+        // leg normal. On hillside only the final 18 cm tread fits below
+        // the body; higher steps and the cliff are physical obstacles.
+        let crosses = |north: f64, pad: f64| {
+            let extent = DVec2::new(1.25, (5. - north) / 2.) + pad;
+            let offset = (a + b) / 2. - DVec2::new(2., (5. + north) / 2.);
+            let arm = (b - a) / 2.;
+            offset.abs().cmple(extent + arm.abs()).all()
+                && arm.perp_dot(offset).abs() <= arm.perp().abs().dot(extent)
+        };
+        let route = Route::Points(vec![a.into(), b.into()]);
+        let result = Motion::forecast(&s.world, route, 2., width, 1.8);
+        if crosses(-3., 0.) || crosses(4.5, width / 2.) {
+            assert!(result.unwrap_err().contains("full-width support"));
+            if !crosses(-3., 0.) {
+                low += 1;
+            }
+            continue;
+        }
+        let walk = result.unwrap_or_else(|e| panic!("{a} -> {b}, width {width}: {e}"));
+        let lift = |p: DVec2| [p.x, 1.1200000071525573, p.y];
+        let hit = s
+            .world
+            .sweep(lift(a), lift(b), [width, 1.8, width])
+            .unwrap();
+        match (hit, walk.status) {
+            (None, MotionStatus::Arrived) => (),
+            (Some(expected), MotionStatus::Blocked { hit }) => {
+                assert_eq!(hit.part, expected.part);
+                assert_eq!(hit.site, expected.site);
+                match hit.part {
+                    Part::Stairs => stairs += 1,
+                    Part::Terrace => cliff += 1,
+                    _ => (),
+                }
+            }
+            other => panic!("{a} -> {b}: {other:?}"),
+        }
+    }
+    assert!(
+        stairs > 100 && cliff > 100 && low > 100,
+        "{stairs} {cliff} {low}"
+    );
 }
 
 #[test]
