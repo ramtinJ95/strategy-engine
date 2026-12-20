@@ -93,6 +93,7 @@ impl Editor {
                     | Command::Pose { .. }
                     | Command::Surface { .. }
                     | Command::Water { .. }
+                    | Command::CalmReach { .. }
                     | Command::Preview {}
                     | Command::Sweep { .. }
                     | Command::Shelter { .. }
