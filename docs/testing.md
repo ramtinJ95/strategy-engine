@@ -440,6 +440,75 @@ one-way crates (24-tick departures) at 1,547. Supply stops at 6,219
 and finishes at 8,262; production stops at 8,898 and finishes at 10,103.
 Paths, release times and clearance for the load are unchanged.
 
+#### Read a working street
+
+Use the [planted street](../scenes/street-verge.jsonl) with the orders
+from [production](../scenes/production.jsonl). Keep the seven plots, trees
+and road fixed. Start with roofs on, no labels and no selection.
+
+```sh
+cargo build --locked --no-default-features
+bin=target/debug/strategy-engine
+{
+  cat scenes/street-verge.jsonl
+  jq -c 'select(.op=="supply")' scenes/production.jsonl
+  echo '{"op":"step_census","ticks":360}'
+  jq -nc '(0,90,180,270) as $yaw | (36,84,204) as $span |
+    {op:"capture",camera:{target:(if $span==36 then [13.25,-7.375] else [0,0] end),
+    target_y:3,span:$span,yaw:$yaw,tilt:49,size:[1440,900]}}'
+  for n in 1 2 3; do echo '{"op":"step_census","ticks":3600}'; done
+  echo '{"op":"supply_plan"}'
+  echo '{"op":"restock","stock":{"site":"bakery","good":"fuel","units":1}}'
+  echo '{"op":"step_census","ticks":3600}'
+  echo '{"op":"supply_plan"}'
+} | "$bin" > target/working-street.jsonl
+jq -c 'if .result=="census" then [.tick,.status,.supply.carried,.supply.delivered]
+  elif .result=="supply_plan" then .plan.stock
+  elif .error then error(.error) else empty end' target/working-street.jsonl
+jq -r 'select(.result=="capture").png_base64' target/working-street.jsonl |
+  for yaw in 0 90 180 270; do
+    for span in 36 84 204; do
+      read -r png && printf '%s' "$png" | base64 -d > "target/street-$yaw-$span.png"
+    done
+  done
+```
+
+At tick 360 two carriers have grain. At 9,840 the bakery has flour but
+no fuel. Eight units have changed hands and the store has two loaves.
+Restock at the bakery. At 11,889 expect `complete`, ten transfers and
+four loaves at the store. Transfers include ingredients as well as bread.
+These are the planted street's
+timings, not the [terrace production trial](#run-a-production-chain).
+
+Show the 84 m views first, in shuffled order. Ask someone to point out
+the mill, bakery and store and trace the route between them. Record
+mistaken identities and where the route disappears. Use 36 m to inspect
+the mill and 204 m for distant cues. Repeat after changing **one** cue,
+then check the [forest town](#walk-the-kit-town) for repetition and
+occlusion. Recheck loaded access and the same delivery counts. A passing
+replay does not establish human recognition.
+
+**Why rotate?** On `34163b4`, the street mill's sails are edge-on at 90°
+and 270°. In the forest town all 1,600 mills in seeds 0–99 had south-facing
+doors. At `mill-7` on seed 17 (target `[32.5,-25.375]`, target height 4 m,
+84 m span, 49° tilt), the sails appear edge-on at 0° and 180°. Summing
+distinct `(size, wall_height, roof_rise)` tuples **within each town** gave
+11,199 for 11,200 buildings. That leaves little exact whole-building
+reuse. It tells us nothing about whether a player recognises a mill.
+
+To repeat the count, expect `[100,11200,11199,1600,1600]`: towns,
+buildings, distinct dimension combinations, mills and mills facing south.
+
+```sh
+jq -c 'range(100) as $s | .recipe.seed=$s' scenes/forest.jsonl |
+  target/debug/strategy-engine |
+  jq -c '[.plan.sites[] | select(.construction)] |
+    [length, (unique_by([.size,.wall_height,.roof_rise]) | length),
+     ([.[] | select(.landmark=="sails")] | length),
+     ([.[] | select(.landmark=="sails" and .door=="south")] | length)]' |
+  jq -s '[length, (map(.[0])|add), (map(.[1])|add), (map(.[2])|add), (map(.[3])|add)]'
+```
+
 #### Separate building copies
 
 Use these three fixed stops at tick zero for the next reuse comparison.
@@ -1618,6 +1687,44 @@ because all plots are in the pass and known before planting. Scattered
 settlements would need neighbouring building bounds too.
 Use `inspect` for local IDs
 before saving changes; for example, `tree2_3` is tree slot 3 in sector 2.
+
+### Compare resident and streamed routes
+
+The [route contract](../tests/cross_region_routes.rs) runs without a GPU:
+
+```sh
+cargo test --locked --test cross_region_routes
+```
+
+The test sets `homes` to 4 in [range](../scenes/range.jsonl). In either
+direction between `plot1` and `plot2`, the resident walker covers 18 m,
+reaches the four-region corner on tick 270 and arrives on tick 540.
+Two carriers finish delivering their crates on tick 591. The
+[layered crossing](#put-two-roads-through-the-same-vertex) checks that a
+shared point does not connect two levels. The test checks the survey's
+exact command set and rejects every resident-only order. Both homes
+disappear on eviction and return unchanged. The byte comparison pins
+vertex order within the single road and the order of the four paths.
+Check road array order when a bake can include more than one road.
+
+Three controls explain what the simulation must preserve:
+
+- The straight walk from [1, −192] to [−1, 192] must keep exactly two
+  points. Its one leg needs no sum. With seven collinear waypoints at
+  region edges, adding the eight lengths in order loses one unit in
+  the last place (2⁻⁴⁴ m) on leg seven. At 46.08062499576149 m/s, chosen
+  for that rounding boundary, the unsplit walk takes 501 ticks and the
+  split walk takes 500. Changing the summation alone can change arrival
+  ticks here and on the ridge stairs. That's a replay change, not evidence
+  of a new waypoint. Update the tick expectations deliberately.
+- At all 99 samples from x = 96.01 to 96.99 m, z = 30.77 m, survey and
+  resident elevations differed by less than 10⁻¹⁰ m. The test checks three.
+  Keep the survey as it is, but use the whole map's origin for simulation.
+- On the 3 km map, 1,693 prop bounds reach another region. On the small
+  fixture, a 5 cm box swept 50 cm west of the boundary hits `tree108`
+  foliage even though the tree belongs to the region to the east. Loading
+  only the region under the box misses the tree. The ID is specific to
+  seed 73 and the current scatter order; changing that order can rename it.
 
 ## Cross a terrace
 
