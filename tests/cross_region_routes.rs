@@ -946,3 +946,14 @@ fn the_survey_accepts_route_but_not_resident_simulation_orders() {
         );
     }
 }
+
+// A lone BLOB and a missing row have the same diagnostic. With one valid
+// TEXT plan and a BLOB twin, only the TEXT row may reach query_one. Then
+// the independent owner-cover check must still reject the duplicate site.
+corrupt_navigation! {
+    navigation_site_plan_filters_blob_before_lookup: "
+        ALTER TABLE sites RENAME TO original;
+        CREATE TABLE sites AS SELECT * FROM original;
+        INSERT INTO sites SELECT id,x,z,CAST(plan AS BLOB) FROM original WHERE id='plot1';"
+        => "invalid navigation owner cover";
+}
