@@ -566,9 +566,7 @@ fn terrace_rim_rejects_roads_within_network_tolerance() {
     reject(&mut s, skew, "north terrace landing");
 }
 
-#[test]
-fn terrace_rim_auto_roads_try_the_stairs_after_a_forbidden_shortcut() {
-    let mut s = Session::default();
+fn automatic_shelf() -> Value {
     let mut map: Value = serde_json::from_str(SHELF.lines().next().unwrap()).unwrap();
     let plan = &mut map["plan"];
     plan["auto_roads"] = json!(true);
@@ -578,7 +576,13 @@ fn terrace_rim_auto_roads_try_the_stairs_after_a_forbidden_shortcut() {
         "shelf":{"center":[-8,-13.25],"size":[5,4],"door":"south","door_angle":90},
         "south":{"center":[-12,9],"size":[5,4],"door":"north","door_angle":90}
     });
-    send(&mut s, map);
+    map
+}
+
+#[test]
+fn terrace_rim_auto_roads_try_the_stairs_after_a_forbidden_shortcut() {
+    let mut s = Session::default();
+    send(&mut s, automatic_shelf());
     // The 3 m segment east from the shelf runs along the shared face.
     // The 4 m segment west stays outside it and meets the top stair.
     let view = send(&mut s, json!({"op":"inspect"}));
@@ -594,6 +598,37 @@ fn terrace_rim_auto_roads_try_the_stairs_after_a_forbidden_shortcut() {
     // 19.25 m north-south, 4 m west and 20 rises of 0.18 m at 2 m/s.
     assert_eq!(end["status"], "arrived");
     assert_eq!(end["tick"], 806);
+}
+
+#[test]
+fn terrace_rim_retry_checks_visibility_and_competes_at_its_real_length() {
+    let mut s = Session::default();
+    let mut map = automatic_shelf();
+    map["plan"]["terrace"]["stair_x"] = json!(-20);
+    map["plan"]["sites"]["south"]["center"] = json!([-20, 12]);
+    send(&mut s, map);
+    // The west mouth [-7,0] is closer than the stairs, but the shelf
+    // edge blocks it. The 12 m retry loses to the 4.75 m lower road,
+    // unlike the rejected 3 m shortcut.
+    let view = send(&mut s, json!({"op":"inspect"}));
+    assert_eq!(
+        view["generated_roads"],
+        json!([
+            {"level":"ground","points":[[-20.,7.75],[-20.,3.]]},
+            {"level":"ground","points":[[-8.,-9.],[-20.,-9.]]}
+        ])
+    );
+
+    // With stairs east of the shared face, neither landing is legal.
+    let mut map = automatic_shelf();
+    map["plan"]["terrace"]["stair_x"] = json!(12);
+    map["plan"]["sites"]
+        .as_object_mut()
+        .unwrap()
+        .remove("south");
+    send(&mut s, map);
+    let view = send(&mut s, json!({"op":"inspect"}));
+    assert!(view.get("generated_roads").is_none());
 }
 
 #[test]
