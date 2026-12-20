@@ -417,6 +417,13 @@ impl Levels {
 }
 
 impl Motion {
+    pub(crate) fn body(speed: f64, width: f64, height: f64) -> Result<(DVec3, f64), String> {
+        if !(0.1..=120.).contains(&speed) {
+            return Err("speed must be 0.1..120 m/s".into());
+        }
+        geometry::body(width, height)
+    }
+
     pub(crate) fn start(
         world: &World,
         route: Route,
@@ -435,10 +442,7 @@ impl Motion {
         height: f64,
         map: Option<&crate::Snapshot<'a>>,
     ) -> Result<Self, String> {
-        if !(0.1..=120.).contains(&speed) {
-            return Err("speed must be 0.1..120 m/s".into());
-        }
-        let (size, y) = geometry::body(width, height)?;
+        let (size, y) = Self::body(speed, width, height)?;
         let mut between = None;
         let points: Vec<_> = match &route {
             Route::Doorway(id) => {
