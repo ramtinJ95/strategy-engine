@@ -574,16 +574,43 @@ fn terrace_rim_distinguishes_parallel_and_skew_approaches_to_the_landing() {
         serde_json::from_str(SHELF.lines().next().unwrap()).unwrap(),
     );
     // Start outside the face (x = -6..6) and end at the exact landing.
-    let road = |z: f64| json!({"op":"road","id":"lane","level":"ground","points":[[-7,z],[1,-9]]});
-    assert_eq!(
-        s.execute(serde_json::from_value(road(-9.)).unwrap())
-            .unwrap_err(),
-        "end the road at the north terrace landing of span pass"
-    );
-    // Even a skew much smaller than the network join tolerance counts.
-    for z in [-9. - 1e-12, -11.] {
-        assert_eq!(send(&mut s, road(z)), json!({"result":"applied"}), "z={z}");
+    let road =
+        |x: f64, z: f64| json!({"op":"road","id":"lane","level":"ground","points":[[x,z],[1,-9]]});
+    // The long approach drifts 2e-8 m overall but only 7/101 of that
+    // between the west edge and the landing.
+    for (x, z) in [(-7., -9.), (-7., -9. - 1e-12), (-100., -9. - 2e-8)] {
+        assert_eq!(
+            s.execute(serde_json::from_value(road(x, z)).unwrap())
+                .unwrap_err(),
+            "end the road at the north terrace landing of span pass",
+            "x={x}, z={z}"
+        );
     }
+    assert_eq!(send(&mut s, road(-7., -11.)), json!({"result":"applied"}));
+}
+
+#[test]
+fn terrace_rim_counts_the_tolerance_at_the_face_edge_from_the_landing() {
+    // Put the ground landing at Z = 0 so adding the offset cannot round it.
+    let mut map = plain();
+    let span = &mut map["plan"]["spans"]["ridge"];
+    span["center"] = json!([0, 9]);
+    span["height"] = json!(3.6);
+    span["north_terrace_x"] = json!(1);
+    map["plan"]["terrace"] = json!({"edge_z":1,"steps":20,"stair_x":-12});
+    let mut s = Session::default();
+    send(&mut s, map);
+
+    // Start at the landing this time. The east edge (x = 6) is halfway
+    // to the other endpoint, so the gap there is exactly half the offset.
+    let road =
+        |dz: f64| json!({"op":"road","id":"lane","level":"ground","points":[[1,0],[11,-dz]]});
+    let limit = 2e-8_f64;
+    reject(&mut s, road(limit), "north terrace landing of span ridge");
+    assert_eq!(
+        send(&mut s, road(limit.next_up())),
+        json!({"result":"applied"})
+    );
 }
 
 fn automatic_shelf() -> Value {
