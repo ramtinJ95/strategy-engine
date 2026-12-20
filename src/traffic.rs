@@ -1,6 +1,8 @@
 //! A bounded traffic trial on an immutable layout. Sweep each route
 //! against static geometry once. Walkers then share that route, not a
 //! copy of its waypoints or a scan of every building on every tick.
+#[cfg(test)]
+mod allocations;
 mod control;
 pub use control::Control;
 mod priority;
@@ -10,12 +12,13 @@ pub use supply::{Amount, Crew, Demand, Process, Station, Stock, Supply, SupplyPl
 mod work;
 use crate::{
     Motion, MotionStatus, Route, TICK_HZ, World,
-    render::{Poses, Walker},
+    render::{Frame, Walker},
 };
 use glam::DVec3;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use space::District;
+use space::Districts;
+use std::sync::Arc;
 pub use work::{Assignment, Order, Phase, Resident, Work};
 
 pub const MAX_AGENTS: usize = 16_384;
@@ -76,10 +79,14 @@ fn one_trip() -> u16 {
 struct Lane {
     #[serde(flatten)]
     flow: Flow,
-    #[serde(flatten)]
-    leg: Leg,
+    #[serde(flatten, serialize_with = "Leg::serialize")]
+    leg: Arc<Leg>,
     #[serde(skip)]
-    reverse: Option<Leg>,
+    reverse: Option<Arc<Leg>>,
+    // On layered maps each resident lends its buffer to Agent::level
+    // from departure until arrival, including stair transitions.
+    #[serde(skip)]
+    level_names: Vec<String>,
     // A depot can send a partial crew. The unused slots keep their IDs.
     active: u16,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -116,6 +123,7 @@ impl Lane {
             delivery: None,
             yield_to: None,
             flow,
+            level_names: Vec::new(),
             leg,
             reverse,
             held: false,
@@ -208,6 +216,8 @@ struct Leg {
     #[serde(skip)]
     bounds: (DVec3, DVec3),
     #[serde(skip)]
+    corridor: space::Corridor,
+    #[serde(skip)]
     offsets: Vec<f64>,
 }
 
@@ -217,7 +227,7 @@ impl Leg {
         from: &str,
         to: &str,
         width: f64,
-    ) -> Result<Self, String> {
+    ) -> Result<Arc<Self>, String> {
         let route = Route::Between {
             from: from.into(),
             to: to.into(),
@@ -231,11 +241,12 @@ impl Leg {
             bounds.1 = bounds.1.max(pair[1]);
             offsets.push(offsets.last().unwrap() + pair[0].distance(pair[1]));
         }
-        Ok(Self {
+        Ok(Arc::new(Self {
+            corridor: space::Corridor::new(&forecast, bounds),
             forecast,
             offsets,
             bounds,
-        })
+        }))
     }
 
     fn sample(&self, elapsed: u64) -> (DVec3, usize, State) {
@@ -356,7 +367,7 @@ pub struct Census {
     pub task_workers_last_tick: u32,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Debug, Serialize)]
 pub struct Traffic {
     pub tick: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -368,7 +379,7 @@ pub struct Traffic {
     pub work: Option<Work>,
     lanes: Vec<Lane>,
     #[serde(skip)]
-    districts: Vec<District>,
+    districts: Districts,
     #[serde(skip)]
     pool: Option<&'static rayon::ThreadPool>,
     #[serde(skip)]
@@ -377,7 +388,48 @@ pub struct Traffic {
     task_workers_last_tick: u32,
 }
 
+// A viewer reset resumes a cloned trial. String::clone does not preserve
+// the spare capacity needed at the next leg change.
+impl Clone for Traffic {
+    fn clone(&self) -> Self {
+        let mut copy = Self {
+            tick: self.tick,
+            supply: self.supply.clone(),
+            status: self.status,
+            arrived: self.arrived,
+            agents: self.agents.clone(),
+            work: self.work,
+            lanes: self.lanes.clone(),
+            districts: self.districts.clone(),
+            pool: self.pool,
+            workers_last_tick: self.workers_last_tick,
+            task_workers_last_tick: self.task_workers_last_tick,
+        };
+        copy.reserve_names();
+        copy
+    }
+}
+
 impl Traffic {
+    fn reserve_names(&mut self) {
+        let mut people = self.agents.as_mut_slice();
+        for lane in &mut self.lanes {
+            let group = people
+                .split_off_mut(..usize::from(lane.flow.count))
+                .unwrap();
+            if self.supply.is_some() {
+                lane.flow.to.reserve(crate::MAX_ID_LEN - lane.flow.to.len());
+            }
+            if lane.leg.forecast.level.is_some() {
+                lane.level_names.resize_with(group.len(), String::new);
+                for (slot, a) in lane.level_names.iter_mut().zip(group) {
+                    let name = a.level.as_mut().unwrap_or(slot);
+                    name.reserve(crate::MAX_ID_LEN - name.len());
+                }
+            }
+        }
+    }
+
     pub(crate) fn start(world: &World, flows: Vec<Flow>) -> Result<Self, String> {
         if !(1..=MAX_FLOWS).contains(&flows.len())
             || flows
@@ -418,7 +470,7 @@ impl Traffic {
         for (id, lane) in lanes.iter().enumerate() {
             agents.extend((0..usize::from(lane.flow.count)).map(|i| lane.agent(id, i)));
         }
-        let districts = District::partition(&lanes);
+        let districts = Districts::new(&lanes, agents.len());
         let mut traffic = Self {
             tick: 0,
             pool: space::pool(
@@ -435,6 +487,7 @@ impl Traffic {
             lanes,
             agents,
         };
+        traffic.reserve_names();
         traffic.update(false);
         Ok(traffic)
     }
@@ -588,13 +641,8 @@ impl Traffic {
         let (arrived, progress, mask) = if self.arrived == self.agents.len() {
             (0, false, 0)
         } else {
-            District::step(
-                &mut self.districts,
-                &mut self.lanes,
-                &mut self.agents,
-                self.tick,
-                parallel,
-            )
+            self.districts
+                .step(&mut self.lanes, &mut self.agents, self.tick, parallel)
         };
         self.arrived += arrived;
         if let Some(board) = &mut self.supply {
@@ -643,7 +691,8 @@ impl Traffic {
             })
     }
 
-    pub(crate) fn poses(&self, output: &mut Poses, visible: impl Fn(DVec3) -> bool) {
+    pub(crate) fn poses(&self, output: &mut Frame, camera: crate::Camera, floor: f32) {
+        let visible = camera.traffic_view(floor, output.light.direction);
         for a in &self.agents {
             let Some(p) = a.position.filter(|p| visible(*p)) else {
                 continue;
@@ -673,6 +722,8 @@ fn move_agents(
     let mut offset = 0;
     for group in groups {
         let lane = &mut *group.lane;
+        let size = lane.leg.forecast.size;
+        let mixed = lane.leg.forecast.changes_level();
         let mut ahead: Option<(DVec3, DVec3)> = None;
         let mut queued = false;
         for (local, a) in group.agents.iter_mut().enumerate() {
@@ -699,7 +750,6 @@ fn move_agents(
                 continue;
             }
             let elapsed = a.elapsed + u64::from(a.position.is_some());
-            let size = lane.leg.forecast.size;
             let (point, next, state) = lane.leg.sample(elapsed);
             let turn = ahead.is_some_and(|(lo, hi)| point.cmpgt(lo).all() && point.cmplt(hi).all());
             if turn || grid.occupied(i, point, size) {
@@ -732,15 +782,20 @@ fn move_agents(
                     lane.arrive(a, tick);
                     a.arrived_at = Some(tick);
                     a.position = None;
-                    a.level = None;
+                    if let Some(name) = a.level.take() {
+                        lane.level_names[local] = name;
+                    }
                 } else {
                     // A single-surface leg keeps its departure tag. Only
                     // mixed itineraries need the level history in flight.
-                    if a.position.is_none() || lane.leg.forecast.changes_level() {
-                        let id = lane.leg.forecast.level_at(next, point);
-                        if a.level.as_deref() != id {
-                            a.level = id.map(str::to_owned);
-                        }
+                    if (a.position.is_none() || mixed)
+                        && let Some(id) = lane.leg.forecast.level_at(next, point)
+                        && a.level.as_deref() != Some(id)
+                    {
+                        let name = a
+                            .level
+                            .get_or_insert_with(|| std::mem::take(&mut lane.level_names[local]));
+                        id.clone_into(name);
                     }
                     a.position = Some(point);
                 }
@@ -806,7 +861,7 @@ mod scale {
         let mut split = s.traffic().unwrap().clone();
         assert_eq!(split.districts.len(), 2);
         let mut serial = split.clone();
-        serial.districts = vec![District::single(2, 2048)];
+        serial.districts = Districts::single(2, 2048);
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(4)
             .build()
@@ -867,7 +922,7 @@ mod scale {
         let mut split = s.traffic().unwrap().clone();
         assert!((2..16).contains(&split.districts.len()));
         let mut serial = split.clone();
-        serial.districts = vec![District::single(serial.lanes.len(), serial.agents.len())];
+        serial.districts = Districts::single(serial.lanes.len(), serial.agents.len());
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(4)
             .build()
@@ -893,7 +948,7 @@ mod scale {
         let mut split = s.traffic().unwrap().clone();
         assert_eq!(split.districts.len(), 63);
         let mut serial = split.clone();
-        serial.districts = vec![District::single(serial.lanes.len(), serial.agents.len())];
+        serial.districts = Districts::single(serial.lanes.len(), serial.agents.len());
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(4)
             .build()

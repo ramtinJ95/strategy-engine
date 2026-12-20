@@ -1,6 +1,6 @@
 //! A hold is an order to one convoy, not a pause of the clock. Diversion
 //! is explicit: keep the current leg's start, end and already walked prefix.
-use super::{District, Leg, MotionStatus, State, Traffic, World};
+use super::{Leg, MotionStatus, State, Traffic, World};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -18,7 +18,7 @@ pub enum Control {
 pub(super) struct Detour {
     pub avoid: String,
     #[serde(skip)]
-    pub original: Leg,
+    pub original: std::sync::Arc<Leg>,
 }
 
 #[cfg(feature = "viewer")]
@@ -145,7 +145,7 @@ impl Traffic {
                 }));
                 // A new route can now conflict with a formerly disjoint
                 // street. Keep its original bounds for later trips too.
-                self.districts = District::partition(&self.lanes);
+                self.districts.partition(&self.lanes);
                 if reserve {
                     super::priority::admit(&mut self.lanes, None);
                 }

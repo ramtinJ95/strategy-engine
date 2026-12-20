@@ -15,6 +15,35 @@ fn survey_fixture(name: &str, scene: &str) -> (Driver, crate::Recipe, std::path:
 }
 
 #[test]
+#[ignore = "survey daylight control; requires a wgpu adapter"]
+fn daylight_survey_is_noon_only() {
+    let (mut driver, _, path) = survey_fixture("noon", RANGE);
+    driver.execute(Action::Settle {}).unwrap();
+    let f = driver
+        .execute(Action::Key {
+            key: "F6".into(),
+            hold: 0,
+        })
+        .unwrap();
+    assert!(
+        f.view
+            .labels
+            .iter()
+            .any(|(s, _)| s == "Streamed views support noon only")
+    );
+    assert_eq!(f.view.stats.draw_calls, 0);
+    assert!(
+        driver
+            .execute(Action::Click {
+                label: "10:00".into()
+            })
+            .is_err()
+    );
+    drop(driver);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 #[ignore = "streamed viewer and full-map oracle; requires a wgpu adapter"]
 fn survey_holds_last_image_until_the_new_camera_is_covered() {
     let (mut driver, recipe, path) = survey_fixture("parity", RANGE);

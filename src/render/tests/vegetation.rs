@@ -14,7 +14,7 @@ fn tree_edits_leave_the_village_background_intact() {
     let cam = camera([0., 0.], 52., -12., 46.);
     let target = r.target(cam.size);
     let frame = |r: &mut Renderer, g: &Geometry| {
-        let s = r.draw(g, cam, &target, Some("mill"), &Poses::default());
+        let s = r.draw(g, cam, &target, Some("mill"), &Frame::default());
         (s.draw_calls, r.readback(&target.output).unwrap())
     };
     let original = frame(&mut r, &g);
@@ -162,7 +162,7 @@ fn shared_tree_budget() {
             g
         });
         let mut frame = |g: &Geometry| {
-            let stats = renderer.draw(g, cam, &target, None, &Poses::default());
+            let stats = renderer.draw(g, cam, &target, None, &Frame::default());
             // No culling: both passes must use the exact same pages,
             // template slices and instance overrides.
             assert_eq!(renderer.tree_draws[0], renderer.tree_draws[1]);
@@ -190,7 +190,7 @@ fn shared_tree_budget() {
             assert_eq!(original.last_static.shadow, full);
             let old = [false, true].map(|fir| trees::Template::original(&renderer.device, fir));
             let live = std::mem::replace(&mut renderer.trees, old);
-            let stats = renderer.draw(&shared, cam, &target, None, &Poses::default());
+            let stats = renderer.draw(&shared, cam, &target, None, &Frame::default());
             assert_eq!(stats.last_static.camera, full - camera_saved);
             assert_eq!(stats.last_static.shadow, full - shadow_saved);
             assert!(mean_change(&a, &renderer.readback(&target.output).unwrap()) < limit);
@@ -207,7 +207,7 @@ fn shared_tree_budget() {
             renderer.upload(&oak, None).unwrap(),
         );
         let mut frame = |g: Geometry| {
-            renderer.draw(&g, cam, &target, None, &Poses::default());
+            renderer.draw(&g, cam, &target, None, &Frame::default());
             renderer.readback(&target.output).unwrap()
         };
         let error = mean_change(&frame(a), &frame(b));
@@ -251,7 +251,7 @@ fn large_oaks_retain_their_limbs_at_low_tilt() {
         let shared = r.upload(&world, None).unwrap();
         let copies = r.upload_copies(&world).unwrap();
         let mut frame = |g| {
-            let stats = r.draw(g, cam, &target, None, &Poses::default());
+            let stats = r.draw(g, cam, &target, None, &Frame::default());
             assert_eq!(stats.last_static.camera, 202);
             assert_eq!(stats.last_static.shadow, 202);
             r.readback(&target.output).unwrap()
@@ -298,7 +298,7 @@ fn benchmark_tree_reuse() {
         })
     };
     let target = r.target([960, 600]);
-    let poses = Poses::default();
+    let poses = Frame::default();
     for (name, stops) in [
         (
             "forest",
@@ -528,7 +528,7 @@ fn tree_transition_frames() {
                     if k == 1 {
                         std::mem::swap(&mut r.trees, &mut original);
                     }
-                    r.draw(g, cam, &target, None, &Poses::default());
+                    r.draw(g, cam, &target, None, &Frame::default());
                     if k == 1 {
                         std::mem::swap(&mut r.trees, &mut original);
                     }

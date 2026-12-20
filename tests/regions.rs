@@ -206,6 +206,21 @@ fn the_widest_survey_must_fit_the_package_at_open() {
 }
 
 #[test]
+fn streamed_protocols_reject_resident_daylight() {
+    // These are separate protocols. A resident edit must be an error,
+    // never a successful no-op or a new, untracked time on the package.
+    for request in [
+        json!({"op":"set_time","minute":600}),
+        json!({"op":"map","plan":{"sites":{},"environment":{"minute":600}}}),
+        json!({"op":"capture","environment":{"minute":600}}),
+    ] {
+        assert!(serde_json::from_value::<regions::Action>(request.clone()).is_err());
+        #[cfg(feature = "viewer")]
+        assert!(serde_json::from_value::<strategy_engine::viewer::drive::Action>(request).is_err());
+    }
+}
+
+#[test]
 fn seams_match_the_source_field_even_from_a_single_pinned_chunk() {
     let recipe = range();
     let pkg = Package::new(recipe);

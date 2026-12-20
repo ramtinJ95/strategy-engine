@@ -8,7 +8,7 @@ mod worker;
 
 use crate::{
     Camera, Capture, PlacedSite, Recipe, Site,
-    render::{Page, Poses, Renderer, Scene, StaticUpload},
+    render::{Frame, Page, Renderer, Scene, StaticUpload},
     terrain::Lattice,
 };
 use glam::DVec2;
@@ -392,7 +392,7 @@ impl Cache {
                 .resolve()?;
                 let renderer = renderer.ok_or("capture requires --regions --render")?;
                 let image =
-                    renderer.capture_scene(&self.window, camera, None, &Poses::default())?;
+                    renderer.capture_scene(&self.window, camera, None, &Frame::default())?;
                 return Ok(Reply::Capture(Box::new(image)));
             }
         }

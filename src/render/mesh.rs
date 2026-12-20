@@ -260,8 +260,10 @@ impl<'a> Mesh<'a> {
             mesh.span(id, *span);
             // Include the painted landing ribbons and their round caps.
             let [mut lo, mut hi] = span.envelope();
-            lo.z -= 1. + ROAD_RADIUS;
-            hi.z += 1. + ROAD_RADIUS;
+            let [_, across] = span.axes();
+            let axis = [0, 2][across]; // XZ → XYZ
+            lo[axis] -= 1. + ROAD_RADIUS;
+            hi[axis] += 1. + ROAD_RADIUS;
             hi.y += 0.02;
             mesh.chunks
                 .push(Chunk::new(start, mesh.indices.len(), [lo, hi]));
@@ -356,22 +358,24 @@ impl<'a> Mesh<'a> {
                 self.ribbon(road, radius as f32, y, paint);
                 continue;
             }
+            let [along, _] = span.axes();
+            let (lo, hi) = (gap.min[along], gap.max[along]);
             for edge in road.windows(2) {
                 let (mut a, mut b) = (edge[0], edge[1]);
-                if a.x > b.x {
+                if a[along] > b[along] {
                     std::mem::swap(&mut a, &mut b);
                 }
-                if b.x <= gap.min.x || a.x >= gap.max.x {
+                if b[along] <= lo || a[along] >= hi {
                     self.ribbon(&[a, b], radius as f32, y, paint);
                     continue;
                 }
-                if a.x < gap.min.x {
-                    let end = a.lerp(b, (gap.min.x - a.x) / (b.x - a.x));
+                if a[along] < lo {
+                    let end = a.lerp(b, (lo - a[along]) / (b[along] - a[along]));
                     self.ribbon(&[a, end], radius as f32, y, paint);
                     a = end;
                 }
-                if b.x > gap.max.x {
-                    let start = a.lerp(b, (gap.max.x - a.x) / (b.x - a.x));
+                if b[along] > hi {
+                    let start = a.lerp(b, (hi - a[along]) / (b[along] - a[along]));
                     self.ribbon(&[start, b], radius as f32, y, paint);
                     b = start;
                 }
@@ -520,13 +524,9 @@ impl<'a> Mesh<'a> {
 
     fn span(&mut self, id: &'a str, span: crate::Span) {
         let links = span.links();
-        let [mut west, mut east, cap] = span.slabs();
-        // Continuous grass and rock; no internal wall at a shared rim.
-        let base = span.extent();
-        west.min.x = base.min.x;
-        east.max.x = base.max.x;
-        self.rock(west, finish::ROCK);
-        self.rock(east, finish::ROCK);
+        let [first, last, cap] = span.slabs_over(span.extent());
+        self.rock(first, finish::ROCK);
+        self.rock(last, finish::ROCK);
         if let Some(f) = span.flight() {
             self.stairs(f, span.height, finish::STONE);
         }
@@ -865,14 +865,46 @@ mod tests {
                 .execute(serde_json::from_str(line).unwrap())
                 .unwrap();
         }
-        let mesh = Mesh::default().with_ribbons(&session.world.snapshot());
+        check_lifted_paint(&session.world, |p| p);
+    }
+
+    #[test]
+    fn turned_paint_splits_along_z_and_both_mouths_fit_the_chunk() {
+        let mut session = crate::Session::default();
+        let map = include_str!("../../scenes/turned-ridge.jsonl")
+            .lines()
+            .next()
+            .unwrap();
+        session.execute(serde_json::from_str(map).unwrap()).unwrap();
+        // Reverse the upper stroke and remove the vertex inside the gap.
+        session
+            .execute(crate::Command::Road {
+                id: "deck".into(),
+                level: Some("ridge".into()),
+                points: vec![[0., 9.25], [0., -9.25]],
+            })
+            .unwrap();
+        check_lifted_paint(&session.world, |[x, y, z]| [z, y, x]);
+        let ground = Mesh::ground(&session.world);
+        let base = Mesh::base_ground(&session.world);
+        for v in &ground.vertices[base.vertices.len()..] {
+            assert!(
+                ground.chunks[0].contains(v.position.into()),
+                "{:?}",
+                v.position
+            );
+        }
+    }
+
+    fn check_lifted_paint(world: &World, local: impl Fn([f32; 3]) -> [f32; 3]) {
+        let mesh = Mesh::default().with_ribbons(&world.snapshot());
         let [cap] = &mesh.sections[..] else {
             panic!("expected one lifted strip")
         };
         assert_eq!((cap.id, cap.part), ("ridge", Part::Roof));
         let mut visible = Vec::new();
         for (i, &v) in mesh.indices.iter().enumerate() {
-            let [x, y, z] = mesh.vertices[v as usize].position;
+            let [x, y, z] = local(mesh.vertices[v as usize].position);
             if cap.range.contains(&i) {
                 assert_eq!(y, 5.02);
             } else {
@@ -912,6 +944,7 @@ mod tests {
             stair_x: None,
             west_bank: None,
             east_bank: None,
+            orientation: Default::default(),
         };
         let stairs = crate::Span {
             stair_x: Some(-5.),
@@ -1020,6 +1053,7 @@ mod tests {
             stair_x: Some(12.),
             west_bank: None,
             east_bank: None,
+            orientation: Default::default(),
         };
         let world = World {
             spans: crate::terrain::Spans::new([("shelf".into(), shelf)].into(), None).unwrap(),
