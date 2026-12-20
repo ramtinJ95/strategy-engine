@@ -39,6 +39,17 @@ fn compare(a: &Value, b: &Value, field: &str) {
 }
 
 #[test]
+fn fingerprint_tracks_the_terrace_landing_off_the_route() {
+    let mut plan = layout();
+    plan["terrace"] = json!({"edge_z":-48,"stair_x":20,"steps":20});
+    plan["spans"]["pass"] = json!({"center":[40,-40],"size":[16,12],"height":3.6,
+        "clear_height":3.25,"opening_width":5,"orientation":"north_south","north_terrace_x":41});
+    let mut edited = plan.clone();
+    edited["spans"]["pass"]["north_terrace_x"] = json!(42);
+    compare(&plan, &edited, "north_terrace_x");
+}
+
+#[test]
 fn fingerprint_tracks_turned_bank_fields_off_the_delivery_route() {
     let mut north = layout();
     north["spans"]["pass"] = json!({"center":[40,40],"size":[16,12],"height":5,

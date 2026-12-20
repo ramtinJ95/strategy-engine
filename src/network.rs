@@ -5,7 +5,7 @@ use crate::{Crossing, Road, Snapshot, World, terrain::GROUND};
 use glam::DVec2;
 use std::{cmp::Reverse, collections::BinaryHeap};
 
-const EPS: f64 = 1e-8;
+pub(crate) const EPS: f64 = 1e-8;
 
 /// An already resolved network waypoint. Its ID is borrowed from the
 /// world, so a route can outlive the snapshot's temporary projections.
