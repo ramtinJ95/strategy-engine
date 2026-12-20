@@ -311,6 +311,46 @@ fn route(from: &str, to: &str) -> Action {
 }
 
 #[test]
+fn streamed_route_rejects_malformed_ids_at_decode_before_lookup() {
+    let mut resident = resident(four_homes());
+    let pkg = Package::write(four_homes(), regions::bake_with_navigation);
+    let mut stream = Stream::open_with_navigation(&pkg.0).unwrap();
+    // Distinguish a decode refusal from the separate guard in Stream::execute.
+    let mut streamed = |line: &str| {
+        let action = serde_json::from_str(line).map_err(|e| ("decode", e.to_string()))?;
+        let reply = stream.execute(action).map_err(|e| ("execute", e))?;
+        Ok::<_, (&str, String)>(serde_json::to_vec(&reply).unwrap())
+    };
+    let valid = r#"{"op":"route","from":"plot1","to":"plot2"}"#;
+    let before = streamed(valid).unwrap();
+    let long = "x".repeat(65);
+    for (from, to, reason) in [
+        ("", "plot2", "no connected path for "),
+        (
+            long.as_str(),
+            "plot2",
+            "no connected path for xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        ),
+        ("a/b", "plot2", "no connected path for a/b"),
+        ("a\u{7}b", "plot2", "no connected path for a\u{7}b"),
+        ("a\nb", "plot2", "no connected path for a\nb"),
+        ("", "", "choose two different buildings"),
+    ] {
+        let line = json!({"op":"route","from":from,"to":to}).to_string();
+        let cmd = serde_json::from_str(&line).unwrap();
+        assert_eq!(resident.execute(cmd).unwrap_err(), reason);
+        assert_eq!(
+            streamed(&line).unwrap_err(),
+            (
+                "decode",
+                "id must be 1..64 ASCII letters, digits, underscores or hyphens".into()
+            )
+        );
+        assert_eq!(streamed(valid).unwrap(), before);
+    }
+}
+
+#[test]
 fn streamed_route_requires_both_opt_ins() {
     let legacy = Package::bake(four_homes());
     let ask = |mut s: Stream| s.execute(route("plot1", "plot2")).unwrap_err();

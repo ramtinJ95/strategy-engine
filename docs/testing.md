@@ -2073,6 +2073,14 @@ Their `at` pairs are `[2.5,-6]`, `[1.75,-6]`, `[0,-6]`, `[0,6]`,
 `[-1.75,6]`, `[-2.5,6]`. Without `--navigation` this command fails.
 Eviction, saved door angles and removed props leave the itinerary unchanged.
 It checks neither body clearance nor permission to travel.
+`--regions --navigation` and `--regions --render` cannot be combined,
+so `route` and `capture` cannot both succeed in one session.
+
+The streamed `route` action checks both IDs when it decodes the JSON line
+and refuses malformed ones with
+`id must be 1..64 ASCII letters, digits, underscores or hyphens`.
+The resident command instead reports `no connected path for <id>`, or
+`choose two different buildings` when the IDs are identical.
 
 Three controls explain what the simulation must preserve:
 
