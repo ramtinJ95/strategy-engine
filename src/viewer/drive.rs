@@ -493,6 +493,8 @@ fn pixel(p: [f32; 2]) -> Result<Pos2, String> {
 }
 
 #[cfg(test)]
+mod custody;
+#[cfg(test)]
 mod survey;
 
 #[test]

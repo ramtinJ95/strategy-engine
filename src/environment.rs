@@ -42,14 +42,19 @@ impl Environment {
 
     pub(crate) fn sample(self) -> Snapshot {
         Snapshot {
-            light: self.light(),
+            light: self.scheduled_light(),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn light(self) -> Light {
+        self.sample().light
     }
 
     /// Provisional schedule: civil minutes, linear RGB and horizontal metres
     /// per metre of rise. Hold the sun at 15° for the last hour of its fade.
     /// Turn between sun and moon ONLY in the two ambient-only intervals.
-    pub(crate) fn light(self) -> Light {
+    fn scheduled_light(self) -> Light {
         let dark = |direction| Light {
             direction,
             direct: Vec3::ZERO,
@@ -159,10 +164,12 @@ fn daylight_snapshot_matches_authored_keys_and_midpoint() {
         direct: Vec3::new(0.88, 0.72, 0.48),
         ambient: Vec3::new(0.41, 0.46, 0.56),
     };
+    // Pin the original 11:00 rounding, independently of the mix operation.
+    let bits = |v: [u32; 3]| Vec3::from_array(v.map(f32::from_bits));
     let eleven = Light {
-        direction: (morning.direction + noon.direction) / 2.,
-        direct: (morning.direct + noon.direct) / 2.,
-        ambient: (morning.ambient + noon.ambient) / 2.,
+        direction: bits([0xbf1a_e148, 0x3f80_0000, 0x3f30_a3d7]),
+        direct: bits([0x3f65_1eb8, 0x3f42_8f5c, 0x3f08_f5c2]),
+        ambient: bits([0x3ed7_0a3e, 0x3ef3_3334, 0x3f17_0a3e]),
     };
     for (minute, expected) in [(600, morning), (660, eleven), (720, noon), (840, afternoon)] {
         assert_eq!(Environment::new(minute).unwrap().sample().light, expected);
