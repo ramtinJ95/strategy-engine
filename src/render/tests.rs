@@ -18,14 +18,14 @@ fn load(name: &str) -> World {
 
 #[test]
 fn stacked_rock_triangles_fit_at_exact_clearance() {
-    // Hand fixture: shoulders end at x = +/-5; deck [3.4944000244140625,5].
+    // Hand fixture: shoulders end at x = +/-9; deck [3.4944000244140625,5].
     // Seed zero makes the 7 m rock 7 * 1.56 * .32 m high (f32).
     let top = 3.4944000244140625_f64;
     let plan = |clear| {
         serde_json::from_value(serde_json::json!({
-        "spans":{"pass":{"center":[0,0],"size":[36,16],"height":5,"clear_height":clear,"opening_width":10}},
-        "sites":{"low":{"center":[0,0],"size":[7,7],"prop":"boulder","level":"ground"},
-                 "high":{"center":[0,0],"size":[7,7],"prop":"boulder","level":"pass"}}
+        "spans":{"pass":{"center":[0,0],"size":[36,22],"height":5,"clear_height":clear,"opening_width":18}},
+        "sites":{"low":{"center":[5,5],"size":[7,7],"prop":"boulder","level":"ground"},
+                 "high":{"center":[5,5],"size":[7,7],"prop":"boulder","level":"pass"}}
     })).unwrap()
     };
     let mut s = crate::Session::default();
@@ -35,7 +35,7 @@ fn stacked_rock_triangles_fit_at_exact_clearance() {
         let mut heights = Vec::new();
         for &i in &mesh.indices {
             let [x, y, z] = mesh.vertices[i as usize].position;
-            assert!(x.abs() < 5. && z.abs() < 8.);
+            assert!((x - 5.).abs() <= 3.5 && (z - 5.).abs() <= 3.5);
             heights.push(y);
         }
         assert_eq!(heights.iter().copied().reduce(f32::min), Some(floor));
@@ -45,7 +45,7 @@ fn stacked_rock_triangles_fit_at_exact_clearance() {
         );
         let cover = s
             .world
-            .shelter([0., f64::from(floor) + 0.1, 0.], [0.; 2])
+            .shelter([5., f64::from(floor) + 0.1, 5.], [0.; 2])
             .unwrap()
             .unwrap();
         assert_eq!(cover.site, name);

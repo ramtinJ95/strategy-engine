@@ -44,7 +44,7 @@ fn fingerprint_tracks_boulder_level_off_the_delivery_route() {
     plan["spans"]["pass"] = json!({"center":[40,40],"size":[36,12],"height":5,
         "clear_height":3.25,"opening_width":10});
     plan["sites"]["boulder"] =
-        json!({"center":[40,40],"size":[3,3],"prop":"boulder","level":"ground"});
+        json!({"center":[43,42.5],"size":[3,3],"prop":"boulder","level":"ground"});
     let mut raised = plan.clone();
     raised["sites"]["boulder"]["level"] = json!("pass");
     compare(&plan, &raised, "site level");

@@ -2126,14 +2126,18 @@ To see two rocks at the same point, run the [stacked prop replay](../scenes/stac
 ```sh
 {
   cat scenes/stacked-props.jsonl
-  echo '{"op":"capture","camera":{"yaw":0,"tilt":30,"target_y":3,"span":18}}'
+  echo '{"op":"capture","camera":{"target":[2.75,2.75],"yaw":0,"tilt":30,"target_y":3,"span":18}}'
 } | target/debug/strategy-engine > target/stacked.jsonl
 jq -c '.site_supports // .hit // .site // empty' target/stacked.jsonl
 jq -r '.png_base64 // empty' target/stacked.jsonl | base64 -d > target/stacked.png
 ```
 
 `inspect.site_supports` puts **high** on `pass` at 5 m and **low** on
-`ground` at 0 m. The same pixel picks high, then low with the cap lifted.
+`ground` at 0 m. Both sit at [2.75, 2.75], beside the two crossing lines.
+Each through-road reserves the same 1 m setback as an authored road
+on its level. Moving low to [0, 0] blocks the ground crossing; moving
+high there blocks the deck crossing. Both edits are refused.
+The same pixel picks high, then low with the cap lifted.
 The ground walk stops at low, the deck walk at high. The last sweep hits
 high even though it starts outside the span. The capture shows both.
 Only boulders on dry span maps without relief or a terrace accept

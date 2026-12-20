@@ -7,6 +7,8 @@ const SCENE: &str = include_str!("../scenes/terrace.jsonl");
 
 #[path = "agents/fingerprint_plan.rs"]
 mod fingerprint_plan;
+#[path = "agents/stacked.rs"]
+mod stacked;
 #[path = "agents/working_street.rs"]
 mod working_street;
 
@@ -451,7 +453,7 @@ fn stacked_boulders_pick_walk_restore_and_reject_atomically() {
             "walls",
         ),
         (
-            json!({"op":"site","id":"low","center":[0,0],"size":[3,3],"prop":"boulder","level":"pass"}),
+            json!({"op":"site","id":"low","center":[2.75,2.75],"size":[3,3],"prop":"boulder","level":"pass"}),
             "clearance",
         ),
         (

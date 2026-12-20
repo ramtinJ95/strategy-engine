@@ -155,9 +155,14 @@ impl World {
         let min = plot.min.min(rock.min);
         let max = plot.max.max(rock.max);
         for (slot, (id, span)) in self.spans.iter().enumerate() {
+            // Network::build always adds these two through-roads. Reserve
+            // their normal road setback, but only on the owning surface.
             if level == id {
                 if !span.covers(min) || !span.covers(max) {
                     return Err(format!("boulder must fit entirely on deck {id}"));
+                }
+                if site.blocks(&span.links().upper) {
+                    return Err(format!("site would block the deck crossing of {id}"));
                 }
                 return Ok(span.opening().overlaps(rock).then_some(slot));
             }
@@ -170,6 +175,9 @@ impl World {
                 if site.model.bounds[1].y > span.clear_height {
                     return Err(format!("boulder protrudes through underside of {id}"));
                 }
+            }
+            if level == GROUND && site.blocks(&span.links().ground) {
+                return Err(format!("site would block the ground crossing of {id}"));
             }
         }
         Ok(None)
