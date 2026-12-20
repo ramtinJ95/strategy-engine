@@ -974,6 +974,26 @@ mod scale {
             s.execute(crate::Command::StepCensus { ticks: 1 }).unwrap();
         });
         assert_eq!(s.traffic().unwrap().tick, 1);
+
+        if limit == 1 {
+            // Negative control in the same isolated child. A join begun
+            // inside an installed pool is invisible to caller-only TLS.
+            let hidden = rayon::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .build()
+                .unwrap();
+            let mut t = s.traffic().unwrap().clone();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                space::assert_split(None, 0, || hidden.install(|| t.run_ticks(1, true)));
+            }));
+            assert_eq!(t.tick, 2);
+            let panic = result.expect_err("missed a join inside step");
+            assert!(
+                panic
+                    .downcast_ref::<String>()
+                    .is_some_and(|s| s.contains("unexpected district join"))
+            );
+        }
     }
 
     #[cfg(debug_assertions)]
@@ -1071,6 +1091,8 @@ mod scale {
         }
         let mut split = s.traffic().unwrap().clone();
         assert!((2..16).contains(&split.districts.len()));
+        // The seed-17 town has jittered streets, doorsteps and cross links.
+        space::regroup::compare(&split);
         let mut serial = split.clone();
         serial.districts = Districts::single(serial.lanes.len(), serial.agents.len());
         let pool = rayon::ThreadPoolBuilder::new()
