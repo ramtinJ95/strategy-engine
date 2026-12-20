@@ -10,6 +10,7 @@ use arrayvec::ArrayVec;
 pub use production::{Amount, Process, Station};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -285,8 +286,32 @@ fn bin(stock: &mut Vec<Stock>, site: &str, good: &str) -> usize {
     stock.len() - 1
 }
 
+// Supply reads the map only while compiling the plan. Every request
+// needs both legs, even if its stock will not exist until a later tick.
+pub(crate) trait SupplyMap {
+    fn leg(&mut self, from: &str, to: &str, width: f64) -> Result<Arc<Leg>, String>;
+    fn building(&mut self, id: &str) -> Result<bool, String>;
+}
+
+impl SupplyMap for crate::Snapshot<'_> {
+    fn leg(&mut self, from: &str, to: &str, width: f64) -> Result<Arc<Leg>, String> {
+        Leg::between(self, from, to, width)
+    }
+
+    fn building(&mut self, id: &str) -> Result<bool, String> {
+        Ok(self.world.sites.get(id).is_some_and(|s| s.door.is_some()))
+    }
+}
+
 impl Traffic {
     pub(crate) fn supply(world: &World, plan: SupplyPlan) -> Result<Self, String> {
+        Self::supply_on(plan, || world.snapshot())
+    }
+
+    pub(crate) fn supply_on<M: SupplyMap>(
+        plan: SupplyPlan,
+        map: impl FnOnce() -> M,
+    ) -> Result<Self, String> {
         let SupplyPlan {
             right_of_way,
             crews,
@@ -307,7 +332,7 @@ impl Traffic {
                 "supply requires 1..{MAX_FLOWS} crews and requests, 1..{MAX_AGENTS} residents and up to {MAX_BINS} stock entries"
             ));
         }
-        let map = world.snapshot();
+        let mut map = map();
         let mut stock = Vec::new();
         let mut requests = Vec::new();
         for demand in demands {
@@ -317,8 +342,7 @@ impl Traffic {
             }
             let source = bin(&mut stock, &demand.from, &demand.good);
             let target = bin(&mut stock, &demand.to, &demand.good);
-            let mut route = Lane::new(
-                &map,
+            let mut route = Lane::compile(
                 Flow {
                     from: demand.from.clone(),
                     to: demand.to.clone(),
@@ -328,8 +352,9 @@ impl Traffic {
                     cargo: Some(Cargo::Crate),
                     orders: Vec::new(),
                 },
+                |from, to, width| map.leg(from, to, width),
             )?;
-            route.reverse = Some(Leg::between(&map, &demand.to, &demand.from, WIDTH)?);
+            route.reverse = Some(map.leg(&demand.to, &demand.from, WIDTH)?);
             route.active = 0;
             route.manifest = None;
             requests.push(Request {
@@ -345,7 +370,7 @@ impl Traffic {
         let mut production = Vec::new();
         let mut pending_output = 0u32;
         for process in processes {
-            let job = Station::compile(world, &mut stock, process)?;
+            let job = Station::compile(&mut map, &mut stock, process)?;
             pending_output = job
                 .remaining_output()
                 .and_then(|n| pending_output.checked_add(n))

@@ -12,6 +12,7 @@ mod fingerprint;
 mod priority;
 mod space;
 mod supply;
+pub(crate) use supply::SupplyMap;
 pub use supply::{Amount, Crew, Demand, Process, Station, Stock, Supply, SupplyPlan, SupplyTotals};
 mod work;
 use crate::{
@@ -111,10 +112,6 @@ struct Lane {
 }
 
 impl Lane {
-    fn new(map: &crate::Snapshot<'_>, flow: Flow) -> Result<Self, String> {
-        Self::compile(flow, |from, to, width| Leg::between(map, from, to, width))
-    }
-
     fn compile(
         flow: Flow,
         mut between: impl FnMut(&str, &str, f64) -> Result<Arc<Leg>, String>,
