@@ -326,7 +326,9 @@ impl Drainage {
             (0.35, 1.8, Channel(1.8), false),
             (0.65, 1.3, Channel(2.3), false),
             (0., 1.75, Channel(3.1), false),
-            (0., 2.4, Channel(2.5), false),
+            // Last resort in a deep hollow: lower the sill instead
+            // of allowing a perched flood to engulf the side valley.
+            (0., 2.4, Channel(if deep { 3.5 } else { 2.5 }), false),
         ] {
             if matches!(outlet, Lake(_)) && !deep {
                 continue;
