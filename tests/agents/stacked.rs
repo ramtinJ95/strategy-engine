@@ -188,3 +188,46 @@ fn rounded_rock_rim_must_clear_the_opening_even_when_the_plot_fits() {
         "site rim: boulder must clear opening walls of pass"
     );
 }
+
+#[test]
+fn rounded_rock_rim_must_clear_both_through_roads() {
+    // At 9002.6 the full-radius spoke rounds inward past 9001.1.
+    // Moving the same plot 1 mm farther out clears the whole crossing.
+    for (id, level, crossing, seed) in [
+        ("low", "ground", "ground", 2527),
+        ("high", "pass", "deck", 2341),
+    ] {
+        let ground = level == "ground";
+        let center = if ground { [9000.1, 0.] } else { [0., 9000.1] };
+        let points = if ground {
+            [[9000.1, -8.], [9000.1, 8.]]
+        } else {
+            [[-6., 9000.1], [6., 9000.1]]
+        };
+        let at = |offset| {
+            let (x, z) = if ground { (offset, 0.) } else { (0.5, offset) };
+            let mut edit = rock(id, level, x, z);
+            edit["asset_seed"] = json!(seed);
+            edit
+        };
+        let mut s = Session::default();
+        let map = json!({"op":"map","plan":{"sites":{},"spans":{"pass":{
+            "center":center,"size":[36,14],"height":5,"clear_height":4.5,"opening_width":10
+        }}}});
+        send(&mut s, map).unwrap();
+        let before = send(&mut s, json!({"op":"inspect"})).unwrap();
+        assert_eq!(
+            send(&mut s, at(9002.6)).unwrap_err(),
+            format!("site {id}: site would block the {crossing} crossing of pass")
+        );
+        assert_eq!(send(&mut s, json!({"op":"inspect"})).unwrap(), before);
+        send(&mut s, at(9002.601)).unwrap();
+        for width in [1.9995, 1.999] {
+            let walk = json!({"op":"forecast","route":{"on":{"level":level,"points":points}},
+                "speed":2,"height":1.8,"width":width});
+            let end = send(&mut s, walk).unwrap();
+            assert_eq!(end["status"], "arrived", "{end}");
+            assert_eq!(end["tick"], if ground { 480 } else { 360 });
+        }
+    }
+}
