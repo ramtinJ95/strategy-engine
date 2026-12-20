@@ -26,36 +26,40 @@ pub(super) fn worker_bit(parallel: bool) -> u64 {
 // Route envelopes are a cheap rejection. Check individual swept segments
 // before joining districts: an L-shaped cross-town route need not serialize
 // residents on every street inside its bounding rectangle.
-struct Corridor {
+#[cfg_attr(test, derive(PartialEq))]
+#[derive(Clone, Debug)]
+pub(super) struct Corridor {
     bounds: (DVec3, DVec3),
     segments: Vec<(DVec3, DVec3)>,
 }
 
+impl Lane {
+    // Include both directions and the original leg behind a detour.
+    fn corridors(&self) -> impl Iterator<Item = &Corridor> {
+        std::iter::once(&self.leg)
+            .chain(&self.reverse)
+            .chain(self.detour.iter().map(|d| &d.original))
+            .map(|leg| &leg.corridor)
+    }
+}
+
 impl Corridor {
-    fn new(lane: &Lane) -> Self {
+    pub(super) fn new(forecast: &crate::Motion, bounds: (DVec3, DVec3)) -> Self {
         let mut segments = Vec::new();
-        let mut bounds = (DVec3::INFINITY, DVec3::NEG_INFINITY);
-        // Keep reverse and original paths covered even across a leg change.
-        for leg in std::iter::once(&lane.leg)
-            .chain(&lane.reverse)
-            .chain(lane.detour.iter().map(|d| &d.original))
-        {
-            let half = gap(leg.forecast.size) * 0.5 + DVec3::splat(1e-7);
-            bounds.0 = bounds.0.min(leg.bounds.0 - half);
-            bounds.1 = bounds.1.max(leg.bounds.1 + half);
-            // Bound pairwise setup even on long, highly tessellated paths.
-            // Coalescing adjacent segments can only add candidate conflicts.
-            let points = &leg.forecast.points;
-            let stride = (points.len() - 1).div_ceil(64);
-            for i in (0..points.len() - 1).step_by(stride) {
-                let mut lo = points[i];
-                let mut hi = lo;
-                for &q in &points[i + 1..=(i + stride).min(points.len() - 1)] {
-                    lo = lo.min(q);
-                    hi = hi.max(q);
-                }
-                segments.push((lo - half, hi + half));
+        let half = gap(forecast.size) * 0.5 + DVec3::splat(1e-7);
+        let bounds = (bounds.0 - half, bounds.1 + half);
+        // Bound pairwise setup even on long, highly tessellated paths.
+        // Coalescing adjacent segments can only add candidate conflicts.
+        let points = &forecast.points;
+        let stride = (points.len() - 1).div_ceil(64);
+        for i in (0..points.len() - 1).step_by(stride) {
+            let mut lo = points[i];
+            let mut hi = lo;
+            for &q in &points[i + 1..=(i + stride).min(points.len() - 1)] {
+                lo = lo.min(q);
+                hi = hi.max(q);
             }
+            segments.push((lo - half, hi + half));
         }
         Self { bounds, segments }
     }
@@ -71,9 +75,16 @@ impl Corridor {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct District {
+pub(super) struct Districts {
     ids: Vec<usize>,
-    grid: Grid,
+    parts: Box<arrayvec::ArrayVec<Part, { super::MAX_FLOWS }>>,
+    storage: Storage,
+}
+
+#[derive(Clone, Debug)]
+struct Part {
+    lanes: usize,
+    people: usize,
 }
 
 pub(super) struct Group<'a> {
@@ -81,22 +92,39 @@ pub(super) struct Group<'a> {
     pub agents: &'a mut [Agent],
 }
 
-impl District {
-    #[cfg(test)]
-    pub(super) fn single(count: usize, len: usize) -> Self {
+impl Districts {
+    pub fn single(count: usize, len: usize) -> Self {
+        let mut parts = Box::new(arrayvec::ArrayVec::new());
+        parts.push(Part {
+            lanes: count,
+            people: len,
+        });
         Self {
             ids: (0..count).collect(),
-            grid: Grid::new(len),
+            parts,
+            storage: Storage::new(len),
         }
     }
 
-    pub fn partition(lanes: &[Lane]) -> Vec<Self> {
-        let bounds: Vec<_> = lanes.iter().map(Corridor::new).collect();
-        // <=256 lanes. Merge components, not the intervening lane indices.
-        let mut labels: Vec<_> = (0..lanes.len()).collect();
-        for (i, a) in bounds.iter().enumerate() {
-            for (j, b) in bounds[..i].iter().enumerate() {
-                if labels[i] != labels[j] && a.overlaps(b) {
+    pub fn new(lanes: &[Lane], len: usize) -> Self {
+        let mut result = Self::single(lanes.len(), len);
+        result.partition(lanes);
+        result
+    }
+
+    pub fn len(&self) -> usize {
+        self.parts.len()
+    }
+
+    // One label and at most one district per validated lane. A destination
+    // change only regroups the same residents, never grows the grid.
+    pub fn partition(&mut self, lanes: &[Lane]) {
+        let mut labels: arrayvec::ArrayVec<_, { super::MAX_FLOWS }> = (0..lanes.len()).collect();
+        for (i, a) in lanes.iter().enumerate() {
+            for (j, b) in lanes[..i].iter().enumerate() {
+                if labels[i] != labels[j]
+                    && a.corridors().any(|x| b.corridors().any(|y| x.overlaps(y)))
+                {
                     let lo = labels[i].min(labels[j]);
                     let hi = labels[i].max(labels[j]);
                     for id in &mut labels[..=i] {
@@ -107,25 +135,19 @@ impl District {
                 }
             }
         }
-        let mut parts = vec![Vec::new(); lanes.len()];
-        for (i, id) in labels.into_iter().enumerate() {
-            parts[id].push(i);
+        // Same order as grouping by minimum lane ID, then by input order.
+        self.ids.sort_unstable_by_key(|&i| (labels[i], i));
+        self.parts.clear();
+        for ids in self.ids.chunk_by(|&a, &b| labels[a] == labels[b]) {
+            self.parts.push(Part {
+                lanes: ids.len(),
+                people: ids.iter().map(|&i| usize::from(lanes[i].flow.count)).sum(),
+            });
         }
-        parts
-            .into_iter()
-            .filter(|v| !v.is_empty())
-            .map(|ids| {
-                let count = ids.iter().map(|&i| usize::from(lanes[i].flow.count)).sum();
-                Self {
-                    ids,
-                    grid: Grid::new(count),
-                }
-            })
-            .collect()
     }
 
     pub fn step(
-        districts: &mut [Self],
+        &mut self,
         lanes: &mut [Lane],
         mut agents: &mut [Agent],
         tick: u64,
@@ -146,39 +168,47 @@ impl District {
                 agents: group,
             }));
         }
-        for &id in districts.iter().flat_map(|d| &d.ids) {
+        for &id in &self.ids {
             ordered.push(by_id[id].take().unwrap());
         }
-        Self::run(districts, &mut ordered, tick, parallel)
+        Self::run(
+            &self.parts,
+            self.storage.grid(),
+            &mut ordered,
+            tick,
+            parallel,
+        )
     }
 
     fn run(
-        districts: &mut [Self],
+        districts: &[Part],
+        grid: Grid<'_>,
         groups: &mut [Group<'_>],
         tick: u64,
         parallel: bool,
     ) -> (usize, bool, u64) {
         if districts.len() == 1 {
-            let (n, p) = super::move_agents(&mut districts[0].grid, groups, tick);
+            let (n, p) = super::move_agents(&mut grid.for_district(), groups, tick);
             return (n, p, worker_bit(parallel));
         }
         // Split near half the population, not half the number of streets.
-        let total: usize = districts.iter().map(|d| d.grid.entries.len()).sum();
+        let total = grid.entries.len();
         let mut count = 0;
         let mut mid = 0;
         let mut boundary = 0;
         for d in &districts[..districts.len() - 1] {
-            count += d.grid.entries.len();
-            boundary += d.ids.len();
+            count += d.people;
+            boundary += d.lanes;
             mid += 1;
             if count * 2 >= total {
                 break;
             }
         }
-        let (left, right) = districts.split_at_mut(mid);
+        let (left, right) = districts.split_at(mid);
         let (a, b) = groups.split_at_mut(boundary);
-        let mut l = || Self::run(left, a, tick, parallel);
-        let mut r = || Self::run(right, b, tick, parallel);
+        let (x, y) = grid.split(count);
+        let l = || Self::run(left, x, a, tick, parallel);
+        let r = || Self::run(right, y, b, tick, parallel);
         let ((n, p, x), (m, q, y)) = if parallel && total >= 512 {
             rayon::join(l, r)
         } else {
@@ -200,15 +230,16 @@ struct Entry {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct Grid {
+struct Storage {
     heads: Vec<usize>,
     entries: Vec<Entry>,
 }
 
-impl Grid {
+impl Storage {
     fn new(len: usize) -> Self {
         Self {
-            heads: vec![EMPTY; (len * 2).next_power_of_two()],
+            // Each part uses next_power_of_two(2 * people) <= 4 * people.
+            heads: vec![EMPTY; len * 4],
             entries: vec![
                 Entry {
                     body: None,
@@ -217,6 +248,40 @@ impl Grid {
                 len
             ],
         }
+    }
+
+    fn grid(&mut self) -> Grid<'_> {
+        Grid {
+            heads: &mut self.heads,
+            entries: &mut self.entries,
+        }
+    }
+}
+
+pub(super) struct Grid<'a> {
+    heads: &'a mut [usize],
+    entries: &'a mut [Entry],
+}
+
+impl Grid<'_> {
+    fn for_district(mut self) -> Self {
+        self.heads = &mut self.heads[..(self.entries.len() * 2).next_power_of_two()];
+        self
+    }
+
+    fn split(self, people: usize) -> (Self, Self) {
+        let (a, b) = self.entries.split_at_mut(people);
+        let (x, y) = self.heads.split_at_mut(people * 4);
+        (
+            Self {
+                heads: x,
+                entries: a,
+            },
+            Self {
+                heads: y,
+                entries: b,
+            },
+        )
     }
 
     fn bucket(&self, x: i32, z: i32) -> usize {
@@ -228,10 +293,11 @@ impl Grid {
         self.heads.fill(EMPTY);
         let mut i = 0;
         for g in groups {
+            let size = g.lane.leg.forecast.size;
             for a in g.agents.iter() {
                 self.entries[i].body = None;
                 if let Some(p) = a.position {
-                    self.set(i, Some(p), g.lane.leg.forecast.size);
+                    self.set(i, Some(p), size);
                 }
                 i += 1;
             }
@@ -250,6 +316,7 @@ impl Grid {
         self.entries[i].body = p.map(|p| (p, size));
     }
 
+    #[inline]
     pub fn occupied(&self, i: usize, p: DVec3, size: DVec3) -> bool {
         // Bucket by start-of-tick position. A committed body moves at
         // most 1/30 m. Even including that step and the safety reserve,
@@ -286,7 +353,8 @@ impl Grid {
 fn lowest_span_separates_even_the_tallest_body_but_stair_feet_still_interact() {
     // Level names do not suppress physical conflicts. Both the shared
     // reservation grid and the district broad phase use the actual boxes.
-    let mut grid = Grid::new(2);
+    let mut storage = Storage::new(2);
+    let mut grid = storage.grid().for_district();
     let (tall, y) = crate::geometry::body(0.8, crate::geometry::MAX_BODY_HEIGHT).unwrap();
     let (walker, centre) = crate::geometry::body(super::WIDTH, super::HEIGHT).unwrap();
     grid.set(0, Some(DVec3::Y * y), tall);
@@ -302,7 +370,8 @@ fn lowest_span_separates_even_the_tallest_body_but_stair_feet_still_interact() {
 
 #[test]
 fn grid_matches_full_scan_through_cell_edges_and_removals() {
-    let mut grid = Grid::new(173);
+    let mut storage = Storage::new(173);
+    let mut grid = storage.grid().for_district();
     for i in 0..173 {
         let x = (i % 19) as f64 - 9.01;
         let z = (i / 19) as f64 - 4.99;
