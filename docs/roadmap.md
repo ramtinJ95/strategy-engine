@@ -274,6 +274,9 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Repeat the reservation wait at the west mouth and with a wide carrier
 - [ ] Resolve site support and clearance per surface and draw graded approaches
 - [x] Carve a riverbed and model flow and wetness on resident terrain (#48)
+- [x] Fit or refuse a river near the map edge without sampling beyond the terrain (#74)
+- [ ] Pin the frame-inclusive bound of the 5 m outlet probe in the edge tests and sample the lattice directly in the hydrology unit tests
+- [ ] Assert that river stations stay 4 m inside the frame where the rim check reads its 4 m stencil
 - [ ] Make `water` report the same `bed_elevation` on a bank slab inside the relief extent (now 0) and outside it (now deck height)
 - [x] Carry riverbeds, flow and wetness across region seams (#49)
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads

@@ -14,6 +14,54 @@ fn plan(at: [i32; 2], release_lps: u32, runoff_mm_day: u16) -> Hydrology {
 }
 
 #[test]
+fn outer_flank_fits_only_sample_the_dry_lattice() {
+    // Previously out-of-bounds courses from the 0..200 seed sweep.
+    for (side, at, seeds) in [
+        (
+            96,
+            [24, -16],
+            &[
+                2, 5, 6, 7, 9, 12, 14, 19, 20, 22, 24, 27, 30, 33, 34, 35, 38, 40, 42, 53, 63, 70,
+                72, 73,
+            ][..],
+        ),
+        (192, [48, -32], &[64, 75, 84, 100, 162, 177]),
+        (384, [28, 132], &[156]),
+    ] {
+        for &seed in seeds {
+            let relief = crate::Relief {
+                side,
+                seed,
+                half_pass: 10,
+                peak: 14.,
+            };
+            let land = relief.bake().unwrap();
+            let height = |p: DVec2| {
+                assert!(
+                    p.abs().max_element() <= f64::from(side) / 2.,
+                    "{relief:?}: {p}"
+                );
+                land.grid.height(p)
+            };
+            let graph = relief.drainage(|p| height(p) as f32);
+            match graph.river(plan(at, 1450, 20), seed, height) {
+                Ok(river) => {
+                    assert_eq!(
+                        river.path.last().unwrap().at.abs().max_element(),
+                        f64::from(side) / 2. - 4.
+                    );
+                    super::tests::Coverage::default().check(&river, &land);
+                }
+                Err(e) => assert!(
+                    e.ends_with("no low terminal basin fits on the outer flank"),
+                    "{relief:?}: {e}"
+                ),
+            }
+        }
+    }
+}
+
+#[test]
 fn complete_reaches_and_actual_basin_floors() {
     for (side, seed, at, half_pass, peak, release, runoff) in [
         (384, 101, [108, 112], 10, 14., 1450, 20),
