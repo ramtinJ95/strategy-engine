@@ -166,6 +166,9 @@ fn scenario_directories_are_isolated_and_cleaned_on_panic() {
         panic!("interrupted scenario");
     });
     assert!(result.is_err());
+    // A concurrent test can create its directory before this check runs.
+    let successor = TempDir::new("scenario");
+    assert_ne!(successor.0, path);
     assert!(!path.try_exists().unwrap());
     assert!(first.0.is_dir());
 }

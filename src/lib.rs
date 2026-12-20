@@ -899,12 +899,7 @@ impl World {
 
 impl Session {
     fn prepare_frame(&self, frame: &mut render::Frame, camera: Camera, floor: f32) {
-        frame.prepare(
-            self.world.environment.sample(),
-            self.trial.as_ref(),
-            camera,
-            floor,
-        );
+        frame.prepare(&self.world, self.trial.as_ref(), camera, floor);
     }
 
     pub fn motion(&self) -> Option<&Motion> {
@@ -1239,10 +1234,9 @@ impl Session {
                     return Err("pixel is outside the camera image".into());
                 }
                 let pixel = pixel.into();
-                let (ground, depth, terrain, level) =
+                let (ground, ray, terrain, level) =
                     camera.terrain(world, pixel, cutaway.as_deref());
-                let (site, part) =
-                    render::pick(world, camera, pixel, cutaway.as_deref(), depth).unzip();
+                let (site, part) = render::pick(world, ray, cutaway.as_deref()).unzip();
                 let level = site
                     .as_ref()
                     .map(|id| &world.sites[id])

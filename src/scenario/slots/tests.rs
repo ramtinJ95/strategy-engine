@@ -52,7 +52,8 @@ fn failed_commit_is_not_acknowledged() {
         .query_one("PRAGMA synchronous", [], |r| r.get(0))
         .unwrap();
     assert_eq!(sync, 3); // EXTRA
-    slot.write(0, true, "one", "first", b"old", None).unwrap();
+    slot.write(0, Some(&path), "one", "first", b"old", None)
+        .unwrap();
     // Let both writes succeed; only COMMIT can fail the deferred check.
     slot.db
         .execute_batch(
@@ -65,7 +66,7 @@ fn failed_commit_is_not_acknowledged() {
         )
         .unwrap();
     let error = slot
-        .write(1, false, "two", "second", b"new", Some(b"checkpoint"))
+        .write(1, None, "two", "second", b"new", Some(b"checkpoint"))
         .unwrap_err();
     assert!(error.to_string().contains("FOREIGN KEY"), "{error}");
     drop(slot);
@@ -84,6 +85,83 @@ fn update(scenario: &Scenario, walking: bool) {
     }
     step(&mut play, r#"{"op":"step","ticks":43}"#);
     assert_eq!(play.save("grain", 1, walking).unwrap().0, 2);
+}
+
+fn starting(scenario: &Scenario) -> Play {
+    let mut play = scenario.play("mill").unwrap();
+    step(
+        &mut play,
+        include_str!("../../../scenes/production.jsonl")
+            .lines()
+            .nth(1)
+            .unwrap(),
+    );
+    step(&mut play, r#"{"op":"convoy","lane":0,"action":"hold"}"#);
+    play
+}
+
+fn child(root: &Path, point: &str, code: i32) {
+    let status = process::Command::new(env::current_exe().unwrap())
+        .args(["--exact", std::thread::current().name().unwrap()])
+        .env("TEST_SLOT_ROOT", root)
+        .env("TEST_SLOT_EXIT", point)
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(code), "{point}");
+}
+
+#[test]
+fn interrupted_first_save_reclaims_only_an_uncommitted_name() {
+    if let Some(root) = env::var_os("TEST_SLOT_ROOT") {
+        let scenario = Scenario::new(Path::new(&root)).unwrap();
+        let mut play = starting(&scenario);
+        let saved = play.save_slot("grain", 0);
+        match env::var("TEST_SLOT_EXIT").unwrap().as_str() {
+            "retry" => assert_eq!(saved.unwrap().0, 1),
+            "committed" | "empty" => assert!(saved.is_err()),
+            _ => panic!("child missed requested exit"),
+        }
+        return;
+    }
+    let mut lines = include_str!("../../../scenes/production.jsonl").lines();
+    let (temp, scenario) = fixture(lines.next().unwrap());
+    let path = temp.0.join("mill/saves/grain.sqlite");
+    fs::create_dir(path.parent().unwrap()).unwrap();
+    for point in [
+        "reserved",
+        "journal",
+        "generation",
+        "before-commit",
+        "after-commit",
+    ] {
+        if point == "reserved" {
+            // A RESERVED lock allows readers, but not a second creator.
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch("BEGIN IMMEDIATE").unwrap();
+            child(&temp.0, "empty", 0);
+            drop(db);
+            assert_eq!(fs::metadata(&path).unwrap().len(), 0);
+        } else {
+            child(&temp.0, point, 77);
+        }
+        let retry = if point == "after-commit" {
+            "committed"
+        } else {
+            "retry"
+        };
+        child(&temp.0, retry, 0);
+        let (revision, report) = scenario.play("mill").unwrap().open_slot("grain").unwrap();
+        assert_eq!(revision, 1);
+        assert_eq!(
+            report.target,
+            Cursor {
+                epoch: 1,
+                tick: 0,
+                last_applied_seq: 1
+            }
+        );
+        fs::remove_file(&path).unwrap();
+    }
 }
 
 #[test]
@@ -133,13 +211,7 @@ fn interrupted_update(walking: bool) {
 
     for point in ["journal", "generation", "before-commit", "after-commit"] {
         fs::write(&path, &initial).unwrap();
-        let status = process::Command::new(env::current_exe().unwrap())
-            .args(["--exact", std::thread::current().name().unwrap()])
-            .env("TEST_SLOT_ROOT", root)
-            .env("TEST_SLOT_EXIT", point)
-            .status()
-            .unwrap();
-        assert_eq!(status.code(), Some(77), "{point}");
+        child(root, point, 77);
         let expected = if point == "after-commit" { &new } else { &old };
         let mut next = scenario.play("mill").unwrap();
         let (revision, report) = next.open_slot("grain").unwrap();
@@ -224,7 +296,7 @@ fn checkpoint_full_crowd_and_both_blob_limits_round_trip() {
     bytes.resize(MAX_CHECKPOINT, b' ');
     let mut slot = Slot::connect(&path, "grain").unwrap();
     for revision in 1..=2 {
-        slot.write(revision, false, &manifest, &head, &trace, Some(&bytes))
+        slot.write(revision, None, &manifest, &head, &trace, Some(&bytes))
             .unwrap();
         eprintln!(
             "after replacing revision {revision}: {} database bytes",
