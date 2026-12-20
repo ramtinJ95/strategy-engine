@@ -106,7 +106,8 @@ fn native_road_compares_close_cuts_to_the_last_retained_waypoint() {
     send(&mut s, map);
 
     // Drop the 7.45 nm cut but keep x = 8 + 2^-26, 14.90 nm from x=8.
-    let route = send(&mut s, commands.next().unwrap());
+    let route_query = commands.next().unwrap();
+    let route = send(&mut s, route_query.clone());
     let third = 8.000000014901161;
     let via = [4., 4.75, 7., 8., third, 50., 52.25, 53.]
         .map(|x| json!({"at":[x,10.25],"level":"ground"}));
@@ -120,6 +121,14 @@ fn native_road_compares_close_cuts_to_the_last_retained_waypoint() {
     assert_eq!(end["points"][5][0], third);
     assert_eq!(end["status"], "arrived");
     assert_eq!(end["tick"], 1506);
+
+    // Without s3 the next cut after s2 is far away (x=50). That must
+    // not rescue s2: it is still only 2^-27 m from the retained s1.
+    send(&mut s, json!({"op":"remove","id":"s3"}));
+    let pair = send(&mut s, route_query);
+    let expected =
+        [4., 4.75, 7., 8., 50., 52.25, 53.].map(|x| json!({"at":[x,10.25],"level":"ground"}));
+    assert_eq!(pair["via"], json!(expected));
 }
 
 #[test]
@@ -327,22 +336,46 @@ fn unrelated_native_road_does_not_limit_a_flat_trip() {
 #[test]
 fn native_road_window_counts_empty_cells_before_paint() {
     let mut s = field();
-    let road = |a, b| json!({"op":"native_road","id":"lane","native_width":1.3,"points":[a,b]});
+    let mut check = |native_width, from, fits, exceeds, reason: &str| {
+        let mut error = |to| {
+            s.execute(Command::NativeRoad {
+                id: "lane".into(),
+                native_width,
+                points: [from, to],
+            })
+            .err()
+        };
+        assert_eq!(error(fits), None, "to {fits:?}");
+        assert_eq!(error(exceeds).as_deref(), Some(reason), "to {exceeds:?}");
+    };
     let window = "road lane: native road bounding window exceeds 2048 cells (4096 terrain facets)";
     let paint = "road lane: native road exceeds 4096 paint triangles";
     // Outside the field, grade cannot mask either budget. Expand the two
-    // endpoints by 0.65 m, then round the box out to whole cells.
+    // endpoints by half the width, then round the box out to whole cells.
     let a = [100.65, 100.65];
-    for (from, fits, exceeds, reason) in [
-        (a, [131.35, 163.35], [131.351, 163.35], window), // 32×64 vs 33×64
-        (a, [144.35, 144.35], [144.351, 144.351], window), // 45² vs 46²
-        ([100.65, 100.], [779.65, 100.], [780.65, 100.], paint),
-        ([100.65, 100.5], [608.65, 100.5], [609.65, 100.5], paint),
-    ] {
-        send(&mut s, road(from, fits));
-        let next = serde_json::from_value(road(from, exceeds)).unwrap();
-        assert_eq!(s.execute(next).unwrap_err(), reason);
-    }
+    check(1.3, a, [131.35, 163.35], [131.351, 163.35], window); // 32×64 vs 33×64
+    check(1.3, a, [144.35, 144.35], [144.351, 144.351], window); // 45² vs 46²
+    // Three rows [100,103), with 682 then 683 columns: 2,049 cells.
+    let start = [100.125, 100.125];
+    check(0.25, start, [781.875, 102.875], [782.875, 102.875], window);
+
+    check(1.3, [100.65, 100.], [779.65, 100.], [780.65, 100.], paint);
+    check(
+        1.3,
+        [100.65, 100.5],
+        [608.65, 100.5],
+        [609.65, 100.5],
+        paint,
+    );
+
+    // Euler's formula gives 2I + B - 2 triangles. Inside the ribbon are
+    // I = 680 grid points (x=100..=779 at z=100). The 18-sided rim crosses
+    // 680 verticals, one horizontal and 680 diagonals twice each. Both
+    // ends of the z=99.5 rail already lie on diagonals, so the boundary
+    // has B = 18 + 2*(680+1+680) - 2 = 2738 vertices: 4096 triangles.
+    // Shift the east cap 1/8 m: one crossing is now distinct, so 4097.
+    let start = [100.5, 100.125];
+    check(1.25, start, [778.5, 100.125], [778.625, 100.125], paint);
 }
 
 #[test]
