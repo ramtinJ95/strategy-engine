@@ -5,7 +5,7 @@
 pub(crate) mod allocations;
 mod control;
 pub use control::Control;
-mod custody;
+pub mod custody;
 mod fingerprint;
 mod priority;
 mod space;
@@ -543,6 +543,28 @@ impl Traffic {
         } else {
             None
         }
+    }
+
+    pub(crate) fn resident_pose(&self, world: &World, id: usize) -> Result<crate::Pose, String> {
+        let a = self.resident(id)?.agent;
+        let lane = &self.lanes[a.lane];
+        // Inactive members never left home when their crew turned back.
+        let leg = if a.state == State::Idle && lane.returning {
+            lane.reverse
+                .as_ref()
+                .expect("returning crew has outbound leg")
+        } else {
+            &lane.leg
+        };
+        let trip = &leg.forecast;
+        let distance = trip.goal(a.elapsed).min(trip.distance);
+        Ok(trip.foot_pose(
+            world,
+            a.position,
+            distance,
+            a.state == State::Walking,
+            |d| leg.point(d),
+        ))
     }
 
     pub(crate) fn lane_distance(&self) -> Result<LaneDistance, String> {

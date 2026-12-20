@@ -4,6 +4,10 @@
 {"op":"capture"}
 {"op":"click","label":"14:00"}
 {"op":"capture"}
+{"op":"click","label":"Dusk"}
+{"op":"capture"}
+{"op":"click","label":"Night"}
+{"op":"capture"}
 {"op":"click","label":"Noon"}
 {"op":"key","key":"F6"}
 {"op":"capture"}

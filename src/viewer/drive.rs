@@ -26,6 +26,8 @@ pub enum Action {
     Observe {},
     /// Full inspection, even under --compact. Never repaints or advances.
     Inspect {},
+    /// Compare resident work and the walkers in the displayed scene without repainting.
+    ReplayState {},
     /// Primary click at the centre of one exact, visible text label.
     Click { label: String },
     /// A key press and release (e.g. P, N, L, F4 or Home).
@@ -78,6 +80,13 @@ pub struct Frame<'a> {
 }
 
 #[derive(Serialize)]
+struct ReplayState<'a> {
+    fingerprint: crate::Fingerprint,
+    stock: Option<&'a [crate::traffic::Stock]>,
+    walkers: usize,
+}
+
+#[derive(Serialize)]
 struct View<'a> {
     result: &'static str,
     backend: &'a str,
@@ -96,6 +105,8 @@ struct View<'a> {
     recipe: Option<crate::Recipe>,
     labels: &'a [(String, [f32; 2])],
     stats: DrawStats,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replay_state: Option<ReplayState<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     png_base64: Option<String>,
 }
@@ -183,6 +194,8 @@ pub struct Driver {
     clock: DisplayTime,
     viewport: Rect,
     labels: Vec<(String, [f32; 2])>,
+    #[cfg(test)]
+    copied: Option<String>,
 }
 
 impl Driver {
@@ -230,6 +243,8 @@ impl Driver {
             clock: DisplayTime { frame: 0, hz },
             viewport: Rect::NOTHING,
             labels: Vec::new(),
+            #[cfg(test)]
+            copied: None,
         };
         // Establish layout and hit regions before accepting the first click.
         driver.viewer.profiler = super::Profiler::scripted();
@@ -248,6 +263,7 @@ impl Driver {
 
     pub fn execute(&mut self, action: Action) -> Result<Reply<'_>, String> {
         let mut png_base64 = None;
+        let mut replay_state = None;
         let serial = self.viewer.recording.serial;
         match action {
             Action::ProfileStart {} => {
@@ -265,6 +281,21 @@ impl Driver {
                 return Ok(Reply::ProfileStop { serial });
             }
             Action::Observe {} | Action::Inspect {} => {}
+            Action::ReplayState {} => {
+                let Mode::Edit(w) = &self.viewer.mode else {
+                    return Err("replay_state requires resident traffic or supply".into());
+                };
+                let session = &w.editor.session;
+                let traffic = session
+                    .traffic()
+                    .ok_or("replay_state requires resident traffic or supply")?;
+                replay_state = Some(ReplayState {
+                    fingerprint: traffic.fingerprint(&session.world),
+                    stock: traffic.supply.as_ref().map(|s| s.stock.as_slice()),
+                    // A cached repaint uploads nothing but keeps these walkers on screen.
+                    walkers: w.last_frame.len(),
+                });
+            }
             Action::Settle {} => {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
                 loop {
@@ -361,6 +392,7 @@ impl Driver {
                 recipe: edit.and_then(|w| w.editor.recipe),
                 labels: &self.labels,
                 stats: v.stats,
+                replay_state,
                 png_base64,
             },
         }))
@@ -423,6 +455,12 @@ impl Driver {
         };
         let mut result = Ok(Rect::NOTHING);
         let mut out = self.ctx.run_ui(input, |ui| result = self.viewer.show(ui));
+        #[cfg(test)]
+        for command in out.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = command {
+                self.copied = Some(text);
+            }
+        }
         let renderer = &self.viewer.renderer;
         let mut registry = self.viewer.registry.write();
         let delta = &mut out.textures_delta;
@@ -571,6 +609,10 @@ fn daylight_changes_the_paused_image_once() {
         ("+1m", 601),
         ("14:00", 840),
         ("-1m", 839),
+        ("Dawn", 420),
+        ("Dusk", 1020),
+        ("Night", 1320),
+        ("+1m", 1321), // Same moon light, different saved minute.
         ("Noon", 720),
     ] {
         let pos = driver
@@ -619,6 +661,37 @@ fn daylight_changes_the_paused_image_once() {
         assert_eq!(f.view.stats.draw_calls, 0);
         assert_eq!(f.view.stats.dynamic_upload_bytes, 0);
     }
+    let click = |label: &str| Action::Click {
+        label: label.into(),
+    };
+    driver.execute(click("Night")).unwrap();
+    driver.execute(click("Copy map JSON")).unwrap();
+    let copied = super::Editor::map(driver.copied.as_deref().unwrap()).unwrap();
+    assert_eq!(copied.session.world.environment.minute(), 1320);
+    let f = driver.frame(click("Reset layout")).unwrap();
+    assert_eq!(f.world.unwrap().environment.minute(), 720);
+    assert_eq!(f.motion.unwrap().tick, 180);
+    let mut reopened =
+        Driver::from_source(Source::Editor(Box::new(copied)), driver.clock.hz).unwrap();
+    reopened
+        .execute(Action::Key {
+            key: "F6".into(),
+            hold: 0,
+        })
+        .unwrap();
+    let noon = reopened.frame(click("Noon")).unwrap();
+    assert_eq!(noon.world.unwrap().environment.minute(), 720);
+    // A standalone map opens with the first doorway selected. Scroll
+    // past its inspector to the layout controls.
+    reopened
+        .execute(Action::Scroll {
+            at: [118., 485.],
+            delta: -510.,
+        })
+        .unwrap();
+    reopened.advance(36).unwrap();
+    let reset = reopened.frame(click("Reset layout")).unwrap();
+    assert_eq!(reset.world.unwrap().environment.minute(), 1320);
 }
 
 // Explicit synchronized benchmark, never a fence in the normal viewer.
