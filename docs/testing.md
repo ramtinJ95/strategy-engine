@@ -458,6 +458,13 @@ cargo test --locked --test agents working_street
 cargo test --locked --release --test agents working_street::contact_sheet -- --ignored --nocapture
 ```
 
+The headless test follows both store carriers. At ticks 29/30 the second
+grain goes from reserved to carried. The mill holds one grain at 1,118,
+two at 1,119 and none at 1,120 as milling starts. Both carriers are home
+at 2,227; the next two grain are reserved at 2,228. The test balances
+each bin and request and compares replies through completion after
+rejected orders and edits at 0, 360 and 1,119.
+
 To inspect the same street replay command by command:
 
 ```sh
@@ -3120,6 +3127,23 @@ At 5,638 all three are home. The bakery has five grain and the store one
 timber. The clock stops at `shortage`, not a road jam. **Restock +1** on
 the first request and **P** finish the missing delivery and return at
 6,691. **Order +1** instead adds demand (`{"op":"reorder","request":0,"units":1}`).
+
+Which crew gets the last grain when two crews leave the same mill?
+
+```sh
+{
+  head -1 scenes/supply.jsonl
+  cat tests/dispatch/competing.jsonl
+  echo '{"op":"step","ticks":3600}'
+} | target/release/strategy-engine | jq -c 'select(.supply) |
+  [.tick,.status,[.lanes[] | [.delivery.request,.active]],.supply.stock]'
+```
+
+At tick zero crew 0 claims two grain for the store (request 0). Crew 1
+claims the one remaining grain for the bakery (request 1), leaving four
+unclaimed. At `shortage` (tick 3,279) the mill has zero, the store two and
+the bakery one. `cargo test --locked --test dispatch` also compares the working
+street's raw replies with the compiled baseline at worker limits 1 and 4.
 
 - Give each crew a home and a positive headcount. Each home needs at least
   one outgoing request. Use 1–256 crews and requests, at most 16,384 people

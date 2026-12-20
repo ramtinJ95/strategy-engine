@@ -105,6 +105,9 @@ with named surfaces. Generated strokes stand in for hand-painted art.
 - [ ] Decide whether to use painted facades (owner decision)
 - [x] Replay grain to bread on the planted street and capture four directions (#60)
 - [x] Automate the working-street delivery and stock checks (#61)
+- [x] Check both carriers, balance every handover and replay rejected commands on the working street (#69)
+- [ ] Stop pinning the second store carrier's incidental corner wait at tick 3,960 in the working-street test (accept walking or waiting there)
+- [ ] Reject a convoy order on a moving working-street lane (for example a release on an unheld lane at tick 360) and compare the remaining delivery
 - [ ] Test the mill cap, oven yard and loading canopy one cue at a time
 - [ ] Find the mill, bakery and store and trace the delivery from four sides without labels (human check)
 - [ ] Compare the canopy and cupola and approve the store colour (human check)
@@ -272,6 +275,9 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Repeat the reservation wait at the west mouth and with a wide carrier (in review: #72)
 - [ ] Resolve site support and clearance per surface and draw graded approaches
 - [x] Carve a riverbed and model flow and wetness on resident terrain (#48)
+- [x] Fit or refuse a river near the map edge without sampling beyond the terrain (#74)
+- [ ] Pin the frame-inclusive bound of the 5 m outlet probe in the edge tests and sample the lattice directly in the hydrology unit tests
+- [ ] Assert that river stations stay 4 m inside the frame where the rim check reads its 4 m stencil
 - [ ] Make `water` report the same `bed_elevation` on a bank slab inside the relief extent (now 0) and outside it (now deck height)
 - [x] Carry riverbeds, flow and wetness across region seams (#49)
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
@@ -576,6 +582,9 @@ reassignment policy.
 
 **Progress**
 
+- [x] Isolate the native crew load decision and [pin dispatch replies](testing.md#dispatch-from-finite-stock) before scripting (#71)
+- [ ] Stage the whole dispatch and roll it back (or fall back to the compiled rule) when a rule refuses a later crew, before any fallible rule runs live
+- [ ] Refuse a load for a second crew with production running and tell the refusal reasons apart in the test
 - [ ] Decide which rules move first and which operations stay engine mechanisms (owner decision)
 - [ ] Choose a Rust binding after comparing dependencies, including whether to vendor the C++ Luau VM and how to run Luau's strict type checker at load
 - [ ] Define the typed, versioned API, sandbox and per-tick budgets

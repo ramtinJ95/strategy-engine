@@ -768,6 +768,11 @@ impl River {
                 for x in -5..=5 {
                     if x * x + z * z <= 25 {
                         let at = p + DVec2::new(x.into(), z.into());
+                        // The last receiver can be just 4 m inland. Intersect
+                        // the 5 m search with the lattice, including the frame.
+                        if at.abs().max_element() > (work.side / 2) as f64 {
+                            continue;
+                        }
                         let y = height(at);
                         low = low.min(y);
                         if station.at.distance_squared(at) <= 2.5 * 2.5 {
