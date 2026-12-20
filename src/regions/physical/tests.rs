@@ -1,3 +1,5 @@
+mod walk;
+
 use super::*;
 use crate::{
     Command, Recipe, Session, World,
@@ -127,7 +129,7 @@ fn forecast_ties_at_seam_and_corner_use_site_order() {
     for (x, width, hits) in [(0., 0.870000002768372, 2), (1., 0.80000364580426, 1)] {
         let mut cmd = order(json!({"points":[[x,46],[x,50]]}));
         cmd["width"] = json!(width);
-        let m = predict(&mut s, &mut r, cmd).unwrap();
+        let m = predict(&mut s, &mut r, cmd.clone()).unwrap();
         assert_eq!(m.position.z, 48.);
         assert_eq!(m.distance, 2.);
         assert_eq!(s.cache.worker.stats.forecast.contacts, hits);
@@ -136,6 +138,7 @@ fn forecast_ties_at_seam_and_corner_use_site_order() {
         };
         assert_eq!(hit.site, "rock1");
         assert_eq!(s.cache.worker.stats.forecast.owner, Some([4, 5]));
+        walk::check_steps(&mut s, &mut r, cmd, &m);
     }
 }
 
@@ -167,7 +170,7 @@ fn forecast_finds_cold_overhang_and_observes_save_revision() {
         unreachable!()
     };
     assert_eq!(
-        s.cache.worker.forecast(0, old).unwrap_err(),
+        s.cache.worker.prepare(0, old).unwrap_err(),
         "stale physical read"
     );
     let after = predict(&mut s, &mut r, cmd).unwrap();
@@ -515,7 +518,7 @@ fn simulation_never_changes_the_presentation_lane() {
         let mut s = pkg.stream();
         let mut trace = Vec::new();
         let mut step = |action| {
-            let reply = s.execute(action).unwrap();
+            let reply = serde_json::to_vec(&s.execute(action).unwrap()).unwrap();
             if interleave {
                 s.execute(serde_json::from_value(order(json!({"points":[[0,0],[1,48]]}))).unwrap())
                     .unwrap();
@@ -526,7 +529,7 @@ fn simulation_never_changes_the_presentation_lane() {
                 );
             }
             trace.push((
-                serde_json::to_vec(&reply).unwrap(),
+                reply,
                 s.cache.worker.pending,
                 s.cache.worker.requests,
                 serde_json::to_vec(&s.cache.window.upload).unwrap(),
@@ -586,7 +589,7 @@ fn saves_invalidate_unpublished_reads_and_partial_casts() {
     )
     .unwrap();
     assert!(sim.step(&store).unwrap().is_none());
-    sim.revision = store.save(close()).unwrap().0;
+    sim.revision = store.save(close(), None).unwrap().0;
     assert_eq!(
         sim.step(&store).unwrap_err().to_string(),
         "stale physical read"

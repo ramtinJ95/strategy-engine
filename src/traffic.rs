@@ -2,7 +2,7 @@
 //! against static geometry once. Walkers then share that route, not a
 //! copy of its waypoints or a scan of every building on every tick.
 #[cfg(test)]
-mod allocations;
+pub(crate) mod allocations;
 mod control;
 pub use control::Control;
 mod custody;
