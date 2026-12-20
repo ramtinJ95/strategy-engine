@@ -4,7 +4,7 @@ use super::{Boundary, DVec3, GROUND, Motion, Serialize, Vec3Swizzles, World};
 // Provisional metres. Scale horizontal distances down below 0.6 m width.
 const STEP: f64 = 0.24;
 const LIFT: f64 = 0.07;
-const BOOT_HALF: f64 = 0.045;
+pub(crate) const BOOT_HALF: f64 = 0.045;
 
 #[derive(Debug, Serialize)]
 pub struct Foot {
@@ -21,7 +21,7 @@ pub struct Pose {
 
 impl Motion {
     pub(crate) fn solo_pose(&self, world: &World) -> Pose {
-        // Only on inspection. Stop at first contact, even for an anchor
+        // Stop at first contact, even for an anchor
         // ahead of a still-moving body. Traffic already has indexed offsets.
         let point = |d: f64| {
             let mut start = 0.;

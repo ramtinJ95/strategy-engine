@@ -142,17 +142,17 @@ pub(crate) struct Frame {
 impl Frame {
     pub fn prepare(
         &mut self,
-        environment: crate::environment::Snapshot,
+        world: &World,
         trial: Option<&crate::Trial>,
         camera: Camera,
         floor: f32,
     ) {
-        self.light = environment.light;
+        self.light = world.environment.sample().light;
         self.walkers.clear();
         self.loaded = 0;
         match trial {
-            Some(crate::Trial::Solo(m)) => self.push(m.pose(), false),
-            Some(crate::Trial::Traffic(t)) => t.poses(self, camera, floor),
+            Some(crate::Trial::Solo(m)) => self.push(m.pose(world), false),
+            Some(crate::Trial::Traffic(t)) => t.poses(world, self, camera, floor),
             None => {}
         }
     }
@@ -290,7 +290,7 @@ fn pipeline(
         Some(gpu::VertexBufferLayout {
             array_stride: size_of::<Walker>() as u64,
             step_mode: gpu::VertexStepMode::Instance,
-            attributes: &gpu::vertex_attr_array![3=>Float32x4,4=>Float32x4],
+            attributes: &gpu::vertex_attr_array![3=>Float32x4,4=>Snorm16x2,5=>Float32,6=>Uint32x2],
         }),
     ];
     let descriptor = gpu::RenderPipelineDescriptor {
@@ -781,6 +781,8 @@ impl Renderer {
                 );
             }
             if !frame.walkers.is_empty() {
+                #[cfg(test)]
+                let before = stats.draw_calls;
                 batches.walkers.bind(&mut pass, &mut stats);
                 pass.set_vertex_buffer(0, self.template.slice(..));
                 for (first, count, vertices) in [
@@ -794,6 +796,11 @@ impl Renderer {
                         pass.draw(0..vertices as u32, 0..count as u32);
                     }
                 }
+                #[cfg(test)]
+                assert_eq!(
+                    stats.draw_calls - before,
+                    u32::from(frame.loaded > 0) + u32::from(frame.loaded < frame.len())
+                );
             }
         }
         stats.last_static = submitted;

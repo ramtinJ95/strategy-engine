@@ -2,6 +2,7 @@
 #[cfg(test)]
 pub(crate) mod fingerprint_tests;
 mod pose;
+pub(crate) use pose::BOOT_HALF;
 pub use pose::{Foot, Pose};
 
 use crate::network::Routing;
@@ -556,13 +557,12 @@ impl Motion {
             .chain((self.next < self.points.len()).then_some(self.position))
     }
 
-    pub(crate) fn pose(&self) -> crate::render::Walker {
+    pub(crate) fn pose(&self, world: &World) -> crate::render::Walker {
         crate::render::Walker::pose(
             self.position,
             self.size,
             self.heading_at(self.next),
-            self.distance,
-            self.moving(),
+            self.solo_pose(world),
         )
     }
 

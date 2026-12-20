@@ -3718,7 +3718,40 @@ each step, the swing lifts `0.07 × 4t(1−t)` metres above its own surface
 for fraction `t`. Waiting or blocking sets both feet down. Samples stop
 at the leg start, end or earlier collision. On stairs a 0.045 m half-boot
 gets 0.005 m margin at each riser. Horizontal measurements scale down
-below 0.6 m width. This read changes neither collision nor drawing.
+below 0.6 m width. The read itself neither advances nor draws the walker.
+
+### Draw the ridge footfalls
+
+Capture the same walker twice, with the camera fixed behind the stairs:
+
+```sh
+{
+  head -n 1 scenes/ridge.jsonl
+  echo '{"op":"travel","route":{"points":[[-7,21],[-7,5]]},"speed":2,"width":0.6,"height":1.8}'
+  for ticks in 72 3; do
+    echo "{\"op\":\"step\",\"ticks\":$ticks}"
+    echo '{"op":"pose","id":0}'
+    echo '{"op":"capture","camera":{"target":[-7,19],"target_y":1.15,"span":4,"yaw":15,"tilt":30,"size":[800,600]}}'
+  done
+} | target/release/strategy-engine > target/boots.jsonl
+jq -r 'select(.png_base64) | .png_base64' target/boots.jsonl |
+  for tick in 72 75; do
+    read -r png && printf '%s' "$png" | base64 -d > "target/boots-$tick.png"
+  done
+```
+
+Compare `target/boots-72.png` and `target/boots-75.png`. Both soles start
+on the second tread. The body rises 0.10 m; the left sole stays put and
+the right lifts about 0.068 m. The two `pose` replies in `target/boots.jsonl`
+give the unrounded contacts. The colour and sun passes share the same
+[32-byte instance](#read-frame-and-renderer-counters).
+
+Each foot uses one word, low bits first: signed 10-bit forward and lateral
+offsets in 1/1024 m, then signed 12-bit height from the box bottom in
+1/2560 m. Round to nearest (ties away from zero), clamping each horizontal
+axis to [−0.5, 0.4990234375] m and height to [−0.8, 0.799609375] m. Within
+range the maximum rounding errors are 0.00048828125 m per horizontal axis
+and 0.0001953125 m vertically, before heading and world-space float error.
 
 ### Queue a group
 

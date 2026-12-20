@@ -154,7 +154,10 @@ impl Camera {
         let scale = Vec2::new(2. / self.span, 1. / self.half_height());
         move |p| {
             let clip = view.transform_point3(p.as_vec3());
-            // 2 m encloses the rotating pack and stride, 1 m the half-height.
+            // Even saturated traffic soles reach at most 0.5 m per axis
+            // plus (0.069, 0.045) corners, <0.80 m after heading rounding.
+            // Y is -0.9 +/- 0.8 m: hypot(0.80, 1.7) < 2, and the head
+            // (+0.9) still bounds shadow travel from above.
             let radius = 2. + reach * (p.y as f32 - floor + 1.);
             clip.truncate()
                 .abs()
