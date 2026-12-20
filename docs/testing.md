@@ -249,9 +249,12 @@ The second process exits 1 because it received errors.
   The loaded delivery is paused at `target` until an explicit step. No time
   passes while closed. No migration or automatic saves.
 - Each slot is SQLite `STPL` version 2. One rollback-journal transaction
-  writes the trace (up to 2 MiB), optional checkpoint (up to 3 MiB)
-  and generation, with `synchronous=EXTRA`
-  and `fullfsync=ON`. Wait for `saved` after commit. If the reply is lost,
+  writes the trace (up to 2 MiB), optional checkpoint (up to 6 MiB)
+  and generation, with `synchronous=EXTRA` and `fullfsync=ON`. The two
+  blobs share a record capped at 8,392,704 bytes (8 MiB + 4 KiB).
+  The database limit is 18 MiB to fit both the old and replacement
+  payloads during an update. The rollback journal limit is 36 MiB.
+  Wait for `saved` after commit. If the reply is lost,
   reopen and check the revision; do not retry blindly. Keep SQLite sidecars
   with the database for recovery. The interruption test forces dirty pages
   out and exits a child without unwinding during an update. It verifies the
@@ -320,6 +323,9 @@ waypoint and level against the route and elapsed movement time, rebuilds
 districts and spare name buffers, and compares all nine
 fingerprint sections before switching. `loaded.checkpoint` names that cursor.
 A missing or invalid checkpoint is an error, never a request to try replay.
+The checkpoint budget covers 16,384 walkers with 64-byte level names:
+360 bytes per row including its separator, plus a 153-byte envelope,
+rounded up to a whole MiB. Oversized blobs are refused before decoding.
 The journal limits still apply; this does not compact history.
 
 For the full 8,192-walker private-state comparison, run the slower test
@@ -328,7 +334,7 @@ uninterrupted movement through ticks 7,000 and 7,728:
 
 ```sh
 for workers in 1 4; do
-  STRATEGY_WORKERS=$workers cargo test --locked --lib \
+  STRATEGY_WORKERS=$workers cargo test --locked --release --lib \
     walking_checkpoint_matches_private_avenues_state_and_suffix -- --ignored --nocapture || exit 1
 done
 ```
