@@ -300,6 +300,13 @@ impl RegionMeshes {
         grid: &crate::terrain::Lattice,
         sites: &BTreeMap<String, PlacedSite>,
     ) -> Self {
+        Self::prepare_with::<false>(grid, sites)
+    }
+
+    pub(super) fn prepare_with<const REFERENCE: bool>(
+        grid: &crate::terrain::Lattice,
+        sites: &BTreeMap<String, PlacedSite>,
+    ) -> Self {
         let mut terrain = Mesh::default();
         terrain.add_terrain(grid);
         let mut members = Vec::new();
@@ -318,7 +325,7 @@ impl RegionMeshes {
             chunks,
             buildings,
             ..
-        } = Mesh::sites(&mut members);
+        } = Mesh::default().with_sites::<REFERENCE>(&mut members);
         Self {
             terrain,
             stands: stands.map(|mut group| Stand::prepare(&mut group)),
