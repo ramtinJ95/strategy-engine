@@ -103,8 +103,8 @@ pub(super) fn expanded(site: &PlacedSite, detail: trees::Detail, diameter: f32) 
     });
     model.bounds = site.model.bounds;
     PlacedSite {
-        plan: site.plan.clone(),
         model: model.into(),
+        ..site.clone()
     }
 }
 

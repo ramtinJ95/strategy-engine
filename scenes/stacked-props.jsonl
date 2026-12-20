@@ -1,0 +1,7 @@
+{"op":"map","plan":{"sites":{"low":{"center":[2.75,2.75],"size":[3,3],"prop":"boulder","level":"ground"},"high":{"center":[2.75,2.75],"size":[3,3],"prop":"boulder","level":"pass"},"beside":{"center":[22,0],"size":[3,3],"prop":"boulder","level":"ground"}},"spans":{"pass":{"center":[0,0],"size":[36,14],"height":5,"clear_height":4.5,"opening_width":10}}}}
+{"op":"inspect"}
+{"op":"pick","camera":{"target":[2.75,2.75],"yaw":0,"tilt":80,"target_y":2.5,"size":[400,400],"span":14},"pixel":[200,200]}
+{"op":"pick","camera":{"target":[2.75,2.75],"yaw":0,"tilt":80,"target_y":2.5,"size":[400,400],"span":14},"pixel":[200,200],"cutaway":"pass"}
+{"op":"forecast","route":{"on":{"level":"ground","points":[[-4,2.75],[4,2.75]]}},"width":0.6,"height":1.8,"speed":2}
+{"op":"forecast","route":{"on":{"level":"pass","points":[[-4,2.75],[4,2.75]]}},"width":0.6,"height":1.8,"speed":2}
+{"op":"sweep","from":[2.75,5.5,12],"to":[2.75,5.5,2.75],"size":[0.1,0.1,0.1]}
