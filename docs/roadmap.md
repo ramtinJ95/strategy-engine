@@ -40,7 +40,7 @@ match the original scene pixel for pixel.
 **Evidence:** the release replay travelled 3,168 m across a 3,072 m square
 and peaked at 25 of 4,096 regions and 2,392,620 bytes of region data
 with [shared trees](testing.md#compare-tree-detail). The same pan across
-[the river](../scenes/long-river.jsonl) peaked at 25 regions and 2,776,840
+[the river](../scenes/long-river.jsonl) peaked at 25 regions and 3,222,544
 bytes. Both returned to identical Home views. Run this release-only test
 explicitly when changing streaming. CI checks the smaller survey, not the
 long crossing.
@@ -184,7 +184,8 @@ Change one spillway to alter current and bank wetness without moving
 the lake shore over native ground. The [measured current](hydrology.md#release-and-speed)
 follows the channel, not the bays. [Streamed samples](testing.md#follow-water-across-region-edges)
 match the resident field at every station and across a four-region corner
-at both releases. The survey is read-only. Walkers cannot cross the channel.
+at both releases. A reopened lake also matches on both sides of a seam.
+The survey is read-only. Walkers cannot cross the channel.
 
 **Next check:** carry a road over a river between sloping banks at a region
 edge. Walk on the deck and query flow beneath it at the same point.

@@ -1480,8 +1480,9 @@ The graphics test compares the four scene textures to the resident map.
 
 Version 2 packages store signed bed heights and, on wet maps, signed
 depth, two current components, wetness and discharge at each metre,
-including the halo (4 m for forests, 1 m otherwise). Negative depth clips
-the shoreline; queries return zero on land. A region with all zero water
+including the halo (4 m for forests, 1 m otherwise). Nonpositive depth
+marks dry corners. Each edge clips at the incident wet stage, just like
+the resident map. Queries return zero on land. A region with all zero water
 samples stores an empty blob. Dry recipes store no water. Version 1 opens
 as dry without migrating the package or changing its saves.
 
@@ -1639,9 +1640,11 @@ resident regions and under 4 MiB of static geometry for this trip.
 
 The test repeats the trip on [a river map](../scenes/long-river.jsonl).
 It starts at the spillway, presses Home, then uses the unmodified trace.
-The third pan crosses the stream near [91, 39.7]. This is a long pan,
-not a 3 km river: on this terrain the 4.5 m cut limit puts the terminal
-pool about 63 m from the spring. To replay that run:
+The third pan crosses water 1.57 m deep near [91, 39.7]. From [96,60]
+the river follows 1,776 stations over 2,207 m to [1524,-604]. The
+44,698 wet points occupy 93 regions. Run
+`cargo test --locked --release --lib long_basin_course -- --ignored --nocapture`
+for the route and sector counts. To replay the pan:
 
 ```sh
 "$bin" --bake-regions scenes/long-river.jsonl "$dir/wet.sqlite"
@@ -1667,10 +1670,14 @@ It keeps only that carved strip, not the drainage graph, while writing
 one row of 48 m regions at a time. Neighbours share identical edge
 samples. Run `cargo test --locked --lib strip_carving_matches` to compare
 the two bakes at every station and every lattice point, including halos.
+`cargo test --locked --lib inundated_seam` also compares a reopened 192 m
+map with a lake across a 48 m boundary (seed 36, 8,000 L/s).
 The overview samples elevation every 12 m; the actual ground still uses
 one-metre cells.
 
 On these larger maps `trees` and `rocks` are counts **per 384 m square**.
+A slot assigned to a region over half submerged tries a drier region of
+the same square if one exists. It still needs a legal dry footprint.
 `homes` is still the total along the central pass. Placement checks
 clearance across region and sector borders. The building check works
 because all plots are in the pass and known before planting. Scattered
