@@ -83,14 +83,19 @@ fn tree_pixels_do_not_depend_on_page_neighbours() {
 
 #[test]
 fn tree_shader_uses_the_assembly_constants() {
+    // Checking a union would let one pass silently stop using an override.
+    for entry in ["tree_project", "tree_shadow"] {
+        check_constants(entry);
+    }
+}
+
+fn check_constants(entry: &str) {
     use gpu::naga::{self, Expression, Literal};
     let mut shader = naga::front::wgsl::parse_str(include_str!("../../settlement.wgsl")).unwrap();
     // Have Naga trace calls (including void calls in nested control flow)
-    // from just the two tree entry points, removing unrelated helpers.
-    shader
-        .entry_points
-        .retain(|e| matches!(e.name.as_str(), "tree_project" | "tree_shadow"));
-    assert_eq!(shader.entry_points.len(), 2);
+    // from this entry point only, removing unrelated helpers.
+    shader.entry_points.retain(|e| e.name == entry);
+    assert_eq!(shader.entry_points.len(), 1);
     naga::compact::compact(&mut shader, naga::compact::KeepUnused::No);
     let mut used = std::collections::BTreeSet::new();
     let mut template_inputs = [false; 3];

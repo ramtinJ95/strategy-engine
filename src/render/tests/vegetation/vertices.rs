@@ -14,7 +14,9 @@ struct Corner {
     world: [f32; 3],
     paint: u32,
     relative: [f32; 3],
-    pigment_finish: u32,
+    pigment: u32,
+    finish_flags: u32,
+    _pad: [u32; 3],
     clip: [f32; 4],
     shadow: [f32; 4],
 }
@@ -123,7 +125,13 @@ fn tree_vertices_match_full_precision_picks() {
                     );
                 }
                 assert_eq!(a.paint.to_le_bytes(), b.paint, "paint {}", msg());
-                assert_eq!(a.pigment_finish.to_le_bytes(), b.paint, "finish {}", msg());
+                assert_eq!(
+                    a.pigment.to_le_bytes()[..3],
+                    b.paint[..3],
+                    "pigment {}",
+                    msg()
+                );
+                assert_eq!(a.finish_flags, u32::from(b.paint[3]), "finish {}", msg());
                 let p = Vec3::from(a.world) - offset;
                 assert_eq!(a.relative, p.to_array(), "relative {}", msg());
                 assert_eq!(a.clip, (view * p.extend(1.)).to_array(), "camera {}", msg());
@@ -177,7 +185,8 @@ fn corner_pipeline(r: &Renderer) -> gpu::ComputePipeline {
         "
 struct Corner {
     world: vec3f, paint: u32,
-    local: vec3f, pigment_finish: u32,
+    local: vec3f, pigment: u32,
+    finish_flags: u32,
     clip: vec4f, shadow: vec4f,
 }
 @group(0) @binding(6) var<storage,read> poses: array<Tree>;
@@ -189,7 +198,7 @@ fn corners(@builtin(global_invocation_id) id: vec3u) {
         let v = tree_vertex(t);
         let s = tree_project(t);
         output[id.x] = Corner(v.world, pack4x8unorm(v.paint),
-            s.relative, pack4x8unorm(vec4f(s.pigment,0.)) | (s.finish_flags<<24u),
+            s.relative, pack4x8unorm(vec4f(s.pigment,0.)), s.finish_flags,
             s.clip, tree_shadow(t));
     }
 }",
