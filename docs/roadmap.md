@@ -644,7 +644,10 @@ package without invalidating genuinely dry regions.
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions
 - [ ] Match viewer and agent reports for the same save and camera stops
-- [ ] Report [GPU timestamp support, pressure and errors](testing.md#check-gpu-probe-health) with bounded offscreen probes (in review: #107)
+- [x] Report [GPU timestamp support, pressure and errors](testing.md#check-gpu-probe-health) with bounded offscreen probes (#107)
+- [ ] Cover the opt-in from `Probes::requested()` to `Probes::open` in the default suite: forcing `true` in `Driver::at_rate` fails only the ignored GPU test
+- [ ] Test an exhausted ring: eight retired slots keep `pending` at zero and increment `dropped` every eighth paint
+- [ ] Pass `false` instead of `Probes::requested().unwrap()` at the three `Driver::from_source` test calls in `drive.rs` so the caller’s environment cannot enable or break them
 - [ ] Unit-test the adapter feature mask so unsupported timestamp requests never reach device creation
 - [ ] Exercise GPU probe slots 1–7 on a device: the lowest free slot can be slot 0 on every healthy sample
 - [ ] Check probes on a second backend and on an adapter without `TIMESTAMP_QUERY`
