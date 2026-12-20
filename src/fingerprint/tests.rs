@@ -23,7 +23,9 @@ fn fingerprint_rejects_file_longer_than_its_length_prefix() {
     // Simulate growth after metadata was read, including a zero-length file.
     for length in [0, 3] {
         let mut bytes = &b"abcd"[..];
-        let error = Section::new("build").stream(&mut bytes, length).unwrap_err();
+        let error = Section::new("build")
+            .stream(&mut bytes, length)
+            .unwrap_err();
         assert_eq!(error.to_string(), "file length changed while hashing");
         assert_eq!(bytes.len(), 3 - length as usize); // Read just one extra byte.
     }
