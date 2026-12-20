@@ -118,6 +118,7 @@ pub(crate) struct Section {
 
 #[derive(Default, Debug, PartialEq)]
 pub(crate) struct Model {
+    // Immutable fixture data, not fingerprinted. Hash support state when it becomes mutable.
     groups: Box<[SupportGroup]>,
     pub pieces: Vec<(Shape, Paint)>,
     pub sections: Vec<Section>,

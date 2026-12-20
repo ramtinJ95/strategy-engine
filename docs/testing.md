@@ -3063,8 +3063,10 @@ assemblies need their triangles built and tested.
 ## Check support without removing a part
 
 Which beam depends on the post? Load the [test rig](../scenes/support.json)
-instead of a map. The fixture file is the replay source; `inspect` describes
-only its parcel. Ordinary sites have no authored support groups.
+instead of a map. Replay from the fixture, a regular file of at most
+32 KiB. `preview` and `inspect` show only its 16 × 16 m parcel. A
+fingerprint taken in a rig session does not cover the blocks or support
+groups. Ordinary sites have no authored support groups.
 
 ```sh
 target/release/strategy-engine --support-fixture scenes/support.json <<'EOF'

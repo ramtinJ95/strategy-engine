@@ -489,6 +489,7 @@ but cannot keep a population working across streamed regions.
 - [ ] Match off-camera identities, work and cargo across worker counts and display rates
 - [ ] Check footfalls and moving attachments on stairs (human check)
 - [ ] [Predict which parts would lose support](testing.md#check-support-without-removing-a-part) on an opt-in rig (in review: #86)
+- [ ] Include support state in the fingerprint when it first becomes mutable (S2)
 - [ ] Remove a support, drop only dependent parts and update or block affected routes
 
 **Build:** couple Phase 3 routes and Phase 2 parts to actor-driven region
