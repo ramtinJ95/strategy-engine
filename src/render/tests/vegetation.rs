@@ -99,6 +99,24 @@ fn single(prop: crate::Prop, x: f32, width: f32, high: bool, seed: u32, rise: f3
     world
 }
 
+fn close_up_oaks() -> impl Iterator<Item = (World, Camera)> {
+    [
+        (0., 6., 2.),
+        (1500., 6., 4.),
+        (9900., 4., 4.),
+        (-9900., 4., 4.),
+    ]
+    .into_iter()
+    .map(|(x, span, y)| {
+        let oak = single(crate::Prop::Oak, x, 4., false, 0, 0.);
+        let cam = Camera {
+            target_y: y,
+            ..camera([x, -x], span, 15., 30.)
+        };
+        (oak, cam)
+    })
+}
+
 #[test]
 #[ignore = "tree bytes, submitted faces and near detail; requires a wgpu adapter"]
 fn shared_tree_budget() {
@@ -193,17 +211,8 @@ fn shared_tree_budget() {
     // At low tilt the underside and exposed limbs show. Large coordinates
     // amplify fused shoulder and timber arithmetic into visible edges.
     let target = renderer.target([960, 600]);
-    for (x, span, y) in [
-        (0., 6., 2.),
-        (1500., 6., 4.),
-        (9900., 4., 4.),
-        (-9900., 4., 4.),
-    ] {
-        let oak = single(crate::Prop::Oak, x, 4., false, 0, 0.);
-        let cam = Camera {
-            target_y: y,
-            ..camera([x, -x], span, 15., 30.)
-        };
+    for (oak, cam) in close_up_oaks() {
+        let x = cam.target[0];
         let (a, b) = (
             renderer.upload_copies(&oak).unwrap(),
             renderer.upload(&oak, None).unwrap(),
