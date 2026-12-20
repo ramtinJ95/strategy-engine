@@ -171,9 +171,9 @@ fn check_constants(entry: &str) {
     );
 }
 
-fn check(r: &mut Renderer, world: &World, g: &Silhouette, cam: Camera) {
+fn check(r: &mut Renderer, world: &World, g: &Silhouette, cam: Camera) -> u32 {
     let target = r.target(cam.size);
-    r.draw(g, cam, &target, None, &Poses::default());
+    let stats = r.draw(g, cam, &target, None, &Poses::default());
     let rgba = r.readback(&target.output).unwrap();
     let [w, h] = cam.size.map(|v| v as usize);
     let drawn: Vec<_> = rgba
@@ -215,6 +215,56 @@ fn check(r: &mut Renderer, world: &World, g: &Silhouette, cam: Camera) {
             "({x},{y}) drawn={} picked={} {site:?} {cam:?}",
             drawn[i], picked[i]
         );
+    }
+    stats.last_static.camera
+}
+
+#[test]
+#[ignore = "coarse tree picks on raised surfaces; requires a wgpu adapter"]
+fn coarse_trees_on_decks_and_terraces_match_picks() {
+    use crate::Part;
+    let mut r = Renderer::new().unwrap();
+    let terrace = World {
+        terrace: Some(crate::Terrace {
+            edge_z: -3.,
+            stair_x: 2.,
+            steps: 16,
+        }),
+        ..World::default()
+    };
+    for (ground, at, height, part) in [
+        (load("spans"), [-15.75, 0.], 4., Part::Span),
+        (terrace, [-8., -9.], 2.88, Part::Terrace),
+    ] {
+        let bare = r.upload(&ground, None).unwrap();
+        for (prop, triangles) in [(Prop::Oak, 132), (Prop::Fir, 54)] {
+            let mut world = ground.clone();
+            let mut tree = crate::Site::new(at, [2.25; 2], None);
+            tree.prop = Some(prop);
+            tree.asset_seed = Some(3);
+            assert_eq!(world.surface(tree.center), (height, Some(part)));
+            world.place("tree".into(), tree).unwrap();
+            assert_eq!(world.sites["tree"].model.bounds[0].y as f32, height as f32);
+
+            // 12 px crowns. Check the silhouette against all picks and
+            // also verify that the real deck doesn't hide the picked pixel.
+            let cam = Camera {
+                target_y: height as f32 + 2.,
+                ..camera(at.map(|v| v as f32), 180., 15., 30.)
+            };
+            let g = Silhouette(r.upload(&world, None).unwrap());
+            assert_eq!(check(&mut r, &world, &g, cam), triangles);
+            assert_eq!(
+                pick(&world, cam, Vec2::new(480.5, 300.5), None, 1.),
+                Some(("tree".into(), Part::Foliage))
+            );
+            let target = r.target(cam.size);
+            let mut pixel = |geometry: &Geometry| {
+                r.draw(geometry, cam, &target, None, &Poses::default());
+                r.readback(&target.output).unwrap().as_chunks::<4>().0[300 * 960 + 480]
+            };
+            assert_ne!(pixel(&g.0), pixel(&bare), "{part:?} {prop:?}");
+        }
     }
 }
 
