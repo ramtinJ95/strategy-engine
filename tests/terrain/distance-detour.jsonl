@@ -1,0 +1,17 @@
+{"op":"track_distance"}
+{"op":"step","ticks":160}
+{"op":"reorder","request":0,"units":1}
+{"op":"restock","stock":{"site":"north","good":"ore","units":1}}
+{"op":"convoy","lane":0,"action":"hold"}
+{"op":"surface_distance"}
+{"op":"convoy","lane":0,"action":{"avoid":"approach"}}
+{"op":"surface_distance"}
+{"op":"convoy","lane":0,"action":"release"}
+{"op":"step","ticks":3600}
+{"op":"surface_distance"}
+{"op":"step","ticks":3600}
+{"op":"step","ticks":3600}
+{"op":"step","ticks":3600}
+{"op":"surface_distance"}
+{"op":"lane_distance"}
+{"op":"fingerprint"}

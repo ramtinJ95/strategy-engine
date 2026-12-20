@@ -1,5 +1,5 @@
-#[path = "../../../tests/support/scenario_dir.rs"]
-mod scenario_dir;
+#[path = "../../../tests/common/mod.rs"]
+mod common;
 
 use super::*;
 use std::{env, process};
@@ -43,7 +43,7 @@ fn step(play: &mut Play, cmd: &str) {
 
 #[test]
 fn failed_commit_is_not_acknowledged() {
-    let temp = scenario_dir::ScenarioDir::new();
+    let temp = common::TempDir::new("scenario");
     let path = temp.0.canonicalize().unwrap().join("grain.sqlite");
     fs::File::create_new(&path).unwrap();
     let mut slot = Slot::connect(&path, "grain").unwrap();
@@ -101,7 +101,7 @@ fn interrupted_update(walking: bool) {
         update(&Scenario::new(Path::new(&root)).unwrap(), walking);
         panic!("child missed requested exit");
     }
-    let temp = scenario_dir::ScenarioDir::new();
+    let temp = common::TempDir::new("scenario");
     let root = &temp.0;
     let dir = root.join("mill");
     let path = dir.join("saves/grain.sqlite");

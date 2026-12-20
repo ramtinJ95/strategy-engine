@@ -100,7 +100,7 @@ fn main() -> io::Result<ExitCode> {
         return Ok(ExitCode::SUCCESS);
     }
     if args == ["--regions", "--schema"] {
-        serde_json::to_writer(io::stdout().lock(), &schemars::schema_for!(regions::Action))?;
+        serde_json::to_writer(io::stdout().lock(), &regions::Action::schema())?;
         println!();
         return Ok(ExitCode::SUCCESS);
     }
@@ -119,10 +119,12 @@ fn main() -> io::Result<ExitCode> {
         _ => None,
     };
     if let Some((file, render)) = package {
-        let mut world = regions::Stream::open(file.as_ref(), render).map_err(io::Error::other)?;
-        if args[1] == "--navigation" {
-            world.navigation().map_err(io::Error::other)?;
+        let mut world = if args[1] == "--navigation" {
+            regions::Stream::open_with_navigation(file.as_ref())
+        } else {
+            regions::Stream::open(file.as_ref(), render)
         }
+        .map_err(io::Error::other)?;
         return stream(|action, out| {
             world
                 .execute(action)

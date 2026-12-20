@@ -120,11 +120,12 @@ impl Session {
         let rig = PlacedSite {
             plan: Site::new([0.; 2], [16.; 2], None),
             model: Model::rig(blocks)?.into(),
+            support: None,
         };
         let mut world = World::default();
         world.sites.insert("rig".into(), rig);
         self.world = world;
-        self.trial = None;
+        self.end_trial();
         Ok(())
     }
 }

@@ -1,6 +1,6 @@
 use super::super::{check_balance, check_store_crew, delivery};
 use super::json as parse;
-use super::{STREET, ScenarioDir, orders, replies, scene};
+use super::{STREET, TempDir, orders, replies, scene};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -11,8 +11,8 @@ use std::{
 };
 use strategy_engine::{Session, regions};
 
-fn fixture(source: &str, bake: bool) -> ScenarioDir {
-    let root = ScenarioDir::new();
+fn fixture(source: &str, bake: bool) -> TempDir {
+    let root = TempDir::new("scenario");
     let dir = root.0.join("street");
     fs::create_dir(&dir).unwrap();
     let plan = json!({"op":"map","plan":scene(source).world});
@@ -49,7 +49,7 @@ fn convoy(action: &str) -> Value {
 struct Agent(Child, BufReader<ChildStdout>, bool);
 
 impl Agent {
-    fn new(root: &ScenarioDir) -> Self {
+    fn new(root: &TempDir) -> Self {
         let mut child = Command::new(crate::ENGINE)
             .arg("--scenario")
             .arg(&root.0)
@@ -472,7 +472,7 @@ fn slot_checkpoint_restarts_a_queue_then_switches_back_to_order_replay() {
     }
 }
 
-fn saved_queue() -> ScenarioDir {
+fn saved_queue() -> TempDir {
     let root = fixture(STREET, false);
     let mut source = Agent::new(&root);
     source.ok(walkers());
