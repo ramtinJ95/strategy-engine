@@ -29,14 +29,19 @@ fn emission_fixture_does_not_change_the_plan_route_forecast_or_trial() {
     assert_eq!(plain[plain.len() - 2]["tick"], 600);
     assert_eq!(plain, run(lit(), &input, true));
 
-    // Reject a non-file or a different fixture format before processing input.
-    for path in ["scenes", "scenes/support.json"] {
+    for (path, reason) in [
+        ("scenes", "expected regular file"),
+        ("scenes/support.json", "up to 256 bytes"),
+        ("scenes/workshop.json", "unknown field `sites`"),
+    ] {
         let out = Command::new(ENGINE)
             .args(["--emission-fixture", path])
             .output()
             .unwrap();
         assert!(!out.status.success());
         assert!(out.stdout.is_empty());
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(error.contains(reason), "{path}: {error}");
     }
 }
 

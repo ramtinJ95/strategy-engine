@@ -1,5 +1,8 @@
 use super::*;
-use crate::{Command, Session, Side, geometry::Shape};
+use crate::{
+    Command, Session, Side,
+    geometry::{self, Shape},
+};
 use glam::{Vec2, Vec3};
 
 const BOTH: &str = include_str!("../../../scenes/emission.json");
@@ -62,6 +65,48 @@ fn emission_only_replaces_existing_finish_bytes() {
     store.construction.as_mut().unwrap().plaster = crate::Finish::Glass;
     world.place("store".into(), store).unwrap();
     assert_eq!(check("store", &world.sites["store"]), 8 * 3);
+}
+
+fn assert_unlit_block(part: Part, center: Vec3, axes: [Vec3; 3], paint: geometry::Paint) {
+    let mut s = Session::default();
+    s.load_emission_fixture(BOTH).unwrap();
+    let hall = crate::Site::new([0.; 2], [6., 5.], Some(Side::South));
+    s.world.place("hall".into(), hall).unwrap();
+    let site = s.world.sites.get_mut("hall").unwrap();
+    let model = std::sync::Arc::get_mut(&mut site.model).unwrap();
+    model.pieces = vec![(Shape::Block { center, axes }, paint)];
+    model.sections = vec![geometry::Section { part, range: 0..1 }];
+    let mesh =
+        Mesh::default().with_sites::<false>(&mut [("hall", site)], Some(s.emission.unwrap().lamps));
+    assert_eq!(mesh.vertices.len(), 8);
+    for vertex in mesh.vertices {
+        assert_eq!(vertex.paint[3], paint[3]);
+    }
+}
+
+#[test]
+fn emission_requires_a_lantern_not_just_cap_paint() {
+    assert_unlit_block(
+        Part::Roof,
+        Vec3::Y * 7.,
+        [Vec3::X, Vec3::Y, Vec3::Z].map(|a| a * 0.125),
+        geometry::LANTERN_CAP,
+    );
+}
+
+#[test]
+fn emission_requires_glass_not_just_a_pane_sized_wall() {
+    // South entrance plane: half the 5 m depth less half the 16 cm wall.
+    assert_unlit_block(
+        Part::Wall,
+        Vec3::new(1., 1.5, 2.42),
+        [
+            Vec3::X * 0.3,
+            Vec3::Y * 0.5,
+            Vec3::Z * (geometry::PANE_DEPTH * 0.5),
+        ],
+        geometry::TIMBER,
+    );
 }
 
 // A box projects to the sum of three line segments. Test the pixel square
@@ -148,7 +193,7 @@ fn daylight_emission_is_confined_to_caps_and_entrance_panes() {
     let target = renderer.target(c.size);
     let plain = renderer.upload(&s.world, None).unwrap();
     let mut frame = Frame::default();
-    for minute in [1320, 720, 361, 1079] {
+    for minute in [1320, 720, 360, 361, 1079, 1080] {
         s.execute(Command::SetTime { minute }).unwrap();
         s.prepare_frame(&mut frame, c, s.world.height_bounds()[0]);
         renderer.draw(&plain, c, &target, None, &frame);
@@ -166,8 +211,12 @@ fn daylight_emission_is_confined_to_caps_and_entrance_panes() {
                 .unwrap();
             let stats = renderer.draw(g, c, &target, None, &frame);
             assert_eq!(stats.dynamic_upload_bytes, 144 + 32 * frame.len() as u64);
-            let actual = renderer.readback(&target.output).unwrap();
             if minute != 1320 {
+                // Every load after the first night repeats BOTH.
+                assert_eq!(stats.last_upload.site_bytes, 0, "identical fixture reload");
+            }
+            let actual = renderer.readback(&target.output).unwrap();
+            if (361..1080).contains(&minute) {
                 assert!(reference == actual, "emission in daylight at {minute}");
                 continue;
             }
