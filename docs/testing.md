@@ -3182,7 +3182,7 @@ compare_mill() {
 `{"op":"fingerprint"}` returns `version`, `tick`, a `combined` SHA-256 digest
 and `sections`. Compare the same version and build. If the combined digests
 differ, compare `plan`, `initializer`, `clock`, `residents`, `lanes`, `supply`,
-`production` and `work` to locate the drift. The combined hash starts with
+`production`, `work` and `custody` to locate the drift. The combined hash starts with
 the domain prefix, version and `combined`, then includes each section name
 and its 64-character hex digest in the order above (tick is in `clock`).
 The comparison includes hidden movement and dispatch state, not worker
@@ -3190,6 +3190,36 @@ counts, scratch space or the camera.
 The query requires a resident `traffic` or `supply` trial. It can detect
 drift or damage against a known reference, not prove authorship or restore
 a trial. A fingerprint is not a save.
+
+#### Follow a grain ticket
+
+Version 2 adds `custody` last. The version is part of every digest, so
+even a section with unchanged contents differs from version 1. Try
+resident 1's first pickup on the [working street](#read-a-working-street):
+
+```sh
+{
+  head -4 tests/dispatch/working-street.jsonl
+  for n in 29 1 1089 1; do
+    printf '{"op":"step","ticks":%s}\n' "$n"
+    echo '{"op":"fingerprint"}'
+  done
+} | target/release/strategy-engine | jq -c 'select(.result=="fingerprint") |
+  [.tick,.version,.sections.custody]'
+cargo test --locked --lib traffic::custody
+```
+
+Request 0, unit 1, attempt 1 is reserved at tick 29 and carried at 30.
+At 1,119 the mill accepts it and gets the credit. Expect three different
+custody digests, then the **same** digest at 1,120: milling starts and the
+crew turns home empty. A ticket identifies demand, not a particular grain
+before pickup. Source and destination come from the request.
+
+Only the trial holds the active tickets, serial and retry state, and last
+4,096 events. Reservations follow crew order; after movement, pickups and
+hand-offs follow resident ID order. The fingerprint includes the oldest
+retained sequence (zero until wrap) and the events in order. The test reads
+the log directly; there is no trace command or reassignment yet.
 
 ### Share a single-file road
 
