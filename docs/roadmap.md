@@ -580,8 +580,12 @@ package without invalidating genuinely dry regions.
 - [ ] Avoid walking the whole bake and starting a survey worker when resident-only `Scenario::open` or `describe` cannot accept a bake-only revision
 - [ ] Reuse the working-street scenario test’s atomic temporary directory guard in `tests/scenario_bake.rs` instead of naming directories by process ID alone
 - [ ] Independently recompute all six bake section digests from raw SQLite rows in the scenario tests
+- [ ] Recompute `bake.navigation` independently so omitting `nav_lines.points` from its digest fails a test
+- [ ] Repack `nav_lines` and `nav_cover` in a different physical order and require the same digest, including lines in rank order
+- [ ] Exercise a keyed 768 m bake-only scenario and read navigation once rather than twice when opening it
+- [ ] Define the format/version change and prefix `nav_cover` rows with their count in the digest, as for `sites`
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
-- [ ] [Replay a bounded resident delivery journal and compare it without switching sessions](testing.md#replay-a-recorded-delivery-without-switching)
+- [ ] [Replay a bounded resident delivery journal and compare it without switching sessions](testing.md#replay-a-recorded-delivery-without-switching) (in review: #106)
 - [ ] Accept a 2 MiB journal line terminated by CRLF just as with LF
 - [ ] Test journal mismatch diagnostics directly for the seven sections beyond supply and custody
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
