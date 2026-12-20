@@ -243,38 +243,46 @@ fn sample(
             DVec2::new(half, -half),
             DVec2::new(half, half),
         ];
-        // Include spawn and look just before impact as well: the last
+        // Check the exact endpoint and just before impact: the last
         // interval can contain an overhang thinner than the 5 mm stride.
         let n = (a.distance(end) / 0.005).ceil().max(1.) as u32;
-        let last = if hit.is_some() {
-            end.lerp(a, 1e-9)
-        } else {
-            end
-        };
         let samples = (0..n).map(|i| a.lerp(end, f64::from(i) / f64::from(n)));
+        let before = (hit.is_some() && a != end).then(|| end.lerp(a, 1e-9));
         let supported = |p| {
             world
                 .surface_at(p, Some(level))
                 .is_ok_and(|s| s.level == level && kind(s.part) == part)
         };
-        for at in samples.chain([last]) {
+        for at in samples.chain(before).chain([end]) {
             if offsets.iter().any(|offset| {
                 let p = at.xz() + offset;
                 if supported(p) {
                     return false;
                 }
-                // At a zero-distance hit there is no earlier position.
-                // Probe immediately inside the footprint to distinguish a
-                // touch on the blocking face from a box straddling it.
-                if a == end
-                    && let Some(h) = &hit
-                    && world.surface_at(p, None).is_ok_and(|s| {
-                        s.part == Some(h.part) && s.level == h.level.as_deref().unwrap_or("ground")
-                    })
-                {
-                    return !supported(p.lerp(at.xz(), 1e-12));
+                // Only an edge can be excused, never a straddling box.
+                if at != end || hit.is_none() || !supported(p.lerp(at.xz(), 1e-12)) {
+                    return true;
                 }
-                true
+                // Ask how high this face rises, not which face won the
+                // sweep. A flight is tallest at the north end of the
+                // touched edge. Sample both sides of a shared riser:
+                // surface_at assigns the line itself to the lower tread.
+                let Ok(face) = world.surface_at(p, None) else {
+                    return true;
+                };
+                let bottom = at.y - profile.size.y * 0.5;
+                if face.elevation >= bottom {
+                    return false;
+                }
+                if face.part != Some(Part::Stairs) {
+                    return true;
+                }
+                let north = at.z - half;
+                ![north, north.next_down()].into_iter().any(|z| {
+                    world.surface_at(DVec2::new(p.x, z), None).is_ok_and(|s| {
+                        s.level == face.level && s.part == face.part && s.elevation >= bottom
+                    })
+                })
             }) {
                 return (false, None);
             }
@@ -287,17 +295,177 @@ fn sample(
 }
 
 #[test]
-fn a_basin_cannot_make_a_low_tread_into_support_at_spawn() {
-    let mut s = hillside();
-    let points = vec![[4.25, 5.6], [4.25, 6.5]];
+fn simultaneous_faces_keep_the_original_tick_zero_hit() {
+    let mut hill = hillside();
+    let mut bridge = ridge();
+    let mut pair = neighbours(Some([7.35, -13.]), Some(0.6));
+    for (s, points, part, owner) in [
+        (&mut hill, [[3.55, -2.7], [4.55, -1.7]], "terrace", None),
+        (
+            &mut bridge,
+            [[-5.45, 6.3], [-4.45, 7.3]],
+            "span",
+            Some("ridge"),
+        ),
+        (&mut pair, [[-0.95, -5.], [-0.95, -4.]], "stairs", Some("a")),
+    ] {
+        let stop = stepped_forecast(s, trip(json!({"points": points}), 0.6), 1);
+        let [x, z] = points[0];
+        let pos = json!([x, 1.1200000071525573, z]);
+        let mut hit = json!({"site":"$terrain","part":part,"distance":0.,"position":pos});
+        if let Some(level) = owner {
+            hit["level"] = json!(level);
+        }
+        assert_eq!(stop["tick"], 0);
+        assert_eq!(stop["status"], "blocked");
+        assert_eq!(stop["distance"], 0.);
+        assert_eq!(stop["position"], pos);
+        assert_eq!(stop["hit"], hit);
+    }
+}
+
+// Flight a has its east edge at -1.25, its last riser at 0.5 and toe at 1.
+fn neighbours(center: Option<[f64; 2]>, stairs: Option<f64>) -> Session {
+    let mut map = json!({"op":"map","plan":{"sites":{},"spans":{"a":{
+        "center":[-9.25,-13],"size":[16,8],"height":3.5,"clear_height":3.25,
+        "opening_width":3,"stair_x":-2.5
+    }}}});
+    if let Some(center) = center {
+        let mut b = map["plan"]["spans"]["a"].clone();
+        b["center"] = json!(center);
+        b["stair_x"] = json!(stairs);
+        map["plan"]["spans"]["b"] = b;
+    }
+    let mut s = Session::default();
+    send(&mut s, map);
+    s
+}
+
+// The raw sweep fixes the point being tested even for refused routes.
+fn check_corner(
+    s: &mut Session,
+    points: [[f64; 2]; 2],
+    width: f64,
+    at: [f64; 2],
+    obstacle: Option<Part>,
+    supported: bool,
+) {
     let profile = Motion::forecast(
         &World::default(),
-        Route::Points(points.clone()),
+        Route::Points(points.to_vec()),
         2.,
-        2.,
+        width,
         1.8,
     )
     .unwrap();
+    let hit = s
+        .world
+        .sweep(
+            profile.points[0].into(),
+            profile.points[1].into(),
+            profile.size.into(),
+        )
+        .unwrap();
+    assert_eq!(hit.as_ref().map(|h| h.part), obstacle, "{points:?}");
+    if let Some(h) = &hit {
+        assert_eq!(h.position.xz(), DVec2::from(at));
+        assert_eq!(h.distance == 0., points[0] == at);
+    }
+    assert_eq!(
+        sample(&s.world, &profile, "ground", None, 0.).0,
+        supported,
+        "{points:?}"
+    );
+    let mut cmd = trip(json!({"points":points}), width);
+    if supported {
+        let stop = stepped_forecast(s, cmd, 300);
+        assert_eq!(stop["tick"] == 0, points[0] == at);
+        assert_eq!(stop["hit"], json!(hit));
+    } else {
+        reject(s, cmd.clone(), "full-width support");
+        cmd["op"] = json!("forecast");
+        reject(s, cmd, "full-width support");
+    }
+}
+
+#[test]
+fn low_tread_edge_is_unsupported_at_spawn_stop_and_free_endpoint() {
+    let mut pair = neighbours(Some([7.5, -3.25]), None);
+    let (a, edge, b) = ([-0.5, 1.5], [-0.75, 1.25], [-1., 1.]);
+    for points in [[a, b], [edge, b]] {
+        check_corner(&mut pair, points, 1., edge, Some(Part::Span), false);
+    }
+    check_corner(
+        &mut neighbours(None, None),
+        [a, edge],
+        1.,
+        edge,
+        None,
+        false,
+    );
+}
+
+#[test]
+fn seeded_exact_corners_check_every_face_at_spawn_and_after_approach() {
+    let mut hill = hillside();
+    let mut bridge = ridge();
+    let mut seed = 7521_u32;
+    // Dyadic widths and offsets keep both entry times exactly equal.
+    let mut draw = |n: u32| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        f64::from((seed >> 8) % n)
+    };
+    for _ in 0..32 {
+        let width = (13. + draw(18)) / 16.;
+        let half = width * 0.5;
+        let dx = (1. + draw(11)) / 32.;
+        let dz = (1. + draw(11)) / 32.;
+        let z = (17. + draw(15)) / 32.;
+        let mut low = neighbours(Some([7.5, z - 4.]), None);
+        for (s, x, z, part, supported) in [
+            (&mut hill, 3.25, -3., Part::Terrace, true),
+            (&mut bridge, -5.75, 6., Part::Span, true),
+            (&mut low, -1.25, z, Part::Span, false),
+        ] {
+            let [x, z] = [x + half, z + half];
+            let at = [x, z];
+            for path in [[at, [x + dx, z + dz]], [[x + dx, z + dz], [x - dx, z - dz]]] {
+                check_corner(s, path, width, at, Some(part), supported);
+            }
+        }
+
+        // Fit exactly between two parallel flights. Approaching along
+        // the gap hits both risers together, but crosses both cleared
+        // tread edges first. Starting at the hit itself crosses neither.
+        let mut pair = neighbours(Some([6.75 + width, -13.]), Some(width));
+        let x = -1.25 + half;
+        let at = [x, 0.5 + half];
+        let inside = [x, -1. - draw(96) / 16.];
+        for start in [inside, at] {
+            check_corner(
+                &mut pair,
+                [start, [x, -8.]],
+                width,
+                start,
+                Some(Part::Stairs),
+                true,
+            );
+        }
+        check_corner(
+            &mut pair,
+            [[x, 1. + half + dz], inside],
+            width,
+            at,
+            Some(Part::Stairs),
+            false,
+        );
+    }
+}
+
+#[test]
+fn a_basin_cannot_make_a_low_tread_into_support_at_spawn() {
+    let mut s = hillside();
+    let points = [[4.25, 5.6], [4.25, 6.5]];
     for post in [false, true] {
         if post {
             send(
@@ -305,23 +473,14 @@ fn a_basin_cannot_make_a_low_tread_into_support_at_spawn() {
                 json!({"op":"site","id":"post","center":[6.25,5.6],"size":[2.,2.]}),
             );
         }
-        let hit = s
-            .world
-            .sweep(
-                profile.points[0].into(),
-                profile.points[1].into(),
-                profile.size.into(),
-            )
-            .unwrap();
-        assert_eq!(
-            hit.map(|h| (h.part, h.distance)),
-            post.then_some((Part::Basin, 0.))
+        check_corner(
+            &mut s,
+            points,
+            2.,
+            points[0],
+            post.then_some(Part::Basin),
+            false,
         );
-        assert!(!sample(&s.world, &profile, "ground", None, 0.).0);
-        let mut cmd = trip(json!({"points":points}), 2.);
-        reject(&mut s, cmd.clone(), "full-width support");
-        cmd["op"] = json!("forecast");
-        reject(&mut s, cmd, "full-width support");
     }
 }
 
@@ -552,19 +711,20 @@ fn refusal_matches_public_surface_samples_up_to_the_raw_sweep_stop() {
 
 #[test]
 fn full_segment_contacts_survive_steps_at_seeded_grazing_angles() {
-    use Part::{Span, Stairs, Terrace, Trunk, Wall};
+    use Part::{Basin, Span, Stairs, Terrace, Trunk, Wall};
     let mut seed = 5081_u32;
     let mut rand = || {
         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
         f64::from(seed) / f64::from(u32::MAX)
     };
-    layouts(|name, mut s, _, _| {
+    let mut graze = |name: &str, mut s: Session| {
         // Centre positions for a 0.6 m body grazing a specific corner
         // (0.12 m on the steep east flank to avoid striking the slope).
         // Cliffs meet stair sides; the rim is the outside corner of a
-        // solid shoulder. The wall trim and oak use measured sweep faces.
+        // solid shoulder. Sites use measured sweep faces.
         type Target = (Part, [f64; 2], [f64; 2], f64);
         let targets: &[Target] = match name {
+            "fountain" => &[(Basin, [-2.199999999, 8.800000001], [-1., 1.], 0.6)],
             "hillside" => &[
                 (Stairs, [3.55, 4.8], [-1., 1.], 0.6),
                 (Terrace, [3.55, -2.7], [-1., -1.], 0.6),
@@ -666,5 +826,8 @@ fn full_segment_contacts_survive_steps_at_seeded_grazing_angles() {
             assert!(hits > 0, "{name}: no {part:?} contacts at {at}");
         }
         eprintln!("{name} grazing: blocked {blocked}, arrived {arrived}, refused {refused}");
-    });
+    };
+    layouts(|name, s, _, _| graze(name, s));
+    // Append the basin without changing any of the existing seeded rays.
+    graze("fountain", hillside());
 }
