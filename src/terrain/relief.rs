@@ -390,7 +390,11 @@ impl World {
         // Only props can lie on slopes. Refitting preserves authored
         // positions and every asset seed, including across undo/reset.
         for (id, site) in &mut self.sites {
-            if site.prop.is_some() && !self.spans.values().any(|s| s.covers(site.center)) {
+            if site.prop.is_some()
+                && !self.spans.values().any(|s| {
+                    s.covers(site.center) || s.banks().any(|bank| bank.contains(site.center))
+                })
+            {
                 let y = terrain.height(site.center) as f32;
                 let rise = terrain.grid.crown_rise(site, y);
                 site.model = Arc::new(crate::geometry::Model::build(id, site, y, rise));

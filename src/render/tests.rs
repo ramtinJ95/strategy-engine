@@ -478,6 +478,8 @@ fn distant_spans_cull_without_losing_visible_landings_or_cutaway_shadows() {
                 clear_height: 3.25,
                 opening_width: 3.,
                 stair_x: Some(x - 5.),
+                west_bank: None,
+                east_bank: None,
             },
         );
     }

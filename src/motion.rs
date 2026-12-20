@@ -30,7 +30,7 @@ pub enum Route {
         level: String,
         points: Vec<[f64; 2]>,
     },
-    /// Mixed levels. Adjacent waypoints can switch only via stair landings.
+    /// Mixed levels. Switch only via paired stair or grade landings.
     Via(Vec<Waypoint>),
 }
 
@@ -160,18 +160,27 @@ fn sweep_legs(
 // can have exactly the same height. A shared forecast keeps this list
 // once per lane; walkers only copy an ID when they actually change level.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Levels(Vec<(usize, String)>);
+struct Levels {
+    changes: Vec<Change>,
+    has_grade: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Change {
+    start: usize,
+    level: String,
+    // At this waypoint the previous surface may still own the boundary.
+    after: bool,
+}
 
 impl Levels {
     fn at(&self, next: usize, points: &[DVec3], position: DVec3) -> Option<&str> {
-        let n = self.0.partition_point(|(start, _)| *start < next);
-        let (start, id) = self.0[..n].last()?;
-        // The foot of an ascending riser is still the lower landing.
-        // Change owner as soon as the walker actually starts to rise.
-        if *start != 0 && id != crate::terrain::GROUND && position == points[*start] {
-            return Some(crate::terrain::GROUND);
+        let n = self.changes.partition_point(|c| c.start < next);
+        let change = self.changes[..n].last()?;
+        if change.after && position == points[change.start] {
+            return Some(&self.changes[n - 2].level);
         }
-        Some(id)
+        Some(&change.level)
     }
 
     fn profile(
@@ -196,7 +205,11 @@ impl Levels {
         let mut path = vec![input[0].pos];
         let mut owner = input[0].level;
         if !world.spans.is_empty() {
-            self.0.push((0, owner.into()));
+            self.changes.push(Change {
+                start: 0,
+                level: owner.into(),
+                after: false,
+            });
         }
         let flights = || {
             world
@@ -212,21 +225,49 @@ impl Levels {
             let next = leg[1].level;
             let first = path.len();
             let link = flights().find_map(|f| f.direction(a, b).map(|up| (f, up)));
+            let crossing = owner != next;
             if let Some((flight, up)) = link {
                 flight.append(&mut path, lift, size.x, up);
-                if owner != next {
-                    // Treads and vertical risers belong to the span.
-                    // The flat approach below the last riser is ground.
-                    self.0
-                        .push((if up { first } else { path.len() - 1 }, next.into()));
-                    owner = next;
+                if crossing {
+                    // The span owns the risers but not the foot of the lowest one.
+                    self.changes.push(Change {
+                        start: if up { first } else { path.len() - 1 },
+                        level: next.into(),
+                        after: up,
+                    });
                 }
-            } else if owner != next {
-                return Err(format!(
-                    "no connection between {owner} and {next} on this leg; use both stair landings"
-                ));
-            } else if (owner != crate::terrain::GROUND || world.terrace.is_some())
-                && pair[0].y != pair[1].y
+            } else if crossing {
+                let entering = owner == crate::terrain::GROUND;
+                let (id, bank, deck) = if entering {
+                    (next, a, b)
+                } else {
+                    (owner, b, a)
+                };
+                let span = world.spans[id];
+                let Some(rim) = span.grade_rim(bank, deck, size.x * 0.5) else {
+                    let hint = if span.banks().next().is_some() {
+                        "stair or grade"
+                    } else {
+                        "stair"
+                    };
+                    return Err(format!(
+                        "no connection between {owner} and {next} on this leg; use both {hint} landings"
+                    ));
+                };
+                // One flat stroke, split at the actual rim for level history.
+                // The deck owns the line in both travel directions.
+                path.push(DVec3::new(rim.x, pair[0].y, rim.y));
+                self.has_grade = true;
+                self.changes.push(Change {
+                    start: first,
+                    level: next.into(),
+                    after: !entering,
+                });
+            } else if pair[0].y != pair[1].y
+                && (owner != crate::terrain::GROUND
+                    || world.terrace.is_some()
+                    || world.bank_at(a).is_some()
+                    || world.bank_at(b).is_some())
             {
                 // A waypoint partway up a flight is not a landing. Never
                 // turn a stair or a cliff into a sloping approach.
@@ -234,10 +275,13 @@ impl Levels {
             } else if explicit
                 && owner == crate::terrain::GROUND
                 && let Some(field) = &world.relief
+                && world.bank_at(a).is_none()
+                && world.bank_at(b).is_none()
             {
                 let leg = field.profile(pair.to_vec(), lift)?;
                 path.extend_from_slice(&leg[1..leg.len() - 1]);
             }
+            owner = next;
             path.push(pair[1]);
             if path.len() > *Route::POINT_COUNTS.end() {
                 return Err("terrain profile exceeds 4096 points".into());
@@ -246,7 +290,13 @@ impl Levels {
             // its first contact, including relief facets and stair links.
             // Later waypoints still have to name valid levels and links.
             if stop.is_none() {
-                stop = sweep_legs(world, &path, first, size, link.is_none().then_some(owner))?;
+                stop = sweep_legs(
+                    world,
+                    &path,
+                    first,
+                    size,
+                    (link.is_none() && !crossing).then_some(owner),
+                )?;
             }
         }
         Ok((path, stop))
@@ -352,7 +402,7 @@ impl Motion {
     }
 
     pub(crate) fn changes_level(&self) -> bool {
-        self.levels.0.len() > 1
+        self.levels.changes.len() > 1
     }
 
     pub(crate) fn level_at(&self, next: usize, position: DVec3) -> Option<&str> {
@@ -428,6 +478,13 @@ impl Motion {
         tick as f64 * self.speed / f64::from(TICK_HZ)
     }
 
+    // Preserve constant coordinates exactly. Weighted sums can wobble one
+    // ulp into a reserved gap or off a flat crossing.
+    pub(crate) fn sample_leg(&self, next: usize, distance: f64, start: f64, end: f64) -> DVec3 {
+        let a = self.points[next - 1];
+        a + (self.points[next] - a) * ((distance - start) / (end - start))
+    }
+
     pub(crate) fn advance(&mut self, ticks: u32) {
         for _ in 0..ticks {
             if !self.moving() {
@@ -462,7 +519,10 @@ impl Motion {
             let finish_leg = goal >= leg_end;
             self.position = if finish_leg {
                 end
+            } else if self.levels.has_grade {
+                self.sample_leg(self.next, goal, self.leg_start, leg_end)
             } else {
+                // Preserve the exact interpolation of pre-grade replays.
                 start.lerp(end, (goal - self.leg_start) / length)
             };
             self.distance = goal.min(leg_end);

@@ -7,7 +7,7 @@ pub use relief::Relief;
 pub(crate) use relief::{Field, Lattice};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-pub use span::{Crossing, GROUND, Span};
+pub use span::{Bank, Crossing, GROUND, Span};
 
 pub(crate) const HALF_WIDTH: f64 = 1.25;
 const RUN: f64 = 0.5;
@@ -183,11 +183,16 @@ impl World {
         let a = cast.start.xz();
         let b = stop.map_or(end.xz(), |(_, hit)| hit.position.xz());
         let half = cast.half.x;
-        if level != GROUND {
-            let bounds = self.spans[level].bounds();
-            return [a, b]
+        let fits = |bounds: Bounds| {
+            [a, b]
                 .into_iter()
-                .all(|p| (p - half).cmpge(bounds.min).all() && (p + half).cmple(bounds.max).all());
+                .all(|p| (p - half).cmpge(bounds.min).all() && (p + half).cmple(bounds.max).all())
+        };
+        if level != GROUND {
+            return fits(self.spans[level].bounds());
+        }
+        if let Some(bank) = self.bank_at(a) {
+            return fits(bank.footprint());
         }
         let stop = stop.map(|(t, _)| *t);
         let cast = Cast {
@@ -246,6 +251,7 @@ impl World {
             span.slabs()
                 .into_iter()
                 .any(|s| s.role == Role::Shoulder && overlaps(Obstacle::Solid(s)))
+                || span.banks().any(|s| overlaps(Obstacle::Solid(s)))
                 || span.flight().is_some_and(|f| overlaps(Obstacle::Stairs(f)))
         })
     }
@@ -333,7 +339,17 @@ impl World {
         }
     }
 
+    pub(crate) fn bank_at(&self, p: DVec2) -> Option<Slab> {
+        self.spans
+            .values()
+            .flat_map(|span| span.banks())
+            .find(|s| s.contains(p))
+    }
+
     fn base_surface(&self, p: DVec2) -> (f64, Option<Part>) {
+        if let Some(bank) = self.bank_at(p) {
+            return (bank.max.y, Some(bank.part()));
+        }
         if let Some(field) = &self.relief {
             let y = field.height(p);
             return (y, (y > 0.).then_some(Part::Relief));
@@ -371,6 +387,13 @@ impl World {
             .chain(
                 self.span_solids(|_, span| cast.reaches(span.envelope()))
                     .filter(|(id, s)| cutaway != Some(*id) || s.role != Role::Cap),
+            )
+            // Deck owns a shared rim on exact ties, in either direction.
+            .chain(
+                self.spans
+                    .values()
+                    .flat_map(|span| span.banks())
+                    .map(|s| (GROUND, s)),
             );
         slabs
             .filter_map(|(id, s)| cast.entry([s.min, s.max]).map(|t| (t, s.part(), id)))

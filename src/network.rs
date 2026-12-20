@@ -41,8 +41,8 @@ impl Road {
 
 #[derive(Debug)]
 struct Segment<'a> {
-    // Borrow stable surface IDs from the immutable world. A flight is
-    // the only segment whose two ends can have different owners.
+    // Only a flight or grade link can have two different owners.
+    // These are indivisible: connect at the matching landings only.
     levels: [&'a str; 2],
     a: DVec2,
     b: DVec2,
@@ -136,8 +136,13 @@ impl<'a> Snapshot<'a> {
         let road = graph.shortest(a, b).ok_or_else(|| {
             let mut reason = format!("no road connection from {from} to {to}");
             if a.level != b.level {
+                let links = if self.crossings.values().any(|c| c.grades().next().is_some()) {
+                    "stairs or grade links"
+                } else {
+                    "stairs"
+                };
                 reason.push_str(&format!(
-                    ": no connected stairs between {} and {}",
+                    ": no connected {links} between {} and {}",
                     a.level, b.level
                 ));
             }
@@ -181,6 +186,7 @@ impl<'a> Network<'a> {
         for (&level, c) in &map.crossings {
             pairs.push((c.ground, [GROUND; 2]));
             pairs.push((c.upper, [level; 2]));
+            pairs.extend(c.grades().map(|pair| (pair, [GROUND, level])));
             if let Some(stairs) = c.stairs {
                 pairs.push((stairs, [level, GROUND]));
             }

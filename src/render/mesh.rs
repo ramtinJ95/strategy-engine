@@ -458,13 +458,20 @@ impl<'a> Mesh<'a> {
 
     fn span(&mut self, id: &'a str, span: crate::Span) {
         let links = span.links();
-        let [west, east, cap] = span.slabs();
+        let [mut west, mut east, cap] = span.slabs();
+        // Continuous grass and rock; no internal wall at a shared rim.
+        let base = span.extent();
+        west.min.x = base.min.x;
+        east.max.x = base.max.x;
         self.rock(west, finish::ROCK);
         self.rock(east, finish::ROCK);
         if let Some(f) = span.flight() {
             self.stairs(f, span.height, finish::STONE);
         }
         self.crossing(links.ground, 0.02);
+        for grade in links.grades() {
+            self.crossing(grade, span.height as f32 + 0.02);
+        }
         // The cap and its road are one eye-only exclusion. The sun
         // still sees the entire terrain page and casts into the passage.
         let start = self.indices.len();
@@ -841,6 +848,8 @@ mod tests {
             clear_height: 3.25,
             opening_width: 3.,
             stair_x: None,
+            west_bank: None,
+            east_bank: None,
         };
         let stairs = crate::Span {
             stair_x: Some(-5.),
@@ -949,6 +958,8 @@ mod tests {
                     clear_height: 3.25,
                     opening_width: 5.,
                     stair_x: Some(12.),
+                    west_bank: None,
+                    east_bank: None,
                 },
             )]
             .into(),
