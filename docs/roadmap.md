@@ -22,7 +22,7 @@ The [game design](design.md) explains why these capabilities matter.
 | 1 | [World architecture and streaming](#1-world-architecture-and-streaming) | Passed (camera travel) | A large map with a bounded working set |
 | 2 | [Procedural asset construction](#2-procedural-asset-construction) | In progress | Reusable parts, footprints and entrances for world generation |
 | 3 | [Terrain, water and navigation](#3-terrain-water-and-navigation) | Foundations only (resident crossing) | A connected riverside settlement |
-| 4 | [Rendering and environment](#4-rendering-and-environment) | Foundations only | Readable streets in motion, weather and darkness |
+| 4 | [Rendering and environment](#4-rendering-and-environment) | Foundations only (resident daylight) | Readable streets in motion, weather and darkness |
 | 5 | [Physics, animation and population](#5-physics-animation-and-population) | Foundations only | A living settlement independent of the camera |
 | 6 | [Persistence, tooling and performance](#6-persistence-tooling-and-performance) | Foundations only | A reproducible test of the whole engine |
 
@@ -300,9 +300,16 @@ the preview must leave live routes, sight lines and pinned roads unchanged.
 
 ## 4. Rendering and environment
 
-**Today:** the angled 3D camera, direct shadows, cutaways and
-[rain-cover probes](testing.md#test-passage-and-rain-cover) work. A cover
-query does not simulate weather.
+**Today:** resident plans save [fixed daylight from 10:00 to 14:00](testing.md#set-resident-daylight).
+The viewer and captures share one light. Noon remains the default; the
+other colours are provisional. Streamed views stay at noon. Camera
+cutaways keep the physical roof and [rain cover](testing.md#test-passage-and-rain-cover).
+A cover query does not simulate weather.
+
+**Next check:** improve low-sun shadow contacts before extending the hours.
+Compare roof edges and wall bases at all three stops, then inspect foliage
+in motion with a person. Colour approval and the night navigation test
+remain open.
 
 **Progress**
 

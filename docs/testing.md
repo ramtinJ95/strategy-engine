@@ -23,6 +23,7 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `generate` | Replace the map from a seeded `recipe`. Returns `generated` with an editable `plan`. |
 | `vary` | Reroll one building or prop using `id` and `seed`, preserving its parcel. |
 | `map` | Replace the entire layout with a validated `plan`. Any failure rejects the whole edit. |
+| `set_time` | Set [resident daylight](#set-resident-daylight) by `minute` (600–840), without advancing or clearing a trial. |
 | `relief` | Rebake the [hills](#inspect-a-generated-pass) from `plan` and reseat props without rescattering them. |
 | `move_stairs` | Shift the flight to `x` on an existing terrace. Reconnect the roads on both levels. |
 | `road` | Set a 2 m wide road through two or more points. Segments must be ≥1 cm. Name the `level` at a [crossing](#put-two-roads-through-the-same-vertex). |
@@ -1198,7 +1199,8 @@ Open [courtyard.json](../scenes/courtyard.json) with
 `target/debug/strategy-engine --viewer scenes/courtyard.json`. A map has a
 required `sites` object keyed by ID, optional `roads` mapping IDs to point
 lists or [single-level roads](#put-two-roads-through-the-same-vertex),
-and an optional `auto_roads` boolean (default false). Each site holds
+an optional `auto_roads` boolean (default false) and optional
+[daylight](#set-resident-daylight) in `environment`. Each site holds
 the fields of a `site` command without `op` or `id`. For sites with doors:
 
 - `wall_height` is 2.6–6 m (default 3). `roof_rise` is 0.5–4 m above
@@ -1803,6 +1805,103 @@ while submitting commands: a PNG reply can exceed the OS pipe buffer.
 Only capture opens a graphics device. An unavailable adapter is an error,
 not an empty picture. In Rust, use `Session::execute` for commands and
 `session.world.snapshot()` for a GPU-independent layout.
+
+### Set resident daylight
+
+Keep the roofs on. Can you follow the same road and find the mill as the
+shadows shift? `set_time` takes an **integer civil minute since
+midnight, 600 through 840 inclusive** (10:00–14:00). The clock stays fixed:
+even stepping the trial does not change it. For example, start at walk tick
+180 and compare the same view at noon, 10:00 and noon again:
+
+```sh
+{
+  cat scenes/walk.jsonl
+  echo '{"op":"capture"}'
+  echo '{"op":"set_time","minute":600}'
+  echo '{"op":"capture"}'
+  echo '{"op":"step","ticks":0}'
+  echo '{"op":"set_time","minute":720}'
+  echo '{"op":"capture"}'
+} | target/debug/strategy-engine > target/daylight.jsonl
+jq -s '[.[] | select(.result=="capture")] | [.[0]==.[2], .[0].png_base64!=.[1].png_base64]' target/daylight.jsonl
+```
+
+Expect `[true,true]` and the same motion at tick 180. The command returns
+`applied` and changes illumination only. Routes, the live trial, shelter and
+driven rain probes are unchanged. Invalid times are errors, never clamped;
+the previous plan and trial survive a rejected edit or map load.
+
+The saved plan contains `"environment":{"minute":600}` at 10:00. Missing
+means noon (720), and noon is omitted when saving. **Copy map JSON** or
+the full viewer `world` preserves the setting, not a running trial. Replay
+the commands for that. `reset` and a new `generate` start at noon;
+**Reset layout** restores the opened scene, including its time and trial.
+SQLite surveys and `--regions` remain noon-only: neither protocol accepts
+`set_time` or `map`. The streamed caster coverage proof is still for noon.
+
+**F6** opens or hides the daylight controls. Use the presets, slider or
+one-minute buttons. The [viewer replay](../tests/traces/daylight.jsonl)
+uses the same controls as the window:
+
+```sh
+target/debug/strategy-engine --drive scenes/walk.jsonl \
+  < tests/traces/daylight.jsonl | jq -c 'select(.png_base64) | [(.world.environment.minute // 720), .motion.tick]'
+```
+
+Expect minutes 720, 600, 840, 720, all at tick 180. In a paused viewer
+the release frame redraws once without a static upload. The following
+layout returned by `click` is already cached (zero draws). A standalone
+`capture` still builds its own geometry. The lighting key uses the same
+frame snapshot for traffic, culling, shadows and shading. Direct and
+ambient RGB are **provisional** linear values in [the three authored keys](../src/environment.rs),
+not a calendar or an approved colour grade.
+
+#### Why stop at 10:00 and 14:00?
+
+The authored arc stays between **41.975°** and 52.265° elevation. A 2048²
+map samples ground along the rays about every 5.4 / 11.0 / 25.0 cm at the
+lowest sun for the [three stops](#separate-building-copies). In a release
+Metal sweep of all 241 minutes, we traced an 80×32 grid along the upper
+south wall of a closed workshop. Count a miss when a CPU ray hits the roof
+first but the four depth comparisons give at least half light. These are
+contact samples, not fractions of the screen.
+
+| Span | Worst missed samples | Regression ceiling | 30° comparison, azimuth −57° |
+| --- | ---: | ---: | ---: |
+| 36 m | 38/1,222 (3.11%) | 4% | 23/1,158 |
+| 84 m | 63/1,222 (5.16%) | 6% | 43/1,158 |
+| 204 m | 143/1,360 (10.51%) | 12% | 209/1,158 (18.05%) |
+
+The coarsest stop limits the range. The 30° comparison is a separate
+direction probe, not the next clock minute. The cut is conservative, not
+a claim that every lower angle fails. Keep the two endpoints and the
+worst sampled minutes (601 and 631) in the [depth test](../src/render/tests/daylight.rs).
+The ceilings allow a small margin over each measured maximum for raster
+rounding. The 30° regional miss rate would fail. Lower sun needs the next
+shadow study.
+
+The same test module renders Town and Forest, roofs on, at 10:00 and
+14:00 at 1440×900. Compare each stop against 4096² with the same light,
+bias and geometry. Project separate roof-edge, upper-wall and wall-foot
+bands on `home2-7`, `home4-7` and `mill-7`. For each band require mean
+maximum RGB-channel error ≤3/255 and at most 10% of pixels above 8/255.
+The worst Metal band averaged 1.94 levels, with 14/204 (6.86%) over 8.
+Allow filter differences at the boundary, but not a shift across most of
+a band. This is a relative image check; the CPU roof test above is independent.
+
+Keep one 16 MiB Depth32Float map and `144 + 32 × submitted poses` bytes per
+draw update. Orthographic clip W is always one, so the two redundant matrix
+rows carry the extra light values. The [WGSL readback test](../src/render/tests/vegetation/vertices.rs)
+checks both W values and all nine components bit-for-bit. Revisit this layout
+before a perspective or cascaded light projection. No cache or byte budget
+is relaxed at noon.
+
+```sh
+cargo test --locked --lib -- --include-ignored --test-threads=1 daylight packed_light traffic_retains_an_invisible_walker
+cargo test --locked --test agents daylight -- --include-ignored --test-threads=1
+cargo test --locked --test regions streamed_protocols
+```
 
 ### Inspect painted surfaces
 
@@ -2834,7 +2933,7 @@ To reproduce the CI regression tests on a graphics host:
 
 ```sh
 cargo test --locked --lib work_budget -- --nocapture
-cargo test --locked --lib -- --ignored --test-threads=1 render::tests:: vary_one_tree_and_restore survey_holds_last_image zoom_changes_static_submission_without_reloading_or_advancing
+cargo test --locked --lib -- --ignored --test-threads=1 render::tests:: daylight vary_one_tree_and_restore survey_holds_last_image zoom_changes_static_submission_without_reloading_or_advancing
 cargo test --locked --test agents -- --ignored --test-threads=1 captures_show cutaway_keeps capture_follows compact_viewer_frames
 cargo test --locked --test regions -- --ignored --test-threads=1
 ```
