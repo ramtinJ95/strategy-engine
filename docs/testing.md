@@ -2291,10 +2291,41 @@ levels. Plots without a level keep their 2D setbacks.
 The same pixel picks high, then low with the cap lifted.
 The ground walk stops at low, the deck walk at high. The last sweep hits
 high even though it starts outside the span. The capture shows both.
-Only boulders on dry span maps without relief or a terrace accept
-`site.level`. The parcel and rock must fit their support; touching the
+Explicit levels require dry spans without relief or a terrace. A boulder's
+parcel and rock must fit their support; touching the
 underside is allowed, protruding through it is not. Lifting the cap hides
 rocks overlapping it from the eye, not from light, rain or walkers.
+
+### Deliver from a house under the deck
+
+Run the [underpass replay](../scenes/underpass-house.jsonl). To see the
+street and the open door, lift the span cap but leave the roof on:
+
+```sh
+target/debug/strategy-engine < scenes/underpass-house.jsonl |
+  jq -c '.paths.low // .lanes[0].manifest // .agent // .site // .terrain // empty'
+{
+  head -1 scenes/underpass-house.jsonl
+  echo '{"op":"capture","cutaway":"pass","camera":{"size":[960,640],"target":[4,3],"target_y":1.5,"span":24,"yaw":-35,"tilt":55}}'
+} | target/debug/strategy-engine | jq -r '.png_base64 // empty' | base64 -d > target/underpass.png
+```
+
+The same pixel picks the 7 m deck, then **low** on the ground. Its west
+door at [4.5, 4] connects to the ground street at [0, 4], not to the deck
+spur above the door. A crate travels 27 m to **store** at 2 m/s, arrives
+at tick 810 and the empty carrier returns at 1,621. The second delivery
+finishes at 2,432. The walker overhead arrives at 960 with or without low.
+
+Use `"level":"ground"` for a house inside the opening. The plot, actual
+assembly (including the open leaf, eaves and chimney) and 1.5 m doorstep
+with a 0.5 m path radius must clear the opening walls. The roof must stay
+strictly below the underside. `Span::validate` already clears a 3 m body
+above the 18 cm floor and 4 cm gap. The crate carrier in `traffic.rs` is
+0.8 m wide and 1.8 m tall. A south-facing door here lets a carrier in
+straight but catches the loaded turn west: `forecast` names low's door
+and dispatch refuses the blocked leg. Explicit deck doors remain unsupported.
+
+### Carry a crate up the span stairs
 
 Can the north house send a crate to the west house? Run with and without
 the stairs, keeping both approach roads:
@@ -2644,6 +2675,10 @@ Expect `[true,3]` and the same motion at tick 180. The command returns
 driven rain probes are unchanged. Invalid times are errors, never clamped;
 the previous plan and trial survive a rejected edit or map load.
 
+Run `cargo test --locked --test agents daylight` to check the saved
+environment and `set_time` schemas. Both advertise integers from 0 to
+1439. Both `map` and `set_time` reject `"600"` but accept `600`.
+
 The session samples daylight once per prepared frame, before choosing
 which walkers can cast shadows into view. Does drawing change the trial?
 Replay Town at 10:00, with and without a capture after each step:
@@ -2914,7 +2949,10 @@ survey lenses through all 1,440 minutes, including moonlight and both
 ambient-only turns: the renderer still projects the map then. Doubling
 the light direction must preserve the matrix exactly. With the 36 m target
 centred between −16 and 22 m, both X half-widths at 14:00 are 50.099 m;
-the old 0.2% square was 49.999 m. Noon stays on the original path.
+the old 0.2% square was 49.999 m. At midnight the fitted half-widths
+are 50.276 × 22.112 m; at 11:40 the partial fit gives 40.380 × 33.236 m.
+At noon, even when the padded bounds exceed the camera extent, the
+matrix must match the original square bit for bit.
 
 **Common reference.** The 4096² check above changes its bounds too:
 at 84 m the 10:00 wall-base mean rose from 0.25 to 0.61. To isolate
