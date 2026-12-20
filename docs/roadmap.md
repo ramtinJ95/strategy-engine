@@ -267,6 +267,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Follow relief per native leg so an unrelated road cannot break a flat 4,095-waypoint trip (in review: #104)
 - [ ] Guard the 21-vertex `clip_face` capacity under floating-point rounding; fuzz nearly collinear and tangent roads with fixed seeds (in review: #104)
 - [ ] [Explain and test the 2,048-cell paint window](testing.md#walk-a-hill-road) at 45° and along an axis (in review: #104)
+- [ ] Test a 2,049-cell hill-road window (3 × 683) and the paint budget at exactly 4,096 and 4,097 triangles
 - [ ] Raise the 2,048-cell paint window before larger maps
 - [ ] Carry a road over water between sloping banks
 - [x] [Find a dry crest](testing.md#find-a-dry-crest) and its uninterrupted cover on generated relief (#95)

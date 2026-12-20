@@ -1478,10 +1478,16 @@ each facet touched by the swept square body, half the width times
 0.22 m). No ground is cut or raised.
 
 **Which trips follow the hill?** A door-to-door trip, including a traffic
-lane, follows the native road only on ground legs with both ends on that
-stroke. A junction can split the stroke. A spur meeting the trip at just
-one point does not count. Custom `points`, `on` and `via` walks still follow
-ground relief without a road.
+lane, follows the native road only on ground legs whose two graph endpoints
+lie on the stroke. Check those endpoints before merging nearby junctions
+in the route reply. A spur meeting the trip at just one point does not
+count. Custom `points`, `on` and `via` walks still follow ground relief
+without a road.
+
+Replay `cargo test --locked --test relief native_road_survives_chained`.
+Two joins 8 nm apart leave the eastbound waypoint 16 nm off the hill
+road. The carrier still climbs: at tick 500 its centre is 1.6247 m high
+eastbound and 1.6084 m westbound. Either direction takes 1,588 ticks.
 
 A relief profile fits **4,096 points**, including facet cuts and both
 indoor endpoints on a door-to-door trip. A flat trip without spans,
