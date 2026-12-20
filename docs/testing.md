@@ -188,6 +188,53 @@ inside SQLite is fine. Changing even one terrain sample is not.
   19,460 sites and 4,096 regions. Failures leave the current session and
   files unchanged. Standalone `--regions` still accepts v1 and v2 saves.
 
+#### Format 2 bake digests
+
+The [independent reader](../tests/scenario_bake/digests.rs) checks the six
+required `manifest.bake` entries directly from SQLite. Each is the lowercase
+hex SHA-256 of the literal bytes `strategy-engine/fingerprint` followed by
+one NUL byte, `2` as u32, the framed section name and the payload below.
+The name for key `recipe` is `bake/recipe`, and likewise for the other keys.
+
+Use little-endian integers and IEEE float bits. A string or blob is a u64
+byte count then its UTF-8 or raw bytes. A list is a u64 element count then
+its elements; **even a pair starts with u64 2**. A record is its fields in
+order, without names or padding. A boolean is u8 0 or 1. `?` means u8 0
+for absent or null, otherwise u8 1 then the value. Read JSON columns as
+values, not their spelling. Tags are u8 indices starting at zero.
+
+- **`recipe`:** string `STRG/2/highlands`, i32 48 (region side), u64 12
+  (overview stride), i32 halo (4 for forest, otherwise 1), then the
+  `source.recipe` fields: seed u32, landscape tag 4 (Highlands), side u16
+  (default 96), homes u8, trees u8, forest bool (default false), roadside
+  u8 (default 0), rocks u8, hydrology?. Hydrology is spillway ID u32,
+  `at` as an i32 pair, release_lps u32 and runoff_mm_day u16.
+- **`routes`:** `routes.floor` and `ceiling` as one f64 pair, then `roads`
+  and `paths`, each a list of lines. A line is a list of f64 coordinate
+  pairs. Preserve JSON array order and SQLite REAL precision.
+- **`sites`:** u32 row count, then `sites` in binary ID order. Each row
+  is ID string, x i32, z i32 and the plan record below.
+- **`terrain` and `water`:** walk `terrain` in ascending `(x,z)` order
+  without a row count. For each row, both sections start with the key as
+  an i32 pair. Append the `samples` blob to `terrain`. Append to `water`
+  the **string** of 64 hex digits for a fresh `bake/region/water` digest
+  with the same prefix and version. Its payload is absent for SQL NULL,
+  a framed zero-length blob for an empty field, or the framed `water`
+  blob otherwise.
+- **`overview`:** the framed `overview.heights` blob for bake-only sides;
+  no payload, not even a length, for resident sides.
+
+The site plan is center and size (two f64 pairs), door?, disconnected bool,
+wall_height f32?, roof_rise f32?, door_angle f32?, landmark?, construction?,
+prop?, high_crown bool and asset_seed u32?. Omitted booleans are false.
+`level` is not part of this record. Door tags are north/east/south/west;
+landmark tags sails/twin_stacks/lantern; prop tags oak/fir/boulder.
+Construction fields are archetype (house/mill/store), roof (gable/hip),
+eave_lip f32?, crown_clearance (setback/model), front_bay and side_bay
+(window/slit/solid), plaster and tile (lime/ochre/sage/chalk/tile/clay/
+slate/timber/stone/oak/brass/plank/glass). Omitted archetype and
+crown_clearance take tag 0.
+
 ## Generate an editable village
 
 ```sh
