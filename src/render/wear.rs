@@ -1,0 +1,126 @@
+//! Fixed presentation fixture. Index 0 is ground, 1..=16 are the
+//! plan's spans in key order. No terrain, trial or plan owns the mask.
+use crate::{Session, World, terrain::GROUND};
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cell {
+    level: String,
+    xz: [i32; 2],
+    grade: u8,
+}
+
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+struct Tile {
+    origin: [i32; 2],
+    level: u32,
+    pad: u32,
+    grades: [u8; 48 * 48],
+}
+
+pub(super) fn level(world: &World, name: &str) -> Option<u8> {
+    std::iter::once(GROUND)
+        .chain(world.spans.keys().map(String::as_str))
+        .position(|id| id == name)
+        .map(|i| i as u8)
+}
+
+impl Session {
+    pub(crate) fn clear_wear(&mut self) {
+        if self.wear.take().is_some() {
+            self.renderer = None;
+        }
+    }
+
+    pub fn load_wear_fixture_file(&mut self, path: &std::path::Path) -> Result<(), String> {
+        self.load_wear_fixture(&crate::scenario::read_regular(path, "wear fixture", 16384)?)
+    }
+
+    pub(super) fn load_wear_fixture(&mut self, source: &str) -> Result<(), String> {
+        let cells: Vec<Cell> = serde_json::from_str(source).map_err(|e| e.to_string())?;
+        if !(1..=64).contains(&cells.len()) {
+            return Err("wear fixture requires 1 to 64 cells".into());
+        }
+        let mut decks = [[0f32; 4]; 16];
+        for (deck, span) in decks.iter_mut().zip(self.world.spans.values()) {
+            let b = span.bounds();
+            *deck = [
+                b.min.x as f32,
+                b.min.y as f32,
+                b.max.x as f32,
+                b.max.y as f32,
+            ];
+        }
+        let mut tiles = Vec::<Tile>::new();
+        let half = self
+            .world
+            .relief
+            .as_ref()
+            .map_or(10000, |f| i32::from(f.plan.side / 2));
+        for Cell {
+            level: name,
+            xz,
+            grade,
+        } in cells
+        {
+            let level = u32::from(level(&self.world, &name).ok_or("unknown wear level")?);
+            if !xz.iter().all(|n| (-half..half).contains(n)) {
+                return Err("wear cell outside map".into());
+            }
+            if !(1..=3).contains(&grade) {
+                return Err("wear grade must be 1 to 3".into());
+            }
+            let origin = xz.map(|n| (n + half).div_euclid(48) * 48 - half);
+            let tile = match tiles
+                .iter()
+                .position(|t| t.origin == origin && t.level == level)
+            {
+                Some(i) => &mut tiles[i],
+                None if tiles.len() == 4 => return Err("wear fixture exceeds 4 tile layers".into()),
+                None => tiles.push_mut(Tile {
+                    origin,
+                    level,
+                    pad: 0,
+                    grades: [0; 48 * 48],
+                }),
+            };
+            let index = (xz[0] - origin[0] + 48 * (xz[1] - origin[1])) as usize;
+            if tile.grades[index] != 0 {
+                return Err("duplicate wear cell".into());
+            }
+            tile.grades[index] = grade;
+        }
+        self.wear = Some([bytemuck::bytes_of(&decks), bytemuck::cast_slice(&tiles)].concat());
+        self.renderer = None;
+        Ok(())
+    }
+}
+
+#[test]
+fn malformed_wear_keeps_the_entire_previous_mask() {
+    let mut s = Session::default();
+    let ok = r#"{"level":"ground","xz":[-1,2],"grade":2}"#;
+    s.load_wear_fixture(&format!("[{ok}]")).unwrap();
+    let before = s.wear.clone().unwrap();
+    for (tail, error) in [
+        (ok.replace("ground", "missing"), "unknown wear level"),
+        (ok.replace("-1", "10000"), "wear cell outside map"),
+        (ok.replace(":2}", ":4}"), "wear grade must be 1 to 3"),
+        ([ok; 64].join(","), "wear fixture requires 1 to 64 cells"),
+        (ok.to_owned(), "duplicate wear cell"),
+        (
+            (1..=4)
+                .map(|i| ok.replace("-1", &(i * 48).to_string()))
+                .collect::<Vec<_>>()
+                .join(","),
+            "wear fixture exceeds 4 tile layers",
+        ),
+    ] {
+        let bad = format!("[{},{}]", ok.replace(":2}", ":1}"), tail);
+        assert_eq!(s.load_wear_fixture(&bad).unwrap_err(), error);
+        assert!(s.wear.as_ref() == Some(&before));
+    }
+    s.execute(crate::Command::Reset {}).unwrap();
+    assert!(s.wear.is_none());
+}

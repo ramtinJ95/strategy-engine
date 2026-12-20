@@ -13,6 +13,8 @@ use wgpu::util::DeviceExt;
 
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 pub struct StaticUpload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wear_bytes: Option<u64>,
     pub terrain_bytes: u64,
     pub ribbon_bytes: u64,
     pub site_bytes: u64,
@@ -395,8 +397,9 @@ impl Renderer {
         upload: &mut StaticUpload,
     ) -> Result<Surface, String> {
         let snapshot = world.snapshot();
+        let wear = self.wear_bytes != 0;
         if can_pack {
-            let ground = Mesh::base_ground(world);
+            let ground = Mesh::ground(world, wear);
             let terrain_bytes = ground.bytes();
             let base = ground.with_ribbons(&snapshot);
             if base.bytes() <= 64 * 1024 {
@@ -415,11 +418,15 @@ impl Renderer {
             if let Some(Surface::Separate { ground, .. }) = previous.map(|g| &g.ribbons.surface) {
                 ground.clone()
             } else {
-                let page = self.page(Mesh::ground(world))?;
+                let page = self.page(Mesh::ground(world, wear))?;
                 upload.terrain_bytes = page.bytes();
                 Arc::new(page)
             };
-        let mesh = Mesh::default().with_ribbons(&snapshot);
+        let mesh = Mesh {
+            wear: wear.then_some(0),
+            ..Mesh::default()
+        }
+        .with_ribbons(&snapshot);
         let roads = (!mesh.indices.is_empty())
             .then(|| self.page(mesh))
             .transpose()?;

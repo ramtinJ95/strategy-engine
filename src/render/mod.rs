@@ -7,6 +7,7 @@ mod mesh;
 mod tests;
 mod trees;
 mod visibility;
+mod wear;
 
 use crate::{Part, World, environment::Light};
 pub use atlas::{AtlasStats, finish_code};
@@ -211,6 +212,8 @@ pub(crate) struct Renderer {
     #[cfg(test)]
     tree_draws: [Vec<trees::Submission>; 2],
     instances: gpu::Buffer,
+    wear_bytes: u64,
+    wear_upload: u64,
 }
 
 pub(crate) struct Target {
@@ -264,6 +267,7 @@ fn pipeline(
     shader: &gpu::ShaderModule,
     shadow: bool,
     input: Input,
+    worn: bool,
 ) -> gpu::RenderPipeline {
     let entry = match (shadow, input) {
         (true, Input::Static) => "shadow",
@@ -333,7 +337,7 @@ fn pipeline(
         },
         fragment: (!shadow).then_some(gpu::FragmentState {
             module: shader,
-            entry_point: Some("shade"),
+            entry_point: Some(if worn { "shade_worn" } else { "shade" }),
             compilation_options: Default::default(),
             targets: &[Some(gpu::ColorTargetState {
                 format: COLOR,
@@ -357,13 +361,27 @@ fn pipeline(
 
 impl Renderer {
     pub fn new() -> Result<Self, String> {
+        Self::for_capture(None)
+    }
+
+    pub(crate) fn for_capture(wear: Option<&[u8]>) -> Result<Self, String> {
         let instance = gpu::Instance::new(gpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
             .map_err(|e| format!("no offscreen adapter: {e}"))?;
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
             .map_err(|e| format!("cannot open GPU device: {e}"))?;
         let backend = format!("{:?}", adapter.get_info().backend);
-        Self::with_device(device, queue, backend)
+        if wear.is_none() {
+            return Self::with_device(device, queue, backend);
+        }
+        Self::build(
+            device,
+            queue,
+            backend,
+            gpu::include_wgsl!("settlement.wgsl"),
+            SHADOW_SIDE,
+            wear,
+        )
     }
 
     pub fn with_device(
@@ -386,6 +404,17 @@ impl Renderer {
         backend: String,
         source: gpu::ShaderModuleDescriptor<'_>,
         shadow_side: u32,
+    ) -> Result<Self, String> {
+        Self::build(device, queue, backend, source, shadow_side, None)
+    }
+
+    fn build(
+        device: gpu::Device,
+        queue: gpu::Queue,
+        backend: String,
+        source: gpu::ShaderModuleDescriptor<'_>,
+        shadow_side: u32,
+        wear: Option<&[u8]>,
     ) -> Result<Self, String> {
         let (paint, atlas) = atlas::upload(&device, &queue)?;
         let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
@@ -452,14 +481,31 @@ impl Renderer {
             contents: bytemuck::cast_slice(crate::geometry::nature::DIRECTIONS.as_slice()),
             usage: gpu::BufferUsages::UNIFORM,
         });
+        let mask = wear.map(|contents| {
+            device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+                label: Some("wear mask"),
+                contents,
+                usage: gpu::BufferUsages::STORAGE,
+            })
+        });
+        let wear_bytes = mask.as_ref().map_or(0, gpu::Buffer::size);
         let make_pass = |light: bool| {
             let batch = |input| {
-                let pipeline = pipeline(&device, &shader, light, input);
+                let mask = mask
+                    .as_ref()
+                    .filter(|_| !light && matches!(input, Input::Static));
+                let pipeline = pipeline(&device, &shader, light, input, mask.is_some());
                 let mut bindings = if light {
                     entries[..1].to_vec()
                 } else {
                     entries.to_vec()
                 };
+                if let Some(buffer) = mask {
+                    bindings.push(gpu::BindGroupEntry {
+                        binding: 6,
+                        resource: buffer.as_entire_binding(),
+                    });
+                }
                 if matches!(input, Input::Trees) {
                     bindings.push(gpu::BindGroupEntry {
                         binding: 5,
@@ -503,6 +549,8 @@ impl Renderer {
             #[cfg(test)]
             tree_draws: Default::default(),
             instances,
+            wear_bytes,
+            wear_upload: wear_bytes,
             sun,
             color,
             shadow,
@@ -572,6 +620,7 @@ impl Renderer {
             scene_index_bytes,
             atlas: self.atlas,
             estimated_renderer_bytes: attachments
+                + self.wear_bytes
                 + self.atlas.estimated_resident_bytes
                 + scene_vertex_bytes
                 + scene_index_bytes
@@ -600,6 +649,9 @@ impl Renderer {
             self.instances = Self::pose_buffer(&self.device, frame.len().next_power_of_two());
         }
         let mut stats = self.resident_stats(geometry, Some(target));
+        if self.wear_bytes != 0 {
+            stats.last_upload.wear_bytes = Some(std::mem::take(&mut self.wear_upload));
+        }
         stats.dynamic_upload_bytes = self.uniform.size();
         if !frame.walkers.is_empty() {
             let bytes = bytemuck::cast_slice(&frame.walkers);

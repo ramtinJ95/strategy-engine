@@ -210,9 +210,27 @@ fn main() -> io::Result<ExitCode> {
         session
             .load_support_fixture_file(file.as_ref())
             .map_err(io::Error::other)?;
+    } else if let [flag, file] = args.as_slice()
+        && flag == "--wear-fixture"
+        && !file.starts_with('-')
+    {
+        // Resolve names against the first map before acknowledging it.
+        let mut line = String::new();
+        io::stdin().read_line(&mut line)?;
+        let map @ Command::Map { .. } = serde_json::from_str(&line)? else {
+            return Err(io::Error::other(
+                "wear fixture requires an initial map command",
+            ));
+        };
+        let reply = serde_json::to_string(&session.execute(map).map_err(io::Error::other)?)?;
+        session
+            .load_wear_fixture_file(file.as_ref())
+            .map_err(io::Error::other)?;
+        println!("{reply}");
     } else if !args.is_empty() {
         eprintln!("usage: strategy-engine [--schema]  (reads JSON Lines from stdin)");
         eprintln!("       strategy-engine --support-fixture FILE.json");
+        eprintln!("       strategy-engine --wear-fixture FILE.json (start with map)");
         eprintln!("       strategy-engine --scenario DIR or --scenario --schema");
         eprintln!("       strategy-engine --bake-regions [--navigation] SCENE.jsonl NEW.sqlite");
         eprintln!(

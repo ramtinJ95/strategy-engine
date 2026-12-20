@@ -428,6 +428,7 @@ pub struct Session {
     pub world: World,
     trial: Option<Trial>,
     renderer: Option<render::Renderer>,
+    wear: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -799,12 +800,17 @@ impl Session {
 
     /// Validate the complete edit before replacing any existing geometry.
     pub fn execute(&mut self, command: Command) -> Result<Reply<'_>, String> {
+        let replace_map = matches!(
+            command,
+            Command::Map { .. } | Command::Reset {} | Command::Relief { .. }
+        );
         // Borrow returned data from self.world directly so this mutable
         // borrow need not span the session's read-only frame preparation.
         let world = &mut self.world;
         match command {
             Command::Generate { recipe } => {
                 *world = recipe.build()?;
+                self.clear_wear();
                 self.trial = None;
                 return Ok(Reply::Generated { plan: &self.world });
             }
@@ -1124,7 +1130,9 @@ impl Session {
                 self.prepare_frame(&mut frame, camera, world.height_bounds()[0]);
                 let renderer = match &mut self.renderer {
                     Some(renderer) => renderer,
-                    None => self.renderer.insert(render::Renderer::new()?),
+                    None => self
+                        .renderer
+                        .insert(render::Renderer::for_capture(self.wear.as_deref())?),
                 };
                 return renderer
                     .capture(world, camera, cutaway, &frame)
@@ -1133,6 +1141,9 @@ impl Session {
         }
         // Only committed layout edits and clear_motion reach here. A trial
         // cannot outlive the geometry and derived paths it was built against.
+        if replace_map {
+            self.clear_wear();
+        }
         self.trial = None;
         Ok(Reply::Applied)
     }

@@ -7,6 +7,8 @@ const SCENE: &str = include_str!("../scenes/terrace.jsonl");
 
 #[path = "agents/fingerprint_plan.rs"]
 mod fingerprint_plan;
+#[path = "agents/wear.rs"]
+mod wear;
 #[path = "agents/working_street.rs"]
 mod working_street;
 
