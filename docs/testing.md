@@ -2717,6 +2717,18 @@ and at 541. The test compares all nine fingerprint sections using
 the separately reconstructed bake; the stream has no `fingerprint`
 command. This checks region residency, not a rendered carrier.
 
+### Carry the same grain load past a long-forest eviction
+
+Run `cargo test --locked --test cross_region_routes long_forest_freight`.
+It bakes the [long river](../scenes/long-river.jsonl) with navigation and
+`forest:true` (3,072 m, 4,096 regions and 15,360 high crowns). At tick 270,
+the camera visits `[-1500,0]` and `[1500,0]` before continuing the same
+[wet freight trace](../tests/terrain/wet-freight.jsonl). Each edge must load
+while the four corner pages are absent. On return the same carrier has the
+same ticket. With one and four workers, all 24 non-view replies must match
+the 384 m resident replay byte for byte, including the single credit at 540.
+Only the dry haul is the control: scaling the map changes the drainage.
+
 ### Import a dry crossing
 
 Can a carrier cross the four-region corner on the lower road without

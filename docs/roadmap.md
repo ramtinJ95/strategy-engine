@@ -337,6 +337,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Match [supply grants, stock and custody across an unloaded pass](testing.md#deliver-stock-across-an-unloaded-pass) to the resident trial
 - [ ] [Import a dry crossing](testing.md#import-a-dry-crossing) and match both levels, stair delivery and custody across a four-region corner
 - [ ] [Compare wet freight through eviction](testing.md#compare-wet-freight-through-eviction) on the 384 m river: seam ticks, ticket and offscreen delivery credit
+- [ ] [Replay the freight order on the 3,072 m forest](testing.md#carry-the-same-grain-load-past-a-long-forest-eviction) with one and four workers while the camera visits both edges
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
 - [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)

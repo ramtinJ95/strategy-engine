@@ -441,12 +441,34 @@ fn streamed_route_requires_both_opt_ins() {
     );
 }
 
-#[test]
-fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
+fn transcript(input: &str, workers: &str, package: Option<&Package>, exit: i32) -> String {
     use std::{
         io::Write,
         process::{Command, Stdio},
     };
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_strategy-engine"));
+    if let Some(pkg) = package {
+        cmd.args(["--regions", "--navigation"]).arg(&pkg.0);
+    }
+    let mut child = cmd
+        .env("STRATEGY_WORKERS", workers)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(exit));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
     for source in [
         include_str!("../scenes/highlands.jsonl"),
         include_str!("../scenes/range.jsonl"),
@@ -468,26 +490,9 @@ fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
                 forecasts.push_str(&format!("{cmd}\n"));
             }
         }
+        // Each batch contains a deliberate refusal (e.g. self or missing pairs).
         let run = |input: &str, workers: &str, streamed: bool| {
-            let mut cmd = Command::new(env!("CARGO_BIN_EXE_strategy-engine"));
-            if streamed {
-                cmd.args(["--regions", "--navigation"]).arg(&pkg.0);
-            }
-            let mut child = cmd
-                .env("STRATEGY_WORKERS", workers)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
-            child
-                .stdin
-                .take()
-                .unwrap()
-                .write_all(input.as_bytes())
-                .unwrap();
-            let out = child.wait_with_output().unwrap();
-            assert_eq!(out.status.code(), Some(1)); // self and missing pairs
-            String::from_utf8(out.stdout).unwrap()
+            transcript(input, workers, streamed.then_some(&pkg), 1)
         };
         let resident = run(&format!("{generate}\n{orders}"), "1", false);
         let (_, expected) = resident.split_once('\n').unwrap();
@@ -633,6 +638,131 @@ fn route_is_invisible_to_focus_eviction_reload_and_save() {
         replies
     };
     assert_eq!(replay(true), replay(false));
+}
+
+#[test]
+fn long_forest_freight_keeps_one_credit_through_both_edges() {
+    let Command::Generate { recipe } =
+        serde_json::from_str(include_str!("../scenes/long-river.jsonl")).unwrap()
+    else {
+        unreachable!()
+    };
+    let pkg = Package::write(
+        Recipe {
+            forest: true,
+            ..recipe
+        },
+        regions::bake_with_navigation,
+    );
+    // The dry pass alone would also work without the forest or river.
+    let (crowns, wet): (i64, bool) = pkg
+        .read()
+        .query_row(
+            "SELECT count(*), EXISTS(SELECT 1 FROM terrain WHERE length(water)>0)
+             FROM sites WHERE json_extract(plan,'$.high_crown')=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((crowns, wet), (15_360, true));
+
+    // Only the four-home journey is shared, not the rescaled drainage.
+    let mut control = format!(
+        "{}\n",
+        json!({"op":"generate","recipe":Recipe { side: 384, ..recipe }})
+    );
+    let mut wide = String::new();
+    let mut detour = Some(
+        r#"{"op":"focus","at":[-1500,0]}
+{"op":"settle"}
+{"op":"focus","at":[1500,0]}
+{"op":"settle"}
+"#,
+    );
+    for line in include_str!("terrain/wet-freight.jsonl").split_inclusive('\n') {
+        wide.push_str(line);
+        match serde_json::from_str::<Action>(line).unwrap() {
+            Action::Focus { .. } => {}
+            // Visit both edges at the first corner stop, before the next
+            // custody query or any further simulation tick.
+            Action::Settle {} => wide.push_str(detour.take().unwrap_or_default()),
+            _ => control.push_str(line),
+        }
+    }
+    let resident = transcript(&control, "1", None, 0);
+    let (_, expected) = resident.split_once('\n').unwrap();
+    assert_eq!(expected.lines().count(), 24);
+
+    for workers in ["1", "4"] {
+        let output = transcript(&wide, workers, Some(&pkg), 0);
+        check_forest_freight(&output, expected, workers);
+    }
+}
+
+fn check_forest_freight(output: &str, expected: &str, workers: &str) {
+    let mut shared = expected.split_inclusive('\n');
+    let mut tick = 0;
+    let mut views = Vec::new();
+    let mut credits = Vec::new();
+    let mut evicted = 0;
+    for line in output.split_inclusive('\n') {
+        let row: Value = serde_json::from_str(line).unwrap();
+        if row["result"] == "regions" {
+            if row["ready"] != true {
+                continue;
+            }
+            let at: [f64; 2] = serde_json::from_value(row["focus"].clone()).unwrap();
+            let pages = row["resident"].as_array().unwrap();
+            for key in [[31, 31], [31, 32], [32, 31], [32, 32]] {
+                assert_eq!(pages.contains(&json!(key)), at == [0., 0.], "{line}");
+            }
+            let count = row["evicted"].as_u64().unwrap();
+            if at[0].abs() == 1500. {
+                assert!(count >= evicted + 4, "{line}");
+                let edge = if at[0] < 0. { 0 } else { 63 };
+                assert!(pages.contains(&json!([edge, 32])), "{line}");
+                assert!(!pages.contains(&json!([63 - edge, 32])), "{line}");
+            }
+            evicted = count;
+            views.push((tick, at));
+            continue;
+        }
+        tick = row["tick"].as_u64().unwrap();
+        if row["result"] == "custody_trace" && tick < 540 {
+            let carried = &row["active"][0];
+            assert_eq!(carried["resident"], 0);
+            assert_eq!(carried["ticket"], json!({"request":0,"unit":0,"attempt":1}));
+        }
+        if row["result"] == "traffic" && tick >= 539 {
+            let stock = &row["supply"]["stock"][1];
+            assert_eq!(stock["site"], "plot2");
+            assert_eq!(stock["good"], "grain");
+            assert_eq!(stock["units"], row["supply"]["requests"][0]["delivered"]);
+            credits.push((tick, stock["units"].as_u64().unwrap()));
+        }
+        assert_eq!(
+            Some(line),
+            shared.next(),
+            "{workers} workers at tick {tick}"
+        );
+    }
+    assert!(shared.next().is_none());
+    let home = [0., 0.];
+    let away = [180., 180.];
+    assert_eq!(
+        views,
+        [
+            (270, home),
+            (270, [-1500., 0.]),
+            (270, [1500., 0.]),
+            (270, away),
+            (270, home),
+            (539, away),
+            (540, home)
+        ]
+    );
+    // 18 m at 2 m/s and 60 ticks/s. Only the tick-540 step earns grain.
+    assert_eq!(credits, [(539, 0), (540, 1), (541, 1)]);
 }
 
 #[test]
