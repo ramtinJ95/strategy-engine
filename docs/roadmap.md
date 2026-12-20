@@ -1,8 +1,9 @@
 # Engine roadmap
 
-**Current: Phase 2 — procedural asset construction.** Walkers can reach
-the town's doors under roadside trees. Can you recognise the mill at the
-forest edge and follow its road through a varied town with the roofs on?
+**Current: Phase 2 — procedural asset construction.** One street now uses
+shared building parts. A wall edit now saves the same plan by slider and
+by command. Next, measure geometry reuse at town scale.
+Can you recognise the mill and follow its road once the kit reaches the town?
 
 **Game development: not ready.** The editable town supports crowd trials,
 but the streamed landscape does not. We start building the game when the
@@ -53,32 +54,49 @@ and Phase 6 must restore them after a restart.
 
 ## 2. Procedural asset construction
 
-**Today:** the [editable village](testing.md#generate-an-editable-village)
-and [112-building town](testing.md#compare-local-and-shared-mills) use
-seeded houses, landmark roof details, trees and rocks. The same building
-parts already support picking, collision, shadows and shelter. Buildings,
-props and trees share [generated finishes at 16 pixels per metre](testing.md#inspect-painted-surfaces).
-These stand in for hand-painted art. Built-in parts still select finishes
-by code; the kit can now look them up by name.
+**Today:** on [one street](testing.md#reroll-one-street), houses and the
+mill share wall bays, doors, roof sections and finishes from a
+[JSON kit](../assets/buildings.json). Reroll a building and reload its
+plan without moving the entrance or changing the roads or paths. The
+same parts supply picking, collision, shadows and shelter. The
+[112-building town](testing.md#compare-local-and-shared-mills) still
+uses the original variations. Both share the [painted atlas at 16 pixels
+per metre](testing.md#inspect-painted-surfaces). The kit pairs pigments
+with named surfaces. Generated strokes stand in for hand-painted art.
+
+**Steps, in order:**
+
+1. **Street verified.** [Drag the wall slider](testing.md#reroll-one-street)
+   and issue the same command. Both plans reload with the same paths.
+   The [kit tests](../src/kit/tests.rs) check rejected edits during travel,
+   independent landmarks and roll lists, roof coverage and a loaded
+   0.8 m passage through the paired doors, including turns at the setback.
+   The [assembled geometry tests](../src/geometry/assembly.rs) sample
+   17 layouts at eight door angles by default. CI runs all 3,312 layouts,
+   1,024 translated assemblies, 6,144 translated opening-limit cases and
+   1,322,592 rain probes in release mode. The [roof checks](../src/geometry/assembly/envelope.rs)
+   clip the wall and trim against the tile slopes and verify the corners
+   and gable seams on 320 assemblies.
+   On the [planted street](../scenes/street-verge.jsonl), the
+   [forest tests](../src/generate/forest.rs) check crown clearance and
+   7 m sight lines at all seven entrances after rerolls.
+2. **Next: extend the kit to the town.** Reuse geometry and materials
+   across instances and simplify distant detail at the [same surface scale](engine-direction.md#3-asset-construction-and-the-painted-surface).
+   - Retire the temporary `Street` opt-in and the `fitted` branches in
+     `house.rs` and `landmark.rs` once the kit covers the town.
+   - Choose height steps alongside instancing. At 1 cm intervals the
+     house rolls alone allow 26,136 wall/rise pairs per footprint.
+     Measure the moving quads separately: they need ordered face corners
+     for local texture coordinates, even when closed.
 
 At the [forest edge](testing.md#walk-under-a-roadside-tree), crowns overlap
 one another and hang over paths. Trunks leave the routes clear. The region
 baker uses the same bounds across seams. Each tree still has its own mesh.
 
-**Build next, in order:**
-
-1. Start with one street. Extend the existing house generator to fit a
-   house and mill from shared wall bays, doors and roof sections defined in
-   JSON. Select [finishes](../assets/finishes.json) by name and check seams
-   across adjoining parts during a slow orbit.
-   Vary the silhouette without moving the parcel, entrance or player-drawn road.
-2. Expose the kit through editor sliders and equivalent agent commands.
-   Save and reload a variation, then extend the kit to the town. Reuse
-   geometry and materials across instances and simplify distant detail.
-
-**Next check:** repeat the forest walk with the new house and mill.
-Keep the road and trees fixed. Check the roof attachments for clearance
-and ask a player to trace the approach before showing any labels.
+**Next check:** repeat the planted street walk across the forest town
+with the kit in every ward. Keep roads and trees fixed. Repeat the joint
+and clearance checks on the reused geometry and ask a player to trace the
+approach before showing any labels.
 
 **Exit checks:**
 
@@ -118,11 +136,9 @@ new river or overwrite a pinned road.
 
 ## 4. Rendering and environment
 
-**Today:** the angled 3D camera shows direct shadows and
-[painted surfaces](testing.md#inspect-painted-surfaces) with relief.
-Fine strokes blend into coarser detail as the camera pulls back.
-Cutaways and [rain-cover probes](testing.md#test-passage-and-rain-cover)
-work. A cover query does not simulate weather.
+**Today:** the angled 3D camera, direct shadows, cutaways and
+[rain-cover probes](testing.md#test-passage-and-rain-cover) work. A cover
+query does not simulate weather.
 
 **Build:** light the painted Phase 2 assets in the Phase 3 landscape.
 Add day and night lighting, wind, rain, water motion and environmental

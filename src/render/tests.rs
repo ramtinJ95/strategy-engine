@@ -245,13 +245,16 @@ fn door_quads_carry_paint_through_rotation_and_distant_orbit() {
     }
     let size = [513, 65];
     let target = renderer.target(size);
-    for (distance, angle) in [
-        (100., 0.),
-        (100., 15.),
-        (1536., 45.),
-        (-1536., 70.),
-        (10000., 45.),
-        (-10000., 45.),
+    for (distance, angle, paired) in [
+        (100., 0., false),
+        (100., 15., false),
+        (1536., 45., false),
+        (-1536., 70., false),
+        (10000., 45., false),
+        (-10000., 45., false),
+        (100., 0., true),
+        (9996., 45., true),
+        (-1536., 90., true),
     ] {
         let mut world = crate::World::default();
         let mut hut = crate::Site::new(
@@ -259,13 +262,24 @@ fn door_quads_carry_paint_through_rotation_and_distant_orbit() {
             [6., 6.],
             Some(crate::Side::South),
         );
+        if paired {
+            crate::kit::kit()
+                .unwrap()
+                .roll(&mut hut, crate::Archetype::House, 25);
+        }
         hut.door_angle = Some(angle);
         world.place("hut".into(), hut).unwrap();
         let site = world.sites.get_mut("hut").unwrap();
         let model = std::sync::Arc::get_mut(&mut site.model).unwrap();
         model.sections.retain(|s| s.part == Part::Door);
-        let parts = model.sections[0].range.clone();
-        assert_eq!(parts.len(), 4);
+        let parts: Vec<_> = model
+            .sections
+            .iter()
+            .flat_map(|s| s.range.clone())
+            .collect();
+        assert_eq!(model.sections.len(), if paired { 2 } else { 1 });
+        assert_eq!(parts.len(), if paired { 9 } else { 4 });
+        model.sections.truncate(1);
         for i in parts {
             // Isolate each real box so that we can see its top edge and
             // recover lighting without any shadow from adjacent pieces.
@@ -291,9 +305,32 @@ fn door_quads_carry_paint_through_rotation_and_distant_orbit() {
             };
             model.pieces[i].1 = [128, 128, 128, code];
             let geometry = renderer.upload(&world, None).unwrap();
-            for (u, v, axis) in [(x, y, z), (x, z, y)] {
-                let normal = axis.normalize();
-                for yaw in [-angle - 23., -angle + 35.] {
+            if paired {
+                assert!(x.cross(y).dot(z) > 0. && y.y > 0. && y.x == 0. && y.z == 0.);
+            }
+            let yaw0 = z.x.atan2(z.z).to_degrees();
+            let mut faces = vec![(x, y, z, yaw0), (x, z, y, yaw0)];
+            if paired {
+                // Look at the other face as well, not through the box.
+                faces.push((x, y, -z, yaw0 + 180.));
+            }
+            for (u, v, axis, heading) in faces {
+                let mut normal = axis.normalize();
+                if paired {
+                    // A grazing side can shadow itself. Encode -V as the
+                    // diagnostic normal on both vertical faces: lighting
+                    // now checks that the grain points up on both leaves
+                    // and does not depend on the shadow map.
+                    let relief = if normal.y == 0. {
+                        normal = -Vec3::Y;
+                        [128, 0, 128, 255]
+                    } else {
+                        [128, 128, 255, 255]
+                    };
+                    paint_layer(&renderer, u32::from(code) * 2 + 1, |_, _, _| relief);
+                }
+                let heading = if paired { heading } else { -angle };
+                for yaw in [heading - 23., heading + 35.] {
                     let (sin, cos) = yaw.to_radians().sin_cos();
                     // Offset the camera 160 pixels to expose interpolation
                     // drift that a dead-centre probe could miss.
@@ -325,7 +362,7 @@ fn door_quads_carry_paint_through_rotation_and_distant_orbit() {
                         assert_eq!(
                             observed,
                             (uv * 16.).to_array().map(|t| t.floor() as u8),
-                            "{distance}m door {angle}° code {code} at {yaw}° on {normal}"
+                            "{distance}m door {angle}° code {code} at {yaw}° on {normal} uv {uv} block {i}"
                         );
                     }
                 }
@@ -354,45 +391,60 @@ fn partial_door_pixels_never_use_world_mapping() {
         },
     )
     .unwrap();
-    let mut world = World::default();
-    let mut hut = crate::Site::new([0., 0.], [6., 6.], Some(crate::Side::South));
-    hut.door_angle = Some(45.);
-    world.place("hut".into(), hut).unwrap();
     let size = [321, 129];
     let target = renderer.target(size);
-    for part in [Part::Door, Part::Wall] {
+    for (paired, leaf, grazing) in [(false, 0, 45.), (true, 0, 45.), (true, 1, -45.)] {
+        let mut world = World::default();
+        let mut hut = crate::Site::new([0., 0.], [6., 6.], Some(crate::Side::South));
+        if paired {
+            crate::kit::kit()
+                .unwrap()
+                .roll(&mut hut, crate::Archetype::House, 25);
+        }
+        hut.door_angle = Some(45.);
+        world.place("hut".into(), hut).unwrap();
+        // Isolate each leaf: the control must detect coverage on that leaf
+        // even if the other leaf would hide its grazing edge.
         let model =
             std::sync::Arc::get_mut(&mut world.sites.get_mut("hut").unwrap().model).unwrap();
         model.sections.retain(|s| s.part == Part::Door);
-        // Make even the normally flat knob exercise the mapping branch.
-        for i in model.sections[0].range.clone() {
-            model.pieces[i].1[3] = crate::geometry::finish::OAK;
-        }
-        // Same geometry as a static part is the positive control: each
-        // view must contain visible fragments and detect the marker.
-        model.sections[0].part = part;
-        let geometry = renderer.upload(&world, None).unwrap();
-        for yaw in [45., 44.9, 45.1, 44., 46.] {
-            for shift in [0., 0.055, 0.11] {
-                let camera = Camera {
-                    size,
-                    yaw,
-                    span: 64.,
-                    tilt: Some(57.),
-                    target: [shift, -3.],
-                    target_y: 1.2,
+        assert_eq!(model.sections.len(), if paired { 2 } else { 1 });
+        let selected = model.sections.remove(leaf);
+        model.sections = vec![selected];
+        for part in [Part::Door, Part::Wall] {
+            let model =
+                std::sync::Arc::get_mut(&mut world.sites.get_mut("hut").unwrap().model).unwrap();
+            // Make even the normally flat knob exercise the mapping branch.
+            for i in model.sections[0].range.clone() {
+                model.pieces[i].1[3] = crate::geometry::finish::OAK;
+            }
+            // Same geometry as a static part is the positive control: each
+            // view must contain visible fragments and detect the marker.
+            model.sections[0].part = part;
+            let geometry = renderer.upload(&world, None).unwrap();
+            for offset in [0., -0.1, 0.1, -1., 1.] {
+                let yaw = grazing + offset;
+                for shift in [0., 0.055, 0.11] {
+                    let camera = Camera {
+                        size,
+                        yaw,
+                        span: 64.,
+                        tilt: Some(57.),
+                        target: [shift, -3.],
+                        target_y: 1.2,
+                    }
+                    .resolve()
+                    .unwrap();
+                    let draw = |r: &mut Renderer| {
+                        r.draw(&geometry, camera, &target, None, &Poses::default());
+                        r.readback(&target.output).unwrap()
+                    };
+                    assert_eq!(
+                        draw(&mut renderer) == draw(&mut probe),
+                        part == Part::Door,
+                        "{part:?} paired={paired} leaf={leaf} yaw {yaw} shift {shift}"
+                    );
                 }
-                .resolve()
-                .unwrap();
-                let draw = |r: &mut Renderer| {
-                    r.draw(&geometry, camera, &target, None, &Poses::default());
-                    r.readback(&target.output).unwrap()
-                };
-                assert_eq!(
-                    draw(&mut renderer) == draw(&mut probe),
-                    part == Part::Door,
-                    "{part:?} yaw {yaw} shift {shift}"
-                );
             }
         }
     }

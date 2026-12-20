@@ -1,6 +1,7 @@
 //! The same command surface is available in-process and over JSON Lines.
 mod generate;
 mod geometry;
+mod kit;
 mod motion;
 mod network;
 mod preview;
@@ -17,6 +18,7 @@ mod workers;
 pub use generate::{Landscape, Recipe};
 pub use geometry::{Doorway, Hit};
 use glam::DVec2;
+pub use kit::{Archetype, Bay, Construction, Finish, Roof};
 pub use motion::{Motion, MotionStatus, Route, TICK_HZ};
 pub use render::{
     AtlasStats, Camera, Capture, DrawStats, StaticTriangles, StaticUpload, finish_code,
@@ -223,12 +225,16 @@ pub struct Site {
     /// Ridge height above the walls (0.5..4 m); defaults to fitting the depth.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub roof_rise: Option<f32>,
-    /// Authored outward hinge angle in degrees (0 closed, 90 fully open).
+    /// Hinge angle (0 closed, 90 fully open). Paired leaves swing inward;
+    /// the original single leaf swings outward.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub door_angle: Option<f32>,
     /// Optional roof kit, for buildings at least 4 m on both sides.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub landmark: Option<Landmark>,
+    /// Resolved street kit. Requires a door, explicit heights and a 4 m minimum side.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub construction: Option<Construction>,
     /// Outdoor assembly instead of a basin. Incompatible with a door.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prop: Option<Prop>,
@@ -252,6 +258,7 @@ impl Site {
             roof_rise: None,
             door_angle: None,
             landmark: None,
+            construction: None,
             prop: None,
             high_crown: false,
             asset_seed: None,
@@ -426,6 +433,15 @@ pub enum Reply<'a> {
     },
 }
 
+impl Command {
+    /// Include the embedded asset format in $defs, not as a session command.
+    pub fn schema() -> schemars::Schema {
+        let mut generator = schemars::SchemaGenerator::default();
+        generator.subschema_for::<kit::BuildingKit>();
+        generator.root_schema_for::<Self>()
+    }
+}
+
 fn validate_id(id: &str) -> Result<(), &'static str> {
     if id.is_empty()
         || id.len() > 64
@@ -455,6 +471,7 @@ fn validate_site(site: &Site) -> Result<(), String> {
     if site.door.is_none()
         && (site.disconnected
             || site.landmark.is_some()
+            || site.construction.is_some()
             || site.wall_height.is_some()
             || site.roof_rise.is_some()
             || site.door_angle.is_some())
@@ -477,6 +494,12 @@ fn validate_site(site: &Site) -> Result<(), String> {
     }
     if !in_bounds(site.center) || !in_bounds(site.size) || site.size.min_element() < 1.0 {
         return Err("site center must be within +/-10000 m and dimensions in 1..10000 m".into());
+    }
+    if let Some(door) = site.door {
+        let kit = kit::kit()?;
+        if let Some(construction) = site.construction {
+            kit.validate(site, door, construction)?;
+        }
     }
     Ok(())
 }
@@ -521,6 +544,17 @@ impl World {
             }
             if setback.crowds(other.setback()) {
                 return Err("sites require 1.5 m of clearance");
+            }
+            // Kit roofs and landmarks may change without replanting. Keep
+            // the entire attachment setback free in either insertion order,
+            // including when the inspector is testing a proposed resize.
+            if (site.construction.is_some()
+                && other.high_crown
+                && setback.overlaps(other.crown_envelope()))
+                || (other.construction.is_some()
+                    && crown.is_some_and(|c| c.overlaps(other.setback())))
+            {
+                return Err("tree would intersect the building's kit setback");
             }
             if other.door.is_some()
                 && crown.is_some_and(|c| c.overlaps(routes::projection(other.model.bounds)))

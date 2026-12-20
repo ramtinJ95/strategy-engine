@@ -827,6 +827,101 @@ mod drive {
 
     #[test]
     #[ignore = "requires a wgpu adapter; no window or desktop input"]
+    fn cutaway_keeps_the_varied_street_mill_in_the_shadow_pass() {
+        let f = run(
+            drive("scenes/street.jsonl"),
+            include_str!("traces/street.jsonl"),
+            true,
+        );
+        assert!(f.iter().all(|r| r["editor_error"].is_null()));
+        let [original, varied, lifted, reset] = [0, 3, 5, 8].map(|i| &f[i]);
+        assert_eq!(varied["selected"], "mill");
+        let mill = &varied["world"]["sites"]["mill"];
+        assert_ne!(
+            original["world"]["sites"]["mill"]["roof_rise"],
+            mill["roof_rise"]
+        );
+        let mut expected = original["world"].clone();
+        expected["sites"]["mill"] = mill.clone();
+        assert_eq!(varied["world"], expected);
+        assert_eq!(lifted["cutaway"], "mill");
+        assert_eq!(lifted["world"], expected);
+        let a = &varied["stats"]["last_static"];
+        let b = &lifted["stats"]["last_static"];
+        assert!(a["camera"].as_u64().unwrap() > b["camera"].as_u64().unwrap());
+        assert_eq!(a["shadow"], b["shadow"]);
+        assert_eq!(reset["world"], original["world"]);
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter; no window or desktop input"]
+    fn capture_follows_kit_inspector_limits_and_map_replacement() {
+        let f = run(
+            drive("scenes/street.jsonl"),
+            include_str!("traces/street-inspector.jsonl"),
+            true,
+        );
+        assert!(f.iter().all(|r| r["editor_error"].is_null()));
+        let original = &f[0]["world"];
+        for (frame, mark) in [
+            (3, Value::Null),
+            (4, json!("lantern")),
+            (5, json!("twin_stacks")),
+            (6, json!("sails")),
+        ] {
+            let mill = &f[frame]["world"]["sites"]["mill"];
+            assert_eq!(mill["landmark"], mark);
+            assert_eq!(
+                mill["construction"],
+                original["sites"]["mill"]["construction"]
+            );
+        }
+        let home = |i: usize| &f[i]["world"]["sites"]["home1"];
+        assert_eq!(home(8)["wall_height"], 6.);
+        assert_eq!(home(9)["size"], json!([4., 5.]));
+        assert_eq!(home(10)["landmark"], "sails");
+        assert_eq!(home(10)["construction"]["archetype"], "house");
+        assert_eq!(home(11)["size"], json!([4., 4.]));
+        assert_eq!(home(12)["roof_rise"], 4.);
+        assert_eq!(home(13)["wall_height"], 3.1); // clear the door at full rise
+        assert_eq!(home(14)["roof_rise"], 0.5);
+        assert_eq!(home(15)["wall_height"], 2.6);
+        assert_eq!(home(16)["roof_rise"], 1.5); // clear it at minimum wall
+        assert_eq!(home(18)["size"], json!([10.5, 13.])); // road and neighbours
+        assert!(home(24)["construction"].is_null());
+        assert_eq!(f[27]["world"], *original);
+        assert_eq!(f[27]["labels"][1][0], "Street");
+
+        // Make the same wall edit by command, then reload both saved plans.
+        let mut site = original["sites"]["home1"].clone();
+        site["op"] = json!("site");
+        site["id"] = json!("home1");
+        site["wall_height"] = json!(6.);
+        let saved = &f[8]["world"];
+        let mut expected = original.clone();
+        expected["sites"]["home1"]["wall_height"] = json!(6.);
+        assert_eq!(*saved, expected);
+        let scene = include_str!("../scenes/street.jsonl");
+        let inspect = json!({"op":"inspect"});
+        let replay = format!("{scene}{inspect}\n{site}\n{inspect}\n");
+        let replies = run(engine(), &replay, true);
+        let edited = &replies[3];
+        for field in ["roads", "generated_roads", "paths"] {
+            assert_eq!(edited[field], replies[1][field]);
+        }
+        let command_plan = json!({
+            "auto_roads": edited["auto_roads"], "roads": edited["roads"], "sites": edited["sites"]
+        });
+        assert_eq!(&command_plan, saved);
+        for plan in [saved, &command_plan] {
+            let map = json!({"op":"map","plan":plan});
+            let restored = run(engine(), &format!("{map}\n{inspect}\n"), true);
+            assert_eq!(&restored[1], edited);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a wgpu adapter; no window or desktop input"]
     fn edit_a_generated_asset_replace_the_map_and_dispatch_walkers() {
         let f = run(
             drive("scenes/village.jsonl"),

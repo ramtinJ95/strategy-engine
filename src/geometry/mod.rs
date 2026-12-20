@@ -1,12 +1,14 @@
 //! One site assembly for rendering, picking and physical queries. Keep boxes
 //! solid until the renderer needs triangles; in particular, the hinge must
 //! transform the entire leaf, including the knob and braces, just once.
+#[cfg(test)]
+mod assembly;
 pub(crate) mod finish;
 mod house;
 mod landmark;
 mod nature;
 mod probe;
-use crate::{Part, Site};
+use crate::{Finish, Landmark, Part, Site};
 use glam::{DVec2, DVec3, Vec3};
 pub(crate) use probe::Cast;
 pub use probe::{Doorway, Hit};
@@ -14,14 +16,59 @@ use std::ops::Range;
 
 // sRGB pigments; fourth byte selects the surface pattern in settlement.wgsl.
 pub(crate) type Paint = [u8; 4];
-const ROOFS: [Paint; 3] = [
-    [138, 82, 56, finish::TILE],
-    [77, 99, 125, finish::TILE],
-    [173, 73, 42, finish::TILE],
-];
 const STONE: Paint = [154, 147, 132, finish::STONE];
 const TIMBER: Paint = [91, 56, 42, finish::TIMBER];
-const LIME: Paint = [238, 210, 164, finish::PLASTER];
+
+// A kit choice pairs a pigment with a named atlas surface. In
+// particular, glass, canvas and metal use the untextured plain layer.
+fn painted(surface: &str, [r, g, b]: [u8; 3]) -> Paint {
+    [
+        r,
+        g,
+        b,
+        crate::finish_code(surface).expect("built-in building finish"),
+    ]
+}
+
+impl Finish {
+    fn paint(self) -> Paint {
+        match self {
+            Self::Lime => painted("plaster", [238, 210, 164]),
+            Self::Ochre => painted("plaster", [230, 187, 131]),
+            Self::Sage => painted("plaster", [205, 218, 198]),
+            Self::Chalk => painted("plaster", [243, 219, 194]),
+            Self::Tile => painted("tile", [138, 82, 56]),
+            Self::Slate => painted("tile", [77, 99, 125]),
+            Self::Clay => painted("tile", [173, 73, 42]),
+            Self::Stone => painted("stone", [154, 147, 132]),
+            Self::Timber => painted("timber", [91, 56, 42]),
+            Self::Oak => painted("oak", [169, 99, 51]),
+            Self::Brass => painted("plain", [224, 169, 66]),
+            Self::Plank => painted("floorboards", [187, 131, 79]),
+            Self::Glass => painted("plain", [75, 105, 117]),
+        }
+    }
+}
+
+fn pigments(id: &str, site: &Site) -> (Paint, Paint) {
+    if let Some(c) = site.construction {
+        return (c.plaster.paint(), c.tile.paint());
+    }
+    // Older plans identify a palette by seed, or by site ID for unseeded roofs.
+    let roofs = [Finish::Tile, Finish::Slate, Finish::Clay];
+    let walls = [Finish::Lime, Finish::Ochre, Finish::Sage, Finish::Chalk];
+    let seed = site.asset_seed.map(|s| s as usize);
+    let tile = match site.landmark {
+        Some(Landmark::Sails) => Finish::Slate.paint(),
+        Some(Landmark::TwinStacks) => Finish::Clay.paint(),
+        Some(Landmark::Lantern) => painted("tile", [51, 105, 94]),
+        None => {
+            let key = seed.unwrap_or_else(|| id.bytes().map(usize::from).sum());
+            roofs[key % roofs.len()].paint()
+        }
+    };
+    (walls[seed.unwrap_or_default() % walls.len()].paint(), tile)
+}
 
 pub(crate) fn ground(p: DVec2, elevation: f32) -> Vec3 {
     Vec3::new(p.x as f32, elevation, p.y as f32)
@@ -41,19 +88,19 @@ pub(crate) fn body(width: f64, height: f64) -> Result<(DVec3, f64), String> {
     ))
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Shape {
     Block { center: Vec3, axes: [Vec3; 3] },
     Triangle([Vec3; 3]),
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Section {
     pub part: Part,
     pub range: Range<usize>,
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, PartialEq)]
 pub(crate) struct Model {
     pub pieces: Vec<(Shape, Paint)>,
     pub sections: Vec<Section>,
@@ -61,7 +108,7 @@ pub(crate) struct Model {
     pub tree: Option<TreeBounds>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct TreeBounds {
     pub trunk: [DVec3; 2],
     pub crown: [DVec3; 2],
@@ -71,48 +118,17 @@ impl Model {
     pub fn build(id: &str, site: &Site, elevation: f32, crown_rise: f32) -> Self {
         let mut model = Self::default();
         let mut tree = None;
-        if let Some((door, _)) = site.entrance() {
-            // Inserting another site must not recolour existing roofs.
-            let variant = site.asset_seed.map_or_else(
-                || id.bytes().map(usize::from).sum::<usize>(),
-                |seed| seed as usize,
-            ) % ROOFS.len();
-            let tile = match site.landmark {
-                Some(crate::Landmark::Sails) => ROOFS[1],
-                Some(crate::Landmark::TwinStacks) => ROOFS[2],
-                Some(crate::Landmark::Lantern) => [51, 105, 94, finish::TILE],
-                None => ROOFS[variant],
-            };
-            model.house(site, ground(door, 0.), tile);
-            if let Some(seed) = site.asset_seed {
-                let plaster = [
-                    LIME,
-                    [230, 187, 131, finish::PLASTER],
-                    [205, 218, 198, finish::PLASTER],
-                    [243, 219, 194, finish::PLASTER],
-                ];
-                for (_, paint) in &mut model.pieces {
-                    if *paint == LIME {
-                        *paint = plaster[seed as usize % plaster.len()];
-                    }
-                }
-            }
+        if site.door.is_some() {
+            let (plaster, tile) = pigments(id, site);
+            let kit = crate::kit::kit().expect("building kit validated at placement");
+            model.house(site, plaster, tile, kit);
         } else if let Some(prop) = site.prop {
             tree = model.nature(site, prop, crown_rise);
         } else {
             model.section(Part::Basin, |m| m.basin(site));
         }
         if elevation != 0. {
-            for (piece, _) in &mut model.pieces {
-                match piece {
-                    Shape::Block { center, .. } => center.y += elevation,
-                    Shape::Triangle(points) => {
-                        for p in points {
-                            p.y += elevation;
-                        }
-                    }
-                }
-            }
+            model.translate(Vec3::Y * elevation);
         }
         model.bounds = if let Some(tree) = tree {
             let trunk = Self::extent(&model.pieces[tree.trunk]);
@@ -124,6 +140,19 @@ impl Model {
             Self::extent(&model.pieces)
         };
         model
+    }
+
+    fn translate(&mut self, offset: Vec3) {
+        for (piece, _) in &mut self.pieces {
+            match piece {
+                Shape::Block { center, .. } => *center += offset,
+                Shape::Triangle(points) => {
+                    for p in points {
+                        *p += offset;
+                    }
+                }
+            }
+        }
     }
 
     // Include roof overhangs, open leaves and attachments outside

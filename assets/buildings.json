@@ -1,0 +1,27 @@
+{
+  "window": { "width": 0.68, "sill": 1.06, "head": 2.14 },
+  "slit": { "width": 0.36, "sill": 1.32, "head": 2.08 },
+  "door": { "width": 1.0, "head": 2.24, "leaf": "oak", "handle": "brass" },
+  "frame": "timber",
+  "foundation": "stone",
+  "floor": "plank",
+  "glass": "glass",
+  "gable": { "overhang": 0.25 },
+  "hip": { "overhang": 0.32, "ridge_fraction": 0.42 },
+  "house": {
+    "wall_cm": [290, 410], "rise_cm": [105, 320],
+    "roofs": ["gable", "hip"],
+    "front_bays": ["window", "slit"],
+    "side_bays": ["window", "slit", "solid"],
+    "plaster": ["lime", "ochre", "sage", "chalk"],
+    "tiles": ["tile", "clay", "slate"]
+  },
+  "mill": {
+    "wall_cm": [405, 535], "rise_cm": [150, 265],
+    "roofs": ["gable"],
+    "front_bays": ["window", "slit"],
+    "side_bays": ["slit", "window"],
+    "plaster": ["lime", "chalk"],
+    "tiles": ["slate", "tile"]
+  }
+}

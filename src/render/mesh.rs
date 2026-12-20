@@ -508,59 +508,67 @@ mod tests {
 
     #[test]
     fn indexed_site_stream_preserves_every_corner_and_paint() {
-        let world = Recipe {
-            seed: 73,
-            landscape: Landscape::Highlands,
-            homes: 4,
-            trees: 20,
-            rocks: 10,
-            ..Recipe::default()
-        }
-        .build()
-        .unwrap();
-        let mut sites: Vec<_> = world.sites.iter().map(|(id, s)| (id.as_str(), s)).collect();
-        let mesh = Mesh::sites(&mut sites);
-        for section in &mesh.sections {
-            let model = &world.sites[section.id].model;
-            let source = model
-                .sections
-                .iter()
-                .find(|s| s.part == section.part)
-                .unwrap();
-            let mut corners = mesh.indices[section.range.clone()]
-                .iter()
-                .map(|&i| mesh.vertices[i as usize]);
-            for &(shape, paint) in &model.pieces[source.range.clone()] {
-                let mut check = |p: Vec3| {
-                    let actual = corners.next().unwrap();
-                    assert_eq!(actual.paint, paint);
-                    assert_eq!(actual.position, p.to_array());
-                };
-                match shape {
-                    Shape::Triangle(points) => points.into_iter().for_each(check),
-                    Shape::Block {
-                        center,
-                        axes: [x, y, z],
-                    } => {
-                        // Expand the six faces independently, as before indexing.
-                        for (u, v, axis) in [(x, y, z), (z, y, x), (x, z, y)] {
-                            for o in [center + axis, center - axis] {
-                                for p in [
-                                    o - u - v,
-                                    o + u - v,
-                                    o + u + v,
-                                    o - u - v,
-                                    o + u + v,
-                                    o - u + v,
-                                ] {
-                                    check(p);
+        for landscape in [Landscape::Highlands, Landscape::Street] {
+            let street = landscape == Landscape::Street;
+            let world = Recipe {
+                seed: 73,
+                landscape,
+                homes: 4,
+                trees: if street { 0 } else { 20 },
+                rocks: if street { 0 } else { 10 },
+                ..Recipe::default()
+            }
+            .build()
+            .unwrap();
+            let mut sites: Vec<_> = world.sites.iter().map(|(id, s)| (id.as_str(), s)).collect();
+            let mesh = Mesh::sites(&mut sites);
+            // Mesh::sites sorts the input before emitting sections. Compare
+            // in that order: a kit site has two distinct Door ranges.
+            let mut sources = sites.iter().flat_map(|(id, site)| {
+                site.model
+                    .sections
+                    .iter()
+                    .map(move |s| (*id, &site.model, s))
+            });
+            for section in &mesh.sections {
+                let (id, model, source) = sources.next().unwrap();
+                assert_eq!((id, source.part), (section.id, section.part));
+                let mut corners = mesh.indices[section.range.clone()]
+                    .iter()
+                    .map(|&i| mesh.vertices[i as usize]);
+                for &(shape, paint) in &model.pieces[source.range.clone()] {
+                    let mut check = |p: Vec3| {
+                        let actual = corners.next().unwrap();
+                        assert_eq!(actual.paint, paint);
+                        assert_eq!(actual.position, p.to_array());
+                    };
+                    match shape {
+                        Shape::Triangle(points) => points.into_iter().for_each(check),
+                        Shape::Block {
+                            center,
+                            axes: [x, y, z],
+                        } => {
+                            // Expand the six faces independently, as before indexing.
+                            for (u, v, axis) in [(x, y, z), (z, y, x), (x, z, y)] {
+                                for o in [center + axis, center - axis] {
+                                    for p in [
+                                        o - u - v,
+                                        o + u - v,
+                                        o + u + v,
+                                        o - u - v,
+                                        o + u + v,
+                                        o - u + v,
+                                    ] {
+                                        check(p);
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                assert!(corners.next().is_none());
             }
-            assert!(corners.next().is_none());
+            assert!(sources.next().is_none());
         }
     }
 

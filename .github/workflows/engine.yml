@@ -50,6 +50,8 @@ jobs:
         run: |
           cargo test --locked --no-default-features
           cargo test --locked
+      - name: Complete building assembly and translated rain sweeps
+        run: cargo test --locked --release --no-default-features --lib geometry::assembly -- --ignored --nocapture
       - name: Offscreen graphics on Mesa lavapipe
         run: |
           echo '{"op":"capture","camera":{"size":[128,128]}}' | target/debug/strategy-engine |

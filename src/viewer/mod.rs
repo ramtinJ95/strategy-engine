@@ -138,27 +138,97 @@ fn heading(ui: &mut Ui, title: &str) {
     ui.add_space(6.);
 }
 
-fn dimensions(ui: &mut Ui, site: &mut crate::Site) -> bool {
+// With the other dimensions fixed the valid steps are contiguous: a
+// smaller span can foul the door, a larger footprint can crowd a neighbour.
+// Search from each end towards the known-good (possibly off-grid) value.
+fn kit_limits(
+    site: &crate::Site,
+    current: f64,
+    range: std::ops::RangeInclusive<f64>,
+    mut fits: impl FnMut(&mut crate::Site, f64) -> bool,
+) -> std::ops::RangeInclusive<f64> {
+    if site.construction.is_none() {
+        return range;
+    }
+    let mut trial = site.clone();
+    let mut limit = |end: f64| {
+        let mut bad = (end * 10.).round() as i32;
+        if fits(&mut trial, end) {
+            return end;
+        }
+        let mut step = if end < current {
+            (current * 10.).ceil() as i32
+        } else {
+            (current * 10.).floor() as i32
+        };
+        while (step - bad).abs() > 1 {
+            let mid = (bad + step) / 2;
+            let value = f64::from(mid) / 10.;
+            if fits(&mut trial, value) {
+                step = mid;
+            } else {
+                bad = mid;
+            }
+        }
+        f64::from(step) / 10.
+    };
+    // egui rounds steps relative to the lower bound *after* clamping.
+    // Keep both ends on the decimetre grid, even for an authored 4.03 m.
+    let low = limit(*range.start());
+    let high = limit(*range.end());
+    if low > high {
+        current..=current
+    } else {
+        low..=high
+    }
+}
+
+fn dimensions(ui: &mut Ui, world: &crate::World, id: &str, site: &mut crate::Site) -> bool {
     ui.spacing_mut().slider_width = 91.;
     let mut changed = false;
-    let minimum = if site.landmark.is_some() { 4. } else { 1. };
-    for (name, value) in [("Width", &mut site.size.x), ("Depth", &mut site.size.y)] {
-        changed |= ui
-            .add(
-                egui::Slider::new(value, minimum..=20.0)
-                    .clamping(egui::SliderClamping::Edits)
-                    .step_by(0.1)
-                    .suffix(" m")
-                    .text(name),
-            )
-            .changed();
+    let minimum = if site.landmark.is_some() || site.construction.is_some() {
+        4.
+    } else {
+        1.
+    };
+    for (axis, name) in ["Width", "Depth"].into_iter().enumerate() {
+        let range = kit_limits(site, site.size[axis], minimum..=20., |trial, value| {
+            trial.size[axis] = value;
+            crate::validate_site(trial).is_ok() && world.check_plot(id, trial).is_ok()
+        });
+        // A hip changes ridge direction at a square. Let the thumb move
+        // freely across that boundary but commit only once, on release.
+        let hip = site
+            .construction
+            .is_some_and(|c| c.roof == crate::Roof::Hip);
+        let key = ui.make_persistent_id((id, name));
+        let mut value = ui
+            .data_mut(|d| d.remove_temp::<f64>(key))
+            .unwrap_or(site.size[axis]);
+        let slider = ui.add(
+            egui::Slider::new(&mut value, range.clone())
+                .clamping(egui::SliderClamping::Edits)
+                .step_by(0.1)
+                .suffix(" m")
+                .text(name),
+        );
+        if hip && slider.dragged() {
+            ui.data_mut(|d| d.insert_temp(key, value));
+        } else if (slider.changed() || slider.drag_stopped()) && value != site.size[axis] {
+            site.size[axis] = value.clamp(*range.start(), *range.end());
+            changed = true;
+        }
     }
     if site.door.is_some() {
-        let mut wall = site.wall_height.unwrap_or(3.);
-        let mut rise = site.rise();
+        let mut wall = f64::from(site.wall_height.unwrap_or(3.));
+        let mut rise = f64::from(site.rise());
+        let range = kit_limits(site, wall, 2.6..=6., |trial, value| {
+            trial.wall_height = Some(value as f32);
+            crate::validate_site(trial).is_ok()
+        });
         if ui
             .add(
-                egui::Slider::new(&mut wall, 2.6..=6.)
+                egui::Slider::new(&mut wall, range)
                     .clamping(egui::SliderClamping::Edits)
                     .step_by(0.1)
                     .suffix(" m")
@@ -166,12 +236,16 @@ fn dimensions(ui: &mut Ui, site: &mut crate::Site) -> bool {
             )
             .changed()
         {
-            site.wall_height = Some(wall);
+            site.wall_height = Some(wall as f32);
             changed = true;
         }
+        let range = kit_limits(site, rise, 0.5..=4., |trial, value| {
+            trial.roof_rise = Some(value as f32);
+            crate::validate_site(trial).is_ok()
+        });
         if ui
             .add(
-                egui::Slider::new(&mut rise, 0.5..=4.)
+                egui::Slider::new(&mut rise, range)
                     .clamping(egui::SliderClamping::Edits)
                     .step_by(0.1)
                     .suffix(" m")
@@ -179,7 +253,7 @@ fn dimensions(ui: &mut Ui, site: &mut crate::Site) -> bool {
             )
             .changed()
         {
-            site.roof_rise = Some(rise);
+            site.roof_rise = Some(rise as f32);
             changed = true;
         }
         let mut angle = site.door_angle.unwrap_or(0.);
@@ -304,7 +378,9 @@ fn sidebar(
         let elevation = editor.session.world.surface(site.center).0 as f32;
         let mut candidate = site.clone();
         if ui
-            .add_enabled_ui(!editor.dragging(), |ui| dimensions(ui, &mut candidate))
+            .add_enabled_ui(!editor.dragging(), |ui| {
+                dimensions(ui, &editor.session.world, id, &mut candidate)
+            })
             .inner
         {
             editor.apply(id.to_owned(), candidate);

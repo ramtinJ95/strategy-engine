@@ -137,6 +137,7 @@ impl Editor {
         self.title = match self.recipe.map(|r| r.landscape) {
             Some(crate::Landscape::Highlands) => "Highlands",
             Some(crate::Landscape::Town) => "Town",
+            Some(crate::Landscape::Street) => "Street",
             _ => "Village",
         };
         self.selected = self

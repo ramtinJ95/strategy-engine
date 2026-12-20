@@ -111,6 +111,85 @@ fn check_verges(world: &World, count: u8) {
 }
 
 #[test]
+fn street_verges_clear_kit_rerolls_and_loaded_approaches() {
+    let mut session = Session::default();
+    for line in include_str!("../../scenes/street-verge.jsonl").lines() {
+        session
+            .execute(serde_json::from_str(line).unwrap())
+            .unwrap();
+    }
+    let original = session.world.clone();
+    let before = original.snapshot();
+    assert_eq!(before.paths.len(), 7);
+    for (id, landmark) in [
+        ("mill", Landmark::Sails),
+        ("bakery", Landmark::TwinStacks),
+        ("store", Landmark::Lantern),
+    ] {
+        assert_eq!(original.sites[id].landmark, Some(landmark));
+    }
+    for seed in 0..32 {
+        for id in original.sites.keys() {
+            session
+                .execute(Command::Vary {
+                    id: id.clone(),
+                    seed,
+                })
+                .unwrap();
+        }
+        let world = &session.world;
+        check_verges(world, 2);
+        let after = world.snapshot();
+        assert_eq!(before.paths, after.paths);
+        assert_eq!(before.generated_roads, after.generated_roads);
+        for id in before.paths.keys() {
+            let building = &world.sites[*id];
+            assert!(building.construction.is_some());
+            assert_eq!(building.landmark, original.sites[*id].landmark);
+            for name in ["tree1", "tree2"] {
+                let crown = world.sites[name].model.tree.as_ref().unwrap().crown;
+                assert!(!overlap(crown, building.model.bounds), "{name} {id} {seed}");
+            }
+            let trip = Motion::forecast(world, Route::Path(id.to_string()), 2., 0.8, 1.8).unwrap();
+            assert_eq!(trip.status, MotionStatus::Arrived, "{id} {seed}");
+        }
+    }
+}
+
+#[test]
+fn planting_reserves_room_for_a_future_sail() {
+    let mut session = Session::default();
+    session
+        .execute(serde_json::from_str(include_str!("../../scenes/street.jsonl")).unwrap())
+        .unwrap();
+    let mut home = session.world.sites["home1"].plan.clone();
+    home.center = DVec2::ZERO;
+    home.size = DVec2::splat(4.);
+    home.door = Some(Side::South);
+    // Outside the current eave, but 60 cm past the wall would clip
+    // the axle cap if the player selected Sails.
+    let mut oak = Site::new([4.6, 0.], [4.; 2], None);
+    oak.prop = Some(Prop::Oak);
+    oak.high_crown = true;
+    let mut world = World::default();
+    world.place("house".into(), home.clone()).unwrap();
+    assert!(
+        world
+            .place("oak".into(), oak.clone())
+            .unwrap_err()
+            .contains("building")
+    );
+    let mut reverse = World::default();
+    reverse.place("oak".into(), oak).unwrap();
+    assert!(
+        reverse
+            .place("house".into(), home)
+            .unwrap_err()
+            .contains("building")
+    );
+}
+
+#[test]
 fn slopes_keep_cargo_clear_after_refitting_the_terrain() {
     let recipe = Recipe {
         landscape: Landscape::Highlands,

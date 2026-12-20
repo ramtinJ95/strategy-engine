@@ -1,0 +1,268 @@
+//! The embedded kit describes choices, not a save format. A placed building
+//! needs only its Site and the shared part definitions, never a random stream.
+use crate::{Side, Site, generate::Stream};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Bay {
+    Window,
+    Slit,
+    Solid,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Roof {
+    Gable,
+    Hip,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Finish {
+    Lime,
+    Ochre,
+    Sage,
+    Chalk,
+    Tile,
+    Clay,
+    Slate,
+    Timber,
+    Stone,
+    Oak,
+    Brass,
+    Plank,
+    Glass,
+}
+
+/// Selects future rolls, independently of the current landmark.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Archetype {
+    #[default]
+    House,
+    Mill,
+}
+
+/// Resolved choices. Wall height and rise stay on Site, in metres.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Construction {
+    #[serde(default)]
+    pub archetype: Archetype,
+    pub roof: Roof,
+    /// Bays beside the entrance. The centre always holds the paired door.
+    pub front_bay: Bay,
+    /// Side and back bays, except the solid panel behind the hearth.
+    pub side_bay: Bay,
+    pub plaster: Finish,
+    pub tile: Finish,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Window {
+    pub width: f32,
+    pub sill: f32,
+    pub head: f32,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Door {
+    pub width: f32,
+    pub head: f32,
+    pub leaf: Finish,
+    pub handle: Finish,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Gable {
+    pub overhang: f32,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Hip {
+    pub overhang: f32,
+    pub ridge_fraction: f32,
+}
+
+/// Inclusive height intervals in centimetres. Other lists are uniform choices.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Building {
+    wall_cm: [u16; 2],
+    rise_cm: [u16; 2],
+    roofs: Vec<Roof>,
+    front_bays: Vec<Bay>,
+    side_bays: Vec<Bay>,
+    plaster: Vec<Finish>,
+    tiles: Vec<Finish>,
+}
+
+/// Shared part library in assets/buildings.json. Lengths in metres unless noted.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BuildingKit {
+    pub window: Window,
+    pub slit: Window,
+    pub door: Door,
+    pub frame: Finish,
+    pub foundation: Finish,
+    pub floor: Finish,
+    pub glass: Finish,
+    pub gable: Gable,
+    pub hip: Hip,
+    house: Building,
+    mill: Building,
+}
+
+static KIT: LazyLock<Result<BuildingKit, String>> =
+    LazyLock::new(|| BuildingKit::load(include_str!("../assets/buildings.json")));
+
+pub(crate) fn kit() -> Result<&'static BuildingKit, String> {
+    KIT.as_ref()
+        .map_err(|e| format!("assets/buildings.json: {e}"))
+}
+
+// Projecting plate beyond the parcel wall. Overhang is measured from here.
+pub(crate) const PLATE: f32 = 0.03;
+
+impl BuildingKit {
+    pub(crate) fn lip(&self, form: Roof) -> f32 {
+        PLATE
+            + match form {
+                Roof::Gable => self.gable.overhang,
+                Roof::Hip => self.hip.overhang,
+            }
+    }
+
+    fn clears_door(&self, form: Roof, span: f32, wall: f32, rise: f32) -> bool {
+        wall - rise * self.lip(form) / (span * 0.5) > self.door.head + 0.08
+    }
+
+    pub(crate) fn load(json: &str) -> Result<Self, String> {
+        let kit: Self = serde_json::from_str(json).map_err(|e| e.to_string())?;
+        // A 4 m wall may fit three bays. Keep room for posts and both
+        // jambs and the top beam. Two open braces take 7 cm each, leaving
+        // at least 86 cm clear for an 80 cm load. The plate underside
+        // on the lowest allowed wall is 2.60 - 0.14 - 0.08 - 0.10 m.
+        if !(1.0..=1.04).contains(&kit.door.width) || !(2.1..=2.28).contains(&kit.door.head) {
+            return Err("door needs width 1..1.04 m and head 2.1..2.28 m".into());
+        }
+        for (name, bay) in [("window", &kit.window), ("slit", &kit.slit)] {
+            if !(0.25..=0.95).contains(&bay.width)
+                || !(0.4..=1.8).contains(&bay.sill)
+                || !(bay.sill + 0.25..=2.28).contains(&bay.head)
+            {
+                return Err(format!(
+                    "{name} needs width 0.25..0.95 m, sill 0.4..1.8 m and head at least 0.25 m above sill, up to 2.28 m"
+                ));
+            }
+        }
+        for (name, overhang) in [("gable", kit.gable.overhang), ("hip", kit.hip.overhang)] {
+            // 3 cm plate + overhang + 17 cm wheel clearance + 21.5 cm cap
+            // stay inside the 75 cm setback, even when sails are added later.
+            if !(0.15..=0.32).contains(&overhang) {
+                return Err(format!(
+                    "{name} eaves overhang must be 0.15..0.32 m to fit sails"
+                ));
+            }
+        }
+        if !(0.2..=0.8).contains(&kit.hip.ridge_fraction) {
+            return Err("hip ridge_fraction must be 0.2..0.8".into());
+        }
+        for (name, b) in [("house", &kit.house), ("mill", &kit.mill)] {
+            for (field, [min, max], lo, hi) in [
+                ("wall_cm", b.wall_cm, 260, 600),
+                ("rise_cm", b.rise_cm, 50, 400),
+            ] {
+                if min < lo || max > hi || min > max {
+                    return Err(format!(
+                        "{name}.{field} needs an ordered range in {lo}..{hi}"
+                    ));
+                }
+            }
+            for (field, count) in [
+                ("roofs", b.roofs.len()),
+                ("front_bays", b.front_bays.len()),
+                ("side_bays", b.side_bays.len()),
+                ("plaster", b.plaster.len()),
+                ("tiles", b.tiles.len()),
+            ] {
+                if count == 0 {
+                    return Err(format!("{name}.{field} needs at least one choice"));
+                }
+            }
+            // Keep the original clearance envelope on the steepest 4 m
+            // plot, even though the tile bed now lifts the soffit.
+            for &form in &b.roofs {
+                if !kit.clears_door(
+                    form,
+                    4.,
+                    f32::from(b.wall_cm[0]) / 100.,
+                    f32::from(b.rise_cm[1]) / 100.,
+                ) {
+                    return Err(format!(
+                        "{name} {form:?} eaves obstruct the doorway; reduce rise or overhang"
+                    ));
+                }
+            }
+        }
+        Ok(kit)
+    }
+
+    pub(crate) fn roll(&self, site: &mut Site, archetype: Archetype, seed: u32) {
+        fn height([low, high]: [u16; 2], roll: &mut Stream) -> f32 {
+            (u32::from(low) + roll.pick(u32::from(high - low) + 1)) as f32 / 100.
+        }
+        fn choose<T: Copy>(values: &[T], roll: &mut Stream) -> T {
+            values[roll.pick(values.len() as u32) as usize]
+        }
+        let b = match archetype {
+            Archetype::House => &self.house,
+            Archetype::Mill => &self.mill,
+        };
+        let roll = &mut Stream::new(seed, 0);
+        site.asset_seed = Some(seed);
+        site.wall_height = Some(height(b.wall_cm, roll));
+        site.roof_rise = Some(height(b.rise_cm, roll));
+        site.construction = Some(Construction {
+            archetype,
+            roof: choose(&b.roofs, roll),
+            front_bay: choose(&b.front_bays, roll),
+            side_bay: choose(&b.side_bays, roll),
+            plaster: choose(&b.plaster, roll),
+            tile: choose(&b.tiles, roll),
+        });
+    }
+
+    pub(crate) fn validate(&self, site: &Site, door: Side, c: Construction) -> Result<(), String> {
+        if site.size.min_element() < 4. {
+            return Err("kit buildings need at least 4 m of width and depth".into());
+        }
+        // Saved plans name parts, not entries in a generation distribution.
+        let wall = site.wall_height.ok_or("kit requires wall_height")?;
+        let rise = site.roof_rise.ok_or("kit requires roof_rise")?;
+        let depth = match door {
+            Side::North | Side::South => site.size.y,
+            Side::East | Side::West => site.size.x,
+        };
+        let span = match c.roof {
+            Roof::Gable => depth,
+            Roof::Hip => site.size.min_element(),
+        };
+        if !self.clears_door(c.roof, span as f32, wall, rise) {
+            return Err("eaves obstruct the doorway; raise wall_height or lower roof_rise".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

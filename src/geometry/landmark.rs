@@ -1,59 +1,86 @@
 //! Roof assemblies live in the parent roof section: the same parts are
 //! visible, selectable, solid and shadow-casting. No separate icon pass.
-use super::{LIME, Model, Paint, STONE, TIMBER, Vec3, finish};
+use super::{Model, Paint, STONE, TIMBER, Vec3, house::RoofFrame, painted};
 use crate::Landmark;
 
 const UP: Vec3 = Vec3::Y;
-const BRICK: Paint = [172, 73, 45, finish::STONE];
-const COPPER: Paint = [81, 148, 127, finish::TILE];
-const CANVAS: Paint = [255, 236, 178, finish::PLAIN];
-const IRON: Paint = [49, 50, 55, finish::PLAIN];
+
+impl RoofFrame {
+    fn stack_offset(&self) -> f32 {
+        (self.width * 0.24).min(1.6)
+    }
+
+    /// Minimum half-ridge: clear both 82 cm shafts, the framed lantern
+    /// or the bearing tower with 20 cm of ridge beyond its centre.
+    pub(super) fn seat(&self, landmark: Option<Landmark>) -> f32 {
+        match landmark {
+            Some(Landmark::TwinStacks) => self.stack_offset() + 0.45,
+            Some(Landmark::Lantern) => 1.,
+            Some(Landmark::Sails) => self.width * 0.5 - 0.8,
+            None => 0.,
+        }
+    }
+}
 
 impl Model {
-    pub(super) fn landmark(
-        &mut self,
-        kit: Landmark,
-        eaves: Vec3,
-        axis: Vec3,
-        length: f32,
-        depth: f32,
-        rise: f32,
-    ) {
+    pub(super) fn landmark(&mut self, kit: Landmark, roof: &RoofFrame) {
+        let RoofFrame {
+            eaves,
+            axis,
+            width: length,
+            rise,
+            ..
+        } = *roof;
         let ridge = eaves + UP * rise;
         match kit {
             Landmark::Sails => {
                 let end = ridge + axis * (length * 0.5);
-                self.sails(end, axis, (depth * 0.5).min(3.2), rise);
+                self.sails(end, roof);
             }
             Landmark::TwinStacks => {
                 for side in [-1., 1.] {
-                    let foot = ridge + axis * (side * (length * 0.24).min(1.6));
+                    let foot = ridge + axis * (side * roof.stack_offset());
                     self.block(
                         foot + UP * ((1.93 - rise) * 0.5),
                         Vec3::new(0.82, 1.93 + rise, 0.82),
-                        BRICK,
+                        painted("stone", [172, 73, 45]),
                     );
                     self.block(foot + UP * 1.48, Vec3::new(0.92, 0.17, 0.92), STONE);
-                    self.block(foot + UP * 1.98, Vec3::new(1.06, 0.2, 1.06), BRICK);
-                    self.block(foot + UP * 2.09, Vec3::new(0.72, 0.04, 0.72), IRON);
+                    self.block(
+                        foot + UP * 1.98,
+                        Vec3::new(1.06, 0.2, 1.06),
+                        painted("stone", [172, 73, 45]),
+                    );
+                    self.block(
+                        foot + UP * 2.09,
+                        Vec3::new(0.72, 0.04, 0.72),
+                        painted("plain", [49, 50, 55]),
+                    );
                 }
             }
-            Landmark::Lantern => self.lantern(ridge, rise),
+            Landmark::Lantern => self.lantern(ridge, roof),
         }
     }
 
-    fn tower(&mut self, base: Vec3, height: f32, overhang: f32, peak: f32, tile: Paint) {
+    fn tower(
+        &mut self,
+        base: Vec3,
+        height: f32,
+        overhang: f32,
+        peak: f32,
+        tile: Paint,
+        roof: &RoofFrame,
+    ) {
         let center = base + UP * (height * 0.5);
         let crown = base + UP * height;
-        self.block(center, Vec3::new(1.8, height, 1.8), LIME);
+        self.block(center, Vec3::new(1.8, height, 1.8), roof.plaster);
         self.block(crown, Vec3::new(2. * overhang, 0.14, 2. * overhang), TIMBER);
+        // Sink the posts into the roof and cap instead of sharing the
+        // plaster's end faces.
+        let post = if roof.fitted { height + 0.04 } else { height };
         for n in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
             let t = n.cross(UP);
-            self.block(
-                center + (n + t) * 0.86,
-                Vec3::new(0.16, height, 0.16),
-                TIMBER,
-            );
+            self.block(center + (n + t) * 0.86, Vec3::new(0.16, post, 0.16), TIMBER);
             let edge = crown + n * overhang;
             self.triangle(
                 [edge - t * overhang, edge + t * overhang, crown + UP * peak],
@@ -62,8 +89,15 @@ impl Model {
         }
     }
 
-    fn lantern(&mut self, ridge: Vec3, rise: f32) {
-        self.tower(ridge - UP * rise, rise + 1.18, 1.21, 1.72, COPPER);
+    fn lantern(&mut self, ridge: Vec3, roof: &RoofFrame) {
+        self.tower(
+            ridge - UP * roof.rise,
+            roof.rise + 1.18,
+            1.21,
+            1.72,
+            painted("tile", [81, 148, 127]),
+            roof,
+        );
         for n in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
             let t = n.cross(UP);
             let edge = ridge + n * 0.9;
@@ -78,24 +112,44 @@ impl Model {
         self.block(
             ridge + UP * 2.94,
             Vec3::splat(0.25),
-            [236, 171, 48, finish::PLAIN],
+            painted("plain", [236, 171, 48]),
         );
     }
 
-    fn sails(&mut self, end: Vec3, n: Vec3, radius: f32, rise: f32) {
+    fn sails(&mut self, end: Vec3, roof: &RoofFrame) {
+        let RoofFrame {
+            axis: n,
+            depth,
+            rise,
+            fitted,
+            lip,
+            ..
+        } = *roof;
+        let radius = (depth * 0.5).min(3.2);
+        // Keep the 7.5 cm fascia allowance even with the new flush edge:
+        // a 7.2 cm spar still has at least 2.3 cm to spare.
+        let offset = if fitted { lip + 0.17 } else { 0.61 };
         // Seat the bearing on a timber-framed tower at the gable. The
         // outboard wheel stays above the walls even on a shallow roof.
-        let hub = end + UP * (radius - 0.42) + n * 0.61;
-        let post = end - n * 0.85;
+        let hub = end + UP * (radius - 0.42) + n * offset;
+        // Even the outer corners of the 94 cm half-frame sit 6 cm
+        // inside the wall. Keep the hub at the eave, not on the tower.
+        let post = end - n * if fitted { 1. } else { 0.85 };
         self.tower(
             post - UP * rise,
             radius + rise,
             1.02,
             0.88,
-            [118, 57, 38, finish::TILE],
+            painted("tile", [118, 57, 38]),
+            roof,
         );
         self.block(post + UP * 0.33, Vec3::new(1.92, 0.16, 1.92), TIMBER);
-        self.block(hub - n * 0.34, Vec3::splat(0.36) + n.abs() * 0.68, IRON);
+        let bearing = if fitted { 0.40 } else { 0.34 };
+        self.block(
+            hub - n * bearing,
+            Vec3::splat(0.36) + n.abs() * 0.68,
+            painted("plain", [49, 50, 55]),
+        );
         let side = UP.cross(n);
         for arm in 0..4 {
             let (s, c) = (34. + 90. * arm as f32).to_radians().sin_cos();
@@ -115,7 +169,7 @@ impl Model {
                 spar * 0.32,
                 tangent * (radius * 0.12),
                 n * 0.03,
-                CANVAS,
+                painted("plain", [255, 236, 178]),
             );
             for offset in [-0.31, 0., 0.31] {
                 self.oriented_block(
@@ -127,11 +181,21 @@ impl Model {
                 );
             }
         }
-        self.block(hub, Vec3::splat(0.49), TIMBER);
-        self.block(
-            hub + n * 0.26,
-            Vec3::splat(0.25),
-            [226, 159, 61, finish::PLAIN],
-        );
+        if fitted {
+            // Shorten the axle, not the blades. Cap projects 21.5 cm.
+            self.block(hub, Vec3::splat(0.49) - n.abs() * 0.21, TIMBER);
+            self.block(
+                hub + n * 0.155,
+                Vec3::splat(0.25) - n.abs() * 0.13,
+                painted("plain", [226, 159, 61]),
+            );
+        } else {
+            self.block(hub, Vec3::splat(0.49), TIMBER);
+            self.block(
+                hub + n * 0.26,
+                Vec3::splat(0.25),
+                painted("plain", [226, 159, 61]),
+            );
+        }
     }
 }
