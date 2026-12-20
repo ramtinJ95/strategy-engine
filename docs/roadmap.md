@@ -899,12 +899,12 @@ Separate passing benchmarks are not a substitute.
 **Progress**
 
 - [x] [Replay the resident readiness reference](testing.md#run-the-readiness-reference-replay): deliver four bread by tick 12,610 while the timber convoy is still on the road (#130)
-- [ ] List the release-only readiness replay (`cargo test --locked --release --test agents readiness::`) under 'What we verify now'
-  (in review: #149)
-- [ ] Say in the testing guide that the east town lies 209 m beyond the 384 m relief and that 2.19 km is the straight leg of the approach (2,201 m with the spur) (in review: #149)
-- [ ] Fix the readiness test comment: the parsed 4.1 MB `custody_trace` is held beside one traffic reply at tick 360 (in review: #149)
-- [ ] Give tick-less replies a name in the readiness wire-bytes mismatch message instead of `tick null` (in review: #149)
-- [ ] Stop `replay(1)` repeating `generated(1)` and `check_plan` (in review: #149)
+- [x] List the release-only readiness replay (`cargo test --locked --release --test agents readiness::`) under 'What we verify now' (#149)
+- [x] Say in the testing guide that the east town lies 209 m beyond the 384 m relief and that 2.19 km is the straight leg of the approach (2,201 m with the spur) (#149)
+- [x] Fix the readiness test comment: the parsed 4.1 MB `custody_trace` is held beside one traffic reply at tick 360 (#149)
+- [x] Give tick-less replies a name in the readiness wire-bytes mismatch message instead of `tick null` (#149)
+- [x] Stop `replay(1)` repeating `generated(1)` and `check_plan` (#149)
+- [ ] Guard the four-worker `check_plan` in `food_arrives_while_the_timber_convoy_is_still_on_the_road`: removing it lets a four-worker-only generation change pass the readiness selection
 - [ ] Approach the riverside settlement through kilometres of forest
 - [ ] Follow thousands of inhabitants and check rerouting after a move and a closure
 - [ ] Follow grain to bread at night in rain; match carrier, cargo and stock after a mid-delivery restart
