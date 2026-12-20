@@ -129,6 +129,35 @@ fn refused_due_tick_retries_once_on_one_and_four_workers() {
 }
 
 #[test]
+fn progression_counts_the_accepted_prefix_and_due_retry_once() {
+    static FOUR: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    let pool = FOUR.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap()
+    });
+    for workers in [None, Some(pool)] {
+        let mut s = fixture(2046);
+        trial(&mut s).pool = workers;
+        // One civil minute per accepted tick. Production is due on tick 2.
+        s.world.environment = serde_json::from_value(json!({
+            "minute": 599, "progression": {"rate": 3600}
+        }))
+        .unwrap();
+        trial(&mut s).supply.as_mut().unwrap().refuse_crew = Some(1);
+        refused(&mut s, Command::Step { ticks: 4 }, 1);
+        assert_eq!(s.world.environment.minute(), 600);
+        refused(&mut s, Command::StepCensus { ticks: 1 }, 1);
+        assert_eq!(s.world.environment.minute(), 600);
+        trial(&mut s).supply.as_mut().unwrap().refuse_crew = None;
+        s.execute(Command::StepCensus { ticks: 1 }).unwrap();
+        assert_eq!(s.traffic().unwrap().tick, 2);
+        assert_eq!(s.world.environment.minute(), 601);
+    }
+}
+
+#[test]
 fn refused_due_tick_twice_preserves_accepted_prefix() {
     let (mut control, mut replay) = (fixture(1), fixture(1));
     control.execute(Command::Step { ticks: 1 }).unwrap();

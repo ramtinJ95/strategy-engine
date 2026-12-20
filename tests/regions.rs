@@ -263,6 +263,8 @@ fn streamed_protocols_reject_resident_daylight() {
         json!({"op":"capture","environment":{"minute":1320}}),
         json!({"op":"map","plan":{"sites":{},"environment":{"minute":600}}}),
         json!({"op":"capture","environment":{"minute":600}}),
+        json!({"op":"map","plan":{"sites":{},"environment":{"progression":{"rate":1}}}}),
+        json!({"op":"capture","environment":{"minute":720,"progression":{"rate":1}}}),
     ] {
         assert!(serde_json::from_value::<regions::Action>(request.clone()).is_err());
         #[cfg(feature = "viewer")]
@@ -355,7 +357,7 @@ fn rapid_refocus_budget_pins_and_hysteresis() {
 }
 
 #[test]
-fn survey_explicitly_rejects_resident_fingerprint() {
+fn survey_rejects_resident_queries_without_changing_inspection() {
     let pkg = Package::new(range());
     check_resident_queries("--regions", &pkg.0);
 }
@@ -391,7 +393,7 @@ fn check_resident_queries(mode: &str, scene: &std::path::Path) {
         .into_iter()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(replies.len(), 9);
+    assert_eq!(replies.len(), 10);
     assert!(replies[0].get("error").is_none());
     assert_eq!(
         replies[1]["error"],
@@ -405,13 +407,14 @@ fn check_resident_queries(mode: &str, scene: &std::path::Path) {
     assert_eq!(replies[2], replies[4]);
     assert_eq!(replies[2], replies[5]);
     assert_eq!(replies[2], replies[6]);
+    assert_eq!(replies[2], replies[7]);
     assert!(
-        replies[7]["error"]
+        replies[8]["error"]
             .as_str()
             .unwrap()
             .contains("unknown variant")
     );
-    assert_eq!(replies[0], replies[8]);
+    assert_eq!(replies[0], replies[9]);
 }
 
 #[test]
