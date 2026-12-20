@@ -170,6 +170,21 @@ fn building_visibility() {
         r.draw(&missing, cam, &target, None, &Poses::default());
         assert!(full != r.readback(&target.output).unwrap(), "{id}");
     }
+
+    // Removing the actual roof invalidates the envelope for BOTH passes,
+    // unlike a camera cutaway. Keep the whole furnishing range.
+    let mut w = World::default();
+    w.place("home2".into(), town.sites["home2"].plan.clone())
+        .unwrap();
+    let house = w.sites.get_mut("home2").unwrap();
+    std::sync::Arc::get_mut(&mut house.model)
+        .unwrap()
+        .sections
+        .retain(|s| s.part != Part::Roof);
+    let pair_for_room = pair(&r, &w);
+    let [a, b] = compare(&mut r, &pair_for_room, &target, stops(size)[2], None);
+    assert_eq!(a.last_static.camera, a.last_static.uploaded);
+    assert_eq!(a.triangles, b.triangles);
 }
 
 #[cfg(not(debug_assertions))]

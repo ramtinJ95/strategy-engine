@@ -411,19 +411,29 @@ impl<'a> Mesh<'a> {
     // Slide only the roof forward. Section order and vertex IDs (including
     // the moving door tail) are unchanged; rebase each tail at page end.
     fn detach_room(&mut self, first: usize, site: &crate::PlacedSite, tails: &mut [Tail; 2]) {
-        let (roof, body) = self.sections[first..].split_last_mut().unwrap();
-        assert_eq!(roof.part, Part::Roof);
-        let i = body.iter().position(|s| s.part == Part::Interior).unwrap();
-        let room = &body[i..];
-        assert!(room.len() <= tails.len());
+        // A kit plan alone is not a seal: a partial assembly (for example
+        // an isolated door leaf) must keep its entire original draw.
+        let Some((roof, body)) = self.sections[first..].split_last_mut() else {
+            return;
+        };
+        let shell = [Part::Floor, Part::Wall, Part::Door, Part::Door];
+        let Some((prefix, room)) = body.split_at_checked(shell.len()) else {
+            return;
+        };
+        if roof.part != Part::Roof
+            || !prefix.iter().map(|s| s.part).eq(shell)
+            || !(1..=tails.len()).contains(&room.len())
+            || room.iter().any(|s| s.part != Part::Interior)
+        {
+            return;
+        }
         for (j, section) in room.iter().enumerate() {
-            assert_eq!(section.part, Part::Interior);
             let src = &self.indices[section.range.clone()];
             let corners = src
                 .iter()
                 .map(|&v| Vec3::from(self.vertices[v as usize].position));
             let group = Room::new(site, self.buildings.shells.len(), j == 0, corners);
-            tails[j].spans.push((first + i + j, group));
+            tails[j].spans.push((first + shell.len() + j, group));
             tails[j].indices.extend_from_slice(src);
         }
         let start = room[0].range.start;
