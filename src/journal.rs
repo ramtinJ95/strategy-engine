@@ -140,7 +140,7 @@ fn order(cmd: &Command) -> bool {
     // state while leaving the active traffic trial in place.
     use Command::*;
     match cmd {
-        Convoy { .. } | Restock { .. } | Reorder { .. } | SetTime { .. } => true,
+        Convoy { .. } | Restock { .. } | Reorder { .. } | SetTime { .. } | TrackDistance {} => true,
         Traffic { .. } | Supply { .. } | Step { .. } | StepCensus { .. } => false,
         // Replace or clear the trial.
         Generate { .. }
@@ -170,6 +170,7 @@ fn order(cmd: &Command) -> bool {
         | CustodyTrace { .. }
         | Census {}
         | LaneDistance {}
+        | SurfaceDistance {}
         | Resident { .. }
         | Pose { .. }
         | Forecast { .. }
@@ -317,6 +318,17 @@ impl Session {
         })
     }
 
+    // Called only at the commit point, after validation. A later edit must
+    // not obscure the reason a prefix was already frozen.
+    pub(super) fn end_trial(&mut self) {
+        self.trial = None;
+        if let Some(recorder) = &mut self.recorder
+            && recorder.trace.is_some()
+        {
+            recorder.stopped.get_or_insert("recorded trial ended");
+        }
+    }
+
     pub(super) fn execute_recorded(&mut self, command: Command) -> Result<Reply<'_>, String> {
         let recorder = self.recorder.as_mut().unwrap();
         let Some(pending) = recorder.prepare(&command, self.trial.as_ref())? else {
@@ -326,6 +338,7 @@ impl Session {
         let reply = self.apply(command.clone())?;
         let owned = match reply {
             Reply::Census(c) => Some(Reply::Census(c)),
+            Reply::SurfaceDistance(d) => Some(Reply::SurfaceDistance(d)),
             Reply::Applied => Some(Reply::Applied),
             Reply::Traffic(_) => None,
             _ => unreachable!(),
@@ -563,7 +576,7 @@ impl Session {
         {
             return Err("restore plan exceeds collection limits".into());
         }
-        trace.validate(build, &Section::plan(&plan).finish())?;
+        trace.validate(build, &Section::resolved_plan(&plan).finish())?;
         let mut candidate = Session::default();
         candidate.execute(Command::Map { plan })?;
         let report = trace.verify(&mut candidate)?;

@@ -786,6 +786,11 @@ impl World {
         if self.terrace.is_some() {
             return Err("a plan cannot combine relief with a terrace".into());
         }
+        if let Some((id, _)) = self.sites.iter().find(|(_, site)| site.level.is_some()) {
+            return Err(format!(
+                "site {id}: explicit site levels do not support relief"
+            ));
+        }
         let mut terrain = match self.relief.as_ref() {
             Some(f) if f.plan == plan && hydrology.is_some() => f.clone(),
             _ => plan.bake()?,
@@ -818,7 +823,7 @@ impl World {
         // positions and every asset seed, including across undo/reset.
         for (id, site) in &mut self.sites {
             if site.prop.is_some()
-                && !self.spans.values().any(|s| s.covers(site.center))
+                && site.owner() == super::GROUND
                 && !self
                     .spans
                     .banks()

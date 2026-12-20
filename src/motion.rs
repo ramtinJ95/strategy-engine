@@ -4,6 +4,7 @@ pub(crate) mod fingerprint_tests;
 mod pose;
 pub use pose::{Foot, Pose};
 
+use crate::network::Routing;
 use crate::{Hit, RoutePoint, World, geometry, in_bounds, spatial::Bounds, terrain::GROUND};
 use glam::{DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
@@ -403,7 +404,7 @@ impl Motion {
         let points: Vec<_> = match &route {
             Route::Doorway(id) => {
                 let (from, to) = world.entry_line(id, y)?;
-                let level = world.site_level(&world.sites[id]);
+                let level = world.sites[id].owner();
                 vec![Resolved { pos: from, level }, Resolved { pos: to, level }]
             }
             Route::Path(id) => {
