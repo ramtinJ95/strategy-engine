@@ -242,16 +242,80 @@ The second process exits 1 because it received errors.
   its last returned revision. A session owns one writer until it successfully
   switches slots or scenarios, or exits. A second writer gets `slot busy`.
 - `open_slot` verifies the container and the exact scenario manifest, including
-  build, plan and fingerprint version, then [replays before switching](#switch-to-a-verified-delivery).
+  build, plan and fingerprint version, then verifies a [walking checkpoint](#resume-a-walking-crowd-without-replaying-the-prefix)
+  or [replays before switching](#switch-to-a-verified-delivery).
   The loaded delivery is paused at `target` until an explicit step. No time
-  passes while closed. No migration, checkpoints or automatic saves.
-- Each slot is SQLite `STPL` version 1. One rollback-journal transaction
-  writes the trace (up to 2 MiB) and generation, with `synchronous=EXTRA`
+  passes while closed. No migration or automatic saves.
+- Each slot is SQLite `STPL` version 2. One rollback-journal transaction
+  writes the trace (up to 2 MiB), optional checkpoint (up to 3 MiB)
+  and generation, with `synchronous=EXTRA`
   and `fullfsync=ON`. Wait for `saved` after commit. If the reply is lost,
   reopen and check the revision; do not retry blindly. Keep SQLite sidecars
   with the database for recovery. The interruption test forces dirty pages
   out and exits a child without unwinding during an update. It verifies the
   exact old or new generation after **process exit**, not power loss.
+
+### Resume a walking crowd without replaying the prefix
+
+Save at tick 60, then compare the next traffic reply and fingerprint in a
+fresh process with the next two lines from the process that kept playing.
+
+```sh
+set -e -o pipefail
+bin=target/debug/strategy-engine
+root=$(mktemp -d)
+mkdir "$root/pass"
+head -1 scenes/ridge.jsonl > "$root/pass/plan.jsonl"
+echo '{"op":"describe_scenario","revision":"pass"}' | "$bin" --scenario "$root" |
+  jq -e '.manifest' > "$root/pass/manifest.json"
+play() { echo '{"op":"open_scenario","revision":"pass","record":true}'; }
+walk() {
+  tail -1 scenes/ridge.jsonl
+  echo '{"op":"step","ticks":20}'
+  echo '{"op":"step","ticks":40}'
+}
+next() { echo '{"op":"step","ticks":1}'; echo '{"op":"fingerprint"}'; }
+{
+  play; walk
+  echo '{"op":"save_slot","slot":"walk","expected_revision":0}'
+  next
+} | "$bin" --scenario "$root" > "$root/live"
+{
+  play
+  echo '{"op":"open_slot","slot":"walk"}'
+  next
+} | "$bin" --scenario "$root" > "$root/resumed"
+jq -se '.[1].paused and .[1].checked==2 and .[1].checkpoint==.[1].target
+  and .[1].target.tick==60 and .[3].tick==61' "$root/resumed"
+tail -2 "$root/live" > "$root/expected"
+tail -2 "$root/resumed" | cmp "$root/expected" -
+rm -r "$root"
+```
+
+Expect `true` and a silent `cmp`. The two checks on open are the initialized
+trial and the checkpoint, not a resimulation of tick 20. The generation
+seal covers the whole trace and checkpoint, including skipped checks.
+
+After tick zero, a `traffic` trial with single-trip walkers, no cargo,
+no work and no recorded orders saves a version 1 walking checkpoint in
+the same journal row. The ordered flows identify the routes to rebuild.
+The engine restores each resident by slot, derives position and waypoint
+from accepted movement time, checks the level, and compares all nine
+fingerprint sections before switching. `loaded.checkpoint` names that cursor.
+A missing or invalid checkpoint is an error, never a request to try replay.
+Other trials use the existing full journal replay and omit `checkpoint`.
+The journal limits still apply; this does not compact history.
+
+For the full 8,192-walker private-state comparison, run the slower test
+explicitly. It compares all four stops through tick 7,728, including the
+uninterrupted suffix after restoring tick 6,760:
+
+```sh
+for workers in 1 4; do
+  STRATEGY_WORKERS=$workers cargo test --locked --lib \
+    walking_checkpoint_matches_private_avenues_state_and_suffix -- --ignored --nocapture || exit 1
+done
+```
 
 ## Generate an editable village
 
