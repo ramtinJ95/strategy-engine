@@ -3,11 +3,16 @@
 use glam::DVec3;
 use rusqlite::{Connection, OpenFlags, types::Value as SqlValue};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::{collections::BTreeSet, path::PathBuf};
 use strategy_engine::{
     Command, MotionStatus, Recipe, Reply, Route, Session,
     regions::{self, Action, Stream},
 };
+
+// Body centre above the supporting surface for these 1.8 m walkers.
+const CENTRE_Y: f64 = 1.1200000071525573;
+// Sign of the starting door's x coordinate.
+const TRIPS: [(&str, &str, f64); 2] = [("plot1", "plot2", 1.), ("plot2", "plot1", -1.)];
 
 fn range() -> Recipe {
     let Command::Generate { recipe } =
@@ -58,7 +63,7 @@ fn the_pass_connects_both_doors_across_the_four_region_corner() {
         [-1.75, 6.],
         [-2.5, 6.],
     ];
-    for (from, to) in [("plot1", "plot2"), ("plot2", "plot1")] {
+    for (from, to, side) in TRIPS {
         let path = send(&mut s, json!({"op":"route","from":from,"to":to}));
         assert_eq!(
             path["via"],
@@ -82,6 +87,11 @@ fn the_pass_connects_both_doors_across_the_four_region_corner() {
         assert!(matches!(end.status, MotionStatus::Arrived));
         assert_eq!((end.tick, end.distance), (540, 18.));
         assert_eq!(end.points.len(), thresholds.len() + 2);
+        assert_eq!(end.points[0].to_array(), [3. * side, CENTRE_Y, -6. * side]);
+        assert_eq!(
+            end.points.last().unwrap().to_array(),
+            [-3. * side, CENTRE_Y, 6. * side]
+        );
         for (p, at) in end.points[1..].iter().zip(thresholds) {
             assert_eq!([p.x, p.z], at);
         }
@@ -107,7 +117,7 @@ fn the_pass_connects_both_doors_across_the_four_region_corner() {
                 "{from} at tick {tick}"
             );
             if tick == 270 {
-                assert_eq!(m.position.to_array(), [0., 1.1200000071525573, 0.]);
+                assert_eq!(m.position.to_array(), [0., CENTRE_Y, 0.]);
             }
         }
         assert_eq!(json!(s.motion().unwrap()), json!(end));
@@ -118,7 +128,7 @@ fn the_pass_connects_both_doors_across_the_four_region_corner() {
 #[test]
 fn both_crates_are_in_transit_at_the_corner_then_delivered() {
     let mut s = resident(four_homes());
-    for (from, to) in [("plot1", "plot2"), ("plot2", "plot1")] {
+    for (from, to, side) in TRIPS {
         send(
             &mut s,
             json!({"op":"traffic","flows":[{
@@ -127,6 +137,11 @@ fn both_crates_are_in_transit_at_the_corner_then_delivered() {
         );
         let mid = send(&mut s, json!({"op":"step","ticks":270}));
         assert_eq!(mid["tick"], 270);
+        assert_eq!(mid["agents"][0]["position"], json!([0., CENTRE_Y, 0.]));
+        assert_eq!(
+            mid["agents"][1]["position"],
+            json!([0., CENTRE_Y, -1.7000000000000002 * side])
+        );
         assert_eq!(
             mid["lanes"][0]["manifest"],
             json!({"at_source":0,"carried":2,"delivered":0})
@@ -134,6 +149,10 @@ fn both_crates_are_in_transit_at_the_corner_then_delivered() {
         let end = send(&mut s, json!({"op":"step","ticks":600}));
         assert_eq!(end["tick"], 591);
         assert_eq!(end["arrived"], 2);
+        for (i, arrival, wait) in [(0, 540, 0), (1, 591, 27)] {
+            assert_eq!(end["agents"][i]["arrived_at"], arrival);
+            assert_eq!(end["agents"][i]["wait_ticks"], wait);
+        }
         assert_eq!(
             end["lanes"][0]["manifest"],
             json!({"at_source":0,"carried":0,"delivered":2})
@@ -156,11 +175,10 @@ fn a_shared_corner_on_two_levels_is_not_a_transfer() {
     }
     let mid = send(&mut s, json!({"op":"step","ticks":360}));
     assert_eq!(mid["tick"], 360);
-    for (i, level) in ["ridge", "ground"].into_iter().enumerate() {
+    for (i, level, height) in [(0, "ridge", 5.), (1, "ground", 0.)] {
         let a = &mid["agents"][i];
         assert_eq!(a["level"], level);
-        assert_eq!(a["position"][0], 0.);
-        assert_eq!(a["position"][2], 0.);
+        assert_eq!(a["position"], json!([0., CENTRE_Y + height, 0.]));
     }
     let end = send(&mut s, json!({"op":"step","ticks":360}));
     assert_eq!(end["arrived"], 2);
@@ -170,9 +188,14 @@ fn a_shared_corner_on_two_levels_is_not_a_transfer() {
     }
     let [top, bottom] = s.world.snapshot().crossings["ridge"].stairs.unwrap();
     let path = send(&mut s, json!({"op":"route","from":"north","to":"east"}));
-    let switches: Vec<_> = path["via"]
-        .as_array()
-        .unwrap()
+    let via = path["via"].as_array().unwrap();
+    let visits: Vec<_> = via
+        .iter()
+        .filter(|p| p["at"] == json!([0., 0.]))
+        .map(|p| p["level"].as_str().unwrap())
+        .collect();
+    assert_eq!(visits, ["ground", "ridge"]);
+    let switches: Vec<_> = via
         .windows(2)
         .filter(|p| p[0]["level"] != p[1]["level"])
         .map(|p| [&p[0]["at"], &p[1]["at"]])
@@ -184,20 +207,26 @@ fn a_shared_corner_on_two_levels_is_not_a_transfer() {
             "speed":2,"width":0.8,"height":1.8}),
     );
     assert_eq!(climb["status"], "arrived");
-    assert_eq!(climb["tick"], 2551);
+    // Sequential accumulation puts this climb just over 85 m. Pairwise
+    // addition can round to 85 m exactly and arrive one tick earlier.
+    assert_eq!(climb["tick"], 2551, "{REPLAY_CLOCK}");
 }
+
+const REPLAY_CLOCK: &str = "Check leg-length accumulation: a different sum can change \
+    arrival ticks without adding waypoints. Treat this as a determinism change; \
+    update replay pins deliberately.";
 
 #[test]
 fn seam_waypoints_would_change_the_arrival_tick() {
-    // Exactly collinear, but adding lengths in a different order changes the clock.
-    // Region boundaries must never add waypoints to the original movement profile.
+    // One leg needs no sum. Sequentially adding eight equal lengths loses
+    // one ULP on leg seven. This speed deliberately puts tick 500 on that edge.
     let mut s = resident(range());
     let rows = (0..=8)
         .map(|i| [1. - i as f64 / 4., -192. + 48. * i as f64])
         .collect();
-    for (points, distance, tick) in [
-        (vec![[1., -192.], [-1., 192.]], 384.0052082980125, 501),
-        (rows, 384.00520829801246, 500),
+    for (points, count, distance, tick) in [
+        (vec![[1., -192.], [-1., 192.]], 2, 384.0052082980125, 501),
+        (rows, 9, 384.00520829801246, 500),
     ] {
         let mut cmd = json!({"op":"forecast","route":{"points":points},
             "speed":46.08062499576149,"width":0.6,"height":1.8});
@@ -207,8 +236,13 @@ fn seam_waypoints_would_change_the_arrival_tick() {
         let stepped = send(&mut s, json!({"op":"step","ticks":600}));
         for m in [forecast, stepped] {
             assert_eq!(m["status"], "arrived");
-            assert_eq!(m["tick"], tick);
-            assert_eq!(m["distance"], distance);
+            assert_eq!(
+                m["points"].as_array().unwrap().len(),
+                count,
+                "the flat pass must preserve the supplied points; a region seam is not a waypoint"
+            );
+            assert_eq!(m["tick"], tick, "{REPLAY_CLOCK}");
+            assert_eq!(m["distance"], distance, "{REPLAY_CLOCK}");
         }
     }
 }
@@ -239,7 +273,10 @@ impl Package {
 
 impl Drop for Package {
     fn drop(&mut self) {
-        std::fs::remove_file(&self.0).unwrap();
+        let removed = std::fs::remove_file(&self.0);
+        if !std::thread::panicking() {
+            removed.unwrap();
+        }
     }
 }
 
@@ -276,6 +313,8 @@ fn eviction_and_reopen_preserve_the_baked_route_inputs() {
             .query_one("SELECT recipe FROM source", [], |row| row.get(0))
             .unwrap();
         assert_eq!(stored, serde_json::to_string(&recipe).unwrap());
+        // One road pins its vertex order, not the order of multiple roads.
+        // Pin road array order at the first multi-road bake, as we do for paths here.
         for column in ["roads", "paths"] {
             let baked: String = db
                 .query_one(&format!("SELECT {column} FROM routes"), [], |row| {
@@ -343,7 +382,16 @@ fn survey_height_is_not_a_bit_exact_simulation_sample() {
             unreachable!()
         };
         let delta = (global - elevation).abs();
-        assert!(delta > 0. && delta < 1e-10, "{at:?}: {delta}");
+        assert!(
+            delta > 0.,
+            "{at:?}: survey and resident now agree exactly. Keep the survey's local \
+             interpolation; use the resident global origin for simulation only."
+        );
+        assert!(
+            delta < 1e-10,
+            "{at:?}: elevation difference {delta} exceeds the survey tolerance; \
+             check shared samples and interpolation before trusting simulation heights."
+        );
     }
 }
 
@@ -356,6 +404,7 @@ fn a_prop_can_hit_a_body_in_the_neighbouring_unloaded_cell() {
     let cells = state["resident"].as_array().unwrap();
     assert!(cells.contains(&json!([2, 1])));
     assert!(!cells.contains(&json!([1, 1])));
+    // tree108 is specific to this seed and scatter order, not a portable ID.
     assert_eq!(state["sites"]["tree108"]["center"], json!([-96., -99.]));
 
     // The entire 5 cm cast lies west of the boundary, in [1,1].
@@ -370,23 +419,45 @@ fn a_prop_can_hit_a_body_in_the_neighbouring_unloaded_cell() {
     assert!(x + 0.025 < -96.);
     // Load only the hit cell instead. Its local site list misses that tree.
     let other = inspect(&mut stream, [180., 180.], vec![[x, -99.]]);
-    assert!(
-        other["resident"]
-            .as_array()
-            .unwrap()
-            .contains(&json!([1, 1]))
-    );
+    let cells = other["resident"].as_array().unwrap();
+    assert!(cells.contains(&json!([1, 1])));
+    assert!(!cells.contains(&json!([2, 1])));
     assert!(other["sites"].get("tree108").is_none());
 }
 
 #[test]
 fn the_survey_does_not_yet_accept_resident_orders() {
-    // Action is the public --regions decoder: require an unknown operation,
-    // not a recognised command that merely lacks arguments.
-    for op in [
-        "route", "forecast", "travel", "traffic", "road", "pick", "sweep", "doorway", "shelter",
-        "supply", "step",
-    ] {
+    fn ops(schema: &Value) -> BTreeSet<&str> {
+        schema["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|case| case["properties"]["op"]["const"].as_str().unwrap())
+            .collect()
+    }
+
+    let mut allowed = BTreeSet::from([
+        "focus", "pump", "settle", "inspect", "surface", "save", "capture",
+    ]);
+    // The v2 writer adds the water probe even when the map itself is dry.
+    let pkg = Package::bake(range());
+    let version: u32 = pkg
+        .read()
+        .query_one("PRAGMA user_version", [], |row| row.get(0))
+        .unwrap();
+    if version == 2 {
+        allowed.insert("water");
+    }
+    let survey = json!(schemars::schema_for!(Action));
+    assert_eq!(
+        ops(&survey),
+        allowed,
+        "streamed operations changed: update this contract deliberately and test each new operation"
+    );
+
+    // Check the decoder too: missing arguments are not an unknown operation.
+    let resident = json!(Command::schema());
+    for op in ops(&resident).difference(&allowed) {
         let error = serde_json::from_value::<Action>(json!({"op":op})).unwrap_err();
         assert!(
             error

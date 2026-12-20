@@ -215,8 +215,9 @@ a synthetic grid with 4,096 junctions. Let the simulation, not the camera,
 load terrain and collision data. A seam must not add a waypoint or junction,
 change level or alter the arithmetic used to sample the whole map.
 Start with the [resident reference](testing.md#compare-resident-and-streamed-routes),
-then share graph inputs, bake keyed routes and check itineraries and forecasts.
-Replay walkers and cargo before adding authored crossings, views and edits.
+then share graph inputs and bake keyed routes. Check road array order at
+the first multi-road bake. Compare itineraries, forecasts, walkers and
+cargo before adding authored crossings, views and edits.
 
 **Exit checks:** route two walkers through the same horizontal position,
 one on a ridge and one in the cave below. Neither may jump between levels.
