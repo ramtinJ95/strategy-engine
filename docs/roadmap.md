@@ -237,12 +237,10 @@ a crate goes from one flat bank to the other over a lower road. Both
 walkers arrive at tick 720. [Closing either link](../tests/terrain/grade.rs)
 leaves the bank in place but disconnects the delivery.
 
-A grade link reaches **only a bank declared on that span**. There is no
-way off the bank except onto the deck; from there a walker can cross to
-another bank or descend the span’s own stairs, if present. A rim cannot
-yet meet an existing plan terrace or relief. Even a flush terrace at
-exactly the right height fails the rule requiring more than 0.5 m between
-bases.
+A grade link can also reach the [plan terrace](testing.md#walk-from-a-terrace-onto-a-deck)
+at a declared flush north face. The deck owns the shared edge. Moving the
+stairs into the landing fails without stopping the delivery. Other bases
+still need more than 0.5 m of separation. A rim cannot yet meet relief.
 
 A [resident river](testing.md#follow-a-spillway-downstream) cuts
 below the hills. [Lake bays](../scenes/river-lake.jsonl) share the level
@@ -278,6 +276,13 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
 - [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)
+- [x] [Walk from a terrace onto a deck](testing.md#walk-from-a-terrace-onto-a-deck) through a declared north rim (#80)
+- [ ] Remove `f32` inverse-matrix drift from pick rays so exact picks match `surface`, `shelter` and `sweep` at grade rims, turned rims, terrace edges and terrace rims
+- [ ] Try another portal when `auto_roads` drops a connector at the terrace rim; test a shelf site at `[-8,-13.25]` with `stair_x: -12` and `north_terrace_x: -5`
+- [ ] Normalise decimal flush faces like heights: `center: [0,0.2]`, `size: [16.2,12]` and `edge_z: -7.9` currently miss by a rounding step
+- [ ] Pin north before south in `Crossing::grades` and the position of `north_terrace_x` in the `Span` fingerprint encoding
+- [ ] Assert the pick's ground point and elevation beside the terrace rim (about `[1, z]` and 3.6) so a side-face hit cannot pass
+- [ ] Refuse or document a nearly parallel road that runs along the rim line from outside the face width and ends exactly at the landing (`[[-7, -9 - 1e-12], [1, -9]]` is accepted while the exactly parallel one is refused)
 - [x] Refuse `south_bank` on an east-west span in its own test and pin the "on the west or east ends" wording for turned spans (#90)
 - [x] Pick a turned ridge’s shoulder with the cap lifted and sample slanted rain there (#90)
 - [ ] Mirror the slanted-rain probe against the west face of a turned shoulder
@@ -297,7 +302,8 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Change a spillway across a seam and move a tree without changing drainage or pinned roads
 - [ ] Preview a gate and store, test loaded access and cancel without changing the live map
 
-**Next check:** carry a road over water between sloping banks. Then generate a
+**Next check:** fit the approaches to graded relief before carrying a road
+over water between sloping banks. Then generate a
 cave beneath a walkable ridge and repeat the two-walker trial on real overlapping
 terrain. Take a crossing across a region boundary. Evict and reload it without
 losing a connection or adding a junction. Phase 4 owns smoother
@@ -320,9 +326,7 @@ code still assumes a ridge in these places:
   water. On a wet map with a span, a route that both crosses water and
   lacks a stair or grade link reports water first. Check only the ground
   portions of the resolved surface profile when decks over water are allowed.
-- Land the rim on a terrace or graded relief at matching height. Decouple
-  grade-link support from `Span::extent()` and `bank_at()` rather than
-  adding terrain controls to the span. Check the general heightfield for
+- Extend the resolved landing pair to graded relief. Check the heightfield for
   walkable, non-water support across the entire width. Then turn the
   crossing and repeat the two-walker trial.
 - Extend the random rim-ownership generator to the [fixed cases](../tests/terrain/turn.rs)
