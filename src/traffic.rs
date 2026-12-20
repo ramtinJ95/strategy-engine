@@ -5,6 +5,7 @@
 mod allocations;
 mod control;
 pub use control::Control;
+mod fingerprint;
 mod priority;
 mod space;
 mod supply;

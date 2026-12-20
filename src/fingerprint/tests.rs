@@ -1,0 +1,129 @@
+use super::*;
+use crate::{Session, Traffic};
+
+macro_rules! encode {
+    ($($part:expr),+) => {{
+        let mut section = Section::new("vector");
+        $($part.feed(&mut section);)+
+        section.finish()
+    }};
+}
+
+#[test]
+fn fingerprint_tags_absent_fields() {
+    let some = Some(7u32);
+    let none = None::<u32>;
+    assert_ne!(encode!(some, none), encode!(none, some));
+    assert_ne!(encode!(none), encode!(Some(0u32)));
+}
+
+#[test]
+fn fingerprint_frames_variable_length_values() {
+    // Two lists of choices, same ordered IDs, different crew boundary.
+    assert_ne!(
+        encode!(2usize, [0usize, 1], [2usize]),
+        encode!(2usize, [0usize], [1usize, 2])
+    );
+    assert_ne!(encode!("ab", "c"), encode!("a", "bc"));
+    let empty = Vec::<u32>::new();
+    assert_ne!(encode!(empty), encode!(None::<[u32; 0]>));
+    assert_ne!(encode!(empty, 7u32), encode!(7u32));
+}
+
+#[test]
+fn fingerprint_v1_encoding_vector() {
+    let mut s = Section::new("vector");
+    0x12u8.feed(&mut s);
+    true.feed(&mut s);
+    0x3456u16.feed(&mut s);
+    0x789abcdeu32.feed(&mut s);
+    (-24i32).feed(&mut s);
+    0x0123456789abcdefu64.feed(&mut s);
+    259usize.feed(&mut s);
+    (-0.0f32).feed(&mut s);
+    (-0.0f64).feed(&mut s);
+    1.25f32.feed(&mut s);
+    (-2.5f64).feed(&mut s);
+    "érable".feed(&mut s);
+    Some(7u8).feed(&mut s);
+    None::<u8>.feed(&mut s);
+    [3u8, 5].as_slice().feed(&mut s);
+    [8u8, 13].feed(&mut s);
+    BTreeMap::from([("b".into(), 34u8), ("a".into(), 21)]).feed(&mut s);
+    Side::South.feed(&mut s);
+    // Independently packed little-endian bytes and SHA-256, not a second feed walk.
+    assert_eq!(
+        s.finish(),
+        "e38feb1a8d81a05bebeb6505991615e0c12214499cb58286e18a6bcd30eadefe"
+    );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+#[should_panic(expected = "duplicate section: clock")]
+fn fingerprint_rejects_duplicate_section_names() {
+    Fingerprint::new(0, [Section::new("clock"), Section::new("clock")]);
+}
+
+pub(crate) struct Probe<'a> {
+    pub traffic: Traffic,
+    world: &'a World,
+}
+
+pub(crate) struct Case<T> {
+    pub field: &'static str,
+    pub sections: &'static [&'static str],
+    pub change: fn(&mut T),
+}
+
+// Exhaustiveness is independent of record!: adding a field requires a row
+// here as well as a decision in the walk. Each row can edit only its field.
+// An empty section list checks that changing scratch does not change any digest.
+macro_rules! fields {
+    ($ty:ident($v:ident) {
+        $($field:ident [$($section:literal),*] => $change:expr,)+
+        $(; skip $($skip:ident),+)?
+    }) => {{
+        use $crate::fingerprint::tests::Case;
+        let _: fn(&$ty) = |$ty { $($field: _,)+ $($($skip: _,)+)? }| {};
+        &[$(Case {
+            field: concat!(stringify!($ty), ".", stringify!($field)),
+            sections: &[$($section),*],
+            change: |row: &mut $ty| {
+                let $v = &mut row.$field;
+                $change;
+            },
+        },)+]
+    }};
+}
+pub(crate) use fields;
+
+impl<'a> Probe<'a> {
+    pub fn new(s: &'a Session) -> Self {
+        Self {
+            traffic: s.traffic().unwrap().clone(),
+            world: &s.world,
+        }
+    }
+
+    pub fn check<T>(&self, get: impl Fn(&mut Traffic) -> &mut T, cases: &[Case<T>]) {
+        let before = self.traffic.fingerprint(self.world);
+        for case in cases {
+            let mut clone = self.traffic.clone();
+            (case.change)(get(&mut clone));
+            let after = clone.fingerprint(self.world);
+            let changed: Vec<_> = before
+                .sections
+                .keys()
+                .copied()
+                .filter(|key| before.sections[key] != after.sections[key])
+                .collect();
+            assert_eq!(changed, case.sections, "{}", case.field);
+            if case.sections.is_empty() {
+                assert_eq!(before.combined, after.combined, "{}", case.field);
+            } else {
+                assert_ne!(before.combined, after.combined, "{}", case.field);
+            }
+        }
+    }
+}

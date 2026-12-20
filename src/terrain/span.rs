@@ -375,6 +375,8 @@ pub(crate) struct Spans {
     banks: Vec<Slab>,
 }
 
+crate::fingerprint::record!(Spans: by_id; skip banks);
+
 impl std::ops::Deref for Spans {
     type Target = BTreeMap<String, Span>;
 
