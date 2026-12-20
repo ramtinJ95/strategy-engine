@@ -1069,7 +1069,7 @@ impl Session {
                 return Ok(Reply::Surface {
                     elevation,
                     part,
-                    level: (!self.world.spans.is_empty()).then_some(level),
+                    level: self.world.level_tag(level),
                 });
             }
             Command::Preview {} => {
@@ -1254,7 +1254,7 @@ impl Session {
                     ground: [ground.x, ground.z],
                     elevation: ground.y,
                     terrain,
-                    level: (!world.spans.is_empty()).then_some(level),
+                    level: world.level_tag(level),
                 });
             }
             Command::Capture { camera, cutaway } => {
