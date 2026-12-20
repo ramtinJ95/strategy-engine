@@ -438,7 +438,7 @@ impl World {
         if level == GROUND {
             self.base_surface(p).0
         } else {
-            self.spans[level].height
+            self.spans[level].top()
         }
     }
 
@@ -499,6 +499,16 @@ impl World {
                     .filter_map(|s| cast.entry([s.min, s.max]).map(|t| (t, s.part(), GROUND))),
             )
             .chain(base)
-            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .min_by(|a, b| {
+                a.0.total_cmp(&b.0).then_with(|| {
+                    // Preserve the old order except at a declared shelf contact.
+                    let flush = |id: &str| {
+                        self.spans
+                            .get(id)
+                            .is_some_and(|s| s.north_terrace_x.is_some())
+                    };
+                    flush(b.2).cmp(&flush(a.2))
+                })
+            })
     }
 }

@@ -309,8 +309,9 @@ impl Levels {
                     (owner, b, a)
                 };
                 let span = world.spans[id];
-                let Some(rim) = span.grade_rim(bank, deck, size.x * 0.5) else {
-                    let hint = if span.banks().next().is_some() {
+                let Some((rim, bounds)) = world.spans.grade_rim(id, bank, deck, size.x * 0.5)
+                else {
+                    let hint = if span.north_terrace_x.is_some() || span.banks().next().is_some() {
                         "stair or grade"
                     } else {
                         "stair"
@@ -326,7 +327,7 @@ impl Levels {
                 self.changes.push(Change {
                     start: first,
                     level: next.into(),
-                    boundary: Boundary::Grade(span.bounds()),
+                    boundary: Boundary::Grade(bounds),
                 });
             } else if follow
                 && owner == GROUND
