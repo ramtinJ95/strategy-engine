@@ -1,5 +1,5 @@
 //! Reconcile the proposed bed with the fitted water stages on the 1 m lattice.
-use super::{MARGIN, River, Sample, TOLERANCE, smooth};
+use super::{MARGIN, River, Sample, TOLERANCE, Work, smooth};
 use glam::{DVec2, IVec2};
 use std::collections::{HashMap, VecDeque};
 
@@ -73,10 +73,11 @@ impl Bank {
 
     // Grow only across shared edges. A low vertex behind a dry ridge
     // isn't a lake. Reserve room for a narrower spring on steep ground.
-    fn flood(points: &mut [Self], source: usize) {
+    fn flood(points: &mut [Self], source: usize, work: &mut Work) -> Result<(), String> {
         let start = points[source].at;
         let mut stack = vec![source];
         while let Some(i) = stack.pop() {
+            work.flood()?;
             let p = &points[i];
             if p.wet {
                 continue;
@@ -105,13 +106,14 @@ impl Bank {
             stack.extend_from_slice(&p.links[..4]);
             points[i].fill();
         }
+        Ok(())
     }
 
     // Least cut needed to keep every wet point submerged. Spread that
     // minimum outwards in cones. If it would put a bank below adjacent
     // water, include that vertex at its own section stage and repeat.
     // Cuts only increase, each cell can join the flood at most once.
-    fn constrain(points: &mut [Self], source: usize) -> Result<(), String> {
+    fn constrain(points: &mut [Self], source: usize, work: &mut Work) -> Result<(), String> {
         let mut queue: VecDeque<_> = points
             .iter()
             .enumerate()
@@ -119,6 +121,7 @@ impl Bank {
             .collect();
         let mut queued: Vec<_> = points.iter().map(|p| p.wet).collect();
         while let Some(i) = queue.pop_front() {
+            work.relax()?;
             queued[i] = false;
             let p = &points[i];
             if p.cut > MAX_CUT {
@@ -136,6 +139,7 @@ impl Bank {
                 n.cut = n.cut.max(cut - grade(slope, n.slope, r));
                 n.bank = n.bank.max(stage);
                 if !n.wet && n.native - n.cut < n.bank - 1e-10 {
+                    work.flood()?;
                     n.fill();
                     // If the flood just crossed a diagonal saddle, wet
                     // the lower of its two edge-sharing intermediates.
@@ -149,6 +153,7 @@ impl Bank {
                             .filter(|k| points[i].links[..4].contains(k))
                             .min_by(|&a, &b| points[a].native.total_cmp(&points[b].native));
                         if let Some(k) = cross {
+                            work.flood()?;
                             points[k].fill();
                             if !queued[k] {
                                 queued[k] = true;
@@ -169,6 +174,7 @@ impl Bank {
         let mut seen = vec![false; points.len()];
         queue.push_back(source);
         while let Some(i) = queue.pop_front() {
+            work.flood()?;
             if !seen[i] && points[i].wet {
                 seen[i] = true;
                 queue.extend(&points[i].links[..4]);
@@ -186,7 +192,11 @@ impl Bank {
     // hydraulic connectivity. Start at the thread and walk outwards
     // through wet neighbours on that section. Only a level lake can
     // wrap around a headland or span remote parts of the course.
-    fn verify_sections(points: &[Self], path: &[super::Station]) -> Result<(), String> {
+    fn verify_sections(
+        points: &[Self],
+        path: &[super::Station],
+        work: &mut Work,
+    ) -> Result<(), String> {
         let mut reached = vec![false; points.len()];
         let mut queue = VecDeque::new();
         for (i, p) in points.iter().enumerate() {
@@ -207,7 +217,12 @@ impl Bank {
                 // On an inside bend a metre across two facets can span
                 // more than a metre along the thread. Do not join remote
                 // turns or let a lateral fall exceed the local rapids.
-                if span > 2. * r + p.distance.min(3.) + n.distance.min(3.) {
+                // A transported lake level has no local longitudinal
+                // slope. Only the actual outlet may shed its head.
+                if p.distance >= MARGIN
+                    || n.distance >= MARGIN
+                    || span > 2. * r + p.distance.min(3.) + n.distance.min(3.)
+                {
                     return Err(p.error("overlapping channel sections"));
                 }
                 let a = p.segment.min(n.segment);
@@ -222,6 +237,7 @@ impl Bank {
             }
         }
         while let Some(i) = queue.pop_front() {
+            work.flood()?;
             let p = &points[i];
             for (j, r) in p.neighbours() {
                 let n = &points[j];
@@ -247,7 +263,7 @@ impl Bank {
     // Fit the sculpted channel between the minimum cut and the highest
     // neighbouring stage. A second relaxation (cones in the other
     // direction) takes the greatest grade-limited cut below this target.
-    fn finish(points: &mut [Self], terminal: f64) -> Result<(), String> {
+    fn finish(points: &mut [Self], terminal: f64, work: &mut Work) -> Result<(), String> {
         // Blend the preferred cuts across bends. Count edge-sharing wet
         // corners to ramp the signed depth through zero between samples
         // on diagonal shores. Never reshape the centreline facets here.
@@ -301,6 +317,7 @@ impl Bank {
         let mut queue: VecDeque<_> = (0..points.len()).collect();
         let mut queued = vec![true; points.len()];
         while let Some(i) = queue.pop_front() {
+            work.relax()?;
             queued[i] = false;
             let p = &points[i];
             let (cut, damp) = (p.cut, p.sample.wetness);
@@ -343,6 +360,7 @@ impl River {
         height: &impl Fn(DVec2) -> f64,
         half: i32,
         pass: i32,
+        work: &mut Work,
     ) -> Result<HashMap<IVec2, (f64, usize, f64)>, String> {
         let mut sections = self.sections();
 
@@ -363,6 +381,7 @@ impl River {
             if at.x.abs() <= pass + 3 || at.abs().max_element() >= half - 3 || !seen.insert(at) {
                 continue;
             }
+            work.flood()?;
             let head = self.path[i].head;
             if height(at.as_dvec2()) >= head {
                 continue;
@@ -390,6 +409,7 @@ impl River {
         for _ in 0..4 {
             let mut halo = Vec::new();
             for (at, i, t) in added {
+                work.flood()?;
                 for p in neighbours(at) {
                     if p.x.abs() > pass && p.abs().max_element() < half && seen.insert(p) {
                         sections.entry(p).or_insert((MARGIN, i, t));
@@ -455,9 +475,10 @@ impl River {
         height: impl Fn(DVec2) -> f64,
         half: i32,
         pass: i32,
+        work: &mut Work,
     ) -> Result<(), String> {
         let mut sections: Vec<_> = self
-            .lake_sections(&height, half, pass)?
+            .lake_sections(&height, half, pass, work)?
             .into_iter()
             .filter(|(p, _)| p.abs().max_element() < half && p.x.abs() > pass)
             .collect();
@@ -515,6 +536,7 @@ impl River {
             }
         }
         while let Some(i) = ring.pop_front() {
+            work.flood()?;
             let d = points[i].margin + 1.;
             for j in points[i].links {
                 if points[j].margin > d {
@@ -529,21 +551,21 @@ impl River {
                 .map(|(j, r)| (points[j].native - points[i].native).abs() / r)
                 .fold(0., f64::max);
         }
-        Bank::flood(&mut points, source);
+        Bank::flood(&mut points, source, work)?;
 
-        Bank::constrain(&mut points, source)?;
+        Bank::constrain(&mut points, source, work)?;
         let terminal = self.path.last().unwrap().head;
-        Bank::finish(&mut points, terminal)?;
+        Bank::finish(&mut points, terminal, work)?;
         // Two bounded passes tighten station constraints. check_profile
         // verifies the actual result even if the projections conflict.
         for _ in 0..2 {
             if !self.thalweg(&mut points, &index) {
                 break;
             }
-            Bank::constrain(&mut points, source)?;
-            Bank::finish(&mut points, terminal)?;
+            Bank::constrain(&mut points, source, work)?;
+            Bank::finish(&mut points, terminal, work)?;
         }
-        Bank::verify_sections(&points, &self.path)?;
+        Bank::verify_sections(&points, &self.path, work)?;
         for p in &points {
             let mut sample = p.sample;
             let bed = (p.native - p.cut) as f32;

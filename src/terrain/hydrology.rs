@@ -60,6 +60,50 @@ pub(crate) struct Drainage {
     stride: i32,
     pass: i32,
     nodes: Vec<Node>,
+    // Same immutable terrain and pass, including after a release edit.
+    flank: std::sync::OnceLock<Box<Drainage>>,
+}
+// The fit runs only on edits or during a bake. Count deterministic
+// units of work across all profiles, not milliseconds on one machine.
+#[derive(Debug)]
+struct Work {
+    attempts: usize,
+    floods: usize,
+    relaxations: usize,
+    side: usize,
+}
+
+const EXHAUSTED: &str = "spillway cannot sustain a descending channel: fit work limit exceeded";
+
+impl Work {
+    fn new(half: i32) -> Self {
+        Self {
+            attempts: 0,
+            floods: 0,
+            relaxations: 0,
+            side: 2 * half as usize,
+        }
+    }
+
+    fn charge(counter: &mut usize, limit: usize) -> Result<(), String> {
+        if *counter == limit {
+            return Err(EXHAUSTED.into());
+        }
+        *counter += 1;
+        Ok(())
+    }
+
+    fn attempt(&mut self) -> Result<(), String> {
+        Self::charge(&mut self.attempts, 9)
+    }
+
+    fn flood(&mut self) -> Result<(), String> {
+        Self::charge(&mut self.floods, 2048 * self.side)
+    }
+
+    fn relax(&mut self) -> Result<(), String> {
+        Self::charge(&mut self.relaxations, 768 * self.side)
+    }
 }
 
 impl Drainage {
@@ -80,6 +124,7 @@ impl Drainage {
             stride,
             pass,
             nodes: Vec::with_capacity(count as usize),
+            flank: std::sync::OnceLock::new(),
         };
         let mut queue = BinaryHeap::new();
         for i in 0..count {
@@ -156,7 +201,7 @@ impl Drainage {
             return Err("spillway must lie inside the terrain on a 4 m grid point".into());
         }
         let path = self.course(plan, &height)?;
-        self.fit_course(path, seed, height)
+        self.fit_course(path, seed, height, &mut Work::new(self.half))
     }
 
     fn course(
@@ -175,10 +220,12 @@ impl Drainage {
                 .iter()
                 .any(|s| s.at.x.abs() < band + f64::from(STEP) && s.head - height(s.at) > 3.1)
         {
-            path = Self::solve(self.half, self.pass, |p| {
-                (p.x.abs() >= interior).then(|| height(p) as f32)
-            })
-            .receivers(plan)?;
+            let flank = self.flank.get_or_init(|| {
+                Box::new(Self::solve(self.half, self.pass, |p| {
+                    (p.x.abs() >= interior).then(|| height(p) as f32)
+                }))
+            });
+            path = flank.receivers(plan)?;
         }
         Ok(path)
     }
@@ -252,6 +299,7 @@ impl Drainage {
         path: Vec<Station>,
         seed: u32,
         height: impl Fn(DVec2) -> f64,
+        work: &mut Work,
     ) -> Result<River, String> {
         let source = path[0].at;
         // Probe the first metre, not the sign of the very first facet.
@@ -283,6 +331,7 @@ impl Drainage {
             if matches!(outlet, Lake(_)) && !deep {
                 continue;
             }
+            work.attempt()?;
             for j in 1..path.len() - 1 {
                 candidate[j].at = path[j]
                     .at
@@ -290,10 +339,11 @@ impl Drainage {
             }
             let mut river = River::fit(candidate.clone(), seed, &height, cap, wander, outlet);
             match river
-                .contain(&height, self.half, self.pass)
+                .contain(&height, self.half, self.pass, work)
                 .and_then(|()| river.check_profile(&height, self.half))
             {
                 Ok(()) => return Ok(river),
+                Err(e) if e == EXHAUSTED => return Err(e),
                 // Prefer a diagnosed conflict between two reaches
                 // over a generic failure on a previous profile.
                 Err(e) if e.contains("section") || e.contains("cross-channel") => reason = Some(e),
@@ -305,6 +355,7 @@ impl Drainage {
         let mut reason = reason.expect("always try the channel profiles");
         // Diagnose a blocked crest separately from a leaking lake.
         if !reason.contains("cut exceeds") {
+            work.attempt()?;
             let drained = River::fit(path, seed, &height, 1.8, true, Channel(f64::INFINITY));
             if drained.sections().into_iter().any(|(at, (d, j, t))| {
                 d <= bank::CORE

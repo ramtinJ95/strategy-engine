@@ -101,10 +101,10 @@ fn level_bays_and_low_outfalls_or_a_specific_rejection() {
         (384, 44, [132, 4], ""),
         (384, 44, [160, 44], ""),
         (384, 44, [88, 88], ""),
-        (96, 10, [28, -8], "disconnected from its section"),
+        (96, 10, [28, -8], "overlapping channel sections"),
         (192, 7, [68, 48], "overlapping channel sections"),
-        (192, 131, [-40, 36], "cross-channel fall"),
-        (384, 33, [64, -20], "cross-channel fall"),
+        (192, 131, [-40, 36], "overlapping channel sections"),
+        (384, 33, [64, -20], "overlapping channel sections"),
         (384, 123, [-80, 60], ""),
         (384, 128, [64, -48], ""),
         (384, 145, [76, -56], ""),
@@ -263,6 +263,59 @@ fn describe(r: &River) -> (u32, usize) {
     (farthest, area)
 }
 
+const STRESS: &[(u16, u32, [i32; 2])] = &[
+    (96, 126, [-28, -12]),
+    (96, 12, [-28, -4]),
+    (192, 135, [72, -4]),
+    (192, 160, [-44, -36]),
+    (192, 25, [76, -8]),
+    (192, 57, [56, 16]),
+    (384, 19, [116, 128]),
+    (384, 36, [116, 128]),
+    (384, 36, [-52, -132]),
+    (384, 107, [164, -140]),
+    (384, 110, [140, 20]),
+    (384, 123, [-80, 60]),
+    (384, 101, [136, 132]),
+];
+
+#[test]
+fn bound_work_over_all_attempts_including_rejected_spills() {
+    for &(side, seed, at) in STRESS {
+        let relief = crate::Relief {
+            side,
+            seed,
+            peak: 14.,
+            half_pass: 10,
+        };
+        let land = relief.bake().unwrap();
+        let graph = relief.drainage(|p| land.height(p) as f32);
+        let route = graph
+            .course(plan(at, 1450, 20), &|p| land.height(p))
+            .unwrap();
+        let mut work = Work::new(graph.half);
+        let result = graph.fit_course(route, seed, |p| land.height(p), &mut work);
+        println!("{seed} {at:?} {work:?}");
+        assert_ne!(result.err().as_deref(), Some(EXHAUSTED));
+        assert!(work.attempts <= 9 && work.attempts > 0);
+        assert!(work.floods < 2048 * usize::from(side));
+        assert!(work.relaxations < 768 * usize::from(side));
+    }
+    let mut budget = Work::new(48);
+    for _ in 0..9 {
+        budget.attempt().unwrap();
+    }
+    assert_eq!(budget.attempt().unwrap_err(), EXHAUSTED);
+    for _ in 0..2048 * 96 {
+        budget.flood().unwrap();
+    }
+    assert_eq!(budget.flood().unwrap_err(), EXHAUSTED);
+    for _ in 0..768 * 96 {
+        budget.relax().unwrap();
+    }
+    assert_eq!(budget.relax().unwrap_err(), EXHAUSTED);
+}
+
 #[cfg(not(debug_assertions))]
 #[test]
 #[ignore = "384 m repeated spills, including slow attempts from the paired sweep"]
@@ -270,6 +323,11 @@ fn benchmark_spills() {
     for (seed, at) in [
         (73, [48, -40]),
         (36, [116, 128]),
+        (19, [116, 128]),
+        (107, [164, -140]),
+        (110, [140, 20]),
+        (123, [-80, 60]),
+        (101, [136, 132]),
         (13, [-160, -44]),
         (36, [-52, -132]),
         (53, [132, 92]),
@@ -362,9 +420,14 @@ fn river_lengths() {
                         })
                         .collect();
                     let time = std::time::Instant::now();
-                    let result = graph.river(h, seed, |p| land.height(p));
+                    let mut work = Work::new(graph.half);
+                    let result = graph.course(h, &|p| land.height(p)).and_then(|path| {
+                        graph.fit_course(path, seed, |p| land.height(p), &mut work)
+                    });
                     let micros = time.elapsed().as_micros();
                     let mut data = serde_json::json!({"key":[side,seed,j,test],"at":at.to_array(),"path":path,"us":micros});
+                    data["work"] =
+                        serde_json::json!([work.attempts, work.floods, work.relaxations]);
                     match result {
                         Err(e) => data["error"] = e.into(),
                         Ok(r) => {
