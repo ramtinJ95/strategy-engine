@@ -1310,14 +1310,30 @@ maps at least 192 m across, scenery grows in stands with a 16 m clearing
 around the spring. Edits refit crowns and roots in place; flooding any
 owned footprint rejects the edit and preserves the previous map and walk.
 
+For an in-line lake, replay [a second scene](../scenes/river-lake.jsonl):
+
+```sh
+cat scenes/river-lake.jsonl tests/traces/river-lake.jsonl | "$bin" |
+  jq -c 'select(.result=="water" or .result=="capture") | del(.png_base64,.stats)'
+```
+
+The [trace](../tests/traces/river-lake.jsonl) samples the inlet (1.106 m),
+the thread and the bay (both 0.802 m, no current at the far shore), then
+the channel below the sill (−0.298 m). The last two replies include
+overhead and low-angle PNGs; omit the filter to keep the image data.
+
 #### Where the river goes
 
 A priority flood on the 4 m grid finds an outlet and sums upstream
 catchment area. A deep flat against the protected pass can be rerouted
-on the interior flank. The outlet is the last eligible receiver before
-the frame setback, usually 12 m inland (8 m for a short run or a lip at
-the edge). Water spreads onto a terminal shelf there. No intermediate
-receiver may substitute for that outlet.
+on the interior flank. Cache this second graph with the same uncut terrain.
+The 12 m setback only starts the outlet search. Follow high receivers
+farther down the slope, as close as 4 m to the frame, and turn a steep
+last link square to it. Cut the receiving basin to a stage of −0.06 m or
+lower. Reject if any dry bed on the map is lower than that stage by more
+than 0.00001 m. This includes the whole 12 m shore buffer: terrain outside
+the cut is nonnegative. Never substitute an earlier pool, cut the frame
+or flood the pass.
 
 Fit the course to the 1 m bed triangles, which may lie below zero. Where
 a hollow cannot drain through a shallow cut, the lowered saddle sets a
@@ -1326,6 +1342,16 @@ width, then carry flow over the sill. The spillway is not a dam: backwater
 cannot rise to the source ground level. Try at most eight full profiles
 with different outlet cuts, smoothing and incision. This is a steady
 model, not erosion, a filling simulation or a viewer slider.
+
+The closest bend may not feed a bay. Carry the saddle's stage across
+submerged ground from the level reach. Do not steal a different reach's
+inner 3 m to do it. An inherited shore may touch only its own level
+(within 0.00001 m). A sloping section must connect outwards to the thread
+through wet neighbours on the local bend. Reject contacts between remote
+turns at different stages. On each wet pair, including diagonals, limit
+the step per metre to twice the steepest course slope between the two
+projections, clamped to 0.03–1.80 m/m, plus 0.00001 m rounding per edge.
+Steep rapids along the channel are still possible.
 
 “Drains downhill” refers to the **surface**. At fitted stations (roughly
 metre spacing), it cannot rise downstream beyond 0.00001 m rounding.
@@ -1340,9 +1366,11 @@ lake: its submerged floor must be allowed to rise towards the saddle.
 (release plus accumulated runoff), **not** litres per sample to sum across
 the lake. `current` in m/s `[east,south]` follows that reach. It slows
 in deep water, fades to zero off the channel and dies away at the terminal
-shelf. An impounded course uses a reference 1,450 L/s excavation section
-so a small change in release cannot drain a lake. Actual flow still
-drives current and wetness. Dry ground has a null surface, zero depth,
+shelf. Only level lake sections use a reference 1,450 L/s excavation.
+Size every free reach to its actual discharge. Deepen the design section
+if its parabolic area would imply more than 5 m/s, a rapid rather than
+typical river flow. Cut and bank limits still apply. Actual flow drives
+current and wetness. Dry ground has a null surface, zero depth,
 current and discharge, but can retain wetness (0 to 1).
 
 Flood only through shared edges. A dry neighbour, diagonals included,
@@ -1361,8 +1389,8 @@ fades from real water by at most 0.25 per metre.
 
 #### If the spillway is rejected
 
-The error names the first failed fit, often with its location. Other
-profiles can fail for different reasons.
+The error names a failed fit, preferring a conflict between reaches when
+one was found. Other profiles can fail for different reasons.
 
 | Message or reason | What to change |
 |---|---|
@@ -1371,7 +1399,11 @@ profiles can fail for different reasons.
 | Excluded band, no outlet or fewer than three reaches | Move farther from the pass and frame, with room downstream. |
 | Descending channel at the spring | Move one grid point up to an open, downhill start. |
 | Cut exceeds 4.5 m (including “without ponding”) | Choose a lower saddle or a source above the obstructing rim. |
-| Water would escape, uncontained spillway or bank too steep at the edge | Leave more room around the entire basin, away from the pass and map edge. |
+| Water would escape or uncontained spillway | Water leaves the corridor sideways, often on an interior side slope. Move into the valley bottom or choose a route with higher banks on both sides. At 384 m, seed 4, [−136,76], inspect [−143,82]. |
+| Bank too steep at the edge | Leave room for the bank to taper to uncut ground. |
+| No low terminal basin or terminal basin above nearby ground | Choose a tributary that reaches a lower foothill, or use a wider map. A thin lip near the border cannot hold the river. |
+| Overlapping sections, cross-channel fall or water disconnected from its section | Choose a wider divide between the lake and the next bend. |
+| Fit work limit exceeded | Try a shorter course or a smaller basin. See the [limits](hydrology.md#checks-and-cost). |
 | Lake footprint too large | Choose a smaller catchment. Flood expansion beyond the corridor is limited to 8,192 extra points per 384 m of side, minimum 8,192. |
 | Disconnected bank or pinched cross-section | Avoid a narrow ridge or sharp bend. |
 | Shallow or rising bed, invalid stage or descending channel near a point | Choose a steadier descent; inspect the indicated lip. |
