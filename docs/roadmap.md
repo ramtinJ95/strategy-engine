@@ -643,8 +643,8 @@ but cannot keep a population working across streamed regions.
 - [x] Try a malformed array such as `["custody_trace","bad"]` in `tests/traces/resident-queries.jsonl`; line 7 is valid on the resident engine and misses the fallback decoder (#135)
 - [ ] Adopt one inclusive notation across range refusals; only `custody trace limit must be 1 to 256` does not use `..`
 - [x] Rename `survey_explicitly_rejects_resident_fingerprint` to reflect all ten lines in the resident query trace (#135)
-- [ ] Click a scroll row and the `Delivery requests` label while the custody panel is open in `delivery_panel_matches_session_across_pickup_and_credit`
-- [ ] Pin `replies[3]` and `replies[5]` of the resident query trace as literals too
+- [x] Click a scroll row and the `Delivery requests` label while the custody panel is open in `delivery_panel_matches_session_across_pickup_and_credit` (#157)
+- [x] Pin `replies[3]` and `replies[5]` of the resident query trace as literals too (#157)
 - [ ] When release or cancellation first returns tickets, bound `reusable` by its preallocated capacity, avoid linear removal and count allocations on the live return path
 - [ ] Trace one carrier and load through reassignment before pickup, in transit and after hand-off
 - [x] Measure [distance travelled per lane](testing.md#measure-distance-travelled) in single-trip resident traffic (#87)
@@ -838,6 +838,10 @@ package without invalidating genuinely dry regions.
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions
 - [ ] Match viewer and agent reports for the same save and camera stops
 - [x] Record bounded per-paint CPU samples from the viewer driver without changing replies (#102)
+- [x] Record [caller time in accepted step batches](testing.md#record-cpu-work-per-paint) as a subset of each paint’s update time (#160)
+- [ ] In `profile_preserves_frames_captures_and_fingerprints`, check every real `Viewer::show` paint: `0 < step_ns <= update_ns` with ticks, `step_ns == 0` without. Resetting `step_ns` inside `show` or passing a throwaway recorder to `begin_frame` survives today.
+- [ ] Pin that `Recorder::step` reads no clock when recording is off, including no fallback to the wall clock
+- [ ] Check without a GPU that only `profile_read.samples[]` carries the recorded `step_ns`, not `View`; only the ignored adapter test guards that omission today
 - [ ] Pin the exact set of `View` keys in a driver test
 - [ ] Reset `Recorder.current` and undo the `Recorder.serial` increment from a failed throttle poll when restarting a profile
 - [x] Report [GPU timestamp support, pressure and errors](testing.md#check-gpu-probe-health) with bounded offscreen probes (#107)
@@ -982,15 +986,16 @@ Separate passing benchmarks are not a substitute.
 
 - [x] [Replay the resident readiness reference](testing.md#run-the-readiness-reference-replay): deliver four bread by tick 12,610 while the timber convoy is still on the road (#130)
 - [x] Match all 16,380 active tickets after a fresh journal replay at tick 360 of the [readiness reference](testing.md#run-the-readiness-reference-replay), even after the custody ring wraps (#143)
-- [ ] Assert `trace.events` (sequences 16,376..=16,391) and `trace.requests` in the fresh readiness replay check at tick 360; `check()` requests `limit: 16` and reads neither
-- [ ] Unit-test `custody_trace` `active` order where a lower-numbered resident holds a higher-numbered request or a retried unit: at tick 360 of the readiness reference, ticket order equals roster order, so sorting by ticket survives
-- [ ] Assert the `Comparison` returned by `publish()` (`target`, `checked`) in the fresh readiness replay test
+- [x] Assert `trace.events` (sequences 16,376..=16,391) and `trace.requests` in the fresh readiness replay check at tick 360; `check()` requests `limit: 16` and reads neither (#157)
+- [x] Unit-test `custody_trace` `active` order where a lower-numbered resident holds a higher-numbered request (#157)
+- [ ] Check active-ticket order for a retried unit (`attempt > 1`) once a live cancellation or retry path exists
+- [x] Assert the `Comparison` returned by `publish()` (`target`, `checked`) in the fresh readiness replay test (#157)
 - [x] List the release-only readiness replay (`cargo test --locked --release --test agents readiness::`) under 'What we verify now' (#149)
 - [x] Say in the testing guide that the east town lies 209 m beyond the 384 m relief and that 2.19 km is the straight leg of the approach (2,201 m with the spur) (#149)
 - [x] Fix the readiness test comment: the parsed 4.1 MB `custody_trace` is held beside one traffic reply at tick 360 (#149)
 - [x] Give tick-less replies a name in the readiness wire-bytes mismatch message instead of `tick null` (#149)
 - [x] Stop `replay(1)` repeating `generated(1)` and `check_plan` (#149)
-- [ ] Guard the four-worker `check_plan` in `food_arrives_while_the_timber_convoy_is_still_on_the_road`: removing it lets a four-worker-only generation change pass the readiness selection
+- [x] Guard the four-worker `check_plan` in `food_arrives_while_the_timber_convoy_is_still_on_the_road`: removing it lets a four-worker-only generation change pass the readiness selection (#157)
 - [ ] Approach the riverside settlement through kilometres of forest
 - [ ] Follow thousands of inhabitants and check rerouting after a move and a closure
   - [x] [Pin what an edit and a held diversion do to a live delivery](testing.md#what-an-edit-does-to-a-live-delivery) (#152)
