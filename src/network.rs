@@ -1,7 +1,7 @@
 //! Route on the actual road centre lines. Pavement overlap alone does not
 //! authorize a shortcut. Share junctions across queries on one snapshot.
 use crate::spatial::{Bounds, Index};
-use crate::{Road, Snapshot, World, terrain::GROUND};
+use crate::{Crossing, Road, Snapshot, World, terrain::GROUND};
 use glam::DVec2;
 use std::{cmp::Reverse, collections::BinaryHeap};
 
@@ -15,19 +15,24 @@ pub struct RoutePoint<'a> {
     pub level: &'a str,
 }
 
-impl Road {
-    // Reborrow the canonical ID, not a string owned by the snapshot.
-    pub(crate) fn owner<'a>(&self, world: &'a World) -> &'a str {
-        match self.level() {
+impl World {
+    fn level_id(&self, level: &str) -> &str {
+        match level {
             GROUND => GROUND,
             id => {
-                world
-                    .spans
+                self.spans
                     .get_key_value(id)
                     .expect("validated road level")
                     .0
             }
         }
+    }
+}
+
+impl Road {
+    // Reborrow the canonical ID, not a string owned by the snapshot.
+    pub(crate) fn owner<'a>(&self, world: &'a World) -> &'a str {
+        world.level_id(self.level())
     }
 
     pub(crate) fn tagged<'a>(
@@ -128,7 +133,7 @@ impl<'a> Snapshot<'a> {
         let end = self.path(to)?;
         let graph = self
             .network
-            .get_or_init(|| Network::build(self))
+            .get_or_init(|| Network::build(&Inputs::from(self), |id| self.world.level_id(id)))
             .as_ref()
             .map_err(Clone::clone)?;
         let endpoint = |path: &Road| path.tagged(self.world).next_back().expect("connected path");
@@ -157,6 +162,31 @@ impl<'a> Snapshot<'a> {
     }
 }
 
+/// Original polylines, not fragments or junctions. Order determines node
+/// ordinals and breaks ties: filtered pinned roads in ID order, generated
+/// roads, terrace, then spans in ID order. No dependency on a live World.
+pub(crate) struct Inputs {
+    pub roads: Vec<Road>,
+    pub terrace: Option<[DVec2; 2]>,
+    pub spans: Vec<(String, Crossing)>,
+}
+
+impl From<&Snapshot<'_>> for Inputs {
+    fn from(map: &Snapshot<'_>) -> Self {
+        Self {
+            roads: map.roads().cloned().collect(),
+            terrace: map.stair_link,
+            spans: map
+                .crossings
+                .iter()
+                .map(|(&id, &c)| (id.into(), c))
+                .collect(),
+        }
+    }
+}
+
+type Pair<'a> = ([DVec2; 2], [&'a str; 2]);
+
 // Shared by every query on this immutable layout (including all crew
 // forecasts). Keep the two query-specific path projections out of the
 // graph: unrelated doorsteps must not add waypoints or change tie breaks.
@@ -169,21 +199,26 @@ pub(crate) struct Network<'a> {
 }
 
 impl<'a> Network<'a> {
-    fn build(map: &Snapshot<'a>) -> Result<Self, String> {
-        let mut segments = Vec::<Segment>::new();
+    // A package can borrow the owned IDs directly (|id| id). Resident
+    // replies outlive their temporary snapshot, so use its plan's IDs.
+    pub(crate) fn build<'s>(
+        input: &'s Inputs,
+        intern: impl Fn(&'s str) -> &'a str,
+    ) -> Result<Self, String> {
         let mut pairs = Vec::new();
-        for road in map.roads() {
-            let level = road.owner(map.world);
+        for road in &input.roads {
+            let level = intern(road.level());
             pairs.extend(
                 road.windows(2)
                     .filter(|p| p[0] != p[1])
                     .map(|p| ([p[0], p[1]], [level; 2])),
             );
         }
-        if let Some(stairs) = map.stair_link {
+        if let Some(stairs) = input.terrace {
             pairs.push((stairs, [GROUND; 2]));
         }
-        for (&level, c) in &map.crossings {
+        for (id, c) in &input.spans {
+            let level = intern(id);
             pairs.push((c.ground, [GROUND; 2]));
             pairs.push((c.upper, [level; 2]));
             pairs.extend(c.grades().map(|pair| (pair, [GROUND, level])));
@@ -191,6 +226,11 @@ impl<'a> Network<'a> {
                 pairs.push((stairs, [level, GROUND]));
             }
         }
+        Self::from_pairs(pairs)
+    }
+
+    fn from_pairs(pairs: Vec<Pair<'a>>) -> Result<Self, String> {
+        let mut segments = Vec::<Segment>::new();
         let boxes: Vec<_> = pairs
             .iter()
             .map(|(p, _)| Bounds::segment(p[0], p[1]))
@@ -347,6 +387,9 @@ impl Bounds {
         }
     }
 }
+
+#[cfg(test)]
+mod inputs;
 
 #[test]
 fn mixed_segment_only_accepts_each_landing_on_its_own_level() {
