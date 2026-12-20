@@ -176,7 +176,10 @@ fn building_visibility() {
                 assert_eq!(a.draw_calls, b.draw_calls);
             }
         }
-        let [a, b] = compare(&mut r, &pages, &target, stops(size)[2], Some("mill-7"));
+        let cam = stops(size)[2];
+        let [a, b] = compare(&mut r, &pages, &target, cam, Some("mill-7"));
+        let calls = check_bound(&r, &pages, cam, Some("mill-7"), Light::NOON);
+        assert_eq!(calls.map(|[c, s]| c + s), [a.draw_calls, b.draw_calls]);
         assert_eq!(a.last_static.camera - b.last_static.camera, 22752 - 216);
         assert_eq!(a.last_static.shadow - b.last_static.shadow, 12000);
     }
@@ -237,7 +240,9 @@ fn building_visibility() {
     assert_eq!(a.last_static.camera, a.last_static.uploaded);
     assert_eq!(a.triangles, b.triangles);
 
-    // The legacy single leaf doesn't seal the kit envelope.
+    // The legacy single leaf doesn't seal the kit envelope. Removing its
+    // interior only changed two color samples on Metal; the submitted
+    // triangle count is the backstop even when sampling hides that error.
     let mut legacy = crate::Site::new([0.; 2], [6., 4.5], Some(crate::Side::South));
     legacy.door_angle = Some(90.);
     legacy.wall_height = Some(2.6);
@@ -394,12 +399,12 @@ fn check_bound(
                 }
                 n
             });
-            if matches!(&page.kind, buffers::Kind::Indexed { buildings, .. } if !buildings.shells.is_empty())
+            if let buffers::Kind::Indexed {
+                buildings, roofs, ..
+            } = &page.kind
+                && !buildings.shells.is_empty()
             {
-                let lifted = u32::from(
-                    i == 0
-                        && matches!(&page.kind, buffers::Kind::Indexed { roofs, .. } if cut.is_some_and(|id| roofs.contains_key(id))),
-                );
+                let lifted = u32::from(i == 0 && cut.is_some_and(|id| roofs.contains_key(id)));
                 assert!(
                     b <= 7 + lifted && b <= a + 2 + lifted,
                     "{cam:?} pass {i}: {a} -> {b}"
@@ -613,6 +618,12 @@ fn building_visibility_regions() {
         };
         let [a, b] = check_bound(&r, &scenes, cam, None, Light::NOON);
         let frames = compare(&mut r, &scenes, &target, cam, None);
+        // One exposed furnishing per eight houses. The tail fits inside
+        // one gap, so draws alone cannot detect an unsorted tail.
+        assert_eq!(
+            frames[0].last_static.shadow - frames[1].last_static.shadow,
+            25 * 7 * 120
+        );
         assert_eq!([a, b], [[25, 25]; 2]);
         assert_eq!(frames.map(|s| s.draw_calls), [50; 2]);
     }
@@ -646,7 +657,9 @@ fn building_visibility_captures() {
                 );
                 for (id, site) in &w.sites {
                     if site.door.is_some() {
-                        compare(&mut r, &pages, &target, cam, Some(id));
+                        let frames = compare(&mut r, &pages, &target, cam, Some(id));
+                        let calls = check_bound(&r, &pages, cam, Some(id), Light::NOON);
+                        assert_eq!(calls.map(|[c, s]| c + s), frames.map(|f| f.draw_calls));
                         n += 1;
                     }
                 }
