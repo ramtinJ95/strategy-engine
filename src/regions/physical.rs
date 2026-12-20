@@ -283,6 +283,12 @@ impl Simulation {
         Ok(())
     }
 
+    fn load_page(&mut self, store: &Store, key: Key) -> Result<Page> {
+        // Count the incoming page while decoding, not just after publication.
+        self.stats.peak_pages = self.stats.peak_pages.max(self.pages.len() + 1);
+        Page::load(store, self.side, self.revision, key)
+    }
+
     fn page(&mut self, store: &Store, key: Key, revision: i64) -> Result<&Page> {
         if revision != self.revision {
             return Err("stale physical read".into());
@@ -297,10 +303,9 @@ impl Simulation {
             if self.pages.len() == ENTRIES {
                 self.pages.pop_front();
             }
-            self.pages
-                .push_back(Page::load(store, self.side, self.revision, key)?);
+            let page = self.load_page(store, key)?;
+            self.pages.push_back(page);
             self.stats.loads += 1;
-            self.stats.peak_pages = self.stats.peak_pages.max(self.pages.len());
             self.stats.peak_bytes = self
                 .stats
                 .peak_bytes
