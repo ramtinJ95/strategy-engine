@@ -11,10 +11,10 @@ use serde::{
 };
 use std::{fmt, marker::PhantomData};
 
-struct Message;
+struct Message<T>(PhantomData<T>);
 
-impl<'de> Visitor<'de> for Message {
-    type Value = (Result<Operation, String>, Option<Route>);
+impl<'de, T: Deserialize<'de>> Visitor<'de> for Message<T> {
+    type Value = (Result<T, String>, Option<Route>);
 
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
         f.write_str("a streamed action")
@@ -26,7 +26,7 @@ impl<'de> Visitor<'de> for Message {
             route: None,
             phase: Phase::BeforeTag,
         };
-        let op = Operation::deserialize(MapAccessDeserializer::new(&mut fields));
+        let op = T::deserialize(MapAccessDeserializer::new(&mut fields));
         // Preserve the input cursor for tag and syntax errors, but don't
         // attach the closing brace to errors in the buffered payload.
         match op {
@@ -186,7 +186,7 @@ enum Operation {
 
 impl<'de> Deserialize<'de> for Action {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let (op, route) = d.deserialize_map(Message)?;
+        let (op, route) = d.deserialize_map(Message(PhantomData::<Operation>))?;
         let op = op.map_err(D::Error::custom)?;
         if route.is_some() && !matches!(op, Operation::Forecast { .. } | Operation::Travel { .. }) {
             return Err(D::Error::custom("unexpected route outside forecast"));
@@ -368,6 +368,47 @@ impl Action {
     }
 }
 
+impl super::CrossingStream {
+    /// Crossing commands include resident-only queries. Strip and bound the
+    /// route before dispatch, even if it precedes the tag. Only a positively
+    /// identified non-forecast may go through the resident decoder.
+    pub fn decode(line: &str) -> Result<crate::Command, String> {
+        #[derive(Deserialize)]
+        #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+        enum CrossingOp {
+            Forecast {
+                speed: f64,
+                width: f64,
+                height: f64,
+            },
+            #[serde(other)]
+            Other,
+        }
+
+        let mut input = serde_json::Deserializer::from_str(line);
+        let (op, route) = input
+            .deserialize_map(Message(PhantomData::<CrossingOp>))
+            .map_err(|e| match Action::forecast_limit(&e) {
+                Some(limit) => limit.into(),
+                None => e.to_string(),
+            })?;
+        input.end().map_err(|e| e.to_string())?;
+        match op? {
+            CrossingOp::Forecast {
+                speed,
+                width,
+                height,
+            } => Ok(crate::Command::Forecast {
+                route: route.ok_or("missing field `route`")?,
+                speed,
+                width,
+                height,
+            }),
+            CrossingOp::Other => serde_json::from_str(line).map_err(|e| e.to_string()),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -494,5 +535,43 @@ mod tests {
         check_envelope("reorder", 20);
         check_envelope("supply_plan", 21);
         check_envelope("custody_trace", 22);
+    }
+
+    #[test]
+    fn crossing_forecast_rejects_bad_envelopes_before_the_tail() {
+        use super::super::CrossingStream;
+        // A retry as Command would reach the invalid JSON instead.
+        for (line, reason) in [
+            (
+                r#"{"op":8,"tail":not_json"#.to_owned(),
+                "expected variant identifier",
+            ),
+            (
+                r#"{"op":"forecast","route":{"path":"west"},"route":not_json"#.to_owned(),
+                "duplicate field `route`",
+            ),
+            (
+                format!(r#"{{"route":{{"points":[{}not_json"#, "[1,2],".repeat(4097)),
+                Route::LIMIT,
+            ),
+            (
+                format!(
+                    r#"{{"op":"forecast","route":{{"path":"{}"}},"tail":not_json"#,
+                    "x".repeat(65)
+                ),
+                ID_LIMIT,
+            ),
+        ] {
+            let error = CrossingStream::decode(&line).unwrap_err();
+            assert!(error.contains(reason), "{error}");
+        }
+
+        let valid =
+            r#"{"route":{"path":"west"},"op":"forecast","speed":2,"width":0.8,"height":1.8}"#;
+        assert!(matches!(
+            CrossingStream::decode(valid),
+            Ok(crate::Command::Forecast { .. })
+        ));
+        assert!(CrossingStream::decode(&format!("{valid} 0")).is_err());
     }
 }

@@ -100,7 +100,7 @@ fn main() -> io::Result<ExitCode> {
         let mut world =
             regions::CrossingStream::open(file.as_ref(), revision).map_err(io::Error::other)?;
         return lines(|line, out| {
-            let command = serde_json::from_str(line).map_err(|e| e.to_string())?;
+            let command = regions::CrossingStream::decode(line)?;
             world
                 .execute(command)
                 .map(|reply| serde_json::to_writer(out, &reply))
