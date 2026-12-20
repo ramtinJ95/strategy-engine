@@ -223,7 +223,14 @@ impl Districts {
 
 // Per worker so a test can inspect its own pool without observing other trials.
 #[cfg(test)]
-thread_local! { pub(super) static JOINED_DISTRICTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+thread_local! { static JOINED_DISTRICTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+#[cfg(test)]
+pub(super) fn assert_four_worker_split(pool: &rayon::ThreadPool, districts: usize) {
+    let splits = pool.broadcast(|_| JOINED_DISTRICTS.take());
+    assert_eq!(splits.len(), 4);
+    assert_eq!(splits.into_iter().max(), Some(districts));
+}
 
 const EMPTY: usize = usize::MAX;
 

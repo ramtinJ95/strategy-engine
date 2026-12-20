@@ -854,9 +854,7 @@ mod scale {
         let mut t = avenues();
         t.pool = Some(pool);
         t.advance(1);
-        let splits = pool.broadcast(|_| space::JOINED_DISTRICTS.get());
-        assert_eq!(splits.len(), 4);
-        assert_eq!(splits.into_iter().max(), Some(64));
+        space::assert_four_worker_split(pool, 64);
     }
 
     #[cfg(debug_assertions)]
