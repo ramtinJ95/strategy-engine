@@ -516,23 +516,28 @@ impl World {
     }
 
     fn place(&mut self, id: String, site: Site) -> Result<(), String> {
-        validate_id(&id)?;
-        if self.roads.contains_key(&id) {
+        let placed = self.prepare_site(&id, site)?;
+        self.sites.insert(id, placed);
+        Ok(())
+    }
+
+    fn prepare_site(&self, id: &str, site: Site) -> Result<PlacedSite, String> {
+        validate_id(id)?;
+        if self.roads.contains_key(id) {
             return Err("id already used by a road".into());
         }
         validate_site(&site)?;
-        let placed = self.assemble(&id, site);
-        self.check_plot(&id, &placed)?;
+        let placed = self.assemble(id, site);
+        self.check_plot(id, &placed)?;
         if placed.door.is_some() {
             let building = routes::projection(placed.model.bounds);
             if self.sites.iter().any(|(key, tree)| {
-                key != &id && tree.high_crown && building.overlaps(tree.crown_envelope())
+                key != id && tree.high_crown && building.overlaps(tree.crown_envelope())
             }) {
                 return Err("building or its attachments would intersect a tree".into());
             }
         }
-        self.sites.insert(id, placed);
-        Ok(())
+        Ok(placed)
     }
 
     fn check_plot(&self, id: &str, site: &Site) -> Result<(), &'static str> {
@@ -545,13 +550,13 @@ impl World {
             if setback.crowds(other.setback()) {
                 return Err("sites require 1.5 m of clearance");
             }
-            // Kit roofs and landmarks may change without replanting. Keep
-            // the entire attachment setback free in either insertion order,
-            // including when the inspector is testing a proposed resize.
-            if (site.construction.is_some()
+            // Standard kit plots also reserve room for future sails.
+            // Close-eaved plots have existing planting instead: test
+            // the actual roof and attachments in both insertion orders.
+            if (site.construction.is_some_and(|c| !c.close_eaves)
                 && other.high_crown
                 && setback.overlaps(other.crown_envelope()))
-                || (other.construction.is_some()
+                || (other.construction.is_some_and(|c| !c.close_eaves)
                     && crown.is_some_and(|c| c.overlaps(other.setback())))
             {
                 return Err("tree would intersect the building's kit setback");

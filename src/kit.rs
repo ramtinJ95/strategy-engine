@@ -54,6 +54,9 @@ pub struct Construction {
     #[serde(default)]
     pub archetype: Archetype,
     pub roof: Roof,
+    /// Town plots fit inside the original planting line, including on reroll.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub close_eaves: bool,
     /// Bays beside the entrance. The centre always holds the paired door.
     pub front_bay: Bay,
     /// Side and back bays, except the solid panel behind the hearth.
@@ -142,8 +145,19 @@ impl BuildingKit {
             }
     }
 
-    fn clears_door(&self, form: Roof, span: f32, wall: f32, rise: f32) -> bool {
-        wall - rise * self.lip(form) / (span * 0.5) > self.door.head + 0.08
+    pub(crate) fn eaves(&self, construction: Construction) -> f32 {
+        let lip = self.lip(construction.roof);
+        // Original town fascia projects at least 26 cm sideways and
+        // 32.5 cm at the eaves. Keep both roof forms inside that line.
+        if construction.close_eaves {
+            lip.min(0.25)
+        } else {
+            lip
+        }
+    }
+
+    fn clears_door(&self, lip: f32, span: f32, wall: f32, rise: f32) -> bool {
+        wall - rise * lip / (span * 0.5) > self.door.head + 0.08
     }
 
     pub(crate) fn load(json: &str) -> Result<Self, String> {
@@ -203,7 +217,7 @@ impl BuildingKit {
             // plot, even though the tile bed now lifts the soffit.
             for &form in &b.roofs {
                 if !kit.clears_door(
-                    form,
+                    kit.lip(form),
                     4.,
                     f32::from(b.wall_cm[0]) / 100.,
                     f32::from(b.rise_cm[1]) / 100.,
@@ -234,6 +248,7 @@ impl BuildingKit {
         site.roof_rise = Some(height(b.rise_cm, roll));
         site.construction = Some(Construction {
             archetype,
+            close_eaves: site.construction.is_some_and(|c| c.close_eaves),
             roof: choose(&b.roofs, roll),
             front_bay: choose(&b.front_bays, roll),
             side_bay: choose(&b.side_bays, roll),
@@ -257,7 +272,7 @@ impl BuildingKit {
             Roof::Gable => depth,
             Roof::Hip => site.size.min_element(),
         };
-        if !self.clears_door(c.roof, span as f32, wall, rise) {
+        if !self.clears_door(self.eaves(c), span as f32, wall, rise) {
             return Err("eaves obstruct the doorway; raise wall_height or lower roof_rise".into());
         }
         Ok(())

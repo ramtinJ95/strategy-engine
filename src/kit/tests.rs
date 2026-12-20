@@ -742,3 +742,62 @@ fn minimum_plot_preserves_the_hinge_and_opt_out() {
         }
     }
 }
+
+#[test]
+fn separate_building_copies() {
+    for line in [
+        include_str!("../../scenes/town.jsonl"),
+        include_str!("../../scenes/forest.jsonl"),
+    ] {
+        let Command::Generate { recipe } =
+            serde_json::from_str(line.lines().next().unwrap()).unwrap()
+        else {
+            unreachable!()
+        };
+        let world = recipe.build().unwrap();
+        let buildings: Vec<_> = world.sites.values().filter(|s| s.door.is_some()).collect();
+        assert_eq!(buildings.len(), 112);
+        assert!(
+            buildings
+                .iter()
+                .all(|s| s.construction.is_some_and(|c| c.close_eaves))
+        );
+        let pieces: usize = buildings.iter().map(|b| b.model.pieces.len()).sum();
+        eprintln!("town forest={}: {pieces} building pieces", recipe.forest);
+    }
+}
+
+#[test]
+fn close_eaves_recheck_new_attachments_against_existing_crowns() {
+    // The oak clears the close eaves by 5 cm, but not a new axle.
+    let mut home = Site::new([0.; 2], [4.; 2], Some(Side::South));
+    kit().unwrap().roll(&mut home, Archetype::House, 25);
+    home.construction.as_mut().unwrap().close_eaves = true;
+    let mut oak = Site::new([4.3, 0.], [4.; 2], None);
+    oak.prop = Some(crate::Prop::Oak);
+    oak.high_crown = true;
+    let mut world = World::default();
+    world.place("oak".into(), oak.clone()).unwrap();
+    for seed in 0..16 {
+        home.vary_building(seed).unwrap();
+        assert!(home.construction.unwrap().close_eaves);
+        world.place("b".into(), home.clone()).unwrap();
+    }
+    let before = serde_json::to_vec(&world).unwrap();
+    home.landmark = Some(Landmark::Sails);
+    assert!(
+        world
+            .place("b".into(), home.clone())
+            .unwrap_err()
+            .contains("tree")
+    );
+    assert_eq!(before, serde_json::to_vec(&world).unwrap());
+    let mut reverse = World::default();
+    reverse.place("b".into(), home).unwrap();
+    assert!(
+        reverse
+            .place("oak".into(), oak)
+            .unwrap_err()
+            .contains("building")
+    );
+}

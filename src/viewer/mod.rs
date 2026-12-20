@@ -194,7 +194,7 @@ fn dimensions(ui: &mut Ui, world: &crate::World, id: &str, site: &mut crate::Sit
     for (axis, name) in ["Width", "Depth"].into_iter().enumerate() {
         let range = kit_limits(site, site.size[axis], minimum..=20., |trial, value| {
             trial.size[axis] = value;
-            crate::validate_site(trial).is_ok() && world.check_plot(id, trial).is_ok()
+            world.prepare_site(id, trial.clone()).is_ok()
         });
         // A hip changes ridge direction at a square. Let the thumb move
         // freely across that boundary but commit only once, on release.

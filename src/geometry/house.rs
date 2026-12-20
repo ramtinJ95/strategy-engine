@@ -189,7 +189,7 @@ impl Model {
                 rise,
                 plaster,
                 fitted,
-                lip: kit.lip(form),
+                lip: site.construction.map_or(0., |c| kit.eaves(c)),
             };
             m.roof(&frame, kit, site, tile);
             if let Some(landmark) = site.landmark {
