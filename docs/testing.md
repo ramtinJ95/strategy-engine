@@ -2631,8 +2631,11 @@ compare_mill() {
 `{"op":"fingerprint"}` returns `version`, `tick`, a `combined` SHA-256 digest
 and `sections`. Compare the same version and build. If the combined digests
 differ, compare `plan`, `initializer`, `clock`, `residents`, `lanes`, `supply`,
-`production` and `work` to locate the drift. This includes hidden movement
-and dispatch state, not worker counts, scratch space or the camera.
+`production` and `work` to locate the drift. The combined hash starts with
+the domain prefix, version and `combined`, then includes each section name
+and its 64-character hex digest in the order above (tick is in `clock`).
+The comparison includes hidden movement and dispatch state, not worker
+counts, scratch space or the camera.
 The query requires a resident `traffic` or `supply` trial. It can detect
 drift or damage against a known reference, not prove authorship or restore
 a trial. A fingerprint is not a save.

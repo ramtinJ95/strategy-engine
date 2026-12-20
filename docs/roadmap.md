@@ -429,9 +429,8 @@ without replacing the active world.
 Reserve save and journal hooks for
 [script identities, state and reload versions](#7-gameplay-scripting).
 
-**Owner decisions (2026-12-20):** the first save trial requires the same
-rules and build and the exact plan revision; edits fork a new revision,
-keeping old content available without silently migrating saves.
+**Owner decisions (2026-12-20):** a save loads only under the exact rules,
+build and plan revision it was written with, without silent migration.
 Use named manual slots and bounded crash recovery, with full replay history
 only as an optional archive. No time passes while closed: resume paused
 and advance production and regrowth only on simulation ticks.
