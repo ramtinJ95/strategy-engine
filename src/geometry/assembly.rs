@@ -6,7 +6,9 @@ use crate::{
 };
 use glam::DVec3 as V;
 
-// The SAT runs near the origin. Do not forgive long, thin seams.
+mod envelope;
+
+// Same SAT tolerance everywhere, even where an f32 step is nearly 1 mm.
 const EPS: f64 = 1e-5;
 fn conflicts(area: f64, span: f64) -> bool {
     area > 1e-4 || area > span * EPS
@@ -175,7 +177,7 @@ impl Piece {
 }
 
 // Clip one convex face by the inward half-planes of the other.
-fn clipped_area(mut poly: Vec<V>, clip: &[V], n: V) -> (f64, f64) {
+fn clipped(mut poly: Vec<V>, clip: &[V], n: V) -> Vec<V> {
     for (&a, &b) in clip.iter().zip(clip.iter().cycle().skip(1)) {
         let inward = n.cross(b - a);
         let mut next = Vec::new();
@@ -191,6 +193,11 @@ fn clipped_area(mut poly: Vec<V>, clip: &[V], n: V) -> (f64, f64) {
         }
         poly = next;
     }
+    poly
+}
+
+fn clipped_area(poly: Vec<V>, clip: &[V], n: V) -> (f64, f64) {
+    let poly = clipped(poly, clip, n);
     let span = poly
         .iter()
         .flat_map(|p| poly.iter().map(|q| p.distance(*q)))
@@ -219,19 +226,79 @@ fn covered(pieces: &[Piece], start: V, delta: V) -> bool {
     })
 }
 
+// Fractional offsets straddle the f32 exponent changes at the centre
+// and at the wall. Include axes with unlike spacing, not just diagonals.
+fn placements() -> impl Iterator<Item = ([f64; 2], [f64; 2])> {
+    [
+        (8191.9994, 0., [4., 4.]),
+        (4095.9997, 0., [4., 4.]),
+        (9900.0004, 0., [4.01, 4.01]),
+        (1500.31723, 0.136, [4.013, 5.117]),
+        (4096.0003, 1500.00007, [5.017, 4.253]),
+        (8192.0006, 4095.9997, [6.127, 4.01]),
+        (9900.1435, 8191.9994, [4.01, 4.01]),
+        (9999.7996, 9900.0004, [4.57, 6.131]),
+    ]
+    .into_iter()
+    .flat_map(|(a, b, size)| [[a, -b], [-a, b], [b, a], [-b, -a]].map(|xy| (xy, size)))
+}
+
+fn normal(site: &Site) -> V {
+    let v = site.entrance().unwrap().0 - site.center;
+    V::new(v.x, 0., v.y).normalize()
+}
+
+fn origin(site: &Site) -> V {
+    V::new(site.center.x, 0., site.center.y)
+}
+
+fn extent(site: &Site, n: V) -> f64 {
+    V::new(site.size.x, 0., site.size.y).dot(n).abs() * 0.5
+}
+
+fn placed_layouts() -> Vec<Site> {
+    let mut sites = Vec::new();
+    for (center, size) in placements() {
+        for side in SIDES {
+            for roof in [Roof::Hip, Roof::Gable] {
+                for (i, mark) in [
+                    None,
+                    Some(Landmark::Sails),
+                    Some(Landmark::Lantern),
+                    Some(Landmark::TwinStacks),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let mut site = sample(
+                        center,
+                        side,
+                        [Bay::Window, Bay::Slit, Bay::Solid, Bay::Window][i],
+                    );
+                    site.size = size.into();
+                    site.landmark = mark;
+                    site.construction.as_mut().unwrap().roof = roof;
+                    sites.push(site);
+                }
+            }
+        }
+    }
+    sites
+}
+
 fn seal(site: &Site, pieces: &[Piece], kit: &BuildingKit) -> Option<String> {
-    let center = site.entrance().unwrap().0;
-    let n = V::new(center.x, 0., center.y).normalize();
+    let n = normal(site);
+    let origin = origin(site);
     let door = &kit.door;
     let mut openings = vec![(
         n,
-        center.length(),
+        extent(site, n),
         0.,
         f64::from(door.width) * 0.5,
         [0.19, 1.2, f64::from(door.head) - 0.015],
     )];
     for p in pieces.iter().filter(|p| p.paint == kit.glass.paint()) {
-        let c = (p.lo + p.hi) * 0.5;
+        let c = (p.lo + p.hi) * 0.5 - origin;
         let span = p.hi - p.lo;
         let n = if span.x < span.z {
             V::X * c.x.signum()
@@ -259,7 +326,21 @@ fn seal(site: &Site, pieces: &[Piece], kit: &BuildingKit) -> Option<String> {
                 half,
                 half + 0.015,
             ] {
-                let at = n * (depth - 0.35) + t * (offset + x) + V::Y * height;
+                let tangent = offset + x;
+                let at = origin + n * (depth - 0.35) + t * tangent + V::Y * height;
+                // A maximum-width bay on a fractional plot can put
+                // the launch point *inside* the perpendicular wall.
+                // Move only embedded starts back into the room.
+                let at = if pieces.iter().any(|p| {
+                    p.part == Part::Wall
+                        && p.aligned
+                        && at.cmpge(p.lo).all()
+                        && at.cmple(p.hi).all()
+                }) {
+                    at - t * tangent.signum() * 0.16
+                } else {
+                    at
+                };
                 for sideways in [-4., -1., 0., 1., 4.] {
                     for up in [0., 1.] {
                         let delta = n + t * sideways + V::Y * up;
@@ -284,7 +365,9 @@ fn unsupported_foot(site: &Site, pieces: &[Piece]) -> Option<String> {
     }) {
         for x in [p.lo.x, p.hi.x] {
             for z in [p.lo.z, p.hi.z] {
-                if x.abs() > site.size.x * 0.5 + EPS || z.abs() > site.size.y * 0.5 + EPS {
+                if (x - site.center.x).abs() > site.size.x * 0.5 + EPS
+                    || (z - site.center.y).abs() > site.size.y * 0.5 + EPS
+                {
                     return Some(format!("outside footprint: {p:?}"));
                 }
                 let cast = Cast {
@@ -318,8 +401,7 @@ fn unsupported_foot(site: &Site, pieces: &[Piece]) -> Option<String> {
 // The hinge is the full vertical edge of the board against its own
 // reveal. A brace touching a post, or a single point, is not a hinge.
 fn on_jamb(site: &Site, board: &Piece, jamb: &Piece) -> bool {
-    let entrance = site.entrance().unwrap().0;
-    let n = V::new(entrance.x, 0., entrance.y).normalize();
+    let n = normal(site);
     let t = V::Y.cross(n);
     let Shape::Block {
         center,
@@ -329,8 +411,9 @@ fn on_jamb(site: &Site, board: &Piece, jamb: &Piece) -> bool {
         panic!("board")
     };
     let (left, right) = jamb.project(t);
+    let mid = origin(site).dot(t);
     if right - left > 0.10
-        || (left + right) * center.as_dvec3().dot(t) <= 0.
+        || (left + right - 2. * mid) * (center.as_dvec3().dot(t) - mid) <= 0.
         || jamb.lo.y > board.lo.y + EPS
         || jamb.hi.y < board.hi.y - EPS
     {
@@ -557,8 +640,7 @@ fn layouts(full: bool, legacy: bool) -> Vec<Site> {
     sites
 }
 
-fn matrix(full: bool, legacy: bool) {
-    let sites = layouts(full, legacy);
+fn matrix(sites: Vec<Site>, legacy: bool) {
     let count = sites.len();
     let mut failures = [0; 6];
     for mut site in sites {
@@ -651,14 +733,20 @@ fn closed_boards_share_an_exact_seam_off_origin() {
 
 #[test]
 fn assembled_buildings() {
-    matrix(false, false);
+    matrix(layouts(false, false), false);
 }
 
 #[test]
 #[ignore = "complete roof, landmark, footprint and hinge matrix; run in release"]
 fn assembly_sweep() {
-    matrix(true, true);
-    matrix(true, false);
+    matrix(layouts(true, true), true);
+    matrix(layouts(true, false), false);
+}
+
+#[test]
+#[ignore = "the same SAT on fractional plots, in release CI"]
+fn translated_assemblies() {
+    matrix(placed_layouts(), false);
 }
 
 const SIDES: [Side; 4] = [Side::South, Side::North, Side::East, Side::West];
@@ -701,11 +789,71 @@ fn glass_jamb_regressions() {
     assert_eq!(hits, [Some(Part::Wall); 2]);
 }
 
+// The collision solver promotes centre and half axes separately to f64.
+// Checking the final f32 vertex alone would miss a sub-ulp crack.
+fn stops(site: &Site, pieces: &[Piece]) -> bool {
+    let n = normal(site);
+    let t = V::Y.cross(n);
+    let mid = origin(site).dot(t);
+    let wall = origin(site).dot(n) + extent(site, n);
+    let mut boards = pieces.iter().filter(|p| {
+        p.part == Part::Door && p.project(t).1 - p.project(t).0 > 0.5 && p.hi.y - p.lo.y > 1.8
+    });
+    let back = boards.next().unwrap().project(n).1;
+    let mut count = 0;
+    for p in pieces.iter().filter(|p| p.part == Part::Wall) {
+        let (lo, hi) = p.project(n);
+        let (a, b) = p.project(t);
+        if (hi - lo - 0.25).abs() < EPS
+            && (hi - wall).abs() < 0.06
+            && a >= mid - 0.62
+            && b <= mid + 0.62
+        {
+            count += 1;
+            if lo.to_bits() != back.to_bits() {
+                return false;
+            }
+        }
+    }
+    count == 4 && boards.next().unwrap().project(n).1.to_bits() == back.to_bits()
+}
+
+#[test]
+fn stops_share_the_closed_plane() {
+    let mut failures = 0;
+    for site in placed_layouts() {
+        let pieces = parts(&Model::build("b", &site, 0., 0.));
+        failures += usize::from(!stops(&site, &pieces));
+    }
+    eprintln!("closed plane failures: {failures}");
+    assert_eq!(failures, 0);
+}
+
+#[test]
+fn grazing_rain_stops_at_the_near_leaf() {
+    let mut w = crate::World::default();
+    w.place(
+        "b".into(),
+        sample([0., 8191.9994], Side::South, Bay::Window),
+    )
+    .unwrap();
+    let hits = [(8193.78482421875, -0.25), (8193.79443359375, 0.)].map(|(z, d)| {
+        w.shelter([0.9, 1.2, z], [10., d])
+            .unwrap()
+            .filter(|h| h.distance > 0. && h.distance < 0.5)
+            .map(|h| h.part)
+    });
+    assert_eq!(hits, [Some(Part::Door); 2]);
+}
+
 // Shrink each solid by 5 mm on all four projected edges. Sweep every
 // strip between successive heights: uncovered area means a butt joint
 // or <10 mm of overlap, even when the point rays happen to pass.
 fn unsealed_strips(site: &Site, pieces: &[Piece]) -> Vec<(V, f64, f64)> {
     let mut gaps = Vec::new();
+    if !stops(site, pieces) {
+        gaps.push((normal(site), 0., 1.2));
+    }
     let origin = V::new(site.center.x, 0., site.center.y);
     let size = V::new(site.size.x, 0., site.size.y);
     for n in [V::X, -V::X, V::Z, -V::Z] {
@@ -731,7 +879,15 @@ fn unsealed_strips(site: &Site, pieces: &[Piece]) -> Vec<(V, f64, f64)> {
                 continue;
             }
             cuts.extend([low, high]);
-            spans.push((a + 0.005, b - 0.005, low, high));
+            spans.push((
+                a + 0.005,
+                b - 0.005,
+                low,
+                high,
+                inner,
+                outer,
+                p.part == Part::Door,
+            ));
         }
         cuts.sort_by(f64::total_cmp);
         spans.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -740,10 +896,37 @@ fn unsealed_strips(site: &Site, pieces: &[Piece]) -> Vec<(V, f64, f64)> {
                 continue;
             }
             let y = (h[0] + h[1]) * 0.5;
-            let mut end = origin.dot(t) - half + 0.005;
-            for &(a, b, low, high) in &spans {
-                if low <= y && y <= high && a <= end + EPS {
-                    end = end.max(b);
+            // A strip needs a connected path through the solid depths,
+            // not just an unbroken silhouette. Traverse both ways: a
+            // deeper return can connect two otherwise disjoint pieces.
+            let start = origin.dot(t) - half + 0.005;
+            let mut end = start;
+            let mut reached = vec![false; spans.len()];
+            let mut stack = Vec::new();
+            for (i, &(a, b, low, high, ..)) in spans.iter().enumerate() {
+                if low <= y && y <= high && a <= start + EPS && b >= start - EPS {
+                    reached[i] = true;
+                    stack.push(i);
+                }
+            }
+            while let Some(i) = stack.pop() {
+                let (l, r, _, _, inner, outer, door) = spans[i];
+                end = end.max(r);
+                for (j, &(a, b, low, high, inside, outside, moving)) in spans.iter().enumerate() {
+                    if reached[j] || low > y || high < y || a > r + EPS || l > b + EPS {
+                        continue;
+                    }
+                    // Moving parts can bear on a stop, but cannot
+                    // penetrate it. Fixed joints must interlock by 1 cm.
+                    let lap = outer.min(outside) - inner.max(inside);
+                    if if door || moving {
+                        lap >= 0.
+                    } else {
+                        lap >= 0.01 - EPS
+                    } {
+                        reached[j] = true;
+                        stack.push(j);
+                    }
                 }
             }
             if end < origin.dot(t) + half - 0.005 - EPS {
@@ -769,10 +952,11 @@ fn parts(model: &Model) -> Vec<Piece> {
 #[test]
 fn all_wall_joints_have_a_margin() {
     let mut failures = 0;
-    for center in translations() {
+    for (center, size) in translations().map(|p| (p, [4.; 2])).chain(placements()) {
         for side in SIDES {
             for bay in [Bay::Window, Bay::Slit, Bay::Solid] {
                 let mut site = sample(center, side, bay);
+                site.size = size.into();
                 for roof in [Roof::Hip, Roof::Gable] {
                     site.construction.as_mut().unwrap().roof = roof;
                     let pieces = parts(&Model::build("b", &site, 0., 0.));
@@ -794,20 +978,108 @@ fn all_wall_joints_have_a_margin() {
     assert_eq!(failures, 0);
 }
 
+// Launch from beside the jamb (not inside a board). Aim just inside
+// the common contact plane. Even a sub-mm discontinuity lets the ray
+// cross to the other side of the opening before it touches anything.
+fn weather(world: &crate::World, site: &Site, parts: &[Piece]) -> (usize, usize) {
+    let c = origin(site);
+    let front = normal(site);
+    let wall = extent(site, front);
+    let back = parts
+        .iter()
+        .filter(|p| {
+            p.part == Part::Wall
+                && (p.project(front).1 - c.dot(front) - wall - 0.045).abs() < 0.003
+                && p.hi.y > 2.
+                && p.lo.y < 0.2
+        })
+        .map(|p| p.project(front).0)
+        .next()
+        .unwrap();
+    let mut rays = 0;
+    let mut leaks = 0;
+    let mut check = |at: V, wind: V, door: bool| {
+        let hit = world.shelter(at.into(), [wind.x, wind.z]).unwrap();
+        rays += 1;
+        if !hit.as_ref().is_some_and(|h| {
+            h.site == "b"
+                && h.distance > 0.
+                && if door {
+                    h.part == Part::Door && h.distance < 0.5
+                } else {
+                    let d = (h.position - c).abs();
+                    d.x <= site.size.x * 0.5 + 0.01 && d.z <= site.size.y * 0.5 + 0.01
+                }
+        }) {
+            if leaks == 0 {
+                eprintln!("grazing {at} wind {wind}: {hit:?}");
+            }
+            leaks += 1;
+        }
+    };
+    for t in [V::Y.cross(front), -V::Y.cross(front)] {
+        for y in [0.24, 1.20, 2.1] {
+            for slope in [0., 0.001, 0.01, 0.025, 0.1, 0.3] {
+                // Reach the hinge side of the board (53 cm from centre)
+                // on the room side. A clear path across the door fails.
+                let at = t * (c.dot(t) + 0.9) + front * (back - 0.00005 - 0.37 * slope) + V::Y * y;
+                check(at, (t - front * slope) * 10., true);
+            }
+        }
+    }
+    for n in [V::X, -V::X, V::Z, -V::Z] {
+        let t = V::Y.cross(n);
+        let edge = extent(site, t);
+        let wall = f64::from(site.wall_height.unwrap());
+        for x in [
+            -edge,
+            -edge + 0.04,
+            -edge * 0.5,
+            0.,
+            edge * 0.5,
+            edge - 0.04,
+            edge,
+        ] {
+            let toward = x.signum();
+            for y in [
+                wall - 0.09,
+                wall - 0.001,
+                wall,
+                wall + 0.001,
+                wall + 0.04,
+                wall + 0.09,
+            ] {
+                let target = c + n * extent(site, n) + t * x + V::Y * y;
+                for sway in [0.5, 1.25] {
+                    // A metre inside also clears the chimney at the rear.
+                    let delta = n + t * (toward * sway);
+                    let from = target - delta - V::Y * 0.15;
+                    check(from, -delta / 0.15, false);
+                    check(from, V::ZERO, false);
+                }
+            }
+        }
+    }
+    (rays, leaks)
+}
+
 #[test]
 #[ignore = "full public shelter sweep; CI runs this in release"]
 fn translated_openings_stop_rain_before_it_leaves_the_wall() {
     let kit = kit().unwrap();
     let (mut rays, mut leaks) = (0, 0);
-    for center in translations() {
+    let base = translations().map(|pos| (pos, [4.; 2], Roof::Gable));
+    let extra = placements().flat_map(|(p, s)| [(p, s, Roof::Gable), (p, s, Roof::Hip)]);
+    for (center, size, roof) in base.chain(extra) {
         let origin = V::new(center[0], 0., center[1]);
         for side in SIDES {
             for bay in [Bay::Window, Bay::Slit] {
                 let mut world = crate::World::default();
-                let site = sample(center, side, bay);
-                let d = site.entrance().unwrap().0 - site.center;
-                let front = V::new(d.x, 0., d.y).normalize();
-                world.place("b".into(), site).unwrap();
+                let mut site = sample(center, side, bay);
+                site.size = size.into();
+                site.construction.as_mut().unwrap().roof = roof;
+                let front = normal(&site);
+                world.place("b".into(), site.clone()).unwrap();
                 let pieces = parts(&world.sites["b"].model);
                 let mut openings = vec![(front, 0., 0.5, [0.19, 1.20, 2.19])];
                 for p in pieces.iter().filter(|p| p.paint == kit.glass.paint()) {
@@ -825,11 +1097,15 @@ fn translated_openings_stop_rain_before_it_leaves_the_wall() {
                         [p.lo.y + 0.12, mid.y - 0.09, p.hi.y - 0.06],
                     ));
                 }
-                assert_eq!(openings.len(), 11);
+                let panes = |length: f64| ((length / 2.).round() as usize) | 1;
+                assert_eq!(openings.len(), 2 * (panes(size[0]) + panes(size[1])) - 1);
+                let (count, bad) = weather(&world, &site, &pieces);
+                leaks += bad;
+                rays += count;
                 for (n, x, half, heights) in openings {
                     let t = V::Y.cross(n);
                     let center = origin.dot(t) + x;
-                    let wall = origin.dot(n) + 2.;
+                    let wall = origin.dot(n) + extent(&site, n);
                     let mut lines = vec![center];
                     for sign in [-1., 1.] {
                         let edge = center + sign * half;
@@ -897,6 +1173,16 @@ fn translated_openings_stop_rain_before_it_leaves_the_wall() {
 // a scaled copy of a model made using the shipped kit.
 #[test]
 fn opening_limits_fit() {
+    opening_limits(&[([0.; 2], [4.; 2])]);
+}
+
+#[test]
+#[ignore = "all accepted opening limits at translated placements, in release CI"]
+fn translated_opening_limits_fit() {
+    opening_limits(&placements().collect::<Vec<_>>());
+}
+
+fn opening_limits(positions: &[([f64; 2], [f64; 2])]) {
     let mut failures = [0; 5];
     let mut count = 0;
     for (width, head) in [(1., 2.10), (1.02, 2.24), (1.04, 2.28)] {
@@ -914,45 +1200,48 @@ fn opening_limits_fit() {
                 let kit = BuildingKit::load(&data.to_string()).unwrap();
                 for side in SIDES {
                     for bay in [Bay::Window, Bay::Slit] {
-                        let mut site = sample([0.; 2], side, bay);
-                        site.wall_height = Some(2.6);
-                        site.roof_rise = Some(0.5);
-                        let mut audit = Audit::default();
-                        let mut gap = false;
-                        for angle in ANGLES.into_iter().chain([85., 89.]) {
-                            site.door_angle = Some(angle);
-                            let mut model = Model::default();
-                            let (plaster, tile) = super::pigments("b", &site);
-                            model.house(
-                                &site,
-                                super::ground(site.entrance().unwrap().0, 0.),
-                                plaster,
-                                tile,
-                                &kit,
-                            );
-                            if angle == 0. {
-                                gap = !unsealed_strips(&site, &parts(&model)).is_empty();
-                            }
-                            inspect(&site, &model, &mut audit, &kit);
-                        }
-                        count += 1;
-                        for (i, f) in [
-                            audit.hinge,
-                            audit.collision,
-                            audit.face,
-                            audit.seal,
-                            gap.then(|| "margin".into()),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        {
-                            if let Some(message) = f {
-                                if failures[i] == 0 {
-                                    eprintln!(
-                                        "limit {i} door {width}/{head} bay {span}/{sill}/{top}: {message}"
-                                    );
+                        for &(center, size) in positions {
+                            let mut site = sample(center, side, bay);
+                            site.size = size.into();
+                            site.wall_height = Some(2.6);
+                            site.roof_rise = Some(0.5);
+                            let mut audit = Audit::default();
+                            let mut gap = false;
+                            for angle in ANGLES.into_iter().chain([85., 89.]) {
+                                site.door_angle = Some(angle);
+                                let mut model = Model::default();
+                                let (plaster, tile) = super::pigments("b", &site);
+                                model.house(
+                                    &site,
+                                    super::ground(site.entrance().unwrap().0, 0.),
+                                    plaster,
+                                    tile,
+                                    &kit,
+                                );
+                                if angle == 0. {
+                                    gap = !unsealed_strips(&site, &parts(&model)).is_empty();
                                 }
-                                failures[i] += 1;
+                                inspect(&site, &model, &mut audit, &kit);
+                            }
+                            count += 1;
+                            for (i, f) in [
+                                audit.hinge,
+                                audit.collision,
+                                audit.face,
+                                audit.seal,
+                                gap.then(|| "margin".into()),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            {
+                                if let Some(message) = f {
+                                    if failures[i] == 0 {
+                                        eprintln!(
+                                            "limit {i} door {width}/{head} bay {span}/{sill}/{top}: {message}"
+                                        );
+                                    }
+                                    failures[i] += 1;
+                                }
                             }
                         }
                     }
