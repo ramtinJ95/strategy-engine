@@ -1278,8 +1278,8 @@ selects **north → To west**, zooms out to include the landing and
 captures the walker on the lower treads at tick 1,400.
 
 At tick 360, a fresh Metal `capture` at 916 × 740 with the default 44 m
-span used 245,088 static mesh bytes (14,760 terrain, 14,456 ribbons, 215,872
-sites), 8 draws and 208 dynamic bytes. The shoulders use the shared rock
+span used 229,408 static mesh bytes (14,760 terrain, 14,456 ribbons, 200,192
+sites), 12 draws and 208 dynamic bytes. The shoulders use the shared rock
 finish; the cap masonry and treads use stone. Lifting the cap reduced camera
 triangles from 9,772 to 9,726; the shadow pass kept all 9,772.
 Measure fresh draws rather than cached viewer frames:
@@ -1580,10 +1580,9 @@ latency, **not** display FPS or per-pass GPU time. Compare several release
 runs on the same hardware; don't gate CI on a machine-specific time.
 
 The test asserts eight settlement draws for both runs and 176 vs 1,744
-dynamic bytes per frame. A group reuses a swept route; the solo probe
-sweeps each partial leg as it goes. The group step can therefore cost
-less on this small layout. Scene setup and the initial sweep are outside
-the timed interval.
+dynamic bytes per frame. Both runs reuse the route swept at setup,
+once per solo walker or shared lane. Scene setup and the initial sweep
+are outside the timed interval.
 
 The second frames the [town](../scenes/town.jsonl) after 3,200 ticks and
 warms up for 90 frames. Compare the same 240 completed frames and the
@@ -1734,8 +1733,9 @@ Choose one route:
   line to the mill path, then walks to 0.5 m inside the mill.
 - `{"points":[[0,0],[1,0],[1,3]]}` visits 2–4,096 ground coordinates
   in order, within ±10,000 m, with no consecutive duplicates. On relief,
-  the engine inserts waypoints at facet crossings to follow the surface
-  (4,096 points maximum after splitting). A wide box can hit a steep slope.
+  the engine inserts waypoints at facet crossings to follow the surface.
+  The 4,096-point limit also applies after inserting relief facets and
+  stair steps, even on a terrace without spans. A wide box can hit a steep slope.
 - `{"on":{"level":"ridge","points":[[-4,0],[0,0],[4,0]]}}` names
   the support for every waypoint at a [layered crossing](#cross-above-a-tunnel).
 - `via` names the support per waypoint. Omit `level` only at an unambiguous
@@ -1762,12 +1762,20 @@ support. The toe itself belongs to ground. Touching a cliff or tall stair
 side at the stop is not an overhang: the walker starts and reports
 `blocked`. If the body clears a tread but the footprint crosses it, even
 from raised ground beside the flight, the route is refused before it starts.
+At spawn, even a shared edge with a tread the body clears lacks support.
+A separate obstacle blocking the walker at tick zero doesn't change that
+rule. Touching the stair side that actually stops the body is legal;
+starting with the footprint already across that face is not.
 The [regression tests](../tests/terrain/support.rs) compare both outcomes
 against independent surface queries up to the raw sweep stop.
 
 Speed is 0.1–120 m/s. Width (0.1–2 m) sets both horizontal dimensions;
 height is 0.5–3 m. The box stays at the same raised height as the doorway
-probe. Each tick sweeps every traversed segment, including partial ones.
+probe. At startup the engine sweeps each reachable segment once, from
+waypoint to waypoint. Stepped travel stops at that exact full-segment
+contact, not a new sweep between rounded tick positions. A grazing hit
+therefore has the same tick, obstacle, position and distance in `forecast`
+and `step`, regardless of how ticks are batched.
 The motion reply gives 3D centre positions, total distance and status.
 `blocked` includes the first `hit` with distance from the **route start**.
 An initial collision on supported ground blocks at tick zero. Both terminal
