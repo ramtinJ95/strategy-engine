@@ -1153,6 +1153,78 @@ fn translated_openings_stop_rain_before_it_leaves_the_wall() {
     assert_eq!(leaks, 0);
 }
 
+// Probe all four edges of each of the four lights. The target follows
+// the timber, not the glass extent: shrinking the pane must fail even
+// when a later hit on the jamb would still count as indoor shelter.
+fn glass_joints(world: &crate::World, parts: &[Piece], glass: &Piece, n: V) -> (usize, usize) {
+    let t = V::Y.cross(n);
+    let frame = kit().unwrap().frame.paint();
+    let face = glass.project(n).0;
+    let mid = (glass.lo + glass.hi) * 0.5;
+    let mut rays = 0;
+    let mut misses = 0;
+    for x in [-0.09, 0.09] {
+        for y in [-0.12, 0.12] {
+            let light = mid + t * x + V::Y * y;
+            for toward in [t, -t, V::Y, -V::Y] {
+                // Nearest jamb, mullion, head or sill in this direction
+                // on the room-side glass plane.
+                let along = n.cross(toward);
+                let edge = parts
+                    .iter()
+                    .filter(|p| {
+                        let (back, front) = p.project(n);
+                        let (lo, hi) = p.project(along);
+                        p.part == Part::Wall
+                            && p.paint == frame
+                            && (back..=front).contains(&face)
+                            && (lo..=hi).contains(&light.dot(along))
+                    })
+                    .map(|p| p.project(toward).0 - light.dot(toward))
+                    .filter(|&d| d > 0.)
+                    .min_by(f64::total_cmp)
+                    .unwrap();
+                // Half a millimetre onto the glass side of the joint.
+                let target = light + toward * (edge - 0.0005) + n * (face - light.dot(n));
+                for sign in [-1., 1.] {
+                    // Across the seam up to 89.4 degrees off normal,
+                    // plus rising shots along each vertical joint.
+                    for (normal, side) in
+                        [(10., 10.), (2.5, 10.), (1., 10.), (0.1, 10.), (1., 0.001)]
+                    {
+                        let drift = n * normal + t * (side * sign);
+                        let ray = drift + V::Y;
+                        // Start up to 2 mm behind the face. Shorten the
+                        // launch for a receding ray to stay out of wood.
+                        let mut step = (0.002_f64 / normal).min(0.004);
+                        let receding = -ray.dot(toward);
+                        if receding > 0. {
+                            step = step.min(0.00025 / receding);
+                        }
+                        let from = target - ray * step;
+                        let hit = world.shelter(from.into(), [-drift.x, -drift.z]).unwrap();
+                        rays += 1;
+                        if !hit.as_ref().is_some_and(|h| {
+                            h.site == "b"
+                                && h.part == Part::Wall
+                                && h.distance > 0.
+                                && h.position.distance(target) <= EPS
+                        }) {
+                            if misses == 0 {
+                                eprintln!(
+                                    "joint from {from} toward {target}, drift {drift}: {hit:?}"
+                                );
+                            }
+                            misses += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (rays, misses)
+}
+
 fn opening_rain(world: &crate::World, site: &Site, y: f64) -> (usize, usize) {
     let kit = kit().unwrap();
     let front = normal(site);
@@ -1160,6 +1232,7 @@ fn opening_rain(world: &crate::World, site: &Site, y: f64) -> (usize, usize) {
     let size = site.size;
     let bay = site.construction.unwrap().side_bay;
     let pieces = parts(&world.sites["b"].model);
+    let (mut rays, mut leaks) = weather(world, site, &pieces);
     let mut openings = vec![(front, 0., 0.5, [y + 0.19, y + 1.20, y + 2.19])];
     for p in pieces.iter().filter(|p| p.paint == kit.glass.paint()) {
         let mid = (p.hi + p.lo) * 0.5 - origin;
@@ -1169,6 +1242,9 @@ fn opening_rain(world: &crate::World, site: &Site, y: f64) -> (usize, usize) {
         } else {
             V::Z * mid.z.signum()
         };
+        let (joint_rays, misses) = glass_joints(world, &pieces, p, n);
+        rays += joint_rays;
+        leaks += misses;
         openings.push((
             n,
             mid.dot(V::Y.cross(n)),
@@ -1178,7 +1254,6 @@ fn opening_rain(world: &crate::World, site: &Site, y: f64) -> (usize, usize) {
     }
     let panes = |length: f64| ((length / 2.).round() as usize) | 1;
     assert_eq!(openings.len(), 2 * (panes(size[0]) + panes(size[1])) - 1);
-    let (mut rays, mut leaks) = weather(world, site, &pieces);
     for (i, (n, x, half, heights)) in openings.into_iter().enumerate() {
         let t = V::Y.cross(n);
         let center = origin.dot(t) + x;
@@ -1219,14 +1294,21 @@ fn opening_rain(world: &crate::World, site: &Site, y: f64) -> (usize, usize) {
         }
         for y in heights {
             for &line in &lines {
-                for slope in [-10_f64, -4., -1., -0.3, 0., 0.3, 1., 4., 10.] {
+                let slopes: &[f64] = if i == 0 {
+                    &[
+                        -10., -4., -3., -2., -1., -0.5, -0.3, 0., 0.3, 0.5, 1., 2., 3., 4., 10.,
+                    ]
+                } else {
+                    &[-10., -4., -1., -0.3, 0., 0.3, 1., 4., 10.]
+                };
+                for &slope in slopes {
                     let at = if slope.abs() <= 0.3 {
                         t * line + n * (wall - 0.40) + V::Y * y
+                    } else if i == 0 {
+                        // Clear the astragal and aim at the room side
+                        // of the board (20.5 cm reveal + 6.25 cm leaf).
+                        t * (line - 0.0525 * slope) + n * (wall - 0.32) + V::Y * y
                     } else {
-                        // Door has its own grazing probes.
-                        if i == 0 {
-                            continue;
-                        }
                         // Aim at the reveal, not across the room at the hearth.
                         // Start 2 mm behind the jamb's inner face.
                         t * (line - 0.002 * slope) + n * (wall - 0.202) + V::Y * y
