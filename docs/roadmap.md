@@ -653,6 +653,13 @@ package without invalidating genuinely dry regions.
 - [ ] Record and replay a night `set_time` mid-trial, not only at tick zero
 - [ ] [Switch to a verified delivery paused at its journal cursor or keep playing the old world](testing.md#switch-to-a-verified-delivery)
 - [ ] [Save a short delivery to a private slot and reopen it paused in a new process](testing.md#save-and-reopen-a-short-delivery)
+- [ ] Report writer contention instead of `unexpected slot sidecar` when saving revision 0 over an open slot
+- [ ] Handle `casea` and `caseA` on case-insensitive filesystems without self-contention or raw `File exists` errors
+- [ ] Use `symlink_metadata()` instead of `metadata()` in `Slot::check`
+- [ ] Pin intentional hot-journal rollback on disk even when a slot open is refused
+- [ ] Decide whether to bind raw replay bytes: the slot seal binds the journal head, allowing cosmetic JSON changes (slice 6 binds raw bytes with a checkpoint)
+- [ ] Replace `TryFromIntError` wording for slot revisions -1 and `i64::MAX`
+- [ ] Decide how the protocol should delete or overwrite a closed slot; neither is supported today
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions

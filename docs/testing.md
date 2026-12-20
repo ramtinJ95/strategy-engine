@@ -243,6 +243,10 @@ The second process exits 1 because it received errors.
   for a new name. To update, first open or create that slot, then supply
   its last returned revision. A session owns one writer until it successfully
   switches slots or scenarios, or exits. A second writer gets `slot busy`.
+  After an interrupted first save, retry revision 0 only if no generation
+  committed: SQLite rolls back the journal and the writer can reuse an empty,
+  unclaimed database under its exclusive lock. Even a refused open may
+  roll back a hot journal on disk; this is intentional recovery.
 - `open_slot` verifies the container and the exact scenario manifest, including
   build, plan and fingerprint version, then [replays before switching](#switch-to-a-verified-delivery).
   The loaded delivery is paused at `target` until an explicit step. No time
