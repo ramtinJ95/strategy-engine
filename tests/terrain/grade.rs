@@ -192,9 +192,17 @@ fn grade_links_require_a_full_flat_strip_and_both_landings() {
     for (key, value, reason) in [
         ("height", 4.999998, "match deck height"),
         ("height", 5.000002, "match deck height"),
-        ("length", 1.999, "solid ground"),
-        ("link_z", 5.001, "full width"),
-        ("link_z", -5.001, "full width"),
+        ("length", 1.999, "length requires 2..256 m of solid ground"),
+        (
+            "link_z",
+            5.001,
+            "link_z must leave 2 m of flat ground across the full width",
+        ),
+        (
+            "link_z",
+            -5.001,
+            "link_z must leave 2 m of flat ground across the full width",
+        ),
     ] {
         let mut invalid = map.clone();
         invalid["plan"]["spans"]["pass"]["west_bank"][key] = json!(value);

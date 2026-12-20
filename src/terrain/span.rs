@@ -234,7 +234,9 @@ impl Span {
         for (end, bank) in [("west", self.west_bank), ("east", self.east_bank)] {
             let Some(bank) = bank else { continue };
             if !(2. * r..=256.).contains(&bank.length) {
-                return Err(format!("{end} bank requires 2..256 m of solid ground"));
+                return Err(format!(
+                    "{end} bank length requires 2..256 m of solid ground"
+                ));
             }
             if !(self.height - 1e-6..=self.height + 1e-6).contains(&bank.height) {
                 return Err(format!(
@@ -246,7 +248,7 @@ impl Span {
                 .is_some_and(|z| !(b.min.y + r..=b.max.y - r).contains(&z))
             {
                 return Err(format!(
-                    "{end} grade link requires 2 m of flat ground across the full width"
+                    "{end} bank link_z must leave 2 m of flat ground across the full width"
                 ));
             }
         }

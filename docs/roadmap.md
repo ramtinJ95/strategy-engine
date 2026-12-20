@@ -177,8 +177,19 @@ a crate goes from one flat bank to the other over a lower road. Both
 walkers arrive at tick 720. [Closing either link](../tests/terrain/grade.rs)
 leaves the bank in place but disconnects the delivery.
 
-**Next check:** turn the stairless crossing and repeat the two-walker
-trial. Then carry a road over water between sloping banks. Generate a
+A grade link reaches **only a bank declared on that span**. There is no
+way off the bank except onto the deck; from there a walker can cross to
+another bank or descend the span’s own stairs, if present. A rim cannot
+yet meet an existing plan terrace or relief. Even a flush terrace at
+exactly the right height fails the rule requiring more than 0.5 m between
+bases.
+
+**Next check:** land the rim on a terrace or graded relief at matching
+height. Decouple grade-link support from `Span::extent()` and `bank_at()`
+rather than adding terrain controls to the span. Check the general
+heightfield for walkable, non-water support across the entire width.
+Then turn the crossing and repeat the two-walker trial. Carry a road
+over water between sloping banks. Generate a
 cave beneath a walkable ridge and repeat the two-walker trial on real overlapping
 terrain. Take a crossing across a region boundary. Evict and reload it without
 losing a connection or adding a junction.
