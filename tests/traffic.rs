@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 use strategy_engine::{
     Command, Part, Session,
-    traffic::{Cargo, Flow, State, TrafficStatus},
+    traffic::{Cargo, Control, Flow, State, TrafficStatus},
 };
 
 fn setup(map: &str) -> Session {
@@ -89,6 +89,73 @@ fn lane_distance_avenues_rounds_each_prefix_and_freezes_only_the_held_lane() {
         assert_eq!(c[i] - b[i], held);
         assert_eq!(c[i] - a[i], 426_666_752 + held);
     }
+}
+
+#[test]
+fn lane_distance_keeps_the_prefix_after_refusal_and_diversion() {
+    let mut s = Session::default();
+    for line in include_str!("../scenes/diversion.jsonl").lines() {
+        s.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    let order = |action| Command::Convoy { lane: 0, action };
+    s.execute(order(Control::Hold)).unwrap();
+    // At tick 160 each of 160, 130, 100, 70 ticks / 30 rounds down.
+    let held = distances(&mut s, 0, 15_333_332);
+    assert_eq!(
+        s.execute(order(Control::Avoid("ridge".into())))
+            .unwrap_err(),
+        "avoiding ridge does not change this route"
+    );
+    assert_eq!(distances(&mut s, 0, 15_333_332), held);
+    s.execute(order(Control::Avoid("bridge".into()))).unwrap();
+    assert_eq!(distances(&mut s, 0, 15_333_332), held);
+    s.execute(order(Control::Release)).unwrap();
+    // Four 23 m crossings, each with a 6 m trip out and back to the ridge.
+    assert_eq!(distances(&mut s, 1200, 140_000_000), [140_000_000]);
+}
+
+#[test]
+fn lane_distance_stops_at_the_closed_door() {
+    let mut map: Value = serde_json::from_str(include_str!("../scenes/highroad.json")).unwrap();
+    map["sites"]["mill"]["door_angle"] = json!(0);
+    let mut s = setup(&map.to_string());
+    s.execute(Command::Traffic {
+        flows: vec![flow(1, 1)],
+    })
+    .unwrap();
+    // Of the 87 m switchback, the last 0.5 m inside, 0.155 m of door
+    // projection and 0.3 m walker half-width remain unwalked.
+    assert_eq!(distances(&mut s, 2581, 86_033_333), [86_033_333]);
+    assert_eq!(distances(&mut s, 1, 86_045_000), [86_045_000]);
+    assert_eq!(
+        s.traffic().unwrap().first_blocker().unwrap().part,
+        Part::Door
+    );
+    assert_eq!(distances(&mut s, 600, 86_045_000), [86_045_000]);
+}
+
+#[test]
+fn lane_distance_requires_tracking_if_only_the_second_lane_returns() {
+    let mut s = Session::default();
+    let mut scene = include_str!("../scenes/ridge.jsonl").lines();
+    s.execute(serde_json::from_str(scene.next().unwrap()).unwrap())
+        .unwrap();
+    let Command::Traffic { mut flows } = serde_json::from_str(scene.next().unwrap()).unwrap()
+    else {
+        unreachable!()
+    };
+    flows[1].trips = 2;
+    s.execute(Command::Traffic { flows }).unwrap();
+    assert_eq!(
+        s.execute(Command::LaneDistance {}).unwrap_err(),
+        "lane_distance requires single-trip traffic or track_distance at tick zero"
+    );
+    s.execute(Command::TrackDistance {}).unwrap();
+    // Two independent 24 m crossings; the shuttle goes out, back and out.
+    assert_eq!(
+        distances(&mut s, 2400, 96_000_000),
+        [24_000_000, 72_000_000]
+    );
 }
 
 #[test]
