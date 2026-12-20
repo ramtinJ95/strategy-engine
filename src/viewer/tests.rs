@@ -84,6 +84,7 @@ fn egui_walk_clock_respects_pause_focus_step_and_terminal_state() {
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
+            playback.begin_frame(ui, &mut editor);
             playback.controls(ui, &mut editor, &Probe::default());
         });
         out.textures_delta.clear();
@@ -132,6 +133,7 @@ fn walk_buttons_start_a_trial_then_clear_it_without_a_layout_edit() {
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
+            playback.begin_frame(ui, &mut editor);
             playback.controls(ui, &mut editor, &probe);
         });
         out.textures_delta.clear();

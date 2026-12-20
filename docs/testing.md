@@ -43,6 +43,7 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `pick` | Return the nearest visible site and part at a camera pixel, plus the terrain intersection (`ground`, `elevation`, `terrain`) under that ray. |
 | `surface` | Return terrain height and support at `at: [x,z]`, ignoring sites. Supply `level` at an [overlap](#cross-above-a-tunnel). |
 | `water` | Sample the [river or bank](#follow-a-spillway-downstream) at `[x,z]`. |
+| `calm_reach` | [Compare wet surface grades](#compare-the-crossing-with-the-spring) inside a resident relief window. |
 | `hydrology` | Apply a spillway and runoff `plan` to an existing relief. |
 | `sweep` | Move a test box along a straight segment and return the first contact. |
 | `shelter` | Trace upstream from a point to the nearest surface blocking rain. |
@@ -197,9 +198,10 @@ inside SQLite is fine. Changing even one terrain sample is not.
 #### Format 2 bake digests
 
 The [independent reader](../tests/scenario_bake/digests.rs) checks the six
-required `manifest.bake` entries directly from SQLite. Each is the lowercase
-hex SHA-256 of the literal bytes `strategy-engine/fingerprint` followed by
-one NUL byte, `2` as u32, the framed section name and the payload below.
+required `manifest.bake` entries and optional `navigation` directly from
+SQLite. Each is the lowercase hex SHA-256 of the literal bytes
+`strategy-engine/fingerprint` followed by one NUL byte, `2` as u32,
+the framed section name and the payload below.
 The name for key `recipe` is `bake/recipe`, and likewise for the other keys.
 
 Use little-endian integers and IEEE float bits. A string or blob is a u64
@@ -213,8 +215,9 @@ values, not their spelling. Tags are u8 indices starting at zero.
   (overview stride), i32 halo (4 for forest, otherwise 1), then the
   `source.recipe` fields: seed u32, landscape tag 4 (Highlands), side u16
   (default 96), homes u8, trees u8, forest bool (default false), roadside
-  u8 (default 0), rocks u8, hydrology?. Hydrology is spillway ID u32,
-  `at` as an i32 pair, release_lps u32 and runoff_mm_day u16.
+  u8 (default 0), rocks u8, hydrology?. When present, encode
+  `hydrology.spillway.{id,at,release_lps}` (u32, i32 pair, u32), then
+  `hydrology.runoff_mm_day` (u16).
 - **`routes`:** `routes.floor` and `ceiling` as one f64 pair, then `roads`
   and `paths`, each a list of lines. A line is a list of f64 coordinate
   pairs. Preserve JSON array order and SQLite REAL precision.
@@ -227,8 +230,15 @@ values, not their spelling. Tags are u8 indices starting at zero.
   with the same prefix and version. Its payload is absent for SQL NULL,
   a framed zero-length blob for an empty field, or the framed `water`
   blob otherwise.
-- **`overview`:** the framed `overview.heights` blob for bake-only sides;
-  no payload, not even a length, for resident sides.
+- **`overview`:** the framed `overview.heights` blob for sides 768, 1536
+  and 3072. Resident sides have no payload, even if the table exists.
+- **`navigation` (keyed bakes only):** `navigation.version` i32, then the
+  fields of `navigation.recipe` from seed through hydrology (no bake prefix),
+  then a list of three i32 counts: roads, paths, points. Append `nav_lines`
+  in ascending rank order: rank and revision i32, ID and level strings,
+  entrance (optional door tag), opted_out and vertices i32, points blob.
+  Finish with `nav_cover` in binary ID order: ID string, then revision,
+  x0, z0, x1, z1 as i32. Neither table has a row-count prefix.
 
 The site plan is center and size (two f64 pairs), door?, disconnected bool,
 wall_height f32?, roof_rise f32?, door_angle f32?, landmark?, construction?,
@@ -300,16 +310,100 @@ The second process exits 1 because it received errors.
   unclaimed database under its exclusive lock. Even a refused open may
   roll back a hot journal on disk; this is intentional recovery.
 - `open_slot` verifies the container and the exact scenario manifest, including
-  build, plan and fingerprint version, then [replays before switching](#switch-to-a-verified-delivery).
+  build, plan and fingerprint version, then verifies a [walking checkpoint](#resume-a-walking-crowd-without-replaying-the-prefix)
+  or [replays before switching](#switch-to-a-verified-delivery).
   The loaded delivery is paused at `target` until an explicit step. No time
-  passes while closed. No migration, checkpoints or automatic saves.
-- Each slot is SQLite `STPL` version 1. One rollback-journal transaction
-  writes the trace (up to 2 MiB) and generation, with `synchronous=EXTRA`
-  and `fullfsync=ON`. Wait for `saved` after commit. If the reply is lost,
+  passes while closed. No migration or automatic saves.
+- Each slot is SQLite `STPL` version 2. One rollback-journal transaction
+  writes the trace (up to 2 MiB), optional checkpoint (up to 6 MiB)
+  and generation, with `synchronous=EXTRA` and `fullfsync=ON`. The two
+  blobs share a record capped at 8,392,704 bytes (8 MiB + 4 KiB).
+  The database limit is 18 MiB to fit both the old and replacement
+  payloads during an update. The rollback journal limit is 36 MiB.
+  Wait for `saved` after commit. If the reply is lost,
   reopen and check the revision; do not retry blindly. Keep SQLite sidecars
   with the database for recovery. The interruption test forces dirty pages
   out and exits a child without unwinding during an update. It verifies the
   exact old or new generation after **process exit**, not power loss.
+
+### Resume a walking crowd without replaying the prefix
+
+Save at tick 60, then compare the next traffic reply and fingerprint in a
+fresh process with the next two lines from the process that kept playing.
+
+```sh
+set -e -o pipefail
+bin=target/debug/strategy-engine
+root=$(mktemp -d)
+mkdir "$root/pass"
+head -1 scenes/ridge.jsonl > "$root/pass/plan.jsonl"
+echo '{"op":"describe_scenario","revision":"pass"}' | "$bin" --scenario "$root" |
+  jq -e '.manifest' > "$root/pass/manifest.json"
+play() { echo '{"op":"open_scenario","revision":"pass","record":true}'; }
+walk() {
+  tail -1 scenes/ridge.jsonl
+  echo '{"op":"step","ticks":20}'
+  echo '{"op":"step","ticks":40}'
+}
+next() { echo '{"op":"step","ticks":1}'; echo '{"op":"fingerprint"}'; }
+{
+  play; walk
+  echo '{"op":"save_slot","slot":"walk","expected_revision":0,"checkpoint":true}'
+  next
+} | "$bin" --scenario "$root" > "$root/live"
+{
+  play
+  echo '{"op":"open_slot","slot":"walk"}'
+  next
+} | "$bin" --scenario "$root" > "$root/resumed"
+jq -se '.[1].paused and .[1].checked==2 and .[1].checkpoint==.[1].target
+  and .[1].target.tick==60 and .[3].tick==61' "$root/resumed"
+tail -2 "$root/live" > "$root/expected"
+tail -2 "$root/resumed" | cmp "$root/expected" -
+rc=0
+{
+  play; walk
+  echo '{"op":"convoy","lane":0,"action":"hold"}'
+  echo '{"op":"save_slot","slot":"held","expected_revision":0,"checkpoint":true}'
+} | "$bin" --scenario "$root" > "$root/rejected" || rc=$?
+test "$rc" = 1
+test ! -e "$root/pass/saves/held.sqlite"
+tail -1 "$root/rejected" | jq -er '.error | select(. ==
+  "cannot save slot: walking checkpoint does not support diversion or hold")'
+rm -r "$root"
+```
+
+Expect `true`, a silent `cmp`, then the hold diagnostic above with no new
+slot. The two checks on open are the initialized
+trial and the checkpoint, not a resimulation of tick 20. The generation
+seal covers the whole trace and checkpoint, including skipped checks.
+
+`save_slot` defaults to journal replay. Set `checkpoint:true` to require a
+version 1 walking checkpoint in the same journal row. This requires a
+`traffic` trial past tick zero with single-trip walkers, no cargo, no
+work and no recorded orders. Supply, solo travel, shuttles, shifts,
+diversions, holds, daylight and distance orders are refused, not silently
+saved as replay. The ordered flows identify the routes to rebuild.
+The engine restores each resident by slot, checks lane, release, position,
+waypoint and level against the route and elapsed movement time, rebuilds
+districts and spare name buffers, and compares all nine
+fingerprint sections before switching. `loaded.checkpoint` names that cursor.
+A missing or invalid checkpoint is an error, never a request to try replay.
+The checkpoint budget covers 16,384 walkers with 64-byte level names:
+360 bytes per row including its separator, plus a 153-byte envelope,
+rounded up to a whole MiB. Oversized blobs are refused before decoding.
+The journal limits still apply; this does not compact history.
+
+For the full 8,192-walker private-state comparison, run the slower test
+explicitly. It compares both tick 3,200 and tick 6,760 restarts with
+uninterrupted movement through ticks 7,000 and 7,728:
+
+```sh
+for workers in 1 4; do
+  STRATEGY_WORKERS=$workers cargo test --locked --release --lib \
+    walking_checkpoint_matches_private_avenues_state_and_suffix -- --ignored --nocapture || exit 1
+done
+```
 
 ## Generate an editable village
 
@@ -1752,6 +1846,40 @@ tile bounds. It alternates inline and four-worker runs for 50 pairs after
 five warmup pairs, excluding pool creation, scattering and mesh upload.
 The regression test compares every height between both schedules.
 
+### Compare the crossing with the spring
+
+On seed 26, is the proposed bridge footprint as steep as the spring?
+Read both windows from the same resident session:
+
+```sh
+{
+  cat scenes/readiness.jsonl
+  echo '{"op":"calm_reach","min":[174,32],"max":[186,48]}'
+  echo '{"op":"calm_reach","min":[88,39],"max":[89,40]}'
+} | target/release/strategy-engine
+```
+
+- **Crossing:** `wet_samples: 92`, `max_grade: 1.8966081829902314e-7` m/m,
+  `first_over_limit: null`. This does not certify a bridge or a terminal basin.
+- **Spring:** four wet vertices. The first `surface_grade` over the
+  [provisional limit](hydrology.md#where-a-rapid-is-allowed) is also the
+  maximum: 0.165416 m/m. From `[89,39]` to `[88,40]` the surfaces are
+  1.1822834312915802 and 1.416216641664505 m, separated by √2 m.
+
+Use inclusive integer `[x,z]` bounds within the resident relief. Missing
+relief, reversed bounds or a box extending past the frame return an error
+without changing the trial. A dry box has zero wet samples; without a wet
+pair the maximum is zero and `first_over_limit` is `null`.
+
+Scan north to south (increasing z), then west to east (increasing x) in
+each row. At each wet `water` vertex, compare wet neighbours inside the
+box in east, southwest, south, southeast order. This visits each pair once,
+including both diagonals. Divide the absolute surface difference by 1 m
+or √2 m. Keep counting and measuring after the first grade over the limit.
+The largest resident box (384 m square) needs at most 148,225 `water` reads,
+590,592 pair comparisons and two rows of 387 optional elevations including
+the dry padding.
+
 ### Follow a spillway downstream
 
 Open `--viewer scenes/river.jsonl`. The first view looks down on the spring.
@@ -2332,7 +2460,8 @@ omits `level` on maps without spans.
 either side of a seam. The older `surface` survey keeps its local arithmetic.
 `sweep` reports the first impact per obstacle (all relief counts as one),
 ordered by fraction of the original segment, terrain before site IDs on
-ties. These are geometry queries, not a forecast or permission to travel.
+ties. Streamed sweep hits omit `level` because baked region packages have no
+spans. These are geometry queries, not a forecast or permission to travel.
 
 Simulation and presentation each have one outstanding read and a separate
 reply slot on the storage worker. Between CPU pages the worker services a
@@ -3018,8 +3147,8 @@ not an empty picture. In Rust, use `Session::execute` for commands and
 
 Keep the roofs on. Can you follow the same road and find the mill as the
 shadows shift? `set_time` takes an **integer civil minute since
-midnight, 0 through 1439 inclusive** (00:00–23:59). The clock stays fixed:
-even stepping the trial does not change it. For example, start at walk tick
+midnight, 0 through 1439 inclusive** (00:00–23:59). The clock stays fixed
+unless the plan [opts in](#advance-time-with-a-trial). Start at walk tick
 180 and compare the same view at noon, dusk, night and noon again:
 
 ```sh
@@ -3045,6 +3174,9 @@ the previous plan and trial survive a rejected edit or map load.
 Run `cargo test --locked --test agents daylight` to check the saved
 environment and `set_time` schemas. Both advertise integers from 0 to
 1439. Both `map` and `set_time` reject `"600"` but accept `600`.
+The decoder rejects the string before `Session::execute`. On Ridge at
+tick 120, compare `inspect` and `fingerprint` before and after each
+rejection. Both replies must match and one more step must reach tick 121.
 
 The session samples daylight once per prepared frame, before choosing
 which walkers can cast shadows into view. Does drawing change the trial?
@@ -3071,8 +3203,8 @@ at ticks 60 and 120, match byte for byte. Repeat at 720 and 840.
 
 The saved plan contains `"environment":{"minute":600}` at 10:00. Missing
 `environment` or a missing saved `minute` means noon (720). Omit the
-default environment on save. The command still requires `minute` and
-updates only that field. **Copy map JSON** or
+default environment on save. The command still requires `minute`.
+**Copy map JSON** or
 the full viewer `world` preserves the setting, not a running trial. Replay
 the commands for that. `reset` and a new `generate` start at noon;
 **Reset layout** restores the opened scene, including its time and trial.
@@ -3094,13 +3226,63 @@ layout returned by `click` is already cached (zero draws). A standalone
 `capture` still builds its own geometry. The lighting key uses the same
 frame snapshot for traffic, culling, shadows and shading.
 
+#### Advance time with a trial
+
+Can the same walker reach the mill at the same time on a 30 Hz and a
+144 Hz display? Add `"progression":{"rate":901}` inside a resident plan's
+`environment`. The rate is civil seconds per simulated second (integer
+1–65,535; 1 means real time while playing). Each accepted 60 Hz tick adds
+that many sixtieths of a civil second. Carry every 3,600 into a minute,
+wrap at midnight and save the unused `remainder` (0–3,599, initially 0).
+`set_time` sets the exact minute and clears the remainder, not the rate.
+
+```sh
+{
+  cat tests/progression.jsonl
+  echo '{"op":"step_census","ticks":60}'
+  echo '{"op":"inspect"}'
+} | target/debug/strategy-engine | jq 'select(.result=="snapshot") | .environment'
+
+for hz in 30 144; do
+  printf '%s\n' '{"op":"key","key":"F6"}' '{"op":"key","key":"P"}' \
+    "{\"op\":\"advance\",\"frames\":$hz}" '{"op":"capture"}' |
+    STRATEGY_DRIVE_HZ=$hz target/debug/strategy-engine --drive tests/progression.jsonl |
+    jq 'select(.png_base64) | [.traffic.tick,.world.environment]'
+done
+```
+
+Expect tick 60 at 10:15: the [two-door replay](../tests/progression.jsonl)
+starts at minute 599, and 3,550 + 60 × 901 = 16 × 3,600 + 10. Both displays
+and the headless step save minute 615, rate 901 and remainder 10.
+The first arrival takes 690 ticks. A one-walker trial stops there even
+if asked for 3,600. With four walkers the clock keeps running between
+departures because the trial still takes ticks.
+
+Only `step` and `step_census` contribute, including those issued by Play
+and single-step. No trial, no ticks. Pausing, closing the program, reads,
+captures and rejected commands add nothing. Replacing a trial preserves
+the clock. Opening a copied map resumes the saved phase on the next trial;
+**Reset layout** restores the opened phase. The [fingerprint](#compare-two-deliveries)
+includes the phase and rate in `plan` because both survive trial replacement.
+Only opted-in plans change encoding: a reserved minute (65,535), rate and
+remainder precede the minute, all u16 little-endian. Fixed plans still
+hash just the minute here. Streamed sessions accept no progression.
+
+On Metal at 44 m (916 × 740), that first second drew 30 of 30 frames
+and 60 of 144. Each redraw used 8 draws, 8,664 triangles and 176 dynamic
+bytes (144 for the scene, 32 for the walker). Start instead at tick 690:
+at 60 Hz the next second drew only 15 changed lights, each 6 draws,
+8,448 triangles and 144 bytes. No static upload in either interval.
+The scene cache ignores the remainder; a cached frame uses zero scene
+draws and upload bytes. These counts exclude UI and PNG readback.
+
 #### Check the queue at night
 
 The [schedule](../src/environment.rs) is **provisional**, not an approved
 look or a calendar. Interpolate linear RGB and horizontal metres per metre
 of rise. Keep 10:00–14:00 unchanged. Fade the sun from 14:00 to 18:00,
 holding its elevation at 15° from 17:00 (Dusk). Only while the direct
-key is zero, 18:00–19:00, turn the same shadow map to the moon. Fade it
+key is zero, 18:00–19:00, turn the light direction to the moon. Fade it
 in by 20:00. Night (22:00) uses option B: ambient floor (.085,.108,.150),
 moon (.16,.19,.23), elevation 53°, azimuth 46° from +Z towards +X.
 Reverse the sequence from 04:00, with the morning azimuth and Dawn at
@@ -3138,6 +3320,21 @@ shadowed grass ≥25. These checks measure contrast, not whether a person
 can find the crossing. Compare RGBA and depth against all casters at
 Dawn, Dusk and Night. At 36 m in Town, the 320×200 night check also pins
 83,686 shadow triangles and 30 total draws, including the camera pass.
+
+**Ambient only.** Repeat the Town queue replay above with
+`for m in 1079 1080 1110 1140 1141`. From 18:00 through 19:00 and
+05:00 through 06:00, inclusive, the direct key is exactly zero. Skip
+the shadow pass and collect traffic for the eye alone. Keep the 2 m
+guard for a traffic body or load straddling the image edge. Always
+submit the single solo walker: a 2 × 3 m body on stairs can leave a
+boot visible beyond that guard (176 dynamic bytes including the uniform).
+At 18:00 in the Town queue expect
+zero static shadow triangles instead of 68,702, 9 draws instead of 21,
+and 944 dynamic bytes instead of 1,584 (25 walkers instead of 45).
+The shadow pass returns at 19:01. Run
+`cargo test --locked --lib daylight_ambient_only -- --include-ignored --test-threads=1`
+to check both turns. A nonzero green key too small to affect sky colour
+forces the full pass for a byte comparison of the resolved image.
 
 At the two brightest 15° presets, repeat the [physical workshop
 check](#fit-the-daylight-shadow-map). Missed shadows on Metal at
@@ -3313,7 +3510,7 @@ casters and use the same matrix for submission and sampling.
 
 Run `cargo test --locked --lib shadow_fit` to check the 36 m, 84 m and
 survey lenses through all 1,440 minutes, including moonlight and both
-ambient-only turns: the renderer still projects the map then. Doubling
+ambient-only turns: the projection still exists without a depth pass. Doubling
 the light direction must preserve the matrix exactly. With the 36 m target
 centred between −16 and 22 m, both X half-widths at 14:00 are 50.099 m;
 the old 0.2% square was 49.999 m. At midnight the fitted half-widths
@@ -4421,11 +4618,16 @@ idle). Processes model elapsed time, not worker staffing or a labour cost.
 
 Can the bakery supply the store while a second convoy is still leaving the
 lodge? The [saved plan](../scenes/readiness.jsonl) puts two generated towns
-beside a 384 m Highlands river. A 2.19 km tree-lined road reaches a dry
-underpass between them. The [test](../tests/agents/readiness.rs) rebuilds
-the plan from seeds 17, 18 and 26 and compares every byte, including the
-final newline. Keep the saved copy for direct session and viewer use.
-It uses 988 of the scenario loader’s 1,024 opening braces, leaving 36.
+east of the 384 m Highlands relief. The east town’s market roads start at
+x = 401 m, 209 m beyond the relief’s east edge at x = 192 m. The tree-lined
+approach runs straight for 2.19 km from the lodge, then turns west for an
+11 m spur (2,201 m total). A separate road crosses under the dry ridge
+between the towns.
+
+The [test](../tests/agents/readiness.rs) rebuilds the plan from seeds 17,
+18 and 26 and compares every byte, including the final newline. Keep the
+saved copy for direct session and viewer use. It uses 988 of the scenario
+loader’s 1,024 opening braces, leaving 36.
 
 ```sh
 cargo test --locked --release --test agents readiness::
@@ -4464,6 +4666,12 @@ At tick 360 set the clock to 22:00. Residents 0 and 1 carry grain units
 0 and 1. Both fingerprints (360 and 12,610) must match across worker limits.
 Only `worker_limit`, `workers_last_tick` and `task_workers_last_tick` may
 differ in census replies. Four workers allowed does not mean four were busy.
+
+The release selection also restores the recorded prefix into a fresh session at
+22:00 on tick 360. Both sessions must show all 16,380 active tickets: two
+grain and ten timber loads carried, and 16,368 timber loads reserved. The
+oldest retained event is #12,296. A reservation missing from the ring still
+has an active ticket with a null sequence.
 
 By 12,610 both machines have finished two batches. The ten deliveries are
 four grain, two flour and four bread. All four bread are in the store.
@@ -4805,6 +5013,36 @@ at tick 225 instead: the leader can still turn. At 226 the order fails
 without changing the held convoy. The road remains available to other
 flows and on later legs. This is not a map edit or automatic hazard detection.
 
+### What an edit does to a live delivery
+
+This describes today's behaviour, not a promise that edits will always
+end a trial. Can the four grain carriers still reach the mill if the
+bridge disappears? Run the [session checks](../tests/agents/closure.rs)
+or replay the [removal](../tests/traces/close-bridge.jsonl) directly:
+
+```sh
+cargo test --locked --test agents closure::
+rc=0
+{ head -1 scenes/diversion.jsonl; cat tests/traces/close-bridge.jsonl; } |
+  target/debug/strategy-engine > target/close-bridge.out || rc=$?
+test "$rc" = 1
+jq -c '[.result,.tick,.distance,.error]' target/close-bridge.out
+```
+
+At tick 160 all four tickets are carried. Removing the bridge returns
+`applied`, then census, custody and fingerprint each return an error
+(hence exit 1). The route and 35 m / 1,050 tick forecast via the ridge
+describe a **new trip**. No carriers were transferred. Even resubmitting
+the identical mill or cutting the only connection ends the trial. A
+rejected layout instead leaves the next tick's replies byte-for-byte
+identical to an untouched session.
+
+To keep the delivery running, [divert a held convoy](#divert-a-loaded-convoy)
+before it passes the fork. This excludes one road for one leg, not for
+other lanes. It does not rebuild access paths: avoiding `avenue1` on
+[avenues](../scenes/avenues.jsonl) fails, while removing it connects
+the first pair of doors to `avenue2`.
+
 ### Haul crates through a tight entrance
 
 Add `"cargo":"crate"` to a flow to give each walker one strapped chest.
@@ -5029,15 +5267,55 @@ Caller-thread nanoseconds cover waiting for earlier submissions (`throttle_ns`),
 controls and the tick batch including worker joins (`update_ns`), target,
 geometry and pose preparation (`prepare_ns`), scene encoding and submission
 (`scene_ns`, zero for a cached image), and remaining UI work through submission
-(`ui_ns`). These are not GPU or display timings. Durations vary by machine
-and load and are not a pass criterion.
+(`ui_ns`). With `STRATEGY_GPU_PROBES=1`, `ui_ns` also includes GPU probe
+polling and preparation. These are not GPU or display timings. Durations
+vary by machine and load and are not a pass criterion.
+
+### Match a GPU result to a recorded paint
+
+With `STRATEGY_GPU_PROBES=1`, read the same serial twice. The GPU clock
+covers only the **offscreen UI composite**: the single pass the probe
+brackets. It does not measure scene passes, presentation or a whole frame.
+
+```sh
+STRATEGY_GPU_PROBES=1 target/release/strategy-engine --drive --compact scenes/shift.jsonl <<'EOF' | jq -c 'select(.gpu) | [.samples[0].serial,.samples[0].gpu,.gpu]'
+{"op":"profile_start"}
+{"op":"advance","frames":6}
+{"op":"profile_read","after":7}
+{"op":"advance","frames":6}
+{"op":"profile_read","after":7}
+{"op":"gpu_status"}
+EOF
+```
+
+On a timestamp-capable adapter, the first read shows paint 8 as `pending`.
+Later paints poll without waiting. When the result arrives, only paint 8
+changes to `ready` with `gpu.ui_ns` in nanoseconds (end minus start,
+scaled by the queue’s timestamp period). Paints 9–14 are `not_sampled`.
+If still pending, advance again and reread with the **same** `after`: the
+cursor filters paint serials, not completion order. Neither read polls.
+
+Each probe slot remembers the serial at submission if recording. A busy
+pool gives `dropped`; a bad timestamp pair gives `invalid`; an unreadable
+mapping gives `map_error`. Only `ready` has a duration. Without timestamp
+support, every recorded paint reports `unsupported`. With probes off,
+`gpu_status` reports `disabled` and both `gpu` fields in `profile_read`
+are omitted. With probes enabled, `gpu_status.gpu` gains the same
+`late_dropped` counter as `profile_read.gpu`. See `ProfileReply` in
+the `$defs` of `--drive --schema`.
+
+The final two summaries match: `profile_read.gpu` and `gpu_status.gpu`
+are live session counters, not counts for one page. Stop freezes samples,
+including pending states. Results for paints evicted, stopped or cleared by
+a restart still count toward probe health but cannot update any sample.
+`late_dropped` counts those missed joins separately from `dropped`.
 
 ### Check GPU probe health
 
 Can the offscreen viewer sample the GPU while the street stays on screen?
 Set `STRATEGY_GPU_PROBES=1` at startup. Unset or `0` means off; any other
-value is rejected before opening the scene. Only `gpu_status` adds a `gpu`
-field, in full or compact mode. Reading it does not paint, poll, wait or
+value is rejected before opening the scene. Only `gpu_status` adds `gpu`
+to ordinary frames, full or compact. Reading it does not paint, poll, wait or
 advance a tick. Right after `advance`, the counts can lag GPU completion
 until a later paint polls the device.
 
@@ -5055,12 +5333,16 @@ and eight probe attempts. A healthy Metal run had `submitted: 8`,
 `completed: 7`, `pending: 1` and all error and drop counts zero.
 
 Every eighth UI paint tries one of eight preallocated slots. A full pool
-increments `dropped` instead of waiting. A later paint resolves the pair
-only after submission completes; resolving immediately can read stale
-timestamps on Metal. A successful map must be read and unmapped before
-reuse. `invalid` counts zero or non-increasing pairs and `poll_errors`
-counts failed nonblocking polls. Each failed map or unreadable range
-retires its slot for the session. At `map_errors: 8` the pool is exhausted:
+increments `dropped` instead of waiting. Separately, `late_dropped` counts
+results that can no longer join a recorded paint after eviction, stop or
+restart. Probes submitted outside a recording do not count as late.
+
+A later paint resolves the pair only after submission completes; resolving
+immediately can read stale timestamps on Metal. A successful map must be
+read and unmapped before reuse. `invalid` counts zero or non-increasing pairs
+and non-finite or non-positive scaled durations. `poll_errors` counts failed
+nonblocking polls. Each failed map or unreadable range retires its slot
+for the session. At `map_errors: 8` the pool is exhausted:
 `pending` stays at zero and `dropped` rises on every attempt. No extra
 render passes or submissions. Pending work may remain at exit. This checks
 query health, not pass durations, native present or profiler overhead.
@@ -5192,6 +5474,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --no-default-features
 cargo test --locked
 cargo test --locked --release --no-default-features --lib geometry::assembly -- --ignored --nocapture
+cargo test --locked --release --test agents readiness::
 cargo test --locked --lib -- --ignored --test-threads=1 render::tests:: daylight vary_one_tree_and_restore survey_holds_last_image zoom_changes_static_submission_without_reloading_or_advancing survey_river
 cargo test --locked --test agents -- --ignored --test-threads=1 captures_show cutaway_keeps capture_follows compact_viewer_frames
 cargo test --locked --test regions -- --ignored --test-threads=1
