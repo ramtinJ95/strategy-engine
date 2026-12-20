@@ -290,7 +290,8 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Pin the resident route results that streamed crossings must match (#59)
 - [x] Build the exact route graph from [owned, ordered roads and links](testing.md#compare-resident-and-streamed-routes) (#70)
 - [x] Bake and reopen [keyed Highlands navigation](testing.md#compare-resident-and-streamed-routes) (#81)
-- [ ] Distinguish a missing site from a wrong-type `sites.plan`, or otherwise pin the guard: both now return `missing navigation site`, so tests also pass with the old `length(CAST(plan AS BLOB))` check
+- [x] Pin the `sites.plan` type guard even though a missing site and a wrong-type plan both return `missing navigation site` (#154)
+- [ ] `navigation_site_plan_filters_blob_before_lookup` relies on the owner-cover check running after the `nav_lines` loop: if cover were checked first the duplicate would give the same message without reaching the `sites.plan` type guard
 - [ ] Compare `navigation.recipe` with `source.recipe` under `COLLATE BINARY`
 - [ ] Bound type and byte length of every package column before reading it when a package is opened, beyond the navigation section
 - [ ] Reject a second `navigation` header row with a plain package error instead of `QueryReturnedMoreThanOneRow`
@@ -311,9 +312,23 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Preserve the cached page when a replacement exceeds its budget, or document why a failed load evicts it
 - [ ] Check the cell index bounds with `debug_assert!` in `mark`
 - [ ] Assert `stats.peak_pages` in both failed-load tests so counting only after publication fails
-- [ ] Pin that a streamed sweep with exactly 4,096 contacts succeeds
-- [ ] Explain in `sweep_region` and the testing guide that streamed sweeps omit `level` while baked packages have no spans
+- [x] Pin that a streamed sweep with exactly 4,096 contacts succeeds (#154)
+- [x] Explain in `sweep_region` and the testing guide that streamed sweeps omit `level` while baked packages have no spans (#154)
 - [ ] Count aborted decodes in `peak_bytes` and refused visits in `peak_work`, or document why not
+- [x] [Forecast one body across streamed regions](testing.md#forecast-a-crossing-without-loading-the-view) without starting a trial or loading the view (#146)
+- [ ] Test that duplicate `route` keys are refused before reading the second value, so removing `self.route.is_some()` in `src/regions/decode.rs` fails
+- [ ] List `route` in the unknown-field hint for `forecast`
+- [ ] Report `unexpected route outside forecast` before checking the shape of `route` on other operations
+- [ ] Give `route: {}` the error `expected a route object with a single key`
+- [ ] Skip array and object query lines in `resident_query_error` without buffering them (a 2 MB `["custody_trace", ...]` line costs tens of MiB through the tagged enum; same on main since #121) and cap the line length in `lines()` like the journal’s 2 MiB limit
+- [ ] Test that malformed `travel` and `step` lines keep their decode error on the streamed forecast path
+- [ ] Make adding an `Action` variant without updating the streamed `Operation` decoder a compile-time error
+- [ ] State the 64-byte ID and 2..4,096 point limits for `forecast.route` in `--regions --schema`
+- [ ] Test or remove the early revision check in `Forecast::run`: `Simulation::page` cannot catch a stale forecast rejected before the first page read
+- [ ] Explain why `supply` needs a resident session instead of returning an unknown variant from the streamed decoder
+- [ ] Exercise contact-budget refusal through `Forecast::run`, not only `Query::visit`
+- [ ] Name a test in `tests/cross_region_routes.rs` so the `forecast` filter runs the streamed comparison
+- [ ] Include the `Motion` reply definition in `--regions --schema`
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
 - [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)
@@ -372,7 +387,7 @@ point. The pass still assumes dry, level ground at zero.
 - [x] State who owns the shared deck–bank rim for `water` or align it with `surface`: at the south bank rim (z = 44), `surface` names the span but `water` reports the bank bed; one ULP toward the deck `water` reports 0 (#122)
 - [x] Assert zero `wetness`, `current` and `discharge_lps` at bank points in `bank_bed_is_the_same_ground_on_both_sides_of_the_relief_frame` and document bank slab wetness 0 in `docs/testing.md` (#122)
 - [x] Unit-test `World::water` on a bank over wet grid cells: wetness, current and discharge must be zero. Valid banks sit on dry cells, so copying grid wetness passes the session test (#131)
-- [ ] Assert `surface_elevation.is_some()` and `bed_elevation != 5.` on the flowing cell before installing the bank in `bank_replaces_even_a_flowing_grid_cell`
+- [x] Assert `surface_elevation.is_some()` and `bed_elevation != 5.` on the flowing cell before installing the bank in `bank_replaces_even_a_flowing_grid_cell` (#153)
 - [ ] When streamed regions gain spans or banks, apply the same bank rule to `Action::Water` and `Action::Surface` in `src/regions/mod.rs` (both read the grid directly)
 - [x] Carry riverbeds, flow and wetness across region seams (#49)
 - [x] [Report wet surface grades](testing.md#compare-the-crossing-with-the-spring) in a resident crossing window without rejecting the site (#147)
@@ -382,7 +397,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Follow a walker on the deck, sample flow below and check bank planting across the seam
 - [ ] Close and reopen the bridge; report a detour or blockage and restore access
 - [x] Change a spillway across a seam and move a tree without changing drainage or pinned roads (#131)
-- [ ] Compare all of `active["sites"]` with the expected sites in `check_edited_river`, not only `tree125`, so a move that disturbs another site fails
+- [x] Compare all of `active["sites"]` with the expected sites in `check_edited_river`, not only `tree125`, so a move that disturbs another site fails (#153)
 - [ ] Preview a gate and store, test loaded access and cancel without changing the live map
 
 **Next check:** fit the approaches to graded relief before carrying a road
@@ -555,6 +570,16 @@ Colour approval and the night navigation test remain open.
 - [ ] Reverse wind across smoke, cloth, branches and waves without reversing river flow
 - [ ] Keep rain out under a cutaway but let it through a physically missing roof
 - [ ] Hear shelter change the rain sound and track the river as the camera moves (human check)
+- [x] Compare [opt-in emissive panes and caps](testing.md#compare-night-lamps) with unlit resident captures (#124)
+- [ ] Word the mixed-fixture error without CLI flag names: the library path returns `cannot combine --emission-fixture and --wear-fixture` although the CLI never reaches it
+- [ ] Catch a renderer reset that keeps fixture geometry, and a refusal checked after the reset, in a test that needs no GPU (today only the ignored Metal test fails)
+- [ ] Check the opposing fixture before reading the file in `load_*_fixture_file`, so a bad path with the other fixture loaded reports the mixed-fixture refusal
+- [ ] Give an emissive vertex a high `finish_flags` bit in a test: comparing the whole word to `EMISSIVE_PLAIN` instead of the low byte survives today
+- [ ] Use a non-glass paint with `finish::PLAIN` in `emission_requires_glass_not_just_a_pane_sized_wall`, so a predicate that checks only the finish byte fails
+- [ ] Key `Sites::matches` on `Lamps` or assert in a test that `load_emission_fixture` clears the cached geometry when the lamps change
+- [ ] Check emission on east- and west-facing doors and at coordinates from 5,000 to 9,990 m
+- [ ] Distinguish lantern caps from equal-sized unfitted sails hub caps in the emission pixel mask
+- [ ] After #113 and #124 land, verify the wear shader excludes finish 131 from wear kinds and decide whether the two fixtures may be combined
 - [ ] Compare lamps with unlit views and find the gate, queue and crossing at night (human check)
 - [ ] Read the approach beyond the last lamp (human check)
 
@@ -756,12 +781,12 @@ package without invalidating genuinely dry regions.
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
 - [x] [Replay a bounded resident delivery journal and compare it without switching sessions](testing.md#replay-a-recorded-delivery-without-switching) (#106)
 - [ ] Accept a 2 MiB journal line terminated by CRLF just as with LF
-- [ ] Test journal mismatch diagnostics directly for the seven sections beyond supply and custody
-- [ ] Send `support` during a recording and verify that it consumes no journal order
+- [x] Test journal mismatch diagnostics directly for the seven sections beyond supply and custody (#151)
+- [x] Send `support` during a recording and verify that it consumes no journal order (#151)
 - [ ] Share one section-name list between `src/journal.rs` and the fingerprint code
-- [ ] Test that a layout edit or `clear_motion` after a budget stop keeps the original journal stop reason (replacing `get_or_insert` with an assignment survives)
-- [ ] Call `load_support_fixture` on a recording session in a test (reverting its `end_trial` to `trial = None` survives)
-- [ ] Match the expected error text for the refused `travel` and `generate` in `journal_keeps_running_after_refused_starts_and_observations`
+- [x] Test that a layout edit or `clear_motion` after a budget stop keeps the original journal stop reason (replacing `get_or_insert` with an assignment survives) (#151)
+- [x] Call `load_support_fixture` on a recording session in a test (reverting its `end_trial` to `trial = None` survives) (#151)
+- [x] Match the expected error text for the refused `travel` and `generate` in `journal_keeps_running_after_refused_starts_and_observations` (#151)
 - [ ] Bound section value length in `sections()` and keep oversized values out of `Check::compare` errors
 - [ ] Record and replay a night `set_time` mid-trial, not only at tick zero
 - [x] [Switch to a verified delivery paused at its journal cursor or keep playing the old world](testing.md#switch-to-a-verified-delivery) (#133)
@@ -792,10 +817,18 @@ package without invalidating genuinely dry regions.
 - [ ] Test mixed checkpoint/replay transitions in `interrupted_update` and include `direct` in the generation tuple
 - [ ] Pin when corrupted intermediate checks surface: direct resume compares only the first and last checks; full replay checks every stop
 - [ ] Clarify why `workers_last_tick` telemetry can differ before the first step after resume
-- [ ] Bound checkpoint error replies instead of echoing a hostile 6 MiB string
+- [ ] Bound checkpoint error replies instead of echoing a hostile 10 MiB string
 - [ ] Validate `Walker.level` before allocating the decoded string
 - [ ] Use consistent units in the journal and checkpoint limit errors (MiB versus bytes)
 - [ ] Reseal a walking checkpoint as `Complete` with residents still en route and assert the status refusal
+- [x] [Resume a half-credited supply delivery without replaying the prefix](testing.md#resume-a-half-credited-supply-delivery) (#155)
+- [ ] Restore and step past 4,096 custody events without allocations and verify the wrapped ring's oldest index (resetting it to zero survives)
+- [ ] Count allocations after the second mid-trial supply restore, not just the first
+- [ ] Reject a wrong supply checkpoint status by name before the final clock fingerprint comparison
+- [ ] Report `unsupported checkpoint order` (not `walking`) for a tampered supply trace with a non-order event in `Trace::require_checkpoint`
+- [ ] Name the list in bounded decode errors for freight and custody lists instead of `journal entries`
+- [ ] Derive the slot limit test's `10_485_761` and `10485760` literals from `MAX_CHECKPOINT`, or say why they are a tripwire
+- [ ] Test the `set_time` and `track_distance` checkpoint refusals on a supply trial, not only on a walking one
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions
@@ -956,6 +989,19 @@ Separate passing benchmarks are not a substitute.
 - [ ] Guard the four-worker `check_plan` in `food_arrives_while_the_timber_convoy_is_still_on_the_road`: removing it lets a four-worker-only generation change pass the readiness selection (in review: #157)
 - [ ] Approach the riverside settlement through kilometres of forest
 - [ ] Follow thousands of inhabitants and check rerouting after a move and a closure
+  - [x] [Pin what an edit and a held diversion do to a live delivery](testing.md#what-an-edit-does-to-a-live-delivery) (#152)
+  - [ ] Compare lane 1's `position[0]` or a fingerprint against an undiverted control after the walk in `only_the_diverted_lane_takes_the_ridge`: bumping its hidden `elapsed` by one tick during `avoid` survives
+  - [ ] End `refused` in `tests/agents/closure.rs` with a check that both transcripts are exhausted, as `tests/agents.rs` does
+  - [x] [Preview a new trip after a site move or road removal without changing the live delivery](testing.md#preview-a-trip-without-changing-a-live-delivery) (#159)
+  - [ ] Check the existing-site and road-only conditions before cloning the world in `candidate_route`
+  - [ ] Refuse `candidate_route` on a streamed session with a resident-only message like `fingerprint` does, and say in the testing guide that it is resident-only
+  - [ ] Pin that `candidate_route` builds one snapshot for both the route and the forecast
+  - [ ] Automate the read-only checks on plain traffic, solo travel, a held diversion, a scenario slot session and a route with a level change
+  - [ ] Say in the testing guide that an unknown `from`/`to` or `from == to` is a `route_error` and an absent road id an `invalid_edit`
+  - [ ] Show which lanes and cargo a candidate edit would strand and who has passed the fork
+  - [ ] Check candidate routes and their impact in the saved settlement and on crowded avenues
+  - [ ] Choose the scope of a crossing closure and what happens to access paths (owner decision)
+  - [ ] Decide how to commit a move or closure while carriers are en route (owner decision)
 - [ ] Follow grain to bread at night in rain; match carrier, cargo and stock after a mid-delivery restart
 - [ ] Hot reload the Luau delivery controller and reproduce the change on replay and restore
 - [ ] Replay in isolated sessions and compare named ticks and camera stops
