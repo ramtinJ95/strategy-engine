@@ -313,13 +313,13 @@ fn checkpoint_full_crowd_and_both_blob_limits_round_trip() {
     // Invalid JSON and seal: the byte guard must fire before either.
     Connection::open(&path)
         .unwrap()
-        .execute("UPDATE journal SET checkpoint=zeroblob(?)", [6_291_457_i64])
+        .execute(
+            "UPDATE journal SET checkpoint=zeroblob(?)",
+            [10_485_761_i64],
+        )
         .unwrap();
     let Err(error) = scenario.play("mill").unwrap().open_slot("grain") else {
         panic!("opened oversized checkpoint")
     };
-    assert_eq!(
-        error,
-        "cannot open slot: walking checkpoint exceeds 6291456 bytes"
-    );
+    assert_eq!(error, "cannot open slot: checkpoint exceeds 10485760 bytes");
 }
