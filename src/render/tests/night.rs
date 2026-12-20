@@ -22,6 +22,7 @@ fn daylight_ambient_only_culls_offscreen_solo_without_losing_edge_walkers() {
         (300, 0),
         (360, 0),
         (361, 1),
+        (1079, 1),
         (1080, 0),
         (1140, 0),
         (1141, 1),
