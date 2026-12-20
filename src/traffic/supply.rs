@@ -810,6 +810,10 @@ mod tests {
             let board = t.supply.as_ref().unwrap();
             assert_eq!(board.production[0].finished, 1);
             assert_eq!(board.next_due, Some(2));
+            // One three-plank batch remains. Both logs have been consumed;
+            // the first three planks count even when reserved by a crew.
+            assert_eq!(board.pending_output, 3);
+            assert_eq!(board.total, 3);
             assert_eq!(board.requests[1].unclaimed, 3 - crews as u32);
             assert_eq!(board.totals(&t.lanes).reserved, crews as u32);
         }
@@ -822,7 +826,12 @@ mod tests {
             .lines()
             .take(4)
         {
-            s.execute(serde_json::from_str(line).unwrap()).unwrap();
+            let mut command = serde_json::from_str(line).unwrap();
+            if let Command::Supply { plan } = &mut command {
+                // Both carriers take the first trip; one unit remains for the retry.
+                plan.requests[0].units = 3;
+            }
+            s.execute(command).unwrap();
         }
         let mut t = s.traffic().unwrap().clone();
         t.advance(2227);
@@ -832,6 +841,17 @@ mod tests {
         let refusal = t.dispatch_with(|_| Err("refused")).unwrap_err();
         assert_eq!(refusal.to_string(), "crew 0: refused");
         t.assert_same_state(&control);
+
+        t.dispatch();
+        let lane = &t.lanes[0];
+        assert!(!lane.returning);
+        assert_eq!((lane.started_at, lane.arrived, lane.active), (2228, 0, 1));
+        assert_eq!(lane.delivery.as_ref().unwrap().request, 0);
+        assert_eq!(lane.manifest.as_ref().unwrap().at_source, 1);
+        t.custody
+            .as_ref()
+            .unwrap()
+            .assert_single_reservation(2228, 0, 0, 2);
     }
 
     #[test]
