@@ -472,6 +472,7 @@ but cannot keep a population working across streamed regions.
 - [ ] Compare visible wear on busy and quiet approaches and a stationary queue (human check)
 - [ ] Match off-camera identities, work and cargo across worker counts and display rates
 - [ ] Check footfalls and moving attachments on stairs (human check)
+- [ ] [Predict which parts would lose support](testing.md#check-support-without-removing-a-part) on an opt-in rig (in review: #86)
 - [ ] Remove a support, drop only dependent parts and update or block affected routes
 
 **Build:** couple Phase 3 routes and Phase 2 parts to actor-driven region
