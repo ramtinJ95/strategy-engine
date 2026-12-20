@@ -2836,19 +2836,15 @@ End each road at its landing. A road may neither cross this face nor
 run along it. Within the face width, a vertex or parallel segment within
 `1e-8` m of a landing line counts as touching it, matching the network’s
 join tolerance. Only an endpoint at the exact landing is allowed; a road
-1e-6 m farther out can run parallel without joining. `rim_conflict` calls
-a segment parallel only if its two Z values are exactly equal, without
-tolerance. A skew segment cannot join mid-segment, but it can end at
-the landing. For example, `[[-7,-9.000000000001],[1,-9]]` starts outside
-the face width and is legal. Start at `[-7,-9]` and the parallel segment
-is refused. Start at `[-5,-9.000000000001]` and the skew segment is also
-refused: inside the face width the starting vertex itself counts as contact.
+1e-6 m farther out can run parallel without joining. A skew segment cannot
+join mid-segment. Starting at `[-5,-9.000000000001]` is also refused:
+inside the face width the starting vertex itself counts as contact.
 Only the complete landing pair transfers a walker.
 
-There is a narrow exception to the parallel-road rule; refusing it remains
-open on the [roadmap](roadmap.md#3-terrain-water-and-navigation).
-Start outside the face width (x = −6 to 6) and end exactly at the landing.
-The engine tests parallelism by exact Z equality, not the join tolerance.
+For a straight approach to the landing, measure the largest gap from the
+landing line **inside the face width** (x = −6 to 6). A road that stays
+within `1e-8` m over that whole stretch runs along the rim, even if its
+far endpoint is outside the tolerance.
 Try these ground roads after the first line of `scenes/terrace-rim.jsonl`:
 
 ```jsonl
@@ -2857,9 +2853,10 @@ Try these ground roads after the first line of `scenes/terrace-rim.jsonl`:
 {"op":"road","id":"lane","level":"ground","points":[[-7,-11],[1,-9]]}
 ```
 
-The first fails with `end the road at the north terrace landing of span pass`.
-The second and third both return `applied`: a 1e-12 m offset counts as a
-skew approach just like the 2 m offset.
+The first two fail with `end the road at the north terrace landing of span pass`.
+The third returns `applied`. Moving the start to `[-100,-9.00000002]`
+instead fails: only the last 7 of 101 horizontal metres lie inside the
+face, so the gap there is at most `2e-8 × 7/101` m (about `1.39e-9` m).
 
 ```sh
 bin=target/release/strategy-engine

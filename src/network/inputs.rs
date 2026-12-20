@@ -190,14 +190,19 @@ fn skew_road_joins_the_north_grade_only_at_its_end() {
             .unwrap_err()
             .contains("north terrace landing")
     );
-    s.execute(road(-9. - 1e-12)).unwrap();
+    assert!(
+        s.execute(road(-9. - 1e-12))
+            .unwrap_err()
+            .contains("north terrace landing")
+    );
+    s.execute(road(-9. - 1e-6)).unwrap();
     let input = Inputs::from(&s.world.snapshot());
     let graph = Network::build(&input, |id| id).unwrap();
     let landing = DVec2::new(1., -9.);
     let lane = graph.segments.iter().find(|p| p.b == landing).unwrap();
     let grade = graph.segments.iter().find(|p| p.a == landing).unwrap();
     assert_eq!(grade.levels, [GROUND, "pass"]);
-    assert_eq!(lane.a, DVec2::new(-7., -9. - 1e-12));
+    assert_eq!(lane.a, DVec2::new(-7., -9. - 1e-6));
     let cuts = |s: &Segment| {
         s.cuts
             .iter()
