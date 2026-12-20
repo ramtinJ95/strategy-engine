@@ -276,7 +276,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Pick a turned ridge’s shoulder with the cap lifted and sample slanted rain there
 - [ ] Compare culled and unculled frames for north–south spans in the graphics suite
 - [x] Repeat the reservation wait at the west mouth and with a wide carrier (#72)
-- [ ] Resolve site support and clearance per surface and draw graded approaches
+- [ ] Resolve site support and clearance per surface and draw graded approaches ([dry stacked boulders](../scenes/stacked-props.jsonl) in review: #85)
 - [x] Carve a riverbed and model flow and wetness on resident terrain (#48)
 - [x] Fit or refuse a river near the map edge without sampling beyond the terrain (#74)
 - [ ] Pin the frame-inclusive bound of the 5 m outlet probe in the edge tests and sample the lattice directly in the hydrology unit tests
