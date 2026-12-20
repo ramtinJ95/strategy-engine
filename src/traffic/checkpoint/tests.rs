@@ -123,7 +123,7 @@ fn checkpoint_repartitions_without_relying_on_saved_districts() {
         tick: 1,
         last_applied_seq: 0,
     };
-    t.advance(1);
+    t.advance(1).unwrap();
     let checkpoint = Checkpoint::capture(&t, cursor);
     t.districts = crate::traffic::Districts::single(t.lanes.len(), t.agents.len());
     checkpoint
@@ -136,7 +136,7 @@ fn checkpoint_repartitions_without_relying_on_saved_districts() {
 fn restored_walk_keeps_the_queue_and_allocates_nothing_through_stairs() {
     let start = initialized(&stairs());
     let mut live = start.clone();
-    live.advance(10);
+    live.advance(10).unwrap();
     assert!(live.agents.iter().any(|a| a.wait_ticks > 0));
     let mut restored = restore(&start, &live);
     let mut crossed = false;
@@ -144,9 +144,9 @@ fn restored_walk_keeps_the_queue_and_allocates_nothing_through_stairs() {
         if !live.moving() {
             break;
         }
-        live.advance(1);
+        live.advance(1).unwrap();
         ALLOCATIONS.set(0);
-        restored.advance(1);
+        restored.advance(1).unwrap();
         assert_eq!(ALLOCATIONS.get(), 0, "resumed tick {}", restored.tick);
         if !crossed
             && live.agents[0]
@@ -209,10 +209,10 @@ fn walking_checkpoint_matches_private_avenues_state_and_suffix() {
         (240, 7000, 6208),
         (728, 7728, 8192),
     ] {
-        live.advance(delta);
+        live.advance(delta).unwrap();
         assert_eq!((live.tick, live.arrived), (tick, arrived));
         for copy in &mut resumed {
-            copy.advance(delta);
+            copy.advance(delta).unwrap();
             live.assert_same_state(copy);
             assert!(serde_json::to_vec(copy).unwrap() == serde_json::to_vec(&live).unwrap());
         }
