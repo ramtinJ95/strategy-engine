@@ -18,6 +18,16 @@ fn fingerprint_rejects_file_shorter_than_its_length_prefix() {
     assert!(Section::new("build").file(file).is_err());
 }
 
+#[cfg(unix)]
+#[test]
+fn fingerprint_rejects_file_longer_than_its_length_prefix() {
+    // The device advertises zero bytes but supplies the one-byte overrun probe.
+    let file = std::fs::File::open("/dev/zero").unwrap();
+    assert_eq!(file.metadata().unwrap().len(), 0);
+    let error = Section::new("build").file(file).unwrap_err();
+    assert_eq!(error.to_string(), "file length changed while hashing");
+}
+
 #[test]
 fn fingerprint_tags_absent_fields() {
     let some = Some(7u32);
