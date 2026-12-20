@@ -588,8 +588,9 @@ impl Cache {
                     .filter(|p| p.trial.clock().1)
                     .map(|p| p.owners.clone());
                 let (revision, touched) = self.worker.save(changes, active)?;
-                // Disjoint edits leave active profiles valid. Clear terminal
-                // results only after a successful edit, as in a resident trial.
+                // Any layout edit ends a resident trial. Here the worker refuses
+                // saves that overlap pages read by an active trial; disjoint saves
+                // let it continue. Only a successful save clears a finished trial.
                 self.prepared.take_if(|p| !p.trial.clock().1);
                 self.revision = revision;
                 self.retain(|key| !touched.contains(key));

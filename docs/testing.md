@@ -2582,11 +2582,20 @@ Expect `moving` at tick 0, `[1,1.1200000071525573,0]` on the seam at
 tick 150 and `arrived` at tick 300, exactly as forecast. Inspect shows no
 focus, no resident regions and zero uploads.
 
+Without `--navigation`, the refusals are `travel requires --regions --navigation`
+and `step requires --regions --navigation`. For any unknown streamed `op`,
+the `unknown variant ..., expected one of ...` error now lists `travel` and
+`step` too.
+
 `travel` prepares the full profile and first stop under the forecast limits.
 The storage worker fetches cold pages before the command succeeds. A missing
-or invalid page leaves any previous walk untouched. `step` accepts 0–3,600
-ticks. Each tick checks at most 4,095 legs in a profile of at most 98,304
-bytes (4,096 positions). It reads no pages and allocates no heap memory.
+or invalid page leaves any previous walk untouched. For a missing page,
+`probe`, `forecast` and `travel` report `missing terrain region [x, z]`.
+A camera `settle` still reports `region [x, z]: Query returned no rows`.
+
+`step` accepts 0–3,600 ticks. Each tick checks at most 4,095 legs in a
+profile of at most 98,304 bytes (4,096 positions). It reads no pages
+and allocates no heap memory.
 Command decoding and reply serialization are outside that loop.
 
 A 512-byte mask records the regions read, including neighbouring owners
@@ -2814,6 +2823,41 @@ Explicit levels require dry spans without relief or a terrace. A boulder's
 parcel and rock must fit their support; touching the
 underside is allowed, protruding through it is not. Lifting the cap hides
 rocks overlapping it from the eye, not from light, rain or walkers.
+
+### Drag under a visible deck
+
+Leave the cap on. Zoom in until the lower boulder is visible through
+the opening. Drag it toward the road, then across the deck outline:
+
+```sh
+bin=target/release/strategy-engine
+"$bin" --drive scenes/stacked-props.jsonl <<'EOF' > target/stacked-drag.jsonl
+{"op":"scroll","at":[776,380],"delta":260}
+{"op":"advance","frames":100}
+{"op":"drag","from":[776,447],"to":[754,447]}
+{"op":"drag","from":[776,447],"to":[764,423]}
+{"op":"drag","from":[776,260],"to":[784,280]}
+{"op":"drag","from":[784,280],"to":[772,256]}
+EOF
+jq -c 'select(.selected) | [.selected,.editor_error,.world.sites[.selected].center]' target/stacked-drag.jsonl
+```
+
+The first drop blocks the ground crossing and leaves **low** at
+[2.75, 2.75]. The second moves it to about [2.8100, 1.8961] on the
+ground. Move **high** clear of its own road, then repeat the same
+12 px left, 24 px up stroke. It ends at [2.7192, 2.5912] on the deck.
+
+A ground drag follows the first bank or floor hit, ignoring the deck
+and its shoulders. Across a bank rim the grab runs down the vertical
+face to the floor, not back across the top. A plot too close to the rim
+is still refused. A deck drag stays on that deck's plane even past the
+edge; the usual site checks decide whether the drop can stand there.
+
+The same rule moves the house in `scenes/underpass-house.jsonl` from
+[7, 4] to [7.0890, 2.6256] with a drag from [868, 420] to [859, 399]
+at the initial view. Unlevelled sites still follow visible terrain.
+Run `cargo test --locked --lib drag_levelled_sites -- --ignored` to check
+three positions before release on both levels of both maps.
 
 ### Deliver from a house under the deck
 
@@ -4883,6 +4927,27 @@ Of 16,378 timber loads, 250 are carried and the rest reserved; none has
 arrived. This is a resident test with a fixed night setting, not streaming,
 rain or a restart from a save. Each process replays from tick zero.
 
+#### Match the first bread credit at night
+
+Keep the same plan and 16,384 residents. Instead of setting the time at
+tick 360, start at 17:00 with [progression](#advance-time-with-a-trial), rate 91
+and remainder 2,200. Run the [offscreen comparison](../src/viewer/drive/night.rs):
+
+```sh
+for n in 1 4; do
+  STRATEGY_WORKERS=$n cargo test --locked --lib daylight_first_bread_at_night -- --ignored --test-threads=1
+done
+```
+
+At tick 5,474 the headless reply shows no bread delivered or in the store.
+At **5,475** both counts reach one. The minute changes on that tick:
+2,200 + 5,475 × 91 = 139 × 3,600 + 25, or **19:19** with remainder 25.
+The viewer replays through 5,465,
+selects bread and plays 5 frames at 30 Hz or 24 at 144 Hz. Both match the
+headless clock, light and nine fingerprint sections. Compare scene PNGs
+at both limits and the full viewer PNG with one worker; the sidebar shows
+how many workers actually ran, which can vary with a pool.
+
 ### Compare two deliveries
 
 Does stopping when the second grain arrives change the mill at tick 564?
@@ -5525,6 +5590,13 @@ geometry and pose preparation (`prepare_ns`), scene encoding and submission
 (`ui_ns`). With `STRATEGY_GPU_PROBES=1`, `ui_ns` also includes GPU probe
 polling and preparation. These are not GPU or display timings. Durations
 vary by machine and load and are not a pass criterion.
+
+`step_ns` is the caller time in accepted simulation step batches, in
+nanoseconds, including worker joins. It is a **subset of `update_ns`**;
+do not sum it with the five scopes above. A paint can run multiple UI
+passes: each batch counts once, not once per tick or per pass. In the
+example, expect zero on paints 3 and 4, then one two-tick batch each on
+paints 5 and 6. Every sample has `step_ns <= update_ns`.
 
 ### Match a GPU result to a recorded paint
 
