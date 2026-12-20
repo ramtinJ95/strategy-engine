@@ -77,6 +77,11 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
     assert_eq!(one, 1);
     assert!(many > 1);
     assert_eq!(serial, parallel);
+    // Non-supply trials encode the same absent custody table.
+    assert_eq!(
+        serial["sections"]["custody"],
+        "a7420917070f82426acd20e583397dbd82bedbbd4e874b95234521f2162939ad"
+    );
 }
 
 #[test]
@@ -931,13 +936,11 @@ mod drive {
         check_crossing("scenes/ridge.jsonl", "ridge", "");
         check_crossing("scenes/grade.jsonl", "pass", "");
         // Orbit to look along the turned passage, clear of the near shoulder.
-        check_crossing(
-            "scenes/turned-ridge.jsonl",
-            "ridge",
-            r#"{"op":"key","key":"Q","hold":43}
+        let orbit = r#"{"op":"key","key":"Q","hold":43}
 {"op":"advance","frames":60}
-"#,
-        );
+"#;
+        check_crossing("scenes/turned-ridge.jsonl", "ridge", orbit);
+        check_crossing("scenes/turned-grade.jsonl", "pass", orbit);
     }
 
     fn check_crossing(scene: &str, span: &str, orbit: &str) {

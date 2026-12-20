@@ -4,6 +4,24 @@ use crate::Session;
 use glam::{DVec3, Vec3};
 use std::collections::BTreeSet;
 
+pub(super) fn low_suns() -> impl Iterator<Item = (i32, i32, Light)> {
+    [30, 15, 8].into_iter().flat_map(|el| {
+        [-57, 0].map(move |az| {
+            let (y, horizontal) = (el as f32).to_radians().sin_cos();
+            let (x, z) = (az as f32).to_radians().sin_cos();
+            let direction = Vec3::new(x * horizontal, y, z * horizontal);
+            (
+                el,
+                az,
+                Light {
+                    direction,
+                    ..Light::NOON
+                },
+            )
+        })
+    })
+}
+
 #[test]
 #[ignore = "offscreen traffic caster; requires a wgpu adapter"]
 fn traffic_retains_an_invisible_walker_whose_shadow_enters_the_image() {
@@ -60,6 +78,21 @@ fn traffic_retains_an_invisible_walker_whose_shadow_enters_the_image() {
     // With a wider collection lens the reference always includes the body.
     traffic.poses(&mut empty, Camera { span: 32., ..c }, 0.);
     assert!(b == draw(&empty));
+    // Include a load on the offscreen walker and compare both buffers
+    // against unconditional submission, not just against the empty eye.
+    let pose = empty.walkers[0];
+    let mut full = Frame {
+        light: low.light,
+        ..Default::default()
+    };
+    full.push(pose, true);
+    low.loaded = 1;
+    let loaded = draw(&low);
+    assert!(loaded != b);
+    let depth = r.readback(r.shadow.texture()).unwrap();
+    r.draw(&g, c, &target, None, &full);
+    assert!(loaded == r.readback(&target.output).unwrap());
+    assert!(depth == r.readback(r.shadow.texture()).unwrap());
 }
 
 // Independent of the uniform and the sun projection. Both checks use
@@ -267,13 +300,13 @@ fn daylight_contacts_match_the_finer_map_at_the_fixed_stops() {
         let geometry = r.upload(&world, None).unwrap();
         // One absolute budget per zoom, including noon. CI also checks
         // interior peaks; the release probe checks every supported minute.
-        for (camera, (limit, peak)) in
-            stops()
-                .into_iter()
-                .zip([((2.5, 0.125), 665), ((4., 0.20), 741), ((5., 0.25), 829)])
-        {
+        for (camera, (limit, peak, fitted_peak)) in stops().into_iter().zip([
+            ((2.5, 0.125), 665, 703),
+            ((4., 0.20), 741, 729),
+            ((5., 0.25), 829, 726),
+        ]) {
             for minute in 600..=840 {
-                if cfg!(debug_assertions) && ![600, 720, 840, peak].contains(&minute) {
+                if cfg!(debug_assertions) && ![600, 720, 840, peak, fitted_peak].contains(&minute) {
                     continue;
                 }
                 world.environment = crate::Environment::new(minute).unwrap();
@@ -337,13 +370,88 @@ fn visibility(depth: &[u8], q: Vec3) -> f32 {
 }
 
 #[test]
+#[ignore = "physical low-sun roof, foot and closed door; requires a wgpu adapter"]
+fn daylight_low_sun_contacts() {
+    use crate::geometry::Cast;
+    let mut world = World::default();
+    let mut site = crate::Site::new([0.; 2], [7., 6.], Some(crate::Side::West));
+    site.roof_rise = Some(2.3);
+    site.door_angle = Some(0.);
+    world.place("hall".into(), site).unwrap();
+    let mut r = Renderer::new().unwrap();
+    let g = r.upload(&world, None).unwrap();
+    let target = r.target(stops()[0].size);
+    let cast = |a: Vec3, b: Vec3| {
+        world
+            .sweep_cast(Cast::segment(a.as_dvec3(), b.as_dvec3(), DVec3::ZERO))
+            .map(|(_, hit)| hit)
+    };
+    for (el, az, light) in low_suns() {
+        let sun = light.direction;
+        let mut blocked: [Vec<Vec3>; 3] = Default::default();
+        for i in 0..80 {
+            for j in 0..32 {
+                let u = (i as f32 + 0.5) / 80. - 0.5;
+                let v = (j as f32 + 0.5) / 32.;
+                let p = Vec3::new(u * 6.8, 2.1 + v * 0.64, 3.);
+                let wall = cast(p + Vec3::Z, p - Vec3::Z * 0.2).unwrap();
+                assert_eq!(wall.part, Part::Wall);
+                let foot = Vec3::new(3.57 + v * 0.3, 0., u * 5.9);
+                let floor = Vec3::new(-3.23 + v * 0.6, 0.18, u * 1.5);
+                for (k, p) in [wall.position.as_vec3(), foot, floor]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if let Some(hit) = cast(p + sun * 0.0002, p + sun * 300.)
+                        && (k != 0 || hit.part == Part::Roof)
+                    {
+                        blocked[k].push(p);
+                    }
+                }
+            }
+        }
+        let counts = blocked.each_ref().map(Vec::len);
+        assert_eq!(counts[2], 2560);
+        let frame = Frame {
+            light,
+            ..Default::default()
+        };
+        for (mut c, limit) in stops().into_iter().zip([10, 10, 20]) {
+            c.target = [0.; 2];
+            r.draw(&g, c, &target, None, &frame);
+            let depth = r.readback(r.shadow.texture()).unwrap();
+            let matrix = c.matrices(world.height_bounds(), sun)[1];
+            let misses = blocked.each_ref().map(|points| {
+                points
+                    .iter()
+                    .filter(|p| visibility(&depth, matrix.transform_point3(**p)) >= 0.5)
+                    .count()
+            });
+            eprintln!(
+                "{el}°/{az}° {} m: roof, foot, door {misses:?} of {counts:?}",
+                c.span
+            );
+            assert_eq!(misses[2], 0);
+            if az == -57 {
+                assert_eq!(counts[1], 2551);
+                assert!(misses[1] <= 20);
+                if el == 8 {
+                    assert_eq!(counts[0], 214);
+                    assert!(misses[0] <= limit);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 #[ignore = "physical eave contacts against shadow depth; requires a wgpu adapter"]
 fn daylight_eave_contacts_agree_with_the_physical_roof() {
     let mut r = Renderer::new().unwrap();
     let south = crate::Site::new([0.; 2], [7., 6.], Some(crate::Side::West));
     // CI keeps noon, the endpoints and worst eave fractions.
-    let minutes =
-        (600..=840).filter(|m| !cfg!(debug_assertions) || [600, 601, 631, 720, 840].contains(m));
+    let minutes = (600..=840)
+        .filter(|m| !cfg!(debug_assertions) || [600, 601, 631, 676, 720, 840].contains(m));
     check_eave(&mut r, south, Vec3::Z, minutes);
 
     // The afternoon sun grazes the south wall. A landmark aligns the

@@ -5,9 +5,9 @@
 pub(crate) mod tests;
 
 use crate::{
-    Archetype, Bank, Bay, Construction, CrownClearance, Finish, Hit, Hydrology, Landmark, Part,
-    PlacedSite, Prop, Relief, Road, Roof, Side, Site, Span, SpanOrientation, Spillway, Terrace,
-    World, spatial::Bounds,
+    Archetype, Bank, Bay, Construction, CrownClearance, Finish, Hit, Hydrology, Landmark,
+    NorthSouthBank, Part, PlacedSite, Prop, Relief, Road, Roof, Side, Site, Span, SpanOrientation,
+    Spillway, Terrace, World, spatial::Bounds,
 };
 use glam::{DVec2, DVec3};
 use serde::Serialize;
@@ -198,8 +198,9 @@ record!(Hydrology: spillway, runoff_mm_day);
 record!(Spillway: id, at, release_lps);
 record!(Terrace: edge_z, stair_x, steps);
 record!(Span: center, size, height, clear_height, opening_width, stair_x, west_bank, east_bank,
-    orientation);
+    orientation, north_bank, south_bank);
 record!(Bank: length, height, link_z);
+record!(NorthSouthBank: length, height, link_x);
 record!(PlacedSite: plan; skip model);
 record!(Site: center, size, door, disconnected, wall_height, roof_rise, door_angle, landmark,
     construction, prop, high_crown, asset_seed);
