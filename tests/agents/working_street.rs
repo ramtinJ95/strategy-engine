@@ -402,6 +402,10 @@ fn fingerprint_matches_fresh_replay_and_leaves_future_steps_unchanged() {
         write!(combined, "{byte:02x}").unwrap();
     }
     assert_eq!(expected[0]["combined"], combined);
+    assert_eq!(
+        expected[0]["combined"],
+        "2ce7f327c0ffff12aff5e6bbde6e81f380d28180a2b032688b985982a04f1d6f"
+    );
     let (before, after) = (&expected[5], &expected[6]);
     assert_eq!(
         before["sections"]["initializer"],
