@@ -579,6 +579,10 @@ fn stacked_boulders_pick_walk_restore_and_reject_atomically() {
             json!({"op":"map","plan":{"spans":original["spans"],"sites":{
                 "low":{"center":[0,0],"size":[3,3],"door":"east","level":"ground","wall_height":2.6,"roof_rise":0.5}
             }}}),
+            "ground crossing",
+        ),
+        (
+            json!({"op":"site","id":"low","center":[2.75,2.75],"size":[3,3],"door":"east","level":"pass"}),
             "not supported yet",
         ),
         (
