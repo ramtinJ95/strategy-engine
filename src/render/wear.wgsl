@@ -30,6 +30,7 @@ fn worn_surface(s: Surface) -> Surface {
             if level == wear.tiles[i].level && all(p >= vec2i(0)) && all(p < vec2i(48)) {
                 let cell = u32(p.y * 48 + p.x);
                 let word = wear.tiles[i].grades[cell / 4u];
+                // Tile uploads four grade bytes per little-endian word.
                 let grade = (word >> (8u * (cell % 4u))) & 255u;
                 const worn = vec3f(0.26, 0.17, 0.10);
                 const strength = 0.25;

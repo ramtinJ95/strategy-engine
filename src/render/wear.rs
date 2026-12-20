@@ -31,6 +31,7 @@ struct Tile {
     origin: [i32; 2],
     level: u32,
     pad: u32,
+    // Raw upload assumes little-endian words: the first grade is in bits 0..7.
     grades: [u8; 48 * 48],
 }
 

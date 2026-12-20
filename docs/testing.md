@@ -3832,7 +3832,8 @@ The [fixture](../scenes/wear.json) names a level (`ground` or a span ID),
 the lower `[x,z]` corner of a half-open metre cell and a grade from 1 to 3.
 Use 1–64 unique cells, at most 16 KiB and four tile layers. Cells must
 fit the relief square, or ±10,000 m without relief. A bad fixture stops
-startup. Replacing the map or relief clears the fixture. Nothing is saved.
+startup. A successful `map`, `relief`, `generate` or `reset` clears both
+the fixture and its cached renderer. Nothing is saved.
 
 `stats.last_upload.wear_bytes` counts 256 bytes of deck bounds plus
 16 bytes of addressing and 48 × 48 single-byte grades per tile and level.
