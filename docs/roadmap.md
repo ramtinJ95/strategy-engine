@@ -714,11 +714,23 @@ package without invalidating genuinely dry regions.
 - [ ] Match the expected error text for the refused `travel` and `generate` in `journal_keeps_running_after_refused_starts_and_observations`
 - [ ] Bound section value length in `sections()` and keep oversized values out of `Check::compare` errors
 - [ ] Record and replay a night `set_time` mid-trial, not only at tick zero
-- [ ] [Switch to a verified delivery paused at its journal cursor or keep playing the old world](testing.md#switch-to-a-verified-delivery) (in review: #133)
+- [x] [Switch to a verified delivery paused at its journal cursor or keep playing the old world](testing.md#switch-to-a-verified-delivery) (#133)
 - [ ] Clarify the restore example: a `map` plan with unresolved road forms must be passed in its resolved shape
 - [ ] Provide a bare `Plan` read after layout edits; agents now have to extract the eight plan keys from `inspect`
 - [ ] Bound `JournalQuery.plan` while decoding, before allocating more than 1,024 objects or 4,096 road points within the 2 MiB line
 - [ ] Compare `journal_restore_checks_explicit_site_levels_before_assembly` with an independent control session, not the pre-reset live trace
+- [x] [Save a short delivery to a private slot and reopen it paused in a new process](testing.md#save-and-reopen-a-short-delivery) (#140)
+- [ ] Report writer contention instead of `unexpected slot sidecar` when saving revision 0 over an open slot
+- [ ] Handle `casea` and `caseA` on case-insensitive filesystems without self-contention or raw `File exists` errors
+- [ ] Use `symlink_metadata()` instead of `metadata()` in `Slot::check`
+- [ ] Pin intentional hot-journal rollback on disk even when a slot open is refused
+- [ ] Decide whether to bind raw replay bytes: the slot seal binds the journal head, allowing cosmetic JSON changes (slice 6 binds raw bytes with a checkpoint)
+- [ ] Replace `TryFromIntError` wording for slot revisions -1 and `i64::MAX`
+- [ ] Decide how the protocol should delete or overwrite a closed slot; neither is supported today
+- [ ] Retry or report `slot busy: another writer` when two first saves contend on a lock upgrade; both can fail with `database is locked` and leave a reclaimable empty file (about one race in four)
+- [ ] Test `-wal`, `-shm`, an orphan `-journal` and a non-regular `-journal` on first save; accepting any sidecar there survives the tests
+- [ ] Report the underlying first-save error (for example permission denied on a read-only empty file) instead of always `cannot create new slot: File exists`
+- [ ] Document that first save reclaims an empty foreign SQLite file placed by hand in `saves/`, or require a marker
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions
