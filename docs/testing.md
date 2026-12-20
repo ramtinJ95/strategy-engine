@@ -3709,6 +3709,11 @@ Only tracked trials append `surface_distance.v1`, the directed cut tables
 and retired counts to the v2 `lanes` fingerprint section. Untracked
 fingerprints are unchanged. This measures movement, not visible wear.
 
+The editor skips `lane_distance` and `surface_distance` when loading a
+trace, even where a live session would refuse the read. Keep `track_distance`
+in the trace: it changes the trial, not the saved plan. A future journal
+or save of a running trial must preserve tracking or refuse the save.
+
 ### Follow individual work orders
 
 [Shift](../scenes/shift.jsonl) sends 12 residents to the mill with
@@ -4088,20 +4093,29 @@ choosing **Release convoy**. **P** controls the clock independently.
 ```sh
 {
   cat scenes/diversion.jsonl
+  echo '{"op":"lane_distance"}'
   echo '{"op":"convoy","lane":0,"action":"hold"}'
   echo '{"op":"convoy","lane":0,"action":{"avoid":"bridge"}}'
   echo '{"op":"step","ticks":120}'
+  echo '{"op":"lane_distance"}'
   echo '{"op":"convoy","lane":0,"action":"release"}'
   echo '{"op":"step","ticks":360}'
   echo '{"op":"step","ticks":820}'
-} | target/release/strategy-engine | jq -c 'select(.result=="traffic") |
-  [.tick,.lanes[0].held,.lanes[0].forecast.distance,.lanes[0].manifest,.work.units_done]'
+  echo '{"op":"lane_distance"}'
+} | target/release/strategy-engine | jq -c '
+  if .result=="lane_distance" then [.tick,.total_um]
+  elif .result=="traffic" then
+    [.tick,.lanes[0].held,.lanes[0].forecast.distance,.lanes[0].manifest,.work.units_done]
+  else empty end'
 
 target/release/strategy-engine --drive scenes/diversion.jsonl < tests/traces/diversion.jsonl |
   jq -c 'select(.png_base64) | [.traffic.tick,.traffic.lanes[0].manifest,.editor_error]'
 ```
 
-The route grows from 23 m to 35 m. Nobody moves during the 120-tick hold.
+The route grows from 23 m to 35 m. Expect `[160,15333332]` before the
+diversion, `[280,15333332]` after the hold and `[1386,140000000]` at
+completion. Each of the four carriers walks 35 m, including the shared
+approach just once.
 At 640 all four crates are on the far side of the well. The last of eight
 work units finishes at 1,386, versus 840 if you simply play the original.
 
