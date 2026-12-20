@@ -1478,6 +1478,14 @@ gets wetter. The [survey](../tests/traces/river-survey.jsonl) opens at
 the spillway, jumps to the edge and corner, then returns Home to the pass.
 The graphics test compares the four scene textures to the resident map.
 
+For a submerged seam, bake [the lake](../scenes/river-lake.jsonl).
+Focus at [96,96], settle, then query water at [95.75,90], [96,90] and
+[96.25,90]. Both owners give the same 0.802 m water level. Across this
+corner, 390 probes per release (50, 1,450 and 8,000 L/s) matched the
+resident replies apart from the owner field. Repeat around [144,144] on
+side 384, seed 44, source [132,4]: 435 matches including the repaired bay
+at x=153…157, z=134…142.
+
 Version 2 packages store signed bed heights and, on wet maps, signed
 depth, two current components, wetness and discharge at each metre,
 including the halo (4 m for forests, 1 m otherwise). Nonpositive depth
@@ -1642,7 +1650,7 @@ The test repeats the trip on [a river map](../scenes/long-river.jsonl).
 It starts at the spillway, presses Home, then uses the unmodified trace.
 The third pan crosses water 1.57 m deep near [91, 39.7]. From [96,60]
 the river follows 1,776 stations over 2,207 m to [1524,-604]. The
-44,698 wet points occupy 93 regions. Run
+44,583 wet points occupy 93 regions. Run
 `cargo test --locked --release --lib long_basin_course -- --ignored --nocapture`
 for the route and sector counts. To replay the pan:
 
@@ -1663,8 +1671,9 @@ frame fails the replay rather than dropping input.
 
 Highlands sides **768, 1536 and 3072** are exclusive to `--bake-regions`.
 Open the resulting SQLite package, not the recipe. The baker first finds
-one peak for the whole field. On wet maps it solves drainage once at
-4 m. It fits the river to the same one-metre ground triangles as the
+one peak for the whole field. Wet maps share a global 4 m drainage
+graph, with one optional pass-flank reroute. The baker fits the river
+to the same one-metre ground triangles as the
 resident map and checks both banks before splitting the river at seams.
 It keeps only that carved strip, not the drainage graph, while writing
 one row of 48 m regions at a time. Neighbours share identical edge
