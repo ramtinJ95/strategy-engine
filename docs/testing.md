@@ -2753,13 +2753,9 @@ End each road at its landing. A road may neither cross this face nor
 run along it. Within the face width, a vertex or parallel segment within
 `1e-8` m of a landing line counts as touching it, matching the network’s
 join tolerance. Only an endpoint at the exact landing is allowed; a road
-1e-6 m farther out can run parallel without joining. `rim_conflict` calls
-a segment parallel only if its two Z values are exactly equal, without
-tolerance. A skew segment cannot join mid-segment, but it can end at
-the landing. For example, `[[-7,-9.000000000001],[1,-9]]` starts outside
-the face width and is legal. Start at `[-7,-9]` and the parallel segment
-is refused. Start at `[-5,-9.000000000001]` and the skew segment is also
-refused: inside the face width the starting vertex itself counts as contact.
+1e-6 m farther out can run parallel without joining. A skew segment cannot
+join mid-segment. Starting at `[-5,-9.000000000001]` is also refused:
+inside the face width the starting vertex itself counts as contact.
 Only the complete landing pair transfers a walker.
 
 For a straight approach to the landing, measure the largest gap from the
