@@ -1,5 +1,6 @@
 mod buildings;
 mod daylight;
+mod native;
 mod night;
 mod vegetation;
 use super::*;
