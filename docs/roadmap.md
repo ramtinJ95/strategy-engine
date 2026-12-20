@@ -615,7 +615,10 @@ but cannot keep a population working across streamed regions.
 - [x] Inspect [foot contacts](testing.md#inspect-foot-contacts) on stairs and relief without advancing a walker (#82)
 - [ ] Drop the separate `height` argument of `Mesh::stairs` now that `Flight` carries it
 - [ ] Take riser 0's bottom vertex in `Flight::append` from the next tread's top instead of `edge - rise` (up to 2 ULP apart on the 51 heights where `rise * steps != height`)
-- [ ] Pin double stance when rounding leaves the step fraction near zero instead of exactly zero
+- [x] Pin double stance when rounding leaves the step fraction near zero instead of exactly zero (#142)
+- [ ] Test a 0.8 m wide crate carrier mid-swing and at a step boundary: dropping `.min(0.6)` from `step_boundary` survives the pose tests
+- [ ] Assert the swinging foot’s `position.x` at 1.2 m/s on tick 12 in `pose_distinguishes_a_rounded_boundary_from_a_real_swing`: using `swing` instead of `reach` for the horizontal sample survives
+- [ ] Reject non-finite or non-positive speed and width inside `step_boundary`: only callers validate them today, `exact(INFINITY)` yields `u128::MAX` and `NaN.min(0.6)` yields 0.6
 - [x] Draw both [walker soles](testing.md#draw-the-ridge-footfalls) from the same contacts in colour and shadow (#111)
 - [ ] Measure `Frame::prepare` with 8,192 visible walkers in the performance pass: per-agent `Leg::pose` raised it from about 0.14 ms to about 0.69 ms (provisional, loaded machine)
 - [ ] Pin heading rounding in `Walker::pose` with a diagonal heading: truncation instead of `round` survives

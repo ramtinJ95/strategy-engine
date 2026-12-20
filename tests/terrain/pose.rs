@@ -57,6 +57,22 @@ fn pose_uses_the_walkers_level_and_distance_even_during_a_hold() {
 }
 
 #[test]
+fn pose_counts_only_accepted_ticks_after_a_hold() {
+    let mut s = ridge();
+    step(&mut s, 107);
+    send(&mut s, json!({"op":"convoy","lane":1,"action":"hold"}));
+    step(&mut s, 1);
+    send(&mut s, json!({"op":"convoy","lane":1,"action":"release"}));
+    step(&mut s, 1);
+    // Trial tick 109, but the southbound walker has taken only 108 ticks.
+    let p = pose(&mut s, 1);
+    assert!(p.left.planted && p.right.planted);
+    assert_eq!([p.left.position.y, p.right.position.y], [0., 0.]);
+    step(&mut s, 1);
+    assert!(!pose(&mut s, 1).left.planted);
+}
+
+#[test]
 fn pose_stays_at_home_while_queued_for_right_of_way() {
     let mut s = Session::default();
     for line in include_str!("../../scenes/crossing.jsonl").lines() {
@@ -76,6 +92,56 @@ fn pose_stays_at_home_while_queued_for_right_of_way() {
 }
 
 #[test]
+fn pose_plants_both_feet_at_planar_step_boundaries() {
+    let mut s = Session::default();
+    send(&mut s, trip(json!({"points":[[0,0],[8,0]]}), 0.6));
+    // At 2 m/s, 36 and 108 ticks cover 5 and 15 steps. One tick
+    // either side gives lift 0.28 × (5/36) × (31/36) metres.
+    let lift = 0.03348765432098765;
+    let mut previous = 0;
+    for (tick, left, right) in [
+        (35, (1.08, 0.), (1.2533333333333334, lift)),
+        (36, (1.08, 0.), (1.32, 0.)),
+        (37, (1.1466666666666667, lift), (1.32, 0.)),
+        (107, (3.48, 0.), (3.6533333333333333, lift)),
+        (108, (3.48, 0.), (3.72, 0.)),
+        (109, (3.546666666666667, lift), (3.72, 0.)),
+    ] {
+        step(&mut s, tick - previous);
+        previous = tick;
+        let p = pose(&mut s, 0);
+        for (foot, (x, y), z) in [(p.left, left, -0.096), (p.right, right, 0.096)] {
+            assert_eq!(foot.planted, y == 0., "tick {tick}: {foot:?}");
+            assert!(foot.position.distance(DVec3::new(x, y, z)) < 1e-14);
+            if foot.planted {
+                assert_eq!(foot.position.y, 0., "tick {tick}");
+            }
+        }
+    }
+}
+
+#[test]
+fn pose_distinguishes_a_rounded_boundary_from_a_real_swing() {
+    let mut s = Session::default();
+    let mut walk = trip(json!({"points":[[0,0],[8,0]]}), 0.6);
+    // 1.2 m/s × 12/60 s is one step, but the quotient rounds below 1.
+    walk["speed"] = json!(1.2);
+    send(&mut s, walk.clone());
+    step(&mut s, 12);
+    let p = pose(&mut s, 0);
+    assert!(p.left.planted && p.right.planted);
+    assert_eq!([p.left.position.y, p.right.position.y], [0., 0.]);
+
+    // Even the next representable speed above 2 m/s has started step 16.
+    walk["speed"] = json!(2_f64.next_up());
+    send(&mut s, walk);
+    step(&mut s, 108);
+    let p = pose(&mut s, 0);
+    assert!(!p.left.planted && p.right.planted);
+    assert!(p.left.position.y > 0.);
+}
+
+#[test]
 fn pose_scales_the_stride_of_a_narrow_walker() {
     let mut s = Session::default();
     send(&mut s, trip(json!({"points":[[0,0],[1,0]]}), 0.3));
@@ -83,6 +149,13 @@ fn pose_scales_the_stride_of_a_narrow_walker() {
     let p = pose(&mut s, 0);
     assert!(p.right.planted && !p.left.planted);
     assert_eq!(p.right.position.x, 0.18);
+
+    // At 0.14 m wide, 25 steps of 0.056 m take exactly 42 ticks.
+    send(&mut s, trip(json!({"points":[[0,0],[2,0]]}), 0.14));
+    step(&mut s, 42);
+    let p = pose(&mut s, 0);
+    assert!(p.left.planted && p.right.planted);
+    assert_eq!([p.left.position.y, p.right.position.y], [0., 0.]);
 }
 
 #[test]
@@ -145,15 +218,19 @@ fn pose_anchors_both_boot_ends_on_ridge_treads_in_both_directions() {
                 assert_eq!(p.left.position.z, 19.05);
                 assert_eq!(p.left.position.y, 10. / 28.);
             }
+            if a == 21 && tick == 108 {
+                // The trailing foot is on tread four, the leading one
+                // against the next riser, still on the same tread.
+                assert_eq!(p.left.position.y, 20. / 28.);
+                assert_eq!(p.right.position.y, 20. / 28.);
+            }
             // 1/30 m per tick, five steps in 36 ticks.
             let k = tick * 5 / 36;
             let t = f64::from(tick * 5 % 36) / 36.;
             for (i, foot) in [p.left, p.right].iter().enumerate() {
                 let v = foot.position;
                 let stance = i == (k % 2) as usize;
-                if stance || t != 0. {
-                    assert_eq!(foot.planted, stance);
-                }
+                assert_eq!(foot.planted, stance || t == 0., "tick {tick}");
                 let arc = if stance { 0. } else { 0.28 * t * (1. - t) };
                 assert!((v.y - height(v.z) - arc).abs() < 1e-12, "{tick}: {v}");
                 if stance {
