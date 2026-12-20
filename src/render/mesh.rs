@@ -348,6 +348,7 @@ impl<'a> Mesh<'a> {
         self
     }
 
+    #[cfg(test)]
     pub fn sites(sites: &mut [(&'a str, &crate::PlacedSite)]) -> Self {
         Self::default().with_sites::<false>(sites)
     }
@@ -379,18 +380,23 @@ impl<'a> Mesh<'a> {
             }
             mesh.indices.len()
         });
-        for Tail { mut indices, spans } in tails {
-            let mut start = mesh.indices.len();
+        // The sun always keeps hearths, so spatial neighbours clip
+        // together. Furnishings have direction-dependent exposure.
+        tails[1]
+            .spans
+            .sort_by_key(|(_, room)| room.furnishing_order());
+        for Tail { indices, spans } in tails {
             for (j, mut room) in spans {
+                let start = mesh.indices.len();
+                mesh.indices.extend_from_slice(
+                    &indices[room.range.start as usize..room.range.end as usize],
+                );
+                let end = mesh.indices.len();
                 let section = &mut mesh.sections[j];
-                let end = start + section.range.len();
                 section.range = start..end;
                 room.range = start as u32..end as u32;
                 mesh.buildings.rooms.push(room);
-                start = end;
             }
-            mesh.indices.append(&mut indices);
-            debug_assert_eq!(start, mesh.indices.len());
         }
         // Moving quads occupy a contiguous tail of the same vertex buffer.
         // Only rebase their indices: section and culling ranges stay intact.
@@ -432,9 +438,17 @@ impl<'a> Mesh<'a> {
             let corners = src
                 .iter()
                 .map(|&v| Vec3::from(self.vertices[v as usize].position));
-            let group = Room::new(site, self.buildings.shells.len(), j == 0, corners);
-            tails[j].spans.push((first + shell.len() + j, group));
-            tails[j].indices.extend_from_slice(src);
+            let tail = &mut tails[j];
+            let start = tail.indices.len() as u32;
+            tail.indices.extend_from_slice(src);
+            let group = Room::new(
+                site,
+                self.buildings.shells.len(),
+                j == 0,
+                corners,
+                start..tail.indices.len() as u32,
+            );
+            tail.spans.push((first + shell.len() + j, group));
         }
         let start = room[0].range.start;
         self.indices.copy_within(roof.range.clone(), start);

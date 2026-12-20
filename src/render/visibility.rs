@@ -43,6 +43,22 @@ impl Chunk {
     }
 }
 
+fn without_roof(range: Range<u32>, hidden: Option<&Range<u32>>, emit: &mut impl FnMut(Range<u32>)) {
+    if let Some(roof) = hidden
+        && range.start < roof.end
+        && roof.start < range.end
+    {
+        if range.start < roof.start {
+            emit(range.start..roof.start);
+        }
+        if roof.end < range.end {
+            emit(roof.end..range.end);
+        }
+    } else if !range.is_empty() {
+        emit(range);
+    }
+}
+
 // One run per useful gap, not one draw per building. Recoup the cost
 // of splitting a draw only for a substantial run of rejected triangles.
 pub(super) fn ranges(
@@ -55,21 +71,7 @@ pub(super) fn ranges(
     indices_per_unit: u32,
     mut emit: impl FnMut(Range<u32>),
 ) {
-    let mut draw = |range: Range<u32>| {
-        if let Some(roof) = hidden
-            && range.start < roof.end
-            && roof.start < range.end
-        {
-            if range.start < roof.start {
-                emit(range.start..roof.start);
-            }
-            if roof.end < range.end {
-                emit(roof.end..range.end);
-            }
-        } else if !range.is_empty() {
-            emit(range);
-        }
-    };
+    let mut draw = |range| without_roof(range, hidden, &mut emit);
     let mut first = 0;
     let mut chunks = chunks.iter().peekable();
     while let Some(chunk) = chunks.next() {
@@ -77,8 +79,8 @@ pub(super) fn ranges(
             continue;
         }
         let mut end = chunk.range.end;
-        // A rejected building already forces a split. Drop the whole
-        // contiguous gap, even if the remaining props alone are cheap.
+        // Offer the entire rejected gap to the building page's budget,
+        // even if the neighbouring props alone wouldn't merit a split.
         let mut split = chunk.has_building;
         while let Some(next) =
             chunks.next_if(|next| next.range.start == end && next.outside(matrix))
@@ -101,7 +103,7 @@ pub(super) fn ranges(
 }
 
 // Shells stay in spatial order. Two tails hold the hearths, then the
-// furnishings. Each tail is in shell order too. Only indices move.
+// furnishings. Only indices move.
 #[derive(Default)]
 pub(super) struct Buildings {
     pub shells: Vec<Chunk>,
@@ -124,6 +126,7 @@ impl Room {
         shell: usize,
         hearth: bool,
         corners: impl Iterator<Item = Vec3>,
+        range: Range<u32>,
     ) -> Self {
         let (front, local) = site.jamb();
         let door = local + crate::geometry::ground(site.center, site.model.bounds[0].y as f32);
@@ -142,7 +145,7 @@ impl Room {
             sideways = sideways.max(kit.door.width * 0.5 + d.dot(across).abs() + pad);
         }
         Self {
-            range: 0..0,
+            range,
             shell,
             hearth,
             front,
@@ -150,6 +153,18 @@ impl Room {
             rise,
             sideways,
         }
+    }
+
+    // Put every sun-visible furnishing next to the retained hearths.
+    // Within each class, group by jamb direction and then nearest first.
+    // Sorting is just for locality; still test each group's actual bounds.
+    pub fn furnishing_order(&self) -> (bool, i8, i8, u32) {
+        (
+            !self.exposed(super::camera::SUN),
+            self.front.x as i8,
+            self.front.z as i8,
+            self.reach.max(0.).to_bits(),
+        )
     }
 
     // Orthographic rays point from the room to the eye or sun. To escape
@@ -172,6 +187,64 @@ pub(super) enum View {
     AllRooms,
 }
 
+// Pool the split budget across shells and both tails. Prefix/suffix
+// trims are free. Keep the largest gaps, not the first: a short run of
+// rooms must not displace a whole rejected street. No frame allocations.
+const EXTRA_SPLITS: usize = 2;
+const MAX_GAPS: usize = 6;
+const BUILDING_GAP_TRIANGLES: usize = 1024;
+
+#[derive(Default)]
+struct Runs {
+    span: Range<u32>,
+    gaps: arrayvec::ArrayVec<Range<u32>, MAX_GAPS>,
+}
+
+impl Runs {
+    fn include(&mut self, r: Range<u32>, minimum: usize) {
+        if r.is_empty() {
+            return;
+        }
+        if self.span.is_empty() {
+            self.span = r;
+            return;
+        }
+        debug_assert!(self.span.end <= r.start);
+        let gap = self.span.end..r.start;
+        if gap.len() >= minimum {
+            if !self.gaps.is_full() {
+                self.gaps.push(gap);
+            } else {
+                let small = self.gaps.iter_mut().min_by_key(|r| r.len()).unwrap();
+                if gap.len() > small.len() {
+                    *small = gap;
+                }
+            }
+        }
+        self.span.end = r.end;
+    }
+
+    fn emit(
+        mut self,
+        budget: usize,
+        hidden: Option<&Range<u32>>,
+        mut emit: impl FnMut(Range<u32>),
+    ) {
+        if self.gaps.len() > budget {
+            self.gaps
+                .sort_unstable_by_key(|r| std::cmp::Reverse(r.len()));
+            self.gaps.truncate(budget);
+        }
+        self.gaps.sort_unstable_by_key(|r| r.start);
+        let mut start = self.span.start;
+        for gap in self.gaps {
+            without_roof(start..gap.start, hidden, &mut emit);
+            start = gap.end;
+        }
+        without_roof(start..self.span.end, hidden, &mut emit);
+    }
+}
+
 impl Buildings {
     pub fn ranges(
         &self,
@@ -180,33 +253,52 @@ impl Buildings {
         matrix: Mat4,
         hidden: Option<&Range<u32>>,
         view: &View,
-        mut emit: impl FnMut(Range<u32>),
+        emit: impl FnMut(Range<u32>),
     ) {
         if self.shells.is_empty() {
             return ranges(chunks, count, matrix, hidden, 1, emit);
         }
-        // Merge neighbouring survivors, including across tail boundaries.
-        // No per-frame mask, allocation, sorting or buffer writes.
-        let mut pending = 0..0;
-        let mut keep = |r: Range<u32>| {
-            if r.is_empty() {
-                return;
-            }
-            if pending.end == r.start {
-                pending.end = r.end;
+        let mut runs = Runs::default();
+        // A shell gap can skip most of a building. Once we reach the
+        // tails, require the full cell threshold. On the cut page even
+        // short gaps before a restored room can compete for a split.
+        // Subtract the roof last so bridging never puts it back (at most
+        // one further camera draw).
+        let tail = self.rooms.first().map_or(count, |room| room.range.start);
+        let credit = self.candidates(chunks, count, matrix, hidden, view, |r| {
+            let min = if r.start < tail {
+                BUILDING_GAP_TRIANGLES
+            } else if hidden.is_some() {
+                1
             } else {
-                if !pending.is_empty() {
-                    emit(pending.clone());
-                }
-                pending = r;
-            }
-        };
+                MIN_GAP_TRIANGLES as usize
+            };
+            runs.include(r, 3 * min);
+        });
+        runs.emit(credit + EXTRA_SPLITS, hidden, emit);
+    }
+
+    // Unmerged for the submission oracle; actual draws always use ranges.
+    pub fn candidates(
+        &self,
+        chunks: &[Chunk],
+        count: u32,
+        matrix: Mat4,
+        hidden: Option<&Range<u32>>,
+        view: &View,
+        mut keep: impl FnMut(Range<u32>),
+    ) -> usize {
         let mut shells = self.shells.iter().peekable();
         let end = self.rooms.first().map_or(count, |room| room.range.start);
-        // Existing chunk decisions still apply to the rest of the page.
-        // A cutaway can split a shell; don't advance past it until both
-        // sides have been visited.
-        ranges(chunks, end, matrix, hidden, 1, |mut r| {
+        // Each credited gap separates two nonempty runs of cells or
+        // uncullable geometry. Restoring detached rooms can only lengthen
+        // that rejected gap, so the original walk also paid for the split.
+        let (mut last, mut credit) = (0, 0);
+        ranges(chunks, end, matrix, None, 1, |mut r| {
+            if last != 0 && r.start - last >= 3 * MIN_GAP_TRIANGLES {
+                credit += 1;
+            }
+            last = r.end;
             while let Some(shell) = shells.peek() {
                 if shell.range.start >= r.end {
                     break;
@@ -222,6 +314,9 @@ impl Buildings {
             }
             keep(r);
         });
+        if last == 0 {
+            return 0;
+        }
         for room in &self.rooms {
             let shell = &self.shells[room.shell];
             if shell.outside(matrix) {
@@ -242,8 +337,6 @@ impl Buildings {
                 keep(room.range.clone());
             }
         }
-        if !pending.is_empty() {
-            emit(pending);
-        }
+        credit
     }
 }

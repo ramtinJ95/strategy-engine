@@ -63,13 +63,16 @@ fn pair(r: &Renderer, w: &World) -> [Geometry; 2] {
 }
 
 // Exercise the actual range walk separately from wgpu and its allocations.
-fn indexed(g: &Geometry, matrix: glam::Mat4, view: visibility::View) -> u32 {
+fn indexed<const RAW: bool>(g: &Geometry, matrix: glam::Mat4, view: &visibility::View) -> u32 {
     let mut count = 0;
     for p in g.pages() {
         if let buffers::Kind::Indexed { buildings, .. } = &p.kind {
-            buildings.ranges(&p.chunks, p.count, matrix, None, &view, |r| {
-                count += r.len() as u32
-            });
+            let add = |r: std::ops::Range<u32>| count += r.len() as u32;
+            if RAW {
+                buildings.candidates(&p.chunks, p.count, matrix, None, view, add);
+            } else {
+                buildings.ranges(&p.chunks, p.count, matrix, None, view, add);
+            }
         }
     }
     count / 3
@@ -95,34 +98,49 @@ fn building_visibility() {
     let mut r = Renderer::new().unwrap();
     let size = [320, 200];
     let target = r.target(size);
+    // Pin both the original unmerged triangle decisions and the final
+    // submissions after filling small gaps to keep draws bounded.
     for (name, budget) in [
         (
             "town",
             [
-                (32_910, 110_236, 37, [11_198, 12_836]),
-                (97_434, 242_242, 41, [15_278, 9_052]),
-                (246_488, 257_240, 22, [0, 0]),
+                ([32_910, 110_236], [11_198, 12_836], (33_750, 112_858, 31)),
+                ([97_434, 242_242], [15_278, 9_052], (99_652, 242_722, 32)),
+                ([246_488, 257_240], [0, 0], (246_488, 257_240, 22)),
             ],
         ),
         (
             "forest",
             [
-                (29_542, 105_312, 46, [13_324, 14_962]),
-                (95_946, 248_374, 74, [17_404, 9_052]),
-                (241_868, 263_656, 70, [0, 0]),
+                ([29_542, 105_312], [13_324, 14_962], (30_382, 109_844, 39)),
+                ([95_946, 248_374], [17_404, 9_052], (100_074, 248_854, 64)),
+                ([241_868, 263_656], [0, 0], (241_868, 263_656, 70)),
             ],
         ),
     ] {
         let w = load(name);
         let pages = pair(&r, &w);
-        for (i, (c, s, draws, whole)) in budget.into_iter().enumerate() {
+        for (i, (raw, whole, submitted)) in budget.into_iter().enumerate() {
             let cam = stops(size)[i];
             let [a, b] = compare(&mut r, &pages, &target, cam, None);
             let before = a.last_static;
             let after = b.last_static;
-            let clipped = cam.matrices(pages[0].ceiling()).map(|m| {
-                indexed(&pages[0], m, visibility::View::AllRooms)
-                    - indexed(&pages[1], m, visibility::View::AllRooms)
+            let matrices = cam.matrices(pages[0].ceiling());
+            let unmerged = |n, m, view: &visibility::View| {
+                n - indexed::<false>(&pages[1], m, view) + indexed::<true>(&pages[1], m, view)
+            };
+            let unmerged = [
+                unmerged(
+                    after.camera,
+                    matrices[0],
+                    &visibility::View::Eye(cam.direction()),
+                ),
+                unmerged(after.shadow, matrices[1], &visibility::View::Sun),
+            ];
+            assert_eq!(unmerged, raw, "{name} {cam:?}");
+            let clipped = matrices.map(|m| {
+                indexed::<true>(&pages[0], m, &visibility::View::AllRooms)
+                    - indexed::<true>(&pages[1], m, &visibility::View::AllRooms)
             });
             assert_eq!(
                 clipped, whole,
@@ -130,7 +148,7 @@ fn building_visibility() {
             );
             assert_eq!(
                 (after.camera, after.shadow, b.draw_calls),
-                (c, s, draws),
+                submitted,
                 "{name} {cam:?}"
             );
             if i == 2 {
@@ -294,9 +312,9 @@ fn building_visibility_sweep() {
                 n += 1;
             }
         }
-        // Find an actual change in submitted detail, then replay each
-        // side in 0.05 degree increments against the unpartitioned draw.
-        let mut last = None;
+        // Keep probing both sides of the original visibility transitions,
+        // even where filling a short gap now hides one in the draw totals.
+        let mut last: Option<(u32, u32)> = None;
         let mut crossed = false;
         for tilt in 30..=80 {
             let c = Camera {
@@ -305,8 +323,15 @@ fn building_visibility_sweep() {
             };
             let [_, b] = compare(&mut r, &pages, &target, c, None);
             n += 1;
-            let count = b.last_static.camera;
-            if last.is_some_and(|prev| prev != count) {
+            let raw = indexed::<true>(
+                &pages[1],
+                c.matrices(pages[1].ceiling())[0],
+                &visibility::View::Eye(c.direction()),
+            );
+            let count = (b.last_static.camera, raw);
+            if let Some(prev) = last
+                && prev != count
+            {
                 for step in -22..=2 {
                     let c = Camera {
                         tilt: Some(tilt as f32 + step as f32 * 0.05),
@@ -315,7 +340,7 @@ fn building_visibility_sweep() {
                     compare(&mut r, &pages, &target, c, None);
                     n += 1;
                 }
-                crossed = true;
+                crossed |= prev.0 != count.0;
             }
             last = Some(count);
         }
@@ -342,11 +367,11 @@ fn benchmark_building_ranges() {
                     let start = Instant::now();
                     for _ in 0..100 {
                         let g = black_box(&pages[i]);
-                        black_box(indexed(g, light, visibility::View::Sun));
-                        black_box(indexed(
+                        black_box(indexed::<false>(g, light, &visibility::View::Sun));
+                        black_box(indexed::<false>(
                             g,
                             eye,
-                            visibility::View::Eye(black_box(cam).direction()),
+                            &visibility::View::Eye(black_box(cam).direction()),
                         ));
                     }
                     let ns = start.elapsed().as_nanos() / 100;
