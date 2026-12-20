@@ -77,6 +77,7 @@ impl Editor {
                     | Command::Census {}
                     | Command::Fingerprint {}
                     | Command::Resident { .. }
+                    | Command::Pose { .. }
                     | Command::Surface { .. }
                     | Command::Water { .. }
                     | Command::Preview {}

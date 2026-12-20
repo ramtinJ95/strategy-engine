@@ -1,6 +1,8 @@
 //! One replayable, fixed-step movement trial. No wall clock, RNG or renderer.
 #[cfg(test)]
 pub(crate) mod fingerprint_tests;
+mod pose;
+pub use pose::{Foot, Pose};
 
 use crate::{Hit, RoutePoint, World, geometry, in_bounds, spatial::Bounds, terrain::GROUND};
 use glam::{DVec3, Vec3Swizzles};
