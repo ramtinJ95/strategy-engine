@@ -128,8 +128,12 @@ fn native_road_rejects_wet_edge_before_grade() {
     for z in [-81, -80] {
         assert_eq!(send(&mut s, json!({"op":"water","at":[96,z]}))["depth"], 0.);
     }
-    for points in [[[96, -81], [96, -80]], [[96, -82], [96, -70]]] {
-        let road = json!({"op":"native_road","id":"bank","native_width":2,"points":points});
+    for (width, points) in [
+        (0.1, [[96, -76], [96, -75]]),
+        (2., [[96, -81], [96, -80]]),
+        (2., [[96, -82], [96, -70]]),
+    ] {
+        let road = json!({"op":"native_road","id":"bank","native_width":width,"points":points});
         assert_eq!(
             reject(&mut s, road),
             "road bank: walking footprint crosses water; no bridge or ford"
