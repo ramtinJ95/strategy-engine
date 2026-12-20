@@ -5,7 +5,7 @@ mod vegetation;
 use super::*;
 use crate::{Landscape, Recipe};
 
-fn load(name: &str) -> World {
+pub(super) fn load(name: &str) -> World {
     let source = std::fs::read_to_string(format!("scenes/{name}.jsonl")).unwrap();
     let mut session = crate::Session::default();
     for line in source.lines() {

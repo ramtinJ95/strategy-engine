@@ -197,6 +197,8 @@ mod roads;
 mod support;
 #[path = "terrain/turn.rs"]
 mod turn;
+#[path = "terrain/underpass.rs"]
+mod underpass;
 
 #[test]
 fn randomized_walks_have_support_at_the_centre_shoulders_and_four_corners() {

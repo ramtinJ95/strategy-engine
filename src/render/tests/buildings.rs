@@ -357,6 +357,28 @@ fn daylight_culling_matches_all_casters() {
 }
 
 #[test]
+#[ignore = "requires a wgpu adapter"]
+fn underpass_house_culling_matches_full_draw_with_and_without_the_cap() {
+    let mut r = Renderer::new().unwrap();
+    let mut pages = pair(&r, &load("underpass-house"));
+    pages[0].disable_culling = true;
+    let cam = Camera {
+        size: [480, 320],
+        target: [4., 3.],
+        target_y: 1.5,
+        span: 24.,
+        yaw: -35.,
+        tilt: Some(55.),
+    }
+    .resolve()
+    .unwrap();
+    let target = r.target(cam.size);
+    for cut in [None, Some("pass")] {
+        compare(&mut r, &pages, &target, cam, cut);
+    }
+}
+
+#[test]
 #[ignore = "fitted light vs all casters, including decks and cutaways; requires a wgpu adapter"]
 fn daylight_fitted_culling_matches_all_casters() {
     let mut r = Renderer::new().unwrap();
