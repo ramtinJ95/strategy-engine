@@ -649,7 +649,9 @@ package without invalidating genuinely dry regions.
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions
 - [ ] Match viewer and agent reports for the same save and camera stops
-- [ ] Record bounded per-paint CPU samples from the viewer driver without changing replies (in review: #102)
+- [x] Record bounded per-paint CPU samples from the viewer driver without changing replies (#102)
+- [ ] Pin the exact set of `View` keys in a driver test
+- [ ] Reset `Recorder.current` and undo the `Recorder.serial` increment from a failed throttle poll when restarting a profile
 - [x] Report [GPU timestamp support, pressure and errors](testing.md#check-gpu-probe-health) with bounded offscreen probes (#107)
 - [ ] Cover the opt-in from `Probes::requested()` to `Probes::open` in the default suite: forcing `true` in `Driver::at_rate` fails only the ignored GPU test
 - [ ] Test an exhausted ring: eight retired slots keep `pending` at zero and increment `dropped` every eighth paint
