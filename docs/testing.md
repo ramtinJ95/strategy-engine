@@ -5747,6 +5747,70 @@ to interact. The viewer previews each valid move via the same `site` command.
 An invalid drop, release outside the scene, lost focus or Escape restores
 the original record. The viewer never writes back to the input file.
 
+## Check the Luau dependencies
+
+The engine still runs only compiled rules. The default and headless tests
+exercise those rules, not a VM or checker. `luau-dispatch` is off by
+default. It enables a [binding test](../tests/luau_binding.rs), not a
+gameplay switch. Only that test links the small C++ exception and step
+hooks. It opens no libraries, moves one VM between threads and counts Rust
+allocations on warm calls. The 1 MiB cap covers VM allocations from
+creation, not compilation, native stacks or the checker. The step test
+counts Luau debug steps, not elapsed time. Neither is a gameplay budget.
+
+Fetch once per lock file while online, including before reviewing an
+extracted source archive. Cargo still resolves optional dependencies:
+offline default builds and tests need the `mlua-sys` and `luau0-src`
+**index records** but neither crate archive nor unpacked source. The
+feature and helper builds need the fetched sources, a C++17 toolchain
+with exceptions, and for the helper specifically clang++ or clang-cl.
+
+```sh
+cargo fetch --locked
+cargo fetch --locked --manifest-path tools/dispatch-check/Cargo.toml
+
+cargo build --locked --offline
+cargo test --locked --offline
+cargo build --locked --offline --features luau-dispatch
+cargo clippy --locked --offline --features luau-dispatch --all-targets -- -D warnings
+cargo test --locked --offline --features luau-dispatch --test luau_binding
+cargo build --locked --offline --manifest-path tools/dispatch-check/Cargo.toml
+cargo test --locked --offline --manifest-path tools/dispatch-check/Cargo.toml
+```
+
+`mlua-sys =0.14.0` with `luau` builds `luau0-src 0.24.1+luau748`
+from Cargo, without JIT or a system install. The [checker](../tools/dispatch-check/)
+has its own workspace and lock: `luck_type_checker =0.7.0` embeds another
+VM for analysis. Never link it into the engine. Its only input here is a
+trusted in-memory fixture. Tests check strict mode, definitions, parameter
+and return types. The smoke client requires a successful exit and the
+exact versioned reply within ten seconds. Missing, mismatched, failed
+or slow helpers return a short refusal. This is not script admission or
+verification of a distributed binary.
+
+Both locks pin registry checksums. On upgrade, repeat the source comparison
+before changing either version assertion. Set `ref` to a clean checkout of
+[Luau 0.748](https://github.com/luau-lang/luau/tree/3d91c9d5c280c95bfc4be63aac46012cf861d394)
+and `reg` to the unpacked crates.io source directory under Cargo's
+`registry/src`. All 13 comparisons produced no differences:
+
+```sh
+set -e
+for d in VM Compiler Ast Bytecode Common Config; do
+  diff -qr "$ref/$d" "$reg/luau0-src-0.24.1+luau748/luau/$d"
+  diff -qr "$ref/$d" "$reg/luck_type_checker-0.7.0/luau/$d"
+done
+diff -qr "$ref/Analysis" "$reg/luck_type_checker-0.7.0/luau/Analysis"
+```
+
+Matching sources do not guarantee matching build flags. Review the VM
+shim declarations against the pinned headers and Luck's solver flags;
+leave `LUAU_CXXFLAGS` and `LUAU_INCLUDE_DIRS` unset. If distributing
+either artifact, ship the applicable MIT copyright and permission notices
+for the bindings, Luck and dependencies, including the Luau (Roblox)
+and Lua (Lua.org, PUC-Rio) notices. See `luau0-src/LICENSE` and the
+checker's `luau/LICENSE.txt` and `luau/lua_LICENSE.txt`.
+
 ## What we verify now
 
 For every pull request, run this **local verification pass** on the
