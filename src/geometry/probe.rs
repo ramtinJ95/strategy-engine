@@ -338,3 +338,21 @@ impl World {
         })
     }
 }
+
+#[test]
+fn relief_wins_an_initial_overlap_with_rock1() {
+    let mut s = crate::Session::default();
+    s.execute(serde_json::from_str(include_str!("../../scenes/range.jsonl")).unwrap())
+        .unwrap();
+    let sweep = |world: &World| {
+        let hit = world
+            .sweep([-60.5, 0., 6.], [-60.5, 1., 6.], [3., 40., 3.])
+            .unwrap()
+            .unwrap();
+        (hit.site, hit.part, hit.distance)
+    };
+    assert_eq!(sweep(&s.world), ("$terrain".into(), Part::Relief, 0.));
+    // Keep the assembled site at the same elevation and prove it really ties.
+    s.world.relief = None;
+    assert_eq!(sweep(&s.world), ("rock1".into(), Part::Rock, 0.));
+}
