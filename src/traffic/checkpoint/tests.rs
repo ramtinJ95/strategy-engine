@@ -40,20 +40,15 @@ fn supply_checkpoint_reuses_routes_and_buffers_through_reassignment() {
     let start = initialized(include_str!("../../../scenes/supply.jsonl"));
     let mut live = start.clone();
     let mut resumed = restore(&start, &live);
-    let mut changed = false;
-    for _ in 0..6000 {
+    while live.lanes[0].flow.to == start.lanes[0].flow.to {
+        assert!(live.moving() && live.tick < 6000);
         live.advance(1);
         ALLOCATIONS.set(0);
         resumed.advance(1);
         assert_eq!(ALLOCATIONS.get(), 0);
-        if live.lanes[0].flow.to != start.lanes[0].flow.to {
-            live.assert_same_state(&resumed);
-            resumed = restore(&start, &live);
-            changed = true;
-            break;
-        }
     }
-    assert!(changed);
+    live.assert_same_state(&resumed);
+    resumed = restore(&start, &live);
     live.advance(2000);
     resumed.advance(2000);
     live.assert_same_state(&resumed);

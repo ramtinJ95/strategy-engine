@@ -73,6 +73,16 @@ impl Freight {
         tick: u64,
         orders: impl Iterator<Item = &'a Command>,
     ) -> Result<(), String> {
+        // Demand only grows. Stock can also be spent between restocks, so
+        // reconcile that separately rather than restocking the fresh trial.
+        let mut restocks = Vec::new();
+        for order in orders {
+            match order {
+                Command::Restock { stock } if stock.units > 0 => restocks.push(stock),
+                Command::Reorder { request, units } => t.reorder(*request, *units)?,
+                _ => return Err("unsupported supply checkpoint order".into()),
+            }
+        }
         let b = t.supply.as_mut().unwrap();
         let n = t.lanes.len();
         if self.crews.len() != n
@@ -86,34 +96,13 @@ impl Freight {
         // Reconcile each bin, not just the global total. Wide signed
         // intermediates permit debits before their corresponding credits.
         let mut balance = vec![0i128; b.stock.len()];
-        let mut add = |item: &Stock| -> Result<(), String> {
+        for item in b.initial_stock.iter().chain(restocks) {
             let i = b
                 .stock
                 .iter()
                 .position(|s| s.site == item.site && s.good == item.good)
                 .ok_or("unknown checkpoint bin")?;
             balance[i] += i128::from(item.units);
-            Ok(())
-        };
-        for s in &b.initial_stock {
-            add(s)?;
-        }
-        for order in orders {
-            match order {
-                Command::Restock { stock } => add(stock)?,
-                Command::Reorder { request, units } => {
-                    let r = b
-                        .requests
-                        .get_mut(*request)
-                        .ok_or("unknown checkpoint request")?;
-                    r.demand.units = r
-                        .demand
-                        .units
-                        .checked_add(*units)
-                        .ok_or("checkpoint demand overflow")?;
-                }
-                _ => return Err("unsupported supply checkpoint order".into()),
-            }
         }
         b.next_due = None;
         b.pending_output = 0;
@@ -166,10 +155,8 @@ impl Freight {
                 request: c.route,
                 credited: c.credited,
             });
-            l.restart(
-                people.split_off_mut(..usize::from(l.flow.count)).unwrap(),
-                c.started,
-            );
+            let crew = people.split_off_mut(..usize::from(l.flow.count)).unwrap();
+            l.restart(crew, c.started);
             l.yield_to = c.yield_to;
         }
 
@@ -177,11 +164,8 @@ impl Freight {
         for ((r, (unclaimed, delivered)), held) in
             b.requests.iter_mut().zip(self.requests).zip(outstanding)
         {
-            if delivered
-                .checked_add(held)
-                .and_then(|v| v.checked_add(unclaimed))
-                != Some(r.demand.units)
-            {
+            let demand = u64::from(delivered) + u64::from(held) + u64::from(unclaimed);
+            if demand != u64::from(r.demand.units) {
                 return Err("checkpoint demand balance mismatch".into());
             }
             r.unclaimed = unclaimed;
