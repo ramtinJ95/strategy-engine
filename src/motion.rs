@@ -81,7 +81,7 @@ impl<'a> Reads<'a> for &'a World {
     }
     fn entry(&mut self, id: &str, y: f64) -> Result<(DVec3, DVec3, &'a str), String> {
         let (from, to) = self.entry_line(id, y)?;
-        Ok((from, to, self.site_level(&self.sites[id])))
+        Ok((from, to, self.sites[id].owner()))
     }
     fn path(&self, id: &str) -> Result<Vec<RoutePoint<'a>>, String> {
         Ok(self.snapshot().path(id)?.tagged(self).collect())

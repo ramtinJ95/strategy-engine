@@ -88,7 +88,8 @@ fn forecast_crosses_seams_and_revisits_cold_pages() {
     assert_eq!(
         (stats.peak_pages, stats.loads, stats.peak_bytes),
         // #86: 6 + 9 cached models at peak; 64568 + 16 × 15 = 64808 bytes.
-        (2, 32, 64_808)
+        // #88: level and support add 32 bytes per site; 64808 + 32 × 15 = 65288.
+        (2, 32, 65_288)
     );
     let cost = stats.forecast;
     assert_eq!((cost.visits, cost.contacts, cost.work), (619, 0, 3_145_776));
@@ -267,7 +268,7 @@ fn probe(s: &mut Stream, query: serde_json::Value) -> Reading {
     reading
 }
 
-fn sample(s: &mut Stream, world: &World, at: [f64; 2]) -> Water {
+fn sample(s: &mut Stream, world: &World, at: [f64; 2]) -> (f64, Water) {
     let Reading::Sample {
         elevation,
         level,
@@ -286,7 +287,7 @@ fn sample(s: &mut Stream, world: &World, at: [f64; 2]) -> Water {
         serde_json::to_string(&world.water(at.into())).unwrap(),
         "{at:?}"
     );
-    water
+    (elevation, water)
 }
 
 // Recover all contacts with the resident API, one obstacle at a time.
@@ -374,16 +375,18 @@ fn cold_samples_and_vertical_casts_match_resident_bits() {
         if source == HIGHLANDS {
             // At +1 mm the local row origin (-1 instead of -48) adds one ULP.
             for z in [-0.001, 0., 0.001] {
-                let w = sample(&mut s, &world, [22., z]);
+                let (elevation, w) = sample(&mut s, &world, [22., z]);
                 if z > 0. {
+                    assert_eq!(elevation.to_bits(), 0x4028_c617_8f33_3333);
                     assert_eq!(w.bed_elevation.to_bits(), 0x4028_c617_8f33_3333);
                 }
             }
         }
         if source == RANGE {
             for i in 1..100 {
-                let w = sample(&mut s, &world, [96. + f64::from(i) / 100., 30.77]);
+                let (elevation, w) = sample(&mut s, &world, [96. + f64::from(i) / 100., 30.77]);
                 if i == 1 {
+                    assert_eq!(elevation, 0.09442711934447255);
                     assert_eq!(w.bed_elevation, 0.09442711934447255);
                 }
             }
@@ -397,7 +400,7 @@ fn cold_samples_and_vertical_casts_match_resident_bits() {
                 [144., -48.],
                 [144.1, -48.1],
             ] {
-                let water = sample(&mut s, &world, [x, z]);
+                let (_, water) = sample(&mut s, &world, [x, z]);
                 if x == 82. {
                     assert_eq!(water.depth > 0., z == -76.);
                 }
@@ -407,6 +410,89 @@ fn cold_samples_and_vertical_casts_match_resident_bits() {
         assert_eq!(s.cache.worker.requests, 0);
         assert!(s.cache.focus.is_none());
     }
+}
+
+#[test]
+fn initial_overlap_orders_relief_before_the_boulder() {
+    let pkg = Package::new(RANGE);
+    let mut s = pkg.stream();
+    // The box spans the ground and rock1 at t=0. Pin both obstacles;
+    // checking just the resident winner could hide the same bug twice.
+    let hits = sweep(
+        &mut s,
+        &pkg.resident().world,
+        [-60.5, 0., 6.],
+        [-60.5, 1., 6.],
+        [3., 40., 3.],
+    );
+    let order = hits
+        .iter()
+        .map(|i| (i.hit.site.as_str(), i.time))
+        .collect::<Vec<_>>();
+    assert_eq!(order, [("$terrain", 0.), ("rock1", 0.)]);
+}
+
+#[test]
+fn excess_contacts_refuse_the_whole_sweep() {
+    let pkg = Package::new(RANGE);
+    // 24 cells along the sweep, each holding 180 coincident boulders.
+    // 4,320 site hits alone exceed 4,096, without overfilling a page.
+    let db = rusqlite::Connection::open(&pkg.0).unwrap();
+    db.execute_batch(
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<180)
+         INSERT INTO sites
+         SELECT printf('pile_%d_%d_%d',x,z,i), x,z,
+                json_set((SELECT plan FROM sites WHERE id='rock1'),
+                         '$.center',json_array(48*x-168,48*z-168))
+         FROM terrain CROSS JOIN n WHERE z BETWEEN 3 AND 5;
+         INSERT INTO nav_cover SELECT id,0,x,z,x,z FROM sites WHERE id GLOB 'pile_*';",
+    )
+    .unwrap();
+    drop(db);
+    let mut s = pkg.stream();
+    let query = Probe::Sweep {
+        from: [-168., 0., 24.],
+        to: [168., 0., 24.],
+        size: [100.; 3],
+    };
+    assert_eq!(
+        s.execute(Action::Probe { query }).map(drop).unwrap_err(),
+        "physical sweep exceeds contact budget"
+    );
+    sample(&mut s, &pkg.resident().world, [96.01, 30.77]);
+}
+
+#[test]
+fn excess_owners_refuse_before_the_first_load() {
+    let pkg = Package::new(
+        r#"{"op":"generate","recipe":{"seed":73,"landscape":"highlands","side":1536,"trees":0,"rocks":0}}"#,
+    );
+    // The cast lies in [0,0]. Give 512 other owners conservative covers
+    // reaching that cell. The 513th distinct page must fail preflight.
+    let db = rusqlite::Connection::open(&pkg.0).unwrap();
+    db.execute_batch(
+        "INSERT INTO sites SELECT printf('side_%d_%d',x,z),x,z,
+             json_object('center',json_array(48*x-744,48*z-744),'size',json_array(2,2),'prop','boulder')
+         FROM terrain WHERE 32*z+x BETWEEN 1 AND 512;
+         INSERT INTO nav_cover SELECT id,0,0,0,x,z FROM sites WHERE id GLOB 'side_*';"
+    ).unwrap();
+    drop(db);
+    let mut s = pkg.stream();
+    let query = Probe::Sweep {
+        from: [-744., 24., -744.],
+        to: [-744., 0., -744.],
+        size: [1.; 3],
+    };
+    assert_eq!(
+        s.execute(Action::Probe { query }).unwrap_err(),
+        "physical sweep exceeds region budget"
+    );
+    assert_eq!(s.cache.worker.stats.loads, 0);
+    let Reading::Sample { elevation, .. } = probe(&mut s, json!({"kind":"sample","at":[0.,0.]}))
+    else {
+        unreachable!()
+    };
+    assert_eq!(elevation, 0.);
 }
 
 #[test]
@@ -510,7 +596,8 @@ fn revisits_pin_cache_and_work() {
     assert_eq!(
         (stats.loads, stats.peak_bytes, stats.peak_work),
         // #86: 4 + 6 cached models at peak; 63414 + 16 × 10 = 63574 bytes.
-        (12, 63_574, 527_216)
+        // #88: level and support add 32 bytes per site; 63574 + 32 × 10 = 63894.
+        (12, 63_894, 527_216)
     );
 }
 
