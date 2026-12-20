@@ -273,7 +273,9 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Cross a generated cave and ridge at the same point without changing levels
 - [x] Pin the resident route results that streamed crossings must match (#59)
 - [x] Build the exact route graph from [owned, ordered roads and links](testing.md#compare-resident-and-streamed-routes) (#70)
-- [ ] Bake and reopen [keyed Highlands navigation](testing.md#compare-resident-and-streamed-routes) (in review: #81)
+- [x] Bake and reopen [keyed Highlands navigation](testing.md#compare-resident-and-streamed-routes) (#81)
+- [ ] Distinguish a missing site from a wrong-type `sites.plan`, or otherwise pin the guard: both now return `missing navigation site`, so tests also pass with the old `length(CAST(plan AS BLOB))` check
+- [ ] Compare `navigation.recipe` with `source.recipe` under `COLLATE BINARY`
 - [ ] Bound type and byte length of every package column before reading it when a package is opened, beyond the navigation section
 - [ ] Reject a second `navigation` header row with a plain package error instead of `QueryReturnedMoreThanOneRow`
 - [ ] Make the reopened graph comparison use the actual roads, stairs, crossings and site opt-outs so it distinguishes “disconnected from roads” from “no connected path”
