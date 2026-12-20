@@ -1,5 +1,5 @@
-//! A future streamed simulation must match these resident journeys.
-//! Opt-in surveys return itineraries, not permission to travel.
+//! Streamed solo walks must match these resident journeys.
+//! A route alone is not a clearance check or permission to travel.
 use glam::DVec3;
 use rusqlite::{Connection, OpenFlags, types::Value as SqlValue};
 use serde_json::{Value, json};
@@ -238,8 +238,15 @@ fn seam_waypoints_would_change_the_arrival_tick() {
             .unwrap();
         assert_eq!(json!(reply), forecast);
         cmd["op"] = json!("travel");
-        send(&mut s, cmd);
+        let start = stream
+            .execute(serde_json::from_value(cmd.clone()).unwrap())
+            .unwrap();
+        assert_eq!(json!(start), send(&mut s, cmd));
         let stepped = send(&mut s, json!({"op":"step","ticks":600}));
+        assert_eq!(
+            json!(stream.execute(Action::Step { ticks: 600 }).unwrap()),
+            stepped
+        );
         for m in [forecast, stepped] {
             assert_eq!(m["status"], "arrived");
             assert_eq!(
@@ -410,23 +417,34 @@ fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
         for workers in ["1", "4"] {
             assert_eq!(run(&forecasts, workers, true), expected);
         }
+        // First step has no trial, so both processes must report failure
+        // but continue all the way through the seam and the terminal step.
+        let walk = r#"{"op":"step","ticks":1}
+{"op":"travel","route":{"between":{"from":"plot1","to":"plot2"}},"speed":2,"width":0.6,"height":1.8}
+{"op":"step","ticks":270}
+{"op":"step","ticks":270}
+{"op":"step","ticks":1}
+{"op":"travel","route":{"doorway":"plot1"},"speed":3,"width":0.3,"height":1.8}
+{"op":"step","ticks":1}
+"#;
+        let resident = run(&format!("{generate}\n{walk}"), "1", false);
+        let (_, expected) = resident.split_once('\n').unwrap();
+        assert_eq!(expected.matches(r#""result":"motion""#).count(), 6);
+        for workers in ["1", "4"] {
+            assert_eq!(run(walk, workers, true), expected);
+        }
         let refused = run(
-            concat!(
-                r#"{"op":"travel","route":{"doorway":"plot1"},"speed":3,"width":0.3,"height":1.8}"#,
-                "\n",
-                r#"{"op":"step","ticks":1}"#,
-                "\n",
-                r#"{"op":"traffic","flows":[]}"#,
-                "\n"
-            ),
+            r#"{"op":"traffic","flows":[]}
+{"op":"step_census","ticks":1}
+"#,
             "1",
             true,
         );
         assert_eq!(
             refused
-                .matches("streamed sessions cannot start or step a trial")
+                .matches("streamed sessions cannot start or step traffic")
                 .count(),
-            3
+            2
         );
     }
 }
@@ -446,13 +464,13 @@ fn route_is_invisible_to_focus_eviction_reload_and_save() {
             }
             let reply = stream.execute(action).unwrap();
             replies.push(serde_json::to_vec(&reply).unwrap());
-            reply
+            serde_json::to_value(reply).unwrap()
         };
         step(Action::Inspect {});
         for at in [[0., 0.], [180., 180.], [0., 0.]] {
             step(Action::Focus { at, pins: vec![] });
             step(Action::Settle {});
-            let inspect = serde_json::to_value(step(Action::Inspect {})).unwrap();
+            let inspect = step(Action::Inspect {});
             assert_eq!(inspect["sites"].get("plot1").is_some(), at[0] == 0.);
         }
         let save = json!({"op":"save","changes":[
@@ -879,7 +897,7 @@ fn a_prop_can_hit_a_body_in_the_neighbouring_unloaded_cell() {
 }
 
 #[test]
-fn the_survey_accepts_route_but_not_resident_simulation_orders() {
+fn the_survey_accepts_solo_motion_but_not_resident_only_orders() {
     fn ops<T: serde::de::DeserializeOwned + std::fmt::Debug>(schema: &Value) -> BTreeSet<&str> {
         let declared: BTreeSet<_> = schema["oneOf"]
             .as_array()
@@ -905,7 +923,7 @@ fn the_survey_accepts_route_but_not_resident_simulation_orders() {
 
     let mut allowed = BTreeSet::from([
         "focus", "pump", "settle", "inspect", "surface", "save", "capture", "route", "probe",
-        "forecast",
+        "forecast", "travel", "step",
     ]);
     // The v2 writer adds the water probe even when the map itself is dry.
     let pkg = Package::bake(range());

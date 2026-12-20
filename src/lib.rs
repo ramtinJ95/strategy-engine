@@ -389,6 +389,13 @@ enum Trial {
     Traffic(Traffic),
 }
 
+fn step_trial<T>(trial: Option<&mut T>, ticks: u32) -> Result<&mut T, String> {
+    if ticks > 3600 {
+        return Err("step requires 0..3600 ticks".into());
+    }
+    trial.ok_or_else(|| "start a travel or traffic trial first".into())
+}
+
 impl Trial {
     #[cfg(feature = "viewer")]
     fn clock(&self) -> (u64, bool) {
@@ -1020,13 +1027,7 @@ impl Session {
                     .map(Reply::Forecast);
             }
             Command::Step { ticks } | Command::StepCensus { ticks } => {
-                if ticks > 3600 {
-                    return Err("step requires 0..3600 ticks".into());
-                }
-                let trial = self
-                    .trial
-                    .as_mut()
-                    .ok_or("start a travel or traffic trial first")?;
+                let trial = step_trial(self.trial.as_mut(), ticks)?;
                 let compact = matches!(command, Command::StepCensus { .. });
                 match trial {
                     Trial::Solo(_) if compact => return Err("start a traffic trial first".into()),

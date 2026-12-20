@@ -69,13 +69,10 @@ fn main() -> io::Result<ExitCode> {
         return lines(|line, out| {
             let action =
                 serde_json::from_str(line).map_err(|e| match serde_json::from_str(line) {
-                    Ok(
-                        Command::Travel { .. }
-                        | Command::Step { .. }
-                        | Command::Traffic { .. }
-                        | Command::StepCensus { .. },
-                    ) => "streamed sessions cannot start or step a trial; use a resident session"
-                        .into(),
+                    Ok(Command::Traffic { .. } | Command::StepCensus { .. }) => {
+                        "streamed sessions cannot start or step traffic; use a resident session"
+                            .into()
+                    }
                     other => decode_error(other, e),
                 })?;
             world
