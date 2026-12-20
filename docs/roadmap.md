@@ -24,7 +24,7 @@ The [game design](design.md) explains why these capabilities matter.
 | 1 | [World architecture and streaming](#1-world-architecture-and-streaming) | Passed (camera travel) | A large map with a bounded working set |
 | 2 | [Procedural asset construction](#2-procedural-asset-construction) | In progress | Reusable parts, footprints and entrances for world generation |
 | 3 | [Terrain, water and navigation](#3-terrain-water-and-navigation) | Foundations only (resident crossing) | A connected riverside settlement |
-| 4 | [Rendering and environment](#4-rendering-and-environment) | Foundations only | Readable streets in motion, weather and darkness |
+| 4 | [Rendering and environment](#4-rendering-and-environment) | Foundations only (resident daylight) | Readable streets in motion, weather and darkness |
 | 5 | [Physics, animation and population](#5-physics-animation-and-population) | Foundations only | A living settlement independent of the camera |
 | 6 | [Persistence, tooling and performance](#6-persistence-tooling-and-performance) | Foundations only | A reproducible test of the whole engine |
 | 7 | [Gameplay scripting](#7-gameplay-scripting) | Planned | Change game mechanics during play without recompiling the engine |
@@ -163,7 +163,8 @@ with named surfaces. Generated strokes stand in for hand-painted art.
 out of 264,820 in the camera pass (**87.9%**). Walls and windows alone
 account for 169,152 (**72.7%** of buildings). With the same roofs,
 [per-pass building and room visibility](testing.md#building-visibility)
-now saves **22,752 camera and 12,000 shadow triangles** at regional with
+now saves **22,752 camera and 12,000 shadow triangles** at regional zoom
+at noon with
 no extra draws or changed colour or shadow samples in the checked views.
 Street and settlement still cost extra draws, now bounded at two extra
 per building page per pass with roofs on. Resident bytes are unchanged;
@@ -245,6 +246,10 @@ bases.
 - [x] Pin the resident route results that streamed crossings must match (#59)
 - [ ] Evict and reload a cross-region route without losing or adding connections
 - [x] Join a road to a deck at grade without stairs (#57)
+- [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
+- [ ] Pick a turned ridge’s shoulder with the cap lifted and sample slanted rain there
+- [ ] Compare culled and unculled frames for north–south spans in the graphics suite
+- [ ] Repeat the reservation wait at the west mouth and with a wide carrier
 - [ ] Resolve site support and clearance per surface and draw graded approaches
 - [ ] Carve a riverbed and model flow and wetness on resident terrain (in review: #48)
 - [ ] Carry riverbeds, flow and wetness across region seams (in review: #49)
@@ -264,13 +269,12 @@ level-aware segment intersections in `Network`, the level history shared
 by motion and forecasts, and traffic's physical reservations. The current
 code still assumes a ridge in these places:
 
-- `Span` needs flat ground at y = 0. Its `links()` derives a north–south
-  ground passage and an east–west upper road, with an optional south flight
-  and optional level links to solid west and east banks.
+- `Span` needs flat ground at y = 0. Its `links()` derives perpendicular
+  ground and upper crossings. Only an east–west deck can have a south
+  flight or level links to solid west and east banks.
   `surface_at` recognises overlap only inside that span's `opening()`;
   `supports_leg` assumes each non-ground surface is a flat, axis-aligned
-  `Span::bounds` rectangle. Bridges need other orientations and supports
-  on sloping banks.
+  `Span::bounds` rectangle. Bridges need supports on sloping banks.
 - Land the rim on a terrace or graded relief at matching height. Decouple
   grade-link support from `Span::extent()` and `bank_at()` rather than
   adding terrain controls to the span. Check the general heightfield for
@@ -323,15 +327,30 @@ the preview must leave live routes, sight lines and pinned roads unchanged.
 
 ## 4. Rendering and environment
 
-**Today:** the angled 3D camera, direct shadows, cutaways and
-[rain-cover probes](testing.md#test-passage-and-rain-cover) work. A cover
-query does not simulate weather.
+**Today:** resident plans save [fixed daylight from 10:00 to 14:00](testing.md#set-resident-daylight).
+The viewer and captures share one light. Noon remains the default; the
+other colours are provisional. The [room guard](testing.md#building-visibility)
+uses the current light without moving geometry. Streamed views stay at noon.
+Camera cutaways keep the physical roof and [rain cover](testing.md#test-passage-and-rain-cover).
+A cover query does not simulate weather.
+
+**Next check:** improve [low-sun shadow contacts](testing.md#why-stop-at-1000-and-1400)
+before extending the hours. Both endpoints looked clean in review, but
+the regional morning roof shadow differs more from the finer map than
+noon does. Compare all three stops again after fitting the shadow map,
+then inspect foliage in motion with a person. Colour approval and the
+night navigation test remain open.
 
 **Progress**
 
 - [x] Orbit the 3D view and retain direct shadows through camera cutaways (#3, #5)
 - [x] Probe rain cover without changing shelter for a cutaway (#6, #47)
-- [ ] Save and replay fixed resident daylight from 10:00 to 14:00 (in review: #58)
+- [x] Save and replay fixed resident daylight from 10:00 to 14:00 (#58)
+- [ ] Derive both wall-light test rays from stated azimuths and elevations and move the 14:00 west-wall sample away from saturation (254/255)
+- [ ] Run the stale room-guard control in both Forest and Town in the debug graphics selection
+- [ ] Exercise an east-facing door in a sun-pass visibility test
+- [ ] Check the lifted-roof draw bound at street and settlement zoom in the debug graphics selection
+- [ ] Reword the three remaining CI comments in `src/render/tests/buildings.rs` and `src/render/tests/daylight.rs` to describe local verification
 - [ ] Approve the lighting colours (human check)
 - [ ] Light the settlement through day and night and add rain
 - [ ] Inspect roof edges, shadows and foliage in motion at noon, dusk and night, dry and wet (human check)
@@ -343,8 +362,9 @@ query does not simulate weather.
 
 **Build:** light the painted Phase 2 assets in the Phase 3 landscape.
 Add day and night lighting, wind, rain, water motion and environmental
-sound. Drive related effects from shared fields rather than independent
-animations.
+sound. Before simulation or audio consumes the snapshot, evaluate it
+outside `render` so rain drift, wetness, river and wind sound share
+the same inputs even when no frame is drawn.
 
 **Exit checks:** replay the same moving shot at noon, dusk and night,
 dry and in rain. Inspect roof edges, shadow leaks and foliage shimmer.
@@ -368,6 +388,8 @@ but cannot keep a population working across streamed regions.
 
 - [x] Put 8,192 walkers on resident roads at once and compare serial replay (#21)
 - [x] Test loaded clearance at a tight entrance (#20)
+- [x] Keep [traffic ticks](testing.md#measure-thousands-of-walkers) allocation-free through crew and route changes (#64)
+- [ ] Reduce the cost of regrouping 256 disjoint lanes without changing which crews share a district
 - [ ] Load regions for actors and keep simulation at 60 Hz independent of presentation
 - [ ] Inspect terrain-aware movement in weather and changing light at strategy zoom (human check)
 - [ ] Trace one carrier and load through reassignment before pickup, in transit and after hand-off

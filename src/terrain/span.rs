@@ -43,11 +43,34 @@ fn landing(p: DVec2) -> Bounds {
     }
 }
 
+/// The axis of the upper road. Both crossings run from low to high
+/// coordinates, so a quarter turn only interchanges the two axes.
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpanOrientation {
+    #[default]
+    EastWest,
+    NorthSouth,
+}
+
+impl SpanOrientation {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    // Serde also accepts {"north_south": null} for a unit variant.
+    // The plan and its schema allow only the string spelling.
+    fn from_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::IntoDeserializer;
+        Self::deserialize(String::deserialize(d)?.into_deserializer())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Span {
     pub center: [f64; 2],
-    /// Full east-west length and north-south depth in metres.
+    /// Full length along the deck and depth along the passage, in metres.
     pub size: [f64; 2],
     pub height: f64,
     pub clear_height: f64,
@@ -59,6 +82,13 @@ pub struct Span {
     pub west_bank: Option<Bank>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub east_bank: Option<Bank>,
+    /// Defaults to east_west. A north_south deck has no stairs or banks.
+    #[serde(
+        default,
+        deserialize_with = "SpanOrientation::from_name",
+        skip_serializing_if = "SpanOrientation::is_default"
+    )]
+    pub orientation: SpanOrientation,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -83,9 +113,21 @@ impl Crossing {
 impl Span {
     pub(crate) const MIN_HEIGHT: f64 = 3.5;
 
+    /// Indices into world [x, z], in [deck, passage] order.
+    pub(crate) fn axes(self) -> [usize; 2] {
+        match self.orientation {
+            SpanOrientation::EastWest => [0, 1],
+            SpanOrientation::NorthSouth => [1, 0],
+        }
+    }
+
+    pub(crate) fn world_size(self) -> [f64; 2] {
+        self.axes().map(|i| self.size[i])
+    }
+
     pub(crate) fn bounds(self) -> Bounds {
         let c = DVec2::from(self.center);
-        let half = DVec2::from(self.size) * 0.5;
+        let half = DVec2::from(self.world_size()) * 0.5;
         Bounds {
             min: c - half,
             max: c + half,
@@ -94,8 +136,9 @@ impl Span {
 
     pub(crate) fn extent(self) -> Bounds {
         let mut b = self.bounds();
-        b.min.x -= self.west_bank.map_or(0., |bank| bank.length);
-        b.max.x += self.east_bank.map_or(0., |bank| bank.length);
+        let [along, _] = self.axes();
+        b.min[along] -= self.west_bank.map_or(0., |bank| bank.length);
+        b.max[along] += self.east_bank.map_or(0., |bank| bank.length);
         b
     }
 
@@ -114,11 +157,18 @@ impl Span {
     }
 
     pub(crate) fn opening(self) -> Bounds {
-        let b = self.bounds();
-        Bounds {
-            min: DVec2::new(self.center[0] - self.opening_width * 0.5, b.min.y),
-            max: DVec2::new(self.center[0] + self.opening_width * 0.5, b.max.y),
-        }
+        let [along, _] = self.axes();
+        let mut b = self.bounds();
+        b.min[along] = self.center[along] - self.opening_width * 0.5;
+        b.max[along] = self.center[along] + self.opening_width * 0.5;
+        b
+    }
+
+    // Called only under a span. The shoulders own both jambs.
+    pub(super) fn over_passage(self, p: DVec2) -> bool {
+        let [along, _] = self.axes();
+        let gap = self.opening();
+        gap.min[along] < p[along] && p[along] < gap.max[along]
     }
 
     pub(crate) fn covers(self, p: DVec2) -> bool {
@@ -137,7 +187,14 @@ impl Span {
 
     pub(crate) fn links(&self) -> Crossing {
         let b = self.opening();
-        let [x, z] = self.center;
+        let [along, across] = self.axes();
+        let crossing = |axis: usize| {
+            [b.min[axis] - 1., b.max[axis] + 1.].map(|v| {
+                let mut p = DVec2::from(self.center);
+                p[axis] = v;
+                p
+            })
+        };
         let deck = self.bounds();
         let grade = |bank: Bank, rim: f64, outward: f64| {
             let at = DVec2::new(rim, bank.link_z?);
@@ -145,8 +202,8 @@ impl Span {
             Some([at + d, at - d])
         };
         Crossing {
-            ground: [b.min.y - 1., b.max.y + 1.].map(|z| DVec2::new(x, z)),
-            upper: [b.min.x - 1., b.max.x + 1.].map(|x| DVec2::new(x, z)),
+            ground: crossing(across),
+            upper: crossing(along),
             stairs: self.flight().map(Flight::landings),
             west: self.west_bank.and_then(|bank| grade(bank, deck.min.x, -1.)),
             east: self.east_bank.and_then(|bank| grade(bank, deck.max.x, 1.)),
@@ -174,17 +231,27 @@ impl Span {
     // Shoulders and removable cap. Both the renderer and all physical
     // casts use these solids and the same Flight::treads iterator.
     pub(crate) fn slabs(self) -> [Slab; 3] {
-        let b = self.bounds();
+        self.slabs_over(self.bounds())
+    }
+
+    // The mesh merges adjoining banks into the shoulders to omit buried walls.
+    pub(crate) fn slabs_over(self, b: Bounds) -> [Slab; 3] {
+        let [along, _] = self.axes();
         let gap = self.opening();
-        let slab = |left, right, bottom, role| Slab {
-            min: DVec3::new(left, bottom, b.min.y),
-            max: DVec3::new(right, self.height, b.max.y),
-            role,
+        let slab = |start, end, bottom, role| {
+            let Bounds { mut min, mut max } = b;
+            min[along] = start;
+            max[along] = end;
+            Slab {
+                min: DVec3::new(min.x, bottom, min.y),
+                max: DVec3::new(max.x, self.height, max.y),
+                role,
+            }
         };
         [
-            slab(b.min.x, gap.min.x, 0., Role::Shoulder),
-            slab(gap.max.x, b.max.x, 0., Role::Shoulder),
-            slab(gap.min.x, gap.max.x, self.clear_height, Role::Cap),
+            slab(b.min[along], gap.min[along], 0., Role::Shoulder),
+            slab(gap.max[along], b.max[along], 0., Role::Shoulder),
+            slab(gap.min[along], gap.max[along], self.clear_height, Role::Cap),
         ]
     }
 
@@ -217,6 +284,11 @@ impl Span {
     }
 
     fn validate(self) -> Result<(), String> {
+        if self.orientation == SpanOrientation::NorthSouth
+            && (self.stair_x.is_some() || self.west_bank.is_some() || self.east_bank.is_some())
+        {
+            return Err("north_south spans do not support stairs or banks".into());
+        }
         let b = self.bounds();
         if !(16.0..=256.).contains(&self.size[0])
             || !(6.0..=64.).contains(&self.size[1])
@@ -382,6 +454,7 @@ fn half_metre_clearance_is_independent_of_span_ids() {
                 stair_x: None,
                 west_bank: None,
                 east_bank: None,
+                orientation: SpanOrientation::EastWest,
             }
         };
         let valid = |id: &str| {

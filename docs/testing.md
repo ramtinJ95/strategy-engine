@@ -23,6 +23,7 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `generate` | Replace the map from a seeded `recipe`. Returns `generated` with an editable `plan`. |
 | `vary` | Reroll one building or prop using `id` and `seed`, preserving its parcel. |
 | `map` | Replace the entire layout with a validated `plan`. Any failure rejects the whole edit. |
+| `set_time` | Set [resident daylight](#set-resident-daylight) by `minute` (600–840), without advancing or clearing a trial. |
 | `relief` | Rebake the [hills](#inspect-a-generated-pass) from `plan` and reseat props without rescattering them. |
 | `move_stairs` | Shift the flight to `x` on an existing terrace. Reconnect the roads on both levels. |
 | `road` | Set a 2 m wide road through two or more points. Segments must be ≥1 cm. Name the `level` at a [crossing](#put-two-roads-through-the-same-vertex). |
@@ -576,7 +577,7 @@ cargo test --locked --release --lib building_visibility -- --ignored --test-thre
 cargo test --locked --release --lib benchmark_building -- --ignored --nocapture --test-threads=1
 ```
 
-**Roofs on, seed 17, tick zero.** Static triangles per pass and draws
+**Noon, roofs on, seed 17, tick zero.** Static triangles per pass and draws
 at 960 × 600. Before = `01764e9`, including distant trees. Resident bytes
 and triangles do not change. The last column is the extra camera + sun
 work relative to splitting at every omission, with tree detail held fixed.
@@ -610,9 +611,11 @@ geometry design.
 **What gets submitted.** [At upload](../src/render/mesh.rs), keep each
 building shell contiguous and put fitted hearths, then furnishings,
 at the end of the page index buffer. Keep shells and hearths in spatial
-order: the sun needs every in-volume hearth. Put sun-exposed furnishings
-first so they touch the hearths, then the rest. Within each class sort by
-door side and distance to the jamb. Still test each group independently.
+order: the sun needs every in-volume hearth. Sort furnishings once by
+door side and distance to the jamb. Dropping the baked noon exposure key
+changed no triangles or draws at the ten views above at 10:00, noon or
+14:00. Never sort or upload on a time edit. Still test each group
+independently against the current direction.
 Furnishings include tables, legs, contents, rugs and trim. Floorboards,
 foundations, doors, hardware and roof attachments stay with the shell.
 No duplicate indices, new GPU buffers, per-frame uploads or changes to
@@ -645,7 +648,7 @@ units, keeping non-box pieces, moving quads and removable caps separate.
 - The sun always sees the physical roof. Test furnishings along the sun
   ray. Keep the hearth: removing it changed **226 raw shadow texels**
   in each regional view (town and forest) even when no colour changed.
-  No building is clipped there and no table admits sun. A west-facing
+  At noon no building is clipped there and no table admits sun. A west-facing
   room can admit sun: its table must stay, but it need not add a draw.
 
 **Bound per building page, per pass.** Trim invisible prefixes and
@@ -679,14 +682,37 @@ On one 48-house page, rotate through all four door sides and depths 4.5,
 5.21, 5.23 and 6 m. At 24 m, 30°, 0° the unbounded page took 13 camera
 and seven shadow draws instead of one each. At 180 m the new sun pass
 retains six west-facing tables and skips 42 without an extra draw.
-The tests compare colour and depth over three span/tilt pairs and 12 yaws,
-and across two streamed grids with a house over the seam. The steep
-streamed view saves 432 camera and 240 shadow triangles.
+The graphics selection of the verification pass compares colour and depth
+over three span/tilt pairs and four cardinal yaws at 10:00, noon and 14:00
+(36 views). The ignored release test uses all 12 yaws at 30° intervals
+(108 views). A separate test checks two streamed grids with a house over
+the seam at noon. The steep streamed view saves 432 camera and 240 shadow
+triangles.
 
 A separate release fixture builds 25 flat 48 m streamed grids of eight
 houses each, with no terrain or prop draws. At 420 m, yaw 0°, tilt 35°
 and 65°, it takes 25 camera + 25 sun draws, unchanged from the reference;
-the unbounded version took 75 + 50 and 25 + 50 respectively.
+the unbounded version took 75 + 50 and 25 + 50 respectively. Check the
+21,000 shadow triangles saved too (25 × 7 hidden tables × 120). A whole
+room tail fits inside the gap threshold; removing the sort still gave
+50 draws but saved only 12,000 triangles.
+
+**Moving light.** At 960 × 600 the camera rows stay fixed. For the ten
+views the tests pin both passes at 10:00 and 14:00 against the same
+page limits. At regional zoom each scene saves 2,160 shadow triangles
+with one extra draw at 10:00, versus 12,000 with no extra draw at noon
+and 14:00. This is not a uniform saving across the day.
+
+For the room guard, the graphics selection of the verification pass checks
+four elevation/azimuth pairs (30°/0°, 15°/0°, 8°/45°, 3°/180°) at three
+stops in both scenes. It compares all 24 views but stops drawing the stale
+guard once both depth and colour have changed. The ignored release test
+sweeps five elevations (60°, 30°,
+15°, 8°, 3°) and six azimuths (−57°, 0°, 45°, 90°, 115°, 180°) at the
+same stops. All 180 views matched the all-room reference on Metal.
+Keeping the noon direction only in the doorway test changed depth in
+82 views and colour in six. These are diagnostic directions, not extra
+supported hours.
 
 **Checks.** The reference keeps original index order, cell clipping and
 roof cuts. Compare resolved RGBA and every bit of the 2048² Depth32Float
@@ -695,7 +721,9 @@ sun texture, not two neighbouring frames. Separate Metal builds of
 and both draw-stress views at 320, 960 and 1440 px in both scenes (42
 pairs). The in-process reference also had zero changes over
 2,260 pairs (five views × two widths × two scenes × roofs on or each of
-112 cutaways). The same check passed on the saved `9b4bf2b` planting;
+112 cutaways). Count the draws per page in each cutaway too, allowing
+the extra split only on the camera page containing the lifted roof.
+The same image check passed on the saved `9b4bf2b` planting;
 regenerating the forest instead would compare different trees. Another
 3,436 pairs cover houses, bakery, mill and store, all four door directions
 including near 10 km, paired leaves in 5° steps through 90° at fixed
@@ -1211,7 +1239,8 @@ Open [courtyard.json](../scenes/courtyard.json) with
 `target/debug/strategy-engine --viewer scenes/courtyard.json`. A map has a
 required `sites` object keyed by ID, optional `roads` mapping IDs to point
 lists or [single-level roads](#put-two-roads-through-the-same-vertex),
-and an optional `auto_roads` boolean (default false). Each site holds
+an optional `auto_roads` boolean (default false) and optional
+[daylight](#set-resident-daylight) in `environment`. Each site holds
 the fields of a `site` command without `op` or `id`. For sites with doors:
 
 - `wall_height` is 2.6–6 m (default 3). `roof_rise` is 0.5–4 m above
@@ -1674,7 +1703,7 @@ Here is the ridge plan fragment:
 {"spans":{"ridge":{"center":[0,0],"size":[36,12],"height":5,"clear_height":3.25,"opening_width":5,"stair_x":-7}}}
 ```
 
-- Size is 16–256 m east–west by 6–64 m north–south. The centred opening
+- Size is 16–256 m along the deck by 6–64 m along the passage. The centred opening
   must be at least 2.5 m wide, with ≥4 m of solid shoulder on each side.
   Height is 3.5–8 m. Leave ≥0.25 m of cap above the opening and more
   clearance than a 3 m body plus its floor offset (about 0.22 m).
@@ -1737,6 +1766,54 @@ Measure fresh draws rather than cached viewer frames:
   echo '{"op":"capture","camera":{"size":[916,740]}}'
   echo '{"op":"capture","camera":{"size":[916,740]},"cutaway":"ridge"}'
 } | target/debug/strategy-engine | jq -c 'select(.stats) | [.backend,.stats]'
+```
+
+### Turn a ridge a quarter turn
+
+Can the north crew cross the west road without joining it? In
+[the turned scene](../scenes/turned-ridge.jsonl), set `orientation` on
+the span, not the roads. It names the **deck** axis. Omit it for
+`east_west` (also omitted on save). `north_south` puts the passage on
+the east–west axis. Both use `size: [length along deck, depth along passage]`
+and world `[x,z]` coordinates. The turned ridge rejects `stair_x`,
+`west_bank` and `east_bank`. Turning the span does not turn the sites
+or the road points for you.
+
+```sh
+bin=target/debug/strategy-engine
+{
+  cat scenes/turned-ridge.jsonl
+  echo '{"op":"inspect"}'
+  echo '{"op":"step","ticks":360}'
+  echo '{"op":"pick","camera":{"yaw":90,"tilt":75},"pixel":[480,300]}'
+  echo '{"op":"pick","camera":{"yaw":90,"tilt":75},"pixel":[480,300],"cutaway":"ridge"}'
+  jq -nc 'null,"ridge" | {op:"capture",cutaway:.,camera:{yaw:-60,tilt:54,span:46,target_y:3,size:[1104,800]}}'
+  echo '{"op":"step","ticks":360}'
+} | "$bin" > target/turned.jsonl
+jq -c '.crossings.ridge // (if .agents then [.tick,.agents] elif .result=="pick" then [.level,.elevation] else empty end)' target/turned.jsonl
+jq -r 'select(.png_base64) | .png_base64' target/turned.jsonl |
+  for name in turned-ridge turned-tunnel; do
+    read -r png && printf '%s' "$png" | base64 -d > "target/$name.png"
+  done
+```
+
+`ground` runs from `[-7,0]` to `[7,0]`; `upper` runs from `[0,-3.5]`
+to `[0,3.5]`. Both roads explicitly visit `[0,0]`. At tick 360 the
+walkers share that point, 5 m apart vertically. Compare the
+[intact ridge](../scenes/turned-ridge.jpg) and
+[revealed tunnel](../scenes/turned-tunnel.jpg). The centre pick changes
+from `ridge` at 5 m to `ground` at 0 m. The shadow stays; both walkers
+arrive on tick 720 without waiting.
+
+To exercise **Reveal tunnel: ridge** and **Restore: ridge** in the viewer,
+look down the passage first so the near shoulder won't hide the walker:
+
+```sh
+{
+  echo '{"op":"key","key":"Q","hold":43}'
+  echo '{"op":"advance","frames":60}'
+  cat tests/traces/ridge.jsonl
+} | "$bin" --drive scenes/turned-ridge.jsonl > target/turned-drive.jsonl
 ```
 
 ### Put two roads through the same vertex
@@ -1889,6 +1966,171 @@ while submitting commands: a PNG reply can exceed the OS pipe buffer.
 Only capture opens a graphics device. An unavailable adapter is an error,
 not an empty picture. In Rust, use `Session::execute` for commands and
 `session.world.snapshot()` for a GPU-independent layout.
+
+### Set resident daylight
+
+Keep the roofs on. Can you follow the same road and find the mill as the
+shadows shift? `set_time` takes an **integer civil minute since
+midnight, 600 through 840 inclusive** (10:00–14:00). The clock stays fixed:
+even stepping the trial does not change it. For example, start at walk tick
+180 and compare the same view at noon, 10:00 and noon again:
+
+```sh
+{
+  cat scenes/walk.jsonl
+  echo '{"op":"capture"}'
+  echo '{"op":"set_time","minute":600}'
+  echo '{"op":"capture"}'
+  echo '{"op":"step","ticks":0}'
+  echo '{"op":"set_time","minute":720}'
+  echo '{"op":"capture"}'
+} | target/debug/strategy-engine > target/daylight.jsonl
+jq -s '[.[] | select(.result=="capture")] | [.[0]==.[2], .[0].png_base64!=.[1].png_base64]' target/daylight.jsonl
+```
+
+Expect `[true,true]` and the same motion at tick 180. The command returns
+`applied` and changes illumination only. Routes, the live trial, shelter and
+driven rain probes are unchanged. Invalid times are errors, never clamped;
+the previous plan and trial survive a rejected edit or map load.
+
+The saved plan contains `"environment":{"minute":600}` at 10:00. Missing
+`environment` or a missing saved `minute` means noon (720). Omit the
+default environment on save. The command still requires `minute` and
+updates only that field. **Copy map JSON** or
+the full viewer `world` preserves the setting, not a running trial. Replay
+the commands for that. `reset` and a new `generate` start at noon;
+**Reset layout** restores the opened scene, including its time and trial.
+SQLite surveys and `--regions` remain noon-only: neither protocol accepts
+`set_time` or `map`. The streamed caster coverage proof is still for noon.
+
+**F6** opens or hides the daylight controls. Use the presets, slider or
+one-minute buttons. The [viewer replay](../tests/traces/daylight.jsonl)
+uses the same controls as the window:
+
+```sh
+target/debug/strategy-engine --drive scenes/walk.jsonl \
+  < tests/traces/daylight.jsonl | jq -c 'select(.png_base64) | [(.world.environment.minute // 720), .motion.tick]'
+```
+
+Expect minutes 720, 600, 840, 720, all at tick 180. In a paused viewer
+the release frame redraws once without a static upload. The following
+layout returned by `click` is already cached (zero draws). A standalone
+`capture` still builds its own geometry. The lighting key uses the same
+frame snapshot for traffic, culling, shadows and shading. Direct and
+ambient RGB are **provisional** linear values in [the three authored keys](../src/environment.rs),
+not a calendar or an approved colour grade.
+
+#### Why stop at 10:00 and 14:00?
+
+The authored arc stays between **41.975°** and 52.265° elevation. A 2048²
+map samples ground along the rays about every 5.4 / 11.0 / 25.0 cm at the
+lowest sun for the [three stops](#separate-building-copies). In a release
+Metal sweep of all 241 minutes, we traced an 80×32 grid along the upper
+south wall of a closed workshop. Count a miss when a CPU ray hits the roof
+first but the four depth comparisons give at least half light. These are
+contact samples, not fractions of the screen.
+
+| Span | Noon | Worst over 241 minutes | Ceiling | 30°, azimuth −57° |
+| --- | ---: | ---: | ---: | ---: |
+| 36 m | 8/2,006 (0.40%) | 38/1,222 (3.11%) | 4% | 23/1,158 |
+| 84 m | 15/2,006 (0.75%) | 63/1,222 (5.16%) | 6% | 43/1,158 |
+| 204 m | 64/2,006 (3.19%) | 143/1,360 (10.51%) | 12% | 209/1,158 (18.05%) |
+
+The roof covers fewer samples as the ray turns, so part of the percentage
+increase comes from the smaller denominator. The 2 cm grid also quantizes
+the result: 143 misses equal 1.79 full rows, about 3.6 cm of wall on
+average, not a 10% gap in the image. This is less than one regional
+ground texel, not a bound on the widest local gap. Keep noon, both
+endpoints and the worst sampled minutes (601 and 631) in the
+[depth test](../src/render/tests/daylight.rs). The ceilings leave a small
+margin for raster rounding; the separate 30° regional probe fails.
+
+At 14:00 the sun grazes the south wall. Both the graphics selection of
+the verification pass and the release sweep also sample a west wall at
+noon and 14:00, under the eave opposite an east entrance.
+At 14:00 alone, a 1024² map misses 84/1,009 at 84 m and doubling the
+slope bias misses 576/1,009 at 204 m. Both pass on the south wall alone.
+
+| West wall | Noon | 14:00 | Ceiling |
+| --- | ---: | ---: | ---: |
+| 36 m | 40/1,762 | 14/1,009 | 4% |
+| 84 m | 64/1,762 | 42/1,009 | 6% |
+| 204 m | 84/1,762 | 91/1,009 | 12% |
+
+**Image check.** Render Town and Forest, roofs on, at 1440×900. Compare
+2048² against 4096² with the same light, bias and geometry. At 64 points
+on each of `home2-7`, `home4-7` and `mill-7`, project the east roof edge
+along the light ray onto the ground. Take 24 samples across each strip:
+25 cm either side of the projected shadow (one regional texel per side),
+40–120 cm below the south wall top, and 0–32 cm out from its base.
+Count each pixel once per band. Drop the sunlit roof skin and the hidden
+regional upper wall: the old probes there read zero at all three times.
+
+Four isolated rows gave a misleading baseline. At 84 m the upper wall
+already failed the original 3-level / 10% limit at noon (3.083, 108/703
+above 8). At minute 676 it reached 6.080 when the moving edge crossed
+the rows. The denser strips measure the area affected, not whether the
+edge happens to land on one of four lines.
+
+Each cell gives the mean maximum RGB-channel difference in 8-bit levels
+and the percentage of pixels above 8/255 (Metal). Show the larger value
+for each metric across Town and Forest. The last column also maximizes
+across minutes; the two peaks need not coincide.
+
+| Span, band | Noon | 10:00 | 14:00 | Worst over 241 minutes |
+| --- | ---: | ---: | ---: | ---: |
+| 36 m cast edge | 0.88 / 4.02% | 0.94 / 4.27% | 1.01 / 4.18% | 1.38 / 6.86% |
+| 36 m upper wall | 1.80 / 8.79% | 1.33 / 5.47% | 0.15 / 0.63% | 2.09 / 8.90% |
+| 36 m wall base | 0.18 / 0.74% | 0.07 / 0.25% | 0.51 / 1.52% | 0.58 / 1.76% |
+| 84 m cast edge | 1.45 / 6.63% | 2.14 / 9.76% | 1.57 / 6.55% | 2.88 / 13.29% |
+| 84 m upper wall | 2.73 / 13.10% | 1.07 / 4.15% | 0.35 / 1.26% | 3.23 / 15.07% |
+| 84 m wall base | 0.45 / 1.09% | 0.25 / 0.90% | 0.97 / 3.53% | 1.17 / 5.16% |
+| 204 m cast edge | 2.89 / 14.81% | 3.36 / 17.02% | 1.57 / 6.25% | 3.69 / 19.02% |
+| 204 m wall base | 2.07 / 9.48% | 0.87 / 2.61% | 3.41 / 13.73% | 3.75 / 17.32% |
+
+Apply the **same limits at every minute, including noon**, to each band
+and scene separately. Mean / fraction above 8: 2.5 / 12.5% at 36 m,
+4 / 20% at 84 m, 5 / 25% at 204 m. Larger texels affect more of a strip;
+even at regional zoom at least three quarters of its pixels must stay
+within 8 levels. These regression limits leave room for raster rounding,
+not a halving of resolution: a 1024² control failed the 36 m upper wall
+at minute 665 (3.64 / 15.28%, versus 1.80 / 8.79% at stock noon).
+The graphics selection of the verification pass checks noon, both
+endpoints and one interior peak per zoom (665, 741, 829). The release
+command below checks all 241 minutes for both the image and south-wall
+eave tests.
+
+**Keep 10:00–14:00.** The independent review found both endpoints clean
+at all three stops. The ground and wall measurements show more error
+than noon in some bands, especially the regional morning edge. They
+support this interval, not a claim that the next minute fails. Improve
+low-sun contacts before widening it.
+
+The graphics selection of the verification pass checks both endpoint
+directions independently of the shadow maps.
+Trace the two authored rays from the ground around offset buildings and
+count both false dark and false light against bare-ground pixels. On lit
+white south and west walls, check the rendered red channel against the
+authored ray's dot product with the wall normal, allowing one sRGB level
+for rounding. This catches a rotated shader light even if the shadows
+are correct. Compare Town and Forest colour and raw depth with all clipping
+disabled, including off-camera tree casters. The [room controls](#building-visibility) also
+exercise lights outside the public clock range.
+
+Keep one 16 MiB Depth32Float map and `144 + 32 × submitted poses` bytes per
+draw update. Orthographic clip W is always one, so the two redundant matrix
+rows carry the extra light values. The [WGSL readback test](../src/render/tests/vegetation/vertices.rs)
+checks W at all seven projection sites and all nine light components
+bit-for-bit, using a rotated camera. Revisit this layout
+before a perspective or cascaded light projection. No cache or byte budget
+is relaxed at noon.
+
+```sh
+cargo test --locked --lib -- --include-ignored --test-threads=1 daylight packed_light traffic_retains_an_invisible_walker building_visibility_sun_sweep building_visibility_mixed
+cargo test --locked --release --lib -- --ignored --test-threads=1 daylight_contacts daylight_eave building_visibility_sun_sweep building_visibility_mixed
+cargo test --locked --test agents daylight -- --include-ignored --test-threads=1
+cargo test --locked --test regions streamed_protocols
+```
 
 ### Inspect painted surfaces
 
@@ -2419,6 +2661,14 @@ overlapping swept segments, including reverse legs and original routes
 behind detours. Long legs group adjacent segments into at most 64 boxes;
 false positives only reduce parallelism. Within each group, collisions
 still use input priority. Resident and lane IDs never move.
+
+Traffic ticks must not allocate, even when a crew changes destination.
+The verification pass counts allocations on each step through departures,
+stair crossings, district changes, shortage and restock. Run just this
+check with `cargo test --locked --test traffic_allocations`.
+This isolated test runs inline. It excludes setup,
+orders between ticks, JSON and submission to the worker pool. Rayon's
+submission queue can still allocate when a caller starts a parallel batch.
 
 In the avenues fixture, replace the last flow with a copy of the first:
 only that pair shares a district (63 total). A trip from the bakery to
@@ -2955,7 +3205,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --no-default-features
 cargo test --locked
 cargo test --locked --release --no-default-features --lib geometry::assembly -- --ignored --nocapture
-cargo test --locked --lib -- --ignored --test-threads=1 render::tests:: vary_one_tree_and_restore survey_holds_last_image zoom_changes_static_submission_without_reloading_or_advancing
+cargo test --locked --lib -- --ignored --test-threads=1 render::tests:: daylight vary_one_tree_and_restore survey_holds_last_image zoom_changes_static_submission_without_reloading_or_advancing
 cargo test --locked --test agents -- --ignored --test-threads=1 captures_show cutaway_keeps capture_follows compact_viewer_frames
 cargo test --locked --test regions -- --ignored --test-threads=1
 ```

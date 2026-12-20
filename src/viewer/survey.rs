@@ -1,7 +1,7 @@
 //! A read-only moving lens over a baked map. The scene uses the viewer's
 //! existing device and texture; the grid shows residency, not a second map.
 use super::{
-    Camera, GOLD, INK, MUTED, Navigation, Poses, Rect, Renderer, Target, Ui, egui, heading,
+    Camera, Frame, GOLD, INK, MUTED, Navigation, Rect, Renderer, Target, Ui, egui, heading,
 };
 use crate::{
     DrawStats,
@@ -97,7 +97,7 @@ impl Survey {
             return self.held(renderer, Some(target), previous);
         }
         self.displayed = Some(camera);
-        renderer.draw(self.cache.scene(), camera, target, None, &Poses::default())
+        renderer.draw(self.cache.scene(), camera, target, None, &Frame::default())
     }
 
     pub fn sidebar(&mut self, ui: &mut Ui) {

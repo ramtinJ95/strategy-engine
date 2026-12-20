@@ -8,7 +8,7 @@ mod tests;
 mod trees;
 mod visibility;
 
-use crate::{Part, World};
+use crate::{Part, World, environment::Light};
 pub use atlas::{AtlasStats, finish_code};
 use base64::{Engine, engine::general_purpose::STANDARD};
 #[cfg(any(feature = "viewer", test))]
@@ -28,15 +28,47 @@ const SAMPLES: u32 = 4;
 const SHADOW_SIDE: u32 = 2048;
 const WAIT: Duration = Duration::from_secs(10);
 
-// Mirrors Scene in settlement.wgsl with two column-major matrices.
+// Mirrored by Projection, clip() and lighting() in settlement.wgsl.
+// Orthographic W is always one. Its redundant row carries RGB and one
+// direction component without changing the 144-byte frame upload.
+// Revisit before using perspective or cascades. CPU culling stays unpacked.
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+struct Projection {
+    columns: [[f32; 4]; 4],
+}
+
+impl Projection {
+    fn pack(matrix: glam::Mat4, rgb: glam::Vec3, component: f32) -> Self {
+        debug_assert_eq!(matrix.row(3), glam::Vec4::W);
+        let mut columns = matrix.to_cols_array_2d();
+        for (column, value) in columns.iter_mut().zip(rgb.extend(component).to_array()) {
+            column[3] = value;
+        }
+        Self { columns }
+    }
+}
+
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 struct SceneUniform {
-    view: [f32; 16],
-    light: [f32; 16],
+    view: Projection,
+    light: Projection,
     limb_scale: f32,
     sun_y: f32,
     origin: [f32; 2],
+}
+
+impl SceneUniform {
+    fn pack([view, light]: [glam::Mat4; 2], sun: Light, limb_scale: f32, origin: [f32; 2]) -> Self {
+        Self {
+            view: Projection::pack(view, sun.ambient, sun.direction.x),
+            light: Projection::pack(light, sun.direct, sun.direction.z),
+            limb_scale,
+            sun_y: sun.direction.y,
+            origin,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -97,15 +129,24 @@ const INITIAL_WALKERS: usize = 128;
 // Keep loaded instances first so both variants use a single upload and
 // one shared vertex buffer. Never reorder the underlying simulation.
 #[derive(Default, PartialEq)]
-pub(crate) struct Poses {
+pub(crate) struct Frame {
+    pub light: Light,
+    #[cfg(test)]
+    stale_room_sun: bool,
     walkers: Vec<Walker>,
     loaded: usize,
 }
 
-impl Poses {
-    pub fn clear(&mut self) {
+impl Frame {
+    pub fn prepare(&mut self, world: &World, trial: Option<&crate::Trial>, camera: Camera) {
+        self.light = world.environment.light();
         self.walkers.clear();
         self.loaded = 0;
+        match trial {
+            Some(crate::Trial::Solo(m)) => self.push(m.pose(), false),
+            Some(crate::Trial::Traffic(t)) => t.poses(self, camera),
+            None => {}
+        }
     }
 
     pub fn push(&mut self, pose: Walker, loaded: bool) {
@@ -287,13 +328,7 @@ fn pipeline(
         fragment: (!shadow).then_some(gpu::FragmentState {
             module: shader,
             entry_point: Some("shade"),
-            compilation_options: gpu::PipelineCompilationOptions {
-                constants: &[
-                    ("SUN_X", camera::SUN.x as f64),
-                    ("SUN_Z", camera::SUN.z as f64),
-                ],
-                ..Default::default()
-            },
+            compilation_options: Default::default(),
             targets: &[Some(gpu::ColorTargetState {
                 format: COLOR,
                 blend: None,
@@ -335,6 +370,7 @@ impl Renderer {
             queue,
             backend,
             gpu::include_wgsl!("settlement.wgsl"),
+            SHADOW_SIDE,
         )
     }
 
@@ -343,6 +379,7 @@ impl Renderer {
         queue: gpu::Queue,
         backend: String,
         source: gpu::ShaderModuleDescriptor<'_>,
+        shadow_side: u32,
     ) -> Result<Self, String> {
         let (paint, atlas) = atlas::upload(&device, &queue)?;
         let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
@@ -350,7 +387,7 @@ impl Renderer {
         let shadow = texture(
             &device,
             "sun depth",
-            [SHADOW_SIDE; 2],
+            [shadow_side; 2],
             DEPTH,
             1,
             if cfg!(test) {
@@ -519,7 +556,9 @@ impl Renderer {
         let pixels = target.map_or(0, |t| {
             u64::from(t.output.width()) * u64::from(t.output.height())
         });
-        let attachments = 4 * (pixels * u64::from(2 * SAMPLES + 1) + u64::from(SHADOW_SIDE).pow(2));
+        let attachments = 4
+            * (pixels * u64::from(2 * SAMPLES + 1)
+                + u64::from(self.shadow.texture().width()).pow(2));
         let (scene_vertex_bytes, scene_index_bytes) = geometry.sizes();
         DrawStats {
             last_upload: geometry.last_upload(),
@@ -549,15 +588,15 @@ impl Renderer {
         camera: Camera,
         target: &Target,
         cutaway: Option<&str>,
-        poses: &Poses,
+        frame: &Frame,
     ) -> DrawStats {
-        if (poses.len() * size_of::<Walker>()) as u64 > self.instances.size() {
-            self.instances = Self::pose_buffer(&self.device, poses.len().next_power_of_two());
+        if (frame.len() * size_of::<Walker>()) as u64 > self.instances.size() {
+            self.instances = Self::pose_buffer(&self.device, frame.len().next_power_of_two());
         }
         let mut stats = self.resident_stats(geometry, Some(target));
         stats.dynamic_upload_bytes = self.uniform.size();
-        if !poses.walkers.is_empty() {
-            let bytes = bytemuck::cast_slice(&poses.walkers);
+        if !frame.walkers.is_empty() {
+            let bytes = bytemuck::cast_slice(&frame.walkers);
             stats.dynamic_upload_bytes += bytes.len() as u64;
             self.queue.write_buffer(&self.instances, 0, bytes);
         }
@@ -568,17 +607,9 @@ impl Renderer {
             target: std::array::from_fn(|i| camera.target[i] - origin[i]),
             ..camera
         };
-        let [view, light] = local.matrices(geometry.ceiling());
+        let [view, light] = local.matrices(geometry.ceiling(), frame.light.direction);
         let pixel = camera.span / target.output.width() as f32;
-        let data = SceneUniform {
-            view: view.to_cols_array(),
-            light: light.to_cols_array(),
-            limb_scale: trees::limb_scale(pixel),
-            // Keep normalization in shade() rather than constant-folding
-            // the entire direction with different rounding.
-            sun_y: camera::SUN.y,
-            origin,
-        };
+        let data = SceneUniform::pack([view, light], frame.light, trees::limb_scale(pixel), origin);
         // Visibility bounds are still in absolute world space.
         let shift = glam::Mat4::from_translation(glam::Vec3::new(-origin[0], 0., -origin[1]));
         let [view, light] = [view * shift, light * shift];
@@ -608,13 +639,20 @@ impl Renderer {
                 .sum(),
             ..Default::default()
         };
+        let room_sun = frame.light.direction;
+        #[cfg(test)]
+        let room_sun = if frame.stale_room_sun {
+            camera::SUN
+        } else {
+            room_sun
+        };
         for (batches, depth_view, colors, matrix, sight, skip, total) in [
             (
                 &self.sun,
                 &self.shadow,
                 &[][..],
                 light,
-                visibility::View::Sun,
+                visibility::View::Sun(room_sun),
                 None,
                 &mut submitted.shadow,
             ),
@@ -726,12 +764,12 @@ impl Renderer {
                     },
                 );
             }
-            if !poses.walkers.is_empty() {
+            if !frame.walkers.is_empty() {
                 batches.walkers.bind(&mut pass, &mut stats);
                 pass.set_vertex_buffer(0, self.template.slice(..));
                 for (first, count, vertices) in [
-                    (0, poses.loaded, Walker::PACKED_VERTICES),
-                    (poses.loaded, poses.len() - poses.loaded, Walker::VERTICES),
+                    (0, frame.loaded, Walker::PACKED_VERTICES),
+                    (frame.loaded, frame.len() - frame.loaded, Walker::VERTICES),
                 ] {
                     if count > 0 {
                         let offset = (first * size_of::<Walker>()) as u64;
@@ -752,10 +790,10 @@ impl Renderer {
         world: &World,
         camera: Camera,
         cutaway: Option<String>,
-        poses: &Poses,
+        frame: &Frame,
     ) -> Result<Capture, String> {
         let geometry = self.upload(world, None)?;
-        self.capture_scene(&geometry, camera, cutaway, poses)
+        self.capture_scene(&geometry, camera, cutaway, frame)
     }
 
     pub(crate) fn capture_scene(
@@ -763,10 +801,10 @@ impl Renderer {
         geometry: &impl Scene,
         camera: Camera,
         cutaway: Option<String>,
-        poses: &Poses,
+        frame: &Frame,
     ) -> Result<Capture, String> {
         let target = self.target(camera.size);
-        let stats = self.draw(geometry, camera, &target, cutaway.as_deref(), poses);
+        let stats = self.draw(geometry, camera, &target, cutaway.as_deref(), frame);
         Ok(Capture {
             camera,
             cutaway,

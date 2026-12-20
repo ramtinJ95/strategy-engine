@@ -171,6 +171,32 @@ fn walk_buttons_start_a_trial_then_clear_it_without_a_layout_edit() {
 }
 
 #[test]
+fn daylight_reset_restores_the_saved_minute_and_trial() {
+    let source = concat!(
+        include_str!("../../scenes/walk.jsonl"),
+        r#"{"op":"set_time","minute":613}"#
+    );
+    let mut editor = Editor::load(source).unwrap();
+    let saved = serde_json::to_string(&editor.session.world).unwrap();
+    assert_eq!(
+        Editor::map(&saved)
+            .unwrap()
+            .session
+            .world
+            .environment
+            .minute(),
+        613
+    );
+    editor.edit(crate::Command::SetTime {
+        minute: crate::Environment::NOON,
+    });
+    assert_eq!(editor.session.world.environment.minute(), 720);
+    editor.reset();
+    assert_eq!(editor.session.world.environment.minute(), 613);
+    assert_eq!(editor.session.motion().unwrap().tick, 180);
+}
+
+#[test]
 fn replay_keeps_the_trial_on_cancel_and_restores_it_on_reset() {
     let mut editor = Editor::load(include_str!("../../scenes/walk.jsonl")).unwrap();
     let mut input = Input::default();
