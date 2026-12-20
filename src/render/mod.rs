@@ -247,7 +247,14 @@ fn pipeline(
         vertex: gpu::VertexState {
             module: shader,
             entry_point: Some(entry),
-            compilation_options: Default::default(),
+            compilation_options: gpu::PipelineCompilationOptions {
+                constants: if matches!(input, Input::Trees) {
+                    trees::CONSTANTS
+                } else {
+                    &[]
+                },
+                ..Default::default()
+            },
             buffers: match input {
                 Input::Static => &scene_layout,
                 Input::Trees => &tree_layout,

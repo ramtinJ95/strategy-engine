@@ -23,26 +23,39 @@ pub(super) struct Template {
 // retreat into the trunk before dropping their indices.
 pub(super) const FAR: f32 = 168.;
 
+// Pipeline overrides are typed f32s, not WGSL abstract floats. In
+// particular the complement of the shoulder weight must round as in Rust.
+pub(super) const CONSTANTS: &[(&str, f64)] = &[
+    ("MIN_SCALE", nature::MIN_SCALE as f64),
+    ("SCALE_STEP", nature::SCALE_STEP as f64),
+    ("RIM_HEIGHT", nature::RIM_HEIGHT as f64),
+    ("SHOULDER", nature::SHOULDER as f64),
+    ("SHOULDER_RISE", nature::SHOULDER_RISE as f64),
+    ("SPOKES", nature::SPOKES as f64),
+];
+
 impl Template {
     pub fn new(device: &gpu::Device, fir: bool) -> Self {
         let mut vertices = Vec::<[u32; 4]>::new();
         let mut indices = Vec::new();
         let mut detail = Vec::new();
         let timber = u32::from_le_bytes(TIMBER);
-        for block in 0..if fir { 1 } else { 5 } {
-            // Centre +/- face normal, then signs along each face axis.
-            // Separate face vertices preserve the f32 evaluation order.
-            for face in 0..6 {
-                let first = vertices.len() as u32;
-                for corner in 0..4 {
-                    vertices.push([block, face, corner, timber]);
-                }
-                let output = if block == 0 {
-                    &mut indices
-                } else {
-                    &mut detail
-                };
-                output.extend([0, 1, 2, 0, 2, 3].map(|i| first + i));
+        let limbs = nature::AXES.into_iter().filter(|_| !fir);
+        for axis in std::iter::once(glam::Vec3::ZERO).chain(limbs) {
+            let direction = u32::from_le_bytes(axis.extend(0.).to_array().map(|x| x as i8 as u8));
+            let output = if direction == 0 {
+                &mut indices
+            } else {
+                &mut detail
+            };
+            for face in super::mesh::BLOCK_FACES {
+                let corners = face.map(|[a, b, c]| {
+                    let index = vertices.len() as u32;
+                    let offsets = u32::from_le_bytes([a as u8, b as u8, c as u8, 0]);
+                    vertices.push([0, direction, offsets, timber]);
+                    index
+                });
+                output.extend(super::mesh::quad_indices(corners));
             }
         }
         for layer in 0..if fir { 4 } else { 5 } {
@@ -54,7 +67,7 @@ impl Template {
                     *ids[usize::from(underside)][point].get_or_insert_with(|| {
                         let index = vertices.len() as u32;
                         vertices.push([
-                            5 + u32::from(fir),
+                            1 + u32::from(fir),
                             layer,
                             point as u32,
                             u32::from(underside),

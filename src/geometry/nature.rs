@@ -37,13 +37,23 @@ impl Site {
     }
 }
 
+// The vertex pipeline specializes the same constants at creation.
+pub(crate) const MIN_SCALE: f32 = 0.76;
+pub(crate) const SCALE_STEP: f32 = 0.02;
+pub(crate) const RIM_HEIGHT: f32 = 0.34;
+pub(crate) const SHOULDER: f32 = 0.72;
+pub(crate) const SHOULDER_RISE: f32 = 0.57;
+pub(crate) const SPOKES: usize = 7;
+pub(crate) const AXES: [Vec3; 4] = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z];
+
 // Shared by probes and both vertex passes. A layer picks one rotation
 // and seven independent radial scale codes. Never roll or take a sine
 // while drawing (or querying) a tree.
-pub(crate) static DIRECTIONS: LazyLock<[[f32; 2]; 700]> = LazyLock::new(|| {
+pub(crate) static DIRECTIONS: LazyLock<[[f32; 2]; 100 * SPOKES]> = LazyLock::new(|| {
     std::array::from_fn(|i| {
-        let phase = (i / 7) as f32 * 0.01;
-        let (sin, cos) = (((i % 7) as f32 + phase) * std::f32::consts::TAU / 7.).sin_cos();
+        let phase = (i / SPOKES) as f32 * 0.01;
+        let (sin, cos) =
+            (((i % SPOKES) as f32 + phase) * std::f32::consts::TAU / SPOKES as f32).sin_cos();
         [cos, sin]
     })
 });
@@ -63,14 +73,14 @@ pub(crate) fn faces(fir: bool) -> impl Iterator<Item = ([usize; 3], bool)> {
             let (a, b) = edge(i / 4);
             [
                 [a, 0, b],
-                [a, b, b + 7],
-                [a, b + 7, a + 7],
-                [a + 7, b + 7, 1],
+                [a, b, b + SPOKES],
+                [a, b + SPOKES, a + SPOKES],
+                [a + SPOKES, b + SPOKES, 1],
             ][i % 4]
         })
     });
     fn edge(i: usize) -> (usize, usize) {
-        (2 + i, 2 + (i + 1) % 7)
+        (2 + i, 2 + (i + 1) % SPOKES)
     }
     let indices = if fir {
         SKIRT.as_slice()
@@ -98,7 +108,7 @@ impl Layer {
             radius,
             height,
             phase: roll.pick(100),
-            scales: (0..7).fold(0, |bits, i| bits | (roll.pick(13) << (4 * i))),
+            scales: (0..SPOKES).fold(0, |bits, i| bits | (roll.pick(13) << (4 * i))),
             paint,
         }
     }
@@ -106,17 +116,17 @@ impl Layer {
     fn points(&self, fir: bool, depth: f32, elevation: f32) -> [Vec3; 16] {
         let base = Vec3::from(self.base);
         let up = Vec3::Y * self.height;
-        let rim = if fir { base } else { base + up * 0.34 };
+        let rim = if fir { base } else { base + up * RIM_HEIGHT };
         let mut points = [Vec3::ZERO; 16];
         points[0] = base;
         points[1] = base + up;
-        for i in 0..7 {
-            let [cos, sin] = DIRECTIONS[self.phase as usize * 7 + i];
-            let scale = 0.76 + ((self.scales >> (4 * i)) & 15) as f32 * 0.02;
+        for i in 0..SPOKES {
+            let [cos, sin] = DIRECTIONS[self.phase as usize * SPOKES + i];
+            let scale = MIN_SCALE + ((self.scales >> (4 * i)) & 15) as f32 * SCALE_STEP;
             let p = rim + Vec3::new(self.radius * cos, 0., depth * sin) * scale;
             points[2 + i] = p;
             if !fir {
-                points[9 + i] = base.lerp(p, 0.72) + up * 0.57;
+                points[2 + SPOKES + i] = base.lerp(p, SHOULDER) + up * SHOULDER_RISE;
             }
         }
         for p in &mut points {
@@ -188,8 +198,6 @@ impl Tree {
             })
     }
 }
-
-const AXES: [Vec3; 4] = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z];
 
 impl Model {
     pub(super) fn nature(&mut self, site: &Site, prop: Prop, crown_rise: f32, elevation: f32) {

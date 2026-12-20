@@ -24,6 +24,12 @@ struct Vertex {
 // Only trees have an instance-rate stream. The ordinary project entry
 // keeps its first_moving convention, including in pages adjacent to trees.
 @group(0) @binding(5) var<uniform> directions: array<vec4f,350>;
+override MIN_SCALE: f32;
+override SCALE_STEP: f32;
+override RIM_HEIGHT: f32;
+override SHOULDER: f32;
+override SHOULDER_RISE: f32;
+override SPOKES: u32;
 struct Tree {
     @location(0) corner: vec4u,
     @location(1) root: vec4f,
@@ -51,8 +57,8 @@ fn timber(t: Tree) -> vec3f {
     var x = vec3f(t.root.w,0.,0.);
     var y = vec3f(0.,t.branch.x,0.);
     var z = vec3f(0.,0.,t.root.w);
-    if k.x > 0u {
-        let d = array(vec3f(1,0,0),vec3f(-1,0,0),vec3f(0,0,1),vec3f(0,0,-1))[k.x-1u];
+    if k.y != 0u {
+        let d = vec3f(unpack4xI8(k.y).xyz);
         let up = vec3f(0,1,0);
         c = rounded(vec3f(c.x,t.branch.y,c.z) + d*t.branch.z);
         x = d*t.branch.z + up*t.branch.w;
@@ -68,19 +74,18 @@ fn timber(t: Tree) -> vec3f {
         y *= retain;
         z *= retain;
     }
-    let u = select(x,z,k.y/2u==1u);
-    let v = select(y,z,k.y/2u==2u);
-    let axis = array(z,x,y)[k.y/2u];
-    let o = rounded(c + select(axis,-axis,k.y%2u==1u));
-    return rounded(rounded(o + select(-u,u,k.z==1u || k.z==2u)) + select(-v,v,k.z>=2u));
+    let axes = array(x,y,z,-x,-y,-z);
+    let i = unpack4xU8(k.z);
+    let o = rounded(c + axes[i.x]);
+    return rounded(rounded(o + axes[i.y]) + axes[i.z]);
 }
 
 fn tree_vertex(t: Tree) -> Vertex {
     let k = t.corner;
-    if k.x < 5u {
+    if k.x == 0u {
         return Vertex(timber(t),unpack4x8unorm(k.w));
     }
-    let fir = k.x==6u;
+    let fir = k.x==2u;
     let b = array(t.base0,t.base1,t.base2,t.base3,t.base4)[k.y];
     let f = array(t.form0,t.form1,t.form2,t.form3,t.form4)[k.y];
     let h = bitcast<f32>(f.x);
@@ -88,15 +93,17 @@ fn tree_vertex(t: Tree) -> Vertex {
     if k.z==1u {
         p.y += h;
     } else if k.z>=2u {
-        let i = (k.z-2u)%7u;
-        let rot = 7u*f.y+i;
+        let i = (k.z-2u)%SPOKES;
+        let rot = SPOKES*f.y+i;
         let pair = directions[rot/2u];
         let d = select(pair.xy,pair.zw,rot%2u==1u);
-        let scale = 0.76 + rounded(vec3f(f32((f.z>>(4u*i))&15u)*0.02)).x;
-        p = rounded(p + rounded(vec3f(b.w*d.x*scale,select(h*0.34,0.,fir),b.w*d.y*scale)));
-        if k.z>=9u {
-            let weight = 0.72f;
-            p = rounded(rounded(b.xyz*(1.-weight)) + rounded(p*weight)) + rounded(vec3f(0.,h*0.57,0.));
+        let roll = f32((f.z>>(4u*i))&15u);
+        let scale = MIN_SCALE + rounded(vec3f(roll*SCALE_STEP)).x;
+        let offset = vec3f(b.w*d.x*scale, select(h*RIM_HEIGHT,0.,fir), b.w*d.y*scale);
+        p = rounded(p + rounded(offset));
+        if k.z>=2u+SPOKES {
+            let shoulder = rounded(b.xyz*(1.-SHOULDER)) + rounded(p*SHOULDER);
+            p = rounded(shoulder) + rounded(vec3f(0.,h*SHOULDER_RISE,0.));
         }
     }
     p.y += t.normal.w;

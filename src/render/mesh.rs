@@ -21,6 +21,32 @@ const GRASS: Paint = [126, 151, 92, finish::GRASS];
 const ROAD: Paint = [186, 139, 88, finish::DIRT];
 const PATH: Paint = [225, 185, 124, finish::DIRT];
 
+// Each corner names three offsets from the centre, in evaluation
+// order, in [x, y, z, -x, -y, -z]. The tree template carries those
+// same three indices, not another implementation of the face layout.
+pub(super) const BLOCK_FACES: [[[usize; 3]; 4]; 6] = {
+    const fn face(axis: usize, u: usize, v: usize) -> [[usize; 3]; 4] {
+        [
+            [axis, u + 3, v + 3],
+            [axis, u, v + 3],
+            [axis, u, v],
+            [axis, u + 3, v],
+        ]
+    }
+    [
+        face(2, 0, 1),
+        face(5, 0, 1),
+        face(0, 2, 1),
+        face(3, 2, 1),
+        face(1, 0, 2),
+        face(4, 0, 2),
+    ]
+};
+
+pub(super) fn quad_indices([a, b, c, d]: [u32; 4]) -> [u32; 6] {
+    [a, b, c, a, c, d]
+}
+
 // Each moving body streams two vec4s. The body, optional pack and stride
 // weights are immutable and shared between both passes and all walkers.
 #[repr(C)]
@@ -437,8 +463,8 @@ impl<'a> Mesh<'a> {
         index
     }
 
-    fn face(&mut self, [a, b, c, d]: [u32; 4]) {
-        self.indices.extend([a, b, c, a, c, d]);
+    fn face(&mut self, corners: [u32; 4]) {
+        self.indices.extend(quad_indices(corners));
     }
 
     fn quad(&mut self, points: [Vec3; 4], paint: Paint) {
@@ -459,15 +485,12 @@ impl<'a> Mesh<'a> {
                 }
             }
             // Bits 0,1,2 select the positive X,Y,Z side respectively.
-            for face in [
-                [4, 5, 7, 6],
-                [0, 1, 3, 2],
-                [1, 5, 7, 3],
-                [0, 4, 6, 2],
-                [2, 3, 7, 6],
-                [0, 1, 5, 4],
-            ] {
-                self.face(face.map(|index| base + index));
+            static FACES: std::sync::LazyLock<[[u32; 4]; 6]> = std::sync::LazyLock::new(|| {
+                BLOCK_FACES
+                    .map(|face| face.map(|axes| axes.map(|i| [1, 2, 4, 0, 0, 0][i]).iter().sum()))
+            });
+            for face in *FACES {
+                self.face(face.map(|i| base + i));
             }
             return;
         }
@@ -475,18 +498,12 @@ impl<'a> Mesh<'a> {
     }
 
     fn block_faces(&mut self, center: Vec3, x: Vec3, y: Vec3, z: Vec3, paint: Paint) {
-        for (u, v, axis) in [(x, y, z), (z, y, x), (x, z, y)] {
-            for origin in [center + axis, center - axis] {
-                self.quad(
-                    [
-                        origin - u - v,
-                        origin + u - v,
-                        origin + u + v,
-                        origin - u + v,
-                    ],
-                    paint,
-                );
-            }
+        let axes = [x, y, z, -x, -y, -z];
+        for face in BLOCK_FACES {
+            self.quad(
+                face.map(|[a, b, c]| center + axes[a] + axes[b] + axes[c]),
+                paint,
+            );
         }
     }
 
