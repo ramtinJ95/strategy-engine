@@ -236,7 +236,7 @@ impl Ribbons {
 }
 
 pub(crate) struct Geometry {
-    heights: [f32; 2],
+    pub(super) heights: [f32; 2],
     terrain: (
         Option<Relief>,
         Option<Terrace>,

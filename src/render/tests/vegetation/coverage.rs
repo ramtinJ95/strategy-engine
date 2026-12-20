@@ -14,8 +14,8 @@ impl Scene for Silhouette {
             .filter(|p| matches!(p.kind, buffers::Kind::Trees { .. }))
     }
 
-    fn ceiling(&self) -> f32 {
-        self.0.ceiling()
+    fn height_bounds(&self) -> [f32; 2] {
+        self.0.height_bounds()
     }
     fn last_upload(&self) -> StaticUpload {
         self.0.last_upload()
@@ -37,7 +37,7 @@ fn tree_pixels_do_not_depend_on_page_neighbours() {
         let grouped = Silhouette(r.upload(&world, None).unwrap());
         // Hold the matrices fixed. The neighbour shares the page, but
         // its separate culling chunk is well outside the frame.
-        alone.0.ceiling = grouped.ceiling();
+        alone.0.heights = grouped.height_bounds();
         assert_eq!(grouped.pages().map(|p| p.count).collect::<Vec<_>>(), [2]);
         let radius = world.sites["tree"]
             .model
