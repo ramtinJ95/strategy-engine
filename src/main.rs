@@ -79,8 +79,25 @@ fn main() -> io::Result<ExitCode> {
         }
         .map_err(io::Error::other)?;
         return lines(|line, out| {
-            let action =
-                serde_json::from_str(line).map_err(|e| match serde_json::from_str(line) {
+            let action = serde_json::from_str(line).map_err(|e| {
+                // Never retry a refused forecast as an unbounded resident Command.
+                if let Some(reason) = regions::Action::forecast_limit(&e) {
+                    return reason.into();
+                }
+                if !serde_json::from_str::<Operation>(line).is_ok_and(|tag| {
+                    matches!(
+                        tag.op.as_str(),
+                        "travel"
+                            | "step"
+                            | "traffic"
+                            | "step_census"
+                            | "fingerprint"
+                            | "custody_trace"
+                    )
+                }) {
+                    return e.to_string();
+                }
+                match serde_json::from_str(line) {
                     Ok(
                         Command::Travel { .. }
                         | Command::Step { .. }
@@ -89,7 +106,8 @@ fn main() -> io::Result<ExitCode> {
                     ) => "streamed sessions cannot start or step a trial; use a resident session"
                         .into(),
                     other => decode_error(other, e),
-                })?;
+                }
+            })?;
             world
                 .execute(action)
                 .map(|reply| serde_json::to_writer(out, &reply))

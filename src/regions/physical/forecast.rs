@@ -15,6 +15,8 @@ use serde::Deserialize;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Forecast {
+    #[serde(deserialize_with = "crate::regions::decode::route")]
+    #[schemars(with = "Route")]
     pub route: Route,
     pub speed: f64,
     pub width: f64,

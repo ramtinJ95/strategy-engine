@@ -178,6 +178,69 @@ fn forecast_finds_cold_overhang_and_observes_save_revision() {
 }
 
 #[test]
+fn forecast_decode_stops_before_the_tail_even_when_route_precedes_op() {
+    // Invalid JSON after point 4097 must not be read. A tagged-enum
+    // Content buffer or an unbounded Vec would try to parse the tail.
+    for (field, point) in [("points", "[1,2]"), ("via", r#"{"at":[1,2]}"#)] {
+        let line = format!(
+            r#"{{"route":{{"{field}":[{}not_json"#,
+            format!("{point},").repeat(4097)
+        );
+        let error = serde_json::from_str::<Action>(&line).unwrap_err();
+        assert_eq!(
+            Action::forecast_limit(&error),
+            Some("travel requires 2..4096 points within +/-10000 m"),
+            "{error}"
+        );
+    }
+    let long = "x".repeat(65);
+    for route in [
+        json!({"doorway":long}),
+        json!({"path":long}),
+        json!({"between":{"from":"plot1","to":long}}),
+        json!({"between":{"from":long,"to":"plot1"}}),
+        json!({"on":{"level":long,"points":[[1,1],[1,2]]}}),
+        json!({"via":[{"at":[1,1],"level":long},{"at":[1,2]}]}),
+    ] {
+        let err = serde_json::from_value::<Action>(order(route)).unwrap_err();
+        assert_eq!(err.to_string(), "forecast id exceeds 64 bytes");
+    }
+    let id = "x".repeat(64);
+    serde_json::from_value::<Action>(order(json!({"path":id}))).unwrap();
+}
+
+#[test]
+fn forecast_decode_keeps_4096_points_and_rejects_the_next_one() {
+    let pkg = Package::new(RANGE);
+    let mut r = pkg.resident();
+    let mut s = pkg.stream();
+    let points: Vec<_> = (0..4096).map(|i| [1., 1. + f64::from(i % 2)]).collect();
+    let full = order(json!({"points":points}));
+    let motion = predict(&mut s, &mut r, full).unwrap();
+    assert_eq!(motion.points.len(), 4096);
+    for route in [
+        json!({"points":vec![[1,1];4097]}),
+        json!({"via":vec![json!({"at":[1,1]});4097]}),
+        json!({"on":{"level":"ground","points":vec![[1,1];4097]}}),
+    ] {
+        let cmd = order(route);
+        let reason = "travel requires 2..4096 points within +/-10000 m";
+        assert_eq!(
+            r.execute(serde_json::from_value(cmd.clone()).unwrap())
+                .unwrap_err(),
+            reason
+        );
+        assert_eq!(
+            serde_json::from_value::<Action>(cmd)
+                .unwrap_err()
+                .to_string(),
+            reason
+        );
+    }
+    predict(&mut s, &mut r, order(json!({"points":[[1,1],[1,2]]}))).unwrap();
+}
+
+#[test]
 fn forecast_checks_water_and_resident_limits_before_sweeping() {
     let pkg = Package::new(RIVER);
     let mut r = pkg.resident();
@@ -188,7 +251,6 @@ fn forecast_checks_water_and_resident_limits_before_sweeping() {
         "walking footprint crosses water; no bridge or ford"
     );
     for route in [
-        json!({"points":vec![[1,1];4097]}),
         json!({"points":[[1,1],[1,1]]}),
         json!({"on":{"points":[[1,1],[1,2]],"level":"ridge"}}),
     ] {
@@ -223,9 +285,15 @@ fn forecast_limits_refuse_instead_of_truncating() {
         predict(&mut s, &mut r, order(json!({"points":long}))).unwrap_err(),
         "terrain profile exceeds 4096 points"
     );
+    // The Rust API can still receive a previously allocated request.
     let mut run = |route| {
-        s.execute(serde_json::from_value(order(route)).unwrap())
-            .unwrap_err()
+        s.execute(Action::Forecast(Forecast {
+            route: serde_json::from_value(route).unwrap(),
+            speed: 3.,
+            width: 0.3,
+            height: 3.,
+        }))
+        .unwrap_err()
     };
     assert_eq!(
         run(json!({"points":[[1,1],[192.001,0]]})),
