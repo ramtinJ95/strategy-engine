@@ -333,6 +333,47 @@ impl Traffic {
 }
 
 #[test]
+fn diversion_cannot_reassign_a_walked_prefix() {
+    let mut s = crate::Session::default();
+    for line in include_str!("../../scenes/diversion.jsonl").lines().take(2) {
+        s.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    s.execute(crate::Command::TrackDistance {}).unwrap();
+    let t = s.traffic().unwrap();
+    let lane = &t.lanes[0];
+    let mut ledger = t.distance.clone().unwrap();
+    ledger.lanes[0][0].retired = 7; // also catch clearing old credit on failure
+    let before = ledger.clone();
+    let mut map = s.world.snapshot();
+    map.avoid_road = Some("bridge");
+    let detour = Leg::between(&map, "bakery", "mill", lane.leg.forecast.size.x).unwrap();
+    // Both prefixes fit the controller's 1e-8 m tolerance, but shifting
+    // the z=0 approach north of the integer boundary changes its row.
+    let mut shifted = (*detour).clone();
+    for p in &mut shifted.forecast.points {
+        p.z -= 1e-9;
+    }
+    assert_eq!(
+        ledger.divert(0, lane, &shifted, "bridge", 160).unwrap_err(),
+        "detour changes an already travelled surface"
+    );
+    assert_eq!(ledger, before);
+    ledger.divert(0, lane, &detour, "bridge", 160).unwrap();
+    assert_eq!(ledger.lanes[0].len(), 2);
+
+    // A detour registered before departure is legal even with a
+    // different first cell. Reusing its stored cuts later is not.
+    let mut cached = before;
+    cached.divert(0, lane, &shifted, "bridge", 0).unwrap();
+    let before = cached.clone();
+    assert_eq!(
+        cached.divert(0, lane, &shifted, "bridge", 160).unwrap_err(),
+        "detour changes an already travelled surface"
+    );
+    assert_eq!(cached, before);
+}
+
+#[test]
 fn reassignment_retires_partial_crews_without_allocating_and_hashes_counts() {
     use super::{TrafficStatus, allocations::ALLOCATIONS};
     use crate::{Command, Session};

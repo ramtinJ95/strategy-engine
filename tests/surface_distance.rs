@@ -130,6 +130,21 @@ fn detour_keeps_prefix_and_retires_before_restoration() {
     assert_eq!(turned.lanes_um[0][0], 200_000_000);
     // Two diverted outward, then one normal; all return on the normal route.
     assert_eq!(done.lanes_um, [[285_000_000, 255_000_000]]);
+    // Each crossing credits 15 m from toe to top landing, 5 m of
+    // risers and 24 m of deck to ridge: 6 × 44 = 264 of the 540 m.
+    let sum = |level: &str| {
+        done.cells
+            .iter()
+            .filter(|c| c.level == level)
+            .map(|c| c.um)
+            .sum::<u128>()
+    };
+    assert_eq!(sum("ridge"), 264_000_000);
+    assert_eq!(sum("ground"), 276_000_000);
+    // At z=20 each pass covers one metre on ground and the lowest
+    // 5/28 m riser (178,571 µm from an integral-metre endpoint).
+    assert_eq!(cell(done, "ground", [-7, 20]), 6_000_000);
+    assert_eq!(cell(done, "ridge", [-7, 20]), 1_071_426);
     assert_eq!(cell(done, "ground", [3, 23]), 2_000_000);
     assert_eq!(cell(done, "ground", [-4, 12]), 4_000_000);
     assert_eq!(cell(done, "ground", [0, -11]), 6_000_000);
@@ -157,6 +172,59 @@ fn tracking_is_explicit_bounded_and_atomic() {
     assert!(s.execute(Command::TrackDistance {}).is_err());
     read(&mut s, 0);
     assert_eq!(on, fingerprint(&mut s));
+    for line in include_str!("../scenes/diversion.jsonl").lines().take(2) {
+        send(&mut s, line);
+    }
+    send(
+        &mut s,
+        r#"{"op":"convoy","lane":0,"action":"hold"}
+{"op":"convoy","lane":0,"action":{"avoid":"bridge"}}"#,
+    );
+    let before = fingerprint(&mut s);
+    assert_eq!(
+        s.execute(Command::TrackDistance {}).unwrap_err(),
+        "track_distance requires tick zero, before any diversion or tracking"
+    );
+    assert_eq!(fingerprint(&mut s), before);
+
+    // Two rows of five doors along one short road. 256 crews × 8
+    // destinations × both directions fill the route budget, not the
+    // interval budget. The ninth destination must refuse the whole board.
+    use serde_json::json;
+    let mut sites = json!({});
+    for i in 0..10 {
+        let (z, door) = if i < 5 { (-4, "south") } else { (4, "north") };
+        sites[format!("s{i}")] =
+            json!({"center":[4*(i%5-2), z],"size":[2,2],"door":door,"door_angle":90});
+    }
+    send(
+        &mut s,
+        &json!({"op":"map","plan":{"sites":sites,"roads":{"lane":[[-9,0],[9,0]]}}}).to_string(),
+    );
+    for n in [8, 9] {
+        let requests: Vec<_> = (0..10)
+            .filter(|&i| i != 2)
+            .take(n)
+            .map(|i| json!({"from":"s2","to":format!("s{i}"),"good":"ore","units":1}))
+            .collect();
+        let crews = vec![json!({"home":"s2","count":1}); 256];
+        send(
+            &mut s,
+            &json!({"op":"supply","plan":{"crews":crews,"requests":requests,"stock":[]}})
+                .to_string(),
+        );
+        let before = fingerprint(&mut s);
+        let result = s.execute(Command::TrackDistance {});
+        if n == 8 {
+            result.unwrap();
+        } else {
+            assert_eq!(
+                result.unwrap_err(),
+                "distance tracking exceeds 4096 directed routes"
+            );
+            assert_eq!(fingerprint(&mut s), before);
+        }
+    }
     let mut s = Session::default();
     send(&mut s, include_str!("../scenes/avenues.jsonl"));
     let Command::Traffic { mut flows } = serde_json::from_str(
