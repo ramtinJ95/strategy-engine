@@ -894,22 +894,25 @@ mod drive {
 
     #[test]
     #[ignore = "offscreen inspection; requires a wgpu adapter"]
-    fn compact_viewer_frames_reject_fingerprint_without_changing_the_trial() {
+    fn compact_viewer_frames_reject_fingerprint_and_custody_trace_without_changing_the_trial() {
         let replies = run(
             viewer(&["--compact", "scenes/production.jsonl"]),
             r#"{"op":"inspect"}
 {"op":"fingerprint"}
+{"op":"inspect"}
+{"op":"custody_trace"}
 {"op":"inspect"}"#,
             false,
         );
         assert_eq!(replies[0]["traffic"]["tick"], 0);
-        assert!(
-            replies[1]["error"]
-                .as_str()
-                .unwrap()
-                .contains("unsupported")
-        );
-        assert_eq!(replies[0], replies[2]);
+        for (i, query) in [(1, "fingerprint"), (3, "custody trace")] {
+            assert_eq!(replies[i]["result"], "error");
+            assert_eq!(
+                replies[i]["error"],
+                format!("{query} unsupported outside a resident session")
+            );
+            assert_eq!(replies[0], replies[i + 1]);
+        }
     }
 
     #[test]
