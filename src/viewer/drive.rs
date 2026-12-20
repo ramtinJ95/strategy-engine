@@ -31,7 +31,7 @@ pub enum Action {
     Drag { from: [f32; 2], to: [f32; 2] },
     /// Scroll the sidebar or zoom the scene at a window pixel.
     Scroll { at: [f32; 2], delta: f32 },
-    /// Run 1..1200 virtual display frames at 60 Hz.
+    /// Run 1..1200 frames at the configured virtual display rate.
     Advance { frames: u32 },
     /// Display more frames until the survey camera and its region queue settle.
     Settle {},
@@ -454,6 +454,18 @@ fn display_time_keeps_fractional_ticks_over_a_long_run() {
         assert_eq!(time.ticks_since(start), frame * 5 / 12, "frame {frame}");
     }
     assert_eq!(time.seconds(), 1_000_001. / 144.);
+}
+
+#[test]
+fn display_time_keeps_whole_ticks_at_large_frame_numbers() {
+    // Both differences are whole ticks. Subtracting rounded seconds
+    // loses one even with the native clock's epsilon.
+    let ticks =
+        |hz, start, frame| DisplayTime { frame, hz }.ticks_since(DisplayTime { frame: start, hz });
+    assert_eq!(
+        [ticks(144, 1, 75_497_485), ticks(60, 7_864_266, 7_864_323)],
+        [31_457_285, 57]
+    );
 }
 
 #[test]
