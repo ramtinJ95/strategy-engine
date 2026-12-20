@@ -2786,6 +2786,61 @@ foot samples are blocked. Allow two extra errors per eave or foot count
 for raster rounding, none at the door. The 28/304 dawn eave miss rate at settlement zoom is higher
 than on the midday arc. This is a regression bound, not visual approval.
 
+#### Compare night lamps
+
+At 22:00, compare `target/{queue,gate,crossing}-unlit.png` with the
+corresponding `-lit.png` side by side. Keep roofs on. Town’s west store
+entrance stands in for a gate; Ridge stands in for a river crossing.
+Neither is a new asset or evidence that a player can navigate at night.
+
+```sh
+cargo build --locked --release
+{
+  cat scenes/town.jsonl
+  echo '{"op":"step","ticks":900}'
+  echo '{"op":"set_time","minute":1320}'
+  echo '{"op":"capture","camera":{"target":[-58,-50],"target_y":1,"span":36,"yaw":-19,"tilt":45,"size":[1440,900]}}'
+  echo '{"op":"capture","camera":{"target":[-73,-56],"target_y":4,"span":21,"yaw":-25,"tilt":45,"size":[960,600]}}'
+  cat scenes/ridge.jsonl
+  echo '{"op":"step","ticks":360}'
+  echo '{"op":"set_time","minute":1320}'
+  echo '{"op":"capture","camera":{"size":[1440,900]}}'
+} > target/lamps.jsonl
+
+compare_lamps() {
+  label=$1
+  shift
+  target/release/strategy-engine "$@" < target/lamps.jsonl |
+    jq -r 'select(.result=="capture").png_base64' |
+    for view in queue gate crossing; do
+      read -r png && printf '%s' "$png" | base64 -d > "target/$view-$label.png"
+    done
+}
+compare_lamps unlit
+compare_lamps lit --emission-fixture scenes/emission.json
+```
+
+Look for a brighter rooftop tip and panes beside the doors, not a pool
+of light. In Ridge the underpass, stairs and overlying road stay dark.
+The [fixture](../scenes/emission.json) is session-wide for resident
+`capture` only. Both booleans are required; set either to false to isolate
+the other. At least one must be true. Unknown fields, duplicate keys and
+files over 256 bytes are errors. Nothing goes into the plan or fingerprint.
+
+At the current ambient night floor (18:00–06:00 inclusive) the shader
+adds a provisional linear `0.5 × (1, .6, .25)` only to those faces.
+No local lights, extra pass, shadow map or geometry. Town reuses 1,920
+finish bytes (8 corners × 16 caps and 224 panes at 112 entrances),
+already counted in the 5,706,688 site bytes on the first upload.
+The fixture retains one scene like the viewer. Repeating the capture
+or changing only time uploads zero static bytes. The dynamic cost is
+still `144 + 32 × submitted walkers` bytes.
+
+The [pixel test](../src/render/tests/emission.rs) projects the boxes
+on the CPU. At 36 m in Town, require unchanged pixels outside the masks
+and ≥50 display luma gain on at least 1,000 pane and 50 cap pixels
+(Metal: 2,128 and 166). At 06:01, noon and 17:59 require identical RGBA.
+
 #### Preserve the 10:00–14:00 arc
 
 The original arc stays between **41.975°** and 52.265° elevation. At the
