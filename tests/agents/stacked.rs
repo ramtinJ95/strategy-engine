@@ -22,6 +22,57 @@ fn rock(id: &str, level: &str, x: f64, z: f64) -> Value {
     json!({"op":"site","id":id,"center":[x,z],"size":[3,3],"prop":"boulder","level":level})
 }
 
+fn scene_map(scene: &str) -> Session {
+    let mut s = Session::default();
+    send(
+        &mut s,
+        serde_json::from_str(scene.lines().next().unwrap()).unwrap(),
+    )
+    .unwrap();
+    s
+}
+
+#[test]
+fn pick_ground_rock_in_front_of_the_opening_wall() {
+    let mut s = scene_map(include_str!("../../scenes/stacked-props.jsonl"));
+    // The centre ray falls 1 m per sqrt(3) m east. It passes below
+    // low's apex (y=1.433 < 1.498), then hits the x=5 wall at y=0.134
+    // before reaching the floor. The wall is pass; the rock is not.
+    let hit = send(
+        &mut s,
+        json!({
+            "op":"pick","camera":{"target":[3.5,2.75],"yaw":270,"tilt":30,
+            "target_y":1,"size":[400,400],"span":14},"pixel":[200,200],"cutaway":"pass"
+        }),
+    )
+    .unwrap();
+    assert_eq!(hit["site"], "low");
+    assert_eq!(hit["terrain"], "span");
+    assert_eq!(hit["level"], "ground");
+}
+
+#[test]
+fn pick_deck_rock_in_front_of_the_east_bank() {
+    let mut s = scene_map(include_str!("../../scenes/grade.jsonl"));
+    let mut high = rock("high", "pass", 4.5, 2.5);
+    high["asset_seed"] = json!(11475);
+    send(&mut s, high).unwrap();
+    // This seed puts the east shoulder at x=5.58, y=6.471. The ray
+    // crosses it at y=6.427 and reaches y=5 at x=6.32+sqrt(3)>8:
+    // the background is the ground bank, but the rock sits on pass.
+    let hit = send(
+        &mut s,
+        json!({
+            "op":"pick","camera":{"target":[6.32,2.5],"yaw":270,"tilt":30,
+            "target_y":6,"size":[400,400],"span":14},"pixel":[200,200]
+        }),
+    )
+    .unwrap();
+    assert_eq!(hit["site"], "high");
+    assert_eq!(hit["terrain"], "terrace");
+    assert_eq!(hit["level"], "pass");
+}
+
 #[test]
 fn through_roads_reserve_only_their_own_level() {
     let mut s = Session::default();
