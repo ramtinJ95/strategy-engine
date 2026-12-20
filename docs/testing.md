@@ -2552,7 +2552,7 @@ EOF
 Expect `arrived` at tick 501 with two points, then `blocked` at tick 45
 by `tree108` foliage after `2.2079152112785554` m. Inspect still shows no
 focus or resident regions. These are predicted ticks: no trial starts.
-`travel`, `step` and `traffic` require a resident session.
+Use `travel` to start the walk and `step` to advance it.
 
 The command runs on the storage worker at one save revision. Like `probe`,
 it rejects points outside the package. Across the entire forecast it allows
@@ -2561,6 +2561,49 @@ it rejects points outside the package. Across the entire forecast it allows
 1 MiB for decoded route storage. These limits exclude the two cached pages,
 the reopened graph, SQLite and transport. Exceeding a limit returns an
 error, not a shortened trip.
+
+### Step a walker across unloaded regions
+
+Use the unedited four-home `pass.sqlite` [baked above](#compare-resident-and-streamed-routes).
+The camera stays off. Each `step` reports the complete motion, so compare
+the tick, position and status with the prediction:
+
+```sh
+"$bin" --regions --navigation "$dir/pass.sqlite" <<'EOF'
+{"op":"forecast","route":{"points":[[1,-150],[1,150]]},"speed":60,"width":0.6,"height":1.8}
+{"op":"travel","route":{"points":[[1,-150],[1,150]]},"speed":60,"width":0.6,"height":1.8}
+{"op":"step","ticks":150}
+{"op":"step","ticks":150}
+{"op":"inspect"}
+EOF
+```
+
+Expect `moving` at tick 0, `[1,1.1200000071525573,0]` on the seam at
+tick 150 and `arrived` at tick 300, exactly as forecast. Inspect shows no
+focus, no resident regions and zero uploads. Traffic and supply still
+require a resident session.
+
+Without `--navigation`, the refusals are `travel requires --regions --navigation`
+and `step requires --regions --navigation`. For any unknown streamed `op`,
+the `unknown variant ..., expected one of ...` error now lists `travel` and
+`step` too.
+
+`travel` prepares the full profile and first stop under the forecast limits.
+The storage worker fetches cold pages before the command succeeds. A missing
+or invalid page leaves any previous walk untouched. For a missing page,
+`probe`, `forecast` and `travel` report `missing terrain region [x, z]`.
+A camera `settle` still reports `region [x, z]: Query returned no rows`.
+
+`step` accepts 0–3,600 ticks. Each tick checks at most 4,095 legs in a
+profile of at most 98,304 bytes (4,096 positions). It reads no pages
+and allocates no heap memory.
+Command decoding and reply serialization are outside that loop.
+
+A 512-byte mask records the regions read, including neighbouring owners
+whose obstacles reach the walk. While moving, a save touching any of them
+fails as a whole with `cannot save a region used by the active walk`.
+Disjoint saves do not interrupt the walk. A successful save after arrival
+or blockage clears the finished trial.
 
 ## Cross a terrace
 
@@ -2730,6 +2773,41 @@ Explicit levels require dry spans without relief or a terrace. A boulder's
 parcel and rock must fit their support; touching the
 underside is allowed, protruding through it is not. Lifting the cap hides
 rocks overlapping it from the eye, not from light, rain or walkers.
+
+### Drag under a visible deck
+
+Leave the cap on. Zoom in until the lower boulder is visible through
+the opening. Drag it toward the road, then across the deck outline:
+
+```sh
+bin=target/release/strategy-engine
+"$bin" --drive scenes/stacked-props.jsonl <<'EOF' > target/stacked-drag.jsonl
+{"op":"scroll","at":[776,380],"delta":260}
+{"op":"advance","frames":100}
+{"op":"drag","from":[776,447],"to":[754,447]}
+{"op":"drag","from":[776,447],"to":[764,423]}
+{"op":"drag","from":[776,260],"to":[784,280]}
+{"op":"drag","from":[784,280],"to":[772,256]}
+EOF
+jq -c 'select(.selected) | [.selected,.editor_error,.world.sites[.selected].center]' target/stacked-drag.jsonl
+```
+
+The first drop blocks the ground crossing and leaves **low** at
+[2.75, 2.75]. The second moves it to about [2.8100, 1.8961] on the
+ground. Move **high** clear of its own road, then repeat the same
+12 px left, 24 px up stroke. It ends at [2.7192, 2.5912] on the deck.
+
+A ground drag follows the first bank or floor hit, ignoring the deck
+and its shoulders. Across a bank rim the grab runs down the vertical
+face to the floor, not back across the top. A plot too close to the rim
+is still refused. A deck drag stays on that deck's plane even past the
+edge; the usual site checks decide whether the drop can stand there.
+
+The same rule moves the house in `scenes/underpass-house.jsonl` from
+[7, 4] to [7.0890, 2.6256] with a drag from [868, 420] to [859, 399]
+at the initial view. Unlevelled sites still follow visible terrain.
+Run `cargo test --locked --lib drag_levelled_sites -- --ignored` to check
+three positions before release on both levels of both maps.
 
 ### Deliver from a house under the deck
 
@@ -5481,6 +5559,13 @@ geometry and pose preparation (`prepare_ns`), scene encoding and submission
 (`ui_ns`). With `STRATEGY_GPU_PROBES=1`, `ui_ns` also includes GPU probe
 polling and preparation. These are not GPU or display timings. Durations
 vary by machine and load and are not a pass criterion.
+
+`step_ns` is the caller time in accepted simulation step batches, in
+nanoseconds, including worker joins. It is a **subset of `update_ns`**;
+do not sum it with the five scopes above. A paint can run multiple UI
+passes: each batch counts once, not once per tick or per pass. In the
+example, expect zero on paints 3 and 4, then one two-tick batch each on
+paints 5 and 6. Every sample has `step_ns <= update_ns`.
 
 ### Match a GPU result to a recorded paint
 
