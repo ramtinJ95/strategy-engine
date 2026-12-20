@@ -3785,6 +3785,44 @@ For arbitrary locations use **[x,y,z]** in metres, Y up, coordinates within
   material permeability, general step solver or deflection model. The current
   implementation scans site bounds before testing individual parts.
 
+### Sample vertical rain at a cutaway
+
+Use `--rain-fixture 1` for steady vertical rain or `0` for a dry control.
+Only a standalone resident session or `--drive [--compact]` accepts this
+flag, before the optional resident scene path. It cannot be combined with
+other fixtures, streamed regions, `--scenario` or `--journal`. Without the
+flag, the two hosts reject the probe with
+`rain_sample requires --rain-fixture 0 or 1`. Normal schemas are unchanged.
+
+```sh
+bin=target/debug/strategy-engine
+roof='{"op":"rain_sample","at":[-11,1,1]}'
+street='{"op":"rain_sample","at":[0,1,-3.45]}'
+{
+  jq -c '{op:"map",plan:(. + {environment:{minute:1320}})}' scenes/courtyard.json
+  printf '%s\n' "$roof" "$street" '{"op":"remove","id":"bakery"}' "$roof"
+} | "$bin" --rain-fixture 1
+
+printf '%s\n' '{"op":"key","key":"F6"}' '{"op":"click","label":"Night"}' \
+  '{"op":"key","key":"F6"}' "$roof" "$street" '{"op":"key","key":"L"}' "$roof" "$street" |
+  "$bin" --drive --rain-fixture 1 scenes/courtyard.json |
+  jq -c 'select(.result == "rain_sample")'
+```
+
+Each reply echoes `at` in world metres and reports `raining`, `cover`
+(the full vertical `shelter` hit or null) and `wet`: rain reaches that
+point **now**. The bakery roof intercepts the ray at y ≈ 4.74545 m; the
+street is wet. Lifting the roof with **L** changes neither sample. Removing
+the building exposes the first point. With `0`, cover stays the same but
+both points are dry.
+
+The [offscreen test](../tests/agents/rain.rs) compares raw sample replies
+at 30 and 144 Hz with worker limits 1 and 4, including during an orbit.
+Reads don't paint or advance the trial. The flag belongs to the process,
+not the world: replacement maps use their own geometry, and no plan,
+fingerprint, journal or slot carries rain. This fixture adds no visible rain,
+sound, wind, accumulation or simulation effects.
+
 ## Replay a walk
 
 Run [walk.jsonl](../scenes/walk.jsonl) and append the following lines.
