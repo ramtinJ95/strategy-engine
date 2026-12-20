@@ -737,6 +737,7 @@ corrupt_navigation! {
     navigation_missing: "DELETE FROM nav_lines WHERE id='plot4'" => "missing navigation key or points";
     navigation_pinned: "UPDATE nav_lines SET id='lost' WHERE id='pass'" => "missing navigation key or points";
     navigation_site: "UPDATE nav_lines SET id='gone' WHERE id='plot1'" => "missing navigation site";
+    navigation_site_outside_map: "UPDATE sites SET plan=json_set(plan,'$.center[0]',1e30) WHERE id='plot1'" => "point outside baked terrain";
     navigation_level: "UPDATE nav_lines SET level='ridge'" => "missing navigation level";
     navigation_truncated: "UPDATE nav_lines SET points=substr(points,2)" => "wrong navigation blob length";
     navigation_budget: "UPDATE navigation SET points=9223372036854775807" => "navigation counts exceed 4 MiB budget";

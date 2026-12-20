@@ -313,6 +313,7 @@ pub(super) fn read(
                 )
                 .map_err(|_| "missing navigation site")?;
             let site: Site = serde_json::from_str(&plan)?;
+            super::check_point(side, site.center)?;
             let entry = site.entrance().ok_or("invalid navigation entrance")?;
             if site.door != Some(door)
                 || site.disconnected != out
