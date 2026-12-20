@@ -35,8 +35,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 pub use terrain::{
-    Bank, Crossing, Hydrology, NorthSouthBank, Relief, Span, SpanOrientation, Spillway, Support,
-    Terrace, Water,
+    Bank, CalmReach, Crossing, GradeContact, Hydrology, NorthSouthBank, Relief, Span,
+    SpanOrientation, Spillway, Support, Terrace, Water,
 };
 use traffic::{Flow, Traffic};
 
@@ -121,6 +121,11 @@ pub enum Command {
     /// Sample the channel and bank at world [x,z], in metres.
     Water {
         at: [f64; 2],
+    },
+    /// Survey wet neighbours inside an inclusive resident relief box (integer [x,z] metres).
+    CalmReach {
+        min: [i32; 2],
+        max: [i32; 2],
     },
     /// Sweep an axis-aligned box between two centre positions [x,y,z] in metres.
     Sweep {
@@ -510,6 +515,7 @@ pub enum Reply<'a> {
         level: Option<&'a str>,
     },
     Water(Water),
+    CalmReach(CalmReach),
     Snapshot(Snapshot<'a>),
     /// In topological order, roots or groups with any attached parent stay.
     /// Only newly unsupported dependants are listed, not the omitted group.
@@ -1106,6 +1112,9 @@ impl Session {
                     return Err("water query outside +/-10000 m".into());
                 }
                 return Ok(Reply::Water(world.water(at.into())));
+            }
+            Command::CalmReach { min, max } => {
+                return world.calm_reach(min, max).map(Reply::CalmReach);
             }
             Command::Sweep { from, to, size } => {
                 return Ok(Reply::Sweep {

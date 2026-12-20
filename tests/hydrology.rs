@@ -29,6 +29,28 @@ fn outlet_map() -> Value {
 }
 
 #[test]
+fn calm_reach_reads_only_the_requested_outlet_contacts() {
+    let mut s = Session::default();
+    let row = json!({"op":"calm_reach","min":[41,0],"max":[45,0]});
+    assert!(reject(&mut s, row.clone()).contains("requires resident relief"));
+    send(&mut s, outlet_map());
+    // Four consecutive water surfaces at x=41..44. At one metre spacing,
+    // the drops are 2.44450462 - 1.54235619, 1.54235619 - 0.62672412,
+    // and 0.62672412 - (-0.06000000). x=45 is damp but dry.
+    assert_eq!(
+        send(&mut s, row),
+        json!({
+            "result":"calm_reach","wet_samples":4,"max_grade":0.915632076561451,
+            "first_over_limit":{"rule":"surface_grade","limit":0.15,
+                "from":[41,0],"to":[42,0],"grade":0.902148425579071,
+                "surface_elevations":[2.4445046186447144,1.5423561930656433]}
+        })
+    );
+    let outside = json!({"op":"calm_reach","min":[41,0],"max":[49,0]});
+    assert!(reject(&mut s, outside).contains("outside resident relief"));
+}
+
+#[test]
 fn bank_bed_is_the_same_ground_on_both_sides_of_the_relief_frame() {
     let mut s = Session::default();
     let mut map = outlet_map();
