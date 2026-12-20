@@ -411,6 +411,20 @@ fn replay_skips_candidate_routes_even_with_invalid_arguments() {
 }
 
 #[test]
+fn replay_skips_candidate_impact_even_before_traffic_or_with_a_bad_edit() {
+    let scene = format!(
+        r#"{{"op":"candidate_impact","edit":{{"op":"remove","id":"bridge"}}}}
+{{"op":"candidate_impact","edit":{{"op":"reset"}}}}
+{}{}"#,
+        include_str!("../../scenes/diversion.jsonl"),
+        include_str!("../../tests/traces/candidate-impact.jsonl")
+    );
+    let editor = Editor::load(&scene).unwrap();
+    assert_eq!(editor.session.traffic().unwrap().tick, 270);
+    assert!(editor.session.world.roads.contains_key("bridge"));
+}
+
+#[test]
 fn replay_skips_distance_queries_but_keeps_tracking() {
     // Both queries would fail before traffic starts. Tracking, unlike a
     // query, changes the trial and must survive loading and reset.

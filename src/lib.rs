@@ -121,6 +121,11 @@ pub enum Command {
         width: f64,
         height: f64,
     },
+    /// Compare active legs with one hypothetical edit. Each affected group
+    /// reports its exact count and the first 256 resident IDs in ascending order.
+    CandidateImpact {
+        edit: CandidateEdit,
+    },
     /// Return a top-down SVG of the same geometry used by inspect.
     Preview {},
     /// Terrain height and support at [x,z], excluding buildings.
@@ -533,6 +538,7 @@ pub enum Reply<'a> {
         via: Vec<RoutePoint<'a>>,
     },
     CandidateRoute(CandidateRoute),
+    CandidateImpact(traffic::impact::CandidateImpact),
     Preview {
         svg: String,
     },
@@ -1083,6 +1089,12 @@ impl Session {
                 return world
                     .candidate_route(edit, from, to, speed, width, height)
                     .map(Reply::CandidateRoute);
+            }
+            Command::CandidateImpact { edit } => {
+                let Some(Trial::Traffic(t)) = &self.trial else {
+                    return Err("start a traffic trial first".into());
+                };
+                return t.candidate_impact(world, edit).map(Reply::CandidateImpact);
             }
             Command::Surface { at, level } => {
                 if !in_bounds(at.into()) {

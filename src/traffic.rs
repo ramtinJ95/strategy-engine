@@ -9,6 +9,7 @@ pub mod custody;
 mod distance;
 pub use distance::{CellDistance, SurfaceDistance};
 mod fingerprint;
+pub mod impact;
 mod priority;
 mod space;
 mod supply;
