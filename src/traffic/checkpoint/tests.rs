@@ -42,15 +42,15 @@ fn supply_checkpoint_reuses_routes_and_buffers_through_reassignment() {
     let mut resumed = restore(&start, &live);
     while live.lanes[0].flow.to == start.lanes[0].flow.to {
         assert!(live.moving() && live.tick < 6000);
-        live.advance(1);
+        live.advance(1).unwrap();
         ALLOCATIONS.set(0);
-        resumed.advance(1);
+        resumed.advance(1).unwrap();
         assert_eq!(ALLOCATIONS.get(), 0);
     }
     live.assert_same_state(&resumed);
     resumed = restore(&start, &live);
-    live.advance(2000);
-    resumed.advance(2000);
+    live.advance(2000).unwrap();
+    resumed.advance(2000).unwrap();
     live.assert_same_state(&resumed);
 }
 
