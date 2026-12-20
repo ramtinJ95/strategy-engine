@@ -731,11 +731,15 @@ package without invalidating genuinely dry regions.
 - [ ] Test `-wal`, `-shm`, an orphan `-journal` and a non-regular `-journal` on first save; accepting any sidecar there survives the tests
 - [ ] Report the underlying first-save error (for example permission denied on a read-only empty file) instead of always `cannot create new slot: File exists`
 - [ ] Document that first save reclaims an empty foreign SQLite file placed by hand in `saves/`, or require a marker
-- [ ] [Resume fixed walking flows from a verified checkpoint without simulating the prefix](testing.md#resume-a-walking-crowd-without-replaying-the-prefix)
+- [x] [Resume fixed walking flows from a verified checkpoint without simulating the prefix](testing.md#resume-a-walking-crowd-without-replaying-the-prefix) (#144)
 - [ ] Check a blocked walker's wait against motion time minus elapsed movement, not just the target tick
 - [ ] Test mixed checkpoint/replay transitions in `interrupted_update` and include `direct` in the generation tuple
 - [ ] Pin when corrupted intermediate checks surface: direct resume compares only the first and last checks; full replay checks every stop
 - [ ] Clarify why `workers_last_tick` telemetry can differ before the first step after resume
+- [ ] Bound checkpoint error replies instead of echoing a hostile 6 MiB string
+- [ ] Validate `Walker.level` before allocating the decoded string
+- [ ] Use consistent units in the journal and checkpoint limit errors (MiB versus bytes)
+- [ ] Reseal a walking checkpoint as `Complete` with residents still en route and assert the status refusal
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions
