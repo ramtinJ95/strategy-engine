@@ -512,7 +512,9 @@ but cannot keep a population working across streamed regions.
 - [ ] Give the `result` constant of reply definitions in the schema an explicit string type
 - [ ] Compare visible wear on busy and quiet approaches and a stationary queue (human check)
 - [ ] Match off-camera identities, work and cargo across worker counts and display rates
-- [ ] Inspect [foot contacts](testing.md#inspect-foot-contacts) on stairs and relief without advancing a walker (in review: #82)
+- [x] Inspect [foot contacts](testing.md#inspect-foot-contacts) on stairs and relief without advancing a walker (#82)
+- [ ] Drop the separate `height` argument of `Mesh::stairs` now that `Flight` carries it
+- [ ] Take riser 0's bottom vertex in `Flight::append` from the next tread's top instead of `edge - rise` (up to 2 ULP apart on the 51 heights where `rise * steps != height`)
 - [ ] Pin double stance when rounding leaves the step fraction near zero instead of exactly zero
 - [ ] Check footfalls and moving attachments on stairs (human check)
 - [ ] Remove a support, drop only dependent parts and update or block affected routes
