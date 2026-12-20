@@ -269,6 +269,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Repeat the reservation wait at the west mouth and with a wide carrier
 - [ ] Resolve site support and clearance per surface and draw graded approaches
 - [x] Carve a riverbed and model flow and wetness on resident terrain (#48)
+- [ ] Fit or refuse a river near the map edge without sampling beyond the terrain (in review: #74)
 - [ ] Make `water` report the same `bed_elevation` on a bank slab inside the relief extent (now 0) and outside it (now deck height)
 - [x] Carry riverbeds, flow and wetness across region seams (#49)
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
