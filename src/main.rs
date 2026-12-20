@@ -107,7 +107,7 @@ fn main() -> io::Result<ExitCode> {
             regions::Stream::open(file.as_ref(), render)
         }
         .map_err(io::Error::other)?;
-        return stream(|action, out| {
+        return action_stream(|action, out| {
             world
                 .execute(action)
                 .map(|reply| serde_json::to_writer(out, &reply))
@@ -136,7 +136,7 @@ fn main() -> io::Result<ExitCode> {
             }
         };
         let mut driver = Driver::new(path).map_err(io::Error::other)?;
-        return stream(|action, out| {
+        return action_stream(|action, out| {
             let summary = compact && !matches!(action, Action::Inspect {});
             let reply = driver.execute(action)?;
             Ok(if summary && let Reply::Frame(frame) = &reply {
@@ -269,32 +269,37 @@ fn main() -> io::Result<ExitCode> {
         return Ok(ExitCode::from(2));
     }
 
-    stream(|cmd, out| {
+    lines(|line, out| {
+        let cmd = serde_json::from_str(line).map_err(|e| e.to_string())?;
         session
             .execute(cmd)
             .map(|reply| serde_json::to_writer(out, &reply))
     })
 }
 
-fn stream<C: serde::de::DeserializeOwned>(
+// Only the survey and viewer lack resident queries. Identify the operation
+// even when its arguments are wrong, without changing resident diagnostics.
+fn action_stream<C: serde::de::DeserializeOwned>(
     mut send: impl FnMut(C, &mut dyn Write) -> Result<serde_json::Result<()>, String>,
 ) -> io::Result<ExitCode> {
+    #[derive(Deserialize)]
+    #[serde(tag = "op", rename_all = "snake_case")]
+    enum ResidentQuery {
+        Fingerprint(serde::de::IgnoredAny),
+        CustodyTrace(serde::de::IgnoredAny),
+    }
+
     lines(|line, out| {
-        serde_json::from_str::<C>(line)
-            .map_err(|e| {
-                // Survey and viewer protocols do not accept resident queries.
-                // Keep their action schemas closed and explain this mismatch.
-                match serde_json::from_str(line) {
-                    Ok(Command::Fingerprint {}) => {
-                        "fingerprint unsupported outside a resident session".into()
-                    }
-                    Ok(Command::CustodyTrace { .. }) => {
-                        "custody trace unsupported outside a resident session".into()
-                    }
-                    _ => e.to_string(),
-                }
-            })
-            .and_then(|cmd| send(cmd, out))
+        let action = serde_json::from_str(line).map_err(|e| match serde_json::from_str(line) {
+            Ok(ResidentQuery::Fingerprint(_)) => {
+                "fingerprint unsupported outside a resident session".into()
+            }
+            Ok(ResidentQuery::CustodyTrace(_)) => {
+                "custody trace unsupported outside a resident session".into()
+            }
+            Err(_) => e.to_string(),
+        })?;
+        send(action, out)
     })
 }
 
