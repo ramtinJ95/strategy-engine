@@ -936,13 +936,17 @@ fn move_agents(
 }
 
 #[cfg(test)]
+#[path = "../tests/agents/off_camera/avenues.rs"]
+mod avenues;
+
+#[cfg(test)]
 mod scale {
     use super::*;
     use crate::Session;
 
-    fn avenues_session() -> Session {
+    fn avenues_session(scene: &str) -> Session {
         let mut s = Session::default();
-        for line in include_str!("../scenes/avenues.jsonl").lines() {
+        for line in scene.lines() {
             s.execute(serde_json::from_str(line).unwrap()).unwrap();
         }
         let t = s.traffic().unwrap();
@@ -952,7 +956,7 @@ mod scale {
     }
 
     fn avenues() -> Traffic {
-        avenues_session().traffic().unwrap().clone()
+        avenues_session(avenues::SCENE).traffic().unwrap().clone()
     }
 
     #[test]
@@ -981,14 +985,41 @@ mod scale {
             return;
         }
 
-        let mut s = avenues_session();
         let limit: usize = std::env::var("STRATEGY_WORKERS").unwrap().parse().unwrap();
-        assert_eq!(s.traffic().unwrap().census().worker_limit, limit);
-        let pool = crate::workers::pool().unwrap();
-        space::assert_split(pool, if limit == 4 { 64 } else { 0 }, || {
-            s.execute(crate::Command::StepCensus { ticks: 1 }).unwrap();
-        });
-        assert_eq!(s.traffic().unwrap().tick, 1);
+        for (scene, command) in [
+            (avenues::SCENE, crate::Command::StepCensus { ticks: 1 }),
+            // Playback advances the off-camera trial with Step.
+            (&avenues::loaded(), crate::Command::Step { ticks: 1 }),
+        ] {
+            let mut s = avenues_session(scene);
+            assert_eq!(s.traffic().unwrap().census().worker_limit, limit);
+            let pool = crate::workers::pool().unwrap();
+            space::assert_split(pool, if limit == 4 { 64 } else { 0 }, || {
+                s.execute(command).unwrap();
+            });
+            assert_eq!(s.traffic().unwrap().tick, 1);
+
+            if limit != 1 {
+                continue;
+            }
+            // Negative control in the same isolated child. A join begun
+            // inside an installed pool is invisible to caller-only TLS.
+            let hidden = rayon::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .build()
+                .unwrap();
+            let mut t = s.traffic().unwrap().clone();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                space::assert_split(None, 0, || hidden.install(|| t.run_ticks(1, true)));
+            }));
+            assert_eq!(t.tick, 2);
+            let panic = result.expect_err("missed a join inside step");
+            assert!(
+                panic
+                    .downcast_ref::<String>()
+                    .is_some_and(|s| s.contains("unexpected district join"))
+            );
+        }
     }
 
     #[cfg(debug_assertions)]
@@ -1086,6 +1117,8 @@ mod scale {
         }
         let mut split = s.traffic().unwrap().clone();
         assert!((2..16).contains(&split.districts.len()));
+        // The seed-17 town has jittered streets, doorsteps and cross links.
+        space::regroup::compare(&split);
         let mut serial = split.clone();
         serial.districts = Districts::single(serial.lanes.len(), serial.agents.len());
         let pool = rayon::ThreadPoolBuilder::new()

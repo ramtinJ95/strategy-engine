@@ -1,12 +1,20 @@
-use std::{fs, io::ErrorKind, path::PathBuf};
+use std::{
+    fs,
+    io::ErrorKind,
+    path::PathBuf,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 pub struct TempDir(pub PathBuf);
 
 impl TempDir {
     pub fn new(prefix: &str) -> Self {
+        // Never reclaim a sibling test's path between its drop and cleanup check.
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
         let base = std::env::temp_dir();
         let pid = std::process::id();
-        for n in 0..1024 {
+        for _ in 0..1024 {
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = base.join(format!("{prefix}-{pid}-{n}"));
             match fs::create_dir(&path) {
                 Ok(()) => return Self(path),
