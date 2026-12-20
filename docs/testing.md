@@ -2490,14 +2490,16 @@ which otherwise uses the fitted box on **both** sides:
 cargo test --locked --lib -- --include-ignored --test-threads=1 --nocapture daylight_edge_receivers daylight_traffic_reaches daylight_lit_walls building_visibility_east_sun
 ```
 
-At 10:00 in Town (84 m, 960×600), draw every caster into the original
+At 10:00 and 14:00 in Town (84 m, 960×600), draw every caster into the original
 square and compare against normal fitted submission. A test shader reports
 receiver coverage and visibility instead of shaded colour. All 3,116 outer
 pixels must be covered by both maps. Where the square is fully shadowed
 within three pixels in each direction, expect less than half light in the
-fit (108 such pixels on Metal, require at least 100). A separate traffic
-check puts the floor at −9 m and tests both the 14:00 submission bound
-and a 15° shadow from an offscreen walker.
+fit. On Metal, 108 perimeter pixels qualify at 10:00 (require ≥100) and
+204 at 14:00 (require ≥200). The afternoon case includes shadows from
+outside the camera view. A separate traffic check puts the floor at −9 m
+and tests both the 14:00 submission bound and a 15° shadow from an
+offscreen walker.
 
 Project the two visible rectangles at floor and ceiling into light space.
 Centre on their midpoint and pad each half-width by 0.4% + 10 cm. A

@@ -43,7 +43,7 @@ fn daylight_traffic_reaches_a_receiver_below_zero() {
     assert!(!c.traffic_view(-9., sun)(body - DVec3::X * 6.));
 
     // Also straddle the conservative submission bound at an authored
-    // time: half-span + 2 m + 2.12 m times 1.496 (14:00) or 1.4 (noon).
+    // time: half-span + 2 m + 2.12 m times 1.495 (14:00) or 1.4 (noon).
     let near = DVec3::new(-9.06, -7.88, 0.);
     let afternoon = crate::Environment::new(840).unwrap().light();
     assert!(c.traffic_view(-9., afternoon.direction)(near));
@@ -406,36 +406,50 @@ fn daylight_contacts_match_the_finer_map_at_the_fixed_stops() {
 fn daylight_edge_receivers_keep_the_unfitted_shadows() {
     let r = Renderer::new().unwrap();
     let town = load("town");
+    // The afternoon perimeter includes solid shadows of offscreen casters.
+    for (minute, direction, minimum) in
+        [(600, "-0.56, 1., 0.96", 100), (840, "-1.10, 1., 0.16", 200)]
+    {
+        let shadows = edge_shadows(&r, &town, minute, direction);
+        eprintln!("{minute}: {shadows} edge shadows");
+        assert!(shadows >= minimum, "{minute}: {shadows}");
+    }
+}
+
+fn edge_shadows(r: &Renderer, town: &World, minute: u16, direction: &str) -> usize {
     let c = super::buildings::stops([960, 600])[1];
     let target = r.target(c.size);
     let frame = Frame {
-        light: crate::Environment::new(600).unwrap().light(),
+        light: crate::Environment::new(minute).unwrap().light(),
         ..Default::default()
     };
     // Keep the actual eye projection, shadow comparison and MSAA resolve.
     // Red reports visibility and green reports receiver coverage.
-    let probe = include_str!("../settlement.wgsl").replace(
-        "return vec4f(color * cavity * (sky + direct * key.direct), 1.);",
+    let shader = include_str!("../settlement.wgsl");
+    let output = "return vec4f(color * cavity * (sky + direct * key.direct), 1.);";
+    assert_eq!(shader.matches(output).count(), 1);
+    let probe = shader.replace(
+        output,
         "return vec4f(visibility, select(0., 1., inside), color.x, 1.);",
     );
     // Independent legacy square for this 84 m stop: half-span 42,
     // twice the half-height 52.5, 8 m guard, depth twice the half-side.
     // Replace both rasterization and sampling, including tree casters.
     assert_eq!(probe.matches("clip(scene.light, ").count(), 4);
-    let mut square = probe.replace("clip(scene.light, ", "square(");
-    square.push_str(
-        r#"
-fn square(p: vec3f) -> vec4f {
-    let l = normalize(vec3f(-0.56, 1., 0.96));
+    let caster = probe.replace("clip(scene.light, ", "square(");
+    let square = format!(
+        r#"{caster}
+fn square(p: vec3f) -> vec4f {{
+    let l = normalize(vec3f({direction}));
     let x = normalize(cross(vec3f(0., 1., 0.), l));
     let d = p + vec3f(scene.origin.x, 0., scene.origin.y) - vec3f(17., 3., -17.);
     let half_side = length(vec2f(42., 52.5)) + 8.;
     return vec4f(dot(x, d) / half_side, dot(cross(l, x), d) / half_side,
                  (2. * half_side - dot(l, d) - 0.1) / (4. * half_side - 0.1), 1.);
-}
+}}
 "#,
     );
-    let mut g = r.upload(&town, None).unwrap();
+    let mut g = r.upload(town, None).unwrap();
     let mut draw = |source: String, all| {
         let mut renderer = Renderer::with_shader(
             r.device.clone(),
@@ -468,11 +482,14 @@ fn square(p: vec3f) -> vec4f {
         if patch(y, h).all(|v| patch(x, w).all(|u| reference[(v * w + u) * 4] == 0)) {
             shadows += 1;
             // Half visibility encodes to sRGB level 188.
-            assert!(fitted[i] < 188, "lost shadow at {x},{y}: {}", fitted[i]);
+            assert!(
+                fitted[i] < 188,
+                "{minute}: lost shadow at {x},{y}: {}",
+                fitted[i]
+            );
         }
     }
-    eprintln!("{shadows} edge shadows");
-    assert!(shadows >= 100);
+    shadows
 }
 
 fn visibility(depth: &[u8], q: Vec3) -> f32 {
@@ -537,13 +554,14 @@ fn daylight_low_sun_contacts() {
         let counts = blocked.each_ref().map(Vec::len);
         // Two identical Metal runs. Allow two samples per new row for
         // sub-texel raster rounding at the 0.5 comparison boundary.
-        let (roof_count, roof, foot_count, foot, dark) = match (el, az) {
-            (30, -57) => (1158, [15, 27, 45], 2551, [2, 0, 17], [0, 2, 0]),
-            (15, -57) => (436, [0, 0, 7], 2551, [2, 0, 17], [0, 2, 0]),
-            (8, -57) => (214, [0, 9, 19], 2551, [2, 0, 17], [0, 2, 0]),
-            (30, 0) => (624, [0, 0, 68], 403, [15, 27, 42], [22, 104, 223]),
-            (15, 0) => (232, [0, 0, 0], 57, [19, 19, 0], [0, 122, 263]),
-            (8, 0) => (72, [0, 0, 0], 0, [0, 0, 0], [0, 160, 320]),
+        let limits = |measured: [usize; 3]| measured.map(|n| n + 2);
+        let (roof_count, roof_limit, foot_count, foot, dark) = match (el, az) {
+            (30, -57) => (1158, limits([15, 27, 45]), 2551, [2, 0, 17], [0, 2, 0]),
+            (15, -57) => (436, limits([0, 0, 7]), 2551, [2, 0, 17], [0, 2, 0]),
+            (8, -57) => (214, [10, 10, 20], 2551, [2, 0, 17], [0, 2, 0]),
+            (30, 0) => (624, limits([0, 0, 68]), 403, [15, 27, 42], [22, 104, 223]),
+            (15, 0) => (232, limits([0, 0, 0]), 57, [19, 19, 0], [0, 122, 263]),
+            (8, 0) => (72, limits([0, 0, 0]), 0, [0, 0, 0], [0, 160, 320]),
             _ => unreachable!(),
         };
         assert_eq!(counts, [roof_count, foot_count, 2560]);
@@ -570,11 +588,7 @@ fn daylight_low_sun_contacts() {
             if az == -57 {
                 assert!(misses[1] <= 20);
             }
-            if (el, az) == (8, -57) {
-                assert!(misses[0] <= [10, 10, 20][i]);
-            } else {
-                assert!(misses[0] <= roof[i] + 2);
-            }
+            assert!(misses[0] <= roof_limit[i]);
             let false_dark = lit_foot
                 .iter()
                 .filter(|p| visibility(&depth, matrix.transform_point3(**p)) < 0.5)
