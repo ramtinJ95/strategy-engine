@@ -4,7 +4,7 @@ use super::{
     Leg, MAX_AGENTS, MAX_FLOWS, State, Traffic, TrafficStatus, Work, World, control::Detour,
     supply::checkpoint::Freight,
 };
-use crate::journal::{Cursor, bounded, bounded_named};
+use crate::journal::{Cursor, bounded_named};
 use serde::{Deserialize, Serialize};
 
 const FORMAT: u32 = 3;
@@ -33,7 +33,7 @@ pub(crate) struct Checkpoint {
     cursor: Cursor,
     status: TrafficStatus,
     freight: Option<Freight>,
-    #[serde(default, deserialize_with = "bounded::<_, _, MAX_FLOWS>")]
+    #[serde(default, deserialize_with = "legs")]
     legs: Vec<LegState>,
     #[serde(deserialize_with = "walkers")]
     walkers: Vec<Walker>,
@@ -43,9 +43,35 @@ pub(crate) struct Checkpoint {
 #[serde(deny_unknown_fields)]
 struct LegState {
     held: bool,
-    detour: Option<(String, [String; 2])>, // avoided road, original endpoints
-    shuttle: Option<(u16, bool, u64)>,     // trip, returning, start
+    detour: Option<(DetourId, [DetourId; 2])>, // avoided road, original endpoints
+    shuttle: Option<(u16, bool, u64)>,         // trip, returning, start
     ready_at: u64,
+}
+
+#[derive(Clone, Serialize)]
+struct DetourId(String);
+
+impl<'de> Deserialize<'de> for DetourId {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Id;
+        impl serde::de::Visitor<'_> for Id {
+            type Value = DetourId;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a string")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, id: &str) -> Result<DetourId, E> {
+                crate::validate_id(id).map_err(E::custom)?;
+                Ok(DetourId(id.to_owned()))
+            }
+        }
+        d.deserialize_str(Id)
+    }
+}
+
+fn legs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<LegState>, D::Error> {
+    bounded_named::<_, _, MAX_FLOWS>(d, "legs")
 }
 
 fn walkers<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Walker>, D::Error> {
@@ -85,7 +111,10 @@ impl Checkpoint {
                     held: l.held,
                     detour: l.detour.as_ref().map(|d| {
                         let route = &d.original.forecast.between;
-                        (d.avoid.clone(), route.clone().unwrap())
+                        (
+                            DetourId(d.avoid.clone()),
+                            route.clone().unwrap().map(DetourId),
+                        )
                     }),
                     shuttle: (l.flow.trips > 1).then_some((l.trip, l.returning, l.started_at)),
                     ready_at: l.ready_at,
@@ -154,7 +183,8 @@ impl Checkpoint {
                 }
             }
             lane.held = leg.held;
-            if let Some((avoid, endpoints)) = leg.detour {
+            if let Some((DetourId(avoid), endpoints)) = leg.detour {
+                let endpoints = endpoints.map(|id| id.0);
                 if lane.leg.forecast.between.as_ref() != Some(&endpoints) {
                     return Err("checkpoint original leg mismatch".into());
                 }

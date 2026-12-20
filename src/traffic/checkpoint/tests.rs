@@ -60,6 +60,32 @@ fn checkpoint_detour_allocates_nothing_after_release() {
 }
 
 #[test]
+fn checkpoint_keeps_the_exact_position_before_a_detour_fork() {
+    use crate::traffic::Control::{Avoid, Hold};
+
+    // Overlap the approach: avoiding the bridge removes a collinear cut
+    // at x = -8.7 before the fork at -4. At tick 161 this changes rounding.
+    let source = include_str!("../../../scenes/diversion.jsonl")
+        .replace(r#""bridge":[[-4,0]"#, r#""bridge":[[-8.7,0]"#);
+    let mut scene = Session::default();
+    for line in source.lines() {
+        scene.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    let start = scene.traffic().unwrap();
+    let mut live = start.clone();
+    live.advance(1).unwrap();
+    live.control(&scene.world, 0, Hold).unwrap();
+    live.control(&scene.world, 0, Avoid("bridge".into()))
+        .unwrap();
+    let leader = &live.agents[0];
+    assert_ne!(
+        leader.position,
+        Some(live.lanes[0].leg.sample(leader.elapsed).0)
+    );
+    restore_on(start, &live, &scene.world);
+}
+
+#[test]
 fn supply_checkpoint_reuses_routes_and_buffers_through_reassignment() {
     let start = initialized(include_str!("../../../scenes/supply.jsonl"));
     let mut live = start.clone();
@@ -114,7 +140,7 @@ fn checkpoint_budget_covers_the_widest_json_fields() {
         ..row
     });
     widest.freight = Some(Freight::widest());
-    let id = "r".repeat(crate::MAX_ID_LEN);
+    let id = DetourId("r".repeat(crate::MAX_ID_LEN));
     widest.legs.resize_with(MAX_FLOWS, || LegState {
         held: false,
         detour: Some((id.clone(), [id.clone(), id.clone()])),

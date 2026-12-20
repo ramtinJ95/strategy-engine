@@ -92,17 +92,19 @@ impl Agent {
         parse(&reply)
     }
 
-    fn refusal(&mut self, cmd: Value, reason: &str) {
-        let reply = parse(&self.send(&cmd));
+    fn refusal(&mut self, cmd: Value, reason: &str) -> String {
+        let line = self.send(&cmd);
+        let reply = parse(&line);
         assert!(
             reply["error"].as_str().is_some_and(|s| s.contains(reason)),
             "{reason}: {reply}"
         );
         self.2 = true;
+        line
     }
 
-    fn reject(&mut self, control: &mut Session, cmd: Value, reason: &str) {
-        self.refusal(cmd, reason);
+    fn reject(&mut self, control: &mut Session, cmd: Value, reason: &str) -> String {
+        let line = self.refusal(cmd, reason);
         for query in [
             json!({"op":"inspect"}),
             json!({"op":"step","ticks":0}),
@@ -112,6 +114,7 @@ impl Agent {
         ] {
             self.same(control, query);
         }
+        line
     }
 }
 
@@ -929,6 +932,56 @@ fn saved_queue() -> TempDir {
     }
     source.ok(checkpoint(0));
     root
+}
+
+fn reject_leg(trips: u16, field: &str, value: Value, reason: &str) {
+    let root = fixture(STREET, false);
+    let mut source = Agent::new(&root);
+    let mut start = walkers();
+    start["flows"][0]["trips"] = json!(trips);
+    source.ok(start);
+    source.ok(checkpoint(0));
+    drop(source);
+
+    let path = root.0.join("street/saves/grain.sqlite");
+    let db = Connection::open(&path).unwrap();
+    db.execute(
+        "UPDATE journal SET checkpoint=CAST(json_set(CAST(checkpoint AS TEXT),?,json(?)) AS BLOB)",
+        [format!("$.legs[0].{field}"), value.to_string()],
+    )
+    .unwrap();
+    reseal(&db);
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let mut live = Agent::new(&root);
+    let mut control = scene(STREET);
+    live.same(&mut control, orders());
+    let reply = live.reject(&mut control, open("grain"), reason);
+    assert!(reply.len() < 150, "{reply}");
+    assert!(fs::read(&path).unwrap() == before);
+}
+
+#[test]
+fn checkpoint_rejects_oversized_detour_ids_at_decode() {
+    let long = "r".repeat(65);
+    for detour in [
+        json!([long, ["store", "mill"]]),
+        json!(["bridge", [long, "mill"]]),
+        json!(["bridge", ["store", long]]),
+    ] {
+        reject_leg(1, "detour", detour, "id must be 1..64 ASCII");
+    }
+}
+
+#[test]
+fn checkpoint_rejects_shuttle_state_on_the_wrong_lane_kind() {
+    reject_leg(
+        1,
+        "shuttle",
+        json!([1, false, 0]),
+        "checkpoint shuttle mismatch",
+    );
+    reject_leg(2, "shuttle", Value::Null, "checkpoint shuttle mismatch");
 }
 
 #[test]
