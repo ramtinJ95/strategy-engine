@@ -492,10 +492,8 @@ fn zoom_changes_static_submission_without_reloading_or_advancing() {
         }
     }
     let [home, wide, street]: [_; 3] = counts.try_into().unwrap();
-    // 81 fir undersides (28 triangles) are hidden from the camera,
-    // but still contribute to the double-sided biased depth map.
     assert_eq!(wide.uploaded, 273_672);
-    assert_eq!(wide.camera, wide.uploaded - 81 * 28);
+    assert_eq!(wide.camera, wide.uploaded);
     assert_eq!(wide.shadow, wide.uploaded);
     for clipped in [home, street] {
         assert_eq!(clipped.uploaded, wide.uploaded);

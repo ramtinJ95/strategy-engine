@@ -78,6 +78,9 @@ fn camera(target: [f32; 2], span: f32, yaw: f32, tilt: f32) -> Camera {
     .unwrap()
 }
 
+// Retain the old 28 px fir cutoff in regression views, not in the renderer.
+const FORMER_SKIRT_PIXELS: f32 = 28.;
+
 fn single(prop: crate::Prop, x: f32, width: f32, high: bool, seed: u32, rise: f32) -> World {
     let mut world = World::default();
     let mut site = crate::Site::new([x.into(), (-x).into()], [width.into(); 2], None);
@@ -115,17 +118,14 @@ fn shared_tree_budget() {
     shared.disable_culling = true;
     copies.disable_culling = true;
     let full = 2 + 147 * 200 + 93 * 68;
-    let skirts = 93 * 28;
     let limbs = 147 * 48;
     for (span, size, camera_saved, shadow_saved, limit) in [
         (24., [960, 600], 0, 0, 0.00001),
         (112., [960, 600], 0, 0, 0.00001),
-        // Removing the camera caps can affect isolated edge samples
-        // on lavapipe (0.000072 at 167.99); not the shadow map.
-        (167.99, [960, 600], skirts, 0, 0.0002),
-        (168., [960, 600], skirts, 0, 0.0002),
-        (320., [960, 600], skirts, 0, 0.0002),
-        (320., [160, 100], skirts + limbs, limbs, 0.002),
+        (167.99, [960, 600], 0, 0, 0.0002),
+        (168., [960, 600], 0, 0, 0.0002),
+        (320., [960, 600], 0, 0, 0.0002),
+        (320., [160, 100], limbs, limbs, 0.002),
     ] {
         let cam = Camera {
             size,
@@ -372,7 +372,7 @@ fn tree_transition_frames() {
                 for (detail, scale) in [
                     ("start", limb / trees::FULL_PIXELS),
                     ("end", limb / trees::HIDDEN_PIXELS),
-                    ("skirt", skirt / trees::SKIRT_PIXELS),
+                    ("skirt", skirt / FORMER_SKIRT_PIXELS),
                 ] {
                     let cam = Camera {
                         size,

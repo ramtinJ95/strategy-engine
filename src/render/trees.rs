@@ -23,7 +23,6 @@ pub(super) struct Template {
 // Both passes use the eye's scale; skip indices only for a whole page.
 pub(super) const FULL_PIXELS: f32 = 1.;
 pub(super) const HIDDEN_PIXELS: f32 = 0.3;
-pub(super) const SKIRT_PIXELS: f32 = 28.;
 pub(super) fn limb_scale(metres_per_pixel: f32) -> f32 {
     2. * std::f32::consts::SQRT_2 / metres_per_pixel
 }
@@ -68,8 +67,7 @@ impl Template {
         for layer in 0..if fir { 4 } else { 5 } {
             let mut ids = [[None; 16]; 2];
             for (face, bottom) in nature::faces(fir) {
-                let output = if bottom { &mut detail } else { &mut indices };
-                output.extend(face.map(|point| {
+                indices.extend(face.map(|point| {
                     let underside = bottom && layer > 0;
                     *ids[usize::from(underside)][point].get_or_insert_with(|| {
                         let index = vertices.len() as u32;

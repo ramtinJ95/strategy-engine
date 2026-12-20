@@ -667,14 +667,9 @@ impl Renderer {
                 } else {
                     chunks
                 };
-                // The camera never sees the underside of a closed skirt.
-                // Keep it in the double-sided depth pass: slope bias can
-                // otherwise move the shadow edge by a texel at the switch.
-                let far = if fir {
-                    !colors.is_empty() && 2. * max_radius <= trees::SKIRT_PIXELS * pixel
-                } else {
-                    max_radius * data.limb_scale <= trees::HIDDEN_PIXELS
-                };
+                // A grouped oak can still submit collapsed limbs. Never
+                // omit a face that could contribute a sample on its own.
+                let far = !fir && max_radius * data.limb_scale <= trees::HIDDEN_PIXELS;
                 let range = template.range(far);
                 visibility::ranges(
                     chunks,

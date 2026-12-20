@@ -23,6 +23,65 @@ impl Scene for Silhouette {
 }
 
 #[test]
+#[ignore = "same pixels across tree page boundaries; requires a wgpu adapter"]
+fn tree_pixels_do_not_depend_on_page_neighbours() {
+    let mut r = Renderer::new().unwrap();
+    let size = [128, 128];
+    let target = r.target(size);
+    for (prop, width) in [(Prop::Fir, 2.25), (Prop::Oak, 1.)] {
+        let mut world = single(prop, 0., width, false, 17, 0.);
+        let mut alone = Silhouette(r.upload(&world, None).unwrap());
+        let mut large = crate::Site::new([96., 0.], [4.25; 2], None);
+        large.prop = Some(prop);
+        world.place("large".into(), large).unwrap();
+        let grouped = Silhouette(r.upload(&world, None).unwrap());
+        // Hold the matrices fixed. The neighbour shares the page, but
+        // its separate culling chunk is well outside the frame.
+        alone.0.ceiling = grouped.ceiling();
+        assert_eq!(grouped.pages().map(|p| p.count).collect::<Vec<_>>(), [2]);
+        let radius = world.sites["tree"]
+            .model
+            .form
+            .as_ref()
+            .unwrap()
+            .detail_radius();
+        let cutoff = if prop == Prop::Fir {
+            2. * radius / FORMER_SKIRT_PIXELS
+        } else {
+            radius * trees::limb_scale(1.) / trees::HIDDEN_PIXELS
+        };
+        for factor in [0.8, 0.99, 1.01, 1.2] {
+            let cam = Camera {
+                size,
+                target_y: width,
+                ..camera([0.; 2], cutoff * size[0] as f32 * factor, 15., 30.)
+            };
+            let mut draw = |g| {
+                let stats = r.draw(g, cam, &target, None, &Poses::default());
+                (
+                    stats.last_static.camera,
+                    r.readback(&target.output).unwrap(),
+                )
+            };
+            let (n, a) = draw(&alone);
+            let (m, b) = draw(&grouped);
+            let full = if prop == Prop::Fir { 68 } else { 200 };
+            assert_eq!(m, full);
+            assert_eq!(
+                n,
+                if prop == Prop::Oak && factor > 1. {
+                    152
+                } else {
+                    full
+                }
+            );
+            assert!(a.as_chunks::<4>().0.iter().any(|p| p[..3] != [0; 3]));
+            assert!(a == b, "{prop:?} {cam:?}");
+        }
+    }
+}
+
+#[test]
 fn tree_shader_uses_the_assembly_constants() {
     use gpu::naga::{self, Expression, Literal};
     let shader = naga::front::wgsl::parse_str(include_str!("../../settlement.wgsl")).unwrap();
@@ -143,7 +202,7 @@ fn drawn_tree_coverage_matches_pick() {
             }
         }
     }
-    // Sweep through both oak endpoints and the fir cap cutoff.
+    // Sweep through both oak endpoints and the former fir cap cutoff.
     for (x, width, high) in [
         (0., 4., true),
         (1500., 3.25, false),
@@ -172,7 +231,7 @@ fn drawn_tree_coverage_matches_pick() {
                     0.29,
                 ]
             } else {
-                &[29., trees::SKIRT_PIXELS, 27.]
+                &[29., FORMER_SKIRT_PIXELS, 27.]
             };
             for &px in pixels {
                 let diameter = if prop == Prop::Oak {
