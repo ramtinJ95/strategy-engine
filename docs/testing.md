@@ -1477,8 +1477,40 @@ Expect a width refusal naming `climb`, then tick 751 on the original
 1.3 m road. The batch exits nonzero. A wet footprint fails first. For
 each facet touched by the swept square body, half the width times
 `|dh/dx| + |dh/dz|` must stay below the walking clearance (about
-0.22 m). No ground is cut or raised. The bounding window is limited
-to 2,048 cells, paint to 4,096 triangles and motion to 4,096 points.
+0.22 m). No ground is cut or raised.
+
+**Which trips follow the hill?** A door-to-door trip, including a traffic
+lane, follows the native road only on ground legs whose two graph endpoints
+lie on the stroke. Check those endpoints before merging nearby junctions
+in the route reply. A spur meeting the trip at just one point does not
+count. Custom `points`, `on` and `via` walks still follow ground relief
+without a road.
+
+Replay `cargo test --locked --test relief native_road_survives_chained`.
+Two joins 8 nm apart leave the eastbound waypoint 16 nm off the hill
+road. The carrier still climbs: at tick 500 its centre is 1.6247 m high
+eastbound and 1.6084 m westbound. Either direction takes 1,588 ticks.
+
+A relief profile fits **4,096 points**, including facet cuts and both
+indoor endpoints on a door-to-door trip. A flat trip without spans,
+stairs or a native leg needs no such profile. Replay
+`cargo test --locked --test relief unrelated_native_road`: 4,095 graph
+waypoints plus two indoor points arrive at tick **4,045**, unchanged
+after adding a remote hill road or a spur.
+
+**How far can one stroke reach?** The first paint budget counts the
+entire axis-aligned box, including empty corners. On each axis subtract
+`floor(min − width/2)` from `ceil(max + width/2)`. The product must not
+exceed **2,048** one-metre cells (4,096 terrain facets). The second
+budget limits actual clipped paint to **4,096 triangles**.
+
+For example, on dry flat ground outside the field, a 1.3 m road from
+[100.65, 100.65] to [144.35, 144.35] spans 61.8 m at 45° and fits
+45 × 45 cells. Adding 1 mm to both end coordinates needs 46 × 46 and
+fails the window check. Along X from 100.65, the paint budget instead
+allows 679 m at Z = 100 or 508 m at Z = 100.5, but not another whole
+metre. These depend on grid alignment, not just length. Replay
+`cargo test --locked --test relief native_road_window` for both limits.
 
 ### Compare the ridge and flat walks
 
@@ -2660,6 +2692,29 @@ Expect a **nonzero** batch exit for the rejected stair move. At [tick
 Picks 1 cm either side report `ground`/`terrace` then `pass`/`span`.
 Camera rounding can put a pick aimed at the line on either side. Use
 `surface` for exact ownership. The same trial delivers one crate at tick 720.
+
+### Retry a terrace landing
+
+Can the shelf still send a crate south when the shortest road would run
+along the shared face? Remove the pinned roads and move the two houses:
+
+```sh
+{
+  head -1 scenes/terrace-rim.jsonl | jq -c '.plan |= (
+    .auto_roads = true | .roads = {} | .spans.pass.north_terrace_x = -5 |
+    .sites.north.center = [-8,-13.25] | .sites.south.center = [-12,9])'
+  echo '{"op":"inspect"}'
+  tail -1 scenes/terrace-rim.jsonl
+  echo '{"op":"step","ticks":900}'
+} | target/release/strategy-engine | jq -c '.generated_roads // .agents // empty'
+```
+
+The 3 m shortcut east to `[-5,-9]` is forbidden. Look for a 4 m road
+west from `[-8,-9]` to the stair at `[-12,-9]` and arrival at tick 806.
+After a rim rejection, `auto_roads` tries the nearest landing it can reach
+directly on the same level without hitting an obstacle or violating a rim.
+The retry competes at its actual length, keeping the site's original tie
+order. If no such landing exists, the connector is omitted.
 
 ## Capture a view
 
@@ -4293,6 +4348,7 @@ actions on stdin, one JSON object per line. Each returns a flushed frame:
 | --- | --- |
 | `{"op":"observe"}` | Read the last frame and visible text centres in `labels`. |
 | `{"op":"inspect"}` | Read one full frame even in compact mode. No repaint or clock advance. |
+| `{"op":"gpu_status"}` | Read [GPU probe support, pressure and errors](#check-gpu-probe-health) without painting or waiting. |
 | `{"op":"replay_state"}` | Read a resident trial's [fingerprint, stock and walker count](#check-deliveries-off-camera) in `replay_state`. No repaint or clock advance. |
 | `{"op":"click","label":"To mill"}` | Press and release at a unique exact text centre. Missing or ambiguous labels are errors. Text can be non-interactive; check the resulting state. |
 | `{"op":"key","key":"E","hold":70}` | Tap an egui key or hold for 0–1,200 virtual frames. Omit `hold` for a tap. |
@@ -4340,6 +4396,49 @@ a door hit at tick 542 and finally an `error` when the mill opts out. Reconnecti
 and walking reproduces the predicted blockage. All comparisons are relative to
 the start of the trip, not the current tick. Unpinning, starting a new trial,
 clearing it or resetting the layout removes the comparison. Pins are not saved.
+
+### Check GPU probe health
+
+Can the offscreen viewer sample the GPU while the street stays on screen?
+Set `STRATEGY_GPU_PROBES=1` at startup. Unset or `0` means off; any other
+value is rejected before opening the scene. Only `gpu_status` adds a `gpu`
+field, in full or compact mode. Reading it does not paint, poll, wait or
+advance a tick. Right after `advance`, the counts can lag GPU completion
+until a later paint polls the device.
+
+```sh
+printf '%s\n' '{"op":"advance","frames":62}' '{"op":"gpu_status"}' '{"op":"gpu_status"}' |
+  STRATEGY_GPU_PROBES=1 target/release/strategy-engine --drive --compact scenes/town.jsonl |
+  jq -c 'select(.gpu) | [.frame,.census.tick,.gpu]'
+```
+
+Expect two identical reads at frame 62 with the trial still paused.
+`disabled` and `unsupported` return only `status`. The driver requests
+only the basic timestamp feature if offered. It needs no in-pass commands.
+With `status: enabled`, two layout paints plus 62 advances give 64 paints
+and eight probe attempts. A healthy Metal run had `submitted: 8`,
+`completed: 7`, `pending: 1` and all error and drop counts zero.
+
+Every eighth UI paint tries one of eight preallocated slots. A full pool
+increments `dropped` instead of waiting. A later paint resolves the pair
+only after submission completes; resolving immediately can read stale
+timestamps on Metal. A successful map must be read and unmapped before
+reuse. `invalid` counts zero or non-increasing pairs and `poll_errors`
+counts failed nonblocking polls. Each failed map or unreadable range
+retires its slot for the session. At `map_errors: 8` the pool is exhausted:
+`pending` stays at zero and `dropped` rises on every attempt. No extra
+render passes or submissions. Pending work may remain at exit. This checks
+query health, not pass durations, native present or profiler overhead.
+
+**Allocation cost.** In a debug build on M5 Pro / Metal (wgpu 30.0.2),
+after 96 warm paints of paused Town, the calling thread allocated 941
+times on each of 256 paints on main (`898062e`), with probes off and with
+a forced unsupported state. The slot logic and signal callbacks allocated
+nothing after setup in the reordered-completion test. wgpu still allocates:
+sampling added 1,216 calls over 32 probe cycles (9 on the sampled paint,
+27 and 2 on the next two paints here). These counts depend on the backend,
+build and workload. Repeat with `STRATEGY_GPU_PROBES=0` and `1` using
+`cargo test --locked --lib gpu_probe_paint_allocations -- --ignored --nocapture`.
 
 ### Compare virtual display rates
 
