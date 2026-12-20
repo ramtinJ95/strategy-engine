@@ -162,7 +162,7 @@ pub(super) fn read(db: &Connection, side: i32, homes: u8) -> Result<Option<Navig
         spans: vec![],
     };
     let mut road_ids: Vec<String> = vec![];
-    let mut entrances = BTreeMap::new();
+    let mut entrances = BTreeMap::<String, _>::new();
     // typeof and octet_length read column metadata without fetching the
     // payload. Cap text at 64 bytes, "ground" and a quoted side ("north").
     // Keep SQL NULL distinct from a malformed entrance on a pinned road.
@@ -217,9 +217,7 @@ pub(super) fn read(db: &Connection, side: i32, homes: u8) -> Result<Option<Navig
         for pair in data.as_chunks::<16>().0 {
             let xy = pair.as_chunks::<8>().0;
             let at = DVec2::new(f64::from_le_bytes(xy[0]), f64::from_le_bytes(xy[1]));
-            if !crate::in_bounds(at) {
-                return Err("invalid navigation coordinate".into());
-            }
+            super::check_point(side, at)?;
             line.push(at);
         }
         let out: bool = row.get(5)?;
@@ -254,6 +252,12 @@ pub(super) fn read(db: &Connection, side: i32, homes: u8) -> Result<Option<Navig
             {
                 return Err("invalid navigation entrance".into());
             }
+            if entrances
+                .last_key_value()
+                .is_some_and(|(key, _)| key.as_str() >= id)
+            {
+                return Err("invalid navigation path order".into());
+            }
             entrances.insert(
                 id.into(),
                 (door, out, (n != 0).then_some(Road::Plain(line))),
@@ -270,10 +274,17 @@ pub(super) fn read(db: &Connection, side: i32, homes: u8) -> Result<Option<Navig
         return Err("missing navigation key or points".into());
     }
     let count: i64 = db.query_one("SELECT count(*) FROM nav_cover", [], |r| r.get(0))?;
-    if count != sites || db.prepare("SELECT 1 FROM nav_cover c LEFT JOIN sites s USING(id)
-        WHERE s.id IS NULL OR c.revision IS NOT 0 OR
-          (0<=x0 AND x0<=x AND x<=x1 AND x1<?1 AND 0<=z0 AND z0<=z AND z<=z1 AND z1<?1) IS NOT TRUE")?
-        .exists([side/SIDE])? {
+    // Equal row counts and that many distinct valid matches prove both
+    // directions, even if a damaged table lost its primary key.
+    if count != sites
+        || db.query_one(
+            "SELECT count(DISTINCT c.id) FROM nav_cover c JOIN sites s USING(id)
+         WHERE c.revision IS 0 AND 0<=x0 AND x0<=x AND x<=x1 AND x1<?1
+           AND 0<=z0 AND z0<=z AND z<=z1 AND z1<?1",
+            [side / SIDE],
+            |r| r.get::<_, i64>(0),
+        )? != sites
+    {
         return Err("invalid navigation owner cover".into());
     }
     // Every level was validated above; ground needs no borrowed registry.

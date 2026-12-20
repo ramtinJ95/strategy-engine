@@ -467,6 +467,27 @@ corrupt_navigation! {
     navigation_cover: "DELETE FROM nav_cover WHERE id='tree108'" => "invalid navigation owner cover";
 }
 
+corrupt_navigation! {
+    navigation_outside_map: "UPDATE nav_lines SET points=CAST(substr(points,1,16)||x'00000000000069400000000000000000'||substr(points,33) AS BLOB) WHERE id='plot1'" => "point outside baked terrain";
+    navigation_nan: "UPDATE nav_lines SET points=CAST(x'000000000000F87F'||substr(points,9) AS BLOB) WHERE id='pass'" => "point outside baked terrain";
+    navigation_infinity: "UPDATE nav_lines SET points=CAST(x'000000000000F07F'||substr(points,9) AS BLOB) WHERE id='pass'" => "point outside baked terrain";
+    navigation_negative_infinity: "UPDATE nav_lines SET points=CAST(x'000000000000F0FF'||substr(points,9) AS BLOB) WHERE id='pass'" => "point outside baked terrain";
+    navigation_cover_dangling: "PRAGMA foreign_keys=OFF; UPDATE nav_cover SET id='lost' WHERE id='tree108'" => "invalid navigation owner cover";
+    navigation_cover_revision: "UPDATE nav_cover SET revision=1 WHERE id='tree108'" => "invalid navigation owner cover";
+    navigation_cover_bounds: "UPDATE nav_cover SET x1=8 WHERE id='tree108'" => "invalid navigation owner cover";
+    navigation_cover_duplicate: "ALTER TABLE nav_cover RENAME TO originals;
+        CREATE TABLE nav_cover AS SELECT * FROM originals;
+        UPDATE nav_cover SET id='tree109' WHERE id='tree108';
+        UPDATE nav_cover SET (x0,z0,x1,z1)=(0,0,7,7)" => "invalid navigation owner cover";
+    navigation_rank_gap: "UPDATE nav_lines SET rank=7 WHERE id='plot4'" => "invalid navigation rank";
+    navigation_negative_rank: "UPDATE nav_lines SET rank=-1 WHERE id='pass'" => "invalid navigation rank";
+    navigation_swapped_paths: "UPDATE nav_lines SET rank=9 WHERE id='plot1';
+        UPDATE nav_lines SET rank=1 WHERE id='plot2'; UPDATE nav_lines SET rank=2 WHERE id='plot1'" => "invalid navigation path order";
+    navigation_descending_roads: "UPDATE navigation SET roads=2,points=24;
+        UPDATE nav_lines SET rank=rank+10; UPDATE nav_lines SET rank=rank-9;
+        INSERT INTO nav_lines SELECT 0,0,'west',level,NULL,0,vertices,points FROM nav_lines WHERE id='pass'" => "invalid pinned navigation order";
+}
+
 #[test]
 fn eviction_and_reopen_preserve_the_baked_route_inputs() {
     let recipe = four_homes();

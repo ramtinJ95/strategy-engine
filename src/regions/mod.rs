@@ -39,6 +39,13 @@ fn owner(side: i32, at: DVec2) -> Key {
         .map(|n| ((n.floor() as i32 + side / 2) / SIDE).clamp(0, side / SIDE - 1))
 }
 
+fn check_point(side: i32, p: DVec2) -> Result<(), &'static str> {
+    if !p.is_finite() || p.abs().max_element() > f64::from(side / 2) {
+        return Err("point outside baked terrain");
+    }
+    Ok(())
+}
+
 pub fn bake(recipe: Recipe, path: &Path) -> Result<usize, String> {
     storage::bake(recipe, path, false).map_err(|e| e.to_string())
 }
@@ -240,9 +247,7 @@ impl Cache {
     }
 
     fn key(&self, p: DVec2) -> Result<Key, String> {
-        if !p.is_finite() || p.abs().max_element() > f64::from(self.side / 2) {
-            return Err("point outside baked terrain".into());
-        }
+        check_point(self.side, p)?;
         Ok(owner(self.side, p))
     }
 
