@@ -369,10 +369,10 @@ existing trees. This costs 112 extra assemblies and 43,344 extra pair
 checks on forest seed 17. Reloading neither scatters props nor rolls buildings.
 Without raised crowns, place the kit directly. Across 100 seeds each for town,
 forest and varying home/verge counts, `generate` and `inspect` match
-with one and four workers. Against `92e5e57` the only plan or snapshot
+with one and four workers. Against `bf0241b` the only plan or snapshot
 differences are `wall_height`, `roof_rise` and `construction`.
 
-Against both `92e5e57` and `f68b33b`, only **town, forest, street and
+Against that shared-tree build, only **town, forest, street and
 street-verge** change generated plans, inspected snapshots and captures.
 On the streets only `construction` changes. The other 17 scene replays
 and control captures match byte for byte, including a fresh long-range
@@ -438,8 +438,10 @@ Paths, release times and clearance for the load are unchanged.
 
 Use these three fixed stops at tick zero for the next reuse comparison.
 The [building count](../src/kit/tests.rs) excludes props. Triangle and
-byte counts include **all** uploaded static geometry, including trees,
-ground and ribbons. All three views keep that geometry resident. Draws
+byte counts include the static pages for buildings, tree instances,
+ground and ribbons. Both builds use the same [shared tree templates](#compare-tree-detail);
+their fixed 13,312 bytes per renderer are outside the page totals.
+All three views keep that geometry resident. Draws
 are per capture on Metal, not a sum across the stops.
 
 ```sh
@@ -458,13 +460,13 @@ done
 
 | Seed 17, 112 buildings | Pieces | Uploaded triangles | Vertex bytes | Index bytes | Draws: street / settlement / regional |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Town, `92e5e57` | 21,320 | 273,672 | 3,337,200 | 3,284,064 | 21 / 24 / 22 |
-| Town, kit | 24,324 | 269,240 | 3,432,576 | 3,230,880 | 21 / 23 / 22 |
-| Forest, `92e5e57` | 21,320 | 280,088 | 3,412,112 | 3,361,056 | 35 / 67 / 79 |
-| Forest, kit | 24,324 | 275,656 | 3,507,488 | 3,307,872 | 35 / 66 / 79 |
+| Town, `bf0241b` | 21,320 | 273,672 | 2,923,952 | 2,932,368 | 25 / 27 / 22 |
+| Town, kit | 24,324 | 269,240 | 3,019,328 | 2,879,184 | 25 / 27 / 22 |
+| Forest, `bf0241b` | 21,320 | 280,088 | 2,932,544 | 2,932,368 | 32 / 59 / 68 |
+| Forest, kit | 24,324 | 275,656 | 3,027,920 | 2,879,184 | 33 / 60 / 68 |
 
 More open bays add 1,680 pieces and 20,160 triangles to either town
-versus `f68b33b`. Relative to `92e5e57`, each town still uploads 4,432
+versus `f68b33b`. Relative to `bf0241b`, each town still uploads 4,432
 fewer triangles but **42,192 more bytes** of combined vertex and index
 data. Each building still has its own geometry at every zoom.
 
@@ -608,9 +610,9 @@ JSON output took 1.51 s versus 1.49 s before the feature and 2.82 s
 when assembling every attempt. These are provisional wall times,
 the median of three runs per build on a shared Mac.
 
-The 388 sites, ground and ribbons use 2,932,544 vertex bytes with both
-settings on and 2,932,160 with both off. Each uses 2,932,368 index bytes
-for 280,088 full-detail static triangles in release on Metal. Smaller spatial
+The 388 sites, ground and ribbons use 3,027,920 vertex bytes with both
+settings on and 3,027,536 with both off. Each uses 2,879,184 index bytes
+for 275,656 full-detail static triangles in release on Metal. Smaller spatial
 [upload pages](#measure-the-static-mesh) still cost draws. Compare the
 same five stops above, with the same tree count throughout:
 
@@ -690,11 +692,12 @@ side of their respective cutoffs. The fir cutoff is now test-only.
 Next, try a coarser template per species chosen per page by projected
 crown size, using the same instance record. Measure both passes.
 
-**Fixed stops.** The [paired test](../src/render/tests/vegetation.rs)
-replays each scene and compares the full-detail copy layout of `92e5e57`
-with shared pages on one renderer. The reference upload exists only in
-tests. Its counters below also match a separate release build of that
-commit. Each arrow is copies → shared; static bytes stay fixed across
+**Fixed stops at `bf0241b` (before the town kit).** The [paired test](../src/render/tests/vegetation.rs)
+compared the full-detail tree copies of `92e5e57` with shared pages on
+one renderer. The reference upload exists only in tests. Its counters
+below also matched a separate release build of that commit. For current
+building costs use the [kit stops](#separate-building-copies).
+Each arrow is copies → shared; static bytes stay fixed across
 the three stops. Every stop uses 2 → 4 bind-group sets and 144 → 144
 dynamic bytes per frame, no static reupload and no walkers.
 
