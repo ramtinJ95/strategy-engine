@@ -238,7 +238,7 @@ bases.
 - [ ] Cross a generated cave and ridge at the same point without changing levels
 - [ ] Pin the resident route results that streamed crossings must match (in review: #59)
 - [ ] Evict and reload a cross-region route without losing or adding connections
-- [ ] Join a road to a deck at grade without stairs (in review: #57)
+- [x] Join a road to a deck at grade without stairs (#57)
 - [ ] Resolve site support and clearance per surface and draw graded approaches
 - [ ] Carve a riverbed and model flow and wetness on resident terrain (in review: #48)
 - [ ] Carry riverbeds, flow and wetness across region seams (in review: #49)
@@ -270,6 +270,8 @@ code still assumes a ridge in these places:
   adding terrain controls to the span. Check the general heightfield for
   walkable, non-water support across the entire width. Then turn the
   crossing and repeat the two-walker trial.
+- Extend the rim-ownership property generator to traffic agents waiting for a reservation at a rim, blocked contacts on off-centre links, edge `link_z` values on 2 m banks and widths below 0.6 m.
+- Extend the bank lifecycle test with live relief, `move_stairs` and road edits beside banks.
 - `routes::connect` and `routes::generate` target roads on the site's level,
   but they and `check_plot` still use 2D walls and setbacks. `site_level`
   uses the site centre. `World::assemble` and `entry_line` take the topmost
