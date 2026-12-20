@@ -1211,9 +1211,11 @@ error. Use `on` for waypoints on a named level. At unique points the
 engine can infer the level; a leg cannot change height by crossing an
 edge. A ground walk must fit through the mouths or it hits rock.
 On these maps `level` accompanies surface and terrain pick replies,
-walks, forecasts and positioned traffic agents. A terrain hit also names
-the surface struck, including in shelter, doorway and blocked travel
-replies. This may differ from the walker's support. Body positions remain
+walks, forecasts and positioned traffic agents. Every hit from a sweep,
+shelter, doorway, blocked walk or forecast also carries `level`: the
+terrain surface struck or the support of the site hit. For example,
+`doorway` on `west` reports `vertical.level: "ridge"` for its roof.
+The hit level may differ from the walker's support. Body positions remain
 `[x,y,z]`; a pick reports the actual face hit, including cliff sides.
 
 The `spans` object maps **author-chosen IDs** to authored ridge crossings.
@@ -1231,12 +1233,13 @@ Here is the ridge plan fragment:
   must be at least 2.5 m wide, with ≥4 m of solid shoulder on each side.
   Height is 3.5–8 m. Leave ≥0.25 m of cap above the opening and more
   clearance than a 3 m body plus its floor offset (about 0.22 m).
-- Use up to 16 spans on a resident map. Their bases must not touch or
-  overlap. Each includes the stairs and the round road caps extending
-  2 m beyond the mouths and stair toe. Leave more than 4 m between facing
-  mouths. A terrace **or** seeded relief can share the map, but the base
-  must stay outside the terrace, its stairs and the ungraded relief bands,
-  even on locally flat patches.
+- Use up to 16 spans on a resident map. Leave **more than 0.5 m** along
+  at least one axis between a span's base and any other span's base or
+  any part of a terrace (shelf, flight or landing), even at corners.
+  Bases include the stairs and the bounding squares of the round road caps
+  extending 2 m beyond each mouth and stair toe. Leave more than 4.5 m
+  between facing mouths. A terrace **or** seeded relief can share the map.
+  Keep the base out of ungraded relief bands, even on locally flat patches.
   Sites keep 2 m clear of the rim, opening and stairs; ordinary roads keep 1 m clear.
 - `inspect` shows `crossings.ridge.ground` and `.upper`. Paths can join
   their ends; crossing in projection does not make a junction. Optional

@@ -155,18 +155,33 @@ cave beneath a walkable ridge and repeat the two-walker trial on real overlappin
 terrain. Take a crossing across a region boundary. Evict and reload it without
 losing a connection or adding a junction.
 
-**Before bridges:** reuse surface IDs, level-tagged `Network` segments,
-`Levels` in motion and forecasts, and traffic's physical reservations.
-Do not fork navigation. The following still assume a ridge:
+**Before bridges:** extend the same navigation system. Keep surface IDs,
+level-aware segment intersections in `Network`, the level history shared
+by motion and forecasts, and traffic's physical reservations. The current
+code still assumes a ridge in these places:
 
 - `Span` needs flat ground at y = 0. Its `links()` derives a north–south
   ground passage and an east–west upper road, with an optional south flight.
-  Bridges need other orientations, supports on sloping banks, approaches at
-  deck grade and roads authored on a named surface.
+  `surface_at` recognises overlap only inside that span's `opening()`;
+  `supports_leg` assumes each non-ground surface is a flat, axis-aligned
+  `Span::bounds` rectangle. Bridges need other orientations and supports
+  on sloping banks.
+- Roads store only coordinates. `Network::build` infers road and link
+  endpoint levels with `surface_at(p, None)`; `Snapshot::between` does the
+  same at path connections. `Network::shortest` returns bare points that
+  `Motion::start_on` resolves again. Store surface IDs on roads and carry
+  them through the returned route so points in an overlap are unambiguous.
+- `Levels::profile` changes surfaces only at a flight's landing pair.
+  `Levels::at` keeps the foot of the ascending riser on ground. A bank
+  approach at deck grade needs a different link, not an artificial stair.
 - `routes::connect`, `routes::generate` and `check_plot` use 2D walls and
-  setbacks around the ridge. Paths and plots need surface-specific clearance.
-- `inspect` exposes the fixed pair and stairs as `crossings.<id>`. It must
-  describe the actual links on each surface.
+  setbacks. `World::assemble` and `entry_line` take the topmost support
+  at the site centre and door respectively. `trace` infers a hit site's
+  level at its centre. Sites need explicit support and clearance per surface.
+- `Mesh::ribbons` draws each road or path at its first point's elevation
+  plus a paint offset. Graded approaches need a height profile.
+  `inspect` exposes the fixed pair and stairs as `crossings.<id>`; the
+  viewer labels every span cutaway **Reveal tunnel: {id}**.
 
 **Build:** use Phase 1 boundaries and Phase 2 footprints. Generate drainage,
 riverbeds, cliffs and overlapping walkable surfaces first. Fit foundations,
