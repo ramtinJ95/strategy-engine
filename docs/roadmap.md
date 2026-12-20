@@ -267,20 +267,20 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Cross a generated cave and ridge at the same point without changing levels
 - [x] Pin the resident route results that streamed crossings must match (#59)
 - [x] Build the exact route graph from [owned, ordered roads and links](testing.md#compare-resident-and-streamed-routes) (#70)
-- [ ] Pin span ID order with three spans whose IDs do not follow their positions, and pin the duplicate-point route as literal waypoints
+- [ ] Pin span ID order with three spans whose IDs do not follow their positions, and pin the duplicate-point route as literal waypoints (in review: #89)
 - [ ] Evict and reload a cross-region route without losing or adding connections
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
 - [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)
-- [ ] Refuse `south_bank` on an east-west span in its own test and pin the "on the west or east ends" wording for turned spans
-- [ ] Pick a turned ridge’s shoulder with the cap lifted and sample slanted rain there
-- [ ] Compare culled and unculled frames for north–south spans in the graphics suite
+- [ ] Refuse `south_bank` on an east-west span in its own test and pin the "on the west or east ends" wording for turned spans (in review: #89)
+- [ ] Pick a turned ridge’s shoulder with the cap lifted and sample slanted rain there (in review: #89)
+- [ ] Compare culled and unculled frames for north–south spans in the graphics suite (in review: #89)
 - [x] Repeat the reservation wait at the west mouth and with a wide carrier (#72)
 - [ ] Resolve site support and clearance per surface and draw graded approaches
 - [x] Carve a riverbed and model flow and wetness on resident terrain (#48)
 - [x] Fit or refuse a river near the map edge without sampling beyond the terrain (#74)
-- [ ] Pin the frame-inclusive bound of the 5 m outlet probe in the edge tests and sample the lattice directly in the hydrology unit tests
-- [ ] Assert that river stations stay 4 m inside the frame where the rim check reads its 4 m stencil
+- [ ] Pin the frame-inclusive bound of the 5 m outlet probe in the edge tests and sample the lattice directly in the hydrology unit tests (in review: #89)
+- [ ] Assert that river stations stay 4 m inside the frame where the rim check reads its 4 m stencil (in review: #89)
 - [ ] Make `water` report the same `bed_elevation` on a bank slab inside the relief extent (now 0) and outside it (now deck height)
 - [x] Carry riverbeds, flow and wetness across region seams (#49)
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
