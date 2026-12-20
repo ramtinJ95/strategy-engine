@@ -12,8 +12,8 @@ pub use relief::Relief;
 pub(crate) use relief::{Field, Lattice};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-pub(crate) use span::Spans;
 pub use span::{Bank, Crossing, GROUND, NorthSouthBank, Span, SpanOrientation};
+pub(crate) use span::{Spans, Transition};
 
 pub(crate) const HALF_WIDTH: f64 = 1.25;
 const RUN: f64 = 0.5;
@@ -177,19 +177,6 @@ impl Flight {
             p.y = slab.max.y;
         }
         true
-    }
-
-    // Only the full landing-to-landing link changes level. Walk to each
-    // riser, then change elevation. Reverse the identical polyline uphill.
-    pub(crate) fn direction(self, a: DVec2, b: DVec2) -> Option<bool> {
-        let [top, bottom] = self.landings();
-        if a.distance(top) < 1e-7 && b.distance(bottom) < 1e-7 {
-            Some(false)
-        } else if b.distance(top) < 1e-7 && a.distance(bottom) < 1e-7 {
-            Some(true)
-        } else {
-            None
-        }
     }
 
     pub(crate) fn append(self, path: &mut Vec<DVec3>, center_y: f64, width: f64, up: bool) {
@@ -378,7 +365,7 @@ impl World {
     fn span_solids(
         &self,
         include: impl Fn(&str, &Span) -> bool,
-    ) -> impl Iterator<Item = (&str, Slab)> {
+    ) -> impl Iterator<Item = (&str, &Span, Slab)> {
         self.spans
             .iter()
             .filter(move |(id, span)| include(id, span))
@@ -386,51 +373,49 @@ impl World {
                 span.slabs()
                     .into_iter()
                     .chain(span.flight().into_iter().flat_map(Flight::treads))
-                    .map(move |s| (id.as_str(), s))
+                    .map(move |s| (id.as_str(), span, s))
             })
     }
 
-    fn upper_at(&self, p: DVec2, requested: Option<&str>) -> Option<Support<'_>> {
-        let (level, s) = self
-            .span_solids(|id, span| {
-                requested.is_none_or(|name| name == id) && span.footprint().any(|b| b.contains(p))
-            })
-            .find(|(_, s)| s.contains(p))?;
-        Some(Support {
-            level,
-            elevation: s.max.y,
-            part: Some(s.part()),
+    // Surface, pick, hit and motion replies share the legacy omission rule.
+    // The route graph always keeps its explicit owners.
+    pub(crate) fn level_tag<'a>(&self, owner: &'a str) -> Option<&'a str> {
+        (!self.spans.is_empty()).then_some(owner)
+    }
+
+    fn upper_at(&self, p: DVec2, requested: Option<&str>) -> Option<(&str, &Span, Slab)> {
+        self.span_solids(|id, span| {
+            requested.is_none_or(|name| name == id) && span.footprint().any(|b| b.contains(p))
         })
+        .find(|(_, _, s)| s.contains(p))
     }
 
     /// Resolve a walking surface, rejecting an unspecified ID at an overlap.
     pub fn surface_at(&self, p: DVec2, requested: Option<&str>) -> Result<Support<'_>, String> {
-        if let Some(id) = requested
-            && id != GROUND
-        {
-            return self
-                .upper_at(p, Some(id))
-                .ok_or_else(|| format!("point outside span {id} or unknown level"));
-        }
-        // A bank and deck share a closed edge. As in visible_land_hit,
-        // try the span first so ties go to the deck.
-        if let Some(upper) = self.upper_at(p, None) {
-            let open = self.spans[upper.level].over_passage(p);
-            if requested.is_none() {
-                if open {
+        let named = requested.filter(|&level| level != GROUND);
+        // The deck owns the closed rim even beside an equal-height bank.
+        // The strict opening, not the height, decides if ground is available.
+        if let Some((level, span, slab)) = self.upper_at(p, named) {
+            match (requested, span.over_passage(p)) {
+                (None, true) => {
                     return Err(format!(
-                        "ambiguous surface: specify level ground or {}",
-                        upper.level
+                        "ambiguous surface: specify level ground or {level}"
                     ));
                 }
-                return Ok(upper);
+                (Some(GROUND), true) => {}
+                (Some(GROUND), _) => {
+                    return Err(format!("ground is inside solid rock or stairs of {level}"));
+                }
+                _ => {
+                    return Ok(Support {
+                        level,
+                        elevation: slab.max.y,
+                        part: Some(slab.part()),
+                    });
+                }
             }
-            if !open {
-                return Err(format!(
-                    "ground is inside solid rock or stairs of {}",
-                    upper.level
-                ));
-            }
+        } else if let Some(id) = named {
+            return Err(format!("point outside span {id} or unknown level"));
         }
         let (elevation, part) = self.base_surface(p);
         Ok(Support {
@@ -442,8 +427,10 @@ impl World {
 
     /// Topmost support (e.g. for seating plots). Use surface_at for walking.
     pub fn surface(&self, p: DVec2) -> (f64, Option<Part>) {
-        self.upper_at(p, None)
-            .map_or_else(|| self.base_surface(p), |s| (s.elevation, s.part))
+        self.upper_at(p, None).map_or_else(
+            || self.base_surface(p),
+            |(_, _, slab)| (slab.max.y, Some(slab.part())),
+        )
     }
 
     // Network points already have a validated owner. In particular a
@@ -500,6 +487,7 @@ impl World {
             .map(|s| (GROUND, s))
             .chain(
                 self.span_solids(|_, span| cast.reaches(span.envelope()))
+                    .map(|(id, _, slab)| (id, slab))
                     .filter(|(id, s)| cutaway != Some(*id) || s.role != Role::Cap),
             );
         slabs

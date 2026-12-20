@@ -1075,7 +1075,7 @@ impl Session {
                 return Ok(Reply::Surface {
                     elevation,
                     part,
-                    level: (!self.world.spans.is_empty()).then_some(level),
+                    level: self.world.level_tag(level),
                 });
             }
             Command::Preview {} => {
@@ -1224,7 +1224,7 @@ impl Session {
                     Trial::Solo(_) if compact => return Err("start a traffic trial first".into()),
                     Trial::Solo(m) => m.advance(ticks),
                     Trial::Traffic(t) => {
-                        t.advance(ticks);
+                        t.advance(ticks)?;
                         if compact {
                             return Ok(Reply::Census(t.census()));
                         }
@@ -1263,7 +1263,7 @@ impl Session {
                     ground: [ground.x, ground.z],
                     elevation: ground.y,
                     terrain,
-                    level: (!world.spans.is_empty()).then_some(level),
+                    level: world.level_tag(level),
                 });
             }
             Command::Capture { camera, cutaway } => {
