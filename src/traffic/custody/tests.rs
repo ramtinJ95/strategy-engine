@@ -1,0 +1,304 @@
+use super::{Stage::*, *};
+use crate::{
+    Command, Reply, Session, Trial,
+    traffic::{Traffic, allocations::ALLOCATIONS},
+};
+use serde_json::json;
+
+fn street() -> Session {
+    let mut s = Session::default();
+    for line in include_str!("../../../tests/dispatch/working-street.jsonl")
+        .lines()
+        .take(4)
+    {
+        s.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    s
+}
+
+fn trial(s: &mut Session) -> &mut Traffic {
+    let Some(Trial::Traffic(t)) = &mut s.trial else {
+        unreachable!()
+    };
+    t
+}
+
+#[test]
+fn street_tickets_balance_every_tick() {
+    // Independent pre-custody replay: request, unit, resident, dispatch,
+    // first placement and arrival (lane start and agent replies on 2dbd058).
+    let mut expected = Vec::new();
+    for (request, unit, resident, dispatch, pickup, arrival) in [
+        (0, 0, 0, 0, 0, 1067),
+        (0, 1, 1, 0, 30, 1119),
+        (1, 0, 2, 1420, 2228, 3181),
+        (0, 2, 0, 2228, 3182, 4249),
+        (0, 3, 1, 2228, 3208, 4301),
+        (2, 0, 4, 3662, 5256, 5993),
+        (2, 1, 5, 3662, 5282, 6045),
+        (1, 1, 2, 5256, 7154, 8107),
+        (2, 2, 4, 10321, 10321, 11058),
+        (2, 3, 5, 10321, 10351, 11110),
+    ] {
+        for (tick, stage) in [
+            (dispatch, Reserved),
+            (pickup, Carried),
+            (arrival, AtDestination),
+            (arrival, Delivered),
+        ] {
+            expected.push(Event {
+                tick,
+                resident,
+                ticket: Ticket {
+                    request,
+                    unit,
+                    attempt: 1,
+                },
+                stage,
+            });
+        }
+    }
+    expected.sort_by_key(|e| (e.tick, e.stage != Reserved, e.resident));
+
+    let mut s = street();
+    let mut delivered = [0; 3];
+    let mut active = [None; 6];
+    let mut cursor = 0;
+    for tick in 0..=11889 {
+        let t = s.traffic().unwrap();
+        assert_eq!(t.tick, tick);
+        let c = t.custody.as_ref().unwrap();
+        let (oldest, wrapped, events) = c.history();
+        assert_eq!((oldest, wrapped), (0, false));
+        while cursor < expected.len() && expected[cursor].tick == tick {
+            let e = expected[cursor];
+            assert_eq!(events.get(cursor), Some(&e));
+            active[e.resident] = (e.stage != Delivered).then_some(e);
+            delivered[e.ticket.request] += u32::from(e.stage == Delivered);
+            cursor += 1;
+        }
+        assert_eq!(events.len(), cursor, "unexpected transfer at {tick}");
+        let board = t.supply.as_ref().unwrap();
+        let mut reserved = [0; 3];
+        let mut carried = [0; 3];
+        assert_eq!(&*c.active, &active, "resident slots at {tick}");
+        for (id, event) in active.iter().enumerate() {
+            if let Some(e) = event {
+                assert_eq!(e.resident, id);
+                let r = e.ticket.request;
+                assert_eq!(t.resident(id).unwrap().request, Some(r));
+                match e.stage {
+                    Reserved => reserved[r] += 1,
+                    Carried => carried[r] += 1,
+                    _ => panic!("settled load still active"),
+                }
+            }
+        }
+        let mut outbound = [0; 3];
+        for (i, units) in [4, 2, 4].into_iter().enumerate() {
+            let r = &board.requests[i];
+            let m = t.lanes[i].manifest.as_ref();
+            assert_eq!(
+                (reserved[i], carried[i]),
+                m.map_or((0, 0), |m| (m.at_source, m.carried))
+            );
+            outbound[i] = reserved[i] + carried[i] + delivered[i];
+            assert_eq!(r.unclaimed + outbound[i], units);
+            assert_eq!(r.delivered, delivered[i]);
+        }
+        // Initial + restock + outputs - inputs + inbound - committed outbound.
+        let [grain, flour, bread] = delivered;
+        let [mill, bakery] = &board.production[..] else {
+            unreachable!()
+        };
+        let milling = mill.finished + u32::from(mill.due.is_some());
+        let baking = bakery.finished + u32::from(bakery.due.is_some());
+        let bins = [
+            4 - outbound[0],
+            grain - 2 * milling,
+            mill.finished - outbound[1],
+            flour - baking,
+            2 * bakery.finished - outbound[2],
+            bread,
+            1 + u32::from(tick > 9840) - baking,
+        ];
+        assert!(
+            board.stock.iter().map(|b| b.units).eq(bins),
+            "bins at {tick}"
+        );
+        // Store grain, mill grain, bakery flour, store bread, fuel. All other bins zero.
+        let pin = match tick {
+            0 | 30 | 360 | 1120 => Some([2, 0, 0, 0, 1]),
+            1067 => Some([2, 1, 0, 0, 1]),
+            1119 => Some([2, 2, 0, 0, 1]),
+            2228 => Some([0, 0, 0, 0, 1]),
+            3960 => Some([0; 5]),
+            7560 => Some([0, 0, 0, 2, 0]),
+            9840 => Some([0, 0, 1, 2, 0]),
+            11889 => Some([0, 0, 0, 4, 0]),
+            _ => None,
+        };
+        if let Some([a, b, c, d, e]) = pin {
+            assert_eq!(bins, [a, b, 0, c, 0, d, e]);
+        }
+        if tick == 9840 {
+            s.execute(
+                serde_json::from_value(
+                    json!({"op":"restock","stock":{"site":"bakery","good":"fuel","units":1}}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        }
+        if tick < 11889 {
+            s.execute(Command::Step { ticks: 1 }).unwrap();
+        }
+    }
+    assert_eq!(cursor, 40);
+}
+
+#[test]
+fn holes_and_rollover_preserve_active_slots_without_allocation() {
+    let mut s = street();
+    let crew = &mut trial(&mut s).agents;
+    for a in &mut *crew {
+        a.state = State::Idle;
+    }
+    let mut c = Custody::new(crew.len(), 2);
+    c.limit = 2;
+    c.events = VecDeque::with_capacity(2);
+    c.reserve(0, 0, 0, &crew[..2]);
+    assert!(c.events.is_empty());
+    for id in [2, 4, 5] {
+        crew[id].state = State::Queued;
+    }
+    let before = ALLOCATIONS.get();
+    c.reserve(1, 1, 2, &crew[2..]);
+    assert_eq!(ALLOCATIONS.get(), before);
+    let (oldest, wrapped, events) = c.history();
+    assert_eq!((oldest, wrapped, events.len()), (1, true, 2));
+    assert_eq!((events[0].resident, events[1].resident), (4, 5));
+    assert!(c.active[3].is_none());
+    for (unit, id) in [2, 4, 5].into_iter().enumerate() {
+        let e = c.active[id].unwrap();
+        assert_eq!((e.resident, e.ticket.unit), (id, unit as u32));
+    }
+}
+
+#[test]
+fn released_unit_precedes_new_demand_for_that_request() {
+    let mut c = Custody::new(2, 2);
+    // Seed a returned ticket without introducing a live cancellation policy.
+    let first = c.issue(0);
+    c.reusable.push(first);
+    assert_eq!(c.issue(1).request, 1);
+    assert_eq!(
+        c.issue(0),
+        Ticket {
+            attempt: 2,
+            ..first
+        }
+    );
+    assert_eq!(c.issue(0), Ticket { unit: 1, ..first });
+}
+
+#[test]
+fn fingerprint_tracks_claims_cursors_and_history() {
+    use crate::fingerprint::tests::{Probe, fields};
+    let s = street();
+    let p = Probe::new(&s);
+    fn table(t: &mut Traffic) -> &mut Custody {
+        t.custody.as_mut().unwrap()
+    }
+    p.check(
+        table,
+        fields!(Custody(v) {
+            active ["custody"] => v.swap(0, 1),
+            issued ["custody"] => v[0] += 1,
+            reusable ["custody"] => v.push(Ticket{request:0,unit:2,attempt:1}),
+            limit ["custody"] => *v -= 1,
+            oldest ["custody"] => *v += 1,
+            events ["custody"] => v.swap(0, 1),
+        }),
+    );
+    p.check(
+        |t| &mut table(t).events[0],
+        fields!(Event(v) {
+            tick ["custody"] => *v += 1,
+            resident ["custody"] => *v += 1,
+            ticket ["custody"] => v.unit += 1,
+            stage ["custody"] => *v = Carried,
+        }),
+    );
+    p.check(
+        |t| &mut table(t).active[0].as_mut().unwrap().ticket,
+        fields!(Ticket(v) {
+            request ["custody"] => *v += 1,
+            unit ["custody"] => *v += 1,
+            attempt ["custody"] => *v += 1,
+        }),
+    );
+}
+
+#[test]
+fn fingerprint_includes_the_previous_holder_after_delivery() {
+    let mut a = street();
+    let mut b = street();
+    for s in [&mut a, &mut b] {
+        s.execute(Command::Step { ticks: 1119 }).unwrap();
+    }
+    // Only the recorded carriers differ. No remaining active grain.
+    for e in &mut trial(&mut b).custody.as_mut().unwrap().events {
+        if e.stage == Carried {
+            e.resident ^= 1;
+        }
+    }
+    let read = |s: &mut Session| {
+        let Reply::Fingerprint(f) = s.execute(Command::Fingerprint {}).unwrap() else {
+            unreachable!()
+        };
+        f
+    };
+    let (mut x, mut y) = (read(&mut a), read(&mut b));
+    assert_ne!(x.combined, y.combined);
+    assert_ne!(x.sections.remove("custody"), y.sections.remove("custody"));
+    assert_eq!(x.sections, y.sections);
+}
+
+#[test]
+fn simultaneous_pickups_match_on_one_and_four_workers() {
+    let mut s = Session::default();
+    s.execute(
+        serde_json::from_str(
+            include_str!("../../../scenes/ridge.jsonl")
+                .lines()
+                .next()
+                .unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    s.execute(serde_json::from_value(json!({"op":"supply","plan":{
+        "crews":[{"home":"west","count":1024},{"home":"north","count":1024}],
+        "stock":[{"site":"west","good":"ore","units":32},{"site":"north","good":"ore","units":32}],
+        "requests":[{"from":"west","to":"east","good":"ore","units":32},{"from":"north","to":"south","good":"ore","units":32}]
+    }})).unwrap()).unwrap();
+    let mut one = s.traffic().unwrap().clone();
+    assert_eq!(one.districts.len(), 2);
+    let mut four = one.clone();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    let mut used = 0;
+    for _ in 0..60 {
+        one.run_ticks(1, false);
+        pool.install(|| four.run_ticks(1, true));
+        used = used.max(four.workers_last_tick);
+    }
+    assert!(used > 1);
+    let log = one.custody.as_ref().unwrap().history();
+    assert!(log.2.len() >= 68);
+    assert_eq!(log, four.custody.as_ref().unwrap().history());
+    assert_eq!(one.fingerprint(&s.world), four.fingerprint(&s.world));
+}
