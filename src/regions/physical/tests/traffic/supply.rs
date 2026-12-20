@@ -1,5 +1,7 @@
 use super::*;
 
+mod wet;
+
 fn supply() -> Value {
     serde_json::from_str(
         include_str!("../../../../../tests/terrain/pass-supply.jsonl")

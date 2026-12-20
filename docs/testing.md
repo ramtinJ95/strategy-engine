@@ -2313,6 +2313,44 @@ stock bins, production and custody history still apply. The optional
 The tests reconstruct the baked plan separately to compare all nine
 fingerprint sections; the streamed session never loads a whole plan.
 
+### Compare wet freight through eviction
+
+Can the camera leave the pass without losing a load or crediting it
+twice? Use the seed 26 Highlands river at 384 m with four homes.
+The carrier stays on dry ground. The channel crosses a different
+region boundary at `x=96`; the test checks flowing water on both
+sides at `[95.9,35]` and `[96.1,35]` before the first focus.
+
+```sh
+cargo build --locked --release
+bin=target/release/strategy-engine
+dir=$(mktemp -d)
+jq -c '.recipe.side=384' scenes/long-river.jsonl > "$dir/wet.jsonl"
+trace=tests/terrain/wet-freight.jsonl
+jq -c 'select(.op!="focus" and .op!="settle")' "$dir/wet.jsonl" "$trace" |
+  "$bin" | tail -n +2 > "$dir/resident"
+"$bin" --bake-regions --navigation "$dir/wet.jsonl" "$dir/wet.sqlite"
+"$bin" --regions --navigation "$dir/wet.sqlite" < "$trace" > "$dir/stream"
+grep -v '^{"result":"regions",' "$dir/stream" | cmp - "$dir/resident"
+jq -c 'select(.ready) | [.focus,.resident,.evicted]' "$dir/stream"
+cargo test --locked --lib wet_freight_matches_through_eviction
+```
+
+Expect 64 regions and a silent `cmp` (24 shared replies). At 2 m/s
+and 60 ticks/s, each metre takes 30 ticks. From `[3,-6]` the centre
+moves 3 m west to `x=0` at tick 90, then 6 m along that seam to
+`[0,0]` at 270. The 0.4 m half-width puts the leading edge there
+12 ticks earlier, at 78 and 258. Another 6 m south and 3 m west
+complete the 18 m haul at 540.
+
+At 270, the four regions around the corner disappear from `resident`
+and return. Resident 0 still carries grain on ticket
+`(request 0, unit 0, attempt 1)`. Focus moves away again at 539. `plot2` gains
+one unit at 540 while unloaded and still has one after the return
+and at 541. The test compares all nine fingerprint sections using
+the separately reconstructed bake; the stream has no `fingerprint`
+command. This checks region residency, not a rendered carrier.
+
 ### Import a dry crossing
 
 Can a carrier cross the four-region corner on the lower road without
