@@ -189,58 +189,53 @@ impl World {
                 .into_iter()
                 .all(|p| (p - half).cmpge(bounds.min).all() && (p + half).cmple(bounds.max).all());
         }
-        let overlaps = |bounds: Bounds, flight: Option<&str>| {
+        let stop = stop.map(|(t, _)| *t);
+        let cast = Cast {
+            limit: stop.unwrap_or(cast.limit),
+            ..cast
+        };
+        let overlaps = |bounds: Bounds, flight: Option<Flight>| {
             let lo = DVec3::new(bounds.min.x, f64::NEG_INFINITY, bounds.min.y);
             let hi = DVec3::new(bounds.max.x, f64::INFINITY, bounds.max.y);
             let Some((enter, exit)) = cast.interval([lo, hi]) else {
                 return false;
             };
-            if let Some((t, hit)) = stop
-                && enter >= *t
-            {
-                if enter > 0. {
-                    return false;
-                }
-                // At spawn, tangency to a blocking face isn't penetration.
-                // A different obstacle cannot excuse an edge resting over
-                // a tread that the body itself clears.
-                if flight.is_some_and(|id| {
-                    hit.part != Part::Stairs || hit.level.as_deref().unwrap_or(GROUND) != id
-                }) {
-                    return a.y < bounds.max.y + half; // Exclude the toe.
-                }
-                return a.cmpgt(bounds.min - half).all() && a.cmplt(bounds.max + half).all();
-            }
             // The toe itself is ground (Slab::contains). Exclude a
             // parallel touch or an isolated contact on that south edge.
             if flight.is_some() {
                 let south = bounds.max.y + half;
-                if cast.delta.z == 0. {
-                    return a.y < south;
-                }
-                if enter == exit && enter == (south - a.y) / cast.delta.z {
+                if (cast.delta.z == 0. && a.y == south)
+                    || (cast.delta.z != 0.
+                        && enter == exit
+                        && enter == (south - a.y) / cast.delta.z)
+                {
                     return false;
                 }
             }
-            true
+            // Only tangency at the stop is legal, never an initial
+            // penetration. Each touching flight must itself block the
+            // body, regardless of which simultaneous hit was reported.
+            let starts_inside =
+                a.cmpgt(bounds.min - half).all() && a.cmplt(bounds.max + half).all();
+            if Some(enter) != stop || starts_inside {
+                return true;
+            }
+            flight.is_some_and(|f| !f.treads().any(|s| cast.touches_at([s.min, s.max], enter)))
         };
+        let overlaps_flight = |f: Flight| overlaps(f.bounds(0.), Some(f));
         if let Some(t) = self.terrace {
             if a.y <= t.edge_z {
                 return a.y.max(b.y) + half <= t.edge_z;
             }
-            if overlaps(t.shelf().footprint(), None)
-                || overlaps(t.flight().bounds(0.), Some(GROUND))
-            {
+            if overlaps(t.shelf().footprint(), None) || overlaps_flight(t.flight()) {
                 return false;
             }
         }
-        !self.spans.iter().any(|(id, span)| {
+        !self.spans.values().any(|span| {
             span.slabs()
                 .into_iter()
                 .any(|s| s.role == Role::Shoulder && overlaps(s.footprint(), None))
-                || span
-                    .flight()
-                    .is_some_and(|f| overlaps(f.bounds(0.), Some(id)))
+                || span.flight().is_some_and(overlaps_flight)
         })
     }
 

@@ -1758,14 +1758,11 @@ and level changes must still be valid.
 The [support check](../src/terrain.rs) covers the entire swept
 footprint, not just the centre or a few samples. A `surface` error, solid
 rock, a stair flight or an overhang beyond a shelf or span edge means no
-support. The toe itself belongs to ground. Touching a cliff or tall stair
-side at the stop is not an overhang: the walker starts and reports
-`blocked`. If the body clears a tread but the footprint crosses it, even
-from raised ground beside the flight, the route is refused before it starts.
-At spawn, even a shared edge with a tread the body clears lacks support.
-A separate obstacle blocking the walker at tick zero doesn't change that
-rule. Touching the stair side that actually stops the body is legal;
-starting with the footprint already across that face is not.
+support. The toe itself belongs to ground. Touching a blocking face is
+legal; crossing it is not. A footprint may share an edge with a stair
+flight only if that flight's own treads block the body at the same instant.
+At a corner, each flight must pass this test, regardless of which hit is
+reported. Another obstacle cannot make a cleared low tread into support.
 The [regression tests](../tests/terrain/support.rs) compare both outcomes
 against independent surface queries up to the raw sweep stop.
 

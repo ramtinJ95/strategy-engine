@@ -67,10 +67,19 @@ impl Cast {
     // Clip to the interval in which the cast overlaps all three slabs
     // simultaneously. A long diagonal camera ray can span the whole map
     // on each axis separately but pass through just one terrain tile.
-    pub(crate) fn interval(self, [lo, hi]: [DVec3; 2]) -> Option<(f64, f64)> {
+    pub(crate) fn interval(self, bounds: [DVec3; 2]) -> Option<(f64, f64)> {
+        self.clip(bounds, 0., self.limit)
+    }
+
+    // Test a single instant in the original cast's coordinates. Rebuilding
+    // the box at the rounded hit position can lose a simultaneous contact.
+    pub(crate) fn touches_at(self, bounds: [DVec3; 2], time: f64) -> bool {
+        self.clip(bounds, time, time).is_some()
+    }
+
+    fn clip(self, [lo, hi]: [DVec3; 2], mut enter: f64, mut exit: f64) -> Option<(f64, f64)> {
         let lo = lo - self.half;
         let hi = hi + self.half;
-        let (mut enter, mut exit) = (0_f64, self.limit);
         for axis in 0..3 {
             let origin = self.start[axis];
             let delta = self.delta[axis];
