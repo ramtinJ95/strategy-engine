@@ -44,17 +44,23 @@ impl Section {
     }
 
     /// A single byte string, streamed rather than loaded into memory.
-    pub fn file(mut self, mut file: std::fs::File) -> std::io::Result<String> {
+    pub fn file(mut self, file: std::fs::File) -> std::io::Result<String> {
         use std::io::Read;
-        file.metadata()?.len().feed(&mut self);
+        let length = file.metadata()?.len();
+        length.feed(&mut self);
+        let mut reader = file.take(length + 1);
         let mut buf = [0; 16384];
         loop {
-            let n = file.read(&mut buf)?;
+            let n = reader.read(&mut buf)?;
             if n == 0 {
-                return Ok(self.finish());
+                break;
             }
             self.1.update(&buf[..n]);
         }
+        if reader.limit() != 1 {
+            return Err(std::io::Error::other("file length changed while hashing"));
+        }
+        Ok(self.finish())
     }
 
     pub fn finish(self) -> String {

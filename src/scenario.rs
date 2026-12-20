@@ -123,13 +123,7 @@ fn load(dir: &Path, expected: Option<&str>) -> Result<(Session, String), String>
     if !matches!(command, Command::Map { .. }) {
         return Err("scenario requires one map command".into());
     }
-    // Isolate even an engine assertion during terrain assembly. No live state
-    // crosses this unwind boundary; the panic hook still reports the fault.
-    let candidate = std::panic::catch_unwind(move || {
-        let mut candidate = Session::default();
-        candidate.execute(command)?;
-        Ok::<_, String>(candidate)
-    })
-    .map_err(|_| "engine panicked validating plan")??;
+    let mut candidate = Session::default();
+    candidate.execute(command)?;
     Ok((candidate, source))
 }
