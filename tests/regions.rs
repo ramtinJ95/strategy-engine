@@ -305,6 +305,43 @@ fn rapid_refocus_budget_pins_and_hysteresis() {
 }
 
 #[test]
+fn survey_explicitly_rejects_resident_fingerprint() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let pkg = Package::new(range());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_strategy-engine"))
+        .arg("--regions")
+        .arg(&pkg.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"{\"op\":\"inspect\"}\n{\"op\":\"fingerprint\"}\n{\"op\":\"inspect\"}\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    let replies: Vec<Value> = serde_json::Deserializer::from_slice(&out.stdout)
+        .into_iter()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(replies.len(), 3);
+    assert!(replies[0].get("error").is_none());
+    assert!(
+        replies[1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("unsupported")
+    );
+    assert_eq!(replies[0], replies[2]);
+}
+
+#[test]
 fn save_is_atomic_and_wins_against_loading_eviction_and_reopen() {
     let recipe = Recipe {
         homes: 4,

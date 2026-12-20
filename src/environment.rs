@@ -12,6 +12,8 @@ pub struct Environment {
     minute: u16,
 }
 
+crate::fingerprint::record!(Environment: minute);
+
 impl Environment {
     pub const FIRST: u16 = 600;
     pub const NOON: u16 = 720;

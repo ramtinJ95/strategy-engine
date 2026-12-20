@@ -138,7 +138,15 @@ fn stream<C: serde::de::DeserializeOwned>(
     for line in io::stdin().lock().lines() {
         let line = line?;
         let reply = serde_json::from_str::<C>(&line)
-            .map_err(|e| e.to_string())
+            .map_err(|e| {
+                // Survey and viewer protocols do not accept resident queries.
+                // Keep their action schemas closed and explain this mismatch.
+                if matches!(serde_json::from_str(&line), Ok(Command::Fingerprint {})) {
+                    "fingerprint unsupported outside a resident session".into()
+                } else {
+                    e.to_string()
+                }
+            })
             .and_then(|cmd| send(cmd, &mut output));
         match reply {
             Ok(written) => written?,
