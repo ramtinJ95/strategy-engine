@@ -111,6 +111,12 @@ pub enum Action {
     Capture {},
     /// One terminal motion, without starting a trial. Requires --navigation.
     Forecast(Forecast),
+    /// Prepare a complete solo walk before accepting its first tick.
+    Travel(Forecast),
+    /// Advance the prepared walk, without reading any region pages.
+    Step {
+        ticks: u32,
+    },
     /// Headless physical read barrier. Requires --navigation.
     Probe {
         query: Probe,
@@ -150,7 +156,7 @@ pub enum NavigationReply {
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
-pub enum Reply {
+pub enum Reply<'a> {
     Regions {
         side: i32,
         revision: i64,
@@ -183,6 +189,7 @@ pub enum Reply {
         reading: Reading,
     },
     Forecast(Box<crate::Motion>),
+    Motion(&'a crate::Motion),
     Capture(Box<Capture>),
     #[serde(untagged)]
     Navigation(NavigationReply),
@@ -224,6 +231,7 @@ pub struct Stream {
 pub(crate) struct Cache {
     worker: Worker,
     navigation_enabled: bool,
+    walk: Option<physical::Walk>,
     #[cfg(feature = "viewer")]
     overview: Option<Vec<u8>>,
     #[cfg(feature = "viewer")]
@@ -257,7 +265,7 @@ impl Stream {
         Ok(stream)
     }
 
-    pub fn execute(&mut self, action: Action) -> Result<Reply, String> {
+    pub fn execute(&mut self, action: Action) -> Result<Reply<'_>, String> {
         self.cache.execute(action, self.renderer.as_mut())
     }
 }
@@ -289,6 +297,7 @@ impl Cache {
             #[cfg(feature = "viewer")]
             spillway: header.recipe.hydrology.map(|h| h.spillway.at),
             navigation_enabled: false,
+            walk: None,
             window: Window {
                 residents: BTreeMap::new(),
                 fixed,
@@ -411,7 +420,7 @@ impl Cache {
         &mut self,
         action: Action,
         renderer: Option<&mut Renderer>,
-    ) -> Result<Reply, String> {
+    ) -> Result<Reply<'_>, String> {
         let inspect = matches!(action, Action::Inspect {});
         match action {
             Action::Focus { at, pins } => self.focus(at.into(), pins, 0.)?,
@@ -430,11 +439,23 @@ impl Cache {
                 if !self.navigation_enabled {
                     return Err("forecast requires --regions --navigation".into());
                 }
-                return self
-                    .worker
-                    .forecast(self.revision, request)
-                    .map(Box::new)
-                    .map(Reply::Forecast);
+                let walk = self.worker.prepare(self.revision, request)?;
+                return Ok(Reply::Forecast(Box::new(walk.motion.into_forecast())));
+            }
+            Action::Travel(request) => {
+                if !self.navigation_enabled {
+                    return Err("travel requires --regions --navigation".into());
+                }
+                let walk = self.worker.prepare(self.revision, request)?;
+                return Ok(Reply::Motion(&self.walk.insert(walk).motion));
+            }
+            Action::Step { ticks } => {
+                if !self.navigation_enabled {
+                    return Err("step requires --regions --navigation".into());
+                }
+                let walk = crate::step_trial(self.walk.as_mut(), ticks)?;
+                walk.motion.advance(ticks);
+                return Ok(Reply::Motion(&walk.motion));
             }
             Action::Probe { query } => {
                 if !self.navigation_enabled {
@@ -480,7 +501,16 @@ impl Cache {
                 });
             }
             Action::Save { changes } => {
-                let (revision, touched) = self.worker.save(changes)?;
+                let active = self
+                    .walk
+                    .as_ref()
+                    .filter(|w| w.motion.moving())
+                    .map(|w| w.owners.clone());
+                let (revision, touched) = self.worker.save(changes, active)?;
+                // Any layout edit ends a resident trial. Here the worker refuses
+                // saves that overlap pages read by an active walk; disjoint saves
+                // let it continue. Only a successful save clears a finished walk.
+                self.walk.take_if(|w| !w.motion.moving());
                 self.revision = revision;
                 self.retain(|key| !touched.contains(key));
                 self.schedule()?;
