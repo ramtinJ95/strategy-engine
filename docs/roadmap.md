@@ -558,6 +558,7 @@ reassignment policy.
 
 **Progress**
 
+- [ ] Isolate the native crew load decision and [pin dispatch replies](testing.md#dispatch-from-finite-stock) before scripting (in review: #71)
 - [ ] Decide which rules move first and which operations stay engine mechanisms (owner decision)
 - [ ] Choose a Rust binding after comparing dependencies, including whether to vendor the C++ Luau VM and how to run Luau's strict type checker at load
 - [ ] Define the typed, versioned API, sandbox and per-tick budgets
