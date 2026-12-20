@@ -393,6 +393,69 @@ nor a revision. The reopened trial matches both steps and the fingerprint.
   `7096116` with `--no-default-features`. Only the test supplies that binary's
   recorded identity; another build is still refused.
 
+### Resume a delivery without moving its manual save
+
+Can we keep a fork at tick 120 and resume the mill at tick 130? After
+`cargo build --locked`, run this in Bash or Zsh. The first process flushes
+at tick zero, then flushes again on clean EOF without an extra reply.
+
+```sh
+set -e -o pipefail
+bin=target/debug/strategy-engine
+root=$(mktemp -d)
+mkdir "$root/mill"
+head -1 scenes/production.jsonl > "$root/mill/plan.jsonl"
+echo '{"op":"describe_scenario","revision":"mill"}' | "$bin" --scenario "$root" |
+  jq -e '.manifest' > "$root/mill/manifest.json"
+recover() { printf '{"op":"open_scenario","revision":"mill","record":true,"recovery":"%s"}\n' "$1"; }
+{
+  recover create
+  tail -1 scenes/production.jsonl
+  echo '{"op":"flush_recovery"}'
+  echo '{"op":"step","ticks":120}'
+  echo '{"op":"save_slot","slot":"grain","expected_revision":0,"checkpoint":true}'
+  echo '{"op":"step","ticks":10}'
+  echo '{"op":"recovery_status"}'
+  echo '{"op":"fingerprint"}'
+} | "$bin" --scenario "$root" > "$root/live"
+jq -se 'length==8 and .[2].recovery.revision==1 and .[4].target.tick==120
+  and (.[6].recovery | .dirty and .due and .target.tick==0 and .current.tick==130)' "$root/live"
+{
+  recover resume
+  echo '{"op":"fingerprint"}'
+} | "$bin" --scenario "$root" > "$root/recovered"
+jq -se '.[0].paused and .[0].restored.checkpoint.tick==130
+  and .[0].recovery.revision==2 and (.[0].recovery.dirty|not)' "$root/recovered"
+tail -1 "$root/live" | cmp - <(tail -1 "$root/recovered")
+{
+  echo '{"op":"open_scenario","revision":"mill","record":true}'
+  echo '{"op":"open_slot","slot":"grain"}'
+} | "$bin" --scenario "$root" | jq -se '.[1].target.tick==120 and .[1].revision==1'
+```
+
+- Recovery is opt-in per scenario revision. Use `record:true` and
+  `recovery:"create"` for a new delivery or `"resume"` for the last
+  committed one. Both hold `saves/@recovery.sqlite` exclusively. Create
+  refuses an existing generation unless given its exact `expected_revision`.
+  Replacement takes effect only at the first successful commit. An empty
+  reservation is not resumable; use create again. Recovery requests are
+  limited to 1 KiB per JSON line, not counting the newline.
+- Start one `traffic` or `supply` trial on the original plan. Recovery keeps
+  one compact generation without a replay archive. Manual saves require
+  `checkpoint:true` and never count as recovery commits. No manual load,
+  trial replacement, `track_distance` or `set_time` in this mode. Flush
+  dirty work before switching scenarios.
+- `recovery_status` compares `current` with the last committed `target`
+  for this trial. `due` means no initial checkpoint yet, or 120 ticks or
+  128 accepted orders since commit. **No background saves yet.** Issue
+  `flush_recovery` when due. It commits synchronously; so does clean CLI
+  exit if dirty. A failed flush leaves the watermark unchanged. An abrupt
+  exit can lose everything since the last successful flush.
+- At 240 uncommitted ticks or 256 orders, or on a request to cross the
+  tick limit, advances fail before mutation with `recovery limit reached:
+  flush recovery or request a smaller step`. Queries still work; a
+  successful flush restores the budget.
+
 ### Resume a walking crowd without replaying the prefix
 
 Save at tick 60, then compare the next traffic reply and fingerprint in a

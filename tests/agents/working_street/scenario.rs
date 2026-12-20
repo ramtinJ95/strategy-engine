@@ -73,6 +73,10 @@ fn scenario_preserves_resident_errors_and_names_its_own_fields() {
     let (errors, scenario) = output.split_at(resident.lines().count());
     assert_eq!(errors, replies(None, resident, false));
     assert!(errors[0].contains("expected one of"));
+    assert_eq!(
+        json(&scenario[3])["error"],
+        "unknown field `extra`, expected `revision` or `record`"
+    );
     for (line, field) in scenario
         .iter()
         .zip(["revision", "revision", "extra", "extra"])
@@ -106,6 +110,15 @@ fn scenario_schema_lists_both_revision_commands() {
         .unwrap();
     assert!(out.status.success());
     let schema: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        schema["$defs"]["RecoveryMode"]["enum"],
+        json!(["create", "resume"])
+    );
+    for op in ["flush_recovery", "recovery_status"] {
+        assert!(schema["oneOf"].as_array().unwrap().iter().any(|v|
+            v["properties"]["op"]["const"]==op && v["additionalProperties"]==false
+        ));
+    }
     for (op, field) in [
         ("describe_scenario", "revision"),
         ("open_scenario", "revision"),
@@ -121,6 +134,13 @@ fn scenario_schema_lists_both_revision_commands() {
         assert_eq!(variant["properties"][field]["type"], "string");
         if op == "open_scenario" {
             assert_eq!(variant["properties"]["record"]["default"], false);
+            assert_eq!(
+                variant["properties"]["recovery"]["$ref"],
+                "#/$defs/RecoveryMode"
+            );
+            let expected = &variant["properties"]["expected_revision"];
+            assert_eq!(expected["type"], "integer");
+            assert!(expected.get("default").is_none());
         }
         if op == "save_slot" {
             assert!(

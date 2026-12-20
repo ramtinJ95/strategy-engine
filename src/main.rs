@@ -5,12 +5,89 @@ use strategy_engine::{
     Command, Session,
     journal::{Comparison, Trace},
     regions,
-    scenario::{Candidate, Scenario},
+    scenario::{Candidate, Scenario, recovery},
 };
 
 #[derive(Deserialize)]
 struct Operation {
     op: String,
+}
+
+#[derive(schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum RecoveryMode {
+    Create,
+    Resume,
+}
+
+// Missing means no opt-in. A null, object, or misspelled value must not
+// silently enable or disable recovery. Never echo user input in the error.
+impl<'de> Deserialize<'de> for RecoveryMode {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Mode;
+        impl serde::de::Visitor<'_> for Mode {
+            type Value = RecoveryMode;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("recovery create or resume")
+            }
+            fn visit_str<E: serde::de::Error>(self, s: &str) -> Result<RecoveryMode, E> {
+                match s {
+                    "create" => Ok(RecoveryMode::Create),
+                    "resume" => Ok(RecoveryMode::Resume),
+                    _ => Err(E::custom("expected recovery create or resume")),
+                }
+            }
+        }
+        d.deserialize_str(Mode)
+    }
+}
+
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+// Internally tagged enums can buffer an arbitrary array or escaped string
+// before visiting the mode. Even a full 64-byte revision, every ASCII key
+// and string escaped as \uXXXX, and a u64 revision fit in 1 KiB.
+fn scenario_request(line: &str, op: &str) -> Result<ScenarioCommand, String> {
+    #[derive(Deserialize)]
+    struct Fields {
+        #[serde(default, deserialize_with = "present")]
+        recovery: Option<serde::de::IgnoredAny>,
+        #[serde(default, deserialize_with = "present")]
+        expected_revision: Option<serde::de::IgnoredAny>,
+    }
+    if op == "open_scenario"
+        && serde_json::from_str::<Fields>(line)
+            .is_ok_and(|f| f.recovery.is_none() && f.expected_revision.is_none())
+    {
+        // Keep the original open's diagnostics and accept padded legacy lines.
+        #[derive(Deserialize)]
+        #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+        enum Legacy {
+            OpenScenario {
+                revision: String,
+                #[serde(default)]
+                record: bool,
+            },
+        }
+        let Legacy::OpenScenario { revision, record } =
+            serde_json::from_str(line).map_err(|e| e.to_string())?;
+        return Ok(ScenarioCommand::OpenScenario {
+            revision,
+            record,
+            recovery: None,
+            expected_revision: None,
+        });
+    }
+    if matches!(op, "open_scenario" | "flush_recovery" | "recovery_status")
+        && line.len() > recovery::MAX_REQUEST_BYTES
+    {
+        return Err("recovery request exceeds 1 KiB".into());
+    }
+    serde_json::from_str(line).map_err(|e| e.to_string())
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -28,7 +105,20 @@ enum ScenarioCommand {
         revision: String,
         #[serde(default)]
         record: bool,
+        #[serde(default, deserialize_with = "present")]
+        #[schemars(with = "RecoveryMode")]
+        recovery: Option<RecoveryMode>,
+        /// Explicit consent to replace an existing recovery on first commit.
+        #[serde(
+            default,
+            deserialize_with = "present",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "u64")]
+        expected_revision: Option<u64>,
     },
+    RecoveryStatus {},
+    FlushRecovery {},
     SaveSlot {
         slot: String,
         expected_revision: u64,
@@ -226,16 +316,22 @@ fn main() -> io::Result<ExitCode> {
             Err(e) => return Err(e),
         };
         let mut active = Candidate::Resident(Box::default());
-        return lines(|line, out| {
+        let status = lines(|line, out| {
             use ScenarioCommand::*;
             // Decode from the original line so resident diagnostics retain
             // the same field names, expected operations and column numbers.
-            if !serde_json::from_str::<Operation>(line).is_ok_and(|tag| {
+            let Some(tag) = serde_json::from_str::<Operation>(line).ok().filter(|tag| {
                 matches!(
                     tag.op.as_str(),
-                    "describe_scenario" | "open_scenario" | "region" | "save_slot" | "open_slot"
+                    "describe_scenario"
+                        | "open_scenario"
+                        | "region"
+                        | "save_slot"
+                        | "open_slot"
+                        | "recovery_status"
+                        | "flush_recovery"
                 )
-            }) {
+            }) else {
                 let command = serde_json::from_str(line).map_err(|e| e.to_string())?;
                 let reply = match &mut active {
                     Candidate::Resident(s) => s.execute(command)?,
@@ -245,14 +341,23 @@ fn main() -> io::Result<ExitCode> {
                     }
                 };
                 return Ok(serde_json::to_writer(out, &reply));
+            };
+            let request = scenario_request(line, &tag.op)?;
+            if matches!(request, OpenScenario { .. })
+                && let Candidate::Playing(play) = &active
+                && play.recovery_status().is_some_and(|s| s.dirty)
+            {
+                return Err("flush recovery before switching scenarios".into());
             }
-            let (result, manifest) = match serde_json::from_str(line).map_err(|e| e.to_string())? {
+            let (result, manifest) = match request {
                 DescribeScenario { revision, bake } => {
                     ("described", scenario.describe_with_bake(&revision, bake)?)
                 }
                 OpenScenario {
                     revision,
                     record: false,
+                    recovery: None,
+                    expected_revision: None,
                 } => {
                     let (candidate, manifest) = scenario.candidate(&revision)?;
                     active = candidate;
@@ -261,11 +366,56 @@ fn main() -> io::Result<ExitCode> {
                 OpenScenario {
                     revision,
                     record: true,
+                    recovery: None,
+                    expected_revision: None,
                 } => {
                     let play = scenario.play(&revision)?;
                     let reply = serde_json::json!({"result":"opened", "manifest":play.manifest(), "record":true});
                     active = Candidate::Playing(Box::new(play));
                     return Ok(serde_json::to_writer(out, &reply));
+                }
+                OpenScenario {
+                    revision,
+                    record,
+                    recovery,
+                    expected_revision,
+                } => {
+                    let mode = match recovery {
+                        Some(RecoveryMode::Create) => recovery::Open::Create {
+                            expected_revision: expected_revision.unwrap_or(0),
+                        },
+                        Some(RecoveryMode::Resume) if expected_revision.is_none() => {
+                            recovery::Open::Resume
+                        }
+                        _ => return Err("expected_revision requires recovery:create".into()),
+                    };
+                    if !record {
+                        return Err("recovery requires record:true".into());
+                    }
+                    let (play, report) = scenario.play_recovery(&revision, mode)?;
+                    let mut reply = serde_json::json!({
+                        "result":"opened","manifest":play.manifest(),"record":true,
+                        "paused":true,"recovery":play.recovery_status()
+                    });
+                    if let Some(report) = report {
+                        reply["restored"] = serde_json::json!(report);
+                    }
+                    active = Candidate::Playing(Box::new(play));
+                    return Ok(serde_json::to_writer(out, &reply));
+                }
+                RecoveryStatus {} | FlushRecovery {} => {
+                    let Candidate::Playing(play) = &mut active else {
+                        return Err("recovery is not enabled".into());
+                    };
+                    let recovery = if matches!(request, FlushRecovery {}) {
+                        play.flush_recovery()?
+                    } else {
+                        play.recovery_status().ok_or("recovery is not enabled")?
+                    };
+                    return Ok(serde_json::to_writer(
+                        out,
+                        &serde_json::json!({"result":"recovery","recovery":recovery}),
+                    ));
                 }
                 SaveSlot {
                     slot,
@@ -313,7 +463,14 @@ fn main() -> io::Result<ExitCode> {
                 out,
                 &serde_json::json!({ "result":result, "manifest":manifest }),
             ))
-        });
+        })?;
+        // Clean EOF is a barrier, not a command. No extra stdout reply.
+        if let Candidate::Playing(play) = &mut active
+            && play.recovery_status().is_some_and(|s| s.dirty)
+        {
+            play.flush_recovery().map_err(io::Error::other)?;
+        }
+        return Ok(status);
     }
     let mut session = Session::default();
     if let [flag, file] = args.as_slice()

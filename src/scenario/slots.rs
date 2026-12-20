@@ -1,4 +1,4 @@
-//! One writer for the current manual save. The immutable scenario is
+//! Independent manual and opt-in recovery writers. The immutable scenario is
 //! never attached to the writable database.
 use super::{Candidate, Manifest, Scenario};
 use crate::{
@@ -15,10 +15,25 @@ use std::{
     time::Duration,
 };
 
+pub mod recovery;
 #[cfg(test)]
 mod tests;
 
-type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
+type Error = Box<dyn std::error::Error + Send + Sync>;
+type Result<T> = std::result::Result<T, Error>;
+
+// Even a connection pragma can encounter another writer's lock.
+fn open_error(kind: &str, error: Error) -> String {
+    match error
+        .downcast_ref::<rusqlite::Error>()
+        .and_then(|e| e.sqlite_error_code())
+    {
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+            format!("cannot open {kind}: slot busy: another writer")
+        }
+        _ => format!("cannot open {kind}: {error}"),
+    }
+}
 
 const APP: i32 = i32::from_be_bytes(*b"STPL");
 const VERSION: i32 = 2;
@@ -40,6 +55,28 @@ pub struct Play {
     manifest: Manifest,
     directory: PathBuf,
     writer: Option<Slot>,
+    recovery: Option<recovery::Recovery>,
+}
+
+struct Snapshot {
+    manifest: String,
+    head: String,
+    bytes: Vec<u8>,
+    checkpoint: Option<Vec<u8>>,
+    target: Cursor,
+}
+
+impl Snapshot {
+    fn write(&self, slot: &mut Slot, expected: u64, new: Option<&Path>) -> Result<u64> {
+        slot.write(
+            expected,
+            new,
+            &self.manifest,
+            &self.head,
+            &self.bytes,
+            self.checkpoint.as_deref(),
+        )
+    }
 }
 
 impl Scenario {
@@ -67,6 +104,7 @@ impl Scenario {
                 .map_err(|e| e.to_string())?
                 .join("saves"),
             writer: None,
+            recovery: None,
         })
     }
 }
@@ -85,6 +123,9 @@ impl Play {
     }
 
     pub fn execute(&mut self, command: Command) -> std::result::Result<Reply<'_>, String> {
+        if let Some(recovery) = &self.recovery {
+            return recovery.execute(&mut self.session, command);
+        }
         self.session.execute(command)
     }
 
@@ -107,8 +148,7 @@ impl Play {
             .map_err(|e| format!("cannot save slot: {e}"))
     }
 
-    fn save(&mut self, name: &str, expected: u64, direct: bool) -> Result<(u64, Cursor)> {
-        validate_id(name)?;
+    fn snapshot(&mut self, direct: bool) -> Result<Snapshot> {
         let trace = self
             .session
             .save_trace(&self.manifest.build, &self.manifest.layout, direct)?;
@@ -126,19 +166,20 @@ impl Play {
         {
             return Err(format!("checkpoint exceeds {MAX_CHECKPOINT} bytes").into());
         }
-        let manifest = serde_json::to_string(&self.manifest)?;
-        let write = |slot: &mut Slot, new| {
-            slot.write(
-                expected,
-                new,
-                &manifest,
-                &trace.head,
-                &trace.bytes,
-                checkpoint.as_deref(),
-            )
-        };
+        Ok(Snapshot {
+            manifest: serde_json::to_string(&self.manifest)?,
+            head: trace.head,
+            bytes: trace.bytes,
+            checkpoint,
+            target: trace.target,
+        })
+    }
+
+    fn save(&mut self, name: &str, expected: u64, direct: bool) -> Result<(u64, Cursor)> {
+        validate_id(name)?;
+        let snapshot = self.snapshot(direct)?;
         let revision = if let Some(slot) = self.writer.as_mut().filter(|s| s.name == name) {
-            write(slot, None)?
+            snapshot.write(slot, expected, None)?
         } else {
             if expected != 0 {
                 return Err("open the slot before updating its revision".into());
@@ -158,7 +199,7 @@ impl Play {
             let create = || -> Result<_> {
                 regular(&path, MAX_FILE)?;
                 let mut slot = Slot::connect(&path, name)?;
-                let revision = write(&mut slot, Some(&path))?;
+                let revision = snapshot.write(&mut slot, expected, Some(&path))?;
                 Ok((slot, revision))
             };
             // Never unlink on failure: another creator may have won the lock.
@@ -166,26 +207,18 @@ impl Play {
             self.writer = Some(slot);
             revision
         };
-        Ok((revision, trace.target))
+        Ok((revision, snapshot.target))
     }
 
     pub fn open_slot(&mut self, slot: &str) -> std::result::Result<(u64, Comparison), String> {
-        // Even a connection pragma can encounter another writer's lock.
-        self.open(slot).map_err(|e| {
-            match e
-                .downcast_ref::<rusqlite::Error>()
-                .and_then(|e| e.sqlite_error_code())
-            {
-                Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
-                    "cannot open slot: slot busy: another writer".into()
-                }
-                _ => format!("cannot open slot: {e}"),
-            }
-        })
+        self.open(slot).map_err(|e| open_error("slot", e))
     }
 
     fn open(&mut self, name: &str) -> Result<(u64, Comparison)> {
         validate_id(name)?;
+        if self.recovery.is_some() {
+            return Err("manual load requires a session without recovery".into());
+        }
         let path = path(&self.directory, name, false)?;
         // Reopening our own slot must use its pinned connection. Keep both
         // old owners (world and writer) until all checks on the new one pass.
@@ -300,12 +333,20 @@ impl Slot {
         })
     }
 
-    fn check(&self, path: &Path) -> Result<bool> {
-        let db = &self.db;
+    fn lock(&self) -> Result<()> {
         // SQLite rolls back any hot journal before we inspect the generation.
-        db.execute_batch("BEGIN EXCLUSIVE; COMMIT;")?;
+        self.db.execute_batch("BEGIN EXCLUSIVE; COMMIT;")?;
+        Ok(())
+    }
+
+    fn check(&self, path: &Path) -> Result<bool> {
+        self.lock()?;
+        let db = &self.db;
         let pragma = |sql| db.query_one(sql, [], |r| r.get::<_, i64>(0));
         if pragma("PRAGMA application_id")? != i64::from(APP) {
+            if self.name == recovery::SLOT && Self::empty(db, path)? {
+                return Err("no committed recovery".into());
+            }
             return Err("wrong slot application id".into());
         }
         let legacy = match pragma("PRAGMA user_version")? {
@@ -410,6 +451,20 @@ impl Slot {
         ))
     }
 
+    fn empty(db: &Connection, path: &Path) -> Result<bool> {
+        regular(path, MAX_FILE)?;
+        // SQLite counts an unwritten first page even in a zero-byte file.
+        let len = path.symlink_metadata()?.len() as i64;
+        let scalar = |sql| db.query_one(sql, [], |r| r.get::<_, i64>(0));
+        Ok(scalar("PRAGMA application_id")? == 0
+            && scalar("PRAGMA user_version")? == 0
+            && scalar("SELECT count(*) FROM sqlite_schema")? == 0
+            && (len == 0
+                || scalar("PRAGMA page_size")?.checked_mul(scalar("PRAGMA page_count")?)
+                    == Some(len))
+            && db.query_one("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))? == "delete")
+    }
+
     fn write(
         &mut self,
         expected: u64,
@@ -425,18 +480,7 @@ impl Slot {
         let previous: u64 = if let Some(path) = new {
             // BEGIN EXCLUSIVE recovers a hot journal. Even a fresh reservation
             // must still be empty: create_new and locking are not atomic.
-            regular(path, MAX_FILE)?;
-            // SQLite counts an unwritten first page even in a zero-byte file.
-            let len = path.symlink_metadata()?.len() as i64;
-            let scalar = |sql| tx.query_one(sql, [], |r| r.get::<_, i64>(0));
-            if scalar("PRAGMA application_id")? != 0
-                || scalar("PRAGMA user_version")? != 0
-                || scalar("SELECT count(*) FROM sqlite_schema")? != 0
-                || (len != 0
-                    && scalar("PRAGMA page_size")?.checked_mul(scalar("PRAGMA page_count")?)
-                        != Some(len))
-                || tx.query_one("PRAGMA journal_mode", [], |r| r.get::<_, String>(0))? != "delete"
-            {
+            if !Self::empty(&tx, path)? {
                 return Err("slot is not empty".into());
             }
             #[cfg(test)]

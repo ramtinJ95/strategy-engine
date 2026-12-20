@@ -796,6 +796,9 @@ package without invalidating genuinely dry regions.
 - [ ] Reject hostile `legs` lengths 0 and 257 and out-of-bounds shuttle trip numbers and start ticks in slot tests
 - [ ] [Save and resume a delivery after its full journal has been retired](testing.md#save-after-the-full-journal-fills)
 - [ ] [Compare a paused resident delivery in the viewer and agent at two camera stops](testing.md#compare-a-resumed-delivery-in-the-viewer-and-agent)
+- [ ] [Resume a delivery without moving its manual save](testing.md#resume-a-delivery-without-moving-its-manual-save)
+- [ ] Hand off bounded snapshots to one background recovery writer; test cadence, coalescing and slow-write warnings
+- [ ] Interrupt recovery writes and measure backpressure, loss bounds and allocations
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions

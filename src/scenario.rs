@@ -10,7 +10,7 @@ use crate::{
     validate_id,
 };
 use serde::{Deserialize, Serialize};
-pub use slots::Play;
+pub use slots::{Play, recovery};
 use std::{
     fs::{self, File},
     io::{self, Read},

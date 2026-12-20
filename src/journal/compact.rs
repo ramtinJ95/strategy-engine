@@ -1,5 +1,5 @@
-//! Slot recording keeps the replayable journal until it would overflow.
-//! Only a manual save takes a snapshot. A loaded base has no replay prefix.
+//! Manual recording keeps the replayable journal until it would overflow.
+//! Recovery and loaded bases skip the prefix. Only save barriers snapshot.
 use super::*;
 use crate::{
     Traffic, World,

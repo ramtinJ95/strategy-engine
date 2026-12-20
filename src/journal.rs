@@ -154,13 +154,23 @@ pub(crate) struct Recorder {
     slot: Option<History>,
 }
 
-fn order(cmd: &Command) -> bool {
-    // Every new command must decide whether it changes fingerprinted
-    // state while leaving the active traffic trial in place.
+pub(crate) enum Effect {
+    Start,
+    Step(u32),
+    Order,
+    Replace,
+    Observe,
+}
+
+// Keep recovery admission and recording exhaustive over the same commands.
+pub(crate) fn effect(cmd: &Command) -> Effect {
     use Command::*;
     match cmd {
-        Convoy { .. } | Restock { .. } | Reorder { .. } | SetTime { .. } | TrackDistance {} => true,
-        Traffic { .. } | Supply { .. } | Step { .. } | StepCensus { .. } => false,
+        Convoy { .. } | Restock { .. } | Reorder { .. } | SetTime { .. } | TrackDistance {} => {
+            Effect::Order
+        }
+        Traffic { .. } | Supply { .. } => Effect::Start,
+        Step { ticks } | StepCensus { ticks } => Effect::Step(*ticks),
         // Replace or clear the trial.
         Generate { .. }
         | Vary { .. }
@@ -174,7 +184,7 @@ fn order(cmd: &Command) -> bool {
         | Remove { .. }
         | Reset {}
         | Travel { .. }
-        | ClearMotion {} => false,
+        | ClearMotion {} => Effect::Replace,
         // Observations.
         Inspect {}
         | Support { .. }
@@ -196,12 +206,16 @@ fn order(cmd: &Command) -> bool {
         | Forecast { .. }
         | Capture { .. }
         | Pick { .. }
-        | Fingerprint {} => false,
+        | Fingerprint {} => Effect::Observe,
     }
 }
 
+fn order(cmd: &Command) -> bool {
+    matches!(effect(cmd), Effect::Order)
+}
+
 fn start(cmd: &Command) -> bool {
-    matches!(cmd, Command::Traffic { .. } | Command::Supply { .. })
+    matches!(effect(cmd), Effect::Start)
 }
 
 // Count compact, typed command bytes without building a potentially oversized buffer.
@@ -456,6 +470,21 @@ impl Session {
             .unwrap()
             .commit(pending, command, t, &self.world);
         Ok(owned.unwrap_or(Reply::Traffic(t)))
+    }
+
+    pub(crate) fn delivery_cursor(&self) -> Option<Cursor> {
+        Some(self.recorder.as_ref()?.trace.as_ref()?.target)
+    }
+
+    // The recovery writer needs the initializer, first check and folds,
+    // never a replay archive. Start in the same mode as a reopened base
+    // so even the first single-tick command needs no fingerprint allocation.
+    pub(crate) fn start_recovery(&mut self, command: Command) -> Result<Reply<'_>, String> {
+        debug_assert!(start(&command));
+        self.execute(command)?;
+        let history = self.recorder.as_mut().unwrap().slot.as_mut().unwrap();
+        history.retired = true;
+        Ok(Reply::Traffic(self.traffic().unwrap()))
     }
 
     /// An exported trace is only a frozen prefix while this is set.
