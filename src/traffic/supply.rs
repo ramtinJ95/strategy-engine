@@ -74,6 +74,24 @@ pub(super) struct Delivery {
     credited: u16,
 }
 
+/// One eligible request, after all earlier crews' reservations this tick.
+#[derive(Debug, PartialEq, Eq)]
+struct DispatchRow {
+    crew: usize,
+    capacity: u16,
+    request: usize,
+    source: usize,
+    target: usize,
+    free: u32,
+    unclaimed: u32,
+    delivered: u32,
+    last_eligible: bool,
+}
+
+fn native_load(row: &DispatchRow) -> u32 {
+    row.free.min(row.unclaimed).min(u32::from(row.capacity))
+}
+
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Serialize)]
 pub struct Supply {
@@ -288,9 +306,15 @@ impl Traffic {
     }
 
     pub(super) fn dispatch(&mut self) {
+        self.dispatch_with(native_load).expect("valid native load");
+    }
+
+    // Validation precedes each reservation, not the entire tick. Only the
+    // infallible native rule runs on a live trial.
+    fn dispatch_with(&mut self, rule: fn(&DispatchRow) -> u32) -> Result<(), &'static str> {
         let board = self.supply.as_mut().expect("supply trial");
         if !std::mem::take(&mut board.wake) && board.next_due != Some(self.tick) {
-            return;
+            return Ok(());
         }
         board.produce(self.tick);
         let mut offset = 0;
@@ -316,17 +340,12 @@ impl Traffic {
                 lane.manifest = None;
                 lane.delivery = None;
             }
-            let Some(&id) = board.choices[index].iter().find(|&&id| {
-                let r = &board.requests[id];
-                r.unclaimed != 0 && board.stock[r.source].units != 0
-            }) else {
+            let Some((id, claim)) = board.choose_load(index, lane.flow.count, rule)? else {
                 continue;
             };
             let r = &mut board.requests[id];
             changed = true;
-            let stock = &mut board.stock[r.source].units;
-            let claim = r.unclaimed.min(*stock).min(u32::from(lane.flow.count));
-            *stock -= claim;
+            board.stock[r.source].units -= claim;
             r.unclaimed -= claim;
             if lane.flow.to != r.demand.to {
                 // Home, crew and cargo are unchanged. Share the immutable
@@ -353,10 +372,52 @@ impl Traffic {
         if changed && board.right_of_way {
             super::priority::admit(&mut self.lanes, Some(self.tick));
         }
+        Ok(())
     }
 }
 
 impl Supply {
+    fn choose_load(
+        &self,
+        crew: usize,
+        capacity: u16,
+        rule: fn(&DispatchRow) -> u32,
+    ) -> Result<Option<(usize, u32)>, &'static str> {
+        let mut eligible = self.choices[crew]
+            .iter()
+            .copied()
+            .filter(|&id| {
+                let r = &self.requests[id];
+                r.unclaimed != 0 && self.stock[r.source].units != 0
+            })
+            .peekable();
+        while let Some(request) = eligible.next() {
+            let r = &self.requests[request];
+            let row = DispatchRow {
+                crew,
+                capacity,
+                request,
+                source: r.source,
+                target: r.target,
+                free: self.stock[r.source].units,
+                unclaimed: r.unclaimed,
+                delivered: r.delivered,
+                last_eligible: eligible.peek().is_none(),
+            };
+            let take = rule(&row);
+            if take > row.free || take > row.unclaimed || take > u32::from(capacity) {
+                return Err("load exceeds stock, demand or crew capacity");
+            }
+            if take != 0 {
+                return Ok(Some((request, take)));
+            }
+            if row.last_eligible {
+                return Err("cannot skip the last eligible request");
+            }
+        }
+        Ok(None)
+    }
+
     #[cfg(feature = "viewer")]
     pub(crate) fn bins(&self, request: usize) -> (&Stock, &Stock) {
         let r = &self.requests[request];
@@ -444,5 +505,91 @@ impl Supply {
         }
         debug_assert_eq!(s.available + s.carried + s.reserved, self.total);
         s
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Command, Session};
+
+    fn ready() -> Traffic {
+        let mut scene = include_str!("../../scenes/supply.jsonl").lines();
+        let mut s = Session::default();
+        s.execute(serde_json::from_str(scene.next().unwrap()).unwrap())
+            .unwrap();
+        let Command::Supply { mut plan } = serde_json::from_str(scene.next().unwrap()).unwrap()
+        else {
+            unreachable!()
+        };
+        // Start empty so the first decision is ours: capacity 3, demands 2 and 5.
+        let stock = std::mem::take(&mut plan.stock);
+        // The last eligible request need not be the last one on the board.
+        plan.requests.push(Demand {
+            units: 0,
+            ..plan.requests[0].clone()
+        });
+        let mut t = Traffic::supply(&s.world, plan).unwrap();
+        for item in stock {
+            t.restock(item).unwrap();
+        }
+        t
+    }
+
+    #[test]
+    fn skip_first_and_take_a_partial_load() {
+        let mut t = ready();
+        t.dispatch_with(|row| {
+            if row.request == 0 {
+                assert!(!row.last_eligible);
+                return 0;
+            }
+            assert_eq!(
+                *row,
+                DispatchRow {
+                    crew: 0,
+                    capacity: 3,
+                    request: 1,
+                    source: 2,
+                    target: 3,
+                    free: 5,
+                    unclaimed: 5,
+                    delivered: 0,
+                    last_eligible: true,
+                }
+            );
+            2
+        })
+        .unwrap();
+        let b = t.supply.unwrap();
+        assert_eq!((b.stock[0].units, b.requests[0].unclaimed), (1, 2));
+        assert_eq!((b.stock[2].units, b.requests[1].unclaimed), (3, 3));
+        assert_eq!(t.lanes[0].delivery.as_ref().unwrap().request, 1);
+        assert_eq!(t.lanes[0].active, 2);
+    }
+
+    #[test]
+    fn invalid_load_never_reserves_or_assigns() {
+        let mut t = ready();
+        let reject = |mut trial: Traffic, rule| {
+            let before = trial.clone();
+            assert!(trial.dispatch_with(rule).is_err());
+            let board = trial.supply.unwrap();
+            let original = before.supply.unwrap();
+            assert_eq!(board.stock, original.stock);
+            assert_eq!(board.requests, original.requests);
+            assert_eq!(trial.lanes, before.lanes);
+            assert_eq!(trial.agents, before.agents);
+        };
+        reject(t.clone(), |_| 2); // only one timber
+        reject(t.clone(), |r| if r.request == 0 { 0 } else { 4 }); // capacity
+        reject(t.clone(), |_| 0); // last eligible
+        t.restock(Stock {
+            site: "mill".into(),
+            good: "timber".into(),
+            units: 2,
+        })
+        .unwrap();
+        reject(t, |_| 3); // only two timber requested
     }
 }
