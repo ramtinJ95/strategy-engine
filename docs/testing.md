@@ -3041,7 +3041,8 @@ of light. In Ridge the underpass, stairs and overlying road stay dark.
 The [fixture](../scenes/emission.json) is session-wide for resident
 `capture` only. Both booleans are required; set either to false to isolate
 the other. At least one must be true. Unknown fields, duplicate keys and
-files over 256 bytes are errors. Nothing goes into the plan or fingerprint.
+files over 256 bytes are errors. You cannot combine `--emission-fixture`
+with `--scenario` or `--support-fixture`. Nothing goes into the plan or fingerprint.
 
 At the current ambient night floor (18:00–06:00 inclusive) the shader
 adds a provisional linear `0.5 × (1, .6, .25)` only to those faces.
@@ -3055,7 +3056,8 @@ still `144 + 32 × submitted walkers` bytes.
 The [pixel test](../src/render/tests/emission.rs) projects the boxes
 on the CPU. At 36 m in Town, require unchanged pixels outside the masks
 and ≥50 display luma gain on at least 1,000 pane and 50 cap pixels
-(Metal: 2,128 and 166). At 06:01, noon and 17:59 require identical RGBA.
+(Metal at 22:00: 2,128 and 166). Check the same thresholds at 06:00 and
+18:00. At 06:01, noon and 17:59 require identical RGBA.
 
 #### Preserve the 10:00–14:00 arc
 

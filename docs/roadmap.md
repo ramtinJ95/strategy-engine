@@ -519,6 +519,9 @@ Colour approval and the night navigation test remain open.
 - [ ] Keep rain out under a cutaway but let it through a physically missing roof
 - [ ] Hear shelter change the rain sound and track the river as the camera moves (human check)
 - [ ] Compare [opt-in emissive panes and caps](testing.md#compare-night-lamps) with unlit resident captures (in review: #124)
+- [ ] Check emission on east- and west-facing doors and at coordinates from 5,000 to 9,990 m
+- [ ] Distinguish lantern caps from equal-sized unfitted sails hub caps in the emission pixel mask
+- [ ] After #113 and #124 land, verify the wear shader excludes finish 131 from wear kinds and decide whether the two fixtures may be combined
 - [ ] Compare lamps with unlit views and find the gate, queue and crossing at night (human check)
 - [ ] Read the approach beyond the last lamp (human check)
 
