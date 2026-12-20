@@ -556,10 +556,15 @@ fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
         );
         let output = run(malformed, "1", true);
         let mut replies = output.lines();
-        for line in malformed.lines() {
+        let expected = [
+            "unknown variant `travel`, expected one of `focus`, `pump`, `settle`, `inspect`, `surface`, `water`, `save`, `capture`, `forecast`, `probe`, `route` at line 1 column 14",
+            "unknown variant `step`, expected one of `focus`, `pump`, `settle`, `inspect`, `surface`, `water`, `save`, `capture`, `forecast`, `probe`, `route` at line 1 column 12",
+        ];
+        for (line, expected) in malformed.lines().zip(expected) {
             let error = serde_json::from_str::<Action>(line).unwrap_err();
+            assert_eq!(error.to_string(), expected);
             let reply: Value = serde_json::from_str(replies.next().unwrap()).unwrap();
-            assert_eq!(reply, json!({"result":"error","error":error.to_string()}));
+            assert_eq!(reply, json!({"result":"error","error":expected}));
         }
         assert!(replies.next().is_none());
     }
