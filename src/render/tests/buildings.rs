@@ -98,23 +98,23 @@ fn building_visibility() {
     let mut r = Renderer::new().unwrap();
     let size = [320, 200];
     let target = r.target(size);
-    // Pin both the original unmerged triangle decisions and the final
-    // submissions after filling small gaps to keep draws bounded.
+    // At 320 px both counts include the same coarse trees. Pin both the
+    // unmerged triangle decisions and the draws after filling short gaps.
     for (name, budget) in [
         (
             "town",
             [
                 ([32_910, 110_236], [11_198, 12_836], (33_750, 112_858, 31)),
-                ([97_434, 242_242], [15_278, 9_052], (99_652, 242_722, 32)),
-                ([246_488, 257_240], [0, 0], (246_488, 257_240, 22)),
+                ([94_358, 233_262], [15_278, 9_052], (96_576, 233_742, 32)),
+                ([237_262, 248_014], [0, 0], (237_262, 248_014, 22)),
             ],
         ),
         (
             "forest",
             [
                 ([29_542, 105_312], [13_324, 14_962], (30_382, 109_844, 39)),
-                ([95_946, 248_374], [17_404, 9_052], (100_074, 248_854, 64)),
-                ([241_868, 263_656], [0, 0], (241_868, 263_656, 70)),
+                ([95_290, 247_514], [17_404, 9_052], (99_418, 247_994, 64)),
+                ([234_076, 252_358], [0, 0], (234_076, 252_358, 70)),
             ],
         ),
     ] {
