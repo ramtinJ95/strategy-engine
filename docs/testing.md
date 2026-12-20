@@ -1415,6 +1415,27 @@ each facet touched by the swept square body, half the width times
 0.22 m). No ground is cut or raised. The bounding window is limited
 to 2,048 cells, paint to 4,096 triangles and motion to 4,096 points.
 
+### Compare the ridge and flat walks
+
+Can a walker on the native crest reach the same XZ at the same tick
+as one on flat ground? Run these **separate worlds** in one session:
+
+```sh
+target/release/strategy-engine <<'EOF'
+{"op":"generate","recipe":{"landscape":"highlands","seed":73,"homes":0,"trees":0,"rocks":0}}
+{"op":"travel","route":{"on":{"level":"ground","points":[[22,-3.987118138533175],[22,0],[22,4]]}},"speed":2,"width":0.6,"height":1.8}
+{"op":"step","ticks":120}
+{"op":"map","plan":{"sites":{}}}
+{"op":"travel","route":{"on":{"level":"ground","points":[[18,0],[26,0]]}},"speed":2,"width":0.6,"height":1.8}
+{"op":"step","ticks":120}
+EOF
+```
+
+Both walkers reach `[22,0]` at tick 120, with centres about 13.507 and
+1.120 m high. This is not a cave yet. The [controls](../tests/terrain/crest.rs)
+also pin the unsplit walk: omit the middle waypoint and z at tick 120
+is `2.220446049250313e-16`, not zero.
+
 ## Inspect a generated pass
 
 Open `--viewer scenes/highlands.jsonl`. **Frame terrain** shows the whole
@@ -1962,6 +1983,24 @@ cargo test --locked --lib network::inputs
 Expect one point on `pass`, none on `ground`. Raw nodes / directed arcs
 are 10 / 26 on highlands, 26 / 86 on town, 128 / 128 on avenues and
 24 / 84 on the layered ridge. Coincident endpoints count separately.
+
+Bake keyed Highlands navigation and require it on open:
+
+```sh
+cargo build --locked --release
+bin=target/release/strategy-engine
+dir=$(mktemp -d)
+jq -c '.recipe.homes=4' scenes/range.jsonl > "$dir/pass.jsonl"
+"$bin" --bake-regions --navigation "$dir/pass.jsonl" "$dir/pass.sqlite"
+"$bin" --regions --navigation "$dir/pass.sqlite" </dev/null
+sqlite3 -readonly "$dir/pass.sqlite" 'SELECT count(*),sum(vertices),sum(length(points)) FROM nav_lines;'
+cargo test --locked --lib regions::navigation
+```
+
+Expect 64 regions, a silent open and `5|18|288` (lines, points, bytes).
+The tests compare every ordered endpoint pair with the resident graph.
+Ordinary bakes omit navigation. Requiring it then fails with `package has
+no navigation section`. No survey command uses the graph yet.
 
 Three controls explain what the simulation must preserve:
 
@@ -2668,14 +2707,19 @@ outside the camera view. A separate traffic check puts the floor at −9 m
 and tests both the 14:00 submission bound and a 15° shadow from an
 offscreen walker.
 
-Project the two visible rectangles at floor and ceiling into light space.
-Centre on their midpoint and pad each half-width by 0.4% + 10 cm. A
-caster on a receiver's ray shares its XY, not its depth, so keep the full
-old Z interval. Use the same matrix for submission and sampling. Blend
-centre and half-widths linearly from the original square to the fitted
-box over the first 18 cm change in horizontal shadow displacement per
-metre of rise relative to noon. Both endpoints get the full fit. At
-noon skip the adjustment entirely. No snapping, bias or colour changes.
+Project the visible rectangles at floor and ceiling into light space.
+Blend from the square to a box centred on their midpoint over the first
+18 cm change in horizontal shadow displacement per metre of rise from
+noon. Use **one margin for both boxes** at each instant: 10 cm plus
+0.2% of each half-width at noon, 0.3% halfway and 0.4% at full fit.
+Pad before blending. The square encloses the shifted fit even when one
+axis has no slack. Preserve the padded square's depth for upstream
+casters and use the same matrix for submission and sampling.
+
+Run `cargo test --locked --lib shadow_fit` to check the 36 m, 84 m and
+survey lenses through all 241 daylight minutes. With the 36 m target
+centred between −16 and 22 m, both X half-widths at 14:00 are 50.099 m;
+the old 0.2% square was 49.999 m. Noon stays on the original path.
 
 **Common reference.** The 4096² check above changes its bounds too:
 at 84 m the 10:00 wall-base mean rose from 0.25 to 0.61. To isolate

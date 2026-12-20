@@ -269,8 +269,17 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Raise or restate the 2,048-cell paint window before larger maps: a 1.3 m wide native road fits about 61.8 m at 45° versus 508–679 m along an axis
 - [ ] Carry a road over water between sloping banks
 - [ ] Cross a generated cave and ridge at the same point without changing levels
+- [x] [Synchronize the dry crest and flat walks](testing.md#compare-the-ridge-and-flat-walks) in separate worlds (#94)
+- [ ] Explain or relax the last-bit pins in `tests/terrain/crest.rs`: the unsplit walk's `z = 2.22e-16` at tick 120 (a lerp rounding at the grid cut, not geometry), `x = 22.000000000000004` at tick 121 and the two-ULP nudge in the start `z`
 - [x] Pin the resident route results that streamed crossings must match (#59)
 - [x] Build the exact route graph from [owned, ordered roads and links](testing.md#compare-resident-and-streamed-routes) (#70)
+- [x] Bake and reopen [keyed Highlands navigation](testing.md#compare-resident-and-streamed-routes) (#81)
+- [ ] Distinguish a missing site from a wrong-type `sites.plan`, or otherwise pin the guard: both now return `missing navigation site`, so tests also pass with the old `length(CAST(plan AS BLOB))` check
+- [ ] Compare `navigation.recipe` with `source.recipe` under `COLLATE BINARY`
+- [ ] Bound type and byte length of every package column before reading it when a package is opened, beyond the navigation section
+- [ ] Reject a second `navigation` header row with a plain package error instead of `QueryReturnedMoreThanOneRow`
+- [ ] Make the reopened graph comparison use the actual roads, stairs, crossings and site opt-outs so it distinguishes “disconnected from roads” from “no connected path”
+- [ ] Compare a disconnected or unreachable endpoint pair through the reopened graph; all tested four-home Highlands layouts are connected
 - [x] Pin span ID order with three spans whose IDs do not follow their positions, and pin the duplicate-point route as literal waypoints (#90)
 - [ ] Evict and reload a cross-region route without losing or adding connections
 - [x] Join a road to a deck at grade without stairs (#57)
@@ -390,9 +399,9 @@ a synthetic grid with 4,096 junctions. Let the simulation, not the camera,
 load terrain and collision data. A seam must not add a waypoint or junction,
 change level or alter the arithmetic used to sample the whole map.
 The [resident reference](testing.md#compare-resident-and-streamed-routes)
-now checks that the graph builds after dropping the world. Next, bake
-keyed routes and check road array order at the first multi-road bake.
-Compare itineraries, forecasts, walkers and cargo before adding authored
+now checks every endpoint pair against the optional baked graph and pins
+road order with two synthetic roads. Next, compare streamed and resident
+itineraries, forecasts, walkers and cargo before adding authored
 crossings, views and edits.
 
 **Exit checks:** route two walkers through the same horizontal position,
@@ -432,7 +441,8 @@ test remain open.
 - [x] Save and replay fixed resident daylight from 10:00 to 14:00 (#58)
 - [x] Fit the shadow map to visible receivers away from noon (#73)
 - [x] Compare one full-scene stop at the image edge against the unfitted shadow box, since the all-caster check renders both sides into the same fitted map (#78)
-- [ ] Use one padding factor for the fitted and unfitted shadow boxes so the fitted box is never the wider one
+- [x] Use one padding factor for the fitted and unfitted shadow boxes so the fitted box is never the wider one (#93)
+- [ ] Check containment against the actual unfitted square so XY alone catches a full padding revert, compare noon matrices bit for bit when padded bounds exceed the camera extent, and pin a partial fit with literal values
 - [x] Gate the 30° and 15° eave rows and the azimuth 0° foot rows in the low-sun contact test, not only 8° at -57° (#78)
 - [x] Test `Camera::traffic_view` with a floor below zero together with a non-noon sun (#78)
 - [x] Derive both wall-light test rays from stated azimuths and elevations and move the 14:00 west-wall sample away from saturation (254/255) (#78)
