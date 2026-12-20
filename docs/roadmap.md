@@ -511,7 +511,12 @@ but cannot keep a population working across streamed regions.
 - [ ] State the real bound behind the lane distance overflow comment: flat maps do not cap a road at 4,096 points
 - [ ] Give the `result` constant of reply definitions in the schema an explicit string type
 - [ ] Compare visible wear on busy and quiet approaches and a stationary queue (human check)
-- [ ] Match [off-camera identities, work and cargo](testing.md#check-deliveries-off-camera) across worker counts and display rates (in review: #99)
+- [x] Match [off-camera identities, work and cargo](testing.md#check-deliveries-off-camera) across worker counts and display rates (#99)
+- [ ] Replace `assert_eq!(large, parallel)` in `tests/agents/off_camera.rs` with a deterministic sign of parallel dispatch independent of OS scheduling
+- [ ] Give each off-camera test a unique scene file and let the `Scene` drop guard tolerate a missing file
+- [ ] Test that `replay_state` never repaints, even if a paint is inserted in `Action::ReplayState`
+- [ ] Require at least one redraw on moving on-camera ticks to catch a weakened dirty check in `Workbench::draw`
+- [ ] Assert that `replay_state` appears in `--drive --schema`
 - [ ] Check footfalls and moving attachments on stairs (human check)
 - [ ] Remove a support, drop only dependent parts and update or block affected routes
 
