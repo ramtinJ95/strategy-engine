@@ -45,7 +45,12 @@ fn two_pinned_roads_keep_ids_order_and_f64_bits() {
     let mut world = crate::World::default();
     for (id, x) in [("west", -1.1), ("pass", 1.1)] {
         world
-            .place_road(id.into(), None, vec![DVec2::new(x, -3.), DVec2::new(x, 3.)])
+            .place_road(
+                id.into(),
+                None,
+                vec![DVec2::new(x, -3.), DVec2::new(x, 3.)],
+                None,
+            )
             .unwrap();
     }
     // Not plot1: even a generator-aware ordinal must not reproduce this key.
