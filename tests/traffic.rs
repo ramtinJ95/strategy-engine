@@ -31,6 +31,88 @@ fn snapshot(s: &Session) -> Value {
 }
 
 #[test]
+fn lane_distance_uses_accepted_arcs_and_counts_the_final_fraction_once() {
+    let mut map: Value = serde_json::from_str(include_str!("../scenes/highroad.json")).unwrap();
+    map["sites"]["mill"]["center"][0] = json!(14.015625);
+    let mut s = setup(&map.to_string());
+    s.execute(Command::Traffic {
+        flows: vec![flow(2, 1)],
+    })
+    .unwrap();
+    // At tick ten the second walker is past release but still in the doorway queue.
+    assert_eq!(distances(&mut s, 10, 333_333), [333_333]);
+    s.execute(Command::Traffic {
+        flows: vec![flow(1, 1)],
+    })
+    .unwrap();
+    // From x=-11.5: 22.5 east, 10 south, 22 west, 10 south, 22.515625 east.
+    let a = distances(&mut s, 675, 22_500_000)[0];
+    let b = distances(&mut s, 1935, 87_000_000)[0];
+    let c = distances(&mut s, 1, 87_015_625)[0];
+    assert_eq!((b - a, c - b, c - a), (64_500_000, 15_625, 64_515_625));
+    assert_eq!(distances(&mut s, 100, 87_015_625), [c]);
+}
+
+fn distances(s: &mut Session, ticks: u32, total: u64) -> Vec<u64> {
+    step(s, ticks);
+    let strategy_engine::Reply::LaneDistance(d) = s.execute(Command::LaneDistance {}).unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!(d.total_um, total);
+    d.lanes_um
+}
+
+#[test]
+fn lane_distance_avenues_rounds_each_prefix_and_freezes_only_the_held_lane() {
+    let mut s = Session::default();
+    for line in include_str!("../scenes/avenues.jsonl").lines() {
+        s.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    // At 2 m/s, 25/30 and 1/30 m round separately; 126 have not spawned.
+    assert_eq!(distances(&mut s, 25, 55_466_624), [866_666; 64]);
+    // All 128 per lane: elapsed = tick - 24*i, average tick - 1524.
+    // The fractional µm round down by 1/3 at 3100, up by 1/3 at 3200.
+    let a = distances(&mut s, 3075, 430_353_063_936);
+    let b = distances(&mut s, 100, 457_659_736_064);
+    s.execute(Command::Convoy {
+        lane: 0,
+        action: strategy_engine::traffic::Control::Hold,
+    })
+    .unwrap();
+    let c = distances(&mut s, 264, 528_622_936_064);
+    assert_eq!(a, [6_724_266_624; 64]);
+    assert_eq!(b, [7_150_933_376; 64]);
+    assert_eq!(c.len(), 64);
+    for i in 0..64 {
+        let held = if i == 0 { 0 } else { 1_126_400_000 }; // 128 × 264/30 m
+        assert_eq!(c[i] - b[i], held);
+        assert_eq!(c[i] - a[i], 426_666_752 + held);
+    }
+}
+
+#[test]
+fn lane_distance_refuses_missing_or_resettable_legs() {
+    for scene in [
+        "",
+        include_str!("../scenes/walk.jsonl"),
+        include_str!("../scenes/shuttle.jsonl"),
+        include_str!("../scenes/production.jsonl"),
+    ] {
+        let mut s = Session::default();
+        for line in scene.lines() {
+            s.execute(serde_json::from_str(line).unwrap()).unwrap();
+        }
+        let error = s.execute(Command::LaneDistance {}).unwrap_err();
+        assert!(error.contains(if s.traffic().is_some() {
+            "single-trip"
+        } else {
+            "resident traffic"
+        }));
+    }
+}
+
+#[test]
 fn switchback_queues_preserve_clearance_and_account_for_every_lost_tick() {
     let mut s = setup(include_str!("../scenes/highroad.json"));
     s.execute(Command::Traffic {

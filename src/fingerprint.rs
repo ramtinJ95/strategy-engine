@@ -223,8 +223,41 @@ record!(Relief: seed, peak, half_pass, side);
 record!(Hydrology: spillway, runoff_mm_day);
 record!(Spillway: id, at, release_lps);
 record!(Terrace: edge_z, stair_x, steps);
-record!(Span: center, size, height, clear_height, opening_width, stair_x, west_bank, east_bank,
-    orientation, north_bank, south_bank);
+impl Canonical for Span {
+    fn feed(&self, out: &mut Section) {
+        let Self {
+            center,
+            size,
+            height,
+            clear_height,
+            opening_width,
+            stair_x,
+            west_bank,
+            east_bank,
+            orientation,
+            north_bank,
+            south_bank,
+            north_terrace_x,
+        } = self;
+        center.feed(out);
+        size.feed(out);
+        height.feed(out);
+        clear_height.feed(out);
+        opening_width.feed(out);
+        stair_x.feed(out);
+        west_bank.feed(out);
+        east_bank.feed(out);
+        // 0 and 1 already begin the two plain orientations. Prefix the
+        // attached variant only, preserving every legacy v1 plan byte.
+        if let Some(x) = north_terrace_x {
+            2u8.feed(out);
+            x.feed(out);
+        }
+        orientation.feed(out);
+        north_bank.feed(out);
+        south_bank.feed(out);
+    }
+}
 record!(Bank: length, height, link_z);
 record!(NorthSouthBank: length, height, link_x);
 record!(PlacedSite: plan; skip model);
