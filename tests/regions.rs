@@ -147,6 +147,32 @@ fn rapid_refocus_budget_pins_and_hysteresis() {
 }
 
 #[test]
+fn survey_explicitly_rejects_resident_fingerprint() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let pkg = Package::new(range());
+    let mut child = Command::new(env!("CARGO_BIN_EXE_strategy-engine"))
+        .arg("--regions")
+        .arg(&pkg.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"{\"op\":\"fingerprint\"}\n")
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(reply["error"].as_str().unwrap().contains("unsupported"));
+}
+
+#[test]
 fn save_is_atomic_and_wins_against_loading_eviction_and_reopen() {
     let recipe = Recipe {
         homes: 4,

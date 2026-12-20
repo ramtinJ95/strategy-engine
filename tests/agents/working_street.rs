@@ -105,6 +105,107 @@ fn deliveries_stop_for_fuel_and_resume_from_the_same_stock() {
 }
 
 #[test]
+fn fingerprint_matches_fresh_replay_and_leaves_future_steps_unchanged() {
+    let mut live = scene(STREET);
+    let mut control = scene(STREET);
+    let mut script = format!("{}\n{}\n", json!({"op":"map","plan":live.world}), orders());
+    let mut split = script.clone();
+    for s in [&mut live, &mut control] {
+        s.execute(serde_json::from_value(orders()).unwrap())
+            .unwrap();
+    }
+    let mut expected = Vec::new();
+    for (tick, ticks) in [
+        (360, 360),
+        (1067, 707),
+        (1120, 53),
+        (3960, 2840),
+        (7560, 3600),
+        (9840, 2280),
+        (9840, 0),
+        (11889, 2049),
+    ] {
+        let cmd = if ticks == 0 {
+            json!({"op":"restock","stock":{"site":"bakery","good":"fuel","units":1}})
+        } else {
+            json!({"op":"step","ticks":ticks})
+        };
+        let send = |s: &mut Session| {
+            serde_json::to_vec(
+                &s.execute(serde_json::from_value(cmd.clone()).unwrap())
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        assert!(
+            send(&mut live) == send(&mut control),
+            "step bytes at {tick}"
+        );
+        let fp = serde_json::to_value(live.execute(Command::Fingerprint {}).unwrap()).unwrap();
+        assert_eq!(fp["tick"], tick);
+        assert_eq!(fp["result"], "fingerprint");
+        assert_eq!(fp["version"], 1);
+        assert_eq!(fp["sections"].as_object().unwrap().len(), 8);
+        expected.push(fp);
+
+        // One replay uses the same commands, the other splits every step.
+        writeln!(script, "{cmd}").unwrap();
+        if ticks == 0 {
+            writeln!(split, "{cmd}").unwrap();
+        } else {
+            for n in [ticks / 2, ticks - ticks / 2] {
+                writeln!(split, "{}", json!({"op":"step","ticks":n})).unwrap();
+            }
+        }
+        for input in [&mut script, &mut split] {
+            writeln!(input, "{}", json!({"op":"fingerprint"})).unwrap();
+        }
+    }
+    for input in [script, split] {
+        let actual: Vec<_> = run(engine(), &input, true)
+            .into_iter()
+            .filter(|r| r["result"] == "fingerprint")
+            .collect();
+        assert_eq!(actual, expected);
+    }
+    // SHA-256 v1 clock section: 360 (u64 LE), Running (0), 0 arrivals (u64 LE).
+    assert_eq!(
+        expected[0]["sections"]["clock"],
+        "471ab073df7a1e136eb8bb1824dfbabe87d030d78be628801f432d8e0f903f8f"
+    );
+    let (before, after) = (&expected[5], &expected[6]);
+    assert_eq!(
+        before["sections"]["initializer"],
+        after["sections"]["initializer"]
+    );
+    assert_ne!(before["sections"]["supply"], after["sections"]["supply"]);
+    assert_ne!(before["combined"], after["combined"]);
+}
+
+#[test]
+fn fingerprint_includes_a_verge_edit_invisible_to_traffic() {
+    let sample = |input: &str| {
+        let mut s = scene(input);
+        s.execute(serde_json::from_value(orders()).unwrap())
+            .unwrap();
+        let reply = serde_json::to_vec(&s.execute(Command::Step { ticks: 360 }).unwrap()).unwrap();
+        let Reply::Fingerprint(f) = s.execute(Command::Fingerprint {}).unwrap() else {
+            unreachable!()
+        };
+        (reply, f)
+    };
+    let (a, mut original) = sample(STREET);
+    let (b, mut edited) = sample(&STREET.replace(r#""asset_seed":7"#, r#""asset_seed":9"#));
+    assert!(a == b);
+    assert_ne!(original.combined, edited.combined);
+    assert_ne!(
+        original.sections.remove("plan"),
+        edited.sections.remove("plan")
+    );
+    assert_eq!(original.sections, edited.sections);
+}
+
+#[test]
 fn forecasts_match_unopposed_travel() {
     let mut s = scene(STREET);
     let Command::Supply { plan } = serde_json::from_value(orders()).unwrap() else {

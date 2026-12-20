@@ -47,6 +47,59 @@ fn run(mut child: Child, input: &str, success: bool) -> Vec<Value> {
 }
 
 #[test]
+fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
+    let mut input = include_str!("../scenes/avenues.jsonl").to_string();
+    for _ in 0..8 {
+        input.push_str("{\"op\":\"step_census\",\"ticks\":16}\n");
+    }
+    input.push_str("{\"op\":\"fingerprint\"}\n");
+    let sample = |workers: &str| {
+        let child = Command::new(ENGINE)
+            .env("STRATEGY_WORKERS", workers)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut replies = run(child, &input, true);
+        let fp = replies.pop().unwrap();
+        assert_eq!(fp["tick"], 128);
+        let used = replies
+            .iter()
+            .filter_map(|r| r["workers_last_tick"].as_u64())
+            .max()
+            .unwrap();
+        (fp, used)
+    };
+    let (serial, one) = sample("1");
+    let (parallel, many) = sample("4");
+    assert_eq!(one, 1);
+    assert!(many > 1);
+    assert_eq!(serial, parallel);
+}
+
+#[test]
+fn fingerprint_is_unsupported_without_resident_traffic() {
+    let replies = run(
+        engine(),
+        r#"{"op":"fingerprint"}
+{"op":"travel","route":{"points":[[0,0],[1,1]]},"speed":2,"width":0.6,"height":1.8}
+{"op":"fingerprint"}
+{"op":"step","ticks":0}"#,
+        false,
+    );
+    for i in [0, 2] {
+        assert!(
+            replies[i]["error"]
+                .as_str()
+                .unwrap()
+                .contains("unsupported")
+        );
+    }
+    assert_eq!(replies[1]["result"], "motion");
+    assert_eq!(replies[1], replies[3]);
+}
+
+#[test]
 fn forest_generation_replays_identically_across_worker_counts() {
     let generate = |workers: &str| {
         let out = Command::new(ENGINE)

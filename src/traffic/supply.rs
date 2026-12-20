@@ -1,5 +1,7 @@
 //! Freight is claimed before parallel movement and credited after it.
 //! Workers never race a shared inventory or pick a job in completion order.
+#[cfg(test)]
+mod fingerprint_tests;
 mod production;
 use super::{
     Cargo, District, Flow, Lane, Leg, MAX_AGENTS, MAX_FLOWS, Manifest, Traffic, TrafficStatus,
