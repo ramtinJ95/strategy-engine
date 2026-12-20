@@ -245,6 +245,27 @@ impl Ribbons {
     }
 }
 
+#[test]
+fn underpass_door_key_and_ribbon_use_the_lower_street() {
+    let world = super::tests::load("underpass-house");
+    let (_, plot) = world
+        .sites
+        .keys()
+        .zip(Ribbons::plots(&world))
+        .find(|(id, _)| id.as_str() == "low")
+        .unwrap();
+    assert_eq!(plot.door, Some(Side::West));
+    let support = plot.support.unwrap();
+    assert_eq!(support.level, "ground");
+    assert_eq!(support.elevation, 0.);
+    let snapshot = world.snapshot();
+    let mesh = Mesh::default().with_ribbons(&snapshot);
+    // Centres of the three 0.5 m path discs, 12 mm above the ground.
+    for x in [4.5, 3.75, 0.] {
+        assert!(mesh.vertices.iter().any(|v| v.position == [x, 0.012, 4.]));
+    }
+}
+
 pub(crate) struct Geometry {
     pub(super) heights: [f32; 2],
     terrain: (

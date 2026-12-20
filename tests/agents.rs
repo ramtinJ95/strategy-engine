@@ -134,6 +134,30 @@ fn distance_replay(workers: &str, extra: &str) -> String {
     let step = r#"{"op":"step","ticks":128}"#;
     let fp = r#"{"op":"fingerprint"}"#;
     let input = format!("{scene}{step}\n{fp}\n{extra}{fp}\n{step}\n{fp}\n");
+    worker_replay(workers, &input)
+}
+
+#[test]
+fn surface_distance_matches_across_workers() {
+    let scene = include_str!("../scenes/avenues.jsonl");
+    let input = format!(
+        r#"{scene}{{"op":"track_distance"}}
+{{"op":"step","ticks":128}}
+{{"op":"fingerprint"}}
+{{"op":"surface_distance"}}
+{{"op":"fingerprint"}}
+"#
+    );
+    let serial = worker_replay("1", &input);
+    assert!(serial == worker_replay("4", &input));
+    let mut lines = serial.lines().rev();
+    let after = lines.next().unwrap();
+    let d: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    assert_eq!(d["total_um"], 870_400_128);
+    assert_eq!(after, lines.next().unwrap());
+}
+
+fn worker_replay(workers: &str, input: &str) -> String {
     let mut child = Command::new(ENGINE)
         .env("STRATEGY_WORKERS", workers)
         .stdin(Stdio::piped())
@@ -160,9 +184,9 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
         input.push_str("{\"op\":\"step_census\",\"ticks\":16}\n");
     }
     input.push_str("{\"op\":\"fingerprint\"}\n{\"op\":\"pose\",\"id\":0}\n");
-    let sample = |workers: &str| {
+    let sample = |limit: u64| {
         let child = Command::new(ENGINE)
-            .env("STRATEGY_WORKERS", workers)
+            .env("STRATEGY_WORKERS", limit.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -172,17 +196,18 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
         assert_eq!(pose["result"], "pose");
         let fp = replies.pop().unwrap();
         assert_eq!(fp["tick"], 128);
-        let used = replies
-            .iter()
-            .filter_map(|r| r["workers_last_tick"].as_u64())
-            .max()
-            .unwrap();
-        ((fp, pose), used)
+        // One thread can drain every district. Require the configured pool
+        // and partition, not a particular distribution of work among threads.
+        for (i, census) in replies.last_chunk::<8>().unwrap().iter().enumerate() {
+            assert_eq!(census["tick"], 16 * (i + 1));
+            assert_eq!(census["districts"], 64);
+            assert_eq!(census["worker_limit"], limit);
+            assert!((1..=limit).contains(&census["workers_last_tick"].as_u64().unwrap()));
+        }
+        (fp, pose)
     };
-    let (serial, one) = sample("1");
-    let (parallel, many) = sample("4");
-    assert_eq!(one, 1);
-    assert!(many > 1);
+    let serial = sample(1);
+    let parallel = sample(4);
     assert_eq!(serial, parallel);
     // Non-supply trials encode the same absent custody table.
     assert_eq!(
@@ -342,6 +367,25 @@ fn captures_show_daylight_without_changing_traffic_or_fingerprints() {
 }
 
 #[test]
+fn daylight_schema_bounds_saved_and_command_minutes() {
+    let schema = json!(strategy_engine::Command::schema());
+    let set_time = schema["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|cmd| cmd["properties"]["op"]["const"] == "set_time")
+        .unwrap();
+    for minute in [
+        &schema["$defs"]["Environment"]["properties"]["minute"],
+        &set_time["properties"]["minute"],
+    ] {
+        assert_eq!(minute["type"], "integer");
+        assert_eq!(minute["minimum"], 0);
+        assert_eq!(minute["maximum"], 1439);
+    }
+}
+
+#[test]
 fn saved_daylight_is_validated_and_reset_restores_noon() {
     use strategy_engine::{Command, Session};
     let mut session = Session::default();
@@ -379,7 +423,13 @@ fn saved_daylight_is_validated_and_reset_restores_noon() {
         apply(&mut session, json!({"op":"map","plan":saved}));
         assert_eq!(session.world.environment.minute(), minute);
     }
-    for minute in [json!(-1), json!(600.5), json!(1440), json!(65536)] {
+    for minute in [
+        json!(-1),
+        json!(600.5),
+        json!("600"),
+        json!(1440),
+        json!(65536),
+    ] {
         for cmd in [
             json!({"op":"set_time","minute":minute}),
             json!({"op":"map","plan":{"sites":{},"environment":{"minute":minute}}}),
@@ -555,6 +605,10 @@ fn stacked_boulders_pick_walk_restore_and_reject_atomically() {
             json!({"op":"map","plan":{"spans":original["spans"],"sites":{
                 "low":{"center":[0,0],"size":[3,3],"door":"east","level":"ground","wall_height":2.6,"roof_rise":0.5}
             }}}),
+            "ground crossing",
+        ),
+        (
+            json!({"op":"site","id":"low","center":[2.75,2.75],"size":[3,3],"door":"east","level":"pass"}),
             "not supported yet",
         ),
         (
