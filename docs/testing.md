@@ -67,6 +67,58 @@ but exits nonzero at EOF if any command failed. Treat a missing reply or an
 unexpected exit as a failure. A client should bound waits and retain the failing
 input rather than retry silently.
 
+### Open a named scenario revision
+
+Use `--scenario DIR` for a **headless** resident session with two extra
+operations. Here the author saves the [working street](../scenes/street-verge.jsonl)
+after both tree edits, not just the generator seed. Only the shell writes
+files. Start with `cargo build --locked` and use the same executable throughout.
+
+```sh
+set -e -o pipefail
+bin=target/debug/strategy-engine
+root=$(mktemp -d)
+mkdir "$root/street"
+head -1 scenes/street-verge.jsonl | "$bin" |
+  jq -ce --slurpfile edits scenes/street-verge.jsonl '
+    reduce $edits[1:][] as $e ({op:"map",plan:.plan};
+      .plan.sites[$e.id] = ($e | del(.op,.id)))' > "$root/street/plan.jsonl"
+echo '{"op":"describe_scenario","revision":"street"}' | "$bin" --scenario "$root" |
+  jq -e '.manifest' > "$root/pending"
+mv "$root/pending" "$root/street/manifest.json"
+{
+  echo '{"op":"open_scenario","revision":"street"}'
+  echo '{"op":"inspect"}'
+  tail -1 scenes/production.jsonl
+  echo '{"op":"step","ticks":360}'
+  echo '{"op":"fingerprint"}'
+} | "$bin" --scenario "$root" | jq -se '
+  .[0].result == "opened" and .[1].sites.tree1.asset_seed == 7 and
+  .[1].sites.tree2.asset_seed == 8 and .[4].tick == 360 and
+  .[4].sections.plan == .[0].manifest.layout'
+```
+
+Expect `true`: both trees survived and the [traffic fingerprint](#compare-two-deliveries)
+at tick 360 names the same plan. A revision is an ordinary ID, not a path.
+Use a fresh `DIR/REVISION` for each edit and publish the manifest last.
+Use trusted, immutable directories and binaries; the checks detect mistakes
+and drift, not malicious replacements.
+
+- `describe_scenario` validates `plan.jsonl` (one UTF-8 `map` command) without
+  changing the session. Its `described` reply supplies the manifest. Format 1
+  binds the revision and fingerprint version, `build` (executable bytes),
+  `source` (including whitespace and final newline) and `layout` (the validated
+  fingerprint `plan` section). The first two digests use separate `build` and
+  `source` sections, each with a length-prefixed byte string.
+- `open_scenario` checks `manifest.json` and the candidate before replacing
+  the session, clearing the previous trial. `opened` returns the verified
+  manifest. A mismatch, even a different build or a missing final newline,
+  returns `error` and leaves the previous trial usable. No migration, region
+  bake, script dependency or play save is supported in this format.
+- Use regular files: 4 KiB maximum manifest, 1 MiB maximum plan. Before JSON
+  decoding the plan allows at most 1,024 `{`, 4,096 `[` and 32,768 `,` bytes
+  (including those inside strings).
+
 ## Generate an editable village
 
 ```sh

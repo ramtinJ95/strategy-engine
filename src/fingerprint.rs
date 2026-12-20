@@ -14,7 +14,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Arc};
 
-const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 1;
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct Fingerprint {
@@ -37,7 +37,27 @@ impl Section {
         section
     }
 
-    fn finish(self) -> String {
+    pub fn plan(world: &World) -> Self {
+        let mut section = Self::new("plan");
+        world.feed(&mut section);
+        section
+    }
+
+    /// A single byte string, streamed rather than loaded into memory.
+    pub fn file(mut self, mut file: std::fs::File) -> std::io::Result<String> {
+        use std::io::Read;
+        file.metadata()?.len().feed(&mut self);
+        let mut buf = [0; 16384];
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                return Ok(self.finish());
+            }
+            self.1.update(&buf[..n]);
+        }
+    }
+
+    pub fn finish(self) -> String {
         use std::fmt::Write;
         let mut out = String::with_capacity(64);
         for byte in self.1.finalize() {

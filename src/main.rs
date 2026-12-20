@@ -1,7 +1,20 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
-use strategy_engine::{Command, Session, regions};
+use strategy_engine::{Command, Session, regions, scenario::Scenario};
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum ScenarioCommand {
+    DescribeScenario {
+        revision: String,
+    },
+    OpenScenario {
+        revision: String,
+    },
+    #[serde(untagged)]
+    Resident(Command),
+}
 
 #[derive(Serialize)]
 struct ErrorReply<'a> {
@@ -105,8 +118,30 @@ fn main() -> io::Result<ExitCode> {
         println!();
         return Ok(ExitCode::SUCCESS);
     }
+    if let [flag, dir] = args.as_slice()
+        && flag == "--scenario"
+        && !dir.starts_with('-')
+    {
+        let scenario = Scenario::new(dir.as_ref())?;
+        let mut session = Session::default();
+        return stream(|cmd, out| {
+            use ScenarioCommand::*;
+            let (result, manifest) = match cmd {
+                DescribeScenario { revision } => ("described", scenario.describe(&revision)?),
+                OpenScenario { revision } => ("opened", scenario.open(&revision, &mut session)?),
+                Resident(command) => {
+                    return Ok(serde_json::to_writer(out, &session.execute(command)?));
+                }
+            };
+            Ok(serde_json::to_writer(
+                out,
+                &serde_json::json!({ "result":result, "manifest":manifest }),
+            ))
+        });
+    }
     if !args.is_empty() {
         eprintln!("usage: strategy-engine [--schema]  (reads JSON Lines from stdin)");
+        eprintln!("       strategy-engine --scenario DIR");
         eprintln!("       strategy-engine --bake-regions SCENE.jsonl NEW.sqlite");
         eprintln!(
             "       strategy-engine --regions [--render] REGION.sqlite or --regions --schema"
