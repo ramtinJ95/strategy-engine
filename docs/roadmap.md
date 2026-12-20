@@ -471,6 +471,7 @@ but cannot keep a population working across streamed regions.
 - [ ] Trace one carrier and load through reassignment before pickup, in transit and after hand-off
 - [ ] Compare visible wear on busy and quiet approaches and a stationary queue (human check)
 - [ ] Match off-camera identities, work and cargo across worker counts and display rates
+- [ ] Inspect [foot contacts](testing.md#inspect-foot-contacts) on stairs and relief without advancing a walker (in review: #82)
 - [ ] Check footfalls and moving attachments on stairs (human check)
 - [ ] Remove a support, drop only dependent parts and update or block affected routes
 
