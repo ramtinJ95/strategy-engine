@@ -319,7 +319,7 @@ night navigation test remain open.
 
 - [x] Orbit the 3D view and retain direct shadows through camera cutaways (#3, #5)
 - [x] Probe rain cover without changing shelter for a cutaway (#6, #47)
-- [ ] Save and replay fixed resident daylight from 10:00 to 14:00 (in review: #58)
+- [x] Save and replay fixed resident daylight from 10:00 to 14:00 (#58)
 - [ ] Approve the lighting colours (human check)
 - [ ] Light the settlement through day and night and add rain
 - [ ] Inspect roof edges, shadows and foliage in motion at noon, dusk and night, dry and wet (human check)
