@@ -479,7 +479,7 @@ fn fresh_journal_replay_keeps_active_tickets_after_the_ring_wraps() {
             (309, 16390),
             (360, 16391),
         ];
-        for (i, row) in trace.active.iter().enumerate() {
+        let expected = |i: usize| {
             let (resident, request, unit, good, from, source_bin, to, destination_bin) = if i < 2 {
                 (i, 0, i, "grain", "store", 0, "mill", 1)
             } else {
@@ -490,17 +490,34 @@ fn fresh_journal_replay_keeps_active_tickets_after_the_ring_wraps() {
                 // Untouched reservations were issued in active roster order.
                 None => (0, (i >= 12_296).then_some(i), "reserved", "source"),
             };
-            assert_eq!(
-                json!(row),
-                json!({
-                    "resident":resident,"ticket":{"request":request,"unit":unit,"attempt":1},
-                    "good":good,"quantity":1,"source":from,"source_bin":source_bin,
-                    "destination":to,"destination_bin":destination_bin,
-                    "tick":tick,"sequence":sequence,"stage":stage,"previous":"source","next":next
-                }),
-                "active ticket {i}"
-            );
+            json!({
+                "resident":resident,"ticket":{"request":request,"unit":unit,"attempt":1},
+                "good":good,"quantity":1,"source":from,"source_bin":source_bin,
+                "destination":to,"destination_bin":destination_bin,
+                "tick":tick,"sequence":sequence,"stage":stage,"previous":"source","next":next
+            })
+        };
+        for (i, row) in trace.active.iter().enumerate() {
+            assert_eq!(json!(row), expected(i), "active ticket {i}");
         }
+        // Sequences 16,376..=16,391: four untouched reservations, then
+        // grain and timber alternate at ticks 0 and 30 before timber alone.
+        let page = [
+            16_376, 16_377, 16_378, 16_379, 0, 2, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+        ]
+        .map(expected);
+        assert_eq!(json!(trace.events), json!(page));
+        // Two of four grain units and all timber are claimed. Nothing has
+        // arrived, so the mill and bakery have not produced any loads.
+        assert_eq!(
+            json!(trace.requests),
+            json!([
+                {"units":4,"unclaimed":2,"delivered":0},
+                {"units":2,"unclaimed":2,"delivered":0},
+                {"units":4,"unclaimed":4,"delivered":0},
+                {"units":16378,"unclaimed":0,"delivered":0}
+            ])
+        );
     }
 
     let mut live = Session::recording().unwrap();
@@ -517,6 +534,16 @@ fn fresh_journal_replay_keeps_active_tickets_after_the_ring_wraps() {
 
     let mut fresh = Session::recording().unwrap();
     let journal = serde_json::from_slice(&bytes).unwrap();
-    fresh.prepare_restore(plan, journal).unwrap().publish();
+    let report = fresh.prepare_restore(plan, journal).unwrap().publish();
+    // First trial: initializer, step to 360, then the only order (22:00).
+    assert_eq!(
+        report.target,
+        strategy_engine::journal::Cursor {
+            epoch: 1,
+            tick: 360,
+            last_applied_seq: 1
+        }
+    );
+    assert_eq!(report.checked, 3);
     check(&mut fresh);
 }
