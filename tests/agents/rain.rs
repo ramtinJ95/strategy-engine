@@ -1,0 +1,198 @@
+use super::*;
+
+const ROOF: &str = r#"{"op":"rain_sample","at":[-11,1,1]}"#;
+const STREET: &str = r#"{"op":"rain_sample","at":[0,1,-3.45]}"#;
+const OFF: &str = "rain_sample requires --rain-fixture 0 or 1";
+
+fn courtyard() -> Value {
+    let mut plan: Value =
+        serde_json::from_str(include_str!("../../scenes/courtyard.json")).unwrap();
+    plan["environment"] = json!({"minute":1320});
+    json!({"op":"map","plan":plan})
+}
+
+fn fixture(value: &str, workers: &str) -> Child {
+    Command::new(ENGINE)
+        .args(["--rain-fixture", value])
+        .env("STRATEGY_WORKERS", workers)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+#[test]
+fn rain_requires_an_explicit_fixture_and_vertical_probes() {
+    assert_eq!(run(engine(), STREET, false)[0]["error"], OFF);
+    for args in [
+        &["--rain-fixture"][..],
+        &["--rain-fixture", "01"],
+        &["--drive", "--rain-fixture", "2", "missing.json"],
+        &["--drive", "--rain-fixture", "1", "missing.sqlite"],
+        &["--rain-fixture", "0", "--journal"],
+        &["--scenario", "missing", "--rain-fixture", "1"],
+        &["--wear-fixture", "missing", "--rain-fixture", "1"],
+        &["--rain-fixture", "1", "--support-fixture", "missing"],
+    ] {
+        let out = Command::new(ENGINE).args(args).output().unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        assert!(out.stdout.is_empty());
+        assert!(out.stderr.starts_with(b"--rain-fixture"), "{args:?}");
+    }
+    let bad = r#"{"op":"rain_sample","at":[0,1,0],"drift":[1,0]}
+{"op":"rain_sample","at":[20001,1,0]}"#;
+    let replies = run(fixture("0", "1"), bad, false);
+    assert!(replies[0]["error"].as_str().unwrap().contains("drift"));
+    assert!(replies[1]["error"].as_str().unwrap().contains("20000"));
+}
+
+#[test]
+fn rain_follows_the_sloping_roof_until_physical_removal() {
+    let input = format!(
+        r#"{}
+{ROOF}
+{STREET}
+{{"op":"rain_sample","at":[-11,4.7,1]}}
+{{"op":"rain_sample","at":[-11,4.8,1]}}
+{{"op":"rain_sample","at":[-12,1,0]}}
+{{"op":"rain_sample","at":[-12,2,0]}}
+{{"op":"remove","id":"bakery"}}
+{ROOF}"#,
+        courtyard()
+    );
+    for (flag, raining) in [("1", true), ("0", false)] {
+        let r = run(fixture(flag, "1"), &input, true);
+        // Gable along X: ridge 3.4 + 2.2, eave 3.4 - 0.15 at
+        // |z| = 5/2 + 0.25. At z=1: 5.6 - 2.35/2.75 = 4.7454545...
+        for i in [1, 3] {
+            let hit = &r[i]["cover"];
+            assert_eq!(hit["site"], "bakery");
+            assert_eq!(hit["part"], "roof");
+            assert!((hit["position"][1].as_f64().unwrap() - 4.7454545).abs() < 1e-6);
+            assert_eq!(r[i]["wet"], false);
+            assert_eq!(r[i]["raining"], raining);
+        }
+        // Same XZ, different first contacts: inside the table and above it.
+        assert_eq!(r[5]["cover"]["part"], "interior");
+        assert_eq!(r[5]["cover"]["distance"], 0.);
+        assert_eq!(r[6]["cover"]["part"], "roof");
+        for (i, at) in [
+            (2, [0., 1., -3.45]),
+            (4, [-11., 4.8, 1.]),
+            (8, [-11., 1., 1.]),
+        ] {
+            assert_eq!(
+                r[i],
+                json!({"result":"rain_sample","at":at,"raining":raining,"cover":null,"wet":raining})
+            );
+        }
+    }
+}
+
+#[test]
+fn rain_does_not_change_the_plan_trial_or_fingerprints() {
+    let scene = include_str!("../../scenes/ridge.jsonl");
+    let step = r#"{"op":"step_census","ticks":90}"#;
+    let fp = r#"{"op":"fingerprint"}"#;
+    let input = format!("{scene}{fp}\n{step}\n{fp}\n{{\"op\":\"inspect\"}}\n");
+    let sampled = input.replace(fp, &format!("{STREET}\n{fp}"));
+    let expected = worker_replay("1", &input);
+    for flag in ["0", "1"] {
+        let actual = transcript_from(fixture(flag, "1"), &sampled, 0);
+        let ordinary: String = actual
+            .split_inclusive('\n')
+            .filter(|s| !s.starts_with(r#"{"result":"rain_sample","#))
+            .collect();
+        assert!(
+            ordinary == expected,
+            "fixture {flag} changed resident replies"
+        );
+    }
+}
+
+#[test]
+fn rain_is_neither_recorded_nor_restored() {
+    let mut s = strategy_engine::Session::recording().unwrap();
+    for line in include_str!("../../scenes/ridge.jsonl").lines() {
+        s.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    let plan = serde_json::to_value(&s.world).unwrap();
+    let trace = serde_json::to_vec(s.export_journal().unwrap()).unwrap();
+    let exposed = [0., 6., 0.];
+    assert!(s.rain_sample(exposed, true).unwrap().wet);
+    assert_eq!(
+        serde_json::to_vec(s.export_journal().unwrap()).unwrap(),
+        trace
+    );
+    s.execute(strategy_engine::Command::Reset {}).unwrap();
+    s.prepare_restore(
+        serde_json::from_value(plan.clone()).unwrap(),
+        serde_json::from_slice(&trace).unwrap(),
+    )
+    .unwrap()
+    .publish();
+    assert_eq!(serde_json::to_value(&s.world).unwrap(), plan);
+    assert!(!s.rain_sample(exposed, false).unwrap().wet);
+    assert_eq!(
+        serde_json::to_vec(s.export_journal().unwrap()).unwrap(),
+        trace
+    );
+}
+
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "offscreen bakery cutaway and orbit; requires a wgpu adapter"]
+fn captures_show_rain_samples_ignore_cutaway_camera_and_display_rate() {
+    let pair = format!("{ROOF}\n{STREET}\n");
+    let input = format!(
+        r#"{{"op":"key","key":"F6"}}
+{{"op":"click","label":"Night"}}
+{{"op":"key","key":"F6"}}
+{pair}{{"op":"key","key":"L"}}
+{pair}{{"op":"key","key":"E","hold":6}}
+{pair}{{"op":"observe"}}
+{{"op":"key","key":"L"}}
+{pair}"#
+    );
+    let path = "scenes/courtyard.json";
+    let off = drive::viewer_command(&[path]).spawn().unwrap();
+    assert_eq!(run(off, STREET, false)[0]["error"], OFF);
+    let dry = drive::viewer_command(&["--compact", "--rain-fixture", "0", path])
+        .spawn()
+        .unwrap();
+    assert_eq!(run(dry, STREET, true)[0]["wet"], false);
+    let mut baseline = None;
+    for workers in ["1", "4"] {
+        let reference = transcript_from(
+            fixture("1", workers),
+            &format!("{}\n{pair}", courtyard()),
+            0,
+        );
+        let (_, samples) = reference.split_once('\n').unwrap();
+        assert_eq!(baseline.get_or_insert_with(|| samples.to_owned()), samples);
+        for hz in ["30", "144"] {
+            let viewer = drive::viewer_command(&["--rain-fixture", "1", path])
+                .env("STRATEGY_DRIVE_HZ", hz)
+                .env("STRATEGY_WORKERS", workers)
+                .spawn()
+                .unwrap();
+            let bytes = transcript_from(viewer, &input, 0);
+            let lines: Vec<_> = bytes.split_inclusive('\n').collect();
+            let frame = |i: usize| serde_json::from_str::<Value>(lines[i]).unwrap();
+            assert_eq!(frame(2)["world"]["environment"]["minute"], 1320);
+            assert!(frame(2)["cutaway"].is_null());
+            assert_eq!(frame(5)["cutaway"], "bakery");
+            assert_eq!(frame(8)["cutaway"], "bakery");
+            assert_ne!(frame(8)["camera"]["yaw"], frame(5)["camera"]["yaw"]);
+            assert_eq!(frame(11)["frame"], frame(8)["frame"]);
+            assert!(frame(12)["cutaway"].is_null());
+            for i in [3, 6, 9, 13] {
+                assert_eq!(
+                    lines[i..i + 2].concat(),
+                    samples,
+                    "{workers} workers, {hz} Hz, reply {i}"
+                );
+            }
+        }
+    }
+}

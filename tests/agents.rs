@@ -12,6 +12,8 @@ mod fingerprint_plan;
 #[cfg(feature = "viewer")]
 #[path = "agents/off_camera.rs"]
 mod off_camera;
+#[path = "agents/rain.rs"]
+mod rain;
 #[path = "agents/readiness.rs"]
 mod readiness;
 #[path = "agents/stacked.rs"]
