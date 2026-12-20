@@ -228,6 +228,27 @@ fn unrelated_native_road_does_not_limit_a_flat_trip() {
 }
 
 #[test]
+fn native_road_window_counts_empty_cells_before_paint() {
+    let mut s = field();
+    let road = |a, b| json!({"op":"native_road","id":"lane","native_width":1.3,"points":[a,b]});
+    let window = "road lane: native road bounding window exceeds 2048 cells (4096 terrain facets)";
+    let paint = "road lane: native road exceeds 4096 paint triangles";
+    // Outside the field, grade cannot mask either budget. Expand the two
+    // endpoints by 0.65 m, then round the box out to whole cells.
+    let a = [100.65, 100.65];
+    for (from, fits, exceeds, reason) in [
+        (a, [131.35, 163.35], [131.351, 163.35], window), // 32×64 vs 33×64
+        (a, [144.35, 144.35], [144.351, 144.351], window), // 45² vs 46²
+        ([100.65, 100.], [779.65, 100.], [780.65, 100.], paint),
+        ([100.65, 100.5], [608.65, 100.5], [609.65, 100.5], paint),
+    ] {
+        send(&mut s, road(from, fits));
+        let next = serde_json::from_value(road(from, exceeds)).unwrap();
+        assert_eq!(s.execute(next).unwrap_err(), reason);
+    }
+}
+
+#[test]
 fn native_road_refuses_width_and_regrade_without_replacing_trial() {
     let mut s = Session::default();
     for line in HILL.lines().take(5) {
