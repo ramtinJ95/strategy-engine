@@ -3494,6 +3494,15 @@ The query requires a resident `traffic` or `supply` trial. It can detect
 drift or damage against a known reference, not prove authorship or restore
 a trial. A fingerprint is not a save.
 
+Run `cargo test --locked --test agents fingerprint` and
+`cargo test --locked --lib fingerprint`. On the avenues, expect equal
+fingerprints at tick 128 with worker limits 1 and 4. Both runs have 64
+districts. The library test checks that the four-worker pool gets the
+full split, not how many threads the scheduler keeps busy. On the river,
+loading the wet map directly or adding the same `hydrology` to a fresh
+dry map gives identical fingerprints at tick 60. Reflecting the spillway
+from `[24,-16]` to `[-24,-16]` changes only `plan` and `combined`.
+
 #### Follow a grain ticket
 
 Version 2 adds `custody` last. The version is part of every digest, so
