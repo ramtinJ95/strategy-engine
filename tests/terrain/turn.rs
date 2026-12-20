@@ -841,26 +841,30 @@ fn terrace_rim_retry_does_not_strand_the_delivery_on_a_detached_spur() {
 }
 
 #[test]
-fn terrace_rim_retry_reprices_a_new_generated_join_before_the_next_winner() {
+fn terrace_rim_retry_does_not_preempt_the_road_to_the_other_landing() {
+    // At x=-7 the 7 m shortcut east runs along the rim. A 9 m road
+    // from x=-15 to the stair wins before the 17 m retry. Promoting
+    // that retry to an 8 m join now would divert the back house west
+    // instead of east, cutting off the delivery to the far house.
     let mut s = Session::default();
     let mut map = automatic_shelf();
     let plan = &mut map["plan"];
-    plan["terrace"]["stair_x"] = json!(-18);
-    plan["sites"]["west"] =
-        json!({"center":[-13,-13.25],"size":[2,4],"door":"south","door_angle":90});
-    plan["sites"]["south"]["center"] = json!([-18, 14.25]);
+    plan["terrace"]["stair_x"] = json!(-24);
+    plan["spans"]["pass"]["north_terrace_x"] = json!(0);
+    plan["sites"] = json!({});
+    for (id, x, z) in [
+        ("west", -15, -13.25),
+        ("shelf", -7, -13.25),
+        ("far", 3, -13.25),
+        ("back", -7, -22.25),
+    ] {
+        plan["sites"][id] = json!({"center":[x,z],"size":[4,4],"door":"south","door_angle":90});
+    }
     send(&mut s, map);
-    // The 3 m rejected shortcut still beats the new 5 m join. But this
-    // join beats both the 10 m retry and the next site's 7 m road.
-    let view = send(&mut s, json!({"op":"inspect"}));
-    assert_eq!(
-        view["generated_roads"],
-        json!([
-            {"level":"ground","points":[[-13.,-9.],[-18.,-9.]]},
-            {"level":"ground","points":[[-8.,-9.],[-13.,-9.]]},
-            {"level":"ground","points":[[-18.,10.],[-18.,3.]]}
-        ])
-    );
+    let walk = trip(json!({"between":{"from":"shelf","to":"far"}}), 0.6);
+    let end = super::stepped_forecast(&mut s, walk, 600);
+    assert_eq!(end["status"], "arrived");
+    assert_eq!(end["tick"], 482);
 }
 
 #[test]
@@ -982,7 +986,7 @@ fn terrace_rim_retry_on_the_deck_connects_to_the_upper_crossing() {
 
     // Build less road, not necessarily a faster trip. This existing
     // stroke reaches the same upper crossing and saves over 4 m of new
-    // road. Its 8-by-1.5 m join now wins before the southern road.
+    // road. Its 8-by-1.5 m join still comes after the southern road.
     send(
         &mut s,
         json!({"op":"road","id":"spur","level":"pass","points":[[0,-3],[3,-8]]}),
@@ -991,8 +995,8 @@ fn terrace_rim_retry_on_the_deck_connects_to_the_upper_crossing() {
     assert_eq!(
         view["generated_roads"],
         json!([
-            {"level":"pass","points":[[11.,-9.5],[3.,-8.]]},
-            {"level":"pass","points":[[-11.25,9.],[0.,3.]]}
+            {"level":"pass","points":[[-11.25,9.],[0.,3.]]},
+            {"level":"pass","points":[[11.,-9.5],[3.,-8.]]}
         ])
     );
     let walk = trip(json!({"between":{"from":"deck_h","to":"south"}}), 0.6);

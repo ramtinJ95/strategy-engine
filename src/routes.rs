@@ -694,40 +694,35 @@ fn generate_on(world: &World, level: &str) -> Vec<Vec<DVec2>> {
         .collect();
     enum Connection {
         Primary(Vec<DVec2>),
-        Retry {
-            portal: usize,
-            end: DVec2,
-            rejected: f64,
-        },
+        Retry { portal: usize, rejected: f64 },
     }
     let mut paths: Vec<Option<Connection>> = (0..anchors.len()).map(|_| None).collect();
 
     let mut feeders = BTreeMap::new();
     let legal =
         |start, end| !graph.blocked(start, end) && world.rim_conflict(&[start, end]).is_none();
-    let mut shorten =
-        |portal: usize, start: DVec2, mut end: DVec2, roads: &[&[DVec2]], first: usize| {
-            let linked = feeders.entry(portal).or_default();
-            mark_feeders(portals[portal][0], roads, authored, linked);
-            let mut price = start.distance(end);
-            for (&road, &feeds) in roads[first..].iter().zip(&linked[first..]) {
-                if !feeds {
-                    continue;
-                }
-                for pair in road.windows(2) {
-                    let p = project(start, pair);
-                    if p.distance < price && legal(start, p.next) {
-                        price = p.distance;
-                        end = p.next;
-                    }
+    let mut shorten = |portal: usize, start: DVec2, roads: &[&[DVec2]]| {
+        let mut end = portals[portal][0];
+        let linked = feeders.entry(portal).or_default();
+        mark_feeders(end, roads, authored, linked);
+        let mut price = start.distance(end);
+        for (&road, &feeds) in roads.iter().zip(linked.iter()) {
+            if !feeds {
+                continue;
+            }
+            for pair in road.windows(2) {
+                let p = project(start, pair);
+                if p.distance < price && legal(start, p.next) {
+                    price = p.distance;
+                    end = p.next;
                 }
             }
-            end
-        };
+        }
+        end
+    };
 
     'build: while !pending.is_empty() {
-        let strokes = authored + generated.len();
-        let mut roads: Vec<_> = pinned[..authored]
+        let roads: Vec<_> = pinned[..authored]
             .iter()
             .copied()
             .chain(generated.iter().map(Vec::as_slice))
@@ -760,58 +755,45 @@ fn generate_on(world: &World, level: &str) -> Vec<Vec<DVec2>> {
             }
             let road = match connection {
                 Connection::Primary(path) => round_bends(world, level, path),
-                // Straight, already checked, and never retried again.
-                Connection::Retry { end, .. } => break vec![start, end],
+                Connection::Retry { portal, .. } => {
+                    // Price the full route to the landing until it wins.
+                    // Promoting a short join sooner can divert a different
+                    // house away from its only connection to another landing.
+                    let strokes = &roads[..authored + generated.len()];
+                    let end = shorten(portal, start, strokes);
+                    break vec![start, end];
+                }
             };
             if world.rim_conflict(&road).is_none() {
                 break road;
             }
-            // The nearest legal portal keeps ties. A shorter straight
-            // join competes at its own price, in the same site order.
+            // Keep the nearest legal portal at its original site position.
             let alternative = portals
                 .iter()
                 .enumerate()
                 .filter(|(_, p)| legal(start, p[0]))
                 .min_by(|(_, p), (_, q)| start.distance(p[0]).total_cmp(&start.distance(q[0])));
             if let Some((portal, &[landing, _])) = alternative {
-                let end = shorten(portal, start, landing, &roads[..strokes], 0);
-                let price = start.distance(end);
+                let price = start.distance(landing);
                 paths[i] = Some(Connection::Retry {
                     portal,
-                    end,
                     rejected: cost,
                 });
                 pending.push(Reverse((price.to_bits(), true, i)));
             }
         };
         drop(route); // Release the borrow of generated before appending.
-        if !portals.is_empty() {
-            // Reuse the target list for pending retries, without point targets.
-            roads.truncate(strokes);
-            roads.push(&road);
-        }
 
         // Update the remaining lower bounds and heapify in linear time.
         let mut keys = pending.into_vec();
         for Reverse((bits, priced, i)) in &mut keys {
-            let start = anchors[*i];
-            let distance = nearest(start, &[&road]).unwrap().distance;
+            let distance = nearest(anchors[*i], &[&road]).unwrap().distance;
             let price = f64::from_bits(*bits);
-            if distance > price {
-                continue;
-            }
-            if let Some(Connection::Retry {
-                portal,
-                end,
-                rejected,
-            }) = &mut paths[*i]
-                && distance > *rejected
-            {
-                // The failed shortcut still wins. Only the new stroke
-                // can improve its already priced alternative.
-                *end = shorten(*portal, start, *end, &roads, strokes);
-                *bits = start.distance(*end).to_bits();
-            } else {
+            let cutoff = match paths[*i] {
+                Some(Connection::Retry { rejected, .. }) => price.min(rejected),
+                _ => price,
+            };
+            if distance <= cutoff {
                 // A tie can beat a portal, so reconsider the primary.
                 *bits = distance.to_bits();
                 *priced = false;

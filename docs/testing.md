@@ -3174,8 +3174,11 @@ The 3 m shortcut east to `[-5,-9]` is forbidden. Look for a 4 m road
 west from `[-8,-9]` to the stair at `[-12,-9]` and arrival at tick 806.
 After a rim rejection, `auto_roads` tries the nearest landing it can reach
 directly on the same level without hitting an obstacle or violating a rim.
-The retry competes at its actual length, keeping the site's original tie
-order. If no such landing exists, the connector is omitted.
+The retry competes at the full distance to that landing, keeping the
+site's original tie order. If no landing qualifies, omit the connector.
+Only shorten a winning retry: promoting a shorter join earlier can
+divert the next house away from the only road to another landing. The
+[four-house test](../tests/terrain/turn.rs) checks arrival at tick 482.
 
 How much of the road to the stair still needs building? Give the shelf
 a 5 m spur from the landing:
@@ -3208,7 +3211,7 @@ an existing stroke via `[3,-8]` and arrives at 1,139 instead of 1,088.
 
 The router keeps its reverse search and corner budget until a road is
 added. A new segment farther away than the rejected shortcut can't beat
-that first choice, but can shorten the retry. Check just that new stroke.
+that first choice, but can still shorten the retry when it wins.
 A tie with the shortcut reopens the first choice: roads precede portals.
 
 ```sh
