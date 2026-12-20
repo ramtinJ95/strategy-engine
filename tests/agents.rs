@@ -928,6 +928,16 @@ mod drive {
         );
         let sample = &defs["ProfileSample"];
         assert_eq!(
+            read["properties"]["initial_geometry_bytes"]["type"],
+            "integer"
+        );
+        assert!(
+            !read["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("initial_geometry_bytes"))
+        );
+        assert_eq!(
             read["properties"]["initial_geometry_bytes"]["format"],
             "uint64"
         );
@@ -936,6 +946,12 @@ mod drive {
             "#/$defs/UploadBytes"
         );
         let uploads = &defs["UploadBytes"];
+        assert!(
+            sample["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("upload_bytes"))
+        );
         assert_eq!(
             uploads["required"],
             json!(["static_scene", "dynamic", "region_pages", "ui"])
