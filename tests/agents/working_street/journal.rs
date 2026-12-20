@@ -576,6 +576,33 @@ fn journal_records_daylight_and_replays_on_the_initial_plan() {
 }
 
 #[test]
+fn journal_replays_night_on_both_sides_of_midnight() {
+    let mut source = recording();
+    let mut control = scene(STREET);
+    let initial = recording();
+    same(&mut source, &mut control, &orders());
+    for (seq, minute) in [(1usize, 1439), (2, 0)] {
+        let cmd = json!({"op":"set_time","minute":minute});
+        same(&mut source, &mut control, &cmd);
+        same(&mut source, &mut control, &json!({"op":"pose","id":0}));
+        let fp = same(&mut source, &mut control, &json!({"op":"fingerprint"}));
+        let saved = trace(&mut source);
+        assert_eq!(saved["count"], seq);
+        assert_eq!(
+            saved["events"][seq - 1],
+            json!({"tick":0,"seq":seq,"command":cmd})
+        );
+        assert_eq!(
+            replay(&initial, &saved).unwrap()["fingerprint"]["sections"],
+            fp["sections"]
+        );
+    }
+    let saved = trace(&mut source);
+    assert!(source.execute(Command::SetTime { minute: 1440 }).is_err());
+    assert_eq!(trace(&mut source), saved);
+}
+
+#[test]
 fn journal_rejects_bad_section_names_before_replay() {
     let mut live = recording();
     for cmd in [orders(), json!({"op":"step","ticks":10})] {

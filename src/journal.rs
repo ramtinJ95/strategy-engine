@@ -158,6 +158,7 @@ fn order(cmd: &Command) -> bool {
         | ClearMotion {} => false,
         // Observations.
         Inspect {}
+        | Support { .. }
         | Route { .. }
         | Preview {}
         | Surface { .. }
@@ -170,6 +171,7 @@ fn order(cmd: &Command) -> bool {
         | Census {}
         | LaneDistance {}
         | Resident { .. }
+        | Pose { .. }
         | Forecast { .. }
         | Capture { .. }
         | Pick { .. }
