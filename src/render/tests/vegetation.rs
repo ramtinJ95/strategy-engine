@@ -76,6 +76,22 @@ fn camera(target: [f32; 2], span: f32, yaw: f32, tilt: f32) -> Camera {
     .unwrap()
 }
 
+fn single(prop: crate::Prop, x: f32, width: f32, high: bool, seed: u32, rise: f32) -> World {
+    let mut world = World::default();
+    let mut site = crate::Site::new([x.into(), (-x).into()], [width.into(); 2], None);
+    site.prop = Some(prop);
+    site.asset_seed = Some(seed);
+    site.high_crown = high;
+    world.place("tree".into(), site).unwrap();
+    if rise != 0. {
+        // Supply the slope allowance directly even beyond the largest
+        // generated height field.
+        let tree = world.sites.get_mut("tree").unwrap();
+        tree.model = crate::geometry::Model::build("tree", &tree.plan, 0., rise).into();
+    }
+    world
+}
+
 #[test]
 #[ignore = "tree bytes, submitted faces and near detail; requires a wgpu adapter"]
 fn shared_tree_budget() {
@@ -94,38 +110,69 @@ fn shared_tree_budget() {
     assert_eq!(overhead, 13_312);
     assert_eq!(shared.upload.site_bytes, 240 * 208);
     assert!((shared.upload.site_bytes + overhead) * 14 < copies.upload.site_bytes);
-    let target = renderer.target([960, 600]);
     shared.disable_culling = true;
     copies.disable_culling = true;
-    for span in [24., 112., 167.99, 168., 320.] {
-        let cam = camera([0., -73.], span, 0., 50.);
+    let full = 2 + 147 * 200 + 93 * 68;
+    let skirts = 93 * 28;
+    let limbs = 147 * 48;
+    for (span, size, camera_saved, shadow_saved, limit) in [
+        (24., [960, 600], 0, 0, 0.00005),
+        (112., [960, 600], 0, 0, 0.00005),
+        (167.99, [960, 600], skirts, 0, 0.00005),
+        (168., [960, 600], skirts, 0, 0.00005),
+        (320., [960, 600], skirts, 0, 0.00005),
+        (320., [160, 100], skirts + limbs, limbs, 0.002),
+    ] {
+        let cam = Camera {
+            size,
+            ..camera([0., -73.], span, 0., 50.)
+        };
+        let target = renderer.target(size);
         let mut frame = |g: &Geometry| {
             let stats = renderer.draw(g, cam, &target, None, &Poses::default());
             (stats, renderer.readback(&target.output).unwrap())
         };
         let (reference, a) = frame(&copies);
         let (actual, b) = frame(&shared);
-        let full = 2 + 147 * 200 + 93 * 68;
-        let submitted = if span < 168. {
-            full
-        } else {
-            2 + 147 * 152 + 93 * 40
-        };
         assert_eq!(reference.last_static.camera, full);
         assert_eq!(reference.last_static.shadow, full);
         assert_eq!(actual.last_static.uploaded, full);
-        assert_eq!(actual.last_static.camera, submitted);
-        assert_eq!(actual.last_static.shadow, submitted);
+        assert_eq!(actual.last_static.camera, full - camera_saved);
+        assert_eq!(actual.last_static.shadow, full - shadow_saved);
         assert_eq!(actual.dynamic_upload_bytes, 144);
         assert_eq!(actual.bind_group_sets, 4);
         assert_eq!(actual.scene_index_bytes, 24);
         // Permit rounding in vertex deformation, not a missing species,
         // scrambled tints or lost silhouettes. Include cast shadows.
         let error = mean_change(&a, &b);
-        assert!(
-            error < if span <= 112. { 0.05 } else { 0.25 },
-            "{span}: {error}"
+        eprintln!("{size:?} span {span}: {error}");
+        assert!(error < limit, "{span}: {error}");
+    }
+    // At low tilt the underside and exposed limbs show. Large coordinates
+    // amplify fused shoulder and timber arithmetic into visible edges.
+    let target = renderer.target([960, 600]);
+    for (x, span, y) in [
+        (0., 6., 2.),
+        (1500., 6., 4.),
+        (9900., 4., 4.),
+        (-9900., 4., 4.),
+    ] {
+        let oak = single(crate::Prop::Oak, x, 4., false, 0, 0.);
+        let cam = Camera {
+            target_y: y,
+            ..camera([x, -x], span, 15., 30.)
+        };
+        let (a, b) = (
+            renderer.upload_copies(&oak).unwrap(),
+            renderer.upload(&oak, None).unwrap(),
         );
+        let mut frame = |g: Geometry| {
+            renderer.draw(&g, cam, &target, None, &Poses::default());
+            renderer.readback(&target.output).unwrap()
+        };
+        let error = mean_change(&frame(a), &frame(b));
+        eprintln!("oak {x}: {error}");
+        assert!(error < 0.0002, "oak at {x}: {error}");
     }
 
     // Same staging as a region worker: no page-local copies, including

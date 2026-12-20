@@ -18,10 +18,15 @@ pub(super) struct Template {
     pub far: u32,
 }
 
-// Far detail is a prefix of exactly the same stream. A fir's horizontal
-// skirt bottoms face away from both the camera and the sun. Oak limbs
-// retreat into the trunk before dropping their indices.
-pub(super) const FAR: f32 = 168.;
+// An orthographic pixel has the same scale along every screen axis.
+// The square beam's diagonal bounds its thickness at every yaw and tilt.
+// Both passes use the eye's scale; skip indices only for a whole page.
+pub(super) const FULL_PIXELS: f32 = 1.;
+pub(super) const HIDDEN_PIXELS: f32 = 0.3;
+pub(super) const SKIRT_PIXELS: f32 = 28.;
+pub(super) fn limb_scale(metres_per_pixel: f32) -> f32 {
+    2. * std::f32::consts::SQRT_2 / metres_per_pixel
+}
 
 // Pipeline overrides are typed f32s, not WGSL abstract floats. In
 // particular the complement of the shoulder weight must round as in Rust.
@@ -32,6 +37,8 @@ pub(super) const CONSTANTS: &[(&str, f64)] = &[
     ("SHOULDER", nature::SHOULDER as f64),
     ("SHOULDER_RISE", nature::SHOULDER_RISE as f64),
     ("SPOKES", nature::SPOKES as f64),
+    ("FULL_PIXELS", FULL_PIXELS as f64),
+    ("HIDDEN_PIXELS", HIDDEN_PIXELS as f64),
 ];
 
 impl Template {
@@ -94,8 +101,8 @@ impl Template {
         }
     }
 
-    pub fn range(&self, span: f32) -> Range<u32> {
-        0..if span >= FAR { self.far } else { self.near }
+    pub fn range(&self, far: bool) -> Range<u32> {
+        0..if far { self.far } else { self.near }
     }
 }
 

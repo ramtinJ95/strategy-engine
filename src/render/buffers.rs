@@ -31,6 +31,7 @@ pub(super) enum Kind {
     },
     Trees {
         fir: bool,
+        max_radius: f32,
     },
 }
 
@@ -546,7 +547,14 @@ impl Renderer {
                     usage: gpu::BufferUsages::VERTEX,
                 }),
             chunks: stand.chunks,
-            kind: Kind::Trees { fir },
+            kind: Kind::Trees {
+                fir,
+                max_radius: stand
+                    .trees
+                    .iter()
+                    .map(|tree| tree.detail_radius())
+                    .fold(0., f32::max),
+            },
             count: stand.trees.len() as u32,
         })
     }

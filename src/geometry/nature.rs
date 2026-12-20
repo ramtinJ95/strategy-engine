@@ -152,6 +152,15 @@ pub(crate) struct Tree {
 }
 
 impl Tree {
+    // The projected detail test uses the same dimensions as the geometry.
+    pub(crate) fn detail_radius(&self) -> f32 {
+        if self.fir() {
+            self.layers[0].radius
+        } else {
+            self.normal[2]
+        }
+    }
+
     pub fn fir(&self) -> bool {
         self.layers[4].radius == 0.
     }

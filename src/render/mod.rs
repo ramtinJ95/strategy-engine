@@ -34,7 +34,8 @@ const WAIT: Duration = Duration::from_secs(10);
 struct SceneUniform {
     view: [f32; 16],
     light: [f32; 16],
-    sun_xz: [f32; 2],
+    limb_scale: f32,
+    sun_y: f32,
     origin: [f32; 2],
 }
 
@@ -284,7 +285,13 @@ fn pipeline(
         fragment: (!shadow).then_some(gpu::FragmentState {
             module: shader,
             entry_point: Some("shade"),
-            compilation_options: Default::default(),
+            compilation_options: gpu::PipelineCompilationOptions {
+                constants: &[
+                    ("SUN_X", camera::SUN.x as f64),
+                    ("SUN_Z", camera::SUN.z as f64),
+                ],
+                ..Default::default()
+            },
             targets: &[Some(gpu::ColorTargetState {
                 format: COLOR,
                 blend: None,
@@ -545,10 +552,14 @@ impl Renderer {
             ..camera
         };
         let [view, light] = local.matrices(geometry.ceiling());
+        let pixel = camera.span / target.output.width() as f32;
         let data = SceneUniform {
             view: view.to_cols_array(),
             light: light.to_cols_array(),
-            sun_xz: [camera::SUN.x / camera::SUN.y, camera::SUN.z / camera::SUN.y],
+            limb_scale: trees::limb_scale(pixel),
+            // Keep normalization in shade() rather than constant-folding
+            // the entire direction with different rounding.
+            sun_y: camera::SUN.y,
             origin,
         };
         // Visibility bounds are still in absolute world space.
@@ -573,7 +584,9 @@ impl Renderer {
                 .pages()
                 .map(|p| match p.kind {
                     buffers::Kind::Indexed { .. } => p.count / 3,
-                    buffers::Kind::Trees { fir } => p.count * self.trees[usize::from(fir)].near / 3,
+                    buffers::Kind::Trees { fir, .. } => {
+                        p.count * self.trees[usize::from(fir)].near / 3
+                    }
                 })
                 .sum(),
             ..Default::default()
@@ -643,7 +656,7 @@ impl Renderer {
             }
             let mut active = None;
             for page in geometry.pages() {
-                let buffers::Kind::Trees { fir } = page.kind else {
+                let buffers::Kind::Trees { fir, max_radius } = page.kind else {
                     continue;
                 };
                 let template = &self.trees[usize::from(fir)];
@@ -654,7 +667,15 @@ impl Renderer {
                 } else {
                     chunks
                 };
-                let range = template.range(camera.span);
+                // The camera never sees the underside of a closed skirt.
+                // Keep it in the double-sided depth pass: slope bias can
+                // otherwise move the shadow edge by a texel at the switch.
+                let far = if fir {
+                    !colors.is_empty() && 2. * max_radius <= trees::SKIRT_PIXELS * pixel
+                } else {
+                    max_radius * data.limb_scale <= trees::HIDDEN_PIXELS
+                };
+                let range = template.range(far);
                 visibility::ranges(
                     chunks,
                     page.count,

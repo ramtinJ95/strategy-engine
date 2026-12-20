@@ -1,7 +1,8 @@
 struct Scene {
     view: mat4x4f,
     light: mat4x4f,
-    sun_xz: vec2f,
+    limb_scale: f32,
+    sun_y: f32,
     origin: vec2f,
 }
 @group(0) @binding(0) var<uniform> scene: Scene;
@@ -9,6 +10,8 @@ struct Scene {
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
 @group(0) @binding(3) var atlas: texture_2d_array<f32>;
 @group(0) @binding(4) var brush: sampler;
+override SUN_X: f32;
+override SUN_Z: f32;
 
 const PLAIN = 0u;
 const GRASS = 1u;
@@ -30,6 +33,8 @@ override RIM_HEIGHT: f32;
 override SHOULDER: f32;
 override SHOULDER_RISE: f32;
 override SPOKES: u32;
+override FULL_PIXELS: f32;
+override HIDDEN_PIXELS: f32;
 struct Tree {
     @location(0) corner: vec4u,
     @location(1) root: vec4f,
@@ -64,11 +69,7 @@ fn timber(t: Tree) -> vec3f {
         x = d*t.branch.z + up*t.branch.w;
         y = cross(d,up)*t.normal.z;
         z = d*t.normal.x + up*t.normal.y;
-        // Orthographic X scale is 2/span. Both passes use the eye's
-        // scale, not the changing bounds of the shadow projection.
-        let m = scene.view;
-        let span = 2./length(vec3f(m[0].x,m[1].x,m[2].x));
-        let retain = 1.-smoothstep(112.,168.,span);
+        let retain = smoothstep(HIDDEN_PIXELS,FULL_PIXELS,t.normal.z*scene.limb_scale);
         c = rounded(c - x*(1.-retain));
         x *= retain;
         y *= retain;
@@ -308,7 +309,7 @@ fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
     }
     // Decode the sRGB swatch before lighting. The sRGB attachment encodes once.
     let color = select(pow((rgb + 0.055) / 1.055, vec3f(2.4)), rgb / 12.92, rgb <= vec3f(0.04045));
-    let sun_dir = normalize(vec3f(scene.sun_xz.x, 1., scene.sun_xz.y));
+    let sun_dir = normalize(vec3f(SUN_X, scene.sun_y, SUN_Z));
     let direct = max(0., dot(normal, sun_dir)) * visibility * sun;
     let sky = vec3f(0.44, 0.49, 0.60) * (0.84 + 0.16 * normal.y);
     return vec4f(color * cavity * (sky + direct * vec3f(0.93, 0.79, 0.54)), 1.);
