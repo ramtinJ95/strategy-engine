@@ -162,7 +162,7 @@ the edges. Then set `door_angle` to 90 and compare the same view.
 
 ```jsonl
 {"op":"site","id":"b","center":[0,0],"size":[4,4],"door":"south","door_angle":0,"wall_height":3,"roof_rise":2,"construction":{"roof":"gable","front_bay":"window","side_bay":"window","plaster":"lime","tile":"tile"}}
-{"op":"shelter","at":[0.515,1.2,1.77],"drift":[1,-1]}
+{"op":"shelter","at":[0.515,1.2,1.72],"drift":[1,-1]}
 {"op":"capture","cutaway":"b","camera":{"target":[0,1.7],"target_y":1.4,"yaw":199,"tilt":47,"span":5.2,"size":[1152,720]}}
 ```
 
@@ -207,7 +207,8 @@ cargo test --locked --lib kit:: -- --nocapture
 cargo test --locked --lib street_verges
 cargo test --locked --test agents capture_follows_kit -- --ignored
 cargo test --release --locked --no-default-features --lib street_sweep -- --ignored
-cargo test --release --locked --no-default-features --lib assembly_sweep -- --ignored --nocapture
+cargo test --locked --lib geometry::assembly
+cargo test --locked --release --no-default-features --lib geometry::assembly -- --ignored --nocapture
 for layout in meadow street; do
   {
     jq -c --arg layout "$layout" '.recipe.landscape=$layout' scenes/street.jsonl
@@ -227,26 +228,39 @@ without losing an active trip. The setback test puts a road beside a
 4 × 4 m house and checks both directions of travel on its path and its
 neighbour's, turning left or right from all four door sides.
 
-The [assembly sweep](../src/geometry/assembly.rs) checks the emitted boxes
-and triangles on 2,992 valid layouts at 0°, 1°, 10°, 15°, 45°, 75°, 87°
-and 90°. It crosses nine footprints (including both sides of square), four
-entrance sides, both archetypes and roofs, all landmark choices and six
-wall/rise pairs. It skips only combinations rejected for eave clearance.
+The [assembly tests](../src/geometry/assembly.rs) sample 17 layouts by
+default. CI explicitly runs both ignored release sweeps. The full matrix
+checks the emitted boxes and triangles on 3,312 valid layouts at 0°, 1°,
+10°, 15°, 45°, 75°, 87° and 90°. It crosses ten footprints (including
+just off square and the first furnished 4.5 m square), four entrances,
+both archetypes and roofs, all landmarks and six wall/rise pairs.
+Only combinations rejected for eave clearance are skipped.
 
-- Probe each closed opening with horizontal and rising rays, straight
-  and oblique. Check the centre joint exactly on translated buildings.
+- Allow 2 cm of overlap at panel returns, panes and the sill stop.
+  At a moving joint, overlap **in projection**, not by pushing one
+  solid through another. A strip on one leaf backs the centre seam.
+  Shrink the projected edges of all wall solids by 5 mm and sweep
+  every interval between heights. Require uninterrupted coverage
+  from floor to top beam: at least 1 cm of lap after rounding.
+- Trace horizontal and rising rays. Separately, fire 243,936 public
+  `shelter` probes from 40 cm inside the wall at 28 translations through
+  ±9,999.8 m. Aim at actual jamb and glass edges, their midpoint and
+  either side. A zero-distance hit, an eave or a hit past the wall fails.
+  Check the closed centre seam exactly on all four sides.
 - Require contact from below or at the side, connected back to ground.
-  Check all four corners of each roof upright against the shell or its
-  base, and require each moving board to touch a jamb at every angle.
+  Require every upright corner inside the footprint and seated in the
+  shell or on its base. Each moving board must touch its own jamb along
+  the full hinge edge, not just at a point or via its hardware.
 - Allow 10 µm for contact and penetration in the origin-centred matrix.
-  Test each leaf against the other and every fixed piece.
-- Reject more than 1 cm² of shared, same-facing surface with different
-  paint, excluding buried ground faces. Also reject plaster touching the
-  sloping tiles, even along an edge.
+  Test each leaf against the other and every fixed piece. Also assemble
+  192 opening-limit cases, including 1.02 and 1.04 m doors at 85° and 89°.
+- Reject same-facing overlaps of different paint above 1 cm² **or**
+  above 10 µm mean width, excluding buried ground faces. Reject plaster
+  touching sloping tiles, even along an edge.
 
-All kit checks pass. The 864 original single-door layouts are diagnostic
-only: they passed cover and support but each failed hinge contact, swing
-clearance and the painted-face check in at least one pose.
+The 960 original single-door layouts are diagnostic only. They pass
+the opening probes but fail the stricter footprint, hinge, swing and
+paint checks. In particular, the original gable posts straddle the wall.
 
 Open [the planted street](../scenes/street-verge.jsonl) to repeat the
 walk under an oak and fir planted by `site` commands on opposite verges.
@@ -261,11 +275,13 @@ for the whole capture, including ground and roads:
 
 | Layout | Pieces | Uploaded triangles | Camera + shadow | Vertex bytes | Index bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Meadow | 1,330 | 15,432 | 30,864 | 184,000 | 185,184 |
-| Street | 1,326 | 14,944 | 29,888 | 185,792 | 179,328 |
+| Meadow | 1,330 | 15,432 | 30,864 | 183,968 | 185,184 |
+| Street | 1,304 | 15,472 | 30,944 | 196,384 | 185,664 |
 
-Both views took six draw calls on Metal. These counts reflect different bays
-and roof forms, not savings from reuse or distance simplification.
+Both views took six draw calls and two bind group sets on Metal. Solid
+eave trim and the moving quads of both leaves cost more vertices despite
+the lower piece count. These are not savings from reuse or distance
+simplification.
 
 ### Compare local and shared mills
 
@@ -857,7 +873,10 @@ facets. To look for doubled edges on individual brush marks, repeat the
 
 The [finish definitions](../assets/finishes.json) are compiled into the
 binary. Rebuild after edits. `finish_code("tile")` resolves a name to the
-fourth paint byte. Built-in geometry still uses [constants](../src/geometry/finish.rs).
+fourth paint byte. The street kit pairs colours with named surfaces:
+timber and plaster use separate grain and wash layers, oak goes on
+door boards and plain keeps glass and iron flat. Built-in geometry also
+uses [constants](../src/geometry/finish.rs).
 `finish_codes_are_stable_and_invalid_definitions_fail` checks them and the
 shader's special cases against the file. The other three bytes tint the
 finish. Plain (0) stays flat. Grass (1) and scree (10) keep their broad
@@ -889,7 +908,8 @@ at its edges. From one texel per pixel it uses trilinear filtering with
 the longer screen derivative as the footprint. The atlas ramp tests change
 the atlas bytes, not the shader. They read back lit ramps on a wall and
 pitched roof at four yaws (exactly 16 steps per metre on each axis),
-check both triangles of moving door faces out to the 10 km boundary,
+check both triangles of moving door faces out to the 10 km boundary
+(including both sides of each kit leaf at 0°, 45° and 90°),
 and pan over the tile repeat at several scales. Changing neighbouring
 slices must not change the edge pixels. Changing cavity must change them.
 

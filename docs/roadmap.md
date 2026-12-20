@@ -60,7 +60,9 @@ mill share wall bays, doors, roof sections and finishes from a
 plan without moving the entrance or changing the roads or paths. The
 same parts supply picking, collision, shadows and shelter. The
 [112-building town](testing.md#compare-local-and-shared-mills) still
-uses the original variations.
+uses the original variations. Both share the [painted atlas at 16 pixels
+per metre](testing.md#inspect-painted-surfaces). The kit pairs pigments
+with named surfaces. Generated strokes stand in for hand-painted art.
 
 **Steps, in order:**
 
@@ -69,22 +71,20 @@ uses the original variations.
    The [kit tests](../src/kit/tests.rs) check rejected edits during travel,
    independent landmarks and roll lists, roof coverage and a loaded
    0.8 m passage through the paired doors, including turns at the setback.
-   The [assembled geometry sweep](../src/geometry/assembly.rs) checks
-   closed openings, support, swing clearance and painted surfaces across
-   2,992 layouts at eight door angles.
+   The [assembled geometry tests](../src/geometry/assembly.rs) sample
+   17 layouts at eight door angles by default. CI also runs the full
+   3,312-layout sweep and 243,936 translated rain probes in release mode.
    On the [planted street](../scenes/street-verge.jsonl), the
    [forest tests](../src/generate/forest.rs) check crown clearance and
    7 m sight lines at all seven entrances after rerolls.
-2. **Next: extend the kit to the town.** Fit the [16 pixels per metre surface convention](engine-direction.md#3-asset-construction-and-the-painted-surface),
-   reuse geometry and materials across instances and simplify distant detail.
+2. **Next: extend the kit to the town.** Reuse geometry and materials
+   across instances and simplify distant detail at the [same surface scale](engine-direction.md#3-asset-construction-and-the-painted-surface).
    - Retire the temporary `Street` opt-in and the `fitted` branches in
      `house.rs` and `landmark.rs` once the kit covers the town.
-   - Move chimney and landmark paint constants to named finishes with
-     the `finishes.json` integration.
    - Choose height steps alongside instancing. At 1 cm intervals the
      house rolls alone allow 26,136 wall/rise pairs per footprint.
-     Measure and fix the open leaves too: residual cosine at 90° misses
-     the axis-aligned `Mesh::oriented_block` path (24 vertices per block).
+     Measure the moving quads separately: they need ordered face corners
+     for local texture coordinates, even when closed.
 
 At the [forest edge](testing.md#walk-under-a-roadside-tree), crowns overlap
 one another and hang over paths. Trunks leave the routes clear. The region
