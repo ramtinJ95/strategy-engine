@@ -1,4 +1,4 @@
-use super::{hillside, ridge, send};
+use super::{hillside, reject, ridge, send, stepped_forecast, trip};
 use serde_json::{Value, json};
 use strategy_engine::Session;
 
@@ -48,4 +48,120 @@ fn legacy_roads_resolve_once_and_save_their_level() {
             .iter()
             .all(Value::is_array)
     );
+}
+
+#[test]
+fn road_and_map_reject_bad_surface_edits_atomically() {
+    let mut s = ridge();
+    let plan = serde_json::to_value(&s.world).unwrap();
+    let before = send(&mut s, json!({"op":"step","ticks":10}));
+    for (level, points, reason) in [
+        ("other", [[-5, 0], [-4, 0]], "unknown road level"),
+        ("ground", [[-5, 0], [-4, 0]], "shoulder"),
+        ("ground", [[5, -8], [5, 8]], "shoulder"),
+        ("ridge", [[-6, 0], [-6, 8]], "leave the deck"),
+        ("ridge", [[-6, 0], [-6, 6]], "leave the deck"),
+    ] {
+        reject(
+            &mut s,
+            json!({"op":"road","id":"ascent","level":level,"points":points}),
+            reason,
+        );
+        let mut bad = plan.clone();
+        bad["roads"]["ascent"] = json!({"level":level,"points":points});
+        reject(&mut s, json!({"op":"map","plan":bad}), reason);
+        assert_eq!(serde_json::to_value(&s.world).unwrap(), plan);
+        assert_eq!(send(&mut s, json!({"op":"step","ticks":0})), before);
+    }
+}
+
+fn crossing() -> Session {
+    let mut s = ridge();
+    for line in include_str!("layered-roads.jsonl").lines() {
+        send(&mut s, serde_json::from_str(line).unwrap());
+    }
+    s
+}
+
+#[test]
+fn the_same_road_vertex_is_not_a_junction_between_floors() {
+    let mut s = crossing();
+    let map = round_trip(&mut s);
+    for (from, to, id, level) in [
+        ("west", "east", "deck", "ridge"),
+        ("north", "south", "tunnel", "ground"),
+    ] {
+        assert_eq!(map["roads"][id]["level"], level);
+        assert_eq!(map["roads"][id]["points"][1], json!([0., 0.]));
+        let path = send(&mut s, json!({"op":"route","from":from,"to":to}));
+        let via = path["via"].as_array().unwrap();
+        assert!(via.iter().all(|p| p["level"] == level));
+        assert!(via.iter().any(|p| p["at"] == json!([0., 0.])));
+        let doors = stepped_forecast(&mut s, trip(json!({"via":via}), 0.6), 720);
+        assert_eq!(doors["status"], "arrived");
+        let cmd = trip(json!({"between":{"from":from,"to":to}}), 0.6);
+        let full = stepped_forecast(&mut s, cmd.clone(), 720);
+        assert_eq!(full["tick"], 720);
+        let points = full["points"].as_array().unwrap();
+        assert_eq!(
+            doors["points"].as_array().unwrap(),
+            &points[1..points.len() - 1]
+        );
+        send(&mut s, cmd);
+        let mid = send(&mut s, json!({"op":"step","ticks":360}));
+        assert_eq!(mid["level"], level);
+        assert_eq!(mid["position"][0], 0.);
+        assert_eq!(mid["position"][2], 0.);
+    }
+    let mut plan = serde_json::to_value(&s.world).unwrap();
+    plan["spans"]["ridge"]
+        .as_object_mut()
+        .unwrap()
+        .remove("stair_x");
+    send(&mut s, json!({"op":"map","plan":plan}));
+    reject(
+        &mut s,
+        json!({"op":"route","from":"north","to":"east"}),
+        "no connected stairs",
+    );
+}
+
+#[test]
+fn ore_passes_the_same_vertex_below_and_above_via_the_stairs() {
+    let mut s = crossing();
+    let path = send(&mut s, json!({"op":"route","from":"north","to":"east"}));
+    let via = path["via"].as_array().unwrap();
+    let visits: Vec<_> = via
+        .iter()
+        .filter(|p| p["at"] == json!([0., 0.]))
+        .map(|p| p["level"].as_str().unwrap())
+        .collect();
+    assert_eq!(visits, ["ground", "ridge"]);
+    let switches: Vec<_> = via
+        .windows(2)
+        .filter(|p| p[0]["level"] != p[1]["level"])
+        .collect();
+    assert_eq!(
+        json!(switches),
+        json!([[{"at":[-7.,21.],"level":"ground"},{"at":[-7.,5.],"level":"ridge"}]])
+    );
+    let end = stepped_forecast(
+        &mut s,
+        trip(json!({"between":{"from":"north","to":"east"}}), 0.8),
+        3000,
+    );
+    assert_eq!(end["tick"], 2551);
+    assert_eq!(end["status"], "arrived");
+    let supply = send(
+        &mut s,
+        json!({"op":"supply","plan":{"crews":[{"home":"north","count":1}],"stock":[{"site":"north","good":"ore","units":1}],"requests":[{"from":"north","to":"east","good":"ore","units":1}]}}),
+    );
+    let lane = &supply["lanes"][0]["forecast"];
+    assert_eq!(lane["points"], end["points"]);
+    assert_eq!(lane["tick"], end["tick"]);
+    let mut delivered = |ticks| {
+        send(&mut s, json!({"op":"step_census","ticks":ticks}))["supply"]["delivered"].clone()
+    };
+    assert_eq!(delivered(2550), 0);
+    assert_eq!(delivered(1), 1);
 }
