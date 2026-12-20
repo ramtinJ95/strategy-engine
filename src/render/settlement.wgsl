@@ -86,7 +86,22 @@ fn timber(t: Tree) -> vec3f {
     return rounded(rounded(o + axes[i.y]) + axes[i.z]);
 }
 
-fn crown_point(b:vec4f, f:vec4u, point:u32, fir:bool, elevation:f32) -> vec3f {
+fn midpoint(a:vec3f, b:vec3f) -> vec3f {
+    return rounded(a + b) * 0.5;
+}
+
+fn lift(p:vec3f, elevation:f32) -> vec3f {
+    var v = rounded(p);
+    v.y += elevation;
+    return rounded(v);
+}
+
+struct CrownPoint {
+    original: vec3f,
+    folded: vec3f,
+}
+
+fn crown_point(b:vec4f, f:vec4u, point:u32, fir:bool, elevation:f32, fold:bool) -> CrownPoint {
     let h = bitcast<f32>(f.x);
     var p = b.xyz;
     if point==1u {
@@ -101,14 +116,21 @@ fn crown_point(b:vec4f, f:vec4u, point:u32, fir:bool, elevation:f32) -> vec3f {
         let spoke = rounded(vec3f(b.w*d.x,0.,b.w*d.y));
         let offset = vec3f(spoke.x*scale, select(h*RIM_HEIGHT,0.,fir), spoke.z*scale);
         p = rounded(p + rounded(offset));
-        if point>=2u+SPOKES {
+        if point>=2u+SPOKES || fold {
             let shoulder = rounded(b.xyz*(1.-SHOULDER)) + rounded(p*SHOULDER);
-            p = rounded(shoulder) + rounded(vec3f(0.,h*SHOULDER_RISE,0.));
+            let upper = lift(rounded(shoulder) + rounded(vec3f(0.,h*SHOULDER_RISE,0.)),elevation);
+            if fold {
+                // Both points use the same radial roll. Keep the rim's
+                // footprint halfway up the shoulder without a second lookup.
+                let rim = lift(p,elevation);
+                let folded = vec3f(rim.x,midpoint(rim,upper).y,rim.z);
+                return CrownPoint(select(rim,upper,point>=2u+SPOKES),folded);
+            }
+            return CrownPoint(upper,upper);
         }
     }
-    p = rounded(p);
-    p.y += elevation;
-    return rounded(p);
+    let v = lift(p,elevation);
+    return CrownPoint(v,v);
 }
 
 fn tree_vertex(t: Tree) -> Vertex {
@@ -119,16 +141,22 @@ fn tree_vertex(t: Tree) -> Vertex {
     let fir = k.x==2u;
     let b = array(t.base0,t.base1,t.base2,t.base3,t.base4)[k.y];
     let f = array(t.form0,t.form1,t.form2,t.form3,t.form4)[k.y];
-    var p = crown_point(b,f,k.z,fir,t.normal.w);
     // A small tree beside a larger neighbour still uses the long index
     // list. Merge both ends to exactly the same point before the page
     // can drop the resulting zero-area faces, in either pass.
     let mate = k.w >> 1u;
     let diameter = select(t.normal.z * scene.limb_scale * OAK_SCALE,
                           t.base0.w * scene.limb_scale * FIR_SCALE, fir);
-    if mate != 0u && diameter < OPEN_PIXELS {
-        let q = crown_point(b,f,mate,fir,t.normal.w);
-        let middle = rounded(p + q) * 0.5;
+    let merging = mate != 0u && diameter < OPEN_PIXELS;
+    let fold = merging && !fir && k.y != 4u;
+    let point = crown_point(b,f,k.z,fir,t.normal.w,fold);
+    var p = point.original;
+    if merging {
+        var middle = point.folded;
+        if !fold {
+            let q = crown_point(b,f,mate,fir,t.normal.w,false).original;
+            middle = midpoint(p,q);
+        }
         if diameter <= MERGED_PIXELS {
             p = middle;
         } else {

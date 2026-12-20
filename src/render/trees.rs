@@ -35,11 +35,11 @@ pub(super) struct Template {
 const DIAGONAL: f32 = 2. * std::f32::consts::SQRT_2;
 const FIR_SCALE: f32 = 2. / DIAGONAL;
 const OAK_SCALE: f32 = 1. / (DIAGONAL * nature::BEAM_RADIUS);
-pub(super) const COARSE_PIXELS: f32 = 13.;
+pub(super) const COARSE_PIXELS: f32 = 16.;
 // Leave a small interval with identical endpoints before dropping indices:
 // CPU and GPU products need not round the threshold the same way.
 pub(super) const MERGED_PIXELS: f32 = COARSE_PIXELS + 0.125;
-pub(super) const OPEN_PIXELS: f32 = 17.;
+pub(super) const OPEN_PIXELS: f32 = 20.;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Detail {
@@ -84,10 +84,26 @@ pub(super) const CONSTANTS: &[(&str, f64)] = &[
     ("OPEN_PIXELS", OPEN_PIXELS as f64),
 ];
 
-// Merge spokes 0/1 and 3/4 in every ring. Use identical partners on
-// corresponding oak shoulders and on both paints of a fir rim.
-fn partner(point: usize) -> Option<usize> {
-    let i = point.checked_sub(2)? % nature::SPOKES;
+// Fold each side oak cluster vertically. Keep the rounded top, with
+// four spokes. Firs retain seven on the bottom, five on the two
+// middle skirts and four on the tip, with matching undersides.
+fn partner(point: usize, fir: bool, layer: u32) -> Option<usize> {
+    let i = point.checked_sub(2)?;
+    if !fir && layer != 4 {
+        return Some(if i < nature::SPOKES {
+            point + nature::SPOKES
+        } else {
+            point - nature::SPOKES
+        });
+    }
+    let i = i % nature::SPOKES;
+    if !fir || layer == 3 {
+        return match i {
+            0 | 2 | 4 => Some(point + 1),
+            1 | 3 | 5 => Some(point - 1),
+            _ => None,
+        };
+    }
     match i {
         0 | 3 => Some(point + 1),
         1 | 4 => Some(point - 1),
@@ -134,7 +150,7 @@ impl Topology {
                 if fir && layer == 0 {
                     None
                 } else {
-                    partner(point)
+                    partner(point, fir, layer)
                 }
             };
             let mut ids = [[None; 16]; 2];

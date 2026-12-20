@@ -625,7 +625,7 @@ fn frame_zoom_replace_and_restore_a_range() {
                 assert!((f.view.camera.unwrap().span - 424.).abs() < 0.1);
                 assert_eq!(counts.uploaded, 306_055);
                 // All 114 oaks and 126 firs use coarse crowns at this span.
-                let coarse = counts.uploaded - 114 * 40 - 126 * 12;
+                let coarse = counts.uploaded - 114 * 68 - 126 * 14;
                 assert_eq!(counts.camera, coarse);
                 assert_eq!(counts.shadow, coarse);
                 assert_eq!(*wide.get_or_insert(counts.uploaded), counts.uploaded);
