@@ -1697,7 +1697,10 @@ the final 6 m receiving shelf. Reject a fit that cannot transport the
 flow within the [section tolerance](hydrology.md#release-and-speed)
 at <5 m/s. Actual flow drives current and wetness. Dry ground has a
 null surface, zero depth, current and discharge, but can retain wetness
-(0 to 1).
+(0 to 1). On a span's bank slab, the bed is the walkable top even where
+the slab crosses the relief frame. A tunnel keeps its ground bed, not the
+deck above it. Run `cargo test --locked --test hydrology bank_bed` for a
+5 m bank at z=46, 48 and 50 on a 96 m map.
 
 Flood only through shared edges. A dry neighbour, diagonals included,
 must be at or above the adjacent stage to within 0.00001 m. At a dry
@@ -2294,7 +2297,8 @@ Here is the ridge plan fragment:
   extending 2 m beyond each mouth and stair toe. Leave more than 4.5 m
   between facing mouths. A terrace **or** seeded relief can share the map.
   Keep the base out of ungraded relief bands, even on locally flat patches.
-  Sites keep 2 m clear of the rim, opening and stairs. Roads with no
+  Sites keep 2 m clear of the rim and stairs, and without an explicit
+  level also keep 2 m clear of the opening. Roads with no
   declared level keep 1 m clear.
 - `inspect` shows `crossings.ridge.ground` and `.upper`. Paths can join
   their ends; crossing in projection does not make a junction. Optional
@@ -2304,6 +2308,34 @@ Here is the ridge plan fragment:
   each internal boundary. The toe itself (`[-7,20]`) is `ground` at 0 m.
   A walker changes to `ridge` when rising from the foot, not before.
   The same landing convention applies to terrace stairs.
+
+To see two rocks at the same point, run the [stacked prop replay](../scenes/stacked-props.jsonl):
+
+```sh
+{
+  cat scenes/stacked-props.jsonl
+  echo '{"op":"capture","camera":{"target":[2.75,2.75],"yaw":0,"tilt":30,"target_y":3,"span":18}}'
+} | target/debug/strategy-engine > target/stacked.jsonl
+jq -c '.site_supports // .hit // .site // empty' target/stacked.jsonl
+jq -r '.png_base64 // empty' target/stacked.jsonl | base64 -d > target/stacked.png
+```
+
+`inspect.site_supports` puts **high** on `pass` at 5 m and **low** on
+`ground` at 0 m. Both sit at [2.75, 2.75], beside the two crossing lines.
+Each through-road reserves the same 1 m setback as an authored road
+on its level. Moving low to [0, 0] blocks the ground crossing; moving
+high there blocks the deck crossing. Both edits are refused.
+An authored road can run under a deck rock or over a ground rock in
+either placement order. Roads stay on one surface: shoulders belong to
+the deck, banks to ground, and only separate stair or grade links change
+levels. Plots without a level keep their 2D setbacks.
+The same pixel picks high, then low with the cap lifted.
+The ground walk stops at low, the deck walk at high. The last sweep hits
+high even though it starts outside the span. The capture shows both.
+Only boulders on dry span maps without relief or a terrace accept
+`site.level`. The parcel and rock must fit their support; touching the
+underside is allowed, protruding through it is not. Lifting the cap hides
+rocks overlapping it from the eye, not from light, rain or walkers.
 
 Can the north house send a crate to the west house? Run with and without
 the stairs, keeping both approach roads:

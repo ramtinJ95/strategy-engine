@@ -311,13 +311,23 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Compare culled and unculled frames for north–south spans in the graphics suite (#90)
 - [x] Repeat the reservation wait at the west mouth and with a wide carrier (#72)
 - [ ] Resolve site support and clearance per surface and draw graded approaches
+- [x] [Place boulders under and on a dry span](../scenes/stacked-props.jsonl) (#88)
+- [ ] Keep an under-deck boulder on its own plane while dragging with the cutaway off: `camera.terrain` can jump between deck and ground, though candidates still validate atomically
+- [ ] Reconcile the road setback with the contact pad on authored roads, span through-links, stairs and grade links so a 2.0 m body clears a site at the minimum setback
+- [ ] Pin the `surface_at` error before plot errors for an unsupported levelled boulder centre, test unlevelled road and door approach vetoes on every level in `stacked`, and isolate `obstacle_on` in `round_bends` from `span.blocks_road`
+- [ ] Test `auto_roads` with `north_terrace_x` so removing the `rim_conflict` skip from `generate_on` fails (no fixture with a terrace landing generates roads today)
+- [ ] Generate a bent deck road beside a deck-level boulder on a shoulder so `round_bends(world, GROUND, ..)` in `generate_on` fails a test
+- [ ] Read the cached `self.spans.links(id)` in `check_support` like `road_level` and `rim_conflict`, and expand the reservation as `Site::parcel(ROAD_RADIUS)` does (one ULP apart for non-dyadic sizes)
 - [x] Carve a riverbed and model flow and wetness on resident terrain (#48)
 - [x] Fit or refuse a river near the map edge without sampling beyond the terrain (#74)
 - [x] Pin the frame-inclusive bound of the 5 m outlet probe in the edge tests and sample the lattice directly in the wet-footprint test (#90)
 - [x] Sample the lattice directly in the remaining hydrology unit tests (varied shores, conservation, fitted profile, the ignored sweeps and the survey closures) and assert the frame bound there in release builds, where the lattice only debug-asserts (#98)
 - [ ] Check each axis separately in `lattice_height` so a single-axis NaN probe fails, and fix the `turn_followups` comment (the shoulder top and the cap are both at 5 m)
 - [x] Assert that river stations stay 4 m inside the frame where the rim check reads its 4 m stencil (#90)
-- [ ] Make `water` report the same `bed_elevation` on a bank slab inside the relief extent (now 0) and outside it (now deck height)
+- [x] Make `water` report the same `bed_elevation` on a bank slab inside and outside the relief extent (#105)
+- [ ] State who owns the shared deck–bank rim for `water` or align it with `surface`: at the south bank rim (z = 44), `surface` names the span but `water` reports the bank bed; one ULP toward the deck `water` reports 0
+- [ ] Assert zero `wetness`, `current` and `discharge_lps` at bank points in `bank_bed_is_the_same_ground_on_both_sides_of_the_relief_frame` and document bank slab wetness 0 in `docs/testing.md`
+- [ ] When streamed regions gain spans or banks, apply the same bank rule to `Action::Water` and `Action::Surface` in `src/regions/mod.rs` (both read the grid directly)
 - [x] Carry riverbeds, flow and wetness across region seams (#49)
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
 - [ ] Follow a walker on the deck, sample flow below and check bank planting across the seam
@@ -605,7 +615,8 @@ package without invalidating genuinely dry regions.
 - [ ] Revisit direct `Flow` and `Demand` field reads in `initializer`; only the lane and supply walks destructure them exhaustively
 - [x] [Open a named resident scenario revision and verify its authored plan](testing.md#open-a-named-scenario-revision) (#75)
 - [x] Give the scenario test a unique temporary directory and a cleanup guard instead of relying on the process ID and successful completion (#91)
-- [ ] Guard the `cli-river-{pid}.sqlite` temporary file in tests/hydrology.rs like the scenario directory
+- [x] Guard the `cli-river-{pid}.sqlite` temporary file in tests/hydrology.rs like the scenario directory (#105)
+- [ ] Assert in `baker_rejects_invalid_spillways_before_creating_a_file_and_writes_valid_water_in_v2` that the bake file lies inside the guarded directory; today only an unused-variable warning would catch a regression
 - [ ] Report JSON syntax errors in malformed scenario commands instead of falling through to the resident decoder and reporting an unknown operation
 - [ ] Test that fingerprinting rejects files longer than their length prefix on non-Unix targets without relying on `/dev/zero`
 - [x] [Verify a clean Highlands bake and its per-region water checksums before opening a scenario](testing.md#verify-a-highlands-bake-before-opening) (#85)
