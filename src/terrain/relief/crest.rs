@@ -120,6 +120,7 @@ mod tests {
                         .max((d - a).abs() + (c - d).abs());
                 }
             }
+            // Restate the floor step plus 0.04 m so the oracle doesn't import BODY_CLEARANCE.
             if worst * 0.3 < f64::from(0.18_f32) + 0.04 {
                 clear.push(x);
             }
@@ -165,31 +166,54 @@ mod tests {
     }
 
     #[test]
-    fn first_island_wins_until_a_single_side_corner_loses_cover() {
+    fn first_island_must_have_cover_and_clear_the_feet() {
         // The column at x=15 is just too thin. The centre line stays
         // unchanged as a side corner of the first island drops below 4 m.
-        let islands = |corner| {
+        let islands = |corner, bump| {
             patch(56, 4, |x, z| match x {
                 6 if z == -2 => corner,
+                9 if z == 5 => bump,
                 6..=14 | 16..=24 => 4.,
                 15 => 4_f32.next_down(),
                 _ => 0.,
             })
         };
         assert_eq!(
-            islands(4.).dry_crest(),
+            islands(4., 4.).dry_crest(),
             Ok(Crest {
                 x: 10,
                 cover: 6..=14
             })
         );
+        // Either lose cover or keep all nine columns but fail steepness
+        // at the only eligible centre (x=10). Return the second run itself.
+        for field in [islands(4_f32.next_down(), 4.), islands(4., 4.5)] {
+            assert_eq!(
+                field.dry_crest(),
+                Ok(Crest {
+                    x: 20,
+                    cover: 16..=24
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn dry_crest_checks_the_full_30_cm_radius() {
+        // Only x=10 fits. The spike at (9,5) contributes |h-4| twice.
+        // 2(h-4) * 0.3 = f64::from(0.18_f32) + 0.04 at h ≈ 4.366666679.
+        // The adjacent stored heights straddling it give rises of
+        // 0.219999790 m and 0.220000076 m respectively.
+        let below = 4.366_666_3_f32;
+        let crest = |h| patch(32, 4, |x, z| if (x, z) == (9, 5) { h } else { 4. }).dry_crest();
         assert_eq!(
-            islands(4_f32.next_down()).dry_crest(),
+            crest(below),
             Ok(Crest {
-                x: 20,
-                cover: 16..=24
+                x: 10,
+                cover: 4..=16
             })
         );
+        assert_eq!(crest(below.next_up()), Err("no qualifying dry crest"));
     }
 
     #[test]
