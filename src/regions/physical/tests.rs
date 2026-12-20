@@ -56,7 +56,7 @@ fn predict(
     s: &mut Stream,
     resident: &mut Session,
     input: serde_json::Value,
-) -> Result<Box<crate::Motion>, String> {
+) -> std::result::Result<Box<crate::Motion>, String> {
     let want = resident.execute(serde_json::from_value(input.clone()).unwrap());
     let got = s.execute(serde_json::from_value(input).unwrap());
     assert_eq!(
@@ -81,7 +81,13 @@ fn forecast_crosses_seams_and_revisits_cold_pages() {
     let trip = order(json!({"points":[[1,-150],[1,150],[1,-150]]}));
     let m = predict(&mut s, &mut r, trip).unwrap();
     assert_eq!(m.distance, 600.);
-    dbg!(s.cache.worker.stats);
+    let stats = s.cache.worker.stats;
+    assert_eq!(
+        (stats.peak_pages, stats.loads, stats.peak_bytes),
+        (2, 32, 64_568)
+    );
+    let cost = stats.forecast;
+    assert_eq!((cost.visits, cost.contacts, cost.work), (619, 0, 3_145_776));
     for route in [
         json!({"points":[[0,0],[1,48]]}),
         json!({"on":{"points":[[1,48],[0,0]],"level":"ground"}}),
@@ -117,11 +123,14 @@ fn forecast_ties_at_seam_and_corner_use_site_order() {
     }
     drop(db);
     let mut s = pkg.stream();
-    for x in [0., 1.] {
+    // Twice the clearance to the assembled corner post and wall respectively.
+    for (x, width, hits) in [(0., 0.870000002768372, 2), (1., 0.80000364580426, 1)] {
         let mut cmd = order(json!({"points":[[x,46],[x,50]]}));
-        cmd["width"] = json!(0.8);
+        cmd["width"] = json!(width);
         let m = predict(&mut s, &mut r, cmd).unwrap();
-        dbg!(&m.status, &s.cache.worker.stats);
+        assert_eq!(m.position.z, 48.);
+        assert_eq!(m.distance, 2.);
+        assert_eq!(s.cache.worker.stats.forecast.contacts, hits);
         let crate::MotionStatus::Blocked { hit } = &m.status else {
             panic!()
         };
@@ -194,8 +203,17 @@ fn forecast_checks_water_and_resident_limits_before_sweeping() {
 #[test]
 fn forecast_limits_refuse_instead_of_truncating() {
     let pkg = Package::new(RANGE);
-    let mut s = pkg.stream();
     let mut r = pkg.resident();
+    let action = serde_json::from_value(order(json!({"path":"plot1"}))).unwrap();
+    // Navigation must have been requested, not merely present on disk.
+    assert_eq!(
+        Stream::open(&pkg.0, false)
+            .unwrap()
+            .execute(action)
+            .unwrap_err(),
+        "forecast requires --regions --navigation"
+    );
+    let mut s = pkg.stream();
     let long = (0..20)
         .map(|i| [100, if i % 2 == 0 { 180 } else { -180 }])
         .collect::<Vec<_>>();
@@ -220,8 +238,19 @@ fn forecast_limits_refuse_instead_of_truncating() {
         .collect::<Vec<_>>();
     assert_eq!(run(json!({"points":pass})), "forecast exceeds page budget");
     assert_eq!(s.cache.worker.stats.forecast.visits, 16_384);
-    assert_eq!(MAX_HITS, 4096);
     assert_eq!(s.cache.worker.requests, 0);
+    drop(s);
+    // A real leg with the contact allowance already spent. No single
+    // generated four-home collision produces this many impacts.
+    let (store, _) = Store::open(&pkg.0).unwrap();
+    let page = Page::load(&store, 384, 0, [4, 3]).unwrap();
+    let cast = Cast::segment(DVec3::new(1., 1., -8.), DVec3::new(4., 1., -8.), DVec3::ONE);
+    let mut q = Query::cast(Some(&store), 384, 0, cast).unwrap();
+    assert_eq!(MAX_HITS, 4096);
+    assert_eq!(
+        q.visit(384, &page, &mut 4096).unwrap_err().to_string(),
+        "physical sweep exceeds contact budget"
+    );
 }
 
 fn probe(s: &mut Stream, query: serde_json::Value) -> Reading {
