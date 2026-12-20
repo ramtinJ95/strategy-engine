@@ -2633,10 +2633,11 @@ join tolerance. Only an endpoint at the exact landing is allowed; a road
 1e-6 m farther out can run parallel without joining. A skew road cannot
 join mid-segment either. Only the complete landing pair transfers a walker.
 
-There is a narrow exception to the parallel-road rule. Start outside the
-face width (x = −6 to 6) and end exactly at the landing. The engine tests
-parallelism by exact Z equality, not the join tolerance. Try these ground
-roads after the first line of `scenes/terrace-rim.jsonl`:
+There is a narrow exception to the parallel-road rule; refusing it remains
+open on the [roadmap](roadmap.md#3-terrain-water-and-navigation).
+Start outside the face width (x = −6 to 6) and end exactly at the landing.
+The engine tests parallelism by exact Z equality, not the join tolerance.
+Try these ground roads after the first line of `scenes/terrace-rim.jsonl`:
 
 ```jsonl
 {"op":"road","id":"lane","level":"ground","points":[[-7,-9],[1,-9]]}
