@@ -18,7 +18,7 @@ fn engine() -> Child {
         .unwrap()
 }
 
-fn run(mut child: Child, input: &str, success: bool) -> Vec<Value> {
+fn run_raw(mut child: Child, input: &str, success: bool) -> String {
     child
         .stdin
         .as_mut()
@@ -39,13 +39,44 @@ fn run(mut child: Child, input: &str, success: bool) -> Vec<Value> {
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    let replies: Vec<_> = String::from_utf8(output.stdout)
-        .unwrap()
+    let replies = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(replies.lines().count(), input.lines().count());
+    replies
+}
+
+fn run(child: Child, input: &str, success: bool) -> Vec<Value> {
+    run_raw(child, input, success)
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    assert_eq!(replies.len(), input.lines().count());
-    replies
+        .collect()
+}
+
+#[test]
+fn pose_reads_preserve_motion_traffic_and_fingerprint_bytes() {
+    let step = "{\"op\":\"step\",\"ticks\":1}\n";
+    let pose = "{\"op\":\"pose\",\"id\":0}\n";
+    let ridge = include_str!("../scenes/ridge.jsonl").trim_end();
+    let solo =
+        r#"{"op":"travel","route":{"points":[[0,0],[2,0]]},"speed":2,"width":0.6,"height":1.8}"#;
+    for (scene, end) in [(ridge, "{\"op\":\"fingerprint\"}\n"), (solo, "")] {
+        let input = format!("{scene}\n{}{end}", step.repeat(16));
+        let clean = run_raw(engine(), &input, true);
+        let interleaved = input.replace(step, &format!("{step}{pose}{pose}"));
+        let observed = run_raw(engine(), &interleaved, true);
+        let mut lines = observed.split_inclusive('\n');
+        for (cmd, expected) in input.split_inclusive('\n').zip(clean.split_inclusive('\n')) {
+            assert_eq!(lines.next(), Some(expected), "{cmd}");
+            if cmd == step {
+                let first = lines.next().unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(first).unwrap()["result"],
+                    "pose"
+                );
+                assert_eq!(lines.next(), Some(first));
+            }
+        }
+        assert!(lines.next().is_none());
+    }
 }
 
 #[test]

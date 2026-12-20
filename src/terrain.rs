@@ -142,9 +142,8 @@ impl Flight {
         })
     }
 
-    // Keep the entire sole on the owning slab. At a vertical edge choose
-    // the lower tread (larger z), and at the toe choose ground. The body
-    // may start climbing early, so use the real edges rather than its Y.
+    // Use the walk surface's slab order and edge ownership, not the
+    // body's Y or a rounded tread index. Only inset at real risers.
     pub(crate) fn seat_foot(self, p: &mut DVec3, inset: f64) -> bool {
         if (p.x - self.stair_x).abs() > HALF_WIDTH || p.z < self.edge_z || p.z > self.toe() + 1. {
             return false;
@@ -152,15 +151,16 @@ impl Flight {
         if p.z >= self.toe() {
             p.z = p.z.max(self.toe() + inset);
             p.y = 0.;
-        } else {
-            // Subtracting a negative edge can round across a riser.
-            let mut i = ((p.z - self.edge_z) / RUN) as u32;
-            if p.z < self.edge_z + f64::from(i) * RUN {
-                i -= 1;
-            }
-            let slab = self.treads().nth(i as usize).expect("inside flight");
-            p.z = p.z.clamp(slab.min.z + inset, slab.max.z - inset);
+        } else if let Some(slab) = self.treads().find(|s| s.contains(p.xz())) {
+            let top = if slab.min.z == self.edge_z {
+                self.edge_z // Flush with the deck or shelf.
+            } else {
+                slab.min.z + inset
+            };
+            p.z = p.z.clamp(top, slab.max.z - inset);
             p.y = slab.max.y;
+        } else {
+            return false;
         }
         true
     }

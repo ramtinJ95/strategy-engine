@@ -472,6 +472,8 @@ but cannot keep a population working across streamed regions.
 - [ ] Compare visible wear on busy and quiet approaches and a stationary queue (human check)
 - [ ] Match off-camera identities, work and cargo across worker counts and display rates
 - [ ] Inspect [foot contacts](testing.md#inspect-foot-contacts) on stairs and relief without advancing a walker (in review: #82)
+- [ ] Pin double stance when rounding leaves the step fraction near zero instead of exactly zero
+- [ ] Remove or test the redundant held-lane check in resident poses: holding already sets the walker to waiting
 - [ ] Check footfalls and moving attachments on stairs (human check)
 - [ ] Remove a support, drop only dependent parts and update or block affected routes
 
