@@ -128,7 +128,7 @@ impl Camera {
         Vec2::new(p.x, p.z)
     }
 
-    #[cfg(feature = "viewer")]
+    #[cfg(any(feature = "viewer", test))]
     pub(crate) fn project(self, point: Vec3) -> Vec2 {
         let p = self.view(point.y).transform_point3(point);
         Vec2::new(

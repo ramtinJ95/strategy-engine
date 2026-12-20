@@ -403,6 +403,7 @@ fn partial_door_pixels_never_use_world_mapping() {
             label: Some("world mapping marker"),
             source: gpu::ShaderSource::Wgsl(source.into()),
         },
+        SHADOW_SIDE,
     )
     .unwrap();
     let size = [321, 129];

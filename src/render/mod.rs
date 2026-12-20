@@ -368,6 +368,7 @@ impl Renderer {
             queue,
             backend,
             gpu::include_wgsl!("settlement.wgsl"),
+            SHADOW_SIDE,
         )
     }
 
@@ -376,6 +377,7 @@ impl Renderer {
         queue: gpu::Queue,
         backend: String,
         source: gpu::ShaderModuleDescriptor<'_>,
+        shadow_side: u32,
     ) -> Result<Self, String> {
         let (paint, atlas) = atlas::upload(&device, &queue)?;
         let scope = device.push_error_scope(gpu::ErrorFilter::Validation);
@@ -383,7 +385,7 @@ impl Renderer {
         let shadow = texture(
             &device,
             "sun depth",
-            [SHADOW_SIDE; 2],
+            [shadow_side; 2],
             DEPTH,
             1,
             if cfg!(test) {
@@ -552,7 +554,9 @@ impl Renderer {
         let pixels = target.map_or(0, |t| {
             u64::from(t.output.width()) * u64::from(t.output.height())
         });
-        let attachments = 4 * (pixels * u64::from(2 * SAMPLES + 1) + u64::from(SHADOW_SIDE).pow(2));
+        let attachments = 4
+            * (pixels * u64::from(2 * SAMPLES + 1)
+                + u64::from(self.shadow.texture().width()).pow(2));
         let (scene_vertex_bytes, scene_index_bytes) = geometry.sizes();
         DrawStats {
             last_upload: geometry.last_upload(),

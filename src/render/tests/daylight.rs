@@ -2,6 +2,7 @@
 use super::*;
 use crate::Session;
 use glam::{DVec3, Vec3};
+use std::collections::BTreeSet;
 
 #[test]
 #[ignore = "offscreen traffic caster; requires a wgpu adapter"]
@@ -49,12 +50,203 @@ fn traffic_retains_an_invisible_walker_whose_shadow_enters_the_image() {
     let a = draw(&empty);
     let b = draw(&low);
     let changed = a
-        .chunks_exact(4)
-        .zip(b.chunks_exact(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(b.as_chunks::<4>().0)
         .filter(|(p, q)| p != q)
         .count();
     assert!(changed > 1000, "missing shadow: {changed}");
     // With a wider collection lens the reference always includes the body.
     traffic.poses(&mut empty, Camera { span: 32., ..c });
     assert!(b == draw(&empty));
+}
+
+// The same three south facades are in all six views. Project the actual
+// eaves and ground just outside each wall, not whole-frame averages that
+// can hide missing contacts. Sample each covered output pixel only once.
+fn contacts(world: &World, camera: Camera) -> [BTreeSet<usize>; 3] {
+    use crate::geometry::Cast;
+    let [mut roof, mut eave, mut foot]: [BTreeSet<usize>; 3] = Default::default();
+    let [w, h] = camera.size;
+    for id in ["home2-7", "home4-7", "mill-7"] {
+        let site = &world.sites[id];
+        let south = site.center.y + site.size.y * 0.5;
+        for i in 0..64 {
+            let x = site.center.x + ((i as f64 + 0.5) / 64. - 0.5) * (site.size.x - 0.4);
+            for dz in [0.08, 0.16, 0.24, 0.32] {
+                let ground = DVec3::new(x, 0., south + dz);
+                let top = DVec3::new(x, 14., south + dz - 0.18);
+                let (_, hit) = world
+                    .sweep_cast(Cast::segment(top, top - DVec3::Y * 14., DVec3::ZERO))
+                    .unwrap();
+                assert_eq!(hit.part, Part::Roof);
+                let wall = DVec3::new(x, f64::from(site.wall_height.unwrap()) - 0.4 - dz, south);
+                for (points, point) in [
+                    (&mut roof, hit.position),
+                    (&mut eave, wall),
+                    (&mut foot, ground),
+                ] {
+                    let p = camera.project(point.as_vec3());
+                    if (0.0..w as f32).contains(&p.x) && (0.0..h as f32).contains(&p.y) {
+                        points.insert((p.y as u32 * w + p.x as u32) as usize);
+                    }
+                }
+            }
+        }
+    }
+    [roof, eave, foot]
+}
+
+fn stops() -> [Camera; 3] {
+    [
+        ([25., -22.], 36., -19., 35.),
+        ([17., -17.], 84., -21., 49.),
+        ([0., 0.], 204., 0., 72.),
+    ]
+    .map(|(target, span, yaw, tilt)| {
+        Camera {
+            target,
+            span,
+            yaw,
+            tilt: Some(tilt),
+            target_y: 3.,
+            size: [1440, 900],
+        }
+        .resolve()
+        .unwrap()
+    })
+}
+
+#[test]
+#[ignore = "2048 vs 4096 daylight contacts; requires a wgpu adapter"]
+fn daylight_contacts_match_the_finer_map_at_the_fixed_stops() {
+    let mut r = Renderer::new().unwrap();
+    let mut reference = Renderer::with_shader(
+        r.device.clone(),
+        r.queue.clone(),
+        r.backend.clone(),
+        gpu::include_wgsl!("../settlement.wgsl"),
+        4096,
+    )
+    .unwrap();
+    let depth = r.shadow.texture();
+    assert_eq!(depth.width(), 2048);
+    assert_eq!(depth.height(), 2048);
+    assert_eq!(depth.format(), gpu::TextureFormat::Depth32Float);
+    assert_eq!(depth.sample_count(), 1);
+    let target = r.target(stops()[0].size);
+    for name in ["town", "forest"] {
+        let mut world = load(name);
+        let geometry = r.upload(&world, None).unwrap();
+        for camera in stops() {
+            let bands = contacts(&world, camera);
+            for minute in [600, 840] {
+                world.environment = crate::Environment::new(minute).unwrap();
+                let mut frame = Frame::default();
+                frame.prepare(&world, None, camera);
+                let image = |renderer: &mut Renderer| {
+                    renderer.draw(&geometry, camera, &target, None, &frame);
+                    renderer.readback(&target.output).unwrap()
+                };
+                let (a, b) = (image(&mut r), image(&mut reference));
+                assert!(a != b);
+                for (band, points) in ["roof", "eave", "base"].into_iter().zip(&bands) {
+                    let mut total = 0usize;
+                    let mut large = 0;
+                    for i in points {
+                        let delta = (0..3)
+                            .map(|k| a[i * 4 + k].abs_diff(b[i * 4 + k]))
+                            .max()
+                            .unwrap();
+                        total += usize::from(delta);
+                        large += usize::from(delta > 8);
+                    }
+                    let n = points.len();
+                    eprintln!(
+                        "{name} {minute} {} {band} n={n} mean={:.3} >8={large}",
+                        camera.span,
+                        total as f64 / n as f64
+                    );
+                    assert!(n > 100);
+                    // Per band, not averaged across the sky or other zooms.
+                    // See docs/testing.md for the two-resolution baseline.
+                    assert!(total <= 3 * n && large * 10 <= n, "{name} {minute} {band}");
+                }
+            }
+        }
+    }
+}
+
+fn visibility(depth: &[u8], q: Vec3) -> f32 {
+    // Reconstruct the 2x2 LessEqual footprint in the actual depth buffer.
+    let side = SHADOW_SIDE as usize;
+    let x = (0.5 + 0.5 * q.x) * side as f32 - 0.5;
+    let y = (0.5 - 0.5 * q.y) * side as f32 - 0.5;
+    assert!((0.0..(side - 1) as f32).contains(&x) && (0.0..(side - 1) as f32).contains(&y));
+    let compare = |i: usize| {
+        let d = f32::from_ne_bytes(depth[i * 4..i * 4 + 4].try_into().unwrap());
+        if q.z <= d { 1. } else { 0. }
+    };
+    let row = |i| compare(i) * (1. - x.fract()) + compare(i + 1) * x.fract();
+    let i = x as usize + y as usize * side;
+    row(i) * (1. - y.fract()) + row(i + side) * y.fract()
+}
+
+#[test]
+#[ignore = "physical eave contacts against shadow depth; requires a wgpu adapter"]
+fn daylight_eave_contacts_agree_with_the_physical_roof() {
+    use crate::geometry::Cast;
+    let mut r = Renderer::new().unwrap();
+    let mut world = World::default();
+    let mut site = crate::Site::new([0., 0.], [7., 6.], Some(crate::Side::West));
+    site.roof_rise = Some(2.3);
+    site.door_angle = Some(0.);
+    world.place("hall".into(), site).unwrap();
+    let geometry = r.upload(&world, None).unwrap();
+    let target = r.target(stops()[0].size);
+    // Endpoints and the worst eave fractions in the 241-minute sweep.
+    for minute in [600, 601, 631, 840] {
+        world.environment = crate::Environment::new(minute).unwrap();
+        let sun = world.environment.light().direction;
+        let cast = |a: Vec3, b: Vec3| {
+            world
+                .sweep_cast(Cast::segment(a.as_dvec3(), b.as_dvec3(), DVec3::ZERO))
+                .map(|(_, hit)| hit)
+        };
+        let mut blocked = Vec::new();
+        for i in 0..80 {
+            for j in 0..32 {
+                let x = ((i as f32 + 0.5) / 80. - 0.5) * 6.8;
+                let p = Vec3::new(x, 2.1 + (j as f32 + 0.5) / 32. * 0.64, 3.);
+                let hit = cast(p + Vec3::Z, p - Vec3::Z * 0.2).unwrap();
+                assert_eq!(hit.part, Part::Wall);
+                let wall = hit.position.as_vec3();
+                if cast(wall + sun * 0.0002, wall + sun * 300.)
+                    .is_some_and(|h| h.part == Part::Roof)
+                {
+                    blocked.push(wall);
+                }
+            }
+        }
+        assert!(blocked.len() > 900);
+        for (mut c, limit) in stops().into_iter().zip([4, 6, 12]) {
+            c.target = [0.; 2];
+            let mut frame = Frame::default();
+            frame.prepare(&world, None, c);
+            r.draw(&geometry, c, &target, None, &frame);
+            let depth = r.readback(r.shadow.texture()).unwrap();
+            let matrix = c.matrices(world.ceiling(), sun)[1];
+            let lit = blocked
+                .iter()
+                .filter(|p| visibility(&depth, matrix.transform_point3(**p)) >= 0.5)
+                .count();
+            eprintln!(
+                "{minute} {} m: {lit}/{} missing eave shadows",
+                c.span,
+                blocked.len()
+            );
+            assert!(lit * 100 <= blocked.len() * limit);
+        }
+    }
 }
