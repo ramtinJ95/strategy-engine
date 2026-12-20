@@ -795,7 +795,14 @@ fn terrace_rim_retry_only_shortens_a_visible_join_to_the_same_landing() {
             json!([[-13, -14], [-15, -18], [-18, -9]]),
             [-17., -12.],
         ),
-        // The entire shorter projection is blocked by the same house.
+        // A feeder can itself end at the forbidden portal. Recheck
+        // the join, not just the legality of the authored stroke.
+        (
+            -18,
+            json!([[-18, -9], [-18, -20], [-3, -20], [-3, -11], [-5, -9]]),
+            [-18., -9.],
+        ),
+        // The shorter projection is blocked by the same house.
         (-18, json!([[-18, -9], [-15, -15]]), [-18., -9.]),
         // 7-24-25: a tie does not replace the straight portal retry.
         (-33, json!([[-33, -9], [-33, -18], [-32, -16]]), [-33., -9.]),

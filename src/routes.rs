@@ -692,10 +692,13 @@ fn generate_on(world: &World, level: &str) -> Vec<Vec<DVec2>> {
         .enumerate()
         .map(|(i, &p)| Reverse((nearest(p, &pinned).unwrap().distance.to_bits(), false, i)))
         .collect();
-    struct Connection {
-        path: Vec<DVec2>,
-        reconsider_at: f64,
-        retry: Option<usize>,
+    enum Connection {
+        Primary(Vec<DVec2>),
+        Retry {
+            portal: usize,
+            end: DVec2,
+            rejected: f64,
+        },
     }
     let mut paths: Vec<Option<Connection>> = (0..anchors.len()).map(|_| None).collect();
 
@@ -744,11 +747,7 @@ fn generate_on(world: &World, level: &str) -> Vec<Vec<DVec2>> {
             let start = anchors[i];
             let Some(connection) = paths[i].take() else {
                 if let Some((price, path)) = route(start) {
-                    paths[i] = Some(Connection {
-                        path,
-                        reconsider_at: price,
-                        retry: None,
-                    });
+                    paths[i] = Some(Connection::Primary(path));
                     pending.push(Reverse((price.to_bits(), true, i)));
                 } else {
                     // A later road may make this start reachable.
@@ -759,7 +758,11 @@ fn generate_on(world: &World, level: &str) -> Vec<Vec<DVec2>> {
             if cost < 0.01 {
                 continue;
             }
-            let road = round_bends(world, level, connection.path);
+            let road = match connection {
+                Connection::Primary(path) => round_bends(world, level, path),
+                // Straight, already checked, and never retried again.
+                Connection::Retry { end, .. } => break vec![start, end],
+            };
             if world.rim_conflict(&road).is_none() {
                 break road;
             }
@@ -773,10 +776,10 @@ fn generate_on(world: &World, level: &str) -> Vec<Vec<DVec2>> {
             if let Some((portal, &[landing, _])) = alternative {
                 let end = shorten(portal, start, landing, &roads[..strokes], 0);
                 let price = start.distance(end);
-                paths[i] = Some(Connection {
-                    path: vec![start, end],
-                    reconsider_at: cost.min(price),
-                    retry: Some(portal),
+                paths[i] = Some(Connection::Retry {
+                    portal,
+                    end,
+                    rejected: cost,
                 });
                 pending.push(Reverse((price.to_bits(), true, i)));
             }
@@ -794,20 +797,25 @@ fn generate_on(world: &World, level: &str) -> Vec<Vec<DVec2>> {
             let start = anchors[*i];
             let distance = nearest(start, &[&road]).unwrap().distance;
             let price = f64::from_bits(*bits);
-            let cutoff = paths[*i].as_ref().map_or(price, |c| c.reconsider_at);
-            if distance <= cutoff {
+            if distance > price {
+                continue;
+            }
+            if let Some(Connection::Retry {
+                portal,
+                end,
+                rejected,
+            }) = &mut paths[*i]
+                && distance > *rejected
+            {
+                // The failed shortcut still wins. Only the new stroke
+                // can improve its already priced alternative.
+                *end = shorten(*portal, start, *end, &roads, strokes);
+                *bits = start.distance(*end).to_bits();
+            } else {
                 // A tie can beat a portal, so reconsider the primary.
                 *bits = distance.to_bits();
                 *priced = false;
                 paths[*i] = None;
-            } else if distance < price
-                && let Some(c) = &mut paths[*i]
-                && let Some(portal) = c.retry
-            {
-                // The failed shortcut still wins. Only the new stroke
-                // can improve its already priced alternative.
-                c.path[1] = shorten(portal, start, c.path[1], &roads, strokes);
-                *bits = start.distance(c.path[1]).to_bits();
             }
         }
         pending = BinaryHeap::from(keys);
