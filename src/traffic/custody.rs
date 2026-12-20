@@ -253,7 +253,7 @@ impl Traffic {
     ) -> Result<Trace<'_>, String> {
         let limit = limit.unwrap_or(64);
         if !(1..=256).contains(&limit) {
-            return Err("custody trace limit must be 1..256".into());
+            return Err("custody trace limit must be 1 to 256".into());
         }
         let board = self.supply.as_ref().ok_or("start a supply trial first")?;
         let c = self.custody.as_ref().expect("supply trial");
