@@ -28,7 +28,7 @@ The [game design](design.md) explains why these capabilities matter.
 | 3 | [Terrain, water and navigation](#3-terrain-water-and-navigation) | Foundations only (resident crossing) | A connected riverside settlement |
 | 4 | [Rendering and environment](#4-rendering-and-environment) | Foundations only (fixed resident time) | Readable streets in motion, weather and darkness |
 | 5 | [Physics, animation and population](#5-physics-animation-and-population) | Foundations only | A living settlement independent of the camera |
-| 6 | [Persistence, tooling and performance](#6-persistence-tooling-and-performance) | Foundations only (traffic fingerprints, no trial saves) | A reproducible test of the whole engine |
+| 6 | [Persistence, tooling and performance](#6-persistence-tooling-and-performance) | Foundations only (private slots for short resident delivery journals) | A reproducible test of the whole engine |
 | 7 | [Gameplay scripting](#7-gameplay-scripting) | Planned | Change game mechanics during play without recompiling the engine |
 
 **Planned** means no implementation exists yet.
@@ -754,6 +754,9 @@ package without invalidating genuinely dry regions.
 - [ ] Document that first save reclaims an empty foreign SQLite file placed by hand in `saves/`, or require a marker
 - [x] [Resume fixed walking flows from a verified checkpoint without simulating the prefix](testing.md#resume-a-walking-crowd-without-replaying-the-prefix) (#144)
 - [ ] Check a blocked walker's wait against motion time minus elapsed movement, not just the target tick
+- [ ] Interrupt a first save with `checkpoint:true` at every point in `interrupted_first_save_reclaims_only_an_uncommitted_name` (review probe: never torn at six points)
+- [ ] Terminate a child at the `empty` interrupt hook itself: the test reuses that name only as the blocked creator's tag
+- [ ] Cover empty SQLite databases with non-default page sizes and unlocked `-journal` sidecars for a first checkpoint save
 - [ ] Test mixed checkpoint/replay transitions in `interrupted_update` and include `direct` in the generation tuple
 - [ ] Pin when corrupted intermediate checks surface: direct resume compares only the first and last checks; full replay checks every stop
 - [ ] Clarify why `workers_last_tick` telemetry can differ before the first step after resume
