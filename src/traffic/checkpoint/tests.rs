@@ -18,7 +18,9 @@ fn restore(start: &Traffic, live: &Traffic) -> Traffic {
     let bytes = serde_json::to_vec(&Checkpoint::capture(live, cursor)).unwrap();
     let decoded: Checkpoint = serde_json::from_slice(&bytes).unwrap();
     let mut restored = start.clone();
-    decoded.apply(&mut restored, cursor).unwrap();
+    decoded
+        .apply(&mut restored, cursor, std::iter::empty())
+        .unwrap();
     live.assert_same_state(&restored);
     restored
 }
@@ -31,6 +33,25 @@ fn stairs() -> String {
     let walk =
         r#"{"op":"traffic","flows":[{"from":"north","to":"west","count":4,"interval_ticks":1}]}"#;
     format!("{plan}\n{walk}").replace("ridge", &"r".repeat(crate::MAX_ID_LEN))
+}
+
+#[test]
+fn supply_checkpoint_reuses_routes_and_buffers_through_reassignment() {
+    let start = initialized(include_str!("../../../scenes/supply.jsonl"));
+    let mut live = start.clone();
+    let mut resumed = restore(&start, &live);
+    while live.lanes[0].flow.to == start.lanes[0].flow.to {
+        assert!(live.moving() && live.tick < 6000);
+        live.advance(1).unwrap();
+        ALLOCATIONS.set(0);
+        resumed.advance(1).unwrap();
+        assert_eq!(ALLOCATIONS.get(), 0);
+    }
+    live.assert_same_state(&resumed);
+    resumed = restore(&start, &live);
+    live.advance(2000).unwrap();
+    resumed.advance(2000).unwrap();
+    live.assert_same_state(&resumed);
 }
 
 #[test]
@@ -55,17 +76,32 @@ fn checkpoint_budget_covers_the_widest_json_fields() {
             last_applied_seq: usize::MAX,
         },
         status: TrafficStatus::Complete,
+        freight: None,
         walkers: Vec::new(),
     };
     assert!(serde_json::to_vec(&row).unwrap().len() < ROW_BYTES);
     assert!(serde_json::to_vec(&header).unwrap().len() <= HEADER_BYTES);
     const { assert!(HEADER_BYTES + MAX_AGENTS * ROW_BYTES <= MAX_CHECKPOINT) };
+
+    let mut widest = header;
+    widest.walkers.resize_with(MAX_AGENTS, || Walker {
+        level: row.level.clone(),
+        ..row
+    });
+    widest.freight = Some(Freight::widest());
+    let len = serde_json::to_vec(&widest).unwrap().len();
+    assert!(len <= MAX_CHECKPOINT, "{len} exceeds {MAX_CHECKPOINT}");
+    // Only the two whole-MiB roundings may add slack. With 20-digit
+    // indices the unrounded calculation must match every byte.
+    assert!(MAX_CHECKPOINT - len < 2 << 20);
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(len, TRAFFIC_BYTES + FREIGHT_BYTES);
 }
 
 #[test]
 fn checkpoint_decoder_rejects_an_extra_walker_before_decoding_it() {
     let row = r#"{"lane":0,"release":0,"state":"queued","position":null,"next":1,"elapsed":0,"wait":0,"arrived":null,"level":null},"#;
-    let mut input = r#"{"format":1,"cursor":{"epoch":1,"tick":1,"last_applied_seq":0},"status":"running","walkers":["#.to_owned();
+    let mut input = r#"{"format":2,"cursor":{"epoch":1,"tick":1,"last_applied_seq":0},"status":"running","walkers":["#.to_owned();
     input.push_str(&row.repeat(16_384));
     input.push_str("false]}");
     let Err(error) = serde_json::from_str::<Checkpoint>(&input) else {
@@ -90,7 +126,9 @@ fn checkpoint_repartitions_without_relying_on_saved_districts() {
     t.advance(1).unwrap();
     let checkpoint = Checkpoint::capture(&t, cursor);
     t.districts = crate::traffic::Districts::single(t.lanes.len(), t.agents.len());
-    checkpoint.apply(&mut t, cursor).unwrap();
+    checkpoint
+        .apply(&mut t, cursor, std::iter::empty())
+        .unwrap();
     assert_eq!(t.census().districts, 64);
 }
 

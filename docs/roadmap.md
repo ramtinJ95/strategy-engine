@@ -817,10 +817,18 @@ package without invalidating genuinely dry regions.
 - [ ] Test mixed checkpoint/replay transitions in `interrupted_update` and include `direct` in the generation tuple
 - [ ] Pin when corrupted intermediate checks surface: direct resume compares only the first and last checks; full replay checks every stop
 - [ ] Clarify why `workers_last_tick` telemetry can differ before the first step after resume
-- [ ] Bound checkpoint error replies instead of echoing a hostile 6 MiB string
+- [ ] Bound checkpoint error replies instead of echoing a hostile 10 MiB string
 - [ ] Validate `Walker.level` before allocating the decoded string
 - [ ] Use consistent units in the journal and checkpoint limit errors (MiB versus bytes)
 - [ ] Reseal a walking checkpoint as `Complete` with residents still en route and assert the status refusal
+- [x] [Resume a half-credited supply delivery without replaying the prefix](testing.md#resume-a-half-credited-supply-delivery) (#155)
+- [ ] Restore and step past 4,096 custody events without allocations and verify the wrapped ring's oldest index (resetting it to zero survives)
+- [ ] Count allocations after the second mid-trial supply restore, not just the first
+- [ ] Reject a wrong supply checkpoint status by name before the final clock fingerprint comparison
+- [ ] Report `unsupported checkpoint order` (not `walking`) for a tampered supply trace with a non-order event in `Trace::require_checkpoint`
+- [ ] Name the list in bounded decode errors for freight and custody lists instead of `journal entries`
+- [ ] Derive the slot limit test's `10_485_761` and `10485760` literals from `MAX_CHECKPOINT`, or say why they are a tripwire
+- [ ] Test the `set_time` and `track_distance` checkpoint refusals on a supply trial, not only on a walking one
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions
