@@ -236,3 +236,161 @@ fn supply_sections_and_custody_match_at_one_and_four_workers() {
         }
     }
 }
+
+#[test]
+fn station_owner_is_guarded_even_off_the_haul_route() {
+    // All freight stays north of the seam. The mill is south at plot2.
+    let mut trial = supply();
+    let p = &mut trial["plan"];
+    p["crews"] = json!([{"home":"plot1","count":1}]);
+    p["requests"] = json!([{"from":"plot1","to":"plot4","good":"ore","units":1}]);
+    p["stock"][1]["site"] = json!("plot2");
+    p["stock"][1]["good"] = json!("ore");
+    let edit = || Action::Save {
+        changes: vec![Change::Door {
+            id: "plot2".into(),
+            angle: 45.,
+        }],
+    };
+    let pkg = Package::new(RANGE);
+    let mut s = pkg.stream();
+    let mut r = pkg.resident();
+    same(&mut s, &mut r, trial.clone()).unwrap();
+    step(&mut s, &mut r, 10);
+    // The setup finished before this edit. The rejection covers even
+    // the last independent machine, not just the first outbound leg.
+    assert_eq!(
+        s.execute(edit()).unwrap_err(),
+        "cannot save a region used by the active walk"
+    );
+    assert_eq!(s.cache.revision, 0);
+    s.execute(Action::Save {
+        changes: vec![Change::Prop {
+            id: "tree108".into(),
+            removed: true,
+        }],
+    })
+    .unwrap();
+    assert_eq!(s.cache.revision, 1);
+    let Action::Supply { plan } = action(trial.clone()) else {
+        unreachable!()
+    };
+    assert_eq!(
+        s.cache
+            .worker
+            .prepare(0, Request::Supply(plan))
+            .unwrap_err(),
+        "stale physical read"
+    );
+    assert_eq!(s.cache.worker.stats.forecast.visits, 0);
+    step(&mut s, &mut r, 400);
+    same(&mut s, &mut r, json!({"op":"supply_plan"})).unwrap();
+    let t = s.cache.traffic().unwrap();
+    assert_eq!(t.census().supply.unwrap().produced, 1);
+    // Removing only the station releases its dependency.
+    trial["plan"]["production"] = json!([]);
+    trial["plan"]["stock"].as_array_mut().unwrap().pop();
+    same(&mut s, &mut r, trial).unwrap();
+    s.execute(edit()).unwrap();
+}
+
+#[test]
+fn refused_plans_leave_claims_and_custody_intact() {
+    let pkg = Package::new(RANGE);
+    let mut plain = Stream::open(&pkg.0, false).unwrap();
+    assert_eq!(
+        plain.execute(action(supply())).unwrap_err(),
+        "supply requires --regions --navigation"
+    );
+    drop(plain);
+    let mut s = pkg.stream();
+    let mut r = pkg.resident();
+    // Eight directed demands: each loaded trip and its empty return
+    // differ in width, even when another demand reverses the endpoints.
+    let mut trial = supply();
+    let request =
+        |a, b| json!({"from":format!("plot{a}"),"to":format!("plot{b}"),"good":"ore","units":1});
+    let p = &mut trial["plan"];
+    p["crews"] = (1..=4)
+        .map(|a| json!({"home":format!("plot{a}"),"count":1}))
+        .collect();
+    p["stock"] = json!([]);
+    p["requests"] = (1..=4)
+        .flat_map(|a| [request(a, a % 4 + 1), request(a, (a + 1) % 4 + 1)])
+        .collect();
+    same(&mut s, &mut r, trial.clone()).unwrap();
+    let cost = s.cache.worker.stats.forecast;
+    assert_eq!(cost.profiles, 16);
+    let list = trial["plan"]["requests"].as_array_mut().unwrap();
+    list.push(request(1, 2));
+    same(&mut s, &mut r, trial.clone()).unwrap();
+    let shared = s.cache.worker.stats.forecast;
+    assert_eq!(
+        (shared.profiles, shared.visits, shared.contacts),
+        (16, cost.visits, cost.contacts)
+    );
+
+    same(&mut s, &mut r, supply()).unwrap();
+    step(&mut s, &mut r, 270);
+    trial["plan"]["requests"][8] = request(1, 4);
+    assert_eq!(
+        s.execute(action(trial)).unwrap_err(),
+        "traffic exceeds shared profile budget"
+    );
+    let mut oversized = supply();
+    oversized["plan"]["production"][0]["inputs"][0]["good"] = json!("a".repeat(1 << 20));
+    assert_eq!(
+        s.execute(action(oversized)).unwrap_err(),
+        "supply exceeds setup work budget"
+    );
+    assert_eq!(s.cache.worker.stats.forecast.visits, 0);
+    let mut bad = supply();
+    bad["plan"]["production"][0]["site"] = json!("tree108");
+    assert_eq!(
+        same(&mut s, &mut r, bad).unwrap_err(),
+        "production requires a building at tree108"
+    );
+    for cmd in [
+        json!({"op":"supply_plan"}),
+        json!({"op":"restock","stock":{"site":"plot4","good":"missing","units":1}}),
+        json!({"op":"reorder","request":2,"units":1}),
+        json!({"op":"custody_trace","limit":0}),
+        json!({"op":"lane_distance"}),
+    ] {
+        same(&mut s, &mut r, cmd).unwrap_err();
+    }
+    same(&mut s, &mut r, json!({"op":"custody_trace"})).unwrap();
+    step(&mut s, &mut r, 2000);
+    assert_eq!(s.cache.traffic().unwrap().tick, 2164);
+    same(&mut s, &mut r, json!({"op":"clear_motion"})).unwrap();
+    same(&mut s, &mut r, json!({"op":"custody_trace"})).unwrap_err();
+}
+
+#[test]
+fn repeated_dispatch_and_production_do_not_allocate_or_read_pages() {
+    let pkg = Package::new(RANGE);
+    let mut s = pkg.stream();
+    let mut order = supply();
+    for slot in 0..2 {
+        order["plan"]["requests"][slot]["units"] = json!(3);
+        order["plan"]["stock"][slot]["units"] = json!(3);
+    }
+    order["plan"]["production"][0]["batches"] = json!(3);
+    s.execute(action(order)).unwrap();
+    let before = s.cache.worker.stats.reads;
+    assert!(before > 0);
+    assert_eq!(s.cache.worker.stats.peak_pages, 2);
+    assert_eq!(s.cache.traffic().unwrap().census().worker_limit, 1);
+    ALLOCATIONS.set(0);
+    for tick in 1..=3000 {
+        let Reply::Traffic(t) = s.execute(Action::Step { ticks: 1 }).unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(t.tick, tick);
+    }
+    assert_eq!(ALLOCATIONS.get(), 0);
+    assert_eq!(s.cache.worker.stats.reads, before);
+    assert_eq!(s.cache.worker.requests, 0);
+    let stock = s.cache.traffic().unwrap().census().supply.unwrap();
+    assert!(stock.delivered >= 3 && stock.produced >= 2);
+}
