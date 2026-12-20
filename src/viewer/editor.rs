@@ -413,7 +413,8 @@ fn drag_plane_is_the_explicit_support_not_the_visible_surface() {
 
     // Behind the house the centre ray reaches the jamb at x=12 before
     // the floor at 9.25 + 2.5 * cot(30°) / sqrt(2). A stationary press
-    // must not move the house by that difference or clear its trial.
+    // never jumped; dragging off the jamb onto the floor used to jump
+    // 0.254634 * cot(30°) = 0.441 m. Check the anchor itself.
     let oblique = Camera {
         target: [9.25, 6.25],
         target_y: 2.5,
@@ -425,6 +426,17 @@ fn drag_plane_is_the_explicit_support_not_the_visible_surface() {
     let pixel = Vec2::new(458., 370.);
     editor.select(oblique, pixel);
     assert_eq!(editor.selected.as_deref(), Some("low"));
+    let Grab::Site {
+        plane_y, offset, ..
+    } = editor.drag.as_ref().unwrap().grab
+    else {
+        panic!("expected a site drag");
+    };
+    assert_eq!(plane_y, Some(0.));
+    assert!(
+        offset.abs_diff_eq(Vec2::new(-5.311862, 0.811862), 0.00005),
+        "{offset}"
+    );
     editor.preview(oblique, pixel);
     editor.finish(false);
     assert_eq!(editor.error, None);
@@ -433,6 +445,70 @@ fn drag_plane_is_the_explicit_support_not_the_visible_surface() {
         [7., 4.]
     );
     assert!(editor.session.traffic().is_some());
+}
+
+#[cfg(test)]
+fn grab_ground_rock() -> (Editor, Camera) {
+    let mut editor = Editor::map(
+        r#"{
+        "spans":{"pass":{"center":[0,0],"size":[20,16],"height":5,
+            "clear_height":4.5,"opening_width":12,
+            "east_bank":{"length":16,"height":5,"link_z":0}}},
+        "sites":{"low":{"center":[3,3],"size":[3,3],"prop":"boulder","level":"ground"}}
+    }"#,
+    )
+    .unwrap();
+    let camera = Camera {
+        target: [3., 3.],
+        target_y: 0.5,
+        yaw: 0.,
+        tilt: Some(30.),
+        span: 40.,
+        size: [960, 600],
+    };
+    editor.select(camera, Vec2::new(480., 300.));
+    assert_eq!(editor.selected.as_deref(), Some("low"));
+    (editor, camera)
+}
+
+#[cfg(test)]
+fn check_ground_rock(editor: &Editor, centre: [f64; 2], elevation: f32) {
+    assert_eq!(editor.error, None);
+    let at = editor.session.world.sites["low"].center;
+    assert!(at.abs_diff_eq(centre.into(), 0.00005), "{at} vs {centre:?}");
+    assert_eq!(
+        super::site_elevation(&editor.session.world, "low", at),
+        elevation
+    );
+}
+
+#[test]
+fn ground_drag_can_drop_on_a_raised_bank() {
+    let (mut editor, camera) = grab_ground_rock();
+    // At 24 px/m the bank point [18,5,0] is 360 px right and
+    // 24 * (3 sin 30° + 4.5 cos 30°) px up. The press ray hits the
+    // floor 0.5 cot 30° north of centre, so retain +0.866025 m in Z
+    // (0.866028 with the viewer's f32 projection).
+    editor.preview(camera, Vec2::new(840., 170.46925));
+    editor.finish(false);
+    check_ground_rock(&editor, [18., 0.866028], 5.);
+}
+
+#[test]
+fn ground_drag_crosses_the_bank_and_returns_in_one_stroke() {
+    let (mut editor, camera) = grab_ground_rock();
+    // On the floor 24 px right = 1 m east; 12 px down = 1 m south.
+    // On the bank, 12 px below the previous test's point adds 1 m
+    // to the same Z offset. No new grab between these three stops.
+    for (pixel, centre, elevation) in [
+        ([504., 288.], [4., 2.], 0.),
+        ([840., 182.46925], [18., 1.866028], 5.),
+        ([480., 312.], [3., 4.], 0.),
+    ] {
+        editor.preview(camera, pixel.into());
+        check_ground_rock(&editor, centre, elevation);
+    }
+    editor.finish(false);
 }
 
 #[test]
