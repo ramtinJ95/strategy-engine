@@ -229,24 +229,29 @@ fn wall_and_trim_stay_under_the_tile_skin() {
                         // No landmarks: only the last two pieces (flue
                         // and chimney cap) are allowed to breach the skin.
                         assert_eq!(site.landmark, None);
-                        let mut model = Model::default();
                         let (plaster, tile) = super::super::pigments("b", &site);
-                        model.house(&site, plaster, tile, &kit);
-                        let pieces = parts(&model);
-                        let (shell, flue) = pieces.split_at(pieces.len() - 2);
-                        assert_eq!(flue[0].paint, super::super::STONE);
-                        assert!(flue[1].lo.y > f64::from(wall + rise));
-                        let (a, b) = protrusions(shell, tile);
-                        failures[0] += usize::from(a > EPS);
-                        failures[1] += usize::from(b > EPS);
-                        failures[2] += usize::from(!closed_top(&site, shell, tile));
-                        worst = worst.max(a);
-                        count += 1;
+                        for steps in [0, 2, 13, 24] {
+                            let elevation = shelf(0., steps).rise() as f32;
+                            let mut model = Model::default();
+                            model.house(&site, plaster, tile, &kit);
+                            model.translate(glam::Vec3::Y * elevation);
+                            let pieces = parts(&model);
+                            let (shell, flue) = pieces.split_at(pieces.len() - 2);
+                            assert_eq!(flue[0].paint, super::super::STONE);
+                            assert!(flue[1].lo.y > f64::from(wall + rise + elevation));
+                            let (a, b) = protrusions(shell, tile);
+                            failures[0] += usize::from(a > EPS);
+                            failures[1] += usize::from(b > EPS);
+                            failures[2] += usize::from(!closed_top(&site, shell, tile));
+                            worst = worst.max(a);
+                            count += 1;
+                        }
                     }
                 }
             }
         }
     }
     eprintln!("envelope failures wall/trim/closure {failures:?} of {count}, worst wall {worst}");
+    assert_eq!(count, 320 * 4);
     assert_eq!(failures, [0; 3]);
 }
