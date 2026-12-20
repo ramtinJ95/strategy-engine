@@ -41,6 +41,37 @@ fn fingerprint_rejects_file_longer_than_metadata() {
 }
 
 #[test]
+fn terrace_attachment_precedes_span_orientation() {
+    let plan: serde_json::Value = serde_json::from_str(
+        include_str!("../../scenes/terrace-rim.jsonl")
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    let span: Span = serde_json::from_value(plan["plan"]["spans"]["pass"].clone()).unwrap();
+    // The attachment tag and X must be immediately before orientation.
+    assert_eq!(
+        encode!(span),
+        encode!(
+            span.center,
+            span.size,
+            span.height,
+            span.clear_height,
+            span.opening_width,
+            span.stair_x,
+            span.west_bank,
+            span.east_bank,
+            2u8,
+            1_f64,
+            span.orientation,
+            span.north_bank,
+            span.south_bank
+        )
+    );
+}
+
+#[test]
 fn fingerprint_tags_absent_fields() {
     let some = Some(7u32);
     let none = None::<u32>;
@@ -59,6 +90,21 @@ fn fingerprint_frames_variable_length_values() {
     let empty = Vec::<u32>::new();
     assert_ne!(encode!(empty), encode!(None::<[u32; 0]>));
     assert_ne!(encode!(empty, 7u32), encode!(7u32));
+}
+
+#[test]
+fn terrace_rim_span_encodes_the_link_before_orientation() {
+    let scene = include_str!("../../scenes/terrace-rim.jsonl");
+    let crate::Command::Map { plan } = serde_json::from_str(scene.lines().next().unwrap()).unwrap()
+    else {
+        unreachable!()
+    };
+    // Independently packed v2 vector. After opening width: three absent
+    // fields, tag 2 + x=1.0 (f64 LE), orientation 1, then north and south banks.
+    assert_eq!(
+        encode!(plan.spans["pass"]),
+        "34c025befdda5d07ac508cca2017ecd4c6fba57954c701983fbc50a299b5dcd9"
+    );
 }
 
 #[test]

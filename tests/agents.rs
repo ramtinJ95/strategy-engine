@@ -12,6 +12,8 @@ mod fingerprint_plan;
 #[cfg(feature = "viewer")]
 #[path = "agents/off_camera.rs"]
 mod off_camera;
+#[path = "agents/readiness.rs"]
+mod readiness;
 #[path = "agents/stacked.rs"]
 mod stacked;
 #[path = "agents/working_street.rs"]
@@ -27,7 +29,10 @@ fn engine() -> Child {
 
 // Keep the wire bytes, including line endings, rather than reserializing JSON.
 fn transcript(input: &str, exit: i32) -> String {
-    let mut child = engine();
+    transcript_from(engine(), input, exit)
+}
+
+fn transcript_from(mut child: Child, input: &str, exit: i32) -> String {
     child
         .stdin
         .take()
@@ -214,6 +219,17 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
         serial.0["sections"]["custody"],
         "a7420917070f82426acd20e583397dbd82bedbbd4e874b95234521f2162939ad"
     );
+}
+
+#[test]
+fn malformed_resident_queries_keep_their_argument_errors() {
+    let input = include_str!("traces/resident-queries.jsonl");
+    let replies = run(engine(), input, false);
+    for (line, reply) in input.lines().zip(&replies).skip(3).take(3) {
+        let error = serde_json::from_str::<strategy_engine::Command>(line).unwrap_err();
+        assert_eq!(reply["error"], error.to_string());
+    }
+    assert_eq!(replies[0], replies[8]);
 }
 
 #[test]
@@ -819,6 +835,76 @@ mod drive {
     }
 
     #[test]
+    fn gpu_status_flag_is_checked_before_opening_a_scene() {
+        let out = viewer_command(&["missing.jsonl"])
+            .env("STRATEGY_GPU_PROBES", "true")
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("STRATEGY_GPU_PROBES must be 0 or 1")
+        );
+    }
+
+    #[test]
+    #[ignore = "offscreen GPU probes; requires a wgpu adapter"]
+    fn gpu_status_is_opt_in_and_does_not_change_frames_or_pixels() {
+        let replay = |flag: Option<&str>| {
+            let mut cmd = viewer_command(&["--compact", "scenes/town.jsonl"]);
+            if let Some(flag) = flag {
+                cmd.env("STRATEGY_GPU_PROBES", flag);
+            } else {
+                cmd.env_remove("STRATEGY_GPU_PROBES");
+            }
+            run(
+                cmd.spawn().unwrap(),
+                r#"{"op":"observe"}
+{"op":"advance","frames":62}
+{"op":"gpu_status"}
+{"op":"gpu_status"}
+{"op":"observe"}
+{"op":"capture"}"#,
+                true,
+            )
+        };
+        let off = replay(None);
+        assert!(
+            off == replay(Some("0")),
+            "unset must match explicit opt-out"
+        );
+        let on = replay(Some("1"));
+        assert_eq!(off[2]["gpu"], json!({"status":"disabled"}));
+        for frames in [&off, &on] {
+            assert_eq!(frames[2], frames[3]);
+            let mut read = frames[2].clone();
+            read.as_object_mut().unwrap().remove("gpu").unwrap();
+            assert_eq!(read, frames[1]);
+            assert_eq!(read, frames[4]);
+        }
+        for i in [0, 1, 4, 5] {
+            assert!(on[i].get("gpu").is_none());
+            assert!(on[i] == off[i], "different frame {i}");
+        }
+        assert!(on[5]["png_base64"].is_string());
+        let gpu = &on[2]["gpu"];
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        if !adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            assert_eq!(gpu, &json!({"status":"unsupported"}));
+        } else {
+            assert_eq!(gpu["status"], "enabled");
+            assert_eq!(gpu["paints"], 64);
+            assert_eq!(gpu["submitted"], 8);
+            assert_eq!(gpu["completed"], 7);
+            assert_eq!(gpu["pending"], 1);
+            for key in ["dropped", "invalid", "map_errors", "poll_errors"] {
+                assert_eq!(gpu[key], 0);
+            }
+        }
+    }
+
+    #[test]
     fn invalid_drive_rate_is_rejected_before_opening_a_scene() {
         for rate in ["", "-1", "0", "3", "1001", "60.5", "no"] {
             let out = viewer_command(&["missing.jsonl"])
@@ -843,6 +929,7 @@ mod drive {
         expected.as_object_mut().unwrap().remove("result");
 
         // 144 and 59 Hz also leave a remainder after a tick fires.
+        let mut reference: Option<[Vec<u8>; 2]> = None;
         for hz in [30, 60, 120, 144, 59] {
             let child = viewer_command(&["--compact", "scenes/shift.jsonl"])
                 .env("STRATEGY_DRIVE_HZ", hz.to_string())
@@ -853,8 +940,16 @@ mod drive {
             input.push_str(
                 r#"{"op":"inspect"}
 {"op":"key","key":"P"}
-{"op":"advance","frames":3}"#,
+{"op":"advance","frames":3}
+{"op":"capture"}
+{"op":"key","key":"P"}
+"#,
             );
+            // At 120 the first walker is still under the bakery roof.
+            // Resume for a second so the next capture shows the departure.
+            input.push_str(&format!(
+                "{{\"op\":\"advance\",\"frames\":{hz}}}\n{{\"op\":\"capture\"}}"
+            ));
             let replies = run(child, &input, true);
             for (frame, f) in replies[..=2 * hz].iter().enumerate() {
                 assert_eq!(f["frame"], frame);
@@ -864,10 +959,31 @@ mod drive {
                     "{hz} Hz, frame {frame}"
                 );
             }
-            assert_eq!(replies[2 * hz + 1]["traffic"], expected);
-            let paused = replies.last().unwrap();
+            let [inspect, _, paused, first, _, _, last] = &replies[2 * hz + 1..] else {
+                panic!("unexpected shift reply count");
+            };
+            assert_eq!(inspect["traffic"], expected);
             assert_eq!(paused["playing"], false);
             assert_eq!(paused["census"]["tick"], 120);
+            let scenes = [(120, first), (180, last)].map(|(tick, capture)| {
+                assert_eq!(capture["census"]["tick"], tick);
+                // Compare the rendered viewport, not sidebar text or animations.
+                decode_png(capture, [1160, 740])
+                    .as_chunks::<{ 1160 * 4 }>()
+                    .0
+                    .iter()
+                    .flat_map(|row| &row[244 * 4..])
+                    .copied()
+                    .collect::<Vec<_>>()
+            });
+            assert!(scenes[0] != scenes[1], "{hz} Hz: frozen viewport");
+            if let Some(baseline) = &reference {
+                for (i, tick) in [120, 180].into_iter().enumerate() {
+                    assert!(scenes[i] == baseline[i], "{hz} Hz: viewport at tick {tick}");
+                }
+            } else {
+                reference = Some(scenes);
+            }
         }
     }
 
@@ -960,13 +1076,13 @@ mod drive {
             .unwrap();
         assert!(out.status.success());
         let schema: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert!(
-            schema["oneOf"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|a| a["properties"]["op"]["const"] == "click")
-        );
+        let actions = schema["oneOf"].as_array().unwrap();
+        for op in ["click", "replay_state"] {
+            assert!(
+                actions.iter().any(|a| a["properties"]["op"]["const"] == op),
+                "missing {op} in --drive --schema"
+            );
+        }
     }
 
     #[test]
@@ -1316,6 +1432,54 @@ mod drive {
             "no road connection from west to east"
         );
         assert_eq!(frames[2]["world"]["roads"], *roads);
+    }
+
+    #[test]
+    #[ignore = "offscreen selection brackets; requires a wgpu adapter"]
+    fn captures_show_selection_brackets_on_the_selected_support() {
+        let frames = run(
+            drive("scenes/underpass-house.jsonl"),
+            r#"{"op":"drag","from":[762,319],"to":[762,319]}
+{"op":"capture"}
+{"op":"click","label":"Reveal tunnel: pass"}
+{"op":"drag","from":[865,350],"to":[865,350]}
+{"op":"capture"}"#,
+            true,
+        );
+        assert!(frames.iter().all(|f| f["editor_error"].is_null()));
+        assert_eq!(frames[1]["selected"], "high");
+        assert_eq!(frames[4]["selected"], "low");
+        assert_eq!(frames[4]["cutaway"], "pass");
+
+        // View centre (702,370), 916/44 px/m, yaw -22°, tilt 50.48°.
+        // Project each plot corner plus 0.23 m: half extents 1.73 and
+        // 2.73 m. Lifting a corner 7 m moves it up 92.73 pixels.
+        let check = |frame: &Value, corners: [(usize, usize); 4], on_deck: bool| {
+            let pixels = decode_png(frame, [1160, 740]);
+            for (x, ground) in corners {
+                for (y, expected) in [(ground, !on_deck), (ground - 93, on_deck)] {
+                    let gold = (y - 5..=y + 5)
+                        .flat_map(|j| (x - 5..=x + 5).map(move |i| (1160 * j + i) * 4))
+                        .filter(|&i| {
+                            pixels[i] > 232
+                                && pixels[i + 1].abs_diff(204) < 14
+                                && pixels[i + 2].abs_diff(120) < 14
+                        })
+                        .count();
+                    assert_eq!(gold >= 5, expected, "gold at {x},{y}: {gold}");
+                }
+            }
+        };
+        check(
+            &frames[1],
+            [(715, 405), (742, 457), (782, 384), (809, 436)],
+            true,
+        );
+        check(
+            &frames[4],
+            [(794, 363), (837, 445), (900, 330), (942, 412)],
+            false,
+        );
     }
 
     #[test]

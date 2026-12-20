@@ -195,6 +195,102 @@ fn a_bank_at_deck_height_still_owns_ground_roads() {
 }
 
 #[test]
+fn unsupported_boulder_centres_fail_before_the_occupied_plot() {
+    let mut s = Session::default();
+    send(&mut s, crossing()).unwrap();
+    // Both centres are occupied by houses, but the west shoulder is solid
+    // and the north house is beyond the deck.
+    for (level, x, z, reason) in [
+        (
+            "ground",
+            -12.,
+            0.,
+            "ground is inside solid rock or stairs of pass",
+        ),
+        ("pass", 0., -14., "point outside span pass or unknown level"),
+    ] {
+        assert_eq!(
+            send(&mut s, rock("rock", level, x, z)).unwrap_err(),
+            format!("site rock: {reason}")
+        );
+    }
+}
+
+#[test]
+fn unlevelled_rock_vetoes_roads_and_diverts_doors_on_ground_and_deck() {
+    // Move the span, not the street: the same plots sit on open ground
+    // or on the west shoulder. The door's 0.75 m setback around a 3 m
+    // rock at (-13,8) puts the north corners at (-15.25,5.75), (-10.75,5.75).
+    for (level, x) in [("ground", -80), ("pass", 0)] {
+        let mut map = crossing();
+        map["plan"]["auto_roads"] = json!(false);
+        map["plan"]["spans"]["pass"]["center"] = json!([x, 0]);
+        map["plan"]["spans"]["pass"]["size"] = json!([64, 32]);
+        map["plan"]["sites"] = json!({
+            "west":{"center":[-20,8],"size":[4,4],"door":"east","door_angle":90}
+        });
+        map["plan"]["roads"]["dock"] = json!({"level":level,"points":[[-10,7],[-10,9]]});
+        let mut s = Session::default();
+        send(&mut s, map).unwrap();
+        let old = json!({"op":"site","id":"old","center":[-13,8],"size":[3,3],"prop":"boulder"});
+        send(&mut s, old.clone()).unwrap();
+        let view = send(&mut s, json!({"op":"inspect"})).unwrap();
+        assert_eq!(
+            view["paths"]["west"],
+            json!({
+                "level":level,"points":[[-18.,8.],[-16.5,8.],[-15.25,5.75],[-10.75,5.75],[-10.,7.]]
+            })
+        );
+
+        let lane = json!({"op":"road","id":"lane","level":level,"points":[[-16,8],[-10,8]]});
+        assert_eq!(
+            send(&mut s, lane.clone()).unwrap_err(),
+            "road would intersect a site or its setback"
+        );
+        send(&mut s, json!({"op":"remove","id":"old"})).unwrap();
+        send(&mut s, lane).unwrap();
+        assert_eq!(
+            send(&mut s, old).unwrap_err(),
+            "site would overlap a road or its setback"
+        );
+    }
+}
+
+#[test]
+fn generated_deck_bend_keeps_the_rock_setback_on_the_shoulder() {
+    let mut map = crossing();
+    map["plan"]["spans"]["pass"]["size"] = json!([64, 32]);
+    map["plan"]["sites"] = json!({
+        "west":{"center":[-24.25,8],"size":[4,4],"door":"east","door_angle":90},
+        "pivot":{"center":[-11,11],"size":[3.1,3.1]},
+        "rock":{"center":[-17.25,4.75],"size":[4,4],"prop":"boulder","level":"pass"}
+    });
+    map["plan"]["roads"]["dock"] = json!({"level":"pass","points":[[-14,1],[-14,2]]});
+    let mut s = Session::default();
+    send(&mut s, map.clone()).unwrap();
+    // The doorstep ends at -24.25+2+2.25. The pivot's NW corner is
+    // 1.55+1+0.45 = 3 m from its centre on each axis. No opening or rim
+    // here: only the rock can veto cutting across the inside of the turn.
+    let view = send(&mut s, json!({"op":"inspect"})).unwrap();
+    assert_eq!(
+        view["generated_roads"],
+        json!([{
+            "level":"pass","points":[[-20.,8.],[-14.,8.],[-14.,2.]]
+        }])
+    );
+
+    // A 1.5 m trim cuts 1.5/4 m off each axis at t=1/2. Move the
+    // rock's padded corner from (-14.25,7.75) to just touch that sample.
+    map["plan"]["sites"]["rock"]["center"] = json!([-17.375, 4.625]);
+    send(&mut s, map).unwrap();
+    let view = send(&mut s, json!({"op":"inspect"})).unwrap();
+    assert_eq!(
+        view["generated_roads"][0]["points"][4],
+        json!([-14.375, 7.625])
+    );
+}
+
+#[test]
 fn legacy_plot_errors_precede_the_opening_reservation() {
     let mut s = Session::default();
     send(&mut s, crossing()).unwrap();

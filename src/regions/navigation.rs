@@ -65,6 +65,10 @@ impl crate::network::Routing<'static> for Navigation {
     fn has_grades(&self) -> bool {
         false
     }
+
+    fn native_road(&self) -> Option<&Road> {
+        None // Navigation v1 reads only plain roads.
+    }
 }
 
 impl Navigation {
