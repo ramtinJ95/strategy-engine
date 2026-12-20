@@ -3442,7 +3442,9 @@ moving the camera 2 m north or south shifts the walker 1 m vertically
 in the image. At each edge, ambient light keeps the walker 1.99 m
 outside but drops it at 2.01 m. The adjacent minutes with direct light
 keep both. At noon, a separate walker 1.12 m above a −9 m floor stays
-in the shadow submission out to 4 + 2 + 2.12 × 1.4 = 8.968 m from centre.
+in the shadow submission out to 4 + 2 + 2.12 × 1.4 = 8.968 m from centre,
+where 2.12 m is the 1.12 m above the floor plus the 1 m head allowance
+in the `traffic_view` radius.
 
 At the two brightest 15° presets, repeat the [physical workshop
 check](#fit-the-daylight-shadow-map). Missed shadows on Metal at
