@@ -131,6 +131,8 @@ const INITIAL_WALKERS: usize = 128;
 #[derive(Default, PartialEq)]
 pub(crate) struct Frame {
     pub light: Light,
+    #[cfg(test)]
+    stale_room_sun: bool,
     walkers: Vec<Walker>,
     loaded: usize,
 }
@@ -637,13 +639,20 @@ impl Renderer {
                 .sum(),
             ..Default::default()
         };
+        let room_sun = frame.light.direction;
+        #[cfg(test)]
+        let room_sun = if frame.stale_room_sun {
+            camera::SUN
+        } else {
+            room_sun
+        };
         for (batches, depth_view, colors, matrix, sight, skip, total) in [
             (
                 &self.sun,
                 &self.shadow,
                 &[][..],
                 light,
-                visibility::View::Sun(frame.light.direction),
+                visibility::View::Sun(room_sun),
                 None,
                 &mut submitted.shadow,
             ),

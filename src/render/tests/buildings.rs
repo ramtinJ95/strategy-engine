@@ -31,8 +31,23 @@ fn compare<S: Scene>(
     camera: Camera,
     cut: Option<&str>,
 ) -> [DrawStats; 2] {
+    compare_at(r, pages, target, camera, cut, Light::NOON)
+}
+
+fn compare_at<S: Scene>(
+    r: &mut Renderer,
+    pages: &[S; 2],
+    target: &Target,
+    camera: Camera,
+    cut: Option<&str>,
+    light: Light,
+) -> [DrawStats; 2] {
+    let input = Frame {
+        light,
+        ..Default::default()
+    };
     let mut frame = |g: &S| {
-        let stats = r.draw(g, camera, target, cut, &Frame::default());
+        let stats = r.draw(g, camera, target, cut, &input);
         let color = r.readback(&target.output).unwrap();
         let depth = r.readback(r.shadow.texture()).unwrap();
         (stats, color, depth)
@@ -48,7 +63,7 @@ fn compare<S: Scene>(
                 .zip(new.as_chunks::<4>().0)
                 .filter(|(x, y)| x != y)
                 .count();
-            panic!("{count} changed {name} samples: {camera:?}, {cut:?}");
+            panic!("{count} changed {name} samples: {light:?}, {camera:?}, {cut:?}");
         }
     }
     assert_eq!(a.scene_vertex_bytes, b.scene_vertex_bytes);
@@ -242,9 +257,105 @@ fn building_visibility() {
     assert_eq!(a.triangles, b.triangles);
 }
 
+#[test]
+#[ignore = "daylight budgets; requires a wgpu adapter"]
+fn building_visibility_daylight() {
+    let mut r = Renderer::new().unwrap();
+    let size = [960, 600];
+    let target = r.target(size);
+    // Per stop: camera triangles / draws, then sun at 10:00 and 14:00.
+    // Reuse the same uploaded pages for both times.
+    for (name, budget) in [
+        (
+            "town",
+            [
+                [(33750, 14), (136960, 19), (127538, 13)],
+                [(99652, 17), (255048, 13), (255644, 9)],
+                [(245354, 11), (265946, 12), (256106, 11)],
+                [(40454, 9), (82588, 14), (83202, 10)],
+                [(33190, 10), (85628, 15), (83020, 13)],
+            ],
+        ),
+        (
+            "forest",
+            [
+                [(30382, 14), (140566, 32), (122004, 20)],
+                [(100074, 25), (261504, 38), (263600, 36)],
+                [(241800, 33), (273428, 38), (263588, 37)],
+                [(35118, 10), (91988, 29), (94854, 28)],
+                [(27090, 8), (72856, 12), (73432, 14)],
+            ],
+        ),
+    ] {
+        let pages = pair(&r, &load(name));
+        for (cam, [eye, morning, afternoon]) in stops(size).into_iter().zip(budget) {
+            for (minute, sun) in [(600, morning), (840, afternoon)] {
+                let light = crate::Environment::new(minute).unwrap().light();
+                let [a, b] = compare_at(&mut r, &pages, &target, cam, None, light);
+                let calls = check_bound(&r, &pages, cam, None, light);
+                assert_eq!(calls.map(|[c, s]| c + s), [a.draw_calls, b.draw_calls]);
+                let [c, s] = calls[1];
+                assert_eq!(
+                    [(b.last_static.camera, c), (b.last_static.shadow, s)],
+                    [eye, sun],
+                    "{name} {minute} {cam:?}"
+                );
+            }
+        }
+    }
+}
+
+// Exercise the room guard independently of the public clock range. The
+// third draw keeps the true light matrix and shader but lies to the room
+// guard, reproducing the old fixed-sun failure as a negative control.
+#[test]
+#[ignore = "180 all-room comparisons and stale-sun controls; requires a wgpu adapter"]
+fn building_visibility_sun_sweep() {
+    let mut r = Renderer::new().unwrap();
+    let size = [320, 200];
+    let target = r.target(size);
+    for name in ["town", "forest"] {
+        let pages = pair(&r, &load(name));
+        let mut stale_depth = 0;
+        let mut stale_color = 0;
+        for cam in stops(size).into_iter().take(3) {
+            for elevation in [60_f32, 30., 15., 8., 3.] {
+                let (y, horizontal) = elevation.to_radians().sin_cos();
+                for azimuth in [-57_f32, 0., 45., 90., 115., 180.] {
+                    let (x, z) = azimuth.to_radians().sin_cos();
+                    let mut frame = Frame::default();
+                    frame.light.direction = glam::Vec3::new(x * horizontal, y, z * horizontal);
+                    let mut render = |g: &Geometry, f: &Frame| {
+                        r.draw(g, cam, &target, None, f);
+                        (
+                            r.readback(r.shadow.texture()).unwrap(),
+                            r.readback(&target.output).unwrap(),
+                        )
+                    };
+                    let reference = render(&pages[0], &frame);
+                    let live = render(&pages[1], &frame);
+                    assert!(reference == live, "{name} {cam:?} {elevation}°/{azimuth}°");
+                    frame.stale_room_sun = true;
+                    let stale = render(&pages[1], &frame);
+                    stale_depth += usize::from(reference.0 != stale.0);
+                    stale_color += usize::from(reference.1 != stale.1);
+                }
+            }
+        }
+        eprintln!("{name}: stale depth {stale_depth}/90, color {stale_color}/90");
+        assert!(stale_depth > 0);
+    }
+}
+
 // Count the two pass walks per page. Match draw's camera-relative origin
 // and cross-check totals against the recorded GPU calls.
-fn check_bound(r: &Renderer, scenes: &[impl Scene; 2], cam: Camera) -> [[u32; 2]; 2] {
+fn check_bound(
+    r: &Renderer,
+    scenes: &[impl Scene; 2],
+    cam: Camera,
+    cut: Option<&str>,
+    light: Light,
+) -> [[u32; 2]; 2] {
     let [x, z] = cam.target.map(|c| (c / 4.).round() * 4.);
     let local = Camera {
         target: [cam.target[0] - x, cam.target[1] - z],
@@ -252,7 +363,7 @@ fn check_bound(r: &Renderer, scenes: &[impl Scene; 2], cam: Camera) -> [[u32; 2]
     };
     let shift = glam::Mat4::from_translation(glam::Vec3::new(-x, 0., -z));
     let [eye, sun] = local
-        .matrices(scenes[0].ceiling(), camera::SUN)
+        .matrices(scenes[0].ceiling(), light.direction)
         .map(|m| m * shift);
     let mut totals = [[0; 2]; 2];
     let mut reference = scenes[0].pages();
@@ -260,14 +371,17 @@ fn check_bound(r: &Renderer, scenes: &[impl Scene; 2], cam: Camera) -> [[u32; 2]
         let original = reference.next().unwrap();
         let passes = [
             (eye, visibility::View::Eye(cam.direction())),
-            (sun, visibility::View::Sun(camera::SUN)),
+            (sun, visibility::View::Sun(light.direction)),
         ];
         for (i, (matrix, view)) in passes.into_iter().enumerate() {
             let [a, b] = [original, page].map(|p| {
                 let mut n = 0;
                 match &p.kind {
-                    buffers::Kind::Indexed { buildings, .. } => {
-                        buildings.ranges(&p.chunks, p.count, matrix, None, &view, |_| n += 1);
+                    buffers::Kind::Indexed {
+                        buildings, roofs, ..
+                    } => {
+                        let hidden = cut.filter(|_| i == 0).and_then(|id| roofs.get(id));
+                        buildings.ranges(&p.chunks, p.count, matrix, hidden, &view, |_| n += 1);
                     }
                     buffers::Kind::Trees { fir, .. } => visibility::ranges(
                         &p.chunks,
@@ -282,7 +396,14 @@ fn check_bound(r: &Renderer, scenes: &[impl Scene; 2], cam: Camera) -> [[u32; 2]
             });
             if matches!(&page.kind, buffers::Kind::Indexed { buildings, .. } if !buildings.shells.is_empty())
             {
-                assert!(b <= 7 && b <= a + 2, "{cam:?} pass {i}: {a} -> {b}");
+                let lifted = u32::from(
+                    i == 0
+                        && matches!(&page.kind, buffers::Kind::Indexed { roofs, .. } if cut.is_some_and(|id| roofs.contains_key(id))),
+                );
+                assert!(
+                    b <= 7 + lifted && b <= a + 2 + lifted,
+                    "{cam:?} pass {i}: {a} -> {b}"
+                );
             } else {
                 assert_eq!(a, b);
             }
@@ -331,25 +452,28 @@ fn building_visibility_mixed() {
     assert!(pages[1].pages().any(
         |p| matches!(&p.kind, buffers::Kind::Indexed { buildings, .. } if buildings.shells.len() == 48)
     ));
-    for (span, tilt) in [(24., 30.), (72., 35.), (180., 65.)] {
-        for yaw in (0..360).step_by(30) {
-            let cam = Camera {
-                size,
-                span,
-                yaw: yaw as f32,
-                tilt: Some(tilt),
-                target_y: 3.,
-                ..Camera::default()
-            };
-            let counts = check_bound(&r, &pages, cam);
-            let frames = compare(&mut r, &pages, &target, cam, None);
-            assert_eq!(counts.map(|[c, s]| c + s), frames.map(|f| f.draw_calls));
-            if span == 180. {
-                let [a, b] = frames;
-                // 42 hidden tables; only the six shallower west rooms
-                // admit sun. Trimming a suffix costs no extra draw.
-                assert_eq!(a.last_static.shadow - b.last_static.shadow, 42 * 120);
-                assert_eq!(counts[0], counts[1]);
+    for minute in [600, 720, 840] {
+        let light = crate::Environment::new(minute).unwrap().light();
+        for (span, tilt) in [(24., 30.), (72., 35.), (180., 65.)] {
+            for yaw in (0..360).step_by(30) {
+                let cam = Camera {
+                    size,
+                    span,
+                    yaw: yaw as f32,
+                    tilt: Some(tilt),
+                    target_y: 3.,
+                    ..Camera::default()
+                };
+                let counts = check_bound(&r, &pages, cam, None, light);
+                let frames = compare_at(&mut r, &pages, &target, cam, None, light);
+                assert_eq!(counts.map(|[c, s]| c + s), frames.map(|f| f.draw_calls));
+                if minute == 720 && span == 180. {
+                    let [a, b] = frames;
+                    // 42 hidden tables; only the six shallower west rooms
+                    // admit sun. Trimming a suffix costs no extra draw.
+                    assert_eq!(a.last_static.shadow - b.last_static.shadow, 42 * 120);
+                    assert_eq!(counts[0], counts[1]);
+                }
             }
         }
     }
@@ -379,7 +503,7 @@ fn building_visibility_peaks() {
                         target_y: 3.,
                         ..Camera::default()
                     };
-                    let [a, b] = check_bound(&r, &pages, cam);
+                    let [a, b] = check_bound(&r, &pages, cam, None, Light::NOON);
                     if span == 160. && tilt == 30. && yaw == 345 {
                         assert_eq!([a, b], wide);
                     }
@@ -487,7 +611,7 @@ fn building_visibility_regions() {
             target_y: 3.,
             ..Camera::default()
         };
-        let [a, b] = check_bound(&r, &scenes, cam);
+        let [a, b] = check_bound(&r, &scenes, cam, None, Light::NOON);
         let frames = compare(&mut r, &scenes, &target, cam, None);
         assert_eq!([a, b], [[25, 25]; 2]);
         assert_eq!(frames.map(|s| s.draw_calls), [50; 2]);
@@ -507,7 +631,7 @@ fn building_visibility_captures() {
             let target = r.target(size);
             for cam in stops(size) {
                 let [a, b] = compare(&mut r, &pages, &target, cam, None);
-                let calls = check_bound(&r, &pages, cam);
+                let calls = check_bound(&r, &pages, cam, None, Light::NOON);
                 assert_eq!(calls.map(|[c, s]| c + s), [a.draw_calls, b.draw_calls]);
                 n += 1;
                 eprintln!(
