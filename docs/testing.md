@@ -1953,7 +1953,8 @@ or normal engine builds. The movement test uses the serial schedule.
 | 96 entrances behind one 380 m wall | 400,000 clips |
 | Avenues ticks 481–504 | 8 bucket visits per final on-road walker per tick, averaged |
 | 384 m range initial static upload | 7 MiB |
-| Vary tree140 and restore it | 64 KiB per edit, one page, no routing or terrain upload |
+| Vary tree140 and restore it | 13,312 bytes (64 instances) per edit, one page, no routing or terrain upload |
+| Vary tree95 and restore it | 2,496 bytes (12 instances) per edit, one page, no routing or terrain upload |
 
 These are regression alarms for specific workloads, not player-facing
 limits. If a probe trips, compare input, output and counters before

@@ -534,7 +534,8 @@ fn vary_one_tree_and_restore_the_forest() {
                 assert_eq!(world.sites["tree95"].asset_seed, Some(expected));
                 let upload = frame.view.stats.last_upload;
                 assert!(!upload.rerouted && upload.site_pages == 1);
-                assert!((1..=64 * 1024).contains(&upload.site_bytes));
+                assert!((1..=12 * 208).contains(&upload.site_bytes));
+                assert_eq!((upload.terrain_bytes, upload.ribbon_bytes), (0, 0));
             }
             _ => {}
         }
@@ -580,7 +581,7 @@ fn vary_one_tree_and_restore_without_rebuilding_the_range() {
         } else {
             assert_eq!(seed == original.unwrap(), i >= 3);
             assert_eq!(upload.site_pages, 1);
-            assert!((1..=64 * 1024).contains(&upload.site_bytes));
+            assert!((1..=64 * 208).contains(&upload.site_bytes));
             assert!(!upload.rerouted);
             assert_eq!((upload.terrain_bytes, upload.ribbon_bytes), (0, 0));
         }

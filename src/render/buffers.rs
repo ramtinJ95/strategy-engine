@@ -140,6 +140,33 @@ fn site_groups<'a>(world: &'a World, previous: Option<&Geometry>) -> Groups<'a> 
     groups
 }
 
+#[test]
+fn dense_pages_finish_one_culling_chunk_before_starting_the_next() {
+    // Two adjacent 16 m chunks. Each holds exactly one page, split
+    // across two 8 m rows. Sorting by row first would mix both chunks.
+    for origin in [-32., 0.] {
+        let mut world = World::default();
+        for i in 0..24 {
+            let x = origin + (i / 12 * 16 + i % 6 * 2 + 1) as f64;
+            let z = origin + (i / 6 % 2 * 8 + 1) as f64;
+            let mut oak = crate::Site::new([x, z], [1.; 2], None);
+            oak.prop = Some(crate::Prop::Oak);
+            oak.high_crown = true;
+            world.place(format!("oak{i}"), oak).unwrap();
+        }
+        let groups = site_groups(&world, None);
+        assert_eq!(groups.len(), 2);
+        for (i, group) in groups.values().enumerate() {
+            assert_eq!(group.len(), 12);
+            assert!(
+                group
+                    .iter()
+                    .all(|(_, site)| { (site.center.x / 16.).floor() == origin / 16. + i as f64 })
+            );
+        }
+    }
+}
+
 impl Sites {
     fn matches(&self, group: &[(&str, &PlacedSite)]) -> bool {
         self.members.len() == group.len()
