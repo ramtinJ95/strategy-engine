@@ -23,6 +23,32 @@ enum Grab {
     },
 }
 
+// Only authored levels constrain dragging. They require a dry span map:
+// the deck has a single top, but ground can rise onto any of its banks.
+fn drag_plane(world: &World, site: &Site, camera: Camera, pixel: Vec2) -> Option<f32> {
+    let level = site.level.as_deref()?;
+    if level != crate::terrain::GROUND {
+        return Some(world.spans[level].top() as f32);
+    }
+    // A downward ray meets the highest matching top first. Ask the same
+    // support query as site placement; never take a side face or a cap.
+    // Beyond a support continue its plane and let Command::Site validate.
+    let mut height = 0.;
+    for bank in world.spans.banks() {
+        let y = bank.max.y;
+        if y > height {
+            let at = camera.plane(pixel, y as f32).as_dvec2();
+            if world
+                .surface_at(at, Some(level))
+                .is_ok_and(|s| s.elevation == y)
+            {
+                height = y;
+            }
+        }
+    }
+    Some(height as f32)
+}
+
 /// A move is reversible until release, including a suspended travel trial.
 pub(super) struct Editor {
     pub title: &'static str,
@@ -204,12 +230,7 @@ impl Editor {
                     && level.is_none_or(|id| id == crate::terrain::GROUND);
                 self.selected = site;
                 let grab = if let Some((id, site)) = self.selection() {
-                    // Only an authored level locks the drag to the original
-                    // support. An unlevelled site can also have deck support.
-                    let plane_y = site
-                        .level
-                        .as_ref()
-                        .map(|_| super::site_elevation(&self.session.world, id, site.center));
+                    let plane_y = drag_plane(&self.session.world, site, camera, pixel);
                     let anchor =
                         plane_y.map_or_else(|| Vec2::from(ground), |y| camera.plane(pixel, y));
                     Grab::Site {
@@ -266,7 +287,8 @@ impl Editor {
                 original,
                 last,
             } => {
-                let point = match *plane_y {
+                let height = drag_plane(&self.session.world, original, camera, pixel);
+                let point = match height {
                     Some(y) => camera.plane(pixel, y),
                     None => {
                         let (p, _, _, _) =
@@ -275,9 +297,10 @@ impl Editor {
                     }
                 };
                 let candidate = point + *offset;
-                if candidate.distance(*last) < 0.001 {
+                if *plane_y == height && candidate.distance(*last) < 0.001 {
                     return;
                 }
+                *plane_y = height;
                 *last = candidate;
                 let mut site = original.clone();
                 site.center = candidate.as_dvec2();

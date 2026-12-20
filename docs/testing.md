@@ -2451,7 +2451,12 @@ The first drop blocks the ground crossing and leaves **low** at
 ground. Move **high** clear of its own road, then repeat the same
 12 px left, 24 px up stroke. It ends at [2.7192, 2.5912] on the deck.
 
-An explicit level fixes the drag plane at the site's starting support.
+An explicit level keeps the grab on that level's walking surface. A
+ground drag follows the floor under the deck and rises onto a ground
+bank when the pointer crosses its top. A deck drag follows that deck,
+not a wall or an exposed patch of ground. Off the support, the floor
+or deck plane continues; the usual site checks still decide the move.
+
 The same rule moves the house in `scenes/underpass-house.jsonl` from
 [7, 4] to [7.0890, 2.6256] with a drag from [868, 420] to [859, 399]
 at the initial view. Unlevelled sites still follow visible terrain.
