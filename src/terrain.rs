@@ -323,6 +323,16 @@ impl World {
             .map_or_else(|| self.base_surface(p), |s| (s.elevation, s.part))
     }
 
+    // Network points already have a validated owner. In particular a
+    // tunnel vertex must not be lifted onto the deck above it.
+    pub(crate) fn road_height(&self, p: DVec2, level: &str) -> f64 {
+        if level == GROUND {
+            self.base_surface(p).0
+        } else {
+            self.spans[level].height
+        }
+    }
+
     fn base_surface(&self, p: DVec2) -> (f64, Option<Part>) {
         if let Some(field) = &self.relief {
             let y = field.height(p);

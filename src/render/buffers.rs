@@ -191,7 +191,7 @@ struct Plot {
 
 struct Ribbons {
     auto: bool,
-    roads: BTreeMap<String, Vec<DVec2>>,
+    roads: BTreeMap<String, crate::Road>,
     plots: Vec<Plot>,
     can_pack: bool,
     surface: Surface,

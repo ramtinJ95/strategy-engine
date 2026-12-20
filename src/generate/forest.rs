@@ -492,6 +492,7 @@ fn only_the_trunk_diverts_a_footpath() {
     session
         .execute(Command::Road {
             id: "lane".into(),
+            level: None,
             points: vec![[-10., 12.], [10., 12.]],
         })
         .unwrap();

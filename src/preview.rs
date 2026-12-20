@@ -33,7 +33,7 @@ impl Snapshot<'_> {
         }
         for &p in self
             .roads()
-            .flatten()
+            .flat_map(|road| road.iter())
             .chain(self.stair_link.iter().flatten())
             .chain(
                 self.crossings

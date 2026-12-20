@@ -135,7 +135,7 @@ impl<'a> Network<'a> {
         let mut segments = Vec::<Segment>::new();
         let pairs: Vec<_> = map
             .roads()
-            .map(Vec::as_slice)
+            .map(|r| &r[..])
             .chain(map.stair_link.as_ref().map(|p| p.as_slice()))
             .chain(map.crossings.values().flat_map(|c| {
                 [c.ground.as_slice(), c.upper.as_slice()]

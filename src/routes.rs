@@ -1,4 +1,4 @@
-use super::{DVec2, Side, Site, World};
+use super::{DVec2, Side, Site, World, terrain::GROUND};
 use crate::spatial::{Bounds, Index};
 use glam::{DVec3, Vec3Swizzles};
 use std::{
@@ -10,7 +10,116 @@ pub(crate) const ROAD_RADIUS: f64 = 1.0;
 pub(crate) const PATH_RADIUS: f64 = 0.5;
 const SETBACK: f64 = PATH_RADIUS + 0.25;
 
+/// A single-surface road or doorway connection. Plain arrays are the
+/// original wire format. On layered maps they must avoid crossings and
+/// are resolved at load; every saved road there uses { level, points }.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Road {
+    Plain(#[schemars(with = "Vec<[f64; 2]>")] Vec<DVec2>),
+    On {
+        /// "ground" or the ID of the supporting span.
+        level: String,
+        #[schemars(with = "Vec<[f64; 2]>")]
+        points: Vec<DVec2>,
+    },
+}
+
+impl std::ops::Deref for Road {
+    type Target = [DVec2];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Plain(points) | Self::On { points, .. } => points,
+        }
+    }
+}
+
+impl Road {
+    pub fn level(&self) -> &str {
+        match self {
+            Self::Plain(_) => GROUND,
+            Self::On { level, .. } => level,
+        }
+    }
+}
+
+impl World {
+    pub(super) fn polyline(&self, level: &str, points: Vec<DVec2>) -> Road {
+        if self.spans.is_empty() {
+            Road::Plain(points)
+        } else {
+            Road::On {
+                level: level.into(),
+                points,
+            }
+        }
+    }
+
+    pub(super) fn road_level(
+        &self,
+        points: &[DVec2],
+        requested: Option<&str>,
+    ) -> Result<&str, String> {
+        // Until paths and network junctions carry the same tag, keep
+        // crossings reserved for terrain links.
+        if self.spans.values().any(|s| s.blocks_road(points)) {
+            return Err("road crosses a span edge, opening or stairs".into());
+        }
+        let level = match requested {
+            Some(id) => id,
+            None if self.spans.is_empty() => GROUND,
+            None => self.surface_at(points[0], None)?.level,
+        };
+        if level == GROUND {
+            for (id, span) in &self.spans {
+                if span
+                    .ground_barriers(ROAD_RADIUS)
+                    .any(|b| points.windows(2).any(|p| b.cuts(p[0], p[1])))
+                {
+                    return Err(format!(
+                        "ground road intersects a shoulder or stairs of span {id}"
+                    ));
+                }
+            }
+            return Ok(GROUND);
+        }
+        let (id, span) = self
+            .spans
+            .get_key_value(level)
+            .ok_or_else(|| format!("unknown road level {level}"))?;
+        // A span deck is convex. A metre of clearance at every vertex
+        // keeps the entire two-metre ribbon and its end caps on the deck.
+        let b = span.bounds();
+        if points
+            .iter()
+            .any(|&p| p.cmplt(b.min + ROAD_RADIUS).any() || p.cmpgt(b.max - ROAD_RADIUS).any())
+        {
+            return Err(format!("road would leave the deck of span {id}"));
+        }
+        Ok(id)
+    }
+
+    // Plots and door approaches cannot straddle a rim, opening or flight.
+    pub(crate) fn site_level(&self, site: &Site) -> &str {
+        self.spans
+            .iter()
+            .find(|(_, s)| s.covers(site.center))
+            .map_or(GROUND, |(id, _)| id)
+    }
+
+    fn road_levels(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(GROUND).chain(self.spans.keys().map(String::as_str))
+    }
+}
+
 impl Bounds {
+    fn expanded(self, margin: f64) -> Self {
+        Self {
+            min: self.min - margin,
+            max: self.max + margin,
+        }
+    }
     pub(crate) fn crowds(self, other: Self) -> bool {
         #[cfg(test)]
         PAIRS.set(PAIRS.get() + 1);
@@ -174,23 +283,29 @@ impl crate::Terrace {
 }
 
 impl crate::Span {
-    // Reserve the rim and crossing for terrain links. Thus every ordinary
-    // road, footprint and doorway path is entirely on one unambiguous level.
+    fn ground_barriers(self, pad: f64) -> impl Iterator<Item = Bounds> {
+        let [west, east, _] = self.slabs();
+        [west, east]
+            .into_iter()
+            .map(move |s| Bounds {
+                min: s.min.xz() - pad,
+                max: s.max.xz() + pad,
+            })
+            .chain(self.flight().map(|f| f.bounds(pad)))
+    }
+
+    // Plots and legacy roads must stay outside the opening and off the rim.
     fn blocked(self, clearance: f64) -> impl Iterator<Item = Bounds> {
+        self.rim(clearance)
+            .chain([self.opening().expanded(clearance)])
+            .chain(self.flight().map(|f| f.bounds(clearance)))
+    }
+
+    fn rim(self, clearance: f64) -> impl Iterator<Item = Bounds> {
         let [a, b, c, d] = self.bounds().corners();
-        let expand = |b: Bounds| Bounds {
-            min: b.min - clearance,
-            max: b.max + clearance,
-        };
-        [
-            expand(Bounds::segment(a, b)),
-            expand(Bounds::segment(b, c)),
-            expand(Bounds::segment(c, d)),
-            expand(Bounds::segment(d, a)),
-            expand(self.opening()),
-        ]
-        .into_iter()
-        .chain(self.flight().map(|f| f.bounds(clearance)))
+        [(a, b), (b, c), (c, d), (d, a)]
+            .into_iter()
+            .map(move |(a, b)| Bounds::segment(a, b).expanded(clearance))
     }
 
     pub(crate) fn conflicts(self, site: &Site) -> bool {
@@ -206,21 +321,24 @@ impl crate::Span {
 
 // Use the landings as point targets. Through-links are added only in
 // the traversal network, never as projection targets for a new path.
-fn portals(world: &World) -> Vec<[DVec2; 2]> {
-    world
-        .terrace
-        .into_iter()
-        .flat_map(|t| t.landings())
-        .chain(world.spans.values().flat_map(|r| {
-            let links = r.links();
-            links
-                .ground
-                .into_iter()
-                .chain(links.upper)
-                .chain(links.stairs.into_iter().flatten())
-        }))
-        .map(|p| [p, p])
-        .collect()
+fn portals(world: &World, level: &str) -> Vec<[DVec2; 2]> {
+    let mut ends = Vec::new();
+    if level == GROUND
+        && let Some(t) = world.terrace
+    {
+        ends.extend(t.landings());
+    }
+    for (id, span) in &world.spans {
+        let links = span.links();
+        if level == GROUND {
+            ends.extend(links.ground);
+            ends.extend(links.stairs.map(|[_, bottom]| bottom));
+        } else if level == id {
+            ends.extend(links.upper);
+            ends.extend(links.stairs.map(|[top, _]| top));
+        }
+    }
+    ends.into_iter().map(|p| [p, p]).collect()
 }
 
 struct Link {
@@ -230,67 +348,82 @@ struct Link {
     corner: Option<usize>,
 }
 
-pub(super) fn connect<'a>(
-    world: &'a World,
-    generated: &[Vec<DVec2>],
-) -> BTreeMap<&'a str, Option<Vec<DVec2>>> {
-    let portals = portals(world);
-    let roads: Vec<_> = world
-        .roads
-        .values()
-        .chain(generated)
-        .map(Vec::as_slice)
-        .chain(portals.iter().map(|p| p.as_slice()))
-        .collect();
-    let graph = Visibility::new(world, SETBACK, 0.);
-    let route = graph.router(&roads);
-    world
-        .sites
-        .iter()
-        .filter_map(|(id, site)| {
-            let (door, start) = site.entrance()?;
-            let path = if site.disconnected {
-                None
-            } else {
-                route(start).map(|(_, mut points)| {
-                    // A diagonal last turn can clip the outer tip of an open
-                    // door. Reserve a straight approach for its swing, but
-                    // never cut a corner through a neighbour or double back
-                    // past a closer road. The plan stays put as the leaf moves.
-                    if let Some(&next) = points.get(1) {
-                        let forward = (start - door).normalize();
-                        let landing = door + forward * 1.5;
-                        if forward.perp_dot(next - start).abs() > 1e-8
-                            && forward.dot(next - landing) >= 0.
-                            && !graph.blocked(start, landing)
-                            && !graph.blocked(landing, next)
-                        {
-                            points[0] = landing;
-                        }
-                    }
-                    points.insert(0, door);
-                    points
-                })
-            };
-            Some((id.as_str(), path))
-        })
-        .collect()
+pub(super) fn connect<'a>(world: &'a World, generated: &[Road]) -> BTreeMap<&'a str, Option<Road>> {
+    let mut paths = BTreeMap::new();
+    for level in world.road_levels() {
+        let portals = portals(world, level);
+        let roads: Vec<_> = world
+            .roads
+            .values()
+            .chain(generated)
+            .filter(|road| road.level() == level)
+            .map(|r| &r[..])
+            .chain(portals.iter().map(|p| p.as_slice()))
+            .collect();
+        let graph = Visibility::new(world, SETBACK, 0., level);
+        let route = graph.router(&roads);
+        paths.extend(
+            world
+                .sites
+                .iter()
+                .filter(|(_, site)| world.site_level(site) == level)
+                .filter_map(|(id, site)| {
+                    let (door, start) = site.entrance()?;
+                    let path = if site.disconnected {
+                        None
+                    } else {
+                        route(start).map(|(_, mut points)| {
+                            // A diagonal last turn can clip the outer tip of an open
+                            // door. Reserve a straight approach for its swing, but
+                            // never cut a corner through a neighbour or double back
+                            // past a closer road. The plan stays put as the leaf moves.
+                            if let Some(&next) = points.get(1) {
+                                let forward = (start - door).normalize();
+                                let landing = door + forward * 1.5;
+                                if forward.perp_dot(next - start).abs() > 1e-8
+                                    && forward.dot(next - landing) >= 0.
+                                    && !graph.blocked(start, landing)
+                                    && !graph.blocked(landing, next)
+                                {
+                                    points[0] = landing;
+                                }
+                            }
+                            points.insert(0, door);
+                            world.polyline(level, points)
+                        })
+                    };
+                    Some((id.as_str(), path))
+                }),
+        );
+    }
+    paths
 }
 
 // For small plans, grow a tree by the shortest visible connection to any
 // point on the existing network. Pinned roads are immutable seeds. Without
 // them, the first usable entrance in ID order seeds a point, not a road.
-pub(super) fn generate(world: &World) -> Vec<Vec<DVec2>> {
-    let mut generated = Vec::new();
+pub(super) fn generate(world: &World) -> Vec<Road> {
     if !world.auto_roads {
-        return generated;
+        return Vec::new();
     }
-    let graph = Visibility::new(world, ROAD_RADIUS, 0.45);
+    world
+        .road_levels()
+        .flat_map(|level| {
+            generate_on(world, level)
+                .into_iter()
+                .map(move |points| world.polyline(level, points))
+        })
+        .collect()
+}
+
+fn generate_on(world: &World, level: &str) -> Vec<Vec<DVec2>> {
+    let mut generated = Vec::new();
+    let graph = Visibility::new(world, ROAD_RADIUS, 0.45, level);
     let mut anchors: Vec<DVec2> = Vec::new();
     for site in world
         .sites
         .values()
-        .filter(|s| s.door.is_some() && !s.disconnected)
+        .filter(|s| s.door.is_some() && !s.disconnected && world.site_level(s) == level)
     {
         // Shorten the doorstep in tight lanes. Two facing doors can otherwise
         // request exactly the same seed point and produce no road at all.
@@ -305,7 +438,7 @@ pub(super) fn generate(world: &World) -> Vec<Vec<DVec2>> {
     if anchors.is_empty() {
         return generated;
     }
-    let portals = portals(world);
+    let portals = portals(world, level);
     let seed = (world.roads.is_empty() && portals.is_empty()).then(|| [anchors.remove(0); 2]);
     // Track a lower bound for each start. Adding a road cannot invalidate a
     // known connection unless the new segment itself could be closer. Only
@@ -318,7 +451,8 @@ pub(super) fn generate(world: &World) -> Vec<Vec<DVec2>> {
     let pinned: Vec<&[DVec2]> = world
         .roads
         .values()
-        .map(Vec::as_slice)
+        .filter(|road| road.level() == level)
+        .map(|r| &r[..])
         .chain(seed.as_ref().map(|p| p.as_slice()))
         .chain(portals.iter().map(|p| p.as_slice()))
         .collect();
@@ -332,7 +466,7 @@ pub(super) fn generate(world: &World) -> Vec<Vec<DVec2>> {
         .collect();
 
     while !pending.is_empty() {
-        let authored = world.roads.len();
+        let authored = pinned.len() - portals.len() - usize::from(seed.is_some());
         let roads: Vec<_> = pinned[..authored]
             .iter()
             .copied()
@@ -422,7 +556,7 @@ struct Visibility {
 }
 
 impl Visibility {
-    fn new(world: &World, clearance: f64, extra: f64) -> Self {
+    fn new(world: &World, clearance: f64, extra: f64, level: &str) -> Self {
         let mut bounds: Vec<_> = world.sites.values().map(|s| s.padded(clearance)).collect();
         let mut corners: Vec<_> = world
             .sites
@@ -434,8 +568,14 @@ impl Visibility {
             let [_, _, right, left] = t.blocked(clearance + extra)[1].corners();
             corners.extend([left, right]);
         }
-        for r in world.spans.values() {
-            bounds.extend(r.blocked(clearance));
+        for (id, r) in &world.spans {
+            if level == GROUND {
+                bounds.extend(r.ground_barriers(clearance));
+            } else if level == id {
+                bounds.extend(r.rim(clearance));
+            } else {
+                continue;
+            }
             if let Some(f) = r.flight() {
                 let [_, _, right, left] = f.bounds(clearance + extra).corners();
                 corners.extend([left, right]);
@@ -667,7 +807,7 @@ fn routing_work_budget_for_local_and_shared_detours() {
     let mut wall = World::default();
     wall.roads.insert(
         "main".into(),
-        vec![DVec2::new(-200., -20.), DVec2::new(200., -20.)],
+        Road::Plain(vec![DVec2::new(-200., -20.), DVec2::new(200., -20.)]),
     );
     wall.place("wall".into(), Site::new([0., 0.], [380., 6.], None))
         .unwrap();
@@ -703,7 +843,7 @@ fn local_detours_match_a_full_corner_search() {
     }
     let road = [DVec2::new(-16., -4.), DVec2::new(16., -4.)];
     let roads = [road.as_slice()];
-    let graph = Visibility::new(&world, SETBACK, 0.);
+    let graph = Visibility::new(&world, SETBACK, 0., GROUND);
     let route = graph.router(&roads);
     let mut blocked = 0;
     for x in -18..=18 {

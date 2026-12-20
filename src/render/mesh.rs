@@ -256,10 +256,16 @@ impl<'a> Mesh<'a> {
         (self.vertices.len() * size_of::<Vertex>() + self.indices.len() * size_of::<u32>()) as u64
     }
 
-    pub fn with_ribbons(self, scene: &Snapshot<'_>) -> Self {
-        self.ribbons_at(scene.roads(), scene.paths.values().flatten(), |p| {
-            scene.world.surface(p).0 as f32
-        })
+    pub fn with_ribbons(mut self, scene: &Snapshot<'_>) -> Self {
+        for road in scene.roads() {
+            let y = scene.world.road_height(road[0], road.level()) as f32;
+            self.ribbon(road, ROAD_RADIUS as f32, y + 0.02, ROAD);
+        }
+        for path in scene.paths.values().flatten() {
+            let y = scene.world.road_height(path[0], path.level()) as f32;
+            self.ribbon(path, PATH_RADIUS as f32, y + 0.012, PATH);
+        }
+        self
     }
 
     pub fn ribbons_at<'r>(

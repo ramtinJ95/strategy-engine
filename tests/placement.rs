@@ -4,6 +4,7 @@ use strategy_engine::{Command, Session, Side, Site};
 fn road() -> Command {
     Command::Road {
         id: "main".into(),
+        level: None,
         points: vec![[-10.0, 10.0], [10.0, 10.0]],
     }
 }

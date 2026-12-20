@@ -23,6 +23,7 @@ pub use motion::{Motion, MotionStatus, Route, TICK_HZ, Waypoint};
 pub use render::{
     AtlasStats, Camera, Capture, DrawStats, StaticTriangles, StaticUpload, finish_code,
 };
+pub use routes::Road;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
@@ -56,6 +57,8 @@ pub enum Command {
     /// Add or replace a major road. Points are [x, z] in metres.
     Road {
         id: String,
+        /// "ground" or a span ID. Omit only on an unambiguous road outside crossings.
+        level: Option<String>,
         points: Vec<[f64; 2]>,
     },
     /// Add or replace a rectangular footprint. Omit door for an obstacle.
@@ -290,7 +293,7 @@ pub struct Plan {
     #[serde(default)]
     pub auto_roads: bool,
     #[serde(default)]
-    pub roads: BTreeMap<String, Vec<[f64; 2]>>,
+    pub roads: BTreeMap<String, Road>,
     pub sites: BTreeMap<String, Site>,
 }
 
@@ -330,7 +333,7 @@ pub struct World {
     terrace: Option<Terrace>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     auto_roads: bool,
-    roads: BTreeMap<String, Vec<DVec2>>,
+    roads: BTreeMap<String, Road>,
     sites: BTreeMap<String, PlacedSite>,
 }
 
@@ -383,8 +386,8 @@ pub struct Snapshot<'a> {
     #[serde(flatten)]
     pub world: &'a World,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub generated_roads: Vec<Vec<DVec2>>,
-    pub paths: BTreeMap<&'a str, Option<Vec<DVec2>>>,
+    pub generated_roads: Vec<Road>,
+    pub paths: BTreeMap<&'a str, Option<Road>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stair_link: Option<[DVec2; 2]>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -392,7 +395,7 @@ pub struct Snapshot<'a> {
 }
 
 impl Snapshot<'_> {
-    fn roads(&self) -> impl Iterator<Item = &Vec<DVec2>> {
+    fn roads(&self) -> impl Iterator<Item = &Road> {
         self.world
             .roads
             .iter()
@@ -526,6 +529,44 @@ impl World {
             elevation,
             self.relief.as_ref().map(|f| f.grid.as_ref()),
         )
+    }
+
+    fn place_road(
+        &mut self,
+        id: String,
+        level: Option<String>,
+        points: Vec<DVec2>,
+    ) -> Result<(), String> {
+        validate_id(&id)?;
+        if self.spans.contains_key(&id) {
+            return Err("id already used by a span".into());
+        }
+        if self.sites.contains_key(&id) {
+            return Err("id already used by a site".into());
+        }
+        if points.len() < 2 || !points.iter().copied().all(in_bounds) {
+            return Err("road requires at least two points within +/-10000 m".into());
+        }
+        if points.windows(2).any(|p| p[0].distance(p[1]) < 0.01) {
+            return Err("road segments must be at least 0.01 m long".into());
+        }
+        if self.terrace.is_some_and(|t| t.blocks_road(&points)) {
+            return Err("road would cross the terrace edge or stairs".into());
+        }
+        let level = self.road_level(&points, level.as_deref())?;
+        if self
+            .relief
+            .as_ref()
+            .is_some_and(|f| f.plan.blocks_road(&points))
+        {
+            return Err("road would enter an ungraded relief band".into());
+        }
+        if self.sites.values().any(|s| s.blocks(&points)) {
+            return Err("road would intersect a site or its setback".into());
+        }
+        let road = self.polyline(level, points);
+        self.roads.insert(id, road);
+        Ok(())
     }
 
     fn place(&mut self, id: String, site: Site) -> Result<(), String> {
@@ -669,12 +710,14 @@ impl Session {
                 if let Some(relief) = plan.relief {
                     next.world.set_relief(relief)?;
                 }
-                for (id, points) in plan.roads {
-                    next.execute(Command::Road {
-                        id: id.clone(),
-                        points,
-                    })
-                    .map_err(|e| format!("road {id}: {e}"))?;
+                for (id, road) in plan.roads {
+                    let (level, points) = match road {
+                        Road::Plain(points) => (None, points),
+                        Road::On { level, points } => (Some(level), points),
+                    };
+                    next.world
+                        .place_road(id.clone(), level, points)
+                        .map_err(|e| format!("road {id}: {e}"))?;
                 }
                 for (id, site) in plan.sites {
                     next.execute(Command::Site {
@@ -705,38 +748,8 @@ impl Session {
                 // roads, paths and terrain change, not the site assemblies.
                 world.terrace = Some(next);
             }
-            Command::Road { id, points } => {
-                validate_id(&id)?;
-                if world.spans.contains_key(&id) {
-                    return Err("id already used by a span".into());
-                }
-                if world.sites.contains_key(&id) {
-                    return Err("id already used by a site".into());
-                }
-                let points: Vec<_> = points.into_iter().map(DVec2::from).collect();
-                if points.len() < 2 || !points.iter().copied().all(in_bounds) {
-                    return Err("road requires at least two points within +/-10000 m".into());
-                }
-                if points.windows(2).any(|p| p[0].distance(p[1]) < 0.01) {
-                    return Err("road segments must be at least 0.01 m long".into());
-                }
-                if world.terrace.is_some_and(|t| t.blocks_road(&points)) {
-                    return Err("road would cross the terrace edge or stairs".into());
-                }
-                if world.spans.values().any(|s| s.blocks_road(&points)) {
-                    return Err("road would cross a span edge, reserved crossing or stairs".into());
-                }
-                if world
-                    .relief
-                    .as_ref()
-                    .is_some_and(|f| f.plan.blocks_road(&points))
-                {
-                    return Err("road would enter an ungraded relief band".into());
-                }
-                if world.sites.values().any(|s| s.blocks(&points)) {
-                    return Err("road would intersect a site or its setback".into());
-                }
-                world.roads.insert(id, points);
+            Command::Road { id, level, points } => {
+                world.place_road(id, level, points.into_iter().map(DVec2::from).collect())?;
             }
             Command::Site { id, site } => world.place(id, site)?,
             Command::Vary { id, seed } => {
