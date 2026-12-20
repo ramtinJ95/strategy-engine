@@ -39,6 +39,30 @@ fn compare(a: &Value, b: &Value, field: &str) {
 }
 
 #[test]
+fn fingerprint_tracks_boulder_level_off_the_delivery_route() {
+    let mut plan = layout();
+    plan["spans"]["pass"] = json!({"center":[40,40],"size":[36,12],"height":5,
+        "clear_height":3.25,"opening_width":10});
+    plan["sites"]["boulder"] =
+        json!({"center":[43,42.5],"size":[3,3],"prop":"boulder","level":"ground"});
+    let mut raised = plan.clone();
+    raised["sites"]["boulder"]["level"] = json!("pass");
+    compare(&plan, &raised, "site level");
+
+    // Both plots are outside the span. Swap explicit and implicit ground:
+    // the suffix still contains exactly one "ground", but on a different ID.
+    plan["sites"]["boulder"]["center"] = json!([65, 40]);
+    plan["sites"]["other"] = json!({"center":[75,40],"size":[3,3],"prop":"boulder"});
+    let mut swapped = plan.clone();
+    swapped["sites"]["boulder"]
+        .as_object_mut()
+        .unwrap()
+        .remove("level");
+    swapped["sites"]["other"]["level"] = json!("ground");
+    compare(&plan, &swapped, "site level owner");
+}
+
+#[test]
 fn fingerprint_tracks_the_terrace_landing_off_the_route() {
     let mut plan = layout();
     plan["terrace"] = json!({"edge_z":-48,"stair_x":20,"steps":20});
