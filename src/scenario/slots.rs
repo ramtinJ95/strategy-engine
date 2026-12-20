@@ -5,6 +5,7 @@ use crate::{
     Command, Plan, Reply, Session,
     fingerprint::{Canonical, Section},
     journal::{Comparison, Cursor, Trace},
+    traffic::checkpoint::{Checkpoint, MAX_CHECKPOINT},
     validate_id,
 };
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, limits::Limit, params};
@@ -20,12 +21,15 @@ mod tests;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const APP: i32 = i32::from_be_bytes(*b"STPL");
-const VERSION: i32 = 1;
-const GENERATION: &str = "CREATE TABLE generation(id INTEGER PRIMARY KEY CHECK(id=1), slot TEXT NOT NULL, revision INTEGER NOT NULL, manifest TEXT NOT NULL, seal TEXT NOT NULL) STRICT";
-const JOURNAL: &str =
-    "CREATE TABLE journal(id INTEGER PRIMARY KEY CHECK(id=1), trace BLOB NOT NULL) STRICT";
+const VERSION: i32 = 2;
+const GENERATION: &str = "CREATE TABLE generation(id INTEGER PRIMARY KEY CHECK(id=1), slot TEXT NOT NULL, revision INTEGER NOT NULL, manifest TEXT NOT NULL, seal TEXT NOT NULL, direct INTEGER NOT NULL CHECK(direct IN(0,1))) STRICT";
+const JOURNAL: &str = "CREATE TABLE journal(id INTEGER PRIMARY KEY CHECK(id=1), trace BLOB NOT NULL, checkpoint BLOB) STRICT";
 const MAX_TRACE: usize = 2 << 20;
-const MAX_FILE: u64 = 8 << 20;
+// Both blobs share one record. Allow 4 KiB for record framing. SQLite
+// can allocate the replacement before freeing the old overflow pages;
+// budget two full payloads plus 2 MiB for schema, generation and paging.
+const MAX_RECORD: usize = MAX_TRACE + MAX_CHECKPOINT + 4096;
+const MAX_FILE: u64 = (2 * (MAX_TRACE + MAX_CHECKPOINT) + (2 << 20)) as u64;
 
 pub struct Play {
     session: Box<Session>,
@@ -78,22 +82,47 @@ impl Play {
         slot: &str,
         expected: u64,
     ) -> std::result::Result<(u64, Cursor), String> {
-        self.save(slot, expected)
+        self.save(slot, expected, false)
             .map_err(|e| format!("cannot save slot: {e}"))
     }
 
-    fn save(&mut self, name: &str, expected: u64) -> Result<(u64, Cursor)> {
+    /// Require direct resume. Never substitute a replay-only save.
+    pub fn save_checkpoint(
+        &mut self,
+        slot: &str,
+        expected: u64,
+    ) -> std::result::Result<(u64, Cursor), String> {
+        self.save(slot, expected, true)
+            .map_err(|e| format!("cannot save slot: {e}"))
+    }
+
+    fn save(&mut self, name: &str, expected: u64, direct: bool) -> Result<(u64, Cursor)> {
         validate_id(name)?;
-        let trace = self
-            .session
-            .save_trace(&self.manifest.build, &self.manifest.layout)?;
+        let (trace, checkpoint) =
+            self.session
+                .save_trace(&self.manifest.build, &self.manifest.layout, direct)?;
         let bytes = serde_json::to_vec(trace)?;
         if bytes.len() > MAX_TRACE {
             return Err("journal exceeds 2 MiB".into());
         }
+        let checkpoint = checkpoint.as_ref().map(serde_json::to_vec).transpose()?;
+        if checkpoint
+            .as_ref()
+            .is_some_and(|b| b.len() > MAX_CHECKPOINT)
+        {
+            return Err(format!("walking checkpoint exceeds {MAX_CHECKPOINT} bytes").into());
+        }
         let manifest = serde_json::to_string(&self.manifest)?;
-        let write =
-            |slot: &mut Slot, new| slot.write(expected, new, &manifest, &trace.head, &bytes);
+        let write = |slot: &mut Slot, new| {
+            slot.write(
+                expected,
+                new,
+                &manifest,
+                &trace.head,
+                &bytes,
+                checkpoint.as_deref(),
+            )
+        };
         let revision = if let Some(slot) = self.writer.as_mut().filter(|s| s.name == name) {
             write(slot, None)?
         } else {
@@ -156,10 +185,10 @@ impl Play {
             .or(self.writer.as_ref())
             .expect("selected writer");
         slot.check(&path)?;
-        let (revision, trace) = slot.read(&self.manifest)?;
+        let (revision, trace, checkpoint) = slot.read(&self.manifest)?;
         let report = self
             .session
-            .prepare_restore(self.plan.clone(), trace)?
+            .prepare_delivery(self.plan.clone(), trace, checkpoint)?
             .publish();
         if let Some(slot) = next {
             self.writer = Some(slot);
@@ -217,12 +246,25 @@ struct Slot {
 
 // The journal head already binds the initializer, orders, checks and target.
 // Bind the generation and exact scenario to it, too.
-fn seal(slot: &str, revision: u64, manifest: &str, head: &str) -> String {
+fn seal(
+    slot: &str,
+    revision: u64,
+    manifest: &str,
+    head: &str,
+    trace: &[u8],
+    checkpoint: Option<&[u8]>,
+) -> String {
     let mut section = Section::new("slot");
     slot.feed(&mut section);
     revision.feed(&mut section);
     manifest.feed(&mut section);
     head.feed(&mut section);
+    if let Some(bytes) = checkpoint {
+        // The journal head binds combined digests. Also bind individual
+        // sections at intermediate stops we won't simulate on this open.
+        section.blob(trace);
+        section.blob(bytes);
+    }
     section.finish()
 }
 
@@ -233,7 +275,7 @@ impl Slot {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
         db.busy_timeout(Duration::ZERO)?;
-        db.set_limit(Limit::SQLITE_LIMIT_LENGTH, (MAX_TRACE + 4096) as i32)?;
+        db.set_limit(Limit::SQLITE_LIMIT_LENGTH, i32::try_from(MAX_RECORD)?)?;
         db.execute_batch(
             "PRAGMA trusted_schema=OFF; PRAGMA locking_mode=EXCLUSIVE;
                           PRAGMA synchronous=EXTRA; PRAGMA fullfsync=ON;",
@@ -278,12 +320,13 @@ impl Slot {
         Ok(())
     }
 
-    fn read(&self, current: &Manifest) -> Result<(u64, Trace)> {
-        let (slot, revision, text, expected): (String, i64, String, String) = self.db.query_one(
-            "SELECT slot,revision,manifest,seal FROM generation",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )?;
+    fn read(&self, current: &Manifest) -> Result<(u64, Trace, Option<Checkpoint>)> {
+        let (slot, revision, text, expected, direct): (String, i64, String, String, bool) =
+            self.db.query_one(
+                "SELECT slot,revision,manifest,seal,direct FROM generation",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
         let revision = u64::try_from(revision)?;
         if slot != self.name || revision == 0 || text.len() > 4096 {
             return Err("wrong slot identity or revision".into());
@@ -301,21 +344,32 @@ impl Slot {
         if text != serde_json::to_string(current)? {
             return Err("slot scenario source, layout or bake mismatch".into());
         }
-        let mut query = self.db.prepare("SELECT trace FROM journal")?;
+        let mut query = self.db.prepare("SELECT trace,checkpoint FROM journal")?;
         let mut rows = query.query([])?;
-        let bytes = rows
-            .next()?
-            .ok_or("missing slot journal")?
-            .get_ref(0)?
-            .as_blob()?;
+        let row = rows.next()?.ok_or("missing slot journal")?;
+        let bytes = row.get_ref(0)?.as_blob()?;
+        let checkpoint = row.get_ref(1)?.as_blob_or_null()?;
+        if checkpoint.is_some_and(|b| b.len() > MAX_CHECKPOINT) {
+            return Err(format!("walking checkpoint exceeds {MAX_CHECKPOINT} bytes").into());
+        }
         if bytes.len() > MAX_TRACE {
             return Err("journal exceeds 2 MiB".into());
         }
         let trace: Trace = serde_json::from_slice(bytes)?;
-        if seal(&slot, revision, &text, &trace.head) != expected {
+        if direct != checkpoint.is_some() {
+            return Err("missing or unexpected walking checkpoint".into());
+        }
+        if seal(&slot, revision, &text, &trace.head, bytes, checkpoint) != expected {
             return Err("slot generation mismatch".into());
         }
-        Ok((revision, trace))
+        if direct {
+            trace.require_walk()?;
+        }
+        Ok((
+            revision,
+            trace,
+            checkpoint.map(serde_json::from_slice).transpose()?,
+        ))
     }
 
     fn write(
@@ -325,6 +379,7 @@ impl Slot {
         manifest: &str,
         head: &str,
         bytes: &[u8],
+        checkpoint: Option<&[u8]>,
     ) -> Result<u64> {
         let tx = self
             .db
@@ -364,16 +419,20 @@ impl Slot {
             );
         }
         let revision = previous + 1;
-        tx.execute("INSERT OR REPLACE INTO journal VALUES(1,?)", [bytes])?;
+        tx.execute(
+            "INSERT OR REPLACE INTO journal VALUES(1,?,?)",
+            params![bytes, checkpoint],
+        )?;
         #[cfg(test)]
         tests::interrupt("journal", &tx);
         tx.execute(
-            "INSERT OR REPLACE INTO generation VALUES(1,?,?,?,?)",
+            "INSERT OR REPLACE INTO generation VALUES(1,?,?,?,?,?)",
             params![
                 self.name,
                 i64::try_from(revision)?,
                 manifest,
-                seal(&self.name, revision, manifest, head)
+                seal(&self.name, revision, manifest, head, bytes, checkpoint),
+                checkpoint.is_some()
             ],
         )?;
         #[cfg(test)]

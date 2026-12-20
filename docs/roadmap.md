@@ -10,7 +10,8 @@ Use that street to compare part reuse, then check the forest transition.
 
 **Game development: not ready.** Crowd trials and a two-level crossing
 work on resident maps, not the streamed landscape. We can compare two
-resident deliveries at the same tick, but cannot yet save and resume one.
+resident deliveries at the same tick and [save and resume a short
+delivery](testing.md#save-and-reopen-a-short-delivery) in a private slot.
 We start building the game when the systems pass
 [one riverside settlement test](#when-the-engine-is-ready).
 That includes [replacing a gameplay controller](#7-gameplay-scripting)
@@ -28,7 +29,7 @@ The [game design](design.md) explains why these capabilities matter.
 | 3 | [Terrain, water and navigation](#3-terrain-water-and-navigation) | Foundations only (resident crossing) | A connected riverside settlement |
 | 4 | [Rendering and environment](#4-rendering-and-environment) | Foundations only (fixed resident time) | Readable streets in motion, weather and darkness |
 | 5 | [Physics, animation and population](#5-physics-animation-and-population) | Foundations only | A living settlement independent of the camera |
-| 6 | [Persistence, tooling and performance](#6-persistence-tooling-and-performance) | Foundations only (traffic fingerprints, no trial saves) | A reproducible test of the whole engine |
+| 6 | [Persistence, tooling and performance](#6-persistence-tooling-and-performance) | Foundations only (private slots for short resident delivery journals) | A reproducible test of the whole engine |
 | 7 | [Gameplay scripting](#7-gameplay-scripting) | Planned | Change game mechanics during play without recompiling the engine |
 
 **Planned** means no implementation exists yet.
@@ -680,7 +681,10 @@ parts should fall, and affected routes must update or report a blockage.
 
 **Today:** a [read-only fingerprint](testing.md#compare-two-deliveries)
 compares resident traffic and supply by section without advancing the trial.
-It cannot save or restore a delivery.
+[Private slots](testing.md#save-and-reopen-a-short-delivery) replay short
+resident delivery journals and reopen paused on the same build and plan
+revision. [Fixed walking flows](testing.md#resume-a-walking-crowd-without-replaying-the-prefix)
+can also resume from a checkpoint without replaying earlier ticks.
 [SQLite overrides](testing.md#stream-a-mountain-pass-and-revisit-a-save),
 [offscreen controls](testing.md#drive-the-viewer-without-a-window),
 [frame counters](testing.md#read-frame-and-renderer-counters) and
@@ -760,6 +764,21 @@ package without invalidating genuinely dry regions.
 - [ ] Test `-wal`, `-shm`, an orphan `-journal` and a non-regular `-journal` on first save; accepting any sidecar there survives the tests
 - [ ] Report the underlying first-save error (for example permission denied on a read-only empty file) instead of always `cannot create new slot: File exists`
 - [ ] Document that first save reclaims an empty foreign SQLite file placed by hand in `saves/`, or require a marker
+- [x] [Resume fixed walking flows from a verified checkpoint without simulating the prefix](testing.md#resume-a-walking-crowd-without-replaying-the-prefix) (#144)
+- [ ] Check a blocked walker's wait against motion time minus elapsed movement, not just the target tick
+- [ ] Interrupt a first save with `checkpoint:true` at every point in `interrupted_first_save_reclaims_only_an_uncommitted_name` (review probe: never torn at six points)
+- [ ] Terminate a child at the `empty` interrupt hook itself: the test reuses that name only as the blocked creator's tag
+- [ ] Cover empty SQLite databases with non-default page sizes and unlocked `-journal` sidecars for a first checkpoint save
+- [ ] Pin the size test of the empty-database check (`page_size * page_count == file length`) with a trailing-bytes empty SQLite file: skipping it survives both first-save tests
+- [ ] The `non-database` case of the first-save tests is refused in `Slot::connect` and never reaches the emptiness check: say so in the test or add a case that does
+- [ ] Match the first-save refusal without the Unix-only `(os error 17)` text
+- [ ] Test mixed checkpoint/replay transitions in `interrupted_update` and include `direct` in the generation tuple
+- [ ] Pin when corrupted intermediate checks surface: direct resume compares only the first and last checks; full replay checks every stop
+- [ ] Clarify why `workers_last_tick` telemetry can differ before the first step after resume
+- [ ] Bound checkpoint error replies instead of echoing a hostile 6 MiB string
+- [ ] Validate `Walker.level` before allocating the decoded string
+- [ ] Use consistent units in the journal and checkpoint limit errors (MiB versus bytes)
+- [ ] Reseal a walking checkpoint as `Complete` with residents still en route and assert the status refusal
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions

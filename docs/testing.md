@@ -296,16 +296,100 @@ The second process exits 1 because it received errors.
   unclaimed database under its exclusive lock. Even a refused open may
   roll back a hot journal on disk; this is intentional recovery.
 - `open_slot` verifies the container and the exact scenario manifest, including
-  build, plan and fingerprint version, then [replays before switching](#switch-to-a-verified-delivery).
+  build, plan and fingerprint version, then verifies a [walking checkpoint](#resume-a-walking-crowd-without-replaying-the-prefix)
+  or [replays before switching](#switch-to-a-verified-delivery).
   The loaded delivery is paused at `target` until an explicit step. No time
-  passes while closed. No migration, checkpoints or automatic saves.
-- Each slot is SQLite `STPL` version 1. One rollback-journal transaction
-  writes the trace (up to 2 MiB) and generation, with `synchronous=EXTRA`
-  and `fullfsync=ON`. Wait for `saved` after commit. If the reply is lost,
+  passes while closed. No migration or automatic saves.
+- Each slot is SQLite `STPL` version 2. One rollback-journal transaction
+  writes the trace (up to 2 MiB), optional checkpoint (up to 6 MiB)
+  and generation, with `synchronous=EXTRA` and `fullfsync=ON`. The two
+  blobs share a record capped at 8,392,704 bytes (8 MiB + 4 KiB).
+  The database limit is 18 MiB to fit both the old and replacement
+  payloads during an update. The rollback journal limit is 36 MiB.
+  Wait for `saved` after commit. If the reply is lost,
   reopen and check the revision; do not retry blindly. Keep SQLite sidecars
   with the database for recovery. The interruption test forces dirty pages
   out and exits a child without unwinding during an update. It verifies the
   exact old or new generation after **process exit**, not power loss.
+
+### Resume a walking crowd without replaying the prefix
+
+Save at tick 60, then compare the next traffic reply and fingerprint in a
+fresh process with the next two lines from the process that kept playing.
+
+```sh
+set -e -o pipefail
+bin=target/debug/strategy-engine
+root=$(mktemp -d)
+mkdir "$root/pass"
+head -1 scenes/ridge.jsonl > "$root/pass/plan.jsonl"
+echo '{"op":"describe_scenario","revision":"pass"}' | "$bin" --scenario "$root" |
+  jq -e '.manifest' > "$root/pass/manifest.json"
+play() { echo '{"op":"open_scenario","revision":"pass","record":true}'; }
+walk() {
+  tail -1 scenes/ridge.jsonl
+  echo '{"op":"step","ticks":20}'
+  echo '{"op":"step","ticks":40}'
+}
+next() { echo '{"op":"step","ticks":1}'; echo '{"op":"fingerprint"}'; }
+{
+  play; walk
+  echo '{"op":"save_slot","slot":"walk","expected_revision":0,"checkpoint":true}'
+  next
+} | "$bin" --scenario "$root" > "$root/live"
+{
+  play
+  echo '{"op":"open_slot","slot":"walk"}'
+  next
+} | "$bin" --scenario "$root" > "$root/resumed"
+jq -se '.[1].paused and .[1].checked==2 and .[1].checkpoint==.[1].target
+  and .[1].target.tick==60 and .[3].tick==61' "$root/resumed"
+tail -2 "$root/live" > "$root/expected"
+tail -2 "$root/resumed" | cmp "$root/expected" -
+rc=0
+{
+  play; walk
+  echo '{"op":"convoy","lane":0,"action":"hold"}'
+  echo '{"op":"save_slot","slot":"held","expected_revision":0,"checkpoint":true}'
+} | "$bin" --scenario "$root" > "$root/rejected" || rc=$?
+test "$rc" = 1
+test ! -e "$root/pass/saves/held.sqlite"
+tail -1 "$root/rejected" | jq -er '.error | select(. ==
+  "cannot save slot: walking checkpoint does not support diversion or hold")'
+rm -r "$root"
+```
+
+Expect `true`, a silent `cmp`, then the hold diagnostic above with no new
+slot. The two checks on open are the initialized
+trial and the checkpoint, not a resimulation of tick 20. The generation
+seal covers the whole trace and checkpoint, including skipped checks.
+
+`save_slot` defaults to journal replay. Set `checkpoint:true` to require a
+version 1 walking checkpoint in the same journal row. This requires a
+`traffic` trial past tick zero with single-trip walkers, no cargo, no
+work and no recorded orders. Supply, solo travel, shuttles, shifts,
+diversions, holds, daylight and distance orders are refused, not silently
+saved as replay. The ordered flows identify the routes to rebuild.
+The engine restores each resident by slot, checks lane, release, position,
+waypoint and level against the route and elapsed movement time, rebuilds
+districts and spare name buffers, and compares all nine
+fingerprint sections before switching. `loaded.checkpoint` names that cursor.
+A missing or invalid checkpoint is an error, never a request to try replay.
+The checkpoint budget covers 16,384 walkers with 64-byte level names:
+360 bytes per row including its separator, plus a 153-byte envelope,
+rounded up to a whole MiB. Oversized blobs are refused before decoding.
+The journal limits still apply; this does not compact history.
+
+For the full 8,192-walker private-state comparison, run the slower test
+explicitly. It compares both tick 3,200 and tick 6,760 restarts with
+uninterrupted movement through ticks 7,000 and 7,728:
+
+```sh
+for workers in 1 4; do
+  STRATEGY_WORKERS=$workers cargo test --locked --release --lib \
+    walking_checkpoint_matches_private_avenues_state_and_suffix -- --ignored --nocapture || exit 1
+done
+```
 
 ## Generate an editable village
 
