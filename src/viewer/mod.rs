@@ -809,6 +809,11 @@ impl Viewer {
 
     fn show(&mut self, ui: &mut Ui) -> Result<Rect, String> {
         let start = self.profiler.begin(ui).then(Instant::now);
+        // Consume due simulation ticks before the time panel reads the
+        // minute, so its label and the light describe the same frame.
+        if let Mode::Edit(w) = &mut self.mode {
+            w.playback.begin_frame(ui, &mut w.editor);
+        }
         if ui.ctx().current_pass_index() == 0 && ui.input(|i| pressed_once(i, Key::F6)) {
             self.daylight_panel = !self.daylight_panel;
         }
