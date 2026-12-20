@@ -18,7 +18,9 @@ fn restore(start: &Traffic, live: &Traffic) -> Traffic {
     let bytes = serde_json::to_vec(&Checkpoint::capture(live, cursor)).unwrap();
     let decoded: Checkpoint = serde_json::from_slice(&bytes).unwrap();
     let mut restored = start.clone();
-    decoded.apply(&mut restored, cursor).unwrap();
+    decoded
+        .apply(&mut restored, cursor, std::iter::empty())
+        .unwrap();
     live.assert_same_state(&restored);
     restored
 }
@@ -34,9 +36,33 @@ fn stairs() -> String {
 }
 
 #[test]
+fn supply_checkpoint_reuses_routes_and_buffers_through_reassignment() {
+    let start = initialized(include_str!("../../../scenes/supply.jsonl"));
+    let mut live = start.clone();
+    let mut resumed = restore(&start, &live);
+    let mut changed = false;
+    for _ in 0..6000 {
+        live.advance(1);
+        ALLOCATIONS.set(0);
+        resumed.advance(1);
+        assert_eq!(ALLOCATIONS.get(), 0);
+        if live.lanes[0].flow.to != start.lanes[0].flow.to {
+            live.assert_same_state(&resumed);
+            resumed = restore(&start, &live);
+            changed = true;
+            break;
+        }
+    }
+    assert!(changed);
+    live.advance(2000);
+    resumed.advance(2000);
+    live.assert_same_state(&resumed);
+}
+
+#[test]
 fn checkpoint_decoder_rejects_an_extra_walker_before_decoding_it() {
     let row = r#"{"lane":0,"release":0,"state":"queued","position":null,"next":1,"elapsed":0,"wait":0,"arrived":null,"level":null},"#;
-    let mut input = r#"{"format":1,"cursor":{"epoch":1,"tick":1,"last_applied_seq":0},"status":"running","walkers":["#.to_owned();
+    let mut input = r#"{"format":2,"cursor":{"epoch":1,"tick":1,"last_applied_seq":0},"status":"running","walkers":["#.to_owned();
     input.push_str(&row.repeat(16_384));
     input.push_str("false]}");
     let Err(error) = serde_json::from_str::<Checkpoint>(&input) else {
@@ -59,7 +85,9 @@ fn checkpoint_repartitions_without_relying_on_saved_districts() {
     t.advance(1);
     let checkpoint = Checkpoint::capture(&t, cursor);
     t.districts = crate::traffic::Districts::single(t.lanes.len(), t.agents.len());
-    checkpoint.apply(&mut t, cursor).unwrap();
+    checkpoint
+        .apply(&mut t, cursor, std::iter::empty())
+        .unwrap();
     assert_eq!(t.census().districts, 64);
 }
 

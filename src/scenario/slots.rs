@@ -107,7 +107,7 @@ impl Play {
             .as_ref()
             .is_some_and(|b| b.len() > MAX_CHECKPOINT)
         {
-            return Err("walking checkpoint exceeds 3 MiB".into());
+            return Err("checkpoint exceeds 3 MiB".into());
         }
         let manifest = serde_json::to_string(&self.manifest)?;
         let write = |slot: &mut Slot, new| {
@@ -338,20 +338,20 @@ impl Slot {
         let bytes = row.get_ref(0)?.as_blob()?;
         let checkpoint = row.get_ref(1)?.as_blob_or_null()?;
         if checkpoint.is_some_and(|b| b.len() > MAX_CHECKPOINT) {
-            return Err("walking checkpoint exceeds 3 MiB".into());
+            return Err("checkpoint exceeds 3 MiB".into());
         }
         if bytes.len() > MAX_TRACE {
             return Err("journal exceeds 2 MiB".into());
         }
         let trace: Trace = serde_json::from_slice(bytes)?;
         if direct != checkpoint.is_some() {
-            return Err("missing or unexpected walking checkpoint".into());
+            return Err("missing or unexpected checkpoint".into());
         }
         if seal(&slot, revision, &text, &trace.head, bytes, checkpoint) != expected {
             return Err("slot generation mismatch".into());
         }
         if direct {
-            trace.require_walk()?;
+            trace.require_checkpoint()?;
         }
         Ok((
             revision,

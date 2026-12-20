@@ -1,5 +1,6 @@
 //! Freight is claimed before parallel movement and credited after it.
 //! Workers never race a shared inventory or pick a job in completion order.
+pub(super) mod checkpoint;
 #[cfg(test)]
 mod fingerprint_tests;
 mod production;

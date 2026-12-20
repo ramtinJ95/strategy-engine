@@ -4,7 +4,7 @@
 use super::{Agent, State, Traffic};
 use crate::fingerprint::{Canonical, Section, record, tags};
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
 #[cfg(test)]
@@ -12,14 +12,15 @@ mod tests;
 
 const HISTORY: usize = 4096;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Ticket {
     pub request: usize,
     pub unit: u32,
     pub attempt: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
     Reserved,
@@ -29,7 +30,8 @@ pub enum Stage {
     Lost,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct Event {
     pub tick: u64,
     pub resident: usize,
@@ -61,7 +63,62 @@ impl Clone for Custody {
     }
 }
 
+// An active ticket can predate the retained history. Preserve it separately,
+// but refill the fresh trial's ring so a resumed turn cannot allocate.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Snapshot {
+    oldest: u64,
+    #[serde(deserialize_with = "crate::journal::bounded::<_, _, HISTORY>")]
+    events: Vec<Event>,
+    #[serde(deserialize_with = "crate::journal::bounded::<_, _, { super::MAX_AGENTS }>")]
+    active: Vec<Event>,
+}
+
 impl Custody {
+    pub(super) fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            oldest: self.oldest,
+            events: self.events.iter().copied().collect(),
+            active: self.active.iter().flatten().copied().collect(),
+        }
+    }
+
+    pub(super) fn restore(
+        &mut self,
+        log: Snapshot,
+        board: &super::Supply,
+        tick: u64,
+    ) -> Result<(), String> {
+        // No losses or retries in these trials: one ticket per claimed unit.
+        for (issued, r) in self.issued.iter_mut().zip(&board.requests) {
+            *issued = r.demand.units - r.unclaimed;
+        }
+        if log.oldest > 4 * u64::from(u32::MAX) * super::MAX_FLOWS as u64
+            || log.events.iter().chain(&log.active).any(|e| {
+                e.tick > tick
+                    || e.resident >= self.active.len()
+                    || e.ticket.attempt != 1
+                    || self
+                        .issued
+                        .get(e.ticket.request)
+                        .is_none_or(|&n| e.ticket.unit >= n)
+            })
+        {
+            return Err("invalid checkpoint custody ticket".into());
+        }
+        self.active.fill(None);
+        for e in log.active {
+            if self.active[e.resident].replace(e).is_some() {
+                return Err("duplicate checkpoint carrier".into());
+            }
+        }
+        self.oldest = log.oldest;
+        self.events.clear();
+        self.events.extend(log.events);
+        Ok(())
+    }
+
     // The supply compiler bounds both counts before creating the trial.
     pub(super) fn new(residents: usize, requests: usize) -> Self {
         Self {
