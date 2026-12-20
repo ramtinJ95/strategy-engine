@@ -5,7 +5,7 @@ use crate::{
     Command, Plan, Reply, Session,
     fingerprint::{Canonical, Section},
     journal::{Comparison, Cursor, Trace},
-    traffic::checkpoint::Checkpoint,
+    traffic::checkpoint::{Checkpoint, MAX_CHECKPOINT},
     validate_id,
 };
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, limits::Limit, params};
@@ -25,8 +25,11 @@ const VERSION: i32 = 2;
 const GENERATION: &str = "CREATE TABLE generation(id INTEGER PRIMARY KEY CHECK(id=1), slot TEXT NOT NULL, revision INTEGER NOT NULL, manifest TEXT NOT NULL, seal TEXT NOT NULL, direct INTEGER NOT NULL CHECK(direct IN(0,1))) STRICT";
 const JOURNAL: &str = "CREATE TABLE journal(id INTEGER PRIMARY KEY CHECK(id=1), trace BLOB NOT NULL, checkpoint BLOB) STRICT";
 const MAX_TRACE: usize = 2 << 20;
-const MAX_CHECKPOINT: usize = 3 << 20;
-const MAX_FILE: u64 = 8 << 20;
+// Both blobs share one record. Allow 4 KiB for record framing. SQLite
+// can allocate the replacement before freeing the old overflow pages;
+// budget two full payloads plus 2 MiB for schema, generation and paging.
+const MAX_RECORD: usize = MAX_TRACE + MAX_CHECKPOINT + 4096;
+const MAX_FILE: u64 = (2 * (MAX_TRACE + MAX_CHECKPOINT) + (2 << 20)) as u64;
 
 pub struct Play {
     session: Box<Session>,
@@ -107,7 +110,7 @@ impl Play {
             .as_ref()
             .is_some_and(|b| b.len() > MAX_CHECKPOINT)
         {
-            return Err("walking checkpoint exceeds 3 MiB".into());
+            return Err(format!("walking checkpoint exceeds {MAX_CHECKPOINT} bytes").into());
         }
         let manifest = serde_json::to_string(&self.manifest)?;
         let write = |slot: &mut Slot, new| {
@@ -260,10 +263,7 @@ impl Slot {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
         db.busy_timeout(Duration::ZERO)?;
-        db.set_limit(
-            Limit::SQLITE_LIMIT_LENGTH,
-            (MAX_TRACE + MAX_CHECKPOINT + 4096) as i32,
-        )?;
+        db.set_limit(Limit::SQLITE_LIMIT_LENGTH, i32::try_from(MAX_RECORD)?)?;
         db.execute_batch(
             "PRAGMA trusted_schema=OFF; PRAGMA locking_mode=EXCLUSIVE;
                           PRAGMA synchronous=EXTRA; PRAGMA fullfsync=ON;",
@@ -338,7 +338,7 @@ impl Slot {
         let bytes = row.get_ref(0)?.as_blob()?;
         let checkpoint = row.get_ref(1)?.as_blob_or_null()?;
         if checkpoint.is_some_and(|b| b.len() > MAX_CHECKPOINT) {
-            return Err("walking checkpoint exceeds 3 MiB".into());
+            return Err(format!("walking checkpoint exceeds {MAX_CHECKPOINT} bytes").into());
         }
         if bytes.len() > MAX_TRACE {
             return Err("journal exceeds 2 MiB".into());

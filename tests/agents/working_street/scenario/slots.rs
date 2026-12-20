@@ -557,6 +557,14 @@ fn slot_checkpoint_refuses_corruption_without_replay_or_publication() {
         ("NULL".into(), "missing or unexpected walking checkpoint"),
         ("substr(checkpoint,1,32)".into(), "EOF"),
         (
+            format!("json_set({cp},'$.status','shortage')"),
+            "invalid walking checkpoint status",
+        ),
+        (
+            format!("json_set({cp},'$.walkers[0].position[0]',42.5)"),
+            "resident 0",
+        ),
+        (
             format!("json_set({cp},'$.cursor.tick',11890)"),
             "format or cursor",
         ),
@@ -647,6 +655,20 @@ fn slot_checkpoint_refuses_corruption_without_replay_or_publication() {
     reseal(&db);
     drop(db);
     live.reject(&mut control, open("grain"), "does not support supply");
+
+    fs::write(&path, &pristine).unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute(
+        "UPDATE journal SET trace=CAST(json_set(CAST(trace AS TEXT),'$.events',json(?)) AS BLOB), checkpoint=x'ff'",
+        [json!([{"tick":0,"seq":1,"command":{"op":"reorder","request":0,"units":1}}]).to_string()],
+    ).unwrap();
+    reseal(&db);
+    drop(db);
+    live.reject(
+        &mut control,
+        open("grain"),
+        "unsupported walking checkpoint order",
+    );
 
     // Load the genuine checkpoint under a different, valid plan revision.
     let other_source = STREET.replace("\"asset_seed\":7", "\"asset_seed\":9");

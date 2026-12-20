@@ -101,20 +101,10 @@ fn interrupted_update(walking: bool) {
         update(&Scenario::new(Path::new(&root)).unwrap(), walking);
         panic!("child missed requested exit");
     }
-    let temp = common::TempDir::new("scenario");
-    let root = &temp.0;
-    let dir = root.join("mill");
-    let path = dir.join("saves/grain.sqlite");
-    fs::create_dir(&dir).unwrap();
     let mut lines = include_str!("../../../scenes/production.jsonl").lines();
-    fs::write(dir.join("plan.jsonl"), lines.next().unwrap()).unwrap();
-    let scenario = Scenario::new(root).unwrap();
-    let manifest = scenario.describe("mill").unwrap();
-    fs::write(
-        dir.join("manifest.json"),
-        serde_json::to_vec(&manifest).unwrap(),
-    )
-    .unwrap();
+    let (temp, scenario) = fixture(lines.next().unwrap());
+    let root = &temp.0;
+    let path = root.join("mill/saves/grain.sqlite");
     let mut play = scenario.play("mill").unwrap();
     if walking {
         step(
@@ -164,4 +154,100 @@ fn interrupted_update(walking: bool) {
         assert!(tuple(&path) == *expected, "mixed generation after {point}");
         eprintln!("{point}: revision {revision}, exact tuple, integrity ok");
     }
+}
+
+fn fixture(plan: &str) -> (common::TempDir, Scenario) {
+    let temp = common::TempDir::new("scenario");
+    let dir = temp.0.join("mill");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("plan.jsonl"), plan).unwrap();
+    let scenario = Scenario::new(&temp.0).unwrap();
+    let manifest = scenario.describe("mill").unwrap();
+    fs::write(
+        dir.join("manifest.json"),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    (temp, scenario)
+}
+
+#[test]
+fn checkpoint_full_crowd_and_both_blob_limits_round_trip() {
+    let level = "r".repeat(64);
+    let plan = include_str!("../../../scenes/ridge.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    let (temp, scenario) = fixture(&plan.replace("ridge", &level));
+    let path = temp
+        .0
+        .canonicalize()
+        .unwrap()
+        .join("mill/saves/grain.sqlite");
+    let mut play = scenario.play("mill").unwrap();
+    let flow = serde_json::json!({"from":"west","to":"east","count":2048,"interval_ticks":1});
+    step(
+        &mut play,
+        &serde_json::json!({"op":"traffic","flows":vec![flow;8]}).to_string(),
+    );
+
+    // Synthetic density, real route and clocks: put every released walker
+    // at the same entrance, then let one normal step record the waiting line.
+    let Some(crate::Trial::Traffic(t)) = &mut play.session.trial else {
+        unreachable!()
+    };
+    let first = t.agents[0].clone();
+    assert_eq!(first.level.as_ref(), Some(&level));
+    t.tick = 2047;
+    for a in &mut t.agents {
+        let (lane, release) = (a.lane, a.release);
+        a.clone_from(&first);
+        (a.lane, a.release) = (lane, release);
+    }
+    step(&mut play, r#"{"op":"step","ticks":1}"#);
+    let (_, target) = play.save_checkpoint("grain", 0).unwrap();
+    drop(play);
+    let mut next = scenario.play("mill").unwrap();
+    assert_eq!(next.open_slot("grain").unwrap().1.checkpoint, Some(target));
+    let t = next.session.traffic().unwrap();
+    assert_eq!(t.census().on_road, 16_384);
+    assert!(t.agents.iter().all(|a| a.level.as_ref() == Some(&level)));
+    drop(next);
+
+    // JSON trailing whitespace exercises both exact caps simultaneously.
+    let (_, _, manifest, _, mut trace, checkpoint) = tuple(&path);
+    let mut bytes = checkpoint.unwrap();
+    assert!(bytes.len() > 3 << 20);
+    eprintln!("16,384 walkers: {} checkpoint bytes", bytes.len());
+    let head = serde_json::from_slice::<Trace>(&trace).unwrap().head;
+    trace.resize(MAX_TRACE, b' ');
+    bytes.resize(MAX_CHECKPOINT, b' ');
+    let mut slot = Slot::connect(&path, "grain").unwrap();
+    for revision in 1..=2 {
+        slot.write(revision, false, &manifest, &head, &trace, Some(&bytes))
+            .unwrap();
+        eprintln!(
+            "after replacing revision {revision}: {} database bytes",
+            fs::metadata(&path).unwrap().len()
+        );
+    }
+    drop(slot);
+    let mut next = scenario.play("mill").unwrap();
+    let (revision, report) = next.open_slot("grain").unwrap();
+    assert_eq!(revision, 3);
+    assert_eq!(report.checkpoint, Some(target));
+    drop(next);
+
+    // Invalid JSON and seal: the byte guard must fire before either.
+    Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE journal SET checkpoint=zeroblob(?)", [6_291_457_i64])
+        .unwrap();
+    let Err(error) = scenario.play("mill").unwrap().open_slot("grain") else {
+        panic!("opened oversized checkpoint")
+    };
+    assert_eq!(
+        error,
+        "cannot open slot: walking checkpoint exceeds 6291456 bytes"
+    );
 }

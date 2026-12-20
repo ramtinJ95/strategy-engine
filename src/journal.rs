@@ -100,11 +100,22 @@ where
     D: de::Deserializer<'de>,
     T: Deserialize<'de>,
 {
-    struct List<T, const N: usize>(std::marker::PhantomData<T>);
+    bounded_named::<_, _, N>(d, "journal entries")
+}
+
+pub(crate) fn bounded_named<'de, D, T, const N: usize>(
+    d: D,
+    name: &'static str,
+) -> Result<Vec<T>, D::Error>
+where
+    D: de::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct List<T, const N: usize>(&'static str, std::marker::PhantomData<T>);
     impl<'de, T: Deserialize<'de>, const N: usize> de::Visitor<'de> for List<T, N> {
         type Value = Vec<T>;
         fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            write!(f, "at most {N} journal entries")
+            write!(f, "at most {N} {}", self.0)
         }
         fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
             let mut rows = Vec::new();
@@ -120,7 +131,7 @@ where
             Ok(rows)
         }
     }
-    d.deserialize_seq(List::<T, N>(std::marker::PhantomData))
+    d.deserialize_seq(List::<T, N>(name, std::marker::PhantomData))
 }
 
 #[derive(Serialize)]
@@ -420,7 +431,8 @@ impl Trace {
             return Err(match event.command {
                 Command::Convoy { .. } => "walking checkpoint does not support diversion or hold",
                 Command::TrackDistance {} => "walking checkpoint does not support track_distance",
-                _ => "walking checkpoint does not support set_time",
+                Command::SetTime { .. } => "walking checkpoint does not support set_time",
+                _ => "unsupported walking checkpoint order",
             });
         }
         if flows.iter().any(|f| f.trips != 1) {
