@@ -2511,10 +2511,13 @@ End each road at its landing. A road may neither cross this face nor
 run along it. Within the face width, a vertex or parallel segment within
 `1e-8` m of a landing line counts as touching it, matching the network’s
 join tolerance. Only an endpoint at the exact landing is allowed; a road
-1e-6 m farther out can run parallel without joining. A skew road cannot
-join mid-segment either. For example, `[[-7,-9.000000000001],[1,-9]]`
-is legal: the network joins it to the link only at its endpoint. Starting
-at `[-7,-9]` instead would run along the landing line and is refused.
+1e-6 m farther out can run parallel without joining. `rim_conflict` calls
+a segment parallel only if its two Z values are exactly equal, without
+tolerance. A skew segment cannot join mid-segment, but it can end at
+the landing. For example, `[[-7,-9.000000000001],[1,-9]]` starts outside
+the face width and is legal. Start at `[-7,-9]` and the parallel segment
+is refused. Start at `[-5,-9.000000000001]` and the skew segment is also
+refused: inside the face width the starting vertex itself counts as contact.
 Only the complete landing pair transfers a walker.
 
 ```sh
@@ -2539,6 +2542,9 @@ cannot shift the ray across it. Expect `ground`/`terrace` at `[1,-8.000001]`,
 then `pass`/`span` both on the edge at `[1,-8]` and at `[1,-7.9999995]`.
 All three report 3.6 m. Those are the nearest distinct camera targets on
 either side. A 1 cm box sweep overlaps both sides; it is not a point probe.
+At non-dyadic heights such as 3.6 m, the `f32` ground reply can round a
+hit 25–82 nm outside the rim onto it (observed near `[±6,-8]` and at yaw
+211°), so `surface` at the reported point can disagree with the pick’s owner.
 The same trial delivers one crate at tick 720.
 
 ## Capture a view
