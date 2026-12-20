@@ -181,8 +181,9 @@ dark marks. Neither trial is enabled.
    Change one cue at a time. Can someone identify all three from four
    directions and trace the delivery without labels? Compare the canopy
    with the existing slate cupola before deciding on a store colour.
-2. Compare [shared parts](engine-direction.md#3-asset-construction-and-the-painted-surface)
-   with separate copies at the [three town stops](testing.md#separate-building-copies).
+2. Keep the working street as the fixed visual reference. Measure uploads
+   for one door opening or one reroll. Compare [shared parts](engine-direction.md#3-asset-construction-and-the-painted-surface)
+   with separate copies at the [three town stops](testing.md#separate-building-copies) (112 buildings).
    Keep the design, roads and trees fixed. Measure bytes, uploads, draws,
    triangles and frame times. Repeat the joint and loaded clearance checks.
 3. Check that the cues still work in the unlabelled forest town. Judge
