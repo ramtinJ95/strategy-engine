@@ -27,12 +27,26 @@ fn tree_shader_uses_the_assembly_constants() {
     use gpu::naga::{self, Expression, Literal};
     let shader = naga::front::wgsl::parse_str(include_str!("../../settlement.wgsl")).unwrap();
     let mut used = std::collections::BTreeSet::new();
+    let mut template_inputs = [false; 3];
     for (_, function) in shader.functions.iter() {
         if !matches!(function.name.as_deref(), Some("tree_vertex" | "timber")) {
             continue;
         }
         for (_, expr) in function.expressions.iter() {
             match *expr {
+                Expression::Math {
+                    fun: naga::MathFunction::Unpack4xI8,
+                    ..
+                } => template_inputs[0] = true,
+                Expression::Math {
+                    fun: naga::MathFunction::Unpack4xU8,
+                    ..
+                } => template_inputs[1] = true,
+                Expression::GlobalVariable(id)
+                    if shader.global_variables[id].name.as_deref() == Some("directions") =>
+                {
+                    template_inputs[2] = true
+                }
                 Expression::Override(id) => {
                     let parameter = &shader.overrides[id];
                     assert!(parameter.init.is_none());
@@ -45,6 +59,10 @@ fn tree_shader_uses_the_assembly_constants() {
             }
         }
     }
+    assert!(
+        template_inputs.into_iter().all(|v| v),
+        "use the packed limb directions, face offsets and uploaded rim table"
+    );
     assert_eq!(
         used,
         trees::CONSTANTS.iter().map(|&(name, _)| name).collect()
@@ -126,46 +144,54 @@ fn drawn_tree_coverage_matches_pick() {
         }
     }
     // Sweep through both oak endpoints and the fir cap cutoff.
-    for prop in [Prop::Oak, Prop::Fir] {
-        let world = single(prop, 0., 4., true, 17, 0.5);
-        let g = Silhouette(r.upload(&world, None).unwrap());
-        let radius = world.sites["tree"]
-            .model
-            .form
-            .as_ref()
-            .unwrap()
-            .detail_radius();
-        let pixels: &[f32] = if prop == Prop::Oak {
-            &[
-                1.1,
-                trees::FULL_PIXELS,
-                0.9,
-                0.7,
-                0.5,
-                0.31,
-                trees::HIDDEN_PIXELS,
-                0.29,
-            ]
-        } else {
-            &[29., trees::SKIRT_PIXELS, 27.]
-        };
-        for &px in pixels {
-            let diameter = if prop == Prop::Oak {
-                radius * trees::limb_scale(1.)
+    for (x, width, high) in [
+        (0., 4., true),
+        (1500., 3.25, false),
+        (-1500., 4., true),
+        (9900., 3.75, false),
+        (-9900., 6., true),
+    ] {
+        for prop in [Prop::Oak, Prop::Fir] {
+            let world = single(prop, x, width, high, 17, 0.5);
+            let g = Silhouette(r.upload(&world, None).unwrap());
+            let radius = world.sites["tree"]
+                .model
+                .form
+                .as_ref()
+                .unwrap()
+                .detail_radius();
+            let pixels: &[f32] = if prop == Prop::Oak {
+                &[
+                    1.1,
+                    trees::FULL_PIXELS,
+                    0.9,
+                    0.7,
+                    0.5,
+                    0.31,
+                    trees::HIDDEN_PIXELS,
+                    0.29,
+                ]
             } else {
-                2. * radius
+                &[29., trees::SKIRT_PIXELS, 27.]
             };
-            for (yaw, tilt) in [(0., 30.), (40., 50.), (75., 80.)] {
-                check(
-                    &mut r,
-                    &world,
-                    &g,
-                    Camera {
-                        size: [64, 64],
-                        target_y: 3.,
-                        ..camera([0., 0.], diameter * 64. / px, yaw, tilt)
-                    },
-                );
+            for &px in pixels {
+                let diameter = if prop == Prop::Oak {
+                    radius * trees::limb_scale(1.)
+                } else {
+                    2. * radius
+                };
+                for (yaw, tilt) in [(0., 30.), (40., 50.), (75., 80.)] {
+                    check(
+                        &mut r,
+                        &world,
+                        &g,
+                        Camera {
+                            size: [64, 64],
+                            target_y: 3.,
+                            ..camera([x, -x], diameter * 64. / px, yaw, tilt)
+                        },
+                    );
+                }
             }
         }
     }

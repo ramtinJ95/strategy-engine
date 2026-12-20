@@ -118,11 +118,13 @@ fn shared_tree_budget() {
     let skirts = 93 * 28;
     let limbs = 147 * 48;
     for (span, size, camera_saved, shadow_saved, limit) in [
-        (24., [960, 600], 0, 0, 0.00005),
-        (112., [960, 600], 0, 0, 0.00005),
-        (167.99, [960, 600], skirts, 0, 0.00005),
-        (168., [960, 600], skirts, 0, 0.00005),
-        (320., [960, 600], skirts, 0, 0.00005),
+        (24., [960, 600], 0, 0, 0.00001),
+        (112., [960, 600], 0, 0, 0.00001),
+        // Removing the camera caps can affect isolated edge samples
+        // on lavapipe (0.000072 at 167.99); not the shadow map.
+        (167.99, [960, 600], skirts, 0, 0.0002),
+        (168., [960, 600], skirts, 0, 0.0002),
+        (320., [960, 600], skirts, 0, 0.0002),
         (320., [160, 100], skirts + limbs, limbs, 0.002),
     ] {
         let cam = Camera {
@@ -269,6 +271,16 @@ fn benchmark_tree_reuse() {
             r.upload(&world, None).unwrap(),
         ];
         for cam in stops {
+            // Hold batching and visibility fixed. Count what the shared
+            // pages would submit with both full index lists, outside timing.
+            let far = r.trees.each_ref().map(|tree| tree.far);
+            for tree in &mut r.trees {
+                tree.far = tree.near;
+            }
+            let full = r.draw(&scenes[1], cam, &target, None, &poses).last_static;
+            for (tree, n) in r.trees.iter_mut().zip(far) {
+                tree.far = n;
+            }
             let mut times = [Vec::new(), Vec::new()];
             let mut stats = [DrawStats::default(); 2];
             for step in 0..150 {
@@ -287,6 +299,10 @@ fn benchmark_tree_reuse() {
                     stats[i] = frame;
                 }
             }
+            eprintln!(
+                "{name} {} uncut camera={} shadow={}",
+                cam.span, full.camera, full.shadow
+            );
             for (i, times) in times.iter_mut().enumerate() {
                 times.sort_unstable();
                 let s = stats[i];
@@ -314,38 +330,105 @@ fn benchmark_tree_reuse() {
 #[test]
 #[ignore = "write slow zoom and pan PNG pairs for visual review"]
 fn tree_transition_frames() {
+    let root = std::env::var_os("CARGO_TARGET_DIR")
+        .map_or_else(|| std::path::PathBuf::from("target"), Into::into)
+        .join("evidence/tree-reuse");
     let mut r = Renderer::new().unwrap();
-    let target = r.target([960, 600]);
-    let world = load("forest");
-    let scenes = [
-        r.upload_copies(&world).unwrap(),
-        r.upload(&world, None).unwrap(),
+    let mut world = load("forest");
+    // Preserve the original three replays. Add a 1 m oak on its own
+    // ordinary page to cross both endpoints below the 512 m span limit
+    // even at 1440 px. The forest's larger oaks stay visible for longer.
+    let mut stops = vec![
+        (
+            "zoom-112".to_owned(),
+            camera([0., -41.], 112., 0., 63.),
+            false,
+        ),
+        (
+            "zoom-168".to_owned(),
+            camera([0., -41.], 168., 0., 63.),
+            false,
+        ),
+        (
+            "pan-168".to_owned(),
+            camera([0., -41.], 168., 0., 63.),
+            true,
+        ),
     ];
-    for (motion, span) in [("zoom", 112.), ("zoom", 168.), ("pan", 168.)] {
-        let dir = format!("target/evidence/tree-reuse/{motion}-{span}");
-        std::fs::create_dir_all(&dir).unwrap();
-        let mut previous = [Vec::new(), Vec::new()];
-        let mut largest = [0f64; 2];
-        for i in 0..17 {
-            let step = i as f32 - 8.;
-            let (x, width) = if motion == "zoom" {
-                (0., span + step * 0.125)
-            } else {
-                (step * 0.0625, span)
-            };
-            let cam = camera([x, -41.], width, 0., 63.);
-            for (k, g) in scenes.iter().enumerate() {
-                r.draw(g, cam, &target, None, &Poses::default());
-                let pixels = r.readback(&target.output).unwrap();
-                if i > 0 {
-                    largest[k] = largest[k].max(mean_change(&previous[k], &pixels));
+    for small_oak in [false, true] {
+        if small_oak {
+            let mut oak = crate::Site::new([42., -76.], [1.; 2], None);
+            oak.prop = Some(crate::Prop::Oak);
+            world.place("sapling".into(), oak).unwrap();
+            let radius = |id: &str| world.sites[id].model.form.as_ref().unwrap().detail_radius();
+            let limb = radius("sapling") * trees::limb_scale(1.);
+            let skirt = world
+                .sites
+                .iter()
+                .filter(|(_, s)| s.prop == Some(crate::Prop::Fir))
+                .map(|(id, _)| 2. * radius(id))
+                .fold(0., f32::max);
+            for size in [[960, 600], [1440, 900]] {
+                for (detail, scale) in [
+                    ("start", limb / trees::FULL_PIXELS),
+                    ("end", limb / trees::HIDDEN_PIXELS),
+                    ("skirt", skirt / trees::SKIRT_PIXELS),
+                ] {
+                    let cam = Camera {
+                        size,
+                        target_y: 0.75,
+                        ..camera([42., -76.], size[0] as f32 * scale, 0., 30.)
+                    };
+                    // The surrounding stand must not hide our test subject.
+                    let centre = glam::Vec2::from(size.map(|v| v as f32 / 2.));
+                    assert_eq!(pick(&world, cam, centre, None, 1.).unwrap().0, "sapling");
+                    for motion in ["zoom", "pan"] {
+                        stops.push((
+                            format!("{}-{motion}-{detail}", size[0]),
+                            cam,
+                            motion == "pan",
+                        ));
+                    }
                 }
-                let path = format!("{dir}/{}-{i:02}.png", ["full", "shared"][k]);
-                std::fs::write(path, Renderer::encode_png(cam.size, &pixels).unwrap()).unwrap();
-                previous[k] = pixels;
             }
         }
-        eprintln!("{motion} {span}: peak mean RGB step {largest:?} (full, shared)");
-        assert!(largest[1] <= largest[0] * 1.05);
+        let scenes = [
+            r.upload_copies(&world).unwrap(),
+            r.upload(&world, None).unwrap(),
+        ];
+        for (name, stop, pan) in stops.drain(..) {
+            let dir = root.join(&name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let target = r.target(stop.size);
+            let mut previous = [Vec::new(), Vec::new()];
+            let mut largest = [0f64; 2];
+            let mut error = 0f64;
+            for i in 0..17 {
+                let step = i as f32 - 8.;
+                let mut cam = stop;
+                if pan {
+                    cam.target[0] += step * 0.0625;
+                } else {
+                    cam.span += step * 0.125;
+                }
+                for (k, g) in scenes.iter().enumerate() {
+                    r.draw(g, cam, &target, None, &Poses::default());
+                    let pixels = r.readback(&target.output).unwrap();
+                    if i > 0 {
+                        largest[k] = largest[k].max(mean_change(&previous[k], &pixels));
+                    }
+                    let path = dir.join(format!("{}-{i:02}.png", ["full", "shared"][k]));
+                    std::fs::write(path, Renderer::encode_png(cam.size, &pixels).unwrap()).unwrap();
+                    previous[k] = pixels;
+                }
+                error = error.max(mean_change(&previous[0], &previous[1]));
+            }
+            eprintln!(
+                "{name} {:.4} peak mean RGB step {largest:?} (full, shared), worst difference {error:.7}",
+                stop.span
+            );
+            assert!(largest[1] <= largest[0] * 1.05);
+            assert!(error < 0.0005);
+        }
     }
 }
