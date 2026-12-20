@@ -4674,6 +4674,53 @@ Of 16,378 timber loads, 250 are carried and the rest reserved; none has
 arrived. This is a resident test with a fixed night setting, not streaming,
 rain or a restart from a save. Each process replays from tick zero.
 
+### Profile the readiness delivery from two cameras
+
+Does a shot of the bakery still exercise the convoy on the lodge road?
+Replay the [town](../tests/traces/readiness-town.jsonl) from tick zero,
+then the [road](../tests/traces/readiness-road.jsonl) from a fresh replay
+of the same dispatch through tick 9,210. Both use a 58 m span, roofs on,
+centred at [214.34, 39.43] m and [361.48, −2047.06] m respectively.
+The virtual 6 Hz display advances ten simulation ticks per playing frame;
+it is **not** a measured frame rate. Run the offscreen check with a wgpu
+adapter, or export the compact replies and one row per paint:
+
+```sh
+set -e
+cargo test --locked --release --test agents readiness::profile:: -- --include-ignored --test-threads=1
+
+cargo build --locked --release
+bin=target/release/strategy-engine
+dir=$(mktemp -d)
+for view in town road; do
+  end=2; first=107; last=1387
+  if [ "$view" = road ]; then end=14; first=1094; last=1435; fi
+  { cat scenes/readiness.jsonl; sed -n "2,${end}p" tests/dispatch/readiness.jsonl; } > "$dir/$view.jsonl"
+  STRATEGY_WORKERS=4 STRATEGY_DRIVE_HZ=6 STRATEGY_GPU_PROBES=0 \
+    "$bin" --drive --compact "$dir/$view.jsonl" < "tests/traces/readiness-$view.jsonl" > "$dir/$view.out"
+  jq -c 'select(.replay_state) | [.census.tick,.census.on_road,.census.queued,
+    .census.supply.delivered,.replay_state.walkers]' "$dir/$view.out"
+  jq -cs --argjson first "$first" --argjson last "$last" '
+    reduce .[].samples[]? as $s ({}; .[$s.serial|tostring]=$s) | map(.) | sort_by(.serial) |
+    if map(.serial)==[range($first;$last+1)] then .[] else error("paint gap") end
+  ' "$dir/$view.out" > "$dir/$view.samples"
+done
+```
+
+The first four columns match the six stops above. The fifth counts
+walkers packed for rendering, not necessarily visible through every
+obstruction. At 12,610 both cameras report the same fingerprint and
+four bread in the store, but town packs **0** walkers and road **46**.
+Of the last 340 advancing paints, 42 versus 340 submitted a scene
+(`upload_bytes.dynamic > 0`). This is still a resident replay.
+
+The 240-paint ring wraps. Keep the latest observation of each serial
+from overlapping reads; never add their lengths. Expect 1,281 town
+paints (1,261 advancing) and 342 road paints (340 advancing). The
+[test](../tests/agents/readiness/profile.rs) checks every tick range,
+both scenario fingerprints, and exact replies including captures with
+recording on and off. No elapsed time or hardware budget is asserted.
+
 ### Compare two deliveries
 
 Does stopping when the second grain arrives change the mill at tick 564?

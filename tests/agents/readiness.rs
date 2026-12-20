@@ -1,4 +1,8 @@
 //! A resident reference for the readiness gate, not a streamed map or a play save.
+#[cfg(feature = "viewer")]
+#[path = "readiness/profile.rs"]
+mod profile;
+
 use super::{ENGINE, common::TempDir, run, transcript_from};
 use serde_json::{Value, json};
 use std::{
@@ -9,6 +13,17 @@ use strategy_engine::Session;
 
 const PLAN: &str = include_str!("../../scenes/readiness.jsonl");
 const TRACE: &str = include_str!("../dispatch/readiness.jsonl");
+
+// Recorded observations from the readiness survey, not predictions from the router.
+// Tick, on road, queued, delivered.
+const STOPS: [(u64, u64, u64, u64); 6] = [
+    (360, 12, 16368, 0),
+    (1360, 31, 16349, 2),
+    (3360, 70, 16311, 3),
+    (5860, 119, 16264, 7),
+    (9210, 185, 16195, 8),
+    (12610, 250, 16128, 10),
+];
 
 fn parse(line: &str) -> Value {
     serde_json::from_str(line).unwrap()
@@ -401,15 +416,7 @@ fn food_arrives_while_the_timber_convoy_is_still_on_the_road() {
     };
     read("opened");
     assert_eq!(read("traffic")["agents"].as_array().unwrap().len(), 16384);
-    // Recorded observations from the readiness survey, not predictions from the router.
-    for (tick, on_road, queued, delivered) in [
-        (360, 12, 16368, 0),
-        (1360, 31, 16349, 2),
-        (3360, 70, 16311, 3),
-        (5860, 119, 16264, 7),
-        (9210, 185, 16195, 8),
-        (12610, 250, 16128, 10),
-    ] {
+    for (tick, on_road, queued, delivered) in STOPS {
         let counts = read("census");
         assert_eq!(counts["tick"], tick);
         assert_eq!(counts["total"], 16384);
