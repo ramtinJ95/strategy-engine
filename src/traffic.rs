@@ -270,6 +270,17 @@ impl Leg {
         }))
     }
 
+    fn pose(&self, world: &World, a: &Agent) -> crate::Pose {
+        let trip = &self.forecast;
+        trip.foot_pose(
+            world,
+            a.position,
+            trip.goal(a.elapsed).min(trip.distance),
+            a.state == State::Walking,
+            |d| self.point(d),
+        )
+    }
+
     fn sample(&self, elapsed: u64) -> (DVec3, usize, State) {
         let distance = self.forecast.goal(elapsed).min(self.forecast.distance);
         let (point, end) = self.point(distance);
@@ -579,15 +590,7 @@ impl Traffic {
         } else {
             &lane.leg
         };
-        let trip = &leg.forecast;
-        let distance = trip.goal(a.elapsed).min(trip.distance);
-        Ok(trip.foot_pose(
-            world,
-            a.position,
-            distance,
-            a.state == State::Walking,
-            |d| leg.point(d),
-        ))
+        Ok(leg.pose(world, a))
     }
 
     pub(crate) fn lane_distance(&self) -> Result<LaneDistance, String> {
@@ -804,7 +807,13 @@ impl Traffic {
             })
     }
 
-    pub(crate) fn poses(&self, output: &mut Frame, camera: crate::Camera, floor: f32) {
+    pub(crate) fn poses(
+        &self,
+        world: &World,
+        output: &mut Frame,
+        camera: crate::Camera,
+        floor: f32,
+    ) {
         let visible = camera.traffic_view(floor, output.light.direction);
         for a in &self.agents {
             let Some(p) = a.position.filter(|p| visible(*p)) else {
@@ -816,8 +825,7 @@ impl Traffic {
                 p,
                 DVec3::new(WIDTH, HEIGHT, WIDTH),
                 trip.heading_at(a.next),
-                trip.goal(a.elapsed),
-                a.state == State::Walking,
+                lane.leg.pose(world, a),
             );
             output.push(pose, !lane.returning && lane.flow.cargo.is_some());
         }
@@ -924,13 +932,17 @@ fn move_agents(
 }
 
 #[cfg(test)]
+#[path = "../tests/agents/off_camera/avenues.rs"]
+mod avenues;
+
+#[cfg(test)]
 mod scale {
     use super::*;
     use crate::Session;
 
-    fn avenues_session() -> Session {
+    fn avenues_session(scene: &str) -> Session {
         let mut s = Session::default();
-        for line in include_str!("../scenes/avenues.jsonl").lines() {
+        for line in scene.lines() {
             s.execute(serde_json::from_str(line).unwrap()).unwrap();
         }
         let t = s.traffic().unwrap();
@@ -940,7 +952,7 @@ mod scale {
     }
 
     fn avenues() -> Traffic {
-        avenues_session().traffic().unwrap().clone()
+        avenues_session(avenues::SCENE).traffic().unwrap().clone()
     }
 
     #[test]
@@ -969,14 +981,20 @@ mod scale {
             return;
         }
 
-        let mut s = avenues_session();
         let limit: usize = std::env::var("STRATEGY_WORKERS").unwrap().parse().unwrap();
-        assert_eq!(s.traffic().unwrap().census().worker_limit, limit);
-        let pool = crate::workers::pool().unwrap();
-        space::assert_split(pool, if limit == 4 { 64 } else { 0 }, || {
-            s.execute(crate::Command::StepCensus { ticks: 1 }).unwrap();
-        });
-        assert_eq!(s.traffic().unwrap().tick, 1);
+        for (scene, command) in [
+            (avenues::SCENE, crate::Command::StepCensus { ticks: 1 }),
+            // Playback advances the off-camera trial with Step.
+            (&avenues::loaded(), crate::Command::Step { ticks: 1 }),
+        ] {
+            let mut s = avenues_session(scene);
+            assert_eq!(s.traffic().unwrap().census().worker_limit, limit);
+            let pool = crate::workers::pool().unwrap();
+            space::assert_split(pool, if limit == 4 { 64 } else { 0 }, || {
+                s.execute(command).unwrap();
+            });
+            assert_eq!(s.traffic().unwrap().tick, 1);
+        }
     }
 
     #[cfg(debug_assertions)]

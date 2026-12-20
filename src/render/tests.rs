@@ -3,6 +3,7 @@ mod daylight;
 mod native;
 mod night;
 mod vegetation;
+mod walkers;
 mod wear;
 use super::*;
 use crate::{Landscape, Recipe};
@@ -833,10 +834,10 @@ fn high_focus_keeps_the_picked_door_visible() {
     };
     let grass = render(&world);
     world.place("hut".into(), hut).unwrap();
-    let (_, depth, _, _) = camera.terrain(&world, pixel, None);
-    assert!(depth < 1.);
+    let (_, ray, _, _) = camera.terrain(&world, pixel, None);
+    assert!(ray.limit < camera.ray(pixel.as_dvec2(), world.height_bounds()).limit);
     assert_eq!(
-        Mesh::pick(&world, camera, pixel, None, depth),
+        Mesh::pick(&world, ray, None),
         Some(("hut".into(), Part::Door))
     );
     assert_ne!(render(&world), grass);

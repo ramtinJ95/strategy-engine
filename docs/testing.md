@@ -2706,8 +2706,14 @@ End each road at its landing. A road may neither cross this face nor
 run along it. Within the face width, a vertex or parallel segment within
 `1e-8` m of a landing line counts as touching it, matching the network’s
 join tolerance. Only an endpoint at the exact landing is allowed; a road
-1e-6 m farther out can run parallel without joining. A skew road cannot
-join mid-segment either. Only the complete landing pair transfers a walker.
+1e-6 m farther out can run parallel without joining. `rim_conflict` calls
+a segment parallel only if its two Z values are exactly equal, without
+tolerance. A skew segment cannot join mid-segment, but it can end at
+the landing. For example, `[[-7,-9.000000000001],[1,-9]]` starts outside
+the face width and is legal. Start at `[-7,-9]` and the parallel segment
+is refused. Start at `[-5,-9.000000000001]` and the skew segment is also
+refused: inside the face width the starting vertex itself counts as contact.
+Only the complete landing pair transfers a walker.
 
 There is a narrow exception to the parallel-road rule; refusing it remains
 open on the [roadmap](roadmap.md#3-terrain-water-and-navigation).
@@ -2730,20 +2736,27 @@ bin=target/release/strategy-engine
 {
   cat scenes/terrace-rim.jsonl
   echo '{"op":"step","ticks":120}'
-  echo '{"op":"pick","camera":{"target":[1,-8.01],"target_y":3.6,"tilt":75,"span":12},"pixel":[480,300]}'
-  echo '{"op":"pick","camera":{"target":[1,-7.99],"target_y":3.6,"tilt":75,"span":12},"pixel":[480,300]}'
+  echo '{"op":"pick","camera":{"target":[1,-8.000001],"target_y":3.6,"yaw":90,"tilt":75,"span":16,"size":[64,64]},"pixel":[32,32]}'
+  echo '{"op":"pick","camera":{"target":[1,-8],"target_y":3.6,"yaw":90,"tilt":75,"span":16,"size":[64,64]},"pixel":[32,32]}'
+  echo '{"op":"pick","camera":{"target":[1,-7.9999995],"target_y":3.6,"yaw":90,"tilt":75,"span":16,"size":[64,64]},"pixel":[32,32]}'
   echo '{"op":"capture","camera":{"yaw":-38,"tilt":54,"span":46,"target_y":3,"size":[1104,800]}}'
   echo '{"op":"move_stairs","x":1}'
   echo '{"op":"step","ticks":600}'
 } | "$bin" > target/terrace-rim.jsonl
-jq -c 'if .agents then [.tick,.agents,.lanes[0].manifest] elif .result=="pick" then [.level,.terrain] else .error // empty end' target/terrace-rim.jsonl
+jq -c 'if .agents then [.tick,.agents,.lanes[0].manifest] elif .result=="pick" then [.level,.terrain,.ground,.elevation] else .error // empty end' target/terrace-rim.jsonl
 ```
 
 Expect a **nonzero** batch exit for the rejected stair move. At [tick
 120](../scenes/terrace-rim.jpg), the walker is on `pass` at `[1,-8]`.
-Picks 1 cm either side report `ground`/`terrace` then `pass`/`span`.
-Camera rounding can put a pick aimed at the line on either side. Use
-`surface` for exact ownership. The same trial delivers one crate at tick 720.
+The three picks look along the rim, so the slight rounding of `target_y`
+cannot shift the ray across it. Expect `ground`/`terrace` at `[1,-8.000001]`,
+then `pass`/`span` both on the edge at `[1,-8]` and at `[1,-7.9999995]`.
+All three report 3.6 m. Those are the nearest distinct camera targets on
+either side. A 1 cm box sweep overlaps both sides; it is not a point probe.
+At non-dyadic heights such as 3.6 m, the `f32` ground reply can round a
+hit 25–82 nm outside the rim onto it (observed near `[±6,-8]` and at yaw
+211°), so `surface` at the reported point can disagree with the pick’s owner.
+The same trial delivers one crate at tick 720.
 
 ### Retry a terrace landing
 
@@ -3498,6 +3511,10 @@ on each side fit a hearth; at 4.5 m they also fit a table and rug.
 Use the same camera as the capture. Pixel coordinates start at the top
 left of the scene image and exclude the editor sidebar. Use fractional
 coordinates for subpixel queries. The right and bottom bounds are exclusive.
+There is no implicit half-pixel shift. The CPU builds the ray in `f64`
+from the supplied `f32` camera and pixel, not the rounded rendering matrix.
+Reported coordinates are still `f32`. If two targets round to the same
+input, use `surface` with `f64` coordinates to distinguish them.
 
 ```jsonl
 {"op":"pick","camera":{"target":[-6,2],"size":[800,600]},"pixel":[400,300]}
@@ -3718,7 +3735,40 @@ each step, the swing lifts `0.07 × 4t(1−t)` metres above its own surface
 for fraction `t`. Waiting or blocking sets both feet down. Samples stop
 at the leg start, end or earlier collision. On stairs a 0.045 m half-boot
 gets 0.005 m margin at each riser. Horizontal measurements scale down
-below 0.6 m width. This read changes neither collision nor drawing.
+below 0.6 m width. The read itself neither advances nor draws the walker.
+
+### Draw the ridge footfalls
+
+Capture the same walker twice, with the camera fixed behind the stairs:
+
+```sh
+{
+  head -n 1 scenes/ridge.jsonl
+  echo '{"op":"travel","route":{"points":[[-7,21],[-7,5]]},"speed":2,"width":0.6,"height":1.8}'
+  for ticks in 72 3; do
+    echo "{\"op\":\"step\",\"ticks\":$ticks}"
+    echo '{"op":"pose","id":0}'
+    echo '{"op":"capture","camera":{"target":[-7,19],"target_y":1.15,"span":4,"yaw":15,"tilt":30,"size":[800,600]}}'
+  done
+} | target/release/strategy-engine > target/boots.jsonl
+jq -r 'select(.png_base64) | .png_base64' target/boots.jsonl |
+  for tick in 72 75; do
+    read -r png && printf '%s' "$png" | base64 -d > "target/boots-$tick.png"
+  done
+```
+
+Compare `target/boots-72.png` and `target/boots-75.png`. Both soles start
+on the second tread. The body rises 0.10 m; the left sole stays put and
+the right lifts about 0.068 m. The two `pose` replies in `target/boots.jsonl`
+give the unrounded contacts. The colour and sun passes share the same
+[32-byte instance](#read-frame-and-renderer-counters).
+
+Each foot uses one word, low bits first: signed 10-bit forward and lateral
+offsets in 1/1024 m, then signed 12-bit height from the box bottom in
+1/2560 m. Round to nearest (ties away from zero), clamping each horizontal
+axis to [−0.5, 0.4990234375] m and height to [−0.8, 0.799609375] m. Within
+range the maximum rounding errors are 0.00048828125 m per horizontal axis
+and 0.0001953125 m vertically, before heading and world-space float error.
 
 ### Queue a group
 
@@ -4112,6 +4162,60 @@ then admits freight. A start takes **all** inputs or none. Goods arriving
 during movement become available for the next tick. The full reply gives
 each station's `finished` batch count and absolute `due` tick (null if
 idle). Processes model elapsed time, not worker staffing or a labour cost.
+
+### Run the readiness reference replay
+
+Can the bakery supply the store while a second convoy is still leaving the
+lodge? The [saved plan](../scenes/readiness.jsonl) puts two generated towns
+beside a 384 m Highlands river. A 2.19 km tree-lined road reaches a dry
+underpass between them. The [test](../tests/agents/readiness.rs) rebuilds
+the plan from seeds 17, 18 and 26 and compares every byte, including the
+final newline. Keep the saved copy for direct session and viewer use.
+It uses 988 of the scenario loader’s 1,024 opening braces, leaving 36.
+
+```sh
+cargo test --locked --release --test agents readiness::
+```
+
+The long replay runs in release and is ignored in debug. To inspect the
+[same commands](../tests/dispatch/readiness.jsonl) yourself:
+
+```sh
+set -e -o pipefail
+bin=target/release/strategy-engine
+root=$(mktemp -d)
+mkdir "$root/gate"
+cp scenes/readiness.jsonl "$root/gate/plan.jsonl"
+echo '{"op":"describe_scenario","revision":"gate"}' | "$bin" --scenario "$root" |
+  jq -e .manifest > "$root/gate/manifest.json"
+for n in 1 4; do
+  STRATEGY_WORKERS=$n "$bin" --scenario "$root" < tests/dispatch/readiness.jsonl > "$root/$n"
+  jq -c 'select(.result=="census") | [.tick,.on_road,.queued,.supply.delivered]' "$root/$n"
+  jq -c 'select(.result=="fingerprint")' "$root/$n" > "$root/$n.fp"
+done
+cmp "$root/1.fp" "$root/4.fp"
+rm -r "$root"
+```
+
+| Tick | On road | Queued | Delivered units (cumulative) |
+|---:|---:|---:|---:|
+| 360 | 12 | 16,368 | 0 |
+| 1,360 | 31 | 16,349 | 2 |
+| 3,360 | 70 | 16,311 | 3 |
+| 5,860 | 119 | 16,264 | 7 |
+| 9,210 | 185 | 16,195 | 8 |
+| 12,610 | 250 | 16,128 | 10 |
+
+At tick 360 set the clock to 22:00. Residents 0 and 1 carry grain units
+0 and 1. Both fingerprints (360 and 12,610) must match across worker limits.
+Only `worker_limit`, `workers_last_tick` and `task_workers_last_tick` may
+differ in census replies. Four workers allowed does not mean four were busy.
+
+By 12,610 both machines have finished two batches. The ten deliveries are
+four grain, two flour and four bread. All four bread are in the store.
+Of 16,378 timber loads, 250 are carried and the rest reserved; none has
+arrived. This is a resident test with a fixed night setting, not streaming,
+rain or a restart from a save. Each process replays from tick zero.
 
 ### Compare two deliveries
 
