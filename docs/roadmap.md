@@ -875,6 +875,7 @@ Separate passing benchmarks are not a substitute.
 **Progress**
 
 - [x] [Replay the resident readiness reference](testing.md#run-the-readiness-reference-replay): deliver four bread by tick 12,610 while the timber convoy is still on the road (#130)
+- [ ] Match all 16,380 active tickets after a fresh journal replay at tick 360 of the [readiness reference](testing.md#run-the-readiness-reference-replay), even after the custody ring wraps (in review: #143)
 - [ ] List the release-only readiness replay (`cargo test --locked --release --test agents readiness::`) under 'What we verify now'
 - [ ] Say in the testing guide that the east town lies 209 m beyond the 384 m relief and that 2.19 km is the straight leg of the approach (2,201 m with the spur)
 - [ ] Fix the readiness test comment: the parsed 4.1 MB `custody_trace` is held beside one traffic reply at tick 360
