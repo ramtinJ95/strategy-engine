@@ -565,18 +565,22 @@ fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
                 .count(),
             2
         );
-        // Only well-formed resident commands get the trial refusal above.
+        // Keep the streamed decode error for malformed travel and step, and for
+        // traffic when the resident fallback cannot decode it either.
         let malformed = concat!(
             r#"{"op":"travel","route":{"points":"bad"},"speed":3,"width":0.3,"height":1.8}"#,
             "\n",
             r#"{"op":"step","ticks":"bad"}"#,
             "\n",
+            r#"{"op":"traffic","flows":"bad"}"#,
+            "\n",
         );
         let output = run(malformed, "1", true);
         let mut replies = output.lines();
         let expected = [
-            "unknown variant `travel`, expected one of `focus`, `pump`, `settle`, `inspect`, `surface`, `water`, `save`, `capture`, `forecast`, `probe`, `route` at line 1 column 14",
-            "unknown variant `step`, expected one of `focus`, `pump`, `settle`, `inspect`, `surface`, `water`, `save`, `capture`, `forecast`, `probe`, `route` at line 1 column 12",
+            "invalid type: string \"bad\", expected route points at line 1 column 38",
+            "invalid type: string \"bad\", expected u32",
+            "unknown variant `traffic`, expected one of `focus`, `pump`, `settle`, `inspect`, `surface`, `water`, `save`, `capture`, `forecast`, `travel`, `step`, `probe`, `route` at line 1 column 15",
         ];
         for (line, expected) in malformed.lines().zip(expected) {
             let error = serde_json::from_str::<Action>(line).unwrap_err();
