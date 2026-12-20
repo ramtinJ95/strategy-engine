@@ -332,9 +332,9 @@ impl Store {
         )?))
     }
 
-    pub fn navigation(&self, header: Header) -> Result<Option<super::Navigation>> {
+    pub fn navigation(&self, header: &Header) -> Result<Option<super::Navigation>> {
         // Generated Highlands has exactly one authored road key.
-        super::navigation::read(&self.db, &header, &["pass"])
+        super::navigation::read(&self.db, header, &["pass"])
     }
 
     pub fn load(&self, coord: Key) -> Result<Chunk> {

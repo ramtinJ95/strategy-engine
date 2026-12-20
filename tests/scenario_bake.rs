@@ -134,6 +134,41 @@ impl Drop for Trial {
 }
 
 #[test]
+fn scenario_verifies_keyed_navigation_before_activating_a_resident_map() {
+    let source = r#"{"op":"generate","recipe":{"seed":73,"landscape":"highlands","side":96,"homes":4,"trees":4,"rocks":3}}"#;
+    let mut t = Trial::new("navigation", source);
+    let plain = t.author();
+    assert!(plain["bake"].get("navigation").is_none());
+    let path = t.dir.join("regions.sqlite");
+    fs::remove_file(&path).unwrap();
+    let recipe = serde_json::from_value(parse(source)["recipe"].take()).unwrap();
+    regions::bake_with_navigation(recipe, &path).unwrap();
+    t.reject("bake navigation mismatch");
+    let keyed = t.author();
+    assert_eq!(keyed["bake"]["navigation"].as_str().unwrap().len(), 64);
+    assert_eq!(parse(&t.send(OPEN))["manifest"], keyed);
+
+    // Enlarging this cover still passes the navigation reader: it is in
+    // bounds and contains the owner. Only a fresh bake pins the exact box.
+    assert_eq!(
+        t.db()
+            .execute(
+                "UPDATE nav_cover SET x0=0,z0=0,x1=1,z1=1
+        WHERE id='tree1' AND (x0,z0,x1,z1)!=(0,0,1,1)",
+                []
+            )
+            .unwrap(),
+        1
+    );
+    t.reject("bake navigation mismatch");
+    assert!(t.send(DESCRIBE).contains("bake navigation mismatch"));
+    t.db()
+        .execute_batch("DROP TABLE nav_cover; DROP TABLE nav_lines; DROP TABLE navigation;")
+        .unwrap();
+    t.reject("bake navigation mismatch");
+}
+
+#[test]
 fn logical_bake_matches_plan_after_repacking_and_rejects_bad_rows() {
     let source = r#"{"op":"generate","recipe":{"seed":73,"landscape":"highlands","side":96,"homes":4,"trees":4,"rocks":3}}"#;
     let mut t = Trial::new("dry", source);

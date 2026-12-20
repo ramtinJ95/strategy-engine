@@ -173,6 +173,11 @@ inside SQLite is fine. Changing even one terrain sample is not.
   On the long river, 76 of 123 standing-water regions have no negative bed
   sample. Dropping one of their water blobs now fails with
   `bake water mismatch`; the 3,958 empty blobs still pass.
+- **Optional navigation:** for a [keyed bake](#compare-resident-and-streamed-routes),
+  the reference bake also includes navigation. The manifest binds the
+  navigation header, ranked lines and exact owner covers. Adding, dropping
+  or changing the section fails verification before activation. Ordinary
+  bakes omit the navigation digest.
 - **Limits:** preflight blocks the headless caller, never a viewer frame.
   Use one closed, regular STRG v2 file in rollback mode, no sidecars,
   revision zero and no overrides. Maximum 384 MiB, 80 KiB per SQLite row,
