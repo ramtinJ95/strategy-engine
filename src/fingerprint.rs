@@ -38,11 +38,22 @@ impl Section {
     }
 
     pub fn plan(world: &World) -> Self {
+        Self::plan_with_sites(world, world.sites.iter().map(|(id, site)| (id, &site.plan)))
+    }
+
+    pub fn resolved_plan(plan: &crate::Plan) -> Self {
+        Self::plan_with_sites(plan, plan.sites.iter())
+    }
+
+    fn plan_with_sites<'a>(
+        plan: &impl Canonical,
+        sites: impl Iterator<Item = (&'a String, &'a Site)>,
+    ) -> Self {
         let mut section = Self::new("plan");
-        world.feed(&mut section);
+        plan.feed(&mut section);
         // Keep v1 bytes unchanged for old plans. Length-framed pairs in
         // site ID order run to the end of this section.
-        for (id, site) in &world.sites {
+        for (id, site) in sites {
             if let Some(level) = &site.level {
                 id.feed(&mut section);
                 level.feed(&mut section);
@@ -51,17 +62,25 @@ impl Section {
         section
     }
 
+    pub fn build() -> std::io::Result<String> {
+        Self::new("build").file(std::fs::File::open(std::env::current_exe()?)?)
+    }
+
     pub fn blob(&mut self, bytes: &[u8]) {
         bytes.len().feed(self);
         self.1.update(bytes);
     }
 
     /// A single byte string, streamed rather than loaded into memory.
-    pub fn file(mut self, file: std::fs::File) -> std::io::Result<String> {
-        use std::io::Read;
+    pub fn file(self, file: std::fs::File) -> std::io::Result<String> {
         let length = file.metadata()?.len();
+        self.stream(file, length)
+    }
+
+    fn stream(mut self, source: impl std::io::Read, length: u64) -> std::io::Result<String> {
+        use std::io::Read;
         length.feed(&mut self);
-        let mut reader = file.take(length + 1);
+        let mut reader = source.take(length + 1);
         let mut buf = [0; 16384];
         loop {
             let n = reader.read(&mut buf)?;
@@ -231,6 +250,9 @@ impl Canonical for DVec3 {
     }
 }
 
+// A resolved input hashes like its assembled world: the wrappers for spans,
+// relief and placed sites feed only their authored fields.
+record!(crate::Plan: environment, spans, relief, hydrology, terrace, auto_roads, roads, sites);
 record!(World: environment, spans, relief, hydrology, terrace, auto_roads, roads, sites);
 record!(Relief: seed, peak, half_pass, side);
 record!(Hydrology: spillway, runoff_mm_day);

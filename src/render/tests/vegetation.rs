@@ -494,7 +494,8 @@ fn tree_transition_frames() {
                     };
                     // The surrounding stand must not hide our test subject.
                     let centre = glam::Vec2::from(size.map(|v| v as f32 / 2.));
-                    assert_eq!(pick(&world, cam, centre, None, 1.).unwrap().0, "sapling");
+                    let ray = cam.ray(centre.as_dvec2(), world.height_bounds());
+                    assert_eq!(pick(&world, ray, None).unwrap().0, "sapling");
                     for motion in ["zoom", "pan"] {
                         stops.push((
                             format!("{}-{motion}-{detail}", size[0]),

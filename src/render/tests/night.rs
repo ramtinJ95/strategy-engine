@@ -63,10 +63,13 @@ fn daylight_ambient_only_skips_casters_but_matches_the_full_pass() {
         let pixels = r.readback(&target.output).unwrap();
         // Force a real shadow pass and caster collection without changing
         // even one f32 bit when added to the sky (each channel > 0.05).
-        let mut control = s.world.environment.sample();
+        let mut control = Frame {
+            light: frame.light,
+            ..Frame::default()
+        };
         control.light.direct = glam::Vec3::Y * 1e-20;
-        frame.prepare(control, s.trial.as_ref(), c, floor);
-        let full = r.draw(&g, c, &target, None, &frame);
+        s.traffic().unwrap().poses(&s.world, &mut control, c, floor);
+        let full = r.draw(&g, c, &target, None, &control);
         assert!(full.last_static.shadow > 0 && full.draw_calls > stats.draw_calls);
         if matches!(minute, 360 | 1080) {
             assert_eq!(full.dynamic_upload_bytes, 144 + 45 * 32, "{minute}");

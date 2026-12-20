@@ -1,0 +1,9 @@
+{"op":"inspect"}
+{"op":"fingerprint"}
+{"op":"custody_trace"}
+{"op":"fingerprint","unexpected":true}
+{"limit":"wrong","op":"custody_trace"}
+{"op":"custody_trace","since":-1}
+["custody_trace",1,2]
+{"op":"not_custody_trace"}
+{"op":"inspect"}

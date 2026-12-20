@@ -97,6 +97,63 @@ fn the_loaded_round_trip_and_overhead_walker_use_separate_streets() {
 }
 
 #[test]
+fn a_closer_deck_spur_outside_the_setback_is_not_a_ground_exit() {
+    let mut s = Session::default();
+    let mut map = scene().remove(0);
+    // Make room for the spur by removing the deck rock. From the
+    // approach start x=4.5-0.75, the spur is 0.5 m away, the street 3.75.
+    map["plan"]["sites"].as_object_mut().unwrap().remove("high");
+    map["plan"]["roads"]["spur"]["points"] = json!([[3.25, 0], [3.25, 6]]);
+    send(&mut s, map);
+    let view = send(&mut s, json!({"op":"inspect"}));
+    assert_eq!(
+        view["paths"]["low"],
+        json!({"level":"ground","points":[[4.5,4.],[3.75,4.],[0.,4.]]})
+    );
+}
+
+#[test]
+fn a_boulder_beyond_the_apron_blocks_the_saved_approach_until_removed() {
+    let mut s = Session::default();
+    let cmds = scene();
+    send(&mut s, cmds[0].clone());
+    // The 1 m rock ends at x=2.25, short of the apron cap at x=2.5.
+    send(
+        &mut s,
+        json!({"op":"site","id":"blocker","center":[1.75,3.75],
+        "size":[1,1],"prop":"boulder","level":"ground"}),
+    );
+    // Forecast the original 5 m west + 22 m north line, not a new route.
+    let straight = trip(
+        json!({"on":{"level":"ground","points":[[5,4],[0,4],[0,-18]]}}),
+        0.8,
+    );
+    let hit = stepped_forecast(&mut s, straight.clone(), 900);
+    assert_eq!(hit["status"], "blocked");
+    assert_eq!(hit["hit"]["site"], "blocker");
+    assert_eq!(hit["hit"]["part"], "rock");
+    assert_eq!(hit["hit"]["level"], "ground");
+
+    // Replanning goes around the south edge at z=3.75+0.5+0.75=5:
+    // one extra metre out and one back at 30 ticks/m.
+    let walk = trip(json!({"between":{"from":"low","to":"store"}}), 0.8);
+    let detour = stepped_forecast(&mut s, walk, 900);
+    assert_eq!(detour["status"], "arrived");
+    assert_eq!(detour["distance"], 29.);
+    assert_eq!(detour["tick"], 870);
+
+    send(&mut s, json!({"op":"remove","id":"blocker"}));
+    let restored = stepped_forecast(&mut s, straight, 900);
+    assert_eq!(restored["status"], "arrived");
+    assert_eq!(restored["distance"], 27.);
+    let start = send(&mut s, cmds[5].clone());
+    assert_eq!(start["lanes"][0]["forecast"]["distance"], 27.);
+    let end = send(&mut s, json!({"op":"step","ticks":810}));
+    assert_eq!(end["agents"][0]["arrived_at"], 810);
+    assert_eq!(end["lanes"][0]["manifest"]["delivered"], 1);
+}
+
+#[test]
 fn roof_and_body_have_strict_independent_underside_bounds() {
     let mut s = Session::default();
     let mut map = scene().remove(0);
@@ -181,19 +238,54 @@ fn door_aprons_and_leaf_clearance_are_not_just_the_parcel() {
     low["center"] = json!([7.5, 4]);
     reject(&mut s, low.clone(), "door apron must fit");
     low["center"] = json!([7.499, 4]);
-    send(&mut s, low.clone());
-
-    // A straight doorway fits, but on a south-facing departure the
-    // loaded turn west clips the open leaf. Do not start a stuck crew.
-    low = house();
-    low["door"] = json!("south");
     send(&mut s, low);
+}
+
+#[test]
+fn blocked_dispatch_depends_on_either_endpoint_having_an_explicit_level() {
+    let mut s = Session::default();
+    let mut cmds = scene();
+    // A straight doorway fits, but the loaded turn west clips the leaf.
+    cmds[0]["plan"]["sites"]["low"]["door"] = json!("south");
+    send(&mut s, cmds[0].clone());
     let walk = trip(json!({"between":{"from":"low","to":"store"}}), 0.8);
     let blocked = stepped_forecast(&mut s, walk, 1200);
     assert_eq!(blocked["hit"]["site"], "low");
     assert_eq!(blocked["hit"]["part"], "door");
     assert_eq!(blocked["hit"]["level"], "ground");
-    reject(&mut s, cmds[5].clone(), "blocked by low / Door");
+    reject(
+        &mut s,
+        cmds[5].clone(),
+        "route from low to store blocked by low / Door",
+    );
+    let reverse = json!({"op":"traffic","flows":[{"from":"store","to":"low",
+        "cargo":"crate","count":1,"interval_ticks":24}]});
+    reject(
+        &mut s,
+        reverse,
+        "route from store to low blocked by low / Door",
+    );
+
+    // Move the span away but keep it in the map. A ground hit label
+    // alone does not mean either house requested an explicit level.
+    let plan = &mut cmds[0]["plan"];
+    plan["spans"]["pass"]["center"] = json!([80, 0]);
+    plan["roads"] = json!({"street": plan["roads"]["street"]});
+    plan["sites"] = json!({"low":plan["sites"]["low"],"store":plan["sites"]["store"]});
+    plan["sites"]["low"]
+        .as_object_mut()
+        .unwrap()
+        .remove("level");
+    send(&mut s, cmds[0].clone());
+    let start = send(
+        &mut s,
+        json!({"op":"traffic","flows":[cmds[5]["flows"][0]]}),
+    );
+    assert_eq!(start["status"], "running");
+    assert_eq!(start["lanes"][0]["forecast"]["hit"], blocked["hit"]);
+    let end = send(&mut s, json!({"op":"step","ticks":1200}));
+    assert_eq!(end["status"], "stalled");
+    assert_eq!(end["agents"][0]["state"], "blocked");
 }
 
 #[test]
