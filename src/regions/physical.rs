@@ -104,9 +104,30 @@ enum Question {
     Sweep(Cast, Vec<Impact>),
 }
 
+// The same 64×64 mask covers one cast or every owner read while
+// preparing a walk, including cold overhangs and removed props.
+#[derive(Debug)]
+pub(super) struct Owners([u64; 64]);
+
+impl Owners {
+    fn mark(&mut self, [x, z]: Key) {
+        self.0[z as usize] |= 1u64 << x;
+    }
+
+    pub fn contains(&self, [x, z]: Key) -> bool {
+        self.0[z as usize] & (1u64 << x) != 0
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Walk {
+    pub motion: crate::Motion,
+    pub owners: std::sync::Arc<Owners>,
+}
+
 struct Query {
     revision: i64,
-    cells: [u64; 64],
+    cells: Owners,
     question: Question,
 }
 
@@ -116,9 +137,8 @@ impl Query {
             Probe::Sample { at } => {
                 let p = DVec2::from(at);
                 check_point(side, p)?;
-                let [x, z] = owner(side, p);
-                let mut cells = [0; 64];
-                cells[z as usize] = 1u64 << x;
+                let mut cells = Owners([0; 64]);
+                cells.mark(owner(side, p));
                 Ok(Self {
                     revision,
                     cells,
@@ -137,8 +157,7 @@ impl Query {
 
     // Water uses the same footprint but needs no overhanging site owners.
     fn cast(store: Option<&Store>, side: i32, revision: i64, cast: Cast) -> Result<Self> {
-        let mut cells = [0u64; 64];
-        let mut mark = |[x, z]: Key| cells[z as usize] |= 1u64 << x;
+        let mut cells = Owners([0; 64]);
         let touches = |lo, hi| {
             let a = start(side, lo);
             let b = start(side, hi) + DVec2::splat(SIDE.into());
@@ -150,7 +169,7 @@ impl Query {
         for z in 0..side / SIDE {
             for x in 0..side / SIDE {
                 if touches([x, z], [x, z]) {
-                    mark([x, z]);
+                    cells.mark([x, z]);
                 }
             }
         }
@@ -159,11 +178,11 @@ impl Query {
         if let Some(store) = store {
             store.side_owners(|key, lo, hi| {
                 if touches(lo, hi) {
-                    mark(key)
+                    cells.mark(key)
                 }
             })?;
         }
-        if cells.iter().map(|r| r.count_ones()).sum::<u32>() > MAX_PAGES {
+        if cells.0.iter().map(|r| r.count_ones()).sum::<u32>() > MAX_PAGES {
             return Err("physical sweep exceeds region budget".into());
         }
         Ok(Self {
@@ -174,9 +193,9 @@ impl Query {
     }
 
     fn next(&mut self) -> Option<Key> {
-        let z = self.cells.iter().position(|&bits| bits != 0)?;
-        let x = self.cells[z].trailing_zeros();
-        self.cells[z] &= self.cells[z] - 1;
+        let z = self.cells.0.iter().position(|&bits| bits != 0)?;
+        let x = self.cells.0[z].trailing_zeros();
+        self.cells.0[z] &= self.cells.0[z] - 1;
         Some([x as i32, z as i32])
     }
 
@@ -226,7 +245,7 @@ impl Query {
                 if overflow {
                     return Err("physical sweep exceeds contact budget".into());
                 }
-                if self.cells.iter().any(|&r| r != 0) {
+                if self.cells.0.iter().any(|&r| r != 0) {
                     return Ok(None);
                 }
                 hits.sort_unstable_by(|a, b| {

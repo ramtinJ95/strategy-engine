@@ -256,7 +256,8 @@ match the resident field at every station and across a four-region corner
 at both releases. A reopened lake also matches on both sides of a seam.
 The survey is read-only. Walkers cannot cross the channel.
 An opt-in Highlands package can return an itinerary before the camera
-loads either endpoint. It does not check body clearance or start a walk.
+loads either endpoint. The itinerary alone does not check clearance.
+A solo walk checks the route once and can finish with the camera elsewhere.
 
 At a region edge, walk on the deck and query flow beneath it at the same
 point. The pass still assumes dry, level ground at zero.
@@ -332,6 +333,11 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Exercise contact-budget refusal through `Forecast::run`, not only `Query::visit`
 - [ ] Name a test in `tests/cross_region_routes.rs` so the `forecast` filter runs the streamed comparison
 - [ ] Include the `Motion` reply definition in `--regions --schema`
+- [x] [Step one walker across unloaded regions](testing.md#step-a-walker-across-unloaded-regions) on the same ticks as the resident walk and refuse conflicting saves (#167)
+- [ ] Test that a failed save after arrival keeps the finished walk and a later successful save clears it; mutation X4 cleared the walk before the save succeeded and still passed
+- [ ] Test that `step` refuses a `route` field (mutation X9 accepted it and still passed) and decide whether `unexpected route outside forecast` should also name `travel`
+- [ ] Unit-test the page-budget, work-budget and stale-revision refusals of `travel` without replacing a live walk. Stdin reaches the profile limit before the budgets and cannot supply a stale revision
+- [ ] Show that every generated building’s outward-swinging doors stay inside its baked navigation cover throughout opening
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
 - [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)
@@ -410,7 +416,7 @@ point. The pass still assumes dry, level ground at zero.
 **Next check:** fit the approaches to graded relief before carrying a road
 over water between sloping banks. Then generate a
 cave beneath a walkable ridge and repeat the two-walker trial on real overlapping
-terrain. For streamed routes, compare terrain, water and the first obstacle
+terrain. For streamed routes, compare opposing walkers and their waits
 with the resident map while both endpoints are off camera. Then take a layered
 crossing across a region boundary without adding a junction. Phase 4 owns smoother
 wet banks (interpolate the pigment, not the finish ID) and streaks that
@@ -841,6 +847,10 @@ package without invalidating genuinely dry regions.
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions
 - [ ] Match viewer and agent reports for the same save and camera stops
 - [x] Record bounded per-paint CPU samples from the viewer driver without changing replies (#102)
+- [x] Record [caller time in accepted step batches](testing.md#record-cpu-work-per-paint) as a subset of each paint’s update time (#160)
+- [ ] In `profile_preserves_frames_captures_and_fingerprints`, check every real `Viewer::show` paint: `0 < step_ns <= update_ns` with ticks, `step_ns == 0` without. Resetting `step_ns` inside `show` or passing a throwaway recorder to `begin_frame` survives today.
+- [ ] Pin that `Recorder::step` reads no clock when recording is off, including no fallback to the wall clock
+- [ ] Check without a GPU that only `profile_read.samples[]` carries the recorded `step_ns`, not `View`; only the ignored adapter test guards that omission today
 - [ ] Pin the exact set of `View` keys in a driver test
 - [ ] Reset `Recorder.current` and undo the `Recorder.serial` increment from a failed throttle poll when restarting a profile
 - [x] Report [GPU timestamp support, pressure and errors](testing.md#check-gpu-probe-health) with bounded offscreen probes (#107)

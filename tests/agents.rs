@@ -920,7 +920,7 @@ mod drive {
     }
 
     #[test]
-    fn profile_read_schema_names_the_gpu_sample_and_summary() {
+    fn profile_read_schema_names_the_step_subset_and_gpu_fields() {
         let out = viewer_command(&["--schema"]).output().unwrap();
         assert!(out.status.success());
         let schema: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -934,6 +934,21 @@ mod drive {
         assert_eq!(
             read["properties"]["samples"]["items"]["$ref"],
             "#/$defs/ProfileSample"
+        );
+        let sample = &defs["ProfileSample"];
+        let step = &sample["properties"]["step_ns"];
+        assert_eq!(step["type"], "integer");
+        assert!(
+            sample["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("step_ns"))
+        );
+        assert!(
+            step["description"]
+                .as_str()
+                .unwrap()
+                .contains("Subset of update_ns")
         );
         assert_eq!(
             read["properties"]["gpu"]["anyOf"][0]["$ref"],
