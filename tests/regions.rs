@@ -263,6 +263,8 @@ fn streamed_protocols_reject_resident_daylight() {
         json!({"op":"capture","environment":{"minute":1320}}),
         json!({"op":"map","plan":{"sites":{},"environment":{"minute":600}}}),
         json!({"op":"capture","environment":{"minute":600}}),
+        json!({"op":"map","plan":{"sites":{},"environment":{"progression":{"rate":1}}}}),
+        json!({"op":"capture","environment":{"minute":720,"progression":{"rate":1}}}),
     ] {
         assert!(serde_json::from_value::<regions::Action>(request.clone()).is_err());
         #[cfg(feature = "viewer")]
