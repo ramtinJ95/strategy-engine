@@ -1,4 +1,5 @@
 //! The same command surface is available in-process and over JSON Lines.
+mod environment;
 mod generate;
 mod geometry;
 mod kit;
@@ -15,6 +16,7 @@ pub mod traffic;
 pub mod viewer;
 mod workers;
 
+pub use environment::Environment;
 pub use generate::{Landscape, Recipe};
 pub use geometry::{Doorway, Hit};
 use glam::DVec2;
@@ -47,6 +49,8 @@ pub enum Command {
     Map {
         plan: Plan,
     },
+    /// Change resident daylight without editing geometry or restarting the trial.
+    SetTime(Environment),
     /// Rebake a pair of ridges, keeping authored plots, roads and prop seeds.
     Relief {
         plan: Relief,
@@ -294,6 +298,8 @@ impl Site {
 #[serde(deny_unknown_fields)]
 pub struct Plan {
     #[serde(default)]
+    pub environment: Environment,
+    #[serde(default)]
     pub spans: BTreeMap<String, Span>,
     pub terrace: Option<Terrace>,
     pub relief: Option<Relief>,
@@ -332,6 +338,8 @@ impl std::ops::Deref for PlacedSite {
 
 #[derive(Clone, Default, Debug, Serialize)]
 pub struct World {
+    #[serde(skip_serializing_if = "Environment::is_noon")]
+    pub environment: Environment,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     spans: BTreeMap<String, Span>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -714,6 +722,7 @@ impl Session {
                     t.validate()?;
                     next.world.terrace = Some(t);
                 }
+                next.world.environment = plan.environment;
                 next.world.spans = plan.spans;
                 next.world.check_spans(plan.terrace)?;
                 next.world.auto_roads = plan.auto_roads;
@@ -737,6 +746,10 @@ impl Session {
                     .map_err(|e| format!("site {id}: {e}"))?;
                 }
                 *world = next.world;
+            }
+            Command::SetTime(environment) => {
+                world.environment = environment;
+                return Ok(Reply::Applied);
             }
             Command::Relief { plan } => world.set_relief(plan)?,
             Command::MoveStairs { x } => {
