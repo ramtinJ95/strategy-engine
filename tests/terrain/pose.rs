@@ -131,6 +131,8 @@ fn pose_distinguishes_a_rounded_boundary_from_a_real_swing() {
     let p = pose(&mut s, 0);
     assert!(p.left.planted && p.right.planted);
     assert_eq!([p.left.position.y, p.right.position.y], [0., 0.]);
+    // The right foot lands half a step ahead: 0.24 + 0.12 m.
+    assert!((p.right.position.x - 0.36).abs() < 1e-14);
 
     // Even the next representable speed above 2 m/s has started step 16.
     walk["speed"] = json!(2_f64.next_up());
@@ -139,6 +141,31 @@ fn pose_distinguishes_a_rounded_boundary_from_a_real_swing() {
     let p = pose(&mut s, 0);
     assert!(!p.left.planted && p.right.planted);
     assert!(p.left.position.y > 0.);
+}
+
+#[test]
+fn pose_caps_the_stride_of_a_crate_carrier() {
+    let mut s = ridge();
+    send(
+        &mut s,
+        json!({"op":"traffic","flows":[{"from":"north","to":"south",
+            "cargo":"crate","count":1,"interval_ticks":24}]}),
+    );
+    // Width 0.8 m sets the lateral offset (0.16 × 0.8), not the step
+    // length. At 2 m/s, tick 18 covers 0.60 m = 2.5 steps of 0.24 m.
+    step(&mut s, 18);
+    let p = pose(&mut s, 0);
+    assert!(p.left.planted && !p.right.planted);
+    assert_eq!(p.right.position.x, -0.128);
+    assert_eq!(p.right.position.y, 0.07); // Peak lift at half swing.
+
+    // Tick 108 covers 3.60 m = 15 capped steps, not 11.25 steps of 0.32 m.
+    step(&mut s, 90);
+    let carrier = s.traffic().unwrap().resident(0).unwrap();
+    assert!(carrier.carrying && carrier.agent.state == State::Walking);
+    let p = pose(&mut s, 0);
+    assert!(p.left.planted && p.right.planted);
+    assert_eq!([p.left.position.y, p.right.position.y], [0., 0.]);
 }
 
 #[test]
