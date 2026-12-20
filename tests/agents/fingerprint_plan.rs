@@ -38,6 +38,41 @@ fn compare(a: &Value, b: &Value, field: &str) {
     assert_eq!(before.sections, after.sections, "{field}");
 }
 
+// Keep the delivery in the flat pass. Only the saved river controls differ,
+// never the roads, buildings or traffic state.
+fn compare_river(field: &str, value: Value) {
+    let plan = json!({
+        "roads":{"path":[[-2,0],[2,0]]},
+        "sites":{
+            "from":{"center":[-6,0],"size":[4,4],"door":"east","door_angle":90},
+            "to":{"center":[6,0],"size":[4,4],"door":"west","door_angle":90}
+        },
+        "relief":{"seed":3,"side":96,"peak":14,"half_pass":10},
+        "hydrology":{"spillway":{"id":1,"at":[24,-16],"release_lps":1450},"runoff_mm_day":20}
+    });
+    let mut edited = plan.clone();
+    *edited.pointer_mut(field).unwrap() = value;
+    compare(&plan, &edited, field);
+}
+
+macro_rules! river_fields {
+    ($($test:ident: $field:literal => $value:expr),+ $(,)?) => {$(
+        #[test]
+        fn $test() {
+            compare_river($field, $value);
+        }
+    )+};
+}
+
+river_fields! {
+    fingerprint_hydrology: "/hydrology" => Value::Null,
+    fingerprint_runoff: "/hydrology/runoff_mm_day" => json!(21),
+    fingerprint_spillway: "/hydrology/spillway" => json!({"id":2,"at":[28,-16],"release_lps":1450}),
+    fingerprint_spillway_id: "/hydrology/spillway/id" => json!(2),
+    fingerprint_spillway_at: "/hydrology/spillway/at" => json!([28,-16]),
+    fingerprint_spillway_release: "/hydrology/spillway/release_lps" => json!(1500),
+}
+
 #[test]
 fn fingerprint_distinguishes_adjacent_optional_site_heights() {
     let (mut wall, mut roof) = (layout(), layout());

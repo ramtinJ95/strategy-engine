@@ -37,6 +37,7 @@ fn fingerprint_v1_encoding_vector() {
     true.feed(&mut s);
     0x3456u16.feed(&mut s);
     0x789abcdeu32.feed(&mut s);
+    (-24i32).feed(&mut s);
     0x0123456789abcdefu64.feed(&mut s);
     259usize.feed(&mut s);
     (-0.0f32).feed(&mut s);
@@ -53,7 +54,7 @@ fn fingerprint_v1_encoding_vector() {
     // Independently packed little-endian bytes and SHA-256, not a second feed walk.
     assert_eq!(
         s.finish(),
-        "41d3717589c0adb4e49dbed271ea9f71c1f3a6995608ca1c2474ead0a3daf5ae"
+        "e38feb1a8d81a05bebeb6505991615e0c12214499cb58286e18a6bcd30eadefe"
     );
 }
 

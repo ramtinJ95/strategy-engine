@@ -5,9 +5,9 @@
 pub(crate) mod tests;
 
 use crate::{
-    Archetype, Bank, Bay, Construction, CrownClearance, Finish, Hit, Landmark, Part, PlacedSite,
-    Prop, Relief, Road, Roof, Side, Site, Span, SpanOrientation, Terrace, World, spatial::Bounds,
-    terrain::Field,
+    Archetype, Bank, Bay, Construction, CrownClearance, Finish, Hit, Hydrology, Landmark, Part,
+    PlacedSite, Prop, Relief, Road, Roof, Side, Site, Span, SpanOrientation, Spillway, Terrace,
+    World, spatial::Bounds,
 };
 use glam::{DVec2, DVec3};
 use serde::Serialize;
@@ -107,7 +107,7 @@ macro_rules! numbers {
         }
     )+};
 }
-numbers!(u8, u16, u32, u64, f32, f64);
+numbers!(u8, u16, u32, u64, i32, f32, f64);
 
 impl Canonical for usize {
     fn feed(&self, out: &mut Section) {
@@ -192,9 +192,10 @@ impl Canonical for DVec3 {
     }
 }
 
-record!(World: environment, spans, relief, terrace, auto_roads, roads, sites);
-record!(Field: plan; skip grid);
+record!(World: environment, spans, relief, hydrology, terrace, auto_roads, roads, sites);
 record!(Relief: seed, peak, half_pass, side);
+record!(Hydrology: spillway, runoff_mm_day);
+record!(Spillway: id, at, release_lps);
 record!(Terrace: edge_z, stair_x, steps);
 record!(Span: center, size, height, clear_height, opening_width, stair_x, west_bank, east_bank,
     orientation);
