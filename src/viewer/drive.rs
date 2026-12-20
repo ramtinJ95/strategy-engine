@@ -751,18 +751,18 @@ fn daylight_progression_follows_accepted_ticks_not_paints() {
     };
     for hz in [30, 144] {
         let mut d = Driver::at_rate(Some(Path::new("tests/progression.jsonl")), hz).unwrap();
-        let initial = d.execute(Action::Observe {}).unwrap();
+        let initial = d.frame(Action::Observe {}).unwrap();
         let start = initial.world.unwrap().environment;
         let upload = serde_json::to_value(initial.view.stats.last_upload).unwrap();
         assert!(upload["site_bytes"].as_u64().unwrap() > 0);
         d.execute(key("F6")).unwrap();
-        let paused = d.execute(Action::Advance { frames: 5 }).unwrap();
+        let paused = d.frame(Action::Advance { frames: 5 }).unwrap();
         assert_eq!(paused.world.unwrap().environment, start);
         assert_eq!(paused.view.stats.draw_calls, 0);
         d.execute(key("P")).unwrap();
         let mut draws = 0;
         for frame in 1..=hz {
-            let f = d.execute(Action::Advance { frames: 1 }).unwrap();
+            let f = d.frame(Action::Advance { frames: 1 }).unwrap();
             let tick = frame * 60 / hz;
             assert_eq!(f.traffic.unwrap().tick, u64::from(tick));
             let minute = 599 + (3550 + 901 * tick) / 3600;
@@ -784,7 +784,7 @@ fn daylight_progression_follows_accepted_ticks_not_paints() {
         }
         assert_eq!(draws, hz.min(60));
         d.execute(key("P")).unwrap();
-        let paused = d.execute(Action::Advance { frames: 5 }).unwrap();
+        let paused = d.frame(Action::Advance { frames: 5 }).unwrap();
         assert_eq!(paused.view.stats.draw_calls, 0);
         let saved = paused.world.unwrap().environment;
         assert_eq!(
@@ -798,7 +798,7 @@ fn daylight_progression_follows_accepted_ticks_not_paints() {
         reopened.edit(crate::Command::SetTime { minute: 0 });
         reopened.reset();
         assert_eq!(reopened.session.world.environment, saved);
-        let reset = d.execute(click("Reset layout")).unwrap();
+        let reset = d.frame(click("Reset layout")).unwrap();
         assert_eq!(reset.world.unwrap().environment, start);
         assert_eq!(reset.traffic.unwrap().tick, 0);
     }
@@ -828,7 +828,7 @@ fn daylight_progression_redraws_only_the_changed_light_between_departures() {
     // At tick 690 one walker arrived. No more departures until tick
     // 3600. The minute rolls over at 692, not at every phase change.
     for (tick, minute, bytes) in [(691, 772, 0), (692, 773, 144), (693, 773, 0)] {
-        let f = d.execute(Action::Advance { frames: 1 }).unwrap();
+        let f = d.frame(Action::Advance { frames: 1 }).unwrap();
         let c = f.traffic.unwrap().census();
         assert_eq!((c.tick, c.on_road), (tick, 0));
         assert_eq!(f.world.unwrap().environment.minute(), minute);
