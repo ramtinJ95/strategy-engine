@@ -19,13 +19,16 @@ pub(crate) struct Checkpoint {
     walkers: Vec<Walker>,
 }
 
-// Vector index is the stable slot. Lane and release follow from that
-// index; exact position and next waypoint follow from the accepted elapsed
-// motion, NOT the time since release (which includes waiting).
+// Vector index is the stable slot. Cross-check the lane and release against
+// the initializer, and position and waypoint against actual movement time.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Walker {
+    lane: usize,
+    release: u64,
     state: State,
+    position: Option<glam::DVec3>,
+    next: usize,
     elapsed: u64,
     wait: u64,
     arrived: Option<u64>,
@@ -42,7 +45,11 @@ impl Checkpoint {
                 .agents
                 .iter()
                 .map(|a| Walker {
+                    lane: a.lane,
+                    release: a.release,
                     state: a.state,
+                    position: a.position,
+                    next: a.next,
                     elapsed: a.elapsed,
                     wait: a.wait_ticks,
                     arrived: a.arrived_at,
@@ -53,7 +60,6 @@ impl Checkpoint {
     }
 
     // Only the freshly initialized candidate may be partially overlaid.
-    // Its districts and pool already match these unchanged routes.
     pub(crate) fn apply(self, t: &mut Traffic, target: Cursor) -> Result<(), String> {
         if self.format != FORMAT || self.cursor != target {
             return Err("wrong walking checkpoint format or cursor".into());
@@ -71,7 +77,9 @@ impl Checkpoint {
                 .enumerate()
             {
                 let invalid = || format!("invalid walking checkpoint at resident {id}");
-                if w.elapsed > lane.leg.forecast.tick
+                if w.lane != a.lane
+                    || w.release != a.release
+                    || w.elapsed > lane.leg.forecast.tick
                     || w.wait > target.tick
                     || w.arrived.is_some() != (w.state == State::Arrived)
                 {
@@ -115,15 +123,19 @@ impl Checkpoint {
                     }
                 };
                 let level = position.and_then(|p| lane.leg.forecast.level_at(next, p));
-                if w.level.as_deref() != level {
+                if w.position.is_some_and(|p| !p.is_finite())
+                    || w.position != position
+                    || w.next != next
+                    || w.level.as_deref() != level
+                {
                     return Err(invalid());
                 }
                 a.state = w.state;
                 a.elapsed = w.elapsed;
                 a.wait_ticks = w.wait;
                 a.arrived_at = w.arrived;
-                a.position = position;
-                a.next = next;
+                a.position = w.position;
+                a.next = w.next;
                 a.level = w.level;
             }
         }
@@ -134,6 +146,7 @@ impl Checkpoint {
         }
         t.status = self.status;
         t.tick = target.tick;
+        t.districts.partition(&t.lanes);
         // Decoded level strings don't carry the capacity for a later stair.
         t.reserve_names();
         Ok(())

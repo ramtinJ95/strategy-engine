@@ -22,7 +22,7 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>
 
 const APP: i32 = i32::from_be_bytes(*b"STPL");
 const VERSION: i32 = 2;
-const GENERATION: &str = "CREATE TABLE generation(id INTEGER PRIMARY KEY CHECK(id=1), slot TEXT NOT NULL, revision INTEGER NOT NULL, manifest TEXT NOT NULL, seal TEXT NOT NULL) STRICT";
+const GENERATION: &str = "CREATE TABLE generation(id INTEGER PRIMARY KEY CHECK(id=1), slot TEXT NOT NULL, revision INTEGER NOT NULL, manifest TEXT NOT NULL, seal TEXT NOT NULL, direct INTEGER NOT NULL CHECK(direct IN(0,1))) STRICT";
 const JOURNAL: &str = "CREATE TABLE journal(id INTEGER PRIMARY KEY CHECK(id=1), trace BLOB NOT NULL, checkpoint BLOB) STRICT";
 const MAX_TRACE: usize = 2 << 20;
 const MAX_CHECKPOINT: usize = 3 << 20;
@@ -79,15 +79,25 @@ impl Play {
         slot: &str,
         expected: u64,
     ) -> std::result::Result<(u64, Cursor), String> {
-        self.save(slot, expected)
+        self.save(slot, expected, false)
             .map_err(|e| format!("cannot save slot: {e}"))
     }
 
-    fn save(&mut self, name: &str, expected: u64) -> Result<(u64, Cursor)> {
+    /// Require direct resume. Never substitute a replay-only save.
+    pub fn save_checkpoint(
+        &mut self,
+        slot: &str,
+        expected: u64,
+    ) -> std::result::Result<(u64, Cursor), String> {
+        self.save(slot, expected, true)
+            .map_err(|e| format!("cannot save slot: {e}"))
+    }
+
+    fn save(&mut self, name: &str, expected: u64, direct: bool) -> Result<(u64, Cursor)> {
         validate_id(name)?;
-        let (trace, checkpoint) = self
-            .session
-            .save_trace(&self.manifest.build, &self.manifest.layout)?;
+        let (trace, checkpoint) =
+            self.session
+                .save_trace(&self.manifest.build, &self.manifest.layout, direct)?;
         let bytes = serde_json::to_vec(trace)?;
         if bytes.len() > MAX_TRACE {
             return Err("journal exceeds 2 MiB".into());
@@ -299,11 +309,12 @@ impl Slot {
     }
 
     fn read(&self, current: &Manifest) -> Result<(u64, Trace, Option<Checkpoint>)> {
-        let (slot, revision, text, expected): (String, i64, String, String) = self.db.query_one(
-            "SELECT slot,revision,manifest,seal FROM generation",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )?;
+        let (slot, revision, text, expected, direct): (String, i64, String, String, bool) =
+            self.db.query_one(
+                "SELECT slot,revision,manifest,seal,direct FROM generation",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
         let revision = u64::try_from(revision)?;
         if slot != self.name || revision == 0 || text.len() > 4096 {
             return Err("wrong slot identity or revision".into());
@@ -333,11 +344,14 @@ impl Slot {
             return Err("journal exceeds 2 MiB".into());
         }
         let trace: Trace = serde_json::from_slice(bytes)?;
-        if trace.fixed_walk() != checkpoint.is_some() {
+        if direct != checkpoint.is_some() {
             return Err("missing or unexpected walking checkpoint".into());
         }
         if seal(&slot, revision, &text, &trace.head, bytes, checkpoint) != expected {
             return Err("slot generation mismatch".into());
+        }
+        if direct {
+            trace.require_walk()?;
         }
         Ok((
             revision,
@@ -382,12 +396,13 @@ impl Slot {
         #[cfg(test)]
         tests::interrupt("journal", &tx);
         tx.execute(
-            "INSERT OR REPLACE INTO generation VALUES(1,?,?,?,?)",
+            "INSERT OR REPLACE INTO generation VALUES(1,?,?,?,?,?)",
             params![
                 self.name,
                 i64::try_from(revision)?,
                 manifest,
-                seal(&self.name, revision, manifest, head, bytes, checkpoint)
+                seal(&self.name, revision, manifest, head, bytes, checkpoint),
+                checkpoint.is_some()
             ],
         )?;
         #[cfg(test)]

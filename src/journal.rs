@@ -338,7 +338,11 @@ impl Session {
         &mut self,
         build: &str,
         layout: &str,
+        checkpoint: bool,
     ) -> Result<(&Trace, Option<Checkpoint>), String> {
+        if checkpoint && self.motion().is_some() {
+            return Err("walking checkpoint does not support solo travel".into());
+        }
         let Some(Trial::Traffic(t)) = &self.trial else {
             return Err("no current delivery".into());
         };
@@ -346,6 +350,9 @@ impl Session {
             return Err(format!("cannot save stopped recording: {reason}"));
         }
         let trace = Recorder::export(self.recorder.as_deref_mut())?;
+        if checkpoint {
+            trace.require_walk()?;
+        }
         trace.validate(build, layout)?;
         trace
             .checks
@@ -354,9 +361,7 @@ impl Session {
             .compare(&t.fingerprint(&self.world))?;
         Ok((
             trace,
-            trace
-                .fixed_walk()
-                .then(|| Checkpoint::capture(t, trace.target)),
+            checkpoint.then(|| Checkpoint::capture(t, trace.target)),
         ))
     }
 
@@ -406,13 +411,31 @@ impl Session {
 }
 
 impl Trace {
-    // Nothing to skip at tick zero. An external order, even a hold since
-    // released, still takes the existing fully checked replay path.
-    pub(crate) fn fixed_walk(&self) -> bool {
-        self.target.tick > 0
-            && self.events.is_empty()
-            && matches!(&self.initializer, Command::Traffic { flows }
-                if flows.iter().all(|f| f.trips == 1 && f.cargo.is_none() && f.orders.is_empty()))
+    // Check eligibility before capturing or decoding any walker state.
+    pub(crate) fn require_walk(&self) -> Result<(), &'static str> {
+        let Command::Traffic { flows } = &self.initializer else {
+            return Err("walking checkpoint does not support supply");
+        };
+        if let Some(event) = self.events.first() {
+            return Err(match event.command {
+                Command::Convoy { .. } => "walking checkpoint does not support diversion or hold",
+                Command::TrackDistance {} => "walking checkpoint does not support track_distance",
+                _ => "walking checkpoint does not support set_time",
+            });
+        }
+        if flows.iter().any(|f| f.trips != 1) {
+            return Err("walking checkpoint does not support shuttle trips");
+        }
+        if flows.iter().any(|f| !f.orders.is_empty()) {
+            return Err("walking checkpoint does not support shift work");
+        }
+        if flows.iter().any(|f| f.cargo.is_some()) {
+            return Err("walking checkpoint does not support cargo");
+        }
+        if self.target.tick == 0 {
+            return Err("walking checkpoint requires movement past tick zero");
+        }
+        Ok(())
     }
 
     fn digest(&self) -> String {
@@ -656,9 +679,7 @@ impl Trace {
         candidate: &mut Session,
         checkpoint: Checkpoint,
     ) -> Result<Comparison, String> {
-        if !self.fixed_walk() {
-            return Err("walking checkpoint requires unchanged single-trip flows".into());
-        }
+        self.require_walk()?;
         candidate.execute(self.initializer.clone())?;
         let Some(Trial::Traffic(t)) = &mut candidate.trial else {
             unreachable!()
