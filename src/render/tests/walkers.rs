@@ -31,13 +31,11 @@ fn load_lines(lines: &str) -> Session {
     s
 }
 
-// Project the four literal sole corners from the public pose. Check all
+// Project four literal corners from the public pose. Check all
 // interior and exterior pixels except a subpixel strip at the raster edge.
-fn mask(r: &Renderer, texture: &gpu::Texture, matrix: Mat4, center: Vec3, along: Vec3) {
+fn mask(r: &Renderer, texture: &gpu::Texture, matrix: Mat4, center: Vec3, [a, b]: [Vec3; 2]) {
     let shadow = texture.format() == DEPTH;
     let size = texture.width() as usize;
-    let a = along * 0.045;
-    let b = along.cross(Vec3::Y) * 0.069;
     let points = [a + b, b - a, -a - b, a - b].map(|d| {
         let p = matrix.transform_point3(center + d);
         Vec2::new(1. + p.x, 1. - p.y) * (size as f32 * 0.5)
@@ -72,6 +70,32 @@ fn mask(r: &Renderer, texture: &gpu::Texture, matrix: Mat4, center: Vec3, along:
     assert!(checked > 8, "shadow={shadow} {checked} {points:?}");
 }
 
+fn face(
+    r: &mut Renderer,
+    c: Camera,
+    frame: &Frame,
+    mesh: &[BodyVertex],
+    start: usize,
+    center: Vec3,
+    axes: [Vec3; 2],
+) {
+    let mut template = vec![mesh[start]; Walker::PACKED_VERTICES];
+    template[start..start + 6].copy_from_slice(&mesh[start..start + 6]);
+    r.template = r
+        .device
+        .create_buffer_init(&gpu::util::BufferInitDescriptor {
+            label: None,
+            contents: bytemuck::cast_slice(&template),
+            usage: gpu::BufferUsages::VERTEX,
+        });
+    let target = r.target(c.size);
+    let stats = r.draw(&Empty, c, &target, None, frame);
+    assert_eq!((stats.dynamic_upload_bytes, stats.draw_calls), (176, 2));
+    let [view, light] = c.matrices(Empty.height_bounds(), frame.light.direction);
+    mask(r, &target.output, view, center, axes);
+    mask(r, r.shadow.texture(), light, center, axes);
+}
+
 fn soles(r: &mut Renderer, s: &mut Session, along: Vec3, planted: bool) -> [Vec3; 2] {
     let Reply::Pose(pose) = s.execute(Command::Pose { id: 0 }).unwrap() else {
         unreachable!()
@@ -88,32 +112,150 @@ fn soles(r: &mut Renderer, s: &mut Session, along: Vec3, planted: bool) -> [Vec3
     }
     .resolve()
     .unwrap();
-    let target = r.target(c.size);
     let mut frame = Frame::default();
     s.prepare_frame(&mut frame, c, s.world.height_bounds()[0]);
     frame.walkers.truncate(1);
     frame.loaded = frame.loaded.min(1);
-    let [view, light] = c.matrices(Empty.height_bounds(), frame.light.direction);
     let feet = [pose.left.position.as_vec3(), pose.right.position.as_vec3()];
+    let template = Walker::template();
     for (i, foot) in feet.into_iter().enumerate() {
-        let mut template = Walker::template();
         let start = i * 72 + 30; // last face of the first and third blocks
-        let v = template[start];
-        template[..start].fill(v);
-        template[start + 6..].fill(v);
-        r.template = r
-            .device
-            .create_buffer_init(&gpu::util::BufferInitDescriptor {
-                label: None,
-                contents: bytemuck::cast_slice(&template),
-                usage: gpu::BufferUsages::VERTEX,
-            });
-        let stats = r.draw(&Empty, c, &target, None, &frame);
-        assert_eq!((stats.dynamic_upload_bytes, stats.draw_calls), (176, 2));
-        mask(r, &target.output, view, foot, along);
-        mask(r, r.shadow.texture(), light, foot, along);
+        face(
+            r,
+            c,
+            &frame,
+            &template,
+            start,
+            foot,
+            [along * 0.045, along.cross(Vec3::Y) * 0.069],
+        );
     }
     feet
+}
+
+// The fixture substitutes a small bar under the right hand for the
+// loaded suffix. No tool variant, extra instance or draw in normal play.
+#[test]
+#[ignore = "read back attachment colour and shadow; requires a wgpu adapter"]
+fn haul_attachments_follow_the_turn_and_blocked_door() {
+    let mut r = Renderer::new().unwrap();
+    let mut s = load_lines(include_str!("../../../scenes/village.jsonl"));
+    send(
+        &mut s,
+        json!({"op":"traffic","flows":[{"from":"bakery","to":"mill","count":12,"interval_ticks":24,"cargo":"crate"}]}),
+    );
+    let body = Walker::template();
+    let mut tool = body[..Walker::VERTICES].to_vec();
+    mesh::Socket::Hand(1.).block(
+        &mut Mesh::default(),
+        &mut tool,
+        [0., -0.045, 0.09],
+        [0.12, 0.09, 0.60],
+        [220, 160, 40, 0],
+    );
+    // The bakery approach turns from east to north at 2.75 m (tick
+    // 82.5). North across the stairs, east across the landing and into
+    // the mill door. Use the actual public foot sample, not the instance.
+    let mut previous = 0;
+    for (tick, forward, carried) in [
+        (82, Vec3::X, 4),
+        (83, Vec3::NEG_Z, 4),
+        (432, Vec3::NEG_Z, 10),
+        (705, Vec3::X, 12),
+        (1040, Vec3::X, 12),
+        (1041, Vec3::X, 12),
+        (1313, Vec3::X, 12),
+    ] {
+        s.execute(Command::Step {
+            ticks: tick - previous,
+        })
+        .unwrap();
+        previous = tick;
+        let Reply::Pose(pose) = s.execute(Command::Pose { id: 0 }).unwrap() else {
+            unreachable!()
+        };
+        let t = s.traffic().unwrap();
+        let lead = t.resident(0).unwrap();
+        assert!(lead.carrying);
+        assert_eq!(
+            lead.agent.state == crate::traffic::State::Blocked,
+            tick >= 1041
+        );
+        if tick >= 1041 {
+            assert_eq!(t.first_blocker().unwrap().part, Part::Door);
+        }
+        let m = t.shipments().next().unwrap().1;
+        assert_eq!(
+            (m.at_source, m.carried, m.delivered),
+            (12 - carried, carried, 0)
+        );
+        let mut frame = Frame::default();
+        s.prepare_frame(&mut frame, Camera::default().resolve().unwrap(), 0.);
+        assert_eq!(frame.loaded, carried as usize);
+        frame.loaded = 1;
+        frame.walkers.truncate(1);
+        let p = pose.position.unwrap().as_vec3();
+        let c = Camera {
+            target: [p.x, p.z],
+            target_y: p.y,
+            span: 4.,
+            size: [1024; 2],
+            tilt: Some(40.),
+            ..Camera::default()
+        }
+        .resolve()
+        .unwrap();
+        let side = forward.cross(Vec3::Y);
+        let torso = p + Vec3::Y * (0.01 * 1.8);
+        let crate_center = torso + Vec3::Y * (0.09 * 1.8) - forward * (0.35 * 0.6);
+        let swing = (pose.left.position - pose.right.position)
+            .as_vec3()
+            .dot(forward)
+            * 0.25;
+        let hand = p + side * (0.34 * 0.6) - Vec3::Y * (0.11 * 1.8) + forward * swing;
+        // Project the bottom faces of the parent blocks and their children.
+        for (mesh, block, center, half_width, half_depth) in [
+            (&body, 4, torso - Vec3::Y * 0.378, 0.186, 0.132),
+            (&body, 9, crate_center - Vec3::Y * 0.288, 0.237, 0.075),
+            (&body, 3, hand, 0.045, 0.066),
+            (
+                &tool,
+                9,
+                hand - Vec3::Y * 0.162 + forward * 0.054,
+                0.036,
+                0.18,
+            ),
+        ] {
+            face(
+                &mut r,
+                c,
+                &frame,
+                mesh,
+                block * 36 + 30,
+                center,
+                [forward * half_depth, side * half_width],
+            );
+        }
+    }
+}
+
+#[test]
+fn attachments_leave_with_the_manifest_before_the_empty_return() {
+    let mut s = load_lines(include_str!("../../../scenes/shuttle.jsonl"));
+    let mut frame = Frame::default();
+    for (ticks, carried, delivered) in [(640, 4, 0), (1380, 0, 4), (920, 4, 4)] {
+        s.execute(Command::Step { ticks }).unwrap();
+        s.prepare_frame(&mut frame, Camera::default().resolve().unwrap(), 0.);
+        let t = s.traffic().unwrap();
+        let m = t.shipments().next().unwrap().1;
+        assert_eq!((m.carried, m.delivered), (carried, delivered));
+        assert_eq!((frame.len(), frame.loaded), (4, carried as usize));
+        for id in 0..4 {
+            let resident = t.resident(id).unwrap();
+            assert_eq!(resident.returning, carried == 0);
+            assert_eq!(resident.carrying, carried != 0);
+        }
+    }
 }
 
 #[test]
@@ -233,6 +375,8 @@ fn walker_budget_and_visible_order() {
         let stats = r.draw(&Empty, c, &target, None, &frame);
         assert_eq!(stats.dynamic_upload_bytes, 144 + 32 * n as u64);
         assert_eq!(stats.draw_calls, draws);
+        // Both passes: 108 body triangles plus 60 only for a carried crate.
+        assert_eq!(stats.triangles, 2 * (108 * n + 60 * loaded) as u64);
         if loaded == 0 {
             let g = r.upload(&s.world, None).unwrap();
             let total = r.draw(&g, c, &target, None, &frame);
