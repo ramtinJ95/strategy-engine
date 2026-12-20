@@ -501,6 +501,23 @@ fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
         for workers in ["1", "4"] {
             assert_eq!(run(traffic, workers, true), expected);
         }
+
+        let supply = concat!(
+            "{\"op\":\"custody_trace\"}\n",
+            include_str!("terrain/pass-supply.jsonl"),
+            "{\"op\":\"reorder\",\"request\":0,\"units\":1}\n",
+            "{\"op\":\"restock\",\"stock\":{\"site\":\"plot1\",\"good\":\"ore\",\"units\":1}}\n",
+            "{\"op\":\"step\",\"ticks\":270}\n",
+            "{\"op\":\"custody_trace\"}\n",
+        );
+        let resident = run(&format!("{generate}\n{supply}"), "1", false);
+        let (_, expected) = resident.split_once('\n').unwrap();
+        assert_eq!(expected.matches(r#""result":"custody_trace""#).count(), 3);
+        assert!(expected.contains(r#""tick":2164"#));
+        assert!(expected.contains(r#""unit":1,"attempt":1"#));
+        for workers in ["1", "4"] {
+            assert_eq!(run(supply, workers, true), expected);
+        }
     }
 }
 
