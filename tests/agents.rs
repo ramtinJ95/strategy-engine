@@ -611,6 +611,57 @@ mod drive {
     }
 
     #[test]
+    #[ignore = "offscreen GPU probes; requires a wgpu adapter"]
+    fn gpu_status_is_opt_in_and_does_not_change_frames_or_pixels() {
+        let replay = |flag| {
+            let child = viewer_command(&["--compact", "scenes/town.jsonl"])
+                .env("STRATEGY_GPU_PROBES", flag)
+                .spawn()
+                .unwrap();
+            run(
+                child,
+                r#"{"op":"observe"}
+{"op":"advance","frames":62}
+{"op":"gpu_status"}
+{"op":"gpu_status"}
+{"op":"observe"}
+{"op":"capture"}"#,
+                true,
+            )
+        };
+        let off = replay("0");
+        let on = replay("1");
+        assert_eq!(off[2]["gpu"], json!({"status":"disabled"}));
+        for frames in [&off, &on] {
+            assert_eq!(frames[2], frames[3]);
+            let mut read = frames[2].clone();
+            read.as_object_mut().unwrap().remove("gpu").unwrap();
+            assert_eq!(read, frames[1]);
+            assert_eq!(read, frames[4]);
+        }
+        for i in [0, 1, 4, 5] {
+            assert!(on[i].get("gpu").is_none());
+            assert!(on[i] == off[i], "different frame {i}");
+        }
+        assert!(on[5]["png_base64"].is_string());
+        let gpu = &on[2]["gpu"];
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        if !adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            assert_eq!(gpu, &json!({"status":"unsupported"}));
+        } else {
+            assert_eq!(gpu["status"], "enabled");
+            assert_eq!(gpu["paints"], 64);
+            assert_eq!(gpu["submitted"], 8);
+            assert_eq!(gpu["completed"], 7);
+            assert_eq!(gpu["pending"], 1);
+            for key in ["dropped", "invalid", "map_errors", "poll_errors"] {
+                assert_eq!(gpu[key], 0);
+            }
+        }
+    }
+
+    #[test]
     fn invalid_drive_rate_is_rejected_before_opening_a_scene() {
         for rate in ["", "-1", "0", "3", "1001", "60.5", "no"] {
             let out = viewer_command(&["missing.jsonl"])
