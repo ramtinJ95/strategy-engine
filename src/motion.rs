@@ -6,7 +6,11 @@ pub(crate) use pose::BOOT_HALF;
 pub use pose::{Foot, Pose};
 
 use crate::network::Routing;
-use crate::{Hit, RoutePoint, World, geometry, in_bounds, spatial::Bounds, terrain::GROUND};
+use crate::{
+    Hit, RoutePoint, World, geometry, in_bounds,
+    spatial::Bounds,
+    terrain::{GROUND, Transition},
+};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -340,31 +344,23 @@ impl Levels {
         };
         let mut path = vec![input[0].pos];
         let mut owner = input[0].level;
-        if !world.spans.is_empty() {
+        if let Some(owner) = world.level_tag(owner) {
             self.changes.push(Change {
                 start: 0,
                 level: owner.into(),
                 boundary: Boundary::Start,
             });
         }
-        let flights = || {
-            world
-                .terrace
-                .into_iter()
-                .map(crate::Terrace::flight)
-                .chain(world.spans.values().filter_map(|s| s.flight()))
-        };
         let mut stop = None;
         for leg in input.windows(2) {
             let pair = [leg[0].pos, leg[1].pos];
             let (a, b) = (pair[0].xz(), pair[1].xz());
             let next = leg[1].level;
             let first = path.len();
-            let link = flights().find_map(|f| f.direction(a, b).map(|up| (f, up)));
-            let crossing = owner != next;
-            if let Some((flight, up)) = link {
+            let link = world.transition([owner, next], [a, b], size.x * 0.5)?;
+            if let Some(Transition::Stairs { flight, up }) = link {
                 flight.append(&mut path, lift, size.x, up);
-                if crossing {
+                if owner != next {
                     // The span owns the risers but not the foot of the lowest one.
                     self.changes.push(Change {
                         start: if up { first } else { path.len() - 1 },
@@ -372,25 +368,7 @@ impl Levels {
                         boundary: Boundary::Stairs { up },
                     });
                 }
-            } else if crossing {
-                let entering = owner == GROUND;
-                let (id, bank, deck) = if entering {
-                    (next, a, b)
-                } else {
-                    (owner, b, a)
-                };
-                let span = world.spans[id];
-                let Some((rim, bounds)) = world.spans.grade_rim(id, bank, deck, size.x * 0.5)
-                else {
-                    let hint = if span.north_terrace_x.is_some() || span.banks().next().is_some() {
-                        "stair or grade"
-                    } else {
-                        "stair"
-                    };
-                    return Err(format!(
-                        "no connection between {owner} and {next} on this leg; use both {hint} landings"
-                    ));
-                };
+            } else if let Some(Transition::Grade { rim, deck }) = link {
                 // Split at the declared link: a full-width body has no slack
                 // in the declared strip, even for near-coincident landings.
                 path.push(DVec3::new(rim.x, pair[0].y, rim.y));
@@ -398,7 +376,7 @@ impl Levels {
                 self.changes.push(Change {
                     start: first,
                     level: next.into(),
-                    boundary: Boundary::Grade(bounds),
+                    boundary: Boundary::Grade(deck),
                 });
             } else if owner == GROUND
                 && let Some(field) = &world.relief
@@ -430,7 +408,7 @@ impl Levels {
                     &path,
                     first,
                     size,
-                    (link.is_none() && !crossing).then_some((world, owner)),
+                    link.is_none().then_some((world, owner)),
                 )?;
             }
         }

@@ -275,7 +275,7 @@ impl World {
     }
 
     fn hit(&self, cast: Cast, (time, id, part, owner): Contact<'_>) -> Hit {
-        let level = (!self.spans.is_empty()).then(|| owner.to_owned());
+        let level = self.level_tag(owner).map(str::to_owned);
         cast.hit(time, id, part, level)
     }
 

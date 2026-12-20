@@ -661,15 +661,59 @@ fn terrace_rim_distinguishes_parallel_and_skew_approaches_to_the_landing() {
         serde_json::from_str(SHELF.lines().next().unwrap()).unwrap(),
     );
     // Start outside the face (x = -6..6) and end at the exact landing.
-    let road = |z: f64| json!({"op":"road","id":"lane","level":"ground","points":[[-7,z],[1,-9]]});
-    assert_eq!(
-        s.execute(serde_json::from_value(road(-9.)).unwrap())
-            .unwrap_err(),
-        "end the road at the north terrace landing of span pass"
-    );
-    // Even a skew much smaller than the network join tolerance counts.
-    for z in [-9. - 1e-12, -11.] {
-        assert_eq!(send(&mut s, road(z)), json!({"result":"applied"}), "z={z}");
+    let road =
+        |x: f64, z: f64| json!({"op":"road","id":"lane","level":"ground","points":[[x,z],[1,-9]]});
+    // The long approach drifts 2e-8 m overall but only 7/101 of that
+    // between the west edge and the landing.
+    for (x, z) in [(-7., -9.), (-7., -9. - 1e-12), (-100., -9. - 2e-8)] {
+        assert_eq!(
+            s.execute(serde_json::from_value(road(x, z)).unwrap())
+                .unwrap_err(),
+            "end the road at the north terrace landing of span pass",
+            "x={x}, z={z}"
+        );
+    }
+    assert_eq!(send(&mut s, road(-7., -11.)), json!({"result":"applied"}));
+}
+
+#[test]
+fn terrace_rim_counts_the_tolerance_at_the_face_edge_from_the_landing() {
+    // Put the ground landing at Z = 0 so adding the offset cannot round it.
+    let mut map = plain();
+    let span = &mut map["plan"]["spans"]["ridge"];
+    span["center"] = json!([0, 9]);
+    span["height"] = json!(3.6);
+    span["north_terrace_x"] = json!(1);
+    map["plan"]["terrace"] = json!({"edge_z":1,"steps":20,"stair_x":-12});
+    let mut s = Session::default();
+    send(&mut s, map);
+
+    // The east edge (x=6) is halfway from the landing to x=11 in either
+    // direction. The skew approach from x=-5 pins the end-to-end 1e-8
+    // boundary with the far endpoint inside the face. Both `cap` and `side`
+    // refuse it at the limit, so `side`'s clamp alone isn't observable here.
+    for (x, from_landing, limit) in [
+        (11., true, 2e-8_f64),
+        (11., false, 2e-8),
+        (-5., false, 1e-8),
+    ] {
+        let road = |dz: f64| {
+            let mut points = [[x, -dz], [1., 0.]];
+            if from_landing {
+                points.reverse();
+            }
+            json!({"op":"road","id":"lane","level":"ground","points":points})
+        };
+        assert_eq!(
+            s.execute(serde_json::from_value(road(limit)).unwrap())
+                .unwrap_err(),
+            "end the road at the north terrace landing of span ridge",
+            "x={x}, from_landing={from_landing}"
+        );
+        assert_eq!(
+            send(&mut s, road(limit.next_up())),
+            json!({"result":"applied"})
+        );
     }
 }
 
@@ -727,6 +771,7 @@ fn terrace_rim_retry_skips_a_shorter_connection_to_an_authored_road() {
     // The 5 m gap to the tip of the spur is itself a legal road.
     let short = json!({"op":"road","id":"short","level":"ground","points":[[-8,-9],[-13,-9]]});
     assert_eq!(send(&mut s, short), json!({"result":"applied"}));
+    assert!(s.world.snapshot().generated_roads.is_empty());
 }
 
 #[test]

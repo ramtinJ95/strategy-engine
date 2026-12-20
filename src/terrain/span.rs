@@ -563,7 +563,78 @@ impl Span {
     }
 }
 
+// A leg is either on one support or follows a complete declared pair.
+// The terrace changes elevation but stays on ground; a grade changes
+// owner even when both supports are at the same elevation.
+pub(crate) enum Transition {
+    Stairs { flight: Flight, up: bool },
+    Grade { rim: DVec2, deck: Bounds },
+}
+
 impl World {
+    pub(crate) fn transition(
+        &self,
+        [from, to]: [&str; 2],
+        [a, b]: [DVec2; 2],
+        half: f64,
+    ) -> Result<Option<Transition>, String> {
+        // Keep the existing landing tolerance, not the graph's join radius.
+        let matches =
+            |[p, q]: [DVec2; 2], x: DVec2, y: DVec2| x.distance(p) < 1e-7 && y.distance(q) < 1e-7;
+        if from == to {
+            if from == GROUND
+                && let Some(t) = self.terrace
+            {
+                let flight = t.flight();
+                let pair = flight.landings();
+                let up = matches(pair, b, a);
+                if up || matches(pair, a, b) {
+                    return Ok(Some(Transition::Stairs { flight, up }));
+                }
+            }
+            return Ok(None);
+        }
+
+        // Look up just the named crossing, in the same resolved plan used
+        // by the network. A different span's landing can never authorize it.
+        let up = from == GROUND;
+        let (id, ground, deck) = if up { (to, a, b) } else { (from, b, a) };
+        let span = self
+            .spans
+            .get(id)
+            .ok_or_else(|| format!("unknown level {id}"))?;
+        if up || to == GROUND {
+            let crossing = &self.spans.resolved[id];
+            if let Some(pair) = crossing.links.stairs
+                && matches(pair, deck, ground)
+            {
+                return Ok(Some(Transition::Stairs {
+                    flight: span.flight().expect("resolved stair link has a flight"),
+                    up,
+                }));
+            }
+            if let Some(g) = crossing
+                .grades
+                .iter()
+                .find(|g| matches(g.pair, ground, deck))
+                && g.fits(ground, deck, half)
+            {
+                return Ok(Some(Transition::Grade {
+                    rim: g.rim,
+                    deck: g.deck,
+                }));
+            }
+        }
+        let hint = if span.north_terrace_x.is_some() || span.banks().next().is_some() {
+            "stair or grade"
+        } else {
+            "stair"
+        };
+        Err(format!(
+            "no connection between {from} and {to} on this leg; use both {hint} landings"
+        ))
+    }
+
     // Reserve the same ungraded bands as roads and rigid plots. A flat
     // patch inside a band would leave the span's approaches unusable.
     pub(crate) fn check_span_relief(&self, field: &super::Field) -> Result<(), String> {
@@ -633,22 +704,6 @@ impl Spans {
         self.resolved[id].links
     }
 
-    pub(crate) fn grade_rim(
-        &self,
-        id: &str,
-        ground: DVec2,
-        deck: DVec2,
-        half: f64,
-    ) -> Option<(DVec2, Bounds)> {
-        let grade = self.resolved[id]
-            .grades
-            .iter()
-            .find(|g| g.pair[0].distance(ground) < 1e-7 && g.pair[1].distance(deck) < 1e-7)?;
-        grade
-            .fits(ground, deck, half)
-            .then_some((grade.rim, grade.deck))
-    }
-
     pub(crate) fn check(
         spans: &BTreeMap<String, Span>,
         terrace: Option<Terrace>,
@@ -691,6 +746,68 @@ impl Spans {
         }
         Ok(resolved)
     }
+}
+
+#[test]
+fn stairs_require_their_own_pair_of_levels() {
+    let span = |x| {
+        let mut span = Span::new([x, 0.], [36., 12.], 5., 3.25, 5.);
+        span.stair_x = Some(x - 7.);
+        span
+    };
+    let world = |spans, terrace| World {
+        spans: Spans::new(spans, terrace).unwrap(),
+        terrace,
+        ..World::default()
+    };
+    let two = world(
+        [("a".into(), span(0.)), ("b".into(), span(48.))].into(),
+        None,
+    );
+    // South edge z=6, 28 half-metre treads, a metre beyond each end.
+    let a = [DVec2::new(-7., 21.), DVec2::new(-7., 5.)];
+    let b = [DVec2::new(41., 21.), DVec2::new(41., 5.)];
+    for level in [GROUND, "a", "b"] {
+        assert!(
+            matches!(two.transition([level, level], a, 0.3), Ok(None)),
+            "{level}"
+        );
+    }
+    assert!(matches!(
+        two.transition([GROUND, "a"], a, 0.3),
+        Ok(Some(Transition::Stairs { up: true, .. }))
+    ));
+    assert!(matches!(
+        two.transition([GROUND, "a"], b, 0.3),
+        Err(e) if e.contains("no connection")
+    ));
+    assert!(matches!(
+        two.transition(["a", GROUND], [b[1], b[0]], 0.3),
+        Err(e) if e.contains("no connection")
+    ));
+
+    assert!(matches!(
+        two.transition([GROUND, "missing"], a, 0.3),
+        Err(e) if e.contains("unknown level")
+    ));
+
+    let shelf = world(
+        [("a".into(), span(0.))].into(),
+        Some(Terrace {
+            edge_z: -30.,
+            stair_x: 0.,
+            steps: 10,
+        }),
+    );
+    let climb = [DVec2::new(0., -24.), DVec2::new(0., -31.)];
+    assert!(matches!(
+        shelf.transition([GROUND, GROUND], climb, 0.3),
+        Ok(Some(Transition::Stairs { up: true, .. }))
+    ));
+    assert!(matches!(
+        shelf.transition([GROUND, "a"], climb, 0.3),
+        Err(e) if e.contains("no connection")
+    ));
 }
 
 #[test]

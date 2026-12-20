@@ -100,9 +100,9 @@ fn fingerprint_excludes_scratch_and_spare_capacity() {
     single.districts = Districts::single(single.lanes.len(), single.agents.len());
     single.agents.reserve(128);
     single.lanes[0].flow.to.reserve(128);
-    split.advance(360);
+    split.advance(360).unwrap();
     for _ in 0..36 {
-        single.advance(10);
+        single.advance(10).unwrap();
     }
     single.workers_last_tick = 4;
     single.task_workers_last_tick = 2;
