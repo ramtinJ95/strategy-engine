@@ -38,6 +38,7 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `pick` | Return the nearest visible site and part at a camera pixel, plus the terrain intersection (`ground`, `elevation`, `terrain`) under that ray. |
 | `surface` | Return terrain height and support at `at: [x,z]`, ignoring sites. Supply `level` at an [overlap](#cross-above-a-tunnel). |
 | `water` | Sample the [river or bank](#follow-a-spillway-downstream) at `[x,z]`. |
+| `calm_reach` | [Compare wet surface grades](#compare-the-crossing-with-the-spring) inside a resident relief window. |
 | `hydrology` | Apply a spillway and runoff `plan` to an existing relief. |
 | `sweep` | Move a test box along a straight segment and return the first contact. |
 | `shelter` | Trace upstream from a point to the nearest surface blocking rain. |
@@ -1746,6 +1747,40 @@ default up to four). The original 96 m field always runs inline.
 tile bounds. It alternates inline and four-worker runs for 50 pairs after
 five warmup pairs, excluding pool creation, scattering and mesh upload.
 The regression test compares every height between both schedules.
+
+### Compare the crossing with the spring
+
+On seed 26, is the proposed bridge footprint as steep as the spring?
+Read both windows from the same resident session:
+
+```sh
+{
+  cat scenes/readiness.jsonl
+  echo '{"op":"calm_reach","min":[174,32],"max":[186,48]}'
+  echo '{"op":"calm_reach","min":[88,39],"max":[89,40]}'
+} | target/release/strategy-engine
+```
+
+- **Crossing:** `wet_samples: 92`, `max_grade: 1.8966081829902314e-7` m/m,
+  `first_over_limit: null`. This does not certify a bridge or a terminal basin.
+- **Spring:** four wet vertices. The first `surface_grade` over the
+  [provisional limit](hydrology.md#where-a-rapid-is-allowed) is also the
+  maximum: 0.165416 m/m. From `[89,39]` to `[88,40]` the surfaces are
+  1.1822834312915802 and 1.416216641664505 m, separated by √2 m.
+
+Use inclusive integer `[x,z]` bounds within the resident relief. Missing
+relief, reversed bounds or a box extending past the frame return an error
+without changing the trial. A dry box has zero wet samples; without a wet
+pair the maximum is zero and `first_over_limit` is `null`.
+
+Scan north to south (increasing z), then west to east (increasing x) in
+each row. At each wet `water` vertex, compare wet neighbours inside the
+box in east, southwest, south, southeast order. This visits each pair once,
+including both diagonals. Divide the absolute surface difference by 1 m
+or √2 m. Keep counting and measuring after the first grade over the limit.
+The largest resident box (384 m square) needs at most 148,225 `water` reads,
+590,592 pair comparisons and two rows of 387 optional elevations including
+the dry padding.
 
 ### Follow a spillway downstream
 
@@ -4390,11 +4425,16 @@ idle). Processes model elapsed time, not worker staffing or a labour cost.
 
 Can the bakery supply the store while a second convoy is still leaving the
 lodge? The [saved plan](../scenes/readiness.jsonl) puts two generated towns
-beside a 384 m Highlands river. A 2.19 km tree-lined road reaches a dry
-underpass between them. The [test](../tests/agents/readiness.rs) rebuilds
-the plan from seeds 17, 18 and 26 and compares every byte, including the
-final newline. Keep the saved copy for direct session and viewer use.
-It uses 988 of the scenario loader’s 1,024 opening braces, leaving 36.
+east of the 384 m Highlands relief. The east town’s market roads start at
+x = 401 m, 209 m beyond the relief’s east edge at x = 192 m. The tree-lined
+approach runs straight for 2.19 km from the lodge, then turns west for an
+11 m spur (2,201 m total). A separate road crosses under the dry ridge
+between the towns.
+
+The [test](../tests/agents/readiness.rs) rebuilds the plan from seeds 17,
+18 and 26 and compares every byte, including the final newline. Keep the
+saved copy for direct session and viewer use. It uses 988 of the scenario
+loader’s 1,024 opening braces, leaving 36.
 
 ```sh
 cargo test --locked --release --test agents readiness::
@@ -5212,6 +5252,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --no-default-features
 cargo test --locked
 cargo test --locked --release --no-default-features --lib geometry::assembly -- --ignored --nocapture
+cargo test --locked --release --test agents readiness::
 cargo test --locked --lib -- --ignored --test-threads=1 render::tests:: daylight vary_one_tree_and_restore survey_holds_last_image zoom_changes_static_submission_without_reloading_or_advancing survey_river
 cargo test --locked --test agents -- --ignored --test-threads=1 captures_show cutaway_keeps capture_follows compact_viewer_frames
 cargo test --locked --test regions -- --ignored --test-threads=1
