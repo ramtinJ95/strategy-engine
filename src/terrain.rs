@@ -1,8 +1,8 @@
 //! Terrain queries use the same treads and hillside facets as the renderer.
 mod relief;
 mod span;
-use crate::{Part, World};
-use glam::{DVec2, DVec3};
+use crate::{Part, World, geometry::Cast, spatial::Bounds};
+use glam::{DVec2, DVec3, Vec3Swizzles};
 pub use relief::Relief;
 pub(crate) use relief::{Field, Lattice};
 use schemars::JsonSchema;
@@ -65,13 +65,16 @@ impl Terrace {
         self.flight().landings()
     }
 
-    pub(crate) fn slabs(self) -> impl Iterator<Item = Slab> {
-        let shelf = Slab {
+    fn shelf(self) -> Slab {
+        Slab {
             min: DVec3::new(-30000., 0., -30000.),
             max: DVec3::new(30000., self.rise(), self.edge_z),
             role: Role::Shelf,
-        };
-        std::iter::once(shelf).chain(self.flight().treads())
+        }
+    }
+
+    pub(crate) fn slabs(self) -> impl Iterator<Item = Slab> {
+        std::iter::once(self.shelf()).chain(self.flight().treads())
     }
 }
 
@@ -84,28 +87,6 @@ pub(crate) struct Flight {
 }
 
 impl Flight {
-    fn blocks_walk(self, a: DVec2, b: DVec2, half: f64) -> bool {
-        // The centre cannot enter the flight except on its own link.
-        // Let the sweep stop shoulders at tall sides; only low treads
-        // can slip under the box and need a full-width support check.
-        let crosses = |north: f64, pad: f64| {
-            let mut bounds = self.bounds(pad);
-            // cuts() clips open bounds. Include the sides and first
-            // riser of this strip, but leave the toe itself on ground.
-            bounds.min.x = bounds.min.x.next_down();
-            bounds.max.x = bounds.max.x.next_up();
-            bounds.min.y = (north - pad).next_down();
-            bounds.cuts(a, b)
-        };
-        crosses(self.edge_z, 0.)
-            || self
-                .treads()
-                .rev()
-                .take_while(|t| t.max.y <= crate::geometry::BODY_CLEARANCE)
-                .last()
-                .is_some_and(|t| crosses(t.min.z, half))
-    }
-
     pub(crate) fn toe(self) -> f64 {
         self.edge_z + RUN * f64::from(self.steps)
     }
@@ -157,6 +138,10 @@ impl Flight {
 }
 
 impl Slab {
+    fn footprint(&self) -> Bounds {
+        crate::routes::projection([self.min, self.max])
+    }
+
     fn part(&self) -> Part {
         match self.role {
             Role::Shelf => Part::Terrace,
@@ -185,33 +170,67 @@ pub struct Support<'a> {
 }
 
 impl World {
-    // Outside complete stair links, the only raised supports are convex:
-    // the inset rectangle/half-plane contains the entire swept footprint
-    // iff it contains both centres. Never extend a shelf onto its top tread.
-    // Ground continues under solid rock; the body sweep stops at its face.
-    pub(crate) fn supports_leg(&self, level: &str, a: DVec2, b: DVec2, width: f64) -> bool {
-        let half = width * 0.5;
+    // Outside complete stair links, a raised support is convex. On lower
+    // ground intersect the swept square with the non-walkable regions in
+    // the same time coordinates as the body sweep, not at a guessed height.
+    pub(crate) fn supports_leg(
+        &self,
+        level: &str,
+        cast: Cast,
+        end: DVec3,
+        stop: Option<f64>,
+    ) -> bool {
+        let a = cast.start.xz();
+        let b = stop.map_or(end.xz(), |t| a + cast.delta.xz() * t);
+        let half = cast.half.x;
         if level != GROUND {
             let bounds = self.spans[level].bounds();
             return [a, b]
                 .into_iter()
                 .all(|p| (p - half).cmpge(bounds.min).all() && (p + half).cmple(bounds.max).all());
         }
+        let overlaps = |bounds: Bounds, flight: bool| {
+            let lo = DVec3::new(bounds.min.x, f64::NEG_INFINITY, bounds.min.y);
+            let hi = DVec3::new(bounds.max.x, f64::INFINITY, bounds.max.y);
+            let Some((enter, exit)) = cast.interval([lo, hi]) else {
+                return false;
+            };
+            // Touching the obstacle at the instant it stops the body is
+            // legal. A box already straddling its face at spawn is not.
+            if let Some(t) = stop
+                && enter >= t
+            {
+                return t == 0.
+                    && a.cmpgt(bounds.min - half).all()
+                    && a.cmplt(bounds.max + half).all();
+            }
+            // The toe itself is ground (Slab::contains). Exclude a
+            // parallel touch or an isolated contact on that south edge.
+            if flight {
+                let south = bounds.max.y + half;
+                if cast.delta.z == 0. {
+                    return a.y < south;
+                }
+                if enter == exit && enter == (south - a.y) / cast.delta.z {
+                    return false;
+                }
+            }
+            true
+        };
         if let Some(t) = self.terrace {
-            if a.y.min(b.y) <= t.edge_z {
-                // A centre on the shelf needs the entire box on it.
+            if a.y <= t.edge_z {
                 return a.y.max(b.y) + half <= t.edge_z;
             }
-            // On lower ground the sweep stops the leading face at the cliff.
-            if t.flight().blocks_walk(a, b, half) {
+            if overlaps(t.shelf().footprint(), false) || overlaps(t.flight().bounds(0.), true) {
                 return false;
             }
         }
-        !self
-            .spans
-            .values()
-            .filter_map(|s| s.flight())
-            .any(|f| f.blocks_walk(a, b, half))
+        !self.spans.values().any(|span| {
+            span.slabs()
+                .into_iter()
+                .any(|s| s.role == Role::Shoulder && overlaps(s.footprint(), false))
+                || span.flight().is_some_and(|f| overlaps(f.bounds(0.), true))
+        })
     }
 
     fn span_solids(

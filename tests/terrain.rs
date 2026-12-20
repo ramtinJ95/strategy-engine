@@ -177,68 +177,8 @@ fn lower_ground_walks_stop_at_the_terrace_wall_and_tall_stair_sides() {
     }
 }
 
-#[test]
-fn lower_ground_routes_leave_solid_walls_to_the_sweep() {
-    use glam::DVec2;
-    use strategy_engine::{Motion, MotionStatus, Part, Route};
-    let s = hillside();
-    let mut seed = 641_u32;
-    let mut rand = || {
-        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        f64::from(seed) / f64::from(u32::MAX)
-    };
-    let (mut stairs, mut cliff, mut low) = (0, 0, 0);
-    for _ in 0..12000 {
-        let width = 0.1 + 1.9 * rand();
-        let a = DVec2::new(8. * rand() - 2., 10. * rand() - 3.);
-        let b = DVec2::new(8. * rand() - 2., 10. * rand() - 3.);
-        if [a, b].iter().any(|&p| s.world.surface(p).0 != 0.) {
-            continue;
-        }
-        // Independent segment/rectangle test: project onto X, Z and the
-        // leg normal. On hillside only the final 18 cm tread fits below
-        // the body; higher steps and the cliff are physical obstacles.
-        let crosses = |north: f64, pad: f64| {
-            let extent = DVec2::new(1.25, (5. - north) / 2.) + pad;
-            let offset = (a + b) / 2. - DVec2::new(2., (5. + north) / 2.);
-            let arm = (b - a) / 2.;
-            offset.abs().cmple(extent + arm.abs()).all()
-                && arm.perp_dot(offset).abs() <= arm.perp().abs().dot(extent)
-        };
-        let route = Route::Points(vec![a.into(), b.into()]);
-        let result = Motion::forecast(&s.world, route, 2., width, 1.8);
-        if crosses(-3., 0.) || crosses(4.5, width / 2.) {
-            assert!(result.unwrap_err().contains("full-width support"));
-            if !crosses(-3., 0.) {
-                low += 1;
-            }
-            continue;
-        }
-        let walk = result.unwrap_or_else(|e| panic!("{a} -> {b}, width {width}: {e}"));
-        let lift = |p: DVec2| [p.x, 1.1200000071525573, p.y];
-        let hit = s
-            .world
-            .sweep(lift(a), lift(b), [width, 1.8, width])
-            .unwrap();
-        match (hit, walk.status) {
-            (None, MotionStatus::Arrived) => (),
-            (Some(expected), MotionStatus::Blocked { hit }) => {
-                assert_eq!(hit.part, expected.part);
-                assert_eq!(hit.site, expected.site);
-                match hit.part {
-                    Part::Stairs => stairs += 1,
-                    Part::Terrace => cliff += 1,
-                    _ => (),
-                }
-            }
-            other => panic!("{a} -> {b}: {other:?}"),
-        }
-    }
-    assert!(
-        stairs > 100 && cliff > 100 && low > 100,
-        "{stairs} {cliff} {low}"
-    );
-}
+#[path = "terrain/support.rs"]
+mod support;
 
 #[test]
 fn randomized_walks_have_support_at_the_centre_shoulders_and_four_corners() {
@@ -832,7 +772,7 @@ fn edits_and_shortcuts_cannot_cut_the_cliff_or_erase_a_live_trial() {
         json!({"op":"surface","at":[10001,0]}),
         trip(json!({"points":[[0,0],[0,-5]]}), 0.6),
         trip(json!({"points":[[2,6],[2,2],[2,-4]]}), 0.6),
-        trip(json!({"points":[[-2,1],[5,1]]}), 0.6),
+        trip(json!({"points":[[-2,4.9],[5,4.9]]}), 0.6),
     ] {
         assert!(
             s.execute(serde_json::from_value(cmd.clone()).unwrap())

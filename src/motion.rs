@@ -122,7 +122,7 @@ impl Levels {
         input: Vec<DVec3>,
         route: &Route,
         lift: f64,
-        width: f64,
+        size: DVec3,
     ) -> Result<Vec<DVec3>, String> {
         let explicit = matches!(route, Route::Points(_) | Route::On { .. } | Route::Via(_));
         if world.spans.is_empty() && world.terrace.is_none() {
@@ -143,13 +143,19 @@ impl Levels {
                 .map(crate::Terrace::flight)
                 .chain(world.spans.values().filter_map(|s| s.flight()))
         };
+        let mut reachable = true;
+        let unsupported = |level: &str| {
+            format!(
+                "leg lacks full-width support on {level}; use both stair landings to change elevation"
+            )
+        };
         for (i, pair) in input.windows(2).enumerate() {
             let (a, b) = (pair[0].xz(), pair[1].xz());
             let next = world.surface_at(b, route.requested(i + 1))?.level;
-            if let Some((flight, up)) = flights().find_map(|f| f.direction(a, b).map(|up| (f, up)))
-            {
-                let first = path.len();
-                flight.append(&mut path, lift, width, up);
+            let first = path.len();
+            let link = flights().find_map(|f| f.direction(a, b).map(|up| (f, up)));
+            if let Some((flight, up)) = link {
+                flight.append(&mut path, lift, size.x, up);
                 if owner != next {
                     // Treads and vertical risers belong to the span.
                     // The flat approach below the last riser is ground.
@@ -161,10 +167,12 @@ impl Levels {
                 return Err(format!(
                     "no connection between {owner} and {next} on this leg; use both stair landings"
                 ));
-            } else if !world.supports_leg(owner, a, b, width) {
-                return Err(format!(
-                    "leg lacks full-width support on {owner}; use both stair landings to change elevation"
-                ));
+            } else if (owner != crate::terrain::GROUND || world.terrace.is_some())
+                && pair[0].y != pair[1].y
+            {
+                // A waypoint partway up a flight is not a landing. Never
+                // turn a stair or a cliff into a sloping approach.
+                return Err(unsupported(owner));
             } else if explicit
                 && owner == crate::terrain::GROUND
                 && let Some(field) = &world.relief
@@ -175,6 +183,22 @@ impl Levels {
             path.push(pair[1]);
             if !world.spans.is_empty() && path.len() > 4096 {
                 return Err("terrain profile exceeds 4096 points".into());
+            }
+            // A layout edit ends the trial. Sweep this fixed profile up to
+            // its first contact, including relief facets and stair links.
+            // Later waypoints still have to name valid levels and links.
+            if reachable {
+                for segment in path[first - 1..].windows(2) {
+                    let cast = geometry::Cast::segment(segment[0], segment[1], size);
+                    let stop = world.sweep_time(cast);
+                    if link.is_none() && !world.supports_leg(owner, cast, segment[1], stop) {
+                        return Err(unsupported(owner));
+                    }
+                    if stop.is_some() {
+                        reachable = false;
+                        break;
+                    }
+                }
             }
         }
         Ok(path)
@@ -247,7 +271,7 @@ impl Motion {
             return Err("travel legs must have nonzero length".into());
         }
         let mut levels = Levels::default();
-        let points = levels.profile(world, points, &route, y, width)?;
+        let points = levels.profile(world, points, &route, y, size)?;
         let position = points[0];
         let status = match world.sweep(position.into(), position.into(), size.into())? {
             Some(hit) => MotionStatus::Blocked { hit },

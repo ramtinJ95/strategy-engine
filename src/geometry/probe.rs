@@ -45,7 +45,7 @@ fn point(p: [f64; 3]) -> Result<DVec3, String> {
 }
 
 impl Cast {
-    fn segment(from: DVec3, to: DVec3, size: DVec3) -> Self {
+    pub(crate) fn segment(from: DVec3, to: DVec3, size: DVec3) -> Self {
         Self {
             start: from,
             delta: to - from,
@@ -67,7 +67,7 @@ impl Cast {
     // Clip to the interval in which the cast overlaps all three slabs
     // simultaneously. A long diagonal camera ray can span the whole map
     // on each axis separately but pass through just one terrain tile.
-    pub(crate) fn entry(self, [lo, hi]: [DVec3; 2]) -> Option<f64> {
+    pub(crate) fn interval(self, [lo, hi]: [DVec3; 2]) -> Option<(f64, f64)> {
         let lo = lo - self.half;
         let hi = hi + self.half;
         let (mut enter, mut exit) = (0_f64, self.limit);
@@ -88,7 +88,11 @@ impl Cast {
                 }
             }
         }
-        Some(enter)
+        Some((enter, exit))
+    }
+
+    pub(crate) fn entry(self, bounds: [DVec3; 2]) -> Option<f64> {
+        self.interval(bounds).map(|(enter, _)| enter)
     }
 
     pub(crate) fn reaches(mut self, bounds: [DVec3; 2]) -> bool {
@@ -153,9 +157,11 @@ impl Cast {
     }
 }
 
+type Contact<'a> = (f64, &'a str, Part, Option<&'a str>);
+
 impl World {
     // Test related probes in one pass over the current assemblies.
-    fn trace<const N: usize>(&self, casts: [Cast; N]) -> [Option<Hit>; N] {
+    fn nearest<const N: usize>(&self, casts: [Cast; N]) -> [Option<Contact<'_>>; N] {
         let mut nearest = casts.map(|cast| {
             self.land_hit(cast)
                 .map(|(time, part, level)| (time, "$terrain", part, Some(level)))
@@ -176,6 +182,17 @@ impl World {
                 }
             }
         }
+        nearest
+    }
+
+    // Keep the original sweep parameter for support clipping. Reconstructing
+    // it from the rounded hit position can put a shoulder through the wall.
+    pub(crate) fn sweep_time(&self, cast: Cast) -> Option<f64> {
+        self.nearest([cast])[0].map(|(time, ..)| time)
+    }
+
+    fn trace<const N: usize>(&self, casts: [Cast; N]) -> [Option<Hit>; N] {
+        let nearest = self.nearest(casts);
         std::array::from_fn(|i| {
             let (time, id, part, owner) = nearest[i]?;
             let level = (!self.spans.is_empty()).then(|| {
