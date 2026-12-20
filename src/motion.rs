@@ -1,4 +1,7 @@
 //! One replayable, fixed-step movement trial. No wall clock, RNG or renderer.
+#[cfg(test)]
+pub(crate) mod fingerprint_tests;
+
 use crate::{Hit, RoutePoint, World, geometry, in_bounds, spatial::Bounds, terrain::GROUND};
 use glam::{DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
@@ -179,6 +182,42 @@ enum Boundary {
     Grade(Bounds),
 }
 
+// Immutable lane forecasts include the exact level transitions and collision cursor.
+crate::fingerprint::record!(Motion: tick, speed, size, between, points, position, level, levels,
+    distance, status, next, leg_start, stop);
+crate::fingerprint::record!(Stop: next, hit);
+crate::fingerprint::record!(Levels: changes, has_grade);
+crate::fingerprint::record!(Change: start, level, boundary);
+
+impl crate::fingerprint::Canonical for Boundary {
+    fn feed(&self, out: &mut crate::fingerprint::Section) {
+        match self {
+            Self::Start => 0u8.feed(out),
+            Self::Stairs { up } => {
+                1u8.feed(out);
+                up.feed(out);
+            }
+            Self::Grade(bounds) => {
+                2u8.feed(out);
+                bounds.feed(out);
+            }
+        }
+    }
+}
+
+impl crate::fingerprint::Canonical for MotionStatus {
+    fn feed(&self, out: &mut crate::fingerprint::Section) {
+        match self {
+            Self::Moving => 0u8.feed(out),
+            Self::Arrived => 1u8.feed(out),
+            Self::Blocked { hit } => {
+                2u8.feed(out);
+                hit.feed(out);
+            }
+        }
+    }
+}
+
 impl Levels {
     fn at(&self, next: usize, points: &[DVec3], position: DVec3) -> Option<&str> {
         // Include the end of the current leg: a blocked sweep can reach
@@ -187,7 +226,7 @@ impl Levels {
         let change = self.changes[..n].last()?;
         let previous = match change.boundary {
             // On either half of a grade link use the same closed footprint
-            // as surface_at. X can round onto the rim while Z is still moving.
+            // as surface_at. One axis can round onto the rim before the other.
             Boundary::Grade(deck) if next <= change.start + 1 => {
                 let entering = change.level != GROUND;
                 deck.contains(position.xz()) != entering
@@ -279,7 +318,7 @@ impl Levels {
                         "no connection between {owner} and {next} on this leg; use both {hint} landings"
                     ));
                 };
-                // Split at link_z: a full-width body has no lateral slack
+                // Split at the declared link: a full-width body has no slack
                 // in the declared strip, even for near-coincident landings.
                 path.push(DVec3::new(rim.x, pair[0].y, rim.y));
                 self.has_grade = true;

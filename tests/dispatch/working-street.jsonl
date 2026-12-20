@@ -1,0 +1,10 @@
+{"op":"generate","recipe":{"seed":25,"landscape":"street","homes":4,"trees":0,"rocks":0}}
+{"op":"site","id":"tree1","center":[-1.75,-1.5],"size":[4,4],"prop":"oak","high_crown":true,"asset_seed":7}
+{"op":"site","id":"tree2","center":[6,1.5],"size":[4,4],"prop":"fir","high_crown":true,"asset_seed":8}
+{"op":"supply","plan":{"crews":[{"home":"store","count":2},{"home":"mill","count":2},{"home":"bakery","count":2}],"stock":[{"site":"store","good":"grain","units":4},{"site":"bakery","good":"fuel","units":1}],"requests":[{"from":"store","to":"mill","good":"grain","units":4},{"from":"mill","to":"bakery","good":"flour","units":2},{"from":"bakery","to":"store","good":"bread","units":4}],"production":[{"site":"mill","inputs":[{"good":"grain","units":2}],"output":{"good":"flour","units":1},"ticks":300,"batches":2},{"site":"bakery","inputs":[{"good":"flour","units":1},{"good":"fuel","units":1}],"output":{"good":"bread","units":2},"ticks":480,"batches":2}]}}
+{"op":"step","ticks":360}
+{"op":"step","ticks":3600}
+{"op":"step","ticks":3600}
+{"op":"step","ticks":3600}
+{"op":"restock","stock":{"site":"bakery","good":"fuel","units":1}}
+{"op":"step","ticks":3600}

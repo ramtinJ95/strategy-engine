@@ -223,6 +223,9 @@ impl Camera {
         // light-space XY, and projection() covers their full depth interval.
         let dir = self.direction();
         let right = Vec3::Y.cross(dir).normalize();
+        // Blend over 18 cm of horizontal shadow displacement per metre
+        // of rise. Keep noon on the exact original path.
+        let fit = ((sun / sun.y - SUN).length() / 0.18).min(1.);
         let sun = sun.normalize();
         let light = rh::view::look_at_mat4(Vec3::ZERO, -sun, Vec3::Y);
         let offset = light.transform_vector3(dir / dir.y);
@@ -232,10 +235,21 @@ impl Camera {
                 .abs();
         let bounds = radius + offset.abs() * self.rise(heights);
         let side = self.extent().max(bounds.x.max(bounds.y) * 1.002 + 0.1);
-        [
-            self.view(heights),
-            self.projection(sun, side, side, heights),
-        ]
+        let mut shadow = self.projection(sun, side, side, heights);
+        if fit > 0. {
+            // The two end rectangles have equal radii. Interpolate between
+            // enclosing boxes in light space, preserving the original Z row
+            // for upstream casters. Leave room for filtering at either edge.
+            let [floor, top] = heights;
+            let offset = offset.truncate();
+            let center = offset * ((floor + top) * 0.5 - self.target_y) * fit;
+            let half = radius.truncate() + offset.abs() * ((top - floor) * 0.5);
+            let half = Vec2::splat(side).lerp(half * 1.004 + Vec2::splat(0.1), fit);
+            shadow = Mat4::from_translation((-center / half).extend(0.))
+                * Mat4::from_scale((Vec2::splat(side) / half).extend(1.))
+                * shadow;
+        }
+        [self.view(heights), shadow]
     }
 }
 
@@ -300,9 +314,59 @@ mod tests {
     }
 
     #[test]
+    fn shadow_fit_blends_from_exact_noon_to_the_padded_receiver_box() {
+        let camera = Camera {
+            size: [256; 2],
+            span: 20.,
+            yaw: 0.,
+            tilt: Some(45.),
+            ..Camera::default()
+        };
+        let heights = [-2., 6.];
+        let side = 10_f32.hypot(20.) + 8.;
+        let noon = camera.projection(SUN.normalize(), side, side, heights);
+        assert_eq!(camera.matrices(heights, SUN)[1], noon);
+
+        for (sun, weight) in [
+            (SUN + Vec3::X * 0.09, 0.5),
+            (Vec3::new(-0.56, 1., 0.96), 1.),
+            (Vec3::new(-1.10, 1., 0.16), 1.),
+        ] {
+            // At 45 degrees each metre up shifts the rectangle 1 m
+            // towards +Z. Measure the eight corners in world metres.
+            let m = camera.matrices(heights, sun)[1];
+            for axis in 0..2 {
+                let row = m.row(axis);
+                let normal = row.truncate().normalize();
+                let mut min = f32::INFINITY;
+                let mut max = f32::NEG_INFINITY;
+                for x in [-10., 10.] {
+                    for y in heights {
+                        for z in [-10., 10.] {
+                            let p = Vec3::new(x, y, y + z * std::f32::consts::SQRT_2);
+                            min = min.min(p.dot(normal));
+                            max = max.max(p.dot(normal));
+                        }
+                    }
+                }
+                let half = (max - min) * 0.502 + 0.1;
+                let expected = side + (half - side) * weight;
+                assert!((row.truncate().length().recip() - expected).abs() < 1e-4);
+                assert!((row.w * expected + (max + min) * 0.5 * weight).abs() < 1e-4);
+            }
+        }
+    }
+
+    #[test]
     fn both_passes_cover_the_visible_height_slab() {
         for minute in [600, 720, 840] {
             check_slab(crate::Environment::new(minute).unwrap().light().direction);
+        }
+        for elevation in [30_f32, 15., 8.] {
+            for azimuth in [-57_f32, 0.] {
+                let (x, z) = azimuth.to_radians().sin_cos();
+                check_slab(Vec3::new(x, elevation.to_radians().tan(), z));
+            }
         }
     }
 

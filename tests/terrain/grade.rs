@@ -3,7 +3,16 @@ use serde_json::{Value, json};
 use strategy_engine::{Command, Motion, MotionStatus, Route, Session, Waypoint};
 
 fn scene() -> [Value; 2] {
-    let mut lines = include_str!("../../scenes/grade.jsonl")
+    delivery(false)
+}
+
+fn delivery(turned: bool) -> [Value; 2] {
+    let scene = if turned {
+        include_str!("../../scenes/turned-grade.jsonl")
+    } else {
+        include_str!("../../scenes/grade.jsonl")
+    };
+    let mut lines = scene
         .lines()
         .map(|line| serde_json::from_str(line).unwrap());
     [lines.next().unwrap(), lines.next().unwrap()]
@@ -237,8 +246,13 @@ fn holding_a_carrier_at_either_rim_keeps_it_on_the_deck() {
 
 #[test]
 fn the_crate_changes_surface_at_each_rim_without_climbing_or_waiting() {
-    for (from, to) in [("west", "east"), ("east", "west")] {
-        let [map, mut flows] = scene();
+    for (from, to, turned, sign) in [
+        ("west", "east", false, 1.),
+        ("east", "west", false, -1.),
+        ("north", "south", true, 1.),
+        ("south", "north", true, -1.),
+    ] {
+        let [map, mut flows] = delivery(turned);
         flows["flows"][0]["from"] = json!(from);
         flows["flows"][0]["to"] = json!(to);
         let mut traffic = Session::default();
@@ -257,10 +271,18 @@ fn the_crate_changes_surface_at_each_rim_without_climbing_or_waiting() {
         let mut via = Session::default();
         send(&mut via, map);
         let route = send(&mut via, json!({"op":"route","from":from,"to":to}));
-        for p in route["via"].as_array().unwrap() {
-            let x = p["at"][0].as_f64().unwrap();
-            assert_eq!(p["level"], if x.abs() < 8. { "pass" } else { "ground" });
-        }
+        let stops = [
+            -11.5_f64, -10.75, -9.75, -9., -7., -3.5, 0., 3.5, 7., 9., 9.75, 10.75, 11.5,
+        ];
+        let expected = stops.map(|d| {
+            let at = if turned {
+                [0., sign * d]
+            } else {
+                [sign * d, 0.]
+            };
+            json!({"at":at,"level":if d.abs() < 8. { "pass" } else { "ground" }})
+        });
+        assert_eq!(route["via"], json!(expected));
         let cmd = trip(json!({"via":route["via"]}), 0.8);
         let doors = stepped_forecast(&mut via, cmd.clone(), 690);
         assert_eq!(doors["tick"], 690);
@@ -275,6 +297,12 @@ fn the_crate_changes_surface_at_each_rim_without_climbing_or_waiting() {
             };
             assert_eq!(agent.level.as_deref(), Some(level), "tick {tick}");
             assert_eq!(agent.position, Some(walker.position));
+            let along = if turned {
+                walker.position.z
+            } else {
+                walker.position.x
+            };
+            assert!((along - sign * (tick as f64 / 30. - 12.)).abs() < 1e-12);
             assert_eq!(agent.level, walker.level);
             assert_eq!(walker.position.y, walker.points[0].y);
             assert_eq!(agent.wait_ticks, 0);
@@ -304,9 +332,53 @@ fn the_crate_changes_surface_at_each_rim_without_climbing_or_waiting() {
     }
 }
 
+// A lane one metre off centre must join the declared pairs, not
+// the parallel upper crossing or the lower road beneath the deck.
+#[test]
+fn off_centre_pairs_join_only_their_own_roads() {
+    let [mut map, traffic] = delivery(true);
+    let p = &mut map["plan"];
+    for end in ["north", "south"] {
+        p["spans"]["pass"][format!("{end}_bank")]["link_x"] = json!(1);
+        p["sites"][end]["center"][0] = json!(1);
+    }
+    for id in ["north_lane", "south_lane", "deck"] {
+        for point in p["roads"][id]["points"].as_array_mut().unwrap() {
+            point[0] = json!(1);
+        }
+    }
+    let mut s = Session::default();
+    send(&mut s, map);
+    let route = send(&mut s, json!({"op":"route","from":"north","to":"south"}));
+    let stops = [
+        -11.5, -10.75, -9.75, -9., -7., 0., 7., 9., 9.75, 10.75, 11.5,
+    ];
+    let expected = stops.map(|z| {
+        let level = if (-7. ..=7.).contains(&z) {
+            "pass"
+        } else {
+            "ground"
+        };
+        json!({"at":[1.,z],"level":level})
+    });
+    assert_eq!(route["via"], json!(expected));
+    reject(
+        &mut s,
+        json!({"op":"route","from":"north","to":"east"}),
+        "no road connection",
+    );
+    send(&mut s, traffic);
+    assert_eq!(send(&mut s, json!({"op":"step","ticks":720}))["arrived"], 2);
+}
+
 #[test]
 fn a_closed_link_leaves_ground_intact_but_disconnects_the_delivery() {
-    let [map, traffic] = scene();
+    check_closures(false, ["west", "east"], "link_z");
+    check_closures(true, ["north", "south"], "link_x");
+}
+
+fn check_closures(turned: bool, [from, to]: [&str; 2], key: &str) {
+    let [map, traffic] = delivery(turned);
     let mut s = Session::default();
     send(&mut s, map.clone());
     let saved = serde_json::to_string(&s.world).unwrap();
@@ -315,8 +387,14 @@ fn a_closed_link_leaves_ground_intact_but_disconnects_the_delivery() {
     send(&mut s, json!({"op":"map","plan":plan}));
     assert_eq!(serde_json::to_string(&s.world).unwrap(), saved);
     assert_eq!(send(&mut s, json!({"op":"inspect"})), before);
-    for (side, x) in [("west", -1.), ("east", 1.)] {
-        let ends = [[9. * x, 0.], [7. * x, 0.]];
+    for (side, sign) in [(from, -1.), (to, 1.)] {
+        let ends = [9., 7.].map(|d| {
+            if turned {
+                [0., d * sign]
+            } else {
+                [d * sign, 0.]
+            }
+        });
         assert_eq!(before["crossings"]["pass"][side], json!(ends));
         assert_eq!(before["paths"][side]["level"], "ground");
         let doorway = stepped_forecast(&mut s, trip(json!({"path":side}), 0.6), 120);
@@ -325,7 +403,7 @@ fn a_closed_link_leaves_ground_intact_but_disconnects_the_delivery() {
         closed["plan"]["spans"]["pass"][format!("{side}_bank")]
             .as_object_mut()
             .unwrap()
-            .remove("link_z");
+            .remove(key);
         send(&mut s, closed);
         assert_eq!(
             send(&mut s, json!({"op":"surface","at":ends[0]}))["elevation"],
@@ -334,7 +412,7 @@ fn a_closed_link_leaves_ground_intact_but_disconnects_the_delivery() {
         reject(&mut s, trip(json!({"points":ends}), 0.6), "no connection");
         reject(
             &mut s,
-            json!({"op":"route","from":"west","to":"east"}),
+            json!({"op":"route","from":from,"to":to}),
             "no road connection",
         );
         reject(&mut s, traffic.clone(), "no road connection");
