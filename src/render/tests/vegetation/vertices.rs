@@ -17,6 +17,11 @@ struct Corner {
     clip: [f32; 4],
     shadow: [f32; 4],
     copy_clip: [f32; 4],
+    lighting: [[f32; 4]; 3],
+    copy_shadow: [f32; 4],
+    body_clip: [f32; 4],
+    body_shadow: [f32; 4],
+    receiver: [f32; 4],
 }
 
 const BLOCK: usize = 6 * 6;
@@ -142,13 +147,7 @@ fn tree_vertices_match_full_precision_picks() {
                 1
             }
         );
-        let uniform = SceneUniform {
-            view: view.to_cols_array(),
-            light: light.to_cols_array(),
-            limb_scale: scale,
-            origin,
-            sun_y: 1.,
-        };
+        let uniform = SceneUniform::pack([view, light], Light::NOON, scale, origin);
         let actual = readback(&r, &pipeline, &uniform, &inputs, &expected);
         let offset = Vec3::new(origin[0], 0., origin[1]);
         for (prop, x, z, width, bounds, range) in cases {
@@ -258,14 +257,13 @@ fn rotated_tree_clips_match_separate_copies() {
             target: [0.; 2],
             ..cam
         };
-        let [view, light] = local.matrices(world.ceiling());
-        let uniform = SceneUniform {
-            view: view.to_cols_array(),
-            light: light.to_cols_array(),
-            limb_scale: trees::limb_scale(cam.span / cam.size[0] as f32),
-            origin: cam.target,
-            sun_y: camera::SUN.y,
-        };
+        let [view, light] = local.matrices(world.ceiling(), Light::NOON.direction);
+        let uniform = SceneUniform::pack(
+            [view, light],
+            Light::NOON,
+            trees::limb_scale(cam.span / cam.size[0] as f32),
+            cam.target,
+        );
         let actual = readback(&r, &pipeline, &uniform, &inputs, &copies);
         let mut changed = 0;
         let mut peak = [0f32; 4];
@@ -337,18 +335,79 @@ fn append_tree(inputs: &mut Vec<u8>, corners: &[[u32; 4]], site: &crate::PlacedS
     }
 }
 
+#[test]
+#[ignore = "read back WGSL light and both clip positions; requires a wgpu adapter"]
+fn packed_light_preserves_orthographic_w_and_every_light_bit() {
+    assert_eq!(size_of::<SceneUniform>(), 144);
+    let r = Renderer::new().unwrap();
+    let pipeline = corner_pipeline(&r);
+    let world = single(Prop::Oak, 3., 4., false, 17, 0.);
+    let site = &world.sites["tree"];
+    let mut inputs = Vec::new();
+    append_tree(&mut inputs, &template_corners(false, false)[..1], site);
+    let copies = Mesh::sites(&mut [("tree", site)]);
+    // Distinct components, including a non-unit Y, catch constants or swapped lanes.
+    let sun = Light {
+        direction: Vec3::new(-0.7, 0.81, 0.31),
+        ambient: Vec3::new(0.32, 0.42, 0.53),
+        direct: Vec3::new(0.94, 0.85, 0.66),
+    };
+    let cam = Camera {
+        target: [2., -3.],
+        tilt: Some(43.),
+        yaw: 17.,
+        ..Camera::default()
+    };
+    let [view, light] = cam.matrices(world.ceiling(), sun.direction);
+    let uniform = SceneUniform::pack([view, light], sun, FULL, [0.; 2]);
+    let c = readback(&r, &pipeline, &uniform, &inputs, &copies.vertices[..1])[0];
+    let tree = Vec3::from(c.relative).extend(1.);
+    let copy = Vec3::from(copies.vertices[0].position).extend(1.);
+    let body = Vec3::new(1.25, 0.5, -1.5).extend(1.);
+    for (got, expected) in [
+        (c.clip, view * tree),
+        (c.shadow, light * tree),
+        (c.copy_clip, view * copy),
+        (c.copy_shadow, light * copy),
+        (c.body_clip, view * body),
+        (c.body_shadow, light * body),
+        (c.receiver, light * tree),
+    ] {
+        assert_eq!(got[3].to_bits(), 1f32.to_bits());
+        // Dot product contraction may differ between the CPU and GPU.
+        assert!(
+            expected.abs_diff_eq(got.into(), 4. * f32::EPSILON),
+            "{got:?} vs {expected:?}"
+        );
+    }
+    for (got, expected) in c
+        .lighting
+        .into_iter()
+        .zip([sun.direction, sun.direct, sun.ambient])
+    {
+        assert_eq!(
+            got.map(f32::to_bits),
+            expected.extend(0.).to_array().map(f32::to_bits)
+        );
+    }
+}
+
 fn corner_pipeline(r: &Renderer) -> gpu::ComputePipeline {
     // Call the actual entry bodies from compute; WGSL doesn't permit
     // calling a function while it still has stage or result attributes.
     let mut source = include_str!("../../settlement.wgsl")
-        .replace("@vertex fn tree_project", "fn tree_project")
-        .replace("@vertex fn project", "fn project")
+        .replace("@vertex fn ", "fn ")
+        .replace("-> @builtin(position) vec4f", "-> vec4f")
         .replace("@builtin(vertex_index) ", "")
-        .replace("@builtin(instance_index) ", "")
-        .replace(
-            "@vertex fn tree_shadow(t: Tree) -> @builtin(position)",
-            "fn tree_shadow(t: Tree) ->",
-        );
+        .replace("@builtin(instance_index) ", "");
+    // Derivatives and PCF require a fragment stage. Reuse just the actual
+    // receiver projection between the derivatives and the texture lookup.
+    let (_, shade) = source.split_once("@fragment fn shade").unwrap();
+    let (project, _) = shade.split_once("let uv =").unwrap();
+    let projection = &project[project.rfind("let p =").unwrap()..];
+    source.push_str(&format!(
+        "\nfn receiver(s: Surface) -> vec4f {{ {projection} return light; }}"
+    ));
     source.push_str(
         "
 struct Corner {
@@ -356,6 +415,8 @@ struct Corner {
     local: vec3f, pigment: u32,
     finish_flags: u32,
     clip: vec4f, shadow: vec4f, copy_clip: vec4f,
+    lighting: array<vec4f,3>,
+    copy_shadow: vec4f, body_clip: vec4f, body_shadow: vec4f, receiver: vec4f,
 }
 @group(0) @binding(6) var<storage,read> poses: array<Tree>;
 @group(0) @binding(7) var<storage,read_write> output: array<Corner>;
@@ -368,9 +429,14 @@ fn corners(@builtin(global_invocation_id) id: vec3u) {
         let s = tree_project(t);
         let c = copies[id.x];
         let copy = Vertex(bitcast<vec3f>(c.xyz), unpack4x8unorm(c.w));
+        let body = Body(vec3f(0.,0.25,0.), vec4f(1.), vec2f(0.),
+                        vec4f(1.25,0.,-1.5,1.), vec4f(1.,0.,2.,0.));
+        let sun = lighting();
         output[id.x] = Corner(v.world, pack4x8unorm(v.paint),
             s.relative, pack4x8unorm(vec4f(s.pigment,0.)), s.finish_flags,
-            s.clip, tree_shadow(t), project(copy, 0u, 1u).clip);
+            s.clip, tree_shadow(t), project(copy, 0u, 1u).clip,
+            array(vec4f(sun.direction,0.), vec4f(sun.direct,0.), vec4f(sun.ambient,0.)),
+            shadow(copy), body_project(body).clip, body_shadow(body), receiver(s));
     }
 }",
     );
