@@ -2292,24 +2292,31 @@ or span stairs. Only the deck's north face may touch the shelf; all
 other base clearances still apply, including the terrace stairs.
 `inspect.crossings.pass.north` is `[[1,-9],[1,-7]]`, ground first.
 End each road at its landing. A road may neither cross this face nor
-run along it. Only the complete landing pair transfers a walker.
+run along it. Within the face width, a vertex or parallel segment within
+`1e-8` m of a landing line counts as touching it, matching the network’s
+join tolerance. Only an endpoint at the exact landing is allowed; a road
+1e-6 m farther out can run parallel without joining. A skew road cannot
+join mid-segment either. Only the complete landing pair transfers a walker.
 
 ```sh
 bin=target/release/strategy-engine
 {
   cat scenes/terrace-rim.jsonl
   echo '{"op":"step","ticks":120}'
-  echo '{"op":"pick","camera":{"target":[1,-8],"target_y":3.6,"tilt":75,"span":12},"pixel":[480,300]}'
+  echo '{"op":"pick","camera":{"target":[1,-8.01],"target_y":3.6,"tilt":75,"span":12},"pixel":[480,300]}'
+  echo '{"op":"pick","camera":{"target":[1,-7.99],"target_y":3.6,"tilt":75,"span":12},"pixel":[480,300]}'
   echo '{"op":"capture","camera":{"yaw":-38,"tilt":54,"span":46,"target_y":3,"size":[1104,800]}}'
   echo '{"op":"move_stairs","x":1}'
   echo '{"op":"step","ticks":600}'
 } | "$bin" > target/terrace-rim.jsonl
-jq -c 'if .agents then [.tick,.agents,.lanes[0].manifest] else .level // .error // empty end' target/terrace-rim.jsonl
+jq -c 'if .agents then [.tick,.agents,.lanes[0].manifest] elif .result=="pick" then [.level,.terrain] else .error // empty end' target/terrace-rim.jsonl
 ```
 
 Expect a **nonzero** batch exit for the rejected stair move. At [tick
-120](../scenes/terrace-rim.jpg), the walker and the pick at `[1,-8]`
-both report `pass`. The same trial delivers one crate at tick 720.
+120](../scenes/terrace-rim.jpg), the walker is on `pass` at `[1,-8]`.
+Picks 1 cm either side report `ground`/`terrace` then `pass`/`span`.
+Camera rounding can put a pick aimed at the line on either side. Use
+`surface` for exact ownership. The same trial delivers one crate at tick 720.
 
 ## Capture a view
 
