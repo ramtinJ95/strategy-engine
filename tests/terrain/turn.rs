@@ -496,6 +496,93 @@ fn terrace_rim_uses_both_landings_and_the_complete_strip() {
 }
 
 #[test]
+fn decimal_terrace_rim_uses_the_declared_edge_across_map_reloads() {
+    let mut s = Session::default();
+    let map: Value = serde_json::from_str(SHELF.lines().next().unwrap()).unwrap();
+    let traffic: Value = serde_json::from_str(SHELF.lines().nth(1).unwrap()).unwrap();
+    let route = json!({"op":"route","from":"north","to":"south"});
+    let decimal = -7.9_f64;
+    let raw = decimal.next_up();
+    assert_eq!(0.2 - 16.2 * 0.5, raw);
+    // Same ID each time. Change just the declared edge, then the length,
+    // then the centre. The final decimal correction goes the opposite way.
+    for (center, length, edge) in [
+        (0.2, 16.2, decimal),
+        (0.2, 16.2, raw),
+        (0.2, 16.4, -8.),
+        (0.3, 16.4, decimal),
+        (0.01, 16.1, -8.04),
+    ] {
+        let mut cmd = map.clone();
+        let plan = &mut cmd["plan"];
+        plan["spans"]["pass"]["center"] = json!([0., center]);
+        plan["spans"]["pass"]["size"] = json!([length, 12.]);
+        plan["terrace"]["edge_z"] = json!(edge);
+        // Only the north face attaches. The free south bank still uses
+        // the unmodified binary sum for its exact road endpoints.
+        let south = center + length * 0.5;
+        let roads = &mut plan["roads"];
+        roads["north_lane"]["points"][1][1] = json!(edge - 1.);
+        roads["deck"]["points"] = json!([[1, edge + 1.], [1, 0], [1, south - 1.]]);
+        roads["south_lane"]["points"][0][1] = json!(south + 1.);
+        send(&mut s, cmd.clone());
+        let saved = serde_json::to_value(&s.world).unwrap();
+        assert_eq!(
+            saved["spans"]["pass"]["center"],
+            cmd["plan"]["spans"]["pass"]["center"]
+        );
+        assert_eq!(
+            saved["spans"]["pass"]["size"],
+            cmd["plan"]["spans"]["pass"]["size"]
+        );
+        assert_eq!(saved["terrace"]["edge_z"], edge);
+        assert!(saved["spans"]["pass"].get("resolved_north_z").is_none());
+        let observe = |s: &mut Session| {
+            for z in [edge.next_down(), edge, edge.next_up()] {
+                let surface = send(s, json!({"op":"surface","at":[1,z]}));
+                assert_eq!(surface["level"], if z < edge { "ground" } else { "pass" });
+                assert_eq!(surface["elevation"], 20. * 0.18);
+            }
+            let path = send(s, route.clone());
+            assert_eq!(path["via"][3], json!({"at":[1.,edge-1.],"level":"ground"}));
+            assert_eq!(path["via"][4], json!({"at":[1.,edge+1.],"level":"pass"}));
+            send(s, traffic.clone());
+            send(s, json!({"op":"fingerprint"}))
+        };
+        let first = observe(&mut s);
+        send(&mut s, json!({"op":"map","plan":saved}));
+        assert_eq!(observe(&mut s), first);
+    }
+}
+
+#[test]
+fn decimal_terrace_rim_rejects_drift_not_just_visible_gaps() {
+    let mut s = Session::default();
+    let mut cmd = plain();
+    let (z, length, edge) = (0.2_f64, 16.2_f64, -7.9_f64);
+    for (c, l, e) in [
+        (z, length, edge.next_down()),
+        (z, length, edge.next_up().next_up()),
+        (z.next_down(), length, edge),
+        (z.next_up(), length, edge),
+        (z, length.next_down(), edge),
+        (z, length.next_up(), edge),
+        (0.204, length, edge),
+        (0.196, length, edge),
+    ] {
+        let span = &mut cmd["plan"]["spans"]["ridge"];
+        span["center"] = json!([0, c]);
+        span["size"] = json!([l, 12]);
+        span["north_terrace_x"] = json!(1);
+        span["height"] = json!(3.6);
+        cmd["plan"]["terrace"] = json!({"edge_z":e,"stair_x":-12,"steps":20});
+        reject(&mut s, cmd.clone(), "meet the terrace edge exactly");
+    }
+    cmd["plan"]["spans"]["ridge"]["resolved_north_z"] = json!(edge);
+    assert!(serde_json::from_value::<Command>(cmd).is_err());
+}
+
+#[test]
 fn terrace_rim_requires_a_declared_flush_end() {
     let mut s = Session::default();
     let map: Value = serde_json::from_str(SHELF.lines().next().unwrap()).unwrap();

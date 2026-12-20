@@ -60,7 +60,8 @@ fn lifted_cap_keeps_both_shoulders_and_slanted_rain_hits_their_sides() {
 
         // Trace upstream one metre inward per metre of rise. From x=-9
         // reach -6 at y=1+3=4, mirroring +9 to +6. From ±11 the
-        // five metres to the side put the ray at y=6, above the cap.
+        // five metres to the side put the ray at y=6, above both the
+        // shoulder top here and the cap over the opening (both y=5).
         for side in [-1, 1] {
             let mut rain = |x: i32| {
                 send(
