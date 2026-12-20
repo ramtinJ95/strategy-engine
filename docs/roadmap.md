@@ -957,6 +957,7 @@ Separate passing benchmarks are not a substitute.
 - [ ] Approach the riverside settlement through kilometres of forest
 - [ ] Follow thousands of inhabitants and check rerouting after a move and a closure
 - [ ] Follow grain to bread at night in rain; match carrier, cargo and stock after a mid-delivery restart
+  - [ ] Match the [first bread credit](testing.md#match-the-first-bread-credit-at-night) at tick 5,475 at 19:19 between the headless replay and the viewer at 30 and 144 Hz, on one and four workers (in review: #158)
 - [ ] Hot reload the Luau delivery controller and reproduce the change on replay and restore
 - [ ] Replay in isolated sessions and compare named ticks and camera stops
 - [ ] Run the performance pass alone on agreed hardware
