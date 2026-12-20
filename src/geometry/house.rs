@@ -476,7 +476,7 @@ impl Model {
                 let pane = mid + UP * ((top + bottom) * 0.5);
                 self.block(
                     pane,
-                    size(width + 2. * lap, top - bottom + 2. * lap, 0.04),
+                    size(width + 2. * lap, top - bottom + 2. * lap, super::PANE_DEPTH),
                     kit.glass.paint(),
                 );
                 let tenons = 3. * lap;

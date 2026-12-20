@@ -13,6 +13,8 @@ use wgpu::util::DeviceExt;
 
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 pub struct StaticUpload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wear_bytes: Option<u64>,
     pub terrain_bytes: u64,
     pub ribbon_bytes: u64,
     pub site_bytes: u64,
@@ -357,7 +359,7 @@ impl RegionMeshes {
             chunks,
             buildings,
             ..
-        } = Mesh::default().with_sites::<REFERENCE>(&mut members);
+        } = Mesh::default().with_sites::<REFERENCE>(&mut members, None);
         Self {
             terrain,
             stands: stands.map(|mut group| Stand::prepare(&mut group)),
@@ -373,18 +375,37 @@ impl RegionMeshes {
     }
 }
 
+impl super::Emission {
+    // The tags occupy existing site vertices. Keep one set of pages for this
+    // fixture only, reusing exactly the viewer's edit and upload accounting.
+    pub(crate) fn upload(
+        &mut self,
+        renderer: &Renderer,
+        world: &World,
+    ) -> Result<&Geometry, String> {
+        let previous = self.geometry.as_ref();
+        let next = renderer.upload_sites::<false>(
+            world,
+            previous,
+            site_groups(world, previous),
+            Some(self.lamps),
+        )?;
+        Ok(self.geometry.insert(next))
+    }
+}
+
 impl Renderer {
     pub(crate) fn upload(
         &self,
         world: &World,
         previous: Option<&Geometry>,
     ) -> Result<Geometry, String> {
-        self.upload_sites::<false>(world, previous, site_groups(world, previous))
+        self.upload_sites::<false>(world, previous, site_groups(world, previous), None)
     }
 
     #[cfg(test)]
     pub(super) fn upload_reference(&self, world: &World) -> Result<Geometry, String> {
-        self.upload_sites::<true>(world, None, site_groups(world, None))
+        self.upload_sites::<true>(world, None, site_groups(world, None), None)
     }
 
     // The pre-instancing layout, for paired draws on
@@ -415,7 +436,7 @@ impl Renderer {
                 groups.insert((cell, i + 1), group);
             }
         }
-        self.upload_sites::<false>(world, None, groups)
+        self.upload_sites::<false>(world, None, groups, None)
     }
 
     fn surface(
@@ -426,8 +447,9 @@ impl Renderer {
         upload: &mut StaticUpload,
     ) -> Result<Surface, String> {
         let snapshot = world.snapshot();
+        let wear = self.wear_bytes != 0;
         if can_pack {
-            let ground = Mesh::base_ground(world);
+            let ground = Mesh::ground(world, wear);
             let terrain_bytes = ground.bytes();
             let base = ground.with_ribbons(&snapshot);
             if base.bytes() <= 64 * 1024 {
@@ -446,11 +468,15 @@ impl Renderer {
             if let Some(Surface::Separate { ground, .. }) = previous.map(|g| &g.ribbons.surface) {
                 ground.clone()
             } else {
-                let page = self.page(Mesh::ground(world))?;
+                let page = self.page(Mesh::ground(world, wear))?;
                 upload.terrain_bytes = page.bytes();
                 Arc::new(page)
             };
-        let mesh = Mesh::default().with_ribbons(&snapshot);
+        let mesh = Mesh {
+            wear: wear.then_some(0),
+            ..Mesh::default()
+        }
+        .with_ribbons(&snapshot);
         let roads = (!mesh.indices.is_empty())
             .then(|| self.page(mesh))
             .transpose()?;
@@ -463,6 +489,7 @@ impl Renderer {
         world: &World,
         previous: Option<&Geometry>,
         groups: Groups<'_>,
+        lamps: Option<super::emission::Lamps>,
     ) -> Result<Geometry, String> {
         let mut upload = StaticUpload::default();
         let terrain = (
@@ -523,7 +550,7 @@ impl Renderer {
                 let page = match kind {
                     Batch::Solid => match &ribbons.surface {
                         Surface::Separate { .. } => {
-                            self.page(Mesh::default().with_sites::<REFERENCE>(&mut group))?
+                            self.page(Mesh::default().with_sites::<REFERENCE>(&mut group, lamps))?
                         }
                         Surface::Packed {
                             base,
@@ -537,14 +564,14 @@ impl Renderer {
                                 indices: base.indices.clone(),
                                 ..Mesh::default()
                             };
-                            self.page(mesh.with_sites::<REFERENCE>(&mut group))?
+                            self.page(mesh.with_sites::<REFERENCE>(&mut group, lamps))?
                         }
                     },
                     Batch::Cap(_) => {
                         // One contiguous eye-only cut per cap, however many
                         // props it carries. The sun pass keeps the whole page.
                         let id = group[0].1.owner();
-                        let mut mesh = Mesh::default().with_sites::<REFERENCE>(&mut group);
+                        let mut mesh = Mesh::default().with_sites::<REFERENCE>(&mut group, lamps);
                         mesh.sections.push(super::mesh::Section {
                             id,
                             part: Part::Roof,

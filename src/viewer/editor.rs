@@ -62,17 +62,27 @@ impl Editor {
     }
 
     pub fn load(source: &str) -> Result<Self, String> {
+        #[derive(serde::Deserialize)]
+        #[serde(tag = "op", rename_all = "snake_case")]
+        enum SkippedQuery {
+            CandidateRoute(serde::de::IgnoredAny),
+        }
         let mut session = Session::default();
         let mut recipe = None;
         for (i, line) in source.lines().enumerate() {
-            let cmd =
-                serde_json::from_str(line).map_err(|e| format!("scene line {}: {e}", i + 1))?;
+            let cmd = match serde_json::from_str(line) {
+                Ok(cmd) => cmd,
+                // A trace can include a refused preview with invalid edit arguments.
+                Err(_) if serde_json::from_str::<SkippedQuery>(line).is_ok() => continue,
+                Err(e) => return Err(format!("scene line {}: {e}", i + 1)),
+            };
             // Replay edits and movement. Inspecting an agent trace should
             // never run its captures or create a second graphics device.
             if matches!(
                 cmd,
                 Command::Inspect {}
                     | Command::Route { .. }
+                    | Command::CandidateRoute { .. }
                     | Command::SupplyPlan {}
                     | Command::CustodyTrace { .. }
                     | Command::LaneDistance {}
@@ -83,6 +93,7 @@ impl Editor {
                     | Command::Pose { .. }
                     | Command::Surface { .. }
                     | Command::Water { .. }
+                    | Command::CalmReach { .. }
                     | Command::Preview {}
                     | Command::Sweep { .. }
                     | Command::Shelter { .. }

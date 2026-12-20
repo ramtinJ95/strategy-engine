@@ -13,6 +13,14 @@ use strategy_engine::{
 const CENTRE_Y: f64 = 1.1200000071525573;
 // Sign of the starting door's x coordinate.
 const TRIPS: [(&str, &str, f64); 2] = [("plot1", "plot2", 1.), ("plot2", "plot1", -1.)];
+const THRESHOLDS: [[f64; 2]; 6] = [
+    [2.5, -6.],
+    [1.75, -6.],
+    [0., -6.],
+    [0., 6.],
+    [-1.75, 6.],
+    [-2.5, 6.],
+];
 
 fn range() -> Recipe {
     let Command::Generate { recipe } =
@@ -55,14 +63,7 @@ fn along(points: &[DVec3], mut distance: f64) -> DVec3 {
 #[test]
 fn the_pass_connects_both_doors_across_the_four_region_corner() {
     let mut s = resident(four_homes());
-    let mut thresholds = [
-        [2.5, -6.],
-        [1.75, -6.],
-        [0., -6.],
-        [0., 6.],
-        [-1.75, 6.],
-        [-2.5, 6.],
-    ];
+    let mut thresholds = THRESHOLDS;
     for (from, to, side) in TRIPS {
         let path = send(&mut s, json!({"op":"route","from":from,"to":to}));
         assert_eq!(
@@ -360,6 +361,51 @@ fn streamed_route_rejects_malformed_ids_at_decode_before_lookup() {
             )
         );
         assert_eq!(streamed(valid).unwrap(), before);
+    }
+}
+
+#[test]
+fn streamed_route_accepts_a_64_byte_site_and_refusals_leave_it_usable() {
+    let pkg = Package::write(four_homes(), regions::bake_with_navigation);
+    // Rename a real endpoint without changing the order of the four paths.
+    let id = format!("plot1{}", "_".repeat(59));
+    let mut db = Connection::open(&pkg.0).unwrap();
+    let tx = db.transaction().unwrap();
+    tx.execute_batch("PRAGMA defer_foreign_keys=ON").unwrap();
+    for table in ["sites", "nav_cover", "nav_lines"] {
+        tx.execute(&format!("UPDATE {table} SET id=? WHERE id='plot1'"), [&id])
+            .unwrap();
+    }
+    tx.commit().unwrap();
+    drop(db);
+
+    let mut stream = Stream::open_with_navigation(&pkg.0).unwrap();
+    let before = inspect(&mut stream, [0., 0.], vec![]);
+    assert!(before["sites"].get(&id).is_some());
+    let check = |s: &mut Stream| {
+        let mut points = THRESHOLDS;
+        for (from, to) in [(id.as_str(), "plot2"), ("plot2", id.as_str())] {
+            let cmd = json!({"op":"route","from":from,"to":to});
+            let reply = s.execute(serde_json::from_value(cmd).unwrap()).unwrap();
+            assert_eq!(
+                serde_json::to_value(reply).unwrap()["via"],
+                json!(points.map(|at| json!({"at":at,"level":"ground"})))
+            );
+            points.reverse();
+        }
+    };
+    check(&mut stream);
+    for (from, to, reason) in [
+        (id.as_str(), id.as_str(), "choose two different buildings"),
+        ("gone", id.as_str(), "no connected path for gone"),
+        (id.as_str(), "gone", "no connected path for gone"),
+    ] {
+        assert_eq!(stream.execute(route(from, to)).unwrap_err(), reason);
+        assert_eq!(
+            serde_json::to_value(stream.execute(Action::Inspect {}).unwrap()).unwrap(),
+            before
+        );
+        check(&mut stream);
     }
 }
 
@@ -1032,4 +1078,15 @@ fn the_survey_accepts_solo_motion_but_not_resident_only_orders() {
             "{error}"
         );
     }
+}
+
+// A lone BLOB and a missing row have the same diagnostic. With one valid
+// TEXT plan and a BLOB twin, only the TEXT row may reach query_one. Then
+// the independent owner-cover check must still reject the duplicate site.
+corrupt_navigation! {
+    navigation_site_plan_filters_blob_before_lookup: "
+        ALTER TABLE sites RENAME TO original;
+        CREATE TABLE sites AS SELECT * FROM original;
+        INSERT INTO sites SELECT id,x,z,CAST(plan AS BLOB) FROM original WHERE id='plot1';"
+        => "invalid navigation owner cover";
 }

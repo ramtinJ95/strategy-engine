@@ -843,3 +843,50 @@ fn assembled_overflow_is_not_cached_or_published() {
     assert_eq!(s.cache.worker.stats.loads, 1);
     assert_eq!(s.cache.worker.requests, 0);
 }
+
+#[test]
+fn streamed_sweep_accepts_4096_contacts_but_not_4097() {
+    let pkg = Package::new(
+        r#"{"op":"generate","recipe":{"seed":73,"landscape":"highlands","side":384,"trees":0,"rocks":0}}"#,
+    );
+    // Two rows of eight cells, 256 boulders per cell. Keep the box
+    // above flat ground so no relief contacts count before deduplication.
+    let db = rusqlite::Connection::open(&pkg.0).unwrap();
+    db.execute_batch(
+        "UPDATE terrain SET samples=zeroblob(length(samples));
+         WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<256)
+         INSERT INTO sites
+         SELECT printf('pile_%d_%d_%d',x,z,i),x,z,
+                json_object('center',json_array(48*x-168,48*z-168),'size',json_array(2,2),'prop','boulder')
+         FROM terrain CROSS JOIN n WHERE z IN (0,1);
+         INSERT INTO nav_cover SELECT id,0,x,z,x,z FROM sites WHERE id GLOB 'pile_*';",
+    ).unwrap();
+    let sweep = || Action::Probe {
+        query: Probe::Sweep {
+            from: [-168., 0.6, -144.],
+            to: [168., 0.6, -144.],
+            size: [1., 1., 60.],
+        },
+    };
+    let Reply::Probe {
+        reading: Reading::Sweep { impacts },
+        ..
+    } = pkg.stream().execute(sweep()).unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!(impacts.len(), 4096);
+    let ids: std::collections::BTreeSet<_> = impacts.iter().map(|i| i.hit.site.as_str()).collect();
+    assert_eq!(ids.len(), 4096);
+    assert!(ids.iter().all(|id| id.starts_with("pile_")));
+
+    db.execute_batch(
+        "INSERT INTO sites SELECT 'extra',x,z,plan FROM sites WHERE id='pile_7_1_1';
+         INSERT INTO nav_cover VALUES('extra',0,7,1,7,1);",
+    )
+    .unwrap();
+    assert_eq!(
+        pkg.stream().execute(sweep()).unwrap_err(),
+        "physical sweep exceeds contact budget"
+    );
+}

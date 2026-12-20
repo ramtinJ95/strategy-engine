@@ -174,6 +174,58 @@ impl Drop for Trial {
 }
 
 #[test]
+fn forest_bake_binds_the_wider_halo_and_high_crowns() {
+    let mut t = Trial::new(
+        r#"{"op":"generate","recipe":{"seed":73,"landscape":"highlands","side":96,"homes":0,"trees":1,"forest":true,"rocks":0}}"#,
+    );
+    t.author();
+    assert_eq!(
+        t.db()
+            .execute(
+                "UPDATE sites SET plan=json_remove(plan,'$.high_crown')
+                 WHERE json_extract(plan,'$.high_crown')=1",
+                [],
+            )
+            .unwrap(),
+        1
+    );
+    t.reject("bake sites mismatch");
+}
+
+#[test]
+fn synthetic_sites_bind_north_and_south_doors_and_construction() {
+    let mut t = Trial::new(
+        r#"{"op":"generate","recipe":{"seed":73,"landscape":"highlands","side":96,"homes":0,"trees":0,"rocks":0}}"#,
+    );
+    let mut manifest = t.author();
+    for (door, x) in [("north", -20), ("south", -10)] {
+        let plan = json!({
+            "center":[x,-10],"size":[6,5],"door":door,"disconnected":true,
+            "wall_height":3.5,"roof_rise":1.5,"door_angle":30,"landmark":"twin_stacks",
+            "construction":{
+                "archetype":"store","roof":"hip","eave_lip":0.25,"crown_clearance":"model",
+                "front_bay":"slit","side_bay":"solid","plaster":"ochre","tile":"slate"
+            },
+            "asset_seed":null
+        });
+        t.db()
+            .execute(
+                "INSERT INTO sites VALUES(?,0,0,?)",
+                (door, plan.to_string()),
+            )
+            .unwrap();
+    }
+    t.reject("bake sites mismatch");
+    // Describe regenerates the recipe, which never produces these rows.
+    // Pin sites independently and require open to reach the next section
+    // without activating a synthetic bake.
+    manifest["bake"]["sites"] = digests::sites(&t.db()).unwrap().into();
+    manifest["bake"]["terrain"] = "0".repeat(64).into();
+    fs::write(t.dir.join("manifest.json"), manifest.to_string()).unwrap();
+    t.reject("bake terrain mismatch");
+}
+
+#[test]
 fn scenario_verifies_keyed_navigation_before_activating_a_resident_map() {
     let source = r#"{"op":"generate","recipe":{"seed":73,"landscape":"highlands","side":96,"homes":4,"trees":4,"rocks":3}}"#;
     let mut t = Trial::new(source);
@@ -185,7 +237,29 @@ fn scenario_verifies_keyed_navigation_before_activating_a_resident_map() {
     regions::bake_with_navigation(recipe, &path).unwrap();
     t.reject("bake navigation mismatch");
     let keyed = t.author();
-    assert_eq!(keyed["bake"]["navigation"].as_str().unwrap().len(), 64);
+    // INTEGER PRIMARY KEY aliases rowid: reinserting in reverse would
+    // still scan lines in rank order. Give each copy independent rowids.
+    let db = t.db();
+    for (table, key) in [("nav_lines", "rank"), ("nav_cover", "id")] {
+        let physical_order = || {
+            db.query_one(
+                &format!("SELECT group_concat({key} ORDER BY rowid) FROM {table}"),
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap()
+        };
+        let before = physical_order();
+        db.execute_batch(&format!(
+            "CREATE TABLE repacked AS SELECT * FROM {table} ORDER BY {key} DESC;
+             DROP TABLE {table};
+             ALTER TABLE repacked RENAME TO {table};"
+        ))
+        .unwrap();
+        assert_ne!(before, physical_order(), "{table} still in original order");
+    }
+    digests::check(&db, &keyed["bake"]).unwrap();
+    drop(db);
     assert_eq!(parse(&t.send(OPEN))["manifest"], keyed);
 
     // Enlarging this cover still passes the navigation reader: it is in
@@ -285,10 +359,14 @@ fn logical_bake_matches_plan_after_repacking_and_rejects_bad_rows() {
          CREATE TEMP TABLE copied AS SELECT * FROM sites;
          DELETE FROM sites;
          INSERT INTO sites SELECT id,x,z,plan||' ' FROM copied ORDER BY id DESC;
+         CREATE TABLE overview(heights BLOB);
+         INSERT INTO overview VALUES(x'0102');
          PRAGMA page_size=8192; VACUUM;",
     )
     .unwrap();
     assert_ne!(old, pages(&db));
+    // A resident side has no overview payload even with a decoy table.
+    digests::check(&db, &manifest["bake"]).unwrap();
     drop(db);
     let before = t.files();
     assert!(before[2] != pristine);

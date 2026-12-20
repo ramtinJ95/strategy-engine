@@ -1,8 +1,11 @@
 //! Freight is claimed before parallel movement and credited after it.
 //! Workers never race a shared inventory or pick a job in completion order.
+pub(super) mod checkpoint;
 #[cfg(test)]
 mod fingerprint_tests;
 mod production;
+#[cfg(test)]
+mod retry;
 use super::{
     Cargo, Flow, Lane, Leg, MAX_AGENTS, MAX_FLOWS, Manifest, Traffic, TrafficStatus, WIDTH, World,
 };
@@ -99,7 +102,7 @@ fn native_load(row: &DispatchRow) -> u32 {
 }
 
 #[derive(Debug)]
-struct Refusal {
+pub(super) struct Refusal {
     crew: usize,
     reason: &'static str,
 }
@@ -159,6 +162,9 @@ impl Candidate {
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Serialize)]
 pub struct Supply {
+    #[cfg(test)]
+    #[serde(skip)]
+    refuse_crew: Option<usize>,
     pub right_of_way: bool,
     // Preserve the initializer without hashing on every supply start.
     #[serde(skip)]
@@ -196,6 +202,8 @@ impl Supply {
     ) {
         use crate::fingerprint::Canonical;
         let Self {
+            #[cfg(test)]
+                refuse_crew: _,
             right_of_way,
             initial_stock,
             stock,
@@ -369,6 +377,8 @@ impl Traffic {
             choices.push(ids);
         }
         let mut board = Box::new(Supply {
+            #[cfg(test)]
+            refuse_crew: None,
             right_of_way,
             initial_stock: Vec::new(),
             production,
@@ -453,21 +463,29 @@ impl Traffic {
         })
     }
 
-    pub(super) fn dispatch(&mut self) {
-        self.dispatch_with(|row| Ok(native_load(row)))
-            .expect("valid native load");
+    pub(super) fn dispatch(&mut self, tick: u64) -> Result<(), Refusal> {
+        #[cfg(test)]
+        let refuse = self.supply.as_ref().unwrap().refuse_crew;
+        self.dispatch_with(tick, |row| {
+            #[cfg(test)]
+            if Some(row.crew) == refuse {
+                return Err("rule refused");
+            }
+            Ok(native_load(row))
+        })
     }
 
     fn dispatch_with(
         &mut self,
+        tick: u64,
         rule: impl Fn(&DispatchRow) -> Result<u32, &'static str>,
     ) -> Result<(), Refusal> {
         let board = self.supply.as_ref().expect("supply trial");
-        if !board.wake && board.next_due != Some(self.tick) {
+        if !board.wake && board.next_due != Some(tick) {
             return Ok(());
         }
         let mut candidate = Candidate::new(board);
-        candidate.produce(self.tick, &board.production);
+        candidate.produce(tick, &board.production);
         let mut loads = [None; MAX_FLOWS];
         for (crew, lane) in self.lanes.iter().enumerate() {
             // An outbound tail only turns; a returning tail can reload now.
@@ -502,12 +520,12 @@ impl Traffic {
                 changed = true;
                 self.arrived -= usize::from(lane.arrived);
                 if !lane.returning {
-                    lane.turn(people, self.tick, &mut self.distance);
+                    lane.turn(people, tick, &mut self.distance);
                     continue;
                 }
                 // The tail is home. Only now is this crew available again.
                 lane.active = 0;
-                lane.turn(people, self.tick, &mut self.distance);
+                lane.turn(people, tick, &mut self.distance);
                 lane.manifest = None;
                 lane.delivery = None;
             }
@@ -533,17 +551,17 @@ impl Traffic {
                 ..Manifest::default()
             });
             lane.active = claim as u16;
-            lane.restart(people, self.tick);
+            lane.restart(people, tick);
             self.custody
                 .as_mut()
                 .expect("supply trial")
-                .reserve(self.tick, id, offset - n, people);
+                .reserve(tick, id, offset - n, people);
         }
         if rerouted {
             self.districts.partition(&self.lanes);
         }
         if changed && board.right_of_way {
-            super::priority::admit(&mut self.lanes, Some(self.tick));
+            super::priority::admit(&mut self.lanes, Some(tick));
         }
         // A refused load must not consume the pending dispatch wake.
         board.wake = false;
@@ -715,7 +733,7 @@ mod tests {
     #[test]
     fn skip_first_and_take_a_partial_load() {
         let (_, mut t) = ready();
-        t.dispatch_with(|row| {
+        t.dispatch_with(t.tick, |row| {
             if row.request == 0 {
                 assert!(!row.last_eligible);
                 return Ok(0);
@@ -792,7 +810,7 @@ mod tests {
             let mut t = control.clone();
             let before = ALLOCATIONS.get();
             let refusal = t
-                .dispatch_with(|row| {
+                .dispatch_with(t.tick, |row| {
                     let left = 3 - row.crew as u32;
                     assert_eq!((row.request, row.free, row.unclaimed), (1, left, left));
                     if row.crew == failing {
@@ -815,8 +833,8 @@ mod tests {
             t.assert_same_state(&control);
 
             // An explicit retry at the same tick must publish exactly once.
-            t.dispatch();
-            control.dispatch();
+            t.dispatch(t.tick).unwrap();
+            control.dispatch(control.tick).unwrap();
             t.assert_same_state(&control);
             assert_ne!(trace(&t), original_trace);
             let board = t.supply.as_ref().unwrap();
@@ -846,15 +864,15 @@ mod tests {
             s.execute(command).unwrap();
         }
         let mut t = s.traffic().unwrap().clone();
-        t.advance(2227);
+        t.advance(2227).unwrap();
         assert!(t.lanes[0].returning);
         t.tick += 1;
         let control = t.clone();
-        let refusal = t.dispatch_with(|_| Err("refused")).unwrap_err();
+        let refusal = t.dispatch_with(t.tick, |_| Err("refused")).unwrap_err();
         assert_eq!(refusal.to_string(), "crew 0: refused");
         t.assert_same_state(&control);
 
-        t.dispatch();
+        t.dispatch(t.tick).unwrap();
         let lane = &t.lanes[0];
         assert!(!lane.returning);
         assert_eq!((lane.started_at, lane.arrived, lane.active), (2228, 0, 1));
@@ -871,7 +889,11 @@ mod tests {
         let (world, mut t) = ready();
         let reject = |mut trial: Traffic, rule: fn(&DispatchRow) -> u32| {
             let before = trial.clone();
-            assert!(trial.dispatch_with(|row| Ok(rule(row))).is_err());
+            assert!(
+                trial
+                    .dispatch_with(trial.tick, |row| Ok(rule(row)))
+                    .is_err()
+            );
             assert_eq!(
                 trial.fingerprint(&world).sections,
                 before.fingerprint(&world).sections
