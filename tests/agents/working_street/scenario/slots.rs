@@ -520,8 +520,8 @@ fn supply_checkpoint_rejects_bad_claims_and_wrong_trials() {
                 ("/custody/active/0/resident", json!(99), "custody ticket"),
                 ("/total", json!(0), "stock total"),
                 ("/jobs/0/1", json!(4261), "station timer"),
-                // Two loaves claimed plus two delivered, only two baked.
-                ("/requests/2", json!([0, 2]), "bin balance"),
+                // Same inputs spent, but both loaves claimed before the oven finishes.
+                ("/jobs/1", json!([0, 3961]), "bin balance"),
             ] {
                 let mut bad = cp.clone();
                 *bad["freight"].pointer_mut(field).unwrap() = value;
