@@ -15,8 +15,8 @@ impl Scene for Regrouped<'_> {
             .filter(|p| !matches!(p.kind, buffers::Kind::Trees { .. }))
             .chain(&self.trees)
     }
-    fn ceiling(&self) -> f32 {
-        self.base.ceiling()
+    fn height_bounds(&self) -> [f32; 2] {
+        self.base.height_bounds()
     }
     fn last_upload(&self) -> StaticUpload {
         self.base.last_upload()
