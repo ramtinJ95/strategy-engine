@@ -84,13 +84,18 @@ fn tree_pixels_do_not_depend_on_page_neighbours() {
 #[test]
 fn tree_shader_uses_the_assembly_constants() {
     use gpu::naga::{self, Expression, Literal};
-    let shader = naga::front::wgsl::parse_str(include_str!("../../settlement.wgsl")).unwrap();
+    let mut shader = naga::front::wgsl::parse_str(include_str!("../../settlement.wgsl")).unwrap();
+    // Have Naga trace calls (including void calls in nested control flow)
+    // from just the two tree entry points, removing unrelated helpers.
+    shader
+        .entry_points
+        .retain(|e| matches!(e.name.as_str(), "tree_project" | "tree_shadow"));
+    assert_eq!(shader.entry_points.len(), 2);
+    naga::compact::compact(&mut shader, naga::compact::KeepUnused::No);
     let mut used = std::collections::BTreeSet::new();
     let mut template_inputs = [false; 3];
-    for (_, function) in shader.functions.iter() {
-        if !matches!(function.name.as_deref(), Some("tree_vertex" | "timber")) {
-            continue;
-        }
+    let entries = shader.entry_points.iter().map(|e| &e.function);
+    for function in entries.chain(shader.functions.iter().map(|(_, f)| f)) {
         for (_, expr) in function.expressions.iter() {
             match *expr {
                 Expression::Math {
@@ -111,9 +116,17 @@ fn tree_shader_uses_the_assembly_constants() {
                     assert!(parameter.init.is_none());
                     used.insert(parameter.name.as_deref().unwrap());
                 }
-                // Unit axes and sign choices are fine. No shape factors,
-                // radii or retirement thresholds hard-coded on the GPU.
-                Expression::Literal(Literal::F32(v)) => assert!(v == 0. || v == 1., "{expr:?}"),
+                // Unit axes, tags 0/1/2, two packed directions, four-bit
+                // scale codes (shift/mask), signed zero and finish bytes.
+                // No baked shape factors, point counts or thresholds.
+                Expression::Literal(
+                    Literal::F32(0. | 1.) | Literal::U32(0..=2 | 4 | 15 | 0x80000000),
+                ) => {}
+                Expression::Literal(Literal::F32(255.))
+                    if function.name.as_deref() == Some("tree_project") => {}
+                Expression::Literal(_) | Expression::Constant(_) => {
+                    panic!("{:?}: {expr:?}", function.name)
+                }
                 _ => {}
             }
         }

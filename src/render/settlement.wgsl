@@ -47,10 +47,11 @@ struct Tree {
     @location(12) base4: vec4f, @location(13) form4: vec4u,
 }
 
-// Match the assembly's individual f32 operations. In particular a fused
-// multiply-add in the shoulder lerp moves a corner by a millimetre near
-// the map limit. Canonicalizing signed zero through the integer bits makes
-// the rounded intermediate observable, without quantizing the coordinate.
+// Signed-zero canonicalization makes the assembly's intermediate f32
+// rounding observable on Metal and lavapipe (exact readback; lavapipe in CI).
+// Not guaranteed: WGSL has no precise, Naga emits no NoContraction and fast
+// math can erase this. Expect up to ~1.4 mm drift at 9,900 m in that case;
+// tree_vertices_match_full_precision_picks and shared_tree_budget catch it.
 fn rounded(v: vec3f) -> vec3f {
     let bits = bitcast<vec3u>(v);
     return bitcast<vec3f>(select(bits, vec3u(0), bits == vec3u(0x80000000u)));
@@ -99,7 +100,7 @@ fn tree_vertex(t: Tree) -> Vertex {
         let pair = directions[rot/2u];
         let d = select(pair.xy,pair.zw,rot%2u==1u);
         let roll = f32((f.z>>(4u*i))&15u);
-        let scale = MIN_SCALE + rounded(vec3f(roll*SCALE_STEP)).x;
+        let scale = rounded(vec3f(MIN_SCALE) + rounded(vec3f(roll*SCALE_STEP))).x;
         let spoke = rounded(vec3f(b.w*d.x,0.,b.w*d.y));
         let offset = vec3f(spoke.x*scale, select(h*RIM_HEIGHT,0.,fir), spoke.z*scale);
         p = rounded(p + rounded(offset));
@@ -108,6 +109,7 @@ fn tree_vertex(t: Tree) -> Vertex {
             p = rounded(shoulder) + rounded(vec3f(0.,h*SHOULDER_RISE,0.));
         }
     }
+    p = rounded(p);
     p.y += t.normal.w;
     return Vertex(rounded(p),unpack4x8unorm(select(f.w,t.form0.w,k.w!=0u)));
 }
