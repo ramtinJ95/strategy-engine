@@ -106,7 +106,8 @@ with named surfaces. Generated strokes stand in for hand-painted art.
 - [x] Replay grain to bread on the planted street and capture four directions (#60)
 - [x] Automate the working-street delivery and stock checks (#61)
 - [x] Check both carriers, balance every handover and replay rejected commands on the working street (#69)
-- [ ] Reject a convoy order on a moving working-street lane (for example a release on an unheld lane at tick 360) and compare the remaining delivery (in review: #91)
+- [x] Reject a convoy order on a moving working-street lane (for example a release on an unheld lane at tick 360) and compare the remaining delivery (#91)
+- [ ] Replay `avoid` on a moving, unheld working-street lane in the rejected-commands test (refused with `hold the convoy before diverting it`) and credit `Grid::occupied` beside `Leg::turn_space` in the corner-wait comment
 - [ ] Test the mill cap, oven yard and loading canopy one cue at a time
 - [ ] Find the mill, bakery and store and trace the delivery from four sides without labels (human check)
 - [ ] Compare the canopy and cupola and approve the store colour (human check)
@@ -541,7 +542,8 @@ package without invalidating genuinely dry regions.
 - [ ] Change only the sign of a spillway coordinate in the fingerprint field tests
 - [ ] Revisit direct `Flow` and `Demand` field reads in `initializer`; only the lane and supply walks destructure them exhaustively
 - [x] [Open a named resident scenario revision and verify its authored plan](testing.md#open-a-named-scenario-revision) (#75)
-- [ ] Give the scenario test a unique temporary directory and a cleanup guard instead of relying on the process ID and successful completion (in review: #91)
+- [x] Give the scenario test a unique temporary directory and a cleanup guard instead of relying on the process ID and successful completion (#91)
+- [ ] Guard the `cli-river-{pid}.sqlite` temporary file in tests/hydrology.rs like the scenario directory
 - [ ] Report JSON syntax errors in malformed scenario commands instead of falling through to the resident decoder and reporting an unknown operation
 - [ ] Test that fingerprinting rejects files longer than their length prefix on non-Unix targets without relying on `/dev/zero`
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
