@@ -786,10 +786,14 @@ The [forest switch test](../src/render/tests/vegetation/distant.rs)
 holds projected shapes fixed and forces long lists. At twelve spans
 including 254.9, 255 and 255.1 m, short lists give identical colour and
 shadow depth. Also check edits and an offscreen caster against separate
-CPU expansions at both levels.
+CPU expansions at both levels. Shrink the reference beams about their
+inner faces even before a page drops them. At Forest 320 the 27 oaks
+on 3.25 m plots have 0.9652 px beams and retain 99.28% of their length.
 
 **Fixed stops with the [town kit](#separate-building-copies).**
-Separate release builds of `5daa819` → distant detail. C/S = camera/shadow;
+Separate release builds of `5daa819` → distant detail. Repeating the
+captures after the span merge (`9b4bf2b`) reproduced both sets of pixels
+and counts; timings below are from the original run. C/S = camera/shadow;
 one number means equal in both passes. No arrow means unchanged.
 Count distinct tree vertex indices per submitted instance, not GPU
 invocations. The benchmark measures baseline vertices by forcing the
@@ -833,7 +837,7 @@ or regression.
 **Visual check.** Use the [forest](../scenes/forest.jsonl) with roofs
 on. Start near [0, −73], yaw 0°, tilt 40°, span 24 m. Then centre
 [0, −41], tilt 63° and zoom slowly from 150 to 320 m. Compare against
-`5daa819` at the **same** span. At 960 × 600 on Metal, 24 m matches
+`9b4bf2b` at the **same** span. At 960 × 600 on Metal, 24 m matches
 exactly. At 174 m some small trees already blend even though no page
 has switched. At 320 m, 17,488 pixels differ (mean absolute RGB change
 0.354/255). Oak highlights and fir edges look more angular enlarged.
@@ -877,13 +881,17 @@ the single-tree zoom and pan checks above. Across all 23 sequences,
 both shared paths stay within 5% of the largest adjacent step for copies.
 
 **Check precision and coverage.** For a 4 m oak, seed 0, centre and target
-[x, −x], height 4 m, yaw 15°, tilt 30°, 960 × 600, compare to `5daa819`.
+[x, −x], height 4 m, yaw 15°, tilt 30°, 960 × 600, compare to `9b4bf2b`.
 The four close-ups below match exactly on Metal. Against an independent
 copy layout, the worst case at x = −9,900 m uses 20 channel levels
 of absolute error across the entire image. Keep the Metal limit at 24.
 Lavapipe used 36 at 1,500 m. On other backends allow at most the
 equivalent of one full-contrast 4× MSAA sample (192 RGB levels across
-the frame, down from 345). Vertex readback still requires exact positions.
+the frame, down from 345). For the copy comparison and rotated readback
+only, target 2 m at x = 0 to see more of the trunk. All 2,400 world
+corners must match bit for bit. On Metal, `project` and `tree_project`
+differed by up to 1.34 × 10⁻⁷ in clip Y (0.000041 pixels) and 5.96 × 10⁻⁸
+in Z. Require exact X and W and bound Y and Z separately.
 
 ```sh
 jq -nc '([0,6],[1500,6],[9900,4],[-9900,4]) as [$x,$span] | [$x,-$x] as $at |
@@ -898,7 +906,12 @@ pixel, a centre pick and a covered sample must agree within one pixel
 on each axis. A fine tip missed by all adjacent centres must hit at
 an MSAA sample in the pixel. The 885 views cover both species, low and high crowns,
 slope allowances, tilts 30°, 50°, 80°, near and transition views out to
-±9,900 m. The [vertex test](../src/render/tests/vegetation/vertices.rs)
+±9,900 m. Four more views place a 2.25 m oak or fir on the
+[chalk span](../scenes/spans.jsonl) or a 16-step terrace. At a 180 m
+span the 12 px crowns use short lists. Check foliage at the picked pixel
+with the actual raised ground drawn too.
+
+The [vertex test](../src/render/tests/vegetation/vertices.rs)
 checks all 25,728 indexed corners of 64 trees, including hidden faces,
 against the full pick mesh and 17,856 coarse corners against a separate
 expansion of the physical rings, without tolerance. Check crown and
@@ -907,9 +920,11 @@ and both entry points with distinct matrices.
 Include all four quadrants, elevations 0–16 m and crown rises 0–3 m.
 Repeat a 1 m oak with partly and fully retracted limbs. Allow 2 µm
 only for the 144 partly retracted beam corners; collapsed limbs are exact.
-At 16.5, 18 and 19.5 pixels, compare 19,296 more corners with a separate
-CPU smoothstep and double-precision interpolation. Only interpolated
-foliage may differ by one f32 step or 2 µm, whichever is larger. Near
+At 16.5, 18 and 19.5 pixels, compare 38,592 more corners with a separate
+CPU smoothstep and double-precision interpolation. Test both 4 m ordinary
+trees (seed 0) and 3.25 m raised crowns (seed 17) with different origins.
+Only foliage coordinates the CPU morph moves may differ by one f32 step
+or 2 µm, whichever is larger. Each fixed axis stays bit-exact. Near
 10 km a step is about 0.98 mm. Neither this nor the coverage sweep
 guarantees every sample: in an extra 15.51 px view at [−9900, 9900],
 a fir tip covered a sample that picking missed even with full geometry.
