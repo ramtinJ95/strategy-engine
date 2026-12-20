@@ -1476,7 +1476,8 @@ The [probes](../tests/traces/river-regions.jsonl) straddle the edge at
 1,150 litres/s increase in each channel sample. The bank at `[82,-74]`
 gets wetter. The [survey](../tests/traces/river-survey.jsonl) opens at
 the spillway, jumps to the edge and corner, then returns Home to the pass.
-The graphics test compares the four scene textures to the resident map.
+The CI graphics test compares the four scene textures to the resident map
+pixel for pixel, including the clipped shoreline.
 
 For a submerged seam, bake [the lake](../scenes/river-lake.jsonl).
 Focus at [96,96], settle, then query water at [95.75,90], [96,90] and
@@ -1491,7 +1492,9 @@ depth, two current components, wetness and discharge at each metre,
 including the halo (4 m for forests, 1 m otherwise). Nonpositive depth
 marks dry corners. Each edge clips at the incident wet stage, just like
 the resident map. Queries return zero on land. A region with all zero water
-samples stores an empty blob. Dry recipes store no water. Version 1 opens
+samples stores an empty blob. A below-zero bed with an empty blob is
+invalid. At open, the full height range must fit the survey’s 95 m
+prefetch radius at maximum span. Dry recipes store no water. Version 1 opens
 as dry without migrating the package or changing its saves.
 
 **Changing a release requires a new bake.** Opening a package never
@@ -1648,11 +1651,26 @@ resident regions and under 4 MiB of static geometry for this trip.
 
 The test repeats the trip on [a river map](../scenes/long-river.jsonl).
 It starts at the spillway, presses Home, then uses the unmodified trace.
-The third pan crosses water 1.95 m deep near [91, 39.7]. From [100,60]
-the river follows 1,776 stations over 2,274 m to [1524,-604]. The
-34,591 wet points occupy 87 regions, nine more than half flooded.
-The former spring one grid step west at [96,60] now rejects an excessive
-cross-channel fall near [1009,-616]. The test checks that rejection too.
+The third pan crosses water 0.404 m deep near [91,39.7]. On seed 26
+the river runs from [88,40] through 2,028 stations over 2,626.19 m
+to [1524,−808]. The 57,999 wet points occupy 118 regions, ten more
+than half flooded. One and four workers produced identical 60,366,848-byte
+packages. The wet pan peaked at 25 regions and 2,940,248 bytes.
+
+Currents at dry corners no longer help carry the flow. On the former
+seed 73, springs at [96,60] and [100,60] cannot carry the release at
+5 m/s at [228,−84] and [275,−183] respectively. [104,60] still rejects
+an excessive cross-channel fall near [1009,−616]. Check all three.
+
+Like resident placement, the baker excludes standing water, not damp
+ground. On seed 26, 47 of 19,460 sites have wetness > 0 and depth 0
+at the centre (55 of 19,460 on the seed 73 river at `dff2942`).
+Whether scenery belongs on damp banks is a shoreline decision.
+
+**Never copy `saves` rows into a different bake.** They apply to whatever
+now has that ID. A 25° door override can open a different house and a
+removal can fell a different tree. No bake identity guards this yet.
+
 Compare scene textures, not screenshots including F4 and the changing
 resident count. Run
 `cargo test --locked --release --lib long_basin_course -- --ignored --nocapture`
@@ -2985,7 +3003,7 @@ To reproduce the CI regression tests on a graphics host:
 
 ```sh
 cargo test --locked --lib work_budget -- --nocapture
-cargo test --locked --lib -- --ignored --test-threads=1 render::tests:: vary_one_tree_and_restore survey_holds_last_image zoom_changes_static_submission_without_reloading_or_advancing
+cargo test --locked --lib -- --ignored --test-threads=1 render::tests:: vary_one_tree_and_restore survey_holds_last_image zoom_changes_static_submission_without_reloading_or_advancing survey_river
 cargo test --locked --test agents -- --ignored --test-threads=1 captures_show cutaway_keeps capture_follows compact_viewer_frames
 cargo test --locked --test regions -- --ignored --test-threads=1
 ```

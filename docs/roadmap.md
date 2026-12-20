@@ -40,7 +40,7 @@ match the original scene pixel for pixel.
 **Evidence:** the release replay travelled 3,168 m across a 3,072 m square
 and peaked at 25 of 4,096 regions and 2,392,620 bytes of region data
 with [shared trees](testing.md#compare-tree-detail). The same pan across
-[the river](../scenes/long-river.jsonl) peaked at 25 regions and 3,003,308
+[the river](../scenes/long-river.jsonl) peaked at 25 regions and 2,940,248
 bytes. Both returned to identical Home scene textures (not the changing
 survey counters or F4 overlay). Run this release-only test
 explicitly when changing streaming. CI checks the smaller survey, not the
@@ -240,6 +240,17 @@ Zeroing dry corners reduces effective transport area and the bulk-speed
 seed can reject the resulting throat. Widen it in `Bank::capacity` or
 seed below the speed limit. Keep dry corners still.
 
+The river must also read as a river, not a canal. Check bends, downhill
+reaches and the length of impoundments, not just seam continuity.
+On the [long river at dff2942](https://github.com/ramtinJ95/strategy-engine/blob/dff2942/scenes/long-river.jsonl),
+79.7% of flowing vertices ran within 7.5° of the 4 m graph’s eight
+directions (48.7% on one diagonal). Straight diagonals exceeded 100 m,
+with a 90° kink at [1191,−727]. The first 800 m and next 1,150 m were
+two flat impoundments. Investigate tie-breaking on flats in
+`Drainage::solve` and both lake profiles disabling wander. Even the
+[new seed](../scenes/long-river.jsonl) gives 63.9% and 39.6% respectively.
+Streaming the field correctly does not meet the landform requirement.
+
 **Build:** use Phase 1 boundaries and Phase 2 footprints. Generate drainage,
 riverbeds, cliffs and overlapping walkable surfaces first. Fit foundations,
 graded roads and bridges to them. Connect routes across regions, then place
@@ -304,7 +315,9 @@ parts should fall, and affected routes must update or report a blockage.
 
 Rebaking after an authored terrain change does not carry play overrides
 forward. Site IDs are stable only within one bake. Resolve identity across
-plan revisions before moving a save onto a changed river.
+plan revisions before moving a save onto a changed river. Give each
+package a bake identity and refuse stale saves before applying any
+site overrides.
 
 **Build:** integrate the preceding phases into one versioned scenario.
 Keep authored plans, rebuildable regions and play saves separate. Expose
