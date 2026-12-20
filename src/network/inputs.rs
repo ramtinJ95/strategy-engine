@@ -117,6 +117,10 @@ fn compare(world: &World, avoid: Option<&str>) {
 fn span_endpoints_and_landing_routes_match() {
     compare(&scene(include_str!("../../scenes/grade.jsonl")), None);
     compare(
+        &scene(include_str!("../../scenes/turned-grade.jsonl")),
+        None,
+    );
+    compare(
         &scene(include_str!("../../scenes/turned-ridge.jsonl")),
         None,
     );
