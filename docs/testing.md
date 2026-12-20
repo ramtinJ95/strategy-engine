@@ -2650,6 +2650,29 @@ Picks 1 cm either side report `ground`/`terrace` then `pass`/`span`.
 Camera rounding can put a pick aimed at the line on either side. Use
 `surface` for exact ownership. The same trial delivers one crate at tick 720.
 
+### Retry a terrace landing
+
+Can the shelf still send a crate south when the shortest road would run
+along the shared face? Remove the pinned roads and move the two houses:
+
+```sh
+{
+  head -1 scenes/terrace-rim.jsonl | jq -c '.plan |= (
+    .auto_roads = true | .roads = {} | .spans.pass.north_terrace_x = -5 |
+    .sites.north.center = [-8,-13.25] | .sites.south.center = [-12,9])'
+  echo '{"op":"inspect"}'
+  tail -1 scenes/terrace-rim.jsonl
+  echo '{"op":"step","ticks":900}'
+} | target/release/strategy-engine | jq -c '.generated_roads // .agents // empty'
+```
+
+The 3 m shortcut east to `[-5,-9]` is forbidden. Look for a 4 m road
+west from `[-8,-9]` to the stair at `[-12,-9]` and arrival at tick 806.
+After a rim rejection, `auto_roads` tries the nearest landing it can reach
+directly on the same level without hitting an obstacle or violating a rim.
+The retry competes at its actual length, keeping the site's original tie
+order. If no such landing exists, the connector is omitted.
+
 ## Capture a view
 
 Append these lines to a running market scene to compare two views of the
@@ -2706,6 +2729,10 @@ Expect `[true,3]` and the same motion at tick 180. The command returns
 `applied` and changes illumination only. Routes, the live trial, shelter and
 driven rain probes are unchanged. Invalid times are errors, never clamped;
 the previous plan and trial survive a rejected edit or map load.
+
+Run `cargo test --locked --test agents daylight` to check the saved
+environment and `set_time` schemas. Both advertise integers from 0 to
+1439. Both `map` and `set_time` reject `"600"` but accept `600`.
 
 The session samples daylight once per prepared frame, before choosing
 which walkers can cast shadows into view. Does drawing change the trial?
@@ -2977,7 +3004,10 @@ survey lenses through all 1,440 minutes, including moonlight and both
 ambient-only turns: the renderer still projects the map then. Doubling
 the light direction must preserve the matrix exactly. With the 36 m target
 centred between −16 and 22 m, both X half-widths at 14:00 are 50.099 m;
-the old 0.2% square was 49.999 m. Noon stays on the original path.
+the old 0.2% square was 49.999 m. At midnight the fitted half-widths
+are 50.276 × 22.112 m; at 11:40 the partial fit gives 40.380 × 33.236 m.
+At noon, even when the padded bounds exceed the camera extent, the
+matrix must match the original square bit for bit.
 
 **Common reference.** The 4096² check above changes its bounds too:
 at 84 m the 10:00 wall-base mean rose from 0.25 to 0.61. To isolate
@@ -3972,6 +4002,18 @@ The query requires a resident `traffic` or `supply` trial. It can detect
 drift or damage against a known reference, not prove authorship or restore
 a trial. A fingerprint is not a save.
 
+Run `cargo test --locked --test agents fingerprint` and
+`cargo test --locked --lib fingerprint`. On the avenues, expect equal
+fingerprints at tick 128 with worker limits 1 and 4. Both runs have 64
+districts. The library test runs the binary's `step_census` path through
+`Session::execute`. With one worker it checks that no join occurs. With four,
+the first tick must split all 64 districts, and the two halves must meet on
+separate workers. The test doesn't count how many stay busy afterwards.
+On the river,
+loading the wet map directly or adding the same `hydrology` to a fresh
+dry map gives identical fingerprints at tick 60. Reflecting the spillway
+from `[24,-16]` to `[-24,-16]` changes only `plan` and `combined`.
+
 #### Follow a grain ticket
 
 Version 2 adds `custody` last. The version is part of every digest, so
@@ -4263,6 +4305,7 @@ actions on stdin, one JSON object per line. Each returns a flushed frame:
 | --- | --- |
 | `{"op":"observe"}` | Read the last frame and visible text centres in `labels`. |
 | `{"op":"inspect"}` | Read one full frame even in compact mode. No repaint or clock advance. |
+| `{"op":"gpu_status"}` | Read [GPU probe support, pressure and errors](#check-gpu-probe-health) without painting or waiting. |
 | `{"op":"replay_state"}` | Read a resident trial's [fingerprint, stock and walker count](#check-deliveries-off-camera) in `replay_state`. No repaint or clock advance. |
 | `{"op":"click","label":"To mill"}` | Press and release at a unique exact text centre. Missing or ambiguous labels are errors. Text can be non-interactive; check the resulting state. |
 | `{"op":"key","key":"E","hold":70}` | Tap an egui key or hold for 0–1,200 virtual frames. Omit `hold` for a tap. |
@@ -4310,6 +4353,49 @@ a door hit at tick 542 and finally an `error` when the mill opts out. Reconnecti
 and walking reproduces the predicted blockage. All comparisons are relative to
 the start of the trip, not the current tick. Unpinning, starting a new trial,
 clearing it or resetting the layout removes the comparison. Pins are not saved.
+
+### Check GPU probe health
+
+Can the offscreen viewer sample the GPU while the street stays on screen?
+Set `STRATEGY_GPU_PROBES=1` at startup. Unset or `0` means off; any other
+value is rejected before opening the scene. Only `gpu_status` adds a `gpu`
+field, in full or compact mode. Reading it does not paint, poll, wait or
+advance a tick. Right after `advance`, the counts can lag GPU completion
+until a later paint polls the device.
+
+```sh
+printf '%s\n' '{"op":"advance","frames":62}' '{"op":"gpu_status"}' '{"op":"gpu_status"}' |
+  STRATEGY_GPU_PROBES=1 target/release/strategy-engine --drive --compact scenes/town.jsonl |
+  jq -c 'select(.gpu) | [.frame,.census.tick,.gpu]'
+```
+
+Expect two identical reads at frame 62 with the trial still paused.
+`disabled` and `unsupported` return only `status`. The driver requests
+only the basic timestamp feature if offered. It needs no in-pass commands.
+With `status: enabled`, two layout paints plus 62 advances give 64 paints
+and eight probe attempts. A healthy Metal run had `submitted: 8`,
+`completed: 7`, `pending: 1` and all error and drop counts zero.
+
+Every eighth UI paint tries one of eight preallocated slots. A full pool
+increments `dropped` instead of waiting. A later paint resolves the pair
+only after submission completes; resolving immediately can read stale
+timestamps on Metal. A successful map must be read and unmapped before
+reuse. `invalid` counts zero or non-increasing pairs and `poll_errors`
+counts failed nonblocking polls. Each failed map or unreadable range
+retires its slot for the session. At `map_errors: 8` the pool is exhausted:
+`pending` stays at zero and `dropped` rises on every attempt. No extra
+render passes or submissions. Pending work may remain at exit. This checks
+query health, not pass durations, native present or profiler overhead.
+
+**Allocation cost.** In a debug build on M5 Pro / Metal (wgpu 30.0.2),
+after 96 warm paints of paused Town, the calling thread allocated 941
+times on each of 256 paints on main (`898062e`), with probes off and with
+a forced unsupported state. The slot logic and signal callbacks allocated
+nothing after setup in the reordered-completion test. wgpu still allocates:
+sampling added 1,216 calls over 32 probe cycles (9 on the sampled paint,
+27 and 2 on the next two paints here). These counts depend on the backend,
+build and workload. Repeat with `STRATEGY_GPU_PROBES=0` and `1` using
+`cargo test --locked --lib gpu_probe_paint_allocations -- --ignored --nocapture`.
 
 ### Compare virtual display rates
 
