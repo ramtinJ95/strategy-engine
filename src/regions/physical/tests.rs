@@ -299,7 +299,8 @@ fn revisits_pin_cache_and_work() {
     assert_eq!(stats.peak_pages, 2);
     assert_eq!(
         (stats.loads, stats.peak_bytes, stats.peak_work),
-        (12, 63_414, 527_216)
+        // #86: 4 + 6 cached models at peak; 63414 + 16 × 10 = 63574 bytes.
+        (12, 63_574, 527_216)
     );
 }
 
