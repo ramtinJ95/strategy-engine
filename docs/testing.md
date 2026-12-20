@@ -2591,6 +2591,10 @@ Expect `[true,3]` and the same motion at tick 180. The command returns
 driven rain probes are unchanged. Invalid times are errors, never clamped;
 the previous plan and trial survive a rejected edit or map load.
 
+Run `cargo test --locked --test agents daylight` to check the saved
+environment and `set_time` schemas. Both advertise integers from 0 to
+1439. Both `map` and `set_time` reject `"600"` but accept `600`.
+
 The session samples daylight once per prepared frame, before choosing
 which walkers can cast shadows into view. Does drawing change the trial?
 Replay Town at 10:00, with and without a capture after each step:
@@ -2861,7 +2865,10 @@ survey lenses through all 1,440 minutes, including moonlight and both
 ambient-only turns: the renderer still projects the map then. Doubling
 the light direction must preserve the matrix exactly. With the 36 m target
 centred between −16 and 22 m, both X half-widths at 14:00 are 50.099 m;
-the old 0.2% square was 49.999 m. Noon stays on the original path.
+the old 0.2% square was 49.999 m. At midnight the fitted half-widths
+are 50.276 × 22.112 m; at 11:40 the partial fit gives 40.380 × 33.236 m.
+At noon, even when the padded bounds exceed the camera extent, the
+matrix must match the original square bit for bit.
 
 **Common reference.** The 4096² check above changes its bounds too:
 at 84 m the 10:00 wall-base mean rose from 0.25 to 0.61. To isolate
