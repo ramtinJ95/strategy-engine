@@ -345,6 +345,13 @@ fn main() -> io::Result<ExitCode> {
             .load_support_fixture_file(file.as_ref())
             .map_err(io::Error::other)?;
     } else if let [flag, file] = args.as_slice()
+        && flag == "--emission-fixture"
+        && !file.starts_with('-')
+    {
+        session
+            .load_emission_fixture_file(file.as_ref())
+            .map_err(io::Error::other)?;
+    } else if let [flag, file] = args.as_slice()
         && flag == "--wear-fixture"
         && !file.starts_with('-')
     {
@@ -364,6 +371,7 @@ fn main() -> io::Result<ExitCode> {
     } else if !args.is_empty() {
         eprintln!("usage: strategy-engine [--schema]  (reads JSON Lines from stdin)");
         eprintln!("       strategy-engine --support-fixture FILE.json");
+        eprintln!("       strategy-engine --emission-fixture FILE.json");
         eprintln!("       strategy-engine --wear-fixture FILE.json (start with map)");
         eprintln!("       strategy-engine --scenario DIR or --scenario --schema");
         eprintln!("       strategy-engine --journal [--schema]");

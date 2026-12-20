@@ -9,6 +9,8 @@ const SCENE: &str = include_str!("../scenes/terrace.jsonl");
 
 #[path = "agents/closure.rs"]
 mod closure;
+#[path = "agents/emission.rs"]
+mod emission;
 #[path = "agents/fingerprint_plan.rs"]
 mod fingerprint_plan;
 #[cfg(feature = "viewer")]

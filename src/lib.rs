@@ -467,6 +467,7 @@ pub struct Session {
     pub world: World,
     trial: Option<Trial>,
     renderer: Option<render::Renderer>,
+    emission: Option<Box<render::Emission>>,
     wear: Option<Vec<u8>>,
     recorder: Option<Box<journal::Recorder>>,
 }
@@ -1287,9 +1288,14 @@ impl Session {
                         .renderer
                         .insert(render::Renderer::for_capture(self.wear.as_deref())?),
                 };
-                return renderer
-                    .capture(world, camera, cutaway, &frame)
-                    .map(Reply::Capture);
+                let capture = match &mut self.emission {
+                    Some(fixture) => {
+                        let geometry = fixture.upload(renderer, world)?;
+                        renderer.capture_scene(geometry, camera, cutaway, &frame)
+                    }
+                    None => renderer.capture(world, camera, cutaway, &frame),
+                };
+                return capture.map(Reply::Capture);
             }
         }
         // Only committed layout edits and clear_motion reach here. A trial
