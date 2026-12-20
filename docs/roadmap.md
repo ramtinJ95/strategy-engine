@@ -476,6 +476,7 @@ but cannot keep a population working across streamed regions.
 - [ ] When release or cancellation first returns tickets, bound `reusable` by its preallocated capacity, avoid linear removal and count allocations in a test
 - [ ] Trace one carrier and load through reassignment before pickup, in transit and after hand-off
 - [ ] Measure [distance travelled per lane](testing.md#measure-distance-travelled) in single-trip resident traffic (in review: #87)
+- [ ] Measure [distance by surface through diversions and return trips](testing.md#follow-a-diverted-crew)
 - [ ] Compare visible wear on busy and quiet approaches and a stationary queue (human check)
 - [ ] Match off-camera identities, work and cargo across worker counts and display rates
 - [ ] Check footfalls and moving attachments on stairs (human check)
