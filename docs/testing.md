@@ -1415,6 +1415,27 @@ each facet touched by the swept square body, half the width times
 0.22 m). No ground is cut or raised. The bounding window is limited
 to 2,048 cells, paint to 4,096 triangles and motion to 4,096 points.
 
+### Compare the ridge and flat walks
+
+Can a walker on the native crest reach the same XZ at the same tick
+as one on flat ground? Run these **separate worlds** in one session:
+
+```sh
+target/release/strategy-engine <<'EOF'
+{"op":"generate","recipe":{"landscape":"highlands","seed":73,"homes":0,"trees":0,"rocks":0}}
+{"op":"travel","route":{"on":{"level":"ground","points":[[22,-3.987118138533175],[22,0],[22,4]]}},"speed":2,"width":0.6,"height":1.8}
+{"op":"step","ticks":120}
+{"op":"map","plan":{"sites":{}}}
+{"op":"travel","route":{"on":{"level":"ground","points":[[18,0],[26,0]]}},"speed":2,"width":0.6,"height":1.8}
+{"op":"step","ticks":120}
+EOF
+```
+
+Both walkers reach `[22,0]` at tick 120, with centres about 13.507 and
+1.120 m high. This is not a cave yet. The [controls](../tests/terrain/crest.rs)
+also pin the unsplit walk: omit the middle waypoint and z at tick 120
+is `2.220446049250313e-16`, not zero.
+
 ## Inspect a generated pass
 
 Open `--viewer scenes/highlands.jsonl`. **Frame terrain** shows the whole
