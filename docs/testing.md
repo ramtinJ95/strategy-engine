@@ -33,6 +33,7 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `reset` | Clear this world. |
 | `inspect` | Return sites, authored roads, generated roads (if any) and paths by site ID. A door with no path has a null entry. |
 | `route` | Read a threshold-to-threshold `via` itinerary from `from` to `to` without starting a trial. |
+| `candidate_route` | [Preview a new trip](#preview-a-trip-without-changing-a-live-delivery) after replacing one site or removing one road, without applying the edit. |
 | `preview` | Return an SVG of the same layout. Grey doors opt out; red doors want a route but have none. |
 | `capture` | Render one orthographic 3D view and return a PNG in the reply. |
 | `pick` | Return the nearest visible site and part at a camera pixel, plus the terrain intersection (`ground`, `elevation`, `terrain`) under that ray. |
@@ -4792,6 +4793,57 @@ before it passes the fork. This excludes one road for one leg, not for
 other lanes. It does not rebuild access paths: avoiding `avenue1` on
 [avenues](../scenes/avenues.jsonl) fails, while removing it connects
 the first pair of doors to `avenue2`.
+
+### Preview a trip without changing a live delivery
+
+Could a new carrier reach the mill if the bridge disappeared? Send one
+`candidate_route` with `from`, `to`, speed (m/s), width and height (m).
+For `edit` use the exact `site` command to replace an existing site or
+`remove` to delete one authored road. For example:
+
+```json
+{"op":"candidate_route","edit":{"op":"remove","id":"bridge"},"from":"bakery","to":"mill","speed":2,"width":0.8,"height":1.8}
+```
+
+Try [five alternatives](../tests/traces/candidate-route.jsonl) at tick
+160, then step the original four carriers:
+
+```sh
+cargo build --locked --release
+{
+  head -1 scenes/diversion.jsonl
+  head -3 tests/traces/close-bridge.jsonl
+  cat tests/traces/candidate-route.jsonl
+  echo '{"op":"step","ticks":1}'
+} | target/release/strategy-engine | jq -c '
+  if .result=="candidate_route" then
+    [.status,.forecast.status,.forecast.tick,.forecast.hit.part,.error]
+  elif .tick==161 then [.tick,.lanes[0].forecast.distance]
+  else empty end'
+```
+
+Match on the reply's top-level `status`:
+
+- `routed` gives the new `route`'s `via` and the full motion `forecast`.
+  Without the bridge, expect `arrived` at 1,050. Moving the mill 2 m
+  instead gives 750. Closing its door still gives a route but the body
+  is `blocked` by the door at 659.
+- `route_error` gives `error` for a valid edit but no usable route or
+  forecast (here, `mill disconnected from roads`).
+- `invalid_edit` gives the live edit's `error` (here, `sites require 1.5 m
+  of clearance`). Bad arguments, inserting a site, removing a site or
+  another edit operation are ordinary command errors.
+
+These are independent future trips, not detours for the current crew.
+Expect `[161,23]` at the end. The query consumes no tick or journal
+order. It copies the layout once, not residents or custody. One route
+and one forecast share the candidate snapshot and road graph.
+
+One provisional release measurement on an Apple M5 Pro, one worker:
+on the [readiness map](#run-the-readiness-reference-replay) at tick 360
+with 16,384 residents, previewing the e-store move from z = 33 to 31
+for lodge → e-store took 2.27 ms including JSON and pipes. This is one
+sample on a shared machine, not a frame-time budget.
 
 ### Haul crates through a tight entrance
 

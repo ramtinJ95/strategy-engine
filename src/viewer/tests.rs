@@ -395,6 +395,22 @@ fn keyboard_rotation_updates_footprint_and_the_actual_route_start() {
 }
 
 #[test]
+fn replay_skips_candidate_routes_even_with_invalid_arguments() {
+    let delivery = include_str!("../../scenes/diversion.jsonl");
+    let source = format!(
+        r#"{delivery}{}{{"op":"candidate_route","edit":{{"op":"reset"}}}}
+{{"op":"candidate_route","edit":{{"op":"remove","id":"bridge"}},"from":"bakery","to":"mill","speed":0,"width":0.8,"height":1.8}}
+{{"op":"step","ticks":1}}"#,
+        include_str!("../../tests/traces/candidate-route.jsonl")
+    );
+    let editor = Editor::load(&source).unwrap();
+    assert_eq!(editor.session.traffic().unwrap().tick, 161);
+    assert!(editor.session.world.roads.contains_key("bridge"));
+    // A bad edit outside the preview is still a scene error.
+    assert!(Editor::load(&format!("{source}\n{{\"op\":\"site\"}}")).is_err());
+}
+
+#[test]
 fn replay_skips_distance_queries_but_keeps_tracking() {
     // Both queries would fail before traffic starts. Tracking, unlike a
     // query, changes the trial and must survive loading and reset.
