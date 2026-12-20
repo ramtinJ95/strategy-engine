@@ -273,6 +273,7 @@ impl Canonical for Span {
             north_bank,
             south_bank,
             north_terrace_x,
+            resolved_north_z: _, // Derived from center, size and the plan terrace.
         } = self;
         center.feed(out);
         size.feed(out);
