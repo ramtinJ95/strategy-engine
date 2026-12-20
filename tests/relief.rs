@@ -89,6 +89,37 @@ fn native_road_itinerary_forecast_and_lane() {
 }
 
 #[test]
+fn native_road_compares_close_cuts_to_the_last_retained_waypoint() {
+    let mut s = Session::default();
+    let mut commands = HILL
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let mut map = commands.next().unwrap();
+    let plan = &mut map["plan"];
+    plan.as_object_mut().unwrap().remove("spans");
+    // At z=10.25 each diagonal cuts climb 1 m east of its first point.
+    plan["roads"]["s1"] = json!([[7., 9.25], [8.5, 10.75]]);
+    plan["roads"]["s2"] = json!([[7.000000006, 9.25], [8.500000006, 10.75]]);
+    plan["roads"]["s3"] = json!([[7.000000012, 9.25], [8.500000012, 10.75]]);
+    send(&mut s, map);
+
+    // Drop the 6 nm cut, but keep the one 12 nm from x=8 (EPS=10 nm).
+    let route = send(&mut s, commands.next().unwrap());
+    let via = [4., 4.75, 7., 8., 8.000000012, 50., 52.25, 53.]
+        .map(|x| json!({"at":[x,10.25],"level":"ground"}));
+    assert_eq!(route["via"], json!(via));
+
+    // Eight waypoints, two indoor ends, 39 grid lines (10..=48)
+    // and 38 diagonal cuts (10.25..=47.25) on the hill.
+    let end = send(&mut s, commands.next().unwrap());
+    assert_eq!(end["points"].as_array().unwrap().len(), 87);
+    assert_eq!(end["points"][4][0], 8.);
+    assert_eq!(end["points"][5][0], 8.000000012);
+    assert_eq!(end["status"], "arrived");
+    assert_eq!(end["tick"], 1506);
+}
+
+#[test]
 fn native_road_survives_chained_junctions_in_both_directions() {
     let mut s = Session::default();
     let mut map: Value = serde_json::from_str(HILL.lines().next().unwrap()).unwrap();
