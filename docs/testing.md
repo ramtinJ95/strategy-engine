@@ -622,15 +622,37 @@ both oak and fir. The paths should stay put.
 With 240 trees and 36 rocks, count trunks in the same 72 × 26 m patch
 (x −36 to 36, z −86 to −60). Seed 17 goes from 11 to 173 trees, or
 59 to 924 per hectare. This compares two planting patterns, not the
-maximum possible density. The forest recipe with 48 roadside trees
-tries 1,295 prop positions and checks 255,648 pairs of plots including
-the refit (43,344 extra pairs), down from 2,752 and 339,310 without
-raised crowns. Assemble each prop only after accepting its position.
-Before the kit, for 500 towns without either setting
-(seeds 0–499, 240 trees, 64 rocks), headless release generation and
-JSON output took 1.51 s versus 1.49 s before the feature and 2.82 s
-when assembling every attempt. These are provisional wall times,
-the median of three runs per build on a shared Mac.
+maximum possible density. The 150-tree regression floor is unchanged.
+
+#### One-pass forest planting
+
+The [forest recipe](../scenes/forest.jsonl) reserves 48 roadside slots.
+On seed 17, removing the second placement saves 43,344 plot-pair
+checks directly (112 buildings × 387 neighbours). Different scatter
+rejections save a further 4,156. Each prop is assembled only after
+placement succeeds.
+
+| Work | Seed 17, `9b4bf2b` → one pass | Seeds 0–99, `9b4bf2b` → one pass |
+|---|---:|---:|
+| Building assemblies | 224 → 112 | 22,400 → 11,200 |
+| Prop attempts | 1,295 → 1,220 | 138,085 → 135,149 |
+| Plot-pair checks | 255,648 → 208,148 | 26,573,947 → 22,116,768 |
+| Median generation time | 2.052 → 1.589 ms | 218.9 → 176.8 ms |
+
+Provisional release timings on a busy Mac, with no other benchmark
+running here. Time just `Session::execute(Command::Generate)` in a fresh
+session with one worker, without JSON, rendering or test counters.
+Alternate build order per seed, discard two warm-ups, then take 120
+samples of seed 17 (p95 2.227 → 1.695 ms) and seven whole sweeps.
+
+Across those 100 seeds, 706 of 24,000 trees moved (620 roadside) and
+25 of 3,600 rocks moved. With only Forest, 239 trees and two rocks
+moved; with only Roadside, 1,061 trees and 198 rocks moved. None were
+lost. The buildings, entrances, roads and paths matched throughout.
+For each setting, `generate` and `inspect` replayed byte for byte with
+one and four workers. With both off the results also matched `9b4bf2b`.
+
+#### Forest camera stops
 
 The 388 sites, ground and ribbons use 3,027,920 vertex bytes with both
 settings on and 3,027,536 with both off. Each uses 2,879,184 index bytes
