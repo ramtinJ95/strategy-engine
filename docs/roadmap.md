@@ -248,7 +248,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Join a road to a deck at grade without stairs (in review: #57)
 - [ ] Resolve site support and clearance per surface and draw graded approaches
 - [x] Carve a riverbed and model flow and wetness on resident terrain (#48)
-- [ ] Carry riverbeds, flow and wetness across region seams (in review: #49)
+- [x] Carry riverbeds, flow and wetness across region seams (#49)
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
 - [ ] Follow a walker on the deck, sample flow below and check bank planting across the seam
 - [ ] Close and reopen the bridge; report a detour or blockage and restore access
