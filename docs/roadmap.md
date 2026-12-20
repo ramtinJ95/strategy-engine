@@ -94,9 +94,10 @@ At the [forest edge](testing.md#walk-under-a-roadside-tree), crowns overlap
 one another and hang over paths. Trunks leave the routes clear. The region
 baker uses the same bounds across seams. Resident and streamed trees use
 [two shared shapes](testing.md#compare-tree-detail). The 240-tree stand
-uses 63,232 bytes including both shapes instead of 958,176. At 320 m the
-camera and light each submit 9,660 fewer triangles. Nearby interaction
-and clearance still use full detail.
+uses 63,232 bytes including both shapes instead of 958,176. At 320 m
+and 960 × 600 the camera submits 2,604 fewer triangles. The light keeps
+all the skirt bottoms for stable shadows. Only subpixel limbs retract;
+interaction and clearance always use full detail.
 
 **Next check:** repeat the planted street walk across the forest town
 with the kit in every ward. Keep roads and trees fixed. Repeat the joint

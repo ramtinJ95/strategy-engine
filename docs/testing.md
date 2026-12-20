@@ -474,7 +474,8 @@ Can you still tell a rounded oak from a tiered fir, follow the road
 between the trunks and see where the shadow falls as you zoom out?
 
 ```sh
-cargo test --locked --lib shared_tree_budget -- --ignored --test-threads=1
+cargo test --locked --lib tree_shader_uses
+cargo test --locked --lib render::tests::vegetation -- --ignored --test-threads=1
 cargo test --release --locked --lib tree_transition_frames -- --ignored --nocapture
 cargo test --release --locked --lib benchmark_tree_reuse -- --ignored --nocapture --test-threads=1
 ```
@@ -482,12 +483,20 @@ cargo test --release --locked --lib benchmark_tree_reuse -- --ignored --nocaptur
 **Two shapes, not a seed cache.** An oak has five rounded clusters
 and four limbs; a fir has four conical skirts. These different face
 layouts need two indexed templates. A 208-byte instance retains the
-actual dimensions, raised crown, tilt, layer centres, tints, rotations
+actual dimensions, raised crown, limb slope, layer centres, tints, rotations
 and seven radial rolls per layer. No seed buckets. CPU probes expand
 the full blocks and indexed faces from those same controls, in the
 original order. Draws use 16-byte corner records plus the instance
 stream. Both passes use tree vertex entries instead of interpreting
 the first instance as a door boundary. Lighting and finishes are shared.
+
+Rust supplies the face and direction indices and specializes the WGSL
+shape constants at pipeline creation. Keep the CPU's f32 operation order,
+including the rounded shoulder weight and its complement. Moving the
+addition of the base to the end would change pick geometry. The shader
+makes intermediate rounding explicit before subtracting the shared
+camera origin. Otherwise a fused operation at 9.9 km can shift a facet
+by a millimetre and move its brush marks.
 
 Static page bytes below count instances as vertices; they have no
 per-instance indices. Add **once per renderer** 4,496 vertex bytes,
@@ -498,12 +507,20 @@ worker prepares instance streams; moving the camera generates no shapes.
 For the 147 oaks and 93 firs alone, 958,176 bytes of separate copies
 become 49,920 + 13,312 = **63,232 bytes** including the fixed cost.
 
-**Distance.** Use camera span in both passes. From 112 to 168 m oak
-limbs shrink back into the trunk. At 168 m stop submitting them and
-the horizontal bottoms under fir skirts. The crowns keep their outlines.
-With culling disabled, oak triangles fall from 200 to 152 and fir from
-68 to 40: 35,724 to 26,064 triangles per pass for the stand. This
-affects neither picking nor collision, sweeps, rain or clearance.
+**Distance.** A square limb with half-width r has a projected thickness
+of at most 2√2 × r × target width in pixels / camera span in metres.
+This upper bound works at every tilt and yaw. In both passes, shrink
+each limb smoothly from full size at one pixel to zero at 0.3 pixels.
+Skip its indices only when the largest limb on that page has disappeared.
+An oak then costs 152 triangles instead of 200. This doesn't change
+picking, collision, sweeps, rain or clearance.
+
+The camera can skip the horizontal undersides of fir skirts (68 → 40
+triangles) when the largest skirt on the page spans at most 28 pixels.
+The light keeps them: double-sided rendering with slope bias can otherwise
+shift the shadow by a texel. With culling disabled at 320 m and 160 × 100
+the stand drops from 35,724 triangles to 26,064 for the camera and
+28,668 for the light. At 960 × 600 the same oaks still need their limbs.
 
 **Fixed stops.** The [paired test](../src/render/tests/vegetation.rs)
 replays each scene and compares the full-detail copy layout of `4d10bda`
@@ -521,42 +538,89 @@ dynamic bytes per frame, no static reupload and no walkers.
 
 | Scene, span (m) | Camera triangles | Shadow triangles | Draws | p50/p95 ms |
 |---|---:|---:|---:|---:|
-| Forest 24 | 27,736 → 27,944 | 73,234 → 73,234 | 37 → 44 | .478/.924 → .467/.904 |
-| Forest 174 | 219,196 → 209,868 | 280,088 → 270,428 | 82 → 70 | .379/.414 → .378/.421 |
-| Forest 320 | 280,088 → 270,428 | 280,088 → 270,428 | 88 → 72 | .391/.412 → .388/.409 |
-| Highlands 26 | 13,162 → 10,370 | 28,559 → 29,467 | 14 → 16 | .320/.350 → .322/.349 |
-| Highlands 106 | 34,958 → 34,930 | 34,958 → 34,958 | 22 → 18 | .347/.380 → .346/.381 |
-| Highlands 212 | 34,958 → 28,706 | 34,958 → 28,706 | 22 → 18 | .314/.348 → .311/.343 |
-| Town 25 | 43,048 → 30,752 | 103,212 → 106,616 | 21 → 23 | .297/.321 → .300/.331 |
-| Town 84 | 121,000 → 121,850 | 267,412 → 266,498 | 24 → 27 | .366/.401 → .372/.408 |
-| Town 186 | 273,068 → 265,692 | 273,672 → 265,692 | 22 → 22 | .407/.442 → .407/.458 |
+| Forest 24 | 27,736 → 27,944 | 73,234 → 73,234 | 37 → 44 | .456/.910 → .457/.890 |
+| Forest 174 | 219,196 → 216,732 | 280,088 → 280,088 | 82 → 70 | .382/.406 → .389/.422 |
+| Forest 320 | 280,088 → 277,484 | 280,088 → 280,088 | 88 → 72 | .395/.422 → .394/.436 |
+| Highlands 26 | 13,162 → 10,370 | 28,559 → 29,467 | 14 → 16 | .322/.352 → .326/.347 |
+| Highlands 106 | 34,958 → 34,454 | 34,958 → 34,958 | 22 → 18 | .346/.383 → .349/.380 |
+| Highlands 212 | 34,958 → 32,690 | 34,958 → 34,958 | 22 → 18 | .322/.349 → .317/.347 |
+| Town 25 | 43,048 → 30,752 | 103,212 → 106,616 | 21 → 23 | .301/.336 → .305/.349 |
+| Town 84 | 121,000 → 121,850 | 267,412 → 266,498 | 24 → 27 | .378/.406 → .384/.415 |
+| Town 186 | 273,068 → 271,404 | 273,672 → 273,672 | 22 → 22 | .402/.434 → .405/.438 |
+
+The benchmark also draws the same shared pages with full index lists
+outside the timed loop (`uncut`). This isolates distant detail from
+changes in batching. Trimming reduces camera submissions at five stops:
+Forest 174 and 320 save 2,464 and 2,604; Highlands 106 and 212 save
+476 and 2,268; Town 186 saves 2,268. These are all fir skirts. No
+shadow triangles are saved by detail at these stops. The other four
+views differ only because of grouping and culling.
 
 Provisional Metal, M5 Pro, 960 × 600. Alternate order each pair;
 30 warmup then 120 measured pairs per stop. Time submission through
 device completion, not simulation, UI, readback or presentation. Ran
-alone on a shared Mac with Pi, Herdr, browser, desktop and Kandji active.
+alone on a shared Mac with Pi, Herdr, Claude, WindowServer and Kandji active.
 No consistent timing win. Splitting by species costs bindings and some
 close draws. Different page boundaries also change which small gaps
 are worth culling; near submissions can rise even with less memory.
 
-**Visual check.** Inspect `target/evidence/tree-reuse/{zoom-112,zoom-168,pan-168}`.
-Compare `full-00.png` through `full-16.png` with `shared-00.png` through
-`shared-16.png`, including the mill and shadows under the stand.
-Forest target [0, −41], yaw 0°, tilt 63°; zoom ±1 m in 0.125 m steps
-or pan x ±0.5 m at 168 m. Largest adjacent-frame mean absolute RGB
-change (0–255): 2.687995 → 2.688002 at 112, 2.328036 → 2.328230 at
-168 and 3.296896 → 3.297124 on the pan. No visible jump in the crowns
-or shadows in these captures. Not a cross-driver pixel guarantee.
+**Visual check.** The transition test writes `evidence/tree-reuse/` under
+`CARGO_TARGET_DIR` (default `target`). Compare `full-00.png` to `full-16.png`
+with `shared-00.png` to `shared-16.png`. In `{960,1440}-{zoom,pan}-{start,end,skirt}`
+look at the 1 m oak just east of the forest and the shadows under the
+stand. The added oak is on its own ordinary page so both endpoints fit
+within the 512 m span limit, even at 1440 × 900. Check the centre pick
+lands on it. Target [42, −76], height 0.75 m, yaw 0°, tilt 30°. Zoom
+±1 m in 0.125 m steps; pan x ±0.5 m at each threshold. An orthographic
+pan alone cannot change projected size.
 
-Against the original binary, all nine fixed stops changed pixels. GPU
-rounding at full detail changed channels by at most 1 except Forest 24
-(two pixels above 3, maximum 11). The five roadside views above also
-changed: Market and Approach by at most 1, Street by 3, Stand by 13
-(three pixels above 3). Village default and 24 m each differed by at
-most 1. At Forest 174 (both resolutions), 320, Highlands 212 and Town
-186 the distant limbs and skirt bottoms also change samples, with mean
-absolute RGB error ≤0.0057 and a maximum channel difference of 61.
-Individual edge pixels need not match even when the stand looks unchanged.
+Largest adjacent-frame mean absolute RGB change (0–255), full → shared:
+
+| Size | Threshold | Span m | Zoom | Pan |
+|---|---|---:|---:|---:|
+| 960 × 600 | Start shrinking | 95.035 | 3.379417 → 3.379417 | 4.164604 → 4.164603 |
+| 960 × 600 | Omit limbs | 316.784 | .358126 → .358128 | .550440 → .550448 |
+| 960 × 600 | Largest skirt | 145.714 | 2.378622 → 2.378622 | 2.937186 → 2.937187 |
+| 1440 × 900 | Start shrinking | 142.553 | 3.120136 → 3.120136 | 3.860281 → 3.860281 |
+| 1440 × 900 | Omit limbs | 475.176 | .136673 → .136685 | .271571 → .271573 |
+| 1440 × 900 | Largest skirt | 218.571 | 2.233607 → 2.233607 | 2.727890 → 2.727889 |
+
+The original forest replays at [0, −41], tilt 63°, 960 × 600 remain:
+`zoom-112` 2.687995 → 2.687997, `zoom-168` 2.328036 → 2.328036,
+`pan-168` 3.296896 → 3.296904. No visible jump in crowns or shadows
+in these views. This isn't a cross-driver pixel guarantee.
+
+Against the original Metal binary, 13 of 16 fixed images matched exactly:
+the nine timed stops, five roadside views and Village default and 24 m
+were compared. Only Forest 24 (yaw 0°, tilt 40°), Approach and Stand
+changed, by one level in 2, 2 and 4 pixels respectively. Of the
+eight [streamed captures](../tests/traces/regions.jsonl), only the third
+raised-crown image changed (one pixel by one level). On the new build
+resident and streamed images match exactly.
+
+**Check precision and coverage.** For a 4 m oak, seed 0, centre and target
+[x, −x], height 4 m, yaw 15°, tilt 30°, 960 × 600, compare to `4d10bda`.
+At x = 1,500 m, span 6 m, the first review build (`7f1cff6`) changed 3,248 pixels
+(max channel difference 29); at x = 9,900 m, span 4 m, 85,549 (max 53).
+Both now differ by just two pixels at one level. At x = 0 the same spans
+differ by one and five pixels respectively, also by one level.
+
+```sh
+jq -nc '([0,6],[1500,6],[9900,4]) as [$x,$span] | [$x,-$x] as $at |
+  {op:"site",id:"tree",center:$at,size:[4,4],prop:"oak",asset_seed:0},
+  {op:"capture",camera:{target:$at,target_y:4,span:$span,yaw:15,tilt:30}}' |
+  target/release/strategy-engine | jq -r 'select(.png_base64) | .png_base64'
+```
+
+The [coverage test](../src/render/tests/vegetation/coverage.rs) draws
+only the tree pages over black through both production passes. For each
+pixel, a centre pick and a covered sample must agree within one pixel
+on each axis. A fine tip missed by all adjacent centres must hit at
+an MSAA sample in the pixel. The 225 views cover both species, low and high crowns,
+slope allowances, tilts 30°, 50°, 80°, near and transition views out to
+±9,900 m. The [vertex test](../src/render/tests/vegetation/vertices.rs)
+also checks all 19,296 indexed corners of 48 trees, including hidden
+faces, against the pick mesh without any tolerance.
 
 ## Author a map
 
@@ -693,7 +757,8 @@ cargo test --locked --release --lib benchmark_relief -- --ignored --nocapture
 ```
 
 In the [replay](../tests/traces/range.jsonl), framing the range submits
-297,055 of 306,055 full-detail triangles. Zooming to a 36 m view submits
+302,527 of 306,055 full-detail triangles to the camera and all 306,055
+for shadows. Zooming to a 36 m view submits
 5,056 for the camera and 21,861 for shadows. The entire mesh stays resident.
 Use [the orbit benchmark](#compare-static-geometry-at-different-zoom-levels)
 to compare actual draw times with and without clipping.
@@ -1106,8 +1171,10 @@ cargo test --locked --release --lib benchmark_visibility -- --ignored --nocaptur
 The [trace](../tests/traces/visibility.jsonl) goes from a 44 m view to the
 entire town and back to a single street without advancing the simulation.
 `last_static.uploaded` counts full-detail triangles including each instance,
-not the number of indices stored. It stays constant while `camera` and `shadow` rise
-to the full count and fall again. These counts exclude walkers and survive
+not the number of indices stored. It stays constant at 273,672. At the
+wide stop the camera submits 271,404 (omitting 81 fir undersides of 28
+triangles each) and the light submits 273,672. Both fall again on the
+street. These counts exclude walkers and survive
 cached frames, when current draws and uploads are zero.
 
 The renderer groups sites by 16 m cells with bounds expanded to the actual
