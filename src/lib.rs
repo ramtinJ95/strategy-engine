@@ -30,7 +30,7 @@ pub use routes::Road;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
-pub use terrain::{Bank, Crossing, Relief, Span, Support, Terrace};
+pub use terrain::{Bank, Crossing, Relief, Span, SpanOrientation, Support, Terrace};
 use traffic::{Flow, Traffic};
 
 #[derive(Debug, Deserialize, JsonSchema)]

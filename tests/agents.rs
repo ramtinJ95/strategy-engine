@@ -853,14 +853,23 @@ mod drive {
     #[test]
     #[ignore = "offscreen ridge cutaway; requires a wgpu adapter"]
     fn captures_show_both_walkers_when_only_the_tunnel_cap_is_lifted() {
-        check_crossing("scenes/ridge.jsonl", "ridge");
-        check_crossing("scenes/grade.jsonl", "pass");
+        check_crossing("scenes/ridge.jsonl", "ridge", "");
+        check_crossing("scenes/grade.jsonl", "pass", "");
+        // Orbit to look along the turned passage, clear of the near shoulder.
+        check_crossing(
+            "scenes/turned-ridge.jsonl",
+            "ridge",
+            r#"{"op":"key","key":"Q","hold":43}
+{"op":"advance","frames":60}
+"#,
+        );
     }
 
-    fn check_crossing(scene: &str, span: &str) {
+    fn check_crossing(scene: &str, span: &str, orbit: &str) {
         let trace = include_str!("traces/ridge.jsonl").replace("ridge", span);
-        let frames = run(drive(scene), &trace, true);
+        let frames = run(drive(scene), &format!("{orbit}{trace}"), true);
         assert!(frames.iter().all(|f| f["editor_error"].is_null()));
+        let frames = &frames[orbit.lines().count()..];
         let lifted = &frames[5];
         assert_eq!(lifted["traffic"]["tick"], 360);
         assert_eq!(lifted["cutaway"], span);

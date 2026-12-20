@@ -108,7 +108,7 @@ impl Snapshot<'_> {
         }
         for r in self.world.spans.values() {
             let b = r.bounds();
-            let [w, h] = r.size;
+            let [w, h] = r.world_size();
             write!(svg, r##"<rect x="{}" y="{}" width="{w}" height="{h}" fill="#829761" stroke="#675f52" stroke-width=".28"/>"##, b.min.x, b.min.y).unwrap();
             let links = r.links();
             svg.push_str(

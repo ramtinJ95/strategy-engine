@@ -1702,7 +1702,7 @@ Here is the ridge plan fragment:
 {"spans":{"ridge":{"center":[0,0],"size":[36,12],"height":5,"clear_height":3.25,"opening_width":5,"stair_x":-7}}}
 ```
 
-- Size is 16–256 m east–west by 6–64 m north–south. The centred opening
+- Size is 16–256 m along the deck by 6–64 m along the passage. The centred opening
   must be at least 2.5 m wide, with ≥4 m of solid shoulder on each side.
   Height is 3.5–8 m. Leave ≥0.25 m of cap above the opening and more
   clearance than a 3 m body plus its floor offset (about 0.22 m).
@@ -1765,6 +1765,54 @@ Measure fresh draws rather than cached viewer frames:
   echo '{"op":"capture","camera":{"size":[916,740]}}'
   echo '{"op":"capture","camera":{"size":[916,740]},"cutaway":"ridge"}'
 } | target/debug/strategy-engine | jq -c 'select(.stats) | [.backend,.stats]'
+```
+
+### Turn a ridge a quarter turn
+
+Can the north crew cross the west road without joining it? In
+[the turned scene](../scenes/turned-ridge.jsonl), set `orientation` on
+the span, not the roads. It names the **deck** axis. Omit it for
+`east_west` (also omitted on save). `north_south` puts the passage on
+the east–west axis. Both use `size: [length along deck, depth along passage]`
+and world `[x,z]` coordinates. The turned ridge rejects `stair_x`,
+`west_bank` and `east_bank`. Turning the span does not turn the sites
+or the road points for you.
+
+```sh
+bin=target/debug/strategy-engine
+{
+  cat scenes/turned-ridge.jsonl
+  echo '{"op":"inspect"}'
+  echo '{"op":"step","ticks":360}'
+  echo '{"op":"pick","camera":{"yaw":90,"tilt":75},"pixel":[480,300]}'
+  echo '{"op":"pick","camera":{"yaw":90,"tilt":75},"pixel":[480,300],"cutaway":"ridge"}'
+  jq -nc 'null,"ridge" | {op:"capture",cutaway:.,camera:{yaw:-60,tilt:54,span:46,target_y:3,size:[1104,800]}}'
+  echo '{"op":"step","ticks":360}'
+} | "$bin" > target/turned.jsonl
+jq -c '.crossings.ridge // (if .agents then [.tick,.agents] elif .result=="pick" then [.level,.elevation] else empty end)' target/turned.jsonl
+jq -r 'select(.png_base64) | .png_base64' target/turned.jsonl |
+  for name in turned-ridge turned-tunnel; do
+    read -r png && printf '%s' "$png" | base64 -d > "target/$name.png"
+  done
+```
+
+`ground` runs from `[-7,0]` to `[7,0]`; `upper` runs from `[0,-3.5]`
+to `[0,3.5]`. Both roads explicitly visit `[0,0]`. At tick 360 the
+walkers share that point, 5 m apart vertically. Compare the
+[intact ridge](../scenes/turned-ridge.jpg) and
+[revealed tunnel](../scenes/turned-tunnel.jpg). The centre pick changes
+from `ridge` at 5 m to `ground` at 0 m. The shadow stays; both walkers
+arrive on tick 720 without waiting.
+
+To exercise **Reveal tunnel: ridge** and **Restore: ridge** in the viewer,
+look down the passage first so the near shoulder won't hide the walker:
+
+```sh
+{
+  echo '{"op":"key","key":"Q","hold":43}'
+  echo '{"op":"advance","frames":60}'
+  cat tests/traces/ridge.jsonl
+} | "$bin" --drive scenes/turned-ridge.jsonl > target/turned-drive.jsonl
 ```
 
 ### Put two roads through the same vertex
