@@ -97,15 +97,18 @@ fn native_road_compares_close_cuts_to_the_last_retained_waypoint() {
     let mut map = commands.next().unwrap();
     let plan = &mut map["plan"];
     plan.as_object_mut().unwrap().remove("spans");
-    // At z=10.25 each diagonal cuts climb 1 m east of its first point.
-    plan["roads"]["s1"] = json!([[7., 9.25], [8.5, 10.75]]);
-    plan["roads"]["s2"] = json!([[7.000000006, 9.25], [8.500000006, 10.75]]);
-    plan["roads"]["s3"] = json!([[7.000000012, 9.25], [8.500000012, 10.75]]);
+    // At z=10.25 each diagonal is exactly halfway along. Space the cuts
+    // by 2^-27 m so neither the endpoints nor the midpoints need rounding.
+    let step = 1. / 134_217_728.;
+    for (id, dx) in [("s1", 0.), ("s2", step), ("s3", 2. * step)] {
+        plan["roads"][id] = json!([[7.5 + dx, 9.75], [8.5 + dx, 10.75]]);
+    }
     send(&mut s, map);
 
-    // Drop the 6 nm cut, but keep the one 12 nm from x=8 (EPS=10 nm).
+    // Drop the 7.45 nm cut but keep x = 8 + 2^-26, 14.90 nm from x=8.
     let route = send(&mut s, commands.next().unwrap());
-    let via = [4., 4.75, 7., 8., 8.000000012, 50., 52.25, 53.]
+    let third = 8.000000014901161;
+    let via = [4., 4.75, 7., 8., third, 50., 52.25, 53.]
         .map(|x| json!({"at":[x,10.25],"level":"ground"}));
     assert_eq!(route["via"], json!(via));
 
@@ -114,7 +117,7 @@ fn native_road_compares_close_cuts_to_the_last_retained_waypoint() {
     let end = send(&mut s, commands.next().unwrap());
     assert_eq!(end["points"].as_array().unwrap().len(), 87);
     assert_eq!(end["points"][4][0], 8.);
-    assert_eq!(end["points"][5][0], 8.000000012);
+    assert_eq!(end["points"][5][0], third);
     assert_eq!(end["status"], "arrived");
     assert_eq!(end["tick"], 1506);
 }

@@ -463,6 +463,7 @@ pub struct Session {
     trial: Option<Trial>,
     renderer: Option<render::Renderer>,
     emission: Option<Box<render::Emission>>,
+    wear: Option<Vec<u8>>,
     recorder: Option<Box<journal::Recorder>>,
 }
 
@@ -926,12 +927,17 @@ impl Session {
     }
 
     fn apply(&mut self, command: Command) -> Result<Reply<'_>, String> {
+        let replace_map = matches!(
+            command,
+            Command::Map { .. } | Command::Reset {} | Command::Relief { .. }
+        );
         // Borrow returned data from self.world directly so this mutable
         // borrow need not span the session's read-only frame preparation.
         let world = &mut self.world;
         match command {
             Command::Generate { recipe } => {
                 *world = recipe.build()?;
+                self.clear_wear();
                 self.end_trial();
                 return Ok(Reply::Generated { plan: &self.world });
             }
@@ -1064,7 +1070,7 @@ impl Session {
                 return Ok(Reply::Surface {
                     elevation,
                     part,
-                    level: (!self.world.spans.is_empty()).then_some(level),
+                    level: self.world.level_tag(level),
                 });
             }
             Command::Preview {} => {
@@ -1210,7 +1216,7 @@ impl Session {
                     Trial::Solo(_) if compact => return Err("start a traffic trial first".into()),
                     Trial::Solo(m) => m.advance(ticks),
                     Trial::Traffic(t) => {
-                        t.advance(ticks);
+                        t.advance(ticks)?;
                         if compact {
                             return Ok(Reply::Census(t.census()));
                         }
@@ -1249,7 +1255,7 @@ impl Session {
                     ground: [ground.x, ground.z],
                     elevation: ground.y,
                     terrain,
-                    level: (!world.spans.is_empty()).then_some(level),
+                    level: world.level_tag(level),
                 });
             }
             Command::Capture { camera, cutaway } => {
@@ -1260,7 +1266,9 @@ impl Session {
                 self.prepare_frame(&mut frame, camera, world.height_bounds()[0]);
                 let renderer = match &mut self.renderer {
                     Some(renderer) => renderer,
-                    None => self.renderer.insert(render::Renderer::new()?),
+                    None => self
+                        .renderer
+                        .insert(render::Renderer::for_capture(self.wear.as_deref())?),
                 };
                 let capture = match &mut self.emission {
                     Some(fixture) => {
@@ -1274,6 +1282,9 @@ impl Session {
         }
         // Only committed layout edits and clear_motion reach here. A trial
         // cannot outlive the geometry and derived paths it was built against.
+        if replace_map {
+            self.clear_wear();
+        }
         self.end_trial();
         Ok(Reply::Applied)
     }

@@ -125,6 +125,7 @@ impl Session {
         let mut world = World::default();
         world.sites.insert("rig".into(), rig);
         self.world = world;
+        self.clear_wear();
         self.end_trial();
         Ok(())
     }
