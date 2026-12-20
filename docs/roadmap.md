@@ -178,8 +178,10 @@ A [resident river](testing.md#follow-a-spillway-downstream) cuts
 below the hills. [Lake bays](../scenes/river-lake.jsonl) share the level
 of their connected saddle, not the nearest bend. The river reaches a
 [receiving basin](hydrology.md) below the dry ground, or the edit fails.
-Change one spillway to alter current and bank wetness. Walkers
-cannot cross the channel. The pass stays dry.
+Change one spillway to alter current and bank wetness without moving
+the lake shore over native ground. The [measured current](hydrology.md#release-and-speed)
+follows the channel, not the bays. Walkers cannot cross the channel.
+The pass stays dry.
 
 **Next check:** sample that same river on both sides of a streamed region
 edge, change the release and compare again. Carry a road over water
@@ -217,6 +219,9 @@ code still assumes a ridge in these places:
 **Required before the riverside landform:** river leaves through the map
 edge, or ends in a basin of stated minimum area and shape. A low
 [terminal stub](hydrology.md#open-terminal-stubs) does not pass.
+Give the settlement a graded reach where the [calm-water rule](hydrology.md#where-a-rapid-is-allowed)
+holds across the channel and beside it. Put the bridge and mill there,
+not on a cascade.
 
 **Build:** use Phase 1 boundaries and Phase 2 footprints. Generate drainage,
 riverbeds, cliffs and overlapping walkable surfaces first. Fit foundations,

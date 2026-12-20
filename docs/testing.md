@@ -1350,10 +1350,11 @@ submerged ground from the level reach. Do not steal a different reach's
 inner 3 m to do it. An inherited shore may touch only its own level
 (within 0.00001 m). A sloping section must connect outwards to the thread
 through wet neighbours on the local bend. Reject contacts between remote
-turns at different stages. Water touching a still point and
-each connected still pocket stay within 3 cm. Larger steps need current
-at both ends and enough fall on the connected course between them.
-See [the rapid limits](hydrology.md#where-a-rapid-is-allowed).
+turns at different stages. On a calm reach (all contacts at grades
+≤0.3 m/m), each four-connected still pocket stays within a 3 cm band,
+and within 3 cm of the channel wherever they touch, diagonals included.
+On cascades the metre grid can leave steep steps on a flooded bank.
+Site a mill or bridge on a [calm reach](hydrology.md#where-a-rapid-is-allowed).
 
 “Drains downhill” refers to the **surface**. At fitted stations (roughly
 metre spacing), it cannot rise downstream beyond 0.00001 m rounding.
@@ -1367,14 +1368,17 @@ lake: its submerged floor must be allowed to rise towards the saddle.
 `depth` in metres. `discharge_lps` is the through-flow of the local reach
 (release plus accumulated runoff), **not** litres per sample to sum across
 the lake. `current` in m/s `[east,south]` follows that reach. It slows
-in deep water, fades to zero off the channel and dies away at the terminal
-shelf. Choose the course at 1,450 L/s, then size the thread for the
-requested flow. A release edit must preserve the lake stage and every
-flooded native point or fail. Excavated depth can change. Integrate
+in deep water and dies away at the terminal shelf. At wet vertices
+outside the connected channel section it is exactly zero. Choose the
+course at 1,450 L/s, then size the thread for the requested flow.
+A release edit must preserve each [pool's native footprint
+and level](hydrology.md#which-hollows-fill) or fail, including pockets
+at the end of a slope. Excavated depth can change. A low release can
+reuse the reference cut if a narrower one fails. Integrate
 current on the finished bed, including the thread across a lake, up to
 the final 6 m receiving shelf. Reject a fit that cannot transport the
 flow within the [section tolerance](hydrology.md#release-and-speed)
-at ≤5 m/s. Actual flow drives current and wetness. Dry ground has a
+at <5 m/s. Actual flow drives current and wetness. Dry ground has a
 null surface, zero depth, current and discharge, but can retain wetness
 (0 to 1).
 
@@ -1404,11 +1408,12 @@ one was found. Other profiles can fail for different reasons.
 | Excluded band, no outlet or fewer than three reaches | Move farther from the pass and frame, with room downstream. |
 | Descending channel at the spring | Move one grid point up to an open, downhill start. |
 | Cut exceeds 4.5 m (including “without ponding”) | Choose a lower saddle or a source above the obstructing rim. |
-| Water would escape or uncontained spillway | Water leaves the corridor sideways, often on an interior side slope. Move into the valley bottom or choose a route with higher banks on both sides. At 384 m, seed 4, [−136,76], inspect [−143,82]. |
-| Bank too steep at the edge / for corridor taper | Leave room for the bank to taper within 3 m of the frame / farther inside the map. |
-| No low terminal basin or terminal basin above nearby ground | Choose a tributary that reaches a lower foothill, or use a wider map. A thin lip near the border cannot hold the river. |
-| Overlapping or unconnected sections, cross-channel fall, disconnected or tilted water, quiescent step | Choose a wider divide between the lake and the next bend. |
-| Cannot carry release, release incompatible with 5 m/s or cap too fast | Try a wider channel or smaller release. The finished section failed the flux or speed check. |
+| Water would escape, uncontained spillway or uncontained section after bank restoration | Water leaves the corridor sideways, often on an interior side slope. Move into the valley bottom or choose a route with higher banks on both sides. At 384 m, seed 4, [−136,76], inspect [−143,82]. |
+| Bank too steep at the edge / for corridor taper | Leave room for the bank to taper within 3 m of the frame / farther inside the map. At 96 m, seed 0, [−28,8], the edge failure is at [−46,−3]. |
+| No low terminal basin | Choose a tributary that reaches a lower foothill, or use a wider map. A thin lip near the border cannot hold the river. |
+| Overlapping or unconnected sections, cross-channel fall, disconnected or tilted water | Choose a wider divide between the lake and the next bend. |
+| Cannot carry release at 5 m/s / wider section required | Choose a wider course or reduce the release. |
+| Release flux did not converge / abrupt section velocity | The joint fit failed, not proof of insufficient area. Try a gentler bend. |
 | Release would change the lake footprint / does not fit the reference course | Keep the prior release or move the source. Do not drain a lake to make the edit fit. |
 | Fit work limit exceeded | Try a shorter course or a smaller basin. See the [limits](hydrology.md#checks-and-cost). |
 | Lake footprint too large | Choose a smaller catchment. Flood expansion beyond the corridor is limited to 8,192 extra points per 384 m of side, minimum 8,192. |
@@ -1419,7 +1424,10 @@ one was found. Other profiles can fail for different reasons.
 
 See the [paired measurements](hydrology.md). Run
 `cargo test --locked --release --lib -- --ignored --nocapture bank_survey spillway_survey`
-for whole-map adjacency, clipped shores and spillway acceptance. Run
+for whole-map adjacency, clipped shores and spillway acceptance. Use
+`SECTION_STATS=1` for current angles, speeds and stage steps. Add
+`release_matrix` for direct-versus-edit comparisons on every accepted
+site or `stress_spills` for cold solves on varied landforms. Run
 `cargo test --locked --lib carve_support_fades` for the boundary over 64 seeds.
 
 `surface`, terrain picks and `sweep` test the bed, not the water. A
