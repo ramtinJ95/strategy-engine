@@ -3559,6 +3559,40 @@ to 1–64 before launch. The census includes timing-dependent worker usage;
 traffic replay state does not. This deliberately favourable layout tests
 throughput, not a town where everyone competes for the same bridge.
 
+### Compare fixed wear grades
+
+Is the west approach busier than the east one? This is a fixed colour
+test, not a traffic counter. Give the resident session a `map` first.
+
+```sh
+{
+  head -1 scenes/grade.jsonl
+  echo '{"op":"capture","camera":{"size":[832,832],"yaw":0,"tilt":60,"span":26,"target_y":5.015625}}'
+  echo '{"op":"capture","camera":{"size":[832,832],"yaw":0,"tilt":60,"span":26,"target_y":5.015625},"cutaway":"pass"}'
+} | target/release/strategy-engine --wear-fixture scenes/wear.json > target/wear.jsonl
+jq -sr '.[1].png_base64' target/wear.jsonl | base64 -d > target/deck.png
+jq -sr '.[2].png_base64' target/wear.jsonl | base64 -d > target/tunnel.png
+```
+
+The west bank at `[-9,0]` darkens more than the east at `[8,0]`.
+The dark square on `pass` at `[0,0]` lifts with the cap. Compare with
+the same replay without the flag and file: the road directly below is
+unchanged. Also check the north door path and the grass at `[3,3]`.
+The pixel test requires the drop in mean RGB on the west bank to exceed
+the east by more than 15 byte values. Colour and strength are provisional.
+
+The [fixture](../scenes/wear.json) names a level (`ground` or a span ID),
+the lower `[x,z]` corner of a half-open metre cell and a grade from 1 to 3.
+Use 1–64 unique cells, at most 16 KiB and four tile layers. Cells must
+fit the relief square, or ±10,000 m without relief. A bad fixture stops
+startup. Replacing the map or relief clears the fixture. Nothing is saved.
+
+`stats.last_upload.wear_bytes` counts 256 bytes of deck bounds plus
+16 bytes of addressing and 48 × 48 single-byte grades per tile and level.
+The two layers cost 4,896 bytes once (9,536 maximum), then zero. This
+buffer is included in `estimated_renderer_bytes`; no texture row padding,
+extra vertices, draws or walker bytes. Ordinary captures omit the field.
+
 ### Measure distance travelled
 
 Which road stays busy when a convoy stops? The `lane_distance` reply
