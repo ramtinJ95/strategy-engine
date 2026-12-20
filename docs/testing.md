@@ -2994,8 +2994,11 @@ Dawn, Dusk and Night. At 36 m in Town, the 320×200 night check also pins
 **Ambient only.** Repeat the Town queue replay above with
 `for m in 1079 1080 1110 1140 1141`. From 18:00 through 19:00 and
 05:00 through 06:00, inclusive, the direct key is exactly zero. Skip
-the shadow pass and collect walkers for the eye alone. Keep the 2 m
-guard for a body or load straddling the image edge. At 18:00 expect
+the shadow pass and collect traffic for the eye alone. Keep the 2 m
+guard for a traffic body or load straddling the image edge. Always
+submit the single solo walker: a 2 × 3 m body on stairs can leave a
+boot visible beyond that guard (176 dynamic bytes including the uniform).
+At 18:00 in the Town queue expect
 zero static shadow triangles instead of 68,702, 9 draws instead of 21,
 and 944 dynamic bytes instead of 1,584 (25 walkers instead of 45).
 The shadow pass returns at 19:01. Run
