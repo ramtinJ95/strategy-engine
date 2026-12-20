@@ -36,7 +36,7 @@ fn staged<'a>(
 }
 
 fn draw(r: &mut Renderer, g: &impl Scene, cam: Camera, target: &Target) -> (u32, Vec<u8>, Vec<u8>) {
-    let stats = r.draw(g, cam, target, None, &Poses::default());
+    let stats = r.draw(g, cam, target, None, &Frame::default());
     assert!(r.tree_draws.iter().all(|pass| !pass.is_empty()));
     (
         stats.last_static.camera,

@@ -253,7 +253,7 @@ fn rotated_tree_clips_match_separate_copies() {
             target: [0.; 2],
             ..cam
         };
-        let [view, light] = local.matrices(world.ceiling());
+        let [view, light] = local.matrices(world.ceiling(), Light::NOON.direction);
         let uniform = SceneUniform::pack(
             [view, light],
             Light::NOON,

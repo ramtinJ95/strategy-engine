@@ -373,15 +373,6 @@ impl Trial {
             Self::Traffic(t) => Reply::Traffic(t),
         }
     }
-
-    fn poses(trial: Option<&Self>, output: &mut render::Poses, camera: Camera) {
-        output.clear();
-        match trial {
-            Some(Self::Solo(m)) => output.push(m.pose(), false),
-            Some(Self::Traffic(t)) => t.poses(output, camera),
-            None => {}
-        }
-    }
 }
 
 /// One isolated command stream. Layout queries never require an adapter.
@@ -953,14 +944,14 @@ impl Session {
             Command::Capture { camera, cutaway } => {
                 let camera = camera.resolve()?;
                 world.validate_cutaway(cutaway.as_deref())?;
+                let mut frame = render::Frame::default();
+                frame.prepare(world, self.trial.as_ref(), camera);
                 let renderer = match &mut self.renderer {
                     Some(renderer) => renderer,
                     None => self.renderer.insert(render::Renderer::new()?),
                 };
-                let mut poses = render::Poses::default();
-                Trial::poses(self.trial.as_ref(), &mut poses, camera);
                 return renderer
-                    .capture(world, camera, cutaway, &poses)
+                    .capture(world, camera, cutaway, &frame)
                     .map(Reply::Capture);
             }
         }

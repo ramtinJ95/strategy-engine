@@ -28,6 +28,24 @@ impl Environment {
         self.minute
     }
 
+    /// Interpolate the authored daylight keys in linear RGB and horizontal
+    /// metres per metre of rise. Noon is the exact original vector.
+    pub(crate) fn light(self) -> Light {
+        let (minute, endpoint) = match self.minute.cmp(&Self::NOON) {
+            std::cmp::Ordering::Equal => return Light::NOON,
+            std::cmp::Ordering::Less => (Self::FIRST, Light::MORNING),
+            std::cmp::Ordering::Greater => (Self::LAST, Light::AFTERNOON),
+        };
+        let t =
+            f32::from(self.minute.abs_diff(Self::NOON)) / f32::from(minute.abs_diff(Self::NOON));
+        let noon = Light::NOON;
+        Light {
+            direction: noon.direction.lerp(endpoint.direction, t),
+            direct: noon.direct.lerp(endpoint.direct, t),
+            ambient: noon.ambient.lerp(endpoint.ambient, t),
+        }
+    }
+
     pub(crate) fn is_noon(&self) -> bool {
         self.minute == Self::NOON
     }
@@ -48,12 +66,44 @@ pub(crate) struct Light {
     pub ambient: Vec3,
 }
 
+impl Default for Light {
+    fn default() -> Self {
+        Self::NOON
+    }
+}
+
+// Provisional linear colours. Not an astronomical model.
 impl Light {
+    const MORNING: Self = Self {
+        direction: Vec3::new(-0.56, 1., 0.96),
+        direct: Vec3::new(0.86, 0.73, 0.53),
+        ambient: Vec3::new(0.40, 0.46, 0.58),
+    };
     pub const NOON: Self = Self {
         direction: Vec3::new(-0.65, 1., 0.42),
         direct: Vec3::new(0.93, 0.79, 0.54),
         ambient: Vec3::new(0.44, 0.49, 0.60),
     };
+    const AFTERNOON: Self = Self {
+        direction: Vec3::new(-1.10, 1., 0.16),
+        direct: Vec3::new(0.88, 0.72, 0.48),
+        ambient: Vec3::new(0.41, 0.46, 0.56),
+    };
+}
+
+#[test]
+fn daylight_stays_inside_the_measured_arc() {
+    assert_eq!(Environment::default().light(), Light::NOON);
+    assert_eq!(Environment::new(600).unwrap().light(), Light::MORNING);
+    assert_eq!(Environment::new(840).unwrap().light(), Light::AFTERNOON);
+    for minute in Environment::FIRST..=Environment::LAST {
+        let light = Environment::new(minute).unwrap().light();
+        let elevation = light.direction.normalize().y.asin().to_degrees();
+        assert!(
+            (41.97..=52.27).contains(&elevation),
+            "{minute}: {elevation}"
+        );
+    }
 }
 
 const RANGE_ERROR: &str = "daylight requires an integer minute in 600..=840 (10:00–14:00)";

@@ -100,6 +100,37 @@ fn daylight_edits_keep_the_trial_routes_and_rain_probes() {
 }
 
 #[test]
+#[ignore = "resident daylight replay; requires a wgpu adapter"]
+fn captures_show_replayable_daylight_without_advancing_a_trial() {
+    let input = format!(
+        "{}{}",
+        include_str!("../scenes/walk.jsonl"),
+        r#"{"op":"capture"}
+{"op":"set_time","minute":600}
+{"op":"capture"}
+{"op":"step","ticks":0}
+{"op":"set_time","minute":720}
+{"op":"capture"}"#
+    );
+    let replies = run(engine(), &input, true);
+    assert!(replies == run(engine(), &input, true));
+    let r = &replies[replies.len() - 7..];
+    assert_eq!(r[0], r[4]);
+    assert!(r[1] == r[6]);
+    assert_ne!(r[1]["png_base64"].as_str().unwrap(), "");
+    assert!(r[1]["png_base64"] != r[3]["png_base64"]);
+    for key in [
+        "scene_vertex_bytes",
+        "scene_index_bytes",
+        "last_upload",
+        "estimated_renderer_bytes",
+    ] {
+        assert_eq!(r[1]["stats"][key], r[3]["stats"][key]);
+    }
+    assert_eq!(r[3]["stats"]["dynamic_upload_bytes"], 144 + 32);
+}
+
+#[test]
 fn saved_daylight_is_validated_and_reset_restores_noon() {
     use strategy_engine::{Command, Session};
     let mut session = Session::default();

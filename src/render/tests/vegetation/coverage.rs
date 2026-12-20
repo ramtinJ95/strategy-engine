@@ -65,7 +65,7 @@ fn tree_pixels_do_not_depend_on_page_neighbours() {
                 ..camera([0.; 2], cutoff * size[0] as f32 * factor, 15., 30.)
             };
             let mut draw = |g| {
-                let stats = r.draw(g, cam, &target, None, &Poses::default());
+                let stats = r.draw(g, cam, &target, None, &Frame::default());
                 (
                     stats.last_static.camera,
                     r.readback(&target.output).unwrap(),
@@ -173,7 +173,7 @@ fn check_constants(entry: &str) {
 
 fn check(r: &mut Renderer, world: &World, g: &Silhouette, cam: Camera) -> [u32; 2] {
     let target = r.target(cam.size);
-    let stats = r.draw(g, cam, &target, None, &Poses::default());
+    let stats = r.draw(g, cam, &target, None, &Frame::default());
     let rgba = r.readback(&target.output).unwrap();
     let [w, h] = cam.size.map(|v| v as usize);
     let drawn: Vec<_> = rgba
@@ -265,7 +265,7 @@ fn coarse_trees_on_decks_and_terraces_match_picks() {
                 );
                 let target = r.target(cam.size);
                 let mut pixel = |geometry: &Geometry| {
-                    r.draw(geometry, cam, &target, None, &Poses::default());
+                    r.draw(geometry, cam, &target, None, &Frame::default());
                     r.readback(&target.output).unwrap().as_chunks::<4>().0[300 * 960 + 480]
                 };
                 assert_ne!(pixel(&g.0), pixel(&bare), "{part:?} {prop:?} at {span}");

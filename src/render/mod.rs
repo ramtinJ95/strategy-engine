@@ -129,15 +129,22 @@ const INITIAL_WALKERS: usize = 128;
 // Keep loaded instances first so both variants use a single upload and
 // one shared vertex buffer. Never reorder the underlying simulation.
 #[derive(Default, PartialEq)]
-pub(crate) struct Poses {
+pub(crate) struct Frame {
+    pub light: Light,
     walkers: Vec<Walker>,
     loaded: usize,
 }
 
-impl Poses {
-    pub fn clear(&mut self) {
+impl Frame {
+    pub fn prepare(&mut self, world: &World, trial: Option<&crate::Trial>, camera: Camera) {
+        self.light = world.environment.light();
         self.walkers.clear();
         self.loaded = 0;
+        match trial {
+            Some(crate::Trial::Solo(m)) => self.push(m.pose(), false),
+            Some(crate::Trial::Traffic(t)) => t.poses(self, camera),
+            None => {}
+        }
     }
 
     pub fn push(&mut self, pose: Walker, loaded: bool) {
@@ -575,15 +582,15 @@ impl Renderer {
         camera: Camera,
         target: &Target,
         cutaway: Option<&str>,
-        poses: &Poses,
+        frame: &Frame,
     ) -> DrawStats {
-        if (poses.len() * size_of::<Walker>()) as u64 > self.instances.size() {
-            self.instances = Self::pose_buffer(&self.device, poses.len().next_power_of_two());
+        if (frame.len() * size_of::<Walker>()) as u64 > self.instances.size() {
+            self.instances = Self::pose_buffer(&self.device, frame.len().next_power_of_two());
         }
         let mut stats = self.resident_stats(geometry, Some(target));
         stats.dynamic_upload_bytes = self.uniform.size();
-        if !poses.walkers.is_empty() {
-            let bytes = bytemuck::cast_slice(&poses.walkers);
+        if !frame.walkers.is_empty() {
+            let bytes = bytemuck::cast_slice(&frame.walkers);
             stats.dynamic_upload_bytes += bytes.len() as u64;
             self.queue.write_buffer(&self.instances, 0, bytes);
         }
@@ -594,9 +601,9 @@ impl Renderer {
             target: std::array::from_fn(|i| camera.target[i] - origin[i]),
             ..camera
         };
-        let [view, light] = local.matrices(geometry.ceiling());
+        let [view, light] = local.matrices(geometry.ceiling(), frame.light.direction);
         let pixel = camera.span / target.output.width() as f32;
-        let data = SceneUniform::pack([view, light], Light::NOON, trees::limb_scale(pixel), origin);
+        let data = SceneUniform::pack([view, light], frame.light, trees::limb_scale(pixel), origin);
         // Visibility bounds are still in absolute world space.
         let shift = glam::Mat4::from_translation(glam::Vec3::new(-origin[0], 0., -origin[1]));
         let [view, light] = [view * shift, light * shift];
@@ -744,12 +751,12 @@ impl Renderer {
                     },
                 );
             }
-            if !poses.walkers.is_empty() {
+            if !frame.walkers.is_empty() {
                 batches.walkers.bind(&mut pass, &mut stats);
                 pass.set_vertex_buffer(0, self.template.slice(..));
                 for (first, count, vertices) in [
-                    (0, poses.loaded, Walker::PACKED_VERTICES),
-                    (poses.loaded, poses.len() - poses.loaded, Walker::VERTICES),
+                    (0, frame.loaded, Walker::PACKED_VERTICES),
+                    (frame.loaded, frame.len() - frame.loaded, Walker::VERTICES),
                 ] {
                     if count > 0 {
                         let offset = (first * size_of::<Walker>()) as u64;
@@ -770,10 +777,10 @@ impl Renderer {
         world: &World,
         camera: Camera,
         cutaway: Option<String>,
-        poses: &Poses,
+        frame: &Frame,
     ) -> Result<Capture, String> {
         let geometry = self.upload(world, None)?;
-        self.capture_scene(&geometry, camera, cutaway, poses)
+        self.capture_scene(&geometry, camera, cutaway, frame)
     }
 
     pub(crate) fn capture_scene(
@@ -781,10 +788,10 @@ impl Renderer {
         geometry: &impl Scene,
         camera: Camera,
         cutaway: Option<String>,
-        poses: &Poses,
+        frame: &Frame,
     ) -> Result<Capture, String> {
         let target = self.target(camera.size);
-        let stats = self.draw(geometry, camera, &target, cutaway.as_deref(), poses);
+        let stats = self.draw(geometry, camera, &target, cutaway.as_deref(), frame);
         Ok(Capture {
             camera,
             cutaway,

@@ -744,7 +744,7 @@ fn measure(
             let last = driver.viewer.stats.last_static;
             assert!(last.camera + last.shadow < last.uploaded / 4);
         }
-        let visible = w.last_poses.len() as u64;
+        let visible = w.last_frame.len() as u64;
         assert!(
             expected.contains(&visible),
             "{visible} visible, expected {expected:?}"
