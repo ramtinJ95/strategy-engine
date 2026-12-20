@@ -965,6 +965,38 @@ thread_local! { static CLIPS: Cell<usize> = const { Cell::new(0) }; }
 #[cfg(test)]
 thread_local! { pub(crate) static PAIRS: Cell<usize> = const { Cell::new(0) }; }
 
+#[test]
+fn round_bends_filters_the_same_projection_by_owner() {
+    let mut s = crate::Session::default();
+    s.execute(
+        serde_json::from_str(
+            r#"{"op":"map","plan":{"sites":{},"spans":{
+        "pass":{"center":[0,0],"size":[64,32],"height":5,"clear_height":4.5,"opening_width":10}
+    }}}"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    // Test the setback filter alone, not whether a ground road can be
+    // installed on a shoulder. The opening and rim are far from this bend.
+    let bend = vec![
+        DVec2::new(-20., 8.),
+        DVec2::new(-14., 8.),
+        DVec2::new(-14., 2.),
+    ];
+    let mut rock = Site::new([-17.25, 4.75], [4., 4.], None);
+    rock.prop = Some(crate::Prop::Boulder);
+    rock.level = Some("pass".into());
+    s.world.place("rock".into(), rock.clone()).unwrap();
+    assert_eq!(round_bends(&s.world, "pass", bend.clone()), bend);
+    let rounded = round_bends(&s.world, GROUND, bend.clone());
+    assert_eq!(rounded.get(4), Some(&DVec2::new(-14.375, 7.625)));
+
+    rock.level = None;
+    s.world.place("rock".into(), rock).unwrap();
+    assert_eq!(round_bends(&s.world, GROUND, bend.clone()), bend);
+}
+
 #[cfg(all(test, debug_assertions))]
 #[test]
 fn routing_work_budget_for_local_and_shared_detours() {
