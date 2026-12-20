@@ -224,6 +224,7 @@ fn bank_survey() {
 #[test]
 #[ignore = "release sweep of well-inset high ground"]
 fn spillway_survey() {
+    let mut coverage = Coverage::default();
     for side in [96, 192, 384] {
         let mut results = BTreeMap::new();
         for seed in 0..64 {
@@ -249,13 +250,16 @@ fn spillway_survey() {
                 let mut plan = recipe().hydrology.unwrap();
                 plan.spillway.at = p.as_ivec2().to_array();
                 let reason = match graph.river(plan, seed, |p| land.height(p)) {
-                    Ok(_) => "accepted".to_string(),
+                    Ok(river) => {
+                        coverage.check(&river, &land);
+                        "accepted".to_string()
+                    }
                     Err(error) => error.split(" near").next().unwrap().to_string(),
                 };
                 *results.entry(reason).or_insert(0) += 1;
             }
         }
-        println!("{side}: {results:?}");
+        println!("{side}: {results:?}; cumulative {coverage:?}");
     }
 }
 
