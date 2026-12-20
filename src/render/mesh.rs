@@ -563,7 +563,9 @@ mod tests {
             // Mesh::sites sorts the input before emitting sections. Compare
             // in that order: a kit site has two distinct Door ranges.
             let mut sources = sites.iter().flat_map(|(id, site)| {
-                site.model.parts().map(move |(part, pieces)| (*id, part, pieces))
+                site.model
+                    .parts()
+                    .map(move |(part, pieces)| (*id, part, pieces))
             });
             for section in &mesh.sections {
                 let (id, part, source) = sources.next().unwrap();

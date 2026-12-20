@@ -91,7 +91,7 @@ pub(crate) fn faces(fir: bool) -> impl Iterator<Item = ([usize; 3], bool)> {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 struct Layer {
     base: [f32; 3],
     radius: f32,
@@ -140,7 +140,7 @@ impl Layer {
 // Keep the original f32 evaluation order, including terrain translation
 // last. No tree owns an expanded mesh or a list of collision triangles.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub(crate) struct Tree {
     // trunk centre and half-width
     root: [f32; 4],
