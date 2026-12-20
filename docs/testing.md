@@ -565,8 +565,15 @@ including the door. If the market street fills up, try the cross streets.
 
 The [viewer trace](../tests/traces/forest.jsonl) picks `tree95`, varies
 it and restores the original. Expect one page per edit, no rerouting.
-It then turns off Forest, drags Roadside to zero, replaces the map and
-resets it. Watch the raised tree count go from 240 to zero and back.
+The same ten trees move on regeneration (no rocks); `tree95` stays at
+[−8, −72.25]. Against `9b4bf2b`, each of the three composited captures
+changes 4,877 pixels on Metal. The scene under the UI returns pixel for
+pixel to its starting image. Replay just the first eight lines on a
+previously saved forest map: all three captures match the old build.
+
+The remaining controls require the recipe. Turn off Forest, drag Roadside
+to zero, replace the map and reset it. Watch the raised tree count go from
+240 to zero and back. Both resets restore `tree2` at [37.5, −19.75].
 On the street below `tree1`, check for rain cover, sweep along the verge,
 then turn into the trunk. Expect foliage, a clear sweep and a trunk hit.
 
@@ -594,6 +601,15 @@ cargo test --locked --lib forest -- --nocapture
 cargo test --release --locked --lib forest_sweep -- --ignored
 cargo test --locked --test regions high_crowns
 cargo test --locked --lib vary_one_tree -- --ignored --test-threads=1 --nocapture
+```
+
+To compare saved planting, point `old` at a release build of `9b4bf2b`.
+On the same graphics host, expect identical replies including all three PNGs:
+
+```sh
+"$old" < scenes/forest.jsonl | jq '.plan' > target/forest-map.json
+head -8 tests/traces/forest.jsonl | "$old" --drive target/forest-map.json > target/forest-before.jsonl
+head -8 tests/traces/forest.jsonl | "$bin" --drive target/forest-map.json | cmp target/forest-before.jsonl -
 ```
 
 The tests probe all 112 doors and forecast walks from the bakery with a
