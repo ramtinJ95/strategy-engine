@@ -545,10 +545,10 @@ Colour approval and the night navigation test remain open.
 - [x] Include a string minute in the refusal table for both `map` and `set_time` (#110)
 - [x] Send a string minute through the command path to `Session::execute` during a running trial and check that the plan and trial survive rejection, as for 1440 (#116)
 - [x] Skip the shadow pass and caster-only walkers under ambient light without changing pixels (Town queue at 18:00: 68,702 → 0 shadow triangles, 45 → 25 walkers) (#116)
-- [ ] Check ambient traffic culling at the right, top and bottom image edges as well as the left edge
-- [ ] Probe ambient traffic culling just outside the 2 m guard (for example 6.25 m at a 4 m half-span): at 7 m a guard widened to 2.8 m survives the CPU night tests
-- [ ] Give the ridge traffic walker its own camera height in `daylight_ambient_only_culls_offscreen_traffic_but_keeps_solo` so the 4.25 m case isolates the left edge
-- [ ] Pin the narrow 1.34–1.4 range of minimum traffic shadow reach at noon
+- [x] Check [ambient traffic culling](testing.md#check-the-queue-at-night) at all four image edges (#168)
+- [x] Probe just inside and outside the 2 m traffic guard at 1.99 and 2.01 m past each edge (#168)
+- [x] Give the ridge traffic walker its own camera height in `daylight_ambient_only_culls_offscreen_traffic_but_keeps_solo` so the “0.25 m past left” case isolates the left edge (#168)
+- [x] Pin the 1.4 minimum traffic shadow reach at noon on both sides of the 8.968 m submission bound (#168)
 - [ ] Pin literal draw counts with and without the ambient shadow pass, not just their ordering
 - [ ] Check pixel output with a tiny non-zero direct light term at the ambient boundary
 - [x] Use the named dirt finish instead of material code 2 in the night contrast mask (#110)
