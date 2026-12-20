@@ -1,8 +1,8 @@
 use super::*;
 
-fn lit() -> Child {
+fn fixture(path: &str) -> Child {
     Command::new(ENGINE)
-        .args(["--emission-fixture", "scenes/emission.json"])
+        .args(["--emission-fixture", path])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -27,7 +27,13 @@ fn emission_fixture_does_not_change_the_plan_route_forecast_or_trial() {
     let input = trial();
     let plain = run(engine(), &input, true);
     assert_eq!(plain[plain.len() - 2]["tick"], 600);
-    assert_eq!(plain, run(lit(), &input, true));
+    for path in [
+        "scenes/emission.json",
+        "scenes/dusk-lit.json",
+        "scenes/dusk-unlit.json",
+    ] {
+        assert_eq!(plain, run(fixture(path), &input, true));
+    }
 
     for (path, reason) in [
         ("scenes", "expected regular file"),
@@ -46,6 +52,42 @@ fn emission_fixture_does_not_change_the_plan_route_forecast_or_trial() {
 }
 
 #[test]
+#[ignore = "resident dusk and lamp comparisons; requires a wgpu adapter"]
+fn captures_show_warm_dusk_and_lamps_independently() {
+    let capture = r#"{"op":"capture","camera":{"target":[-58,-50],"target_y":1,"span":36,"yaw":-19,"tilt":45,"size":[480,300]}}"#;
+    let mut input = trial();
+    let minutes = [840, 930, 1020, 1050, 1079, 1080, 1140, 1170, 1320];
+    for minute in minutes {
+        input.push_str(&format!(
+            "\n{{\"op\":\"set_time\",\"minute\":{minute}}}\n{capture}\n{{\"op\":\"fingerprint\"}}"
+        ));
+    }
+    let replay = |path| {
+        let mut replies = run(fixture(path), &input, true);
+        let images: Vec<_> = replies
+            .iter_mut()
+            .filter(|r| r["result"] == "capture")
+            .map(|r| r["png_base64"].take())
+            .collect();
+        assert_eq!(images.len(), minutes.len());
+        (replies, images)
+    };
+    let (control, legacy) = replay("scenes/emission.json");
+    let (lit, warm) = replay("scenes/dusk-lit.json");
+    let (unlit, off) = replay("scenes/dusk-unlit.json");
+    // All non-pixel replies, including draw/upload counts and fingerprints.
+    assert!(control == lit && lit == unlit);
+    for (i, minute) in minutes.into_iter().enumerate() {
+        assert_eq!(
+            warm[i] != legacy[i],
+            (841..1080).contains(&minute),
+            "ramp at {minute}"
+        );
+        assert_eq!(warm[i] != off[i], minute >= 1080, "lamps at {minute}");
+    }
+}
+
+#[test]
 #[ignore = "resident emission capture ledger; requires a wgpu adapter"]
 fn captures_show_emission_reuses_tagged_pages_and_keeps_walker_uploads() {
     let capture = r#"{"op":"capture","camera":{"target":[-58,-50],"target_y":1,"span":36,"yaw":-19,"tilt":45,"size":[480,300]}}"#;
@@ -54,7 +96,7 @@ fn captures_show_emission_reuses_tagged_pages_and_keeps_walker_uploads() {
         trial()
     );
     let plain = run(engine(), &input, true);
-    let lamps = run(lit(), &input, true);
+    let lamps = run(fixture("scenes/emission.json"), &input, true);
     let n = plain.len() - 5;
     assert_eq!(plain[n]["stats"], lamps[n]["stats"]);
     assert!(

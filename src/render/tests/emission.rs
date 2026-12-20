@@ -15,6 +15,58 @@ fn grade_map() -> Command {
 }
 
 #[test]
+fn daylight_warm_dusk_tracks_the_two_colour_segments_only() {
+    // Linear RGB at 14:00, 17:00 and 18:00. Evaluate each minute from
+    // integer weights in f64, independently of the f32 light interpolation.
+    let afternoon = [0.88, 0.72, 0.48, 0.41, 0.46, 0.56];
+    let amber = [0.225, 0.11, 0.04, 0.19, 0.16, 0.23];
+    let dark = [0., 0., 0., 0.085, 0.108, 0.15];
+    let mut s = Session::default();
+    s.load_emission_fixture(include_str!("../../../scenes/dusk-unlit.json"))
+        .unwrap();
+    let mut frame = Frame::default();
+    let mut previous = crate::Environment::new(1439).unwrap().light();
+    for minute in 0..1440 {
+        s.execute(Command::SetTime { minute }).unwrap();
+        s.prepare_frame(&mut frame, Camera::default(), 0.);
+        let light = frame.light;
+        let reference = crate::Environment::new(minute).unwrap().light();
+        assert_eq!(light.direction, reference.direction, "{minute}");
+        if (841..1080).contains(&minute) {
+            let (start, end, a, b) = if minute <= 1020 {
+                (840, 1020, afternoon, amber)
+            } else {
+                (1020, 1080, amber, dark)
+            };
+            for i in 0..6 {
+                let value = if i < 3 {
+                    light.direct[i]
+                } else {
+                    light.ambient[i - 3]
+                };
+                let expected = (a[i] * f64::from(end - minute) + b[i] * f64::from(minute - start))
+                    / f64::from(end - start);
+                assert!(
+                    (f64::from(value) - expected).abs() < 1e-7,
+                    "{minute}, channel {i}"
+                );
+            }
+        } else {
+            assert_eq!(light, reference, "{minute}");
+        }
+        assert!(
+            light.direct.abs_diff_eq(previous.direct, 0.00384),
+            "{minute}"
+        );
+        assert!(
+            light.ambient.abs_diff_eq(previous.ambient, 0.00189),
+            "{minute}"
+        );
+        previous = light;
+    }
+}
+
+#[test]
 fn emission_and_wear_refuse_each_other_without_replacing_the_first_fixture() {
     let mut s = Session::default();
     s.execute(grade_map()).unwrap();
@@ -79,6 +131,19 @@ fn emission_capture_survives_refused_wear_and_renderer_reset() {
         first.stats.last_upload.site_bytes
     );
     assert!(rebuilt.png_base64 == first.png_base64);
+
+    // Changing only the colour proposal reuses the same tagged pages.
+    s.execute(Command::SetTime { minute: 1020 }).unwrap();
+    let original = capture(&mut s);
+    s.load_emission_fixture(include_str!("../../../scenes/dusk-lit.json"))
+        .unwrap();
+    let warm = capture(&mut s);
+    assert_eq!(warm.stats.last_upload.site_bytes, 0);
+    assert!(warm.png_base64 != original.png_base64);
+    s.load_emission_fixture(BOTH).unwrap();
+    let restored = capture(&mut s);
+    assert_eq!(restored.stats.last_upload.site_bytes, 0);
+    assert!(restored.png_base64 == original.png_base64);
 }
 
 #[test]
@@ -90,6 +155,7 @@ fn emission_fixture_rejects_partial_updates() {
         r#"{"lantern_caps":true}"#,
         r#"{"lantern_caps":true,"door_glass":0}"#,
         r#"{"lantern_caps":true,"door_glass":false,"radius":1}"#,
+        r#"{"lantern_caps":true,"door_glass":true,"warm_dusk":1}"#,
         r#"{"lantern_caps":true,"door_glass":true,"door_glass":false}"#,
         r#"{"lantern_caps":false,"door_glass":false}"#,
         "[true,false]",

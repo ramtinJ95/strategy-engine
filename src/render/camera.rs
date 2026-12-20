@@ -711,11 +711,7 @@ mod tests {
             let tilt = tilt.to_radians();
             // Include the ambient-only turns even when no depth pass runs.
             for minute in crate::Environment::FIRST..=crate::Environment::LAST {
-                let direction = crate::Environment::new(minute)
-                    .unwrap()
-                    .sample()
-                    .light
-                    .direction;
+                let direction = crate::Environment::new(minute).unwrap().light().direction;
                 let m = camera.matrices(heights, direction)[1];
                 let (_, square) = camera.shadow_projection(heights, direction);
                 // Exercise non-unit Y even for keys authored with Y = 1.
