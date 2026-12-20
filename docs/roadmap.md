@@ -288,7 +288,7 @@ point. The pass still assumes dry, level ground at zero.
 - [x] [Walk from a terrace onto a deck](testing.md#walk-from-a-terrace-onto-a-deck) through a declared north rim (#80)
 - [ ] Remove `f32` inverse-matrix drift from pick rays so exact picks match `surface`, `shelter` and `sweep` at grade rims, turned rims, terrace edges and terrace rims
 - [ ] Try another portal when `auto_roads` drops a connector at the terrace rim; test a shelf site at `[-8,-13.25]` with `stair_x: -12` and `north_terrace_x: -5`
-- [ ] Normalise decimal flush faces like heights: `center: [0,0.2]`, `size: [16.2,12]` and `edge_z: -7.9` currently miss by a rounding step
+- [ ] [Normalise decimal flush faces](testing.md#decimal-terrace-faces) like heights: `center: [0,0.2]`, `size: [16.2,12]` and `edge_z: -7.9` (in review: #108)
 - [ ] Pin north before south in `Crossing::grades` and the position of `north_terrace_x` in the `Span` fingerprint encoding
 - [ ] Assert the pick's ground point and elevation beside the terrace rim (about `[1, z]` and 3.6) so a side-face hit cannot pass
 - [ ] Refuse or document a nearly parallel road that runs along the rim line from outside the face width and ends exactly at the landing (`[[-7, -9 - 1e-12], [1, -9]]` is accepted while the exactly parallel one is refused)
