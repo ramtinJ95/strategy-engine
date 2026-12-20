@@ -779,7 +779,7 @@ package without invalidating genuinely dry regions.
 - [ ] Validate `Walker.level` before allocating the decoded string
 - [ ] Use consistent units in the journal and checkpoint limit errors (MiB versus bytes)
 - [ ] Reseal a walking checkpoint as `Complete` with residents still en route and assert the status refusal
-- [ ] [Resume a half-credited supply delivery without replaying the prefix](testing.md#resume-a-half-credited-supply-delivery) (in review: #155)
+- [x] [Resume a half-credited supply delivery without replaying the prefix](testing.md#resume-a-half-credited-supply-delivery) (#155)
 - [ ] Restore and step past 4,096 custody events without allocations and verify the wrapped ring's oldest index (resetting it to zero survives)
 - [ ] Count allocations after the second mid-trial supply restore, not just the first
 - [ ] Reject a wrong supply checkpoint status by name before the final clock fingerprint comparison
