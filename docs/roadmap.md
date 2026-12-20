@@ -957,8 +957,8 @@ Separate passing benchmarks are not a substitute.
 - [ ] Approach the riverside settlement through kilometres of forest
 - [ ] Follow thousands of inhabitants and check rerouting after a move and a closure
   - [x] [Pin what an edit and a held diversion do to a live delivery](testing.md#what-an-edit-does-to-a-live-delivery) (#152)
-  - [ ] Compare lane 1's `position[0]` or a fingerprint against an undiverted control after the walk in `only_the_diverted_lane_takes_the_ridge`: bumping its hidden `elapsed` by one tick during `avoid` survives
-  - [ ] End `refused` in `tests/agents/closure.rs` with a check that both transcripts are exhausted, as `tests/agents.rs` does
+  - [ ] Compare lane 1's `position[0]` or a fingerprint against an undiverted control after the walk in `only_the_diverted_lane_takes_the_ridge`: bumping its hidden `elapsed` by one tick during `avoid` survives (in review: #156)
+  - [ ] End `refused` in `tests/agents/closure.rs` with a check that both transcripts are exhausted, as `tests/agents.rs` does (in review: #156)
   - [ ] Preview a new trip after a site move or road removal without changing the live delivery
   - [ ] Show which lanes and cargo a candidate edit would strand and who has passed the fork
   - [ ] Check candidate routes and their impact in the saved settlement and on crowded avenues
