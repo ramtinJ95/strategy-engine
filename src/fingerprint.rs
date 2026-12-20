@@ -233,6 +233,14 @@ impl Canonical for Road {
                 level.feed(out);
                 points.feed(out);
             }
+            Self::Native {
+                native_width,
+                points,
+            } => {
+                2u8.feed(out);
+                native_width.feed(out);
+                points.feed(out);
+            }
         }
     }
 }
