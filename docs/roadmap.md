@@ -474,7 +474,8 @@ Colour approval and the night navigation test remain open.
 - [ ] Check whether ambient-only hours can skip the shadow pass and off-camera walkers without changing pixels (88,916 vs 69,680 shadow triangles)
 - [x] Use the named dirt finish instead of material code 2 in the night contrast mask (#110)
 - [ ] Review the 0.00189 ambient step limit (5.5% headroom versus under 2.5% for the other limits)
-- [ ] Advance resident time on accepted simulation ticks only when a plan opts in (in review: #109)
+- [x] Advance resident time on accepted simulation ticks only when a plan opts in (#109)
+- [ ] Pin `$defs.Progression` bounds in the schema test (`rate` 1 to 65,535, `remainder` 0 to 3,599)
 - [ ] Guard `Viewer::show`'s `begin_frame` call on egui pass 0 or test that later passes do not zero the first pass's F4 `step_time`
 - [ ] Refresh the F6 time label on the same paint when a single `+1 N` step crosses a minute
 - [x] Compare one full-scene stop at the image edge against the unfitted shadow box, since the all-caster check renders both sides into the same fitted map (#78)
