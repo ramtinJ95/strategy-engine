@@ -3,6 +3,7 @@
 use crate::{
     Command, Fingerprint, Plan, Reply, Session, Trial,
     fingerprint::{Canonical, Section, VERSION},
+    traffic::checkpoint::Checkpoint,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de};
@@ -89,21 +90,32 @@ pub struct Trace {
     events: Vec<Event>,
     #[serde(deserialize_with = "bounded::<_, _, { MAX_EVENTS + MAX_STOPS + 1 }>")]
     checks: Vec<Check>,
-    target: Cursor,
-    head: String,
+    pub(crate) target: Cursor,
+    pub(crate) head: String,
 }
 
 // Don't reserve based on an untrusted count or decode an extra element.
-fn bounded<'de, D, T, const N: usize>(d: D) -> Result<Vec<T>, D::Error>
+pub(crate) fn bounded<'de, D, T, const N: usize>(d: D) -> Result<Vec<T>, D::Error>
 where
     D: de::Deserializer<'de>,
     T: Deserialize<'de>,
 {
-    struct List<T, const N: usize>(std::marker::PhantomData<T>);
+    bounded_named::<_, _, N>(d, "journal entries")
+}
+
+pub(crate) fn bounded_named<'de, D, T, const N: usize>(
+    d: D,
+    name: &'static str,
+) -> Result<Vec<T>, D::Error>
+where
+    D: de::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct List<T, const N: usize>(&'static str, std::marker::PhantomData<T>);
     impl<'de, T: Deserialize<'de>, const N: usize> de::Visitor<'de> for List<T, N> {
         type Value = Vec<T>;
         fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            write!(f, "at most {N} journal entries")
+            write!(f, "at most {N} {}", self.0)
         }
         fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
             let mut rows = Vec::new();
@@ -119,13 +131,15 @@ where
             Ok(rows)
         }
     }
-    d.deserialize_seq(List::<T, N>(std::marker::PhantomData))
+    d.deserialize_seq(List::<T, N>(name, std::marker::PhantomData))
 }
 
 #[derive(Serialize)]
 pub struct Comparison {
     pub target: Cursor,
     pub checked: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<Cursor>,
     pub fingerprint: Fingerprint,
 }
 
@@ -163,6 +177,7 @@ fn order(cmd: &Command) -> bool {
         | Preview {}
         | Surface { .. }
         | Water { .. }
+        | CalmReach { .. }
         | Sweep { .. }
         | Shelter { .. }
         | Doorway { .. }
@@ -209,6 +224,14 @@ enum Pending {
 }
 
 impl Recorder {
+    fn export(recorder: Option<&mut Self>) -> Result<&Trace, String> {
+        let trace = recorder
+            .and_then(|r| r.trace.as_mut())
+            .ok_or("no recorded delivery")?;
+        trace.head = trace.digest();
+        Ok(trace)
+    }
+
     fn prepare(&mut self, cmd: &Command, trial: Option<&Trial>) -> Result<Option<Pending>, String> {
         if start(cmd) {
             let previous = self.trace.as_ref().map_or(0, |r| r.target.epoch);
@@ -244,7 +267,7 @@ impl Recorder {
                     // A request past the bound may finish *at* it. Probe
                     // only this crossing, without partially advancing live.
                     let mut probe = t.clone();
-                    probe.advance((MAX_TICK - t.tick) as u32);
+                    probe.advance((MAX_TICK - t.tick) as u32)?;
                     if !probe.moving() {
                         return Ok(Some(Pending::Clock));
                     }
@@ -308,14 +331,50 @@ impl Recorder {
 impl Session {
     /// Each accepted traffic or supply start begins a new recording epoch.
     pub fn recording() -> std::io::Result<Self> {
-        Ok(Self {
-            recorder: Some(Box::new(Recorder {
-                build: Section::build()?,
-                trace: None,
-                stopped: None,
-            })),
-            ..Self::default()
-        })
+        let mut session = Self::default();
+        session.record(Section::build()?);
+        Ok(session)
+    }
+
+    pub(crate) fn record(&mut self, build: String) {
+        self.recorder = Some(Box::new(Recorder {
+            build,
+            trace: None,
+            stopped: None,
+        }));
+    }
+
+    // Export deliberately allows a frozen prefix. A manual save must name
+    // the current trial, including every accepted daylight change.
+    pub(crate) fn save_trace(
+        &mut self,
+        build: &str,
+        layout: &str,
+        checkpoint: bool,
+    ) -> Result<(&Trace, Option<Checkpoint>), String> {
+        if checkpoint && self.motion().is_some() {
+            return Err("walking checkpoint does not support solo travel".into());
+        }
+        let Some(Trial::Traffic(t)) = &self.trial else {
+            return Err("no current delivery".into());
+        };
+        if let Some(reason) = self.journal_stop() {
+            return Err(format!("cannot save stopped recording: {reason}"));
+        }
+        let trace = Recorder::export(self.recorder.as_deref_mut())?;
+        if checkpoint {
+            trace.require_walk()?;
+        }
+        trace.validate(build, layout)?;
+        trace
+            .checks
+            .last()
+            .expect("validated trace")
+            .compare(&t.fingerprint(&self.world))?;
+        Ok((
+            trace,
+            checkpoint.then(|| Checkpoint::capture(t, trace.target)),
+        ))
     }
 
     // Called only at the commit point, after validation. A later edit must
@@ -359,17 +418,39 @@ impl Session {
     }
 
     pub fn export_journal(&mut self) -> Result<&Trace, String> {
-        let trace = self
-            .recorder
-            .as_mut()
-            .and_then(|r| r.trace.as_mut())
-            .ok_or("no recorded delivery")?;
-        trace.head = trace.digest();
-        Ok(trace)
+        Recorder::export(self.recorder.as_deref_mut())
     }
 }
 
 impl Trace {
+    // Check eligibility before capturing or decoding any walker state.
+    pub(crate) fn require_walk(&self) -> Result<(), &'static str> {
+        let Command::Traffic { flows } = &self.initializer else {
+            return Err("walking checkpoint does not support supply");
+        };
+        if let Some(event) = self.events.first() {
+            return Err(match event.command {
+                Command::Convoy { .. } => "walking checkpoint does not support diversion or hold",
+                Command::TrackDistance {} => "walking checkpoint does not support track_distance",
+                Command::SetTime { .. } => "walking checkpoint does not support set_time",
+                _ => "unsupported walking checkpoint order",
+            });
+        }
+        if flows.iter().any(|f| f.trips != 1) {
+            return Err("walking checkpoint does not support shuttle trips");
+        }
+        if flows.iter().any(|f| !f.orders.is_empty()) {
+            return Err("walking checkpoint does not support shift work");
+        }
+        if flows.iter().any(|f| f.cargo.is_some()) {
+            return Err("walking checkpoint does not support cargo");
+        }
+        if self.target.tick == 0 {
+            return Err("walking checkpoint requires movement past tick zero");
+        }
+        Ok(())
+    }
+
     fn digest(&self) -> String {
         let mut h = Section::new("journal");
         self.format.feed(&mut h);
@@ -570,6 +651,15 @@ impl Session {
     /// }
     /// ```
     pub fn prepare_restore(&mut self, plan: Plan, trace: Trace) -> Result<Restore<'_>, String> {
+        self.prepare_delivery(plan, trace, None)
+    }
+
+    pub(crate) fn prepare_delivery(
+        &mut self,
+        plan: Plan,
+        trace: Trace,
+        checkpoint: Option<Checkpoint>,
+    ) -> Result<Restore<'_>, String> {
         let build = &self.recorder.as_ref().ok_or("journal mode required")?.build;
         if plan.sites.len() + plan.roads.len() + plan.spans.len() > 1024
             || plan.roads.values().map(|r| r.len()).sum::<usize>() > 4096
@@ -579,7 +669,10 @@ impl Session {
         trace.validate(build, &Section::resolved_plan(&plan).finish())?;
         let mut candidate = Session::default();
         candidate.execute(Command::Map { plan })?;
-        let report = trace.verify(&mut candidate)?;
+        let report = match checkpoint {
+            Some(checkpoint) => trace.resume_walk(&mut candidate, checkpoint)?,
+            None => trace.verify(&mut candidate)?,
+        };
         candidate.recorder = Some(Box::new(Recorder {
             build: build.clone(),
             trace: Some(trace),
@@ -594,6 +687,31 @@ impl Session {
 }
 
 impl Trace {
+    fn resume_walk(
+        &self,
+        candidate: &mut Session,
+        checkpoint: Checkpoint,
+    ) -> Result<Comparison, String> {
+        self.require_walk()?;
+        candidate.execute(self.initializer.clone())?;
+        let Some(Trial::Traffic(t)) = &mut candidate.trial else {
+            unreachable!()
+        };
+        self.checks[0].compare(&t.fingerprint(&candidate.world))?;
+        checkpoint.apply(t, self.target)?;
+        let fingerprint = t.fingerprint(&candidate.world);
+        self.checks
+            .last()
+            .expect("validated target")
+            .compare(&fingerprint)?;
+        Ok(Comparison {
+            target: self.target,
+            checked: 2,
+            checkpoint: Some(self.target),
+            fingerprint,
+        })
+    }
+
     fn verify(&self, candidate: &mut Session) -> Result<Comparison, String> {
         let mut events = self.events.iter().map(|event| event.command.clone());
         let mut command = self.initializer.clone();
@@ -609,6 +727,7 @@ impl Trace {
                 return Ok(Comparison {
                     target: check.cursor,
                     checked: self.checks.len(),
+                    checkpoint: None,
                     fingerprint,
                 });
             };

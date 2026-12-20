@@ -19,6 +19,41 @@ fn delivery(turned: bool) -> [Value; 2] {
 }
 
 #[test]
+fn support_and_mixed_walks_agree_on_equal_height_owners() {
+    let mut s = Session::default();
+    let surface = |x| json!({"op":"surface","at":[x,0]});
+    let via = |a, b| trip(json!({"via":[{"at":[a,0]},{"at":[b,0]}]}), 0.6);
+    // Before the first span there is no level field, even on a forecast.
+    let mut flat = via(-9., -7.);
+    flat["op"] = json!("forecast");
+    for cmd in [surface(0.), flat] {
+        assert!(send(&mut s, cmd).get("level").is_none());
+    }
+    let [map, _] = scene();
+    send(&mut s, map);
+    for (x, level) in [(-9., "ground"), (-8., "pass"), (-7., "pass")] {
+        let q = send(&mut s, surface(x));
+        assert_eq!(q["elevation"], 5.);
+        assert_eq!(q["level"], level);
+    }
+    for (a, b, level) in [(-9., -7., "pass"), (-7., -9., "ground")] {
+        let end = stepped_forecast(&mut s, via(a, b), 60);
+        assert_eq!(end["level"], level);
+        assert_eq!(end["status"], "arrived");
+    }
+    // A ground endpoint and a deck endpoint still need the complete pair.
+    for (a, b) in [(-9., -8.), (-8., -9.), (-8.5, -7.), (-7., -8.5)] {
+        reject(&mut s, via(a, b), "no connection");
+    }
+    reject(&mut s, surface(0.), "ambiguous");
+    for (level, y) in [("ground", 0.), ("pass", 5.)] {
+        let q = send(&mut s, json!({"op":"surface","at":[0,0],"level":level}));
+        assert_eq!(q["elevation"], y);
+        assert_eq!(q["level"], level);
+    }
+}
+
+#[test]
 fn oblique_centre_picks_keep_the_exact_rim_on_the_deck() {
     for (turned, target) in [(false, [-8, 0]), (true, [0, -8])] {
         let mut s = Session::default();

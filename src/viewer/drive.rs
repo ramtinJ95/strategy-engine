@@ -53,7 +53,16 @@ pub enum Action {
     Capture {},
 }
 
-#[derive(Serialize)]
+impl Action {
+    pub fn schema() -> schemars::Schema {
+        let mut generator = schemars::SchemaGenerator::default();
+        generator.subschema_for::<Reply>();
+        generator.root_schema_for::<Self>()
+    }
+}
+
+#[derive(Serialize, JsonSchema)]
+#[schemars(rename = "ProfileReply")]
 #[serde(tag = "result", rename_all = "snake_case")]
 #[expect(clippy::large_enum_variant, reason = "do not box every ordinary frame")]
 pub enum Reply<'a> {
@@ -62,13 +71,31 @@ pub enum Reply<'a> {
     },
     ProfileRead {
         overrun: u64,
+        #[schemars(with = "Vec<super::recording::Sample>")]
         samples: super::recording::Samples<'a>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        gpu: Option<&'a Probes>,
     },
     ProfileStop {
         serial: u64,
     },
     #[serde(untagged)]
+    #[schemars(skip)]
     Frame(Frame<'a>),
+}
+
+impl<'a> Reply<'a> {
+    pub(crate) fn profile_read(
+        recording: &'a super::recording::Recorder,
+        probes: &'a Probes,
+        after: u64,
+    ) -> Self {
+        Self::ProfileRead {
+            overrun: recording.overrun,
+            samples: recording.read(after),
+            gpu: (!matches!(probes, Probes::Disabled)).then_some(probes),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -280,10 +307,11 @@ impl Driver {
                 return Ok(Reply::ProfileStart { serial });
             }
             Action::ProfileRead { after } => {
-                return Ok(Reply::ProfileRead {
-                    overrun: self.viewer.recording.overrun,
-                    samples: self.viewer.recording.read(after),
-                });
+                return Ok(Reply::profile_read(
+                    &self.viewer.recording,
+                    &self.probes,
+                    after,
+                ));
             }
             Action::ProfileStop {} => {
                 self.viewer.recording.stop();
@@ -504,7 +532,13 @@ impl Driver {
             &screen,
         );
         let view = self.output.create_view(&Default::default());
-        let timestamp_writes = self.probes.prepare(&renderer.device, &mut encoder);
+        let recording = &mut self.viewer.recording;
+        let (timestamp_writes, gpu) = self.probes.prepare(
+            &renderer.device,
+            &mut encoder,
+            recording.active_serial(),
+            |id, result| recording.join(id, result),
+        );
         {
             let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("offscreen viewer"),
@@ -529,10 +563,11 @@ impl Driver {
         for id in delta.free.drain() {
             registry.free_texture(&id);
         }
-        self.viewer.recording.finish(match &self.viewer.mode {
+        let ticks = match &self.viewer.mode {
             Mode::Edit(w) => w.playback.advanced,
             Mode::Survey(_) => None,
-        });
+        };
+        recording.finish(ticks, gpu);
         self.viewport = result?;
         Ok(())
     }
@@ -568,6 +603,7 @@ fn gpu_probe_paint_allocations() {
             driver.probes = Probes::Unsupported;
         }
         driver.advance(94).unwrap(); // Together with two layout paints, align to probe cadence.
+        driver.execute(Action::ProfileStart {}).unwrap();
         let mut counts = [0; 256];
         for count in &mut counts {
             let before = ALLOCATIONS.get();

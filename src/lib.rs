@@ -35,8 +35,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 pub use terrain::{
-    Bank, Crossing, Hydrology, NorthSouthBank, Relief, Span, SpanOrientation, Spillway, Support,
-    Terrace, Water,
+    Bank, CalmReach, Crossing, GradeContact, Hydrology, NorthSouthBank, Relief, Span,
+    SpanOrientation, Spillway, Support, Terrace, Water,
 };
 use traffic::{Flow, Traffic};
 
@@ -121,6 +121,11 @@ pub enum Command {
     /// Sample the channel and bank at world [x,z], in metres.
     Water {
         at: [f64; 2],
+    },
+    /// Survey wet neighbours inside an inclusive resident relief box (integer [x,z] metres).
+    CalmReach {
+        min: [i32; 2],
+        max: [i32; 2],
     },
     /// Sweep an axis-aligned box between two centre positions [x,y,z] in metres.
     Sweep {
@@ -462,6 +467,7 @@ pub struct Session {
     pub world: World,
     trial: Option<Trial>,
     renderer: Option<render::Renderer>,
+    wear: Option<Vec<u8>>,
     recorder: Option<Box<journal::Recorder>>,
 }
 
@@ -509,6 +515,7 @@ pub enum Reply<'a> {
         level: Option<&'a str>,
     },
     Water(Water),
+    CalmReach(CalmReach),
     Snapshot(Snapshot<'a>),
     /// In topological order, roots or groups with any attached parent stay.
     /// Only newly unsupported dependants are listed, not the omitted group.
@@ -921,14 +928,19 @@ impl Session {
             .trial
             .as_mut()
             .ok_or("start a travel or traffic trial first")?;
-        // A trial may finish before the end of the batch. Count only the
-        // ticks it consumed, once, before choosing either reply format.
-        let accepted = match trial {
+        // Count the accepted prefix even if production refuses the next
+        // tick. Traffic commits its tick only after dispatch succeeds.
+        let (accepted, result) = match trial {
             Trial::Solo(_) if compact => return Err("start a traffic trial first".into()),
-            Trial::Solo(m) => m.advance(ticks),
-            Trial::Traffic(t) => t.advance(ticks),
+            Trial::Solo(m) => (m.advance(ticks), Ok(())),
+            Trial::Traffic(t) => {
+                let before = t.tick;
+                let result = t.advance(ticks);
+                ((t.tick - before) as u32, result)
+            }
         };
         self.world.environment.advance(accepted);
+        result?;
         Ok(match trial {
             Trial::Traffic(t) if compact => Reply::Census(t.census()),
             _ => trial.reply(),
@@ -944,12 +956,17 @@ impl Session {
     }
 
     fn apply(&mut self, command: Command) -> Result<Reply<'_>, String> {
+        let replace_map = matches!(
+            command,
+            Command::Map { .. } | Command::Reset {} | Command::Relief { .. }
+        );
         // Borrow returned data from self.world directly so this mutable
         // borrow need not span the session's read-only frame preparation.
         let world = &mut self.world;
         match command {
             Command::Generate { recipe } => {
                 *world = recipe.build()?;
+                self.clear_wear();
                 self.end_trial();
                 return Ok(Reply::Generated { plan: &self.world });
             }
@@ -1082,7 +1099,7 @@ impl Session {
                 return Ok(Reply::Surface {
                     elevation,
                     part,
-                    level: (!self.world.spans.is_empty()).then_some(level),
+                    level: self.world.level_tag(level),
                 });
             }
             Command::Preview {} => {
@@ -1095,6 +1112,9 @@ impl Session {
                     return Err("water query outside +/-10000 m".into());
                 }
                 return Ok(Reply::Water(world.water(at.into())));
+            }
+            Command::CalmReach { min, max } => {
+                return world.calm_reach(min, max).map(Reply::CalmReach);
             }
             Command::Sweep { from, to, size } => {
                 return Ok(Reply::Sweep {
@@ -1252,7 +1272,7 @@ impl Session {
                     ground: [ground.x, ground.z],
                     elevation: ground.y,
                     terrain,
-                    level: (!world.spans.is_empty()).then_some(level),
+                    level: world.level_tag(level),
                 });
             }
             Command::Capture { camera, cutaway } => {
@@ -1263,7 +1283,9 @@ impl Session {
                 self.prepare_frame(&mut frame, camera, world.height_bounds()[0]);
                 let renderer = match &mut self.renderer {
                     Some(renderer) => renderer,
-                    None => self.renderer.insert(render::Renderer::new()?),
+                    None => self
+                        .renderer
+                        .insert(render::Renderer::for_capture(self.wear.as_deref())?),
                 };
                 return renderer
                     .capture(world, camera, cutaway, &frame)
@@ -1272,6 +1294,9 @@ impl Session {
         }
         // Only committed layout edits and clear_motion reach here. A trial
         // cannot outlive the geometry and derived paths it was built against.
+        if replace_map {
+            self.clear_wear();
+        }
         self.end_trial();
         Ok(Reply::Applied)
     }

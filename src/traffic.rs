@@ -3,6 +3,7 @@
 //! copy of its waypoints or a scan of every building on every tick.
 #[cfg(test)]
 pub(crate) mod allocations;
+pub(crate) mod checkpoint;
 mod control;
 pub use control::Control;
 pub mod custody;
@@ -111,6 +112,10 @@ struct Lane {
 }
 
 impl Lane {
+    fn carrying(&self, agent: &Agent) -> bool {
+        self.flow.cargo.is_some() && !self.returning && agent.position.is_some()
+    }
+
     fn new(map: &crate::Snapshot<'_>, flow: Flow) -> Result<Self, String> {
         let width = if flow.cargo.is_some() { 0.8 } else { WIDTH };
         let leg = Leg::between(map, &flow.from, &flow.to, width)?;
@@ -276,7 +281,7 @@ impl Leg {
             world,
             a.position,
             trip.goal(a.elapsed).min(trip.distance),
-            a.state == State::Walking,
+            (a.state == State::Walking).then_some(a.elapsed),
             |d| self.point(d),
         )
     }
@@ -335,7 +340,7 @@ impl Leg {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
     Idle,
@@ -365,7 +370,7 @@ pub struct Agent {
     next: usize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrafficStatus {
     Running,
@@ -540,7 +545,7 @@ impl Traffic {
             agents,
         };
         traffic.reserve_names();
-        traffic.update(false);
+        traffic.update(0, false).map_err(|e| e.to_string())?;
         Ok(traffic)
     }
 
@@ -564,7 +569,7 @@ impl Traffic {
             returning: !idle && lane.returning,
             held: !idle && lane.held,
             yield_to: if idle { None } else { lane.yield_to },
-            carrying: flow.cargo.is_some() && !lane.returning && agent.position.is_some(),
+            carrying: lane.carrying(agent),
             agent,
             order: agent.task.as_ref().map(|t| &flow.orders[t.order]),
         })
@@ -682,9 +687,9 @@ impl Traffic {
             .filter_map(|l| Some((&l.flow, l.manifest.as_ref()?)))
     }
 
-    pub(crate) fn advance(&mut self, ticks: u32) -> u32 {
+    pub(crate) fn advance(&mut self, ticks: u32) -> Result<(), String> {
         if ticks == 0 || !self.moving() {
-            return 0;
+            return Ok(());
         }
         // A long queue is not thousands of independent decisions. Don't
         // wake a pool for one contested lane with mostly idle residents.
@@ -695,6 +700,7 @@ impl Traffic {
         } else {
             self.run_ticks(ticks, false)
         }
+        .map_err(|e| e.to_string())
     }
 
     // Compare future-affecting state, not just public telemetry. Grid contents
@@ -730,21 +736,24 @@ impl Traffic {
         }
     }
 
-    fn run_ticks(&mut self, ticks: u32, parallel: bool) -> u32 {
-        for accepted in 0..ticks {
+    fn run_ticks(&mut self, ticks: u32, parallel: bool) -> Result<(), supply::Refusal> {
+        for _ in 0..ticks {
             if !self.moving() {
-                return accepted;
+                break;
             }
-            self.tick += 1;
-            self.update(parallel);
+            self.update(self.tick + 1, parallel)?;
         }
-        ticks
+        Ok(())
     }
 
-    fn update(&mut self, parallel: bool) {
+    fn update(&mut self, tick: u64, parallel: bool) -> Result<(), supply::Refusal> {
+        // Production completes only on its exact due tick. A refused dispatch
+        // must leave that tick next, even partway through a multi-tick step.
         if self.supply.is_some() {
-            self.dispatch();
-        } else {
+            self.dispatch(tick)?;
+        }
+        self.tick = tick;
+        if self.supply.is_none() {
             self.turn_shuttles();
         }
         let (arrived, progress, mask) = if self.arrived == self.agents.len() {
@@ -761,7 +770,7 @@ impl Traffic {
                 .as_mut()
                 .expect("supply trial")
                 .commit(self.tick, &self.agents);
-            return;
+            return Ok(());
         }
         let mut work_mask = 0;
         if let Some(work) = &mut self.work {
@@ -774,13 +783,14 @@ impl Traffic {
             .iter()
             .any(|l| l.needs_turn() && l.arrived == l.flow.count);
         if turning {
-            return;
+            return Ok(());
         }
         if self.arrived == self.agents.len() && self.work.is_none_or(|w| w.finished == w.assigned) {
             self.status = TrafficStatus::Complete;
         } else if !progress && self.work.is_none_or(|w| w.preparing == 0 && w.working == 0) {
             self.status = TrafficStatus::Stalled;
         }
+        Ok(())
     }
 
     fn turn_shuttles(&mut self) {
@@ -815,7 +825,7 @@ impl Traffic {
         camera: crate::Camera,
         floor: f32,
     ) {
-        let visible = camera.traffic_view(floor, output.light.direction);
+        let visible = camera.traffic_view(floor, output.shadow_direction());
         for a in &self.agents {
             let Some(p) = a.position.filter(|p| visible(*p)) else {
                 continue;
@@ -828,7 +838,7 @@ impl Traffic {
                 trip.heading_at(a.next),
                 lane.leg.pose(world, a),
             );
-            output.push(pose, !lane.returning && lane.flow.cargo.is_some());
+            output.push(pose, lane.carrying(a));
         }
     }
 }
@@ -1007,9 +1017,7 @@ mod scale {
                 .unwrap();
             let mut t = s.traffic().unwrap().clone();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                space::assert_split(None, 0, || {
-                    hidden.install(|| t.run_ticks(1, true));
-                });
+                space::assert_split(None, 0, || hidden.install(|| t.run_ticks(1, true).unwrap()));
             }));
             assert_eq!(t.tick, 2);
             let panic = result.expect_err("missed a join inside step");
@@ -1027,9 +1035,9 @@ mod scale {
         let mut t = avenues();
         // Keep the measuring thread fixed and exercise the real movement
         // loop with a mix of queued and walking agents.
-        t.run_ticks(480, false);
+        t.run_ticks(480, false).unwrap();
         space::CANDIDATES.set(0);
-        t.run_ticks(24, false);
+        t.run_ticks(24, false).unwrap();
         let visits = space::CANDIDATES.get();
         let walkers = t.census().on_road;
         eprintln!("{walkers} walkers: {visits} bucket candidates in 24 ticks");
@@ -1062,8 +1070,8 @@ mod scale {
             .build()
             .unwrap();
         for ticks in [359, 1, 25, 360] {
-            serial.run_ticks(ticks, false);
-            pool.install(|| split.run_ticks(ticks, true));
+            serial.run_ticks(ticks, false).unwrap();
+            pool.install(|| split.run_ticks(ticks, true)).unwrap();
             serial.assert_same_state(&split);
         }
         for lane in split.agents.as_chunks::<1024>().0 {
@@ -1091,9 +1099,9 @@ mod scale {
             let mut batch = serial.clone();
             for n in [1, 29, 250, 900, 1420, 1000, 1076, 3000, 2500] {
                 for _ in 0..n {
-                    serial.run_ticks(1, false);
+                    serial.run_ticks(1, false).unwrap();
                 }
-                pool.install(|| batch.run_ticks(n, true));
+                pool.install(|| batch.run_ticks(n, true)).unwrap();
                 serial.assert_same_state(&batch);
             }
             assert!(!serial.moving());
@@ -1125,8 +1133,8 @@ mod scale {
             .build()
             .unwrap();
         for ticks in [60, 120, 240] {
-            serial.run_ticks(ticks, false);
-            pool.install(|| split.run_ticks(ticks, true));
+            serial.run_ticks(ticks, false).unwrap();
+            pool.install(|| split.run_ticks(ticks, true)).unwrap();
             serial.assert_same_state(&split);
         }
     }
@@ -1151,8 +1159,8 @@ mod scale {
             .build()
             .unwrap();
         for ticks in [1, 25, 50] {
-            serial.run_ticks(ticks, false);
-            pool.install(|| split.run_ticks(ticks, true));
+            serial.run_ticks(ticks, false).unwrap();
+            pool.install(|| split.run_ticks(ticks, true)).unwrap();
             serial.assert_same_state(&split);
         }
         assert!(split.agents[63 * 128].wait_ticks > 0);
@@ -1166,11 +1174,11 @@ mod scale {
         use std::time::Instant;
         let mut t = avenues();
         let mut serial = t.clone();
-        t.advance(3200);
+        t.advance(3200).unwrap();
         let mut samples = Vec::with_capacity(480);
         for _ in 0..480 {
             let start = Instant::now();
-            t.advance(1);
+            t.advance(1).unwrap();
             samples.push(start.elapsed());
             assert!(t.agents.iter().all(|a| a.state == State::Walking));
         }
@@ -1180,10 +1188,10 @@ mod scale {
             t.census(),
             [50, 95, 99, 100].map(|p| samples[(samples.len() * p).div_ceil(100) - 1])
         );
-        serial.run_ticks(3680, false);
+        serial.run_ticks(3680, false).unwrap();
         serial.assert_same_state(&t);
-        t.advance(5000);
-        serial.run_ticks(5000, false);
+        t.advance(5000).unwrap();
+        serial.run_ticks(5000, false).unwrap();
         assert_eq!(t.arrived, 8192);
         serial.assert_same_state(&t);
     }
