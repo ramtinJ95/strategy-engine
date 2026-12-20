@@ -150,6 +150,7 @@ fn order(cmd: &Command) -> bool {
         | Hydrology { .. }
         | MoveStairs { .. }
         | Road { .. }
+        | NativeRoad { .. }
         | Site { .. }
         | Remove { .. }
         | Reset {}
@@ -166,6 +167,7 @@ fn order(cmd: &Command) -> bool {
         | Doorway { .. }
         | SupplyPlan {}
         | Census {}
+        | LaneDistance {}
         | Resident { .. }
         | Forecast { .. }
         | Capture { .. }

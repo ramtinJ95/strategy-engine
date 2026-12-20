@@ -28,10 +28,13 @@ pub(crate) struct Bake {
     terrain: String,
     water: String,
     overview: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    navigation: Option<String>,
 }
 
 fn read_only(dir: &Path) -> Result<Connection> {
-    let path = dir.canonicalize()?.join("regions.sqlite");
+    let dir = dir.canonicalize()?;
+    let path = dir.join("regions.sqlite");
     let info = path.symlink_metadata()?;
     if !info.is_file() || info.len() > 384 << 20 {
         return Err("expected regular region package up to 384 MiB".into());
@@ -71,6 +74,52 @@ fn read_only(dir: &Path) -> Result<Connection> {
     db.query_one("SELECT 1 FROM source", [], |_| Ok(()))?;
     db.query_one("SELECT 1 FROM routes", [], |_| Ok(()))?;
     Ok(db)
+}
+
+// Run the same bounded structural checks as the survey first. They prove
+// containment, not the exact extent of each baked navigation cover.
+fn navigation(store: &Store, header: &Header) -> Result<Option<String>> {
+    if store.navigation(header)?.is_none() {
+        return Ok(None);
+    }
+    let db = &store.db;
+    let mut section = Section::new("bake/navigation");
+    let (version, recipe, counts): (i32, String, [i32; 3]) = db.query_one(
+        "SELECT version,recipe,roads,paths,points FROM navigation",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, [r.get(2)?, r.get(3)?, r.get(4)?])),
+    )?;
+    version.feed(&mut section);
+    serde_json::from_str::<Recipe>(&recipe)?.feed(&mut section);
+    counts.feed(&mut section);
+    let mut lines = db.prepare(
+        "SELECT rank,revision,id,level,entrance,opted_out,vertices,points FROM nav_lines ORDER BY rank",
+    )?;
+    let mut rows = lines.query([])?;
+    while let Some(row) = rows.next()? {
+        row.get::<_, i32>(0)?.feed(&mut section);
+        row.get::<_, i32>(1)?.feed(&mut section);
+        row.get_ref(2)?.as_str()?.feed(&mut section);
+        row.get_ref(3)?.as_str()?.feed(&mut section);
+        row.get::<_, Option<String>>(4)?
+            .as_deref()
+            .map(serde_json::from_str::<crate::Side>)
+            .transpose()?
+            .feed(&mut section);
+        row.get::<_, i32>(5)?.feed(&mut section);
+        row.get::<_, i32>(6)?.feed(&mut section);
+        section.blob(row.get_ref(7)?.as_blob()?);
+    }
+    let mut cover =
+        db.prepare("SELECT id,revision,x0,z0,x1,z1 FROM nav_cover ORDER BY id COLLATE BINARY")?;
+    let mut rows = cover.query([])?;
+    while let Some(row) = rows.next()? {
+        row.get_ref(0)?.as_str()?.feed(&mut section);
+        for col in 1..=5 {
+            row.get::<_, i32>(col)?.feed(&mut section);
+        }
+    }
+    Ok(Some(section.finish()))
 }
 
 impl Bake {
@@ -160,6 +209,7 @@ impl Bake {
             terrain: terrain.finish(),
             water: water.finish(),
             overview: overview.finish(),
+            navigation: navigation(store, header)?,
         })
     }
 
@@ -175,6 +225,9 @@ impl Bake {
             if a != b {
                 return Err(format!("bake {name} mismatch").into());
             }
+        }
+        if self.navigation != expected.navigation {
+            return Err("bake navigation mismatch".into());
         }
         Ok(())
     }
@@ -207,7 +260,7 @@ pub(crate) fn verify(
     } else {
         // Never bless arbitrary rows at authoring time. Rebuild once with
         // this executable, in memory, and compare the logical sections.
-        let (db, world) = write_package(recipe, None)?;
+        let (db, world) = write_package(recipe, None, actual.navigation.is_some())?;
         let (reference, source) = Store::read(db)?;
         actual.check(&Bake::walk(&reference, &source)?)?;
         Some(world)
