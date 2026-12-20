@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use strategy_engine::{Command, MotionStatus, Session};
 
 const TURNED: &str = include_str!("../../scenes/turned-ridge.jsonl");
+const SHELF: &str = include_str!("../../scenes/terrace-rim.jsonl");
 
 fn plain() -> Value {
     json!({"op":"map","plan":{"sites":{},"spans":{"ridge":{
@@ -428,6 +429,195 @@ fn thin_banks_have_closed_faces_and_exactly_one_crossing() {
     }
 }
 
+// Rotate a west bank onto a north shelf, reflect the link and translate.
+// The shelf is unbounded across the face but the deck ends at v +/- 6.
+#[test]
+fn terrace_rim_uses_both_landings_and_the_complete_strip() {
+    let mut s = Session::default();
+    for (u, v) in [(0., 0.), (-31., 17.), (31., -17.)] {
+        let rim: f64 = u - 8.;
+        for side in [-1., 1.] {
+            let x: f64 = v + 5. * side;
+            for turned in [true, false] {
+                let at = |a, b| if turned { [b, a] } else { [a, b] };
+                let mut map = plain();
+                let span = &mut map["plan"]["spans"]["ridge"];
+                span["center"] = json!(at(u, v));
+                span["height"] = json!(3.6);
+                let end = if turned {
+                    span["north_terrace_x"] = json!(x);
+                    map["plan"]["terrace"] = json!({"edge_z":rim,"steps":20,"stair_x":v-12.});
+                    "north"
+                } else {
+                    span["orientation"] = json!("east_west");
+                    span["west_bank"] = json!({"length":2,"height":3.6,"link_z":x});
+                    "west"
+                };
+                send(&mut s, map);
+                let pair = [at(rim - 1., x), at(rim + 1., x)];
+                let snap = send(&mut s, json!({"op":"inspect"}));
+                assert_eq!(snap["crossings"]["ridge"][end], json!(pair));
+                for a in [rim.next_down(), rim, rim.next_up()] {
+                    for b in [x - 1., x, x + 1.] {
+                        let [px, pz] = at(a, b);
+                        let level = if a >= rim { "ridge" } else { "ground" };
+                        let surface = s.world.surface_at([px, pz].into(), None).unwrap();
+                        assert_eq!(surface.level, level);
+                        assert_eq!(surface.elevation, if turned { 20. * 0.18 } else { 3.6 });
+                        let rain = s.world.shelter([px, 1., pz], [0.; 2]).unwrap().unwrap();
+                        assert_eq!(rain.level.as_deref(), Some(level));
+                    }
+                }
+                cross(&mut s, pair, turned, u);
+                cross(&mut s, [pair[1], pair[0]], turned, u);
+                for i in [0, 1] {
+                    let mut wrong = pair;
+                    let axis = usize::from(!turned);
+                    wrong[i][axis] = x - 0.01 * side;
+                    reject(&mut s, trip(json!({"points":wrong}), 0.1), "no connection");
+                    wrong[i][axis] = if side < 0. {
+                        x.next_down()
+                    } else {
+                        x.next_up()
+                    };
+                    for width in [0.1, 2.] {
+                        let cmd = trip(json!({"points":wrong}), width);
+                        let inset = v - 6. + width / 2. ..=v + 6. - width / 2.;
+                        if inset.contains(&wrong[i][axis]) {
+                            send(&mut s, cmd);
+                        } else {
+                            reject(&mut s, cmd, "no connection");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn terrace_rim_requires_a_declared_flush_end() {
+    let mut s = Session::default();
+    let map: Value = serde_json::from_str(SHELF.lines().next().unwrap()).unwrap();
+    for (key, value, reason) in [
+        (
+            "north_bank",
+            json!({"length":2,"height":3.6}),
+            "without north_bank",
+        ),
+        ("stair_x", json!(1), "north terrace"),
+        ("orientation", json!("east_west"), "north terrace"),
+        ("north_terrace_x", Value::Null, "overlaps raised terrace"),
+        (
+            "north_terrace_x",
+            json!(5_f64.next_up()),
+            "full-width support",
+        ),
+        ("height", json!(3.6_f64.next_up()), "north rim height"),
+        (
+            "height",
+            json!((20. * 0.18_f64).next_down()),
+            "north rim height",
+        ),
+    ] {
+        let mut bad = map.clone();
+        bad["plan"]["spans"]["pass"][key] = value;
+        reject(&mut s, bad, reason);
+    }
+    for z in [(-8_f64).next_up(), (-8_f64).next_down()] {
+        let mut bad = map.clone();
+        bad["plan"]["roads"] = json!({});
+        bad["plan"]["terrace"]["edge_z"] = json!(z);
+        reject(&mut s, bad, "meet the terrace edge exactly");
+    }
+    let mut missing = map.clone();
+    missing["plan"]["terrace"] = Value::Null;
+    reject(&mut s, missing, "requires a terrace");
+
+    let mut blocked = map;
+    blocked["plan"]["roads"] = json!({});
+    blocked["plan"]["sites"] =
+        json!({"hut":{"center":[1,-13],"size":[6,6],"door":"south","door_angle":90}});
+    send(&mut s, blocked);
+    let stop = super::stepped_forecast(&mut s, trip(json!({"points":[[1,-7],[1,-9]]}), 2.), 30);
+    assert_eq!(stop["tick"], 27);
+    assert_eq!(stop["level"], "pass");
+    assert_eq!(stop["hit"]["part"], "door");
+    assert_eq!(stop["hit"]["level"], "ground");
+}
+
+#[test]
+fn terrace_rim_delivery_survives_rejected_edits() {
+    let mut s = Session::default();
+    for line in SHELF.lines() {
+        send(&mut s, serde_json::from_str(line).unwrap());
+    }
+    let rim = send(&mut s, json!({"op":"step","ticks":120}));
+    assert_eq!(rim["agents"][0]["position"][2], -8.);
+    assert_eq!(rim["agents"][0]["level"], "pass");
+    for yaw in [-22, 0, 90, 180, 270] {
+        let pick = send(
+            &mut s,
+            json!({"op":"pick","camera":{"target":[1,-8],"target_y":3.6,
+            "span":12,"tilt":75,"yaw":yaw},"pixel":[480,300]}),
+        );
+        assert_eq!(pick["level"], "pass", "{pick}");
+        assert_eq!(pick["ground"], json!([1., -8.]));
+    }
+    let state =
+        |s: &mut Session| ["inspect", "fingerprint", "census"].map(|op| send(s, json!({"op":op})));
+    let before = state(&mut s);
+    // At 7.75 the flight misses the authored roads but violates the base gap.
+    for x in [7.75, 1.] {
+        reject(
+            &mut s,
+            json!({"op":"move_stairs","x":x}),
+            "overlaps raised terrace",
+        );
+        assert_eq!(state(&mut s), before);
+    }
+    for (points, reason) in [
+        (json!([[9, -10], [9, -6]]), "cross the terrace edge"),
+        (json!([[-2, -10], [-2, -9]]), "north terrace landing"),
+        (json!([[-7, -9], [7, -9]]), "north terrace landing"),
+    ] {
+        reject(
+            &mut s,
+            json!({"op":"road","id":"bad","level":"ground","points":points}),
+            reason,
+        );
+        assert_eq!(state(&mut s), before);
+    }
+    let end = send(&mut s, json!({"op":"step","ticks":600}));
+    assert_eq!(end["agents"][0]["arrived_at"], 720);
+    for (from, to, d) in [("north", "south", 1.), ("south", "north", -1.)] {
+        let via = send(&mut s, json!({"op":"route","from":from,"to":to}));
+        let stops = [
+            -11.5, -10.75, -9.75, -9., -7., 0., 7., 9., 9.75, 10.75, 11.5,
+        ];
+        let expected = stops
+            .map(|z: f64| json!({"at":[1.,d*z],"level":if z.abs()<=7. {"pass"} else {"ground"}}));
+        assert_eq!(via["via"], json!(expected));
+        let cmd = trip(json!({"between":{"from":from,"to":to}}), 0.8);
+        let arrived = super::stepped_forecast(&mut s, cmd, 720);
+        assert_eq!(arrived["tick"], 720);
+        assert_eq!(arrived["status"], "arrived");
+    }
+    let plan = serde_json::to_value(&s.world).unwrap();
+    assert_eq!(plan["spans"]["pass"]["north_terrace_x"], 1.);
+    assert_eq!(
+        send(&mut s, json!({"op":"map","plan":plan}))["result"],
+        "applied"
+    );
+    assert_eq!(send(&mut s, json!({"op":"inspect"})), before[0]);
+    send(&mut s, json!({"op":"remove","id":"deck"}));
+    reject(
+        &mut s,
+        json!({"op":"route","from":"north","to":"south"}),
+        "no road connection",
+    );
+}
+
 // Hold the leader 0.7 m ahead (0.9 m loaded). The follower has no hold order: its
 // proposed step crosses the rim but loses the physical reservation.
 #[test]
@@ -439,8 +629,13 @@ fn a_reservation_wait_keeps_the_committed_rim_owner() {
         (TURNED, "east", "west", 567, -6., "ground", true),
         (grade, "west", "east", 621, 8., "pass", false),
         (turned, "north", "south", 627, 8., "pass", true),
+        (SHELF, "south", "north", 627, -8., "pass", true),
     ] {
-        let axis = if from == "north" { 2 } else { 0 };
+        let axis = if matches!(from, "north" | "south") {
+            2
+        } else {
+            0
+        };
         let mut s = Session::default();
         send(
             &mut s,
