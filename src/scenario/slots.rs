@@ -46,7 +46,7 @@ impl Scenario {
         let plan: Plan = serde_json::to_value(&session.world)
             .and_then(serde_json::from_value)
             .map_err(|e| e.to_string())?;
-        if Section::plan(&plan).finish() != manifest.layout {
+        if Section::resolved_plan(&plan).finish() != manifest.layout {
             return Err("resolved save plan does not match the scenario".into());
         }
         session.record(manifest.build.clone());

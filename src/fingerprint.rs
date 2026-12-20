@@ -37,9 +37,28 @@ impl Section {
         section
     }
 
-    pub fn plan(plan: &impl Canonical) -> Self {
+    pub fn plan(world: &World) -> Self {
+        Self::plan_with_sites(world, world.sites.iter().map(|(id, site)| (id, &site.plan)))
+    }
+
+    pub fn resolved_plan(plan: &crate::Plan) -> Self {
+        Self::plan_with_sites(plan, plan.sites.iter())
+    }
+
+    fn plan_with_sites<'a>(
+        plan: &impl Canonical,
+        sites: impl Iterator<Item = (&'a String, &'a Site)>,
+    ) -> Self {
         let mut section = Self::new("plan");
         plan.feed(&mut section);
+        // Keep v1 bytes unchanged for old plans. Length-framed pairs in
+        // site ID order run to the end of this section.
+        for (id, site) in sites {
+            if let Some(level) = &site.level {
+                id.feed(&mut section);
+                level.feed(&mut section);
+            }
+        }
         section
     }
 
@@ -272,9 +291,10 @@ impl Canonical for Span {
 }
 record!(Bank: length, height, link_z);
 record!(NorthSouthBank: length, height, link_x);
-record!(PlacedSite: plan; skip model);
+record!(PlacedSite: plan; skip model, support);
+// Explicit levels are a sparse suffix of the plan section (see Section::plan).
 record!(Site: center, size, door, disconnected, wall_height, roof_rise, door_angle, landmark,
-    construction, prop, high_crown, asset_seed);
+    construction, prop, high_crown, asset_seed; skip level);
 record!(Construction: archetype, roof, eave_lip, crown_clearance, front_bay, side_bay, plaster,
     tile);
 record!(Bounds: min, max);

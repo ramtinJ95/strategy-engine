@@ -1,10 +1,8 @@
-#[path = "../../support/scenario_dir.rs"]
-mod scenario_dir;
 #[path = "scenario/slots.rs"]
 mod slots;
 
 use super::{STREET, orders, scene};
-use scenario_dir::ScenarioDir;
+use crate::common::TempDir;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -158,8 +156,8 @@ fn source(text: &str) -> String {
 
 #[test]
 fn scenario_directories_are_isolated_and_cleaned_on_panic() {
-    let first = ScenarioDir::new();
-    let second = ScenarioDir::new();
+    let first = TempDir::new("scenario");
+    let second = TempDir::new("scenario");
     assert_ne!(first.0, second.0);
     let path = second.0.clone();
     fs::write(path.join("plan.jsonl"), STREET).unwrap();
@@ -174,7 +172,7 @@ fn scenario_directories_are_isolated_and_cleaned_on_panic() {
 
 #[test]
 fn scenario_opens_only_the_named_validated_street() {
-    let temp = ScenarioDir::new();
+    let temp = TempDir::new("scenario");
     let root = &temp.0;
     let dir = root.join("street");
     fs::create_dir(&dir).unwrap();
