@@ -3363,7 +3363,8 @@ resident 1's first pickup on the [working street](#read-a-working-street):
 cargo test --locked --lib traffic::custody
 ```
 
-Request 0, unit 1, attempt 1 is reserved at tick 29 and carried at 30.
+Request 0, unit 1, attempt 1 is reserved at tick 0, still reserved at 29
+and carried at 30.
 At 1,119 the mill accepts it and gets the credit. Expect three different
 custody digests, then the **same** digest at 1,120: milling starts and the
 crew turns home empty. A ticket identifies demand, not a particular grain
