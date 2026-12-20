@@ -87,9 +87,9 @@ with named surfaces. Generated strokes stand in for hand-painted art.
    [forest edge](testing.md#walk-under-a-roadside-tree), crowns overlap
    above clear paths. Resident and streamed oak and fir pages use
    [full and coarse templates](testing.md#compare-tree-detail) with the
-   same bounds. The 240 trees take **62,920 bytes instead of 958,176**,
+   same bounds. The 240 trees take **62,740 bytes instead of 958,176**,
    including fixed costs. Vary and reset one tree: each uploads 1,664 bytes.
-   At 320 m and 960 × 600, the trees alone fall from 35,724 to **28,728
+   At 320 m and 960 × 600, the trees alone fall from 35,724 to **24,426
    triangles per pass**. With the same crown positions, dropping redundant
    faces changes neither colour nor shadow depth in the
    [page switch test](../src/render/tests/vegetation/distant.rs).
