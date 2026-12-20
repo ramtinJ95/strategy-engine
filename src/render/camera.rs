@@ -141,6 +141,7 @@ impl Camera {
     /// the shadow ray down to ground level by its full 3D length per metre
     /// fallen. Keep the existing noon minimum for identical pose submissions.
     pub(crate) fn traffic_view(self, sun: Vec3) -> impl Fn(glam::DVec3) -> bool {
+        debug_assert!(sun.y > 0. && sun.is_finite());
         let reach = (sun.length() / sun.y).max(1.4);
         let view = self.view(0.);
         let scale = Vec2::new(2. / self.span, 1. / self.half_height());
@@ -200,6 +201,7 @@ impl Camera {
     }
 
     pub(super) fn matrices(self, top: f32, sun: Vec3) -> [Mat4; 2] {
+        debug_assert!(sun.y > 0. && sun.is_finite());
         // At fixed world Y the visible rectangle has half-height h/sin(tilt).
         // Its centre moves along the view ray as Y increases. Project both
         // end rectangles into the sun's basis. A caster shares the receiver's
