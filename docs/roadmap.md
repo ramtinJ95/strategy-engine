@@ -540,15 +540,15 @@ package without invalidating genuinely dry regions.
 - [x] Drive the viewer offscreen and report frame and renderer counters (#11, #10)
 - [x] Enforce work limits and exercise offscreen graphics in the local verification pass (#40; hosted CI removed in #65)
 - [x] [Compare resident traffic and supply by simulation section](testing.md#compare-two-deliveries) (#67)
-- [ ] Make `fingerprint_matches_across_worker_counts_on_parallel_avenues` independent of machine load while still requiring more than one worker in the parallel run
-- [ ] Match fingerprints for a wet `map` and an independent dry `map` followed by the same `hydrology` edit, regardless of terrain allocation
-- [ ] Change only the sign of a spillway coordinate in the fingerprint field tests
-- [ ] Revisit direct `Flow` and `Demand` field reads in `initializer`; only the lane and supply walks destructure them exhaustively
+- [ ] Make `fingerprint_matches_across_worker_counts_on_parallel_avenues` independent of machine load while still requiring more than one worker in the parallel run (in review: #96)
+- [ ] Match fingerprints for a wet `map` and an independent dry `map` followed by the same `hydrology` edit, regardless of terrain allocation (in review: #96)
+- [ ] Change only the sign of a spillway coordinate in the fingerprint field tests (in review: #96)
+- [ ] Revisit direct `Flow` and `Demand` field reads in `initializer`; only the lane and supply walks destructure them exhaustively (in review: #96)
 - [x] [Open a named resident scenario revision and verify its authored plan](testing.md#open-a-named-scenario-revision) (#75)
 - [x] Give the scenario test a unique temporary directory and a cleanup guard instead of relying on the process ID and successful completion (#91)
 - [ ] Guard the `cli-river-{pid}.sqlite` temporary file in tests/hydrology.rs like the scenario directory
 - [ ] Report JSON syntax errors in malformed scenario commands instead of falling through to the resident decoder and reporting an unknown operation
-- [ ] Test that fingerprinting rejects files longer than their length prefix on non-Unix targets without relying on `/dev/zero`
+- [ ] Test that fingerprinting rejects files longer than their length prefix on non-Unix targets without relying on `/dev/zero` (in review: #96)
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
