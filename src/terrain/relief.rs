@@ -327,6 +327,16 @@ impl Lattice {
         self.heights.len()
     }
 
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.heights.capacity() * size_of::<f32>()
+            + self
+                .water
+                .as_ref()
+                .map_or(0, |w| w.capacity() * size_of::<Sample>())
+            + self.base.capacity() * size_of::<[usize; 3]>()
+            + self.tiles.capacity() * size_of::<Tile>()
+    }
+
     /// Raw lattice point for a bake, including signed depth on a dry bank.
     /// Exterior halo points beyond the whole map are level and dry.
     pub(crate) fn sample(&self, p: DVec2) -> (f32, Option<Sample>) {
@@ -511,17 +521,54 @@ impl Lattice {
     }
 
     pub(crate) fn height(&self, p: DVec2) -> f64 {
-        let (indices, weights) = self.facet(p);
+        self.height_on(self.facet(p))
+    }
+
+    fn height_on(&self, (indices, weights): ([usize; 3], [f64; 3])) -> f64 {
         let [a, b, c] = indices.map(|i| f64::from(self.heights[i]));
         a * weights[0] + b * weights[1] + c * weights[2]
     }
 
+    // Choose the triangle and weights in the resident frame first. Only
+    // integral sample addresses may be translated into a halo window.
+    fn map_facet(&self, side: i32, p: DVec2) -> ([usize; 3], [f64; 3]) {
+        let origin = DVec2::splat(-f64::from(side / 2));
+        let stride = side as usize + 1;
+        let (indices, weights) = Self::triangle(origin, stride, self.water.is_some(), p);
+        if self.stride == stride && self.origin == origin {
+            return (indices, weights);
+        }
+        let offset = (self.origin - origin).as_ivec2();
+        let local = indices.map(|i| {
+            let x = (i % stride) as i32 - offset.x;
+            let z = (i / stride) as i32 - offset.y;
+            z as usize * self.stride + x as usize
+        });
+        (local, weights)
+    }
+
+    pub(crate) fn map_height(&self, side: i32, p: DVec2) -> f64 {
+        if p.abs().max_element() >= f64::from(side / 2) {
+            0.
+        } else {
+            self.height_on(self.map_facet(side, p))
+        }
+    }
+
+    pub(crate) fn map_water(&self, side: i32, p: DVec2) -> super::Water {
+        self.water_on(p, self.map_facet(side, p))
+    }
+
     pub(crate) fn water_at(&self, p: DVec2) -> super::Water {
-        let mut reply = super::Water::dry(p, self.height(p));
+        self.water_on(p, self.facet(p))
+    }
+
+    fn water_on(&self, p: DVec2, facet: ([usize; 3], [f64; 3])) -> super::Water {
+        let mut reply = super::Water::dry(p, self.height_on(facet));
         let Some(samples) = &self.water else {
             return reply;
         };
-        let (indices, weights) = self.facet(p);
+        let (indices, weights) = facet;
         let corners = indices.map(|i| samples[i]);
         let mix = |f: fn(Sample) -> f32| {
             let [a, b, c] = corners.map(|s| f64::from(f(s)));
@@ -600,11 +647,7 @@ impl Field {
     }
 
     pub(crate) fn height(&self, p: DVec2) -> f64 {
-        if p.abs().max_element() >= f64::from(self.plan.half()) {
-            0.
-        } else {
-            self.grid.height(p)
-        }
+        self.grid.map_height(i32::from(self.plan.side), p)
     }
 
     // Validate before publishing. The same bounded walk emits paint on mesh
@@ -722,24 +765,29 @@ impl Field {
         }
         Ok(path)
     }
+}
 
-    pub(super) fn hit(&self, cast: Cast) -> Option<(f64, Part)> {
+impl Lattice {
+    // The global tile origin in (z, x) order is the resident traversal
+    // rank. Two pages can hit the same relief at exactly the same time.
+    pub(crate) fn hit(&self, cast: Cast) -> Option<(f64, Part, [i32; 2])> {
         let mut best = None;
-        for t in self.grid.tiles.iter().filter(|t| cast.reaches(t.bounds)) {
-            for indices in self.grid.tile(t) {
-                let tri = indices.map(|i| self.grid.vertex(i));
+        for t in self.tiles.iter().filter(|t| cast.reaches(t.bounds)) {
+            for indices in self.tile(t) {
+                let tri = indices.map(|i| self.vertex(i));
                 let [a, b, c] = tri;
                 if !cast.reaches([a.min(b).min(c).as_dvec3(), a.max(b).max(c).as_dvec3()]) {
                     continue;
                 }
                 if let Some(time) = cast.contact(Shape::Triangle(tri))
-                    && best.is_none_or(|old| time < old)
+                    && best.is_none_or(|(old, _)| time < old)
                 {
-                    best = Some(time);
+                    let p = t.bounds[0];
+                    best = Some((time, [p.z as i32, p.x as i32]));
                 }
             }
         }
-        best.map(|t| (t, Part::Relief))
+        best.map(|(t, tile)| (t, Part::Relief, tile))
     }
 }
 
@@ -1120,7 +1168,7 @@ mod tests {
                     "z={z}, limit={}",
                     cast.limit
                 );
-                assert_eq!(field.hit(cast).map(|(t, _)| t), expected);
+                assert_eq!(field.grid.hit(cast).map(|(t, ..)| t), expected);
             }
         }
     }
