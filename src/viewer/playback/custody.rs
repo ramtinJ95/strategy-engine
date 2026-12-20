@@ -1,7 +1,7 @@
 use super::{GOLD, Key, Ui, egui, pressed_once};
 use crate::traffic::{
     Traffic,
-    custody::{Row, Stage},
+    custody::{Holder, Row, Stage},
 };
 
 pub(super) fn heading(ui: &mut Ui, traffic: &Traffic) {
@@ -18,6 +18,7 @@ pub(super) fn heading(ui: &mut Ui, traffic: &Traffic) {
             && ui.input(|i| pressed_once(i, Key::F7)));
     egui::Popup::from_response(&title)
         .id(ui.make_persistent_id("custody"))
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .open_memory(toggle.then_some(egui::SetOpenCommand::Toggle))
         .at_position(egui::pos2(ui.max_rect().right(), title.rect.center().y))
         .align(egui::RectAlign::RIGHT)
@@ -35,6 +36,28 @@ pub(super) fn heading(ui: &mut Ui, traffic: &Traffic) {
             }
             rows(ui, "Recent events", &trace.events, true);
         });
+}
+
+fn holder_label(holder: &Holder) -> &'static str {
+    match holder {
+        Holder::Source => "source",
+        Holder::Resident => "resident",
+        Holder::Destination => "destination",
+        Holder::Lost => "lost",
+    }
+}
+
+#[test]
+fn holder_labels_match_protocol_names() {
+    for (holder, name) in [
+        (Holder::Source, "source"),
+        (Holder::Resident, "resident"),
+        (Holder::Destination, "destination"),
+        (Holder::Lost, "lost"),
+    ] {
+        assert_eq!(serde_json::to_value(&holder).unwrap(), name);
+        assert_eq!(holder_label(&holder), name);
+    }
 }
 
 fn rows(ui: &mut Ui, title: &str, rows: &[Row<'_>], follow_latest: bool) {
@@ -60,11 +83,13 @@ fn rows(ui: &mut Ui, title: &str, rows: &[Row<'_>], follow_latest: bool) {
                     Stage::Delivered => "delivered",
                     Stage::Lost => "lost",
                 };
+                let previous = holder_label(&row.previous);
+                let next = holder_label(&row.next);
                 let label = format!(
-                    "#{seq} · t{} · R{} · {}/{}/{} · {} {} · {}[{}] → {}[{}] · {stage} · {:?} → {:?}",
+                    "#{seq} · t{} · R{} · {}/{}/{} · {} {} · {}[{}] → {}[{}] · {stage} · {previous} → {next}",
                     e.tick, e.resident, ticket.request, ticket.unit, ticket.attempt,
                     row.quantity, row.good, row.source, row.source_bin, row.destination,
-                    row.destination_bin, row.previous, row.next
+                    row.destination_bin
                 );
                 let text = egui::RichText::new(label).monospace().color(egui::Color32::LIGHT_GRAY);
                 ui.add(egui::Label::new(text).extend());

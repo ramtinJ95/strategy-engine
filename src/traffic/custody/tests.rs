@@ -305,11 +305,13 @@ fn holes_and_rollover_preserve_active_slots_without_allocation() {
         assert_eq!(json!(sequences("active")), json!([null, 1, 2]));
         assert_eq!(json!(sequences("events")), json!(expected));
     }
+    let before = s.traffic().unwrap().fingerprint(&s.world);
     for limit in [0, 257] {
         assert_eq!(
             page(&mut s, None, limit).unwrap_err(),
             "custody trace limit must be 1 to 256"
         );
+        assert_eq!(s.traffic().unwrap().fingerprint(&s.world), before);
     }
 }
 
@@ -334,8 +336,11 @@ fn trace_is_advertised_but_requires_supply() {
         }
         assert_eq!(s.traffic().map(|t| t.lanes[0].flow.trips), trips);
         let before = json!(s.trial.as_ref().unwrap().reply());
+        let fingerprint = |s: &Session| s.traffic().map(|t| t.fingerprint(&s.world));
+        let hidden = fingerprint(&s);
         assert_eq!(s.execute(read()).unwrap_err(), error);
         assert_eq!(json!(s.trial.as_ref().unwrap().reply()), before);
+        assert_eq!(fingerprint(&s), hidden);
     }
 }
 
