@@ -8,11 +8,43 @@ pub(super) fn lattice_height(land: &crate::terrain::Field) -> impl Fn(DVec2) -> 
     let half = f64::from(land.plan.half());
     move |p| {
         assert!(
-            p.abs().max_element() <= half,
+            p.x.abs() <= half && p.y.abs() <= half,
             "{:?}: outside lattice at {p}",
             land.plan
         );
         land.grid.height(p)
+    }
+}
+
+#[test]
+fn lattice_height_checks_both_axes_before_sampling() {
+    let land = crate::Relief {
+        side: 96,
+        seed: 12,
+        peak: 14.,
+        half_pass: 10,
+    }
+    .bake()
+    .unwrap();
+    let height = lattice_height(&land);
+    // The closed 96 m frame includes the zero-height corners. A max
+    // reduction can silently discard a NaN when the other axis is valid.
+    for sign in [-1., 1.] {
+        assert_eq!(height(DVec2::new(sign * 48., -sign * 48.)), 0.);
+    }
+    for p in [
+        DVec2::new(f64::NAN, 0.),
+        DVec2::new(0., f64::NAN),
+        DVec2::new(48_f64.next_up(), 0.),
+        DVec2::new(0., (-48_f64).next_down()),
+    ] {
+        // A debug-only panic in the grid itself is not this guard.
+        let err = std::panic::catch_unwind(|| height(p)).expect_err("invalid lattice probe");
+        assert!(
+            err.downcast_ref::<String>()
+                .is_some_and(|s| s.contains("outside lattice at")),
+            "{p}"
+        );
     }
 }
 
