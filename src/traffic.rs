@@ -5,7 +5,7 @@
 mod allocations;
 mod control;
 pub use control::Control;
-mod custody;
+pub mod custody;
 mod distance;
 pub use distance::{CellDistance, SurfaceDistance};
 mod fingerprint;

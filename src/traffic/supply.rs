@@ -6,6 +6,7 @@ mod production;
 use super::{
     Cargo, Flow, Lane, Leg, MAX_AGENTS, MAX_FLOWS, Manifest, Traffic, TrafficStatus, WIDTH, World,
 };
+use arrayvec::ArrayVec;
 pub use production::{Amount, Process, Station};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -64,9 +65,9 @@ pub struct Request {
     #[serde(skip)]
     initial_units: u32,
     #[serde(skip)]
-    source: usize,
+    pub(super) source: usize,
     #[serde(skip)]
-    target: usize,
+    pub(super) target: usize,
     #[serde(skip)]
     route: Lane,
 }
@@ -95,6 +96,64 @@ struct DispatchRow {
 
 fn native_load(row: &DispatchRow) -> u32 {
     row.free.min(row.unclaimed).min(u32::from(row.capacity))
+}
+
+#[derive(Debug)]
+struct Refusal {
+    crew: usize,
+    reason: &'static str,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "crew {}: {}", self.crew, self.reason)
+    }
+}
+
+// Two endpoints per request, eight inputs + one output per station.
+const MAX_BINS: usize = MAX_FLOWS * (2 + 8 + 1);
+
+// Only numeric counters change before all crews agree. Keep this scratch
+// on the stack, not in the trial, its clones or its fingerprint.
+struct Candidate {
+    free: ArrayVec<u32, MAX_BINS>,
+    unclaimed: ArrayVec<u32, MAX_FLOWS>,
+    batches: ArrayVec<(u32, Option<u64>), MAX_FLOWS>,
+    next_due: Option<u64>,
+    pending_output: u32,
+    total: u32,
+}
+
+impl Candidate {
+    fn new(board: &Supply) -> Self {
+        Self {
+            free: board.stock.iter().map(|b| b.units).collect(),
+            unclaimed: board.requests.iter().map(|r| r.unclaimed).collect(),
+            batches: board
+                .production
+                .iter()
+                .map(|s| (s.finished, s.due))
+                .collect(),
+            next_due: None,
+            pending_output: board.pending_output,
+            total: board.total,
+        }
+    }
+
+    fn publish(self, board: &mut Supply) {
+        for (bin, units) in board.stock.iter_mut().zip(self.free) {
+            bin.units = units;
+        }
+        for (request, remaining) in board.requests.iter_mut().zip(self.unclaimed) {
+            request.unclaimed = remaining;
+        }
+        for (station, state) in board.production.iter_mut().zip(self.batches) {
+            (station.finished, station.due) = state;
+        }
+        board.next_due = self.next_due;
+        board.pending_output = self.pending_output;
+        board.total = self.total;
+    }
 }
 
 #[cfg_attr(test, derive(PartialEq))]
@@ -222,8 +281,6 @@ fn bin(stock: &mut Vec<Stock>, site: &str, good: &str) -> usize {
 
 impl Traffic {
     pub(crate) fn supply(world: &World, plan: SupplyPlan) -> Result<Self, String> {
-        // Two endpoints per request, eight inputs + one output per station.
-        const MAX_BINS: usize = MAX_FLOWS * (2 + 8 + 1);
         let SupplyPlan {
             right_of_way,
             crews,
@@ -391,17 +448,40 @@ impl Traffic {
     }
 
     pub(super) fn dispatch(&mut self) {
-        self.dispatch_with(native_load).expect("valid native load");
+        self.dispatch_with(|row| Ok(native_load(row)))
+            .expect("valid native load");
     }
 
-    // Validation precedes each reservation, not the entire tick. Only the
-    // infallible native rule runs on a live trial.
-    fn dispatch_with(&mut self, rule: fn(&DispatchRow) -> u32) -> Result<(), &'static str> {
-        let board = self.supply.as_mut().expect("supply trial");
+    fn dispatch_with(
+        &mut self,
+        rule: impl Fn(&DispatchRow) -> Result<u32, &'static str>,
+    ) -> Result<(), Refusal> {
+        let board = self.supply.as_ref().expect("supply trial");
         if !board.wake && board.next_due != Some(self.tick) {
             return Ok(());
         }
-        board.produce(self.tick);
+        let mut candidate = Candidate::new(board);
+        candidate.produce(self.tick, &board.production);
+        let mut loads = [None; MAX_FLOWS];
+        for (crew, lane) in self.lanes.iter().enumerate() {
+            // An outbound tail only turns; a returning tail can reload now.
+            if lane.arrived != lane.active || (lane.delivery.is_some() && !lane.returning) {
+                continue;
+            }
+            if let Some((id, claim)) = board
+                .choose_load(crew, lane.flow.count, &candidate, &rule)
+                .map_err(|reason| Refusal { crew, reason })?
+            {
+                candidate.free[board.requests[id].source] -= claim;
+                candidate.unclaimed[id] -= claim;
+                loads[crew] = Some((id, claim));
+            }
+        }
+
+        // No more rule calls. Publish production and claims before any
+        // crew turns, reroutes or receives a ticket.
+        let board = self.supply.as_mut().expect("supply trial");
+        candidate.publish(board);
         let mut offset = 0;
         let mut rerouted = false;
         let mut changed = false;
@@ -425,13 +505,11 @@ impl Traffic {
                 lane.manifest = None;
                 lane.delivery = None;
             }
-            let Some((id, claim)) = board.choose_load(index, lane.flow.count, rule)? else {
+            let Some((id, claim)) = loads[index] else {
                 continue;
             };
-            let r = &mut board.requests[id];
+            let r = &board.requests[id];
             changed = true;
-            board.stock[r.source].units -= claim;
-            r.unclaimed -= claim;
             if lane.flow.to != r.demand.to {
                 // Home, crew and cargo are unchanged. Share the immutable
                 // forecasts instead of copying both paths on every switch.
@@ -472,14 +550,15 @@ impl Supply {
         &self,
         crew: usize,
         capacity: u16,
-        rule: fn(&DispatchRow) -> u32,
+        candidate: &Candidate,
+        rule: impl Fn(&DispatchRow) -> Result<u32, &'static str>,
     ) -> Result<Option<(usize, u32)>, &'static str> {
         let mut eligible = self.choices[crew]
             .iter()
             .copied()
             .filter(|&id| {
                 let r = &self.requests[id];
-                r.unclaimed != 0 && self.stock[r.source].units != 0
+                candidate.unclaimed[id] != 0 && candidate.free[r.source] != 0
             })
             .peekable();
         while let Some(request) = eligible.next() {
@@ -490,12 +569,12 @@ impl Supply {
                 request,
                 source: r.source,
                 target: r.target,
-                free: self.stock[r.source].units,
-                unclaimed: r.unclaimed,
+                free: candidate.free[r.source],
+                unclaimed: candidate.unclaimed[request],
                 delivered: r.delivered,
                 last_eligible: eligible.peek().is_none(),
             };
-            let take = rule(&row);
+            let take = rule(&row)?;
             if take > row.free || take > row.unclaimed || take > u32::from(capacity) {
                 return Err("load exceeds stock, demand or crew capacity");
             }
@@ -633,7 +712,7 @@ mod tests {
         t.dispatch_with(|row| {
             if row.request == 0 {
                 assert!(!row.last_eligible);
-                return 0;
+                return Ok(0);
             }
             assert_eq!(
                 *row,
@@ -649,7 +728,7 @@ mod tests {
                     last_eligible: true,
                 }
             );
-            2
+            Ok(2)
         })
         .unwrap();
         let b = t.supply.unwrap();
@@ -660,11 +739,133 @@ mod tests {
     }
 
     #[test]
+    fn refused_dispatch_is_atomic_with_production_due() {
+        use crate::{Reply, traffic::allocations::ALLOCATIONS};
+        use serde_json::{json, to_vec};
+
+        let mut s = Session::default();
+        let map = include_str!("../../scenes/supply.jsonl")
+            .lines()
+            .next()
+            .unwrap();
+        s.execute(serde_json::from_str(map).unwrap()).unwrap();
+        for (crews, failing, decision, message) in [
+            (
+                2,
+                1,
+                Ok(2),
+                "crew 1: load exceeds stock, demand or crew capacity",
+            ),
+            (2, 1, Ok(0), "crew 1: cannot skip the last eligible request"),
+            (2, 1, Err("rule refused"), "crew 1: rule refused"),
+            (2, 0, Err("rule refused"), "crew 0: rule refused"),
+            (3, 2, Err("rule failed"), "crew 2: rule failed"),
+        ] {
+            // At tick 0 the mill consumes the only log. Tick 1 publishes three
+            // planks and consumes the restock before either crew can claim it.
+            let plan = serde_json::from_value(json!({
+                "crews":vec![json!({"home":"mill","count":1});crews],
+                "stock":[{"site":"mill","good":"log","units":1}],
+                "requests":[{"from":"mill","to":"store","good":"log","units":1},
+                            {"from":"mill","to":"bakery","good":"plank","units":3}],
+                "production":[{"site":"mill","inputs":[{"good":"log","units":1}],
+                               "output":{"good":"plank","units":3},"batches":2,"ticks":1}]
+            }))
+            .unwrap();
+            let mut control = Traffic::supply(&s.world, plan).unwrap();
+            control
+                .restock(Stock {
+                    site: "mill".into(),
+                    good: "log".into(),
+                    units: 1,
+                })
+                .unwrap();
+            // Same boundary as run_ticks, before dispatch or movement.
+            control.tick += 1;
+            assert_eq!(control.supply.as_ref().unwrap().production[0].due, Some(1));
+            let mut t = control.clone();
+            let before = ALLOCATIONS.get();
+            let refusal = t
+                .dispatch_with(|row| {
+                    let left = 3 - row.crew as u32;
+                    assert_eq!((row.request, row.free, row.unclaimed), (1, left, left));
+                    if row.crew == failing {
+                        decision
+                    } else {
+                        Ok(native_load(row))
+                    }
+                })
+                .unwrap_err();
+            assert_eq!(ALLOCATIONS.get(), before);
+            assert_eq!(refusal.to_string(), message);
+            let trace = |trial: &Traffic| trial.custody.as_ref().unwrap().trace_bytes();
+            let original_trace = trace(&control);
+            assert_eq!(trace(&t), original_trace);
+            let bytes = |trial: &Traffic| {
+                let fp = Reply::Fingerprint(trial.fingerprint(&s.world));
+                to_vec(&(Reply::Traffic(trial), fp)).unwrap()
+            };
+            assert!(bytes(&t) == bytes(&control), "traffic or fingerprint drift");
+            t.assert_same_state(&control);
+
+            // An explicit retry at the same tick must publish exactly once.
+            t.dispatch();
+            control.dispatch();
+            t.assert_same_state(&control);
+            assert_ne!(trace(&t), original_trace);
+            let board = t.supply.as_ref().unwrap();
+            assert_eq!(board.production[0].finished, 1);
+            assert_eq!(board.next_due, Some(2));
+            // One three-plank batch remains. Both logs have been consumed;
+            // the first three planks count even when reserved by a crew.
+            assert_eq!(board.pending_output, 3);
+            assert_eq!(board.total, 3);
+            assert_eq!(board.requests[1].unclaimed, 3 - crews as u32);
+            assert_eq!(board.totals(&t.lanes).reserved, crews as u32);
+        }
+    }
+
+    #[test]
+    fn refused_reload_leaves_the_returning_tail_home() {
+        let mut s = Session::default();
+        for line in include_str!("../../tests/dispatch/working-street.jsonl")
+            .lines()
+            .take(4)
+        {
+            let mut command = serde_json::from_str(line).unwrap();
+            if let Command::Supply { plan } = &mut command {
+                // Both carriers take the first trip; one unit remains for the retry.
+                plan.requests[0].units = 3;
+            }
+            s.execute(command).unwrap();
+        }
+        let mut t = s.traffic().unwrap().clone();
+        t.advance(2227);
+        assert!(t.lanes[0].returning);
+        t.tick += 1;
+        let control = t.clone();
+        let refusal = t.dispatch_with(|_| Err("refused")).unwrap_err();
+        assert_eq!(refusal.to_string(), "crew 0: refused");
+        t.assert_same_state(&control);
+
+        t.dispatch();
+        let lane = &t.lanes[0];
+        assert!(!lane.returning);
+        assert_eq!((lane.started_at, lane.arrived, lane.active), (2228, 0, 1));
+        assert_eq!(lane.delivery.as_ref().unwrap().request, 0);
+        assert_eq!(lane.manifest.as_ref().unwrap().at_source, 1);
+        t.custody
+            .as_ref()
+            .unwrap()
+            .assert_single_reservation(2228, 0, 0, 2);
+    }
+
+    #[test]
     fn invalid_load_never_reserves_or_assigns() {
         let (world, mut t) = ready();
-        let reject = |mut trial: Traffic, rule| {
+        let reject = |mut trial: Traffic, rule: fn(&DispatchRow) -> u32| {
             let before = trial.clone();
-            assert!(trial.dispatch_with(rule).is_err());
+            assert!(trial.dispatch_with(|row| Ok(rule(row))).is_err());
             assert_eq!(
                 trial.fingerprint(&world).sections,
                 before.fingerprint(&world).sections
