@@ -438,6 +438,75 @@ one-way crates (24-tick departures) at 1,547. Supply stops at 6,219
 and finishes at 8,262; production stops at 8,898 and finishes at 10,103.
 Paths, release times and clearance for the load are unchanged.
 
+#### Read a working street
+
+Use the [planted street](../scenes/street-verge.jsonl) with the orders
+from [production](../scenes/production.jsonl). Keep the seven plots, trees
+and road fixed. Start with roofs on, no labels and no selection.
+
+```sh
+cargo build --locked --no-default-features
+bin=target/debug/strategy-engine
+{
+  cat scenes/street-verge.jsonl
+  jq -c 'select(.op=="supply")' scenes/production.jsonl
+  echo '{"op":"step_census","ticks":360}'
+  jq -nc '(0,90,180,270) as $yaw | (36,84,204) as $span |
+    {op:"capture",camera:{target:(if $span==36 then [13.25,-7.375] else [0,0] end),
+    target_y:3,span:$span,yaw:$yaw,tilt:49,size:[1440,900]}}'
+  for n in 1 2 3; do echo '{"op":"step_census","ticks":3600}'; done
+  echo '{"op":"supply_plan"}'
+  echo '{"op":"restock","stock":{"site":"bakery","good":"fuel","units":1}}'
+  echo '{"op":"step_census","ticks":3600}'
+  echo '{"op":"supply_plan"}'
+} | "$bin" > target/working-street.jsonl
+jq -c 'if .result=="census" then [.tick,.status,.supply.carried,.supply.delivered]
+  elif .result=="supply_plan" then .plan.stock
+  elif .error then error(.error) else empty end' target/working-street.jsonl
+jq -r 'select(.result=="capture").png_base64' target/working-street.jsonl |
+  for yaw in 0 90 180 270; do
+    for span in 36 84 204; do
+      read -r png && printf '%s' "$png" | base64 -d > "target/street-$yaw-$span.png"
+    done
+  done
+```
+
+At tick 360 two carriers have grain. At 9,840 the bakery has flour but
+no fuel. Eight units have changed hands and the store has two loaves.
+Restock at the bakery. At 11,889 expect `complete`, ten transfers and
+four loaves at the store. Transfers include ingredients as well as bread.
+These are the planted street's
+timings, not the [terrace production trial](#run-a-production-chain).
+
+Show the 84 m views first, in shuffled order. Ask someone to point out
+the mill, bakery and store and trace the route between them. Record
+mistaken identities and where the route disappears. Use 36 m to inspect
+the mill and 204 m for distant cues. Repeat after changing **one** cue,
+then check the [forest town](#walk-the-kit-town) for repetition and
+occlusion. Recheck loaded access and the same delivery counts. A passing
+replay does not establish human recognition.
+
+**Why rotate?** On `34163b4`, the street mill's sails are edge-on at 90°
+and 270°. In the forest town all 1,600 mills in seeds 0–99 had south-facing
+doors. At `mill-7` on seed 17 (target `[32.5,-25.375]`, target height 4 m,
+84 m span, 49° tilt), the sails appear edge-on at 0° and 180°. Summing
+distinct `(size, wall_height, roof_rise)` tuples **within each town** gave
+11,199 for 11,200 buildings. That leaves little exact whole-building
+reuse. It tells us nothing about whether a player recognises a mill.
+
+To repeat the count, expect `[100,11200,11199,1600,1600]`: towns,
+buildings, distinct dimension combinations, mills and mills facing south.
+
+```sh
+jq -c 'range(100) as $s | .recipe.seed=$s' scenes/forest.jsonl |
+  target/debug/strategy-engine |
+  jq -c '[.plan.sites[] | select(.construction)] |
+    [length, (unique_by([.size,.wall_height,.roof_rise]) | length),
+     ([.[] | select(.landmark=="sails")] | length),
+     ([.[] | select(.landmark=="sails" and .door=="south")] | length)]' |
+  jq -s '[length, (map(.[0])|add), (map(.[1])|add), (map(.[2])|add), (map(.[3])|add)]'
+```
+
 #### Separate building copies
 
 Use these three fixed stops at tick zero for the next reuse comparison.
