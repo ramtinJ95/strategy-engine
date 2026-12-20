@@ -284,6 +284,7 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Repeat the reservation wait at the west mouth and with a wide carrier (#72)
 - [ ] Resolve site support and clearance per surface and draw graded approaches
 - [ ] [Place boulders under and on a dry span](../scenes/stacked-props.jsonl) (in review: #88)
+- [ ] [Deliver from a ground-level house under a dry span and return while a walker crosses above](testing.md#deliver-from-a-house-under-the-deck)
 - [ ] Keep an under-deck boulder on its own plane while dragging with the cutaway off: `camera.terrain` can jump between deck and ground, though candidates still validate atomically
 - [x] Carve a riverbed and model flow and wetness on resident terrain (#48)
 - [x] Fit or refuse a river near the map edge without sampling beyond the terrain (#74)
@@ -329,11 +330,9 @@ code still assumes a ridge in these places:
   for reservation waits, off-centre blocks, edge links on 2 m banks
   and widths below 0.6 m.
 - Extend the bank lifecycle test with live relief, `move_stairs` and road edits beside banks.
-- `routes::connect` and `routes::generate` target roads on the site's level,
-  but they and `check_plot` still use 2D walls and setbacks. `site_level`
-  uses the site centre. `World::assemble` and `entry_line` take the topmost
-  support at the centre and door respectively. `trace` infers a hit site's
-  level at its centre. Sites need explicit support and clearance per surface.
+- Dry openings accept a ground house with a supported apron. Its model,
+  entry line, approach and hit reports use the placed support. Deck doors
+  inside an opening and sites above water still need their own rules.
 - Only the opt-in straight hill road clips its paint to native facets.
   Other roads and paths still draw at the first point's elevation plus
   an offset. A level landing and tapered fill still need terrain support.
