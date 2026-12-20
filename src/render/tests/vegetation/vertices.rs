@@ -18,6 +18,10 @@ struct Corner {
     shadow: [f32; 4],
     copy_clip: [f32; 4],
     lighting: [[f32; 4]; 3],
+    copy_shadow: [f32; 4],
+    body_clip: [f32; 4],
+    body_shadow: [f32; 4],
+    receiver: [f32; 4],
 }
 
 const BLOCK: usize = 6 * 6;
@@ -348,10 +352,33 @@ fn packed_light_preserves_orthographic_w_and_every_light_bit() {
         ambient: Vec3::new(0.32, 0.42, 0.53),
         direct: Vec3::new(0.94, 0.85, 0.66),
     };
-    let uniform = SceneUniform::pack([Mat4::IDENTITY; 2], sun, FULL, [0.; 2]);
+    let cam = Camera {
+        target: [2., -3.],
+        tilt: Some(43.),
+        yaw: 17.,
+        ..Camera::default()
+    };
+    let [view, light] = cam.matrices(world.ceiling(), sun.direction);
+    let uniform = SceneUniform::pack([view, light], sun, FULL, [0.; 2]);
     let c = readback(&r, &pipeline, &uniform, &inputs, &copies.vertices[..1])[0];
-    for w in [c.clip[3], c.shadow[3], c.copy_clip[3]] {
-        assert_eq!(w.to_bits(), 1f32.to_bits());
+    let tree = Vec3::from(c.relative).extend(1.);
+    let copy = Vec3::from(copies.vertices[0].position).extend(1.);
+    let body = Vec3::new(1.25, 0.5, -1.5).extend(1.);
+    for (got, expected) in [
+        (c.clip, view * tree),
+        (c.shadow, light * tree),
+        (c.copy_clip, view * copy),
+        (c.copy_shadow, light * copy),
+        (c.body_clip, view * body),
+        (c.body_shadow, light * body),
+        (c.receiver, light * tree),
+    ] {
+        assert_eq!(got[3].to_bits(), 1f32.to_bits());
+        // Dot product contraction may differ between the CPU and GPU.
+        assert!(
+            expected.abs_diff_eq(got.into(), 4. * f32::EPSILON),
+            "{got:?} vs {expected:?}"
+        );
     }
     for (got, expected) in c
         .lighting
@@ -369,14 +396,18 @@ fn corner_pipeline(r: &Renderer) -> gpu::ComputePipeline {
     // Call the actual entry bodies from compute; WGSL doesn't permit
     // calling a function while it still has stage or result attributes.
     let mut source = include_str!("../../settlement.wgsl")
-        .replace("@vertex fn tree_project", "fn tree_project")
-        .replace("@vertex fn project", "fn project")
+        .replace("@vertex fn ", "fn ")
+        .replace("-> @builtin(position) vec4f", "-> vec4f")
         .replace("@builtin(vertex_index) ", "")
-        .replace("@builtin(instance_index) ", "")
-        .replace(
-            "@vertex fn tree_shadow(t: Tree) -> @builtin(position)",
-            "fn tree_shadow(t: Tree) ->",
-        );
+        .replace("@builtin(instance_index) ", "");
+    // Derivatives and PCF require a fragment stage. Reuse just the actual
+    // receiver projection between the derivatives and the texture lookup.
+    let (_, shade) = source.split_once("@fragment fn shade").unwrap();
+    let (project, _) = shade.split_once("let uv =").unwrap();
+    let projection = &project[project.rfind("let p =").unwrap()..];
+    source.push_str(&format!(
+        "\nfn receiver(s: Surface) -> vec4f {{ {projection} return light; }}"
+    ));
     source.push_str(
         "
 struct Corner {
@@ -385,6 +416,7 @@ struct Corner {
     finish_flags: u32,
     clip: vec4f, shadow: vec4f, copy_clip: vec4f,
     lighting: array<vec4f,3>,
+    copy_shadow: vec4f, body_clip: vec4f, body_shadow: vec4f, receiver: vec4f,
 }
 @group(0) @binding(6) var<storage,read> poses: array<Tree>;
 @group(0) @binding(7) var<storage,read_write> output: array<Corner>;
@@ -397,11 +429,14 @@ fn corners(@builtin(global_invocation_id) id: vec3u) {
         let s = tree_project(t);
         let c = copies[id.x];
         let copy = Vertex(bitcast<vec3f>(c.xyz), unpack4x8unorm(c.w));
+        let body = Body(vec3f(0.,0.25,0.), vec4f(1.), vec2f(0.),
+                        vec4f(1.25,0.,-1.5,1.), vec4f(1.,0.,2.,0.));
         let sun = lighting();
         output[id.x] = Corner(v.world, pack4x8unorm(v.paint),
             s.relative, pack4x8unorm(vec4f(s.pigment,0.)), s.finish_flags,
             s.clip, tree_shadow(t), project(copy, 0u, 1u).clip,
-            array(vec4f(sun.direction,0.), vec4f(sun.direct,0.), vec4f(sun.ambient,0.)));
+            array(vec4f(sun.direction,0.), vec4f(sun.direct,0.), vec4f(sun.ambient,0.)),
+            shadow(copy), body_project(body).clip, body_shadow(body), receiver(s));
     }
 }",
     );
