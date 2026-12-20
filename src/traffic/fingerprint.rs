@@ -52,6 +52,7 @@ impl Traffic {
             agents,
             lanes,
             supply,
+            custody,
             work,
             districts: _,
             pool: _,
@@ -118,7 +119,8 @@ impl Traffic {
             board.fingerprint(&mut initializer, &mut stock, &mut production);
         }
 
-        // "scripts" reserved for future controller identity and state, absent in v1.
+        let mut deliveries = Section::new("custody");
+        custody.feed(&mut deliveries);
         Fingerprint::new(
             *tick,
             [
@@ -130,6 +132,7 @@ impl Traffic {
                 stock,
                 production,
                 jobs,
+                deliveries,
             ],
         )
     }
