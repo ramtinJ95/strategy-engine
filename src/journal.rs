@@ -341,7 +341,7 @@ impl Session {
         checkpoint: bool,
     ) -> Result<(&Trace, Option<Checkpoint>), String> {
         if checkpoint && self.motion().is_some() {
-            return Err("walking checkpoint does not support solo travel".into());
+            return Err("checkpoint does not support solo travel".into());
         }
         let Some(Trial::Traffic(t)) = &self.trial else {
             return Err("no current delivery".into());
