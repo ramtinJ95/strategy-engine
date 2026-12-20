@@ -3748,6 +3748,7 @@ actions on stdin, one JSON object per line. Each returns a flushed frame:
 | --- | --- |
 | `{"op":"observe"}` | Read the last frame and visible text centres in `labels`. |
 | `{"op":"inspect"}` | Read one full frame even in compact mode. No repaint or clock advance. |
+| `{"op":"replay_state"}` | Read a resident trial's [fingerprint, stock and walker count](#check-deliveries-off-camera) in `replay_state`. No repaint or clock advance. |
 | `{"op":"click","label":"To mill"}` | Press and release at a unique exact text centre. Missing or ambiguous labels are errors. Text can be non-interactive; check the resulting state. |
 | `{"op":"key","key":"E","hold":70}` | Tap an egui key or hold for 0–1,200 virtual frames. Omit `hold` for a tap. |
 | `{"op":"drag","from":[702,370],"to":[655,280]}` | Left drag in full-frame pixels. This moves the courtyard fountain clear. Use equal points for a coordinate click. |
@@ -3825,6 +3826,51 @@ paints eight times, so it runs all 16 ticks without a stall.
 F4's virtual clock label stays at the 60 Hz simulation rate. This is
 **not** an FPS benchmark. CPU timings, text and pixels can vary. The driver
 cannot verify native presentation, window focus, hardware gestures or feel.
+
+### Check deliveries off camera
+
+Does the grain still move when the street is out of view? Start at tick
+3,100 with roofs on. Pause while panning, resume for a second out of sight,
+then bring the street back while the simulation keeps running.
+
+```sh
+cargo build --locked --release
+{
+  head -4 tests/dispatch/working-street.jsonl
+  echo '{"op":"step_census","ticks":3100}'
+} > target/off-camera.jsonl
+{
+  echo '{"op":"key","key":"P"}'
+  echo '{"op":"advance","frames":60}'
+  echo '{"op":"replay_state"}'
+  echo '{"op":"key","key":"P"}'
+  echo '{"op":"key","key":"D","hold":120}'
+  echo '{"op":"advance","frames":6}'
+  echo '{"op":"key","key":"P"}'
+  echo '{"op":"advance","frames":60}'
+  echo '{"op":"replay_state"}'
+  echo '{"op":"key","key":"Home"}'
+  echo '{"op":"advance","frames":60}'
+  echo '{"op":"replay_state"}'
+} | STRATEGY_DRIVE_HZ=60 target/release/strategy-engine --drive --compact target/off-camera.jsonl |
+  jq -c 'select(.replay_state) | [.census.tick,.replay_state.walkers,
+    .census.supply.carried,.census.supply.delivered,.replay_state.fingerprint.combined]'
+```
+
+Expect `[3160,1,1,2,…]`, `[3220,0,2,3,…]`, `[3280,2,2,3,…]`: tick,
+walkers in the displayed scene, loads carried, deliveries and fingerprint.
+Flour reaches the bakery at 3,181. Baking starts and a carrier picks up
+grain at 3,182; a second grain pickup follows at 3,208. No walker was
+submitted during that second. A cached paint uploads nothing even if a
+walker is still on screen, so `walkers` counts the last drawn scene.
+
+Run `cargo test --locked --test agents -- --ignored --test-threads=1 off_camera`
+to compare every [fingerprint section](#compare-two-deliveries), stock bin
+and census field except worker telemetry against both an unrendered replay
+and a camera that stays put. The test checks each away paint at 30, 60 and
+144 Hz, with worker limits 1 and 4. The street runs serially; a second case
+uses 8,192 loaded residents on 64 independent avenues and checks completed
+packing work at ticks 4,660, 4,720 and 4,780. Both maps stay resident.
 
 ## Replay a layout in the viewer
 
