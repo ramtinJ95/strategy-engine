@@ -2049,6 +2049,32 @@ vector growth and ID capacity, excluding SQLite, thread and transport costs.
 The revisit test pins 12 loads, 63,414 cached bytes and 527,216 charged
 work bytes on the 64-bit test build.
 
+### Forecast a crossing without loading the view
+
+Use the same unedited four-home `pass.sqlite`. Compare a full crossing
+with a walk past the tree from the probe:
+
+```sh
+"$bin" --regions --navigation "$dir/pass.sqlite" <<'EOF'
+{"op":"forecast","route":{"points":[[1,-192],[-1,192]]},"speed":46.08062499576149,"width":0.6,"height":1.8}
+{"op":"forecast","route":{"points":[[-96.5,-102],[-96.5,-99]]},"speed":3,"width":0.3,"height":3}
+{"op":"inspect"}
+EOF
+```
+
+Expect `arrived` at tick 501 with two points, then `blocked` at tick 45
+by `tree108` foliage after `2.2079152112785554` m. Inspect still shows no
+focus or resident regions. These are predicted ticks: no trial starts.
+`travel`, `step` and `traffic` require a resident session.
+
+The command runs on the storage worker at one save revision. Like `probe`,
+it rejects points outside the package. Across the entire forecast it allows
+16,384 page visits (including cached height reads), 4,096 contacts and
+4 MiB of work: 2 MiB for the probe, 1 MiB for profiles and cuts, and up to
+1 MiB for decoded route storage. These limits exclude the two cached pages,
+the reopened graph, SQLite and transport. Exceeding a limit returns an
+error, not a shortened trip.
+
 ## Cross a terrace
 
 The optional plan field `"terrace":{"edge_z":-3,"stair_x":2,"steps":16}`
