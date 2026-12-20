@@ -3,9 +3,10 @@
 **Current: Phase 2 — procedural asset construction.** Every ward now
 uses the building kit. Trees share full and coarse templates; buildings
 now skip [hidden rooms](testing.md#building-visibility) but still use
-[separate copies](testing.md#separate-building-copies). Next, check the
-tree transition visually and compare building reuse designs.
-Can you recognise a mill and follow its road without labels?
+[separate copies](testing.md#separate-building-copies). Next, follow a
+[delivery on one working street](testing.md#read-a-working-street) with
+the roofs on. Can you recognise the mill even when its sails are edge-on?
+Use that street to compare part reuse, then check the forest transition.
 
 **Game development: not ready.** Crowd trials and a two-level crossing
 work on resident maps, not the streamed landscape. We start building the
@@ -37,6 +38,12 @@ agent controls and performance measurements with each system.
 regions and less than 4 MiB of resident static geometry. Return Home and
 match the original scene pixel for pixel.
 
+**Progress**
+
+- [x] Travel over 3 km with at most 25 regions and under 4 MiB, then match Home exactly (#43, #51)
+- [x] Share terrain edges and reopen distant saves across large bakes (#41, #43)
+- [x] Jump between survey views and compare geometry and shadows with the full map (#42)
+
 **Evidence:** the release replay travelled 3,168 m across a 3,072 m square
 and peaked at 25 of 4,096 regions and 2,392,620 bytes of region data
 with [shared trees](testing.md#compare-tree-detail). Run this release-only
@@ -66,6 +73,37 @@ same parts supply picking, collision, shadows and shelter. Both share the
 [painted atlas at 16 pixels per metre](testing.md#inspect-painted-surfaces).
 The kit pairs pigments
 with named surfaces. Generated strokes stand in for hand-painted art.
+
+**Progress**
+
+- [x] Build the street from a JSON kit with shared 16 px/m finishes (#46, #47)
+- [x] Replay a seed, match slider and command edits on reload and reject invalid edits (#47)
+- [x] Check paired doors under load, roof joints, shelter and planted entrance sight lines (#47)
+- [x] Keep routes clear under overlapping crowns (#45)
+- [x] Share tree geometry across resident and streamed pages (#51)
+- [x] Reduce distant tree triangles in both passes and check the page switch (#53)
+- [ ] Confirm tree rendering times on a quiet machine (timing provisional)
+- [x] Fit every ward and forecast both loads to all 112 forest entrances (#52, #54)
+- [x] Plant once against finished buildings and preserve saved planting (#54)
+- [ ] Confirm generation times on a quiet machine (timing provisional)
+- [ ] Check the replanted forest approaches with roofs on (human check)
+- [ ] Decide which saved plans must keep single-door geometry (owner decision)
+- [ ] Retire the temporary Street opt-in and single-door branches
+- [ ] Compare village roof colours and the loaded mill approach (human check)
+- [ ] Choose height steps with instancing and measure moving quads separately
+- [x] Measure separate building copies and cull hidden buildings and rooms per pass (#52, #56)
+- [ ] Revisit buried faces after choosing a reuse design
+- [ ] Decide whether to use painted facades (owner decision)
+- [x] Replay grain to bread on the planted street and capture four directions (#60)
+- [ ] Automate the working-street delivery and stock checks (in review: #61)
+- [ ] Test the mill cap, oven yard and loading canopy one cue at a time
+- [ ] Find the mill, bakery and store and trace the delivery from four sides without labels (human check)
+- [ ] Compare the canopy and cupola and approve the store colour (human check)
+- [ ] Compare part reuse at three town stops and recheck joints and loaded clearance
+- [ ] Judge crowns, shadows and roads through the live forest zoom (human check)
+- [x] Distinguish a camera cutaway from a physical roof edit (#47)
+- [ ] Show lower building geometry bytes and fewer distant triangles; record draws and uploads
+- [ ] Find the mill and trace its approach in the unlabelled forest town with roofs on (human check)
 
 **Steps, in order:**
 
@@ -136,14 +174,21 @@ colour pixels at 960 / 1440 width, 1,675 / 3,426 coverage pixels and
 56,075 shadow texels on that forest view. It replaced open entrances with
 dark marks. Neither trial is enabled.
 
-**Next check:** judge crown shape, shadows and road readability in motion
-at the [forest transition](testing.md#compare-tree-detail). For buildings,
-ask a player to find a mill and trace its approach on
-the unlabelled forest town. Can they also distinguish stores by the
-slate cupola and matching roof at regional zoom, or do stores need
-their own colour? At the [three fixed stops](testing.md#separate-building-copies),
-compare uploads, draws and submitted triangles after reuse. Keep roads
-and trees fixed and repeat the joint and clearance checks.
+**Next checks, before adding more building types:**
+
+1. [Read one working street](testing.md#read-a-working-street). Try a
+   distinctive mill cap, a bakery oven yard and a store loading canopy.
+   Change one cue at a time. Can someone identify all three from four
+   directions and trace the delivery without labels? Compare the canopy
+   with the existing slate cupola before deciding on a store colour.
+2. Keep the working street as the fixed visual reference. Measure uploads
+   for one door opening or one reroll. Compare [shared parts](engine-direction.md#3-asset-construction-and-the-painted-surface)
+   with separate copies at the [three town stops](testing.md#separate-building-copies) (112 buildings).
+   Keep the design, roads and trees fixed. Measure bytes, uploads, draws,
+   triangles and frame times. Repeat the joint and loaded clearance checks.
+3. Check that the cues still work in the unlabelled forest town. Judge
+   crown shape, shadows and road readability in motion at the
+   [forest transition](testing.md#compare-tree-detail).
 
 **Exit checks:**
 
@@ -184,12 +229,26 @@ yet meet an existing plan terrace or relief. Even a flush terrace at
 exactly the right height fails the rule requiring more than 0.5 m between
 bases.
 
-**Next check:** land the rim on a terrace or graded relief at matching
-height. Decouple grade-link support from `Span::extent()` and `bank_at()`
-rather than adding terrain controls to the span. Check the general
-heightfield for walkable, non-water support across the entire width.
-Then turn the crossing and repeat the two-walker trial. Carry a road
-over water between sloping banks. Generate a
+**Progress**
+
+- [x] Generate resident slopes, cross terrace stairs and connect roads automatically (#29, #13, #4)
+- [x] Cross above a tunnel without switching levels and deliver via stairs (#50)
+- [x] Keep authored and generated routes on their surfaces through shared vertices (#55)
+- [ ] Carry a road over water between sloping banks
+- [ ] Cross a generated cave and ridge at the same point without changing levels
+- [ ] Pin the resident route results that streamed crossings must match (in review: #59)
+- [ ] Evict and reload a cross-region route without losing or adding connections
+- [ ] Join a road to a deck at grade without stairs (in review: #57)
+- [ ] Resolve site support and clearance per surface and draw graded approaches
+- [ ] Carve a riverbed and model flow and wetness on resident terrain (in review: #48)
+- [ ] Carry riverbeds, flow and wetness across region seams (in review: #49)
+- [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
+- [ ] Follow a walker on the deck, sample flow below and check bank planting across the seam
+- [ ] Close and reopen the bridge; report a detour or blockage and restore access
+- [ ] Change a spillway across a seam and move a tree without changing drainage or pinned roads
+- [ ] Preview a gate and store, test loaded access and cancel without changing the live map
+
+**Next check:** carry a road over water between sloping banks. Then generate a
 cave beneath a walkable ridge and repeat the two-walker trial on real overlapping
 terrain. Take a crossing across a region boundary. Evict and reload it without
 losing a connection or adding a junction.
@@ -206,6 +265,11 @@ code still assumes a ridge in these places:
   `supports_leg` assumes each non-ground surface is a flat, axis-aligned
   `Span::bounds` rectangle. Bridges need other orientations and supports
   on sloping banks.
+- Land the rim on a terrace or graded relief at matching height. Decouple
+  grade-link support from `Span::extent()` and `bank_at()` rather than
+  adding terrain controls to the span. Check the general heightfield for
+  walkable, non-water support across the entire width. Then turn the
+  crossing and repeat the two-walker trial.
 - `routes::connect` and `routes::generate` target roads on the site's level,
   but they and `check_plot` still use 2D walls and setbacks. `site_level`
   uses the site centre. `World::assemble` and `entry_line` take the topmost
@@ -224,6 +288,16 @@ graded roads and bridges to them. Connect routes across regions, then place
 vegetation. Preserve authored buildings and major roads when regenerating
 secondary paths.
 
+**Before routes cross regions:** keep the exact road graph resident and
+bounded. Its heap used 2,704 bytes for the 3 km pass and 660,480 bytes for
+a synthetic grid with 4,096 junctions. Let the simulation, not the camera,
+load terrain and collision data. A seam must not add a waypoint or junction,
+change level or alter the arithmetic used to sample the whole map.
+Start with the [resident reference](testing.md#compare-resident-and-streamed-routes),
+then share graph inputs and bake keyed routes. Check road array order at
+the first multi-road bake. Compare itineraries, forecasts, walkers and
+cargo before adding authored crossings, views and edits.
+
 **Exit checks:** route two walkers through the same horizontal position,
 one on a ridge and one in the cave below. Neither may jump between levels.
 Put a crossing on a region boundary.
@@ -234,11 +308,30 @@ it and restore access. Change an upstream spillway and verify flow and
 wetness agree on both sides of the seam. Moving a tree must not carve a
 new river or overwrite a pinned road.
 
+**Planning trial:** once routes work, [preview a future gate](engine-direction.md#street-growth-and-wear)
+between two wards and suggest a site for a new store. Can a loaded
+carrier still reach both wards? Show the obstruction if not. Cancelling
+the preview must leave live routes, sight lines and pinned roads unchanged.
+
 ## 4. Rendering and environment
 
 **Today:** the angled 3D camera, direct shadows, cutaways and
 [rain-cover probes](testing.md#test-passage-and-rain-cover) work. A cover
 query does not simulate weather.
+
+**Progress**
+
+- [x] Orbit the 3D view and retain direct shadows through camera cutaways (#3, #5)
+- [x] Probe rain cover without changing shelter for a cutaway (#6, #47)
+- [ ] Save and replay fixed resident daylight from 10:00 to 14:00 (in review: #58)
+- [ ] Approve the lighting colours (human check)
+- [ ] Light the settlement through day and night and add rain
+- [ ] Inspect roof edges, shadows and foliage in motion at noon, dusk and night, dry and wet (human check)
+- [ ] Reverse wind across smoke, cloth, branches and waves without reversing river flow
+- [ ] Keep rain out under a cutaway but let it through a physically missing roof
+- [ ] Hear shelter change the rain sound and track the river as the camera moves (human check)
+- [ ] Compare lamps with unlit views and find the gate, queue and crossing at night (human check)
+- [ ] Read the approach beyond the last lamp (human check)
 
 **Build:** light the painted Phase 2 assets in the Phase 3 landscape.
 Add day and night lighting, wind, rain, water motion and environmental
@@ -251,8 +344,10 @@ Reverse a gust: smoke, cloth, branches and waves should respond while
 the river still runs downstream. A camera cutaway must keep shelter;
 a roofless test plan must let rain in. Listen for the change in rain
 sound under cover and check that river sound follows the river as the
-camera moves. With audio and selection outlines off, have a person
-locate the gate, queue and river crossing at night.
+camera moves. Compare lamps attached to doorways, loading bays and gates
+with the same shot unlit. With audio and selection outlines off, have a
+person locate the gate, queue and river crossing at night. Check that
+the approach beyond the last lamp is still readable.
 
 ## 5. Physics, animation and population
 
@@ -261,10 +356,29 @@ on the road at once in a stress test. We can
 [test cargo clearance](testing.md#haul-crates-through-a-tight-entrance)
 but cannot keep a population working across streamed regions.
 
+**Progress**
+
+- [x] Put 8,192 walkers on resident roads at once and compare serial replay (#21)
+- [x] Test loaded clearance at a tight entrance (#20)
+- [ ] Load regions for actors and keep simulation at 60 Hz independent of presentation
+- [ ] Inspect terrain-aware movement in weather and changing light at strategy zoom (human check)
+- [ ] Trace one carrier and load through reassignment before pickup, in transit and after hand-off
+- [ ] Compare visible wear on busy and quiet approaches and a stationary queue (human check)
+- [ ] Match off-camera identities, work and cargo across worker counts and display rates
+- [ ] Check footfalls and moving attachments on stairs (human check)
+- [ ] Remove a support, drop only dependent parts and update or block affected routes
+
 **Build:** couple Phase 3 routes and Phase 2 parts to actor-driven region
 loading. Keep the 60 Hz simulation independent of presentation. Add
 terrain-aware animation, moving attachments, physical support and damage.
 Use the Phase 4 lighting and weather to inspect movement at strategy zoom.
+
+**First trials:** replay the [working street](testing.md#read-a-working-street)
+with one carrier reassigned before pickup, in transit and after hand-off.
+Track [the same person and load](engine-direction.md#interrupting-a-delivery)
+through each change. Compare busy and quiet approaches for visible
+[traffic wear](engine-direction.md#street-growth-and-wear), including a
+queue that waits without moving.
 
 **Exit checks:** dispatch thousands of inhabitants. Leave a working group
 behind, cross the map and return. Compare their identities, progress and
@@ -280,9 +394,27 @@ parts should fall, and affected routes must update or report a blockage.
 [frame counters](testing.md#read-frame-and-renderer-counters) and
 [CI work limits](testing.md#what-we-verify-now) provide partial coverage.
 
+**Progress**
+
+- [x] Save SQLite door and prop overrides separately from the baked map (#41)
+- [x] Drive the viewer offscreen and report frame and renderer counters (#11, #10)
+- [x] Enforce work limits and exercise offscreen graphics in CI (#40)
+- [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
+- [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
+- [ ] Restore cargo, door, damage and regrowth after eviction and restart
+- [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions
+- [ ] Match viewer and agent reports for the same save and camera stops
+- [ ] Measure profiler overhead and report GPU timing without blocking the frame thread
+- [ ] Check warm seam retention and cold jumps against upload and frame-time limits
+- [ ] Agree on hardware, settings, workload, limits and VRAM accounting (owner decision)
+- [ ] Measure cold and warm frame times, CPU, GPU, peak memory and streaming stalls on target hardware
+
 **Build:** integrate the preceding phases into one versioned scenario.
 Keep authored plans, rebuildable regions and play saves separate. Expose
 save, reload, diagnostics and comparisons to agents and the desktop viewer.
+Compare [checkpoint and replay](engine-direction.md#7-region-packages-streaming-and-saves)
+against uninterrupted delivery. Reject a damaged or divergent restore
+without replacing the active world.
 
 **Exit checks:**
 
@@ -313,12 +445,25 @@ establish a VRAM pass. Missing target measurements leave this gate open.
 Run **one saved, seeded riverside settlement** through the following sequence.
 Separate passing benchmarks are not a substitute.
 
+**Progress**
+
+- [ ] Approach the riverside settlement through kilometres of forest
+- [ ] Follow thousands of inhabitants and check rerouting after a move and a closure
+- [ ] Follow grain to bread at night in rain; match carrier, cargo and stock after a mid-delivery restart
+- [ ] Replay in isolated sessions and compare named ticks and camera stops
+- [ ] Run the performance pass alone on agreed hardware
+- [ ] Review the moving settlement and controls for readability and responsiveness (human check)
+- [ ] Confirm all six phases meet their exit checks and link the replay and hardware results
+- [ ] Record the decision to start game development (owner decision)
+
 1. Approach through dense forest from several kilometres away. Reveal
    mountains, cliffs, a river, bridges and hundreds of varied buildings.
 2. Follow thousands of animated inhabitants using roads, stairs and bridges.
    Move a building and close a crossing. Inspect the new routes or failures.
-3. Follow a delivery into night and rain. Travel away while work continues,
-   return, save, restart and verify the same world and ongoing work.
+3. As night falls and rain starts, follow grain from the store to the mill,
+   flour to the bakery and bread back to the store. Leave while work continues,
+   return and save mid-delivery. Restart and verify the same carrier,
+   cargo and final stock at each site.
 4. Replay the sequence unattended in isolated sessions. Compare state at
    named ticks and capture the same camera stops. Run the performance pass
    alone on the agreed hardware. Review the moving scene and controls with
@@ -329,10 +474,20 @@ replay and passing hardware results are linked here, and human review
 confirms the settlement is readable and responsive. Record the decision
 before starting the game.
 
-Combat, horde behaviour, campaign progression and economy balancing are
-outside this gate. Existing logistics examples are engine test cases.
+Combat, horde behaviour, campaign progression, economy balancing and
+[scout reports](design.md#a-siege-on-the-river-proposed-mechanics)
+are outside this gate. Logistics and reassignment are engine tests.
+The trials above compare designs; a particular lamp,
+canopy or placement algorithm is not a condition for starting the game.
 
 ## Keeping this page current
+
+Add a line under the right phase when work is planned, not when it lands.
+Every PR that advances or completes an item must annotate or tick its line
+in that PR and include its number. Use `(in review: #PR)` for pending work.
+Tick only work merged on main and verified by a cited test or other evidence.
+Human checks and owner decisions need a recorded result before ticking.
+A tick does not mark a phase or exit check as passed.
 
 In every PR that changes a milestone, keep the opening summary, status
 table and affected phase in sync. State what now works, what remains and
