@@ -388,8 +388,8 @@ fn repeated_dispatch_and_production_do_not_allocate_or_read_pages() {
         };
         assert_eq!(t.tick, tick);
     }
-    assert_eq!(ALLOCATIONS.get(), 0);
     assert_eq!(s.cache.worker.stats.reads, before);
+    assert_eq!(ALLOCATIONS.get(), 0);
     assert_eq!(s.cache.worker.requests, 0);
     let stock = s.cache.traffic().unwrap().census().supply.unwrap();
     assert!(stock.delivered >= 3 && stock.produced >= 2);
