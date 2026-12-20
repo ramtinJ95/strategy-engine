@@ -321,24 +321,14 @@ mod tests {
     #[test]
     fn pixel_rays_respect_closed_edges_at_adjacent_floats() {
         use crate::{Command, Part, Reply, Session};
+        const GRADE: &str = include_str!("../../scenes/grade.jsonl");
+        const TURNED: &str = include_str!("../../scenes/turned-grade.jsonl");
         const SHELF: &str = include_str!("../../scenes/terrace-rim.jsonl");
         let deck = ("pass", Some(Part::Span));
         let shelf = ("ground", Some(Part::Terrace));
         for (scene, axis, target, height, owners) in [
-            (
-                include_str!("../../scenes/grade.jsonl"),
-                0,
-                [-8., 0.],
-                5.,
-                [shelf, deck, deck],
-            ),
-            (
-                include_str!("../../scenes/turned-grade.jsonl"),
-                1,
-                [0., -8.],
-                5.,
-                [shelf, deck, deck],
-            ),
+            (GRADE, 0, [-8., 0.], 5., [shelf, deck, deck]),
+            (TURNED, 1, [0., -8.], 5., [shelf, deck, deck]),
             (SHELF, 1, [9., -8.], 3.6, [shelf, shelf, ("ground", None)]),
             (SHELF, 1, [1., -8.], 3.6, [shelf, deck, deck]),
         ] {
@@ -358,21 +348,13 @@ mod tests {
             };
             let edge = -8_f64;
             let center = 32_f64;
-            for ((owner, part), p, coord, input) in [
-                (
-                    owners[0],
-                    center.next_up(),
-                    edge.next_down(),
-                    (-8_f32).next_down(),
-                ),
-                (owners[1], center, edge, -8.),
-                (
-                    owners[2],
-                    center.next_down(),
-                    edge.next_up(),
-                    (-8_f32).next_up(),
-                ),
-            ] {
+            let target = -8_f32;
+            let samples = [
+                (center.next_up(), edge.next_down(), target.next_down()),
+                (center, edge, target),
+                (center.next_down(), edge.next_up(), target.next_up()),
+            ];
+            for ((owner, part), (p, coord, input)) in owners.into_iter().zip(samples) {
                 let mut public = camera;
                 public.target[axis] = input;
                 let reply = session
