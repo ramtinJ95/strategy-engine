@@ -14,6 +14,84 @@ fn plan(at: [i32; 2], release_lps: u32, runoff_mm_day: u16) -> Hydrology {
 }
 
 #[test]
+fn outlet_disk_includes_the_frame_and_stops_at_five_metres() {
+    let relief = crate::Relief {
+        side: 96,
+        seed: 12,
+        half_pass: 10,
+        peak: 14.,
+    };
+    let land = relief.bake().unwrap();
+    // A straight final reach ending at (44,0). At the frame x=48,
+    // 4² + 3² = 5²: the disk includes exactly z=-3..3, not +/-4.
+    let course = [32., 36., 40., 44.].map(|x| Station {
+        at: DVec2::new(x, 0.),
+        head: 0.,
+        q: 1450.,
+    });
+    let frame = std::cell::RefCell::new(HashSet::new());
+    let height = |p: DVec2| {
+        assert!(p.abs().max_element() <= 48., "outside lattice: {p}");
+        if p.x == 48. {
+            frame.borrow_mut().insert(p.y as i32);
+        }
+        land.grid.height(p)
+    };
+    River::fit(
+        course.to_vec(),
+        12,
+        height,
+        1.8,
+        false,
+        Outlet::Channel(2.5),
+        &mut Work::new(48),
+    )
+    .unwrap();
+    assert_eq!(frame.into_inner(), HashSet::from([-3, -2, -1, 0, 1, 2, 3]));
+}
+
+#[test]
+fn outer_stations_leave_room_for_the_entire_rim_stencil() {
+    let relief = crate::Relief {
+        side: 96,
+        seed: 12,
+        half_pass: 10,
+        peak: 14.,
+    };
+    let land = relief.bake().unwrap();
+    let height = |p| land.grid.height(p);
+    let graph = relief.drainage(|p| height(p) as f32);
+    let spring = plan([24, -16], 1450, 20);
+    let course = graph.course(spring, &height).unwrap();
+    assert_eq!(course.last().unwrap().at, DVec2::new(44., 0.));
+    let mut river = graph.river(spring, 12, height).unwrap();
+    // The rim search reads the square, not the outlet disk. Force it
+    // even when a successful profile doesn't need to move the stations.
+    let mut corners = HashSet::new();
+    for station in &river.path {
+        let p = station.at.round();
+        assert!(
+            p.abs().max_element() <= 48. - 4.,
+            "station at {}",
+            station.at
+        );
+        for dx in [-4, 4] {
+            for dz in [-4, 4] {
+                corners.insert(p.as_ivec2() + IVec2::new(dx, dz));
+            }
+        }
+    }
+    assert!(corners.contains(&IVec2::new(48, 4)));
+    let missing = std::cell::RefCell::new(corners);
+    River::avoid_rims(&mut river.path, &|p| {
+        assert!(p.abs().max_element() <= 48., "rim read: {p}");
+        missing.borrow_mut().remove(&p.as_ivec2());
+        height(p)
+    });
+    assert!(missing.borrow().is_empty(), "{missing:?}");
+}
+
+#[test]
 fn outer_flank_fits_only_sample_the_dry_lattice() {
     // Previously out-of-bounds courses from the 0..200 seed sweep.
     for (side, at, seeds) in [
@@ -46,6 +124,13 @@ fn outer_flank_fits_only_sample_the_dry_lattice() {
             let graph = relief.drainage(|p| height(p) as f32);
             match graph.river(plan(at, 1450, 20), seed, height) {
                 Ok(river) => {
+                    for station in &river.path {
+                        assert!(
+                            station.at.round().abs().max_element() <= f64::from(side) / 2. - 4.,
+                            "{relief:?}: rim stencil at {}",
+                            station.at
+                        );
+                    }
                     assert_eq!(
                         river.path.last().unwrap().at.abs().max_element(),
                         f64::from(side) / 2. - 4.

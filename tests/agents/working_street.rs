@@ -34,6 +34,9 @@ fn check_store_crew(s: &mut Session, tick: u64) {
         1067 | 1118 => [Arrived, Walking],
         1119 | 2227 => [Arrived, Arrived],
         2228 => [Queued, Queued],
+        // The follower's attempted step leaves X/Z gaps of 0.8563/0.5104 m
+        // at equal height. Both fall inside Leg::turn_space's same-lane
+        // crate clearance (0.8 + 2 × 2/60 = 0.8667 m), so it must wait.
         3960 => [Walking, Waiting],
         7560 | 9840 | 11889 => [Idle, Idle],
         _ => unreachable!(),
@@ -264,6 +267,25 @@ fn rejected_commands_leave_the_delivery_unchanged() {
     }
     let clean = transcript(&input.join("\n"), 0);
     for (tick, line) in probes {
+        let mut reject = |cmd: Value, reason: Option<&str>| {
+            input.insert(line, cmd.to_string());
+            let reply = transcript(&input.join("\n"), 1);
+            input.remove(line);
+            let mut lines: Vec<_> = reply.split_inclusive('\n').collect();
+            let refused: Value = serde_json::from_str(lines.remove(line)).unwrap();
+            assert_eq!(refused["result"], "error", "tick {tick}: {cmd}");
+            if let Some(reason) = reason {
+                assert_eq!(refused["error"], reason, "tick {tick}: {cmd}");
+            }
+            // Compare every reply, including the final stock bins at tick 11889.
+            for (i, expected) in clean.split_inclusive('\n').enumerate() {
+                assert!(
+                    lines[i] == expected,
+                    "tick {tick}: {cmd} changed reply to {}",
+                    input[i]
+                );
+            }
+        };
         // The mill crew is idle; the grain crew reaches its destination at 1119.
         let lane = if tick == 1119 { 0 } else { 1 };
         for cmd in [
@@ -273,19 +295,18 @@ fn rejected_commands_leave_the_delivery_unchanged() {
             json!({"op":"road","id":"market","points":[[0,0],[0,0]]}),
             json!({"op":"remove","id":"missing"}),
         ] {
-            input.insert(line, cmd.to_string());
-            let reply = transcript(&input.join("\n"), 1);
-            input.remove(line);
-            let mut lines: Vec<_> = reply.split_inclusive('\n').collect();
-            let refused: Value = serde_json::from_str(lines.remove(line)).unwrap();
-            assert_eq!(refused["result"], "error", "tick {tick}: {cmd}");
-            for (i, expected) in clean.split_inclusive('\n').enumerate() {
-                assert!(
-                    lines[i] == expected,
-                    "tick {tick}: {cmd} changed reply to {}",
-                    input[i]
-                );
-            }
+            reject(cmd, None);
+        }
+        if tick == 360 {
+            // Both grain carriers are walking. A repeated hold is legal.
+            reject(
+                json!({"op":"convoy","lane":0,"action":"release"}),
+                Some("convoy is not held"),
+            );
+            reject(
+                json!({"op":"convoy","lane":3,"action":"hold"}),
+                Some("unknown lane 3"),
+            );
         }
     }
 }
