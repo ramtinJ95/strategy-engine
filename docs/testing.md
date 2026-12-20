@@ -244,7 +244,8 @@ The second process exits 1 because it received errors.
   its last returned revision. A session owns one writer until it successfully
   switches slots or scenarios, or exits. A second writer gets `slot busy`.
 - `open_slot` verifies the container and the exact scenario manifest, including
-  build, plan and fingerprint version, then verifies a [walking checkpoint](#resume-a-walking-crowd-without-replaying-the-prefix)
+  build, plan and fingerprint version, then verifies a [walking](#resume-a-walking-crowd-without-replaying-the-prefix)
+  or [supply checkpoint](#resume-a-half-credited-supply-delivery)
   or [replays before switching](#switch-to-a-verified-delivery).
   The loaded delivery is paused at `target` until an explicit step. No time
   passes while closed. No migration or automatic saves.
@@ -300,7 +301,7 @@ rc=0
 test "$rc" = 1
 test ! -e "$root/pass/saves/held.sqlite"
 tail -1 "$root/rejected" | jq -er '.error | select(. ==
-  "cannot save slot: walking checkpoint does not support diversion or hold")'
+  "cannot save slot: checkpoint does not support diversion or hold")'
 rm -r "$root"
 ```
 
@@ -310,9 +311,10 @@ trial and the checkpoint, not a resimulation of tick 20. The generation
 seal covers the whole trace and checkpoint, including skipped checks.
 
 `save_slot` defaults to journal replay. Set `checkpoint:true` to require a
-version 1 walking checkpoint in the same journal row. This requires a
-`traffic` trial past tick zero with single-trip walkers, no cargo, no
-work and no recorded orders. Supply, solo travel, shuttles, shifts,
+version 2 checkpoint in the same journal row. Saves are exact-build only:
+version 1 (walking only) is refused, not migrated. A different build can
+fail the manifest check first. For `traffic`, use single-trip walkers past
+tick zero with no cargo, work or recorded orders. Solo travel, shuttles, shifts,
 diversions, holds, daylight and distance orders are refused, not silently
 saved as replay. The ordered flows identify the routes to rebuild.
 The engine restores each resident by slot, checks lane, release, position,
@@ -332,6 +334,58 @@ for workers in 1 4; do
     walking_checkpoint_matches_private_avenues_state_and_suffix -- --ignored --nocapture || exit 1
 done
 ```
+
+### Resume a half-credited supply delivery
+
+Save on the working street when only the first carrier has delivered.
+Reopen in a fresh process, then advance both trials through the turn home.
+
+```sh
+set -e -o pipefail
+bin=target/debug/strategy-engine
+root=$(mktemp -d)
+mkdir "$root/street"
+head -1 scenes/street-verge.jsonl | "$bin" |
+  jq -ce --slurpfile edits scenes/street-verge.jsonl '
+    reduce $edits[1:][] as $e ({op:"map",plan:.plan};
+      .plan.sites[$e.id] = ($e | del(.op,.id)))' > "$root/street/plan.jsonl"
+echo '{"op":"describe_scenario","revision":"street"}' | "$bin" --scenario "$root" |
+  jq -e '.manifest' > "$root/street/manifest.json"
+play() { echo '{"op":"open_scenario","revision":"street","record":true}'; }
+finish() {
+  echo '{"op":"step","ticks":53}'
+  echo '{"op":"fingerprint"}'
+}
+{
+  play; tail -1 scenes/production.jsonl
+  echo '{"op":"step","ticks":1067}'
+  echo '{"op":"save_slot","slot":"grain","expected_revision":0,"checkpoint":true}'
+  finish
+} | "$bin" --scenario "$root" > "$root/live"
+{
+  play; echo '{"op":"open_slot","slot":"grain"}'
+  echo '{"op":"step","ticks":0}'
+  finish
+} | "$bin" --scenario "$root" > "$root/restored"
+jq -se '.[1].paused and .[1].checkpoint==.[1].target and .[2].tick==1067 and
+  .[2].lanes[0].manifest=={at_source:0,carried:1,delivered:1} and
+  .[3].tick==1120 and .[3].lanes[0].returning and
+  .[3].supply.production[0].due==1420' "$root/restored"
+tail -2 "$root/live" > "$root/expected"
+tail -2 "$root/restored" | cmp "$root/expected" -
+rm -r "$root"
+```
+
+Expect `true` and a silent `cmp`. The second grain reaches the mill at
+1,119. At 1,120 the crew is returning and the mill has spent two grain
+on a batch due at 1,420. Both the step and fingerprint match byte for byte.
+
+A `supply` checkpoint can include restocks and reorders, even at tick zero.
+It restores the crews, admission order, station timers, dispatch wake and
+custody log against the original plan. Free stock must balance in each bin
+after production, deliveries and claims. A hold or diversion still requires
+journal replay: asking for a checkpoint fails with `cannot save slot:
+checkpoint does not support diversion or hold`.
 
 ## Generate an editable village
 
