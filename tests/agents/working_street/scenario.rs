@@ -53,6 +53,9 @@ fn scenario_preserves_resident_errors_and_names_its_own_fields() {
 {"op":"step","ticks":"ten"}
 {"op":"step","ticks":1,"extra":false}
 {"op":"step"}
+{ "op" : "unknown" }
+{"ticks":    "ten", "op":"step"}
+{"op":"step","ticks":
 "#;
     let extra = r#"{"op":"describe_scenario"}
 {"op":"open_scenario"}
@@ -63,9 +66,10 @@ fn scenario_preserves_resident_errors_and_names_its_own_fields() {
         &format!("{resident}{extra}"),
         false,
     );
-    assert_eq!(output[..4], replies(None, resident, false));
-    assert!(output[0].contains("expected one of"));
-    for (line, field) in output[4..]
+    let (errors, scenario) = output.split_at(resident.lines().count());
+    assert_eq!(errors, replies(None, resident, false));
+    assert!(errors[0].contains("expected one of"));
+    for (line, field) in scenario
         .iter()
         .zip(["revision", "revision", "extra", "extra"])
     {
