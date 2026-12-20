@@ -133,7 +133,7 @@ impl Camera {
         Vec2::new(p.x, p.z)
     }
 
-    #[cfg(feature = "viewer")]
+    #[cfg(any(feature = "viewer", test))]
     pub(crate) fn project(self, point: Vec3) -> Vec2 {
         let p = self
             .view([point.y.min(0.), point.y.max(0.)])
@@ -144,16 +144,18 @@ impl Camera {
         )
     }
 
-    /// Conservative traffic culling in camera space. Keep off-screen
-    /// casters if their shadow can still reach a visible point. The sun
-    /// travels less than 1 m horizontally per metre of height; include
-    /// the vertical displacement as well as a body/pack radius.
-    pub(crate) fn traffic_view(self, floor: f32) -> impl Fn(glam::DVec3) -> bool {
+    /// The orthographic projection can't lengthen a displacement. Bound
+    /// the shadow ray down to the terrain floor by its full 3D length per metre
+    /// fallen. Keep the existing noon minimum for identical pose submissions.
+    pub(crate) fn traffic_view(self, floor: f32, sun: Vec3) -> impl Fn(glam::DVec3) -> bool {
+        debug_assert!(sun.y > 0. && sun.is_finite());
+        let reach = (sun.length() / sun.y).max(1.4);
         let view = self.view([floor, 0.]);
         let scale = Vec2::new(2. / self.span, 1. / self.half_height());
         move |p| {
             let clip = view.transform_point3(p.as_vec3());
-            let radius = 2. + 1.4 * (p.y as f32 - floor + 1.);
+            // 2 m encloses the rotating pack and stride, 1 m the half-height.
+            let radius = 2. + reach * (p.y as f32 - floor + 1.);
             clip.truncate()
                 .abs()
                 .cmple(Vec2::ONE + scale * radius)
@@ -214,14 +216,15 @@ impl Camera {
         )
     }
 
-    pub(super) fn matrices(self, heights: [f32; 2]) -> [Mat4; 2] {
+    pub(super) fn matrices(self, heights: [f32; 2], sun: Vec3) -> [Mat4; 2] {
+        debug_assert!(sun.y > 0. && sun.is_finite());
         // At fixed world Y the visible rectangle has half-height h/sin(tilt).
         // Its centre moves along the view ray as Y increases. Project both
         // end rectangles into the sun's basis. A caster shares the receiver's
         // light-space XY, and projection() covers their full depth interval.
         let dir = self.direction();
         let right = Vec3::Y.cross(dir).normalize();
-        let sun = SUN.normalize();
+        let sun = sun.normalize();
         let light = rh::view::look_at_mat4(Vec3::ZERO, -sun, Vec3::Y);
         let offset = light.transform_vector3(dir / dir.y);
         let radius = light.transform_vector3(right * (self.span * 0.5)).abs()
@@ -237,7 +240,9 @@ impl Camera {
     }
 }
 
-pub(super) const SUN: Vec3 = Vec3::new(-0.65, 1., 0.42);
+// The streamed survey only supports the noon coverage proof.
+#[cfg(any(test, feature = "viewer"))]
+pub(super) const SUN: Vec3 = super::Light::NOON.direction;
 
 #[cfg(test)]
 mod tests {
@@ -288,13 +293,19 @@ mod tests {
         }
         .resolve()
         .unwrap();
-        let visible = camera.traffic_view(-9.);
+        let visible = camera.traffic_view(-9., SUN);
         assert!(visible(glam::DVec3::new(1.9, -8., 0.)));
         assert!(!visible(glam::DVec3::new(10., -8., 0.)));
     }
 
     #[test]
     fn both_passes_cover_the_visible_height_slab() {
+        for minute in [600, 720, 840] {
+            check_slab(crate::Environment::new(minute).unwrap().light().direction);
+        }
+    }
+
+    fn check_slab(sun: Vec3) {
         let top = 29.;
         for (span, tilt, size) in [
             (4., 30., [256, 160]),
@@ -313,7 +324,7 @@ mod tests {
                     }
                     .resolve()
                     .unwrap();
-                    let [view, light] = camera.matrices([floor, top]);
+                    let [view, light] = camera.matrices([floor, top], sun);
                     for x in [-1., 1.] {
                         for y in [-1., 1.] {
                             let p = view.inverse().transform_point3(Vec3::new(x, y, 0.5));
@@ -321,7 +332,7 @@ mod tests {
                             for h in [floor, top] {
                                 let receiver = p + eye * ((h - p.y) / eye.y);
                                 assert!((0.0..1.).contains(&view.transform_point3(receiver).z));
-                                for q in [receiver, receiver + SUN * (top - h)] {
+                                for q in [receiver, receiver + sun * ((top - h) / sun.y)] {
                                     let s = light.transform_point3(q);
                                     assert!(
                                         s.truncate().abs().max_element() < 1.
@@ -347,7 +358,7 @@ mod tests {
             }
             .resolve()
             .unwrap();
-            let [view, _] = camera.matrices([0., 16.]);
+            let [view, _] = camera.matrices([0., 16.], SUN);
             let center = view.transform_point3(camera.center());
             assert!(center.truncate().length() < 1e-5 && (0.0..1.0).contains(&center.z));
             if yaw == 0. || yaw == 360. {

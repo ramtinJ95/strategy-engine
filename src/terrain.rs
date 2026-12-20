@@ -10,7 +10,7 @@ pub(crate) use relief::{Field, Lattice};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 pub(crate) use span::Spans;
-pub use span::{Bank, Crossing, GROUND, Span};
+pub use span::{Bank, Crossing, GROUND, Span, SpanOrientation};
 
 pub(crate) const HALF_WIDTH: f64 = 1.25;
 const RUN: f64 = 0.5;
@@ -334,8 +334,7 @@ impl World {
         // A bank and deck share a closed edge. As in visible_land_hit,
         // try the span first so ties go to the deck.
         if let Some(upper) = self.upper_at(p, None) {
-            let gap = self.spans[upper.level].opening();
-            let open = gap.min.x < p.x && p.x < gap.max.x;
+            let open = self.spans[upper.level].over_passage(p);
             if requested.is_none() {
                 if open {
                     return Err(format!(

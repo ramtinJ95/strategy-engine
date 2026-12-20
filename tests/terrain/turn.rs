@@ -1,0 +1,348 @@
+use super::{reject, send, trip};
+use serde_json::{Value, json};
+use strategy_engine::{Command, MotionStatus, Session};
+
+const TURNED: &str = include_str!("../../scenes/turned-ridge.jsonl");
+
+fn plain() -> Value {
+    json!({"op":"map","plan":{"sites":{},"spans":{"ridge":{
+        "center":[0,0],"size":[16,12],"height":5,"clear_height":3.25,
+        "opening_width":5,"orientation":"north_south"}}}})
+}
+
+#[test]
+fn the_plan_records_only_a_supported_turn() {
+    let mut s = Session::default();
+    let mut map = plain();
+    for invalid in [
+        json!("north"),
+        json!(90),
+        Value::Null,
+        json!({"north_south":null}),
+    ] {
+        map["plan"]["spans"]["ridge"]["orientation"] = invalid;
+        assert!(serde_json::from_value::<Command>(map.clone()).is_err());
+    }
+    for field in ["stair_x", "east_bank", "west_bank"] {
+        let mut map = plain();
+        map["plan"]["spans"]["ridge"][field] = if field == "stair_x" {
+            json!(-5)
+        } else {
+            json!({"length":4,"height":5})
+        };
+        reject(
+            &mut s,
+            map,
+            "north_south spans do not support stairs or banks",
+        );
+    }
+    for (name, expected) in [("north_south", Some("north_south")), ("east_west", None)] {
+        map["plan"]["spans"]["ridge"]["orientation"] = json!(name);
+        send(&mut s, map.clone());
+        let plan = serde_json::to_value(&s.world).unwrap();
+        let saved = plan["spans"]["ridge"].get("orientation");
+        assert_eq!(saved.cloned(), expected.map(Value::from));
+        let snapshot = send(&mut s, json!({"op":"inspect"}));
+        send(&mut s, json!({"op":"map","plan":plan}));
+        assert_eq!(send(&mut s, json!({"op":"inspect"})), snapshot);
+    }
+}
+
+// Use world intervals, not a production rectangle, for both the named and
+// inferred levels. Compare directly at the faces: subtracting the centre
+// first can round a one-ULP miss back onto a closed boundary.
+#[test]
+fn closed_rims_and_open_passage_agree_with_vertical_rays() {
+    let mut s = Session::default();
+    for (length, depth, gap) in [(16., 6., 2.5), (37., 13., 7.), (256., 64., 248.)] {
+        for (u, v) in [(0., 0.), (-31., 17.), (31., -17.), (8192., -128.)] {
+            for turn in [false, true] {
+                let at = |a, b| if turn { [b, a] } else { [a, b] };
+                let mut map = plain();
+                let span = &mut map["plan"]["spans"]["ridge"];
+                span["center"] = json!(at(u, v));
+                span["size"] = json!([length, depth]);
+                span["opening_width"] = json!(gap);
+                if !turn {
+                    span.as_object_mut().unwrap().remove("orientation");
+                }
+                send(&mut s, map);
+                let (lo, hi) = (u - length / 2., u + length / 2.);
+                let (left, right) = (u - gap / 2., u + gap / 2.);
+                let (near, far) = (v - depth / 2., v + depth / 2.);
+                let around = |a: f64| [a.next_down(), a, a.next_up()];
+                for a in [lo, left, u, right, hi].into_iter().flat_map(around) {
+                    for b in [near, v, far].into_iter().flat_map(around) {
+                        let [x, z] = at(a, b);
+                        let deck = lo <= a && a <= hi && near <= b && b <= far;
+                        let tunnel = deck && left < a && a < right;
+                        let support = |level| s.world.surface_at([x, z].into(), level);
+                        assert_eq!(
+                            support(Some("ridge")).ok().map(|p| p.elevation),
+                            deck.then_some(5.)
+                        );
+                        assert_eq!(support(Some("ground")).is_ok(), !deck || tunnel);
+                        assert_eq!(
+                            support(None).ok().map(|p| p.level),
+                            (!tunnel).then_some(if deck { "ridge" } else { "ground" })
+                        );
+                        let cover = s.world.shelter([x, 1., z], [0.; 2]).unwrap();
+                        assert_eq!(
+                            cover.map(|hit| (hit.level.unwrap(), hit.position.y)),
+                            deck.then(|| ("ridge".into(), if tunnel { 3.25 } else { 1. }))
+                        );
+                    }
+                }
+                for cut in [false, true] {
+                    let pick = send(
+                        &mut s,
+                        json!({"op":"pick","camera":{"target":at(u,v),
+                        "tilt":75,"yaw":if turn {90} else {0}},"pixel":[480,300],
+                        "cutaway":cut.then_some("ridge")}),
+                    );
+                    assert_eq!(pick["level"], if cut { "ground" } else { "ridge" });
+                    assert_eq!(pick["elevation"], if cut { 0. } else { 5. });
+                }
+                for side in [-1., 1.] {
+                    let [x, z] = at(u, v);
+                    let [end_x, end_z] = at(u + side * length / 2., v);
+                    let hit = s
+                        .world
+                        .sweep([x, 1., z], [end_x, 1., end_z], [0.5; 3])
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(hit.level.as_deref(), Some("ridge"));
+                    assert!((hit.distance - (gap / 2. - 0.25)).abs() < 1e-12);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn turned_mouth_caps_count_toward_base_separation() {
+    let mut s = Session::default();
+    let mut map = plain();
+    let spans = &mut map["plan"]["spans"];
+    spans["ridge"]["size"] = json!([16, 6]);
+    spans["other"] = spans["ridge"].clone();
+    // Two 3 m half-depths, two 2 m landings, and a strict half-metre gap.
+    spans["other"]["center"] = json!([10.5, 0]);
+    reject(&mut s, map.clone(), "overlaps another span");
+    map["plan"]["spans"]["other"]["center"] = json!([10.5_f64.next_up(), 0]);
+    send(&mut s, map);
+}
+
+#[test]
+fn passage_and_deck_restrict_the_entire_road_and_its_caps() {
+    let mut s = Session::default();
+    send(&mut s, plain());
+    let road = |level: Option<&str>, points: [[f64; 2]; 2]| json!({"op":"road","id":"r","level":level,"points":points});
+    let lower = [[-9., 1.5], [9., 1.5]];
+    let upper = [[5., 7.], [5., -7.]];
+    for p in [lower, upper] {
+        reject(&mut s, road(None, p), "specify a level");
+    }
+    send(&mut s, road(Some("ground"), lower));
+    send(&mut s, road(Some("ridge"), upper));
+    reject(
+        &mut s,
+        road(Some("ground"), [lower[0], [9., 1.51]]),
+        "intersects a shoulder",
+    );
+    for point in [[5.01, 0.], [0., 7.01]] {
+        reject(
+            &mut s,
+            road(Some("ridge"), [point, upper[1]]),
+            "would leave the deck",
+        );
+    }
+    let svg = send(&mut s, json!({"op":"preview"}));
+    let svg = svg["svg"].as_str().unwrap();
+    assert!(svg.contains(r#"<rect x="-6" y="-8" width="12" height="16""#));
+    assert!(svg.contains(r#"points="-7,0 7,0 ""#));
+    assert!(svg.contains(r#"points="0,-3.5 0,3.5 ""#));
+}
+
+#[test]
+fn swapped_walks_match_every_tick_including_blocked_approaches() {
+    let mut twins = [Session::default(), Session::default()];
+    let mut ew = plain();
+    ew["plan"]["spans"]["ridge"]
+        .as_object_mut()
+        .unwrap()
+        .remove("orientation");
+    send(&mut twins[0], ew);
+    send(&mut twins[1], plain());
+    for width in [0.1, 0.5, 0.6, 0.8, 1.25, 2.] {
+        for d in [-1., 1.] {
+            for (level, points, blocked) in [
+                ("ridge", [[-7. * d, 5.], [7. * d, 5.]], false),
+                ("ground", [[1., -9. * d], [1., 9. * d]], false),
+                ("ground", [[2.5 * d, -9. * d], [2.5 * d, 9. * d]], true),
+            ] {
+                for (s, path) in twins.iter_mut().zip([points, points.map(|[x, z]| [z, x])]) {
+                    let cmd = trip(json!({"on":{"level":level,"points":path}}), width);
+                    send(s, cmd);
+                }
+                for tick in 0..=540 {
+                    let [a, b] = twins.each_ref().map(|s| s.motion().unwrap());
+                    assert_eq!(a.tick, tick);
+                    assert_eq!(
+                        [a.position.x, a.position.y, a.position.z],
+                        [b.position.z, b.position.y, b.position.x]
+                    );
+                    assert_eq!(a.level.as_deref(), Some(level));
+                    assert_eq!(
+                        (&a.level, a.tick, a.distance),
+                        (&b.level, b.tick, b.distance)
+                    );
+                    if !matches!(a.status, MotionStatus::Moving) {
+                        for m in [a, b] {
+                            match &m.status {
+                                MotionStatus::Blocked { hit } if blocked => {
+                                    assert_eq!(hit.level.as_deref(), Some("ridge"));
+                                    assert!((m.distance - (3. - width / 2.)).abs() < 1e-12);
+                                }
+                                MotionStatus::Arrived if !blocked => {
+                                    assert_eq!(tick, if level == "ground" { 540 } else { 420 });
+                                }
+                                status => panic!("unexpected {status:?}"),
+                            }
+                        }
+                        break;
+                    }
+                    assert!(a.tick < 540);
+                    for s in &mut twins {
+                        s.execute(Command::Step { ticks: 1 }).unwrap();
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn crossing(turned: bool) -> Session {
+    let mut s = Session::default();
+    let mut scene = if turned { TURNED } else { super::RIDGE }.lines();
+    let mut map: Value = serde_json::from_str(scene.next().unwrap()).unwrap();
+    if !turned {
+        // Strip the flight and both stair roads from the original scene.
+        map["plan"]["spans"]["ridge"]
+            .as_object_mut()
+            .unwrap()
+            .remove("stair_x");
+        map["plan"]["roads"] = json!({});
+        map["plan"]["auto_roads"] = json!(false);
+    }
+    send(&mut s, map);
+    if !turned {
+        for line in include_str!("layered-roads.jsonl").lines() {
+            s.execute(serde_json::from_str(line).unwrap()).unwrap();
+        }
+    }
+    for line in scene {
+        s.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    s
+}
+
+#[test]
+fn turning_the_graph_preserves_both_trips_without_adding_a_junction() {
+    let mut s = crossing(true);
+    let mut twin = crossing(false);
+    let snapshot = send(&mut s, json!({"op":"inspect"}));
+    assert_eq!(
+        snapshot["crossings"]["ridge"],
+        json!({"ground":[[-7.,0.],[7.,0.]],"upper":[[0.,-3.5],[0.,3.5]]})
+    );
+    reject(
+        &mut s,
+        json!({"op":"route","from":"north","to":"west"}),
+        "no road connection",
+    );
+    for (level, landing) in [("ridge", 3.5), ("ground", 7.)] {
+        let deck = level == "ridge";
+        for (session, vertical) in [(&mut s, deck), (&mut twin, !deck)] {
+            let (from, to) = if vertical {
+                ("north", "south")
+            } else {
+                ("west", "east")
+            };
+            let route = send(session, json!({"op":"route","from":from,"to":to}));
+            let stops = [
+                -11.5, -10.75, -9.25, -landing, 0., landing, 9.25, 10.75, 11.5,
+            ];
+            let expected = stops.map(|p| {
+                let at = if vertical { [0., p] } else { [p, 0.] };
+                json!({"at":at,"level":level})
+            });
+            assert_eq!(route["via"], json!(expected));
+        }
+    }
+    for tick in 0..720 {
+        let agents = &s.traffic().unwrap().agents;
+        for (i, a) in agents.iter().enumerate() {
+            let p = a.position.unwrap();
+            let q = twin.traffic().unwrap().agents[i].position.unwrap();
+            assert_eq!([p.x, p.y, p.z], [q.z, q.y, q.x]);
+            let d = tick as f64 / 30. - 12.;
+            assert_eq!(
+                a.level.as_deref(),
+                Some(if i == 0 { "ridge" } else { "ground" })
+            );
+            assert!((p.x - if i == 0 { 0. } else { d }).abs() < 1e-12);
+            assert!((p.z - if i == 0 { d } else { 0. }).abs() < 1e-12);
+        }
+        let [a, b] = [0, 1].map(|i| agents[i].position.unwrap());
+        assert_eq!(a.y - b.y, 5.);
+        if tick == 360 {
+            assert_eq!([a.x, a.z, b.x, b.z], [0.; 4]);
+        }
+        s.execute(Command::Step { ticks: 1 }).unwrap();
+        twin.execute(Command::Step { ticks: 1 }).unwrap();
+    }
+    for session in [s, twin] {
+        for a in &session.traffic().unwrap().agents {
+            assert_eq!((a.arrived_at, a.wait_ticks), (Some(720), 0));
+        }
+    }
+}
+
+// Hold the leader 0.7 m ahead. The follower has no hold order: its
+// proposed step crosses the rim but loses the physical reservation.
+#[test]
+fn a_reservation_wait_keeps_the_committed_rim_owner() {
+    for (scene, tick, rim, level) in [
+        (TURNED, 561, 6., "ground"),
+        // A turned ridge cannot change levels. Use a legal #57 exit to
+        // distinguish the rejected proposal's level from the current one.
+        (include_str!("../../scenes/grade.jsonl"), 621, 8., "pass"),
+    ] {
+        let mut s = Session::default();
+        send(
+            &mut s,
+            serde_json::from_str(scene.lines().next().unwrap()).unwrap(),
+        );
+        let flow = json!({"from":"west","to":"east","count":1,"interval_ticks":24});
+        send(&mut s, json!({"op":"traffic","flows":[flow,flow]}));
+        let before = send(&mut s, json!({"op":"step","ticks":tick}));
+        let follower = &before["agents"][1];
+        assert_eq!(follower["position"][0], rim);
+        assert_eq!(follower["state"], "walking");
+        send(&mut s, json!({"op":"convoy","lane":0,"action":"hold"}));
+        let waiting = send(&mut s, json!({"op":"step","ticks":5}));
+        let held = &waiting["agents"][1];
+        assert_eq!(held["state"], "waiting");
+        assert_eq!(held["position"], follower["position"]);
+        assert_eq!(held["level"], level);
+        assert_eq!(
+            held["wait_ticks"].as_u64().unwrap(),
+            follower["wait_ticks"].as_u64().unwrap() + 5
+        );
+        send(&mut s, json!({"op":"convoy","lane":0,"action":"release"}));
+        let after = send(&mut s, json!({"op":"step","ticks":1}));
+        assert!(after["agents"][1]["position"][0].as_f64().unwrap() > rim);
+        assert_eq!(after["agents"][1]["level"], "ground");
+    }
+}

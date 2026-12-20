@@ -155,12 +155,11 @@ impl Room {
         }
     }
 
-    // Put every sun-visible furnishing next to the retained hearths.
-    // Within each class, group by jamb direction and then nearest first.
-    // Sorting is just for locality; still test each group's actual bounds.
-    pub fn furnishing_order(&self) -> (bool, i8, i8, u32) {
+    // Group by door side, nearest to the jamb first. This keeps likely
+    // exposures together without baking a particular sun into the page.
+    // The per-frame test still uses each group's actual bounds.
+    pub fn furnishing_order(&self) -> (i8, i8, u32) {
         (
-            !self.exposed(super::camera::SUN),
             self.front.x as i8,
             self.front.z as i8,
             self.reach.max(0.).to_bits(),
@@ -182,7 +181,7 @@ impl Room {
 
 pub(super) enum View {
     Eye(Vec3),
-    Sun,
+    Sun(Vec3),
     #[cfg(test)]
     AllRooms,
 }
@@ -329,7 +328,7 @@ impl Buildings {
                 }
                 // The physical roof stays on. Bias makes the hearth at
                 // the roof line significant even in an enclosed room.
-                View::Sun => room.hearth || room.exposed(super::camera::SUN),
+                View::Sun(dir) => room.hearth || room.exposed(*dir),
                 #[cfg(test)]
                 View::AllRooms => true,
             };

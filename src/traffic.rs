@@ -10,7 +10,7 @@ pub use supply::{Amount, Crew, Demand, Process, Station, Stock, Supply, SupplyPl
 mod work;
 use crate::{
     Motion, MotionStatus, Route, TICK_HZ, World,
-    render::{Poses, Walker},
+    render::{Frame, Walker},
 };
 use glam::DVec3;
 use schemars::JsonSchema;
@@ -643,7 +643,8 @@ impl Traffic {
             })
     }
 
-    pub(crate) fn poses(&self, output: &mut Poses, visible: impl Fn(DVec3) -> bool) {
+    pub(crate) fn poses(&self, output: &mut Frame, camera: crate::Camera, floor: f32) {
+        let visible = camera.traffic_view(floor, output.light.direction);
         for a in &self.agents {
             let Some(p) = a.position.filter(|p| visible(*p)) else {
                 continue;
