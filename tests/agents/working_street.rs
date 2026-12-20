@@ -1,6 +1,7 @@
 use super::{engine, run};
 use serde_json::{Value, json};
 use std::fmt::Write;
+use std::io::Write as _;
 use strategy_engine::{
     Camera, Command, Motion, MotionStatus, Plan, Reply, Route, Session, traffic::TrafficStatus::*,
 };
@@ -23,84 +24,283 @@ fn orders() -> Value {
         .unwrap()
 }
 
+fn check_store_crew(s: &mut Session, tick: u64) {
+    use strategy_engine::traffic::State::*;
+    let states = match tick {
+        0 | 29 | 1120 => [Walking, Queued],
+        30 | 360 => [Walking, Walking],
+        1067 | 1118 => [Arrived, Walking],
+        1119 | 2227 => [Arrived, Arrived],
+        2228 => [Queued, Queued],
+        3960 => [Walking, Waiting],
+        7560 | 9840 | 11889 => [Idle, Idle],
+        _ => unreachable!(),
+    };
+    let returning = matches!(tick, 1120 | 2227);
+    for (id, state) in states.into_iter().enumerate() {
+        let Reply::Resident(r) = s.execute(Command::Resident { id }).unwrap() else {
+            unreachable!()
+        };
+        let route = if returning {
+            ("mill", "store")
+        } else if state == Idle {
+            ("store", "store")
+        } else {
+            ("store", "mill")
+        };
+        let loaded = !returning && matches!(state, Walking | Waiting);
+        assert_eq!(
+            (r.tick, r.id, r.agent.state, r.carrying),
+            (tick, id, state, loaded),
+            "resident {id} at {tick}"
+        );
+        assert_eq!((r.from, r.to), route, "resident {id} at {tick}");
+        assert_eq!(
+            (r.returning, r.request),
+            (returning, (state != Idle).then_some(0))
+        );
+    }
+}
+
+fn check_balance(s: &mut Session, t: &Value, tick: u64, restocked: u32) {
+    // Each request: reserved, carried, cumulative deliveries (grain, flour, bread).
+    let flows: [[u32; 3]; 3] = match tick {
+        0 | 29 => [[1, 1, 0], [0; 3], [0; 3]],
+        30 | 360 => [[0, 2, 0], [0; 3], [0; 3]],
+        1067 | 1118 => [[0, 1, 1], [0; 3], [0; 3]],
+        1119 | 1120 => [[0, 0, 2], [0; 3], [0; 3]],
+        2227 => [[0, 0, 2], [1, 0, 0], [0; 3]],
+        2228 => [[2, 0, 2], [0, 1, 0], [0; 3]],
+        3960 => [[0, 2, 2], [0, 0, 1], [2, 0, 0]],
+        7560 => [[0, 0, 4], [0, 1, 1], [0, 0, 2]],
+        9840 => [[0, 0, 4], [0, 0, 2], [0, 0, 2]],
+        11889 => [[0, 0, 4], [0, 0, 2], [0, 0, 4]],
+        _ => unreachable!(),
+    };
+    let board = &t["supply"];
+    let requests = board["requests"].as_array().unwrap();
+    let lanes = t["lanes"].as_array().unwrap();
+    assert_eq!((requests.len(), lanes.len()), (3, 3));
+    let outbound = flows.map(|[r, c, d]| r + c + d);
+    for (i, (good, units)) in [("grain", 4), ("flour", 2), ("bread", 4)]
+        .into_iter()
+        .enumerate()
+    {
+        let [reserved, carried, delivered] = flows[i];
+        let request = &requests[i];
+        assert_eq!(request["good"], good);
+        assert_eq!(request["units"], units);
+        assert_eq!(request["delivered"], delivered, "{good} credited at {tick}");
+        assert_eq!(
+            request["unclaimed"],
+            units - outbound[i],
+            "{good} unclaimed at {tick}"
+        );
+        // A returning manifest still lists its last delivery. It is not another credit.
+        let this_trip = match (good, tick) {
+            ("grain", 1067 | 1118) | ("flour", 3960) => 1,
+            ("grain", 1119 | 1120 | 2227) | ("bread", 7560) => 2,
+            _ => 0,
+        };
+        let lane = &lanes[i];
+        if reserved + carried + this_trip == 0 {
+            assert!(lane.get("manifest").is_none(), "{good} at {tick}");
+        } else {
+            assert_eq!(lane["delivery"]["request"], i);
+            assert_eq!(
+                lane["manifest"],
+                json!({"at_source":reserved,"carried":carried,"delivered":this_trip}),
+                "{good} at {tick}"
+            );
+        }
+    }
+
+    // Only the first mill batch is in progress at a stop: 1119 + 1 + 300.
+    let milling = u32::from(tick == 1120);
+    let milled = u32::from(tick >= 1420) + u32::from(tick >= 7560);
+    let baked = u32::from(tick >= 3960) + u32::from(tick == 11889);
+    let jobs = board["production"].as_array().unwrap();
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(jobs[0]["finished"], milled);
+    assert_eq!(jobs[0]["due"], json!((tick == 1120).then_some(1120 + 300)));
+    assert_eq!(jobs[1]["finished"], baked);
+    assert_eq!(jobs[1]["due"], Value::Null);
+
+    // Initial + restock + finished outputs - started inputs + inbound - outbound.
+    let [grain, flour, bread] = flows.map(|[_, _, d]| d);
+    let bins = [
+        ("store", "grain", 4 - outbound[0]),
+        ("mill", "grain", grain - 2 * (milled + milling)),
+        ("mill", "flour", milled - outbound[1]),
+        ("bakery", "flour", flour - baked),
+        ("bakery", "fuel", 1 + restocked - baked),
+        ("bakery", "bread", 2 * baked - outbound[2]),
+        ("store", "bread", bread),
+    ];
+    let stock = board["stock"].as_array().unwrap();
+    assert_eq!(stock.len(), bins.len());
+    for (site, good, units) in bins {
+        let bin = stock
+            .iter()
+            .find(|b| b["site"] == site && b["good"] == good)
+            .unwrap();
+        assert_eq!(bin["units"], units, "stop {tick}: {site} {good}");
+    }
+
+    let Reply::Census(census) = s.execute(Command::Census {}).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(census.tick, tick);
+    let totals = census.supply.unwrap();
+    let available: u32 = bins.iter().map(|b| b.2).sum();
+    let delivered = grain + flour + bread;
+    let consumed = 2 * (milled + milling) + 2 * baked;
+    let produced = milled + 2 * baked;
+    assert_eq!(totals.available, available, "stop {tick}");
+    assert_eq!(totals.reserved, flows.iter().map(|f| f[0]).sum::<u32>());
+    assert_eq!(totals.carried, flows.iter().map(|f| f[1]).sum::<u32>());
+    assert_eq!(totals.delivered, u64::from(delivered));
+    assert_eq!(
+        totals.unclaimed,
+        u64::from(4 + 2 + 4 - outbound.iter().sum::<u32>())
+    );
+    assert_eq!(totals.processing, milling as usize);
+    assert_eq!(totals.consumed, u64::from(consumed));
+    assert_eq!(totals.produced, u64::from(produced));
+    assert_eq!(
+        available + totals.reserved + totals.carried,
+        4 + 1 + restocked + produced - consumed
+    );
+}
+
 #[test]
 fn deliveries_stop_for_fuel_and_resume_from_the_same_stock() {
     let mut s = scene(STREET);
     // Save the planted plan before dispatch. A supply trial is not a map edit.
     let mut input = format!("{}\n", json!({"op":"map","plan":s.world}));
     let mut expected = Vec::new();
-    let mut send = |s: &mut Session, cmd: Value| {
-        writeln!(input, "{cmd}").unwrap();
-        let reply = s.execute(serde_json::from_value(cmd).unwrap()).unwrap();
-        expected.push(serde_json::to_value(reply).unwrap());
-    };
-    send(&mut s, orders());
-    // Pin delivery ticks and stock, not individual carriers' waits.
-    for (tick, status, carried, delivered, [grain, flour, fuel, bread]) in [
-        (360, Running, 2, 0, [2, 0, 1, 0]),
-        (3960, Running, 2, 3, [0, 0, 0, 0]),
-        (7560, Running, 1, 7, [0, 0, 0, 2]),
-        (9840, Shortage, 0, 8, [0, 1, 0, 2]),
-        (11889, Complete, 0, 10, [0, 0, 0, 4]),
-    ] {
-        let ticks = if tick == 360 { 360 } else { 3600 };
-        send(&mut s, json!({"op":"step","ticks":ticks}));
-        let t = s.traffic().unwrap();
-        let board = t.supply.as_ref().unwrap();
-        let totals = t.census().supply.unwrap();
-        let bins = [
-            ("store", "grain", grain),
-            ("mill", "grain", 0),
-            ("mill", "flour", 0),
-            ("bakery", "flour", flour),
-            ("bakery", "fuel", fuel),
-            ("bakery", "bread", 0),
-            ("store", "bread", bread),
-        ];
-        for (site, good, units) in bins {
-            let bin = board
-                .stock
-                .iter()
-                .find(|b| b.site == site && b.good == good);
-            assert_eq!(
-                bin.map(|b| b.units),
-                Some(units),
-                "stop {tick}: {site} {good}"
-            );
+    let mut restocked = 0;
+    for (tick, cmd) in delivery() {
+        if cmd["op"] == "restock" {
+            restocked += 1;
         }
-        assert_eq!(
-            board.stock.len(),
-            bins.len(),
-            "stop {tick}: {:?}",
-            board.stock
-        );
-        assert_eq!(
-            (t.tick, t.status, totals.carried, totals.delivered),
-            (tick, status, carried, delivered),
-            "stop {tick}: {:?}",
-            board.stock
-        );
-        if tick == 360 {
-            for id in [0, 1] {
-                let r = t.resident(id).unwrap();
-                assert!(r.carrying, "stop {tick}: resident {id}");
-                assert_eq!((r.from, r.to), ("store", "mill"));
-                assert_eq!(board.requests[r.request.unwrap()].demand.good, "grain");
-            }
-        }
-        if status == Shortage {
-            send(
-                &mut s,
-                json!({"op":"restock","stock":{"site":"bakery","good":"fuel","units":1}}),
-            );
-        }
+        let status = match (tick, restocked) {
+            (9840, 0) => Shortage,
+            (11889, 1) => Complete,
+            _ => Running,
+        };
+        let reply = s
+            .execute(serde_json::from_value(cmd.clone()).unwrap())
+            .unwrap();
+        let t = serde_json::to_value(reply).unwrap();
+        assert_eq!(t["tick"], tick);
+        assert_eq!(t["status"], json!(status), "stop {tick}");
+        check_store_crew(&mut s, tick);
+        check_balance(&mut s, &t, tick, restocked);
+
+        // Replay the original long steps on reload, without the extra stops.
+        let coarse = match tick {
+            360 => json!({"op":"step","ticks":360}),
+            3960 => json!({"op":"step","ticks":3600}),
+            0 | 7560 | 9840 | 11889 => cmd,
+            _ => continue,
+        };
+        writeln!(input, "{coarse}").unwrap();
+        expected.push(t);
     }
 
-    // Reloading the saved tick-zero plan in a fresh process must replay identically.
     // This street is below the parallel threshold, so it doesn't test worker-count independence.
     let replies = run(engine(), &input, true);
     for (actual, original) in replies[1..].iter().zip(&expected) {
         assert_eq!(actual, original, "reloaded, tick {}", original["tick"]);
+    }
+}
+
+// Ask for full steps past shortage and completion: the clock itself must stop.
+fn delivery() -> [(u64, Value); 15] {
+    let step = |ticks| json!({"op":"step","ticks":ticks});
+    [
+        (0, orders()),
+        (29, step(29)),
+        (30, step(1)),
+        (360, step(330)),
+        (1067, step(707)),
+        (1118, step(51)),
+        (1119, step(1)),
+        (1120, step(1)),
+        (2227, step(1107)),
+        (2228, step(1)),
+        (3960, step(1732)),
+        (7560, step(3600)),
+        (9840, step(3600)),
+        (
+            9840,
+            json!({"op":"restock","stock":{"site":"bakery","good":"fuel","units":1}}),
+        ),
+        (11889, step(3600)),
+    ]
+}
+
+// Keep the wire bytes, including line endings, rather than reserializing JSON.
+fn transcript(input: &str, exit: i32) -> String {
+    let mut child = engine();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(exit));
+    let replies = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(replies.lines().count(), input.lines().count());
+    replies
+}
+
+#[test]
+fn rejected_commands_leave_the_delivery_unchanged() {
+    let mut input: Vec<_> = STREET.lines().map(str::to_owned).collect();
+    let mut probes = Vec::new();
+    for (tick, cmd) in delivery() {
+        input.push(cmd.to_string());
+        if matches!(tick, 0 | 360 | 1119) {
+            probes.push((tick, input.len()));
+            input.extend(
+                [
+                    json!({"op":"step","ticks":0}),
+                    json!({"op":"resident","id":0}),
+                    json!({"op":"resident","id":1}),
+                    json!({"op":"census"}),
+                ]
+                .map(|cmd| cmd.to_string()),
+            );
+        }
+    }
+    let clean = transcript(&input.join("\n"), 0);
+    for (tick, line) in probes {
+        // The mill crew is idle; the grain crew reaches its destination at 1119.
+        let lane = if tick == 1119 { 0 } else { 1 };
+        for cmd in [
+            json!({"op":"reassign","residents":[1,1]}),
+            json!({"op":"reorder","request":0,"units":0}),
+            json!({"op":"convoy","lane":lane,"action":"hold"}),
+            json!({"op":"road","id":"market","points":[[0,0],[0,0]]}),
+            json!({"op":"remove","id":"missing"}),
+        ] {
+            input.insert(line, cmd.to_string());
+            let reply = transcript(&input.join("\n"), 1);
+            input.remove(line);
+            let mut lines: Vec<_> = reply.split_inclusive('\n').collect();
+            let refused: Value = serde_json::from_str(lines.remove(line)).unwrap();
+            assert_eq!(refused["result"], "error", "tick {tick}: {cmd}");
+            for (i, expected) in clean.split_inclusive('\n').enumerate() {
+                assert!(
+                    lines[i] == expected,
+                    "tick {tick}: {cmd} changed reply to {}",
+                    input[i]
+                );
+            }
+        }
     }
 }
 
