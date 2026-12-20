@@ -151,14 +151,17 @@ fn daylight_controls(ui: &mut Ui, mode: &mut Mode) {
     let mut minute = current;
     heading(
         ui,
-        &format!("DAYLIGHT   {:02}:{:02}", current / 60, current % 60),
+        &format!("TIME   {:02}:{:02}", current / 60, current % 60),
     );
     ui.add_enabled_ui(!editor.dragging(), |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for (label, time) in [
-                ("10:00", Environment::FIRST),
+                ("Dawn", 420),
+                ("10:00", 600),
                 ("Noon", Environment::NOON),
-                ("14:00", Environment::LAST),
+                ("14:00", 840),
+                ("Dusk", 1020),
+                ("Night", 1320),
             ] {
                 if ui.selectable_label(current == time, label).clicked() {
                     minute = time;

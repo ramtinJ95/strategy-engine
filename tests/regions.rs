@@ -211,6 +211,9 @@ fn streamed_protocols_reject_resident_daylight() {
     // never a successful no-op or a new, untracked time on the package.
     for request in [
         json!({"op":"set_time","minute":600}),
+        json!({"op":"set_time","minute":1320}),
+        json!({"op":"map","plan":{"sites":{},"environment":{"minute":1320}}}),
+        json!({"op":"capture","environment":{"minute":1320}}),
         json!({"op":"map","plan":{"sites":{},"environment":{"minute":600}}}),
         json!({"op":"capture","environment":{"minute":600}}),
     ] {

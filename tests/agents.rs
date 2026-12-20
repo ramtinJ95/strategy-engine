@@ -132,8 +132,10 @@ fn daylight_edits_keep_the_trial_routes_and_rain_probes() {
 {obs}
 {{"op":"set_time","minute":600}}
 {obs}
-{{"op":"set_time","minute":599}}
-{{"op":"map","plan":{{"sites":{{}},"environment":{{"minute":841}}}}}}
+{{"op":"set_time","minute":1440}}
+{{"op":"map","plan":{{"sites":{{}},"environment":{{"minute":1440}}}}}}
+{obs}
+{{"op":"set_time","minute":1320}}
 {obs}
 {{"op":"set_time","minute":720}}
 {obs}
@@ -150,11 +152,14 @@ fn daylight_edits_keep_the_trial_routes_and_rain_probes() {
     changed["environment"] = json!({"minute":600});
     assert_eq!(r[10], changed);
     for failure in &r[11..13] {
-        assert!(failure["error"].as_str().unwrap().contains("600..=840"));
+        assert!(failure["error"].as_str().unwrap().contains("0..=1439"));
     }
     assert_eq!(&r[6..11], &r[13..18]);
-    assert_eq!(&r[..5], &r[19..24]);
-    assert_eq!(r[24]["tick"], 121);
+    assert_eq!(&r[..4], &r[19..23]);
+    changed["environment"] = json!({"minute":1320});
+    assert_eq!(r[23], changed);
+    assert_eq!(&r[..5], &r[25..30]);
+    assert_eq!(r[30]["tick"], 121);
 }
 
 #[test]
@@ -166,26 +171,32 @@ fn captures_show_replayable_daylight_without_advancing_a_trial() {
         r#"{"op":"capture"}
 {"op":"set_time","minute":600}
 {"op":"capture"}
+{"op":"set_time","minute":1020}
+{"op":"capture"}
+{"op":"set_time","minute":1320}
+{"op":"capture"}
 {"op":"step","ticks":0}
 {"op":"set_time","minute":720}
 {"op":"capture"}"#
     );
     let replies = run(engine(), &input, true);
     assert!(replies == run(engine(), &input, true));
-    let r = &replies[replies.len() - 7..];
-    assert_eq!(r[0], r[4]);
-    assert!(r[1] == r[6]);
+    let r = &replies[replies.len() - 11..];
+    assert_eq!(r[0], r[8]);
+    assert!(r[1] == r[10]);
     assert_ne!(r[1]["png_base64"].as_str().unwrap(), "");
-    assert!(r[1]["png_base64"] != r[3]["png_base64"]);
-    for key in [
-        "scene_vertex_bytes",
-        "scene_index_bytes",
-        "last_upload",
-        "estimated_renderer_bytes",
-    ] {
-        assert_eq!(r[1]["stats"][key], r[3]["stats"][key]);
+    for i in [3, 5, 7] {
+        assert!(r[i - 2]["png_base64"] != r[i]["png_base64"]);
+        for key in [
+            "scene_vertex_bytes",
+            "scene_index_bytes",
+            "last_upload",
+            "estimated_renderer_bytes",
+        ] {
+            assert_eq!(r[1]["stats"][key], r[i]["stats"][key]);
+        }
+        assert_eq!(r[i]["stats"]["dynamic_upload_bytes"], 144 + 32);
     }
-    assert_eq!(r[3]["stats"]["dynamic_upload_bytes"], 144 + 32);
 }
 
 #[test]
@@ -205,7 +216,7 @@ fn saved_daylight_is_validated_and_reset_restores_noon() {
     let input: Value = serde_json::from_str(&saved).unwrap();
     apply(&mut session, json!({"op":"map","plan":input}));
     assert_eq!(saved, plan(&session));
-    assert!(session.execute(Command::SetTime { minute: 599 }).is_err());
+    assert!(session.execute(Command::SetTime { minute: 1440 }).is_err());
     assert_eq!(saved, plan(&session));
     assert!(serde_json::from_value::<Command>(json!({"op":"set_time"})).is_err());
     apply(
@@ -217,6 +228,15 @@ fn saved_daylight_is_validated_and_reset_restores_noon() {
     apply(&mut session, json!({"op":"map","plan":{"sites":{}}}));
     assert_eq!(original, plan(&session));
 
+    for minute in [0, 599, 841, 1020, 1320, 1439] {
+        apply(&mut session, json!({"op":"set_time","minute":minute}));
+        let saved: Value = serde_json::from_str(&plan(&session)).unwrap();
+        assert_eq!(saved["environment"]["minute"], minute);
+        apply(&mut session, json!({"op":"reset"}));
+        assert_eq!(plan(&session), original);
+        apply(&mut session, json!({"op":"map","plan":saved}));
+        assert_eq!(session.world.environment.minute(), minute);
+    }
     for minute in [json!(-1), json!(600.5), json!(1440), json!(65536)] {
         for cmd in [
             json!({"op":"set_time","minute":minute}),
@@ -226,7 +246,7 @@ fn saved_daylight_is_validated_and_reset_restores_noon() {
                 serde_json::from_value::<Command>(cmd)
                     .unwrap_err()
                     .to_string()
-                    .contains("600..=840")
+                    .contains("0..=1439")
             );
         }
     }

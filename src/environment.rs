@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize, de::Error};
 #[serde(default, deny_unknown_fields)]
 pub struct Environment {
     /// Fixed civil minute since midnight. Omit the environment for noon.
-    #[schemars(range(min = 600, max = 840))]
+    #[schemars(range(min = 0, max = 1439))]
     #[serde(deserialize_with = "read_minute")]
     minute: u16,
 }
@@ -15,9 +15,9 @@ pub struct Environment {
 crate::fingerprint::record!(Environment: minute);
 
 impl Environment {
-    pub const FIRST: u16 = 600;
+    pub const FIRST: u16 = 0;
     pub const NOON: u16 = 720;
-    pub const LAST: u16 = 840;
+    pub const LAST: u16 = 1439;
 
     pub fn new(minute: u16) -> Result<Self, &'static str> {
         let mut environment = Self::default();
@@ -34,21 +34,40 @@ impl Environment {
         self.minute
     }
 
-    /// Interpolate the authored daylight keys in linear RGB and horizontal
-    /// metres per metre of rise. Noon is the exact original vector.
+    /// Provisional schedule: civil minutes, linear RGB and horizontal metres
+    /// per metre of rise. Hold the sun at 15° for the last hour of its fade.
+    /// Turn between sun and moon ONLY in the two ambient-only intervals.
     pub(crate) fn light(self) -> Light {
-        let (minute, endpoint) = match self.minute.cmp(&Self::NOON) {
-            std::cmp::Ordering::Equal => return Light::NOON,
-            std::cmp::Ordering::Less => (Self::FIRST, Light::MORNING),
-            std::cmp::Ordering::Greater => (Self::LAST, Light::AFTERNOON),
+        let dark = |direction| Light {
+            direction,
+            direct: Vec3::ZERO,
+            ambient: Light::MOON.ambient,
         };
-        let t =
-            f32::from(self.minute.abs_diff(Self::NOON)) / f32::from(minute.abs_diff(Self::NOON));
-        let noon = Light::NOON;
-        Light {
-            direction: noon.direction.lerp(endpoint.direction, t),
-            direct: noon.direct.lerp(endpoint.direct, t),
-            ambient: noon.ambient.lerp(endpoint.ambient, t),
+        let dawn = dark(Vec3::new(-1.880472, 1., 3.223666));
+        let dusk = dark(Vec3::new(-3.693186, 1., 0.537191));
+        let moon_off = dark(Light::MOON.direction);
+        let ramp = |a: u16, b: u16, from: Light, to| {
+            let t = f32::from(self.minute.abs_diff(a)) / f32::from(b.abs_diff(a));
+            from.mix(to, t)
+        };
+        let low = |floor: Light, day| Light {
+            direction: floor.direction,
+            ..floor.mix(day, 0.25)
+        };
+        match self.minute {
+            241..=300 => ramp(240, 300, Light::MOON, moon_off),
+            301..=360 => ramp(300, 360, moon_off, dawn),
+            361..=420 => ramp(360, 420, dawn, low(dawn, Light::MORNING)),
+            421..=599 => ramp(420, 600, low(dawn, Light::MORNING), Light::MORNING),
+            // Preserve the original noon-out arithmetic bit for bit.
+            600..=719 => ramp(720, 600, Light::NOON, Light::MORNING),
+            Self::NOON => Light::NOON,
+            721..=840 => ramp(720, 840, Light::NOON, Light::AFTERNOON),
+            841..=1020 => ramp(840, 1020, Light::AFTERNOON, low(dusk, Light::AFTERNOON)),
+            1021..=1080 => ramp(1020, 1080, low(dusk, Light::AFTERNOON), dusk),
+            1081..=1140 => ramp(1080, 1140, dusk, moon_off),
+            1141..=1199 => ramp(1140, 1200, moon_off, Light::MOON),
+            _ => Light::MOON,
         }
     }
 
@@ -80,6 +99,12 @@ impl Default for Light {
 
 // Provisional linear colours. Not an astronomical model.
 impl Light {
+    // Survey option B: 53° elevation, 46° from +Z towards +X.
+    const MOON: Self = Self {
+        direction: Vec3::new(0.5420614, 1., 0.52346265),
+        direct: Vec3::new(0.16, 0.19, 0.23),
+        ambient: Vec3::new(0.085, 0.108, 0.150),
+    };
     const MORNING: Self = Self {
         direction: Vec3::new(-0.56, 1., 0.96),
         direct: Vec3::new(0.86, 0.73, 0.53),
@@ -95,6 +120,14 @@ impl Light {
         direct: Vec3::new(0.88, 0.72, 0.48),
         ambient: Vec3::new(0.41, 0.46, 0.56),
     };
+
+    fn mix(self, other: Self, t: f32) -> Self {
+        Self {
+            direction: self.direction.lerp(other.direction, t),
+            direct: self.direct.lerp(other.direct, t),
+            ambient: self.ambient.lerp(other.ambient, t),
+        }
+    }
 }
 
 #[test]
@@ -102,8 +135,18 @@ fn daylight_stays_inside_the_measured_arc() {
     assert_eq!(Environment::default().light(), Light::NOON);
     assert_eq!(Environment::new(600).unwrap().light(), Light::MORNING);
     assert_eq!(Environment::new(840).unwrap().light(), Light::AFTERNOON);
-    for minute in Environment::FIRST..=Environment::LAST {
+    for minute in 600..=840 {
         let light = Environment::new(minute).unwrap().light();
+        let endpoint = if minute < 720 {
+            Light::MORNING
+        } else {
+            Light::AFTERNOON
+        };
+        let t = f32::from(minute.abs_diff(720)) / 120.;
+        let noon = Light::NOON;
+        assert_eq!(light.direction, noon.direction.lerp(endpoint.direction, t));
+        assert_eq!(light.direct, noon.direct.lerp(endpoint.direct, t));
+        assert_eq!(light.ambient, noon.ambient.lerp(endpoint.ambient, t));
         let elevation = light.direction.normalize().y.asin().to_degrees();
         assert!(
             (41.97..=52.27).contains(&elevation),
@@ -112,7 +155,68 @@ fn daylight_stays_inside_the_measured_arc() {
     }
 }
 
-const RANGE_ERROR: &str = "daylight requires an integer minute in 600..=840 (10:00–14:00)";
+#[test]
+fn daylight_all_minutes_follow_the_schedule_including_midnight() {
+    let floor = Vec3::new(0.085, 0.108, 0.150);
+    let moon_key = Vec3::new(0.16, 0.19, 0.23);
+    let (x, z) = 46f32.to_radians().sin_cos();
+    let moon = Vec3::Y + Vec3::new(x, 0., z) / 53f32.to_radians().tan();
+    let mut previous = Environment::new(1439).unwrap().light();
+    for m in 0..1440 {
+        let actual = Environment::new(m).unwrap().light();
+        let day = if m < 720 {
+            Light::MORNING
+        } else {
+            Light::AFTERNOON
+        };
+        let az = (day.direction - Vec3::Y).normalize();
+        let low = Vec3::Y + az / 15f32.to_radians().tan();
+        // Fold the day about noon. Colour fades for four hours, while
+        // the sun reaches the floor after three. Rotate for one dark hour.
+        let d = f32::from(m.abs_diff(720));
+        if d > 120. {
+            let sun = ((360. - d) / 240.).max(0.);
+            let night = ((d - 420.) / 60.).clamp(0., 1.);
+            let direction = day.direction
+                + (low - day.direction) * ((d - 120.) / 180.).min(1.)
+                + (moon - low) * ((d - 360.) / 60.).clamp(0., 1.);
+            assert!(actual.direction.abs_diff_eq(direction, 2e-6), "{m}");
+            assert!(
+                actual
+                    .direct
+                    .abs_diff_eq(day.direct * sun + moon_key * night, 2e-7),
+                "{m}"
+            );
+            assert!(
+                actual
+                    .ambient
+                    .abs_diff_eq(floor + (day.ambient - floor) * sun, 2e-7),
+                "{m}"
+            );
+        }
+        let dark = (360. ..=420.).contains(&d);
+        assert_eq!(actual.direct == Vec3::ZERO, dark, "{m}");
+        assert!(
+            actual.direction.normalize().y >= 15f32.to_radians().sin(),
+            "{m}"
+        );
+        assert!(actual.direct.abs_diff_eq(previous.direct, 0.00384), "{m}");
+        assert!(actual.ambient.abs_diff_eq(previous.ambient, 0.00189), "{m}");
+        let turn = actual
+            .direction
+            .angle_between(previous.direction)
+            .to_degrees();
+        let limit = if dark && previous.direct == Vec3::ZERO {
+            3.6
+        } else {
+            0.38
+        };
+        assert!(turn <= limit, "{m}: {turn}");
+        previous = actual;
+    }
+}
+
+const RANGE_ERROR: &str = "time requires an integer minute in 0..=1439 (00:00–23:59)";
 
 fn checked_minute(minute: u16) -> Result<u16, &'static str> {
     (Environment::FIRST..=Environment::LAST)

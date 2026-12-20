@@ -360,24 +360,45 @@ fn daylight_fitted_culling_matches_all_casters() {
         far.place(id.into(), site).unwrap();
     }
     let forest = load("forest");
-    for (world, center, cut) in [
-        (&town, None, None),
-        (&forest, None, None),
-        (&ridge, Some([0.; 2]), None),
-        (&far, Some([9989., -9990.]), Some("open")),
+    // At night also pin the submitted shadow triangles and total draws:
+    // a stale room guard can overdraw without changing the depth texture.
+    for (world, center, cut, moon) in [
+        (
+            &town,
+            None,
+            None,
+            Some([(83686, 30), (164322, 38), (252214, 23)]),
+        ),
+        (
+            &forest,
+            None,
+            None,
+            Some([(78150, 36), (180242, 65), (256558, 71)]),
+        ),
+        (&ridge, Some([0.; 2]), None, None),
+        (&far, Some([9989., -9990.]), Some("open"), None),
     ] {
         let mut pages = pair(&r, world);
         pages[0].disable_culling = true;
-        let authored = [600, 720, 840].map(|m| crate::Environment::new(m).unwrap().light());
+        let authored =
+            [1320, 420, 600, 720, 840, 1020].map(|m| crate::Environment::new(m).unwrap().light());
         for light in authored
             .into_iter()
             .chain(super::daylight::low_suns().map(|(_, _, l)| l))
         {
-            for mut cam in stops(size).into_iter().take(3) {
+            for (i, mut cam) in stops(size).into_iter().take(3).enumerate() {
                 if let Some(center) = center {
                     cam.target = center;
                 }
-                compare_at(&mut r, &pages, &target, cam, cut, light);
+                let [_, clipped] = compare_at(&mut r, &pages, &target, cam, cut, light);
+                if light == authored[0]
+                    && let Some(expected) = moon
+                {
+                    assert_eq!(
+                        (clipped.last_static.shadow, clipped.draw_calls),
+                        expected[i]
+                    );
+                }
             }
         }
     }

@@ -54,9 +54,9 @@ pub enum Command {
     Map {
         plan: Plan,
     },
-    /// Change resident daylight without editing geometry or restarting the trial.
+    /// Change resident time without editing geometry or restarting the trial.
     SetTime {
-        #[schemars(range(min = 600, max = 840))]
+        #[schemars(range(min = 0, max = 1439))]
         #[serde(deserialize_with = "environment::read_minute")]
         minute: u16,
     },

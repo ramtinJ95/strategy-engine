@@ -386,7 +386,11 @@ fn daylight_low_sun_contacts() {
             .sweep_cast(Cast::segment(a.as_dvec3(), b.as_dvec3(), DVec3::ZERO))
             .map(|(_, hit)| hit)
     };
-    for (el, az, light) in low_suns() {
+    // Both ends of the clamped hour have the same direction. Sample
+    // at maximum key on each plateau; azimuth labels rounded to degrees.
+    let clamped = [(420, -30), (1020, -82)]
+        .map(|(m, az)| (15, az, crate::Environment::new(m).unwrap().light()));
+    for (el, az, light) in low_suns().chain(clamped) {
         let sun = light.direction;
         let mut blocked: [Vec<Vec3>; 3] = Default::default();
         for i in 0..80 {
@@ -416,7 +420,7 @@ fn daylight_low_sun_contacts() {
             light,
             ..Default::default()
         };
-        for (mut c, limit) in stops().into_iter().zip([10, 10, 20]) {
+        for (i, (mut c, limit)) in stops().into_iter().zip([10, 10, 20]).enumerate() {
             c.target = [0.; 2];
             r.draw(&g, c, &target, None, &frame);
             let depth = r.readback(r.shadow.texture()).unwrap();
@@ -432,6 +436,17 @@ fn daylight_low_sun_contacts() {
                 c.span
             );
             assert_eq!(misses[2], 0);
+            // Measured on Metal; allow two taps either side of an edge
+            // to round differently. No such allowance behind the door.
+            if let Some((blocked, roof, foot)) = match az {
+                -30 => Some(([304, 2486, 2560], [20, 28, 34], [6, 0, 27])),
+                -82 => Some(([1196, 2560, 2560], [3, 6, 12], [0, 0, 0])),
+                _ => None,
+            } {
+                assert_eq!(counts, blocked);
+                assert!(misses[0] <= roof[i] + 2);
+                assert!(misses[1] <= foot[i] + 2);
+            }
             if az == -57 {
                 assert_eq!(counts[1], 2551);
                 assert!(misses[1] <= 20);
