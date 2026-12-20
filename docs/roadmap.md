@@ -103,6 +103,7 @@ with named surfaces. Generated strokes stand in for hand-painted art.
 - [ ] Decide whether to use painted facades (owner decision)
 - [x] Replay grain to bread on the planted street and capture four directions (#60)
 - [x] Automate the working-street delivery and stock checks (#61)
+- [ ] Check both carriers, balance every handover and replay rejected commands on the working street (in review: #69)
 - [ ] Test the mill cap, oven yard and loading canopy one cue at a time
 - [ ] Find the mill, bakery and store and trace the delivery from four sides without labels (human check)
 - [ ] Compare the canopy and cupola and approve the store colour (human check)
