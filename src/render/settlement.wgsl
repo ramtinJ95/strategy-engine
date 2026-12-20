@@ -346,8 +346,9 @@ fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
     var sun = 1.;
     // Capture fixture: both the original pane and cap have the plain finish.
     const EMISSIVE_PLAIN = 131u;
-    let emitting = s.finish_flags == EMISSIVE_PLAIN;
-    let material = select(s.finish_flags & 255u, PLAIN, emitting);
+    let finish = s.finish_flags & 255u;
+    let emitting = finish == EMISSIVE_PLAIN;
+    let material = select(finish, PLAIN, emitting);
     if material == GRASS || material == SCREE {
         let p = s.relative + vec3f(scene.origin.x, 0., scene.origin.y);
         // At regional zoom the small grass patches read as a grid.
