@@ -62,7 +62,6 @@ impl Canonical for Environment {
 #[derive(Clone, Copy)]
 pub(crate) struct Snapshot {
     pub light: Light,
-    raining: bool,
 }
 
 /// Instantaneous exposure at a point, not accumulated surface water.
@@ -78,15 +77,11 @@ pub struct RainSample {
 impl crate::Session {
     /// Fixture input belongs to this read, never to the saved plan or trial.
     pub fn rain_sample(&self, at: [f64; 3], raining: bool) -> Result<RainSample, String> {
-        let snapshot = Snapshot {
-            raining,
-            ..self.world.environment.sample()
-        };
         let cover = self.world.shelter(at, [0.; 2])?;
         Ok(RainSample {
             at,
-            raining: snapshot.raining,
-            wet: snapshot.raining && cover.is_none(),
+            raining,
+            wet: raining && cover.is_none(),
             cover,
         })
     }
@@ -127,7 +122,6 @@ impl Environment {
     pub(crate) fn sample(self) -> Snapshot {
         Snapshot {
             light: self.scheduled_light(),
-            raining: false,
         }
     }
 

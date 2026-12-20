@@ -82,6 +82,9 @@ struct ErrorReply<'a> {
     error: &'a str,
 }
 
+#[cfg(feature = "viewer")]
+const DRIVE_USAGE: &str = "strategy-engine --drive [--compact] [--rain-fixture 0|1] [MAP.json|SCENE.jsonl|MAP.sqlite] (rain excludes .sqlite) or --drive --schema";
+
 // Keep the fixture in the host, not in a session that can be saved or restored.
 fn rain_fixture(args: &mut Vec<String>) -> Result<Option<bool>, &'static str> {
     let Some(i) = args.iter().position(|s| s == "--rain-fixture") else {
@@ -226,9 +229,7 @@ fn main() -> io::Result<ExitCode> {
             }
             [file] if !file.starts_with('-') => Some(std::path::Path::new(file)),
             _ => {
-                eprintln!(
-                    "usage: strategy-engine --drive [--compact] [MAP.json|SCENE.jsonl|MAP.sqlite] or --drive --schema"
-                );
+                eprintln!("usage: {DRIVE_USAGE}");
                 return Ok(ExitCode::from(2));
             }
         };
@@ -446,9 +447,7 @@ fn main() -> io::Result<ExitCode> {
             "       strategy-engine --viewer [MAP.json|SCENE.jsonl|MAP.sqlite] [--screenshot FILE.png]"
         );
         #[cfg(feature = "viewer")]
-        eprintln!(
-            "       strategy-engine --drive [--compact] [MAP.json|SCENE.jsonl|MAP.sqlite] or --drive --schema"
-        );
+        eprintln!("       {DRIVE_USAGE}");
         return Ok(ExitCode::from(2));
     }
 
