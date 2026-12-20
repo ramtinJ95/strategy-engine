@@ -197,8 +197,10 @@ pub struct Support<'a> {
 
 impl World {
     pub fn water(&self, p: DVec2) -> Water {
+        // A bank replaces the ground, unlike a deck over a passage.
         if let Some(f) = &self.relief
             && p.abs().max_element() <= f64::from(f.plan.half())
+            && self.bank_at(p).is_none()
         {
             f.grid.water_at(p)
         } else {

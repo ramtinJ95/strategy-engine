@@ -1615,7 +1615,10 @@ the final 6 m receiving shelf. Reject a fit that cannot transport the
 flow within the [section tolerance](hydrology.md#release-and-speed)
 at <5 m/s. Actual flow drives current and wetness. Dry ground has a
 null surface, zero depth, current and discharge, but can retain wetness
-(0 to 1).
+(0 to 1). On a span's bank slab, the bed is the walkable top even where
+the slab crosses the relief frame. A tunnel keeps its ground bed, not the
+deck above it. Run `cargo test --locked --test hydrology bank_bed` for a
+5 m bank at z=46, 48 and 50 on a 96 m map.
 
 Flood only through shared edges. A dry neighbour, diagonals included,
 must be at or above the adjacent stage to within 0.00001 m. At a dry

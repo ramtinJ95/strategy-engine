@@ -1,3 +1,5 @@
+mod common;
+
 use serde_json::{Value, json};
 use std::io::Write;
 use std::process::{Child, Command, Stdio};
