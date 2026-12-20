@@ -663,6 +663,10 @@ fn ridge_rejects_ambiguous_points_false_junctions_and_illegal_edits_atomically()
         (trip(json!({"points":[[0,0],[0,8]]}), 0.6), "ambiguous"),
         (trip(json!({"points":[[4,0],[0,8]]}), 0.6), "no connection"),
         (
+            json!({"op":"site","id":"ridge","center":[40,40],"size":[5,5]}),
+            "id already used by a span",
+        ),
+        (
             trip(json!({"points":[[-8.25,5],[-8.25,19]]}), 0.6),
             "stair landings",
         ),
