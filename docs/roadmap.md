@@ -348,13 +348,13 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Make `water` report the same `bed_elevation` on a bank slab inside and outside the relief extent (#105)
 - [x] State who owns the shared deck–bank rim for `water` or align it with `surface`: at the south bank rim (z = 44), `surface` names the span but `water` reports the bank bed; one ULP toward the deck `water` reports 0 (#122)
 - [x] Assert zero `wetness`, `current` and `discharge_lps` at bank points in `bank_bed_is_the_same_ground_on_both_sides_of_the_relief_frame` and document bank slab wetness 0 in `docs/testing.md` (#122)
-- [ ] Unit-test `World::water` on a bank over wet grid cells: wetness, current and discharge must be zero. Valid banks sit on dry cells, so copying grid wetness passes the session test
+- [ ] Unit-test `World::water` on a bank over wet grid cells: wetness, current and discharge must be zero. Valid banks sit on dry cells, so copying grid wetness passes the session test (in review: #131)
 - [ ] When streamed regions gain spans or banks, apply the same bank rule to `Action::Water` and `Action::Surface` in `src/regions/mod.rs` (both read the grid directly)
 - [x] Carry riverbeds, flow and wetness across region seams (#49)
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
 - [ ] Follow a walker on the deck, sample flow below and check bank planting across the seam
 - [ ] Close and reopen the bridge; report a detour or blockage and restore access
-- [ ] Change a spillway across a seam and move a tree without changing drainage or pinned roads
+- [ ] Change a spillway across a seam and move a tree without changing drainage or pinned roads (in review: #131)
 - [ ] Preview a gate and store, test loaded access and cancel without changing the live map
 
 **Next check:** fit the approaches to graded relief before carrying a road

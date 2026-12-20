@@ -1746,6 +1746,10 @@ and the bed is 5 m. One f64 step toward the deck the bed is 0 m;
 one step toward the bank the walker is on `ground` and the bed stays
 5 m, as it does at z=46, 48 and 50.
 
+Valid banks sit on dry cells. Run `cargo test --locked --lib bank_replaces`
+for a synthetic slab over flowing water at [44,0]. The bed becomes 5 m;
+depth, wetness, current and discharge all drop to zero.
+
 Flood only through shared edges. A dry neighbour, diagonals included,
 must be at or above the adjacent stage to within 0.00001 m. At a dry
 corner store the highest incident stage minus bed, never positive. Each
@@ -1842,6 +1846,14 @@ gets wetter. The [survey](../tests/traces/river-survey.jsonl) opens at
 the spillway, jumps to the edge and corner, then returns Home to the pass.
 The local verification pass compares the four scene textures to the
 resident map pixel for pixel, including the clipped shoreline.
+
+Run `cargo test --locked --test regions both_releases_match` to compare
+the two bakes with a live resident edit. At x=95.75, 96 and 96.25 along
+z=−76, channel wetness rises from about 0.867 to 0.940. After opening
+the spillway, move `tree125` two metres west from [96,−97.25]. The
+pinned pass stays put and all 14 water replies still match the 2,600 L/s
+bake after removing the region owner. The packages are read-only here;
+the spillway and tree edits run in the resident session.
 
 For a submerged seam, bake [the lake](../scenes/river-lake.jsonl).
 Focus at [96,96], settle, then query water at [95.75,90], [96,90] and

@@ -919,6 +919,41 @@ fn check_footprint(river: &River, land: &crate::terrain::Field) -> Steps {
 }
 
 #[test]
+fn bank_replaces_even_a_flowing_grid_cell() {
+    let mut world = World::default();
+    let mut plan = recipe().hydrology.unwrap();
+    plan.spillway.at = [24, -16];
+    let relief = crate::Relief {
+        side: 96,
+        seed: 12,
+        peak: 14.,
+        half_pass: 10,
+    };
+    world.set_terrain(relief, Some(plan)).unwrap();
+    let p = DVec2::new(44., 0.);
+    let channel = world.water(p);
+    assert!(channel.depth > 0. && channel.wetness > 0.);
+    assert!(channel.current.x > 0. && channel.discharge_lps > 0.);
+
+    // Valid maps keep banks on dry ground. Install only the span index
+    // over the wet field so copying even one grid field is observable.
+    // The east bank runs from x = 34 + 16/2 = 42 to 46.
+    let span = serde_json::from_value(serde_json::json!({
+        "center":[34,0],"size":[16,12],"height":5,"clear_height":3.25,
+        "opening_width":5,"east_bank":{"length":4,"height":5}
+    }))
+    .unwrap();
+    world.spans = crate::terrain::Spans::new([("pass".into(), span)].into(), None).unwrap();
+    let bank = world.water(p);
+    assert_eq!(bank.bed_elevation, 5.);
+    assert_eq!(bank.surface_elevation, None);
+    assert_eq!(bank.depth, 0.);
+    assert_eq!(bank.wetness, 0.);
+    assert_eq!(bank.current, DVec2::ZERO);
+    assert_eq!(bank.discharge_lps, 0.);
+}
+
+#[test]
 fn shoreline_facets_never_climb_towards_a_dry_corner() {
     let relief = crate::Relief {
         side: 96,
