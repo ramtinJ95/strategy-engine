@@ -3,8 +3,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::Write,
-    path::Path,
+    io::{ErrorKind, Write},
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -123,7 +123,7 @@ fn scenario_schema_lists_both_revision_commands() {
 // Independent framing oracle. Rebind the exact bytes to reach the layout check.
 fn source(text: &str) -> String {
     Sha256::new_with_prefix(b"strategy-engine/fingerprint\0")
-        .chain_update(1u32.to_le_bytes())
+        .chain_update(2u32.to_le_bytes())
         .chain_update(6u64.to_le_bytes())
         .chain_update(b"source")
         .chain_update((text.len() as u64).to_le_bytes())
@@ -134,10 +134,56 @@ fn source(text: &str) -> String {
         .collect()
 }
 
+struct ScenarioDir(PathBuf);
+
+impl ScenarioDir {
+    fn new() -> Self {
+        let base = std::env::temp_dir();
+        let pid = std::process::id();
+        for n in 0..1024 {
+            let path = base.join(format!("scenario-{pid}-{n}"));
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("create {}: {e}", path.display()),
+            }
+        }
+        panic!("no free scenario directory for {pid} in {}", base.display())
+    }
+}
+
+impl Drop for ScenarioDir {
+    fn drop(&mut self) {
+        if let Err(e) = fs::remove_dir_all(&self.0) {
+            if std::thread::panicking() {
+                eprintln!("remove {}: {e}", self.0.display());
+            } else {
+                panic!("remove {}: {e}", self.0.display());
+            }
+        }
+    }
+}
+
+#[test]
+fn scenario_directories_are_isolated_and_cleaned_on_panic() {
+    let first = ScenarioDir::new();
+    let second = ScenarioDir::new();
+    assert_ne!(first.0, second.0);
+    let path = second.0.clone();
+    fs::write(path.join("plan.jsonl"), STREET).unwrap();
+    let result = std::panic::catch_unwind(move || {
+        let _dir = second;
+        panic!("interrupted scenario");
+    });
+    assert!(result.is_err());
+    assert!(!path.try_exists().unwrap());
+    assert!(first.0.is_dir());
+}
+
 #[test]
 fn scenario_opens_only_the_named_validated_street() {
-    let root = std::env::temp_dir().join(format!("scenario-{}", std::process::id()));
-    fs::create_dir(&root).unwrap();
+    let temp = ScenarioDir::new();
+    let root = &temp.0;
     let dir = root.join("street");
     fs::create_dir(&dir).unwrap();
     let map = json!({"op":"map","plan":scene(STREET).world});
@@ -145,7 +191,7 @@ fn scenario_opens_only_the_named_validated_street() {
     fs::write(dir.join("plan.jsonl"), &text).unwrap();
     let describe = r#"{"op":"describe_scenario","revision":"street"}"#;
     let input = format!("{LIVE}{describe}\n{OBSERVE}");
-    let author = replies(Some(&root), &input, true);
+    let author = replies(Some(root), &input, true);
     assert_eq!(
         author[3..],
         replies(None, &format!("{LIVE}{OBSERVE}"), true)[2..]
@@ -161,11 +207,7 @@ fn scenario_opens_only_the_named_validated_street() {
     let trial = format!("{}\n{{\"op\":\"step\",\"ticks\":360}}\n{OBSERVE}", orders());
     let direct = replies(None, &format!("{text}{trial}"), true);
     let step = r#"{"op":"step","ticks":0}"#;
-    let opened = replies(
-        Some(&root),
-        &format!("{LIVE}{OPEN}\n{step}\n{trial}"),
-        false,
-    );
+    let opened = replies(Some(root), &format!("{LIVE}{OPEN}\n{step}\n{trial}"), false);
     assert_eq!(
         json(&opened[2]),
         json!({"result":"opened","manifest":manifest})
@@ -228,7 +270,12 @@ fn scenario_opens_only_the_named_validated_street() {
     for (field, value, reason) in [
         ("revision", json!("other"), "revision mismatch"),
         ("format", json!(2), "unsupported scenario"),
-        ("fingerprint_version", json!(2), "fingerprint version"),
+        ("fingerprint_version", json!(1), "fingerprint version"),
+        (
+            "fingerprint_version",
+            json!(manifest["fingerprint_version"].as_u64().unwrap() + 1),
+            "fingerprint version",
+        ),
         ("build", json!("0".repeat(64)), "build mismatch"),
         ("layout", json!("f".repeat(64)), "layout mismatch"),
         ("bake", json!("unrelated"), "bake"),
@@ -264,7 +311,7 @@ fn scenario_opens_only_the_named_validated_street() {
     }
 
     let control = replies(None, &(prefix + &OBSERVE.repeat(reasons.len())), true);
-    let actual = replies(Some(&root), &attempts, false);
+    let actual = replies(Some(root), &attempts, false);
     for (i, reason) in reasons.iter().enumerate() {
         let a = 3 + 5 * i;
         let c = 3 + 4 * i;
@@ -285,5 +332,4 @@ fn scenario_opens_only_the_named_validated_street() {
         );
         assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
     }
-    fs::remove_dir_all(root).unwrap();
 }

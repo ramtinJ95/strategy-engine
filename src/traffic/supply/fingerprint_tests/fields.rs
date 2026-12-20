@@ -27,6 +27,7 @@ fn fingerprint_tracks_each_delivery_field() {
             agents ["residents", "work"] => v.truncate(v.len() - 1),
             lanes ["initializer", "lanes"] => v.swap(0, 1),
             supply ["initializer", "production", "supply"] => *v = None,
+            custody ["custody"] => *v = None,
             work ["work"] => *v = Some(Work::default()),
             ; skip districts, pool, workers_last_tick, task_workers_last_tick
         }),
