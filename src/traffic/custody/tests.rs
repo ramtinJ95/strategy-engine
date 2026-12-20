@@ -474,8 +474,8 @@ fn simultaneous_pickups_match_on_one_and_four_workers() {
         .unwrap();
     crate::traffic::space::assert_split(Some(&pool), 2, || {
         for _ in 0..60 {
-            one.run_ticks(1, false);
-            pool.install(|| four.run_ticks(1, true));
+            one.run_ticks(1, false).unwrap();
+            pool.install(|| four.run_ticks(1, true)).unwrap();
             assert_eq!(one.workers_last_tick, 1);
             assert!((1..=4).contains(&four.workers_last_tick));
         }
