@@ -195,6 +195,17 @@ fn reseal(db: &Connection) {
         hash.update((text.len() as u64).to_le_bytes());
         hash.update(text);
     }
+    let (trace, checkpoint): (Vec<u8>, Option<Vec<u8>>) = db
+        .query_one("SELECT trace,checkpoint FROM journal", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    if let Some(bytes) = checkpoint {
+        for data in [trace, bytes] {
+            hash.update((data.len() as u64).to_le_bytes());
+            hash.update(data);
+        }
+    }
     let seal: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
     db.execute("UPDATE generation SET seal=?", [seal]).unwrap();
 }
@@ -404,4 +415,134 @@ fn slot_never_writes_the_verified_revision_files() {
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
     Agent::new(&root).ok(open("regions"));
     assert!(snapshot() == before);
+}
+
+fn walkers() -> Value {
+    json!({"op":"traffic","flows":[{"from":"store","to":"mill","count":8,"interval_ticks":24}]})
+}
+
+#[test]
+fn slot_checkpoint_restarts_a_queue_then_switches_back_to_order_replay() {
+    let root = fixture(STREET, false);
+    let mut control = scene(STREET);
+    let mut live = Agent::new(&root);
+    live.same(&mut control, walkers());
+    for (revision, ticks) in [(1, 10), (2, 120), (3, 1800)] {
+        for _ in 0..2 {
+            live.same(&mut control, json!({"op":"step","ticks":ticks}));
+        }
+        let fp = live.same(&mut control, json!({"op":"fingerprint"}));
+        let saved = live.ok(save("grain", revision - 1));
+        assert_eq!(saved["target"]["tick"], fp["tick"]);
+        drop(live);
+        live = Agent::new(&root);
+        let loaded = live.ok(open("grain"));
+        assert_eq!(loaded["paused"], true);
+        assert_eq!(loaded["checkpoint"], saved["target"]);
+        assert_eq!(loaded["checked"], 2);
+        assert_eq!(loaded["fingerprint"]["sections"], fp["sections"]);
+        live.same(&mut control, json!({"op":"step","ticks":0}));
+    }
+    live.same(&mut control, walkers());
+    live.same(&mut control, json!({"op":"step","ticks":1}));
+    live.same(&mut control, convoy("hold"));
+    live.same(&mut control, convoy("release"));
+    live.ok(save("grain", 3));
+    drop(live);
+    let mut live = Agent::new(&root);
+    let loaded = live.ok(open("grain"));
+    assert!(loaded.get("checkpoint").is_none());
+    assert_eq!(loaded["checked"], 4);
+    live.same(&mut control, json!({"op":"step","ticks":1}));
+}
+
+fn saved_queue() -> ScenarioDir {
+    let root = fixture(STREET, false);
+    let mut source = Agent::new(&root);
+    source.ok(walkers());
+    for _ in 0..2 {
+        source.ok(json!({"op":"step","ticks":10}));
+    }
+    source.ok(save("grain", 0));
+    root
+}
+
+#[test]
+fn slot_checkpoint_refuses_corruption_without_replay_or_publication() {
+    let root = saved_queue();
+    let path = root.0.join("street/saves/grain.sqlite");
+    let pristine = fs::read(&path).unwrap();
+    let mut live = Agent::new(&root);
+    let mut control = scene(STREET);
+    live.same(&mut control, orders());
+    let cp = "CAST(checkpoint AS TEXT)";
+    for (expr, reason) in [
+        ("NULL".into(), "missing or unexpected walking checkpoint"),
+        (format!("json_set({cp},'$.format',2)"), "format or cursor"),
+        (
+            format!("json_set({cp},'$.cursor.tick',19)"),
+            "format or cursor",
+        ),
+        (
+            format!("json_remove({cp},'$.walkers[7]')"),
+            "resident count",
+        ),
+        (
+            format!("json_set({cp},'$.walkers[0].level','upper')"),
+            "resident 0",
+        ),
+        (
+            format!("json_set({cp},'$.walkers[0].elapsed',21)"),
+            "resident 0",
+        ),
+        // Legal motion arithmetic, wrong walked prefix. Only the original
+        // fingerprint can reject this particular alternative history.
+        (
+            format!("json_set({cp},'$.walkers[0].elapsed',19,'$.walkers[0].wait',1)"),
+            "tick 20 seq 0 residents",
+        ),
+    ] {
+        fs::write(&path, &pristine).unwrap();
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch(&format!(
+            "UPDATE journal SET checkpoint=CAST({expr} AS BLOB)"
+        ))
+        .unwrap();
+        reseal(&db);
+        drop(db);
+        live.reject(&mut control, open("grain"), reason);
+    }
+    // The head includes the combined digest. A changed individual section
+    // with an otherwise valid seal must still fail at the initializer.
+    fs::write(&path, &pristine).unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute_batch("UPDATE journal SET trace=CAST(json_set(CAST(trace AS TEXT),'$.checks[0].sections.clock','wrong') AS BLOB)").unwrap();
+    reseal(&db);
+    drop(db);
+    live.reject(&mut control, open("grain"), "tick 0 seq 0 clock");
+}
+
+#[test]
+fn slot_checkpoint_binds_skipped_checks_and_snapshot() {
+    let root = saved_queue();
+    let path = root.0.join("street/saves/grain.sqlite");
+    let pristine = fs::read(&path).unwrap();
+    let mut live = Agent::new(&root);
+    let mut control = scene(STREET);
+    live.same(&mut control, orders());
+    for field in ["trace", "checkpoint"] {
+        fs::write(&path, &pristine).unwrap();
+        let db = Connection::open(&path).unwrap();
+        let edit = if field == "trace" {
+            "'$.checks[1].sections.residents','wrong'"
+        } else {
+            "'$.status','complete'"
+        };
+        db.execute_batch(&format!(
+            "UPDATE journal SET {field}=CAST(json_set(CAST({field} AS TEXT),{edit}) AS BLOB)"
+        ))
+        .unwrap();
+        drop(db);
+        live.reject(&mut control, open("grain"), "slot generation mismatch");
+    }
 }
