@@ -141,6 +141,7 @@ fn forecasts_match_unopposed_travel() {
                 "{from} -> {to}"
             );
             assert_eq!(actual.tick, forecast.tick);
+            assert_eq!(actual.size, forecast.size);
             assert_eq!(actual.points, forecast.points);
             assert_eq!(actual.position, forecast.position);
         }
