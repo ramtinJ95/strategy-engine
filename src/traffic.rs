@@ -1,6 +1,8 @@
 //! A bounded traffic trial on an immutable layout. Sweep each route
 //! against static geometry once. Walkers then share that route, not a
 //! copy of its waypoints or a scan of every building on every tick.
+#[cfg(test)]
+mod allocations;
 mod control;
 pub use control::Control;
 mod priority;

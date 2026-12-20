@@ -1,0 +1,2 @@
+{"op":"road","id":"bypass","points":[[-7,21],[-7,25],[3.5,25],[3.5,7],[0,7]]}
+{"op":"supply","plan":{"crews":[{"home":"north","count":2}],"stock":[{"site":"north","good":"ore","units":2}],"requests":[{"from":"north","to":"east","good":"ore","units":2}]}}
