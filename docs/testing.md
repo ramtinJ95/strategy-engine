@@ -1440,6 +1440,36 @@ settlements would need neighbouring building bounds too.
 Use `inspect` for local IDs
 before saving changes; for example, `tree2_3` is tree slot 3 in sector 2.
 
+### Compare resident and streamed routes
+
+The [route contract](../tests/cross_region_routes.rs) runs without a GPU:
+
+```sh
+cargo test --locked --test cross_region_routes
+```
+
+The test sets `homes` to 4 in [range](../scenes/range.jsonl). In either
+direction between `plot1` and `plot2`, the resident walker covers 18 m,
+reaches the four-region corner on tick 270 and arrives on tick 540.
+Two carriers finish delivering their crates on tick 591. The
+[layered crossing](#put-two-roads-through-the-same-vertex) checks that a
+shared point does not connect two levels. The survey still rejects route
+orders. For now we compare the baked roads and paths byte for byte and
+check both homes disappear on eviction and return unchanged.
+
+Three controls explain what the simulation must preserve:
+
+- At 46.08062499576149 m/s a straight walk from [1, −192] to [−1, 192]
+  takes 501 ticks. Adding seven waypoints on the same line at region edges
+  changes the sum of the lengths just enough to arrive on tick 500.
+- At all 99 samples from x = 96.01 to 96.99 m, z = 30.77 m, survey and
+  resident elevations differed by less than 10⁻¹⁰ m. The test checks three.
+  Keep the survey as it is, but use the whole map's origin for simulation.
+- On the 3 km map, 1,693 prop bounds reach another region. On the small
+  fixture, a 5 cm box swept 50 cm west of the boundary hits `tree108`
+  foliage even though the tree belongs to the region to the east. Loading
+  only the region under the box misses the tree.
+
 ## Cross a terrace
 
 The optional plan field `"terrace":{"edge_z":-3,"stair_x":2,"steps":16}`
