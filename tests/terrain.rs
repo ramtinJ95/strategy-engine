@@ -18,6 +18,19 @@ fn trip(route: Value, width: f64) -> Value {
     json!({"op":"travel","route":route,"speed":2,"width":width,"height":1.8})
 }
 
+// Compare the entire motion, including exact contact coordinates and distance.
+fn stepped_forecast(s: &mut Session, mut cmd: Value, ticks: u32) -> Value {
+    cmd["op"] = json!("forecast");
+    let forecast = send(s, cmd.clone());
+    cmd["op"] = json!("travel");
+    send(s, cmd);
+    let mut end = send(s, json!({"op":"step","ticks":ticks}));
+    assert_eq!(end["result"], "motion");
+    end["result"] = json!("forecast");
+    assert_eq!(end, forecast);
+    forecast
+}
+
 fn near(v: &Value, n: f64) {
     assert!((v.as_f64().unwrap() - n).abs() < 0.0001, "{v} != {n}");
 }
@@ -156,10 +169,9 @@ fn lower_ground_walks_stop_at_the_terrace_wall_and_tall_stair_sides() {
             "terrace",
         ),
     ] {
-        let mut cmd = trip(json!({"points":[[ax,az],[bx,bz]]}), 0.6);
-        cmd["op"] = json!("forecast");
+        let cmd = trip(json!({"points":[[ax,az],[bx,bz]]}), 0.6);
         assert_eq!(
-            send(&mut s, cmd),
+            stepped_forecast(&mut s, cmd, 100),
             json!({
                 "result":"forecast", "tick":tick, "speed":2., "size":[0.6,1.8,0.6],
                 "points":[[ax,y,az],[bx,y,bz]], "position":[x,y,z],

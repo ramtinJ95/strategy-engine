@@ -867,7 +867,7 @@ impl Session {
                 let compact = matches!(command, Command::StepCensus { .. });
                 match trial {
                     Trial::Solo(_) if compact => return Err("start a traffic trial first".into()),
-                    Trial::Solo(m) => m.advance(world, ticks),
+                    Trial::Solo(m) => m.advance(ticks),
                     Trial::Traffic(t) => {
                         t.advance(ticks);
                         if compact {

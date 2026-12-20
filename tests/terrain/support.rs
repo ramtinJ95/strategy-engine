@@ -1,5 +1,5 @@
 //! Check both admission and refusal, independently of the support geometry.
-use super::{hillside, one_span, reject, ridge, send, trip};
+use super::{hillside, one_span, reject, ridge, send, stepped_forecast, trip};
 use glam::{DVec2, Vec3Swizzles};
 use serde_json::{Value, json};
 use strategy_engine::{Command, Motion, MotionStatus, Part, Route, Session, Waypoint, World};
@@ -103,14 +103,7 @@ fn stop_at_the_tall_side_even_when_the_continuation_would_overhang() {
         };
         let mut cmd = trip(json!({"points":points}), width);
         cmd["height"] = json!(height);
-        cmd["op"] = json!("forecast");
-        assert_eq!(send(s, cmd.clone()), expected);
-        cmd["op"] = json!("travel");
-        send(s, cmd);
-        let end = send(s, json!({"op":"step","ticks":60}));
-        assert_eq!(end["status"], "blocked");
-        assert_eq!(end["tick"], tick);
-        assert_eq!(end["hit"]["part"], "stairs");
+        assert_eq!(stepped_forecast(s, cmd, 60), expected);
     }
     // A bend beyond the stop is no more reachable than a straight tail.
     for points in [
@@ -121,6 +114,55 @@ fn stop_at_the_tall_side_even_when_the_continuation_would_overhang() {
         cmd["op"] = json!("forecast");
         assert_eq!(send(&mut hill, cmd)["hit"]["part"], "stairs");
     }
+}
+
+#[test]
+fn grazing_a_corner_stops_before_the_unchecked_tail() {
+    let mut hill = hillside();
+    let mut ridge = ridge();
+    for (s, route, ticks, tick, site, part, x, z) in [
+        (
+            &mut hill,
+            json!({"points":[[4.95,4.2],[3.34,4.89],[0.,4.89]]}),
+            600,
+            46,
+            "$terrain",
+            "stairs",
+            3.55,
+            4.8,
+        ),
+        (
+            &mut ridge,
+            json!({"points":[[-4.4,19.35],[-5.66,19.89],[-9.,19.89]]}),
+            600,
+            35,
+            "$terrain",
+            "stairs",
+            -5.45,
+            19.8,
+        ),
+    ] {
+        let stop = stepped_forecast(s, trip(route, 0.6), ticks);
+        assert_eq!(stop["tick"], tick);
+        assert_eq!(stop["hit"]["site"], site);
+        assert_eq!(stop["hit"]["part"], part);
+        assert_eq!(stop["position"][0], x);
+        assert_eq!(stop["position"][2], z);
+    }
+
+    // Both final points would leave a shoulder hanging over the upper rim.
+    let on = json!({"on":{"level":"ridge","points":[
+        [9.511111190577383,2.0000000844465027],[12.061111190577382,3.3500000844465028],
+        [13.,5.99],[17.99,5.99]]}});
+    let stop = stepped_forecast(&mut ridge, trip(on, 0.6), 1200);
+    assert_eq!(stop["tick"], 56);
+    assert_eq!(stop["hit"]["site"], "east");
+    assert_eq!(stop["hit"]["part"], "wall");
+    assert_eq!(stop["level"], "ridge");
+    assert_eq!(
+        stop["position"],
+        json!([11.144999917341636, 6.120000007152557, 2.864999998615814])
+    );
 }
 
 #[test]

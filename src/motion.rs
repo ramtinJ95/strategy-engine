@@ -96,6 +96,48 @@ pub struct Motion {
     next: usize,
     #[serde(skip)]
     leg_start: f64,
+    #[serde(skip)]
+    stop: Option<Box<Stop>>,
+}
+
+// Layout edits clear the trial. The first blocked segment and its exact
+// contact therefore suffice for the lifetime of a walker or traffic lane.
+#[cfg_attr(test, derive(PartialEq))]
+#[derive(Clone, Debug)]
+struct Stop {
+    next: usize,
+    hit: Hit,
+}
+
+fn unsupported(level: &str) -> String {
+    format!("leg lacks full-width support on {level}; use both stair landings to change elevation")
+}
+
+fn sweep_legs(
+    world: &World,
+    path: &[DVec3],
+    first: usize,
+    size: DVec3,
+    support: Option<&str>,
+) -> Result<Option<Stop>, String> {
+    for next in first..path.len() {
+        let cast = geometry::Cast::segment(path[next - 1], path[next], size);
+        let contact = world.sweep_cast(cast);
+        if let Some(level) = support
+            && !world.supports_leg(
+                level,
+                cast,
+                path[next],
+                contact.as_ref().map(|(time, _)| *time),
+            )
+        {
+            return Err(unsupported(level));
+        }
+        if let Some((_, hit)) = contact {
+            return Ok(Some(Stop { next, hit }));
+        }
+    }
+    Ok(None)
 }
 
 // Changes are keyed by waypoint, not by elevation. Two disjoint spans
@@ -123,13 +165,16 @@ impl Levels {
         route: &Route,
         lift: f64,
         size: DVec3,
-    ) -> Result<Vec<DVec3>, String> {
+    ) -> Result<(Vec<DVec3>, Option<Stop>), String> {
         let explicit = matches!(route, Route::Points(_) | Route::On { .. } | Route::Via(_));
         if world.spans.is_empty() && world.terrace.is_none() {
-            if explicit && let Some(field) = &world.relief {
-                return field.profile(input, lift);
-            }
-            return Ok(input);
+            let path = if explicit && let Some(field) = &world.relief {
+                field.profile(input, lift)?
+            } else {
+                input
+            };
+            let stop = sweep_legs(world, &path, 1, size, None)?;
+            return Ok((path, stop));
         }
         let mut path = vec![input[0]];
         let mut owner = world.surface_at(input[0].xz(), route.requested(0))?.level;
@@ -143,12 +188,7 @@ impl Levels {
                 .map(crate::Terrace::flight)
                 .chain(world.spans.values().filter_map(|s| s.flight()))
         };
-        let mut reachable = true;
-        let unsupported = |level: &str| {
-            format!(
-                "leg lacks full-width support on {level}; use both stair landings to change elevation"
-            )
-        };
+        let mut stop = None;
         for (i, pair) in input.windows(2).enumerate() {
             let (a, b) = (pair[0].xz(), pair[1].xz());
             let next = world.surface_at(b, route.requested(i + 1))?.level;
@@ -187,21 +227,11 @@ impl Levels {
             // A layout edit ends the trial. Sweep this fixed profile up to
             // its first contact, including relief facets and stair links.
             // Later waypoints still have to name valid levels and links.
-            if reachable {
-                for segment in path[first - 1..].windows(2) {
-                    let cast = geometry::Cast::segment(segment[0], segment[1], size);
-                    let stop = world.sweep_time(cast);
-                    if link.is_none() && !world.supports_leg(owner, cast, segment[1], stop) {
-                        return Err(unsupported(owner));
-                    }
-                    if stop.is_some() {
-                        reachable = false;
-                        break;
-                    }
-                }
+            if stop.is_none() {
+                stop = sweep_legs(world, &path, first, size, link.is_none().then_some(owner))?;
             }
         }
-        Ok(path)
+        Ok((path, stop))
     }
 }
 
@@ -271,13 +301,9 @@ impl Motion {
             return Err("travel legs must have nonzero length".into());
         }
         let mut levels = Levels::default();
-        let points = levels.profile(world, points, &route, y, size)?;
+        let (points, stop) = levels.profile(world, points, &route, y, size)?;
         let position = points[0];
-        let status = match world.sweep(position.into(), position.into(), size.into())? {
-            Some(hit) => MotionStatus::Blocked { hit },
-            None => MotionStatus::Moving,
-        };
-        Ok(Self {
+        let mut trip = Self {
             tick: 0,
             speed,
             size,
@@ -287,10 +313,13 @@ impl Motion {
             position,
             levels,
             distance: 0.,
-            status,
+            status: MotionStatus::Moving,
+            stop: stop.map(Box::new),
             next: 1,
             leg_start: 0.,
-        })
+        };
+        trip.advance_to(0.); // A contact at spawn blocks at tick zero.
+        Ok(trip)
     }
 
     pub fn moving(&self) -> bool {
@@ -334,7 +363,7 @@ impl Motion {
     ) -> Result<Self, String> {
         let mut trip = Self::start_on(world, route, speed, width, height, map)?;
         if trip.moving() {
-            trip.advance_to(world, f64::INFINITY);
+            trip.advance_to(f64::INFINITY);
             let estimate = (trip.distance * f64::from(TICK_HZ) / speed).ceil() as u64;
             // At a tick boundary the inverse can round either way.
             trip.tick = if estimate > 0 && trip.goal(estimate - 1) >= trip.distance {
@@ -370,41 +399,43 @@ impl Motion {
         tick as f64 * self.speed / f64::from(TICK_HZ)
     }
 
-    pub(crate) fn advance(&mut self, world: &World, ticks: u32) {
+    pub(crate) fn advance(&mut self, ticks: u32) {
         for _ in 0..ticks {
             if !self.moving() {
                 break;
             }
             self.tick += 1;
-            // Use the absolute tick, not repeated subtraction of dt. Sweep
-            // each sub-leg so even a fast body cannot cut across a corner.
-            self.advance_to(world, self.goal(self.tick));
+            self.advance_to(self.goal(self.tick));
         }
     }
 
-    fn advance_to(&mut self, world: &World, goal: f64) {
-        while self.distance < goal {
-            let start = self.points[self.next - 1];
-            let end = self.points[self.next];
-            let length = start.distance(end);
-            let leg_end = self.leg_start + length;
-            let finish_leg = goal >= leg_end;
-            let target = if finish_leg {
-                end
-            } else {
-                start.lerp(end, (goal - self.leg_start) / length)
-            };
-            if let Some(mut hit) = world
-                .sweep(self.position.into(), target.into(), self.size.into())
-                .expect("validated body and endpoints")
-            {
-                hit.distance += self.distance;
+    fn advance_to(&mut self, goal: f64) {
+        loop {
+            // Never cast a new chord between interpolated tick positions:
+            // rounding can move it to the other side of a grazing corner.
+            if let Some(stop) = self.stop.take_if(|stop| {
+                stop.next == self.next && self.leg_start + stop.hit.distance <= goal
+            }) {
+                let mut hit = stop.hit;
+                hit.distance += self.leg_start;
                 self.distance = hit.distance;
                 self.position = hit.position;
                 self.status = MotionStatus::Blocked { hit };
                 break;
             }
-            self.position = target;
+            if self.distance >= goal {
+                break;
+            }
+            let start = self.points[self.next - 1];
+            let end = self.points[self.next];
+            let length = start.distance(end);
+            let leg_end = self.leg_start + length;
+            let finish_leg = goal >= leg_end;
+            self.position = if finish_leg {
+                end
+            } else {
+                start.lerp(end, (goal - self.leg_start) / length)
+            };
             self.distance = goal.min(leg_end);
             if finish_leg {
                 self.next += 1;

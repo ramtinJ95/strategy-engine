@@ -187,33 +187,35 @@ impl World {
 
     // Keep the original sweep parameter for support clipping. Reconstructing
     // it from the rounded hit position can put a shoulder through the wall.
-    pub(crate) fn sweep_time(&self, cast: Cast) -> Option<f64> {
-        self.nearest([cast])[0].map(|(time, ..)| time)
+    pub(crate) fn sweep_cast(&self, cast: Cast) -> Option<(f64, Hit)> {
+        let contact = self.nearest([cast])[0]?;
+        Some((contact.0, self.hit(cast, contact)))
     }
 
     fn trace<const N: usize>(&self, casts: [Cast; N]) -> [Option<Hit>; N] {
         let nearest = self.nearest(casts);
-        std::array::from_fn(|i| {
-            let (time, id, part, owner) = nearest[i]?;
-            let level = (!self.spans.is_empty()).then(|| {
-                owner
-                    .unwrap_or_else(|| {
-                        // Plots are validated clear of openings and rims.
-                        self.surface_at(self.sites[id].center, None)
-                            .expect("validated site support")
-                            .level
-                    })
-                    .to_owned()
-            });
-            let travel = casts[i].delta * time;
-            Some(Hit {
-                site: id.into(),
-                part,
-                level,
-                position: casts[i].start + travel,
-                distance: travel.length(),
-            })
-        })
+        std::array::from_fn(|i| nearest[i].map(|contact| self.hit(casts[i], contact)))
+    }
+
+    fn hit(&self, cast: Cast, (time, id, part, owner): Contact<'_>) -> Hit {
+        let level = (!self.spans.is_empty()).then(|| {
+            owner
+                .unwrap_or_else(|| {
+                    // Plots are validated clear of openings and rims.
+                    self.surface_at(self.sites[id].center, None)
+                        .expect("validated site support")
+                        .level
+                })
+                .to_owned()
+        });
+        let travel = cast.delta * time;
+        Hit {
+            site: id.into(),
+            part,
+            level,
+            position: cast.start + travel,
+            distance: travel.length(),
+        }
     }
 
     pub fn sweep(
@@ -226,8 +228,7 @@ impl World {
             return Err("sweep dimensions must be 0.01..100 m".into());
         }
         let cast = Cast::segment(point(from)?, point(to)?, size.into());
-        let [hit] = self.trace([cast]);
-        Ok(hit)
+        Ok(self.sweep_cast(cast).map(|(_, hit)| hit))
     }
 
     pub fn shelter(&self, at: [f64; 3], drift: [f64; 2]) -> Result<Option<Hit>, String> {
