@@ -2165,7 +2165,7 @@ page). A probe visits at most 512 pages and collects at most 4,096 contacts
 before merging relief. Exceeding a limit fails the read, never truncates it.
 The 2 MiB work budget charges a 512 KiB decode reserve, the query, contact
 vector growth and ID capacity, excluding SQLite, thread and transport costs.
-The revisit test pins 12 loads, 63,574 cached bytes and 527,216 charged
+The revisit test pins 12 loads, 63,894 cached bytes and 527,216 charged
 work bytes on the 64-bit test build.
 
 ## Cross a terrace
