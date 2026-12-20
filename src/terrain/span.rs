@@ -692,6 +692,72 @@ impl Spans {
 }
 
 #[test]
+fn stairs_require_their_own_pair_of_levels() {
+    let span = |x| Span {
+        center: [x, 0.],
+        size: [36., 12.],
+        height: 5.,
+        clear_height: 3.25,
+        opening_width: 5.,
+        stair_x: Some(x - 7.),
+        west_bank: None,
+        east_bank: None,
+        north_bank: None,
+        south_bank: None,
+        north_terrace_x: None,
+        orientation: SpanOrientation::EastWest,
+    };
+    let world = |spans, terrace| World {
+        spans: Spans::new(spans, terrace).unwrap(),
+        terrace,
+        ..World::default()
+    };
+    let two = world(
+        [("a".into(), span(0.)), ("b".into(), span(48.))].into(),
+        None,
+    );
+    // South edge z=6, 28 half-metre treads, a metre beyond each end.
+    let a = [DVec2::new(-7., 21.), DVec2::new(-7., 5.)];
+    let b = [DVec2::new(41., 21.), DVec2::new(41., 5.)];
+    for level in [GROUND, "a", "b"] {
+        assert!(
+            matches!(two.transition([level, level], a, 0.3), Ok(None)),
+            "{level}"
+        );
+    }
+    assert!(matches!(
+        two.transition([GROUND, "a"], a, 0.3),
+        Ok(Some(Transition::Stairs { up: true, .. }))
+    ));
+    assert!(matches!(
+        two.transition([GROUND, "a"], b, 0.3),
+        Err(e) if e.contains("no connection")
+    ));
+    assert!(matches!(
+        two.transition(["a", GROUND], [b[1], b[0]], 0.3),
+        Err(e) if e.contains("no connection")
+    ));
+
+    let shelf = world(
+        [("a".into(), span(0.))].into(),
+        Some(Terrace {
+            edge_z: -30.,
+            stair_x: 0.,
+            steps: 10,
+        }),
+    );
+    let climb = [DVec2::new(0., -24.), DVec2::new(0., -31.)];
+    assert!(matches!(
+        shelf.transition([GROUND, GROUND], climb, 0.3),
+        Ok(Some(Transition::Stairs { up: true, .. }))
+    ));
+    assert!(matches!(
+        shelf.transition([GROUND, "a"], climb, 0.3),
+        Err(e) if e.contains("no connection")
+    ));
+}
+
+#[test]
 fn half_metre_clearance_is_independent_of_span_ids() {
     let check = |axis: usize, left: f64, right: f64| {
         let span = |at| {
