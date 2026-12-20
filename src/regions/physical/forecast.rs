@@ -179,11 +179,9 @@ impl Reads<'static> for &mut Map<'_> {
             Query::cast(Some(self.store), side, self.revision, cast).map_err(|e| e.to_string())?;
         let mut contacts = self.cost.contacts;
         while let Some(key) = query.next() {
-            let answer = query
-                .visit(side, self.page(key)?, &mut contacts)
-                .map_err(|e| e.to_string())?;
+            let answer = query.visit(side, self.page(key)?, &mut contacts);
             self.cost.contacts = contacts;
-            if let Some(Reading::Sweep { impacts }) = answer {
+            if let Some(Reading::Sweep { impacts }) = answer.map_err(|e| e.to_string())? {
                 return Ok(impacts.into_iter().next().map(|i| {
                     self.cost.owner = Some(i.owner);
                     (i.time, i.hit)

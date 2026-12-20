@@ -250,6 +250,10 @@ fn forecast_checks_water_and_resident_limits_before_sweeping() {
         predict(&mut s, &mut r, wet).unwrap_err(),
         "walking footprint crosses water; no bridge or ford"
     );
+    // Two endpoint heights and one wet footprint in the same owner.
+    // No visits left over for profiling or a sweep, even a clear one.
+    let cost = s.cache.worker.stats.forecast;
+    assert_eq!((cost.visits, cost.contacts), (3, 0));
     for route in [
         json!({"points":[[1,1],[1,1]]}),
         json!({"on":{"points":[[1,1],[1,2]],"level":"ridge"}}),
