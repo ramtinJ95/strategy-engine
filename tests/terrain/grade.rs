@@ -469,6 +469,82 @@ fn generated_lanes_end_on_their_own_bank_beside_relief() {
     );
 }
 
+fn wide_pass() -> Value {
+    let [mut map, _] = scene();
+    let plan = &mut map["plan"];
+    plan["sites"] = json!({});
+    plan["roads"] = json!({});
+    let span = &mut plan["spans"]["pass"];
+    span["size"] = json!([32, 12]);
+    for bank in ["east_bank", "west_bank"] {
+        span[bank]["length"] = json!(16);
+    }
+    map
+}
+
+fn bank_hit(s: &mut Session, [x, z]: [f64; 2], [u, v]: [f64; 2]) -> Value {
+    send(
+        s,
+        json!({"op":"sweep","from":[x,2,z],"to":[u,2,v],"size":[0.6,0.6,0.6]}),
+    )["hit"]
+        .take()
+}
+
+fn contact(hit: &Value, x: f64, z: f64) {
+    assert_eq!(hit["part"], "terrace");
+    assert_eq!(hit["level"], "ground");
+    assert_eq!(hit["position"], json!([x, 2., z]));
+}
+
+#[test]
+fn sweeps_and_picks_reach_the_outer_and_side_walls_of_both_banks() {
+    for (map, end) in [(scene()[0].clone(), 19.), (wide_pass(), 32.)] {
+        let mut s = Session::default();
+        send(&mut s, map);
+        for side in [-1., 1.] {
+            let outer = side * end;
+            let x = outer - side * 2.;
+            for (at, normal, yaw) in [
+                ([outer, 0.], [side, 0.], side * 90.),
+                ([x, -6.], [0., -1.], 180.),
+                ([x, 6.], [0., 1.], 0.),
+            ] {
+                let offset = |r: f64| [at[0] + r * normal[0], at[1] + r * normal[1]];
+                let [u, v] = offset(0.3);
+                contact(&bank_hit(&mut s, offset(3.), offset(-1.)), u, v);
+                let pick = send(
+                    &mut s,
+                    json!({"op":"pick","camera":{"target":at,"target_y":2,"yaw":yaw,"span":12},"pixel":[480,300]}),
+                );
+                assert_eq!(pick["terrain"], "terrace");
+                assert_eq!(pick["level"], "ground");
+                near(&pick["elevation"], 2.);
+                near(&pick["ground"][0], at[0]);
+                near(&pick["ground"][1], at[1]);
+            }
+        }
+    }
+}
+
+#[test]
+fn bank_corners_are_closed_but_not_padded() {
+    let mut s = Session::default();
+    send(&mut s, wide_pass());
+    for x in [-1., 1.] {
+        for z in [-1., 1.] {
+            let corner = [32.3 * x, 6.3 * z];
+            for approach in [[2. * x, 0.], [0., 2. * z], [2. * x, 2. * z]] {
+                let at = |r: f64| [corner[0] + r * approach[0], corner[1] + r * approach[1]];
+                contact(&bank_hit(&mut s, at(1.), at(-1.)), corner[0], corner[1]);
+            }
+            let u = (32.3 + 1e-8) * x;
+            let v = (6.3 + 1e-8) * z;
+            assert!(bank_hit(&mut s, [u, 9. * z], [u, 3. * z]).is_null());
+            assert!(bank_hit(&mut s, [35. * x, v], [29. * x, v]).is_null());
+        }
+    }
+}
+
 #[test]
 fn bank_probes_and_cutaway_agree_at_both_ends() {
     let mut s = Session::default();
