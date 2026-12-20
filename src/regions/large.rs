@@ -97,6 +97,12 @@ pub(super) fn write(
     let pool = crate::workers::pool()?;
     let side = i32::from(recipe.side);
     let count = side / SIDE;
+    let mut water = BTreeMap::<Key, usize>::new();
+    if let Some(river) = &land.river {
+        for p in river.wet_points() {
+            *water.entry(super::owner(side, p)).or_default() += 1;
+        }
+    }
     let mut floor = 0f32;
     let mut ceiling = pass.ceiling().max(land.relief.peak + 4.);
     let width = side as usize / STEP;
@@ -129,7 +135,7 @@ pub(super) fn write(
                 }
             }
             let mut here = Vec::new();
-            for (id, mut site, mut roll) in candidates(recipe, [x, z]) {
+            for (id, mut site, mut roll) in candidates(recipe, [x, z], &water) {
                 let prop = site.prop.unwrap();
                 let mut offset = || f64::from(roll.pick(SIDE as u32 * 4)) / 4.;
                 let found = (0..256).any(|_| {
@@ -167,17 +173,39 @@ pub(super) fn write(
 
 // One 384 m sector owns one recipe's scenery budget. A slot chooses
 // its region before searching for a plot; adding rocks cannot reseed trees.
-fn candidates(recipe: Recipe, [x, z]: Key) -> impl Iterator<Item = (String, Site, Stream)> {
+fn candidates(
+    recipe: Recipe,
+    [x, z]: Key,
+    water: &BTreeMap<Key, usize>,
+) -> impl Iterator<Item = (String, Site, Stream)> {
     const EDGE: i32 = 384 / SIDE;
     let sector = (z / EDGE * (i32::from(recipe.side) / 384) + x / EDGE) as u32;
     let local = (z % EDGE * EDGE + x % EDGE) as u32;
+    // A lake can occupy a whole region. Only redirect slots whose
+    // preferred region is mostly water, still within the same sector.
+    // The usual slope, shoreline and spacing checks remain mandatory.
+    let available: Vec<_> = (0..EDGE * EDGE)
+        .filter(|i| {
+            let key = [x / EDGE * EDGE + i % EDGE, z / EDGE * EDGE + i / EDGE];
+            water.get(&key).copied().unwrap_or_default() <= (SIDE * SIDE / 2) as usize
+        })
+        .map(|i| i as u32)
+        .collect();
     [("tree", recipe.trees, 0), ("rock", recipe.rocks, 256)]
         .into_iter()
         .flat_map(move |(kind, n, base)| {
+            let available = available.clone();
             (0..u32::from(n)).filter_map(move |i| {
                 let slot = 1000 + sector * 512 + base + i;
                 let mut roll = Stream::new(recipe.seed, slot);
-                if roll.pick((EDGE * EDGE) as u32) != local {
+                let preferred = roll.pick((EDGE * EDGE) as u32);
+                let region = if available.is_empty() || available.binary_search(&preferred).is_ok()
+                {
+                    preferred
+                } else {
+                    available[roll.pick(available.len() as u32) as usize]
+                };
+                if region != local {
                     return None;
                 }
                 let site = roll.scenery(kind == "rock", recipe.forest);
@@ -302,6 +330,122 @@ fn strip_carving_matches_every_resident_sample_and_halo() {
                     }
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn inundated_seam_matches_resident_and_reopened_lake() {
+    let crate::Command::Generate { mut recipe } =
+        serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap()
+    else {
+        unreachable!()
+    };
+    recipe.seed = 36;
+    recipe.side = 192;
+    recipe.trees = 0;
+    recipe.rocks = 0;
+    recipe.homes = 0;
+    let h = recipe.hydrology.as_mut().unwrap();
+    h.spillway.at = [24, -8];
+    h.spillway.release_lps = 8000;
+    h.runoff_mm_day = 0;
+    let resident = recipe.build().unwrap().relief.unwrap();
+    let land = prepare(recipe).unwrap();
+    let river = land.river.as_ref().unwrap();
+    let path = std::env::temp_dir().join(format!("lake-{}.sqlite", std::process::id()));
+    super::bake(recipe, &path).unwrap();
+    let (store, _) = super::storage::Store::open(&path).unwrap();
+    let mut checks = 0;
+    let mut submerged = 0;
+    for z in 0..4 {
+        for x in 0..4 {
+            let key = [x, z];
+            let loaded = store.load(key).unwrap();
+            let strip = land.window(start(192, key));
+            let compare = |at| {
+                let expected = serde_json::to_value(resident.grid.water_at(at)).unwrap();
+                for grid in [&strip, &loaded.grid] {
+                    assert_eq!(
+                        serde_json::to_value(grid.water_at(at)).unwrap(),
+                        expected,
+                        "{at:?}"
+                    );
+                }
+            };
+            for at in river.stations().filter(|&p| super::owner(192, p) == key) {
+                compare(at);
+                checks += 1;
+            }
+            if x == 2 || x == 3 {
+                for j in 0..SIDE {
+                    let p = DVec2::new(48., f64::from(z * SIDE + j - 96));
+                    if resident.grid.water_at(p).depth > 1. {
+                        for dx in [-0.25, 0., 0.25] {
+                            compare(p + DVec2::X * dx);
+                        }
+                        submerged += 1;
+                    }
+                }
+            }
+        }
+    }
+    drop(store);
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(checks, river.stations().count());
+    assert!(
+        submerged >= 20,
+        "only {submerged} deep points across both halos"
+    );
+    println!("{checks} stations, {submerged} deep seam samples including both owners");
+}
+
+#[test]
+#[ignore = "measure full course and sector budget of the 3072 m survey"]
+fn long_basin_course() {
+    let crate::Command::Generate { recipe } =
+        serde_json::from_str(include_str!("../../scenes/long-river.jsonl")).unwrap()
+    else {
+        unreachable!()
+    };
+    let land = prepare(recipe).unwrap();
+    let river = land.river.as_ref().unwrap();
+    let stations: Vec<_> = river.stations().collect();
+    let end = *stations.last().unwrap();
+    let length = stations
+        .windows(2)
+        .map(|p| p[0].distance(p[1]))
+        .sum::<f64>();
+    let mut wet = BTreeMap::<Key, usize>::new();
+    for p in river.wet_points() {
+        *wet.entry(super::owner(3072, p)).or_default() += 1;
+    }
+    let flooded: Vec<_> = wet.iter().filter(|(_, count)| **count > 1152).collect();
+    println!(
+        "{} stations, {length:.2} m from {:?} to {end:?}, {} wet points, {} wet regions, mostly flooded: {flooded:?}",
+        stations.len(),
+        stations[0],
+        river.wet_points().count(),
+        wet.len()
+    );
+    assert!(end.abs().max_element() >= 1524.);
+    assert!(length > 1500.);
+    assert!(!flooded.is_empty());
+    for z in (0..64).step_by(8) {
+        for x in (0..64).step_by(8) {
+            let mut ids = std::collections::BTreeSet::new();
+            for row in z..z + 8 {
+                for col in x..x + 8 {
+                    for (id, _, _) in candidates(recipe, [col, row], &wet) {
+                        assert!(ids.insert(id));
+                        assert!(wet.get(&[col, row]).copied().unwrap_or_default() <= 1152);
+                    }
+                }
+            }
+            assert_eq!(
+                ids.len(),
+                usize::from(recipe.trees) + usize::from(recipe.rocks)
+            );
         }
     }
 }

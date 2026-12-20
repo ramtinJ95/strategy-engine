@@ -501,6 +501,13 @@ pub(crate) struct River {
 }
 
 impl River {
+    pub(crate) fn wet_points(&self) -> impl Iterator<Item = DVec2> + '_ {
+        self.corridor
+            .iter()
+            .filter(|(_, (_, w))| w.depth > 0.)
+            .map(|(&(z, x), _)| DVec2::new(x.into(), z.into()))
+    }
+
     #[cfg(test)]
     pub(crate) fn stations(&self) -> impl Iterator<Item = DVec2> + '_ {
         self.path.iter().map(|s| s.at)
