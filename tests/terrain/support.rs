@@ -243,15 +243,38 @@ fn sample(
             DVec2::new(half, -half),
             DVec2::new(half, half),
         ];
-        // At most 5 mm between samples. A wall face at first contact
-        // isn't an overhang. Always include spawn (even if blocked there).
+        // Include spawn and look just before impact as well: the last
+        // interval can contain an overhang thinner than the 5 mm stride.
         let n = (a.distance(end) / 0.005).ceil().max(1.) as u32;
-        for i in 0..=if hit.is_some() { n - 1 } else { n } {
-            let at = a.lerp(end, f64::from(i) / f64::from(n)).xz();
+        let last = if hit.is_some() {
+            end.lerp(a, 1e-9)
+        } else {
+            end
+        };
+        let samples = (0..n).map(|i| a.lerp(end, f64::from(i) / f64::from(n)));
+        let supported = |p| {
+            world
+                .surface_at(p, Some(level))
+                .is_ok_and(|s| s.level == level && kind(s.part) == part)
+        };
+        for at in samples.chain([last]) {
             if offsets.iter().any(|offset| {
-                !world
-                    .surface_at(at + offset, Some(level))
-                    .is_ok_and(|s| s.level == level && kind(s.part) == part)
+                let p = at.xz() + offset;
+                if supported(p) {
+                    return false;
+                }
+                // At a zero-distance hit there is no earlier position.
+                // Probe immediately inside the footprint to distinguish a
+                // touch on the blocking face from a box straddling it.
+                if a == end
+                    && let Some(h) = &hit
+                    && world.surface_at(p, None).is_ok_and(|s| {
+                        s.part == Some(h.part) && s.level == h.level.as_deref().unwrap_or("ground")
+                    })
+                {
+                    return !supported(p.lerp(at.xz(), 1e-12));
+                }
+                true
             }) {
                 return (false, None);
             }
@@ -261,6 +284,77 @@ fn sample(
         }
     }
     (true, None)
+}
+
+#[test]
+fn a_basin_cannot_make_a_low_tread_into_support_at_spawn() {
+    let mut s = hillside();
+    let points = vec![[4.25, 5.6], [4.25, 6.5]];
+    let profile = Motion::forecast(
+        &World::default(),
+        Route::Points(points.clone()),
+        2.,
+        2.,
+        1.8,
+    )
+    .unwrap();
+    for post in [false, true] {
+        if post {
+            send(
+                &mut s,
+                json!({"op":"site","id":"post","center":[6.25,5.6],"size":[2.,2.]}),
+            );
+        }
+        let hit = s
+            .world
+            .sweep(
+                profile.points[0].into(),
+                profile.points[1].into(),
+                profile.size.into(),
+            )
+            .unwrap();
+        assert_eq!(
+            hit.map(|h| (h.part, h.distance)),
+            post.then_some((Part::Basin, 0.))
+        );
+        assert!(!sample(&s.world, &profile, "ground", None, 0.).0);
+        let mut cmd = trip(json!({"points":points}), 2.);
+        reject(&mut s, cmd.clone(), "full-width support");
+        cmd["op"] = json!("forecast");
+        reject(&mut s, cmd, "full-width support");
+    }
+}
+
+#[test]
+fn oracle_distinguishes_spawn_contact_and_the_last_millimetres_before_a_stop() {
+    let s = hillside();
+    let raw =
+        |points| Motion::forecast(&World::default(), Route::Points(points), 2., 0.6, 1.8).unwrap();
+    for (x, supported) in [(3.55, true), (3.549, false)] {
+        let profile = raw(vec![[x, 1.], [4., 1.]]);
+        assert_eq!(sample(&s.world, &profile, "ground", None, 0.).0, supported);
+    }
+    // The west edge crosses the bottom tread at [3.55,4.802] and
+    // the next tread stops the body at [3.548,4.8], 2.83 mm later.
+    let points = vec![[4.55, 5.802], [3.4, 4.652]];
+    let profile = raw(points.clone());
+    let hit = s
+        .world
+        .sweep(
+            profile.points[0].into(),
+            profile.points[1].into(),
+            profile.size.into(),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(hit.part, Part::Stairs);
+    assert!((hit.position.xz() - DVec2::new(3.548, 4.8)).length() < 1e-12);
+    assert!(!sample(&s.world, &profile, "ground", None, 0.).0);
+    assert!(
+        Motion::forecast(&s.world, Route::Points(points), 2., 0.6, 1.8)
+            .unwrap_err()
+            .contains("full-width support")
+    );
 }
 
 fn compare(name: &str, mut s: Session, bare: &World, patches: &[(&str, [f64; 2])]) {

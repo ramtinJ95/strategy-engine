@@ -178,10 +178,10 @@ impl World {
         level: &str,
         cast: Cast,
         end: DVec3,
-        stop: Option<f64>,
+        stop: Option<&(f64, crate::Hit)>,
     ) -> bool {
         let a = cast.start.xz();
-        let b = stop.map_or(end.xz(), |t| a + cast.delta.xz() * t);
+        let b = stop.map_or(end.xz(), |(_, hit)| hit.position.xz());
         let half = cast.half.x;
         if level != GROUND {
             let bounds = self.spans[level].bounds();
@@ -189,24 +189,31 @@ impl World {
                 .into_iter()
                 .all(|p| (p - half).cmpge(bounds.min).all() && (p + half).cmple(bounds.max).all());
         }
-        let overlaps = |bounds: Bounds, flight: bool| {
+        let overlaps = |bounds: Bounds, flight: Option<&str>| {
             let lo = DVec3::new(bounds.min.x, f64::NEG_INFINITY, bounds.min.y);
             let hi = DVec3::new(bounds.max.x, f64::INFINITY, bounds.max.y);
             let Some((enter, exit)) = cast.interval([lo, hi]) else {
                 return false;
             };
-            // Touching the obstacle at the instant it stops the body is
-            // legal. A box already straddling its face at spawn is not.
-            if let Some(t) = stop
-                && enter >= t
+            if let Some((t, hit)) = stop
+                && enter >= *t
             {
-                return t == 0.
-                    && a.cmpgt(bounds.min - half).all()
-                    && a.cmplt(bounds.max + half).all();
+                if enter > 0. {
+                    return false;
+                }
+                // At spawn, tangency to a blocking face isn't penetration.
+                // A different obstacle cannot excuse an edge resting over
+                // a tread that the body itself clears.
+                if flight.is_some_and(|id| {
+                    hit.part != Part::Stairs || hit.level.as_deref().unwrap_or(GROUND) != id
+                }) {
+                    return a.y < bounds.max.y + half; // Exclude the toe.
+                }
+                return a.cmpgt(bounds.min - half).all() && a.cmplt(bounds.max + half).all();
             }
             // The toe itself is ground (Slab::contains). Exclude a
             // parallel touch or an isolated contact on that south edge.
-            if flight {
+            if flight.is_some() {
                 let south = bounds.max.y + half;
                 if cast.delta.z == 0. {
                     return a.y < south;
@@ -221,15 +228,19 @@ impl World {
             if a.y <= t.edge_z {
                 return a.y.max(b.y) + half <= t.edge_z;
             }
-            if overlaps(t.shelf().footprint(), false) || overlaps(t.flight().bounds(0.), true) {
+            if overlaps(t.shelf().footprint(), None)
+                || overlaps(t.flight().bounds(0.), Some(GROUND))
+            {
                 return false;
             }
         }
-        !self.spans.values().any(|span| {
+        !self.spans.iter().any(|(id, span)| {
             span.slabs()
                 .into_iter()
-                .any(|s| s.role == Role::Shoulder && overlaps(s.footprint(), false))
-                || span.flight().is_some_and(|f| overlaps(f.bounds(0.), true))
+                .any(|s| s.role == Role::Shoulder && overlaps(s.footprint(), None))
+                || span
+                    .flight()
+                    .is_some_and(|f| overlaps(f.bounds(0.), Some(id)))
         })
     }
 

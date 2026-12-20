@@ -124,12 +124,7 @@ fn sweep_legs(
         let cast = geometry::Cast::segment(path[next - 1], path[next], size);
         let contact = world.sweep_cast(cast);
         if let Some(level) = support
-            && !world.supports_leg(
-                level,
-                cast,
-                path[next],
-                contact.as_ref().map(|(time, _)| *time),
-            )
+            && !world.supports_leg(level, cast, path[next], contact.as_ref())
         {
             return Err(unsupported(level));
         }
