@@ -1,5 +1,6 @@
 mod buildings;
 mod daylight;
+mod native;
 mod vegetation;
 use super::*;
 use crate::{Landscape, Recipe};
