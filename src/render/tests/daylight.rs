@@ -93,6 +93,17 @@ fn traffic_retains_an_invisible_walker_whose_shadow_enters_the_image() {
     r.draw(&g, c, &target, None, &full);
     assert!(loaded == r.readback(&target.output).unwrap());
     assert!(depth == r.readback(r.shadow.texture()).unwrap());
+
+    // At y=1.12 the 4 m half-view plus 2 m pose pad reaches 8.968 m
+    // at noon (1.4 × 2.12 extra), but over 9.16 m at 14:00.
+    traffic.agents[0].position = Some(DVec3::new(-9.05, 1.12, 0.));
+    session.trial = Some(crate::Trial::Traffic(traffic));
+    let mut frame = Frame::default();
+    for (minute, expected) in [(840, 1), (720, 0)] {
+        session.execute(crate::Command::SetTime { minute }).unwrap();
+        session.prepare_frame(&mut frame, c, 0.);
+        assert_eq!(frame.len(), expected);
+    }
 }
 
 // Independent of the uniform and the sun projection. Both checks use
@@ -130,7 +141,8 @@ fn daylight_lit_walls_follow_the_authored_rays() {
     for (minute, ray) in RAYS {
         world.environment = crate::Environment::new(minute).unwrap();
         let mut frame = Frame::default();
-        frame.prepare(&world, None, cam, world.height_bounds()[0]);
+        let sample = world.environment.sample();
+        frame.prepare(sample, None, cam, world.height_bounds()[0]);
         r.draw(&g, cam, &target, None, &frame);
         let pixels = r.readback(&target.output).unwrap();
         for n in [Vec3::Z, Vec3::NEG_X] {
@@ -181,7 +193,8 @@ fn daylight_ground_shadows_follow_the_authored_rays() {
     for (minute, ray) in RAYS {
         world.environment = crate::Environment::new(minute).unwrap();
         let mut frame = Frame::default();
-        frame.prepare(&world, None, cam, world.height_bounds()[0]);
+        let sample = world.environment.sample();
+        frame.prepare(sample, None, cam, world.height_bounds()[0]);
         let [empty, actual] = [&bare, &buildings].map(|g| {
             r.draw(g, cam, &target, None, &frame);
             r.readback(&target.output).unwrap()
@@ -312,7 +325,8 @@ fn daylight_contacts_match_the_finer_map_at_the_fixed_stops() {
                 world.environment = crate::Environment::new(minute).unwrap();
                 let bands = contacts(&world, camera);
                 let mut frame = Frame::default();
-                frame.prepare(&world, None, camera, world.height_bounds()[0]);
+                let sample = world.environment.sample();
+                frame.prepare(sample, None, camera, world.height_bounds()[0]);
                 let image = |renderer: &mut Renderer| {
                     renderer.draw(&geometry, camera, &target, None, &frame);
                     renderer.readback(&target.output).unwrap()
@@ -502,7 +516,8 @@ fn check_eave(
         for (mut c, limit) in stops().into_iter().zip([4, 6, 12]) {
             c.target = [0.; 2];
             let mut frame = Frame::default();
-            frame.prepare(&world, None, c, world.height_bounds()[0]);
+            let sample = world.environment.sample();
+            frame.prepare(sample, None, c, world.height_bounds()[0]);
             r.draw(&geometry, c, &target, None, &frame);
             let depth = r.readback(r.shadow.texture()).unwrap();
             let matrix = c.matrices(world.height_bounds(), sun)[1];

@@ -2333,6 +2333,29 @@ Expect `[true,true]` and the same motion at tick 180. The command returns
 driven rain probes are unchanged. Invalid times are errors, never clamped;
 the previous plan and trial survive a rejected edit or map load.
 
+The session samples daylight once per prepared frame, before choosing
+which walkers can cast shadows into view. Does drawing change the trial?
+Replay Town at 10:00, with and without a capture after each step:
+
+```sh
+{
+  head -n 1 scenes/town.jsonl
+  echo '{"op":"set_time","minute":600}'
+  tail -n +2 scenes/town.jsonl
+  for tick in 60 120; do
+    echo '{"op":"step","ticks":60}'
+    echo '{"op":"capture"}'
+    echo '{"op":"fingerprint"}'
+  done
+} > target/town-draw.jsonl
+grep -v '"op":"capture"' target/town-draw.jsonl | target/debug/strategy-engine > target/no-draw.out
+target/debug/strategy-engine < target/town-draw.jsonl | grep -v '"result":"capture"' > target/draw.out
+cmp target/no-draw.out target/draw.out
+```
+
+Expect no output from `cmp`: all other replies, including fingerprints
+at ticks 60 and 120, match byte for byte. Repeat at 720 and 840.
+
 The saved plan contains `"environment":{"minute":600}` at 10:00. Missing
 `environment` or a missing saved `minute` means noon (720). Omit the
 default environment on save. The command still requires `minute` and
