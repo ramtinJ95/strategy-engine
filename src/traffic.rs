@@ -932,13 +932,17 @@ fn move_agents(
 }
 
 #[cfg(test)]
+#[path = "../tests/agents/off_camera/avenues.rs"]
+mod avenues;
+
+#[cfg(test)]
 mod scale {
     use super::*;
     use crate::Session;
 
-    fn avenues_session() -> Session {
+    fn avenues_session(scene: &str) -> Session {
         let mut s = Session::default();
-        for line in include_str!("../scenes/avenues.jsonl").lines() {
+        for line in scene.lines() {
             s.execute(serde_json::from_str(line).unwrap()).unwrap();
         }
         let t = s.traffic().unwrap();
@@ -948,7 +952,7 @@ mod scale {
     }
 
     fn avenues() -> Traffic {
-        avenues_session().traffic().unwrap().clone()
+        avenues_session(avenues::SCENE).traffic().unwrap().clone()
     }
 
     #[test]
@@ -977,14 +981,20 @@ mod scale {
             return;
         }
 
-        let mut s = avenues_session();
         let limit: usize = std::env::var("STRATEGY_WORKERS").unwrap().parse().unwrap();
-        assert_eq!(s.traffic().unwrap().census().worker_limit, limit);
-        let pool = crate::workers::pool().unwrap();
-        space::assert_split(pool, if limit == 4 { 64 } else { 0 }, || {
-            s.execute(crate::Command::StepCensus { ticks: 1 }).unwrap();
-        });
-        assert_eq!(s.traffic().unwrap().tick, 1);
+        for (scene, command) in [
+            (avenues::SCENE, crate::Command::StepCensus { ticks: 1 }),
+            // Playback advances the off-camera trial with Step.
+            (&avenues::loaded(), crate::Command::Step { ticks: 1 }),
+        ] {
+            let mut s = avenues_session(scene);
+            assert_eq!(s.traffic().unwrap().census().worker_limit, limit);
+            let pool = crate::workers::pool().unwrap();
+            space::assert_split(pool, if limit == 4 { 64 } else { 0 }, || {
+                s.execute(command).unwrap();
+            });
+            assert_eq!(s.traffic().unwrap().tick, 1);
+        }
     }
 
     #[cfg(debug_assertions)]
