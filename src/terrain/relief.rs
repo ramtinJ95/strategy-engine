@@ -275,6 +275,8 @@ impl Lattice {
                     );
                 }
                 if hi > 0. || lo < 0. {
+                    // Dry tiles historically cull from the level base.
+                    let lo = if water.is_some() { lo } else { 0. };
                     let min = DVec3::new(x as f64 + origin.x, lo.into(), z as f64 + origin.y);
                     tiles.push(Tile {
                         x,
@@ -338,7 +340,12 @@ impl Lattice {
     }
 
     fn tile(&self, t: &Tile) -> impl Iterator<Item = [usize; 3]> {
-        Self::faces(t.x, t.z, self.stride).filter(|p| p.iter().any(|&i| self.heights[i] != 0.))
+        Self::faces(t.x, t.z, self.stride).filter(move |p| {
+            p.iter().any(|&i| {
+                self.heights[i] != 0.
+                    || (t.wet && self.water.as_ref().is_some_and(|w| w[i].depth > 0.))
+            })
+        })
     }
 
     /// Clip to positive depth. Always intersect from the wet endpoint so
@@ -626,6 +633,20 @@ mod tests {
             peak: 14.,
             half_pass: 10,
         }
+    }
+
+    #[test]
+    fn water_on_level_ground_is_not_culled_with_the_base() {
+        let mut water = vec![Sample::default(); 81];
+        water[40].depth = 0.2;
+        let grid = Lattice::with_water(DVec2::ZERO, 8, 0, vec![0.; 81], Some(water));
+        assert_eq!(
+            grid.patches()
+                .flat_map(|(_, faces)| faces)
+                .flat_map(|f| grid.water_faces(f))
+                .count(),
+            6
+        );
     }
 
     #[test]

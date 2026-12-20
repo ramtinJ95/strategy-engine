@@ -298,6 +298,7 @@ fn dry_plans_bytes_and_captures_match_baseline() {
     for scene in [
         include_str!("../scenes/highlands.jsonl"),
         include_str!("../scenes/range.jsonl"),
+        r#"{"op":"generate","recipe":{"seed":73,"landscape":"highlands","side":384,"homes":4,"trees":240,"rocks":64,"forest":true}}"#,
     ] {
         let input = format!(
             "{}\n{}\n",
@@ -308,6 +309,7 @@ fn dry_plans_bytes_and_captures_match_baseline() {
         let new = compare(env!("CARGO_BIN_EXE_strategy-engine"), &input);
         assert_eq!(old[0]["result"], "generated");
         assert_eq!(new[0], old[0]);
+        assert_eq!(new[1]["stats"], old[1]["stats"]);
         for key in ["scene_vertex_bytes", "scene_index_bytes"] {
             assert!(old[1]["stats"][key].as_u64().unwrap() > 0);
             assert_eq!(new[1]["stats"][key], old[1]["stats"][key]);

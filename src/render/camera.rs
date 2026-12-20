@@ -128,14 +128,16 @@ impl Camera {
 
     #[cfg(feature = "viewer")]
     pub(crate) fn plane(self, pixel: Vec2, y: f32) -> Vec2 {
-        let (origin, step) = self.ray(pixel, [0., y]);
+        let (origin, step) = self.ray(pixel, [y.min(0.), y.max(0.)]);
         let p = origin - step * ((origin.y - y) / step.y);
         Vec2::new(p.x, p.z)
     }
 
     #[cfg(feature = "viewer")]
     pub(crate) fn project(self, point: Vec3) -> Vec2 {
-        let p = self.view([0., point.y]).transform_point3(point);
+        let p = self
+            .view([point.y.min(0.), point.y.max(0.)])
+            .transform_point3(point);
         Vec2::new(
             (1. + p.x) * 0.5 * self.size[0] as f32,
             (1. - p.y) * 0.5 * self.size[1] as f32,
