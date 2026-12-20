@@ -93,6 +93,7 @@ pub(super) fn write(
     land: Land,
     pass: &World,
     paths: &[&crate::Road],
+    navigation: bool,
 ) -> super::storage::Result<[f32; 2]> {
     let pool = crate::workers::pool()?;
     let side = i32::from(recipe.side);
@@ -161,6 +162,9 @@ pub(super) fn write(
                 let site = PlacedSite::assemble(&id, site, elevation, Some(&grid));
                 ceiling = ceiling.max(site.model.bounds[1].y as f32);
                 insert_site.execute(params![id, x, z, serde_json::to_string(&site)?])?;
+                if navigation {
+                    super::navigation::cover(tx, side, &id, &site)?;
+                }
                 here.push(site.setback());
             }
             recent.insert([x, z], here);
