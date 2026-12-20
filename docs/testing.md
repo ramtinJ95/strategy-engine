@@ -51,7 +51,9 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `supply_plan` | Export stock, crew sizes and remaining requests once everyone is home. |
 | `convoy` | Hold, divert or release one zero-based traffic `lane`. Returns the full traffic state. |
 | `census` | Read population, road occupancy, queues, arrivals and CPU worker usage without the agent list. |
-| `lane_distance` | Read [cumulative distance by lane](#measure-distance-travelled) for single-trip resident traffic. |
+| `lane_distance` | Read [cumulative distance by lane](#measure-distance-travelled) for single-trip or tracked traffic. |
+| `track_distance` | Enable [surface totals](#follow-a-diverted-crew) once at tick zero; return the first reading. |
+| `surface_distance` | Read tracked totals by lane, direction and one-metre surface cell. |
 | `step_census` | Advance traffic by 0–3,600 ticks and return only the census, including work totals. |
 | `resident` | Look up one traffic agent and their order by zero-based integer `id`. |
 | `pose` | [Inspect foot contacts](#inspect-foot-contacts) for walker `id` without stepping. |
@@ -1475,8 +1477,40 @@ Expect a width refusal naming `climb`, then tick 751 on the original
 1.3 m road. The batch exits nonzero. A wet footprint fails first. For
 each facet touched by the swept square body, half the width times
 `|dh/dx| + |dh/dz|` must stay below the walking clearance (about
-0.22 m). No ground is cut or raised. The bounding window is limited
-to 2,048 cells, paint to 4,096 triangles and motion to 4,096 points.
+0.22 m). No ground is cut or raised.
+
+**Which trips follow the hill?** A door-to-door trip, including a traffic
+lane, follows the native road only on ground legs whose two graph endpoints
+lie on the stroke. Check those endpoints before merging nearby junctions
+in the route reply. A spur meeting the trip at just one point does not
+count. Custom `points`, `on` and `via` walks still follow ground relief
+without a road.
+
+Replay `cargo test --locked --test relief native_road_survives_chained`.
+Two joins 8 nm apart leave the eastbound waypoint 16 nm off the hill
+road. The carrier still climbs: at tick 500 its centre is 1.6247 m high
+eastbound and 1.6084 m westbound. Either direction takes 1,588 ticks.
+
+A relief profile fits **4,096 points**, including facet cuts and both
+indoor endpoints on a door-to-door trip. A flat trip without spans,
+stairs or a native leg needs no such profile. Replay
+`cargo test --locked --test relief unrelated_native_road`: 4,095 graph
+waypoints plus two indoor points arrive at tick **4,045**, unchanged
+after adding a remote hill road or a spur.
+
+**How far can one stroke reach?** The first paint budget counts the
+entire axis-aligned box, including empty corners. On each axis subtract
+`floor(min − width/2)` from `ceil(max + width/2)`. The product must not
+exceed **2,048** one-metre cells (4,096 terrain facets). The second
+budget limits actual clipped paint to **4,096 triangles**.
+
+For example, on dry flat ground outside the field, a 1.3 m road from
+[100.65, 100.65] to [144.35, 144.35] spans 61.8 m at 45° and fits
+45 × 45 cells. Adding 1 mm to both end coordinates needs 46 × 46 and
+fails the window check. Along X from 100.65, the paint budget instead
+allows 679 m at Z = 100 or 508 m at Z = 100.5, but not another whole
+metre. These depend on grid alignment, not just length. Replay
+`cargo test --locked --test relief native_road_window` for both limits.
 
 ### Compare the ridge and flat walks
 
@@ -1697,7 +1731,10 @@ the final 6 m receiving shelf. Reject a fit that cannot transport the
 flow within the [section tolerance](hydrology.md#release-and-speed)
 at <5 m/s. Actual flow drives current and wetness. Dry ground has a
 null surface, zero depth, current and discharge, but can retain wetness
-(0 to 1).
+(0 to 1). On a span's bank slab, the bed is the walkable top even where
+the slab crosses the relief frame. A tunnel keeps its ground bed, not the
+deck above it. Run `cargo test --locked --test hydrology bank_bed` for a
+5 m bank at z=46, 48 and 50 on a 96 m map.
 
 Flood only through shared edges. A dry neighbour, diagonals included,
 must be at or above the adjacent stage to within 0.00001 m. At a dry
@@ -2082,7 +2119,26 @@ cargo test --locked --lib regions::navigation
 Expect 64 regions, a silent open and `5|18|288` (lines, points, bytes).
 The tests compare every ordered endpoint pair with the resident graph.
 Ordinary bakes omit navigation. Requiring it then fails with `package has
-no navigation section`. No survey command uses the graph yet.
+no navigation section`. With the section, ask before focusing any region:
+
+```sh
+echo '{"op":"route","from":"plot1","to":"plot2"}' |
+  "$bin" --regions --navigation "$dir/pass.sqlite"
+```
+
+Expect `result: "route"` and six `via` entries, all on `level: "ground"`.
+Their `at` pairs are `[2.5,-6]`, `[1.75,-6]`, `[0,-6]`, `[0,6]`,
+`[-1.75,6]`, `[-2.5,6]`. Without `--navigation` this command fails.
+Eviction, saved door angles and removed props leave the itinerary unchanged.
+It checks neither body clearance nor permission to travel.
+`--regions --navigation` and `--regions --render` cannot be combined,
+so `route` and `capture` cannot both succeed in one session.
+
+The streamed `route` action checks both IDs when it decodes the JSON line
+and refuses malformed ones with
+`id must be 1..64 ASCII letters, digits, underscores or hyphens`.
+The resident command instead reports `no connected path for <id>`, or
+`choose two different buildings` when the IDs are identical.
 
 Three controls explain what the simulation must preserve:
 
@@ -2267,10 +2323,67 @@ levels. Plots without a level keep their 2D setbacks.
 The same pixel picks high, then low with the cap lifted.
 The ground walk stops at low, the deck walk at high. The last sweep hits
 high even though it starts outside the span. The capture shows both.
-Only boulders on dry span maps without relief or a terrace accept
-`site.level`. The parcel and rock must fit their support; touching the
+Explicit levels require dry spans without relief or a terrace. A boulder's
+parcel and rock must fit their support; touching the
 underside is allowed, protruding through it is not. Lifting the cap hides
 rocks overlapping it from the eye, not from light, rain or walkers.
+
+### Deliver from a house under the deck
+
+Run the [underpass replay](../scenes/underpass-house.jsonl). To see the
+street and the open door, lift the span cap but leave the roof on:
+
+```sh
+target/debug/strategy-engine < scenes/underpass-house.jsonl |
+  jq -c '.paths.low // .lanes[0].manifest // .agent // .site // .terrain // empty'
+{
+  head -1 scenes/underpass-house.jsonl
+  echo '{"op":"capture","cutaway":"pass","camera":{"size":[960,640],"target":[4,3],"target_y":1.5,"span":24,"yaw":-35,"tilt":55}}'
+} | target/debug/strategy-engine | jq -r '.png_base64 // empty' | base64 -d > target/underpass.png
+```
+
+The same pixel picks the 7 m deck, then **low** on the ground. Its west
+door at [4.5, 4] connects to the ground street at [0, 4], not to the deck
+spur above the door. A crate travels 27 m to **store** at 2 m/s, arrives
+at tick 810 and the empty carrier returns at 1,621. The second delivery
+finishes at 2,432. The walker overhead arrives at 960 with or without low.
+
+Check the selection brackets with the roofs on:
+
+```sh
+target/release/strategy-engine --drive scenes/underpass-house.jsonl <<'EOF' > target/underpass-selection.jsonl
+{"op":"drag","from":[762,319],"to":[762,319]}
+{"op":"capture"}
+{"op":"click","label":"Reveal tunnel: pass"}
+{"op":"drag","from":[865,350],"to":[865,350]}
+{"op":"capture"}
+EOF
+jq -r 'select(.png_base64) | .png_base64' target/underpass-selection.jsonl | tail -1 | base64 -d > target/low.png
+```
+
+The first capture marks the boulder on the deck. After revealing the
+tunnel, the gold corners frame the base of **low**, not the deck 7 m
+above it (93 pixels higher at this zoom).
+
+Use `"level":"ground"` for a house inside the opening. The plot, actual
+assembly (including the open leaf, eaves and chimney) and 1.5 m doorstep
+with a 0.5 m path radius must clear the opening walls. The roof must stay
+strictly below the underside. `Span::validate` already clears a 3 m body
+above the 18 cm floor and 4 cm gap. The crate carrier in `traffic.rs` is
+0.8 m wide and 1.8 m tall. A south-facing door here lets a carrier in
+straight but catches the loaded turn west: `forecast` names low's door
+and dispatch refuses the blocked leg **only if at least one endpoint has
+an explicit level**. With both sites unlevelled, a connected but blocked
+trip starts and then stalls, even if the map has a span elsewhere.
+Explicit deck doors remain unsupported.
+
+Run `cargo test --locked --test terrain underpass` for the two dispatch
+cases and a blocked approach. A 1 m ground boulder at [1.75, 3.75] lies
+beyond the apron. Forecasting the original straight approach hits the
+rock; asking for a new route between the houses takes a 29 m detour
+(870 ticks). Removing the rock restores the 27 m delivery.
+
+### Carry a crate up the span stairs
 
 Can the north house send a crate to the west house? Run with and without
 the stairs, keeping both approach roads:
@@ -2576,6 +2689,29 @@ hit 25–82 nm outside the rim onto it (observed near `[±6,-8]` and at yaw
 211°), so `surface` at the reported point can disagree with the pick’s owner.
 The same trial delivers one crate at tick 720.
 
+### Retry a terrace landing
+
+Can the shelf still send a crate south when the shortest road would run
+along the shared face? Remove the pinned roads and move the two houses:
+
+```sh
+{
+  head -1 scenes/terrace-rim.jsonl | jq -c '.plan |= (
+    .auto_roads = true | .roads = {} | .spans.pass.north_terrace_x = -5 |
+    .sites.north.center = [-8,-13.25] | .sites.south.center = [-12,9])'
+  echo '{"op":"inspect"}'
+  tail -1 scenes/terrace-rim.jsonl
+  echo '{"op":"step","ticks":900}'
+} | target/release/strategy-engine | jq -c '.generated_roads // .agents // empty'
+```
+
+The 3 m shortcut east to `[-5,-9]` is forbidden. Look for a 4 m road
+west from `[-8,-9]` to the stair at `[-12,-9]` and arrival at tick 806.
+After a rim rejection, `auto_roads` tries the nearest landing it can reach
+directly on the same level without hitting an obstacle or violating a rim.
+The retry competes at its actual length, keeping the site's original tie
+order. If no such landing exists, the connector is omitted.
+
 ## Capture a view
 
 Append these lines to a running market scene to compare two views of the
@@ -2632,6 +2768,10 @@ Expect `[true,3]` and the same motion at tick 180. The command returns
 `applied` and changes illumination only. Routes, the live trial, shelter and
 driven rain probes are unchanged. Invalid times are errors, never clamped;
 the previous plan and trial survive a rejected edit or map load.
+
+Run `cargo test --locked --test agents daylight` to check the saved
+environment and `set_time` schemas. Both advertise integers from 0 to
+1439. Both `map` and `set_time` reject `"600"` but accept `600`.
 
 The session samples daylight once per prepared frame, before choosing
 which walkers can cast shadows into view. Does drawing change the trial?
@@ -2903,7 +3043,10 @@ survey lenses through all 1,440 minutes, including moonlight and both
 ambient-only turns: the renderer still projects the map then. Doubling
 the light direction must preserve the matrix exactly. With the 36 m target
 centred between −16 and 22 m, both X half-widths at 14:00 are 50.099 m;
-the old 0.2% square was 49.999 m. Noon stays on the original path.
+the old 0.2% square was 49.999 m. At midnight the fitted half-widths
+are 50.276 × 22.112 m; at 11:40 the partial fit gives 40.380 × 33.236 m.
+At noon, even when the padded bounds exceed the camera extent, the
+matrix must match the original square bit for bit.
 
 **Common reference.** The 4096² check above changes its bounds too:
 at 84 m the 10:00 wall-base mean rose from 0.25 to 0.61. To isolate
@@ -3628,9 +3771,41 @@ queueing and drawing add nothing. This measures travel, not surface wear.
 Expect `[3200,[7150933376,7150933376],457659736064]` and
 `[3464,[7150933376,8277333376],528622936064]`. Lane 0 stays still;
 each other lane adds 128 × 264/30 metres. Start a new trial to reset.
-Supply and multiple trips are refused: turning home discards the previous
-leg's progress and can discard a detour. The query requires a resident
-`traffic` trial, not solo travel or a streamed survey.
+Supply and shuttles require `track_distance` before the first step or
+diversion. Otherwise `lane_distance` refuses with
+`lane_distance requires single-trip traffic or track_distance at tick zero`.
+No tracking is available for solo travel or streamed surveys.
+
+### Follow a diverted crew
+
+Which road did the carriers actually use? On the ridge, divert the first
+two outbound carriers but leave the last order and all returns alone:
+
+```sh
+{
+  head -1 scenes/ridge.jsonl
+  cat tests/terrain/{layered-roads,stair-delivery,distance-detour}.jsonl
+} | target/release/strategy-engine | jq -c 'select(.result=="surface_distance") | [.tick,.lanes_um,.total_um]'
+```
+
+The two readings at tick 160 both give 9,666,666 µm. The detour shares
+the walked prefix. At completion expect `[[285000000,255000000]]`: two
+100 m trips and one 85 m trip out, three 85 m trips home. The 540 m
+total includes six metres on `ground` and six on `ridge` at `xz:[0,0]`.
+`cells` lists only positive distances, ordered by level then X and Z.
+Cells own `[x,x+1) × [z,z+1)` in world metres, even at a region edge.
+The split follows the 3D route and its level changes, including risers.
+It subtracts rounded cumulative endpoints, not separately rounded steps.
+
+Tracking reserves at most 4,096 directed routes across lanes, including
+possible reassignments, and 65,536 surface intervals. Activation or a
+new detour over budget fails without changing the trial. Each turn stores
+the completed count against the actual route before restoring or swapping
+it. `surface_distance` uses 128-bit integer µm; the compact `lane_distance`
+refuses totals over 64 bits. Reads do not advance or change the trial.
+Only tracked trials append `surface_distance.v1`, the directed cut tables
+and retired counts to the v2 `lanes` fingerprint section. Untracked
+fingerprints are unchanged. This measures movement, not visible wear.
 
 ### Follow individual work orders
 
@@ -3870,6 +4045,18 @@ The query requires a resident `traffic` or `supply` trial. It can detect
 drift or damage against a known reference, not prove authorship or restore
 a trial. A fingerprint is not a save.
 
+Run `cargo test --locked --test agents fingerprint` and
+`cargo test --locked --lib fingerprint`. On the avenues, expect equal
+fingerprints at tick 128 with worker limits 1 and 4. Both runs have 64
+districts. The library test runs the binary's `step_census` path through
+`Session::execute`. With one worker it checks that no join occurs. With four,
+the first tick must split all 64 districts, and the two halves must meet on
+separate workers. The test doesn't count how many stay busy afterwards.
+On the river,
+loading the wet map directly or adding the same `hydrology` to a fresh
+dry map gives identical fingerprints at tick 60. Reflecting the spillway
+from `[24,-16]` to `[-24,-16]` changes only `plan` and `combined`.
+
 #### Follow a grain ticket
 
 Version 2 adds `custody` last. The version is part of every digest, so
@@ -3925,6 +4112,18 @@ sequence order. Set `since` to the first sequence wanted, inclusive. If
 Every page includes all active tickets in resident order, with `sequence`
 null if the last transition has fallen out of the ring. Per request,
 `unclaimed` + active quantity + `delivered` equals `units`. No reassignment yet.
+
+In a paused supply replay, click **Delivery requests** or press **F7**.
+The panel shows the same active tickets and newest 64 events, with
+tickets written as `request/unit/attempt`. Look for `R1 · 0/1/1`.
+Press **N** at tick 29 to see event #3 replace #1 in the active list.
+At 1,118 press **N** again: the active list empties and the history
+ends with #6 and #7. The following offscreen check opens the panel at
+both boundaries and compares its labels with the session replies:
+
+```sh
+cargo test --locked --lib delivery_panel_matches_session -- --ignored --test-threads=1
+```
 
 ### Share a single-file road
 
@@ -4149,6 +4348,7 @@ actions on stdin, one JSON object per line. Each returns a flushed frame:
 | --- | --- |
 | `{"op":"observe"}` | Read the last frame and visible text centres in `labels`. |
 | `{"op":"inspect"}` | Read one full frame even in compact mode. No repaint or clock advance. |
+| `{"op":"gpu_status"}` | Read [GPU probe support, pressure and errors](#check-gpu-probe-health) without painting or waiting. |
 | `{"op":"replay_state"}` | Read a resident trial's [fingerprint, stock and walker count](#check-deliveries-off-camera) in `replay_state`. No repaint or clock advance. |
 | `{"op":"click","label":"To mill"}` | Press and release at a unique exact text centre. Missing or ambiguous labels are errors. Text can be non-interactive; check the resulting state. |
 | `{"op":"key","key":"E","hold":70}` | Tap an egui key or hold for 0–1,200 virtual frames. Omit `hold` for a tap. |
@@ -4196,6 +4396,49 @@ a door hit at tick 542 and finally an `error` when the mill opts out. Reconnecti
 and walking reproduces the predicted blockage. All comparisons are relative to
 the start of the trip, not the current tick. Unpinning, starting a new trial,
 clearing it or resetting the layout removes the comparison. Pins are not saved.
+
+### Check GPU probe health
+
+Can the offscreen viewer sample the GPU while the street stays on screen?
+Set `STRATEGY_GPU_PROBES=1` at startup. Unset or `0` means off; any other
+value is rejected before opening the scene. Only `gpu_status` adds a `gpu`
+field, in full or compact mode. Reading it does not paint, poll, wait or
+advance a tick. Right after `advance`, the counts can lag GPU completion
+until a later paint polls the device.
+
+```sh
+printf '%s\n' '{"op":"advance","frames":62}' '{"op":"gpu_status"}' '{"op":"gpu_status"}' |
+  STRATEGY_GPU_PROBES=1 target/release/strategy-engine --drive --compact scenes/town.jsonl |
+  jq -c 'select(.gpu) | [.frame,.census.tick,.gpu]'
+```
+
+Expect two identical reads at frame 62 with the trial still paused.
+`disabled` and `unsupported` return only `status`. The driver requests
+only the basic timestamp feature if offered. It needs no in-pass commands.
+With `status: enabled`, two layout paints plus 62 advances give 64 paints
+and eight probe attempts. A healthy Metal run had `submitted: 8`,
+`completed: 7`, `pending: 1` and all error and drop counts zero.
+
+Every eighth UI paint tries one of eight preallocated slots. A full pool
+increments `dropped` instead of waiting. A later paint resolves the pair
+only after submission completes; resolving immediately can read stale
+timestamps on Metal. A successful map must be read and unmapped before
+reuse. `invalid` counts zero or non-increasing pairs and `poll_errors`
+counts failed nonblocking polls. Each failed map or unreadable range
+retires its slot for the session. At `map_errors: 8` the pool is exhausted:
+`pending` stays at zero and `dropped` rises on every attempt. No extra
+render passes or submissions. Pending work may remain at exit. This checks
+query health, not pass durations, native present or profiler overhead.
+
+**Allocation cost.** In a debug build on M5 Pro / Metal (wgpu 30.0.2),
+after 96 warm paints of paused Town, the calling thread allocated 941
+times on each of 256 paints on main (`898062e`), with probes off and with
+a forced unsupported state. The slot logic and signal callbacks allocated
+nothing after setup in the reordered-completion test. wgpu still allocates:
+sampling added 1,216 calls over 32 probe cycles (9 on the sampled paint,
+27 and 2 on the next two paints here). These counts depend on the backend,
+build and workload. Repeat with `STRATEGY_GPU_PROBES=0` and `1` using
+`cargo test --locked --lib gpu_probe_paint_allocations -- --ignored --nocapture`.
 
 ### Compare virtual display rates
 

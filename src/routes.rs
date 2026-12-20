@@ -8,6 +8,7 @@ use std::{
 
 pub(crate) const ROAD_RADIUS: f64 = 1.0;
 pub(crate) const PATH_RADIUS: f64 = 0.5;
+pub(crate) const DOOR_LANDING: f64 = 1.5;
 const SETBACK: f64 = PATH_RADIUS + 0.25;
 
 /// A single-surface road or doorway connection. Plain arrays are the
@@ -47,6 +48,15 @@ impl Road {
             Self::Plain(_) | Self::Native { .. } => GROUND,
             Self::On { level, .. } => level,
         }
+    }
+
+    // A native road is one straight segment. Both endpoints of a ground
+    // leg must lie on it, including projections and cuts at junctions.
+    pub(crate) fn native_leg(&self, a: DVec2, b: DVec2) -> bool {
+        matches!(self, Self::Native { .. })
+            && [a, b]
+                .into_iter()
+                .all(|p| project(p, self).distance <= crate::network::EPS)
     }
 }
 
@@ -190,12 +200,37 @@ impl World {
             return Ok(None);
         }
         let plot = site.parcel(0.);
-        let rock = projection(site.model.bounds);
-        let min = plot.min.min(rock.min);
-        let max = plot.max.max(rock.max);
-        // A rounded f32 spoke can reach beyond the parcel into a crossing.
+        let outline = projection(site.model.bounds);
+        let min = plot.min.min(outline.min);
+        let max = plot.max.max(outline.max);
+        // An open leaf or rounded f32 rock can reach beyond the parcel.
         let setback = Bounds { min, max }.expanded(ROAD_RADIUS);
         let blocks = |[a, b]: [DVec2; 2]| setback.cuts(a, b);
+        if let Some(apron) = site.door_apron() {
+            let (id, span) = self
+                .spans
+                .iter()
+                .find(|(_, span)| span.opening().overlaps(plot))
+                .ok_or("a ground door requires a dry span opening")?;
+            let gap = span.opening();
+            let fits = |b: Bounds| b.min.cmpgt(gap.min).all() && b.max.cmplt(gap.max).all();
+            // The assembled bounds include the swinging leaf, eaves, ridge
+            // and chimney. Unlike a rock, a house needs air above its roof.
+            if !fits(Bounds { min, max }) {
+                return Err(format!("house and door must clear opening walls of {id}"));
+            }
+            if site.model.bounds[1].y >= span.clear_height {
+                return Err(format!("house must clear underside of {id}"));
+            }
+            // Span::validate already clears the maximum walking height.
+            if !fits(apron) {
+                return Err(format!("door apron must fit inside opening of {id}"));
+            }
+            if blocks(span.links().ground) {
+                return Err(format!("site would block the ground crossing of {id}"));
+            }
+            return Ok(None);
+        }
         for (slot, (id, span)) in self.spans.iter().enumerate() {
             // Network::build always adds these two through-roads. Reserve
             // their normal road setback, but only on the owning surface.
@@ -206,7 +241,7 @@ impl World {
                 if blocks(span.links().upper) {
                     return Err(format!("site would block the deck crossing of {id}"));
                 }
-                return Ok(span.opening().overlaps(rock).then_some(slot));
+                return Ok(span.opening().overlaps(outline).then_some(slot));
             }
             if level == GROUND && span.bounds().overlaps(Bounds { min, max }) {
                 let gap = span.opening();
@@ -223,6 +258,31 @@ impl World {
             }
         }
         Ok(None)
+    }
+
+    // Reserve the entire doorstep, including its round end. Check both
+    // placement orders before committing the new site or replacing a trial.
+    pub(super) fn check_door_aprons(
+        &self,
+        id: &str,
+        site: &crate::PlacedSite,
+    ) -> Result<(), String> {
+        let apron = site.door_apron();
+        for (key, other) in &self.sites {
+            if key == id || other.level.is_none() || other.owner() != GROUND {
+                continue;
+            }
+            if apron.is_some_and(|a| a.overlaps(projection(other.model.bounds))) {
+                return Err(format!("door apron obstructed by {key}"));
+            }
+            if other
+                .door_apron()
+                .is_some_and(|a| a.overlaps(projection(site.model.bounds)))
+            {
+                return Err(format!("would obstruct door apron of {key}"));
+            }
+        }
+        Ok(())
     }
 
     // Generate approaches only where a door can use them. A through
@@ -335,6 +395,12 @@ impl Site {
     // The first short segment leaves the door perpendicular to the wall.
     pub(super) fn entrance(&self) -> Option<(DVec2, DVec2)> {
         Some((self.approach(0.)?, self.approach(SETBACK)?))
+    }
+
+    fn door_apron(&self) -> Option<Bounds> {
+        let (door, start) = self.entrance()?;
+        let end = door + (start - door).normalize() * DOOR_LANDING;
+        Some(Bounds::segment(door, end).expanded(PATH_RADIUS))
     }
 
     fn approach(&self, margin: f64) -> Option<DVec2> {
@@ -514,7 +580,7 @@ pub(super) fn connect<'a>(world: &'a World, generated: &[Road]) -> BTreeMap<&'a 
                             // past a closer road. The plan stays put as the leaf moves.
                             if let Some(&next) = points.get(1) {
                                 let forward = (start - door).normalize();
-                                let landing = door + forward * 1.5;
+                                let landing = door + forward * DOOR_LANDING;
                                 if forward.perp_dot(next - start).abs() > 1e-8
                                     && forward.dot(next - landing) >= 0.
                                     && !graph.blocked(start, landing)
@@ -639,6 +705,27 @@ fn generate_on(world: &World, level: &str) -> Vec<Vec<DVec2>> {
         if a.cost >= 0.01 {
             let road = round_bends(world, level, a.path.unwrap());
             if world.rim_conflict(&road).is_some() {
+                // The nearest landing may require running along a shared
+                // face. Try the nearest visible legal portal instead. Put
+                // it back at its original tie-break position: a longer
+                // connector may no longer be the next road to build.
+                let alternative = portals
+                    .iter()
+                    .map(|&[end, _]| [a.start, end])
+                    .filter(|&[start, end]| {
+                        !graph.blocked(start, end) && world.rim_conflict(&[start, end]).is_none()
+                    })
+                    .min_by(|p, q| a.start.distance(p[1]).total_cmp(&a.start.distance(q[1])));
+                if let Some([start, end]) = alternative {
+                    pending.insert(
+                        best.1,
+                        Anchor {
+                            start,
+                            cost: start.distance(end),
+                            path: Some(vec![start, end]),
+                        },
+                    );
+                }
                 continue;
             }
             for other in &mut pending {

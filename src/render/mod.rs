@@ -5,6 +5,8 @@ mod camera;
 mod mesh;
 #[cfg(test)]
 mod tests;
+#[cfg(feature = "viewer")]
+pub(crate) mod timestamps;
 mod trees;
 mod visibility;
 
@@ -355,10 +357,18 @@ fn pipeline(
 
 impl Renderer {
     pub fn new() -> Result<Self, String> {
+        Self::offscreen(gpu::Features::empty())
+    }
+
+    fn offscreen(optional: gpu::Features) -> Result<Self, String> {
         let instance = gpu::Instance::new(gpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
             .map_err(|e| format!("no offscreen adapter: {e}"))?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
+        let desc = gpu::DeviceDescriptor {
+            required_features: adapter.features() & optional,
+            ..Default::default()
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&desc))
             .map_err(|e| format!("cannot open GPU device: {e}"))?;
         let backend = format!("{:?}", adapter.get_info().backend);
         Self::with_device(device, queue, backend)

@@ -39,11 +39,36 @@ fn budget(roads: i64, paths: i64, points: i64, sites: i64) -> Result<()> {
 }
 
 pub struct Navigation {
-    // Kept with the immutable source for the next slice's route queries.
-    pub(crate) _graph: Network<'static>,
+    pub(crate) graph: Network<'static>,
     pub(crate) inputs: Inputs,
     road_ids: Vec<String>,
     pub(crate) paths: BTreeMap<String, (Side, bool, Option<Road>)>,
+}
+
+impl crate::network::Routing<'static> for Navigation {
+    fn disconnected(&self, id: &str) -> bool {
+        self.paths.get(id).is_some_and(|(_, out, _)| *out)
+    }
+
+    fn connection(&self, id: &str) -> Option<&Road> {
+        self.paths.get(id)?.2.as_ref()
+    }
+
+    fn level(&self, _: &Road) -> &'static str {
+        GROUND // the only level accepted by the v1 reader
+    }
+
+    fn graph(&self) -> std::result::Result<&Network<'static>, String> {
+        Ok(&self.graph)
+    }
+
+    fn has_grades(&self) -> bool {
+        false
+    }
+
+    fn native_road(&self) -> Option<&Road> {
+        None // Navigation v1 reads only plain roads.
+    }
 }
 
 impl Navigation {
@@ -353,6 +378,6 @@ pub(super) fn read(
         inputs,
         road_ids,
         paths: entrances,
-        _graph: graph,
+        graph,
     }))
 }

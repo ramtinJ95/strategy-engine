@@ -17,9 +17,12 @@ fn daylight_moon_contrast() {
         .replace(finish, "b.paint.a * 255.)) | 512u;")
         .replace(
             output,
-            "if (s.finish_flags & 512u) != 0u { return vec4f(1.,0.,0.,1.); }
-         if material == GRASS { return vec4f(0.,1.,visibility,1.); }
-         return vec4f(0.,0.,select(0.,1.,material == 2u),1.);",
+            &format!(
+                "if (s.finish_flags & 512u) != 0u {{ return vec4f(1.,0.,0.,1.); }}
+         if material == GRASS {{ return vec4f(0.,1.,visibility,1.); }}
+         return vec4f(0.,0.,select(0.,1.,material == {}u),1.);",
+                crate::geometry::finish::DIRT
+            ),
         );
     let mut probe = Renderer::with_shader(
         r.device.clone(),
@@ -69,6 +72,7 @@ fn daylight_moon_contrast() {
         let width = size[0] as usize;
         let offset = (0.5 * width as f32 / c.span).round() as usize;
         let [mut body, mut nearby, mut lit, mut shadow]: [Vec<f32>; 4] = Default::default();
+        let mut saw_dirt = false;
         for (i, &[red, green, blue, _]) in mask.iter().enumerate() {
             let [r, g, b, _] = rgba.as_chunks::<4>().0[i].map(f32::from);
             let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -84,7 +88,8 @@ fn daylight_moon_contrast() {
                 }
             }
             // Grass or path half a projected metre from a body pixel.
-            if (green == 255 || (red == 0 && green == 0 && blue == 255))
+            let dirt = red == 0 && green == 0 && blue == 255;
+            if (green == 255 || dirt)
                 && (offset..width - offset).contains(&(i % width))
                 && (offset * width..mask.len() - offset * width).contains(&i)
                 && [
@@ -96,9 +101,11 @@ fn daylight_moon_contrast() {
                 .iter()
                 .any(|&j| mask[j][0] == 255)
             {
+                saw_dirt |= dirt;
                 nearby.push(y);
             }
         }
+        assert!(saw_dirt, "{name}: no path samples beside walkers");
         let groups = [body, nearby, lit, shadow];
         let counts = groups.each_ref().map(Vec::len);
         assert!(counts.into_iter().all(|n| n >= 400), "{name}: {counts:?}");
