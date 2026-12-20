@@ -1,9 +1,38 @@
-//! Caller-side timings only. No reads of the recording clock on the disabled path.
+//! Per-paint caller timings and upload payloads. No recording clock reads when disabled.
 use crate::render::timestamps::GpuSample;
+use eframe::egui;
 use serde::{Serialize, Serializer};
 use std::{collections::VecDeque, time::Instant};
 
 const CAPACITY: usize = 240;
+
+#[derive(Default, Serialize, schemars::JsonSchema)]
+pub(super) struct UploadBytes {
+    /// Newly created resident terrain, ribbons and site pages.
+    pub static_scene: u64,
+    /// Scene uniforms and walker instances actually written.
+    pub dynamic: u64,
+    /// Newly created streamed pages, even when the previous image is held.
+    pub region_pages: u64,
+    /// Mesh and texture payload supplied to egui-wgpu, not internal writes. Excludes padding and ignores internal reuse.
+    pub ui: u64,
+}
+
+impl UploadBytes {
+    pub fn texture(&mut self, image: &egui::ImageData) {
+        let egui::ImageData::Color(image) = image;
+        self.ui += size_of_val(image.pixels()) as u64;
+    }
+
+    pub fn meshes(&mut self, jobs: &[egui::ClippedPrimitive]) {
+        for job in jobs {
+            if let egui::epaint::Primitive::Mesh(mesh) = &job.primitive {
+                self.ui += (size_of_val(mesh.vertices.as_slice())
+                    + size_of_val(mesh.indices.as_slice())) as u64;
+            }
+        }
+    }
+}
 
 #[derive(Default, Serialize, schemars::JsonSchema)]
 #[schemars(rename = "ProfileSample")]
@@ -17,6 +46,8 @@ pub(super) struct Sample {
     pub prepare_ns: u64,
     scene_ns: u64,
     pub ui_ns: u64,
+    /// Logical upload payloads in bytes during this paint, not resident sizes.
+    upload_bytes: UploadBytes,
     #[serde(skip_serializing_if = "Option::is_none")]
     gpu: Option<GpuSample>,
 }
@@ -25,6 +56,7 @@ pub(super) struct Sample {
 pub(crate) struct Recorder {
     pub serial: u64,
     pub overrun: u64,
+    pub initial_geometry_bytes: Option<u64>,
     samples: VecDeque<Sample>,
     current: Sample,
     clock: Option<fn() -> Instant>,
@@ -44,6 +76,11 @@ impl Recorder {
 
     pub fn active_serial(&self) -> Option<u64> {
         self.clock.map(|_| self.serial)
+    }
+
+    pub(super) fn uploads(&mut self) -> Option<&mut UploadBytes> {
+        self.clock?;
+        Some(&mut self.current.upload_bytes)
     }
 
     pub fn join(&mut self, serial: u64, result: GpuSample) -> bool {
@@ -89,10 +126,14 @@ impl Recorder {
         self.current.step_ns += (now() - start).as_nanos() as u64;
     }
 
-    pub fn scene<T>(&mut self, draw: impl FnOnce() -> T) -> T {
+    pub fn scene(&mut self, draw: impl FnOnce() -> crate::DrawStats) -> crate::DrawStats {
         self.lap(|p| &mut p.prepare_ns);
         let result = draw();
         self.lap(|p| &mut p.scene_ns);
+        // Only a fresh draw reaches here; sum its writes across layout reruns.
+        if let Some(bytes) = self.uploads() {
+            bytes.dynamic += result.dynamic_upload_bytes;
+        }
         result
     }
 
@@ -132,6 +173,43 @@ mod tests {
     use std::{cell::Cell, time::Duration};
 
     #[test]
+    fn upload_payloads_accumulate_without_allocating_or_surviving_stop() {
+        let mut mesh = egui::Mesh::default();
+        mesh.add_colored_rect(
+            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(5., 7.)),
+            egui::Color32::WHITE,
+        );
+        let jobs = [egui::ClippedPrimitive {
+            clip_rect: egui::Rect::EVERYTHING,
+            primitive: egui::epaint::Primitive::Mesh(mesh),
+        }];
+        let image: egui::ImageData = egui::ColorImage::from_rgb([3, 2], &[0; 18]).into();
+        let mut r = Recorder::default();
+        assert!(r.uploads().is_none());
+        r.start(Instant::now);
+        let before = ALLOCATIONS.get();
+        r.begin();
+        let bytes = r.uploads().unwrap();
+        bytes.texture(&image);
+        bytes.meshes(&jobs);
+        for n in [144, 176] {
+            r.scene(|| crate::DrawStats {
+                dynamic_upload_bytes: n,
+                ..Default::default()
+            });
+        }
+        r.finish(None, None);
+        assert_eq!(ALLOCATIONS.get() - before, 0);
+        // 6 RGBA texels + 4 vertices of 20 B + 6 u32 indices = 128 B.
+        assert_eq!(
+            json!(r.read(0))[0]["upload_bytes"],
+            json!({"static_scene":0,"dynamic":320,"region_pages":0,"ui":128})
+        );
+        r.stop();
+        assert!(r.uploads().is_none());
+    }
+
+    #[test]
     fn scripted_profile_wraps_without_allocating() {
         // Consecutive laps take 1, 2, 3, ... ns.
         thread_local! {
@@ -152,7 +230,7 @@ mod tests {
                 r.step(|| ());
             }
             r.lap(|p| &mut p.update_ns);
-            r.scene(|| ());
+            r.scene(crate::DrawStats::default);
             r.finish(ticks, None);
         }
         assert_eq!(ALLOCATIONS.get() - before, 0);
@@ -160,8 +238,10 @@ mod tests {
         assert_eq!(
             json!(r.read(0)),
             json!([
-                {"serial":1,"ticks":[7,9],"throttle_ns":1,"update_ns":9,"step_ns":3,"prepare_ns":5,"scene_ns":6,"ui_ns":7},
-                {"serial":2,"ticks":null,"throttle_ns":9,"update_ns":10,"step_ns":0,"prepare_ns":11,"scene_ns":12,"ui_ns":13}
+                {"serial":1,"ticks":[7,9],"throttle_ns":1,"update_ns":9,"step_ns":3,"prepare_ns":5,"scene_ns":6,"ui_ns":7,
+                 "upload_bytes":{"static_scene":0,"dynamic":0,"region_pages":0,"ui":0}},
+                {"serial":2,"ticks":null,"throttle_ns":9,"update_ns":10,"step_ns":0,"prepare_ns":11,"scene_ns":12,"ui_ns":13,
+                 "upload_bytes":{"static_scene":0,"dynamic":0,"region_pages":0,"ui":0}}
             ])
         );
         let before = ALLOCATIONS.get();

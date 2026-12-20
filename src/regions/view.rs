@@ -39,6 +39,10 @@ impl Cache {
         &self.window
     }
 
+    pub(crate) fn fixed_geometry_bytes(&self) -> u64 {
+        self.window.fixed.iter().map(super::Page::bytes).sum()
+    }
+
     pub(crate) fn stage(&mut self, deadline: std::time::Instant) -> Result<(), String> {
         self.worker.stage(Some(deadline))
     }
@@ -51,6 +55,7 @@ impl Cache {
         renderer: &Renderer,
         mut camera: Camera,
         previous: Option<&Status>,
+        region_bytes: Option<&mut u64>,
     ) -> Result<(Status, Option<Camera>), String> {
         let at = DVec2::from(camera.target.map(f64::from));
         let radius = f64::from(camera.region_radius(self.window.bounds));
@@ -62,7 +67,7 @@ impl Cache {
             return Err("view exceeds the region prefetch margin".into());
         }
         self.focus(at, vec![], prefetch)?;
-        self.pump(Some(renderer))?;
+        self.pump(Some(renderer), region_bytes)?;
         let missing: Vec<_> = self.missing().collect();
         let covered = missing.iter().all(|&key| {
             let min = start(self.side, key);

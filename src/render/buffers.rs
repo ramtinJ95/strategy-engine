@@ -22,6 +22,12 @@ pub struct StaticUpload {
     pub rerouted: bool,
 }
 
+impl StaticUpload {
+    pub(crate) fn geometry_bytes(self) -> u64 {
+        self.terrain_bytes + self.ribbon_bytes + self.site_bytes
+    }
+}
+
 pub(crate) struct Page {
     pub(super) vertices: gpu::Buffer,
     pub(super) count: u32,
@@ -627,6 +633,8 @@ impl Renderer {
         }
         let fir = stand.trees[0].fir();
         debug_assert!(stand.trees.iter().all(|t| t.fir() == fir));
+        #[cfg(test)]
+        super::submitted_bytes(contents.len());
         Ok(Page {
             vertices: self
                 .device
@@ -656,6 +664,8 @@ impl Renderer {
         {
             return Err("scene exceeds the device vertex or index buffer limit".into());
         }
+        #[cfg(test)]
+        super::submitted_bytes(bytes.len() + index_bytes.len());
         let vertices = self
             .device
             .create_buffer_init(&gpu::util::BufferInitDescriptor {

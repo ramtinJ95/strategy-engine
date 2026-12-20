@@ -367,7 +367,11 @@ impl Cache {
         Ok(())
     }
 
-    fn pump(&mut self, renderer: Option<&Renderer>) -> Result<(), String> {
+    fn pump(
+        &mut self,
+        renderer: Option<&Renderer>,
+        region_bytes: Option<&mut u64>,
+    ) -> Result<(), String> {
         self.schedule()?;
         if let Some((key, revision, result)) = self.worker.take()? {
             if revision != self.revision || !self.wanted.contains(&key) {
@@ -378,6 +382,9 @@ impl Cache {
                     let (pages, upload) = renderer.region_pages(
                         meshes.expect("worker stages graphics for a rendering stream"),
                     )?;
+                    if let Some(bytes) = region_bytes {
+                        *bytes += upload.geometry_bytes();
+                    }
                     self.window.upload = upload;
                     pages
                 } else {
@@ -413,14 +420,14 @@ impl Cache {
         let inspect = matches!(action, Action::Inspect {});
         match action {
             Action::Focus { at, pins } => self.focus(at.into(), pins, 0.)?,
-            Action::Pump {} => self.pump(renderer.as_deref())?,
+            Action::Pump {} => self.pump(renderer.as_deref(), None)?,
             Action::Settle {} => {
                 if self.focus.is_none() {
                     return Err("choose a focus first".into());
                 }
                 while !self.settled() {
                     self.worker.stage(None)?;
-                    self.pump(renderer.as_deref())?;
+                    self.pump(renderer.as_deref(), None)?;
                 }
             }
             Action::Inspect {} => {}
