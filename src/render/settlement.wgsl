@@ -35,6 +35,10 @@ override SHOULDER_RISE: f32;
 override SPOKES: u32;
 override FULL_PIXELS: f32;
 override HIDDEN_PIXELS: f32;
+override OPEN_PIXELS: f32;
+override MERGED_PIXELS: f32;
+override OAK_SCALE: f32;
+override FIR_SCALE: f32;
 struct Tree {
     @location(0) corner: vec4u,
     @location(1) root: vec4f,
@@ -82,20 +86,28 @@ fn timber(t: Tree) -> vec3f {
     return rounded(rounded(o + axes[i.y]) + axes[i.z]);
 }
 
-fn tree_vertex(t: Tree) -> Vertex {
-    let k = t.corner;
-    if k.x == 0u {
-        return Vertex(timber(t),unpack4x8unorm(k.w));
-    }
-    let fir = k.x==2u;
-    let b = array(t.base0,t.base1,t.base2,t.base3,t.base4)[k.y];
-    let f = array(t.form0,t.form1,t.form2,t.form3,t.form4)[k.y];
+fn midpoint(a:vec3f, b:vec3f) -> vec3f {
+    return rounded(a + b) * 0.5;
+}
+
+fn lift(p:vec3f, elevation:f32) -> vec3f {
+    var v = rounded(p);
+    v.y += elevation;
+    return rounded(v);
+}
+
+struct CrownPoint {
+    original: vec3f,
+    folded: vec3f,
+}
+
+fn crown_point(b:vec4f, f:vec4u, point:u32, fir:bool, elevation:f32, fold:bool) -> CrownPoint {
     let h = bitcast<f32>(f.x);
     var p = b.xyz;
-    if k.z==1u {
+    if point==1u {
         p.y += h;
-    } else if k.z>=2u {
-        let i = (k.z-2u)%SPOKES;
+    } else if point>=2u {
+        let i = (point-2u)%SPOKES;
         let rot = SPOKES*f.y+i;
         let pair = directions[rot/2u];
         let d = select(pair.xy,pair.zw,rot%2u==1u);
@@ -104,14 +116,58 @@ fn tree_vertex(t: Tree) -> Vertex {
         let spoke = rounded(vec3f(b.w*d.x,0.,b.w*d.y));
         let offset = vec3f(spoke.x*scale, select(h*RIM_HEIGHT,0.,fir), spoke.z*scale);
         p = rounded(p + rounded(offset));
-        if k.z>=2u+SPOKES {
+        if point>=2u+SPOKES || fold {
             let shoulder = rounded(b.xyz*(1.-SHOULDER)) + rounded(p*SHOULDER);
-            p = rounded(shoulder) + rounded(vec3f(0.,h*SHOULDER_RISE,0.));
+            let upper = lift(rounded(shoulder) + rounded(vec3f(0.,h*SHOULDER_RISE,0.)),elevation);
+            if fold {
+                // Both points use the same radial roll. Keep the rim's
+                // footprint halfway up the shoulder without a second lookup.
+                let rim = lift(p,elevation);
+                let folded = vec3f(rim.x,midpoint(rim,upper).y,rim.z);
+                return CrownPoint(select(rim,upper,point>=2u+SPOKES),folded);
+            }
+            return CrownPoint(upper,upper);
         }
     }
-    p = rounded(p);
-    p.y += t.normal.w;
-    return Vertex(rounded(p),unpack4x8unorm(select(f.w,t.form0.w,k.w!=0u)));
+    let v = lift(p,elevation);
+    return CrownPoint(v,v);
+}
+
+fn tree_vertex(t: Tree) -> Vertex {
+    let k = t.corner;
+    if k.x == 0u {
+        return Vertex(timber(t),unpack4x8unorm(k.w));
+    }
+    let fir = k.x==2u;
+    let b = array(t.base0,t.base1,t.base2,t.base3,t.base4)[k.y];
+    let f = array(t.form0,t.form1,t.form2,t.form3,t.form4)[k.y];
+    // A small tree beside a larger neighbour still uses the long index
+    // list. Merge both ends to exactly the same point before the page
+    // can drop the resulting zero-area faces, in either pass.
+    let mate = k.w >> 1u;
+    let diameter = select(t.normal.z * scene.limb_scale * OAK_SCALE,
+                          t.base0.w * scene.limb_scale * FIR_SCALE, fir);
+    let merging = mate != 0u && diameter < OPEN_PIXELS;
+    let fold = merging && !fir && k.y != 4u;
+    let point = crown_point(b,f,k.z,fir,t.normal.w,fold);
+    var p = point.original;
+    if merging {
+        var middle = point.folded;
+        if !fold {
+            let q = crown_point(b,f,mate,fir,t.normal.w,false).original;
+            middle = midpoint(p,q);
+        }
+        if diameter <= MERGED_PIXELS {
+            p = middle;
+        } else {
+            // Interpolate the local displacement. A weighted sum of two
+            // large world positions can push even an unchanged axis out
+            // of the physical crown bounds on lavapipe.
+            let weight = smoothstep(MERGED_PIXELS,OPEN_PIXELS,diameter);
+            p = rounded(middle + rounded((p-middle)*weight));
+        }
+    }
+    return Vertex(p,unpack4x8unorm(select(f.w,t.form0.w,(k.w & 1u)!=0u)));
 }
 
 @vertex fn tree_shadow(t: Tree) -> @builtin(position) vec4f {

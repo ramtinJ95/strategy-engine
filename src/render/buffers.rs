@@ -336,7 +336,7 @@ impl Renderer {
         self.upload_sites(world, previous, site_groups(world, previous))
     }
 
-    // The last copies-everywhere layout (4d10bda), for paired draws on
+    // The pre-instancing layout, for paired draws on
     // the same renderer. No copies path or detail toggle in the product.
     #[cfg(test)]
     pub(super) fn upload_copies(&self, world: &World) -> Result<Geometry, String> {

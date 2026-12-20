@@ -50,7 +50,15 @@ fn tree_pixels_do_not_depend_on_page_neighbours() {
         } else {
             radius * trees::limb_scale(1.) / trees::HIDDEN_PIXELS
         };
-        for factor in [0.8, 0.99, 1.01, 1.2] {
+        for (crown, factor) in [false, true]
+            .into_iter()
+            .flat_map(|c| [0.8, 0.99, 1.01, 1.2].map(|f| (c, f)))
+        {
+            let cutoff = if crown {
+                width / trees::COARSE_PIXELS
+            } else {
+                cutoff
+            };
             let cam = Camera {
                 size,
                 target_y: width,
@@ -65,16 +73,28 @@ fn tree_pixels_do_not_depend_on_page_neighbours() {
             };
             let (n, a) = draw(&alone);
             let (m, b) = draw(&grouped);
-            let full = if prop == Prop::Fir { 68 } else { 200 };
-            assert_eq!(m, full);
-            assert_eq!(
-                n,
-                if prop == Prop::Oak && factor > 1. {
-                    152
-                } else {
-                    full
-                }
-            );
+            let (full, coarse) = if prop == Prop::Fir {
+                (68, 54)
+            } else {
+                (200, 132)
+            };
+            let (small, big) = if crown {
+                (if factor > 1. { coarse } else { full }, full)
+            } else if prop == Prop::Oak {
+                // Both crowns are small here. Only the isolated tree can
+                // skip the four collapsed limbs when crossing 0.3 pixels.
+                (
+                    if factor > 1. { coarse - 48 } else { coarse },
+                    if 4.25 / (cutoff * factor) <= trees::COARSE_PIXELS {
+                        coarse
+                    } else {
+                        full
+                    },
+                )
+            } else {
+                (full, full)
+            };
+            assert_eq!((n, m), (small, big), "{prop:?} {cam:?}");
             assert!(a.as_chunks::<4>().0.iter().any(|p| p[..3] != [0; 3]));
             assert!(a == b, "{prop:?} {cam:?}");
         }
@@ -83,14 +103,19 @@ fn tree_pixels_do_not_depend_on_page_neighbours() {
 
 #[test]
 fn tree_shader_uses_the_assembly_constants() {
+    // Checking a union would let one pass silently stop using an override.
+    for entry in ["tree_project", "tree_shadow"] {
+        check_constants(entry);
+    }
+}
+
+fn check_constants(entry: &str) {
     use gpu::naga::{self, Expression, Literal};
     let mut shader = naga::front::wgsl::parse_str(include_str!("../../settlement.wgsl")).unwrap();
     // Have Naga trace calls (including void calls in nested control flow)
-    // from just the two tree entry points, removing unrelated helpers.
-    shader
-        .entry_points
-        .retain(|e| matches!(e.name.as_str(), "tree_project" | "tree_shadow"));
-    assert_eq!(shader.entry_points.len(), 2);
+    // from this entry point only, removing unrelated helpers.
+    shader.entry_points.retain(|e| e.name == entry);
+    assert_eq!(shader.entry_points.len(), 1);
     naga::compact::compact(&mut shader, naga::compact::KeepUnused::No);
     let mut used = std::collections::BTreeSet::new();
     let mut template_inputs = [false; 3];
@@ -120,8 +145,13 @@ fn tree_shader_uses_the_assembly_constants() {
                 // scale codes (shift/mask), signed zero and finish bytes.
                 // No baked shape factors, point counts or thresholds.
                 Expression::Literal(
-                    Literal::F32(0. | 1.) | Literal::U32(0..=2 | 4 | 15 | 0x80000000),
+                    Literal::Bool(_)
+                    | Literal::F32(0. | 1.)
+                    | Literal::U32(0..=2 | 4 | 15 | 0x80000000),
                 ) => {}
+                // The midpoint of a collapsed edge, not a shape coefficient.
+                Expression::Literal(Literal::F32(0.5))
+                    if function.name.as_deref() == Some("midpoint") => {}
                 Expression::Literal(Literal::F32(255.))
                     if function.name.as_deref() == Some("tree_project") => {}
                 Expression::Literal(_) | Expression::Constant(_) => {
@@ -141,9 +171,9 @@ fn tree_shader_uses_the_assembly_constants() {
     );
 }
 
-fn check(r: &mut Renderer, world: &World, g: &Silhouette, cam: Camera) {
+fn check(r: &mut Renderer, world: &World, g: &Silhouette, cam: Camera) -> [u32; 2] {
     let target = r.target(cam.size);
-    r.draw(g, cam, &target, None, &Poses::default());
+    let stats = r.draw(g, cam, &target, None, &Poses::default());
     let rgba = r.readback(&target.output).unwrap();
     let [w, h] = cam.size.map(|v| v as usize);
     let drawn: Vec<_> = rgba
@@ -185,6 +215,62 @@ fn check(r: &mut Renderer, world: &World, g: &Silhouette, cam: Camera) {
             "({x},{y}) drawn={} picked={} {site:?} {cam:?}",
             drawn[i], picked[i]
         );
+    }
+    [stats.last_static.camera, stats.last_static.shadow]
+}
+
+#[test]
+#[ignore = "coarse tree picks on raised surfaces; requires a wgpu adapter"]
+fn coarse_trees_on_decks_and_terraces_match_picks() {
+    use crate::Part;
+    let mut r = Renderer::new().unwrap();
+    let terrace = World {
+        terrace: Some(crate::Terrace {
+            edge_z: -3.,
+            stair_x: 2.,
+            steps: 16,
+        }),
+        ..World::default()
+    };
+    for (ground, at, height, part) in [
+        (load("spans"), [-15.75, 0.], 4., Part::Span),
+        (terrace, [-8., -9.], 2.88, Part::Terrace),
+    ] {
+        let bare = r.upload(&ground, None).unwrap();
+        for (prop, full, coarse) in [(Prop::Oak, 200, 132), (Prop::Fir, 68, 54)] {
+            let mut world = ground.clone();
+            let mut tree = crate::Site::new(at, [2.25; 2], None);
+            tree.prop = Some(prop);
+            tree.asset_seed = Some(3);
+            assert_eq!(world.surface(tree.center), (height, Some(part)));
+            world.place("tree".into(), tree).unwrap();
+            assert_eq!(world.sites["tree"].model.bounds[0].y as f32, height as f32);
+
+            let g = Silhouette(r.upload(&world, None).unwrap());
+            // At 960 px these crowns span 18 px mid-blend and 12 px
+            // on the short list. Check the actual raised ground too.
+            for (span, triangles) in [(120., full), (180., coarse)] {
+                let cam = Camera {
+                    target_y: height as f32 + 2.,
+                    ..camera(at.map(|v| v as f32), span, 15., 30.)
+                };
+                assert_eq!(
+                    check(&mut r, &world, &g, cam),
+                    [triangles; 2],
+                    "{part:?} {prop:?} at {span}"
+                );
+                assert_eq!(
+                    pick(&world, cam, Vec2::new(480.5, 300.5), None, 1.),
+                    Some(("tree".into(), Part::Foliage))
+                );
+                let target = r.target(cam.size);
+                let mut pixel = |geometry: &Geometry| {
+                    r.draw(geometry, cam, &target, None, &Poses::default());
+                    r.readback(&target.output).unwrap().as_chunks::<4>().0[300 * 960 + 480]
+                };
+                assert_ne!(pixel(&g.0), pixel(&bare), "{part:?} {prop:?} at {span}");
+            }
+        }
     }
 }
 
@@ -246,7 +332,21 @@ fn drawn_tree_coverage_matches_pick() {
             } else {
                 &[29., FORMER_SKIRT_PIXELS, 27.]
             };
-            for &px in pixels {
+            // Include the interval where paired spokes approach each
+            // other, and both sides of the actual index switch.
+            for px in pixels.iter().copied().chain(
+                [
+                    17., 15., 13.125, 13.01, 12.99, 10., 20., 19.5, 19., 18., 17.75, 17.5, 17.25,
+                    16.75, 16.5, 16.25, 16.125, 16.01, 15.99, 15.625, 15.5, 15.49,
+                ]
+                .map(|p| {
+                    if prop == Prop::Oak {
+                        p * radius * trees::limb_scale(1.) / width
+                    } else {
+                        p
+                    }
+                }),
+            ) {
                 let diameter = if prop == Prop::Oak {
                     radius * trees::limb_scale(1.)
                 } else {

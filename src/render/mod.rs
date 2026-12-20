@@ -161,6 +161,8 @@ pub(crate) struct Renderer {
     uniform: gpu::Buffer,
     template: gpu::Buffer,
     trees: [trees::Template; 2],
+    #[cfg(test)]
+    tree_draws: [Vec<trees::Submission>; 2],
     instances: gpu::Buffer,
 }
 
@@ -242,7 +244,7 @@ fn pipeline(
             attributes: &gpu::vertex_attr_array![3=>Float32x4,4=>Float32x4],
         }),
     ];
-    device.create_render_pipeline(&gpu::RenderPipelineDescriptor {
+    let descriptor = gpu::RenderPipelineDescriptor {
         label: Some(entry),
         layout: None,
         vertex: gpu::VertexState {
@@ -300,7 +302,16 @@ fn pipeline(
         }),
         multiview_mask: None,
         cache: None,
-    })
+    };
+    #[cfg(test)]
+    if matches!(input, Input::Trees) {
+        assert_eq!(
+            descriptor.vertex.compilation_options.constants,
+            trees::CONSTANTS,
+            "{entry}"
+        );
+    }
+    device.create_render_pipeline(&descriptor)
 }
 
 impl Renderer {
@@ -342,7 +353,11 @@ impl Renderer {
             [SHADOW_SIDE; 2],
             DEPTH,
             1,
-            gpu::TextureUsages::TEXTURE_BINDING,
+            if cfg!(test) {
+                gpu::TextureUsages::TEXTURE_BINDING | gpu::TextureUsages::COPY_SRC
+            } else {
+                gpu::TextureUsages::TEXTURE_BINDING
+            },
         )
         .create_view(&Default::default());
         let sampler = device.create_sampler(&gpu::SamplerDescriptor {
@@ -442,6 +457,8 @@ impl Renderer {
             paint,
             template,
             trees,
+            #[cfg(test)]
+            tree_draws: Default::default(),
             instances,
             sun,
             color,
@@ -654,6 +671,10 @@ impl Renderer {
                     pass.draw_indexed(range, 0, first..first + 1);
                 });
             }
+            #[cfg(test)]
+            let draws = &mut self.tree_draws[usize::from(colors.is_empty())];
+            #[cfg(test)]
+            draws.clear();
             let mut active = None;
             for page in geometry.pages() {
                 let buffers::Kind::Trees { fir, max_radius } = page.kind else {
@@ -667,10 +688,8 @@ impl Renderer {
                 } else {
                     chunks
                 };
-                // A grouped oak can still submit collapsed limbs. Never
-                // omit a face that could contribute a sample on its own.
-                let far = !fir && max_radius * data.limb_scale <= trees::HIDDEN_PIXELS;
-                let range = template.range(far);
+                let detail = trees::Detail::for_page(fir, max_radius, data.limb_scale);
+                let range = template.range(detail);
                 visibility::ranges(
                     chunks,
                     page.count,
@@ -686,13 +705,20 @@ impl Renderer {
                             pass.set_vertex_buffer(0, template.vertices.slice(..));
                             pass.set_index_buffer(
                                 template.indices.slice(..),
-                                gpu::IndexFormat::Uint32,
+                                gpu::IndexFormat::Uint16,
                             );
                         }
                         pass.set_vertex_buffer(1, page.vertices.slice(..));
                         let count = instances.len() as u32;
                         *total += range.len() as u32 / 3 * count;
                         stats.record(range.len(), count);
+                        #[cfg(test)]
+                        draws.push(trees::Submission {
+                            page: page.vertices.clone(),
+                            fir,
+                            indices: range.clone(),
+                            instances: instances.clone(),
+                        });
                         pass.draw_indexed(range.clone(), 0, instances);
                     },
                 );

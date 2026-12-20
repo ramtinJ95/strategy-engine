@@ -38,6 +38,7 @@ impl Site {
 }
 
 // The vertex pipeline specializes the same constants at creation.
+pub(crate) const BEAM_RADIUS: f32 = 0.035;
 pub(crate) const MIN_SCALE: f32 = 0.76;
 pub(crate) const SCALE_STEP: f32 = 0.02;
 pub(crate) const RIM_HEIGHT: f32 = 0.34;
@@ -235,7 +236,7 @@ impl Model {
         // Lift the whole head, not just the leaves. An oak's lowest limb
         // starts one beam radius below its centreline at most.
         let branch = 0.33 * h;
-        let radius = width * 0.035;
+        let radius = width * BEAM_RADIUS;
         let skirt = 0.16;
         let lift = if site.high_crown {
             let lowest = if fir { skirt * h } else { branch - radius };

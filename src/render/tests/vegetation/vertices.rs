@@ -2,10 +2,7 @@
 //! production deformation function before projection and compare every
 //! full-detail triangle, including hidden faces, to the actual pick mesh.
 use super::*;
-use crate::{
-    Prop,
-    geometry::{Shape, nature::DIRECTIONS},
-};
+use crate::{Prop, geometry::nature::DIRECTIONS};
 use glam::{Mat4, Vec3};
 
 #[repr(C)]
@@ -14,9 +11,12 @@ struct Corner {
     world: [f32; 3],
     paint: u32,
     relative: [f32; 3],
-    pigment_finish: u32,
+    pigment: u32,
+    finish_flags: u32,
+    _pad: [u32; 3],
     clip: [f32; 4],
     shadow: [f32; 4],
+    copy_clip: [f32; 4],
 }
 
 const BLOCK: usize = 6 * 6;
@@ -32,13 +32,41 @@ fn tree_vertices_match_full_precision_picks() {
     // Distinct exact projections catch a pass using the wrong matrix.
     let view = Mat4::from_scale(Vec3::new(0.5, 1., -1.));
     let light = Mat4::from_scale(Vec3::new(1., -1., 0.25));
-    for (scale, origin) in [
-        (FULL, [9899.75, 9900.5]),
-        (PARTIAL, [0.25, -0.75]),
-        (HIDDEN, [0.25, -0.75]),
-    ] {
+    // At twelve pixels the short crown list is selected but all limbs
+    // are still full size. Also exercise the long list on collapsed crowns.
+    for (scale, origin, projection) in [
+        (FULL, [9899.75, 9900.5], None),
+        (PARTIAL, [0.25, -0.75], None),
+        (HIDDEN, [0.25, -0.75], None),
+    ]
+    .into_iter()
+    .chain([1., 3.25, 4., 18.].map(|w| {
+        (
+            trees::limb_scale(w / 12.),
+            [9899.75, 9900.5],
+            Some((w, 12.)),
+        )
+    }))
+    .chain(
+        [(4., [0.25, -0.75]), (3.25, [9899.75, 9900.5])]
+            .into_iter()
+            .flat_map(|(w, origin)| {
+                [16.5, 18., 19.5].map(|d| (trees::limb_scale(w / d), origin, Some((w, d))))
+            }),
+    ) {
+        // The retracted-beam fixtures use a one-metre plot.
+        let diameter = projection.map_or(scale / (2. * std::f32::consts::SQRT_2), |(_, d)| d);
+        if scale == HIDDEN {
+            assert_eq!(distant::retention(diameter), 0.);
+        } else if scale == PARTIAL {
+            let retain = distant::retention(diameter);
+            assert!(retain > 0. && retain < 1.);
+        }
+        let coarse = projection.is_some() && diameter <= 16.;
+        let morph = diameter > 16.125 && diameter < 20.;
         let mut inputs = Vec::new();
         let mut expected = Vec::new();
+        let mut original = Vec::new();
         let mut cases = Vec::new();
         for (x, z, elevation, rise) in [0., 1500., -1500., 9900., -9900., 9999.75]
             .map(|x| (x, -x, 2.875, 0.8125))
@@ -46,16 +74,18 @@ fn tree_vertices_match_full_precision_picks() {
             .chain([(9900., 9900., 16., 3.), (-9900., -9900., 0., 0.)])
         {
             for prop in [Prop::Oak, Prop::Fir] {
-                let (vertices, mut indices, far) = trees::Template::topology(prop == Prop::Fir);
-                // Undo the oak index split: CPU order is trunk, limbs, foliage.
-                indices[BLOCK..].rotate_left(far as usize - BLOCK);
+                let corners = template_corners(prop == Prop::Fir, coarse);
                 for (width, seed, high) in [
                     (1., 4, true),
                     (3.25, 17, true),
                     (4., 0, false),
                     (18., u32::MAX, false),
                 ] {
-                    if scale != FULL && !(x == 0. && width == 1. && prop == Prop::Oak) {
+                    if let Some((w, _)) = projection {
+                        if w != width {
+                            continue;
+                        }
+                    } else if scale != FULL && !(x == 0. && width == 1. && prop == Prop::Oak) {
                         continue;
                     }
                     let mut world = single(prop, x, width, high, seed, 0.);
@@ -63,30 +93,55 @@ fn tree_vertices_match_full_precision_picks() {
                     site.plan.center.y = z.into();
                     site.model =
                         crate::geometry::Model::build("tree", &site.plan, elevation, rise).into();
-                    let tree = site.model.form.as_deref().unwrap();
-                    for &i in &indices {
-                        inputs.extend_from_slice(bytemuck::bytes_of(&vertices[i as usize]));
-                        inputs.extend_from_slice(bytemuck::bytes_of(tree));
+                    append_tree(&mut inputs, &corners, site);
+                    if morph {
+                        let full = Mesh::sites(&mut [("tree", &*site)]);
+                        assert_eq!(corners.len(), full.indices.len());
+                        original.extend(
+                            full.indices
+                                .iter()
+                                .map(|&i| full.vertices[i as usize].position),
+                        );
                     }
-                    let mesh = Mesh::sites(&mut [("tree", site)]);
-                    assert_eq!(indices.len(), mesh.indices.len());
+                    let expansion;
+                    let reference = if scale != FULL {
+                        expansion = distant::expanded(
+                            site,
+                            trees::Detail {
+                                coarse,
+                                hidden_limbs: false,
+                            },
+                            diameter,
+                        );
+                        &expansion
+                    } else {
+                        &*site
+                    };
+                    let mesh = Mesh::sites(&mut [("tree", reference)]);
+                    assert_eq!(corners.len(), mesh.indices.len());
                     cases.push((
                         prop,
                         x,
                         z,
                         width,
-                        expected.len()..expected.len() + indices.len(),
+                        site.model.bounds,
+                        expected.len()..expected.len() + corners.len(),
                     ));
-                    let start = expected.len();
                     expected.extend(mesh.indices.iter().map(|&i| mesh.vertices[i as usize]));
-                    if scale != FULL {
-                        retract(&site.model, scale, &mut expected[start..]);
-                    }
                 }
             }
         }
 
-        assert_eq!(cases.len(), if scale == FULL { 64 } else { 1 });
+        assert_eq!(
+            cases.len(),
+            if scale == FULL {
+                64
+            } else if projection.is_some() {
+                16
+            } else {
+                1
+            }
+        );
         let uniform = SceneUniform {
             view: view.to_cols_array(),
             light: light.to_cols_array(),
@@ -94,9 +149,10 @@ fn tree_vertices_match_full_precision_picks() {
             origin,
             sun_y: 1.,
         };
-        let actual = readback(&r, &pipeline, &uniform, &inputs, expected.len());
+        let actual = readback(&r, &pipeline, &uniform, &inputs, &expected);
         let offset = Vec3::new(origin[0], 0., origin[1]);
-        for (prop, x, z, width, range) in cases {
+        for (prop, x, z, width, bounds, range) in cases {
+            let chunk = visibility::Chunk::new(0, 1, bounds);
             for i in range.clone() {
                 let a = actual[i];
                 let b = expected[i];
@@ -106,7 +162,28 @@ fn tree_vertices_match_full_precision_picks() {
                         i - range.start
                     )
                 };
-                if scale == PARTIAL && (BLOCK..5 * BLOCK).contains(&(i - range.start)) {
+                if morph && b.paint != crate::geometry::TIMBER {
+                    // Decide movement per axis from the two CPU meshes,
+                    // not the shader's partner tags. Fixed axes (including
+                    // folded oak rim X/Z) must retain their exact bits.
+                    for (axis, (got, want)) in a.world.into_iter().zip(b.position).enumerate() {
+                        if original[i][axis] == want {
+                            assert_eq!(
+                                got.to_bits(),
+                                want.to_bits(),
+                                "{} at {diameter} px: fixed axis {axis}",
+                                msg()
+                            );
+                            continue;
+                        }
+                        let ulp = want.abs().next_up() - want.abs();
+                        assert!(
+                            (got - want).abs() <= ulp.max(0.000002),
+                            "{} at {diameter} px: {got} vs {want}",
+                            msg()
+                        );
+                    }
+                } else if scale == PARTIAL && (BLOCK..5 * BLOCK).contains(&(i - range.start)) {
                     // Only the additional partly retained beam cases use this
                     // tolerance (smoothstep and interpolation round separately).
                     assert!(
@@ -122,8 +199,27 @@ fn tree_vertices_match_full_precision_picks() {
                         msg()
                     );
                 }
+                // The GPU culls timber too; analytical f64 block extents
+                // omit the f32 additions accounted for in the chunk.
+                let world = Vec3::from(a.world);
+                assert!(chunk.contains(world), "caster bounds {}", msg());
+                if b.paint != crate::geometry::TIMBER {
+                    let [lo, hi] = bounds;
+                    let p = world.as_dvec3();
+                    assert!(
+                        p.cmpge(lo).all() && p.cmple(hi).all(),
+                        "crown bounds {}",
+                        msg()
+                    );
+                }
                 assert_eq!(a.paint.to_le_bytes(), b.paint, "paint {}", msg());
-                assert_eq!(a.pigment_finish.to_le_bytes(), b.paint, "finish {}", msg());
+                assert_eq!(
+                    a.pigment.to_le_bytes()[..3],
+                    b.paint[..3],
+                    "pigment {}",
+                    msg()
+                );
+                assert_eq!(a.finish_flags, u32::from(b.paint[3]), "finish {}", msg());
                 let p = Vec3::from(a.world) - offset;
                 assert_eq!(a.relative, p.to_array(), "relative {}", msg());
                 assert_eq!(a.clip, (view * p.extend(1.)).to_array(), "camera {}", msg());
@@ -138,30 +234,107 @@ fn tree_vertices_match_full_precision_picks() {
     }
 }
 
-// A beam scales about the centre of its inner face. Check both additional
-// draws against the full precision 1 m oak, including the collapsed faces.
-fn retract(model: &crate::geometry::Model, scale: f32, corners: &mut [Vertex]) {
-    let radius = model.form.as_ref().unwrap().detail_radius();
-    let t = ((scale * radius - trees::HIDDEN_PIXELS) / (trees::FULL_PIXELS - trees::HIDDEN_PIXELS))
-        .clamp(0., 1.);
-    let retain = t * t * (3. - 2. * t);
-    if scale == HIDDEN {
-        assert_eq!(retain, 0.);
-    } else {
-        assert!(retain > 0. && retain < 1.);
-    }
-    let (_, mut wood) = model.parts().next().unwrap();
-    wood.next().unwrap(); // trunk
-    for beam in corners[BLOCK..5 * BLOCK].as_chunks_mut::<BLOCK>().0 {
-        let (Shape::Block { center, axes }, _) = wood.next().unwrap() else {
-            panic!()
+#[test]
+#[ignore = "rotated close-up clips; requires a wgpu adapter"]
+fn rotated_tree_clips_match_separate_copies() {
+    let r = Renderer::new().unwrap();
+    let pipeline = corner_pipeline(&r);
+    let corners = template_corners(false, false);
+    for (world, cam) in close_up_oaks() {
+        let site = &world.sites["tree"];
+        let mesh = Mesh::sites(&mut [("tree", site)]);
+        let copies: Vec<_> = mesh
+            .indices
+            .iter()
+            .map(|&i| mesh.vertices[i as usize])
+            .collect();
+        assert_eq!(copies.len(), 200 * 3);
+        let mut inputs = Vec::new();
+        append_tree(&mut inputs, &corners, site);
+
+        // These targets are whole atlas repeats. Match draw's local
+        // origin and the actual scene ceiling, not a diagonal test view.
+        let local = Camera {
+            target: [0.; 2],
+            ..cam
         };
-        let root = center - axes[0];
-        for v in beam {
-            v.position = root.lerp(v.position.into(), retain).to_array();
+        let [view, light] = local.matrices(world.ceiling());
+        let uniform = SceneUniform {
+            view: view.to_cols_array(),
+            light: light.to_cols_array(),
+            limb_scale: trees::limb_scale(cam.span / cam.size[0] as f32),
+            origin: cam.target,
+            sun_y: camera::SUN.y,
+        };
+        let actual = readback(&r, &pipeline, &uniform, &inputs, &copies);
+        let mut changed = 0;
+        let mut peak = [0f32; 4];
+        for (i, (a, b)) in actual.iter().zip(&copies).enumerate() {
+            assert_eq!(
+                a.world.map(f32::to_bits),
+                b.position.map(f32::to_bits),
+                "world {cam:?} corner {i}"
+            );
+            for axis in [0, 3] {
+                assert_eq!(
+                    a.clip[axis].to_bits(),
+                    a.copy_clip[axis].to_bits(),
+                    "{cam:?} corner {i} axis {axis}"
+                );
+            }
+            if a.clip.map(f32::to_bits) == a.copy_clip.map(f32::to_bits) {
+                continue;
+            }
+            changed += 1;
+            for (j, v) in peak.iter_mut().enumerate() {
+                let delta = (a.clip[j] - a.copy_clip[j]).abs();
+                assert!(delta.is_finite());
+                *v = v.max(delta);
+            }
+        }
+        eprintln!(
+            "{} x={}: {changed}/600 different clips, peak {peak:?}",
+            r.backend, cam.target[0]
+        );
+        if r.backend == "Metal" {
+            // Same world bits, different rounding in the two rotated dot
+            // products. Bound absolute clip error (Y can cross zero).
+            // 1.5 epsilon in Y is less than 0.000054 px at 600 rows.
+            let [_, y, z, _] = peak;
+            assert!(
+                y <= 1.5 * f32::EPSILON && z <= 0.5 * f32::EPSILON,
+                "{peak:?}"
+            );
+        } else {
+            assert_eq!(changed, 0, "{cam:?}: {peak:?}");
         }
     }
-    assert!(wood.next().is_none());
+}
+
+fn template_corners(fir: bool, coarse: bool) -> Vec<[u32; 4]> {
+    let trees::Topology {
+        vertices,
+        mut indices,
+        near,
+        limbs,
+    } = trees::Topology::new(fir);
+    if coarse {
+        indices.drain(..near as usize);
+    } else {
+        indices.truncate(near as usize);
+    }
+    let far = indices.len() - limbs as usize;
+    // Undo the oak index split: CPU order is trunk, limbs, foliage.
+    indices[BLOCK..].rotate_left(far - BLOCK);
+    indices.into_iter().map(|i| vertices[i as usize]).collect()
+}
+
+fn append_tree(inputs: &mut Vec<u8>, corners: &[[u32; 4]], site: &crate::PlacedSite) {
+    let tree = site.model.form.as_deref().unwrap();
+    for corner in corners {
+        inputs.extend_from_slice(bytemuck::bytes_of(corner));
+        inputs.extend_from_slice(bytemuck::bytes_of(tree));
+    }
 }
 
 fn corner_pipeline(r: &Renderer) -> gpu::ComputePipeline {
@@ -169,6 +342,9 @@ fn corner_pipeline(r: &Renderer) -> gpu::ComputePipeline {
     // calling a function while it still has stage or result attributes.
     let mut source = include_str!("../../settlement.wgsl")
         .replace("@vertex fn tree_project", "fn tree_project")
+        .replace("@vertex fn project", "fn project")
+        .replace("@builtin(vertex_index) ", "")
+        .replace("@builtin(instance_index) ", "")
         .replace(
             "@vertex fn tree_shadow(t: Tree) -> @builtin(position)",
             "fn tree_shadow(t: Tree) ->",
@@ -177,20 +353,24 @@ fn corner_pipeline(r: &Renderer) -> gpu::ComputePipeline {
         "
 struct Corner {
     world: vec3f, paint: u32,
-    local: vec3f, pigment_finish: u32,
-    clip: vec4f, shadow: vec4f,
+    local: vec3f, pigment: u32,
+    finish_flags: u32,
+    clip: vec4f, shadow: vec4f, copy_clip: vec4f,
 }
 @group(0) @binding(6) var<storage,read> poses: array<Tree>;
 @group(0) @binding(7) var<storage,read_write> output: array<Corner>;
+@group(0) @binding(8) var<storage,read> copies: array<vec4u>;
 @compute @workgroup_size(64)
 fn corners(@builtin(global_invocation_id) id: vec3u) {
     if id.x < arrayLength(&poses) {
         let t = poses[id.x];
         let v = tree_vertex(t);
         let s = tree_project(t);
+        let c = copies[id.x];
+        let copy = Vertex(bitcast<vec3f>(c.xyz), unpack4x8unorm(c.w));
         output[id.x] = Corner(v.world, pack4x8unorm(v.paint),
-            s.relative, pack4x8unorm(vec4f(s.pigment,0.)) | (s.finish_flags<<24u),
-            s.clip, tree_shadow(t));
+            s.relative, pack4x8unorm(vec4f(s.pigment,0.)), s.finish_flags,
+            s.clip, tree_shadow(t), project(copy, 0u, 1u).clip);
     }
 }",
     );
@@ -217,9 +397,10 @@ fn readback(
     pipeline: &gpu::ComputePipeline,
     uniform: &SceneUniform,
     inputs: &[u8],
-    count: usize,
+    copies: &[Vertex],
 ) -> Vec<Corner> {
     use gpu::BufferUsages as Usage;
+    let count = copies.len();
     let upload = |contents, usage| {
         r.device
             .create_buffer_init(&gpu::util::BufferInitDescriptor {
@@ -242,6 +423,7 @@ fn readback(
                 Usage::STORAGE | Usage::COPY_SRC,
             ),
         ),
+        (8, upload(bytemuck::cast_slice(copies), Usage::STORAGE)),
     ];
     let group = r.device.create_bind_group(&gpu::BindGroupDescriptor {
         label: None,

@@ -441,8 +441,8 @@ Paths, release times and clearance for the load are unchanged.
 Use these three fixed stops at tick zero for the next reuse comparison.
 The [building count](../src/kit/tests.rs) excludes props. Triangle and
 byte counts include the static pages for buildings, tree instances,
-ground and ribbons. Both builds use the same [shared tree templates](#compare-tree-detail);
-their fixed 13,312 bytes per renderer are outside the page totals.
+ground and ribbons. Page totals exclude [shared tree templates](#compare-tree-detail):
+13,312 bytes per renderer in the builds below, 12,820 with distant detail.
 All three views keep that geometry resident. Draws
 are per capture on Metal, not a sum across the stops.
 
@@ -568,10 +568,11 @@ including the door. If the market street fills up, try the cross streets.
 The [viewer trace](../tests/traces/forest.jsonl) picks `tree95`, varies
 it and restores the original. Expect one page per edit, no rerouting.
 The same ten trees move on regeneration (no rocks); `tree95` stays at
-[−8, −72.25]. Against `9b4bf2b`, each of the three composited captures
-changes 4,877 pixels on Metal. The scene under the UI returns pixel for
-pixel to its starting image. Replay just the first eight lines on a
-previously saved forest map: all three captures match the old build.
+[−8, −72.25]. The scene under the UI returns pixel for pixel to its
+starting image. Isolate planting (`9b4bf2b` → `bca2f19`): on Metal, each
+of the three composited captures changes 4,877 pixels on regeneration
+but matches exactly on a saved map. **Frame sites** also blends crowns
+with distant detail, even on a saved map.
 
 The remaining controls require the recipe. Turn off Forest, drag Roadside
 to zero, replace the map and reset it. Watch the raised tree count go from
@@ -605,13 +606,14 @@ cargo test --locked --test regions high_crowns
 cargo test --locked --lib vary_one_tree -- --ignored --test-threads=1 --nocapture
 ```
 
-To compare saved planting, point `old` at a release build of `9b4bf2b`.
+To isolate saved planting, use release builds of `9b4bf2b` (`old`) and
+`bca2f19` (`one_pass`), both before distant detail.
 On the same graphics host, expect identical replies including all three PNGs:
 
 ```sh
 "$old" < scenes/forest.jsonl | jq '.plan' > target/forest-map.json
 head -8 tests/traces/forest.jsonl | "$old" --drive target/forest-map.json > target/forest-before.jsonl
-head -8 tests/traces/forest.jsonl | "$bin" --drive target/forest-map.json | cmp target/forest-before.jsonl -
+head -8 tests/traces/forest.jsonl | "$one_pass" --drive target/forest-map.json | cmp target/forest-before.jsonl -
 ```
 
 The tests probe all 112 doors and forecast walks from the bakery with a
@@ -681,14 +683,15 @@ between the trunks and see where the shadow falls as you zoom out?
 
 ```sh
 cargo test --locked --lib tree_shader_uses
+cargo test --locked --lib projected_crown_size
 cargo test --locked --lib render::tests::vegetation -- --ignored --test-threads=1
 cargo test --release --locked --lib tree_transition_frames -- --ignored --nocapture
 cargo test --release --locked --lib benchmark_tree_reuse -- --ignored --nocapture --test-threads=1
 ```
 
-**Two shapes, not a seed cache.** An oak has five rounded clusters
+**Two species, two levels each.** An oak has five rounded clusters
 and four limbs; a fir has four conical skirts. These different face
-layouts need two indexed templates. A 208-byte instance retains the
+layouts each have two index lists. A 208-byte instance retains the
 actual dimensions, raised crown, limb slope, layer centres, tints, rotations
 and seven radial rolls per layer. No seed buckets. CPU probes expand
 the full blocks and indexed faces from those same controls, in the
@@ -710,124 +713,210 @@ at 9,900 m; `tree_vertices_match_full_precision_picks` and
 
 Static page bytes below count instances as vertices; they have no
 per-instance indices. Add **once per renderer** 4,496 vertex bytes,
-3,216 index bytes and 5,600 bytes for 100 sets of seven directions,
-already included in `estimated_renderer_bytes`. These stay until renderer
-drop. Pages leave with the region or are replaced on edits. The region
-worker prepares instance streams; moving the camera generates no shapes.
+2,724 index bytes (both levels, 16-bit) and 5,600 bytes for 100 sets of
+seven directions, already included in `estimated_renderer_bytes`. These
+stay until renderer drop. Pages leave with the region or are replaced
+on edits. The region worker prepares instance streams; moving the camera
+generates no shapes.
 For the 147 oaks and 93 firs alone, 958,176 bytes of separate copies
-become 49,920 + 13,312 = **63,232 bytes** including the fixed cost.
+become 49,920 + 12,820 = **62,740 bytes** (63,232 before distant detail).
 Vary and reset `tree95`: each edit sends one [bounded page](#measure-the-static-mesh),
 **1,664 bytes instead of 53,664**. No terrain, ribbon or route changes.
 
-**Reuse verified; distant tree detail still owed.** A square limb with
-half-width r has a projected thickness of at most
-2√2 × r × target width in pixels / camera span in metres.
-This upper bound works at every tilt and yaw. In both passes, shrink
-each limb smoothly from full size at one pixel to zero at 0.3 pixels.
-Skip its indices only when the largest limb on that page has disappeared.
-An oak then costs 152 triangles instead of 200. This doesn't change
-picking, collision, sweeps, rain or clearance.
+**Choosing a level.** Project the crown envelope in **physical pixels**:
+the plot's shorter side in metres × target width in pixels / camera span
+in metres. The widest fir skirt radius is half that plot width; the oak
+beam radius is 0.035 times it. Both are in the instance. Orthographic
+pan, yaw, tilt, the sun projection and previous frames play no part.
 
-At 960 × 600 the smallest generated oak (2.25 m, or 3.25 m with a high
-crown) reaches 0.3 pixels at a span of 712.8 m or 1,029.5 m. Both exceed
-the 512 m camera limit. No generated oak can drop limb indices at this
-resolution. A 160 × 100 stress view at 320 m does exercise the cutoff:
-with culling disabled, both passes fall from 35,724 triangles to 28,668.
+- From 20 to 16.125 pixels, blend each crown with smoothstep. On the
+  oak's four side clusters move each shoulder and its rim point to the
+  same mid-height, keeping the wider rim's X/Z. Preserve the rounded top:
+  merge pairs 0/1, 2/3 and 4/5 on both top rings. Fir skirts retain
+  7, 5, 5 and 4 spokes from bottom to tip. Pair 0/1 and 3/4 on the
+  middle skirts; use the oak top pairs on the tip. Keep all undersides.
+- At **≤16 pixels for the largest tree on a species page**, both passes
+  switch index lists. The 0.125 pixel margin covers CPU/GPU rounding.
+  No hysteresis: even repeated crossings only change whether we submit
+  zero-area triangles. A small tree beside a large one reaches exactly
+  the same shape as it would alone. Oak: **200 → 132 triangles**.
+  Fir: **68 → 54**.
+- As before, shrink oak limbs from one pixel to zero at 0.3 pixels,
+  using 2√2 × beam radius × target width / span. Drop another 48
+  triangles only when every limb on the page has disappeared. At
+  960 × 600 the smallest generated oak (2.25 m) would need a 712.8 m
+  span, beyond the 512 m limit. At 160 × 100 and 320 m, the 240 trees
+  submit 17,370 triangles per pass, down from 28,668 with only limb
+  removal. Picking, collision, rain and clearance keep full detail.
 
-Firs keep all 68 triangles. Omitting undersides at 28 pixels changed rim
-samples on lavapipe depending on the largest fir sharing a page. The
-[page test](../src/render/tests/vegetation/coverage.rs) compares exact
-pixels for a fir and an oak alone and with a 4.25 m neighbour on either
-side of their respective cutoffs. The fir cutoff is now test-only.
-Next, try a coarser template per species chosen per page by projected
-crown size, using the same instance record. Measure both passes.
+**When pages switch.** The viewer scales the scene viewport by
+`pixels_per_point`. A 916-point viewport at 2× renders 1,832 pixels
+across, not 916. The [benchmark](../src/render/tests/vegetation.rs)
+brackets each page switch at ±0.01 m. Each distinct switch span is
+listed in metres, including pages that may be outside the camera.
 
-**Fixed stops at `bf0241b` (before the town kit).** The [paired test](../src/render/tests/vegetation.rs)
-compared the full-detail tree copies of `92e5e57` with shared pages on
-one renderer. The reference upload exists only in tests. Its counters
-below also matched a separate release build of that commit. For current
-building costs use the [kit stops](#separate-building-copies).
-Each arrow is copies → shared; static bytes stay fixed across
-the three stops. Every stop uses 2 → 4 bind-group sets and 144 → 144
-dynamic bytes per frame, no static reupload and no walkers.
+| Scene | 960 px | 1,440 px | 1,832 px |
+|---|---|---|---|
+| Forest | 195, 210, 225, 240, 255 | 292.5, 315, 337.5, 360, 382.5 | 372.125, 400.75, 429.375, 458, 486.625 |
+| Highlands | 165, 225 | 247.5, 337.5 | 314.875, 429.375 |
+| Town | 165, 225 | 247.5, 337.5 | 314.875, 429.375 |
 
-| Scene | Vertex bytes | Index bytes |
+At 1,832 px all forest pages switch before the 512 m limit, but the
+4.25 m crowns start blending at 389.3 m and only switch at 486.625 m.
+At 320 m that viewport still uses **all long lists**. At 960 × 600,
+centre [0, −41], tilt 63°, each short list saves 68 triangles per oak
+and 14 per fir. These are cumulative savings against forced long lists
+with the same planting and projection:
+
+| Forest span m | Pages switching or entering view | Saved camera/shadow | Draws |
+|---|---|---:|---:|
+| 174 | None | 0/0 | 71 |
+| 195 | `tree48` (shadow only) | 0/68 | 71 |
+| 210 | `tree13` | 68/136 | 73 |
+| 225 | `tree10`, `tree37`, `tree44` | 272/340 | 71 |
+| 240 | Eight oaks and eight firs; `tree8` and `tree48` outside camera | 860/996 | 72 |
+| 254.9 | Both oaks now in view; no new switch | 996/996 | 73 |
+| 255 | Remaining 134 oaks and 85 firs | 11,298/11,298 | 73 |
+
+With [one-pass planting](#one-pass-forest-planting), `tree166` and
+`tree211` enter the western cell and `tree235` leaves. That pushes
+`tree10` onto the second, 3.75 m page. In the northeast, `tree203`
+leaves and `tree144` moves up to the third oak page. Its 4.25 m crown
+delays all twelve oaks from 240 to 255 m. The two remaining 4 m pages
+gain `tree20` (oak) and `tree2` (fir). The last switch now saves
+**10,302 of 11,298 triangles per pass**.
+
+**Cost before switching.** A morphing tree on a long list still submits
+all its indices. Per distinct foliage vertex address, counting shader
+calls rather than hardware invocations, an oak goes from 80 to 92
+`crown_point` calls (+15%): the 12 paired points on the top ring and
+shoulder need a second lookup. Folding the side clusters reuses the
+same radial roll but computes a shoulder for 28 more rim vertices.
+A fir goes from 57 to 85 calls (+49%): 8 + 8 + 12 paired points across
+the upper skirts, counting both paints. Unchanged large neighbours
+do not pay these extra lookups.
+
+**Checks.** The [page test](../src/render/tests/vegetation/coverage.rs)
+compares pixels alone and with a 4.25 m neighbour. The
+[streamed test](../src/render/tests/vegetation/streamed.rs) substitutes
+region-worker tree buffers in the Range, with and without raised crowns,
+while holding terrain, camera and light fixed. Compare colour and shadow
+depth during the blend and at distance, and regroup each species across
+the switch. The public stream camera stays at 24 m.
+The [forest switch test](../src/render/tests/vegetation/distant.rs)
+holds projected shapes fixed and forces long lists. At twelve spans
+including 254.9, 255 and 255.1 m, short lists give identical colour and
+shadow depth. Also check edits and an offscreen caster against separate
+CPU expansions at both levels. Shrink the reference beams about their
+inner faces even before a page drops them. At Forest 320 the 27 oaks
+on 3.25 m plots have 0.9652 px beams and retain 99.28% of their length.
+`tree_vertices_match_full_precision_picks` checks exact retraction geometry;
+`shared_tree_budget` checks raster error, which can miss a small displacement.
+
+**Fixed stops with the [town kit](#separate-building-copies).**
+Separate release builds of `bca2f19` → distant detail, both with one-pass
+planting. C/S = camera/shadow; one number means equal in both passes.
+No arrow means unchanged.
+Count distinct tree vertex indices per submitted instance, not GPU
+invocations. The benchmark measures baseline vertices by forcing the
+full lists on the same pages outside timing (`uncut`); triangle counts
+match the baseline binary. Scene triangles include all static geometry;
+draws cover both passes together.
+
+| Scene, span m | Tree vertices C/S | Scene triangles C/S | Tree triangles saved per pass | Draws | p50/p95 ms |
+|---|---:|---:|---:|---:|---:|
+| Forest 24 | 15,002/30,913 | 28,800/71,902 | 0 | 45 | .913/1.004 → .871/1.118 |
+| Forest 174 | 35,447/36,933 | 218,064/275,656 | 0 | 71 | .974/1.129 → .942/1.049 |
+| Forest 320 | 36,933 → 30,633 | 275,656 → 264,358 | 11,298 | 74 | 1.043/1.167 → 1.057/2.091 |
+| Highlands 26 | 4,701/18,794 | 10,370/29,467 | 0 | 16 | .839/.964 → 1.044/1.298 |
+| Highlands 106 | 23,161 | 34,930/34,958 | 0 | 18 | .973/1.075 → .887/.967 |
+| Highlands 212 | 23,161 → 22,923 | 34,958 → 34,720 | 238 | 18 | .827/.944 → .790/.995 |
+| Town 25 | 3,696/11,116 | 30,832/108,212 | 0 | 23 | .880/1.046 → .684/.796 |
+| Town 84 | 11,921/29,518 | 120,068/262,694 | 0 | 28 | 1.101/1.227 → .953/1.143 |
+| Town 186 | 30,361 → 29,227 | 269,240 → 268,106 | 1,134 | 22 | 1.127/1.248 → .775/.922 |
+
+| Scene | Static vertex bytes | Static index bytes |
 |---|---:|---:|
-| Forest | 3,412,112 → 2,932,544 | 3,361,056 → 2,932,368 |
-| Highlands | 453,600 → 144,576 | 419,496 → 154,200 |
-| Town | 3,337,200 → 2,923,952 | 3,284,064 → 2,932,368 |
+| Forest | 3,027,920 | 2,879,184 |
+| Highlands | 144,576 | 154,200 |
+| Town | 3,019,328 | 2,879,184 |
 
-| Scene, span (m) | Camera triangles | Shadow triangles | Draws | p50/p95 ms |
-|---|---:|---:|---:|---:|
-| Forest 24 | 27,736 → 27,944 | 73,234 → 73,234 | 37 → 44 | .857/.896 → .839/.874 |
-| Forest 174 | 219,196 → 219,196 | 280,088 → 280,088 | 82 → 70 | .397/.621 → .400/.623 |
-| Forest 320 | 280,088 → 280,088 | 280,088 → 280,088 | 88 → 72 | .381/.432 → .385/.439 |
-| Highlands 26 | 13,162 → 10,370 | 28,559 → 29,467 | 14 → 16 | .352/.484 → .351/.505 |
-| Highlands 106 | 34,958 → 34,930 | 34,958 → 34,958 | 22 → 18 | .368/.432 → .372/.434 |
-| Highlands 212 | 34,958 → 34,958 | 34,958 → 34,958 | 22 → 18 | .435/.606 → .427/.592 |
-| Town 25 | 43,048 → 30,752 | 103,212 → 106,616 | 21 → 23 | .655/.798 → .762/.868 |
-| Town 84 | 121,000 → 121,850 | 267,412 → 266,498 | 24 → 27 | .537/.675 → .550/.662 |
-| Town 186 | 273,068 → 273,672 | 273,672 → 273,672 | 22 → 22 | .503/.549 → .508/.550 |
+No change to static page bytes, four bind-group sets or 144 dynamic
+bytes per frame. No walkers or static reuploads. Add the fixed template
+cost once per renderer (13,312 → 12,820 bytes). At 320 m, the forest's
+240 trees alone go from 35,724 to 24,426 triangles **per pass**.
 
-The benchmark also draws the same shared pages with full index lists
-outside the timed loop (`uncut`). This isolates distant detail from
-changes in batching. At all nine stops **detail saves zero triangles
-in either pass**. Differences from separate copies are entirely due to
-grouping and culling, including the 28 fewer camera triangles at
-Highlands 106.
+**Provisional timings**, Metal, M5 Pro, 960 × 600. Four runs per build,
+alternating which ran first, one benchmark at a time, one thread. Report
+the median of the four p50s and p95s. Each build alternates its shared
+renderer with the old copy layout, 30 warmup and 120 measured pairs per
+stop. Time submission through GPU completion, without simulation, UI,
+readback or presentation. Only shared times shown. Other worktrees were
+active on the Mac. Even the unchanged copy control at Forest 320 ranged
+from 0.489 to 1.447 ms p50; these runs cannot establish a frame-time win
+or regression.
 
-Provisional Metal, M5 Pro, 960 × 600. Alternate order each pair;
-30 warmup then 120 measured pairs per stop. Time submission through
-device completion, not simulation, UI, readback or presentation. Other
-engine tests were running on the shared Mac during this measurement.
-No consistent timing win. Splitting by species costs bindings and some
-close draws. Different page boundaries also change which small gaps
-are worth culling; near submissions can rise even with less memory.
+**Visual check.** Use the [forest](../scenes/forest.jsonl) with roofs
+on. Start near [0, −73], yaw 0°, tilt 40°, span 24 m. Then centre
+[0, −41], tilt 63° and zoom slowly from 150 to 320 m. Compare against
+`bca2f19` at the **same** span. At 960 × 600 on Metal, 24 m matches
+exactly. At 174 m some small trees already blend even though no page
+has switched. At 320 m, 17,549 pixels differ (mean absolute RGB change
+0.356/255). Oak highlights and fir edges look more angular enlarged.
+Judge species, moving highlights, shadows and the road at output size;
+the index switch test cannot establish whether the earlier blend looks
+natural. Dropping an interior fir skirt failed the pick check at 30°
+tilt, as did folding and merging all oak rings together at 50°. Folding
+even the oak's top made its silhouette look flatter, so keep both top rings.
 
-**Visual check.** The transition test writes `evidence/tree-reuse/` under
-`CARGO_TARGET_DIR` (default `target`). Compare `full-00.png` to `full-16.png`
-with `shared-00.png` to `shared-16.png`. In `{960,1440}-{zoom,pan}-{start,end,skirt}`
+```sh
+{
+  cat scenes/forest.jsonl
+  jq -nc '24,174,195,210,225,240,254.9,255,255.1,320 | . as $span |
+    {op:"capture",camera:({span:$span,yaw:0} +
+      (if $span==24 then {target:[0,-73],tilt:40}
+       else {target:[0,-41],tilt:63} end))}'
+} | target/release/strategy-engine | jq -c 'select(.png_base64)'
+```
+
+The transition test writes `evidence/tree-reuse/` under
+`CARGO_TARGET_DIR` (default `target`). Compare frames 00–16 for
+`full` (copies), `shared` (original tree templates) and `adaptive`
+(current renderer). In `{960,1440}-{zoom,pan}-{start,end,skirt}`
 look at the 1 m oak just east of the forest and the shadows under the
 stand. The added oak is on its own ordinary page so both endpoints fit
 within the 512 m span limit, even at 1440 × 900. Check the centre pick
 lands on it. Target [42, −76], height 0.75 m, yaw 0°, tilt 30°. Zoom
-±1 m in 0.125 m steps; pan x ±0.5 m at each threshold. An orthographic
-pan alone cannot change projected size. The `skirt` views retain the
-former 28 pixel cutoff as a regression check.
+±1 m in 0.125 m steps; pan x ±0.5 m at each threshold. The `skirt`
+views retain the former 28 pixel cutoff as a regression check.
 
-Largest adjacent-frame mean absolute RGB change (0–255), full → shared:
+Largest adjacent-frame mean absolute RGB change (0–255), copies → adaptive,
+at [0, −41], tilt 63°, for the widest crowns:
 
-| Size | Threshold | Span m | Zoom | Pan |
-|---|---|---:|---:|---:|
-| 960 × 600 | Start shrinking | 95.035 | 3.379417 → 3.379417 | 4.164604 → 4.164603 |
-| 960 × 600 | Omit limbs | 316.784 | .358126 → .358128 | .550440 → .550448 |
-| 960 × 600 | Largest skirt | 145.714 | 2.378622 → 2.378622 | 2.937186 → 2.937187 |
-| 1440 × 900 | Start shrinking | 142.553 | 3.120136 → 3.120136 | 3.860281 → 3.860281 |
-| 1440 × 900 | Omit limbs | 475.176 | .136673 → .136686 | .271571 → .271573 |
-| 1440 × 900 | Largest skirt | 218.571 | 2.233607 → 2.233607 | 2.727890 → 2.727889 |
+| Physical width | 20 px, start | 18 px, morph | 16.125 px, merged | 16 px, index switch |
+|---|---:|---:|---:|---:|
+| 960 | 2.000806 → 2.000310 | 1.793214 → 1.795904 | 1.568602 → 1.569366 | 1.536403 → 1.536384 |
+| 1,440 | 1.863034 → 1.863889 | 1.686133 → 1.686538 | 1.429792 → 1.430317 | 1.409961 → 1.409428 |
 
-The original forest replays at [0, −41], tilt 63°, 960 × 600 remain:
-`zoom-112` 2.687995 → 2.687997, `zoom-168` 2.328036 → 2.328036,
-`pan-168` 3.296896 → 3.296898. No visible jump in crowns or shadows
-in these views. This isn't a cross-driver pixel guarantee.
-
-Against the `92e5e57` Metal binary, 13 of 16 fixed images matched exactly:
-the nine timed stops, five roadside views and Village default and 24 m
-were compared. Only Forest 24 (yaw 0°, tilt 40°), Approach and Stand
-changed, by one level in 2, 2 and 4 pixels respectively. Of the
-eight [streamed captures](../tests/traces/regions.jsonl), only the third
-raised-crown image changed (one pixel by one level). On the new build
-resident and streamed images match exactly.
+The test also keeps the original forest stops at 112 and 168 m and
+the single-tree zoom and pan checks above. Across all 23 sequences,
+both shared paths stay within 5% of the largest adjacent step for copies.
 
 **Check precision and coverage.** For a 4 m oak, seed 0, centre and target
-[x, −x], height 4 m, yaw 15°, tilt 30°, 960 × 600, compare to `92e5e57`.
-At x = 1,500 m, span 6 m, the first review build (`7f1cff6`) changed 3,248 pixels
-(max channel difference 29); at x = 9,900 m, span 4 m, 85,549 (max 53).
-Both now differ by just two pixels at one level. At x = 0 the same spans
-differ by one and five pixels respectively, also by one level.
+[x, −x], height 4 m, yaw 15°, tilt 30°, 960 × 600, compare to `bca2f19`.
+The four close-ups below match exactly on Metal. Against an independent
+copy layout, the worst case at x = −9,900 m uses 20 channel levels
+of absolute error across the entire image. Keep the Metal limit at 24.
+Lavapipe used 36 at 1,500 m. On other backends allow at most the
+equivalent of one full-contrast 4× MSAA sample (192 RGB levels across
+the frame, down from 345). For the copy comparison and rotated readback
+only, target 2 m at x = 0 to see more of the trunk. All 2,400 world
+corners must match bit for bit. On Metal, `project` and `tree_project`
+differed by up to 1.34 × 10⁻⁷ in clip Y (0.000041 pixels) and 5.96 × 10⁻⁸
+in Z. Require exact X and W and bound Y and Z separately.
 
 ```sh
-jq -nc '([0,6],[1500,6],[9900,4]) as [$x,$span] | [$x,-$x] as $at |
+jq -nc '([0,6],[1500,6],[9900,4],[-9900,4]) as [$x,$span] | [$x,-$x] as $at |
   {op:"site",id:"tree",center:$at,size:[4,4],prop:"oak",asset_seed:0},
   {op:"capture",camera:{target:$at,target_y:4,span:$span,yaw:15,tilt:30}}' |
   target/release/strategy-engine | jq -r 'select(.png_base64) | .png_base64'
@@ -837,16 +926,31 @@ The [coverage test](../src/render/tests/vegetation/coverage.rs) draws
 only the tree pages over black through both production passes. For each
 pixel, a centre pick and a covered sample must agree within one pixel
 on each axis. A fine tip missed by all adjacent centres must hit at
-an MSAA sample in the pixel. The 225 views cover both species, low and high crowns,
+an MSAA sample in the pixel. The 885 views cover both species, low and high crowns,
 slope allowances, tilts 30°, 50°, 80°, near and transition views out to
-±9,900 m. The [vertex test](../src/render/tests/vegetation/vertices.rs)
+±9,900 m. Eight more views place a 2.25 m oak or fir on the
+[chalk span](../scenes/spans.jsonl) or a 16-step terrace. In both camera
+and shadow passes, expect 200/68 triangles (oak/fir) at 120 m (18 px,
+mid-blend) and 132/54 at 180 m (12 px, short lists). Check foliage at
+the picked pixel with the actual raised ground drawn too.
+
+The [vertex test](../src/render/tests/vegetation/vertices.rs)
 checks all 25,728 indexed corners of 64 trees, including hidden faces,
-against the full pick mesh without tolerance. Check paint and finish
-bytes, origin subtraction and both entry points with distinct matrices.
+against the full pick mesh and 17,856 coarse corners against a separate
+expansion of the physical rings, without tolerance. Check crown and
+caster bounds, paint bytes, full 32-bit finish flags, origin subtraction
+and both entry points with distinct matrices.
 Include all four quadrants, elevations 0–16 m and crown rises 0–3 m.
-Repeat a 1 m oak with partly and fully retracted limbs. Only the 144
-partly retracted limb corners allow 0.000002 m for interpolation order;
-fully collapsed geometry is exact.
+Repeat a 1 m oak with partly and fully retracted limbs. Allow 2 µm
+only for the 144 partly retracted beam corners; collapsed limbs are exact.
+At 16.5, 18 and 19.5 pixels, compare 38,592 more corners with a separate
+CPU smoothstep and double-precision interpolation. Test both 4 m ordinary
+trees (seed 0) and 3.25 m raised crowns (seed 17) with different origins.
+Only foliage coordinates the CPU morph moves may differ by one f32 step
+or 2 µm, whichever is larger. Each fixed axis stays bit-exact. Near
+10 km a step is about 0.98 mm. Neither this nor the coverage sweep
+guarantees every sample: in an extra 15.51 px view at [−9900, 9900],
+a fir tip covered a sample that picking missed even with full geometry.
 
 ## Author a map
 
@@ -985,7 +1089,8 @@ cargo test --locked --release --lib benchmark_relief -- --ignored --nocapture
 ```
 
 In the [replay](../tests/traces/range.jsonl), framing the range submits
-all 306,055 full-detail triangles to each pass. Zooming to a 36 m view submits
+296,539 of 306,055 full-detail triangles to each pass (114 coarse oaks
+and 126 coarse firs). Zooming to a 36 m view submits
 5,056 for the camera and 21,861 for shadows. The entire mesh stays resident.
 Use [the orbit benchmark](#compare-static-geometry-at-different-zoom-levels)
 to compare actual draw times with and without clipping.
@@ -1581,8 +1686,9 @@ cargo test --locked --release --lib benchmark_visibility -- --ignored --nocaptur
 The [trace](../tests/traces/visibility.jsonl) goes from a 44 m view to the
 entire town and back to a single street without advancing the simulation.
 `last_static.uploaded` counts full-detail triangles including each instance,
-not the number of indices stored. It stays constant at 273,672. At the
-wide stop the camera and light each submit all 273,672 triangles. Both
+not the number of indices stored. It stays constant at 269,240. At the
+916 px wide stop, both fir pages switch: the camera and light each
+submit 268,106 triangles (81 firs × 14 fewer triangles). Both
 fall again on the street. These counts exclude walkers and survive
 cached frames, when current draws and uploads are zero.
 
@@ -2447,7 +2553,7 @@ To reproduce the CI regression tests on a graphics host:
 
 ```sh
 cargo test --locked --lib work_budget -- --nocapture
-cargo test --locked --lib -- --ignored --test-threads=1 render::tests:: vary_one_tree_and_restore survey_holds_last_image
+cargo test --locked --lib -- --ignored --test-threads=1 render::tests:: vary_one_tree_and_restore survey_holds_last_image zoom_changes_static_submission_without_reloading_or_advancing
 cargo test --locked --test agents -- --ignored --test-threads=1 captures_show cutaway_keeps capture_follows compact_viewer_frames
 cargo test --locked --test regions -- --ignored --test-threads=1
 ```
