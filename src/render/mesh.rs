@@ -734,6 +734,13 @@ impl<'a> Mesh<'a> {
         // Double-sided ray/triangle intersection. Depth is in the same [0,1]
         // range as the render pass, including the near and far clipping planes.
         for (id, site) in &world.sites {
+            if site
+                .support
+                .as_ref()
+                .is_some_and(|s| s.cap.is_some() && Some(s.level.as_str()) == cutaway)
+            {
+                continue;
+            }
             if !ray.reaches(site.model.bounds) {
                 continue;
             }

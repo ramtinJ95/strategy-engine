@@ -1,3 +1,5 @@
+mod common;
+
 use serde_json::{Value, json};
 use std::io::Write;
 use std::process::{Child, Command, Stdio};
@@ -10,6 +12,8 @@ mod fingerprint_plan;
 #[cfg(feature = "viewer")]
 #[path = "agents/off_camera.rs"]
 mod off_camera;
+#[path = "agents/stacked.rs"]
+mod stacked;
 #[path = "agents/wear.rs"]
 mod wear;
 #[path = "agents/working_street.rs"]
@@ -132,6 +136,30 @@ fn distance_replay(workers: &str, extra: &str) -> String {
     let step = r#"{"op":"step","ticks":128}"#;
     let fp = r#"{"op":"fingerprint"}"#;
     let input = format!("{scene}{step}\n{fp}\n{extra}{fp}\n{step}\n{fp}\n");
+    worker_replay(workers, &input)
+}
+
+#[test]
+fn surface_distance_matches_across_workers() {
+    let scene = include_str!("../scenes/avenues.jsonl");
+    let input = format!(
+        r#"{scene}{{"op":"track_distance"}}
+{{"op":"step","ticks":128}}
+{{"op":"fingerprint"}}
+{{"op":"surface_distance"}}
+{{"op":"fingerprint"}}
+"#
+    );
+    let serial = worker_replay("1", &input);
+    assert!(serial == worker_replay("4", &input));
+    let mut lines = serial.lines().rev();
+    let after = lines.next().unwrap();
+    let d: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    assert_eq!(d["total_um"], 870_400_128);
+    assert_eq!(after, lines.next().unwrap());
+}
+
+fn worker_replay(workers: &str, input: &str) -> String {
     let mut child = Command::new(ENGINE)
         .env("STRATEGY_WORKERS", workers)
         .stdin(Stdio::piped())
@@ -492,6 +520,103 @@ fn scene_preview_uses_inspected_paths_and_edits_reconnect() {
     assert_eq!(preview, include_str!("../scenes/terrace.svg").trim_end());
     assert_eq!(replies[7]["paths"]["bakery"].as_array().unwrap().len(), 3);
     assert_eq!(replies[4]["paths"]["mill"], replies[7]["paths"]["mill"]);
+}
+
+#[test]
+fn stacked_boulders_pick_walk_restore_and_reject_atomically() {
+    use strategy_engine::Session;
+    let commands: Vec<Value> = include_str!("../scenes/stacked-props.jsonl")
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let [map, inspect, pick, reveal, ground, deck, sweep] = commands.as_slice() else {
+        unreachable!()
+    };
+    let mut s = Session::default();
+    let mut send = |v: &Value| {
+        s.execute(serde_json::from_value(v.clone()).unwrap())
+            .map(|r| serde_json::to_value(r).unwrap())
+    };
+    send(map).unwrap();
+    let original = send(inspect).unwrap();
+    assert_eq!(
+        original["site_supports"],
+        json!({
+            "low":{"level":"ground","elevation":0.0},"high":{"level":"pass","elevation":5.0},
+            "beside":{"level":"ground","elevation":0.0}
+        })
+    );
+    // This ray starts beyond the deck on the ground side, but at y=5.5.
+    let hit = send(sweep).unwrap();
+    assert_eq!(hit["hit"]["site"], "high");
+    for (id, level, ray, walk) in [
+        ("low", "ground", reveal, ground),
+        ("high", "pass", pick, deck),
+    ] {
+        let picked = send(ray).unwrap();
+        assert_eq!(picked["site"], id);
+        assert_eq!(picked["level"], level);
+        let blocked = send(walk).unwrap();
+        assert_eq!(blocked["status"], "blocked");
+        assert_eq!(blocked["hit"]["site"], id);
+        assert_eq!(blocked["hit"]["level"], level);
+        send(&json!({"op":"remove","id":id})).unwrap();
+        assert_eq!(send(walk).unwrap()["status"], "arrived");
+        let mut replace = original["sites"][id].clone();
+        replace["op"] = json!("site");
+        replace["id"] = json!(id);
+        send(&replace).unwrap();
+        assert_eq!(send(inspect).unwrap(), original);
+    }
+    let plan =
+        json!({"sites":original["sites"],"spans":original["spans"],"roads":original["roads"]});
+    send(&json!({"op":"reset"})).unwrap();
+    send(&json!({"op":"map","plan":plan})).unwrap();
+    assert_eq!(send(inspect).unwrap(), original);
+    let mut travel = ground.clone();
+    travel["op"] = json!("travel");
+    send(&travel).unwrap();
+    for (edit, reason) in [
+        (
+            json!({"op":"map","plan":{"spans":original["spans"],"sites":{
+                "low":{"center":[0,0],"size":[3,3],"door":"east","level":"ground","wall_height":2.6,"roof_rise":0.5}
+            }}}),
+            "not supported yet",
+        ),
+        (
+            json!({"op":"site","id":"low","center":[4,0],"size":[3,3],"prop":"boulder","level":"ground"}),
+            "walls",
+        ),
+        (
+            json!({"op":"site","id":"low","center":[0,0],"size":[3,3],"prop":"boulder","level":"ground"}),
+            "ground crossing",
+        ),
+        (
+            json!({"op":"site","id":"low","center":[2.75,2.75],"size":[3,3],"prop":"boulder","level":"pass"}),
+            "clearance",
+        ),
+        (
+            json!({"op":"site","id":"low","center":[17,0],"size":[3,3],"prop":"boulder","level":"pass"}),
+            "entirely",
+        ),
+        (
+            json!({"op":"relief","plan":{"seed":73,"side":96,"peak":14,"half_pass":10}}),
+            "relief",
+        ),
+    ] {
+        let err = send(&edit).unwrap_err();
+        assert!(err.contains("site ") && err.contains(reason), "{err}");
+    }
+    let step = json!({"op":"step","ticks":1});
+    let control = run(
+        engine(),
+        &format!("{map}\n{travel}\n{inspect}\n{step}"),
+        true,
+    );
+    assert_eq!(control[2], original);
+    assert_eq!(send(inspect).unwrap(), control[2]);
+    assert_eq!(control[3]["tick"], 1);
+    assert_eq!(send(&step).unwrap(), control[3]);
 }
 
 #[test]

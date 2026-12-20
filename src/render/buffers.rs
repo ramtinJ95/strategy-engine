@@ -66,6 +66,7 @@ struct Sites {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Batch {
     Solid,
+    Cap(usize),
     Stand { fir: bool, dense: bool },
 }
 type Cell = (Batch, i32, i32);
@@ -89,6 +90,13 @@ fn site_groups<'a>(world: &'a World, previous: Option<&Geometry>) -> Groups<'a> 
     let mut incoming = Vec::new();
     for (id, site) in &world.sites {
         let member = (id.as_str(), site);
+        if let Some(cap) = site.support.as_ref().and_then(|s| s.cap) {
+            groups
+                .entry(((Batch::Cap(cap), 0, 0), 0))
+                .or_default()
+                .push(member);
+            continue;
+        }
         let cell = |p: f64, side: f64| ((p + 0.5 * side) / side).floor() as i32;
         let dense = site.high_crown;
         let Some(tree) = &site.model.form else {
@@ -188,8 +196,9 @@ impl Sites {
 
 // Routes depend on the ordered plots (including prop footprints), not on
 // wall kits, door swings or paint. Terrain changes also invalidate ribbons.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Plot {
+    support: Option<Arc<crate::SiteSupport>>,
     min: DVec2,
     max: DVec2,
     door: Option<Side>,
@@ -222,6 +231,7 @@ impl Ribbons {
         world.sites.values().map(|s| {
             let bounds = s.setback();
             Plot {
+                support: s.support.clone().filter(|_| s.level.is_some()),
                 min: bounds.min,
                 max: bounds.max,
                 door: s.door,
@@ -233,7 +243,7 @@ impl Ribbons {
     fn matches(&self, world: &World) -> bool {
         self.auto == world.auto_roads
             && self.roads == world.roads
-            && Self::plots(world).eq(self.plots.iter().copied())
+            && Self::plots(world).eq(self.plots.iter().cloned())
     }
 }
 
@@ -516,6 +526,18 @@ impl Renderer {
                             self.page(mesh.with_sites::<REFERENCE>(&mut group))?
                         }
                     },
+                    Batch::Cap(_) => {
+                        // One contiguous eye-only cut per cap, however many
+                        // props it carries. The sun pass keeps the whole page.
+                        let id = group[0].1.owner();
+                        let mut mesh = Mesh::default().with_sites::<REFERENCE>(&mut group);
+                        mesh.sections.push(super::mesh::Section {
+                            id,
+                            part: Part::Roof,
+                            range: 0..mesh.indices.len(),
+                        });
+                        self.page(mesh)?
+                    }
                     Batch::Stand { .. } => self.stand(Stand::prepare(&mut group))?,
                 };
                 upload.site_bytes += page.bytes() - prefix_bytes;
