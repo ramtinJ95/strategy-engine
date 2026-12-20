@@ -563,9 +563,13 @@ but cannot keep a population working across streamed regions.
 - [ ] When paging `active`, avoid rebuilding the trace every frame the panel stays open at the same tick (about 1 ms in debug at 16,384 residents)
 - [x] Test `since == last + 1` on a wrapped ring and `custody_trace` refusals for solo travel, a shuttle and `--drive` (#114)
 - [ ] Compare the fingerprint before and after a refused `custody_trace`: `trial.reply()` omits `Traffic.custody` and other `serde(skip)` state
-- [ ] Report “unsupported outside a resident session” rather than “unknown variant” for malformed `custody_trace` and `fingerprint` lines in `--regions` and `--drive`
-- [ ] Say “1 to 256” instead of `1..256` in limit errors or adopt one inclusive notation across refusals
-- [ ] When release or cancellation first returns tickets, bound `reusable` by its preallocated capacity, avoid linear removal and count allocations in a test
+- [x] Report “unsupported outside a resident session” rather than “unknown variant” for malformed `custody_trace` and `fingerprint` lines in `--regions` and `--drive` (#121)
+- [x] Say “1 to 256” instead of `1..256` in limit errors or adopt one inclusive notation across refusals (#121)
+- [ ] Pin one literal resident argument error in `malformed_resident_queries_keep_their_argument_errors`; it computes expected messages with the same decoder
+- [ ] Try a malformed array such as `["custody_trace","bad"]` in `tests/traces/resident-queries.jsonl`; line 7 is valid on the resident engine and misses the fallback decoder
+- [ ] Adopt one inclusive notation across range refusals; only `custody trace limit must be 1 to 256` does not use `..`
+- [ ] Rename `survey_explicitly_rejects_resident_fingerprint` to reflect all nine resident queries it replays
+- [ ] When release or cancellation first returns tickets, bound `reusable` by its preallocated capacity, avoid linear removal and count allocations on the live return path
 - [ ] Trace one carrier and load through reassignment before pickup, in transit and after hand-off
 - [x] Measure [distance travelled per lane](testing.md#measure-distance-travelled) in single-trip resident traffic (#87)
 - [x] Test lane distance through an `avoid` diversion, on a physically blocked lane, with mixed trip counts and after a refusal (#119)

@@ -217,6 +217,17 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
 }
 
 #[test]
+fn malformed_resident_queries_keep_their_argument_errors() {
+    let input = include_str!("traces/resident-queries.jsonl");
+    let replies = run(engine(), input, false);
+    for (line, reply) in input.lines().zip(&replies).skip(3).take(3) {
+        let error = serde_json::from_str::<strategy_engine::Command>(line).unwrap_err();
+        assert_eq!(reply["error"], error.to_string());
+    }
+    assert_eq!(replies[0], replies[8]);
+}
+
+#[test]
 fn fingerprint_is_unsupported_without_resident_traffic() {
     let replies = run(
         engine(),
