@@ -106,8 +106,8 @@ with named surfaces. Generated strokes stand in for hand-painted art.
 - [x] Replay grain to bread on the planted street and capture four directions (#60)
 - [x] Automate the working-street delivery and stock checks (#61)
 - [x] Check both carriers, balance every handover and replay rejected commands on the working street (#69)
-- [ ] Stop pinning the second store carrier's incidental corner wait at tick 3,960 in the working-street test (accept walking or waiting there)
-- [ ] Reject a convoy order on a moving working-street lane (for example a release on an unheld lane at tick 360) and compare the remaining delivery
+- [x] Reject a convoy order on a moving working-street lane (for example a release on an unheld lane at tick 360) and compare the remaining delivery (#91)
+- [ ] Replay `avoid` on a moving, unheld working-street lane in the rejected-commands test (refused with `hold the convoy before diverting it`) and credit `Grid::occupied` beside `Leg::turn_space` in the corner-wait comment
 - [ ] Test the mill cap, oven yard and loading canopy one cue at a time
 - [ ] Find the mill, bakery and store and trace the delivery from four sides without labels (human check)
 - [ ] Compare the canopy and cupola and approve the store colour (human check)
@@ -273,20 +273,22 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Cross a generated cave and ridge at the same point without changing levels
 - [x] Pin the resident route results that streamed crossings must match (#59)
 - [x] Build the exact route graph from [owned, ordered roads and links](testing.md#compare-resident-and-streamed-routes) (#70)
-- [ ] Pin span ID order with three spans whose IDs do not follow their positions, and pin the duplicate-point route as literal waypoints
+- [x] Pin span ID order with three spans whose IDs do not follow their positions, and pin the duplicate-point route as literal waypoints (#90)
 - [ ] Evict and reload a cross-region route without losing or adding connections
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
 - [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)
-- [ ] Refuse `south_bank` on an east-west span in its own test and pin the "on the west or east ends" wording for turned spans
-- [ ] Pick a turned ridge’s shoulder with the cap lifted and sample slanted rain there
-- [ ] Compare culled and unculled frames for north–south spans in the graphics suite
+- [x] Refuse `south_bank` on an east-west span in its own test and pin the "on the west or east ends" wording for turned spans (#90)
+- [x] Pick a turned ridge’s shoulder with the cap lifted and sample slanted rain there (#90)
+- [ ] Mirror the slanted-rain probe against the west face of a turned shoulder
+- [x] Compare culled and unculled frames for north–south spans in the graphics suite (#90)
 - [x] Repeat the reservation wait at the west mouth and with a wide carrier (#72)
 - [ ] Resolve site support and clearance per surface and draw graded approaches
 - [x] Carve a riverbed and model flow and wetness on resident terrain (#48)
 - [x] Fit or refuse a river near the map edge without sampling beyond the terrain (#74)
-- [ ] Pin the frame-inclusive bound of the 5 m outlet probe in the edge tests and sample the lattice directly in the hydrology unit tests
-- [ ] Assert that river stations stay 4 m inside the frame where the rim check reads its 4 m stencil
+- [x] Pin the frame-inclusive bound of the 5 m outlet probe in the edge tests and sample the lattice directly in the wet-footprint test (#90)
+- [ ] Sample the lattice directly in the remaining hydrology unit tests (varied shores, conservation, fitted profile, the ignored sweeps and the survey closures) and assert the frame bound there in release builds, where the lattice only debug-asserts
+- [x] Assert that river stations stay 4 m inside the frame where the rim check reads its 4 m stencil (#90)
 - [ ] Make `water` report the same `bed_elevation` on a bank slab inside the relief extent (now 0) and outside it (now deck height)
 - [x] Carry riverbeds, flow and wetness across region seams (#49)
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
@@ -477,11 +479,18 @@ but cannot keep a population working across streamed regions.
 - [x] Test loaded clearance at a tight entrance (#20)
 - [x] Keep [traffic ticks](testing.md#measure-thousands-of-walkers) allocation-free through crew and route changes (#64)
 - [ ] Reduce the cost of regrouping 256 disjoint lanes without changing which crews share a district
+- [x] Replay two seconds at [30, 59, 60, 120 and 144 virtual Hz](testing.md#compare-virtual-display-rates) and match tick 120 (#79)
+- [ ] Report the virtual display rate in driver replies so a trace records its own cadence
+- [ ] Compare captures at matching ticks inside the cross-rate replay test
 - [ ] Load regions for actors and keep simulation at 60 Hz independent of presentation
 - [ ] Inspect terrain-aware movement in weather and changing light at strategy zoom (human check)
 - [x] Track [supply tickets by resident](testing.md#follow-a-grain-ticket) with a bounded custody log before reassignment (#77)
 - [ ] When release or cancellation first returns tickets, bound `reusable` by its preallocated capacity, avoid linear removal and count allocations in a test
 - [ ] Trace one carrier and load through reassignment before pickup, in transit and after hand-off
+- [x] Measure [distance travelled per lane](testing.md#measure-distance-travelled) in single-trip resident traffic (#87)
+- [ ] Test lane distance through an `avoid` diversion, on a physically blocked lane, with mixed trip counts and after a refusal
+- [ ] State the real bound behind the lane distance overflow comment: flat maps do not cap a road at 4,096 points
+- [ ] Give the `result` constant of reply definitions in the schema an explicit string type
 - [ ] Compare visible wear on busy and quiet approaches and a stationary queue (human check)
 - [ ] Match off-camera identities, work and cargo across worker counts and display rates
 - [ ] Check footfalls and moving attachments on stairs (human check)
@@ -542,7 +551,8 @@ package without invalidating genuinely dry regions.
 - [ ] Change only the sign of a spillway coordinate in the fingerprint field tests
 - [ ] Revisit direct `Flow` and `Demand` field reads in `initializer`; only the lane and supply walks destructure them exhaustively
 - [x] [Open a named resident scenario revision and verify its authored plan](testing.md#open-a-named-scenario-revision) (#75)
-- [ ] Give the scenario test a unique temporary directory and a cleanup guard instead of relying on the process ID and successful completion
+- [x] Give the scenario test a unique temporary directory and a cleanup guard instead of relying on the process ID and successful completion (#91)
+- [ ] Guard the `cli-river-{pid}.sqlite` temporary file in tests/hydrology.rs like the scenario directory
 - [ ] Report JSON syntax errors in malformed scenario commands instead of falling through to the resident decoder and reporting an unknown operation
 - [ ] Test that fingerprinting rejects files longer than their length prefix on non-Unix targets without relying on `/dev/zero`
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario

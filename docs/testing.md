@@ -50,6 +50,7 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `supply_plan` | Export stock, crew sizes and remaining requests once everyone is home. |
 | `convoy` | Hold, divert or release one zero-based traffic `lane`. Returns the full traffic state. |
 | `census` | Read population, road occupancy, queues, arrivals and CPU worker usage without the agent list. |
+| `lane_distance` | Read [cumulative distance by lane](#measure-distance-travelled) for single-trip resident traffic. |
 | `step_census` | Advance traffic by 0–3,600 ticks and return only the census, including work totals. |
 | `resident` | Look up one traffic agent and their order by zero-based integer `id`. |
 | `forecast` | Predict arrival or first contact on the current layout without changing the trial. |
@@ -3276,6 +3277,33 @@ to 1–64 before launch. The census includes timing-dependent worker usage;
 traffic replay state does not. This deliberately favourable layout tests
 throughput, not a town where everyone competes for the same bridge.
 
+### Measure distance travelled
+
+Which road stays busy when a convoy stops? The `lane_distance` reply
+contains `tick`, `lanes_um` in zero-based input order (1–256 lanes) and
+`total_um`. Each walker contributes their accepted 3D route distance,
+rounded once to integer micrometres, including the last fraction before
+arrival or obstruction. Subtract two readings for an interval. Waiting,
+queueing and drawing add nothing. This measures travel, not surface wear.
+
+```sh
+{
+  cat scenes/avenues.jsonl
+  echo '{"op":"step_census","ticks":3200}'
+  echo '{"op":"lane_distance"}'
+  echo '{"op":"convoy","lane":0,"action":"hold"}'
+  echo '{"op":"step_census","ticks":264}'
+  echo '{"op":"lane_distance"}'
+} | target/release/strategy-engine | jq -c 'select(.result=="lane_distance") | [.tick,.lanes_um[:2],.total_um]'
+```
+
+Expect `[3200,[7150933376,7150933376],457659736064]` and
+`[3464,[7150933376,8277333376],528622936064]`. Lane 0 stays still;
+each other lane adds 128 × 264/30 metres. Start a new trial to reset.
+Supply and multiple trips are refused: turning home discards the previous
+leg's progress and can discard a detour. The query requires a resident
+`traffic` trial, not solo travel or a streamed survey.
+
 ### Follow individual work orders
 
 [Shift](../scenes/shift.jsonl) sends 12 residents to the mill with
@@ -3800,9 +3828,36 @@ and walking reproduces the predicted blockage. All comparisons are relative to
 the start of the trip, not the current tick. Unpinning, starting a new trial,
 clearing it or resetting the layout removes the comparison. Pins are not saved.
 
-The 60 Hz clock is synthetic. F4 labels it as such: this is **not** an FPS
-benchmark. CPU timings, text and pixels can vary. The driver cannot verify
-native presentation, window focus, hardware gestures or perceived feel.
+### Compare virtual display rates
+
+The offscreen display defaults to 60 Hz. Set `STRATEGY_DRIVE_HZ` before
+launch (integer 4–1,000, checked before opening the scene) or use
+`Driver::at_rate` in Rust. This changes the duration of a display frame
+for both `advance` and held keys, not the 60 Hz simulation. Try two
+seconds of the same shift:
+
+```sh
+for hz in 30 60 120; do
+  printf '{"op":"key","key":"P"}\n{"op":"advance","frames":%d}\n' "$((2 * hz))" |
+    STRATEGY_DRIVE_HZ=$hz target/release/strategy-engine --drive --compact scenes/shift.jsonl |
+    jq -c 'select(.frame > 0) | [.frame,.census.tick]'
+done
+```
+
+Expect `[60,120]`, `[120,120]`, `[240,120]`. From play or resume,
+each frame targets `floor(elapsed_frames × 60 / hz)` additional ticks.
+At 120 Hz a tick can span two frames; there is no interpolation.
+Repainting at the same time or advancing while paused adds no ticks.
+
+Up to 15 due ticks run in one paint; 16 or more pause without catching
+up. At 30 Hz a gap of seven frame periods means 14 ticks, eight means
+16 and pauses. Exactly 15 would take 7½ periods, not a whole frame gap
+at 30 Hz; at 4 Hz it takes one frame. A normal eight-frame `advance`
+paints eight times, so it runs all 16 ticks without a stall.
+
+F4's virtual clock label stays at the 60 Hz simulation rate. This is
+**not** an FPS benchmark. CPU timings, text and pixels can vary. The driver
+cannot verify native presentation, window focus, hardware gestures or feel.
 
 ## Replay a layout in the viewer
 

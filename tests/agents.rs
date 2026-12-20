@@ -65,6 +65,60 @@ fn run(mut child: Child, input: &str, success: bool) -> Vec<Value> {
 }
 
 #[test]
+fn lane_distance_replay_is_pure_and_worker_independent() {
+    let read = "{\"op\":\"lane_distance\"}\n";
+    let once = distance_replay("1", read);
+    assert!(once == distance_replay("4", read));
+    let twice = distance_replay("1", &read.repeat(2));
+    let (reads, others): (Vec<_>, Vec<_>) = twice
+        .split_inclusive('\n')
+        .partition(|r| r.starts_with(r#"{"result":"lane_distance","#));
+    assert_eq!(reads.len(), 2);
+    assert_eq!(reads[0], reads[1]);
+    assert!(once.contains(reads[0]));
+    let reply: Value = serde_json::from_str(reads[0]).unwrap();
+    assert_eq!(reply["tick"], 128);
+    assert_eq!(reply["lanes_um"][0], 13_600_002);
+    assert!(others.concat() == distance_replay("1", ""));
+}
+
+#[test]
+#[ignore = "offscreen traffic capture; requires a wgpu adapter"]
+fn lane_distance_is_independent_of_drawing() {
+    let read = "{\"op\":\"lane_distance\"}\n";
+    let drawn = distance_replay("1", &format!("{{\"op\":\"capture\"}}\n{read}"));
+    let other: String = drawn
+        .split_inclusive('\n')
+        .filter(|r| !r.starts_with(r#"{"result":"capture","#))
+        .collect();
+    assert!(other == distance_replay("1", read));
+}
+
+fn distance_replay(workers: &str, extra: &str) -> String {
+    let scene = include_str!("../scenes/avenues.jsonl");
+    let step = r#"{"op":"step","ticks":128}"#;
+    let fp = r#"{"op":"fingerprint"}"#;
+    let input = format!("{scene}{step}\n{fp}\n{extra}{fp}\n{step}\n{fp}\n");
+    let mut child = Command::new(ENGINE)
+        .env("STRATEGY_WORKERS", workers)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let bytes = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(bytes.lines().count(), input.lines().count());
+    bytes
+}
+
+#[test]
 fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
     let mut input = include_str!("../scenes/avenues.jsonl").to_string();
     for _ in 0..8 {
@@ -543,14 +597,91 @@ mod drive {
         viewer(&[map])
     }
 
-    fn viewer(args: &[&str]) -> Child {
-        Command::new(ENGINE)
-            .arg("--drive")
+    fn viewer_command(args: &[&str]) -> Command {
+        let mut cmd = Command::new(ENGINE);
+        cmd.arg("--drive")
             .args(args)
             .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
+            .stdout(Stdio::piped());
+        cmd
+    }
+
+    fn viewer(args: &[&str]) -> Child {
+        viewer_command(args).spawn().unwrap()
+    }
+
+    #[test]
+    fn invalid_drive_rate_is_rejected_before_opening_a_scene() {
+        for rate in ["", "-1", "0", "3", "1001", "60.5", "no"] {
+            let out = viewer_command(&["missing.jsonl"])
+                .env("STRATEGY_DRIVE_HZ", rate)
+                .output()
+                .unwrap();
+            assert!(!out.status.success());
+            assert!(out.stdout.is_empty());
+            assert!(String::from_utf8_lossy(&out.stderr).contains("STRATEGY_DRIVE_HZ"));
+        }
+    }
+
+    #[test]
+    #[ignore = "offscreen display rates; requires a wgpu adapter"]
+    fn compact_viewer_frames_follow_display_rate_not_paint_count() {
+        let session = concat!(
+            include_str!("../scenes/shift.jsonl"),
+            r#"{"op":"step","ticks":120}"#
+        );
+        let mut expected = run(engine(), session, true).pop().unwrap();
+        assert_eq!(expected["tick"], 120);
+        expected.as_object_mut().unwrap().remove("result");
+
+        // 144 and 59 Hz also leave a remainder after a tick fires.
+        for hz in [30, 60, 120, 144, 59] {
+            let child = viewer_command(&["--compact", "scenes/shift.jsonl"])
+                .env("STRATEGY_DRIVE_HZ", hz.to_string())
+                .spawn()
+                .unwrap();
+            let mut input = String::from("{\"op\":\"key\",\"key\":\"P\"}\n");
+            input.push_str(&"{\"op\":\"advance\",\"frames\":1}\n".repeat(2 * hz));
+            input.push_str(
+                r#"{"op":"inspect"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":3}"#,
+            );
+            let replies = run(child, &input, true);
+            for (frame, f) in replies[..=2 * hz].iter().enumerate() {
+                assert_eq!(f["frame"], frame);
+                assert_eq!(
+                    f["census"]["tick"],
+                    frame * 60 / hz,
+                    "{hz} Hz, frame {frame}"
+                );
+            }
+            assert_eq!(replies[2 * hz + 1]["traffic"], expected);
+            let paused = replies.last().unwrap();
+            assert_eq!(paused["playing"], false);
+            assert_eq!(paused["census"]["tick"], 120);
+        }
+    }
+
+    #[test]
+    #[ignore = "offscreen terminal playback; requires a wgpu adapter"]
+    fn compact_viewer_frames_stop_on_the_first_of_two_due_ticks() {
+        let child = viewer_command(&["--compact", "scenes/walk.jsonl"])
+            .env("STRATEGY_DRIVE_HZ", "30")
             .spawn()
-            .unwrap()
+            .unwrap();
+        let frames = run(
+            child,
+            r#"{"op":"key","key":"P","hold":117}
+{"op":"advance","frames":1}
+{"op":"advance","frames":2}"#,
+            true,
+        );
+        assert_eq!(frames[0]["motion"]["tick"], 414);
+        assert_eq!(frames[1]["motion"]["tick"], 415);
+        assert_eq!(frames[1]["motion"]["status"], "arrived");
+        assert_eq!(frames[1]["playing"], false);
+        assert_eq!(frames[1]["motion"], frames[2]["motion"]);
     }
 
     #[test]
