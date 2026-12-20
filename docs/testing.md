@@ -454,21 +454,109 @@ JSON output took 1.51 s versus 1.49 s before the feature and 2.82 s
 when assembling every attempt. These are provisional wall times,
 the median of three runs per build on a shared Mac.
 
-The 388 sites, ground and ribbons use 3,412,112 vertex bytes with both
-settings on and 3,435,632 with both off. Each uses 3,361,056 index bytes
-for 280,088 static triangles in release on Metal.
-Each of the 147 oaks uses 5,344 bytes and 200 triangles; each of the
-93 firs uses 1,856 bytes and 68 triangles. Smaller spatial
+The 388 sites, ground and ribbons use 2,932,544 vertex bytes with both
+settings on and 2,932,160 with both off. Each uses 2,932,368 index bytes
+for 280,088 full-detail static triangles in release on Metal. Smaller spatial
 [upload pages](#measure-the-static-mesh) still cost draws. Compare the
 same five stops above, with the same tree count throughout:
 
 | Target and span | Both settings off | Forest and roadside |
 |---|---:|---:|
-| Overview [0, −41], 174 m | 19 | 82 |
-| Market [0, −51], 44 m | 15 | 49 |
-| Approach [0, −46], 24 m | 15 | 36 |
-| Stand [0, −73], 24 m | 11 | 43 |
-| Street [−12, −51], 28 m | 18 | 51 |
+| Overview [0, −41], 174 m | 21 | 70 |
+| Market [0, −51], 44 m | 20 | 48 |
+| Approach [0, −46], 24 m | 19 | 35 |
+| Stand [0, −73], 24 m | 13 | 46 |
+| Street [−12, −51], 28 m | 20 | 47 |
+
+### Compare tree detail
+
+Can you still tell a rounded oak from a tiered fir, follow the road
+between the trunks and see where the shadow falls as you zoom out?
+
+```sh
+cargo test --locked --lib shared_tree_budget -- --ignored --test-threads=1
+cargo test --release --locked --lib tree_transition_frames -- --ignored --nocapture
+cargo test --release --locked --lib benchmark_tree_reuse -- --ignored --nocapture --test-threads=1
+```
+
+**Two shapes, not a seed cache.** An oak has five rounded clusters
+and four limbs; a fir has four conical skirts. These different face
+layouts need two indexed templates. A 208-byte instance retains the
+actual dimensions, raised crown, tilt, layer centres, tints, rotations
+and seven radial rolls per layer. No seed buckets. CPU probes expand
+the full blocks and indexed faces from those same controls, in the
+original order. Draws use 16-byte corner records plus the instance
+stream. Both passes use tree vertex entries instead of interpreting
+the first instance as a door boundary. Lighting and finishes are shared.
+
+Static page bytes below count instances as vertices; they have no
+per-instance indices. Add **once per renderer** 4,496 vertex bytes,
+3,216 index bytes and 5,600 bytes for 100 sets of seven directions,
+already included in `estimated_renderer_bytes`. These stay until renderer
+drop. Pages leave with the region or are replaced on edits. The region
+worker prepares instance streams; moving the camera generates no shapes.
+For the 147 oaks and 93 firs alone, 958,176 bytes of separate copies
+become 49,920 + 13,312 = **63,232 bytes** including the fixed cost.
+
+**Distance.** Use camera span in both passes. From 112 to 168 m oak
+limbs shrink back into the trunk. At 168 m stop submitting them and
+the horizontal bottoms under fir skirts. The crowns keep their outlines.
+With culling disabled, oak triangles fall from 200 to 152 and fir from
+68 to 40: 35,724 to 26,064 triangles per pass for the stand. This
+affects neither picking nor collision, sweeps, rain or clearance.
+
+**Fixed stops.** The [paired test](../src/render/tests/vegetation.rs)
+replays each scene and compares the full-detail copy layout of `4d10bda`
+with shared pages on one renderer. The reference upload exists only in
+tests. Its counters below also match a separate release build of that
+commit. Each arrow is copies → shared; static bytes stay fixed across
+the three stops. Every stop uses 2 → 4 bind-group sets and 144 → 144
+dynamic bytes per frame, no static reupload and no walkers.
+
+| Scene | Vertex bytes | Index bytes |
+|---|---:|---:|
+| Forest | 3,412,112 → 2,932,544 | 3,361,056 → 2,932,368 |
+| Highlands | 453,600 → 144,576 | 419,496 → 154,200 |
+| Town | 3,337,200 → 2,923,952 | 3,284,064 → 2,932,368 |
+
+| Scene, span (m) | Camera triangles | Shadow triangles | Draws | p50/p95 ms |
+|---|---:|---:|---:|---:|
+| Forest 24 | 27,736 → 27,944 | 73,234 → 73,234 | 37 → 44 | .478/.924 → .467/.904 |
+| Forest 174 | 219,196 → 209,868 | 280,088 → 270,428 | 82 → 70 | .379/.414 → .378/.421 |
+| Forest 320 | 280,088 → 270,428 | 280,088 → 270,428 | 88 → 72 | .391/.412 → .388/.409 |
+| Highlands 26 | 13,162 → 10,370 | 28,559 → 29,467 | 14 → 16 | .320/.350 → .322/.349 |
+| Highlands 106 | 34,958 → 34,930 | 34,958 → 34,958 | 22 → 18 | .347/.380 → .346/.381 |
+| Highlands 212 | 34,958 → 28,706 | 34,958 → 28,706 | 22 → 18 | .314/.348 → .311/.343 |
+| Town 25 | 43,048 → 30,752 | 103,212 → 106,616 | 21 → 23 | .297/.321 → .300/.331 |
+| Town 84 | 121,000 → 121,850 | 267,412 → 266,498 | 24 → 27 | .366/.401 → .372/.408 |
+| Town 186 | 273,068 → 265,692 | 273,672 → 265,692 | 22 → 22 | .407/.442 → .407/.458 |
+
+Provisional Metal, M5 Pro, 960 × 600. Alternate order each pair;
+30 warmup then 120 measured pairs per stop. Time submission through
+device completion, not simulation, UI, readback or presentation. Ran
+alone on a shared Mac with Pi, Herdr, browser, desktop and Kandji active.
+No consistent timing win. Splitting by species costs bindings and some
+close draws. Different page boundaries also change which small gaps
+are worth culling; near submissions can rise even with less memory.
+
+**Visual check.** Inspect `target/evidence/tree-reuse/{zoom-112,zoom-168,pan-168}`.
+Compare `full-00.png` through `full-16.png` with `shared-00.png` through
+`shared-16.png`, including the mill and shadows under the stand.
+Forest target [0, −41], yaw 0°, tilt 63°; zoom ±1 m in 0.125 m steps
+or pan x ±0.5 m at 168 m. Largest adjacent-frame mean absolute RGB
+change (0–255): 2.687995 → 2.688002 at 112, 2.328036 → 2.328230 at
+168 and 3.296896 → 3.297124 on the pan. No visible jump in the crowns
+or shadows in these captures. Not a cross-driver pixel guarantee.
+
+Against the original binary, all nine fixed stops changed pixels. GPU
+rounding at full detail changed channels by at most 1 except Forest 24
+(two pixels above 3, maximum 11). The five roadside views above also
+changed: Market and Approach by at most 1, Street by 3, Stand by 13
+(three pixels above 3). Village default and 24 m each differed by at
+most 1. At Forest 174 (both resolutions), 320, Highlands 212 and Town
+186 the distant limbs and skirt bottoms also change samples, with mean
+absolute RGB error ≤0.0057 and a maximum channel difference of 61.
+Individual edge pixels need not match even when the stand looks unchanged.
 
 ## Author a map
 
@@ -605,8 +693,8 @@ cargo test --locked --release --lib benchmark_relief -- --ignored --nocapture
 ```
 
 In the [replay](../tests/traces/range.jsonl), framing the range submits
-all 306,055 static triangles. Zooming to a 36 m view submits 5,056 for
-the camera and 22,061 for shadows. The entire mesh stays resident.
+297,055 of 306,055 full-detail triangles. Zooming to a 36 m view submits
+5,056 for the camera and 21,861 for shadows. The entire mesh stays resident.
 Use [the orbit benchmark](#compare-static-geometry-at-different-zoom-levels)
 to compare actual draw times with and without clipping.
 
@@ -638,7 +726,7 @@ head -3 tests/traces/regions.jsonl | "$bin" --regions "$dir/map.sqlite" |
 ```
 
 The [trace](../tests/traces/regions.jsonl) starts with 9 of 64 regions
-and 881,128 bytes of static vertex and index data instead of 6,381,300
+and 732,872 bytes of static page data instead of 5,568,148
 for the whole scene. It removes `tree140`, pins its region while crossing
 a four-way seam, then releases the pin, travels to the far corner and
 returns. Compare captures 1 and 2 for the missing tree and shadow. Frames
@@ -665,8 +753,9 @@ PNGs against full-map renders at the same camera and checks a fresh reopen.
   for the worker reading SQLite and building meshes. One pump publishes
   at most one region, dropping obsolete results. Check `ready`, `missing`,
   `pending`, `published`, `discarded` and `evicted`. This bounds region
-  count, not upload time. `gpu_bytes` counts resident static geometry,
-  not driver allocations or total memory; it is zero without `--render`.
+  count, not upload time. `gpu_bytes` counts resident static pages only.
+  It excludes the [tree templates](#compare-tree-detail) shared across
+  regions and driver overhead. It is zero without `--render`.
   Use blocking `settle` for repeatable tests, not in a frame loop.
 - **Queries.** `inspect` includes only resident sites. `surface` returns
   elevation and a centred gradient using the extra samples; it rejects
@@ -928,7 +1017,7 @@ Both passes subtract a common origin snapped to whole 4 m repeats.
 Axis-aligned walls keep level courses. Slopes unfold at surface scale,
 not ground scale. Thin trim takes a strip at the same scale. Leaf clusters
 unfold per facet, even on vertical faces. Door quads sit at the end of
-each page's vertex buffer. The draw's first instance marks that boundary.
+each solid page's vertex buffer. The solid draw's first instance marks that boundary.
 The vertex shader passes the moving bit alongside the finish without
 interpolation, even when only part of a pixel covers a door edge.
 From the four corner indices the shader interpolates a unit square and
@@ -985,8 +1074,9 @@ To compare the same settlement counters without a desktop:
   template, including 4,320 bytes for the pack. Loaded and unloaded groups
   each take one draw per pass; no extra per-carrier upload is needed.
   Add `scene_vertex_bytes` and `scene_index_bytes` for the static mesh
-  size shown in F4. Session captures build a fresh mesh. The viewer
-  replaces only changed buffers. A cached image has zero draws and
+  page size shown in F4. Include [tree templates](#compare-tree-detail)
+  once when budgeting total geometry. Session captures build a fresh mesh.
+  The viewer replaces only changed buffers. A cached image has zero draws and
   dynamic uploads. `last_upload` persists until the next static update.
 - `atlas.estimated_resident_bytes` counts 567,944 bytes of texture data,
   uploaded once per renderer. The 64 × 64 Rgba8Unorm array has 26 layers
@@ -1015,7 +1105,8 @@ cargo test --locked --release --lib benchmark_visibility -- --ignored --nocaptur
 
 The [trace](../tests/traces/visibility.jsonl) goes from a 44 m view to the
 entire town and back to a single street without advancing the simulation.
-`last_static.uploaded` stays constant while `camera` and `shadow` rise
+`last_static.uploaded` counts full-detail triangles including each instance,
+not the number of indices stored. It stays constant while `camera` and `shadow` rise
 to the full count and fall again. These counts exclude walkers and survive
 cached frames, when current draws and uploads are zero.
 
@@ -1035,11 +1126,12 @@ triangle counts: at wide zoom the extra checks may save little or nothing.
 ### Measure the static mesh
 
 A scene triangle references three 32-bit indices. Each index points to a
-16-byte vertex (position plus paint). A ridge sample has one vertex even
+16-byte vertex (position plus paint or a [tree corner](#compare-tree-detail)).
+A ridge sample has one vertex even
 at a tile seam. Static axis-aligned blocks share eight corners, while
 rotated faces preserve their own corner calculations. Door blocks use
-four ordered corners per face even when closed. Neighbouring foliage
-and rock triangles can share exact matches, never just nearby positions.
+four ordered corners per face even when closed. Neighbouring rock triangles
+can share exact matches, never just nearby positions.
 
 ```sh
 {
@@ -1066,8 +1158,9 @@ target/release/strategy-engine --drive scenes/range.jsonl < tests/traces/edit-tr
 ```
 
 The initial upload covers terrain, road and path ribbons, and all occupied
-64 m site pages. **Vary asset** and **Reset layout** each replace one page
-with no rerouting. The counts measure new buffer contents, not allocation
+site pages. **Vary asset** and **Reset layout** each replace one page
+with no rerouting (11,440 bytes each for `tree140`, previously 35,792
+and 35,840). The counts measure new buffer contents, not allocation
 overhead or the cost of retaining unchanged pages. An emptied page drops
 out without uploading a replacement. More pages mean more draws when
 zoomed out; they aren't individual draw calls per tree.
@@ -1076,14 +1169,21 @@ The viewer still scans the ordered plots on an edit. Moving an obstacle,
 changing an entrance or editing a road can affect distant connections,
 so those edits rebuild the ribbon layer. Changing the terrain also rebuilds
 the ground. Each site page keeps the references to the immutable models
-it drew: a change to any member replaces the whole page. Ordinary plots
-share a page per 64 m square. Raised trees use 32 m squares and keep
-their page within that square. Fill vacancies before adding a page;
-never move neighbours to fill a hole. Even 12 oaks fit in 64 KiB
-(64,128 bytes). In the forest trace, varying and restoring `tree95`
-each uploaded 53,664 bytes. Moving it to [0, −94] replaced two site
-pages (84,320 bytes); removing it replaced one (30,656 bytes). Those
-last two edits also rebuilt the ribbons.
+it drew: a change to any member replaces the whole page.
+
+- Solid plots batch across 64 × 128 m, keeping 16 m visibility groups.
+  With trees, one solid page and no relief field, pack up to 64 KiB of
+  plane or terrace and ribbons into the solid draw. Changing a building
+  can reupload that prefix; varying a tree leaves it alone. This keeps
+  the village with a walker at eight draws instead of twelve.
+- Separate trees by species. Ordinary trees use 256 m squares, up to 64
+  per page. Raised trees use 64 m squares, up to 12 per page. Fill by
+  culling group first. Reuse vacancies without shuffling old neighbours.
+  The dense page maximum falls from 64,128 bytes for 12 oaks to 2,496
+  for either species. In the forest trace, varying and restoring `tree95`
+  each uploaded **1,664 bytes instead of 53,664**, one page and no
+  ground or ribbons. A move across cells still touches two pages and
+  rebuilds ribbons; removal touches one and rebuilds ribbons.
 
 ### Measure completed viewer frames
 
@@ -1110,7 +1210,7 @@ the timed interval.
 
 The second frames the [town](../scenes/town.jsonl) after 3,200 ticks and
 warms up for 90 frames. Compare the same 240 completed frames and the
-last draw counters. Expect 24 draws and four group bindings. The atlas
+last draw counters. Expect 24 draws and six group bindings. The atlas
 doesn't add a per-frame upload.
 
 ## Compare a cutaway with a physical edit
@@ -1324,7 +1424,7 @@ The first probe times 480 individual steps and checks serial replay at
 tick 3,680 and after all arrivals. The second uses the same synchronized
 [frame method](#measure-completed-viewer-frames) with 90 warmup frames
 at each zoom. It checks all 8,192 poses fit in two walker draws at wide
-zoom (34 draws including terrain, ribbons and site pages);
+zoom (26 draws including terrain, ribbons and site pages);
 a closer view only submits potential visible bodies and shadow casters.
 The pose buffer grows in powers of two from 128. Simulation doesn't
 depend on the camera. Neither benchmark times JSON output or route setup.

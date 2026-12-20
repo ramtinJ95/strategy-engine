@@ -36,7 +36,8 @@ regions and less than 4 MiB of resident static geometry. Return Home and
 match the original scene pixel for pixel.
 
 **Evidence:** the release replay travelled 3,168 m across a 3,072 m square
-and peaked at 25 of 4,096 regions and 2,775,312 bytes. Run this release-only
+and peaked at 25 of 4,096 regions and 2,392,620 bytes of region data
+with [shared trees](testing.md#compare-tree-detail). Run this release-only
 test explicitly when changing streaming. CI checks the smaller survey,
 not the long crossing.
 
@@ -91,7 +92,11 @@ with named surfaces. Generated strokes stand in for hand-painted art.
 
 At the [forest edge](testing.md#walk-under-a-roadside-tree), crowns overlap
 one another and hang over paths. Trunks leave the routes clear. The region
-baker uses the same bounds across seams. Each tree still has its own mesh.
+baker uses the same bounds across seams. Resident and streamed trees use
+[two shared shapes](testing.md#compare-tree-detail). The 240-tree stand
+uses 63,232 bytes including both shapes instead of 958,176. At 320 m the
+camera and light each submit 9,660 fewer triangles. Nearby interaction
+and clearance still use full detail.
 
 **Next check:** repeat the planted street walk across the forest town
 with the kit in every ward. Keep roads and trees fixed. Repeat the joint
