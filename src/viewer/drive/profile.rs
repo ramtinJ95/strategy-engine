@@ -24,7 +24,8 @@ fn profile_preserves_frames_captures_and_fingerprints() {
                 );
             }
             let mut bytes = vec![];
-            for line in trace.lines().chain([r#"{"op":"capture"}"#]) {
+            let reads = [r#"{"op":"replay_state"}"#, r#"{"op":"capture"}"#];
+            for line in trace.lines().chain(reads) {
                 let reply = d.execute(serde_json::from_str(line).unwrap()).unwrap();
                 bytes.extend(to_vec(&reply).unwrap());
                 let Reply::Frame(frame) = reply else {
@@ -46,7 +47,7 @@ fn profile_preserves_frames_captures_and_fingerprints() {
                     assert_eq!(samples[0]["ticks"], json!([1, 1]));
                     assert_eq!(samples[1]["ticks"], Value::Null);
                 } else {
-                    assert_eq!(serial, 15); // Two key taps; each of three clicks paints three times.
+                    assert_eq!(serial, 21); // Two key taps; each of five clicks paints three times.
                     assert!(samples.iter().all(|s| s["ticks"] == Value::Null));
                 }
                 assert_eq!(
