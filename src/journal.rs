@@ -1,0 +1,505 @@
+//! A bounded, opt-in trial journal. Orders apply after movement at their
+//! tick. Advancing the clock is a check, not an order: a step may end early.
+use crate::{
+    Command, Fingerprint, Reply, Session, Trial,
+    fingerprint::{Canonical, Section, VERSION},
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize, de};
+use std::collections::BTreeMap;
+
+const FORMAT: u32 = 1;
+const MAX_EVENTS: usize = 256;
+const MAX_BYTES: usize = 256 << 10;
+const MAX_STOPS: usize = 256;
+const MAX_TICK: u64 = 11_889; // First completion after the working street's fuel shortage.
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cursor {
+    pub epoch: u64,
+    pub tick: u64,
+    pub last_applied_seq: usize,
+}
+
+#[derive(Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Event {
+    tick: u64,
+    seq: usize,
+    command: Command,
+}
+
+#[derive(Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Check {
+    cursor: Cursor,
+    sections: BTreeMap<String, String>,
+    combined: String,
+}
+
+#[derive(Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Trace {
+    format: u32,
+    fingerprint_version: u32,
+    build: String,
+    plan: String,
+    initializer: Command,
+    count: usize,
+    command_bytes: usize,
+    #[serde(deserialize_with = "bounded::<_, _, MAX_EVENTS>")]
+    events: Vec<Event>,
+    #[serde(deserialize_with = "bounded::<_, _, { MAX_EVENTS + MAX_STOPS + 1 }>")]
+    checks: Vec<Check>,
+    target: Cursor,
+    head: String,
+}
+
+// Don't reserve based on an untrusted count or decode an extra element.
+fn bounded<'de, D, T, const N: usize>(d: D) -> Result<Vec<T>, D::Error>
+where
+    D: de::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct List<T, const N: usize>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>, const N: usize> de::Visitor<'de> for List<T, N> {
+        type Value = Vec<T>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            write!(f, "at most {N} journal entries")
+        }
+        fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<Vec<T>, A::Error> {
+            let mut rows = Vec::new();
+            while rows.len() < N {
+                let Some(row) = seq.next_element()? else {
+                    return Ok(rows);
+                };
+                rows.push(row);
+            }
+            if seq.next_element::<de::IgnoredAny>()?.is_some() {
+                return Err(de::Error::invalid_length(N + 1, &self));
+            }
+            Ok(rows)
+        }
+    }
+    d.deserialize_seq(List::<T, N>(std::marker::PhantomData))
+}
+
+#[derive(Serialize)]
+pub struct Comparison {
+    pub target: Cursor,
+    pub checked: usize,
+    pub fingerprint: Fingerprint,
+}
+
+pub(crate) struct Recorder {
+    build: String,
+    trace: Option<Trace>,
+    stopped: bool,
+}
+
+fn order(cmd: &Command) -> bool {
+    matches!(
+        cmd,
+        Command::Convoy { .. } | Command::Restock { .. } | Command::Reorder { .. }
+    )
+}
+
+fn start(cmd: &Command) -> bool {
+    matches!(cmd, Command::Traffic { .. } | Command::Supply { .. })
+}
+
+// Count compact, typed command bytes without building a potentially oversized buffer.
+fn size(cmd: &Command) -> usize {
+    #[derive(Default)]
+    struct Counter(usize);
+    impl std::io::Write for Counter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len();
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter::default();
+    serde_json::to_writer(&mut counter, cmd).expect("serializable trial command");
+    counter.0
+}
+
+enum Pending {
+    Start,
+    Order(usize),
+    Clock,
+}
+
+impl Recorder {
+    fn prepare(&mut self, cmd: &Command, trial: Option<&Trial>) -> Result<Option<Pending>, String> {
+        if start(cmd) {
+            if size(cmd) > MAX_BYTES {
+                return Err("journal initializer exceeds 256 KiB".into());
+            }
+            return Ok(Some(Pending::Start));
+        }
+        let (Some(trace), Some(Trial::Traffic(t))) = (&self.trace, trial) else {
+            return Ok(None);
+        };
+        if self.stopped {
+            return Ok(None);
+        }
+        let reason = match cmd {
+            _ if order(cmd) => {
+                let bytes = size(cmd);
+                if trace.count >= MAX_EVENTS {
+                    "256 orders"
+                } else if bytes > MAX_BYTES - trace.command_bytes {
+                    "256 KiB of orders"
+                } else {
+                    return Ok(Some(Pending::Order(bytes)));
+                }
+            }
+            Command::Step { ticks } | Command::StepCensus { ticks }
+                if (1..=3600).contains(ticks) && t.moving() =>
+            {
+                if trace.checks.len() - trace.count > MAX_STOPS {
+                    "256 clock stops"
+                } else if t.tick + u64::from(*ticks) > MAX_TICK {
+                    // A request past the bound may finish *at* it. Probe
+                    // only this crossing, without partially advancing live.
+                    let mut probe = t.clone();
+                    probe.advance((MAX_TICK - t.tick) as u32);
+                    if !probe.moving() {
+                        return Ok(Some(Pending::Clock));
+                    }
+                    "11889 ticks"
+                } else {
+                    return Ok(Some(Pending::Clock));
+                }
+            }
+            _ => return Ok(None),
+        };
+        self.stopped = true;
+        Err(format!("recording stopped: {reason}; command not applied"))
+    }
+
+    fn commit(&mut self, pending: Pending, command: Command, fp: Fingerprint) {
+        if let Pending::Start = pending {
+            let epoch = self.trace.as_ref().map_or(1, |r| r.target.epoch + 1);
+            self.stopped = false;
+            self.trace = Some(Trace {
+                format: FORMAT,
+                fingerprint_version: VERSION,
+                build: self.build.clone(),
+                plan: fp.sections["plan"].clone(),
+                initializer: command,
+                count: 0,
+                command_bytes: 0,
+                events: Vec::new(),
+                checks: Vec::new(),
+                target: Cursor {
+                    epoch,
+                    tick: 0,
+                    last_applied_seq: 0,
+                },
+                head: String::new(),
+            });
+        } else if let Pending::Order(bytes) = pending {
+            let trace = self.trace.as_mut().unwrap();
+            trace.count += 1;
+            trace.command_bytes += bytes;
+            trace.target.last_applied_seq = trace.count;
+            trace.events.push(Event {
+                tick: fp.tick,
+                seq: trace.count,
+                command,
+            });
+        }
+        let trace = self.trace.as_mut().unwrap();
+        trace.target.tick = fp.tick;
+        // The last committed check is also the next order's before check.
+        trace.checks.push(Check {
+            cursor: trace.target,
+            sections: fp
+                .sections
+                .into_iter()
+                .map(|(k, v)| (k.into(), v))
+                .collect(),
+            combined: fp.combined,
+        });
+    }
+}
+
+impl Session {
+    /// Each accepted traffic or supply start begins a new recording epoch.
+    pub fn recording() -> std::io::Result<Self> {
+        Ok(Self {
+            recorder: Some(Box::new(Recorder {
+                build: Section::build()?,
+                trace: None,
+                stopped: false,
+            })),
+            ..Self::default()
+        })
+    }
+
+    pub(super) fn execute_recorded(&mut self, command: Command) -> Result<Reply<'_>, String> {
+        let recorder = self.recorder.as_mut().unwrap();
+        let Some(pending) = recorder.prepare(&command, self.trial.as_ref())? else {
+            return self.apply(command);
+        };
+        // Do not publish even a sequence number until the normal rules accept.
+        let reply = self.apply(command.clone())?;
+        let census = match reply {
+            Reply::Census(c) => Some(c),
+            Reply::Traffic(_) => None,
+            _ => unreachable!(),
+        };
+        let Some(Trial::Traffic(t)) = &self.trial else {
+            unreachable!()
+        };
+        self.recorder
+            .as_mut()
+            .unwrap()
+            .commit(pending, command, t.fingerprint(&self.world));
+        Ok(census.map_or(Reply::Traffic(t), Reply::Census))
+    }
+
+    pub fn export_journal(&mut self) -> Result<&Trace, String> {
+        let trace = self
+            .recorder
+            .as_mut()
+            .and_then(|r| r.trace.as_mut())
+            .ok_or("no recorded delivery")?;
+        trace.head = trace.digest();
+        Ok(trace)
+    }
+}
+
+impl Trace {
+    fn digest(&self) -> String {
+        let mut h = Section::new("journal");
+        self.format.feed(&mut h);
+        self.fingerprint_version.feed(&mut h);
+        self.build.feed(&mut h);
+        self.plan.feed(&mut h);
+        h.blob(&serde_json::to_vec(&self.initializer).unwrap());
+        self.count.feed(&mut h);
+        self.command_bytes.feed(&mut h);
+        for event in &self.events {
+            h.blob(&serde_json::to_vec(event).unwrap());
+        }
+        // Each combined digest binds all section names and full digests.
+        // Compare the individual sections too, for a precise first difference.
+        self.checks.len().feed(&mut h);
+        for check in &self.checks {
+            check.cursor.feed(&mut h);
+            check.combined.feed(&mut h);
+        }
+        self.target.feed(&mut h);
+        h.finish()
+    }
+
+    fn validate(&self, build: &str, plan: &str) -> Result<(), String> {
+        if self.format != FORMAT || self.fingerprint_version != VERSION {
+            return Err("unsupported journal or fingerprint version".into());
+        }
+        if self.build != build {
+            return Err("journal build mismatch".into());
+        }
+        if self.plan != plan {
+            return Err(format!(
+                "journal plan mismatch: expected {}, actual {plan}",
+                self.plan
+            ));
+        }
+        if !start(&self.initializer) || size(&self.initializer) > MAX_BYTES {
+            return Err("expected a traffic or supply initializer up to 256 KiB".into());
+        }
+        let mut bytes = 0;
+        for (i, event) in self.events.iter().enumerate() {
+            if event.seq != i + 1 {
+                return Err(format!(
+                    "journal sequence: expected {}, actual {}",
+                    i + 1,
+                    event.seq
+                ));
+            }
+            if !order(&event.command) {
+                return Err(format!("unsupported journal order at seq {}", event.seq));
+            }
+            bytes += size(&event.command);
+        }
+        if self.count != self.events.len()
+            || self.count > MAX_EVENTS
+            || self.command_bytes != bytes
+            || bytes > MAX_BYTES
+        {
+            return Err("journal event count or command length mismatch".into());
+        }
+        let mut cursor = Cursor {
+            epoch: self.target.epoch,
+            tick: 0,
+            last_applied_seq: 0,
+        };
+        if cursor.epoch == 0 || self.checks.first().is_none_or(|c| c.cursor != cursor) {
+            return Err("invalid journal start cursor".into());
+        }
+        let mut stops = 0;
+        for check in &self.checks[1..] {
+            let next = check.cursor;
+            if next.tick == cursor.tick {
+                let seq = cursor.last_applied_seq + 1;
+                if self
+                    .events
+                    .get(seq - 1)
+                    .is_none_or(|e| e.tick != cursor.tick)
+                {
+                    return Err(format!(
+                        "missing or mistimed order at tick {} seq {seq}",
+                        cursor.tick
+                    ));
+                }
+                cursor.last_applied_seq = seq;
+            } else {
+                stops += 1;
+                if next.tick < cursor.tick
+                    || next.tick > cursor.tick + 3600
+                    || next.tick > MAX_TICK
+                    || stops > MAX_STOPS
+                {
+                    return Err(format!(
+                        "invalid journal clock {} -> {}",
+                        cursor.tick, next.tick
+                    ));
+                }
+                cursor.tick = next.tick;
+            }
+            if cursor != next {
+                return Err(format!(
+                    "invalid journal check cursor {next:?}, expected {cursor:?}"
+                ));
+            }
+        }
+        if cursor.last_applied_seq != self.events.len() {
+            return Err(format!("unconsumed journal events after {cursor:?}"));
+        }
+        if cursor != self.target {
+            return Err(format!(
+                "journal target mismatch: expected {:?}, actual {cursor:?}",
+                self.target
+            ));
+        }
+        let actual = self.digest();
+        if self.head != actual {
+            return Err(format!(
+                "journal head mismatch: expected {}, actual {actual}",
+                self.head
+            ));
+        }
+        Ok(())
+    }
+}
+
+crate::fingerprint::record!(Cursor: epoch, tick, last_applied_seq);
+
+impl Check {
+    fn compare(&self, actual: &Fingerprint) -> Result<(), String> {
+        let cursor = self.cursor;
+        let mismatch = |name: &str, expected: &str, got: &str| {
+            format!(
+                "tick {} seq {} {name}: expected {expected}, actual {got}",
+                cursor.tick, cursor.last_applied_seq
+            )
+        };
+        if actual.tick != cursor.tick {
+            return Err(mismatch(
+                "early terminal",
+                &cursor.tick.to_string(),
+                &actual.tick.to_string(),
+            ));
+        }
+        for (&name, digest) in &actual.sections {
+            let expected = self.sections.get(name).map_or("missing", String::as_str);
+            if expected != digest {
+                return Err(mismatch(name, expected, digest));
+            }
+        }
+        if self.sections.len() != actual.sections.len() {
+            return Err(format!("extra journal sections at {cursor:?}"));
+        }
+        if self.combined != actual.combined {
+            return Err(mismatch("combined", &self.combined, &actual.combined));
+        }
+        Ok(())
+    }
+}
+
+impl Session {
+    /// Verify a trace against this layout, not against the live trial's clock.
+    /// No candidate state escapes the comparison.
+    pub fn replay_journal(&self, trace: Trace) -> Result<Comparison, String> {
+        let build = &self.recorder.as_ref().ok_or("journal mode required")?.build;
+        trace.validate(build, &Section::plan(&self.world).finish())?;
+        let mut candidate = Self {
+            world: self.world.clone(),
+            ..Self::default()
+        };
+        let mut events = trace.events.into_iter();
+        let mut command = trace.initializer;
+        let mut checks = trace.checks.iter().peekable();
+        while let Some(check) = checks.next() {
+            candidate
+                .execute(command)
+                .map_err(|e| format!("replay at {:?}: {e}", check.cursor))?;
+            let fingerprint = candidate.traffic().unwrap().fingerprint(&candidate.world);
+            check.compare(&fingerprint)?;
+            let Some(next) = checks.peek() else {
+                return Ok(Comparison {
+                    target: check.cursor,
+                    checked: trace.checks.len(),
+                    fingerprint,
+                });
+            };
+            let delta = next.cursor.tick - check.cursor.tick;
+            command = if delta == 0 {
+                events.next().ok_or("missing journal event")?.command
+            } else {
+                Command::Step {
+                    ticks: delta as u32,
+                }
+            };
+        }
+        Err("empty journal".into())
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn journal_rejects_an_early_terminal_even_with_a_matching_head() {
+    let mut live = Session::recording().unwrap();
+    for line in include_str!("../scenes/production.jsonl").lines() {
+        live.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    for _ in 0..4 {
+        live.execute(Command::Step { ticks: 3600 }).unwrap();
+    }
+    let bytes = serde_json::to_vec(live.export_journal().unwrap()).unwrap();
+    let mut trace: Trace = serde_json::from_slice(&bytes).unwrap();
+    let tick = trace.target.tick;
+    assert!(!live.traffic().unwrap().moving());
+    let last = trace.checks.last_mut().unwrap();
+    last.cursor.tick += 1;
+    trace.target = last.cursor;
+    trace.head = trace.digest();
+    let Err(reason) = live.replay_journal(trace) else {
+        panic!("accepted early terminal")
+    };
+    assert!(
+        reason.contains(&format!(
+            "early terminal: expected {}, actual {tick}",
+            tick + 1
+        )),
+        "{reason}"
+    );
+    assert_eq!(live.traffic().unwrap().tick, tick);
+}

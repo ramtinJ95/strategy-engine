@@ -3,6 +3,7 @@ mod environment;
 mod fingerprint;
 mod generate;
 mod geometry;
+pub mod journal;
 mod kit;
 mod motion;
 mod network;
@@ -39,7 +40,7 @@ pub use terrain::{
 };
 use traffic::{Flow, Traffic};
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     /// Replace the scene with a seeded, editable settlement. Returns a map plan.
@@ -314,7 +315,7 @@ impl Site {
 }
 
 /// Unvalidated input. Never contains the generated network or walking paths.
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
     #[serde(default)]
@@ -404,6 +405,7 @@ pub struct Session {
     pub world: World,
     trial: Option<Trial>,
     renderer: Option<render::Renderer>,
+    recorder: Option<Box<journal::Recorder>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -743,6 +745,13 @@ impl Session {
 
     /// Validate the complete edit before replacing any existing geometry.
     pub fn execute(&mut self, command: Command) -> Result<Reply<'_>, String> {
+        if self.recorder.is_some() {
+            return self.execute_recorded(command);
+        }
+        self.apply(command)
+    }
+
+    fn apply(&mut self, command: Command) -> Result<Reply<'_>, String> {
         // Borrow returned data from self.world directly so this mutable
         // borrow need not span the session's read-only frame preparation.
         let world = &mut self.world;
