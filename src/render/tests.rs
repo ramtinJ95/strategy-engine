@@ -1,9 +1,11 @@
 mod buildings;
 mod daylight;
+mod emission;
 mod native;
 mod night;
 mod vegetation;
 mod walkers;
+mod wear;
 use super::*;
 use crate::{Landscape, Recipe};
 

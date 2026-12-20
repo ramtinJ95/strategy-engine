@@ -1,0 +1,2 @@
+{"op":"map","plan":{"environment":{"minute":599,"progression":{"rate":901,"remainder":3550}},"roads":{"market":[[-9,0],[9,0]]},"sites":{"bakery":{"center":[-14,0],"size":[6,6],"door":"east","door_angle":90},"mill":{"center":[14,0],"size":[6,6],"door":"west","door_angle":90}}}}
+{"op":"traffic","flows":[{"from":"bakery","to":"mill","count":4,"interval_ticks":3600}]}
