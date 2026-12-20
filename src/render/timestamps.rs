@@ -1,6 +1,7 @@
-//! Sparse offscreen UI pass probes. The driver reports health, not timings.
+//! Sparse offscreen UI pass probes. Neither scene passes nor presentation.
 //! No callbacks capture the renderer or reach back into simulation state.
 use super::Renderer;
+use schemars::JsonSchema;
 use serde::Serialize;
 use std::sync::{
     Arc,
@@ -16,16 +17,30 @@ const EVERY: u64 = 8; // Actual UI paints, independent of display frames and tic
 const BYTES: u64 = 2 * wgpu::QUERY_SIZE as u64;
 const FEATURE: Features = Features::TIMESTAMP_QUERY;
 
-#[derive(Serialize)]
+#[derive(Debug, PartialEq, Serialize, JsonSchema)]
 #[serde(tag = "status", rename_all = "snake_case")]
-pub(crate) enum Probes {
+pub(crate) enum GpuSample {
+    Unsupported,
+    NotSampled,
+    Pending,
+    Dropped,
+    MapError,
+    Invalid,
+    Ready { ui_ns: f64 },
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum Probes {
     Disabled,
     Unsupported,
     Enabled(Box<Sampler>),
 }
 
-#[derive(Serialize)]
-pub(crate) struct Sampler {
+#[derive(Serialize, JsonSchema)]
+pub struct Sampler {
+    #[serde(skip)]
+    period: f64,
     #[serde(skip)]
     buffers: [Buffers; SLOTS],
     #[serde(flatten)]
@@ -67,18 +82,22 @@ impl Buffers {
         });
     }
 
-    fn valid(&self) -> Result<bool, ()> {
+    fn read_ns(&self, period: f64) -> Result<Option<f64>, ()> {
         let bytes = self.read.slice(..).get_mapped_range().map_err(|_| ())?;
-        let valid = valid_pair(&bytes);
+        let duration = ui_ns(&bytes, period);
         drop(bytes);
         self.read.unmap();
-        Ok(valid)
+        Ok(duration)
     }
 }
 
-fn valid_pair(bytes: &[u8]) -> bool {
+fn ui_ns(bytes: &[u8], period: f64) -> Option<f64> {
     let [start, end] = bytemuck::pod_read_unaligned::<[u64; 2]>(bytes);
-    start != 0 && end > start
+    if start == 0 || end <= start {
+        return None;
+    }
+    let ns = (end - start) as f64 * period;
+    (ns.is_finite() && ns > 0.).then_some(ns)
 }
 
 fn parse_flag(flag: Result<String, std::env::VarError>) -> Result<bool, String> {
@@ -99,6 +118,7 @@ impl Probes {
         let renderer = Renderer::offscreen(features)?;
         let probes = Self::inactive(enabled, renderer.device.features()).unwrap_or_else(|| {
             Self::Enabled(Box::new(Sampler {
+                period: f64::from(renderer.queue.get_timestamp_period()),
                 buffers: std::array::from_fn(|_| Buffers::new(&renderer.device)),
                 ring: Ring::default(),
             }))
@@ -120,19 +140,33 @@ impl Probes {
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
-    ) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
-        let Self::Enabled(s) = self else { return None };
-        let (i, signal) = s.ring.paint(
+        serial: Option<u64>,
+        join: impl FnMut(u64, GpuSample) -> bool,
+    ) -> (
+        Option<wgpu::RenderPassTimestampWrites<'_>>,
+        Option<GpuSample>,
+    ) {
+        let s = match self {
+            Self::Disabled => return (None, None),
+            Self::Unsupported => return (None, Some(GpuSample::Unsupported)),
+            Self::Enabled(s) => s,
+        };
+        let (status, slot) = s.ring.paint(
+            serial,
+            join,
             |mode| device.poll(mode).is_ok(),
             |i, done| s.buffers[i].resolve(encoder, done),
-            |i| s.buffers[i].valid(),
-        )?;
-        encoder.on_submitted_work_done(move || signal.written());
-        Some(wgpu::RenderPassTimestampWrites {
-            query_set: &s.buffers[i].queries,
-            beginning_of_pass_write_index: Some(0),
-            end_of_pass_write_index: Some(1),
-        })
+            |i| s.buffers[i].read_ns(s.period),
+        );
+        let writes = slot.map(|(i, signal)| {
+            encoder.on_submitted_work_done(move || signal.written());
+            wgpu::RenderPassTimestampWrites {
+                query_set: &s.buffers[i].queries,
+                beginning_of_pass_write_index: Some(0),
+                end_of_pass_write_index: Some(1),
+            }
+        });
+        (writes, Some(status))
     }
 }
 
@@ -156,15 +190,19 @@ impl Signal {
     }
 }
 
-#[derive(Default, Serialize)]
+#[derive(Default, Serialize, JsonSchema)]
 struct Ring {
     #[serde(skip)]
     slots: [Signal; SLOTS],
+    // Only paints submitted during a CPU recording have a join target.
+    #[serde(skip)]
+    serials: [Option<u64>; SLOTS],
     paints: u64,
     submitted: u64,
     pending: usize,
     completed: u64,
     dropped: u64,
+    late_dropped: u64,
     invalid: u64,
     map_errors: u64,
     poll_errors: u64,
@@ -173,10 +211,12 @@ struct Ring {
 impl Ring {
     fn paint(
         &mut self,
+        serial: Option<u64>,
+        mut join: impl FnMut(u64, GpuSample) -> bool,
         poll: impl FnOnce(wgpu::PollType) -> bool,
         mut resolve: impl FnMut(usize, Signal),
-        mut valid: impl FnMut(usize) -> Result<bool, ()>,
-    ) -> Option<(usize, Signal)> {
+        mut read: impl FnMut(usize) -> Result<Option<f64>, ()>,
+    ) -> (GpuSample, Option<(usize, Signal)>) {
         self.paints += 1;
         if self.pending != 0 {
             if !poll(wgpu::PollType::Poll) {
@@ -192,16 +232,27 @@ impl Ring {
                     }
                     MAPPED | FAILED => {
                         self.pending -= 1;
-                        if state == MAPPED
-                            && let Ok(ok) = valid(i)
+                        let result = if state == MAPPED
+                            && let Ok(ns) = read(i)
                         {
-                            self.completed += u64::from(ok);
-                            self.invalid += u64::from(!ok);
                             slot.0.store(FREE, Release);
+                            if let Some(ui_ns) = ns {
+                                self.completed += 1;
+                                GpuSample::Ready { ui_ns }
+                            } else {
+                                self.invalid += 1;
+                                GpuSample::Invalid
+                            }
                         } else {
                             // A failed map is not safe to read, unmap or re-arm.
                             self.map_errors += 1;
                             slot.0.store(RETIRED, Release);
+                            GpuSample::MapError
+                        };
+                        if let Some(id) = self.serials[i].take()
+                            && !join(id, result)
+                        {
+                            self.late_dropped += 1;
                         }
                     }
                     _ => {}
@@ -209,16 +260,17 @@ impl Ring {
             }
         }
         if !self.paints.is_multiple_of(EVERY) {
-            return None;
+            return (GpuSample::NotSampled, None);
         }
         let Some(i) = self.slots.iter().position(|s| s.0.load(Acquire) == FREE) else {
             self.dropped += 1;
-            return None;
+            return (GpuSample::Dropped, None);
         };
         self.pending += 1;
         self.submitted += 1;
+        self.serials[i] = serial;
         self.slots[i].0.store(PENDING, Release);
-        Some((i, self.slots[i].clone()))
+        (GpuSample::Pending, Some((i, self.slots[i].clone())))
     }
 }
 

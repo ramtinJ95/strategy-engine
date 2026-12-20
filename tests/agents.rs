@@ -231,7 +231,17 @@ fn malformed_resident_queries_keep_their_argument_errors() {
         let error = serde_json::from_str::<strategy_engine::Command>(line).unwrap_err();
         assert_eq!(reply["error"], error.to_string());
     }
-    assert_eq!(replies[0], replies[8]);
+    assert_eq!(
+        replies[4]["error"],
+        r#"invalid type: string "wrong", expected usize"#
+    );
+    // The first array decodes and reaches the session, the second fails on since.
+    assert_eq!(replies[6]["error"], "start a supply trial first");
+    assert_eq!(
+        replies[7]["error"],
+        r#"invalid type: string "bad", expected u64"#
+    );
+    assert_eq!(replies[0], replies[9]);
 }
 
 #[test]
@@ -271,6 +281,34 @@ fn forest_generation_replays_identically_across_worker_counts() {
     assert!(!serial.is_empty());
     assert!(serial == generate("1"));
     assert!(serial == generate("4"));
+}
+
+#[test]
+fn daylight_string_minutes_leave_a_running_trial_and_plan_intact() {
+    // The wire decoder rejects the string before Session::execute. Keep the
+    // same process alive and observe both the saved plan and the trial.
+    let scene = include_str!("../scenes/ridge.jsonl");
+    let read = r#"{"op":"inspect"}
+{"op":"fingerprint"}"#;
+    for edit in [
+        r#"{"op":"set_time","minute":"600"}"#,
+        r#"{"op":"map","plan":{"sites":{},"environment":{"minute":"600"}}}"#,
+    ] {
+        let input = format!(
+            r#"{scene}{{"op":"step","ticks":120}}
+{read}
+{edit}
+{read}
+{{"op":"step","ticks":1}}"#
+        );
+        let replies = run(engine(), &input, false);
+        let r = &replies[scene.lines().count()..];
+        assert_eq!(r[0]["status"], "running");
+        assert_eq!(r[2]["tick"], 120);
+        assert!(r[3]["error"].as_str().unwrap().contains("0..=1439"));
+        assert_eq!(r[1..3], r[4..6]);
+        assert_eq!(r[6]["tick"], 121);
+    }
 }
 
 #[test]
@@ -834,6 +872,91 @@ mod drive {
 
     fn viewer(args: &[&str]) -> Child {
         viewer_command(args).spawn().unwrap()
+    }
+
+    #[test]
+    fn profile_read_schema_names_the_gpu_sample_and_summary() {
+        let out = viewer_command(&["--schema"]).output().unwrap();
+        assert!(out.status.success());
+        let schema: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let defs = &schema["$defs"];
+        let read = defs["ProfileReply"]["anyOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["properties"]["result"]["const"] == "profile_read")
+            .unwrap();
+        assert_eq!(
+            read["properties"]["samples"]["items"]["$ref"],
+            "#/$defs/ProfileSample"
+        );
+        assert_eq!(
+            read["properties"]["gpu"]["anyOf"][0]["$ref"],
+            "#/$defs/Probes"
+        );
+        assert_eq!(
+            defs["ProfileSample"]["properties"]["gpu"]["anyOf"][0]["$ref"],
+            "#/$defs/GpuSample"
+        );
+        assert!(
+            defs["GpuSample"]["oneOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["properties"]["status"]["const"] == "ready"
+                    && s["properties"]["ui_ns"]["type"] == "number")
+        );
+        assert_eq!(
+            defs["Sampler"]["properties"]["late_dropped"]["type"],
+            "integer"
+        );
+    }
+
+    #[test]
+    #[ignore = "offscreen delayed UI probe; requires a wgpu adapter"]
+    fn profile_read_joins_the_submitting_paint_and_matches_gpu_status() {
+        let cmd = viewer_command(&["--compact", "scenes/shift.jsonl"])
+            .env("STRATEGY_GPU_PROBES", "1")
+            .spawn()
+            .unwrap();
+        let replies = run(
+            cmd,
+            r#"{"op":"profile_start"}
+{"op":"advance","frames":6}
+{"op":"profile_read","after":7}
+{"op":"gpu_status"}
+{"op":"advance","frames":6}
+{"op":"profile_read","after":7}
+{"op":"gpu_status"}"#,
+            true,
+        );
+        assert_eq!(replies[0]["serial"], 2);
+        for i in [2, 5] {
+            assert_eq!(replies[i]["gpu"], replies[i + 1]["gpu"]);
+            assert_eq!(replies[i]["samples"][0]["serial"], 8);
+        }
+        let first = &replies[2]["samples"][0]["gpu"];
+        let later = replies[5]["samples"].as_array().unwrap();
+        assert_eq!(later.len(), 7);
+        let gpu = &replies[6]["gpu"];
+        if gpu["status"] == "unsupported" {
+            assert_eq!(first, &json!({"status":"unsupported"}));
+            assert!(later.iter().all(|s| &s["gpu"] == first));
+            return;
+        }
+        assert_eq!(gpu["status"], "enabled");
+        assert_eq!(first, &json!({"status":"pending"}));
+        assert_eq!(replies[3]["gpu"]["pending"], 1);
+        assert_eq!(later[0]["gpu"]["status"], "ready");
+        assert!(later[0]["gpu"]["ui_ns"].as_f64().unwrap() > 0.);
+        assert!(
+            later[1..]
+                .iter()
+                .all(|s| s["gpu"] == json!({"status":"not_sampled"}))
+        );
+        assert_eq!(gpu["completed"], 1);
+        assert_eq!(gpu["pending"], 0);
+        assert_eq!(gpu["late_dropped"], 0);
     }
 
     #[test]

@@ -395,6 +395,20 @@ fn keyboard_rotation_updates_footprint_and_the_actual_route_start() {
 }
 
 #[test]
+fn replay_skips_custody_trace_even_with_invalid_limit() {
+    let scene = include_str!("../../scenes/production.jsonl").trim_end();
+    let step = r#"{"op":"step","ticks":30}"#;
+    let clean = Editor::load(&format!("{scene}\n{step}")).unwrap();
+    // Executing the first read would require a trial; the last would reject
+    // the whole replay even though it is a well-formed read-only command.
+    let read = r#"{"op":"custody_trace"}"#;
+    let invalid = r#"{"op":"custody_trace","limit":0}"#;
+    let replay = Editor::load(&format!("{read}\n{scene}\n{read}\n{invalid}\n{step}")).unwrap();
+    let fingerprint = |e: &Editor| e.session.traffic().unwrap().fingerprint(&e.session.world);
+    assert_eq!(fingerprint(&replay), fingerprint(&clean));
+}
+
+#[test]
 fn replay_skips_distance_queries_but_keeps_tracking() {
     // Both queries would fail before traffic starts. Tracking, unlike a
     // query, changes the trial and must survive loading and reset.
