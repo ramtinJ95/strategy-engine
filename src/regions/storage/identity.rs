@@ -31,7 +31,8 @@ pub(crate) struct Bake {
 }
 
 fn read_only(dir: &Path) -> Result<Connection> {
-    let path = dir.canonicalize()?.join("regions.sqlite");
+    let dir = dir.canonicalize()?;
+    let path = dir.join("regions.sqlite");
     let info = path.symlink_metadata()?;
     if !info.is_file() || info.len() > 384 << 20 {
         return Err("expected regular region package up to 384 MiB".into());

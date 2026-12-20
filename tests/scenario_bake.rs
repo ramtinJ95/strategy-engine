@@ -78,6 +78,19 @@ impl Trial {
             .map(|name| fs::read(self.dir.join(name)).unwrap())
     }
 
+    // Include any pre-existing sidecar, even an empty one.
+    fn snapshot(&self) -> std::collections::BTreeMap<PathBuf, (std::time::SystemTime, Vec<u8>)> {
+        fs::read_dir(&self.dir)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let modified = path.metadata().unwrap().modified().unwrap();
+                let bytes = fs::read(&path).unwrap();
+                (path, (modified, bytes))
+            })
+            .collect()
+    }
+
     fn reject(&mut self, reason: &str) {
         let prefix = format!(
             "{}{{\"op\":\"step\",\"ticks\":360}}\n",
@@ -90,7 +103,7 @@ impl Trial {
                 .unwrap();
             assert_ne!(parse(&self.send(line))["result"], "error");
         }
-        let files = self.files();
+        let files = self.snapshot();
         let error = parse(&self.send(OPEN));
         assert!(
             error["error"].as_str().is_some_and(|e| e.contains(reason)),
@@ -104,7 +117,7 @@ impl Trial {
                 "{reason}: {cmd}"
             );
         }
-        assert!(files == self.files(), "{reason}: changed scenario files");
+        assert!(files == self.snapshot(), "{reason}: changed scenario files");
     }
 }
 
@@ -127,6 +140,24 @@ fn logical_bake_matches_plan_after_repacking_and_rejects_bad_rows() {
     let manifest = t.author();
     let path = t.dir.join("regions.sqlite");
     let pristine = fs::read(&path).unwrap();
+    assert_eq!(&pristine[18..20], &[1, 1]);
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let sidecar = t.dir.join(format!("regions.sqlite{suffix}"));
+        fs::write(&sidecar, []).unwrap();
+        t.reject("region package has a sidecar");
+        fs::remove_file(sidecar).unwrap();
+    }
+    assert_eq!(
+        t.db()
+            .execute(
+                "UPDATE terrain SET water=x'' WHERE x=0 AND z=0 AND water IS NULL",
+                [],
+            )
+            .unwrap(),
+        1
+    );
+    t.reject("bake water mismatch");
+    fs::write(&path, &pristine).unwrap();
     // Independently compare every ordered site and route with resident inspect.
     let generated = parse(&t.send(source));
     let inspect = t.send(r#"{"op":"inspect"}"#);
@@ -226,6 +257,14 @@ fn logical_bake_matches_plan_after_repacking_and_rejects_bad_rows() {
         ),
         ("UPDATE sites SET x=1-x WHERE id='tree1'", "sites mismatch"),
         (
+            "UPDATE sites SET z=1-z WHERE id='tree1'",
+            "bake sites mismatch",
+        ),
+        (
+            "PRAGMA foreign_keys=OFF; UPDATE terrain SET x=2 WHERE x=1 AND z=1",
+            "unexpected region key",
+        ),
+        (
             "UPDATE terrain SET samples=CAST(x'0000803f'||substr(samples,5) AS BLOB) WHERE x=0 AND z=0",
             "terrain mismatch",
         ),
@@ -298,6 +337,20 @@ fn water_checksum_distinguishes_dry_from_dropped() {
     assert_eq!((dry, wet, vulnerable), (55, 8, 3));
     t.author();
     assert_eq!(parse(&t.send(OPEN))["result"], "opened");
+    let dry: Vec<u8> = t
+        .db()
+        .query_one("SELECT water FROM terrain WHERE x=0 AND z=0", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(dry.is_empty());
+    t.db()
+        .execute("UPDATE terrain SET water=NULL WHERE x=0 AND z=0", [])
+        .unwrap();
+    t.reject("bake water mismatch");
+    t.db()
+        .execute("UPDATE terrain SET water=x'' WHERE x=0 AND z=0", [])
+        .unwrap();
     t.db()
         .execute(
             "UPDATE terrain SET water=zeroblob(length(water)) WHERE x=? AND z=?",
@@ -310,6 +363,34 @@ fn water_checksum_distinguishes_dry_from_dropped() {
         .unwrap();
     t.reject("water mismatch");
     assert!(t.send(DESCRIBE).contains("water mismatch"));
+}
+
+#[test]
+fn bake_only_survey_checks_overview_and_rejects_writes_and_resident_commands() {
+    let source = r#"{"op":"generate","recipe":{"seed":73,"landscape":"highlands","side":768,"homes":0,"trees":1,"rocks":0}}"#;
+    let mut t = Trial::new("survey", source);
+    let manifest = t.author();
+    let path = t.dir.join("regions.sqlite");
+    let clean = fs::read(&path).unwrap();
+    // Corrupt before opening: an active survey pins its read transaction.
+    t.db()
+        .execute("UPDATE overview SET heights=zeroblob(length(heights))", [])
+        .unwrap();
+    t.reject("bake overview mismatch");
+    fs::write(&path, clean).unwrap();
+    let before = t.snapshot();
+    assert_eq!(parse(&t.send(OPEN))["manifest"], manifest);
+    let inspect = r#"{"op":"region","action":{"op":"inspect"}}"#;
+    let survey = t.send(inspect);
+    assert_eq!(parse(&survey)["side"], 768);
+    let save = r#"{"op":"region","action":{"op":"save","changes":[{"kind":"prop","id":"tree1_1","removed":true}]}}"#;
+    assert_eq!(parse(&t.send(save))["error"], "scenario bake is read-only");
+    assert_eq!(
+        parse(&t.send(r#"{"op":"inspect"}"#))["error"],
+        "bake-only scenario requires a region action"
+    );
+    assert_eq!(t.send(inspect), survey);
+    assert!(before == t.snapshot());
 }
 
 #[test]
