@@ -426,7 +426,7 @@ test remain open.
 - [x] Save and replay fixed resident daylight from 10:00 to 14:00 (#58)
 - [x] Fit the shadow map to visible receivers away from noon (#73)
 - [x] Compare one full-scene stop at the image edge against the unfitted shadow box, since the all-caster check renders both sides into the same fitted map (#78)
-- [ ] Use one padding factor for the fitted and unfitted shadow boxes so the fitted box is never the wider one
+- [ ] Use one padding factor for the fitted and unfitted shadow boxes so the fitted box is never the wider one (in review: #93)
 - [x] Gate the 30° and 15° eave rows and the azimuth 0° foot rows in the low-sun contact test, not only 8° at -57° (#78)
 - [x] Test `Camera::traffic_view` with a floor below zero together with a non-noon sun (#78)
 - [x] Derive both wall-light test rays from stated azimuths and elevations and move the 14:00 west-wall sample away from saturation (254/255) (#78)
