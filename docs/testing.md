@@ -27,6 +27,7 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `relief` | Rebake the [hills](#inspect-a-generated-pass) from `plan` and reseat props without rescattering them. |
 | `move_stairs` | Shift the flight to `x` on an existing terrace. Reconnect the roads on both levels. |
 | `road` | Set a 2 m wide road through two or more points. Segments must be ≥1 cm. Name the `level` at a [crossing](#put-two-roads-through-the-same-vertex). |
+| `native_road` | Set one straight [hill road](#walk-a-hill-road) on dry ground, with `native_width` in metres. |
 | `site` | Set center, size and optional midpoint door (north/east/south/west). Omit the door for an obstacle. |
 | `remove` | Remove a known ID. |
 | `reset` | Clear this world. |
@@ -1379,6 +1380,40 @@ Door paths then target the combined network. A lone site without a road
 or landing has no connection. This is a greedy solver for small layouts, not
 a guarantee of optimal routes or a way to join separate pinned networks.
 Tight spaces can leave an approach without enough room for a road.
+
+### Walk a hill road
+
+The [hill road](../scenes/hill-road.jsonl) goes from one flat doorstep
+to another across a ridge. The plan saves only the two endpoints and
+`native_width` (0.1–2 m). This opts one straight ground road into
+following the resident relief. The usual 1 m site and span setbacks
+still apply. Ordinary roads, paths and automatic connectors still need
+level ground outside the bands.
+
+```sh
+target/release/strategy-engine < scenes/hill-road.jsonl |
+  jq -c 'select(.position) | [.result,.tick,.level,.position,.status]'
+```
+
+The six ground waypoints in `route` have no extra junctions on the hill.
+The graph compares horizontal lengths. The forecast and walker cover
+50.169247 m in 3D at 2 m/s, reaching the east house on tick **1506**.
+On ticks 375, 750 and 1125 the centre heights are about 1.4252, 1.8679
+and 1.4949 m. To see the walker on the slope, replay the first six
+lines and append:
+
+```jsonl
+{"op":"capture","camera":{"target":[28,10.25],"span":64,"yaw":0,"tilt":32,"size":[1080,540]}}
+{"op":"native_road","id":"climb","native_width":2,"points":[[7,10.25],[50,10.25]]}
+{"op":"step","ticks":1}
+```
+
+Expect a width refusal naming `climb`, then tick 751 on the original
+1.3 m road. The batch exits nonzero. A wet footprint fails first. For
+each facet touched by the swept square body, half the width times
+`|dh/dx| + |dh/dz|` must stay below the walking clearance (about
+0.22 m). No ground is cut or raised. The bounding window is limited
+to 2,048 cells, paint to 4,096 triangles and motion to 4,096 points.
 
 ## Inspect a generated pass
 
@@ -3788,9 +3823,36 @@ and walking reproduces the predicted blockage. All comparisons are relative to
 the start of the trip, not the current tick. Unpinning, starting a new trial,
 clearing it or resetting the layout removes the comparison. Pins are not saved.
 
-The 60 Hz clock is synthetic. F4 labels it as such: this is **not** an FPS
-benchmark. CPU timings, text and pixels can vary. The driver cannot verify
-native presentation, window focus, hardware gestures or perceived feel.
+### Compare virtual display rates
+
+The offscreen display defaults to 60 Hz. Set `STRATEGY_DRIVE_HZ` before
+launch (integer 4–1,000, checked before opening the scene) or use
+`Driver::at_rate` in Rust. This changes the duration of a display frame
+for both `advance` and held keys, not the 60 Hz simulation. Try two
+seconds of the same shift:
+
+```sh
+for hz in 30 60 120; do
+  printf '{"op":"key","key":"P"}\n{"op":"advance","frames":%d}\n' "$((2 * hz))" |
+    STRATEGY_DRIVE_HZ=$hz target/release/strategy-engine --drive --compact scenes/shift.jsonl |
+    jq -c 'select(.frame > 0) | [.frame,.census.tick]'
+done
+```
+
+Expect `[60,120]`, `[120,120]`, `[240,120]`. From play or resume,
+each frame targets `floor(elapsed_frames × 60 / hz)` additional ticks.
+At 120 Hz a tick can span two frames; there is no interpolation.
+Repainting at the same time or advancing while paused adds no ticks.
+
+Up to 15 due ticks run in one paint; 16 or more pause without catching
+up. At 30 Hz a gap of seven frame periods means 14 ticks, eight means
+16 and pauses. Exactly 15 would take 7½ periods, not a whole frame gap
+at 30 Hz; at 4 Hz it takes one frame. A normal eight-frame `advance`
+paints eight times, so it runs all 16 ticks without a stall.
+
+F4's virtual clock label stays at the 60 Hz simulation rate. This is
+**not** an FPS benchmark. CPU timings, text and pixels can vary. The driver
+cannot verify native presentation, window focus, hardware gestures or feel.
 
 ## Replay a layout in the viewer
 

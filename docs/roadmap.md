@@ -106,8 +106,8 @@ with named surfaces. Generated strokes stand in for hand-painted art.
 - [x] Replay grain to bread on the planted street and capture four directions (#60)
 - [x] Automate the working-street delivery and stock checks (#61)
 - [x] Check both carriers, balance every handover and replay rejected commands on the working street (#69)
-- [ ] Stop pinning the second store carrier's incidental corner wait at tick 3,960 in the working-street test (accept walking or waiting there)
-- [ ] Reject a convoy order on a moving working-street lane (for example a release on an unheld lane at tick 360) and compare the remaining delivery
+- [x] Reject a convoy order on a moving working-street lane (for example a release on an unheld lane at tick 360) and compare the remaining delivery (#91)
+- [ ] Replay `avoid` on a moving, unheld working-street lane in the rejected-commands test (refused with `hold the convoy before diverting it`) and credit `Grid::occupied` beside `Leg::turn_space` in the corner-wait comment
 - [ ] Test the mill cap, oven yard and loading canopy one cue at a time
 - [ ] Find the mill, bakery and store and trace the delivery from four sides without labels (human check)
 - [ ] Compare the canopy and cupola and approve the store colour (human check)
@@ -263,6 +263,12 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Generate resident slopes, cross terrace stairs and connect roads automatically (#29, #13, #4)
 - [x] Cross above a tunnel without switching levels and deliver via stairs (#50)
 - [x] Keep authored and generated routes on their surfaces through shared vertices (#55)
+- [x] [Walk a saved road across gentle dry relief](testing.md#walk-a-hill-road) and reject an unsafe width (#76)
+- [ ] Start the single-native-road test with an ordinary road already present and check the first native road is unchanged immediately after refusing a second ID
+- [ ] Pin all three relief profile limits: accept exactly 4,096 points and refuse 4,097
+- [ ] Follow relief per leg or document why an unrelated native road changes a flat 4,095-point `via` trip from arrival to `terrain profile exceeds 4096 points`
+- [ ] Prove or guard the 21-vertex `clip_face` capacity under floating-point rounding; fuzz nearly collinear roads with fixed seeds
+- [ ] Raise or restate the 2,048-cell paint window before larger maps: a 1.3 m wide native road fits about 61.8 m at 45° versus 508–679 m along an axis
 - [ ] Carry a road over water between sloping banks
 - [ ] Cross a generated cave and ridge at the same point without changing levels
 - [x] Pin the resident route results that streamed crossings must match (#59)
@@ -326,8 +332,9 @@ code still assumes a ridge in these places:
   uses the site centre. `World::assemble` and `entry_line` take the topmost
   support at the centre and door respectively. `trace` infers a hit site's
   level at its centre. Sites need explicit support and clearance per surface.
-- `Mesh::with_ribbons` draws each road or path at its first point's elevation
-  plus a paint offset. Graded approaches need a height profile.
+- Only the opt-in straight hill road clips its paint to native facets.
+  Other roads and paths still draw at the first point's elevation plus
+  an offset. A level landing and tapered fill still need terrain support.
   `inspect` exposes the fixed pair, stairs and grade links as
   `crossings.<id>`; the viewer labels each span cutaway **Reveal tunnel: {id}**.
 - A bridge over water needs hydrology. Do not treat water as walkable
@@ -470,6 +477,9 @@ but cannot keep a population working across streamed regions.
 - [x] Test loaded clearance at a tight entrance (#20)
 - [x] Keep [traffic ticks](testing.md#measure-thousands-of-walkers) allocation-free through crew and route changes (#64)
 - [ ] Reduce the cost of regrouping 256 disjoint lanes without changing which crews share a district
+- [x] Replay two seconds at [30, 59, 60, 120 and 144 virtual Hz](testing.md#compare-virtual-display-rates) and match tick 120 (#79)
+- [ ] Report the virtual display rate in driver replies so a trace records its own cadence
+- [ ] Compare captures at matching ticks inside the cross-rate replay test
 - [ ] Load regions for actors and keep simulation at 60 Hz independent of presentation
 - [ ] Inspect terrain-aware movement in weather and changing light at strategy zoom (human check)
 - [x] Track [supply tickets by resident](testing.md#follow-a-grain-ticket) with a bounded custody log before reassignment (#77)
@@ -536,7 +546,8 @@ package without invalidating genuinely dry regions.
 - [ ] Change only the sign of a spillway coordinate in the fingerprint field tests
 - [ ] Revisit direct `Flow` and `Demand` field reads in `initializer`; only the lane and supply walks destructure them exhaustively
 - [x] [Open a named resident scenario revision and verify its authored plan](testing.md#open-a-named-scenario-revision) (#75)
-- [ ] Give the scenario test a unique temporary directory and a cleanup guard instead of relying on the process ID and successful completion
+- [x] Give the scenario test a unique temporary directory and a cleanup guard instead of relying on the process ID and successful completion (#91)
+- [ ] Guard the `cli-river-{pid}.sqlite` temporary file in tests/hydrology.rs like the scenario directory
 - [ ] Report JSON syntax errors in malformed scenario commands instead of falling through to the resident decoder and reporting an unknown operation
 - [ ] Test that fingerprinting rejects files longer than their length prefix on non-Unix targets without relying on `/dev/zero`
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
