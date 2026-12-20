@@ -20,7 +20,7 @@ mod workers;
 pub use environment::Environment;
 pub use fingerprint::Fingerprint;
 pub use generate::{Landscape, Recipe};
-pub use geometry::{Doorway, Hit};
+pub use geometry::{Doorway, Hit, SupportGroup};
 use glam::DVec2;
 pub use kit::{Archetype, Bay, Construction, CrownClearance, Finish, Roof};
 pub use motion::{Motion, MotionStatus, Route, TICK_HZ, Waypoint};
@@ -91,6 +91,11 @@ pub enum Command {
     Reset {},
     /// Return all authored geometry and derived paths.
     Inspect {},
+    /// Read authored support. Omit one slot hypothetically, never physically.
+    Support {
+        site: String,
+        without: Option<String>,
+    },
     /// Return the door-to-door road itinerary as [x,z] waypoints with
     /// explicit levels, ready for a travel or forecast via route.
     Route {
@@ -448,6 +453,13 @@ pub enum Reply<'a> {
     },
     Water(Water),
     Snapshot(Snapshot<'a>),
+    /// In topological order, roots or groups with any attached parent stay.
+    /// Only newly unsupported dependants are listed, not the omitted group.
+    Support {
+        site: &'a str,
+        groups: &'a [SupportGroup],
+        unsupported: Vec<&'a str>,
+    },
     Route {
         via: Vec<RoutePoint<'a>>,
     },
@@ -830,6 +842,7 @@ impl Session {
             }
             Command::Reset {} => *world = World::default(),
             Command::Inspect {} => return Ok(Reply::Snapshot(world.snapshot())),
+            Command::Support { site, without } => return world.support(&site, without.as_deref()),
             Command::Route { from, to } => {
                 let via = world.snapshot().between(&from, &to)?;
                 if !Route::POINT_COUNTS.contains(&via.len()) || !via.iter().all(|p| in_bounds(p.at))

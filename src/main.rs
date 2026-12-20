@@ -105,8 +105,16 @@ fn main() -> io::Result<ExitCode> {
         println!();
         return Ok(ExitCode::SUCCESS);
     }
-    if !args.is_empty() {
+    let mut session = Session::default();
+    if let [flag, file] = args.as_slice()
+        && flag == "--support-fixture"
+    {
+        session
+            .load_support_fixture(&std::fs::read_to_string(file)?)
+            .map_err(io::Error::other)?;
+    } else if !args.is_empty() {
         eprintln!("usage: strategy-engine [--schema]  (reads JSON Lines from stdin)");
+        eprintln!("       strategy-engine --support-fixture FILE.json");
         eprintln!("       strategy-engine --bake-regions SCENE.jsonl NEW.sqlite");
         eprintln!(
             "       strategy-engine --regions [--render] REGION.sqlite or --regions --schema"
@@ -122,7 +130,6 @@ fn main() -> io::Result<ExitCode> {
         return Ok(ExitCode::from(2));
     }
 
-    let mut session = Session::default();
     stream(|cmd, out| {
         session
             .execute(cmd)

@@ -1,0 +1,8 @@
+[
+  {"group":{"id":"control","root":false,"parents":["right","left"]},"center":[0,2.75,2],"size":[4,0.5,0.5]},
+  {"group":{"id":"right","root":true,"parents":[]},"center":[1.75,1.25,2],"size":[0.5,2.5,0.5]},
+  {"group":{"id":"post","root":true,"parents":[]},"center":[-1.75,1.25,-2],"size":[0.5,2.5,0.5]},
+  {"group":{"id":"neighbour","root":true,"parents":[]},"center":[2.25,1.5,-2],"size":[0.5,3,0.5]},
+  {"group":{"id":"left","root":true,"parents":[]},"center":[-1.75,1.25,2],"size":[0.5,2.5,0.5]},
+  {"group":{"id":"beam","root":false,"parents":["post"]},"center":[0,2.75,-2],"size":[4,0.5,0.5]}
+]
