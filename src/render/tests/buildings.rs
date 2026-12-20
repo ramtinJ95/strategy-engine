@@ -174,6 +174,18 @@ fn building_visibility() {
                 assert_eq!(before.camera - after.camera, 22752);
                 assert_eq!(before.shadow - after.shadow, 12000);
                 assert_eq!(a.draw_calls, b.draw_calls);
+            } else {
+                let intact = r.readback(&target.output).unwrap();
+                let depth = r.readback(r.shadow.texture()).unwrap();
+                let cut = Some("mill-7");
+                let lifted = compare(&mut r, &pages, &target, cam, cut);
+                let calls = check_bound(&r, &pages, cam, cut, Light::NOON);
+                assert_eq!(calls.map(|[c, s]| c + s), lifted.map(|f| f.draw_calls));
+                assert!(
+                    intact != r.readback(&target.output).unwrap(),
+                    "{name} {cam:?}"
+                );
+                assert!(depth == r.readback(r.shadow.texture()).unwrap());
             }
         }
         let cam = stops(size)[2];
@@ -383,6 +395,42 @@ fn daylight_fitted_culling_matches_all_casters() {
     }
 }
 
+#[test]
+#[ignore = "sun through an east-facing doorway; requires a wgpu adapter"]
+fn building_visibility_east_sun() {
+    let mut r = Renderer::new().unwrap();
+    let mut w = World::default();
+    let mut site = load("town").sites["home2"].plan.clone();
+    site.center = glam::DVec2::ZERO;
+    site.size = [4.5, 5.].into();
+    site.door = Some(crate::Side::East);
+    site.door_angle = Some(90.);
+    w.place("hall".into(), site).unwrap();
+    let pages = pair(&r, &w);
+    let cam = door_camera(&w.sites["hall"]);
+    let target = r.target(cam.size);
+    // At 15° from due east the light can enter the open leaves. From
+    // due west the shell hides the 120-triangle table, not the hearth.
+    for (x, saved) in [(1., 0), (-1., 120)] {
+        let light = Light {
+            direction: glam::Vec3::new(x, 15_f32.to_radians().tan(), 0.),
+            ..Light::NOON
+        };
+        let [all, live] = compare_at(&mut r, &pages, &target, cam, None, light);
+        assert_eq!(all.last_static.shadow - live.last_static.shadow, saved);
+        if x > 0. {
+            let depth = r.readback(r.shadow.texture()).unwrap();
+            let stale = Frame {
+                light,
+                stale_room_sun: true,
+                ..Default::default()
+            };
+            r.draw(&pages[1], cam, &target, None, &stale);
+            assert!(depth != r.readback(r.shadow.texture()).unwrap());
+        }
+    }
+}
+
 // Exercise the room guard independently of the public clock range. The
 // third draw keeps the true light matrix and shader but lies to the room
 // guard, reproducing the old fixed-sun failure as a negative control.
@@ -392,17 +440,16 @@ fn building_visibility_sun_sweep() {
     let mut r = Renderer::new().unwrap();
     let size = [320, 200];
     let target = r.target(size);
-    let mut stale_depth = 0;
-    let mut stale_color = 0;
     for name in ["town", "forest"] {
         let pages = pair(&r, &load(name));
-        let before = stale_depth;
+        let mut stale_depth = 0;
+        let mut stale_color = 0;
         for cam in stops(size).into_iter().take(3) {
             for elevation in [60_f32, 30., 15., 8., 3.] {
                 let (y, horizontal) = elevation.to_radians().sin_cos();
                 for azimuth in [-57_f32, 0., 45., 90., 115., 180.] {
                     // Keep the grazing rays and the two views that expose
-                    // stale color in CI. Release sweeps the entire grid.
+                    // stale color locally. Release sweeps the entire grid.
                     if cfg!(debug_assertions)
                         && !matches!(
                             (elevation, azimuth),
@@ -434,12 +481,9 @@ fn building_visibility_sun_sweep() {
                 }
             }
         }
-        if !cfg!(debug_assertions) {
-            assert!(stale_depth > before, "{name}");
-        }
+        eprintln!("{name}: stale depth {stale_depth}, color {stale_color}");
+        assert!(stale_depth > 0 && stale_color > 0, "{name}");
     }
-    eprintln!("stale depth {stale_depth}, color {stale_color}");
-    assert!(stale_depth > 0 && stale_color > 0);
 }
 
 // Count the two pass walks per page. Match draw's camera-relative origin
@@ -550,7 +594,7 @@ fn building_visibility_mixed() {
     for minute in [600, 720, 840] {
         let light = crate::Environment::new(minute).unwrap().light();
         for (span, tilt) in [(24., 30.), (72., 35.), (180., 65.)] {
-            // CI faces each side; release also checks the oblique views.
+            // The local debug pass faces each side; release adds oblique views.
             let step = if cfg!(debug_assertions) { 90 } else { 30 };
             for yaw in (0..360).step_by(step) {
                 let cam = Camera {
