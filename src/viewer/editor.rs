@@ -10,6 +10,7 @@ struct Drag {
 enum Grab {
     Site {
         id: String,
+        plane_y: Option<f32>,
         offset: Vec2,
         original: Site,
         last: Vec2,
@@ -200,11 +201,24 @@ impl Editor {
                 let terrace_step = terrain == Some(Part::Stairs)
                     && level.is_none_or(|id| id == crate::terrain::GROUND);
                 self.selected = site;
-                let grab = if let Some((id, site)) = self.selection() {
+                let grab = if let Some(id) = &self.selected {
+                    let site = &self.session.world.sites[id];
+                    // The terrain hit can switch faces as the pointer crosses
+                    // a deck edge. Anchor both ends of an explicit drag to
+                    // the original support, even when the cap is visible.
+                    let plane_y = site.level.as_ref().map(|_| {
+                        site.support
+                            .as_ref()
+                            .expect("levelled site has support")
+                            .elevation as f32
+                    });
+                    let anchor =
+                        plane_y.map_or_else(|| Vec2::from(ground), |y| camera.plane(pixel, y));
                     Grab::Site {
-                        id: id.to_owned(),
-                        original: site.clone(),
-                        offset: site.center.as_vec2() - Vec2::from(ground),
+                        id: id.clone(),
+                        original: site.plan.clone(),
+                        plane_y,
+                        offset: site.center.as_vec2() - anchor,
                         last: site.center.as_vec2(),
                     }
                 } else if terrace_step {
@@ -249,13 +263,20 @@ impl Editor {
         let command = match &mut drag.grab {
             Grab::Site {
                 id,
+                plane_y,
                 offset,
                 original,
                 last,
             } => {
-                let (point, _, _, _) =
-                    camera.terrain(&self.session.world, pixel, self.cutaway.as_deref());
-                let candidate = Vec2::new(point.x, point.z) + *offset;
+                let point = match *plane_y {
+                    Some(y) => camera.plane(pixel, y),
+                    None => {
+                        let (p, _, _, _) =
+                            camera.terrain(&self.session.world, pixel, self.cutaway.as_deref());
+                        Vec2::new(p.x, p.z)
+                    }
+                };
+                let candidate = point + *offset;
                 if candidate.distance(*last) < 0.001 {
                     return;
                 }
@@ -341,4 +362,82 @@ impl Editor {
         });
         self.apply(id.to_owned(), rotated);
     }
+}
+
+#[test]
+fn drag_plane_is_the_explicit_support_not_the_visible_surface() {
+    // Orthographic translations alone cannot distinguish two parallel
+    // planes: the grab offset cancels a constant height error.
+    let mut editor = Editor::load(include_str!("../../scenes/underpass-house.jsonl")).unwrap();
+    let camera = Camera {
+        size: [916, 740],
+        ..Camera::default()
+    }
+    .resolve()
+    .unwrap();
+    for (id, pixel, expected) in [
+        ("low", [624., 420.], Some(0.)),
+        ("high", [518., 320.], Some(7.)),
+        // West has a resolved deck support but no authored level.
+        ("west", [111., 346.], None),
+    ] {
+        editor.select(camera, pixel.into());
+        assert_eq!(editor.selected.as_deref(), Some(id));
+        let Grab::Site { plane_y, .. } = editor.drag.as_ref().unwrap().grab else {
+            panic!("expected a site drag");
+        };
+        assert_eq!(plane_y, expected, "{id}");
+        editor.finish(false);
+    }
+
+    // Behind the house the centre ray reaches the jamb at x=12 before
+    // the floor at 9.25 + 2.5 * cot(30°) / sqrt(2). A stationary press
+    // must not move the house by that difference or clear its trial.
+    let oblique = Camera {
+        target: [9.25, 6.25],
+        target_y: 2.5,
+        yaw: 315.,
+        tilt: Some(30.),
+        span: 16.,
+        ..camera
+    };
+    let pixel = Vec2::new(458., 370.);
+    editor.select(oblique, pixel);
+    assert_eq!(editor.selected.as_deref(), Some("low"));
+    editor.preview(oblique, pixel);
+    editor.finish(false);
+    assert_eq!(editor.error, None);
+    assert_eq!(
+        editor.session.world.sites["low"].center.to_array(),
+        [7., 4.]
+    );
+    assert!(editor.session.traffic().is_some());
+}
+
+#[test]
+fn unlevelled_drag_tracks_relief_from_crest_to_pass() {
+    let mut editor = Editor::map(
+        r#"{
+        "relief":{"seed":73,"peak":14,"half_pass":10},
+        "sites":{"rock":{"center":[22,0],"size":[3,3],"prop":"boulder"}}
+    }"#,
+    )
+    .unwrap();
+    // Aim at the seed-73 vertex. At 30 px/m, 420 px west reaches x=8
+    // on the flat pass. At 45 degrees the fall shifts z by -12.387 m.
+    let camera = Camera {
+        target: [22., 0.],
+        target_y: 12.386_970_5,
+        yaw: 0.,
+        tilt: Some(45.),
+        span: 32.,
+        size: [960, 600],
+    };
+    editor.select(camera, Vec2::new(480., 300.));
+    assert_eq!(editor.selected.as_deref(), Some("rock"));
+    editor.preview(camera, Vec2::new(60., 300.));
+    editor.finish(false);
+    assert_eq!(editor.error, None);
+    let at = editor.session.world.sites["rock"].center;
+    assert!(at.abs_diff_eq([8., -12.38697052].into(), 0.00005), "{at}");
 }
