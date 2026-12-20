@@ -288,11 +288,11 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Bound type and byte length of every package column before reading it when a package is opened, beyond the navigation section
 - [ ] Reject a second `navigation` header row with a plain package error instead of `QueryReturnedMoreThanOneRow`
 - [ ] Make the reopened graph comparison use the actual roads, stairs, crossings and site opt-outs so it distinguishes “disconnected from roads” from “no connected path”
-- [ ] Compare a disconnected or unreachable endpoint pair through the reopened graph; all tested four-home Highlands layouts are connected
+- [ ] Compare a disconnected or unreachable endpoint pair through the reopened graph; all tested four-home Highlands layouts are connected (in review: #139)
 - [x] Pin span ID order with three spans whose IDs do not follow their positions, and pin the duplicate-point route as literal waypoints (#90)
 - [x] Evict and reload the regions along a [cross-region route](testing.md#compare-resident-and-streamed-routes) without losing or adding connections (#101)
 - [ ] Describe `RoutePoint.level` as the level the waypoint is on, not the level to follow there, especially at ascending stair or grade landings and the final door
-- [ ] Test that streamed `route` accepts 64-byte IDs and leaves the session unchanged after `Stream::execute` rejects identical endpoints or unknown IDs
+- [ ] Test that streamed `route` accepts 64-byte IDs and leaves the session unchanged after `Stream::execute` rejects identical endpoints or unknown IDs (in review: #139)
 - [ ] Remove `op: "route"` from `--scenario --schema` or document why it is advertised when scenario surveys open with routes disabled
 - [ ] Align refusal order for malformed route IDs: JSON Lines checks IDs before `route requires --regions --navigation` or `package has no navigation section`, unlike `Stream::execute`
 - [ ] Remove the unused `actual.paths` copy in `compare_with` or query it
@@ -316,15 +316,15 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Try another portal when `auto_roads` drops a connector at the terrace rim; test a shelf site at `[-8,-13.25]` with `stair_x: -12` and `north_terrace_x: -5` (#112)
 - [ ] Consider shorter legal straight connectors to authored or generated roads after a rim rejection; the retry currently considers only portals
 - [x] Pin today's portal-only retry: a shelf house beside a shorter authored spur still gets the 10 m stair connection (#125)
-- [ ] Assert that `generated_roads` is empty after the authored `short` road is added in `terrace_rim_retry_skips_a_shorter_connection_to_an_authored_road`
+- [ ] Assert that `generated_roads` is empty after the authored `short` road is added in `terrace_rim_retry_skips_a_shorter_connection_to_an_authored_road` (in review: #139)
 - [ ] Reuse the router across rim rejections while the roads are unchanged, or bound the work: each later road can trigger another solve of a retried anchor, giving O(N²) loop passes
 - [ ] Normalise decimal flush faces like heights: `center: [0,0.2]`, `size: [16.2,12]` and `edge_z: -7.9` currently miss by a rounding step
 - [x] Pin north before south in `Crossing::grades` and the position of `north_terrace_x` in the `Span` fingerprint encoding (#100, #125)
 - [x] Assert the pick's ground point and elevation beside the terrace rim (about `[1, z]` and 3.6) so a side-face hit cannot pass (#100)
 - [x] Document and pin the original north terrace rule: it accepted `[[-7, -9 - 1e-12], [1, -9]]` but refused the exactly parallel road (#125)
 - [x] [Refuse a road that runs along the north terrace rim](testing.md#walk-from-a-terrace-onto-a-deck) within `network::EPS` across the face width and ends at the landing: measure distance to the rim line across the face, not endpoint `|dz|` (a long shallow segment such as `[[-100, -9 - 2e-8], [1, -9]]` stays within 1.4e-9 m of the rim) (#132)
-- [ ] Test a skew segment ending at the landing whose far endpoint lies inside the face width, and an east-to-landing approach (`[[11,-dz],[1,0]]`)
-- [ ] Assert the full error string in `terrace_rim_counts_the_tolerance_at_the_face_edge_from_the_landing` instead of a substring
+- [ ] Test a skew segment ending at the landing whose far endpoint lies inside the face width, and an east-to-landing approach (`[[11,-dz],[1,0]]`) (in review: #139)
+- [ ] Assert the full error string in `terrace_rim_counts_the_tolerance_at_the_face_edge_from_the_landing` instead of a substring (in review: #139)
 - [x] Refuse `south_bank` on an east-west span in its own test and pin the "on the west or east ends" wording for turned spans (#90)
 - [x] Pick a turned ridge’s shoulder with the cap lifted and sample slanted rain there (#90)
 - [x] Mirror the slanted-rain probe against the west face of a turned shoulder (#98)
