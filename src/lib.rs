@@ -10,6 +10,7 @@ mod preview;
 pub mod regions;
 mod render;
 mod routes;
+pub mod scenario;
 mod spatial;
 mod terrain;
 pub mod traffic;

@@ -1,3 +1,6 @@
+#[path = "working_street/scenario.rs"]
+mod scenario;
+
 use super::{engine, run, transcript};
 use serde_json::{Value, json};
 use std::fmt::Write;
