@@ -110,10 +110,17 @@ struct Lane {
 
 impl Lane {
     fn new(map: &crate::Snapshot<'_>, flow: Flow) -> Result<Self, String> {
+        Self::compile(flow, |from, to, width| Leg::between(map, from, to, width))
+    }
+
+    fn compile(
+        flow: Flow,
+        mut between: impl FnMut(&str, &str, f64) -> Result<Arc<Leg>, String>,
+    ) -> Result<Self, String> {
         let width = if flow.cargo.is_some() { 0.8 } else { WIDTH };
-        let leg = Leg::between(map, &flow.from, &flow.to, width)?;
+        let leg = between(&flow.from, &flow.to, width)?;
         let reverse = (flow.trips > 1)
-            .then(|| Leg::between(map, &flow.to, &flow.from, WIDTH))
+            .then(|| between(&flow.to, &flow.from, WIDTH))
             .transpose()?;
         let manifest = flow.cargo.map(|_| Manifest {
             at_source: u32::from(flow.count) * u32::from(flow.trips),
@@ -213,7 +220,7 @@ impl Lane {
 
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Serialize)]
-struct Leg {
+pub(crate) struct Leg {
     forecast: Motion,
     #[serde(skip)]
     bounds: (DVec3, DVec3),
@@ -230,11 +237,21 @@ impl Leg {
         to: &str,
         width: f64,
     ) -> Result<Arc<Self>, String> {
+        Self::between_on(map.world, Some(map), from, to, width)
+    }
+
+    pub(crate) fn between_on<'a>(
+        read: impl crate::motion::Reads<'a>,
+        map: Option<&crate::Snapshot<'a>>,
+        from: &str,
+        to: &str,
+        width: f64,
+    ) -> Result<Arc<Self>, String> {
         let route = Route::Between {
             from: from.into(),
             to: to.into(),
         };
-        let forecast = Motion::forecast_on(map.world, route, SPEED, width, HEIGHT, Some(map))?;
+        let forecast = Motion::forecast_on(read, route, SPEED, width, HEIGHT, map)?;
         let mut offsets = vec![0.];
         let start = forecast.points[0];
         let mut bounds = (start, start);
@@ -446,6 +463,16 @@ impl Traffic {
     }
 
     pub(crate) fn start(world: &World, flows: Vec<Flow>) -> Result<Self, String> {
+        let mut map = None;
+        Self::start_on(flows, |from, to, width| {
+            Leg::between(map.get_or_insert_with(|| world.snapshot()), from, to, width)
+        })
+    }
+
+    pub(crate) fn start_on(
+        flows: Vec<Flow>,
+        mut between: impl FnMut(&str, &str, f64) -> Result<Arc<Leg>, String>,
+    ) -> Result<Self, String> {
         if !(1..=MAX_FLOWS).contains(&flows.len())
             || flows
                 .iter()
@@ -468,10 +495,9 @@ impl Traffic {
                 order.validate()?;
             }
         }
-        let map = world.snapshot();
         let mut lanes = Vec::with_capacity(flows.len());
         for flow in flows {
-            lanes.push(Lane::new(&map, flow)?);
+            lanes.push(Lane::compile(flow, &mut between)?);
         }
         Self::with_lanes(lanes, has_orders, None)
     }
@@ -862,6 +888,26 @@ fn move_agents(
 mod scale {
     use super::*;
     use crate::Session;
+
+    impl Traffic {
+        // Exercise both schedules even on a single-worker test host.
+        pub(crate) fn compare_schedules(&self, world: &World) {
+            assert_eq!(self.districts.len(), 2);
+            let mut serial = self.clone();
+            let mut parallel = self.clone();
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(4)
+                .build()
+                .unwrap();
+            for ticks in [90, 90, 1, 120] {
+                serial.run_ticks(ticks, false);
+                pool.install(|| parallel.run_ticks(ticks, true));
+                serial.assert_same_state(&parallel);
+                assert_eq!(serial.fingerprint(world), parallel.fingerprint(world));
+            }
+            assert!(serial.arrived >= 2);
+        }
+    }
 
     fn avenues() -> Traffic {
         let mut s = Session::default();

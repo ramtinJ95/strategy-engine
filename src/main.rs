@@ -78,15 +78,7 @@ fn main() -> io::Result<ExitCode> {
             regions::Stream::open(file.as_ref(), render)
         }
         .map_err(io::Error::other)?;
-        return lines(|line, out| {
-            let action =
-                serde_json::from_str(line).map_err(|e| match serde_json::from_str(line) {
-                    Ok(Command::Traffic { .. } | Command::StepCensus { .. }) => {
-                        "streamed sessions cannot start or step traffic; use a resident session"
-                            .into()
-                    }
-                    other => decode_error(other, e),
-                })?;
+        return stream(|action, out| {
             world
                 .execute(action)
                 .map(|reply| serde_json::to_writer(out, &reply))

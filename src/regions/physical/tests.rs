@@ -1,3 +1,4 @@
+mod traffic;
 mod walk;
 
 use super::*;
@@ -170,7 +171,7 @@ fn forecast_finds_cold_overhang_and_observes_save_revision() {
         unreachable!()
     };
     assert_eq!(
-        s.cache.worker.prepare(0, old).unwrap_err(),
+        s.cache.worker.prepare(0, Request::Solo(old)).unwrap_err(),
         "stale physical read"
     );
     let after = predict(&mut s, &mut r, cmd).unwrap();

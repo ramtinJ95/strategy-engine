@@ -16,6 +16,7 @@ use std::collections::VecDeque;
 
 mod forecast;
 pub use forecast::Forecast;
+pub(super) use forecast::Request;
 #[cfg(test)]
 mod tests;
 
@@ -120,8 +121,8 @@ impl Owners {
 }
 
 #[derive(Debug)]
-pub(super) struct Walk {
-    pub motion: crate::Motion,
+pub(super) struct Prepared {
+    pub trial: crate::Trial,
     pub owners: std::sync::Arc<Owners>,
 }
 
@@ -268,6 +269,8 @@ const _: () = assert!(MAX_HITS.is_power_of_two() && Query::work_bytes(MAX_HITS) 
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Stats {
     pub loads: u64,
+    #[cfg(test)]
+    pub reads: u64,
     pub peak_pages: usize,
     pub peak_bytes: usize,
     pub peak_work: usize,
@@ -303,6 +306,10 @@ impl Simulation {
     }
 
     fn page(&mut self, store: &Store, key: Key, revision: i64) -> Result<&Page> {
+        #[cfg(test)]
+        {
+            self.stats.reads += 1;
+        }
         if revision != self.revision {
             return Err("stale physical read".into());
         }

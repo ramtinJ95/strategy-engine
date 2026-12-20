@@ -390,7 +390,7 @@ pub struct World {
     sites: BTreeMap<String, PlacedSite>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 enum Trial {
     Solo(Motion),
     Traffic(Traffic),
@@ -404,12 +404,25 @@ fn step_trial<T>(trial: Option<&mut T>, ticks: u32) -> Result<&mut T, String> {
 }
 
 impl Trial {
-    #[cfg(feature = "viewer")]
     fn clock(&self) -> (u64, bool) {
         match self {
             Self::Solo(m) => (m.tick, m.moving()),
             Self::Traffic(t) => (t.tick, t.moving()),
         }
+    }
+
+    fn advance(&mut self, ticks: u32, compact: bool) -> Result<Option<traffic::Census>, String> {
+        match self {
+            Self::Solo(_) if compact => return Err("start a traffic trial first".into()),
+            Self::Solo(m) => m.advance(ticks),
+            Self::Traffic(t) => {
+                t.advance(ticks);
+                if compact {
+                    return Ok(Some(t.census()));
+                }
+            }
+        }
+        Ok(None)
     }
 
     fn reply(&self) -> Reply<'_> {
@@ -1004,7 +1017,7 @@ impl Session {
                 let Some(Trial::Traffic(t)) = &mut self.trial else {
                     return Err("start a traffic trial first".into());
                 };
-                t.control(world, lane, action)?;
+                t.control(Some(world), lane, action)?;
                 return Ok(Reply::Traffic(t));
             }
             Command::Resident { id } => {
@@ -1044,15 +1057,8 @@ impl Session {
             Command::Step { ticks } | Command::StepCensus { ticks } => {
                 let trial = step_trial(self.trial.as_mut(), ticks)?;
                 let compact = matches!(command, Command::StepCensus { .. });
-                match trial {
-                    Trial::Solo(_) if compact => return Err("start a traffic trial first".into()),
-                    Trial::Solo(m) => m.advance(ticks),
-                    Trial::Traffic(t) => {
-                        t.advance(ticks);
-                        if compact {
-                            return Ok(Reply::Census(t.census()));
-                        }
-                    }
+                if let Some(census) = trial.advance(ticks, compact)? {
+                    return Ok(Reply::Census(census));
                 }
                 return Ok(trial.reply());
             }

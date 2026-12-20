@@ -1,15 +1,16 @@
-//! Prepare both travel and forecast entirely on the exclusive storage owner.
+//! Compile solo motion and traffic entirely on the exclusive storage owner.
 //! A save cannot interleave its reads. No page reference escapes a visit.
 use super::{
-    Cast, Key, Owners, Page, Query, Reading, Simulation, Store, WORK_BYTES, Walk, check_point,
+    Cast, Key, Owners, Page, Prepared, Query, Reading, Simulation, Store, WORK_BYTES, check_point,
     owner,
 };
 use crate::{
-    Hit, Motion, Route, RoutePoint, Support, World,
+    Hit, Motion, Route, RoutePoint, Support, Trial, World,
     motion::Reads,
     network::Routing,
     regions::Navigation,
     terrain::{Field, GROUND},
+    traffic::{Flow, Leg, Traffic},
 };
 use glam::{DVec2, DVec3};
 use schemars::JsonSchema;
@@ -34,6 +35,7 @@ const PROFILE: usize = 1 << 20;
 #[derive(Default, Debug, Clone, Copy)]
 pub(crate) struct Cost {
     pub visits: usize,
+    pub profiles: usize,
     pub contacts: usize,
     pub work: usize,
     pub owner: Option<Key>,
@@ -66,6 +68,31 @@ impl Forecast {
         };
         PROFILE + WORK_BYTES + input
     }
+}
+
+// One command, one revision, one budget and one dependency mask, including
+// the empty return legs of shuttles. Never share profiles across commands.
+pub(in crate::regions) enum Request {
+    Solo(Forecast),
+    Traffic(Vec<Flow>),
+}
+
+impl Request {
+    fn charge(&self) -> usize {
+        match self {
+            Self::Solo(f) => f.charge(),
+            Self::Traffic(flows) => {
+                let mut bytes = PROFILE + WORK_BYTES + flows.capacity() * size_of::<Flow>();
+                for flow in flows {
+                    bytes += flow.from.capacity()
+                        + flow.to.capacity()
+                        + flow.orders.capacity() * size_of::<crate::traffic::Order>();
+                    bytes += flow.orders.iter().map(|o| o.job.capacity()).sum::<usize>();
+                }
+                bytes
+            }
+        }
+    }
 
     pub(in crate::regions) fn run(
         self,
@@ -73,7 +100,7 @@ impl Forecast {
         store: &Store,
         nav: &Navigation,
         revision: i64,
-    ) -> Result<Walk, String> {
+    ) -> Result<Prepared, String> {
         let mut map = Map {
             sim,
             store,
@@ -86,28 +113,52 @@ impl Forecast {
             },
         };
         let answer = if map.cost.work > WORK {
-            Err("forecast exceeds work budget".into())
+            Err(match self {
+                Self::Solo(_) => "forecast exceeds work budget",
+                Self::Traffic(_) => "traffic exceeds setup work budget",
+            }
+            .into())
         } else if revision != map.sim.revision {
             Err("stale physical read".into())
         } else {
-            Motion::start_on(
-                &mut map,
-                self.route,
-                self.speed,
-                self.width,
-                self.height,
-                None,
-            )
+            match self {
+                Self::Solo(f) => {
+                    Motion::start_on(&mut map, f.route, f.speed, f.width, f.height, None)
+                        .map(Trial::Solo)
+                }
+                Self::Traffic(flows) => map.traffic(flows).map(Trial::Traffic),
+            }
         };
         map.sim.stats.forecast = map.cost;
-        answer.map(|motion| Walk {
-            motion,
+        answer.map(|trial| Prepared {
+            trial,
             owners: map.owners.into(),
         })
     }
 }
 
 impl Map<'_> {
+    fn traffic(&mut self, flows: Vec<Flow>) -> Result<Traffic, String> {
+        // Reserve 256 KiB per distinct directed profile (ground only):
+        // positions, distance offsets, <=64 corridor boxes and bounded IDs.
+        // Count each Arc once, not once per agent, lane or shuttle trip.
+        const PROFILES: usize = (4 << 20) / (256 << 10);
+        let mut legs = std::collections::BTreeMap::new();
+        Traffic::start_on(flows, |from, to, width| {
+            let key = (from.to_owned(), to.to_owned(), width.to_bits());
+            if let Some(leg) = legs.get(&key) {
+                return Ok(std::sync::Arc::clone(leg));
+            }
+            if legs.len() == PROFILES {
+                return Err("traffic exceeds shared profile budget".into());
+            }
+            let leg = Leg::between_on(&mut *self, None, from, to, width)?;
+            legs.insert(key, leg.clone());
+            self.cost.profiles = legs.len();
+            Ok(leg)
+        })
+    }
+
     fn page(&mut self, key: Key) -> Result<&Page, String> {
         if self.cost.visits == VISITS {
             return Err("forecast exceeds page budget".into());
