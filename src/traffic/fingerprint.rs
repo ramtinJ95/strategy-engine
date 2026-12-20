@@ -59,16 +59,6 @@ impl Traffic {
             task_workers_last_tick: _,
         } = self;
 
-        let mut plan = Section::new("plan");
-        world.feed(&mut plan);
-        // Keep v1 bytes unchanged for old plans. Length-framed pairs in
-        // site ID order run to the end of this section.
-        for (id, site) in &world.sites {
-            if let Some(level) = &site.level {
-                id.feed(&mut plan);
-                level.feed(&mut plan);
-            }
-        }
         let mut clock = Section::new("clock");
         tick.feed(&mut clock);
         status.feed(&mut clock);
@@ -130,7 +120,7 @@ impl Traffic {
         Fingerprint::new(
             *tick,
             [
-                plan,
+                Section::plan(world),
                 initializer,
                 clock,
                 residents,

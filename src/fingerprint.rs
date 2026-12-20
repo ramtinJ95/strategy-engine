@@ -14,7 +14,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Arc};
 
-const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 1;
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct Fingerprint {
@@ -37,7 +37,41 @@ impl Section {
         section
     }
 
-    fn finish(self) -> String {
+    pub fn plan(world: &World) -> Self {
+        let mut section = Self::new("plan");
+        world.feed(&mut section);
+        // Keep v1 bytes unchanged for old plans. Length-framed pairs in
+        // site ID order run to the end of this section.
+        for (id, site) in &world.sites {
+            if let Some(level) = &site.level {
+                id.feed(&mut section);
+                level.feed(&mut section);
+            }
+        }
+        section
+    }
+
+    /// A single byte string, streamed rather than loaded into memory.
+    pub fn file(mut self, file: std::fs::File) -> std::io::Result<String> {
+        use std::io::Read;
+        let length = file.metadata()?.len();
+        length.feed(&mut self);
+        let mut reader = file.take(length + 1);
+        let mut buf = [0; 16384];
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            self.1.update(&buf[..n]);
+        }
+        if reader.limit() != 1 {
+            return Err(std::io::Error::other("file length changed while hashing"));
+        }
+        Ok(self.finish())
+    }
+
+    pub fn finish(self) -> String {
         use std::fmt::Write;
         let mut out = String::with_capacity(64);
         for byte in self.1.finalize() {
@@ -202,7 +236,7 @@ record!(Span: center, size, height, clear_height, opening_width, stair_x, west_b
 record!(Bank: length, height, link_z);
 record!(NorthSouthBank: length, height, link_x);
 record!(PlacedSite: plan; skip model, support);
-// Explicit levels are a sparse suffix of the plan section (see traffic/fingerprint).
+// Explicit levels are a sparse suffix of the plan section (see Section::plan).
 record!(Site: center, size, door, disconnected, wall_height, roof_rise, door_angle, landmark,
     construction, prop, high_crown, asset_seed; skip level);
 record!(Construction: archetype, roof, eave_lip, crown_clearance, front_bay, side_bay, plaster,

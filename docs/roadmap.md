@@ -276,7 +276,8 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Pick a turned ridge’s shoulder with the cap lifted and sample slanted rain there
 - [ ] Compare culled and unculled frames for north–south spans in the graphics suite
 - [x] Repeat the reservation wait at the west mouth and with a wide carrier (#72)
-- [ ] Resolve site support and clearance per surface and draw graded approaches ([dry stacked boulders](../scenes/stacked-props.jsonl) in review: #85)
+- [ ] Resolve site support and clearance per surface and draw graded approaches
+- [ ] [Place boulders under and on a dry span](../scenes/stacked-props.jsonl) (in review: #88)
 - [x] Carve a riverbed and model flow and wetness on resident terrain (#48)
 - [x] Fit or refuse a river near the map edge without sampling beyond the terrain (#74)
 - [ ] Pin the frame-inclusive bound of the 5 m outlet probe in the edge tests and sample the lattice directly in the hydrology unit tests
@@ -527,6 +528,10 @@ package without invalidating genuinely dry regions.
 - [ ] Match fingerprints for a wet `map` and an independent dry `map` followed by the same `hydrology` edit, regardless of terrain allocation
 - [ ] Change only the sign of a spillway coordinate in the fingerprint field tests
 - [ ] Revisit direct `Flow` and `Demand` field reads in `initializer`; only the lane and supply walks destructure them exhaustively
+- [x] [Open a named resident scenario revision and verify its authored plan](testing.md#open-a-named-scenario-revision) (#75)
+- [ ] Give the scenario test a unique temporary directory and a cleanup guard instead of relying on the process ID and successful completion
+- [ ] Report JSON syntax errors in malformed scenario commands instead of falling through to the resident decoder and reporting an unknown operation
+- [ ] Test that fingerprinting rejects files longer than their length prefix on non-Unix targets without relying on `/dev/zero`
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
