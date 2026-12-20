@@ -31,6 +31,7 @@ fn send(s: &mut Session, text: &str) {
 }
 
 fn step(s: &mut Session) {
+    assert_eq!(s.traffic().unwrap().census().worker_limit, 1);
     let before = ALLOCATIONS.load(Relaxed);
     s.execute(Command::Step { ticks: 1 }).unwrap();
     let delta = ALLOCATIONS.load(Relaxed) - before;
@@ -51,6 +52,11 @@ fn run(s: &mut Session, expected: TrafficStatus) {
         }
     }
     assert_eq!(s.traffic().unwrap().status, expected);
+    if expected == TrafficStatus::Complete {
+        let tick = s.traffic().unwrap().tick;
+        step(s);
+        assert_eq!(s.traffic().unwrap().tick, tick);
+    }
 }
 
 #[test]
@@ -115,6 +121,45 @@ fn deliveries_do_not_allocate_on_tick_or_leg_changes() {
     run(&mut s, TrafficStatus::Complete);
     let c = s.traffic().unwrap().census();
     assert_eq!((c.districts, c.supply.unwrap().delivered), (2, 6));
+
+    // Both carriers have picked up. Add another load and send the convoy
+    // round the east side of the approach before it reaches the stairs.
+    send(&mut s, include_str!("terrain/stair-delivery.jsonl"));
+    for _ in 0..160 {
+        step(&mut s);
+    }
+    assert_eq!(s.traffic().unwrap().census().supply.unwrap().carried, 2);
+    send(
+        &mut s,
+        r#"{"op":"reorder","request":0,"units":1}
+{"op":"restock","stock":{"site":"north","good":"ore","units":1}}
+{"op":"convoy","lane":0,"action":"hold"}"#,
+    );
+    step(&mut s);
+    send(
+        &mut s,
+        r#"{"op":"convoy","lane":0,"action":{"avoid":"approach"}}"#,
+    );
+    step(&mut s);
+    send(&mut s, r#"{"op":"convoy","lane":0,"action":"release"}"#);
+    for _ in 0..500 {
+        step(&mut s);
+    }
+    assert!(s.traffic().unwrap().agents[0].position.unwrap().x > 0.);
+    for _ in 0..1150 {
+        step(&mut s);
+    }
+    let carrier = &s.traffic().unwrap().agents[0];
+    assert_eq!(carrier.level.as_deref(), Some(ridge.as_str()));
+    let on_stairs = carrier.position.unwrap();
+    assert_eq!(on_stairs.x, -7.);
+    assert!((5.0..21.0).contains(&on_stairs.z));
+    send(&mut s, r#"{"op":"convoy","lane":0,"action":"hold"}"#);
+    step(&mut s);
+    assert_eq!(s.traffic().unwrap().agents[0].position, Some(on_stairs));
+    send(&mut s, r#"{"op":"convoy","lane":0,"action":"release"}"#);
+    run(&mut s, TrafficStatus::Complete);
+    assert_eq!(s.traffic().unwrap().census().supply.unwrap().delivered, 3);
 
     // Fill the admission list: all crews want the same road. One more
     // must be refused before constructing or stepping any lane.

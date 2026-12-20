@@ -346,6 +346,7 @@ but cannot keep a population working across streamed regions.
 - [x] Put 8,192 walkers on resident roads at once and compare serial replay (#21)
 - [x] Test loaded clearance at a tight entrance (#20)
 - [ ] Keep [traffic ticks](testing.md#measure-thousands-of-walkers) allocation-free through crew and route changes (in review: #64)
+- [ ] Reduce the cost of regrouping 256 disjoint lanes without changing which crews share a district
 - [ ] Load regions for actors and keep simulation at 60 Hz independent of presentation
 - [ ] Inspect terrain-aware movement in weather and changing light at strategy zoom (human check)
 - [ ] Trace one carrier and load through reassignment before pickup, in transit and after hand-off

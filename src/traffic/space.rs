@@ -119,6 +119,7 @@ impl Districts {
     // One label and at most one district per validated lane. A destination
     // change only regroups the same residents, never grows the grid.
     pub fn partition(&mut self, lanes: &[Lane]) {
+        debug_assert_eq!(self.ids.len(), lanes.len());
         let mut labels: arrayvec::ArrayVec<_, { super::MAX_FLOWS }> = (0..lanes.len()).collect();
         for (i, a) in lanes.iter().enumerate() {
             for (j, b) in lanes[..i].iter().enumerate() {
