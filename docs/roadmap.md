@@ -175,8 +175,10 @@ rather than switching floors there. These are authored ridge crossings,
 not generated caves or streamed navigation.
 
 A [resident river](testing.md#follow-a-spillway-downstream) cuts
-below the hills. Change one spillway to alter current and bank wetness
-downstream. Walkers cannot cross the channel. The pass stays dry.
+below the hills, filling [in-line lakes](hydrology.md) and continuing
+over their saddles to the outlet. Unsafe courses fail instead of ending
+on a slope. Change one spillway to alter current and bank wetness. Walkers
+cannot cross the channel. The pass stays dry.
 
 **Next check:** sample that same river on both sides of a streamed region
 edge, change the release and compare again. Carry a road over water

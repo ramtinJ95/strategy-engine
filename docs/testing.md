@@ -1305,43 +1305,83 @@ The same `hydrology` object is optional on a Highlands recipe or beside
 `relief` in a map. The spillway uses a stable positive 32-bit integer ID,
 a position on the 4 m grid and 50–8,000 litres/s. Runoff is 0–100 mm/day.
 Leave at least 12 m from the pass and the outer edge, and room for three
-drainage links before the lake. The carve can absorb a rise of up to
-14 cm in the first metre, but the finished profile must drain downhill.
-If the full reach would require a deep or uncontained cut, the solver
-tries a shallower channel, then earlier pools at half the remaining
-distance in drainage links, down to a short pool at the third receiver.
-Its shelf may taper towards the map edge; the centre stays at least 8 m
-inland. If none fits, the edit fails. A river that would flood an
-existing parcel names the conflicting site and leaves the old map and
-trial intact. Only generating a new map scatters new scenery. Wet terrain
-changes use authored commands, not a viewer slider or background simulation.
+drainage links. Only a fresh generation scatters scenery. On wet forest
+maps at least 192 m across, scenery grows in stands with a 16 m clearing
+around the spring. Edits refit crowns and roots in place; flooding any
+owned footprint rejects the edit and preserves the previous map and walk.
 
-Drainage accumulates over 4 m samples before any roads or sites are placed.
-The channel cuts the 1 m ground triangles, sometimes below zero. This is
-a steady flow to an inland basin, not a filling lake or an erosion model.
-`water` reports `bed_elevation`, `surface_elevation` and `depth` in metres,
-`current` in m/s `[east,south]`, discharge in litres/s and wetness from 0 to
-1. Dry ground has a null water surface, zero depth, current and discharge,
-but a damp bank can still have positive wetness.
+#### Where the river goes
 
-At each lattice point the nearest reach sets the stage by distance
-downstream, not by the local slope across the stream. Only water connected
-to the spring through shared grid edges remains. Check all eight neighbours
-of each wet vertex: no dry bed may be lower than its water level by more
-than 0.00001 m (rounding tolerance). Run
-`cargo test --locked --lib wet_footprint_is_connected` to check the whole
-channel, including the spring, lake and carve boundary. The last metre of
-support cuts at most 11 cm. The cut is at most 4.5 m deep. Relative to
-the original ground, adjacent cuts differ by at most 90 cm along an
-edge or 1.273 m diagonally. Wetness fades by at most 0.25 per metre.
-These limits constrain the added bank slope, not natural cliffs.
+A priority flood on the 4 m grid finds an outlet and sums upstream
+catchment area. A deep flat against the protected pass can be rerouted
+on the interior flank. The outlet is the last eligible receiver before
+the frame setback, usually 12 m inland (8 m for a short run or a lip at
+the edge). Water spreads onto a terminal shelf there. No intermediate
+receiver may substitute for that outlet.
 
-Dry corners carry a nonpositive signed depth so the shared water mesh
-and query surface cannot climb above the highest wet corner of a face
-(same 0.00001 m tolerance). Run
+Fit the course to the 1 m bed triangles, which may lie below zero. Where
+a hollow cannot drain through a shallow cut, the lowered saddle sets a
+level in-line lake. Flood connected low ground beyond the usual channel
+width, then carry flow over the sill. The spillway is not a dam: backwater
+cannot rise to the source ground level. Try at most eight full profiles
+with different outlet cuts, smoothing and incision. This is a steady
+model, not erosion, a filling simulation or a viewer slider.
+
+“Drains downhill” refers to the **surface**. At fitted stations (roughly
+metre spacing), it cannot rise downstream beyond 0.00001 m rounding.
+Depth must be at least 7 cm. Probe the normal in 15 cm steps on each side
+for at least 45 cm total contiguous wet span. The spring may cross up to
+14 cm of native grit in the first metre. The finished channel bed may
+rise at most 14 cm above its running low. Reset that low in each in-line
+lake: its submerged floor must be allowed to rise towards the saddle.
+
+`water` reports `bed_elevation`, `surface_elevation` and their difference
+`depth` in metres. `discharge_lps` is the through-flow of the local reach
+(release plus accumulated runoff), **not** litres per sample to sum across
+the lake. `current` in m/s `[east,south]` follows that reach. It slows
+in deep water, fades to zero off the channel and dies away at the terminal
+shelf. An impounded course uses a reference 1,450 L/s excavation section
+so a small change in release cannot drain a lake. Actual flow still
+drives current and wetness. Dry ground has a null surface, zero depth,
+current and discharge, but can retain wetness (0 to 1).
+
+Flood only through shared edges. A dry neighbour, diagonals included,
+must be at or above the adjacent stage to within 0.00001 m. At a dry
+corner store the highest incident stage minus bed, never positive. Each
+wet-to-dry edge clips at **its own wet endpoint's level**; two edges
+meeting at the same dry corner can have different stages. Queries use
+the same clipped triangles. Check shoreline positions within 0.00003 m
+on resident maps and stage within 0.00001 m, including the no-climb check.
+
+Cut at most 4.5 m, at most 11 cm in the last metre of support. Added
+grade is at most 0.48 m/m where both local eight-neighbour slopes are
+at most 0.22. It ramps to 0.90 at native slopes of 0.40 and above
+(1.273 m cut difference diagonally). Natural cliffs remain. Wetness
+fades from real water by at most 0.25 per metre.
+
+#### If the spillway is rejected
+
+The error names the first failed fit, often with its location. Other
+profiles can fail for different reasons.
+
+| Message or reason | What to change |
+|---|---|
+| Requires Highlands / relief | Generate Highlands or define relief before editing water. |
+| ID, release, runoff or grid | Use the ranges above and an interior multiple of 4 m on both axes. |
+| Excluded band, no outlet or fewer than three reaches | Move farther from the pass and frame, with room downstream. |
+| Descending channel at the spring | Move one grid point up to an open, downhill start. |
+| Cut exceeds 4.5 m (including “without ponding”) | Choose a lower saddle or a source above the obstructing rim. |
+| Water would escape, uncontained spillway or bank too steep at the edge | Leave more room around the entire basin, away from the pass and map edge. |
+| Lake footprint too large | Choose a smaller catchment. Flood expansion beyond the corridor is limited to 8,192 extra points per 384 m of side, minimum 8,192. |
+| Disconnected bank or pinched cross-section | Avoid a narrow ridge or sharp bend. |
+| Shallow or rising bed, invalid stage or descending channel near a point | Choose a steadier descent; inspect the indicated lip. |
+| River or relief intersects a site or road | Move the conflicting footprint or the source before retrying. |
+| No clear plot | Reduce scenery density or choose a drier course. |
+
+See the [paired measurements](hydrology.md). Run
 `cargo test --locked --release --lib -- --ignored --nocapture bank_survey spillway_survey`
-for whole-map adjacency, clipped shoreline and spillway acceptance sweeps.
-`cargo test --locked --lib carve_support_fades` checks the boundary over 64 seeds.
+for whole-map adjacency, clipped shores and spillway acceptance. Run
+`cargo test --locked --lib carve_support_fades` for the boundary over 64 seeds.
 
 `surface`, terrain picks and `sweep` test the bed, not the water. A
 `travel` or `forecast` leg from `[96,-84]` to `[96,-70]` fails even though
@@ -1353,7 +1393,7 @@ for the 384 m landform, drainage solve and carving times (20 samples after
 five warmups). For the dry regression, set `STRATEGY_DRY_BASELINE` to the
 pre-hydrology executable on the same graphics host, then run
 `cargo test --locked --release --test hydrology dry_plans_bytes -- --ignored`.
-It compares generated plans, static vertex and index bytes and captures.
+It compares generated plans, static vertex and index bytes, capture stats and pixels.
 
 ### Stream a mountain pass and revisit a save
 
