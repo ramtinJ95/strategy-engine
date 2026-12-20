@@ -1,4 +1,4 @@
-//! Fingerprint v1. A fixed schema, not a serialization of protocol replies.
+//! Fingerprint v2. A fixed schema, not a serialization of protocol replies.
 //! Field order, section names/order and variant tags are part of the version.
 //! Variable lengths and indices are u64 LE. Float bytes include the sign of zero.
 #[cfg(test)]
@@ -14,7 +14,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Arc};
 
-pub(crate) const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 2;
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct Fingerprint {
@@ -74,7 +74,7 @@ impl Section {
 }
 
 impl Fingerprint {
-    /// Hash the combined domain (prefix, version, "combined"), then each name and 64-character hex digest in order: plan, initializer, clock (includes tick), residents, lanes, supply, production, work.
+    /// Hash the combined domain (prefix, version, "combined"), then each name and 64-character hex digest in order: plan, initializer, clock (includes tick), residents, lanes, supply, production, work, custody.
     pub(crate) fn new(tick: u64, parts: impl IntoIterator<Item = Section>) -> Self {
         let mut combined = Section::new("combined");
         let mut sections = BTreeMap::new();
@@ -258,6 +258,14 @@ impl Canonical for Road {
             Self::On { level, points } => {
                 1u8.feed(out);
                 level.feed(out);
+                points.feed(out);
+            }
+            Self::Native {
+                native_width,
+                points,
+            } => {
+                2u8.feed(out);
+                native_width.feed(out);
                 points.feed(out);
             }
         }
