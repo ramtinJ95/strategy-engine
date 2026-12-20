@@ -339,21 +339,34 @@ fn visibility(depth: &[u8], q: Vec3) -> f32 {
 #[test]
 #[ignore = "physical eave contacts against shadow depth; requires a wgpu adapter"]
 fn daylight_eave_contacts_agree_with_the_physical_roof() {
-    use crate::geometry::Cast;
     let mut r = Renderer::new().unwrap();
+    let south = crate::Site::new([0.; 2], [7., 6.], Some(crate::Side::West));
+    // CI keeps noon, the endpoints and worst eave fractions.
+    let minutes =
+        (600..=840).filter(|m| !cfg!(debug_assertions) || [600, 601, 631, 720, 840].contains(m));
+    check_eave(&mut r, south, Vec3::Z, minutes);
+
+    // The afternoon sun grazes the south wall. A landmark aligns the
+    // ridge with the entrance wall, putting an eave over the west strip.
+    let mut west = crate::Site::new([0.; 2], [6., 7.], Some(crate::Side::East));
+    west.landmark = Some(crate::Landmark::Lantern);
+    check_eave(&mut r, west, Vec3::NEG_X, [720, 840]);
+}
+
+fn check_eave(
+    r: &mut Renderer,
+    mut site: crate::Site,
+    normal: Vec3,
+    minutes: impl IntoIterator<Item = u16>,
+) {
+    use crate::geometry::Cast;
     let mut world = World::default();
-    let mut site = crate::Site::new([0., 0.], [7., 6.], Some(crate::Side::West));
     site.roof_rise = Some(2.3);
     site.door_angle = Some(0.);
     world.place("hall".into(), site).unwrap();
     let geometry = r.upload(&world, None).unwrap();
     let target = r.target(stops()[0].size);
-    // CI keeps noon, the endpoints and worst eave fractions; release
-    // verifies that the intervening minutes stay within the same budget.
-    for minute in 600..=840 {
-        if cfg!(debug_assertions) && ![600, 601, 631, 720, 840].contains(&minute) {
-            continue;
-        }
+    for minute in minutes {
         world.environment = crate::Environment::new(minute).unwrap();
         let sun = world.environment.light().direction;
         let cast = |a: Vec3, b: Vec3| {
@@ -364,9 +377,10 @@ fn daylight_eave_contacts_agree_with_the_physical_roof() {
         let mut blocked = Vec::new();
         for i in 0..80 {
             for j in 0..32 {
-                let x = ((i as f32 + 0.5) / 80. - 0.5) * 6.8;
-                let p = Vec3::new(x, 2.1 + (j as f32 + 0.5) / 32. * 0.64, 3.);
-                let hit = cast(p + Vec3::Z, p - Vec3::Z * 0.2).unwrap();
+                let along = ((i as f32 + 0.5) / 80. - 0.5) * 6.8;
+                let y = 2.1 + (j as f32 + 0.5) / 32. * 0.64;
+                let p = normal * 3. + Vec3::Y.cross(normal) * along + Vec3::Y * y;
+                let hit = cast(p + normal, p - normal * 0.2).unwrap();
                 assert_eq!(hit.part, Part::Wall);
                 let wall = hit.position.as_vec3();
                 if cast(wall + sun * 0.0002, wall + sun * 300.)
@@ -389,11 +403,15 @@ fn daylight_eave_contacts_agree_with_the_physical_roof() {
                 .filter(|p| visibility(&depth, matrix.transform_point3(**p)) >= 0.5)
                 .count();
             eprintln!(
-                "{minute} {} m: {lit}/{} missing eave shadows",
+                "{normal} {minute} {} m: {lit}/{} missing eave shadows",
                 c.span,
                 blocked.len()
             );
-            assert!(lit * 100 <= blocked.len() * limit);
+            assert!(
+                lit * 100 <= blocked.len() * limit,
+                "{normal} {minute} {} m",
+                c.span
+            );
         }
     }
 }
