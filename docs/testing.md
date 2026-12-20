@@ -3526,6 +3526,21 @@ The shadow pass returns at 19:01. Run
 to check both turns. A nonzero green key too small to affect sky colour
 forces the full pass for a byte comparison of the resolved image.
 
+Check the traffic guard without a GPU:
+
+```sh
+cargo test --locked --lib -- daylight_ambient_only_culls_offscreen_traffic daylight_traffic_reaches_a_receiver
+```
+
+Centre the 8 × 5 m view at the ridge walker's height. At 30° tilt,
+moving the camera 2 m north or south shifts the walker 1 m vertically
+in the image. At each edge, ambient light keeps the walker 1.99 m
+outside but drops it at 2.01 m. The adjacent minutes with direct light
+keep both. At noon, a separate walker 1.12 m above a −9 m floor stays
+in the shadow submission out to 4 + 2 + 2.12 × 1.4 = 8.968 m from centre,
+where 2.12 m is the 1.12 m above the floor plus the 1 m head allowance
+in the `traffic_view` radius.
+
 At the two brightest 15° presets, repeat the [physical workshop
 check](#fit-the-daylight-shadow-map). Missed shadows on Metal at
 36 / 84 / 204 m, with blocked samples per stop in parentheses:

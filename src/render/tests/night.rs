@@ -31,11 +31,22 @@ fn daylight_ambient_only_culls_offscreen_traffic_but_keeps_solo() {
         .unwrap()
         .as_vec3();
     let mut frame = Frame::default();
-    let mut c = Camera {
+    let mut solo_camera = Camera {
         span: 8.,
         yaw: 0.,
         target_y: 1.5,
         ..Camera::default()
+    }
+    .resolve()
+    .unwrap();
+    // At the ridge walker's height each shift tests just one axis.
+    // The 960 × 600 image spans 8 × 5 m. At 30° tilt, 2 m along Z
+    // projects to 1 m vertically; positive camera Z puts the walker on top.
+    let mut ridge = Camera {
+        target_y: p.y,
+        tilt: Some(30.),
+        size: [960, 600],
+        ..solo_camera
     }
     .resolve()
     .unwrap();
@@ -51,14 +62,25 @@ fn daylight_ambient_only_culls_offscreen_traffic_but_keeps_solo() {
     ] {
         solo.execute(crate::Command::SetTime { minute }).unwrap();
         traffic.execute(crate::Command::SetTime { minute }).unwrap();
-        // 4 m half-span: first outside the eye guard, then straddling the edge.
-        for (offset, expected) in [(7., outside), (4.25, 1)] {
-            c.target = [offset, 0.];
-            solo.prepare_frame(&mut frame, c, 0.);
+        for offset in [7., 4.25] {
+            solo_camera.target = [offset, 0.];
+            solo.prepare_frame(&mut frame, solo_camera, 0.);
             assert_eq!(upload_bytes(&frame), 176, "solo at {minute}, {offset} m");
-            c.target = [p.x + offset, p.z];
-            traffic.prepare_frame(&mut frame, c, 0.);
-            assert_eq!(frame.len(), expected, "traffic at {minute}, {offset} m");
+        }
+        // Straddle the image, bracket the 2 m guard, then check far outside.
+        for (gap, expected) in [(0.25, 1), (1.99, 1), (2.01, outside), (3., outside)] {
+            let x = 4. + gap;
+            let z = 2. * (2.5 + gap);
+            for (edge, dx, dz) in [
+                ("left", x, 0.),
+                ("right", -x, 0.),
+                ("top", 0., z),
+                ("bottom", 0., -z),
+            ] {
+                ridge.target = [p.x + dx, p.z + dz];
+                traffic.prepare_frame(&mut frame, ridge, 0.);
+                assert_eq!(frame.len(), expected, "{minute}: {gap} m past {edge}");
+            }
         }
     }
 }
