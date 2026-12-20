@@ -7,129 +7,246 @@ It can cost more to find a safe course, and fewer candidate sites work.
 ## Paired sites
 
 Run `cargo test --locked --release --no-default-features --lib river_lengths -- --ignored --nocapture`.
-Each `ROW` includes side, seed and sample index, receiver chain, fitted
-arc length, wet length/area, lake metrics or rejection, plus `work`
-(attempts, flood visits, relaxations). `MOVES=1` also tries small edits:
-change 1 raises discharge to 1,500 L/s, 2 raises runoff to 21 mm/day,
-3–6 move the source east, south, west or north. Skip the pass band.
+Each `ROW` gives side, seed, site, edit index, source, receiver chain,
+fit work, then either a rejection or arc, wet length/area and lake metrics.
+`MOVES=1` adds edits: 1 raises discharge to 1,500 L/s, 2 raises runoff
+to 21 mm/day and 3–6 move the source east, south, west or north. Skip
+the pass band. The tables here use edit 0.
 
 Eight high points per seed, height ≥4 m, at least 20 m from the frame,
 |x| ≥24 m, peak 14, half-pass 10, 1,450 L/s and 20 mm/day. Both ranges
-have 512 paired sites per side. Before = `b0ea64d` rebased on `92e5e57`;
-after = low terminals and connected bays. **1,817 → 1,741 of 3,072**.
-All accepted courses reach their final receiver. No cheaper short pool.
+have 512 paired sites per side. Compare `b0ea64d` → `0af7935` → this
+fit: **1,817 → 1,741 → 1,563 of 3,072**. All accepted courses reach
+their final receiver. No cheaper short pool.
 
 Length is the farthest shortest walk from the spring along shared edges
 of wet metre samples, **not** the smoothed centreline arc. It can shortcut
 across a lake or follow its far shore. Columns give p25 / median / p75 /
 p90 / max in metres; percentile index = floor(p × count).
 
-| Side | Seeds | Accepted | Before (m) | After (m) |
+| Side | Seeds | Accepted | `0af7935` (m) | Now (m) |
 |---:|:---|---:|---|---|
-| 96 | 0–63 | 237 → 192 | 23 / 27 / 34 / 43 / 78 | 26 / 30 / 38 / 46 / 74 |
-| 96 | 100–163 | 230 → 198 | 24 / 27 / 33 / 43 / 72 | 25 / 29 / 35 / 48 / 78 |
-| 192 | 0–63 | 329 → 330 | 45 / 70 / 103 / 141 / 282 | 44 / 72 / 103 / 144 / 266 |
-| 192 | 100–163 | 325 → 325 | 44 / 70 / 101 / 144 / 229 | 43 / 69 / 102 / 144 / 232 |
-| 384 | 0–63 | 354 → 353 | 79 / 143 / 213 / 280 / 589 | 79 / 144 / 214 / 290 / 597 |
-| 384 | 100–163 | 342 → 343 | 70 / 148 / 237 / 328 / 597 | 70 / 146 / 239 / 329 / 605 |
+| 96 | 0–63 | 237 → 192 → 183 | 26 / 30 / 38 / 46 / 74 | 25 / 29 / 34 / 44 / 59 |
+| 96 | 100–163 | 230 → 198 → 186 | 25 / 29 / 35 / 48 / 78 | 24 / 28 / 34 / 45 / 72 |
+| 192 | 0–63 | 329 → 330 → 283 | 44 / 72 / 103 / 144 / 266 | 44 / 69 / 99 / 133 / 258 |
+| 192 | 100–163 | 325 → 325 → 285 | 43 / 69 / 102 / 144 / 232 | 42 / 66 / 102 / 138 / 232 |
+| 384 | 0–63 | 354 → 353 → 317 | 79 / 144 / 214 / 290 / 597 | 78 / 138 / 211 / 275 / 595 |
+| 384 | 100–163 | 342 → 343 → 309 | 70 / 146 / 239 / 329 / 605 | 69 / 141 / 229 / 329 / 593 |
 
-One primary rejection per site, before → after. Escape is sideways out
-of the corridor, edge is a bank too steep to taper, extent the lake cap.
-Contact combines overlapping sections, excessive lateral fall and
-disconnected section, in that order. The drained-cut and outer-flank
-diagnostics are additional context, not separate rejections.
+One primary rejection per site. Taper = edge / interior. Contact =
+overlap / cross-fall / unconnected sections / disconnected water / still
+step. Flow includes both inadequate area and unsuccessful joint fits.
+The extra drained-cut and outer-flank diagnostics do not count twice.
 
-| Side / first seed | Escape | Spring | Cut | Edge | Extent | Pinch | Rising bed | Contact (after only) |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 96 / 0 | 173 → 148 | 48 → 48 | 48 → 86 | 2 → 24 | 0 → 0 | 3 → 6 | 1 → 1 | 2 / 5 / 0 |
-| 96 / 100 | 180 → 150 | 56 → 56 | 44 → 80 | 1 → 25 | 0 → 0 | 1 → 2 | 0 → 0 | 1 / 0 / 0 |
-| 192 / 0 | 116 → 104 | 23 → 23 | 36 → 25 | 8 → 8 | 0 → 11 | 0 → 1 | 0 → 0 | 7 / 3 / 0 |
-| 192 / 100 | 121 → 100 | 30 → 30 | 28 → 28 | 7 → 4 | 0 → 11 | 1 → 1 | 0 → 1 | 7 / 5 / 0 |
-| 384 / 0 | 92 → 66 | 25 → 25 | 4 → 4 | 8 → 7 | 28 → 38 | 1 → 1 | 0 → 0 | 16 / 2 / 0 |
-| 384 / 100 | 104 → 63 | 20 → 20 | 18 → 12 | 8 → 5 | 18 → 49 | 1 → 3 | 1 → 0 | 10 / 4 / 3 |
+| Side / first seed | Escape | Spring | Cut | Taper | Extent | Disconnected bank | Rising bed | Contact | Flow |
+|---|---:|---:|---:|---|---:|---:|---:|---|---:|
+| 96 / 0 | 140 | 48 | 95 | 16 / 5 | 0 | 1 | 2 | 2 / 1 / 15 / 1 / 0 | 3 |
+| 96 / 100 | 129 | 56 | 97 | 14 / 8 | 0 | 1 | 1 | 1 / 0 / 13 / 0 / 0 | 6 |
+| 192 / 0 | 92 | 23 | 30 | 6 / 0 | 13 | 2 | 1 | 4 / 7 / 37 / 0 / 0 | 14 |
+| 192 / 100 | 92 | 30 | 25 | 3 / 0 | 14 | 1 | 0 | 7 / 5 / 34 / 1 / 2 | 13 |
+| 384 / 0 | 59 | 25 | 3 | 6 / 1 | 44 | 2 | 0 | 18 / 6 / 23 / 1 / 0 | 7 |
+| 384 / 100 | 50 | 20 | 7 | 6 / 0 | 58 | 1 | 1 | 16 / 6 / 28 / 2 / 0 | 8 |
 
-## Where the old checks failed
+## Which hollows fill?
 
-Eight-neighbour containment compared each bank with the water **already
-assigned** to its neighbour. A bay wrongly assigned a lower bend could
-pass while its shore was below the real lake. Connectivity to any wet
-point did not rule out a lateral step either. Now a flood carries the
-saddle level beyond the local section. Recheck wet neighbours against
-the local course slope, walk outwards from the thread and reject any
-foreign contact. See [the rules and tolerances](testing.md#where-the-river-goes).
+A submerged station **or** submerged metre sample within 2 m of a
+flat segment marks its entire equal-head run before excavation. Use the
+same mask for sizing, filling, thalweg and finished-bed checks. Reject
+new or missing submerged flats after widening. The old centreline-only
+mask missed off-axis lakes. Separately, a 2.3 m spill-depth gate tried
+to predict which hollows would survive a deep channel cut. That was a
+poor proxy for whether a lake could fit. Now try both lake profiles
+(1.40, 1.85 m) before draining. Only the last-resort cut on attempt
+eight still uses that distinction (3.5 rather than 2.5 m).
 
-The setback used to leave a thin rim above much lower ground. Now the
-receiving stage must be at or below **all** dry terrain within 0.00001 m.
-At 96 m, 390/1,024 sites still fit (38.1%). The pass and frame stay dry.
+For **all three builds**, independently seed the wet vertices at each
+flat reach, walk shared edges through published bed + depth within
+0.00001 m of its head, and count distinct levels over submerged native
+ground. Count one m² per such sample, excluding the excavated thread
+where native ground was above water. No solver flags or eight-way jumps.
+The current survey compares the entire coordinate → controlling head
+map and every station flag against this detector. Zero disagreements.
 
-| Side / seed | Spillway | Old → new |
+| Side | Revision | Accepted | With lakes | Lakes | Submerged m² |
+|---:|---|---:|---:|---:|---:|
+| 96 | `b0ea64d` | 467 | 28 | 28 | 644 |
+| 96 | `0af7935` | 390 | 17 | 17 | 313 |
+| 96 | Now | 369 | 18 | 18 | 269 |
+| 192 | `b0ea64d` | 654 | 122 | 133 | 29,096 |
+| 192 | `0af7935` | 655 | 104 | 111 | 23,261 |
+| 192 | Now | 568 | 120 | 127 | 27,184 |
+| 384 | `b0ea64d` | 696 | 224 | 310 | 209,937 |
+| 384 | `0af7935` | 696 | 206 | 283 | 221,247 |
+| 384 | Now | 626 | 248 | 321 | 235,929 |
+
+Choose the reference course at 1,450 L/s with the requested runoff,
+then refit for the actual release. Do not move a single flooded native
+coordinate or change its controlling head. Only a lake-free reference
+can fall back to another lake-free cut. Of 386 lake maps, 362 kept
+exactly the same lakes at 50 L/s and 194 at 8,000; 24 and 192 edits
+respectively failed explicitly. No silent loss or lift. The excavated
+thread can deepen under an unchanged lake surface.
+
+| Side / seed | Source | Current result |
 |---|---|---|
-| 384 / 44 | [132,4], [160,44], [88,88] | Bay at x=155 fell to 0.758 m; all nine points z=134…142 now 0.911 m on each map. |
-| 96 / 10 | [28,−8] | 5.80 m channel beside 4.50 m pocket → reject overlap at [27,−3]. |
-| 192 / 7 | [68,48] | 309 wet points → reject overlap at [62,46]. |
-| 192 / 131 | [−40,36] | 661 wet points → reject overlap at [−47,33]. |
-| 384 / 33 | [64,−20] | 1,834 wet points → reject overlap at [57,−23]. |
-| 384 / 123 | [−80,60] | Lower sill, 2,973 → 1,318 wet points; 438 → 468 m. |
-| 384 / 128 | [64,−48] | Lake 4.794 → 3.694 m; 6,065 → 4,963 wet points. |
-| 384 / 145 | [76,−56] | Lower sill, 4,412 → 1,546 wet points; 331 → 340 m. |
-| 96 / 117 | [−24,4] | Terminal 6.166 m → reject: low outlet would exceed 4.5 m cut. |
-| 384 / 2 | [−172,−172] | 1.503 → −0.445 m, 18 → 26 m long. |
-| 384 / 27 | [164,12] | 1.660 → −0.060 m, 36 → 47 m long. |
-| 192 / 136 | [−64,44] | 1.744 → −0.060 m, 27 → 35 m long. |
+| 384 / 124 | [−116,0] | 2,999 m²; [−86,−143] stays at 1.089 m at all three releases. |
+| 384 / 145 | [76,−56] | 3,234 + 308 + 2 m²; [173,−50] stays at 2.354965 m at all three. |
+| 384 / 142, 108 | [68,140], [−156,96] | 5,042 and 1,948 m²; 50 fits, 8,000 rejects unconnected sections at [65,138] and [−174,48]. |
+| 384 / 147 | [−152,4] | Channel, attempt 3. First lake lacks capacity at [−148,−20], second needs >4.5 m cut at [−148,−21]. |
+| 384 / 10 | [−40,88] | 1,887 m², attempt 1. |
+| 192 / 58 | [−32,36] | 743 m², attempt 2. |
+| 384 / 124 | [72,−28] | 657 m², attempt 1. |
+| 192 / 131 | [−40,36] | 429 m², attempt 2. All six former channel profiles still reject overlap. |
+| 384 / 44 | [132,4], [160,44], [88,88] | All nine points x=155, z=134…142 still 0.911 m on each map. |
+| 96 / 10, 192 / 7, 384 / 33 | [28,−8], [68,48], [64,−20] | Reject overlap at [30,−7], [64,48], [57,−23]. |
+| 384 / 123, 128 | [−80,60], [64,−48] | 2,009 and 4,995 wet points; lengths 440 and 201 m. |
+| 96 / 117 | [−24,4] | Reject: low outlet would exceed 4.5 m cut. |
+
+## Where a rapid is allowed
+
+A wet pair (diagonals included) touching still water may differ by at
+most 3 cm. Each four-connected still component must also fit in a 3 cm
+band. For a larger drop both vertices must carry current. For edge length
+r, displacement projected downstream along the intervening course chord
+must exceed 0.05r. Limit the drop to the maximum grade on that connected
+reach times the arc between the projections, plus 0.00001 m. When the
+arc exceeds 2.5r (1.75r if either point is >2.5 m off the thread), also
+limit the drop to grade × r + 0.03 m. Keep the prior per-metre limit
+clamp(2 × grade, 0.03, 1.8) and reject remote or borrowed contacts.
+
+The oracle inverts the descending profile at **published** heads, then
+projects onto the intervening reaches, not whichever bend is closest.
+It also floods zero-current components separately. With just the new
+step and still-water checks disabled, 392 / 630 / 674 sites fit; with
+them, 369 / 568 / 626. Net cost: 133 sites.
+
+| Side / seed | Source | Former cliff or pocket |
+|---|---|---|
+| 192 / 131 | [−68,−60] | [−74,−60] and [−75,−60] dry. |
+| 192 / 51 | [48,68] | [30,90] and [30,91] dry. |
+| 192 / 41 | [76,−40] | Reject unconnected sections at [81,−40]. |
+| 192 / 124 | [−32,60] | [−36,57] → [−37,57] flowing rapid, 2.551 → 1.826 m. |
+| 96 / 120 | [28,−24] | [29,−30] → [30,−31] flowing diagonal, 4.418 → 2.827 m. |
+| 96 / 138 | [−24,−16] | Reject edge taper at [−34,−17]; no tilted pocket published. |
 
 ## Release and speed
 
-Each cell gives wet vertices / peak current in m/s. Before, changing
-release did not change the cut anywhere on an impounded course. Peaks at
-8,000 L/s reached 15.49 and 15.47 m/s. Now the free reaches change size
-and the design depth increases if needed to hold velocity to 5 m/s.
+A design parabola is not a measurement. After the bank relaxations,
+integrate depth × downstream current over the actual clipped facets.
+Use the normal to the interpolated central-difference tangent at eight
+positions per span (including its start), every 6.25 cm outwards to
+dry ground or 9 m on each side. In a lake the moving thread carries
+the same through-flow, not the whole bay. Exclude the receiving shelf
+within 6 m of the last receiver: it absorbs the current, tapering to zero
+2 m past the end. This is not a transient continuity model.
 
-| 384 m seed / source | 50 L/s | 1,450 L/s | 8,000 L/s |
-|---|---:|---:|---:|
-| 101 / [108,112] | 1,724 / 0.133 | 1,993 / 2.808 | 2,349 / 5.000 |
-| 63 / [28,132] | 1,536 / 0.133 | 1,618 / 2.803 | 1,729 / 5.000 |
+Each transect gives a linear constraint on shared vertex velocities.
+Iterate those constraints together inside the 5 m/s speed limit, then
+reject if **any** flux misses its target by more than 9%. Allow another
+percentage point for quadrature and f32 storage. Independently sample
+`water` every 2 cm on the same sections: 6,282 sections on 25 survey
+maps (1,208 lake), maximum error 7.984%. On the two fixed courses each
+cell is wet vertices / peak m/s / maximum relative error.
 
-Both fitted stage profiles were identical across all three releases.
-Count submerged native samples on level reaches, not the excavated
-channel: 267 and 113 m² at seed 101, 1,063 m² at seed 63. At 1,450 L/s
-the fixed river lengths are 536 m (384/101), 285 m (384/103), 56 m
-(96/3) and 75 m (192/22, also at 1,500). The [lake scene](../scenes/river-lake.jsonl)
-uses seed 63.
+| 384 m source | 50 L/s | 1,450 L/s | 8,000 L/s |
+|---|---|---|---|
+| 101 [108,112] | 1,999 / 0.104 / 7.60% | 2,039 / 2.865 / 7.26% | 2,632 / 3.849 / 4.84% |
+| 63 [28,132] | 1,618 / 0.123 / 7.95% | 1,630 / 3.231 / 7.89% | 1,837 / 4.573 / 2.92% |
+
+Per release: 2,685 sections (624 lake) and 1,098 (376 lake). Native
+lake areas stayed 267 + 113 and 1,063 m². At 1,450 L/s lengths are
+534 m (384/101), 285 m (384/103), 56 m (96/3) and 75 m (192/22, also
+at 1,500). The old spring areas at 8,000 L/s were only 0.444 and
+0.377 m²: at 5 m/s both fall far short of 8 m³/s. The fitter now
+widens/deepens from the centre out, rolling back cuts that break bank
+limits; a steep spring above 4,450 L/s may recess by up to 0.8 m over
+6 m away from lakes. A failed fit rejects rather than reporting a
+clamped velocity.
 
 ## Checks and cost
 
-`spillway_survey` checked 1,741 accepted maps, 522,339,072 neighbour pairs
-and 2,478,943 clipped triangles. `bank_survey` varied peak, pass, discharge
-and runoff: 574/960 accepted, 138,302,784 pairs and 1,053,142 triangles.
+`spillway_survey` checked 1,563 accepted maps, 467,357,376 neighbour pairs
+and 2,337,006 clipped triangles. `bank_survey` varied peak, pass, discharge
+and runoff: 496/960 accepted, 119,911,488 pairs and 933,449 triangles.
 No shoreline, stage, cut, grade, wetness, bed, speed or width check failed.
 
-For side S metres allow eight profiles plus one diagnostic, 2,048 × S
-flood visits and 768 × S FIFO relaxations **across all attempts**.
-Charge visits for the lake, halo, support ring, initial fill, added wet
-points and connectivity walks. Count each popped bank stencil in both
-relaxations, including repeats. Exhaustion rejects the edit. The inset
-sweep peaked at 487,211 visits (384/107) and 182,849 relaxations (384/110),
-with zero budget rejections. Neither drainage graph needs rebuilding for
-a release change on the same terrain. No fit runs on the frame thread.
+For side S metres allow eight profiles plus one diagnostic or release
+refit, 2,048 × S visits and 768 × S FIFO relaxations **across all attempts**.
+Charge station passes (including rim search, sections and profile),
+bank verification, lake and support floods, connectivity and flux queue
+visits. Bound the scratch window and transect stencil per station.
+Count popped bank stencils including repeats and rolled-back capacity
+trials. Exhaustion rejects the edit. The inset sweep peaked at 741,161
+visits and 259,785 relaxations (both 384/33 [−116,16]), with no budget
+rejections. Even 384/113 [124,−36], rejected before any relaxation,
+charged 98,104 visits. Neither drainage graph needs rebuilding for a
+release change on the same terrain. No fit runs on the frame thread.
 
 `benchmark_spills` (release, one Mac) times drainage plus the first fit,
 then 20 repeats with the graph cached. Not a wall-clock budget.
 
 | 384 m seed / source | Accepted | Cold ms | Warm median / p95 / max ms |
 |---|---|---:|---|
-| 73 / [48,−40] | Yes | 2.68 | 1.76 / 1.90 / 1.94 |
-| 19 / [116,128] | No | 24.43 | 23.28 / 24.09 / 24.90 |
-| 36 / [116,128] | No | 26.06 | 24.66 / 25.42 / 26.81 |
-| 36 / [−52,−132] | No | 18.30 | 16.53 / 19.65 / 21.09 |
-| 103 / [104,100] | Yes | 28.32 | 27.48 / 29.04 / 30.38 |
-| 107 / [164,−140] | No | 42.44 | 41.16 / 42.73 / 43.30 |
+| 73 / [48,−40] | Yes | 12.36 | 10.75 / 11.35 / 11.39 |
+| 19 / [116,128] | No | 35.29 | 31.93 / 34.14 / 34.25 |
+| 36 / [116,128] | No | 34.03 | 33.46 / 35.47 / 38.61 |
+| 36 / [−52,−132] | No | 22.56 | 21.24 / 21.71 / 21.82 |
+| 103 / [104,100] | Yes | 45.64 | 44.31 / 46.11 / 46.60 |
+| 107 / [164,−140] | No | 56.46 | 55.98 / 57.00 / 57.61 |
 
-Static vertex plus index bytes: 6,574,436 dry, 6,735,048 at 1,450 L/s,
-6,741,792 at 8,000 L/s, 6,746,300 in the lake scene. All below 7 MiB.
-The original showcase at 1,450 L/s keeps its 168 stations and 965 wet
-vertices with identical bed, depth, speed and discharge there. Its replay
-and spring PNG match the previous build. At 8,000 L/s the geometry grows
-by 32 bytes. One-metre wet pigment facets remain visible.
+Static vertex plus index bytes with shared trees: 5,764,836 dry,
+5,928,208 at 1,450 L/s, 5,936,472 at 8,000 and 5,961,196 in the lake
+scene. All below 7 MiB. One-metre wet pigment facets remain visible.
+
+## Scene replay against `0af7935`
+
+Scene and trace files, generated plans and edit replies are unchanged.
+Below: new minus old, current [east,south] in m/s, bed in m, rounded to
+six decimals. Depth delta = stage delta minus bed delta. Stage changes
+are roundoff only: +2.98e−8 m at the 2,600 spring, −1.11e−16 m below
+the lake. No other water fields changed, including the dry and bay probes.
+
+| Trace point | 1,450: current; bed | 2,600: current; bed |
+|---|---|---|
+| [48,−40] | [−0.698759,−0.698759]; −0.185901 | [+0.206236,+0.206236]; −0.456401 |
+| [82,−76] | [+0.854909,+0.089986]; 0 | [+0.911308,+0.142585]; 0 |
+| [95.75,−76] | [+0.504026,−0.389484]; 0 | [+0.587163,−0.453694]; 0 |
+| [96,−76] | [+0.500338,−0.385529]; 0 | [+0.578345,−0.445455]; 0 |
+| [96.25,−76] | [+0.459923,−0.353555]; 0 | [+0.557096,−0.427913]; 0 |
+| [180,−48] | [+0.045984,+0.032180]; 0 | [+0.080076,+0.056037]; 0 |
+| Lake [60.5,106.61] | [+1.126375,+0.139492]; −0.004565 | — |
+| Lake [91.5,123.5] | [+0.328158,+0.328158]; 0 | — |
+| Lake [95.92,164.5] | [+0.083631,+0.712413]; −0.011681 | — |
+
+The old 384/73 spring at 1,450 L/s had 0.208 m² of section, enough
+for only 1,040 L/s at 5 m/s. The same centre-out capacity allowance on
+the metre grid also deepens the two shallow runs beside the lake; it
+does not minimize excavation. The lake PNGs differ. On Metal, capture
+stats changed as follows (overhead / low); this comparison also includes
+the tree packing from main.
+
+| Field | Delta |
+|---|---:|
+| draw_calls / bind_group_sets | −3 / +2 in both |
+| triangles | +3,646 / +4,518 |
+| last_static.uploaded | +20 in both |
+| last_static.camera | +446 / −118 |
+| last_static.shadow | +3,200 / +4,636 |
+| last_upload.terrain_bytes | +1,184 in both |
+| last_upload.site_bytes / site_pages | −786,288 / −12 in both |
+| scene_vertex_bytes / scene_index_bytes | −421,600 / −363,504 in both |
+| estimated_renderer_bytes | −771,792 in both |
+
+## Open: terminal stubs
+
+A low, contained outlet is not necessarily a convincing body of water.
+In the `0af7935` review, 517 of 1,741 rivers clamped at −0.06 m and 364
+ended in a body of 15 m² or less. Reaching half-side minus 4 m can
+leave a straight grid-line end: 384/2 [−172,−172], 384/27 [164,12],
+192/136 [−64,44], 96/1 [−28,4]. This change does not redesign the
+outlet. Those four sites still fit (wet lengths 24, 43, 33 and 52 m).
+Require a true exit or a minimum basin area and shape before the
+[Phase 3 landform](roadmap.md#3-terrain-water-and-navigation).
 
 ## Earlier comparisons (seeds 0–63 only)
 

@@ -214,6 +214,10 @@ code still assumes a ridge in these places:
   `inspect` exposes the fixed pair and stairs as `crossings.<id>`; the
   viewer labels every span cutaway **Reveal tunnel: {id}**.
 
+**Required before the riverside landform:** river leaves through the map
+edge, or ends in a basin of stated minimum area and shape. A low
+[terminal stub](hydrology.md#open-terminal-stubs) does not pass.
+
 **Build:** use Phase 1 boundaries and Phase 2 footprints. Generate drainage,
 riverbeds, cliffs and overlapping walkable surfaces first. Fit foundations,
 graded roads and bridges to them. Connect routes across regions, then place
