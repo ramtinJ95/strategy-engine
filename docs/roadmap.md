@@ -760,9 +760,13 @@ package without invalidating genuinely dry regions.
 - [ ] Pin the exact set of `View` keys in a driver test
 - [ ] Reset `Recorder.current` and undo the `Recorder.serial` increment from a failed throttle poll when restarting a profile
 - [x] Report [GPU timestamp support, pressure and errors](testing.md#check-gpu-probe-health) with bounded offscreen probes (#107)
-- [ ] Say in the testing guide that `ui_ns` includes GPU probe polling and preparation when `STRATEGY_GPU_PROBES=1`
-- [ ] Test `STRATEGY_GPU_PROBES=1` with `profile_start`, `profile_read` and `gpu_status` in one driver session
-- [ ] Match [delayed offscreen UI composite times](testing.md#match-a-gpu-result-to-a-recorded-paint) to the submitting paint without waiting (in review: #136)
+- [x] Say in the testing guide that `ui_ns` includes GPU probe polling and preparation when `STRATEGY_GPU_PROBES=1` (#136)
+- [x] Test `STRATEGY_GPU_PROBES=1` with `profile_start`, `profile_read` and `gpu_status` in one driver session (#136)
+- [x] Match [delayed offscreen UI composite times](testing.md#match-a-gpu-result-to-a-recorded-paint) to the submitting paint without waiting (#136)
+- [ ] Assert the whole `profile_read` reply for `Probes::Unsupported` and `Probes::Enabled` in `profile_read_omits_gpu_only_when_disabled`, and build the enabled case through `Probes::open`
+- [ ] Assert 240 retained samples and the slot serials after the poll in `one_poll_joins_both_the_oldest_and_a_newer_sample`
+- [ ] Remove the redundant `end <= start` check if `ns > 0.` already rejects non-increasing GPU timestamps
+- [ ] Describe `gpu` as optional but not nullable in the profile schema; the driver omits the key when probes are off
 - [ ] Measure scene-pass GPU time separately; the UI probe does not cover scene passes
 - [ ] Cover the opt-in from `Probes::requested()` to `Probes::open` in the default suite: forcing `true` in `Driver::at_rate` fails only the ignored GPU test
 - [ ] Test an exhausted ring: eight retired slots keep `pending` at zero and increment `dropped` every eighth paint
