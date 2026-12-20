@@ -555,14 +555,23 @@ fn terrace_rim_delivery_survives_rejected_edits() {
     let rim = send(&mut s, json!({"op":"step","ticks":120}));
     assert_eq!(rim["agents"][0]["position"][2], -8.);
     assert_eq!(rim["agents"][0]["level"], "pass");
+    let hit = s
+        .world
+        .sweep([1., 5., -8.], [1., 2., -8.], [0.1; 3])
+        .unwrap()
+        .unwrap();
+    assert_eq!(hit.level.as_deref(), Some("pass"));
+    // The projected f32 ray can land on either side of an exact edge.
     for yaw in [-22, 0, 90, 180, 270] {
-        let pick = send(
-            &mut s,
-            json!({"op":"pick","camera":{"target":[1,-8],"target_y":3.6,
-            "span":12,"tilt":75,"yaw":yaw},"pixel":[480,300]}),
-        );
-        assert_eq!(pick["level"], "pass", "{pick}");
-        assert_eq!(pick["ground"], json!([1., -8.]));
+        for (z, level, part) in [(-8.01, "ground", "terrace"), (-7.99, "pass", "span")] {
+            let pick = send(
+                &mut s,
+                json!({"op":"pick","camera":{"target":[1,z],"target_y":3.6,
+                "span":12,"tilt":75,"yaw":yaw},"pixel":[480,300]}),
+            );
+            assert_eq!(pick["level"], level, "{pick}");
+            assert_eq!(pick["terrain"], part, "{pick}");
+        }
     }
     let state =
         |s: &mut Session| ["inspect", "fingerprint", "census"].map(|op| send(s, json!({"op":op})));

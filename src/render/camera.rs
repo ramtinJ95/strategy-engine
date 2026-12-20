@@ -100,31 +100,15 @@ impl Camera {
         cutaway: Option<&str>,
     ) -> (Vec3, f32, Option<crate::Part>, &'w str) {
         let (origin, step) = self.ray(pixel, world.height_bounds());
-        let mut cast = crate::geometry::Cast {
-            start: origin.as_dvec3(),
-            delta: step.as_dvec3(),
-            half: glam::DVec3::ZERO,
-            limit: 1.,
-        };
-        // The inverse f32 matrix can put a centre ray on either side of
-        // its exact target. Anchor it at the shared top, without widening
-        // either face. A closer hit still wins the ordinary terrain cast.
-        if let Some(t) = world.terrace
-            && self.target_y == t.rise() as f32
-            && f64::from(self.target[1]) == t.edge_z
-            && pixel == Vec2::from_array(self.size.map(|n| n as f32 * 0.5))
-            && world.spans.values().any(|s| {
-                s.north_terrace_x.is_some() && s.covers(Vec2::from_array(self.target).as_dvec2())
-            })
-        {
-            cast.delta = self.center().as_dvec3().with_y(t.rise()) - cast.start;
-        }
-        if let Some((depth, part, level)) = world.visible_land_hit(cast, cutaway) {
-            if cast.delta != step.as_dvec3() {
-                let p = cast.start + cast.delta * depth;
-                let depth = depth * cast.delta.y / f64::from(step.y);
-                return (p.as_vec3(), depth as f32, Some(part), level);
-            }
+        if let Some((depth, part, level)) = world.visible_land_hit(
+            crate::geometry::Cast {
+                start: origin.as_dvec3(),
+                delta: step.as_dvec3(),
+                half: glam::DVec3::ZERO,
+                limit: 1.,
+            },
+            cutaway,
+        ) {
             return (
                 origin + step * depth as f32,
                 depth as f32,
