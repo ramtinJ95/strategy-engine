@@ -264,11 +264,17 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Cross above a tunnel without switching levels and deliver via stairs (#50)
 - [x] Keep authored and generated routes on their surfaces through shared vertices (#55)
 - [x] [Walk a saved road across gentle dry relief](testing.md#walk-a-hill-road) and reject an unsafe width (#76)
-- [ ] Start the single-native-road test with an ordinary road already present and check the first native road is unchanged immediately after refusing a second ID
-- [ ] Pin all three relief profile limits: accept exactly 4,096 points and refuse 4,097
-- [ ] Follow relief per leg or document why an unrelated native road changes a flat 4,095-point `via` trip from arrival to `terrain profile exceeds 4096 points`
-- [ ] Prove or guard the 21-vertex `clip_face` capacity under floating-point rounding; fuzz nearly collinear roads with fixed seeds
-- [ ] Raise or restate the 2,048-cell paint window before larger maps: a 1.3 m wide native road fits about 61.8 m at 45° versus 508–679 m along an axis
+- [x] Start the single-native-road test with an ordinary road already present and check the first native road is unchanged immediately after refusing a second ID (#104)
+- [x] Pin all three relief profile limits: accept exactly 4,096 points and refuse 4,097 (#104)
+- [x] Follow relief per native leg so an unrelated road cannot break a flat 4,095-waypoint trip (#104)
+- [x] Guard the 21-vertex `clip_face` capacity under floating-point rounding; fuzz nearly collinear and tangent roads with fixed seeds (#104)
+- [x] [Explain and test the 2,048-cell paint window](testing.md#walk-a-hill-road) at 45° and along an axis (#104)
+- [ ] Space the three close cuts in `native_road_compares_close_cuts_to_the_last_retained_waypoint` on binary-exact offsets or compare with a stated tolerance: `8.000000012` matches only because `Segment::intersect` cancels the rounding (7.000000012 + 1 is one ULP higher)
+- [ ] Pin the inclusive `<= EPS` merge boundary in `Routing::between_with` with two route cuts exactly 10 nm apart
+- [ ] Remove or test the `p.level == q.level` guard in the `between_with` merge loop: stair and grade landings are at least 2 m apart, so no committed route reaches it
+- [ ] Test a 2,049-cell hill-road window (3 × 683) and the paint budget at exactly 4,096 and 4,097 triangles
+- [ ] Wire `Navigation::native_road()` when a navigation version carries native roads or supports streamed motion
+- [ ] Raise the 2,048-cell paint window before larger maps
 - [ ] Carry a road over water between sloping banks
 - [x] [Find a dry crest](testing.md#find-a-dry-crest) and its uninterrupted cover on generated relief (#95)
 - [ ] Cross a generated cave and ridge at the same point without changing levels
@@ -649,6 +655,13 @@ package without invalidating genuinely dry regions.
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions
 - [ ] Match viewer and agent reports for the same save and camera stops
+- [x] Report [GPU timestamp support, pressure and errors](testing.md#check-gpu-probe-health) with bounded offscreen probes (#107)
+- [ ] Cover the opt-in from `Probes::requested()` to `Probes::open` in the default suite: forcing `true` in `Driver::at_rate` fails only the ignored GPU test
+- [ ] Test an exhausted ring: eight retired slots keep `pending` at zero and increment `dropped` every eighth paint
+- [ ] Pass `false` instead of `Probes::requested().unwrap()` at the three `Driver::from_source` test calls in `drive.rs` so the caller’s environment cannot enable or break them
+- [ ] Unit-test the adapter feature mask so unsupported timestamp requests never reach device creation
+- [ ] Exercise GPU probe slots 1–7 on a device: the lowest free slot can be slot 0 on every healthy sample
+- [ ] Check probes on a second backend and on an adapter without `TIMESTAMP_QUERY`
 - [ ] Measure profiler overhead and report GPU timing without blocking the frame thread
 - [ ] Check warm seam retention and cold jumps against upload and frame-time limits
 - [ ] Agree on hardware, settings, workload, limits and VRAM accounting (owner decision)
