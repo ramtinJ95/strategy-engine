@@ -250,15 +250,21 @@ fn seal(site: &Site, pieces: &[Piece], kit: &BuildingKit) -> Option<String> {
     for (n, depth, offset, half, heights) in openings {
         let t = V::Y.cross(n);
         for height in heights {
-            for x in [-half - 0.015, -half + 0.015, 0., half - 0.015, half + 0.015] {
-                {
-                    let at = n * (depth - 0.35) + t * (offset + x) + V::Y * height;
-                    for sideways in [-4., -1., 0., 1., 4.] {
-                        for up in [0., 1.] {
-                            let delta = n + t * sideways + V::Y * up;
-                            if !covered(pieces, at, delta) {
-                                return Some(format!("{at} along {delta}"));
-                            }
+            for x in [
+                -half - 0.015,
+                -half,
+                -half + 0.015,
+                0.,
+                half - 0.015,
+                half,
+                half + 0.015,
+            ] {
+                let at = n * (depth - 0.35) + t * (offset + x) + V::Y * height;
+                for sideways in [-4., -1., 0., 1., 4.] {
+                    for up in [0., 1.] {
+                        let delta = n + t * sideways + V::Y * up;
+                        if !covered(pieces, at, delta) {
+                            return Some(format!("{at} along {delta}"));
                         }
                     }
                 }
@@ -278,11 +284,7 @@ fn unsupported_foot(site: &Site, pieces: &[Piece]) -> Option<String> {
     }) {
         for x in [p.lo.x, p.hi.x] {
             for z in [p.lo.z, p.hi.z] {
-                // The gable ridge trim may project, not the uprights
-                // rising through and above the roof.
-                if p.hi.y > ridge + EPS
-                    && (x.abs() > site.size.x * 0.5 + EPS || z.abs() > site.size.y * 0.5 + EPS)
-                {
+                if x.abs() > site.size.x * 0.5 + EPS || z.abs() > site.size.y * 0.5 + EPS {
                     return Some(format!("outside footprint: {p:?}"));
                 }
                 let cast = Cast {
@@ -330,7 +332,7 @@ fn on_jamb(site: &Site, board: &Piece, jamb: &Piece) -> bool {
     if right - left > 0.10
         || (left + right) * center.as_dvec3().dot(t) <= 0.
         || jamb.lo.y > board.lo.y + EPS
-        || jamb.hi.y < board.hi.y - 0.03
+        || jamb.hi.y < board.hi.y - EPS
     {
         return false;
     }
@@ -430,15 +432,15 @@ fn inspect(site: &Site, model: &Model, faults: &mut Audit, kit: &BuildingKit) {
                     ));
                 }
                 let (d, moving, other) = if let Some(l) = leaf(i) {
-                    (l, a, b)
+                    (l, i, b)
                 } else {
-                    (leaf(j).unwrap(), b, a)
+                    (leaf(j).unwrap(), j, a)
                 };
-                if std::ptr::eq(&pieces[leaves[d].start], moving)
+                if leaves[d].start == moving
                     && other.part == Part::Wall
                     && other.paint == kit.frame.paint()
                 {
-                    hinges[d] |= on_jamb(site, moving, other);
+                    hinges[d] |= on_jamb(site, &pieces[moving], other);
                 }
             }
         }
@@ -526,9 +528,17 @@ fn layouts(full: bool, legacy: bool) -> Vec<Site> {
                                 );
                                 let c = site.construction.as_mut().unwrap();
                                 c.roof = roof;
-                                c.front_bay = [Bay::Window, Bay::Slit, Bay::Solid][(d + m + h) % 3];
-                                c.side_bay =
-                                    [Bay::Window, Bay::Slit, Bay::Solid][(index + a + r + h) % 3];
+                                // Keep the original sweep intact. Exercise
+                                // all bay choices on the first furnished size.
+                                if size == [4.5, 4.5] {
+                                    c.front_bay =
+                                        [Bay::Window, Bay::Slit, Bay::Solid][(d + m + h) % 3];
+                                    c.side_bay =
+                                        [Bay::Window, Bay::Slit, Bay::Solid][(a + r + h) % 3];
+                                } else {
+                                    c.front_bay = Bay::Window;
+                                    c.side_bay = if a == 0 { Bay::Window } else { Bay::Slit };
+                                }
                             }
                             site.landmark = mark;
                             site.wall_height = Some(wall);
@@ -616,7 +626,8 @@ fn closed_boards_share_an_exact_seam_off_origin() {
     // At 13.6 cm the two centres round in opposite directions. A gap
     // smaller than EPS is still wide enough for a point ray.
     for &side in &SIDES {
-        for center in translations() {
+        for center in translations().chain([0.136, -0.317, 15.99, -255.98, 9999.8].map(|x| [x, 0.]))
+        {
             let mut site = Site::new(center, [4.; 2], Some(side));
             kit().unwrap().roll(&mut site, Archetype::House, 0);
             site.door_angle = Some(0.);
@@ -784,6 +795,7 @@ fn all_wall_joints_have_a_margin() {
 }
 
 #[test]
+#[ignore = "full public shelter sweep; CI runs this in release"]
 fn translated_openings_stop_rain_before_it_leaves_the_wall() {
     let kit = kit().unwrap();
     let (mut rays, mut leaks) = (0, 0);

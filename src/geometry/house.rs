@@ -265,7 +265,14 @@ impl Model {
                 ],
                 plaster,
             );
-            self.block(end + up * rise * 0.5, beam(0.13, rise, 0.14), timber);
+            // House the whole king post in the beam, not half on the
+            // overhang. Its front edge still stands proud of the infill.
+            let (foot, height) = if fitted {
+                (end - axis * sign * (0.065 + LAP) - up * LAP, rise + LAP)
+            } else {
+                (end, rise)
+            };
+            self.block(foot + up * height * 0.5, beam(0.13, height, 0.14), timber);
             for z in [-1., 1.] {
                 if fitted {
                     // A solid rake straddles the tile and the edge of
@@ -439,16 +446,16 @@ impl Model {
         // The entire board lies on the room side of its hinge edge.
         // Closed, its front face laps the backs of the jamb and lintel.
         // Opening, even the free edge can only retreat from the centre.
-        const LAP: f32 = 1. / 32.;
+        const HINGE_LAP: f32 = 1. / 32.;
         // Use the coarser of the two hinges' f32 grids for both boards.
         // Independent rounding off origin can leave a ray-sized slit even
         // though the seam is indistinguishable in the mesh.
         let center = door.dot(t);
-        let far = center.abs() + kit.door.width * 0.5 + LAP;
+        let far = center.abs() + kit.door.width * 0.5 + HINGE_LAP;
         let step = far.next_up() - far;
         let snap = |x: f32| (x / step).round() * step;
-        let radius = snap(kit.door.width * 0.25 + LAP * 0.5);
-        let head = kit.door.head + 0.02;
+        let radius = snap(kit.door.width * 0.25 + HINGE_LAP * 0.5);
+        let head = kit.door.head + LAP;
         let back = door + inward * (THICKNESS * 0.5) + inward * (DOOR_FRAME * 0.5);
         let hinge = back - t * center + t * (snap(center) - 2. * radius);
         let (sin, cos) = angle.to_radians().sin_cos();
@@ -482,7 +489,7 @@ impl Model {
         // Inset the hardware past the lap at both ends. Its outermost
         // corner sweeps a smaller radius than the tip of the board.
         // At 90 degrees only 7 cm per brace projects into the opening.
-        let projection = LAP + 0.07;
+        let projection = HINGE_LAP + 0.07;
         for y in [0.55, 1.87] {
             self.oriented_block(
                 mid + UP * y - normal * (projection - 0.06),
