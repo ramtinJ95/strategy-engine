@@ -361,7 +361,10 @@ fn unsupported_foot(site: &Site, pieces: &[Piece]) -> Option<String> {
     let wall = f64::from(site.wall_height.unwrap());
     let ridge = wall + f64::from(site.rise());
     for p in pieces.iter().filter(|p| {
-        p.part == Part::Roof && p.aligned && p.lo.y <= ridge - 0.1 && p.hi.y >= ridge - EPS
+        p.part == Part::Roof
+            && p.aligned
+            && p.lo.y <= ridge - 0.1
+            && (p.hi.y >= ridge - EPS || (p.lo.y < wall && p.hi.y > wall + 0.1))
     }) {
         for x in [p.lo.x, p.hi.x] {
             for z in [p.lo.z, p.hi.z] {
@@ -369,6 +372,19 @@ fn unsupported_foot(site: &Site, pieces: &[Piece]) -> Option<String> {
                     || (z - site.center.y).abs() > site.size.y * 0.5 + EPS
                 {
                     return Some(format!("outside footprint: {p:?}"));
+                }
+                if p.hi.y < ridge - EPS {
+                    // A recessed king post no longer reaches the tile
+                    // plane. Require its entire foot inside the beam.
+                    let foot = V::new(x, p.lo.y, z);
+                    if !pieces.iter().any(|beam| {
+                        beam.part == Part::Wall
+                            && beam.aligned
+                            && (foot - beam.lo).min(beam.hi - foot).min_element() >= 0.01 - EPS
+                    }) {
+                        return Some(format!("unseated king post at {foot}"));
+                    }
+                    continue;
                 }
                 let cast = Cast {
                     start: V::new(x, p.lo.y - EPS, z),
@@ -890,7 +906,6 @@ fn unsealed_strips(site: &Site, pieces: &[Piece]) -> Vec<(V, f64, f64)> {
             ));
         }
         cuts.sort_by(f64::total_cmp);
-        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
         for h in cuts.windows(2) {
             if h[1] - h[0] < EPS {
                 continue;
@@ -919,11 +934,8 @@ fn unsealed_strips(site: &Site, pieces: &[Piece]) -> Vec<(V, f64, f64)> {
                     // Moving parts can bear on a stop, but cannot
                     // penetrate it. Fixed joints must interlock by 1 cm.
                     let lap = outer.min(outside) - inner.max(inside);
-                    if if door || moving {
-                        lap >= 0.
-                    } else {
-                        lap >= 0.01 - EPS
-                    } {
+                    let required = if door || moving { 0. } else { 0.01 - EPS };
+                    if lap >= required {
                         reached[j] = true;
                         stack.push(j);
                     }

@@ -40,7 +40,6 @@ enum Panel {
 struct Facade<'a> {
     kit: &'a BuildingKit,
     fitted: bool,
-    gable_end: bool,
     plaster: Paint,
     center: Panel,
     flanks: Bay,
@@ -131,7 +130,6 @@ impl Model {
                     Facade {
                         kit,
                         fitted,
-                        gable_end: form == Roof::Gable && n.dot(front) == 0.,
                         plaster,
                         center,
                         flanks,
@@ -215,132 +213,143 @@ impl Model {
         }
     }
 
+    // The tiles form a continuous skin, including the overhang. Turn the
+    // four edges at the wall down into the beams. These sheets share actual
+    // vertices: a lap between a solid and a zero-thickness roof alone would
+    // require pushing that solid through the tiles.
     fn roof(&mut self, frame: &RoofFrame, kit: &BuildingKit, site: &Site, tile: Paint) {
         let RoofFrame {
-            eaves,
             axis,
-            width: w,
-            depth: d,
+            eaves,
+            width,
+            depth,
             rise,
             plaster,
-            fitted,
             lip,
+            ..
         } = *frame;
-        let up = UP;
-        let across = axis.cross(up);
-        let ridge = eaves + up * rise;
+        let across = axis.cross(UP);
         let timber = kit.frame.paint();
-        let half = w * 0.5;
-        let run = d * 0.5;
-        let hip = site.construction.is_some_and(|c| c.roof == Roof::Hip);
-        let (edge_half, reach, drop) = if fitted {
-            (half + lip, run + lip, rise * lip / run)
-        } else {
-            (half + 0.23, run + 0.25, 0.15)
-        };
-        let ridge_half = if hip {
-            // Run along the long axis. Only the square at each end needs
-            // shortening; reserve a full seat for the selected attachment.
-            (half - run * (1. - kit.hip.ridge_fraction)).max(frame.seat(site.landmark))
-        } else {
-            edge_half
-        };
-        let x = axis * ridge_half;
-        let corner = axis * edge_half;
-        let beam = |w: f32, h: f32, d: f32| axis.abs() * w + up * h + across.abs() * d;
-        for sign in [-1., 1.] {
-            let edge = eaves + across * sign * reach - up * drop;
-            if !hip {
-                self.quad([ridge - x, ridge + x, edge + corner, edge - corner], tile);
-            }
-            let span = if fitted {
-                2. * edge_half + 0.06
-            } else {
-                w + 0.52
-            };
-            self.block(edge, beam(span, 0.16, 0.15), timber);
-            let side = eaves + across * sign * run;
-            let inner = axis * half;
-            if hip {
-                // End and side slopes differ. Join them at the wall corners
-                // and use a separate, constant-width skirt all the way round.
-                self.quad([ridge - x, ridge + x, side + inner, side - inner], tile);
-                self.quad(
-                    [side - inner, side + inner, edge + corner, edge - corner],
-                    tile,
-                );
-                let base = eaves + inner * sign;
-                let end = eaves + corner * sign - up * drop;
+        let half = width * 0.5;
+        let run = depth * 0.5;
+        let ridge = eaves + UP * rise;
+        if !frame.fitted {
+            // Original single-sheet gables, with exposed ridge and fascia.
+            let beam = |w: f32, h: f32, d: f32| axis.abs() * w + UP * h + across.abs() * d;
+            let x = axis * (half + 0.23);
+            let reach = run + 0.25;
+            for sign in [-1., 1.] {
+                let edge = eaves + across * sign * reach - UP * 0.15;
+                self.quad([ridge - x, ridge + x, edge + x, edge - x], tile);
+                self.block(edge, beam(width + 0.52, 0.16, 0.15), timber);
+                let end = eaves + axis * sign * width * 0.5;
+                let base = end - UP * 0.15;
                 self.triangle(
-                    [base - across * run, base + across * run, ridge + x * sign],
-                    tile,
+                    [
+                        base - across * reach,
+                        base + across * reach,
+                        end + UP * rise,
+                    ],
+                    plaster,
                 );
+                self.block(end + UP * rise * 0.5, beam(0.13, rise, 0.14), timber);
+                for z in [-1., 1.] {
+                    let tip = end + axis * sign * 0.025 + UP * rise;
+                    let foot = tip + across * z * reach - UP * (rise + 0.15);
+                    self.quad([foot, tip, tip - UP * 0.17, foot - UP * 0.17], timber);
+                }
+            }
+            self.block(ridge, beam(width + 0.5, 0.16, 0.21), timber);
+            return;
+        }
+
+        // At the steepest pitch (2:1), the projecting 3 cm corners
+        // require 6 cm of headroom. Keep the ridge at its plan height.
+        const BED: f32 = 0.09;
+        let spring = eaves + UP * BED;
+        let pitch = (rise - BED) / run;
+        let rim = spring - UP * (pitch * lip);
+        let hip = site.construction.unwrap().roof == Roof::Hip;
+        let inner = axis * if hip { half } else { half - 0.04 };
+        let peak = if hip {
+            axis * (half - run * (1. - kit.hip.ridge_fraction)).max(frame.seat(site.landmark))
+        } else {
+            inner
+        };
+        let corner = axis * (half + lip);
+        let reach = run + lip;
+        let apron = |m: &mut Model, a: Vec3, b: Vec3| {
+            let down = UP * (BED + 0.05);
+            m.quad([a, b, b - down, a - down], timber)
+        };
+        // Fold the edge down and back to the apron. The soffit supports
+        // the fascia without a block sticking out through the last course.
+        let skirt = |m: &mut Model, [a, b, c, d]: [Vec3; 4]| {
+            let down = UP * 0.08;
+            m.quad([a, b, c, d], tile);
+            m.quad([c, d, d - down, c - down], timber);
+            m.quad([a - down, b - down, c - down, d - down], timber);
+        };
+        for sign in [-1., 1.] {
+            let side = spring + across * sign * run;
+            let edge = rim + across * sign * reach;
+            self.quad(
+                [ridge - peak, ridge + peak, side + inner, side - inner],
+                tile,
+            );
+            skirt(
+                self,
+                [side - inner, side + inner, edge + corner, edge - corner],
+            );
+            apron(self, side - inner, side + inner);
+
+            let base = spring + inner * sign;
+            let end = rim + corner * sign;
+            let tip = ridge + peak * sign;
+            let a = base - across * run;
+            let b = base + across * run;
+            apron(self, a, b);
+            if hip {
+                self.triangle([a, b, tip], tile);
+                skirt(self, [a, b, end + across * reach, end - across * reach]);
+                continue;
+            }
+
+            self.triangle([a, b, tip], plaster);
+            // The king post seats in the beam and ends below both slopes.
+            let foot = eaves + axis * sign * (half - 0.065 - LAP) - UP * LAP;
+            let height = rise + LAP - 0.07 * pitch - 0.035;
+            self.block(
+                foot + UP * height * 0.5,
+                axis.abs() * 0.13 + UP * height + across.abs() * 0.14,
+                timber,
+            );
+            for z in [-1., 1.] {
+                let out = across * z;
                 self.quad(
                     [
-                        base - across * run,
-                        base + across * run,
-                        end + across * reach,
-                        end - across * reach,
+                        tip,
+                        base + out * run,
+                        end + out * reach,
+                        ridge + corner * sign,
                     ],
                     tile,
                 );
-                self.block(end, beam(0.15, 0.16, reach * 2.), timber);
-                continue;
-            }
-            let end = eaves + axis * sign * w * 0.5;
-            // Return the gable infill into the centre of the top beam.
-            let (base, radius) = if fitted {
-                (end - axis * sign * 0.04 - up * LAP, run)
-            } else {
-                (end - up * drop, reach)
-            };
-            self.triangle(
-                [
-                    base - across * radius,
-                    base + across * radius,
-                    if fitted {
-                        base + up * (rise + LAP)
-                    } else {
-                        end + up * rise
-                    },
-                ],
-                plaster,
-            );
-            // House the whole king post in the beam, not half on the
-            // overhang. Its front edge still stands proud of the infill.
-            let (foot, height) = if fitted {
-                (end - axis * sign * (0.065 + LAP) - up * LAP, rise + LAP)
-            } else {
-                (end, rise)
-            };
-            self.block(foot + up * height * 0.5, beam(0.13, height, 0.14), timber);
-            for z in [-1., 1.] {
-                if fitted {
-                    // A solid rake straddles the tile and the edge of
-                    // the triangular infill, including on shallow roofs.
-                    let tip = end + up * rise;
-                    let down = across * z * reach - up * (rise + drop);
-                    let normal = (up * reach + across * z * (rise + drop)).normalize();
-                    self.oriented_block(
-                        tip + down * 0.5 - normal * 0.065,
-                        down * 0.5,
-                        normal * 0.085,
-                        axis * 0.075,
-                        timber,
-                    );
-                    continue;
-                }
-                let tip = end + axis * sign * 0.025 + up * rise;
-                let base = tip + across * z * reach - up * (rise + drop);
-                self.quad([base, tip, tip - up * 0.17, base - up * 0.17], timber);
+                // Stop the upper end just short of the peak, so the far
+                // corner cannot poke out through the opposite slope.
+                let down = out - UP * pitch;
+                let normal = (UP + out * pitch).normalize();
+                let top = ridge + axis * sign * half + down * 0.075 - UP * LAP;
+                let along = down * ((reach - 0.075) * 0.5);
+                self.oriented_block(
+                    top + along - normal * 0.085,
+                    along,
+                    normal * 0.085,
+                    axis * 0.075,
+                    timber,
+                );
             }
         }
-        let cap = if fitted {
-            2. * ridge_half + 0.04
-        } else {
-            w + 0.5
-        };
-        self.block(ridge, beam(cap, 0.16, 0.21), timber);
     }
 
     // Work in the wall's local frame. Panels have thickness, with real
@@ -349,7 +358,6 @@ impl Model {
         let Facade {
             kit,
             fitted,
-            gable_end,
             plaster,
             center,
             flanks,
@@ -359,17 +367,12 @@ impl Model {
         let size = |w, h, d| t.abs() * w + UP * h + n.abs() * d;
         let count = bays(length);
         let bay = length / count as f32;
-        // The upper beam doubles as a solid eave apron. Cross the
-        // wall line into the skirt rather than meeting a tile edge.
+        // House the turned-down edges of the roof in the top beam.
         let post_height = if fitted { wall - 0.14 } else { wall };
         let plate = post_height - 0.08;
         let span = length + if fitted { 2. * PLATE } else { 0.1 };
         if fitted {
-            let depth = if gable_end {
-                THICKNESS
-            } else {
-                THICKNESS + 2. * LAP
-            };
+            let depth = THICKNESS + 2. * LAP;
             self.block(line + UP * (wall - 0.08), size(span, 0.16, depth), timber);
         }
         let thickness = if fitted { THICKNESS + 2. * PLATE } else { 0.29 };

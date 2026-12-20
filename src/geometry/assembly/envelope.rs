@@ -53,7 +53,14 @@ fn closed_top(site: &Site, shell: &[Piece], tile: Paint) -> bool {
             Shape::Triangle(v) if p.paint == site.construction.unwrap().plaster.paint() => {
                 gables.push((v, p))
             }
-            Shape::Triangle(v) if v.iter().any(|q| q.y < wall) && v.iter().any(|q| q.y >= wall) => {
+            Shape::Triangle(v)
+                if v.iter().any(|q| q.y < wall)
+                    && v.iter().any(|q| q.y >= wall)
+                    && v.iter().all(|q| {
+                        let r = (q.as_dvec3() - origin(site)).abs();
+                        r.x <= site.size.x * 0.5 + 0.005 && r.z <= site.size.y * 0.5 + 0.005
+                    }) =>
+            {
                 returns.push(v)
             }
             Shape::Block { .. } if !p.aligned => rakes.push(p),
