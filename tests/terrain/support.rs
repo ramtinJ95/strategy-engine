@@ -13,6 +13,32 @@ fn beside_relief(seed: u32, height: f64) -> Value {
 }
 
 #[test]
+fn a_relief_hit_cannot_support_a_cleared_span_shoulder() {
+    let relief = json!({"seed":138764,"peak":16,"half_pass":18});
+    let mut bare = Session::default();
+    send(&mut bare, json!({"op":"relief","plan":relief}));
+    let mut s = Session::default();
+    send(
+        &mut s,
+        json!({"op":"map","plan":{"sites":{},"relief":relief,"spans":{
+            "bridge":{"center":[0,0],"size":[36,8],"height":3.5,"clear_height":3.25,"opening_width":3}
+        }}}),
+    );
+    let points = vec![[-19., 0.], [-19.5, 0.]];
+    let profile =
+        Motion::forecast(&bare.world, Route::Points(points.clone()), 2., 2., 1.8).unwrap();
+    assert!(
+        matches!(&profile.status, MotionStatus::Blocked { hit } if hit.part == Part::Relief && hit.distance == 0.)
+    );
+    assert!(profile.position.y - profile.size.y * 0.5 > 3.5);
+    assert!(!sample(&s.world, &profile, "ground", None, 0.).0);
+    let mut cmd = trip(json!({"points":points}), 2.);
+    reject(&mut s, cmd.clone(), "full-width support");
+    cmd["op"] = json!("forecast");
+    reject(&mut s, cmd, "full-width support");
+}
+
+#[test]
 fn the_body_can_clear_a_second_tread_from_the_slope() {
     let mut s = Session::default();
     for rise in [3.5, 5.] {
