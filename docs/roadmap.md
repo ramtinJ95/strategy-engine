@@ -994,8 +994,9 @@ Separate passing benchmarks are not a substitute.
 - [ ] Approach the riverside settlement through kilometres of forest
 - [ ] Follow thousands of inhabitants and check rerouting after a move and a closure
   - [x] [Pin what an edit and a held diversion do to a live delivery](testing.md#what-an-edit-does-to-a-live-delivery) (#152)
-  - [ ] Compare lane 1's `position[0]` or a fingerprint against an undiverted control after the walk in `only_the_diverted_lane_takes_the_ridge`: bumping its hidden `elapsed` by one tick during `avoid` survives
-  - [ ] End `refused` in `tests/agents/closure.rs` with a check that both transcripts are exhausted, as `tests/agents.rs` does
+  - [x] Compare lane 1's `position[0]` or a fingerprint against an undiverted control after the walk in `only_the_diverted_lane_takes_the_ridge`: bumping its hidden `elapsed` by one tick during `avoid` survives (#156)
+  - [x] End `refused` in `tests/agents/closure.rs` with a check that both transcripts are exhausted, as `tests/agents.rs` does (#156)
+  - [ ] Compare whole `agents[id]` objects in the spaced loop of `only_the_diverted_lane_takes_the_ridge` and name the resident in the 8 m assertion
   - [x] [Preview a new trip after a site move or road removal without changing the live delivery](testing.md#preview-a-trip-without-changing-a-live-delivery) (#159)
   - [ ] Check the existing-site and road-only conditions before cloning the world in `candidate_route`
   - [ ] Refuse `candidate_route` on a streamed session with a resident-only message like `fingerprint` does, and say in the testing guide that it is resident-only
