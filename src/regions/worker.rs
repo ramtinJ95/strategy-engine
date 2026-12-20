@@ -50,7 +50,7 @@ impl Worker {
             .name("regions".into())
             .spawn(move || {
                 let mut sim = Simulation::new(header.recipe.side.into(), header.revision);
-                let _ = start.send(store.navigation(header).map_err(|e| e.to_string()));
+                let _ = start.send(store.navigation(&header).map_err(|e| e.to_string()));
                 loop {
                     // Between CPU pages service one pending load/save, then
                     // advance the cast even under sustained camera movement.

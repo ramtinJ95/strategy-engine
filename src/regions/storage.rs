@@ -1,6 +1,8 @@
 //! Disposable bakes plus a transactional save layer. Version 1 is dry;
 //! version 2 stores signed beds and optional water, never inferred at load.
 //! The streaming worker owns the only open connection during playback.
+pub(crate) mod identity;
+
 use super::{Change, Chunk, Key, SIDE, owner, start};
 use crate::{
     Landscape, PlacedSite, Recipe, Site,
@@ -112,6 +114,16 @@ fn read_water(bytes: &[u8], stride: usize) -> Result<Vec<Sample>> {
 }
 
 pub(super) fn bake(recipe: Recipe, path: &Path, navigation: bool) -> Result<usize> {
+    write_package(recipe, Some(path), navigation)?;
+    Ok((usize::from(recipe.side) / SIDE as usize).pow(2))
+}
+
+// Scenario authors compare with the same baker in memory, never a second file.
+fn write_package(
+    recipe: Recipe,
+    path: Option<&Path>,
+    navigation: bool,
+) -> Result<(Connection, crate::World)> {
     if recipe.landscape != Landscape::Highlands {
         return Err("only highlands recipes support region baking".into());
     }
@@ -130,9 +142,14 @@ pub(super) fn bake(recipe: Recipe, path: &Path, navigation: bool) -> Result<usiz
     let side = i32::from(recipe.side);
     let count = side / SIDE;
     // Reserve the name before opening SQLite. Never truncate an old save.
-    drop(File::create_new(path)?);
-    let write = || -> Result<()> {
-        let mut db = connect(path)?;
+    if let Some(path) = path {
+        drop(File::create_new(path)?);
+    }
+    let write = || -> Result<Connection> {
+        let mut db = match path {
+            Some(path) => connect(path)?,
+            None => Connection::open_in_memory()?,
+        };
         let tx = db.transaction()?;
         tx.execute_batch(
             "
@@ -186,15 +203,19 @@ pub(super) fn bake(recipe: Recipe, path: &Path, navigation: bool) -> Result<usiz
             }
         }
         tx.commit()?;
-        Ok(())
+        Ok(db)
     };
-    if let Err(e) = write() {
-        if let Err(cleanup) = std::fs::remove_file(path) {
-            return Err(format!("{e}; failed to remove incomplete package: {cleanup}").into());
+    match write() {
+        Ok(db) => Ok((db, world)),
+        Err(e) => {
+            if let Some(path) = path
+                && let Err(cleanup) = std::fs::remove_file(path)
+            {
+                return Err(format!("{e}; failed to remove incomplete package: {cleanup}").into());
+            }
+            Err(e)
         }
-        return Err(e);
     }
-    Ok((count * count) as usize)
 }
 
 pub(super) struct Store {
@@ -208,7 +229,10 @@ pub(super) struct Store {
 
 impl Store {
     pub fn open(path: &Path) -> Result<(Self, Header)> {
-        let db = connect(path)?;
+        Self::read(connect(path)?)
+    }
+
+    fn read(db: Connection) -> Result<(Self, Header)> {
         let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         let application: i32 = db.query_row("PRAGMA application_id", [], |row| row.get(0))?;
         if application != i32::from_be_bytes(*b"STRG") || !matches!(version, 1 | 2) {
@@ -308,9 +332,9 @@ impl Store {
         )?))
     }
 
-    pub fn navigation(&self, header: Header) -> Result<Option<super::Navigation>> {
+    pub fn navigation(&self, header: &Header) -> Result<Option<super::Navigation>> {
         // Generated Highlands has exactly one authored road key.
-        super::navigation::read(&self.db, &header, &["pass"])
+        super::navigation::read(&self.db, header, &["pass"])
     }
 
     pub fn load(&self, coord: Key) -> Result<Chunk> {

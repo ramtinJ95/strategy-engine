@@ -1,8 +1,10 @@
 //! Run-local observations. A ticket identifies demand, not a physical crate.
 //! Its request fixes both bins and the good. The source owns the load until
 //! hand-off; the resident slot identifies the carrier, not the owner.
-use super::{Agent, State};
+use super::{Agent, State, Traffic};
 use crate::fingerprint::{Canonical, Section, record, tags};
+use schemars::JsonSchema;
+use serde::Serialize;
 use std::collections::VecDeque;
 
 #[cfg(test)]
@@ -10,29 +12,29 @@ mod tests;
 
 const HISTORY: usize = 4096;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Ticket {
-    request: usize,
-    unit: u32,
-    attempt: u32,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Ticket {
+    pub request: usize,
+    pub unit: u32,
+    pub attempt: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Stage {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
     Reserved,
     Carried,
     AtDestination,
     Delivered,
-    #[expect(dead_code, reason = "no loss policy in this trial")]
     Lost,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Event {
-    tick: u64,
-    resident: usize,
-    ticket: Ticket,
-    stage: Stage,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct Event {
+    pub tick: u64,
+    pub resident: usize,
+    pub ticket: Ticket,
+    pub stage: Stage,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -145,6 +147,175 @@ impl Custody {
     #[cfg(test)]
     fn history(&self) -> (u64, bool, &VecDeque<Event>) {
         (self.oldest, self.oldest != 0, &self.events)
+    }
+
+    #[cfg(test)]
+    pub(super) fn assert_single_reservation(
+        &self,
+        tick: u64,
+        resident: usize,
+        request: usize,
+        unit: u32,
+    ) {
+        let reservation = Event {
+            tick,
+            resident,
+            ticket: Ticket {
+                request,
+                unit,
+                attempt: 1,
+            },
+            stage: Stage::Reserved,
+        };
+        let mut events = self.events.iter().filter(|e| e.tick == tick);
+        assert_eq!(events.next(), Some(&reservation));
+        assert_eq!(events.next(), None);
+        assert_eq!(self.active[resident], Some(reservation));
+    }
+
+    #[cfg(test)]
+    pub(super) fn trace_bytes(&self) -> Vec<u8> {
+        let (oldest, truncated, events) = self.history();
+        let row = |e: &Event| {
+            let Ticket {
+                request,
+                unit,
+                attempt,
+            } = e.ticket;
+            (e.tick, e.resident, request, unit, attempt, e.stage as u8)
+        };
+        let active: Vec<_> = self.active.iter().flatten().map(row).collect();
+        let log: Vec<_> = events.iter().map(row).collect();
+        serde_json::to_vec(&(oldest, truncated, active, log)).unwrap()
+    }
+}
+
+// Reply supplies this discriminator when serializing the session response.
+fn reply_tag(schema: &mut schemars::Schema) {
+    schema.get_mut("properties").unwrap()["result"] = serde_json::json!({"const": "custody_trace"});
+    schema
+        .get_mut("required")
+        .unwrap()
+        .as_array_mut()
+        .unwrap()
+        .push("result".into());
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[schemars(transform = reply_tag, rename = "CustodyTrace")]
+pub struct Trace<'a> {
+    pub tick: u64,
+    pub oldest: u64,
+    /// True if the ring has dropped a prefix, independent of pagination.
+    pub truncated: bool,
+    pub requests: Vec<Balance>,
+    pub active: Vec<Row<'a>>,
+    pub events: Vec<Row<'a>>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Balance {
+    pub units: u32,
+    pub unclaimed: u32,
+    pub delivered: u32,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Holder {
+    Source,
+    Resident,
+    Destination,
+    Lost,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Row<'a> {
+    #[serde(flatten)]
+    pub event: Event,
+    /// Null only for active tickets whose last transition predates the ring.
+    pub sequence: Option<u64>,
+    pub source: &'a str,
+    pub source_bin: usize,
+    pub destination: &'a str,
+    pub destination_bin: usize,
+    pub good: &'a str,
+    pub quantity: u32,
+    pub previous: Holder,
+    pub next: Holder,
+}
+
+impl Traffic {
+    pub fn custody_trace(
+        &self,
+        since: Option<u64>,
+        limit: Option<usize>,
+    ) -> Result<Trace<'_>, String> {
+        let limit = limit.unwrap_or(64);
+        if !(1..=256).contains(&limit) {
+            return Err("custody trace limit must be 1..256".into());
+        }
+        let board = self.supply.as_ref().ok_or("start a supply trial first")?;
+        let c = self.custody.as_ref().expect("supply trial");
+        let row = |event: Event, sequence| {
+            let r = &board.requests[event.ticket.request];
+            // With no reassignment, each stage fixes both sides of the
+            // transition even when the preceding event has been evicted.
+            use Holder::*;
+            let (previous, next) = match event.stage {
+                Stage::Reserved => (Source, Source),
+                Stage::Carried => (Source, Resident),
+                Stage::AtDestination => (Resident, Destination),
+                Stage::Delivered => (Destination, Destination),
+                Stage::Lost => (Resident, Lost),
+            };
+            Row {
+                event,
+                sequence,
+                source: &r.demand.from,
+                source_bin: r.source,
+                destination: &r.demand.to,
+                destination_bin: r.target,
+                good: &r.demand.good,
+                quantity: 1,
+                previous,
+                next,
+            }
+        };
+        let first = since.map_or_else(
+            || c.events.len().saturating_sub(limit),
+            |s| s.saturating_sub(c.oldest).min(c.events.len() as u64) as usize,
+        );
+        let mut last = vec![None; c.active.len()];
+        let mut events = Vec::new();
+        for (i, &e) in c.events.iter().enumerate() {
+            let seq = Some(c.oldest + i as u64);
+            last[e.resident] = seq;
+            if (first..first + limit).contains(&i) {
+                events.push(row(e, seq));
+            }
+        }
+        Ok(Trace {
+            tick: self.tick,
+            oldest: c.oldest,
+            truncated: c.oldest != 0,
+            requests: board
+                .requests
+                .iter()
+                .map(|r| Balance {
+                    units: r.demand.units,
+                    unclaimed: r.unclaimed,
+                    delivered: r.delivered,
+                })
+                .collect(),
+            active: c
+                .active
+                .iter()
+                .flatten()
+                .map(|&e| row(e, last[e.resident]))
+                .collect(),
+            events,
+        })
     }
 }
 
