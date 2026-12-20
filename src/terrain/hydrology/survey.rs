@@ -486,8 +486,18 @@ const STRESS: &[(u16, u32, [i32; 2])] = &[
     (384, 103, [104, 100]),
 ];
 
+// Pin the ceilings independently of Work's admission checks. Include
+// rejected profiles and charge the initial route to the first one.
+fn check_work(work: &Work) {
+    assert!(work.attempts <= 9);
+    assert!(work.floods < 2048 * work.side, "{work:?}");
+    assert!(work.relaxations < 768 * work.side, "{work:?}");
+    assert!(work.total_visits < 4096 * work.side, "{work:?}");
+    assert!(work.total_cones < 1024 * work.side, "{work:?}");
+}
+
 #[test]
-fn bound_work_over_all_attempts_including_rejected_spills() {
+fn bound_profile_peaks_and_whole_solve_including_rejected_spills() {
     for &(side, seed, at) in STRESS {
         let relief = crate::Relief {
             side,
@@ -504,10 +514,13 @@ fn bound_work_over_all_attempts_including_rejected_spills() {
         let result = graph.fit_course(route, 1450, seed, |p| land.height(p), &mut work);
         println!("{seed} {at:?} {work:?}");
         assert_ne!(result.err().as_deref(), Some(EXHAUSTED));
-        assert!(work.attempts <= 9 && work.attempts > 0);
-        assert!(work.floods < 2048 * usize::from(side));
-        assert!(work.relaxations < 768 * usize::from(side));
+        assert!(work.attempts > 0);
+        check_work(&work);
     }
+}
+
+#[test]
+fn profile_reset_does_not_replenish_the_solve_budget() {
     let mut budget = Work::new(48);
     for _ in 0..9 {
         budget.attempt().unwrap();
@@ -520,6 +533,18 @@ fn bound_work_over_all_attempts_including_rejected_spills() {
     for _ in 0..768 * 96 {
         budget.relax().unwrap();
     }
+    assert_eq!(budget.relax().unwrap_err(), EXHAUSTED);
+
+    let mut budget = Work::new(48);
+    for _ in 0..4 {
+        budget.attempt().unwrap();
+        budget.walk(1024 * 96).unwrap();
+        for _ in 0..256 * 96 {
+            budget.relax().unwrap();
+        }
+    }
+    budget.attempt().unwrap();
+    assert_eq!(budget.flood().unwrap_err(), EXHAUSTED);
     assert_eq!(budget.relax().unwrap_err(), EXHAUSTED);
 }
 
@@ -583,6 +608,7 @@ fn sites(graph: &Drainage, land: &crate::terrain::Field) -> impl Iterator<Item =
 }
 
 fn charges(work: &Work) -> [usize; 6] {
+    check_work(work);
     [
         work.attempts,
         work.floods,
@@ -675,11 +701,7 @@ fn river_lengths() {
                                             None
                                         }
                                         Err(e) => {
-                                            assert!(
-                                                e.contains("release")
-                                                    || e.contains("fit work limit"),
-                                                "{e}"
-                                            );
+                                            assert!(e.contains("release"), "{e}");
                                             Some(e)
                                         }
                                     };

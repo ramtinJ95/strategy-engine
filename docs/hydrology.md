@@ -278,7 +278,10 @@ speed or width check failed.
 For side S metres allow eight profiles plus one diagnostic or release
 refit. Enforce **2,048 × S visits and 768 × S FIFO relaxations per
 profile**, including failed profiles. The initial route is charged to
-the first one. The total ceiling is **18,432 × S and 6,912 × S**.
+the first one. Across the entire solve, including rejected attempts,
+stop at **4,096 × S visits or 1,024 × S relaxations**. These leave
+about 22% and 23% above the observed maxima below, not nine full
+profile budgets. A new profile resets neither total.
 Count linear passes, bank and support floods, connectivity, each
 transect probe (eight slices × at most 288 probes per span), and flux
 queue pops. Count popped bank stencils including rollbacks. Each
