@@ -1,7 +1,6 @@
-use super::{ENGINE, run};
+use super::{engine, run};
 use serde_json::{Value, json};
 use std::fmt::Write;
-use std::process::Stdio;
 use strategy_engine::{
     Camera, Command, Motion, MotionStatus, Plan, Reply, Route, Session, traffic::TrafficStatus::*,
 };
@@ -36,6 +35,7 @@ fn deliveries_stop_for_fuel_and_resume_from_the_same_stock() {
         expected.push(serde_json::to_value(reply).unwrap());
     };
     send(&mut s, orders());
+    // Pin delivery ticks and stock, not individual carriers' waits.
     for (tick, status, carried, delivered, [grain, flour, fuel, bread]) in [
         (360, Running, 2, 0, [2, 0, 1, 0]),
         (3960, Running, 2, 3, [0, 0, 0, 0]),
@@ -96,23 +96,11 @@ fn deliveries_stop_for_fuel_and_resume_from_the_same_stock() {
         }
     }
 
-    // One worker pool per process. Compare complete traffic replies, not
-    // census telemetry (which intentionally reports the worker limit).
-    for workers in ["1", "4"] {
-        let child = std::process::Command::new(ENGINE)
-            .env("STRATEGY_WORKERS", workers)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let replies = run(child, &input, true);
-        for (actual, original) in replies[1..].iter().zip(&expected) {
-            assert_eq!(
-                actual, original,
-                "reloaded, workers={workers}, tick {}",
-                original["tick"]
-            );
-        }
+    // Reloading the saved tick-zero plan in a fresh process must replay identically.
+    // This street is below the parallel threshold, so it doesn't test worker-count independence.
+    let replies = run(engine(), &input, true);
+    for (actual, original) in replies[1..].iter().zip(&expected) {
+        assert_eq!(actual, original, "reloaded, tick {}", original["tick"]);
     }
 }
 
