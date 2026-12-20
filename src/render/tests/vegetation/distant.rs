@@ -69,6 +69,49 @@ pub(super) fn merged(site: &PlacedSite, detail: trees::Detail) -> PlacedSite {
 }
 
 #[test]
+#[ignore = "check the actual index switch on a forest; requires a wgpu adapter"]
+fn changing_only_the_page_index_list_changes_no_samples() {
+    let mut r = Renderer::new().unwrap();
+    let g = r.upload(&load("forest"), None).unwrap();
+    let target = r.target([960, 600]);
+    let coarse = r.trees.each_ref().map(|t| t.coarse);
+    for span in [174., 240., 275., 313.8, 313.9, 320.] {
+        let cam = camera([0., -41.], span, 0., 63.);
+        let mut frame = |counts| {
+            for (tree, n) in r.trees.iter_mut().zip(counts) {
+                tree.coarse = n;
+            }
+            let stats = r.draw(&g, cam, &target, None, &Poses::default());
+            (
+                stats,
+                r.readback(&target.output).unwrap(),
+                r.readback(r.shadow.texture()).unwrap(),
+            )
+        };
+        // Same per-instance projection, but draw even the degenerate faces.
+        let (long, a, b) = frame([0; 2]);
+        let (short, c, d) = frame(coarse);
+        assert!(a == c && b == d, "changed colour or depth at {span}");
+        assert_eq!(long.draw_calls, short.draw_calls);
+        assert_eq!(long.dynamic_upload_bytes, short.dynamic_upload_bytes);
+        let full = long.last_static;
+        let live = short.last_static;
+        let savings = (full.camera - live.camera, full.shadow - live.shadow);
+        assert_eq!(
+            savings,
+            match span {
+                174. => (0, 0),
+                240. => (0, 40),
+                275. => (80, 80),
+                313.8 => (1004, 1004),
+                _ => (6996, 6996),
+            },
+            "{span}"
+        );
+    }
+}
+
+#[test]
 #[ignore = "independent colour and sun submissions; requires a wgpu adapter"]
 fn both_passes_follow_the_same_overrides_and_offscreen_casters() {
     let mut r = Renderer::new().unwrap();

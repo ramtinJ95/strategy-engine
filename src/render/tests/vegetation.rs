@@ -274,6 +274,24 @@ fn mean_change(a: &[u8], b: &[u8]) -> f64 {
 fn benchmark_tree_reuse() {
     use std::time::Instant;
     let mut r = Renderer::new().unwrap();
+    // Count the distinct template vertex addresses submitted per instance,
+    // not hardware cache misses or three invocations per triangle.
+    let topologies = [false, true].map(trees::Topology::new);
+    let submitted = |r: &Renderer| {
+        r.tree_draws.each_ref().map(|draws| {
+            draws
+                .iter()
+                .map(|draw| {
+                    let t = &topologies[usize::from(draw.fir)];
+                    let range = draw.indices.start as usize..draw.indices.end as usize;
+                    let ids = t.indices[range]
+                        .iter()
+                        .collect::<std::collections::BTreeSet<_>>();
+                    ids.len() * draw.instances.len()
+                })
+                .sum::<usize>()
+        })
+    };
     let target = r.target([960, 600]);
     let poses = Poses::default();
     for (name, stops) in [
@@ -318,9 +336,16 @@ fn benchmark_tree_reuse() {
                 tree.coarse = 0;
             }
             let full = r.draw(&scenes[1], cam, &target, None, &poses).last_static;
+            let before = submitted(&r);
             for (tree, n) in r.trees.iter_mut().zip(coarse) {
                 tree.coarse = n;
             }
+            r.draw(&scenes[1], cam, &target, None, &poses);
+            let after = submitted(&r);
+            eprintln!(
+                "{name} {} tree vertices (camera, shadow) {before:?} -> {after:?}",
+                cam.span
+            );
             let mut times = [Vec::new(), Vec::new()];
             let mut stats = [DrawStats::default(); 2];
             for step in 0..150 {
