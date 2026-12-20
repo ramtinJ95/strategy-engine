@@ -47,7 +47,7 @@ fn traffic_retains_an_invisible_walker_whose_shadow_enters_the_image() {
     traffic.poses(&mut noon, c, 0.);
     assert_eq!(noon.len(), 0);
 
-    // Stress the predicate below the public daylight range. The old
+    // Stress the predicate at the minimum solar elevation. The old
     // noon-only predicate rejected this caster even at 15 degrees.
     let mut low = Frame::default();
     low.light.direction = Vec3::new(-1., 15f32.to_radians().tan(), 0.);
@@ -298,8 +298,8 @@ fn daylight_contacts_match_the_finer_map_at_the_fixed_stops() {
     for name in ["town", "forest"] {
         let mut world = load(name);
         let geometry = r.upload(&world, None).unwrap();
-        // One absolute budget per zoom, including noon. CI also checks
-        // interior peaks; the release probe checks every supported minute.
+        // One budget per zoom. Check interior peaks locally in debug;
+        // the release probe covers every minute of the original arc.
         for (camera, (limit, peak, fitted_peak)) in stops().into_iter().zip([
             ((2.5, 0.125), 665, 703),
             ((4., 0.20), 741, 729),
@@ -436,8 +436,8 @@ fn daylight_low_sun_contacts() {
                 c.span
             );
             assert_eq!(misses[2], 0);
-            // Measured on Metal; allow two taps either side of an edge
-            // to round differently. No such allowance behind the door.
+            // Measured on Metal; allow two samples per row for raster
+            // rounding. No such allowance behind the door.
             if let Some((blocked, roof, foot)) = match az {
                 -30 => Some(([304, 2486, 2560], [20, 28, 34], [6, 0, 27])),
                 -82 => Some(([1196, 2560, 2560], [3, 6, 12], [0, 0, 0])),

@@ -8,10 +8,15 @@ fn daylight_moon_contrast() {
     let mut r = Renderer::new().unwrap();
     // Mark bodies in a spare flag bit. Resolved red = walker, green =
     // grass, blue = moon visibility on grass (or solid blue for dirt).
-    let source = include_str!("../settlement.wgsl")
-        .replace("b.paint.a * 255.));", "b.paint.a * 255.)) | 512u;")
+    let shader = include_str!("../settlement.wgsl");
+    let finish = "b.paint.a * 255.));";
+    let output = "return vec4f(color * cavity * (sky + direct * key.direct), 1.);";
+    assert_eq!(shader.matches(finish).count(), 1);
+    assert_eq!(shader.matches(output).count(), 1);
+    let source = shader
+        .replace(finish, "b.paint.a * 255.)) | 512u;")
         .replace(
-            "return vec4f(color * cavity * (sky + direct * key.direct), 1.);",
+            output,
             "if (s.finish_flags & 512u) != 0u { return vec4f(1.,0.,0.,1.); }
          if material == GRASS { return vec4f(0.,1.,visibility,1.); }
          return vec4f(0.,0.,select(0.,1.,material == 2u),1.);",
