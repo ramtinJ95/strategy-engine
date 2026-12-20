@@ -327,7 +327,7 @@ fn survey_explicitly_rejects_resident_fingerprint() {
         .stdin
         .take()
         .unwrap()
-        .write_all(b"{\"op\":\"inspect\"}\n{\"op\":\"fingerprint\"}\n{\"op\":\"inspect\"}\n")
+        .write_all(b"{\"op\":\"inspect\"}\n{\"op\":\"fingerprint\"}\n{\"op\":\"custody_trace\"}\n{\"op\":\"inspect\"}\n")
         .unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(!out.status.success());
@@ -335,7 +335,7 @@ fn survey_explicitly_rejects_resident_fingerprint() {
         .into_iter()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(replies.len(), 3);
+    assert_eq!(replies.len(), 4);
     assert!(replies[0].get("error").is_none());
     assert!(
         replies[1]["error"]
@@ -343,7 +343,13 @@ fn survey_explicitly_rejects_resident_fingerprint() {
             .unwrap()
             .contains("unsupported")
     );
-    assert_eq!(replies[0], replies[2]);
+    assert!(
+        replies[2]["error"]
+            .as_str()
+            .unwrap()
+            .contains("unsupported")
+    );
+    assert_eq!(replies[0], replies[3]);
 }
 
 #[test]

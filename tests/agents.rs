@@ -64,6 +64,60 @@ fn run(mut child: Child, input: &str, success: bool) -> Vec<Value> {
     replies
 }
 
+#[test]
+fn lane_distance_replay_is_pure_and_worker_independent() {
+    let read = "{\"op\":\"lane_distance\"}\n";
+    let once = distance_replay("1", read);
+    assert!(once == distance_replay("4", read));
+    let twice = distance_replay("1", &read.repeat(2));
+    let (reads, others): (Vec<_>, Vec<_>) = twice
+        .split_inclusive('\n')
+        .partition(|r| r.starts_with(r#"{"result":"lane_distance","#));
+    assert_eq!(reads.len(), 2);
+    assert_eq!(reads[0], reads[1]);
+    assert!(once.contains(reads[0]));
+    let reply: Value = serde_json::from_str(reads[0]).unwrap();
+    assert_eq!(reply["tick"], 128);
+    assert_eq!(reply["lanes_um"][0], 13_600_002);
+    assert!(others.concat() == distance_replay("1", ""));
+}
+
+#[test]
+#[ignore = "offscreen traffic capture; requires a wgpu adapter"]
+fn lane_distance_is_independent_of_drawing() {
+    let read = "{\"op\":\"lane_distance\"}\n";
+    let drawn = distance_replay("1", &format!("{{\"op\":\"capture\"}}\n{read}"));
+    let other: String = drawn
+        .split_inclusive('\n')
+        .filter(|r| !r.starts_with(r#"{"result":"capture","#))
+        .collect();
+    assert!(other == distance_replay("1", read));
+}
+
+fn distance_replay(workers: &str, extra: &str) -> String {
+    let scene = include_str!("../scenes/avenues.jsonl");
+    let step = r#"{"op":"step","ticks":128}"#;
+    let fp = r#"{"op":"fingerprint"}"#;
+    let input = format!("{scene}{step}\n{fp}\n{extra}{fp}\n{step}\n{fp}\n");
+    let mut child = Command::new(ENGINE)
+        .env("STRATEGY_WORKERS", workers)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    let bytes = String::from_utf8(out.stdout).unwrap();
+    assert_eq!(bytes.lines().count(), input.lines().count());
+    bytes
+}
+
 fn parallel_avenues(prefix: &str, environment: Value) -> Value {
     let mut input = format!("{prefix}{}", include_str!("../scenes/avenues.jsonl"));
     for _ in 0..8 {
