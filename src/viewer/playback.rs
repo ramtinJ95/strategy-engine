@@ -87,6 +87,19 @@ impl Playback {
         }
     }
 
+    fn now(&self, ui: &Ui) -> Time {
+        self.display_time
+            .map_or_else(|| Time::Native(ui.input(|i| i.time)), Time::Driven)
+    }
+
+    pub fn begin_frame(&mut self, ui: &Ui, editor: &mut Editor, recording: &mut Recorder) {
+        self.step_time = Duration::ZERO;
+        if !ui.input(|i| i.focused) || editor.dragging() {
+            self.pause();
+        }
+        self.advance(editor, self.now(ui), recording);
+    }
+
     pub fn controls(
         &mut self,
         ui: &mut Ui,
@@ -94,20 +107,9 @@ impl Playback {
         probe: &Probe,
         recording: &mut Recorder,
     ) {
-        self.step_time = Duration::ZERO;
-        let (now, focused, play, single) = ui.input(|i| {
-            (
-                self.display_time.map_or(Time::Native(i.time), Time::Driven),
-                i.focused,
-                pressed_once(i, Key::P),
-                pressed_once(i, Key::N),
-            )
-        });
+        let (focused, play, single) =
+            ui.input(|i| (i.focused, pressed_once(i, Key::P), pressed_once(i, Key::N)));
         let enabled = focused && !editor.dragging();
-        if !enabled {
-            self.pause();
-        }
-        self.advance(editor, now, recording);
         let building = editor.selection().filter(|(_, s)| s.door.is_some());
         if building.is_none() && editor.session.trial.is_none() && self.comparison.is_none() {
             return;
@@ -372,7 +374,7 @@ impl Playback {
                     self.step(editor, tick, 1, recording);
                     ui.ctx().request_repaint();
                 } else if moving && enabled && (toggle || play) {
-                    self.started = self.started.is_none().then_some((now, tick));
+                    self.started = self.started.is_none().then(|| (self.now(ui), tick));
                 }
             });
         });

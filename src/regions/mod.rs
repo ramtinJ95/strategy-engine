@@ -1,5 +1,6 @@
 //! A bounded working set over existing Highlands recipes. Baking and explicit
 //! save/settle are barriers; focus and pump never wait for the storage worker.
+mod decode;
 mod large;
 mod navigation;
 mod physical;
@@ -16,7 +17,7 @@ use crate::{
 };
 use glam::DVec2;
 pub use navigation::Navigation;
-pub use physical::{Impact, Probe, Reading};
+pub use physical::{Forecast, Impact, Probe, Reading};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -83,7 +84,7 @@ impl Change {
     }
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     /// Replace the focus and up to four independent actor pins.
@@ -108,17 +109,17 @@ pub enum Action {
         changes: Vec<Change>,
     },
     Capture {},
+    /// One terminal motion, without starting a trial. Requires --navigation.
+    Forecast(Forecast),
     /// Headless physical read barrier. Requires --navigation.
     Probe {
         query: Probe,
     },
     /// Door-to-door itinerary only; no physical clearance check. Requires --navigation.
     Route {
-        #[serde(deserialize_with = "route_id")]
-        #[schemars(with = "String", length(min = 1, max = 64))]
+        #[schemars(length(min = 1, max = 64))]
         from: String,
-        #[serde(deserialize_with = "route_id")]
-        #[schemars(with = "String", length(min = 1, max = 64))]
+        #[schemars(length(min = 1, max = 64))]
         to: String,
     },
 }
@@ -181,6 +182,7 @@ pub enum Reply {
         revision: i64,
         reading: Reading,
     },
+    Forecast(Box<crate::Motion>),
     Capture(Box<Capture>),
     #[serde(untagged)]
     Navigation(NavigationReply),
@@ -431,6 +433,16 @@ impl Cache {
                 }
             }
             Action::Inspect {} => {}
+            Action::Forecast(request) => {
+                if !self.navigation_enabled {
+                    return Err("forecast requires --regions --navigation".into());
+                }
+                return self
+                    .worker
+                    .forecast(self.revision, request)
+                    .map(Box::new)
+                    .map(Reply::Forecast);
+            }
             Action::Probe { query } => {
                 if !self.navigation_enabled {
                     return Err("probe requires --regions --navigation".into());

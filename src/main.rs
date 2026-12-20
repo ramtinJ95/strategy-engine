@@ -32,6 +32,8 @@ enum ScenarioCommand {
     SaveSlot {
         slot: String,
         expected_revision: u64,
+        #[serde(default)]
+        checkpoint: bool,
     },
     OpenSlot {
         slot: String,
@@ -125,7 +127,34 @@ fn main() -> io::Result<ExitCode> {
             regions::Stream::open(file.as_ref(), render)
         }
         .map_err(io::Error::other)?;
-        return action_stream(|action, out| {
+        return lines(|line, out| {
+            let action = serde_json::from_str(line).map_err(|e| {
+                // Never retry a refused forecast as an unbounded resident Command.
+                if let Some(reason) = regions::Action::forecast_limit(&e) {
+                    return reason.into();
+                }
+                if line.trim_start().starts_with('[') {
+                    return resident_query_error(line, e);
+                }
+                let Ok(tag) = serde_json::from_str::<Operation>(line) else {
+                    return e.to_string();
+                };
+                match tag.op.as_str() {
+                    "travel" | "step" | "traffic" | "step_census" => {}
+                    "fingerprint" | "custody_trace" => return resident_query_error(line, e),
+                    _ => return e.to_string(),
+                }
+                match serde_json::from_str(line) {
+                    Ok(
+                        Command::Travel { .. }
+                        | Command::Step { .. }
+                        | Command::Traffic { .. }
+                        | Command::StepCensus { .. },
+                    ) => "streamed sessions cannot start or step a trial; use a resident session"
+                        .into(),
+                    _ => e.to_string(),
+                }
+            })?;
             world
                 .execute(action)
                 .map(|reply| serde_json::to_writer(out, &reply))
@@ -262,11 +291,16 @@ fn main() -> io::Result<ExitCode> {
                 SaveSlot {
                     slot,
                     expected_revision,
+                    checkpoint,
                 } => {
                     let Candidate::Playing(play) = &mut active else {
                         return Err("open a resident scenario with record:true first".into());
                     };
-                    let (revision, target) = play.save_slot(&slot, expected_revision)?;
+                    let (revision, target) = if checkpoint {
+                        play.save_checkpoint(&slot, expected_revision)?
+                    } else {
+                        play.save_slot(&slot, expected_revision)?
+                    };
                     return Ok(serde_json::to_writer(
                         out,
                         &serde_json::json!({"result":"saved","slot":slot,"revision":revision,"target":target}),
@@ -277,10 +311,14 @@ fn main() -> io::Result<ExitCode> {
                         return Err("open a resident scenario with record:true first".into());
                     };
                     let (revision, report) = play.open_slot(&slot)?;
-                    return Ok(serde_json::to_writer(
-                        out,
-                        &serde_json::json!({"result":"loaded","slot":slot,"revision":revision,"paused":true,"target":report.target,"checked":report.checked,"fingerprint":report.fingerprint}),
-                    ));
+                    let mut reply = serde_json::json!({
+                        "result":"loaded","slot":slot,"revision":revision,"paused":true,
+                        "target":report.target,"checked":report.checked,"fingerprint":report.fingerprint
+                    });
+                    if let Some(cursor) = report.checkpoint {
+                        reply["checkpoint"] = serde_json::json!(cursor);
+                    }
+                    return Ok(serde_json::to_writer(out, &reply));
                 }
                 Region { action } => {
                     let Candidate::Survey(stream) = &mut active else {
@@ -354,9 +392,7 @@ fn main() -> io::Result<ExitCode> {
 
 // Only the survey and viewer lack resident queries. Identify the operation
 // even when its arguments are wrong, without changing resident diagnostics.
-fn action_stream<C: serde::de::DeserializeOwned>(
-    mut send: impl FnMut(C, &mut dyn Write) -> Result<serde_json::Result<()>, String>,
-) -> io::Result<ExitCode> {
+fn resident_query_error(line: &str, e: serde_json::Error) -> String {
     #[derive(Deserialize)]
     #[serde(tag = "op", rename_all = "snake_case")]
     enum ResidentQuery {
@@ -364,16 +400,23 @@ fn action_stream<C: serde::de::DeserializeOwned>(
         CustodyTrace(serde::de::IgnoredAny),
     }
 
+    match serde_json::from_str(line) {
+        Ok(ResidentQuery::Fingerprint(_)) => {
+            "fingerprint unsupported outside a resident session".into()
+        }
+        Ok(ResidentQuery::CustodyTrace(_)) => {
+            "custody trace unsupported outside a resident session".into()
+        }
+        Err(_) => e.to_string(),
+    }
+}
+
+#[cfg(feature = "viewer")]
+fn action_stream<C: serde::de::DeserializeOwned>(
+    mut send: impl FnMut(C, &mut dyn Write) -> Result<serde_json::Result<()>, String>,
+) -> io::Result<ExitCode> {
     lines(|line, out| {
-        let action = serde_json::from_str(line).map_err(|e| match serde_json::from_str(line) {
-            Ok(ResidentQuery::Fingerprint(_)) => {
-                "fingerprint unsupported outside a resident session".into()
-            }
-            Ok(ResidentQuery::CustodyTrace(_)) => {
-                "custody trace unsupported outside a resident session".into()
-            }
-            Err(_) => e.to_string(),
-        })?;
+        let action = serde_json::from_str(line).map_err(|e| resident_query_error(line, e))?;
         send(action, out)
     })
 }
