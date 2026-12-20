@@ -15,7 +15,8 @@ Use `--schema` for the command shapes. Coordinates are metres on the ground
 plane `[x,z]`, east and south positive. IDs use 1–64 ASCII letters, numbers,
 underscores or hyphens. Edits replace an object of the same kind and ID in full.
 On maps with `spans`, `level` identifies `ground` or a named surface.
-Replies omit `level` on maps without spans, including terrace-only maps.
+On maps without spans (including terrace-only maps), existing replies omit
+`level`. The `route` query always returns explicitly tagged waypoints.
 
 | Operation | Effect |
 | --- | --- |
@@ -24,11 +25,12 @@ Replies omit `level` on maps without spans, including terrace-only maps.
 | `map` | Replace the entire layout with a validated `plan`. Any failure rejects the whole edit. |
 | `relief` | Rebake the [hills](#inspect-a-generated-pass) from `plan` and reseat props without rescattering them. |
 | `move_stairs` | Shift the flight to `x` on an existing terrace. Reconnect the roads on both levels. |
-| `road` | Set a 2 m wide road through two or more points. Each segment must be at least 1 cm long. |
+| `road` | Set a 2 m wide road through two or more points. Segments must be ≥1 cm. Name the `level` at a [crossing](#put-two-roads-through-the-same-vertex). |
 | `site` | Set center, size and optional midpoint door (north/east/south/west). Omit the door for an obstacle. |
 | `remove` | Remove a known ID. |
 | `reset` | Clear this world. |
 | `inspect` | Return sites, authored roads, generated roads (if any) and paths by site ID. A door with no path has a null entry. |
+| `route` | Read a threshold-to-threshold `via` itinerary from `from` to `to` without starting a trial. |
 | `preview` | Return an SVG of the same layout. Grey doors opt out; red doors want a route but have none. |
 | `capture` | Render one orthographic 3D view and return a PNG in the reply. |
 | `pick` | Return the nearest visible site and part at a camera pixel, plus the terrain intersection (`ground`, `elevation`, `terrain`) under that ray. |
@@ -851,7 +853,8 @@ fully collapsed geometry is exact.
 Open [courtyard.json](../scenes/courtyard.json) with
 `target/debug/strategy-engine --viewer scenes/courtyard.json`. A map has a
 required `sites` object keyed by ID, optional `roads` mapping IDs to point
-lists, and an optional `auto_roads` boolean (default false). Each site holds
+lists or [single-level roads](#put-two-roads-through-the-same-vertex),
+and an optional `auto_roads` boolean (default false). Each site holds
 the fields of a `site` command without `op` or `id`. For sites with doors:
 
 - `wall_height` is 2.6–6 m (default 3). `roof_rise` is 0.5–4 m above
@@ -1289,7 +1292,8 @@ Here is the ridge plan fragment:
   extending 2 m beyond each mouth and stair toe. Leave more than 4.5 m
   between facing mouths. A terrace **or** seeded relief can share the map.
   Keep the base out of ungraded relief bands, even on locally flat patches.
-  Sites keep 2 m clear of the rim, opening and stairs; ordinary roads keep 1 m clear.
+  Sites keep 2 m clear of the rim, opening and stairs. Roads with no
+  declared level keep 1 m clear.
 - `inspect` shows `crossings.ridge.ground` and `.upper`. Paths can join
   their ends; crossing in projection does not make a junction. Optional
   `stair_x` fits a 2.5 m wide stair on the south edge of a solid shoulder.
@@ -1338,6 +1342,55 @@ Measure fresh draws rather than cached viewer frames:
   echo '{"op":"capture","camera":{"size":[916,740]},"cutaway":"ridge"}'
 } | target/debug/strategy-engine | jq -c 'select(.stats) | [.backend,.stats]'
 ```
+
+### Put two roads through the same vertex
+
+One road has one `level`: `ground` or a span ID. With spans, the plan,
+**Copy map JSON** and `inspect` store each road as
+`{"level":"ridge","points":[[-9.25,0],[0,0],[9.25,0]]}`.
+`generated_roads` and non-null `paths` use the same shape: the level
+covers **every** vertex. Use the object as the value of `on` for an
+explicit walk. Without spans these entries stay point arrays on ground.
+
+Old plans such as [ridge](../scenes/ridge.jsonl) use bare point arrays.
+Like `road` without `level`, they are accepted under the old rule: keep
+the whole ribbon clear of rims, openings and flights. That makes its
+surface unique; resolve it once on entry and save the ID. A crossing
+needs an explicit level even if **both ends** are unambiguous. Ground
+roads may pass through the opening but not rock or stairs. A deck road
+must keep its centre line 1 m inside the deck, including its ends.
+Both `road` and `map` reject a bad level or segment without changing the trial.
+
+```sh
+bin=target/debug/strategy-engine
+{
+  head -1 scenes/ridge.jsonl
+  cat tests/terrain/layered-roads.jsonl
+  tail -1 scenes/ridge.jsonl
+} > target/layered-roads.jsonl
+"$bin" --drive target/layered-roads.jsonl < tests/traces/ridge.jsonl > target/layered-drive.jsonl
+{
+  cat target/layered-roads.jsonl
+  echo '{"op":"route","from":"north","to":"east"}'
+  echo '{"op":"step","ticks":360}'
+  echo '{"op":"step","ticks":360}'
+} | "$bin" | jq -c 'if .via then [.via[] | select(.at == [0,0])] elif .agents then [.tick,.arrived,[.agents[].level]] else empty end'
+```
+
+The [two edits](../tests/terrain/layered-roads.jsonl) pin `deck` and
+`tunnel`. Check **Roads · Level**, **Hold convoy** → **Avoid** and
+**Reveal tunnel: ridge**. Only the paint over the opening lifts with
+the cap. At tick 360 the walkers share `[0,0]` on different surfaces;
+both arrive at 720. The `north` → `east` route visits that vertex on
+`ground`, climbs from `[-7,21]` to `[-7,5]`, then visits it on `ridge`.
+The [delivery test](../tests/terrain/roads.rs) checks ore arrives on
+tick 2,551 and that removing the stairs breaks the connection.
+
+`route` returns `via: [{at,level}, …]` between door thresholds. Pass
+that array as `route.via` to `forecast` or `travel`. Unlike `between`,
+this omits the half metre **inside** each building. It is an itinerary,
+not a clearance test: body width, contacts and the expanded 4,096-point
+profile limit are checked when forecasting or walking.
 
 ## Capture a view
 
