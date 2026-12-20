@@ -678,15 +678,19 @@ package without invalidating genuinely dry regions.
 - [x] [Open a named resident scenario revision and verify its authored plan](testing.md#open-a-named-scenario-revision) (#75)
 - [x] Give the scenario test a unique temporary directory and a cleanup guard instead of relying on the process ID and successful completion (#91)
 - [x] Guard the `cli-river-{pid}.sqlite` temporary file in tests/hydrology.rs like the scenario directory (#105)
-- [ ] Assert in `baker_rejects_invalid_spillways_before_creating_a_file_and_writes_valid_water_in_v2` that the bake file lies inside the guarded directory; today only an unused-variable warning would catch a regression
+- [x] Assert in `baker_rejects_invalid_spillways_before_creating_a_file_and_writes_valid_water_in_v2` that the bake file lies inside the guarded directory; today only an unused-variable warning would catch a regression (#126)
 - [ ] Report JSON syntax errors in malformed scenario commands instead of falling through to the resident decoder and reporting an unknown operation
 - [x] Test that fingerprinting rejects files longer than their length prefix on non-Unix targets without relying on `/dev/zero` (#96)
 - [x] [Verify a clean Highlands bake and its per-region water checksums before opening a scenario](testing.md#verify-a-highlands-bake-before-opening) (#85)
-- [ ] Include the directory modification time in the refusal snapshot in `tests/scenario_bake.rs` to catch sidecars created and removed during a refused open
-- [ ] Assert `manifest.format == 2` directly in the bake-only survey test
+- [x] Include the directory modification time in the refusal snapshot in `tests/scenario_bake.rs` to catch sidecars created and removed during a refused open (#126)
+- [x] Assert `manifest.format == 2` directly in the bake-only survey test (#126)
 - [ ] Avoid walking the whole bake and starting a survey worker when resident-only `Scenario::open` or `describe` cannot accept a bake-only revision
-- [ ] Reuse the working-street scenario test’s atomic temporary directory guard in `tests/scenario_bake.rs` instead of naming directories by process ID alone
-- [ ] Independently recompute all six bake section digests from raw SQLite rows in the scenario tests
+- [x] Reuse the working-street scenario test’s atomic temporary directory guard in `tests/scenario_bake.rs` instead of naming directories by process ID alone (#126)
+- [x] Independently recompute all six bake section digests from raw SQLite rows in the scenario tests (#126)
+- [ ] Exercise halo 4 and `high_crown` in the bake digest test with a Highlands fixture using `"forest": true`
+- [ ] Test a synthetic `sites` row for north and south doors, `disconnected`, `landmark`, `construction` and a null `asset_seed`; swapping north and south currently passes
+- [ ] Check the `overview` digest by side (768, 1536 or 3072), not by whether the table exists
+- [ ] Name `hydrology.spillway.{id,at,release_lps}` in the testing guide’s bake digest format
 - [ ] Recompute `bake.navigation` independently so omitting `nav_lines.points` from its digest fails a test
 - [ ] Repack `nav_lines` and `nav_cover` in a different physical order and require the same digest, including lines in rank order
 - [ ] Exercise a keyed 768 m bake-only scenario and read navigation once rather than twice when opening it
@@ -715,6 +719,8 @@ package without invalidating genuinely dry regions.
 - [ ] Pin the exact set of `View` keys in a driver test
 - [ ] Reset `Recorder.current` and undo the `Recorder.serial` increment from a failed throttle poll when restarting a profile
 - [x] Report [GPU timestamp support, pressure and errors](testing.md#check-gpu-probe-health) with bounded offscreen probes (#107)
+- [ ] Say in the testing guide that `ui_ns` includes GPU probe polling and preparation when `STRATEGY_GPU_PROBES=1`
+- [ ] Test `STRATEGY_GPU_PROBES=1` with `profile_start`, `profile_read` and `gpu_status` in one driver session
 - [ ] Cover the opt-in from `Probes::requested()` to `Probes::open` in the default suite: forcing `true` in `Driver::at_rate` fails only the ignored GPU test
 - [ ] Test an exhausted ring: eight retired slots keep `pending` at zero and increment `dropped` every eighth paint
 - [ ] Pass `false` instead of `Probes::requested().unwrap()` at the three `Driver::from_source` test calls in `drive.rs` so the caller’s environment cannot enable or break them
