@@ -7,6 +7,8 @@ mod playback;
 mod probe;
 mod profiler;
 mod recording;
+#[cfg(test)]
+pub(crate) use recording::Recorder;
 mod survey;
 use survey::Survey;
 #[cfg(test)]
