@@ -255,6 +255,34 @@ fn forest_generation_replays_identically_across_worker_counts() {
 }
 
 #[test]
+fn daylight_string_minutes_leave_a_running_trial_and_plan_intact() {
+    // The wire decoder rejects the string before Session::execute. Keep the
+    // same process alive and observe both the saved plan and the trial.
+    let scene = include_str!("../scenes/ridge.jsonl");
+    let read = r#"{"op":"inspect"}
+{"op":"fingerprint"}"#;
+    for edit in [
+        r#"{"op":"set_time","minute":"600"}"#,
+        r#"{"op":"map","plan":{"sites":{},"environment":{"minute":"600"}}}"#,
+    ] {
+        let input = format!(
+            r#"{scene}{{"op":"step","ticks":120}}
+{read}
+{edit}
+{read}
+{{"op":"step","ticks":1}}"#
+        );
+        let replies = run(engine(), &input, false);
+        let r = &replies[scene.lines().count()..];
+        assert_eq!(r[0]["status"], "running");
+        assert_eq!(r[2]["tick"], 120);
+        assert!(r[3]["error"].as_str().unwrap().contains("0..=1439"));
+        assert_eq!(r[1..3], r[4..6]);
+        assert_eq!(r[6]["tick"], 121);
+    }
+}
+
+#[test]
 fn daylight_edits_keep_the_trial_routes_and_rain_probes() {
     let obs = r#"{"op":"step","ticks":0}
 {"op":"route","from":"bakery","to":"mill"}
