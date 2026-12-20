@@ -439,14 +439,20 @@ fn compare(name: &str, mut s: Session, bare: &World, patches: &[(&str, [f64; 2])
         }
         started += 1;
         s.execute(Command::Step { ticks: 3600 }).unwrap();
-        for m in [&forecast.unwrap(), s.motion().unwrap()] {
-            let actual = match &m.status {
-                MotionStatus::Blocked { hit } => Some(hit.part),
-                MotionStatus::Arrived => None,
-                MotionStatus::Moving => panic!("{}", case()),
-            };
-            assert_eq!(actual, stop, "{}", case());
-        }
+        let expected = forecast.unwrap();
+        let stepped = s.motion().unwrap();
+        assert_eq!(
+            serde_json::to_value(stepped).unwrap(),
+            serde_json::to_value(&expected).unwrap(),
+            "{}",
+            case()
+        );
+        let actual = match &stepped.status {
+            MotionStatus::Blocked { hit } => Some(hit.part),
+            MotionStatus::Arrived => None,
+            MotionStatus::Moving => panic!("{}", case()),
+        };
+        assert_eq!(actual, stop, "{}", case());
         if matches!(stop, Some(Part::Stairs | Part::Terrace | Part::Span)) {
             sides += 1;
         }
@@ -455,8 +461,7 @@ fn compare(name: &str, mut s: Session, bare: &World, patches: &[(&str, [f64; 2])
     assert!(started > 0 && refused > 0 && sides > 0, "{name}");
 }
 
-#[test]
-fn refusal_matches_public_surface_samples_up_to_the_raw_sweep_stop() {
+fn layouts(mut compare: impl FnMut(&str, Session, &World, &[(&str, [f64; 2])])) {
     let flat = World::default();
     compare(
         "hillside",
@@ -538,4 +543,128 @@ fn refusal_matches_public_surface_samples_up_to_the_raw_sweep_stop() {
             );
         }
     }
+}
+
+#[test]
+fn refusal_matches_public_surface_samples_up_to_the_raw_sweep_stop() {
+    layouts(compare);
+}
+
+#[test]
+fn full_segment_contacts_survive_steps_at_seeded_grazing_angles() {
+    use Part::{Span, Stairs, Terrace, Trunk, Wall};
+    let mut seed = 5081_u32;
+    let mut rand = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        f64::from(seed) / f64::from(u32::MAX)
+    };
+    layouts(|name, mut s, _, _| {
+        // Centre positions for a 0.6 m body grazing a specific corner
+        // (0.12 m on the steep east flank to avoid striking the slope).
+        // Cliffs meet stair sides; the rim is the outside corner of a
+        // solid shoulder. The wall trim and oak use measured sweep faces.
+        type Target = (Part, [f64; 2], [f64; 2], f64);
+        let targets: &[Target] = match name {
+            "hillside" => &[
+                (Stairs, [3.55, 4.8], [-1., 1.], 0.6),
+                (Terrace, [3.55, -2.7], [-1., -1.], 0.6),
+            ],
+            "ridge" => &[
+                (Stairs, [-5.45, 19.8], [-1., 1.], 0.6),
+                (Wall, [11.144999917341636, 2.864999998615814], [1., 1.], 0.6),
+                (
+                    Trunk,
+                    [11.559999991463258, 11.059999991463258],
+                    [-1., 1.],
+                    0.6,
+                ),
+            ],
+            "spans" => &[
+                (Span, [-2.7, 4.3], [-1., 1.], 0.6),
+                (Span, [2.7, 4.3], [1., 1.], 0.6),
+            ],
+            "terrace + span" => &[
+                (Stairs, [17.55, -2.2], [-1., 1.], 0.6),
+                (Terrace, [17.55, -7.7], [-1., -1.], 0.6),
+                (Span, [8.3, 4.3], [-1., 1.], 0.6),
+            ],
+            _ => &[
+                (Stairs, [7.2, 6.56], [1., 1.], 0.6),
+                (Stairs, [10.06, 5.82], [-1., 1.], 0.12),
+            ],
+        };
+        let (mut blocked, mut arrived, mut refused) = (0, 0, 0);
+        for &(part, corner, direction, width) in targets {
+            let at = DVec2::from(corner);
+            let mut hits = 0;
+            for i in 0..60 {
+                let ray = DVec2::from(direction) * DVec2::new(1., 0.35 + 0.33 * rand());
+                // Include one-ulp neighbours of the measured face on
+                // both sides, independently of the movement speed.
+                let mut through = at;
+                through.y = match i / 3 % 3 {
+                    0 => at.y,
+                    1 => at.y.next_down(),
+                    _ => at.y.next_up(),
+                };
+                let a = through - ray * (0.25 + 0.95 * rand());
+                let b = through + ray * width * (0.08 + 0.36 * rand());
+                let points = vec![a.into(), b.into()];
+                let route = if part == Wall {
+                    Route::On {
+                        level: "ridge".into(),
+                        points,
+                    }
+                } else {
+                    Route::Points(points)
+                };
+                let height = if part == Trunk { 0.5 } else { 1.8 };
+                let speed = [0.75, 2., 120.][i % 3];
+                let forecast = Motion::forecast(&s.world, route.clone(), speed, width, height);
+                let travel = s
+                    .execute(Command::Travel {
+                        route,
+                        speed,
+                        width,
+                        height,
+                    })
+                    .map(|_| ());
+                // Rounding on either side of the corner can turn a graze
+                // into a miss, or expose an unsupported tread behind it.
+                let expected = match forecast {
+                    Ok(m) => {
+                        travel.unwrap();
+                        m
+                    }
+                    Err(e) => {
+                        assert!(e.contains("full-width support"), "{name} {part:?}: {e}");
+                        assert_eq!(travel.unwrap_err(), e);
+                        refused += 1;
+                        continue;
+                    }
+                };
+                for ticks in [1, 11, 600] {
+                    s.execute(Command::Step { ticks }).unwrap();
+                }
+                let actual = s.motion().unwrap();
+                assert_eq!(
+                    serde_json::to_value(actual).unwrap(),
+                    serde_json::to_value(&expected).unwrap(),
+                    "{name} {part:?} {a} -> {b}, speed {speed}"
+                );
+                match &actual.status {
+                    MotionStatus::Blocked { hit } => {
+                        blocked += 1;
+                        if hit.part == part && hit.position.xz().distance(at) < 1e-10 {
+                            hits += 1;
+                        }
+                    }
+                    MotionStatus::Arrived => arrived += 1,
+                    MotionStatus::Moving => unreachable!(),
+                }
+            }
+            assert!(hits > 0, "{name}: no {part:?} contacts at {at}");
+        }
+        eprintln!("{name} grazing: blocked {blocked}, arrived {arrived}, refused {refused}");
+    });
 }
