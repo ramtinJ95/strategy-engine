@@ -107,7 +107,7 @@ with named surfaces. Generated strokes stand in for hand-painted art.
 - [x] Automate the working-street delivery and stock checks (#61)
 - [x] Check both carriers, balance every handover and replay rejected commands on the working street (#69)
 - [x] Reject a convoy order on a moving working-street lane (for example a release on an unheld lane at tick 360) and compare the remaining delivery (#91)
-- [ ] Replay `avoid` on a moving, unheld working-street lane in the rejected-commands test (refused with `hold the convoy before diverting it`) and credit `Grid::occupied` beside `Leg::turn_space` in the corner-wait comment
+- [x] Replay `avoid` on a moving, unheld working-street lane in the rejected-commands test (refused with `hold the convoy before diverting it`) and credit `Grid::occupied` beside `Leg::turn_space` in the corner-wait comment (#125)
 - [ ] Test the mill cap, oven yard and loading canopy one cue at a time
 - [ ] Find the mill, bakery and store and trace the delivery from four sides without labels (human check)
 - [ ] Compare the canopy and cupola and approve the store colour (human check)
@@ -264,16 +264,22 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Cross above a tunnel without switching levels and deliver via stairs (#50)
 - [x] Keep authored and generated routes on their surfaces through shared vertices (#55)
 - [x] [Walk a saved road across gentle dry relief](testing.md#walk-a-hill-road) and reject an unsafe width (#76)
-- [ ] Start the single-native-road test with an ordinary road already present and check the first native road is unchanged immediately after refusing a second ID
-- [ ] Pin all three relief profile limits: accept exactly 4,096 points and refuse 4,097
-- [ ] Follow relief per leg or document why an unrelated native road changes a flat 4,095-point `via` trip from arrival to `terrain profile exceeds 4096 points`
-- [ ] Prove or guard the 21-vertex `clip_face` capacity under floating-point rounding; fuzz nearly collinear roads with fixed seeds
-- [ ] Raise or restate the 2,048-cell paint window before larger maps: a 1.3 m wide native road fits about 61.8 m at 45° versus 508–679 m along an axis
+- [x] Start the single-native-road test with an ordinary road already present and check the first native road is unchanged immediately after refusing a second ID (#104)
+- [x] Pin all three relief profile limits: accept exactly 4,096 points and refuse 4,097 (#104)
+- [x] Follow relief per native leg so an unrelated road cannot break a flat 4,095-waypoint trip (#104)
+- [x] Guard the 21-vertex `clip_face` capacity under floating-point rounding; fuzz nearly collinear and tangent roads with fixed seeds (#104)
+- [x] [Explain and test the 2,048-cell paint window](testing.md#walk-a-hill-road) at 45° and along an axis (#104)
+- [ ] Space the three close cuts in `native_road_compares_close_cuts_to_the_last_retained_waypoint` on binary-exact offsets or compare with a stated tolerance: `8.000000012` matches only because `Segment::intersect` cancels the rounding (7.000000012 + 1 is one ULP higher)
+- [ ] Pin the inclusive `<= EPS` merge boundary in `Routing::between_with` with two route cuts exactly 10 nm apart
+- [ ] Remove or test the `p.level == q.level` guard in the `between_with` merge loop: stair and grade landings are at least 2 m apart, so no committed route reaches it
+- [ ] Test a 2,049-cell hill-road window (3 × 683) and the paint budget at exactly 4,096 and 4,097 triangles
+- [ ] Wire `Navigation::native_road()` when a navigation version carries native roads or supports streamed motion
+- [ ] Raise the 2,048-cell paint window before larger maps
 - [ ] Carry a road over water between sloping banks
 - [x] [Find a dry crest](testing.md#find-a-dry-crest) and its uninterrupted cover on generated relief (#95)
 - [ ] Cross a generated cave and ridge at the same point without changing levels
 - [x] [Synchronize the dry crest and flat walks](testing.md#compare-the-ridge-and-flat-walks) in separate worlds (#94)
-- [ ] Explain or relax the last-bit pins in `tests/terrain/crest.rs`: the unsplit walk's `z = 2.22e-16` at tick 120 (a lerp rounding at the grid cut, not geometry), `x = 22.000000000000004` at tick 121 and the two-ULP nudge in the start `z`
+- [x] Explain or relax the last-bit pins in `tests/terrain/crest.rs`: the unsplit walk's `z = 2.22e-16` at tick 120 (a lerp rounding at the grid cut, not geometry), `x = 22.000000000000004` at tick 121 and the two-ULP nudge in the start `z` (#122)
 - [x] Pin the resident route results that streamed crossings must match (#59)
 - [x] Build the exact route graph from [owned, ordered roads and links](testing.md#compare-resident-and-streamed-routes) (#70)
 - [x] Bake and reopen [keyed Highlands navigation](testing.md#compare-resident-and-streamed-routes) (#81)
@@ -291,16 +297,29 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Align refusal order for malformed route IDs: JSON Lines checks IDs before `route requires --regions --navigation` or `package has no navigation section`, unlike `Stream::execute`
 - [ ] Remove the unused `actual.paths` copy in `compare_with` or query it
 - [ ] Make `--lib network` catch a start path tagged with the wrong level; only the terrain tests catch that mutation today
+- [x] Match [resident surface, water and sweep results off camera](testing.md#probe-physical-terrain-and-obstacles-without-a-camera) with a bounded simulation cache (#120)
+- [ ] Include `Reading` and `Impact` reply definitions in `--regions --schema`
+- [ ] Preserve the cached page when a replacement exceeds its budget, or document why a failed load evicts it
+- [ ] Check the cell index bounds with `debug_assert!` in `mark`
+- [ ] Assert `stats.peak_pages` in both failed-load tests so counting only after publication fails
+- [ ] Pin that a streamed sweep with exactly 4,096 contacts succeeds
+- [ ] Explain in `sweep_region` and the testing guide that streamed sweeps omit `level` while baked packages have no spans
+- [ ] Count aborted decodes in `peak_bytes` and refused visits in `peak_work`, or document why not
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
 - [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)
 - [x] [Walk from a terrace onto a deck](testing.md#walk-from-a-terrace-onto-a-deck) through a declared north rim (#80)
 - [ ] Remove `f32` inverse-matrix drift from pick rays so exact picks match `surface`, `shelter` and `sweep` at grade rims, turned rims, terrace edges and terrace rims
-- [ ] Try another portal when `auto_roads` drops a connector at the terrace rim; test a shelf site at `[-8,-13.25]` with `stair_x: -12` and `north_terrace_x: -5`
+- [x] Try another portal when `auto_roads` drops a connector at the terrace rim; test a shelf site at `[-8,-13.25]` with `stair_x: -12` and `north_terrace_x: -5` (#112)
+- [ ] Consider shorter legal straight connectors to authored or generated roads after a rim rejection; the retry currently considers only portals
+- [x] Pin today's portal-only retry: a shelf house beside a shorter authored spur still gets the 10 m stair connection (#125)
+- [ ] Assert that `generated_roads` is empty after the authored `short` road is added in `terrace_rim_retry_skips_a_shorter_connection_to_an_authored_road`
+- [ ] Reuse the router across rim rejections while the roads are unchanged, or bound the work: each later road can trigger another solve of a retried anchor, giving O(N²) loop passes
 - [ ] Normalise decimal flush faces like heights: `center: [0,0.2]`, `size: [16.2,12]` and `edge_z: -7.9` currently miss by a rounding step
-- [ ] Pin north before south in `Crossing::grades` and the position of `north_terrace_x` in the `Span` fingerprint encoding
+- [x] Pin north before south in `Crossing::grades` and the position of `north_terrace_x` in the `Span` fingerprint encoding (#125)
 - [ ] Assert the pick's ground point and elevation beside the terrace rim (about `[1, z]` and 3.6) so a side-face hit cannot pass
-- [ ] Refuse or document a nearly parallel road that runs along the rim line from outside the face width and ends exactly at the landing (`[[-7, -9 - 1e-12], [1, -9]]` is accepted while the exactly parallel one is refused)
+- [x] Document and pin the nearly parallel approach to the north terrace landing: `[[-7, -9 - 1e-12], [1, -9]]` is accepted while the exactly parallel road is refused (#125)
+- [ ] Refuse a road that runs along the north terrace rim line within `network::EPS` across the face width and ends at the landing: measure distance to the rim line across the face, not endpoint `|dz|` (a long shallow segment such as `[[-100, -9 - 2e-8], [1, -9]]` stays within 1.4e-9 m of the rim)
 - [x] Refuse `south_bank` on an east-west span in its own test and pin the "on the west or east ends" wording for turned spans (#90)
 - [x] Pick a turned ridge’s shoulder with the cap lifted and sample slanted rain there (#90)
 - [x] Mirror the slanted-rain probe against the west face of a turned shoulder (#98)
@@ -309,15 +328,16 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Resolve site support and clearance per surface and draw graded approaches
 - [x] [Place boulders under and on a dry span](../scenes/stacked-props.jsonl) (#88)
 - [x] [Deliver from a ground-level house under a dry span and return while a walker crosses above](testing.md#deliver-from-a-house-under-the-deck) (#115)
-- [ ] Project the viewer’s selection brackets at `site.support.elevation` instead of the topmost surface for a site under a deck
-- [ ] Document that blocked-leg dispatch is refused only when an endpoint has an explicit level; unlevelled trips still start and stall
-- [ ] Move the deck `spur` in [underpass-house](../scenes/underpass-house.jsonl) outside `low`’s 0.75 m setback, or test separately that the approach ignores a closer road on another level
-- [ ] Place a boulder beyond the apron on the approach, check that `forecast` names it and that removing it restores the 27 m delivery
+- [x] Project the viewer’s selection brackets at `site.support.elevation` instead of the topmost surface for a site under a deck (#118)
+- [x] Document that blocked-leg dispatch is refused only when an endpoint has an explicit level; unlevelled trips still start and stall (#118)
+- [x] Move the deck `spur` in [underpass-house](../scenes/underpass-house.jsonl) outside `low`’s 0.75 m setback, or test separately that the approach ignores a closer road on another level (#118)
+- [x] Place a boulder beyond the apron on the approach, check that `forecast` names it and that removing it restores the 27 m delivery (#118)
 - [ ] Keep an under-deck boulder on its own plane while dragging with the cutaway off: `camera.terrain` can jump between deck and ground, though candidates still validate atomically
 - [ ] Reconcile the road setback with the contact pad on authored roads, span through-links, stairs and grade links so a 2.0 m body clears a site at the minimum setback
-- [ ] Pin the `surface_at` error before plot errors for an unsupported levelled boulder centre, test unlevelled road and door approach vetoes on every level in `stacked`, and isolate `obstacle_on` in `round_bends` from `span.blocks_road`
-- [ ] Test `auto_roads` with `north_terrace_x` so removing the `rim_conflict` skip from `generate_on` fails (no fixture with a terrace landing generates roads today)
-- [ ] Generate a bent deck road beside a deck-level boulder on a shoulder so `round_bends(world, GROUND, ..)` in `generate_on` fails a test
+- [x] Pin the `surface_at` error before plot errors for an unsupported levelled boulder centre, test unlevelled road and door approach vetoes on every level in `stacked`, and isolate `obstacle_on` in `round_bends` from `span.blocks_road` (#122)
+- [ ] Explain in `unlevelled_rock_vetoes_roads_and_diverts_doors_on_ground_and_deck` that `Bounds::corners` order breaks the equal-length tie in favour of the north detour
+- [x] Test `auto_roads` with `north_terrace_x` so removing the `rim_conflict` skip from `generate_on` fails (#112)
+- [x] Generate a bent deck road beside a deck-level boulder on a shoulder so `round_bends(world, GROUND, ..)` in `generate_on` fails a test (#122)
 - [ ] Read the cached `self.spans.links(id)` in `check_support` like `road_level` and `rim_conflict`, and expand the reservation as `Site::parcel(ROAD_RADIUS)` does (one ULP apart for non-dyadic sizes)
 - [x] Carve a riverbed and model flow and wetness on resident terrain (#48)
 - [x] Fit or refuse a river near the map edge without sampling beyond the terrain (#74)
@@ -326,8 +346,9 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Check each axis separately in `lattice_height` so a single-axis NaN probe fails, and fix the `turn_followups` comment (the shoulder top and the cap are both at 5 m)
 - [x] Assert that river stations stay 4 m inside the frame where the rim check reads its 4 m stencil (#90)
 - [x] Make `water` report the same `bed_elevation` on a bank slab inside and outside the relief extent (#105)
-- [ ] State who owns the shared deck–bank rim for `water` or align it with `surface`: at the south bank rim (z = 44), `surface` names the span but `water` reports the bank bed; one ULP toward the deck `water` reports 0
-- [ ] Assert zero `wetness`, `current` and `discharge_lps` at bank points in `bank_bed_is_the_same_ground_on_both_sides_of_the_relief_frame` and document bank slab wetness 0 in `docs/testing.md`
+- [x] State who owns the shared deck–bank rim for `water` or align it with `surface`: at the south bank rim (z = 44), `surface` names the span but `water` reports the bank bed; one ULP toward the deck `water` reports 0 (#122)
+- [x] Assert zero `wetness`, `current` and `discharge_lps` at bank points in `bank_bed_is_the_same_ground_on_both_sides_of_the_relief_frame` and document bank slab wetness 0 in `docs/testing.md` (#122)
+- [ ] Unit-test `World::water` on a bank over wet grid cells: wetness, current and discharge must be zero. Valid banks sit on dry cells, so copying grid wetness passes the session test
 - [ ] When streamed regions gain spans or banks, apply the same bank rule to `Action::Water` and `Action::Surface` in `src/regions/mod.rs` (both read the grid directly)
 - [x] Carry riverbeds, flow and wetness across region seams (#49)
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
@@ -539,21 +560,25 @@ but cannot keep a population working across streamed regions.
 - [ ] Test that `Editor::load` skips `custody_trace` lines like other read-only queries, including an invalid one
 - [ ] Let `custody_trace` omit or page `active`: each page repeats up to 16,384 rows (3.9 MiB measured, about 6.8 MiB with 64-byte IDs)
 - [ ] When paging `active`, avoid rebuilding the trace every frame the panel stays open at the same tick (about 1 ms in debug at 16,384 residents)
-- [ ] Test `since == last + 1` on a wrapped ring and `custody_trace` refusals for solo travel, a shuttle and `--drive`
+- [x] Test `since == last + 1` on a wrapped ring and `custody_trace` refusals for solo travel, a shuttle and `--drive` (#114)
+- [ ] Compare the fingerprint before and after a refused `custody_trace`: `trial.reply()` omits `Traffic.custody` and other `serde(skip)` state
 - [ ] Report “unsupported outside a resident session” rather than “unknown variant” for malformed `custody_trace` and `fingerprint` lines in `--regions` and `--drive`
 - [ ] Say “1 to 256” instead of `1..256` in limit errors or adopt one inclusive notation across refusals
 - [ ] When release or cancellation first returns tickets, bound `reusable` by its preallocated capacity, avoid linear removal and count allocations in a test
 - [ ] Trace one carrier and load through reassignment before pickup, in transit and after hand-off
 - [x] Measure [distance travelled per lane](testing.md#measure-distance-travelled) in single-trip resident traffic (#87)
-- [ ] Test lane distance through an `avoid` diversion, on a physically blocked lane, with mixed trip counts and after a refusal
-- [ ] State the real bound behind the lane distance overflow comment: flat maps do not cap a road at 4,096 points
-- [ ] Give the `result` constant of reply definitions in the schema an explicit string type
-- [ ] Assert `$defs["LaneDistance"]` in the schema test
+- [x] Test lane distance through an `avoid` diversion, on a physically blocked lane, with mixed trip counts and after a refusal (#119)
+- [x] State the real bound behind the lane distance overflow comment: flat maps do not cap a road at 4,096 points (#119)
+- [x] Give the `result` constant of reply definitions in the schema an explicit string type (#119)
+- [x] Assert `$defs["LaneDistance"]` in the schema test (#119)
 - [x] Measure [distance by surface through diversions and return trips](testing.md#follow-a-diverted-crew) (#97)
-- [ ] Pin the directed-route limit at 4,096 accepted and 4,097 refused; jumping to 4,608 misses a counter one too high with unchanged refusal text
-- [ ] No reachable detour differs only in level, so the ledger prefix check’s `a.level != b.level` has no direct test. Remove it with a proof or explain why to keep it
-- [ ] Assert `$defs["SurfaceDistance"]` and `$defs["CellDistance"]` in the schema test
-- [ ] Skip `surface_distance` and `lane_distance` in `Editor::load` like the other read-only queries
+- [x] Pin the directed-route limit at 4,096 accepted and 4,097 refused; jumping to 4,608 misses a counter one too high with unchanged refusal text (#119)
+- [x] No reachable detour differs only in level, so the ledger prefix check’s `a.level != b.level` has no direct test. Remove it with a proof or explain why to keep it (#119)
+- [x] Assert `$defs["SurfaceDistance"]` and `$defs["CellDistance"]` in the schema test (#119)
+- [x] Skip `surface_distance` and `lane_distance` in `Editor::load` like the other read-only queries (#119)
+- [ ] After refusing route 4,097 in `tracking_is_explicit_bounded_and_atomic`, check the convoy stays held, then release and step to confirm it follows the original route
+- [ ] Assert the ledger is unchanged after the level-only `divert` refusal in `diversion_cannot_reassign_a_walked_prefix`
+- [ ] Catch `elapsed` advancing on a blocked walker: `lane_distance_stops_at_the_closed_door` cannot see it past the `prefix_um` clamp
 - [ ] Record or refuse `track_distance` in any journal or save of a running trial (it changes the `lanes` fingerprint, not the plan)
 - [ ] Compare [fixed wear grades](testing.md#compare-fixed-wear-grades) on two approaches and a deck without staining the road below (in review: #113)
 - [ ] Compare visible wear on busy and quiet approaches and a stationary queue (human check)
@@ -624,27 +649,53 @@ package without invalidating genuinely dry regions.
 - [x] Drive the viewer offscreen and report frame and renderer counters (#11, #10)
 - [x] Enforce work limits and exercise offscreen graphics in the local verification pass (#40; hosted CI removed in #65)
 - [x] [Compare resident traffic and supply by simulation section](testing.md#compare-two-deliveries) (#67)
-- [ ] Make `fingerprint_matches_across_worker_counts_on_parallel_avenues` independent of machine load while still requiring more than one worker in the parallel run
-- [ ] Match fingerprints for a wet `map` and an independent dry `map` followed by the same `hydrology` edit, regardless of terrain allocation
-- [ ] Change only the sign of a spillway coordinate in the fingerprint field tests
-- [ ] Revisit direct `Flow` and `Demand` field reads in `initializer`; only the lane and supply walks destructure them exhaustively
+- [x] Make `fingerprint_matches_across_worker_counts_on_parallel_avenues` independent of machine load while still requiring more than one worker in the parallel run (#96)
+- [ ] Reset `RENDEZVOUS` with a drop guard so a panic inside `assert_split` cannot leave it armed for a later test in the same process
+- [ ] Count join attempts process-wide or assert that the one-worker path builds no pool: thread-local `JOIN_ATTEMPTS` misses joins from a pool installed inside `step()`
+- [x] Match fingerprints for a wet `map` and an independent dry `map` followed by the same `hydrology` edit, regardless of terrain allocation (#96)
+- [x] Change only the sign of a spillway coordinate in the fingerprint field tests (#96)
+- [x] Revisit direct `Flow` and `Demand` field reads in `initializer`; only the lane and supply walks destructure them exhaustively (#96)
 - [x] [Open a named resident scenario revision and verify its authored plan](testing.md#open-a-named-scenario-revision) (#75)
 - [x] Give the scenario test a unique temporary directory and a cleanup guard instead of relying on the process ID and successful completion (#91)
 - [x] Guard the `cli-river-{pid}.sqlite` temporary file in tests/hydrology.rs like the scenario directory (#105)
 - [ ] Assert in `baker_rejects_invalid_spillways_before_creating_a_file_and_writes_valid_water_in_v2` that the bake file lies inside the guarded directory; today only an unused-variable warning would catch a regression
 - [ ] Report JSON syntax errors in malformed scenario commands instead of falling through to the resident decoder and reporting an unknown operation
-- [ ] Test that fingerprinting rejects files longer than their length prefix on non-Unix targets without relying on `/dev/zero`
+- [x] Test that fingerprinting rejects files longer than their length prefix on non-Unix targets without relying on `/dev/zero` (#96)
 - [x] [Verify a clean Highlands bake and its per-region water checksums before opening a scenario](testing.md#verify-a-highlands-bake-before-opening) (#85)
 - [ ] Include the directory modification time in the refusal snapshot in `tests/scenario_bake.rs` to catch sidecars created and removed during a refused open
 - [ ] Assert `manifest.format == 2` directly in the bake-only survey test
 - [ ] Avoid walking the whole bake and starting a survey worker when resident-only `Scenario::open` or `describe` cannot accept a bake-only revision
 - [ ] Reuse the working-street scenario test’s atomic temporary directory guard in `tests/scenario_bake.rs` instead of naming directories by process ID alone
 - [ ] Independently recompute all six bake section digests from raw SQLite rows in the scenario tests
+- [ ] Recompute `bake.navigation` independently so omitting `nav_lines.points` from its digest fails a test
+- [ ] Repack `nav_lines` and `nav_cover` in a different physical order and require the same digest, including lines in rank order
+- [ ] Exercise a keyed 768 m bake-only scenario and read navigation once rather than twice when opening it
+- [ ] Define the format/version change and prefix `nav_cover` rows with their count in the digest, as for `sites`
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
+- [x] [Replay a bounded resident delivery journal and compare it without switching sessions](testing.md#replay-a-recorded-delivery-without-switching) (#106)
+- [ ] Accept a 2 MiB journal line terminated by CRLF just as with LF
+- [ ] Test journal mismatch diagnostics directly for the seven sections beyond supply and custody
+- [ ] Send `support` during a recording and verify that it consumes no journal order
+- [ ] Share one section-name list between `src/journal.rs` and the fingerprint code
+- [ ] Test that a layout edit or `clear_motion` after a budget stop keeps the original journal stop reason (replacing `get_or_insert` with an assignment survives)
+- [ ] Call `load_support_fixture` on a recording session in a test (reverting its `end_trial` to `trial = None` survives)
+- [ ] Match the expected error text for the refused `travel` and `generate` in `journal_keeps_running_after_refused_starts_and_observations`
+- [ ] Bound section value length in `sections()` and keep oversized values out of `Check::compare` errors
+- [ ] Record and replay a night `set_time` mid-trial, not only at tick zero
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions
 - [ ] Match viewer and agent reports for the same save and camera stops
+- [x] Record bounded per-paint CPU samples from the viewer driver without changing replies (#102)
+- [ ] Pin the exact set of `View` keys in a driver test
+- [ ] Reset `Recorder.current` and undo the `Recorder.serial` increment from a failed throttle poll when restarting a profile
+- [x] Report [GPU timestamp support, pressure and errors](testing.md#check-gpu-probe-health) with bounded offscreen probes (#107)
+- [ ] Cover the opt-in from `Probes::requested()` to `Probes::open` in the default suite: forcing `true` in `Driver::at_rate` fails only the ignored GPU test
+- [ ] Test an exhausted ring: eight retired slots keep `pending` at zero and increment `dropped` every eighth paint
+- [ ] Pass `false` instead of `Probes::requested().unwrap()` at the three `Driver::from_source` test calls in `drive.rs` so the caller’s environment cannot enable or break them
+- [ ] Unit-test the adapter feature mask so unsupported timestamp requests never reach device creation
+- [ ] Exercise GPU probe slots 1–7 on a device: the lowest free slot can be slot 0 on every healthy sample
+- [ ] Check probes on a second backend and on an adapter without `TIMESTAMP_QUERY`
 - [ ] Measure profiler overhead and report GPU timing without blocking the frame thread
 - [ ] Check warm seam retention and cold jumps against upload and frame-time limits
 - [ ] Agree on hardware, settings, workload, limits and VRAM accounting (owner decision)

@@ -126,7 +126,7 @@ impl Session {
         world.sites.insert("rig".into(), rig);
         self.world = world;
         self.clear_wear();
-        self.trial = None;
+        self.end_trial();
         Ok(())
     }
 }

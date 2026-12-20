@@ -3,6 +3,7 @@ mod environment;
 mod fingerprint;
 mod generate;
 mod geometry;
+pub mod journal;
 mod kit;
 mod motion;
 mod network;
@@ -39,7 +40,7 @@ pub use terrain::{
 };
 use traffic::{Flow, Traffic};
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     /// Replace the scene with a seeded, editable settlement. Returns a map plan.
@@ -346,7 +347,7 @@ impl Site {
 }
 
 /// Unvalidated input. Never contains the generated network or walking paths.
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
     #[serde(default)]
@@ -462,6 +463,7 @@ pub struct Session {
     trial: Option<Trial>,
     renderer: Option<render::Renderer>,
     wear: Option<Vec<u8>>,
+    recorder: Option<Box<journal::Recorder>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -922,6 +924,13 @@ impl Session {
 
     /// Validate the complete edit before replacing any existing geometry.
     pub fn execute(&mut self, command: Command) -> Result<Reply<'_>, String> {
+        if self.recorder.is_some() {
+            return self.execute_recorded(command);
+        }
+        self.apply(command)
+    }
+
+    fn apply(&mut self, command: Command) -> Result<Reply<'_>, String> {
         let replace_map = matches!(
             command,
             Command::Map { .. } | Command::Reset {} | Command::Relief { .. }
@@ -933,7 +942,7 @@ impl Session {
             Command::Generate { recipe } => {
                 *world = recipe.build()?;
                 self.clear_wear();
-                self.trial = None;
+                self.end_trial();
                 return Ok(Reply::Generated { plan: &self.world });
             }
             Command::Map { plan } => {
@@ -1099,6 +1108,7 @@ impl Session {
                 height,
             } => {
                 let motion = Motion::start(world, route, speed, width, height)?;
+                self.end_trial();
                 return Ok(self.trial.insert(Trial::Solo(motion)).reply());
             }
             Command::Traffic { flows } => {
@@ -1275,7 +1285,7 @@ impl Session {
         if replace_map {
             self.clear_wear();
         }
-        self.trial = None;
+        self.end_trial();
         Ok(Reply::Applied)
     }
 }
