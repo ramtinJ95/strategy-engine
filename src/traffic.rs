@@ -3,6 +3,7 @@
 //! copy of its waypoints or a scan of every building on every tick.
 #[cfg(test)]
 pub(crate) mod allocations;
+pub(crate) mod checkpoint;
 mod control;
 pub use control::Control;
 pub mod custody;
@@ -340,7 +341,7 @@ impl Leg {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
     Idle,
@@ -370,7 +371,7 @@ pub struct Agent {
     next: usize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrafficStatus {
     Running,
@@ -825,7 +826,7 @@ impl Traffic {
         camera: crate::Camera,
         floor: f32,
     ) {
-        let visible = camera.traffic_view(floor, output.light.direction);
+        let visible = camera.traffic_view(floor, output.shadow_direction());
         for a in &self.agents {
             let Some(p) = a.position.filter(|p| visible(*p)) else {
                 continue;

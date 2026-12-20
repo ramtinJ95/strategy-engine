@@ -37,8 +37,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 pub use terrain::{
-    Bank, Crossing, Hydrology, NorthSouthBank, Relief, Span, SpanOrientation, Spillway, Support,
-    Terrace, Water,
+    Bank, CalmReach, Crossing, GradeContact, Hydrology, NorthSouthBank, Relief, Span,
+    SpanOrientation, Spillway, Support, Terrace, Water,
 };
 use traffic::{Flow, Traffic};
 
@@ -137,6 +137,11 @@ pub enum Command {
     /// Sample the channel and bank at world [x,z], in metres.
     Water {
         at: [f64; 2],
+    },
+    /// Survey wet neighbours inside an inclusive resident relief box (integer [x,z] metres).
+    CalmReach {
+        min: [i32; 2],
+        max: [i32; 2],
     },
     /// Sweep an axis-aligned box between two centre positions [x,y,z] in metres.
     Sweep {
@@ -526,6 +531,7 @@ pub enum Reply<'a> {
         level: Option<&'a str>,
     },
     Water(Water),
+    CalmReach(CalmReach),
     Snapshot(Snapshot<'a>),
     /// In topological order, roots or groups with any attached parent stay.
     /// Only newly unsupported dependants are listed, not the omitted group.
@@ -942,6 +948,30 @@ impl Session {
         }
     }
 
+    fn step(&mut self, ticks: u32, compact: bool) -> Result<Reply<'_>, String> {
+        let trial = self
+            .trial
+            .as_mut()
+            .ok_or("start a travel or traffic trial first")?;
+        // Count the accepted prefix even if production refuses the next
+        // tick. Traffic commits its tick only after dispatch succeeds.
+        let (accepted, result) = match trial {
+            Trial::Solo(_) if compact => return Err("start a traffic trial first".into()),
+            Trial::Solo(m) => (m.advance(ticks), Ok(())),
+            Trial::Traffic(t) => {
+                let before = t.tick;
+                let result = t.advance(ticks);
+                ((t.tick - before) as u32, result)
+            }
+        };
+        self.world.environment.advance(accepted);
+        result?;
+        Ok(match trial {
+            Trial::Traffic(t) if compact => Reply::Census(t.census()),
+            _ => trial.reply(),
+        })
+    }
+
     /// Validate the complete edit before replacing any existing geometry.
     pub fn execute(&mut self, command: Command) -> Result<Reply<'_>, String> {
         if self.recorder.is_some() {
@@ -1122,6 +1152,9 @@ impl Session {
                 }
                 return Ok(Reply::Water(world.water(at.into())));
             }
+            Command::CalmReach { min, max } => {
+                return world.calm_reach(min, max).map(Reply::CalmReach);
+            }
             Command::Sweep { from, to, size } => {
                 return Ok(Reply::Sweep {
                     hit: world.sweep(from, to, size)?,
@@ -1245,22 +1278,7 @@ impl Session {
                 if ticks > 3600 {
                     return Err("step requires 0..3600 ticks".into());
                 }
-                let trial = self
-                    .trial
-                    .as_mut()
-                    .ok_or("start a travel or traffic trial first")?;
-                let compact = matches!(command, Command::StepCensus { .. });
-                match trial {
-                    Trial::Solo(_) if compact => return Err("start a traffic trial first".into()),
-                    Trial::Solo(m) => m.advance(ticks),
-                    Trial::Traffic(t) => {
-                        t.advance(ticks)?;
-                        if compact {
-                            return Ok(Reply::Census(t.census()));
-                        }
-                    }
-                }
-                return Ok(trial.reply());
+                return self.step(ticks, matches!(command, Command::StepCensus { .. }));
             }
             Command::ClearMotion {} => {}
             Command::Pick {
