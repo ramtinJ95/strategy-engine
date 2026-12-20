@@ -297,6 +297,14 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Align refusal order for malformed route IDs: JSON Lines checks IDs before `route requires --regions --navigation` or `package has no navigation section`, unlike `Stream::execute`
 - [ ] Remove the unused `actual.paths` copy in `compare_with` or query it
 - [ ] Make `--lib network` catch a start path tagged with the wrong level; only the terrain tests catch that mutation today
+- [x] Match [resident surface, water and sweep results off camera](testing.md#probe-physical-terrain-and-obstacles-without-a-camera) with a bounded simulation cache (#120)
+- [ ] Include `Reading` and `Impact` reply definitions in `--regions --schema`
+- [ ] Preserve the cached page when a replacement exceeds its budget, or document why a failed load evicts it
+- [ ] Check the cell index bounds with `debug_assert!` in `mark`
+- [ ] Assert `stats.peak_pages` in both failed-load tests so counting only after publication fails
+- [ ] Pin that a streamed sweep with exactly 4,096 contacts succeeds
+- [ ] Explain in `sweep_region` and the testing guide that streamed sweeps omit `level` while baked packages have no spans
+- [ ] Count aborted decodes in `peak_bytes` and refused visits in `peak_work`, or document why not
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
 - [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)
