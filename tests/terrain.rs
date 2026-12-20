@@ -150,71 +150,138 @@ fn lower_ground_walk_stops_at_the_terrace_wall() {
 }
 
 #[test]
-fn randomized_walks_have_support_at_the_centre_and_both_shoulders() {
+fn randomized_walks_have_support_at_the_centre_shoulders_and_four_corners() {
     use glam::{DVec2, Vec3Swizzles};
-    use strategy_engine::{Motion, MotionStatus, Route};
+    use strategy_engine::{Motion, MotionStatus, Route, Waypoint, World};
+
+    // Sample each travelled leg, including bends and cuts at relief facets.
+    // Stop just before a collision: the contact itself can be on a wall.
+    fn check(world: &World, m: &Motion, level: &str, hills: Option<&World>) {
+        assert_eq!(m.level.as_deref().unwrap_or("ground"), level);
+        let half = m.size.x * 0.5;
+        let mut start = 0.;
+        for leg in m.points.windows(2) {
+            let [a, b] = [leg[0], leg[1]];
+            let end = start + a.distance(b);
+            let blocked = matches!(m.status, MotionStatus::Blocked { .. }) && m.distance <= end;
+            let target = if blocked { m.position } else { b };
+            let shoulder = (b - a).xz().normalize().perp() * half;
+            for i in 0..if blocked { 16 } else { 17 } {
+                let p = a.lerp(target, f64::from(i) / 16.);
+                for offset in [
+                    DVec2::ZERO,
+                    shoulder,
+                    -shoulder,
+                    DVec2::new(-half, -half),
+                    DVec2::new(-half, half),
+                    DVec2::new(half, -half),
+                    DVec2::new(half, half),
+                ] {
+                    let at = p.xz() + offset;
+                    let support = world.surface_at(at, Some(level)).unwrap();
+                    assert_eq!(support.level, level);
+                    // The centre follows the slope. A corner can be higher or
+                    // lower; compare it to the same relief without the span.
+                    let expected = match hills {
+                        Some(bare) if level == "ground" && offset != DVec2::ZERO => {
+                            bare.surface(at).0
+                        }
+                        _ => p.y - 1.12,
+                    };
+                    assert!(
+                        (support.elevation - expected).abs() < 1e-7,
+                        "{level} {a} -> {b} at {at}"
+                    );
+                }
+            }
+            if blocked {
+                break;
+            }
+            start = end;
+        }
+    }
+
     let mut spans = Session::default();
-    spans
-        .execute(
-            serde_json::from_str(
-                include_str!("../scenes/spans.jsonl")
-                    .lines()
-                    .next()
-                    .unwrap(),
-            )
-            .unwrap(),
+    send(
+        &mut spans,
+        serde_json::from_str(
+            include_str!("../scenes/spans.jsonl")
+                .lines()
+                .next()
+                .unwrap(),
         )
-        .unwrap();
+        .unwrap(),
+    );
+    let mut terrace = Session::default();
+    let mut map = one_span();
+    map["plan"]["terrace"] = json!({"edge_z":-8,"stair_x":16,"steps":12});
+    send(&mut terrace, map);
+    let mut relief = Session::default();
+    let mut bare = Session::default();
+    let mut map = one_span();
+    let hills = json!({"seed":73,"peak":7,"half_pass":10});
+    map["plan"]["relief"] = hills.clone();
+    send(&mut relief, map);
+    send(&mut bare, json!({"op":"relief","plan":hills}));
+
     let mut seed = 109_u32;
     let mut rand = || {
         seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
         f64::from(seed) / f64::from(u32::MAX)
     };
-    for (s, levels) in [
-        (ridge(), &["ground", "ridge"][..]),
-        (spans, &["ground", "chalk", "basalt"][..]),
-        (hillside(), &["ground"][..]),
+    for (s, levels, slopes) in [
+        (ridge(), &["ground", "ridge"][..], None),
+        (spans, &["ground", "chalk", "basalt"][..], None),
+        (hillside(), &["ground"][..], None),
+        (terrace, &["ground", "high"][..], None),
+        (relief, &["ground", "high"][..], Some(&bare.world)),
     ] {
         for &level in levels {
-            let mut checked = 0;
-            for _ in 0..1500 {
+            let mut checked = [0; 3];
+            for _ in 0..4000 {
                 let width = 0.1 + rand() * 1.9;
                 let a = DVec2::new(40. * rand() - 20., 32. * rand() - 12.);
                 let b = a + DVec2::new(10. * rand() - 5., 10. * rand() - 5.);
-                let route = Route::On {
-                    level: level.into(),
-                    points: vec![a.into(), b.into()],
-                };
-                let Ok(m) = Motion::forecast(&s.world, route, 2., width, 1.8) else {
-                    continue;
-                };
-                let id = m.level.as_deref().unwrap_or("ground");
-                assert_eq!(id, level);
-                let shoulder = (b - a).normalize().perp() * (width * 0.5);
-                // Sweep may stop at a solid face. Sample the whole travelled
-                // leg, excluding the contact itself (or a blocked start).
-                if m.distance == 0. {
-                    continue;
-                }
-                let end = if matches!(m.status, MotionStatus::Arrived) {
-                    16
-                } else {
-                    15
-                };
-                for i in 0..=end {
-                    let p = m.points[0].lerp(m.position, f64::from(i) / 16.);
-                    for at in [p.xz(), p.xz() - shoulder, p.xz() + shoulder] {
-                        let ground = s.world.surface_at(at, Some(id)).unwrap();
-                        assert_eq!(ground.level, id);
-                        assert!(
-                            (ground.elevation + 1.12 - p.y).abs() < 1e-7,
-                            "{id} {a} -> {b} at {at}"
-                        );
+                let c = b + (b - a).perp() * 0.25;
+                let routes = [
+                    Route::On {
+                        level: level.into(),
+                        points: vec![a.into(), b.into()],
+                    },
+                    Route::Points(vec![a.into(), b.into(), c.into()]),
+                    Route::Via(vec![
+                        Waypoint {
+                            at: a.into(),
+                            level: Some(level.into()),
+                        },
+                        Waypoint {
+                            at: b.into(),
+                            level: Some(level.into()),
+                        },
+                        Waypoint {
+                            at: c.into(),
+                            level: None,
+                        },
+                    ]),
+                ];
+                for (route, count) in routes.into_iter().zip(&mut checked) {
+                    if matches!(route, Route::Points(_))
+                        && !s.world.surface_at(a, None).is_ok_and(|s| s.level == level)
+                    {
+                        continue;
+                    }
+                    if let Ok(m) = Motion::forecast(&s.world, route, 2., width, 1.8)
+                        && m.distance > 0.
+                    {
+                        check(&s.world, &m, level, slopes);
+                        *count += 1;
                     }
                 }
-                checked += 1;
             }
-            assert!(checked > 20, "too few accepted legs on {level}: {checked}");
+            assert!(
+                checked.iter().all(|&n| n > 20),
+                "too few accepted walks on {level}: {checked:?}"
+            );
         }
     }
 }
