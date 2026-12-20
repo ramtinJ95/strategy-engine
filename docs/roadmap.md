@@ -263,6 +263,12 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Generate resident slopes, cross terrace stairs and connect roads automatically (#29, #13, #4)
 - [x] Cross above a tunnel without switching levels and deliver via stairs (#50)
 - [x] Keep authored and generated routes on their surfaces through shared vertices (#55)
+- [x] [Walk a saved road across gentle dry relief](testing.md#walk-a-hill-road) and reject an unsafe width (#76)
+- [ ] Start the single-native-road test with an ordinary road already present and check the first native road is unchanged immediately after refusing a second ID
+- [ ] Pin all three relief profile limits: accept exactly 4,096 points and refuse 4,097
+- [ ] Follow relief per leg or document why an unrelated native road changes a flat 4,095-point `via` trip from arrival to `terrain profile exceeds 4096 points`
+- [ ] Prove or guard the 21-vertex `clip_face` capacity under floating-point rounding; fuzz nearly collinear roads with fixed seeds
+- [ ] Raise or restate the 2,048-cell paint window before larger maps: a 1.3 m wide native road fits about 61.8 m at 45° versus 508–679 m along an axis
 - [ ] Carry a road over water between sloping banks
 - [ ] Cross a generated cave and ridge at the same point without changing levels
 - [x] Pin the resident route results that streamed crossings must match (#59)
@@ -327,8 +333,9 @@ code still assumes a ridge in these places:
   uses the site centre. `World::assemble` and `entry_line` take the topmost
   support at the centre and door respectively. `trace` infers a hit site's
   level at its centre. Sites need explicit support and clearance per surface.
-- `Mesh::with_ribbons` draws each road or path at its first point's elevation
-  plus a paint offset. Graded approaches need a height profile.
+- Only the opt-in straight hill road clips its paint to native facets.
+  Other roads and paths still draw at the first point's elevation plus
+  an offset. A level landing and tapered fill still need terrain support.
   `inspect` exposes the fixed pair, stairs and grade links as
   `crossings.<id>`; the viewer labels each span cutaway **Reveal tunnel: {id}**.
 - A bridge over water needs hydrology. Do not treat water as walkable
@@ -419,16 +426,20 @@ test remain open.
 - [x] Probe rain cover without changing shelter for a cutaway (#6, #47)
 - [x] Save and replay fixed resident daylight from 10:00 to 14:00 (#58)
 - [x] Fit the shadow map to visible receivers away from noon (#73)
-- [ ] Compare one full-scene stop at the image edge against the unfitted shadow box, since the all-caster check renders both sides into the same fitted map
+- [x] Compare one full-scene stop at the image edge against the unfitted shadow box, since the all-caster check renders both sides into the same fitted map (#78)
 - [ ] Use one padding factor for the fitted and unfitted shadow boxes so the fitted box is never the wider one
-- [ ] Gate the 30° and 15° eave rows and the azimuth 0° foot rows in the low-sun contact test, not only 8° at -57°
-- [ ] Test `Camera::traffic_view` with a floor below zero together with a non-noon sun
-- [ ] Derive both wall-light test rays from stated azimuths and elevations and move the 14:00 west-wall sample away from saturation (254/255)
-- [ ] Run the stale room-guard control in both Forest and Town in the debug graphics selection
-- [ ] Exercise an east-facing door in a sun-pass visibility test
-- [ ] Check the lifted-roof draw bound at street and settlement zoom in the debug graphics selection
-- [ ] Reword the three remaining CI comments in `src/render/tests/buildings.rs` and `src/render/tests/daylight.rs` to describe local verification
+- [x] Gate the 30° and 15° eave rows and the azimuth 0° foot rows in the low-sun contact test, not only 8° at -57° (#78)
+- [x] Test `Camera::traffic_view` with a floor below zero together with a non-noon sun (#78)
+- [x] Derive both wall-light test rays from stated azimuths and elevations and move the 14:00 west-wall sample away from saturation (254/255) (#78)
+- [x] Run the stale room-guard control in both Forest and Town in the debug graphics selection (#78)
+- [x] Exercise an east-facing door in a sun-pass visibility test (#78)
+- [x] Check the lifted-roof draw bound at street and settlement zoom in the debug graphics selection (#78)
+- [x] Reword the three remaining CI comments in `src/render/tests/buildings.rs` and `src/render/tests/daylight.rs` to describe local verification (#78)
+- [ ] Re-measure the 14:00 perimeter gate on a second graphics backend before relying on it there: 200 required against 204 measured leaves a four-pixel margin
 - [ ] Approve the lighting colours (human check)
+- [x] Sample [resident daylight](testing.md#set-resident-daylight) in the session before preparing viewer and capture frames (#84)
+- [ ] Pin the 11:00 midpoint bits as literals in `daylight_snapshot_matches_authored_keys_and_midpoint`; `(morning + noon) / 2` matches bit for bit only with the current interpolation
+- [ ] Restrict crate-wide access to `Environment::light` to tests; `sample` is the only production entry point
 - [ ] Light the settlement through day and night and add rain
 - [ ] Inspect roof edges, shadows and foliage in motion at noon, dusk and night, dry and wet (human check)
 - [ ] Reverse wind across smoke, cloth, branches and waves without reversing river flow
@@ -467,8 +478,13 @@ but cannot keep a population working across streamed regions.
 - [x] Test loaded clearance at a tight entrance (#20)
 - [x] Keep [traffic ticks](testing.md#measure-thousands-of-walkers) allocation-free through crew and route changes (#64)
 - [ ] Reduce the cost of regrouping 256 disjoint lanes without changing which crews share a district
+- [x] Replay two seconds at [30, 59, 60, 120 and 144 virtual Hz](testing.md#compare-virtual-display-rates) and match tick 120 (#79)
+- [ ] Report the virtual display rate in driver replies so a trace records its own cadence
+- [ ] Compare captures at matching ticks inside the cross-rate replay test
 - [ ] Load regions for actors and keep simulation at 60 Hz independent of presentation
 - [ ] Inspect terrain-aware movement in weather and changing light at strategy zoom (human check)
+- [x] Track [supply tickets by resident](testing.md#follow-a-grain-ticket) with a bounded custody log before reassignment (#77)
+- [ ] When release or cancellation first returns tickets, bound `reusable` by its preallocated capacity, avoid linear removal and count allocations in a test
 - [ ] Trace one carrier and load through reassignment before pickup, in transit and after hand-off
 - [ ] Compare visible wear on busy and quiet approaches and a stationary queue (human check)
 - [ ] Match off-camera identities, work and cargo across worker counts and display rates
@@ -525,6 +541,7 @@ package without invalidating genuinely dry regions.
 - [x] Drive the viewer offscreen and report frame and renderer counters (#11, #10)
 - [x] Enforce work limits and exercise offscreen graphics in the local verification pass (#40; hosted CI removed in #65)
 - [x] [Compare resident traffic and supply by simulation section](testing.md#compare-two-deliveries) (#67)
+- [ ] Make `fingerprint_matches_across_worker_counts_on_parallel_avenues` independent of machine load while still requiring more than one worker in the parallel run
 - [ ] Match fingerprints for a wet `map` and an independent dry `map` followed by the same `hydrology` edit, regardless of terrain allocation
 - [ ] Change only the sign of a spillway coordinate in the fingerprint field tests
 - [ ] Revisit direct `Flow` and `Demand` field reads in `initializer`; only the lane and supply walks destructure them exhaustively

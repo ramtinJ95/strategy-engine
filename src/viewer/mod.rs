@@ -927,13 +927,9 @@ impl Workbench {
         }
         let cutaway = self.editor.cutaway.as_deref();
         let geometry = self.geometry.as_ref().unwrap();
-        let session = &self.editor.session;
-        self.frame.prepare(
-            &session.world,
-            session.trial.as_ref(),
-            camera,
-            geometry.height_bounds()[0],
-        );
+        self.editor
+            .session
+            .prepare_frame(&mut self.frame, camera, geometry.height_bounds()[0]);
         if self.rendered.as_ref().is_none_or(|(last, roof)| {
             *last != camera || roof.as_deref() != cutaway || self.frame != self.last_frame
         }) {

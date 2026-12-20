@@ -9,7 +9,7 @@ use crate::{
     generate::Stream,
     geometry::{Cast, Shape},
 };
-use glam::{DVec2, DVec3, Vec3};
+use glam::{DVec2, DVec3, Vec3, Vec3Swizzles};
 use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -598,6 +598,75 @@ impl Field {
         }
     }
 
+    // Validate before publishing. The same bounded walk emits paint on mesh
+    // build; neither graph construction nor a tick needs these triangles.
+    pub(crate) fn native_ribbon(
+        &self,
+        points: &[DVec2],
+        width: f64,
+        mut emit: impl FnMut([DVec3; 3]),
+    ) -> Result<(), &'static str> {
+        let &[a, b] = points else {
+            return Err("native road must be straight (two points)");
+        };
+        if !(0.1..=2.).contains(&width) {
+            return Err("native road width must be 0.1..2 m");
+        }
+        if self.grid.wet_footprint(a, b, DVec2::splat(width)) {
+            return Err("walking footprint crosses water; no bridge or ford");
+        }
+        let r = width * 0.5;
+        let lo = (a.min(b) - r).floor().as_ivec2();
+        let hi = (a.max(b) + r).ceil().as_ivec2();
+        // Two supporting facets per cell. Bound even an empty diagonal
+        // window, then cap actual fan triangles separately before upload.
+        if (hi.x - lo.x) * (hi.y - lo.y) > 2048 {
+            return Err("native road exceeds 4096 terrain facets");
+        }
+        let flat = |p: DVec2| DVec3::new(p.x, 0., p.y);
+        let body = Cast::segment(flat(a), flat(b), flat(DVec2::splat(width)));
+        // The two outer halves of 16-sided discs, joined by both rails.
+        let normal = (b - a).normalize().perp() * r;
+        let rim: [DVec2; 18] = std::array::from_fn(|i| {
+            let d = normal.rotate(DVec2::from_angle(
+                std::f64::consts::PI * (i % 9) as f64 / 8.,
+            ));
+            if i < 9 { a + d } else { b - d }
+        });
+        let mut count = 0;
+        for z in lo.y..hi.y {
+            for x in lo.x..hi.x {
+                let p = DVec2::new(x.into(), z.into());
+                let [nw, ne, se, sw] =
+                    [p, p + DVec2::X, p + 1., p + DVec2::Y].map(|q| flat(q).with_y(self.height(q)));
+                for (face, corner) in [([nw, ne, se], ne), ([nw, se, sw], sw)] {
+                    if body
+                        .contact(Shape::Triangle(face.map(|v| v.with_y(0.).as_vec3())))
+                        .is_none()
+                    {
+                        continue;
+                    }
+                    // Bound the rise from centre to ANY point of the square
+                    // body. Integrate along a radius: even across facets,
+                    // r * max(|dh/dx| + |dh/dz|) must clear the body's feet.
+                    let rise = (corner.y - nw.y).abs() + (se.y - corner.y).abs();
+                    if rise * r >= crate::geometry::BODY_CLEARANCE {
+                        return Err("native road too steep for full-width foot clearance");
+                    }
+                    let polygon = clip_face(face, &rim);
+                    for pair in polygon.windows(2).skip(1) {
+                        count += 1;
+                        if count > 4096 {
+                            return Err("native road exceeds 4096 paint triangles");
+                        }
+                        emit([polygon[0], pair[0], pair[1]]);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     // Along a straight segment the height is linear until we cross a cell
     // edge (integer x or z) or the fixed diagonal (integer x-z). Split
     // there, not at an arbitrary sampling interval that can miss a crest.
@@ -641,15 +710,16 @@ impl Field {
                     last_flat = Some(p);
                     continue;
                 }
+                let add_flat = p.y != lift && last_flat.is_some();
+                if path.len() + 1 + usize::from(add_flat) > 4096 {
+                    return Err("terrain profile exceeds 4096 points".into());
+                }
                 if p.y != lift
                     && let Some(flat) = last_flat.take()
                 {
                     path.push(flat);
                 }
                 path.push(p);
-            }
-            if path.len() > 4096 {
-                return Err("terrain profile exceeds 4096 points".into());
             }
         }
         Ok(path)
@@ -675,6 +745,33 @@ impl Field {
     }
 }
 
+// Interpolate in 3D so even new cap vertices stay on their supporting plane.
+// Each half-plane adds at most one corner to a convex polygon.
+fn clip_face(face: [DVec3; 3], rim: &[DVec2; 18]) -> arrayvec::ArrayVec<DVec3, 21> {
+    let mut poly: arrayvec::ArrayVec<_, 21> = face.into_iter().collect();
+    let mut a = rim[17];
+    for &b in rim {
+        let Some(mut prev) = poly.last().copied() else {
+            break;
+        };
+        let side = |p: DVec3| (b - a).perp_dot(p.xz() - a);
+        let mut next = arrayvec::ArrayVec::new();
+        for p in poly {
+            let (s, t) = (side(prev), side(p));
+            if (s < 0. && t > 0.) || (s > 0. && t < 0.) {
+                next.push(prev.lerp(p, s / (s - t)));
+            }
+            if t >= 0. {
+                next.push(p);
+            }
+            prev = p;
+        }
+        poly = next;
+        a = b;
+    }
+    poly
+}
+
 impl World {
     pub(crate) fn set_terrain(
         &mut self,
@@ -697,8 +794,14 @@ impl World {
         if let Some(h) = hydrology {
             terrain.flood(h)?;
         }
-        if self.roads.values().any(|r| plan.blocks_road(r)) {
-            return Err("relief would intersect a road".into());
+        for (id, road) in &self.roads {
+            if let crate::Road::Native { native_width, .. } = road {
+                terrain
+                    .native_ribbon(road, *native_width, |_| {})
+                    .map_err(|e| format!("road {id}: {e}"))?;
+            } else if plan.blocks_road(road) {
+                return Err("relief would intersect a road".into());
+            }
         }
         if let Some((id, _)) = self.sites.iter().find(|(_, s)| plan.conflicts(s)) {
             return Err(format!("relief would intersect site {id}"));
