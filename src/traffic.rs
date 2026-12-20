@@ -1007,7 +1007,9 @@ mod scale {
                 .unwrap();
             let mut t = s.traffic().unwrap().clone();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                space::assert_split(None, 0, || hidden.install(|| t.run_ticks(1, true)));
+                space::assert_split(None, 0, || {
+                    hidden.install(|| t.run_ticks(1, true));
+                });
             }));
             assert_eq!(t.tick, 2);
             let panic = result.expect_err("missed a join inside step");
