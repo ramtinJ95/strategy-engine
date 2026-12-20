@@ -4407,19 +4407,33 @@ still use input priority. Resident and lane IDs never move.
 
 At setup, on a destination change or after a diversion, regroup the
 lanes. Up to four lanes compare directly. For more, sort lane envelopes
-along X or Z and stop at a strict gap. Touching envelopes still need the
-segment test. Districts retain minimum-lane order and input order within
-each district. Dense layouts can still require every pair.
+along X or Z. Choose the axis where fewer envelopes cover an average
+point: divide the sum of their widths by the full extent on that axis.
+Staggering parallel streets can spread their starts far apart even when
+their lengths overlap. This estimate can be fooled by outliers; dense
+layouts can still require every pair.
 
-Run `cargo test --locked --lib measure_regroup -- --ignored --nocapture`.
-On 256 disjoint streets supplied out of spatial order, the old scan made
-32,640 corridor checks. The sweep made 2,458 endpoint comparisons
-(including the sort) and no corridor checks. This counts candidate search,
-not the shared final ordering. The regression test allows 8,192 checks
-to accommodate different sort implementations. With three lanes both
-paths made three checks. Provisional debug medians under load (seven
-batches, setup excluded) were 5.08 ms vs 0.153 ms per 256-lane regroup
-and 1.17 µs vs 1.13 µs for three lanes. Timings are not pass criteria.
+Stop only at a strict gap. Touching envelopes still need the 3D segment
+test. Districts retain minimum-lane order and input order within each
+district. The sweep stores only X and Z: 10 KiB of span entries for 256
+lanes instead of 14 KiB on a 64-bit build.
+
+Run `cargo test --locked --lib traffic::space::regroup -- --nocapture`.
+Count endpoint comparisons (including the sort) and corridor checks,
+not the shared final ordering. On 256 disjoint streets with starts
+staggered by 9 m along the road and rows 8 m apart, choosing the widest
+spread of starts took 65,535 checks, against 32,640 for all pairs. The
+new sweep took 2,458 in either orientation. On 128 streets shared by
+pairs of lanes, checks fell from 67,244 to 2,864. Allow 8,192 per layout
+for differences in sorting. The tests compare district sizes and lane
+order with an all-pairs scan and check for allocations during regroup.
+
+For timings on unstaggered streets, run
+`cargo test --locked --lib measure_regroup -- --ignored --nocapture`.
+Provisional debug medians under load (seven batches, setup excluded)
+were 10.16 ms for all pairs vs 0.327 ms for the sweep on 256 lanes.
+On three lanes both methods made three checks (1.81 µs vs 2.30 µs).
+Timings are not pass criteria.
 
 Traffic ticks must not allocate, even when a crew changes destination.
 The verification pass counts allocations on each step through departures,
@@ -5717,7 +5731,8 @@ or normal engine builds. The movement test uses the serial schedule.
 | Same town, no pinned roads, generate the network | 4,000,000 clips |
 | 96 entrances behind one 380 m wall | 400,000 clips |
 | Avenues ticks 481–504 | 8 bucket visits per final on-road walker per tick, averaged |
-| Regroup 256 disjoint lanes | 8,192 endpoint comparisons and corridor checks combined |
+| Regroup 1–4 disjoint lanes | 0, 1, 3 and 6 checks respectively |
+| Regroup 256 lanes on 256 separate or 128 shared streets | 8,192 endpoint comparisons and corridor checks combined |
 | 384 m range initial static upload | 7 MiB |
 | Vary tree140 and restore it | 13,312 bytes (64 instances) per edit, one page, no routing or terrain upload |
 | Vary tree95 and restore it | 2,496 bytes (12 instances) per edit, one page, no routing or terrain upload |
