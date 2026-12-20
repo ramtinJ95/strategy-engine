@@ -263,6 +263,12 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Generate resident slopes, cross terrace stairs and connect roads automatically (#29, #13, #4)
 - [x] Cross above a tunnel without switching levels and deliver via stairs (#50)
 - [x] Keep authored and generated routes on their surfaces through shared vertices (#55)
+- [x] [Walk a saved road across gentle dry relief](testing.md#walk-a-hill-road) and reject an unsafe width (#76)
+- [ ] Start the single-native-road test with an ordinary road already present and check the first native road is unchanged immediately after refusing a second ID
+- [ ] Pin all three relief profile limits: accept exactly 4,096 points and refuse 4,097
+- [ ] Follow relief per leg or document why an unrelated native road changes a flat 4,095-point `via` trip from arrival to `terrain profile exceeds 4096 points`
+- [ ] Prove or guard the 21-vertex `clip_face` capacity under floating-point rounding; fuzz nearly collinear roads with fixed seeds
+- [ ] Raise or restate the 2,048-cell paint window before larger maps: a 1.3 m wide native road fits about 61.8 m at 45° versus 508–679 m along an axis
 - [ ] Carry a road over water between sloping banks
 - [ ] Cross a generated cave and ridge at the same point without changing levels
 - [x] Pin the resident route results that streamed crossings must match (#59)
@@ -326,8 +332,9 @@ code still assumes a ridge in these places:
   uses the site centre. `World::assemble` and `entry_line` take the topmost
   support at the centre and door respectively. `trace` infers a hit site's
   level at its centre. Sites need explicit support and clearance per surface.
-- `Mesh::with_ribbons` draws each road or path at its first point's elevation
-  plus a paint offset. Graded approaches need a height profile.
+- Only the opt-in straight hill road clips its paint to native facets.
+  Other roads and paths still draw at the first point's elevation plus
+  an offset. A level landing and tapered fill still need terrain support.
   `inspect` exposes the fixed pair, stairs and grade links as
   `crossings.<id>`; the viewer labels each span cutaway **Reveal tunnel: {id}**.
 - A bridge over water needs hydrology. Do not treat water as walkable
