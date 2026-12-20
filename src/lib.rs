@@ -21,10 +21,10 @@ mod workers;
 pub use environment::Environment;
 pub use fingerprint::Fingerprint;
 pub use generate::{Landscape, Recipe};
-pub use geometry::{Doorway, Hit};
+pub use geometry::{Doorway, Hit, SupportGroup};
 use glam::DVec2;
 pub use kit::{Archetype, Bay, Construction, CrownClearance, Finish, Roof};
-pub use motion::{Motion, MotionStatus, Route, TICK_HZ, Waypoint};
+pub use motion::{Foot, Motion, MotionStatus, Pose, Route, TICK_HZ, Waypoint};
 pub use network::RoutePoint;
 pub use render::{
     AtlasStats, Camera, Capture, DrawStats, StaticTriangles, StaticUpload, finish_code,
@@ -55,9 +55,9 @@ pub enum Command {
     Map {
         plan: Plan,
     },
-    /// Change resident daylight without editing geometry or restarting the trial.
+    /// Change resident time without editing geometry or restarting the trial.
     SetTime {
-        #[schemars(range(min = 600, max = 840))]
+        #[schemars(range(min = 0, max = 1439))]
         #[serde(deserialize_with = "environment::read_minute")]
         minute: u16,
     },
@@ -98,6 +98,11 @@ pub enum Command {
     Reset {},
     /// Return all authored geometry and derived paths.
     Inspect {},
+    /// Read authored support. Omit one slot hypothetically, never physically.
+    Support {
+        site: String,
+        without: Option<String>,
+    },
     /// Return the door-to-door road itinerary as [x,z] waypoints with
     /// explicit levels, ready for a travel or forecast via route.
     Route {
@@ -161,6 +166,13 @@ pub enum Command {
     },
     /// Export inventory and remaining jobs when crews are home and machines idle.
     SupplyPlan {},
+    /// Active supply tickets and the newest custody events, or a page starting at since (inclusive).
+    CustodyTrace {
+        since: Option<u64>,
+        /// Defaults to 64.
+        #[schemars(range(min = 1, max = 256))]
+        limit: Option<usize>,
+    },
     /// Hold, divert or release a zero-based traffic lane without discarding cargo.
     Convoy {
         lane: usize,
@@ -176,6 +188,10 @@ pub enum Command {
     },
     /// Inspect one person by zero-based index in this traffic trial.
     Resident {
+        id: usize,
+    },
+    /// Inspect body and foot contacts for a resident, or id 0 for solo travel.
+    Pose {
         id: usize,
     },
     /// Predict the terminal motion on this layout without starting or changing a trial.
@@ -457,6 +473,13 @@ pub enum Reply<'a> {
     },
     Water(Water),
     Snapshot(Snapshot<'a>),
+    /// In topological order, roots or groups with any attached parent stay.
+    /// Only newly unsupported dependants are listed, not the omitted group.
+    Support {
+        site: &'a str,
+        groups: &'a [SupportGroup],
+        unsupported: Vec<&'a str>,
+    },
     Route {
         via: Vec<RoutePoint<'a>>,
     },
@@ -473,12 +496,14 @@ pub enum Reply<'a> {
     Motion(&'a Motion),
     Traffic(&'a Traffic),
     Fingerprint(Fingerprint),
+    CustodyTrace(traffic::custody::Trace<'a>),
     SupplyPlan {
         plan: traffic::SupplyPlan,
     },
     Census(traffic::Census),
     LaneDistance(traffic::LaneDistance),
     Resident(traffic::Resident<'a>),
+    Pose(Pose),
     Forecast(Box<Motion>),
     Capture(Capture),
     Pick {
@@ -493,11 +518,12 @@ pub enum Reply<'a> {
 }
 
 impl Command {
-    /// Include the embedded asset format and distance reply in $defs, not as commands.
+    /// Include the embedded asset format and distance and custody replies in $defs, not as commands.
     pub fn schema() -> schemars::Schema {
         let mut generator = schemars::SchemaGenerator::default();
         generator.subschema_for::<kit::BuildingKit>();
         generator.subschema_for::<traffic::LaneDistance>();
+        generator.subschema_for::<traffic::custody::Trace>();
         generator.root_schema_for::<Self>()
     }
 }
@@ -895,6 +921,9 @@ impl Session {
             }
             Command::Reset {} => *world = World::default(),
             Command::Inspect {} => return Ok(Reply::Snapshot(self.world.snapshot())),
+            Command::Support { site, without } => {
+                return self.world.support(&site, without.as_deref());
+            }
             Command::Route { from, to } => {
                 let via = self.world.snapshot().between(&from, &to)?;
                 if !Route::POINT_COUNTS.contains(&via.len()) || !via.iter().all(|p| in_bounds(p.at))
@@ -967,6 +996,12 @@ impl Session {
                     plan: t.supply_plan()?,
                 });
             }
+            Command::CustodyTrace { since, limit } => {
+                let Some(Trial::Traffic(t)) = &self.trial else {
+                    return Err("start a supply trial first".into());
+                };
+                return t.custody_trace(since, limit).map(Reply::CustodyTrace);
+            }
             Command::Restock { stock } => {
                 let Some(Trial::Traffic(t)) = &mut self.trial else {
                     return Err("start a supply trial first".into());
@@ -993,6 +1028,14 @@ impl Session {
                     return Err("start a traffic trial first".into());
                 };
                 return t.resident(id).map(Reply::Resident);
+            }
+            Command::Pose { id } => {
+                return match &self.trial {
+                    Some(Trial::Solo(m)) if id == 0 => Ok(Reply::Pose(m.solo_pose(world))),
+                    Some(Trial::Solo(_)) => Err("solo travel has only walker 0".into()),
+                    Some(Trial::Traffic(t)) => t.resident_pose(world, id).map(Reply::Pose),
+                    None => Err("start a movement trial first".into()),
+                };
             }
             Command::Fingerprint {} => {
                 let Some(Trial::Traffic(t)) = &self.trial else {
