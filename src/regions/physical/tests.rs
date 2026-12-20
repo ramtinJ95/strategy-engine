@@ -85,7 +85,8 @@ fn forecast_crosses_seams_and_revisits_cold_pages() {
     assert_eq!(
         (stats.peak_pages, stats.loads, stats.peak_bytes),
         // #86: 6 + 9 cached models at peak; 64568 + 16 × 15 = 64808 bytes.
-        (2, 32, 64_808)
+        // #88: level and support add 32 bytes per site; 64808 + 32 × 15 = 65288.
+        (2, 32, 65_288)
     );
     let cost = stats.forecast;
     assert_eq!((cost.visits, cost.contacts, cost.work), (619, 0, 3_145_776));
