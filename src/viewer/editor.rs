@@ -1,5 +1,35 @@
-use crate::{Camera, Command, Part, Recipe, Reply, Session, Side, Site, Trial, World};
+use crate::{
+    Camera, Command, Part, Recipe, Reply, Session, Side, Site, Trial, World, journal::Comparison,
+    scenario::Scenario,
+};
 use glam::{Vec2, Vec3};
+use std::sync::Arc;
+
+/// Provenance of the last successful open, not the current playback cursor.
+#[derive(serde::Serialize)]
+pub(super) struct Saved {
+    #[serde(skip)]
+    source: Arc<Scenario>,
+    pub scenario_revision: String,
+    pub slot: String,
+    pub revision: u64,
+    #[serde(flatten)]
+    pub report: Comparison,
+}
+
+impl Saved {
+    pub fn reload(&self) -> Result<Editor, String> {
+        Editor::slot(self.source.clone(), &self.scenario_revision, &self.slot).map_err(|error| {
+            // A decoder diagnostic can quote a corrupt field. Never
+            // hand a blob-sized string to the one-line status painter.
+            if error.len() > 160 {
+                format!("{}…", &error[..error.floor_char_boundary(160)])
+            } else {
+                error
+            }
+        })
+    }
+}
 
 struct Drag {
     grab: Grab,
@@ -24,6 +54,7 @@ enum Grab {
 
 /// A move is reversible until release, including a suspended travel trial.
 pub(super) struct Editor {
+    pub saved: Option<Box<Saved>>,
     pub title: &'static str,
     pub session: Session,
     pub selected: Option<String>,
@@ -38,6 +69,24 @@ pub(super) struct Editor {
 }
 
 impl Editor {
+    pub fn slot(
+        source: Arc<Scenario>,
+        scenario_revision: &str,
+        slot: &str,
+    ) -> Result<Self, String> {
+        let mut play = source.play(scenario_revision)?;
+        let (revision, report) = play.open_slot(slot)?;
+        let mut editor = Self::new("Delivery", play.into_view());
+        editor.saved = Some(Box::new(Saved {
+            source,
+            scenario_revision: scenario_revision.into(),
+            slot: slot.into(),
+            revision,
+            report,
+        }));
+        Ok(editor)
+    }
+
     pub fn terrace() -> Self {
         let mut editor = Self::load(include_str!("../../scenes/terrace.jsonl"))
             .expect("valid bundled terrace layout");
@@ -114,6 +163,7 @@ impl Editor {
 
     fn new(title: &'static str, session: Session) -> Self {
         Self {
+            saved: None,
             title,
             initial: session.world.clone(),
             initial_trial: session.trial.clone(),

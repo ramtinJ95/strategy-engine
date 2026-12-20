@@ -243,6 +243,32 @@ fn fixture(plan: &str) -> (common::TempDir, Scenario) {
     (temp, scenario)
 }
 
+#[cfg(feature = "viewer")]
+#[test]
+fn detached_view_steps_through_the_turn_without_recording_or_allocating() {
+    use crate::traffic::allocations::ALLOCATIONS;
+
+    let mut scene = include_str!("../../../scenes/production.jsonl").lines();
+    let (_temp, scenario) = fixture(scene.next().unwrap());
+    let mut play = scenario.play("mill").unwrap();
+    step(&mut play, scene.next().unwrap());
+    step(&mut play, r#"{"op":"step","ticks":540}"#);
+    play.save_checkpoint("grain", 0).unwrap();
+    play.open_slot("grain").unwrap();
+    let mut session = play.into_view();
+    assert!(session.recorder.is_none());
+    assert_eq!(session.traffic().unwrap().census().returning, 0);
+    for tick in 541..=1420 {
+        ALLOCATIONS.set(0);
+        session.execute(Command::Step { ticks: 1 }).unwrap();
+        assert_eq!(ALLOCATIONS.get(), 0, "tick {tick}");
+        if tick == 600 {
+            assert_eq!(session.traffic().unwrap().census().returning, 2);
+        }
+    }
+    assert_eq!(session.traffic().unwrap().tick, 1420);
+}
+
 #[test]
 fn legacy_journal_from_main_opens_without_rewriting_either_slot() {
     // Both SQLite files and the expected replies came from 7096116's CLI.

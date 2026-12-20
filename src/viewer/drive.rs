@@ -1,6 +1,6 @@
 //! A private, offscreen host for the real viewer. Input enters through egui;
 //! the driver never calls editor actions or issues simulation commands.
-use super::{Mode, Source, Viewer, WINDOW_SIZE, open};
+use super::{Input, Mode, Source, Viewer, WINDOW_SIZE};
 use crate::render::timestamps::Probes;
 use crate::{Camera, DrawStats, Motion, TICK_HZ, World, render};
 use eframe::{
@@ -132,6 +132,8 @@ struct View<'a> {
     profiler: bool,
     editor_error: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    saved: Option<&'a super::editor::Saved>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     recipe: Option<crate::Recipe>,
     labels: &'a [(String, [f32; 2])],
     stats: DrawStats,
@@ -234,22 +236,30 @@ pub struct Driver {
 impl Driver {
     /// Use the default 60 Hz display or the process's STRATEGY_DRIVE_HZ override.
     pub fn new(scene: Option<&Path>) -> Result<Self, String> {
+        Self::from_input(Input::Scene(scene))
+    }
+
+    pub fn from_input(input: Input<'_>) -> Result<Self, String> {
         let hz = match std::env::var("STRATEGY_DRIVE_HZ") {
             Ok(value) => value.parse().map_err(|_| RATE_ERROR)?,
             Err(std::env::VarError::NotPresent) => TICK_HZ,
             Err(_) => return Err(RATE_ERROR.into()),
         };
-        Self::at_rate(scene, hz)
+        Self::open(input, hz)
     }
 
     /// Set the virtual display rate for this driver, independent of the environment.
     pub fn at_rate(scene: Option<&Path>, hz: u32) -> Result<Self, String> {
+        Self::open(Input::Scene(scene), hz)
+    }
+
+    fn open(input: Input<'_>, hz: u32) -> Result<Self, String> {
         // Below 4 Hz a single frame could trigger the >15-tick stall pause.
         if !(4..=1000).contains(&hz) {
             return Err(RATE_ERROR.into());
         }
         let probes = Probes::requested()?;
-        Self::from_source(open(scene)?, hz, probes)
+        Self::from_source(input.open()?, hz, probes)
     }
 
     fn from_source(source: Source, hz: u32, probe_gpu: bool) -> Result<Self, String> {
@@ -427,6 +437,7 @@ impl Driver {
                 playing: edit.is_some_and(|w| w.playback.playing()),
                 profiler: v.profiler.enabled(),
                 editor_error: edit.and_then(|w| w.editor.error.as_deref()),
+                saved: edit.and_then(|w| w.editor.saved.as_deref()),
                 recipe: edit.and_then(|w| w.editor.recipe),
                 labels: &self.labels,
                 stats: v.stats,

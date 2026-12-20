@@ -82,6 +82,28 @@ struct ErrorReply<'a> {
     error: &'a str,
 }
 
+#[cfg(feature = "viewer")]
+const VIEWER_USAGE: &str = "strategy-engine --viewer [MAP.json|SCENE.jsonl|MAP.sqlite|--slot DIR REV SLOT] [--screenshot FILE.png]";
+#[cfg(feature = "viewer")]
+const DRIVE_USAGE: &str = "strategy-engine --drive [--compact] [MAP.json|SCENE.jsonl|MAP.sqlite|--slot DIR REV SLOT] or --drive --schema";
+
+#[cfg(feature = "viewer")]
+fn viewer_input(args: &[String]) -> Option<strategy_engine::viewer::Input<'_>> {
+    use strategy_engine::viewer::Input;
+    match args {
+        [] => Some(Input::Scene(None)),
+        [file] if !file.starts_with('-') => Some(Input::Scene(Some(file.as_ref()))),
+        [flag, dir, revision, slot] if flag == "--slot" && !dir.starts_with('-') => {
+            Some(Input::Slot {
+                root: dir.as_ref(),
+                revision,
+                slot,
+            })
+        }
+        _ => None,
+    }
+}
+
 fn main() -> io::Result<ExitCode> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if let [flag, options @ .., scene, file] = args.as_slice()
@@ -140,22 +162,16 @@ fn main() -> io::Result<ExitCode> {
             [flag, rest @ ..] if flag == "--compact" => (true, rest),
             rest => (false, rest),
         };
-        let path = match rest {
-            [] => None,
-            [flag] if !compact && flag == "--schema" => {
-                serde_json::to_writer(io::stdout().lock(), &Action::schema())?;
-                println!();
-                return Ok(ExitCode::SUCCESS);
-            }
-            [file] if !file.starts_with('-') => Some(std::path::Path::new(file)),
-            _ => {
-                eprintln!(
-                    "usage: strategy-engine --drive [--compact] [MAP.json|SCENE.jsonl|MAP.sqlite] or --drive --schema"
-                );
-                return Ok(ExitCode::from(2));
-            }
+        if !compact && rest == ["--schema"] {
+            serde_json::to_writer(io::stdout().lock(), &Action::schema())?;
+            println!();
+            return Ok(ExitCode::SUCCESS);
+        }
+        let Some(input) = viewer_input(rest) else {
+            eprintln!("usage: {DRIVE_USAGE}");
+            return Ok(ExitCode::from(2));
         };
-        let mut driver = Driver::new(path).map_err(io::Error::other)?;
+        let mut driver = Driver::from_input(input).map_err(io::Error::other)?;
         return action_stream(|action, out| {
             let summary = compact && !matches!(action, Action::Inspect {});
             let reply = driver.execute(action)?;
@@ -168,25 +184,15 @@ fn main() -> io::Result<ExitCode> {
     }
     #[cfg(feature = "viewer")]
     if args.first().is_some_and(|s| s == "--viewer") {
-        let (scene, shot) = match &args[1..] {
-            [] => (None, None),
-            [file] if !file.starts_with('-') => (Some(file), None),
-            [flag, out] if flag == "--screenshot" => (None, Some(out)),
-            [file, flag, out] if !file.starts_with('-') && flag == "--screenshot" => {
-                (Some(file), Some(out))
-            }
-            _ => {
-                eprintln!(
-                    "usage: strategy-engine --viewer [MAP.json|SCENE.jsonl|MAP.sqlite] [--screenshot FILE.png]"
-                );
-                return Ok(ExitCode::from(2));
-            }
+        let (rest, shot) = match &args[1..] {
+            [rest @ .., flag, out] if flag == "--screenshot" => (rest, Some(out.as_ref())),
+            rest => (rest, None),
         };
-        strategy_engine::viewer::run(
-            scene.map(std::path::Path::new),
-            shot.map(std::path::Path::new),
-        )
-        .map_err(io::Error::other)?;
+        let Some(input) = viewer_input(rest) else {
+            eprintln!("usage: {VIEWER_USAGE}");
+            return Ok(ExitCode::from(2));
+        };
+        input.run(shot).map_err(io::Error::other)?;
         return Ok(ExitCode::SUCCESS);
     }
     if args == ["--schema"] {
@@ -345,13 +351,7 @@ fn main() -> io::Result<ExitCode> {
             "       strategy-engine --regions [--render|--navigation] REGION.sqlite or --regions --schema"
         );
         #[cfg(feature = "viewer")]
-        eprintln!(
-            "       strategy-engine --viewer [MAP.json|SCENE.jsonl|MAP.sqlite] [--screenshot FILE.png]"
-        );
-        #[cfg(feature = "viewer")]
-        eprintln!(
-            "       strategy-engine --drive [--compact] [MAP.json|SCENE.jsonl|MAP.sqlite] or --drive --schema"
-        );
+        eprintln!("       {VIEWER_USAGE}\n       {DRIVE_USAGE}");
         return Ok(ExitCode::from(2));
     }
 

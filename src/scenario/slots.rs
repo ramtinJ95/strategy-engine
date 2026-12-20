@@ -72,6 +72,14 @@ impl Scenario {
 }
 
 impl Play {
+    /// A viewer explores a private fork. Release the writer and discard
+    /// recording history; playback must neither save nor grow a journal.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn into_view(mut self) -> Session {
+        self.session.recorder = None;
+        *self.session
+    }
+
     pub fn manifest(&self) -> &Manifest {
         &self.manifest
     }

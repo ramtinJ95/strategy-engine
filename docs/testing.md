@@ -533,6 +533,80 @@ It restores the crews, admission order, station timers, dispatch wake and
 custody log against the original plan. Free stock must balance in each bin
 after production, deliveries and claims.
 
+### Compare a resumed delivery in the viewer and agent
+
+Open a resident save with `--viewer --slot DIR REV SLOT` or
+`--drive [--compact] --slot DIR REV SLOT`. Use the **same executable**
+as the saving process. Both hosts verify the scenario and open the slot
+exactly as `--scenario` does, including temporary exclusive access and
+normal SQLite crash recovery. Close the writer first. The viewer releases
+the lock before presenting a paused, private copy. No save runs on a tick,
+edit or exit.
+
+Try the mill at tick 540 with the default build and a graphics adapter.
+One grain has arrived and the second is still being carried. Compare a
+second of playback at two display rates, then discard the local progress.
+
+```sh
+set -e -o pipefail
+bin=target/debug/strategy-engine
+root=$(mktemp -d)
+mkdir "$root/mill"
+head -1 scenes/production.jsonl > "$root/mill/plan.jsonl"
+echo '{"op":"describe_scenario","revision":"mill"}' | "$bin" --scenario "$root" |
+  jq -e '.manifest' > "$root/mill/manifest.json"
+play() { echo '{"op":"open_scenario","revision":"mill","record":true}'; }
+{
+  play; tail -1 scenes/production.jsonl
+  echo '{"op":"step","ticks":540}'
+  echo '{"op":"save_slot","slot":"grain","expected_revision":0,"checkpoint":true}'
+} | "$bin" --scenario "$root" > "$root/saved"
+{
+  play; echo '{"op":"open_slot","slot":"grain"}'
+  echo '{"op":"step","ticks":60}'
+  echo '{"op":"fingerprint"}'
+} | "$bin" --scenario "$root" > "$root/agent"
+for hz in 30 120; do
+  {
+    echo '{"op":"replay_state"}'
+    echo '{"op":"key","key":"P"}'
+    printf '{"op":"advance","frames":%d}\n' "$hz"
+    echo '{"op":"key","key":"P"}'
+    echo '{"op":"replay_state"}'
+    echo '{"op":"click","label":"Reload slot"}'
+  } | STRATEGY_DRIVE_HZ=$hz "$bin" --drive --compact --slot "$root" mill grain |
+    jq -se --slurpfile a "$root/agent" '
+      .[0].playing==false and .[0].census.tick==540 and
+      (.[0].saved|del(.scenario_revision))==($a[1]|del(.result,.paused)) and
+      .[0].replay_state.fingerprint==$a[1].fingerprint and
+      .[4].census.tick==600 and .[4].census.returning==2 and
+      .[4].replay_state.fingerprint==($a[3]|del(.result)) and
+      .[5].playing==false and .[5].census.tick==540 and .[5].editor_error==null'
+done
+rm -r "$root"
+```
+
+Expect `true` twice. Tick 600 has two returning carriers; **Reload slot**
+returns to tick 540. To try it in a window, before cleanup run
+`"$bin" --viewer --slot "$root" mill grain`. Press P to play or pause and
+N to step once. The sidebar distinguishes the saved tick from the live
+tick. While paused, Reload slot synchronously verifies the latest revision,
+then resets the camera and playback clock. A busy or invalid slot leaves
+the current view and work in place and shows `editor_error` (up to 160
+bytes of the diagnostic plus an ellipsis). **Reset layout** instead uses
+the in-memory copy from the last successful open.
+
+Only slot-backed frames include `saved`: `scenario_revision`, `slot`,
+numeric `revision`, `target`, `checked`, optional `checkpoint` and the
+**original** `fingerprint`. Use `replay_state` for the **current**
+fingerprint and stock, or `inspect` for the full trial. Neither camera
+nor display time enters the fingerprint.
+
+Run `cargo test --locked --test agents scenario::slots::viewer:: -- --include-ignored --test-threads=1`
+to compare the street and mill views against headless captures, check
+the next step after a busy reload, and switch from replay to a compact
+checkpoint after rejecting damaged data.
+
 ### Resume a held detour and personal work
 
 The crew is holding four crates on the approach. Save after **Avoid bridge**,
@@ -5210,7 +5284,7 @@ Use the ordinary JSONL commands for world rules. Use `--drive` to test
 whether the controls work and the viewer shows the result. It needs the
 default build and a wgpu adapter, but creates no desktop window. The same
 viewer receives egui input and renders the 3D scene, inspector and overlays
-into a private texture. No OS mouse, keyboard, clipboard or files are changed.
+into a private texture. It does not use the OS mouse, keyboard or clipboard.
 Run one process per independent trial.
 
 ```sh
@@ -5234,7 +5308,8 @@ The closed-door test uses the hinge slider to block the same route.
 
 The optional startup file is a map, engine command trace or
 [SQLite survey](#survey-a-streaming-map-in-the-viewer), as for
-`--viewer`. With no file the driver opens the terrace. Send **viewer**
+`--viewer`. Both also accept a [resident save](#compare-a-resumed-delivery-in-the-viewer-and-agent)
+instead of a file. With no input the driver opens the terrace. Send **viewer**
 actions on stdin, one JSON object per line. The following actions return a
 frame. [Recording actions](#record-cpu-work-per-paint) return diagnostics.
 

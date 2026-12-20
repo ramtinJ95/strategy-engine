@@ -16,7 +16,7 @@ fn profile_preserves_frames_captures_and_fingerprints() {
         ),
     ] {
         let replay = |record| {
-            let source = super::open(Some(Path::new(scene))).unwrap();
+            let source = crate::viewer::open(Some(Path::new(scene))).unwrap();
             let mut d = Driver::from_source(source, 30, false).unwrap();
             if record {
                 assert_eq!(
