@@ -212,9 +212,17 @@ fn main() -> io::Result<ExitCode> {
         session
             .load_support_fixture_file(file.as_ref())
             .map_err(io::Error::other)?;
+    } else if let [flag, file] = args.as_slice()
+        && flag == "--emission-fixture"
+        && !file.starts_with('-')
+    {
+        session
+            .load_emission_fixture_file(file.as_ref())
+            .map_err(io::Error::other)?;
     } else if !args.is_empty() {
         eprintln!("usage: strategy-engine [--schema]  (reads JSON Lines from stdin)");
         eprintln!("       strategy-engine --support-fixture FILE.json");
+        eprintln!("       strategy-engine --emission-fixture FILE.json");
         eprintln!("       strategy-engine --scenario DIR or --scenario --schema");
         eprintln!("       strategy-engine --bake-regions [--navigation] SCENE.jsonl NEW.sqlite");
         eprintln!(

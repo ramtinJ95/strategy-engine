@@ -2,6 +2,7 @@
 mod atlas;
 mod buffers;
 mod camera;
+mod emission;
 mod mesh;
 #[cfg(test)]
 mod tests;
@@ -16,6 +17,7 @@ pub(crate) use buffers::Geometry;
 pub use buffers::StaticUpload;
 pub(crate) use buffers::{Page, RegionMeshes, Scene};
 pub use camera::Camera;
+pub(crate) use emission::Emission;
 pub(crate) use mesh::Walker;
 use mesh::{BodyVertex, Mesh, Vertex};
 use serde::Serialize;

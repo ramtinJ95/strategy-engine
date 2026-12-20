@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     Part, Snapshot, World,
-    geometry::{Cast, Model, Paint, Shape, finish, ground},
+    geometry::{Cast, Paint, Shape, finish, ground},
     routes::{PATH_RADIUS, ROAD_RADIUS},
 };
 use bytemuck::{Pod, Zeroable};
@@ -430,13 +430,14 @@ impl<'a> Mesh<'a> {
 
     #[cfg(test)]
     pub fn sites(sites: &mut [(&'a str, &crate::PlacedSite)]) -> Self {
-        Self::default().with_sites::<false>(sites)
+        Self::default().with_sites::<false>(sites, None)
     }
 
     // REFERENCE is instantiated only by the original-order graphics oracle.
     pub fn with_sites<const REFERENCE: bool>(
         mut self,
         sites: &mut [(&'a str, &crate::PlacedSite)],
+        lamps: Option<super::emission::Lamps>,
     ) -> Self {
         debug_assert!(self.chunks.is_empty());
         let mesh = &mut self;
@@ -445,7 +446,7 @@ impl<'a> Mesh<'a> {
         mesh.chunks = chunks(sites, mesh.indices.len(), !REFERENCE, |id, site| {
             let start = mesh.indices.len();
             let first = mesh.sections.len();
-            mesh.site(id, &site.model, Some(&mut moving));
+            mesh.site(id, site, Some(&mut moving), lamps);
             if !REFERENCE && site.door.is_some() {
                 // Only fitted shells have the closed envelope and glazed
                 // bays checked by the assembly sweeps.
@@ -641,7 +642,14 @@ impl<'a> Mesh<'a> {
         }
     }
 
-    fn site(&mut self, id: &'a str, model: &Model, mut moving: Option<&mut Self>) {
+    fn site(
+        &mut self,
+        id: &'a str,
+        site: &crate::PlacedSite,
+        mut moving: Option<&mut Self>,
+        lamps: Option<super::emission::Lamps>,
+    ) {
+        let model = &site.model;
         // Adjacent facets on a crown or rock share many corners. A
         // match requires identical position and material. Raised crowns
         // retain all their corners to bound the upload size of a page.
@@ -673,7 +681,20 @@ impl<'a> Mesh<'a> {
                     Shape::Block {
                         center,
                         axes: [x, y, z],
-                    } => self.oriented_block(center, x, y, z, paint),
+                    } => {
+                        let start = self.vertices.len();
+                        self.oriented_block(center, x, y, z, paint);
+                        if let Some(lamps) = lamps {
+                            lamps.flag(
+                                site,
+                                part,
+                                center,
+                                [x, y, z],
+                                paint,
+                                &mut self.vertices[start..],
+                            );
+                        }
+                    }
                 }
             }
             self.sections.push(Section {
@@ -723,7 +744,7 @@ impl<'a> Mesh<'a> {
             mesh.vertices.clear();
             mesh.indices.clear();
             mesh.sections.clear();
-            mesh.site(id, &site.model, None);
+            mesh.site(id, site, None, None);
             for section in &mesh.sections {
                 if section.part == Part::Roof && Some(section.id) == cutaway {
                     continue;
