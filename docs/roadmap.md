@@ -469,6 +469,7 @@ but cannot keep a population working across streamed regions.
 - [ ] Load regions for actors and keep simulation at 60 Hz independent of presentation
 - [ ] Inspect terrain-aware movement in weather and changing light at strategy zoom (human check)
 - [ ] Trace one carrier and load through reassignment before pickup, in transit and after hand-off
+- [ ] Measure [distance travelled per lane](testing.md#measure-distance-travelled) in single-trip resident traffic (in review: #87)
 - [ ] Compare visible wear on busy and quiet approaches and a stationary queue (human check)
 - [ ] Match off-camera identities, work and cargo across worker counts and display rates
 - [ ] Check footfalls and moving attachments on stairs (human check)
