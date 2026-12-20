@@ -556,6 +556,9 @@ Colour approval and the night navigation test remain open.
 - [ ] Keep rain out under a cutaway but let it through a physically missing roof
 - [ ] Hear shelter change the rain sound and track the river as the camera moves (human check)
 - [x] Compare [opt-in emissive panes and caps](testing.md#compare-night-lamps) with unlit resident captures (#124)
+- [ ] Word the mixed-fixture error without CLI flag names: the library path returns `cannot combine --emission-fixture and --wear-fixture` although the CLI never reaches it
+- [ ] Catch a renderer reset that keeps fixture geometry, and a refusal checked after the reset, in a test that needs no GPU (today only the ignored Metal test fails)
+- [ ] Check the opposing fixture before reading the file in `load_*_fixture_file`, so a bad path with the other fixture loaded reports the mixed-fixture refusal
 - [ ] Give an emissive vertex a high `finish_flags` bit in a test: comparing the whole word to `EMISSIVE_PLAIN` instead of the low byte survives today
 - [ ] Use a non-glass paint with `finish::PLAIN` in `emission_requires_glass_not_just_a_pane_sized_wall`, so a predicate that checks only the finish byte fails
 - [ ] Key `Sites::matches` on `Lamps` or assert in a test that `load_emission_fixture` clears the cached geometry when the lamps change
