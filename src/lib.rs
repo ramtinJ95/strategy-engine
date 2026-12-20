@@ -161,6 +161,13 @@ pub enum Command {
     },
     /// Export inventory and remaining jobs when crews are home and machines idle.
     SupplyPlan {},
+    /// Active supply tickets and the newest custody events, or a page starting at since (inclusive).
+    CustodyTrace {
+        since: Option<u64>,
+        /// Defaults to 64.
+        #[schemars(range(min = 1, max = 256))]
+        limit: Option<usize>,
+    },
     /// Hold, divert or release a zero-based traffic lane without discarding cargo.
     Convoy {
         lane: usize,
@@ -168,6 +175,8 @@ pub enum Command {
     },
     /// Read population and worker counts without serializing every person.
     Census {},
+    /// Read cumulative micrometres by lane and in total for single-trip traffic.
+    LaneDistance {},
     /// Step traffic by 0..3600 ticks and return only the census.
     StepCensus {
         ticks: u32,
@@ -502,10 +511,12 @@ pub enum Reply<'a> {
     Motion(&'a Motion),
     Traffic(&'a Traffic),
     Fingerprint(Fingerprint),
+    CustodyTrace(traffic::custody::Trace<'a>),
     SupplyPlan {
         plan: traffic::SupplyPlan,
     },
     Census(traffic::Census),
+    LaneDistance(traffic::LaneDistance),
     Resident(traffic::Resident<'a>),
     Forecast(Box<Motion>),
     Capture(Capture),
@@ -521,10 +532,12 @@ pub enum Reply<'a> {
 }
 
 impl Command {
-    /// Include the embedded asset format in $defs, not as a session command.
+    /// Include the embedded asset format and distance and custody replies in $defs, not as commands.
     pub fn schema() -> schemars::Schema {
         let mut generator = schemars::SchemaGenerator::default();
         generator.subschema_for::<kit::BuildingKit>();
+        generator.subschema_for::<traffic::LaneDistance>();
+        generator.subschema_for::<traffic::custody::Trace>();
         generator.root_schema_for::<Self>()
     }
 }
@@ -844,8 +857,8 @@ impl World {
             stair_link: self.terrace.map(Terrace::landings),
             crossings: self
                 .spans
-                .iter()
-                .map(|(id, s)| (id.as_str(), s.links()))
+                .keys()
+                .map(|id| (id.as_str(), self.spans.links(id)))
                 .collect(),
             generated_roads,
             paths,
@@ -1075,6 +1088,12 @@ impl Session {
                     plan: t.supply_plan()?,
                 });
             }
+            Command::CustodyTrace { since, limit } => {
+                let Some(Trial::Traffic(t)) = &self.trial else {
+                    return Err("start a supply trial first".into());
+                };
+                return t.custody_trace(since, limit).map(Reply::CustodyTrace);
+            }
             Command::Restock { stock } => {
                 let Some(Trial::Traffic(t)) = &mut self.trial else {
                     return Err("start a supply trial first".into());
@@ -1107,6 +1126,12 @@ impl Session {
                     return Err("fingerprint unsupported without resident traffic or supply".into());
                 };
                 return Ok(Reply::Fingerprint(t.fingerprint(world)));
+            }
+            Command::LaneDistance {} => {
+                let Some(Trial::Traffic(t)) = &self.trial else {
+                    return Err("lane_distance requires a resident traffic trial".into());
+                };
+                return t.lane_distance().map(Reply::LaneDistance);
             }
             Command::Census {} => {
                 let Some(Trial::Traffic(t)) = &self.trial else {

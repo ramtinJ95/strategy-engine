@@ -257,13 +257,16 @@ impl<'a> Mesh<'a> {
         let mut mesh = Self::base_ground(world);
         for (id, span) in world.spans.iter() {
             let start = mesh.indices.len();
-            mesh.span(id, *span);
+            mesh.span(id, *span, world.spans.links(id));
             // Include the painted landing ribbons and their round caps.
             let [mut lo, mut hi] = span.envelope();
             let [_, across] = span.axes();
             let axis = [0, 2][across]; // XZ → XYZ
             lo[axis] -= 1. + ROAD_RADIUS;
             hi[axis] += 1. + ROAD_RADIUS;
+            if span.north_terrace_x.is_some() {
+                lo.z -= 2. * ROAD_RADIUS;
+            }
             hi.y += 0.02;
             mesh.chunks
                 .push(Chunk::new(start, mesh.indices.len(), [lo, hi]));
@@ -533,8 +536,7 @@ impl<'a> Mesh<'a> {
         self.indices.truncate(roof.range.end);
     }
 
-    fn span(&mut self, id: &'a str, span: crate::Span) {
-        let links = span.links();
+    fn span(&mut self, id: &'a str, span: crate::Span, links: crate::Crossing) {
         let [first, last, cap] = span.slabs_over(span.extent());
         self.rock(first, finish::ROCK);
         self.rock(last, finish::ROCK);
@@ -543,13 +545,13 @@ impl<'a> Mesh<'a> {
         }
         self.crossing(links.ground, 0.02);
         for grade in links.grades() {
-            self.crossing(grade, span.height as f32 + 0.02);
+            self.crossing(grade, span.top() as f32 + 0.02);
         }
         // The cap and its road are one eye-only exclusion. The sun
         // still sees the entire terrain page and casts into the passage.
         let start = self.indices.len();
         self.rock(cap, finish::STONE);
-        self.crossing(links.upper, span.height as f32 + 0.02);
+        self.crossing(links.upper, span.top() as f32 + 0.02);
         self.sections.push(Section {
             id,
             part: Part::Roof,
@@ -964,6 +966,7 @@ mod tests {
             east_bank: None,
             north_bank: None,
             south_bank: None,
+            north_terrace_x: None,
             orientation: Default::default(),
         };
         let stairs = crate::Span {
@@ -987,7 +990,7 @@ mod tests {
             let mut left = Mesh::default();
             if let Some(span) = first {
                 spans.insert("a".into(), span);
-                left.span("a", span);
+                left.span("a", span, span.links());
             } else {
                 left.terrace(terrace);
             }
@@ -1004,7 +1007,7 @@ mod tests {
                 assert_eq!(valid, expected, "{first:?} to {second:?}");
                 if valid {
                     let mut right = Mesh::default();
-                    right.span("b", second);
+                    right.span("b", second, second.links());
                     let right = boxes(&right);
                     for (lo, hi) in boxes(&left) {
                         for &(min, max) in &right {
@@ -1075,6 +1078,7 @@ mod tests {
             east_bank: None,
             north_bank: None,
             south_bank: None,
+            north_terrace_x: None,
             orientation: Default::default(),
         };
         let world = World {

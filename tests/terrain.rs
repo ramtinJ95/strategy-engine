@@ -189,6 +189,8 @@ fn lower_ground_walks_stop_at_the_terrace_wall_and_tall_stair_sides() {
     }
 }
 
+#[path = "terrain/crest.rs"]
+mod crest;
 #[path = "terrain/grade.rs"]
 mod grade;
 #[path = "terrain/roads.rs"]
@@ -197,6 +199,8 @@ mod roads;
 mod support;
 #[path = "terrain/turn.rs"]
 mod turn;
+#[path = "terrain/turn_followups.rs"]
+mod turn_followups;
 #[path = "terrain/underpass.rs"]
 mod underpass;
 
