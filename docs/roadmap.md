@@ -570,6 +570,16 @@ Colour approval and the night navigation test remain open.
 - [ ] Reverse wind across smoke, cloth, branches and waves without reversing river flow
 - [ ] Keep rain out under a cutaway but let it through a physically missing roof
 - [ ] Hear shelter change the rain sound and track the river as the camera moves (human check)
+- [x] Compare [opt-in emissive panes and caps](testing.md#compare-night-lamps) with unlit resident captures (#124)
+- [ ] Word the mixed-fixture error without CLI flag names: the library path returns `cannot combine --emission-fixture and --wear-fixture` although the CLI never reaches it
+- [ ] Catch a renderer reset that keeps fixture geometry, and a refusal checked after the reset, in a test that needs no GPU (today only the ignored Metal test fails)
+- [ ] Check the opposing fixture before reading the file in `load_*_fixture_file`, so a bad path with the other fixture loaded reports the mixed-fixture refusal
+- [ ] Give an emissive vertex a high `finish_flags` bit in a test: comparing the whole word to `EMISSIVE_PLAIN` instead of the low byte survives today
+- [ ] Use a non-glass paint with `finish::PLAIN` in `emission_requires_glass_not_just_a_pane_sized_wall`, so a predicate that checks only the finish byte fails
+- [ ] Key `Sites::matches` on `Lamps` or assert in a test that `load_emission_fixture` clears the cached geometry when the lamps change
+- [ ] Check emission on east- and west-facing doors and at coordinates from 5,000 to 9,990 m
+- [ ] Distinguish lantern caps from equal-sized unfitted sails hub caps in the emission pixel mask
+- [ ] After #113 and #124 land, verify the wear shader excludes finish 131 from wear kinds and decide whether the two fixtures may be combined
 - [ ] Compare lamps with unlit views and find the gate, queue and crossing at night (human check)
 - [ ] Read the approach beyond the last lamp (human check)
 
@@ -771,12 +781,12 @@ package without invalidating genuinely dry regions.
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
 - [x] [Replay a bounded resident delivery journal and compare it without switching sessions](testing.md#replay-a-recorded-delivery-without-switching) (#106)
 - [ ] Accept a 2 MiB journal line terminated by CRLF just as with LF
-- [ ] Test journal mismatch diagnostics directly for the seven sections beyond supply and custody
-- [ ] Send `support` during a recording and verify that it consumes no journal order
+- [x] Test journal mismatch diagnostics directly for the seven sections beyond supply and custody (#151)
+- [x] Send `support` during a recording and verify that it consumes no journal order (#151)
 - [ ] Share one section-name list between `src/journal.rs` and the fingerprint code
-- [ ] Test that a layout edit or `clear_motion` after a budget stop keeps the original journal stop reason (replacing `get_or_insert` with an assignment survives)
-- [ ] Call `load_support_fixture` on a recording session in a test (reverting its `end_trial` to `trial = None` survives)
-- [ ] Match the expected error text for the refused `travel` and `generate` in `journal_keeps_running_after_refused_starts_and_observations`
+- [x] Test that a layout edit or `clear_motion` after a budget stop keeps the original journal stop reason (replacing `get_or_insert` with an assignment survives) (#151)
+- [x] Call `load_support_fixture` on a recording session in a test (reverting its `end_trial` to `trial = None` survives) (#151)
+- [x] Match the expected error text for the refused `travel` and `generate` in `journal_keeps_running_after_refused_starts_and_observations` (#151)
 - [ ] Bound section value length in `sections()` and keep oversized values out of `Check::compare` errors
 - [ ] Record and replay a night `set_time` mid-trial, not only at tick zero
 - [x] [Switch to a verified delivery paused at its journal cursor or keep playing the old world](testing.md#switch-to-a-verified-delivery) (#133)
@@ -807,10 +817,18 @@ package without invalidating genuinely dry regions.
 - [ ] Test mixed checkpoint/replay transitions in `interrupted_update` and include `direct` in the generation tuple
 - [ ] Pin when corrupted intermediate checks surface: direct resume compares only the first and last checks; full replay checks every stop
 - [ ] Clarify why `workers_last_tick` telemetry can differ before the first step after resume
-- [ ] Bound checkpoint error replies instead of echoing a hostile 6 MiB string
+- [ ] Bound checkpoint error replies instead of echoing a hostile 10 MiB string
 - [ ] Validate `Walker.level` before allocating the decoded string
 - [ ] Use consistent units in the journal and checkpoint limit errors (MiB versus bytes)
 - [ ] Reseal a walking checkpoint as `Complete` with residents still en route and assert the status refusal
+- [x] [Resume a half-credited supply delivery without replaying the prefix](testing.md#resume-a-half-credited-supply-delivery) (#155)
+- [ ] Restore and step past 4,096 custody events without allocations and verify the wrapped ring's oldest index (resetting it to zero survives)
+- [ ] Count allocations after the second mid-trial supply restore, not just the first
+- [ ] Reject a wrong supply checkpoint status by name before the final clock fingerprint comparison
+- [ ] Report `unsupported checkpoint order` (not `walking`) for a tampered supply trace with a non-order event in `Trace::require_checkpoint`
+- [ ] Name the list in bounded decode errors for freight and custody lists instead of `journal entries`
+- [ ] Derive the slot limit test's `10_485_761` and `10485760` literals from `MAX_CHECKPOINT`, or say why they are a tripwire
+- [ ] Test the `set_time` and `track_distance` checkpoint refusals on a supply trial, not only on a walking one
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions
@@ -985,6 +1003,8 @@ Separate passing benchmarks are not a substitute.
   - [ ] Choose the scope of a crossing closure and what happens to access paths (owner decision)
   - [ ] Decide how to commit a move or closure while carriers are en route (owner decision)
 - [ ] Follow grain to bread at night in rain; match carrier, cargo and stock after a mid-delivery restart
+  - [x] Match the [first bread credit](testing.md#match-the-first-bread-credit-at-night) at tick 5,475 at 19:19 between the headless replay and the viewer at 30 and 144 Hz, on one and four workers (#158)
+  - [ ] Run `daylight_first_bread_at_night` with `STRATEGY_WORKERS=1` in the 'What we verify now' graphics selection, or say there that the one-worker whole-viewer comparison only runs from its own section
 - [ ] Hot reload the Luau delivery controller and reproduce the change on replay and restore
 - [ ] Replay in isolated sessions and compare named ticks and camera stops
 - [ ] Run the performance pass alone on agreed hardware
