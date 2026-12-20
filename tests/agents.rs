@@ -247,13 +247,18 @@ fn progression_is_independent_of_the_avenue_worker_count() {
 fn malformed_resident_queries_keep_their_argument_errors() {
     let input = include_str!("traces/resident-queries.jsonl");
     let replies = run(engine(), input, false);
-    for (line, reply) in input.lines().zip(&replies).skip(3).take(3) {
-        let error = serde_json::from_str::<strategy_engine::Command>(line).unwrap_err();
-        assert_eq!(reply["error"], error.to_string());
-    }
+    // Fingerprint has no arguments; custody accepts an unsigned cursor.
+    assert_eq!(
+        replies[3]["error"],
+        "unknown field `unexpected`, there are no fields"
+    );
     assert_eq!(
         replies[4]["error"],
         r#"invalid type: string "wrong", expected usize"#
+    );
+    assert_eq!(
+        replies[5]["error"],
+        "invalid value: integer `-1`, expected u64"
     );
     // The first array decodes and reaches the session, the second fails on since.
     assert_eq!(replies[6]["error"], "start a supply trial first");
