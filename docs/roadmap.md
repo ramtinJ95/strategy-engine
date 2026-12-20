@@ -623,16 +623,18 @@ package without invalidating genuinely dry regions.
 - [x] Drive the viewer offscreen and report frame and renderer counters (#11, #10)
 - [x] Enforce work limits and exercise offscreen graphics in the local verification pass (#40; hosted CI removed in #65)
 - [x] [Compare resident traffic and supply by simulation section](testing.md#compare-two-deliveries) (#67)
-- [ ] Make `fingerprint_matches_across_worker_counts_on_parallel_avenues` independent of machine load while still requiring more than one worker in the parallel run
-- [ ] Match fingerprints for a wet `map` and an independent dry `map` followed by the same `hydrology` edit, regardless of terrain allocation
-- [ ] Change only the sign of a spillway coordinate in the fingerprint field tests
-- [ ] Revisit direct `Flow` and `Demand` field reads in `initializer`; only the lane and supply walks destructure them exhaustively
+- [x] Make `fingerprint_matches_across_worker_counts_on_parallel_avenues` independent of machine load while still requiring more than one worker in the parallel run (#96)
+- [ ] Reset `RENDEZVOUS` with a drop guard so a panic inside `assert_split` cannot leave it armed for a later test in the same process
+- [ ] Count join attempts process-wide or assert that the one-worker path builds no pool: thread-local `JOIN_ATTEMPTS` misses joins from a pool installed inside `step()`
+- [x] Match fingerprints for a wet `map` and an independent dry `map` followed by the same `hydrology` edit, regardless of terrain allocation (#96)
+- [x] Change only the sign of a spillway coordinate in the fingerprint field tests (#96)
+- [x] Revisit direct `Flow` and `Demand` field reads in `initializer`; only the lane and supply walks destructure them exhaustively (#96)
 - [x] [Open a named resident scenario revision and verify its authored plan](testing.md#open-a-named-scenario-revision) (#75)
 - [x] Give the scenario test a unique temporary directory and a cleanup guard instead of relying on the process ID and successful completion (#91)
 - [x] Guard the `cli-river-{pid}.sqlite` temporary file in tests/hydrology.rs like the scenario directory (#105)
 - [ ] Assert in `baker_rejects_invalid_spillways_before_creating_a_file_and_writes_valid_water_in_v2` that the bake file lies inside the guarded directory; today only an unused-variable warning would catch a regression
 - [ ] Report JSON syntax errors in malformed scenario commands instead of falling through to the resident decoder and reporting an unknown operation
-- [ ] Test that fingerprinting rejects files longer than their length prefix on non-Unix targets without relying on `/dev/zero`
+- [x] Test that fingerprinting rejects files longer than their length prefix on non-Unix targets without relying on `/dev/zero` (#96)
 - [x] [Verify a clean Highlands bake and its per-region water checksums before opening a scenario](testing.md#verify-a-highlands-bake-before-opening) (#85)
 - [ ] Include the directory modification time in the refusal snapshot in `tests/scenario_bake.rs` to catch sidecars created and removed during a refused open
 - [ ] Assert `manifest.format == 2` directly in the bake-only survey test

@@ -224,9 +224,15 @@ impl Supply {
             route,
         } in requests
         {
-            demand.from.feed(initializer);
-            demand.to.feed(initializer);
-            demand.good.feed(initializer);
+            let Demand {
+                from,
+                to,
+                good,
+                units: _, // Reorders change live demand, not the initial quantity.
+            } = demand;
+            from.feed(initializer);
+            to.feed(initializer);
+            good.feed(initializer);
             initial_units.feed(initializer);
 
             demand.feed(ledger);
