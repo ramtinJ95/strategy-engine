@@ -140,18 +140,15 @@ fn main() -> io::Result<ExitCode> {
                     return e.to_string();
                 };
                 match tag.op.as_str() {
-                    "travel" | "step" | "traffic" | "step_census" => {}
+                    "traffic" | "step_census" => {}
                     "fingerprint" | "custody_trace" => return resident_query_error(line, e),
                     _ => return e.to_string(),
                 }
                 match serde_json::from_str(line) {
-                    Ok(
-                        Command::Travel { .. }
-                        | Command::Step { .. }
-                        | Command::Traffic { .. }
-                        | Command::StepCensus { .. },
-                    ) => "streamed sessions cannot start or step a trial; use a resident session"
-                        .into(),
+                    Ok(Command::Traffic { .. } | Command::StepCensus { .. }) => {
+                        "streamed sessions cannot start or step traffic; use a resident session"
+                            .into()
+                    }
                     _ => e.to_string(),
                 }
             })?;
