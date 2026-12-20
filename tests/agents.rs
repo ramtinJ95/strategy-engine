@@ -852,6 +852,91 @@ mod drive {
     }
 
     #[test]
+    fn profile_read_schema_names_the_gpu_sample_and_summary() {
+        let out = viewer_command(&["--schema"]).output().unwrap();
+        assert!(out.status.success());
+        let schema: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let defs = &schema["$defs"];
+        let read = defs["ProfileReply"]["anyOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["properties"]["result"]["const"] == "profile_read")
+            .unwrap();
+        assert_eq!(
+            read["properties"]["samples"]["items"]["$ref"],
+            "#/$defs/ProfileSample"
+        );
+        assert_eq!(
+            read["properties"]["gpu"]["anyOf"][0]["$ref"],
+            "#/$defs/Probes"
+        );
+        assert_eq!(
+            defs["ProfileSample"]["properties"]["gpu"]["anyOf"][0]["$ref"],
+            "#/$defs/GpuSample"
+        );
+        assert!(
+            defs["GpuSample"]["oneOf"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["properties"]["status"]["const"] == "ready"
+                    && s["properties"]["ui_ns"]["type"] == "number")
+        );
+        assert_eq!(
+            defs["Sampler"]["properties"]["late_dropped"]["type"],
+            "integer"
+        );
+    }
+
+    #[test]
+    #[ignore = "offscreen delayed UI probe; requires a wgpu adapter"]
+    fn profile_read_joins_the_submitting_paint_and_matches_gpu_status() {
+        let cmd = viewer_command(&["--compact", "scenes/shift.jsonl"])
+            .env("STRATEGY_GPU_PROBES", "1")
+            .spawn()
+            .unwrap();
+        let replies = run(
+            cmd,
+            r#"{"op":"profile_start"}
+{"op":"advance","frames":6}
+{"op":"profile_read","after":7}
+{"op":"gpu_status"}
+{"op":"advance","frames":6}
+{"op":"profile_read","after":7}
+{"op":"gpu_status"}"#,
+            true,
+        );
+        assert_eq!(replies[0]["serial"], 2);
+        for i in [2, 5] {
+            assert_eq!(replies[i]["gpu"], replies[i + 1]["gpu"]);
+            assert_eq!(replies[i]["samples"][0]["serial"], 8);
+        }
+        let first = &replies[2]["samples"][0]["gpu"];
+        let later = replies[5]["samples"].as_array().unwrap();
+        assert_eq!(later.len(), 7);
+        let gpu = &replies[6]["gpu"];
+        if gpu["status"] == "unsupported" {
+            assert_eq!(first, &json!({"status":"unsupported"}));
+            assert!(later.iter().all(|s| &s["gpu"] == first));
+            return;
+        }
+        assert_eq!(gpu["status"], "enabled");
+        assert_eq!(first, &json!({"status":"pending"}));
+        assert_eq!(replies[3]["gpu"]["pending"], 1);
+        assert_eq!(later[0]["gpu"]["status"], "ready");
+        assert!(later[0]["gpu"]["ui_ns"].as_f64().unwrap() > 0.);
+        assert!(
+            later[1..]
+                .iter()
+                .all(|s| s["gpu"] == json!({"status":"not_sampled"}))
+        );
+        assert_eq!(gpu["completed"], 1);
+        assert_eq!(gpu["pending"], 0);
+        assert_eq!(gpu["late_dropped"], 0);
+    }
+
+    #[test]
     fn gpu_status_flag_is_checked_before_opening_a_scene() {
         let out = viewer_command(&["missing.jsonl"])
             .env("STRATEGY_GPU_PROBES", "true")
