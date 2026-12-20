@@ -2213,6 +2213,47 @@ and a nonzero batch exit, even with both ground roads still present:
 } | "$bin"
 ```
 
+### Turn a bank delivery
+
+The [turned delivery](../scenes/turned-grade.jsonl) uses `orientation: "north_south"`,
+`north_bank` and `south_bank`. Use world `link_x` instead of `link_z`, at least
+1 m in from either side. For this 12 m wide deck, even x = ±5 fits on
+a 2 m long bank. Don't mix end names or link axes. The deck owns both
+rims at z = ±8.
+
+```sh
+bin=target/release/strategy-engine
+{
+  cat scenes/turned-grade.jsonl
+  echo '{"op":"inspect"}'
+  echo '{"op":"step","ticks":360}'
+  echo '{"op":"capture","camera":{"yaw":-60,"tilt":54,"span":46,"target_y":3,"size":[1104,800]}}'
+  echo '{"op":"step","ticks":360}'
+} | "$bin" > target/turned-grade.jsonl
+jq -c '.crossings.pass // (if .agents then [.tick,.agents,.lanes[0].manifest] else empty end)' target/turned-grade.jsonl
+jq -r 'select(.png_base64) | .png_base64' target/turned-grade.jsonl | base64 -d > target/turned-grade.png
+```
+
+`north` is `[[0,-9],[0,-7]]`, `south` is `[[0,9],[0,7]]`. At tick 360
+the [carrier crosses above the west road](../scenes/turned-grade.jpg)
+at the same point as the lower walker. Both arrive at 720 without waiting;
+the manifest shows one crate delivered.
+
+Close each link separately. Both batches below should exit nonzero:
+the landing is still `ground` at 5 m, but there is no road connection
+from north to south.
+
+```sh
+for bank in north_bank south_bank; do
+  {
+    head -1 scenes/turned-grade.jsonl | jq -c --arg b "$bank" 'del(.plan.spans.pass[$b].link_x)'
+    echo '{"op":"surface","at":[0,-9]}'
+    echo '{"op":"surface","at":[0,9]}'
+    echo '{"op":"route","from":"north","to":"south"}'
+  } | "$bin"
+done
+```
+
 ## Capture a view
 
 Append these lines to a running market scene to compare two views of the
