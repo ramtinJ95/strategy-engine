@@ -440,17 +440,22 @@ fn drag_plane_is_the_explicit_support_not_the_visible_surface() {
 
 #[cfg(test)]
 fn grab_ground_rock() -> (Editor, Camera) {
-    let mut editor = Editor::map(
+    grab_rock_at(
         r#"{
         "spans":{"pass":{"center":[0,0],"size":[20,16],"height":5,
             "clear_height":4.5,"opening_width":12,
             "east_bank":{"length":16,"height":5,"link_z":0}}},
         "sites":{"low":{"center":[3,3],"size":[3,3],"prop":"boulder","level":"ground"}}
     }"#,
+        [3., 3.],
     )
-    .unwrap();
+}
+
+#[cfg(test)]
+fn grab_rock_at(map: &str, target: [f32; 2]) -> (Editor, Camera) {
+    let mut editor = Editor::map(map).unwrap();
     let camera = Camera {
-        target: [3., 3.],
+        target,
         target_y: 0.5,
         yaw: 0.,
         tilt: Some(30.),
@@ -471,6 +476,77 @@ fn check_ground_rock(editor: &Editor, centre: [f64; 2], elevation: f32) {
         super::site_elevation(&editor.session.world, "low", at),
         elevation
     );
+}
+
+#[test]
+fn ground_drag_follows_the_bank_face_to_the_floor() {
+    let (mut editor, camera) = grab_ground_rock();
+    // At X=18 and Z=8 the south face projects to row
+    // 300 + 24 * (5 sin 30° - (y - 0.5) cos 30°). The rim, middle
+    // and base all drag to Z=8 + 0.5 cot 30°. The parcel cannot fit
+    // against that edge: a refusal must not teleport it onto the bank.
+    for (row, y) in [(266.46927, 5.), (318.4308, 2.5), (370.3923, 0.)] {
+        let pixel = Vec2::new(840., row);
+        let hit = camera.ground_drag(&editor.session.world, pixel);
+        assert!(hit.abs_diff_eq(Vec3::new(18., y, 8.), 0.00005), "{hit}");
+        editor.preview(camera, pixel);
+        let Grab::Site { last, .. } = editor.drag.as_ref().unwrap().grab else {
+            panic!("expected a site drag");
+        };
+        assert!(
+            last.abs_diff_eq(Vec2::new(18., 8.866025), 0.00005),
+            "{last}"
+        );
+        assert!(editor.error.is_some());
+        assert_eq!(
+            editor.session.world.sites["low"].center.to_array(),
+            [3., 3.]
+        );
+    }
+    // On the floor 120 pixels south of the press is 120 / (24 sin 30°) = 10 m.
+    editor.preview(camera, Vec2::new(840., 420.));
+    editor.finish(false);
+    check_ground_rock(&editor, [18., 13.], 0.);
+}
+
+#[test]
+fn ground_drag_ignores_the_banked_spans_shoulder() {
+    let (mut editor, camera) = grab_ground_rock();
+    // Through the shoulder at [8,5,-6], then another 5 cot 30° north
+    // to the floor. Add the grab offset of 0.5 cot 30° south.
+    let pixel = Vec2::new(600., 98.46925);
+    let hit = camera.ground_drag(&editor.session.world, pixel);
+    assert!(
+        hit.abs_diff_eq(Vec3::new(8., 0., -14.660254), 0.00005),
+        "{hit}"
+    );
+    editor.preview(camera, pixel);
+    editor.finish(false);
+    check_ground_rock(&editor, [8., -13.794229], 0.);
+}
+
+#[test]
+fn ground_drag_uses_the_nearer_of_two_bank_tops() {
+    // The lower bank sorts first. Both cover X=18. From [18,8,8]
+    // the same ray reaches Y=3.5 at Z=8 - 4.5 cot 30° = 0.206.
+    let (mut editor, camera) = grab_rock_at(
+        r#"{
+        "spans":{
+            "a":{"center":[0,0],"size":[20,6],"height":3.5,"clear_height":3.25,
+                "opening_width":12,"east_bank":{"length":16,"height":3.5}},
+            "b":{"center":[36,10],"size":[20,10],"height":8,"clear_height":7,
+                "opening_width":12,"west_bank":{"length":16,"height":8}}},
+        "sites":{"low":{"center":[4,-12],"size":[3,3],"prop":"boulder","level":"ground"}}
+    }"#,
+        [4., -12.],
+    );
+    // 14 m right; 24 * (20 sin 30° - 7.5 cos 30°) pixels down.
+    let pixel = Vec2::new(816., 384.11542);
+    let hit = camera.ground_drag(&editor.session.world, pixel);
+    assert!(hit.abs_diff_eq(Vec3::new(18., 8., 8.), 0.00005), "{hit}");
+    editor.preview(camera, pixel);
+    editor.finish(false);
+    check_ground_rock(&editor, [18., 8.866025], 8.);
 }
 
 #[test]
