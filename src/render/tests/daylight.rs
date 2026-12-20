@@ -160,11 +160,20 @@ fn contacts(world: &World, camera: Camera) -> [BTreeSet<usize>; 3] {
                 .unwrap();
             assert_eq!(hit.part, Part::Roof);
             let edge = hit.position - dir * (hit.position.y / dir.y);
-            for dz in [0.08, 0.16, 0.24, 0.32] {
+            // Sweep across the edge, not four isolated rows that the
+            // terminator can coincide with. The cast strip extends one
+            // regional shadow texel (25 cm) to either side of the ray.
+            for j in 0..24 {
+                let v = (j as f64 + 0.5) / 24.;
+                let dz = 0.32 * v;
                 let ground = DVec3::new(x, 0., south + dz);
-                let wall = DVec3::new(x, f64::from(site.wall_height.unwrap()) - 0.4 - dz, south);
+                let wall = DVec3::new(
+                    x,
+                    f64::from(site.wall_height.unwrap()) - 0.4 - 0.8 * v,
+                    south,
+                );
                 for (points, point) in [
-                    (&mut roof, edge + DVec3::X * (dz - 0.2)),
+                    (&mut roof, edge + DVec3::X * (0.50 * v - 0.25)),
                     (&mut eave, wall),
                     (&mut foot, ground),
                 ] {
@@ -205,10 +214,17 @@ fn daylight_contacts_match_the_finer_map_at_the_fixed_stops() {
     for name in ["town", "forest"] {
         let mut world = load(name);
         let geometry = r.upload(&world, None).unwrap();
-        for camera in stops() {
-            // Anchor each band to this adapter's noon, itself bounded.
-            let mut limits = [(5., 0.25); 3];
-            for minute in [720, 600, 840] {
+        // One absolute budget per zoom, including noon. CI also checks
+        // interior peaks; the release probe checks every supported minute.
+        for (camera, (limit, peak)) in
+            stops()
+                .into_iter()
+                .zip([((2.5, 0.125), 665), ((4., 0.20), 741), ((5., 0.25), 829)])
+        {
+            for minute in 600..=840 {
+                if cfg!(debug_assertions) && ![600, 720, 840, peak].contains(&minute) {
+                    continue;
+                }
                 world.environment = crate::Environment::new(minute).unwrap();
                 let bands = contacts(&world, camera);
                 let mut frame = Frame::default();
@@ -219,11 +235,7 @@ fn daylight_contacts_match_the_finer_map_at_the_fixed_stops() {
                 };
                 let (a, b) = (image(&mut r), image(&mut reference));
                 assert!(a != b);
-                for ((band, points), limit) in ["roof", "eave", "base"]
-                    .into_iter()
-                    .zip(&bands)
-                    .zip(&mut limits)
-                {
+                for (band, points) in ["roof", "eave", "base"].into_iter().zip(&bands) {
                     // The projected upper wall is hidden behind the roof
                     // at the regional tilt. It is not a contact signal.
                     if camera.span == 204. && band == "eave" {
@@ -252,11 +264,6 @@ fn daylight_contacts_match_the_finer_map_at_the_fixed_stops() {
                         "{name} {minute} {} {band}: {mean}, {fraction} exceed {limit:?}",
                         camera.span
                     );
-                    if minute == 720 {
-                        // Allow an extra 1.25 levels on average and one
-                        // more pixel per sixteen above 8/255. See testing.md.
-                        *limit = (mean + 1.25, fraction + 1. / 16.);
-                    }
                 }
             }
         }
@@ -290,8 +297,12 @@ fn daylight_eave_contacts_agree_with_the_physical_roof() {
     world.place("hall".into(), site).unwrap();
     let geometry = r.upload(&world, None).unwrap();
     let target = r.target(stops()[0].size);
-    // Endpoints and the worst eave fractions in the 241-minute sweep.
-    for minute in [720, 600, 601, 631, 840] {
+    // CI keeps noon, the endpoints and worst eave fractions; release
+    // verifies that the intervening minutes stay within the same budget.
+    for minute in 600..=840 {
+        if cfg!(debug_assertions) && ![600, 601, 631, 720, 840].contains(&minute) {
+            continue;
+        }
         world.environment = crate::Environment::new(minute).unwrap();
         let sun = world.environment.light().direction;
         let cast = |a: Vec3, b: Vec3| {

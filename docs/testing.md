@@ -1906,37 +1906,46 @@ endpoints and the worst sampled minutes (601 and 631) in the
 margin for raster rounding; the separate 30° regional probe fails.
 
 **Image check.** Render Town and Forest, roofs on, at 1440×900. Compare
-2048² against 4096² with the same light, bias and geometry. On
-`home2-7`, `home4-7` and `mill-7`, project the east roof edge along the
-light ray onto the ground. Sample a 24 cm strip across that shadow,
-plus the upper south wall and the ground beside its base. Count each
-pixel once per band. The sunlit roof skin and the regional upper-wall
-projection gave zero signal at all three times; neither is scored.
+2048² against 4096² with the same light, bias and geometry. At 64 points
+on each of `home2-7`, `home4-7` and `mill-7`, project the east roof edge
+along the light ray onto the ground. Take 24 samples across each strip:
+25 cm either side of the projected shadow (one regional texel per side),
+40–120 cm below the south wall top, and 0–32 cm out from its base.
+Count each pixel once per band. Drop the sunlit roof skin and the hidden
+regional upper wall: the old probes there read zero at all three times.
+
+Four isolated rows gave a misleading baseline. At 84 m the upper wall
+already failed the original 3-level / 10% limit at noon (3.083, 108/703
+above 8). At minute 676 it reached 6.080 when the moving edge crossed
+the rows. The denser strips measure the area affected, not whether the
+edge happens to land on one of four lines.
 
 Each cell gives the mean maximum RGB-channel difference in 8-bit levels
-and the percentage of pixels above 8/255 (larger of Town and Forest for
-each metric, Metal). Gate each scene and band separately, not the table
-maxima.
+and the percentage of pixels above 8/255 (Metal). Show the larger value
+for each metric across Town and Forest. The last column also maximizes
+across minutes; the two peaks need not coincide.
 
-| Span, band | Noon | 10:00 | 14:00 |
-| --- | ---: | ---: | ---: |
-| 36 m cast edge | 1.18 / 5.60% | 1.17 / 5.24% | 1.09 / 4.85% |
-| 36 m upper wall | 1.73 / 8.72% | 1.13 / 5.47% | 0.02 / 0.00% |
-| 36 m wall base | 0.21 / 1.04% | 0.01 / 0.13% | 0.29 / 1.17% |
-| 84 m cast edge | 2.34 / 10.46% | 3.14 / 14.96% | 1.75 / 8.05% |
-| 84 m upper wall | 3.08 / 15.36% | 1.44 / 6.12% | 0.13 / 0.28% |
-| 84 m wall base | 0.29 / 1.06% | 0.21 / 0.66% | 0.71 / 2.65% |
-| 204 m cast edge | 4.11 / 21.48% | 5.00 / 25.52% | 2.00 / 8.39% |
-| 204 m wall base | 1.25 / 2.94% | 1.06 / 2.94% | 1.94 / 6.86% |
+| Span, band | Noon | 10:00 | 14:00 | Worst over 241 minutes |
+| --- | ---: | ---: | ---: | ---: |
+| 36 m cast edge | 0.88 / 4.02% | 0.94 / 4.27% | 1.01 / 4.18% | 1.38 / 6.86% |
+| 36 m upper wall | 1.80 / 8.79% | 1.33 / 5.47% | 0.15 / 0.63% | 2.09 / 8.90% |
+| 36 m wall base | 0.18 / 0.74% | 0.07 / 0.25% | 0.51 / 1.52% | 0.58 / 1.76% |
+| 84 m cast edge | 1.45 / 6.63% | 2.14 / 9.76% | 1.57 / 6.55% | 2.88 / 13.29% |
+| 84 m upper wall | 2.73 / 13.10% | 1.07 / 4.15% | 0.35 / 1.26% | 3.23 / 15.07% |
+| 84 m wall base | 0.45 / 1.09% | 0.25 / 0.90% | 0.97 / 3.53% | 1.17 / 5.16% |
+| 204 m cast edge | 2.89 / 14.81% | 3.36 / 17.02% | 1.57 / 6.25% | 3.69 / 19.02% |
+| 204 m wall base | 2.07 / 9.48% | 0.87 / 2.61% | 3.41 / 13.73% | 3.75 / 17.32% |
 
-Noon must stay within 5 levels and 25% above 8/255. That includes the
-84 m upper wall (3.083 levels, 108/703 above 8) and the regional cast
-edge (4.11, 64/298). For the same band on the same build and adapter,
-allow at most 1.25 levels and one extra pixel in sixteen (6.25 percentage
-points) above noon. This allows for the moving filter edge but not a
-large new band of errors. The largest observed increases were 0.89
-levels and 4.50 points. These are regression margins, not perceptual
-thresholds.
+Apply the **same limits at every minute, including noon**, to each band
+and scene separately. Mean / fraction above 8: 2.5 / 12.5% at 36 m,
+4 / 20% at 84 m, 5 / 25% at 204 m. Larger texels affect more of a strip;
+even at regional zoom at least three quarters of its pixels must stay
+within 8 levels. These regression limits leave room for raster rounding,
+not a halving of resolution: a 1024² control failed the 36 m upper wall
+at minute 665 (3.64 / 15.28%, versus 1.80 / 8.79% at stock noon).
+CI checks noon, both endpoints and one interior peak per zoom (665,
+741, 829). The release command below checks all 241 minutes for both
+the image and physical eave tests.
 
 **Keep 10:00–14:00.** The independent review found both endpoints clean
 at all three stops. The ground and wall measurements show more error
@@ -1961,6 +1970,7 @@ is relaxed at noon.
 
 ```sh
 cargo test --locked --lib -- --include-ignored --test-threads=1 daylight packed_light traffic_retains_an_invisible_walker building_visibility_sun_sweep building_visibility_mixed
+cargo test --locked --release --lib -- --ignored --test-threads=1 daylight_contacts daylight_eave
 cargo test --locked --test agents daylight -- --include-ignored --test-threads=1
 cargo test --locked --test regions streamed_protocols
 ```
