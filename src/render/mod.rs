@@ -140,12 +140,12 @@ pub(crate) struct Frame {
 impl Frame {
     pub fn prepare(
         &mut self,
-        world: &World,
+        environment: crate::environment::Snapshot,
         trial: Option<&crate::Trial>,
         camera: Camera,
         floor: f32,
     ) {
-        self.light = world.environment.light();
+        self.light = environment.light;
         self.walkers.clear();
         self.loaded = 0;
         match trial {

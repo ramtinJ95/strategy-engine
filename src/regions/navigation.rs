@@ -179,7 +179,14 @@ pub(super) fn read(
         return Err("missing navigation owner cover".into());
     }
     let (version, same, roads, paths, points): (i64, bool, i64, i64, i64) = db.query_one(
-        "SELECT version, recipe=(SELECT recipe FROM source),roads,paths,points FROM navigation",
+        "SELECT CASE WHEN typeof(version)='integer' THEN version ELSE -1 END,
+         CASE WHEN typeof(recipe)='text'
+               AND octet_length(recipe)=(SELECT octet_length(recipe) FROM source)
+              THEN recipe=(SELECT recipe FROM source) ELSE 0 END,
+         CASE WHEN typeof(roads)='integer' THEN roads ELSE -1 END,
+         CASE WHEN typeof(paths)='integer' THEN paths ELSE -1 END,
+         CASE WHEN typeof(points)='integer' THEN points ELSE -1 END
+         FROM navigation",
         [],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
     )?;
@@ -200,6 +207,21 @@ pub(super) fn read(
     };
     let mut road_ids: Vec<String> = vec![];
     let mut entrances = BTreeMap::<String, _>::new();
+    // Check metadata before ORDER BY, point-count arithmetic or decoding.
+    // The rank declaration itself may have been replaced in a damaged bake.
+    let bad_type: Option<String> = db.query_one(
+        "SELECT min(CASE
+         WHEN typeof(rank)!='integer' THEN 'invalid navigation rank'
+         WHEN typeof(revision)!='integer' THEN 'mixed navigation revision'
+         WHEN typeof(opted_out)!='integer' THEN 'invalid navigation entrance'
+         WHEN typeof(vertices)!='integer' THEN 'invalid navigation point count'
+         END) FROM nav_lines",
+        [],
+        |r| r.get(0),
+    )?;
+    if let Some(reason) = bad_type {
+        return Err(reason.into());
+    }
     // typeof and octet_length read column metadata without fetching the
     // payload. Cap text at 64 bytes, "ground" and a quoted side ("north").
     // Keep SQL NULL distinct from a malformed entrance on a pinned road.
@@ -276,7 +298,7 @@ pub(super) fn read(
             let door: Side = serde_json::from_str(key)?;
             let plan: String = db
                 .query_one(
-                    "SELECT plan FROM sites WHERE id=? AND length(CAST(plan AS BLOB))<=4096",
+                    "SELECT plan FROM sites WHERE id=? AND typeof(plan)='text' AND octet_length(plan)<=4096",
                     [id],
                     |r| r.get(0),
                 )
@@ -319,12 +341,25 @@ pub(super) fn read(
     if !same_lines(connected, &baked.paths) {
         return Err("navigation paths differ from baked routes".into());
     }
-    let count: i64 = db.query_one("SELECT count(*) FROM nav_cover", [], |r| r.get(0))?;
+    // Preflight every row separately from the join: the planner may
+    // otherwise compare an oversized key before evaluating a WHERE guard.
+    let (count, valid): (i64, i64) = db.query_one(
+        "SELECT count(*), count(*) FILTER (WHERE
+         typeof(id)='text' AND octet_length(id)<=?1
+         AND typeof(revision)='integer'
+         AND typeof(x0)='integer' AND typeof(z0)='integer'
+         AND typeof(x1)='integer' AND typeof(z1)='integer')
+         FROM nav_cover",
+        [crate::MAX_ID_LEN as i64],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
     // Equal row counts and that many distinct valid matches prove both
     // directions, even if a damaged table lost its primary key.
     if count != sites
+        || valid != sites
         || db.query_one(
-            "SELECT count(DISTINCT c.id) FROM nav_cover c JOIN sites s USING(id)
+            "SELECT count(DISTINCT c.id COLLATE BINARY) FROM nav_cover c
+         JOIN sites s ON c.id COLLATE BINARY=s.id
          WHERE c.revision IS 0 AND 0<=x0 AND x0<=x AND x<=x1 AND x1<?1
            AND 0<=z0 AND z0<=z AND z<=z1 AND z1<?1",
             [side / SIDE],

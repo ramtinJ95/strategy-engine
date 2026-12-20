@@ -1,5 +1,6 @@
 mod buildings;
 mod daylight;
+mod native;
 mod vegetation;
 use super::*;
 use crate::{Landscape, Recipe};
@@ -461,6 +462,60 @@ fn partial_door_pixels_never_use_world_mapping() {
                     );
                 }
             }
+        }
+    }
+}
+
+#[test]
+#[ignore = "turned span landing culling; requires a wgpu adapter"]
+fn turned_span_culling_keeps_both_landing_tips_and_cutaway_shadows() {
+    let span = |x| {
+        serde_json::json!({"center":[x,0],"size":[36,12],"height":5,
+        "clear_height":3.25,"opening_width":5,"orientation":"north_south"})
+    };
+    // Put the offscreen chunk last by ID. An interior gap this small
+    // stays batched with its neighbours, but a suffix always trims.
+    let map = serde_json::json!({"op":"map","plan":{"sites":{},
+        "spans":{"near":span(0),"remote":span(80)}}});
+    let mut session = crate::Session::default();
+    session
+        .execute(serde_json::from_value(map).unwrap())
+        .unwrap();
+    let mut renderer = Renderer::new().unwrap();
+    let mut geometry = renderer.upload(&session.world, None).unwrap();
+    let size = [320, 240];
+    let target = renderer.target(size);
+    // Both mouths end at |x|=6, the landing discs at |x|=8. The tight
+    // views begin at |x|=7.1: only the outer part of each disc is visible.
+    for (x, span) in [(-9.1, 4.), (9.1, 4.), (0., 24.)] {
+        let camera = Camera {
+            size,
+            span,
+            target: [x, 0.],
+            yaw: 0.,
+            tilt: Some(70.),
+            ..Camera::default()
+        }
+        .resolve()
+        .unwrap();
+        let frame = Frame::default();
+        let mut closed = None;
+        for cutaway in [None, Some("near")] {
+            geometry.disable_culling = false;
+            let clipped = renderer.draw(&geometry, camera, &target, cutaway, &frame);
+            let pixels = renderer.readback(&target.output).unwrap();
+            geometry.disable_culling = true;
+            let full = renderer.draw(&geometry, camera, &target, cutaway, &frame);
+            assert!(
+                pixels == renderer.readback(&target.output).unwrap(),
+                "{x} {cutaway:?}"
+            );
+            assert!(clipped.last_static.camera < full.last_static.camera);
+            if let Some((shadow, image)) = closed {
+                assert_eq!(clipped.last_static.shadow, shadow);
+                assert_eq!(image != pixels, x == 0.);
+            }
+            closed = Some((clipped.last_static.shadow, pixels));
         }
     }
 }
