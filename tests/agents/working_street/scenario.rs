@@ -1,10 +1,11 @@
 use super::{STREET, orders, scene};
+use crate::common::TempDir;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{ErrorKind, Write},
-    path::{Path, PathBuf},
+    io::Write,
+    path::Path,
     process::{Command, Stdio},
 };
 
@@ -134,40 +135,10 @@ fn source(text: &str) -> String {
         .collect()
 }
 
-struct ScenarioDir(PathBuf);
-
-impl ScenarioDir {
-    fn new() -> Self {
-        let base = std::env::temp_dir();
-        let pid = std::process::id();
-        for n in 0..1024 {
-            let path = base.join(format!("scenario-{pid}-{n}"));
-            match fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
-                Err(e) => panic!("create {}: {e}", path.display()),
-            }
-        }
-        panic!("no free scenario directory for {pid} in {}", base.display())
-    }
-}
-
-impl Drop for ScenarioDir {
-    fn drop(&mut self) {
-        if let Err(e) = fs::remove_dir_all(&self.0) {
-            if std::thread::panicking() {
-                eprintln!("remove {}: {e}", self.0.display());
-            } else {
-                panic!("remove {}: {e}", self.0.display());
-            }
-        }
-    }
-}
-
 #[test]
 fn scenario_directories_are_isolated_and_cleaned_on_panic() {
-    let first = ScenarioDir::new();
-    let second = ScenarioDir::new();
+    let first = TempDir::new("scenario");
+    let second = TempDir::new("scenario");
     assert_ne!(first.0, second.0);
     let path = second.0.clone();
     fs::write(path.join("plan.jsonl"), STREET).unwrap();
@@ -182,7 +153,7 @@ fn scenario_directories_are_isolated_and_cleaned_on_panic() {
 
 #[test]
 fn scenario_opens_only_the_named_validated_street() {
-    let temp = ScenarioDir::new();
+    let temp = TempDir::new("scenario");
     let root = &temp.0;
     let dir = root.join("street");
     fs::create_dir(&dir).unwrap();

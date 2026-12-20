@@ -173,7 +173,7 @@ impl Cast {
     }
 }
 
-type Contact<'a> = (f64, &'a str, Part, Option<&'a str>);
+type Contact<'a> = (f64, &'a str, Part, &'a str);
 
 // Terrain first, then site IDs in plan order. Equal contacts within
 // one model keep the original part and piece traversal order.
@@ -193,7 +193,7 @@ impl Cast {
     ) {
         for (i, &cast) in casts.iter().enumerate() {
             if let Some((t, part, level)) = land(cast) {
-                emit(i, (t, "$terrain", part, Some(level)));
+                emit(i, (t, "$terrain", part, level));
             }
         }
         for (id, site) in sites {
@@ -214,7 +214,7 @@ impl Cast {
             }
             for (i, contact) in nearest.into_iter().enumerate() {
                 if let Some((t, part)) = contact {
-                    emit(i, (t, id, part, None));
+                    emit(i, (t, id, part, site.owner()));
                 }
             }
         }
@@ -275,16 +275,7 @@ impl World {
     }
 
     fn hit(&self, cast: Cast, (time, id, part, owner): Contact<'_>) -> Hit {
-        let level = (!self.spans.is_empty()).then(|| {
-            owner
-                .unwrap_or_else(|| {
-                    // Plots are validated clear of openings and rims.
-                    self.surface_at(self.sites[id].center, None)
-                        .expect("validated site support")
-                        .level
-                })
-                .to_owned()
-        });
+        let level = (!self.spans.is_empty()).then(|| owner.to_owned());
         cast.hit(time, id, part, level)
     }
 
@@ -345,4 +336,22 @@ impl World {
             driven,
         })
     }
+}
+
+#[test]
+fn relief_wins_an_initial_overlap_with_rock1() {
+    let mut s = crate::Session::default();
+    s.execute(serde_json::from_str(include_str!("../../scenes/range.jsonl")).unwrap())
+        .unwrap();
+    let sweep = |world: &World| {
+        let hit = world
+            .sweep([-60.5, 0., 6.], [-60.5, 1., 6.], [3., 40., 3.])
+            .unwrap()
+            .unwrap();
+        (hit.site, hit.part, hit.distance)
+    };
+    assert_eq!(sweep(&s.world), ("$terrain".into(), Part::Relief, 0.));
+    // Keep the assembled site at the same elevation and prove it really ties.
+    s.world.relief = None;
+    assert_eq!(sweep(&s.world), ("rock1".into(), Part::Rock, 0.));
 }
