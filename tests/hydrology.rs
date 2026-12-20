@@ -20,6 +20,24 @@ fn river() -> Session {
 }
 
 #[test]
+fn the_inlet_and_outlet_bracket_one_level_lake() {
+    let mut s = Session::default();
+    s.execute(serde_json::from_str(include_str!("../scenes/river-lake.jsonl")).unwrap())
+        .unwrap();
+    let trace = include_str!("traces/river-lake.jsonl");
+    let mut replies = trace
+        .lines()
+        .take(4)
+        .map(|line| send(&mut s, serde_json::from_str(line).unwrap()));
+    let [above, thread, bay, below] = std::array::from_fn(|_| replies.next().unwrap());
+    let level = |v: &Value| v["surface_elevation"].as_f64().unwrap();
+    assert!(level(&above) > level(&thread) && level(&below) < level(&thread));
+    assert!((level(&thread) - level(&bay)).abs() < 0.00001);
+    assert_ne!(thread["current"], json!([0., 0.]));
+    assert_eq!(bay["current"], json!([0., 0.]));
+}
+
+#[test]
 fn release_reaches_the_other_bank_and_leaves_other_catchments_alone() {
     let mut s = river();
     let before = serde_json::to_value(&s.world).unwrap();
