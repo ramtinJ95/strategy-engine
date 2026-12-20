@@ -297,19 +297,22 @@ fn census(mut value: Value, workers: u32) -> Value {
 )]
 fn food_arrives_while_the_timber_convoy_is_still_on_the_road() {
     let replay = |workers| {
-        check_plan(&compose(&generated(workers)));
         let dir = revision();
         transcript_from(scenario(&dir, workers), TRACE, 0)
     };
     // Independent revision directories and process-wide worker limits.
     let (serial, fresh) = std::thread::scope(|scope| {
-        let fresh = scope.spawn(|| replay(4));
+        let fresh = scope.spawn(|| {
+            // The three-seed siting test already checks the one-worker plan.
+            check_plan(&compose(&generated(4)));
+            replay(4)
+        });
         (replay(1), fresh.join().unwrap())
     });
     let mut lines = serial
         .split_inclusive('\n')
         .zip(fresh.split_inclusive('\n'));
-    // Keep at most one parsed full traffic reply between stops.
+    // At tick 360 the parsed 4.1 MB custody_trace sits beside one traffic reply.
     let mut read = |result: &str| {
         let (a, b) = lines.next().unwrap();
         let reply = parse(a);
@@ -319,11 +322,12 @@ fn food_arrives_while_the_timber_convoy_is_still_on_the_road() {
             assert_eq!(counts, census(parse(b), 4));
             return counts;
         }
-        assert!(
-            a == b,
-            "{result} wire bytes differ at tick {}",
-            reply["tick"]
-        );
+        if a != b {
+            match reply.get("tick") {
+                Some(tick) => panic!("{result} wire bytes differ at tick {tick}"),
+                None => panic!("{result} reply wire bytes differ"),
+            }
+        }
         reply
     };
     read("opened");

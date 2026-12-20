@@ -4390,11 +4390,16 @@ idle). Processes model elapsed time, not worker staffing or a labour cost.
 
 Can the bakery supply the store while a second convoy is still leaving the
 lodge? The [saved plan](../scenes/readiness.jsonl) puts two generated towns
-beside a 384 m Highlands river. A 2.19 km tree-lined road reaches a dry
-underpass between them. The [test](../tests/agents/readiness.rs) rebuilds
-the plan from seeds 17, 18 and 26 and compares every byte, including the
-final newline. Keep the saved copy for direct session and viewer use.
-It uses 988 of the scenario loader’s 1,024 opening braces, leaving 36.
+east of the 384 m Highlands relief. The east town’s market roads start at
+x = 401 m, 209 m beyond the relief’s east edge at x = 192 m. The tree-lined
+approach runs straight for 2.19 km from the lodge, then turns west for an
+11 m spur (2,201 m total). A separate road crosses under the dry ridge
+between the towns.
+
+The [test](../tests/agents/readiness.rs) rebuilds the plan from seeds 17,
+18 and 26 and compares every byte, including the final newline. Keep the
+saved copy for direct session and viewer use. It uses 988 of the scenario
+loader’s 1,024 opening braces, leaving 36.
 
 ```sh
 cargo test --locked --release --test agents readiness::
@@ -5161,6 +5166,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --no-default-features
 cargo test --locked
 cargo test --locked --release --no-default-features --lib geometry::assembly -- --ignored --nocapture
+cargo test --locked --release --test agents readiness::
 cargo test --locked --lib -- --ignored --test-threads=1 render::tests:: daylight vary_one_tree_and_restore survey_holds_last_image zoom_changes_static_submission_without_reloading_or_advancing survey_river
 cargo test --locked --test agents -- --ignored --test-threads=1 captures_show cutaway_keeps capture_follows compact_viewer_frames
 cargo test --locked --test regions -- --ignored --test-threads=1
