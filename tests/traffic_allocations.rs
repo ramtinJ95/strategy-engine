@@ -64,6 +64,11 @@ fn deliveries_do_not_allocate_on_tick_or_leg_changes() {
     // All fixtures run inline. Include the first step, every admission and
     // both sides of each restock, but not command parsing or serialization.
     let mut s = Session::default();
+    send(&mut s, include_str!("progression.jsonl"));
+    for _ in 0..60 {
+        step(&mut s);
+    }
+    assert_eq!(s.world.environment.minute(), 615);
     send(&mut s, include_str!("../scenes/hill-road.jsonl"));
     send(
         &mut s,

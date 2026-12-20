@@ -104,7 +104,7 @@ fn regroup_disjoint_lanes_has_bounded_work_and_no_tick_allocations() {
     assert!((255..=8192).contains(&checks), "{checks} regroup checks");
     for tick in 1..=2 {
         ALLOCATIONS.set(0);
-        t.advance(1);
+        t.advance(1).unwrap();
         assert_eq!(ALLOCATIONS.get(), 0, "tick {tick}");
         assert_eq!(t.tick, tick);
     }
