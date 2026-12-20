@@ -315,7 +315,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Document that blocked-leg dispatch is refused only when an endpoint has an explicit level; unlevelled trips still start and stall
 - [ ] Move the deck `spur` in [underpass-house](../scenes/underpass-house.jsonl) outside `low`’s 0.75 m setback, or test separately that the approach ignores a closer road on another level
 - [ ] Place a boulder beyond the apron on the approach, check that `forecast` names it and that removing it restores the 27 m delivery
-- [ ] Keep an under-deck boulder on its own plane while dragging with the cutaway off: `camera.terrain` can jump between deck and ground, though candidates still validate atomically
+- [ ] Keep an under-deck boulder on its own plane while dragging with the cutaway off: `camera.terrain` can jump between deck and ground, though candidates still validate atomically (in review: #127)
 - [ ] Reconcile the road setback with the contact pad on authored roads, span through-links, stairs and grade links so a 2.0 m body clears a site at the minimum setback
 - [ ] Pin the `surface_at` error before plot errors for an unsupported levelled boulder centre, test unlevelled road and door approach vetoes on every level in `stacked`, and isolate `obstacle_on` in `round_bends` from `span.blocks_road`
 - [x] Test `auto_roads` with `north_terrace_x` so removing the `rim_conflict` skip from `generate_on` fails (#112)
