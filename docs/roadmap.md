@@ -9,8 +9,10 @@ the roofs on. Can you recognise the mill even when its sails are edge-on?
 Use that street to compare part reuse, then check the forest transition.
 
 **Game development: not ready.** Crowd trials and a two-level crossing
-work on resident maps, not the streamed landscape. We start building the
-game when the systems pass [one riverside settlement test](#when-the-engine-is-ready).
+work on resident maps, not the streamed landscape. We can compare two
+resident deliveries at the same tick, but cannot yet save and resume one.
+We start building the game when the systems pass
+[one riverside settlement test](#when-the-engine-is-ready).
 That includes [replacing a gameplay controller](#7-gameplay-scripting)
 while a delivery is under way.
 
@@ -26,7 +28,7 @@ The [game design](design.md) explains why these capabilities matter.
 | 3 | [Terrain, water and navigation](#3-terrain-water-and-navigation) | Foundations only (resident crossing) | A connected riverside settlement |
 | 4 | [Rendering and environment](#4-rendering-and-environment) | Foundations only (resident daylight) | Readable streets in motion, weather and darkness |
 | 5 | [Physics, animation and population](#5-physics-animation-and-population) | Foundations only | A living settlement independent of the camera |
-| 6 | [Persistence, tooling and performance](#6-persistence-tooling-and-performance) | Foundations only | A reproducible test of the whole engine |
+| 6 | [Persistence, tooling and performance](#6-persistence-tooling-and-performance) | Foundations only (traffic fingerprints, no trial saves) | A reproducible test of the whole engine |
 | 7 | [Gameplay scripting](#7-gameplay-scripting) | Planned | Change game mechanics during play without recompiling the engine |
 
 **Planned** means no implementation exists yet.
@@ -403,6 +405,7 @@ night navigation test remain open.
 - [x] Orbit the 3D view and retain direct shadows through camera cutaways (#3, #5)
 - [x] Probe rain cover without changing shelter for a cutaway (#6, #47)
 - [x] Save and replay fixed resident daylight from 10:00 to 14:00 (#58)
+- [ ] Test `Camera::traffic_view` with a floor below zero together with a non-noon sun
 - [ ] Derive both wall-light test rays from stated azimuths and elevations and move the 14:00 west-wall sample away from saturation (254/255)
 - [ ] Run the stale room-guard control in both Forest and Town in the debug graphics selection
 - [ ] Exercise an east-facing door in a sun-pass visibility test
@@ -478,7 +481,10 @@ parts should fall, and affected routes must update or report a blockage.
 
 ## 6. Persistence, tooling and performance
 
-**Today:** [SQLite overrides](testing.md#stream-a-mountain-pass-and-revisit-a-save),
+**Today:** a [read-only fingerprint](testing.md#compare-two-deliveries)
+compares resident traffic and supply by section without advancing the trial.
+It cannot save or restore a delivery.
+[SQLite overrides](testing.md#stream-a-mountain-pass-and-revisit-a-save),
 [offscreen controls](testing.md#drive-the-viewer-without-a-window),
 [frame counters](testing.md#read-frame-and-renderer-counters) and
 [work limits](testing.md#what-we-verify-now) provide partial coverage.
@@ -501,7 +507,10 @@ package without invalidating genuinely dry regions.
 - [x] Save SQLite door and prop overrides separately from the baked map (#41)
 - [x] Drive the viewer offscreen and report frame and renderer counters (#11, #10)
 - [x] Enforce work limits and exercise offscreen graphics in the local verification pass (#40; hosted CI removed in #65)
-- [ ] [Compare resident traffic and supply by simulation section](testing.md#compare-two-deliveries) (in review: #67)
+- [x] [Compare resident traffic and supply by simulation section](testing.md#compare-two-deliveries) (#67)
+- [ ] Match fingerprints for a wet `map` and an independent dry `map` followed by the same `hydrology` edit, regardless of terrain allocation
+- [ ] Change only the sign of a spillway coordinate in the fingerprint field tests
+- [ ] Revisit direct `Flow` and `Demand` field reads in `initializer`; only the lane and supply walks destructure them exhaustively
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
