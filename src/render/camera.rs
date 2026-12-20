@@ -325,6 +325,121 @@ mod tests {
         }
     }
 
+    fn load_map(input: &str) -> crate::Session {
+        let mut s = crate::Session::default();
+        s.execute(serde_json::from_str(input).unwrap()).unwrap();
+        s
+    }
+
+    fn low_pick(
+        target: [f32; 2],
+        target_y: f32,
+        yaw: f32,
+        x: f32,
+        cutaway: Option<&str>,
+    ) -> crate::Command {
+        crate::Command::Pick {
+            camera: Camera {
+                target,
+                target_y,
+                yaw,
+                span: 4.,
+                tilt: Some(30.),
+                size: [64; 2],
+            },
+            pixel: [x, 32.],
+            cutaway: cutaway.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn pixel_rays_stop_at_the_deck_until_the_cap_is_lifted() {
+        use crate::{Part, Reply};
+        let map = include_str!("../../scenes/ridge.jsonl")
+            .lines()
+            .next()
+            .unwrap();
+        let mut s = load_map(map);
+        // Through the cap at [1,5,-5], then 6.5 m north to the wall at
+        // y = 5 - 6.5 / sqrt(3), well below the top of the wall.
+        let pick = |cutaway| low_pick([1., -5.], 5., 0., 32., cutaway);
+        let Reply::Pick {
+            site,
+            part,
+            ground,
+            elevation,
+            terrain,
+            level,
+        } = s.execute(pick(None)).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((site, part), (None, None));
+        assert_eq!((level, terrain), (Some("ridge"), Some(Part::Span)));
+        assert_eq!((ground, elevation), ([1., -5.], 5.));
+
+        let Reply::Pick { site, part, .. } = s.execute(pick(Some("ridge"))).unwrap() else {
+            panic!()
+        };
+        assert_eq!((site.as_deref(), part), (Some("north"), Some(Part::Wall)));
+    }
+
+    #[test]
+    fn pixel_rays_clip_rock_triangles_even_when_the_box_reaches_the_hill() {
+        use crate::{Part, Reply};
+        let mut s = load_map(
+            r#"{"op":"map","plan":{
+                "relief":{"seed":73,"peak":12,"half_pass":10},
+                "sites":{"rock":{"center":[14,0],"size":[4,4],"prop":"boulder"}}
+            }}"#,
+        );
+        let pick = |yaw| low_pick([15., 0.], 4., yaw, 32., None);
+        let Reply::Pick {
+            site,
+            part,
+            ground,
+            elevation,
+            terrain,
+            level,
+        } = s.execute(pick(180.)).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((site, part), (None, None));
+        assert_eq!((level, terrain), (None, Some(Part::Relief)));
+        // At x=15 the slope rises from 4.380535 at z=0 to 4.400644
+        // at z=-1. The ray y=4-z/sqrt(3) meets it near z=-0.683.
+        assert_eq!(ground[0], 15.);
+        assert!((-0.684..-0.682).contains(&ground[1]));
+        assert!((4.394..4.395).contains(&elevation));
+
+        let Reply::Pick { site, part, .. } = s.execute(pick(0.)).unwrap() else {
+            panic!()
+        };
+        assert_eq!((site.as_deref(), part), (Some("rock"), Some(Part::Rock)));
+    }
+
+    #[test]
+    fn pixel_rays_graze_a_rounded_basin_corner_far_from_the_origin() {
+        use crate::{Part, Reply};
+        let mut s = load_map(
+            r#"{"op":"map","plan":{
+                "sites":{"pool":{"center":[8192,0],"size":[3.3,4]}}
+            }}"#,
+        );
+        // The model ends at x ~= 8193.65, but the drawn f32 corner is
+        // 8193.650390625. At 16 px/m, one ray just grazes that sliver.
+        for (x, expected) in [(58.405, Some("pool")), (58.407, None)] {
+            let Reply::Pick { site, part, .. } =
+                s.execute(low_pick([8192., 0.], 0., 0., x, None)).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(site.as_deref(), expected, "pixel {x}");
+            assert_eq!(part, expected.map(|_| Part::Basin));
+        }
+    }
+
     #[test]
     fn pixel_rays_respect_closed_edges_at_adjacent_floats() {
         use crate::{Command, Part, Reply, Session};
