@@ -3994,7 +3994,8 @@ a checkpoint, slot, restore or rewind.
   authored plan separately. A replay requires its fingerprint and the exact
   executable, not the original process, worker count or live trial.
 - `export_journal` returns the accepted initializer, then numbered `convoy`,
-  `reorder`, `restock` and `set_time` orders. Replay on the **initial** plan:
+  `reorder`, `restock`, `set_time` and `track_distance` orders.
+  Replay on the **initial** plan:
   a daylight change updates later plan checks, not the starting identity.
   The cursor is `(epoch, tick, last_applied_seq)`.
   Movement at a tick finishes **before** its orders. At 360 the hold is
@@ -4016,6 +4017,8 @@ a checkpoint, slot, restore or rewind.
   it and freezes the exportable prefix. Subsequent play is unrecorded until
   the next accepted start. During that gap, `export_journal` returns the
   `stopped` reason alongside the frozen trace (`journal_stop()` in Rust).
+  Editing the layout, starting a solo walk or clearing motion ends the
+  recording; `export_journal` then reports `"stopped":"recorded trial ended"`.
   Journal-mode input is limited to 2 MiB per line.
 
 #### Follow a grain ticket

@@ -647,6 +647,10 @@ package without invalidating genuinely dry regions.
 - [ ] [Replay a bounded resident delivery journal and compare it without switching sessions](testing.md#replay-a-recorded-delivery-without-switching) (in review: #106)
 - [ ] Accept a 2 MiB journal line terminated by CRLF just as with LF
 - [ ] Test journal mismatch diagnostics directly for the seven sections beyond supply and custody
+- [ ] Send `support` during a recording and verify that it consumes no journal order
+- [ ] Share one section-name list between `src/journal.rs` and the fingerprint code
+- [ ] Bound section value length in `sections()` and keep oversized values out of `Check::compare` errors
+- [ ] Record and replay a night `set_time` mid-trial, not only at tick zero
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions
