@@ -71,9 +71,13 @@ fn planted_wards() {
         unreachable!()
     };
     let mut count = 0;
+    let (mut towns, mut distinct, mut mills, mut south) = (0, 0, 0, 0);
     let mut bays = [[0; 3]; 4];
     for seed in 0..100 {
         let world = Recipe { seed, ..recipe }.build().unwrap();
+        // Count exact dimensions within each town, not across the whole sweep.
+        let mut sizes = std::collections::BTreeSet::new();
+        towns += 1;
         let map = world.snapshot();
         assert_eq!(map.paths.len(), 112);
         let trees: Vec<_> = world.sites.values().filter(|s| s.high_crown).collect();
@@ -82,6 +86,15 @@ fn planted_wards() {
             let path = path.as_ref().unwrap();
             let site = &world.sites[id];
             building(id, site, seed);
+            sizes.insert((
+                site.size.to_array().map(f64::to_bits),
+                site.wall_height.unwrap().to_bits(),
+                site.roof_rise.unwrap().to_bits(),
+            ));
+            if site.landmark == Some(Landmark::Sails) {
+                mills += 1;
+                south += usize::from(site.door == Some(Side::South));
+            }
             let role = match id.split('-').next().unwrap() {
                 "bakery" => 1,
                 "store" => 2,
@@ -121,6 +134,7 @@ fn planted_wards() {
             }
             count += 1;
         }
+        distinct += sizes.len();
     }
     eprintln!(
         "{count} planted ward buildings × {} poses; {} arrivals",
@@ -128,6 +142,10 @@ fn planted_wards() {
         count * 2
     );
     assert_eq!(count, 100 * 112);
+    assert_eq!(
+        [towns, count, distinct, mills, south],
+        [100, 11_200, 11_199, 1_600, 1_600]
+    );
     eprintln!("window/slit/solid by home, bakery, store, mill: {bays:?}");
     for row in &bays[..2] {
         let fraction = row[2] as f64 / row.iter().sum::<usize>() as f64;

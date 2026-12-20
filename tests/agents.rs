@@ -5,6 +5,9 @@ use std::process::{Child, Command, Stdio};
 const ENGINE: &str = env!("CARGO_BIN_EXE_strategy-engine");
 const SCENE: &str = include_str!("../scenes/terrace.jsonl");
 
+#[path = "agents/working_street.rs"]
+mod working_street;
+
 fn engine() -> Child {
     Command::new(ENGINE)
         .stdin(Stdio::piped())
@@ -1146,7 +1149,6 @@ mod drive {
 
 fn decode_png(reply: &Value, size: [u32; 2]) -> Vec<u8> {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    use std::io::Cursor;
 
     assert!(matches!(
         reply["result"].as_str(),
@@ -1156,6 +1158,12 @@ fn decode_png(reply: &Value, size: [u32; 2]) -> Vec<u8> {
     let bytes = STANDARD
         .decode(reply["png_base64"].as_str().unwrap())
         .unwrap();
+    decode_rgba(&bytes, size)
+}
+
+fn decode_rgba(bytes: &[u8], size: [u32; 2]) -> Vec<u8> {
+    use std::io::Cursor;
+
     let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
     let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
     let info = reader.next_frame(&mut rgba).unwrap();

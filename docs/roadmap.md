@@ -95,7 +95,7 @@ with named surfaces. Generated strokes stand in for hand-painted art.
 - [ ] Revisit buried faces after choosing a reuse design
 - [ ] Decide whether to use painted facades (owner decision)
 - [x] Replay grain to bread on the planted street and capture four directions (#60)
-- [ ] Automate the working-street delivery and stock checks (in review: #61)
+- [x] Automate the working-street delivery and stock checks (#61)
 - [ ] Test the mill cap, oven yard and loading canopy one cue at a time
 - [ ] Find the mill, bakery and store and trace the delivery from four sides without labels (human check)
 - [ ] Compare the canopy and cupola and approve the store colour (human check)
@@ -181,6 +181,8 @@ dark marks. Neither trial is enabled.
    Change one cue at a time. Can someone identify all three from four
    directions and trace the delivery without labels? Compare the canopy
    with the existing slate cupola before deciding on a store colour.
+   The [replay](../tests/agents/working_street.rs) pins delivery times and
+   stock; recognition still needs a person to judge the unlabelled views.
 2. Keep the working street as the fixed visual reference. Measure uploads
    for one door opening or one reroll. Compare [shared parts](engine-direction.md#3-asset-construction-and-the-painted-surface)
    with separate copies at the [three town stops](testing.md#separate-building-copies) (112 buildings).
