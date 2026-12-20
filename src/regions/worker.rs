@@ -26,6 +26,8 @@ pub(super) struct Worker {
     staged: Option<Loaded>,
     pub pending: Option<(Key, i64)>,
     pub navigation: Option<super::Navigation>,
+    #[cfg(test)]
+    pub requests: u64,
 }
 
 impl Worker {
@@ -67,10 +69,18 @@ impl Worker {
             staged: None,
             pending: None,
             navigation: None,
+            #[cfg(test)]
+            requests: 0,
         };
         // Opening is a barrier. On rejection Drop joins the storage owner.
         worker.navigation = opened.recv().map_err(|e| e.to_string())??;
         Ok(worker)
+    }
+
+    pub fn navigation(&self) -> Result<&super::Navigation, String> {
+        self.navigation
+            .as_ref()
+            .ok_or_else(|| "package has no navigation section".into())
     }
 
     pub fn request(&mut self, key: Key, revision: i64) -> Result<(), String> {
@@ -79,6 +89,10 @@ impl Worker {
             .try_send(Job::Load(key))
             .map_err(|e| e.to_string())?;
         self.pending = Some((key, revision));
+        #[cfg(test)]
+        {
+            self.requests += 1;
+        }
         Ok(())
     }
 
