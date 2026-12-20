@@ -277,7 +277,10 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Raise the 2,048-cell paint window before larger maps
 - [ ] Carry a road over water between sloping banks
 - [x] [Find a dry crest](testing.md#find-a-dry-crest) and its uninterrupted cover on generated relief (#95)
-- [ ] Resolve [overlap owners and complete landing pairs](testing.md#deliver-across-a-level-rim) for walking from the same crossing data as the graph (in review: #117)
+- [x] Resolve [overlap owners and complete landing pairs](testing.md#deliver-across-a-level-rim) for walking from the same crossing data as the graph (#117)
+- [ ] Extend `stairs_require_their_own_pair_of_levels` with a deck-to-deck leg `["a", "b"]`, a descent on the owner’s own stairs and a successful climb on `b`
+- [ ] Report `unknown level` rather than `no connection` in `World::transition` when `from` is known and `to` names an unknown non-ground level
+- [ ] Assert the offending ID in the `unknown level` error and align the wording with `World::surface_at`
 - [ ] Reconcile the stair edge and opening at `center: [-1,0]`, `opening_width: 3.6`, `stair_x: 2.05`: `[0.7999999999999998,7]` admits both ground and a tread
 - [ ] Cross a generated cave and ridge at the same point without changing levels
 - [x] [Synchronize the dry crest and flat walks](testing.md#compare-the-ridge-and-flat-walks) in separate worlds (#94)
