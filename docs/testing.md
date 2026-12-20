@@ -444,6 +444,18 @@ Use the [planted street](../scenes/street-verge.jsonl) with the orders
 from [production](../scenes/production.jsonl). Keep the seven plots, trees
 and road fixed. Start with roofs on, no labels and no selection.
 
+Run the [headless replay](../tests/agents/working_street.rs) or regenerate
+the views in `target/working-street/`. In `contact.png` the rows are yaw
+0°, 90°, 180° and 270°; the columns are the street at 36, 84 and 204 m,
+then the forest town at `mill-7` (84 m).
+
+```sh
+cargo test --locked --test agents working_street
+cargo test --locked --release --test agents working_street::contact_sheet -- --ignored --nocapture
+```
+
+To inspect the same street replay command by command:
+
 ```sh
 cargo build --locked --no-default-features
 bin=target/debug/strategy-engine
