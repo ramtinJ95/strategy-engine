@@ -62,6 +62,21 @@ fn fingerprint_frames_variable_length_values() {
 }
 
 #[test]
+fn terrace_rim_span_encodes_the_link_before_orientation() {
+    let scene = include_str!("../../scenes/terrace-rim.jsonl");
+    let crate::Command::Map { plan } = serde_json::from_str(scene.lines().next().unwrap()).unwrap()
+    else {
+        unreachable!()
+    };
+    // Independently packed v2 vector. After opening width: three absent
+    // fields, tag 2 + x=1.0 (f64 LE), orientation 1, then north and south banks.
+    assert_eq!(
+        encode!(plan.spans["pass"]),
+        "34c025befdda5d07ac508cca2017ecd4c6fba57954c701983fbc50a299b5dcd9"
+    );
+}
+
+#[test]
 fn fingerprint_v2_encoding_vector() {
     let mut s = Section::new("vector");
     0x12u8.feed(&mut s);
