@@ -448,7 +448,7 @@ Colour approval and the night navigation test remain open.
 - [ ] Check whether ambient-only hours can skip the shadow pass and off-camera walkers without changing pixels (88,916 vs 69,680 shadow triangles)
 - [ ] Use the named dirt finish instead of material code 2 in the night contrast mask
 - [ ] Review the 0.00189 ambient step limit (5.5% headroom versus under 2.5% for the other limits)
-- [ ] Advance resident time on accepted simulation ticks only when a plan opts in
+- [ ] Advance resident time on accepted simulation ticks only when a plan opts in (in review: #109)
 - [x] Compare one full-scene stop at the image edge against the unfitted shadow box, since the all-caster check renders both sides into the same fitted map (#78)
 - [x] Use one padding factor for the fitted and unfitted shadow boxes so the fitted box is never the wider one (#93)
 - [ ] Check containment against the actual unfitted square so XY alone catches a full padding revert, compare noon matrices bit for bit when padded bounds exceed the camera extent, and pin a partial fit with literal values
