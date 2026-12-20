@@ -16,6 +16,8 @@ mod off_camera;
 mod readiness;
 #[path = "agents/stacked.rs"]
 mod stacked;
+#[path = "agents/wear.rs"]
+mod wear;
 #[path = "agents/working_street.rs"]
 mod working_street;
 
