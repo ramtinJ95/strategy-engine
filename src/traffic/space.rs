@@ -223,6 +223,7 @@ impl Districts {
 
 #[cfg(test)]
 thread_local! {
+    static JOIN_ATTEMPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static JOINED_DISTRICTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static RENDEZVOUS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -249,6 +250,8 @@ fn probe_join<T>(
         run()
     }
 
+    // Outside a pool Rayon can run both halves on global workers, not the caller.
+    JOIN_ATTEMPTS.update(|n| n + 1);
     let gates = if tick == 1 && RENDEZVOUS.get() == n {
         let (tx, rx) = channel();
         let (ty, ry) = channel();
@@ -281,9 +284,10 @@ pub(super) fn assert_split(
         splits.sort_unstable();
         assert_eq!(splits[2..], [districts; 2]);
     } else {
-        JOINED_DISTRICTS.set(0);
+        assert_eq!(districts, 0);
+        JOIN_ATTEMPTS.set(0);
         step();
-        assert_eq!(JOINED_DISTRICTS.take(), districts);
+        assert_eq!(JOIN_ATTEMPTS.take(), 0);
     }
 }
 

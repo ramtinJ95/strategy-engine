@@ -908,7 +908,10 @@ mod scale {
         if std::env::var_os(CHILD).is_none() {
             for limit in ["1", "4"] {
                 let output = std::process::Command::new(std::env::current_exe().unwrap())
-                    .args(["--exact", std::thread::current().name().unwrap()])
+                    .args([
+                        "--exact",
+                        "traffic::scale::fingerprint_avenues_hands_all_districts_to_the_pool",
+                    ])
                     .env(CHILD, "1")
                     .env("STRATEGY_WORKERS", limit)
                     .output()
