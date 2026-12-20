@@ -59,7 +59,7 @@ fn daylight_moon_contrast() {
         s.execute(crate::Command::SetTime { minute: 1320 }).unwrap();
         let g = r.upload(&s.world, None).unwrap();
         let mut frame = Frame::default();
-        frame.prepare(&s.world, s.trial.as_ref(), c, s.world.height_bounds()[0]);
+        s.prepare_frame(&mut frame, c, s.world.height_bounds()[0]);
         let render = |renderer: &mut Renderer| {
             renderer.draw(&g, c, &target, None, &frame);
             renderer.readback(&target.output).unwrap()

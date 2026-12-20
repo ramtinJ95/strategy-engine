@@ -444,6 +444,10 @@ impl Traffic {
             });
             lane.active = claim as u16;
             lane.restart(people, self.tick);
+            self.custody
+                .as_mut()
+                .expect("supply trial")
+                .reserve(self.tick, id, offset - n, people);
         }
         if rerouted {
             self.districts.partition(&self.lanes);
