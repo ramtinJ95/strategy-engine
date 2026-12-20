@@ -62,6 +62,83 @@ fn traffic_retains_an_invisible_walker_whose_shadow_enters_the_image() {
     assert!(b == draw(&empty));
 }
 
+// The oracle knows the two authored source directions, not the renderer's
+// light or projection. Look at actual ground pixels, not the shader's own
+// shadow UVs. A second, offset building breaks the hall's symmetry.
+#[test]
+#[ignore = "physical ground shadow directions; requires a wgpu adapter"]
+fn daylight_ground_shadows_follow_the_authored_rays() {
+    use crate::geometry::Cast;
+    let cam = Camera {
+        size: [512, 512],
+        span: 26.,
+        tilt: Some(80.),
+        yaw: 0.,
+        ..Camera::default()
+    }
+    .resolve()
+    .unwrap();
+    let mut world = World::default();
+    for (id, center, size) in [
+        ("hall", [-3., 1.], [7., 6.]),
+        ("store", [4., -3.], [4., 5.]),
+    ] {
+        let mut s = crate::Site::new(center, size, Some(crate::Side::West));
+        s.door_angle = Some(0.);
+        world.place(id.into(), s).unwrap();
+    }
+    let mut r = Renderer::new().unwrap();
+    let target = r.target(cam.size);
+    let bare = r.upload(&World::default(), None).unwrap();
+    let buildings = r.upload(&world, None).unwrap();
+    for (minute, ray) in [
+        (600, DVec3::new(-0.56, 1., 0.96)),
+        (840, DVec3::new(-1.10, 1., 0.16)),
+    ] {
+        world.environment = crate::Environment::new(minute).unwrap();
+        let mut frame = Frame::default();
+        frame.prepare(&world, None, cam);
+        let [empty, actual] = [&bare, &buildings].map(|g| {
+            r.draw(g, cam, &target, None, &frame);
+            r.readback(&target.output).unwrap()
+        });
+        let mut counts = [0; 2];
+        let mut errors = [0; 2];
+        for y in (4..512).step_by(6) {
+            for x in (4..512).step_by(6) {
+                let (o, v) = cam.ray(
+                    glam::Vec2::new(x as f32 + 0.5, y as f32 + 0.5),
+                    world.ceiling(),
+                );
+                let p = (o - v * (o.y / v.y)).as_dvec3();
+                // Ignore eye silhouettes and the two-texel transition at
+                // the shadow boundary. Classify both lit and shaded ground.
+                let hit = |p: DVec3, dir: DVec3| {
+                    world
+                        .sweep_cast(Cast::segment(p, p + dir * 12., DVec3::ZERO))
+                        .is_some()
+                };
+                let blocked = hit(p, ray);
+                if [DVec3::X, -DVec3::X, DVec3::Z, -DVec3::Z].iter().any(|d| {
+                    let q = p + *d * 0.10;
+                    hit(q, cam.direction().as_dvec3()) || hit(q, ray) != blocked
+                }) {
+                    continue;
+                }
+                let i = (y * 512 + x) * 4;
+                let dark = (0..3).any(|k| empty[i + k].saturating_sub(actual[i + k]) > 10);
+                counts[blocked as usize] += 1;
+                errors[blocked as usize] += usize::from(dark != blocked);
+            }
+        }
+        eprintln!("{minute}: false dark/lit {errors:?} of {counts:?}");
+        assert!(counts[0] > 3000 && counts[1] > 300);
+        for (miss, n) in errors.into_iter().zip(counts) {
+            assert!(miss * 100 <= n, "{minute}: {errors:?} of {counts:?}");
+        }
+    }
+}
+
 // The same three south facades are in all six views. Project the actual
 // eaves and ground just outside each wall, not whole-frame averages that
 // can hide missing contacts. Sample each covered output pixel only once.

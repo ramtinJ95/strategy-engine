@@ -310,6 +310,35 @@ fn building_visibility_daylight() {
     }
 }
 
+// Unlike the original-order room reference, this disables ALL clipping:
+// cells, building shells and rooms, and independently submitted trees.
+#[test]
+#[ignore = "non-noon unculled color and raw depth; requires a wgpu adapter"]
+fn daylight_culling_matches_all_casters() {
+    let mut r = Renderer::new().unwrap();
+    let size = [320, 200];
+    let target = r.target(size);
+    for name in ["town", "forest"] {
+        let mut pages = pair(&r, &load(name));
+        pages[0].disable_culling = true;
+        for minute in [600, 840] {
+            let light = crate::Environment::new(minute).unwrap().light();
+            for cam in stops(size).into_iter().take(3) {
+                let [all, clipped] = compare_at(&mut r, &pages, &target, cam, None, light);
+                if cam.span == 36. {
+                    assert!(clipped.last_static.shadow < all.last_static.shadow);
+                    let [eye, sun] = &r.tree_draws;
+                    // At least one tree is a caster outside the eye walk.
+                    assert!(sun.iter().any(|s| s.instances.clone().any(|i| {
+                        !eye.iter()
+                            .any(|e| e.page == s.page && e.instances.contains(&i))
+                    })));
+                }
+            }
+        }
+    }
+}
+
 // Exercise the room guard independently of the public clock range. The
 // third draw keeps the true light matrix and shader but lies to the room
 // guard, reproducing the old fixed-sun failure as a negative control.
