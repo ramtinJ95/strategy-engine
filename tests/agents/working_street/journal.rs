@@ -339,6 +339,17 @@ fn journal_refuses_elapsed_and_clock_stop_overflow_before_advancing() {
         same(&mut live, &mut control, &step);
     }
     let saved = trace(&mut live);
+    assert_eq!(replay(&live, &saved).unwrap()["checked"], 257);
+    let mut imported = saved.clone();
+    imported["target"]["tick"] = json!(257);
+    let mut last = saved["checks"][256].clone();
+    last["cursor"]["tick"] = json!(257);
+    imported["checks"].as_array_mut().unwrap().push(last);
+    assert!(
+        replay(&live, &imported)
+            .unwrap_err()
+            .contains("invalid journal clock 256 -> 257")
+    );
     assert!(
         execute(&mut live, &step)
             .unwrap_err()
@@ -350,26 +361,136 @@ fn journal_refuses_elapsed_and_clock_stop_overflow_before_advancing() {
 }
 
 #[test]
-fn journal_wire_replays_one_worker_recording_on_four() {
+fn journal_records_daylight_and_replays_on_the_initial_plan() {
+    let mut source = recording();
+    let mut control = scene(STREET);
+    let time = json!({"op":"set_time","minute":600});
+    let step = json!({"op":"step","ticks":10});
+    for cmd in [&orders(), &step, &time, &step] {
+        same(&mut source, &mut control, cmd);
+    }
+    let fp = same(&mut source, &mut control, &json!({"op":"fingerprint"}));
+    let saved = trace(&mut source);
+    assert_eq!(saved["events"], json!([{"tick":10,"seq":1,"command":time}]));
+    assert_eq!(saved["command_bytes"], time.to_string().len());
+    assert_eq!(saved["plan"], saved["checks"][1]["sections"]["plan"]);
+    assert_ne!(saved["plan"], fp["sections"]["plan"]);
+    assert_eq!(
+        saved["checks"][2]["sections"]["plan"],
+        fp["sections"]["plan"]
+    );
+    let mut live = recording();
+    let mut untouched = scene(STREET);
+    same(&mut live, &mut untouched, &orders());
+    assert_eq!(
+        replay(&live, &saved).unwrap()["fingerprint"]["sections"],
+        fp["sections"]
+    );
+    let mut missing = saved.clone();
+    missing["events"] = json!([]);
+    let mut moved = saved;
+    moved["events"][0]["tick"] = json!(20);
+    for (bad, reason) in [(missing, "event count"), (moved, "mistimed order")] {
+        let before = trace(&mut live);
+        assert!(replay(&live, &bad).unwrap_err().contains(reason));
+        assert_eq!(trace(&mut live), before);
+        same(&mut live, &mut untouched, &convoy("hold"));
+        same(&mut live, &mut untouched, &step);
+        same(&mut live, &mut untouched, &json!({"op":"fingerprint"}));
+    }
+}
+
+#[test]
+fn journal_rejects_bad_section_names_before_replay() {
+    let mut live = recording();
+    for cmd in [orders(), json!({"op":"step","ticks":10})] {
+        execute(&mut live, &cmd).unwrap();
+    }
+    let mut saved = trace(&mut live);
+    // A replay reaching even the first check would fail there instead.
+    saved["checks"][0]["sections"]["supply"] = json!("earlier");
+    let last = &mut saved["checks"][1]["sections"];
+    last.as_object_mut().unwrap().remove("clock");
+    assert!(
+        replay(&live, &saved)
+            .unwrap_err()
+            .contains("missing journal section")
+    );
+    saved["checks"][1]["sections"]["other"] = json!("bad");
+    assert!(
+        replay(&live, &saved)
+            .unwrap_err()
+            .contains("unknown or duplicate")
+    );
+    let wire = saved.to_string();
+    for extra in [
+        r#""plan":"x""#.to_string(),
+        (0..100_000)
+            .map(|i| format!(r#""x{i}":"x""#))
+            .collect::<Vec<_>>()
+            .join(","),
+    ] {
+        let bytes = wire.replace(r#""other":"bad""#, &extra);
+        assert!(bytes.len() < 2 << 20);
+        let Err(error) = serde_json::from_str::<strategy_engine::journal::Trace>(&bytes) else {
+            panic!("accepted extra sections")
+        };
+        // Refuse the first offending key, not after collecting the entire map.
+        assert!(
+            error.to_string().contains("unknown or duplicate") && error.column() < 4096,
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn journal_wire_marks_a_frozen_prefix_until_the_next_start() {
+    let step = "{\"op\":\"step_census\",\"ticks\":1}\n";
+    let export = "{\"op\":\"export_journal\"}\n";
+    let input = format!(
+        "{STREET}{}\n{}{export}{step}{step}{export}{}\n{export}",
+        orders(),
+        step.repeat(256),
+        orders()
+    );
+    let out = run("1", &input, 1);
+    let mut replies = out
+        .lines()
+        .rev()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
+    assert!(replies.next().unwrap().get("stopped").is_none());
+    replies.next().unwrap();
+    let stopped = replies.next().unwrap();
+    assert_eq!(stopped["stopped"], "256 clock stops");
+    assert_eq!(replies.next().unwrap()["tick"], 257);
+    assert_eq!(replies.next().unwrap()["result"], "error");
+    let prior = replies.next().unwrap();
+    assert_eq!(prior["trace"], stopped["trace"]);
+    assert!(prior.get("stopped").is_none());
+}
+
+fn run(workers: &str, input: &str, code: i32) -> String {
     use std::process::{Command, Stdio};
-    let run = |workers: &str, input: &str, code: i32| {
-        let mut child = Command::new(crate::ENGINE)
-            .arg("--journal")
-            .env("STRATEGY_WORKERS", workers)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stdin = child.stdin.take().unwrap();
-        let output = std::thread::scope(|scope| {
-            scope.spawn(move || stdin.write_all(input.as_bytes()).unwrap());
-            child.wait_with_output().unwrap()
-        });
-        assert_eq!(output.status.code(), Some(code));
-        let text = String::from_utf8(output.stdout).unwrap();
-        assert_eq!(text.lines().count(), input.lines().count());
-        text
-    };
+    let mut child = Command::new(crate::ENGINE)
+        .arg("--journal")
+        .env("STRATEGY_WORKERS", workers)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let output = std::thread::scope(|scope| {
+        scope.spawn(move || stdin.write_all(input.as_bytes()).unwrap());
+        child.wait_with_output().unwrap()
+    });
+    assert_eq!(output.status.code(), Some(code));
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(text.lines().count(), input.lines().count());
+    text
+}
+
+#[test]
+fn journal_wire_replays_one_worker_recording_on_four() {
     let source = include_str!("../../../scenes/avenues.jsonl");
     let script = format!(
         "{source}{}\n{}\n{}\n",

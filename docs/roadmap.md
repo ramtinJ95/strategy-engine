@@ -541,6 +541,8 @@ package without invalidating genuinely dry regions.
 - [ ] [Verify a clean Highlands bake and its per-region water checksums before opening a scenario](testing.md#verify-a-highlands-bake-before-opening) (in review: #85)
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
 - [ ] [Replay a bounded resident delivery journal and compare it without switching sessions](testing.md#replay-a-recorded-delivery-without-switching)
+- [ ] Accept a 2 MiB journal line terminated by CRLF just as with LF
+- [ ] Test journal mismatch diagnostics directly for the seven sections beyond supply and custody
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions

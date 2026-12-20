@@ -3562,7 +3562,9 @@ a checkpoint, slot, restore or rewind.
   authored plan separately. A replay requires its fingerprint and the exact
   executable, not the original process, worker count or live trial.
 - `export_journal` returns the accepted initializer, then numbered `convoy`,
-  `reorder` and `restock` orders. The cursor is `(epoch, tick, last_applied_seq)`.
+  `reorder`, `restock` and `set_time` orders. Replay on the **initial** plan:
+  a daylight change updates later plan checks, not the starting identity.
+  The cursor is `(epoch, tick, last_applied_seq)`.
   Movement at a tick finishes **before** its orders. At 360 the hold is
   sequence 1 and the release is 2. At 9,840 the checks before and after
   fuel differ even though the tick does not. Rejected orders and reads
@@ -3580,7 +3582,9 @@ a checkpoint, slot, restore or rewind.
   256 KiB initializer, 256 advancing clock stops and 11,889 elapsed ticks
   (the first completion above). An overrun refuses the command before applying
   it and freezes the exportable prefix. Subsequent play is unrecorded until
-  the next accepted start. Journal-mode input is limited to 2 MiB per line.
+  the next accepted start. During that gap, `export_journal` returns the
+  `stopped` reason alongside the frozen trace (`journal_stop()` in Rust).
+  Journal-mode input is limited to 2 MiB per line.
 
 #### Follow a grain ticket
 

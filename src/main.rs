@@ -48,7 +48,11 @@ enum JournalOp {
 #[derive(Serialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
 enum JournalReply<'a> {
-    Journal { trace: &'a Trace },
+    Journal {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stopped: Option<&'static str>,
+        trace: &'a Trace,
+    },
     Replayed(Comparison),
 }
 
@@ -302,6 +306,7 @@ fn journal() -> io::Result<ExitCode> {
         let query: JournalQuery = serde_json::from_str(line).map_err(|e| e.to_string())?;
         let reply = match (query.op, query.trace) {
             (JournalOp::ExportJournal, None) => JournalReply::Journal {
+                stopped: session.journal_stop(),
                 trace: session.export_journal()?,
             },
             (JournalOp::ReplayJournal, Some(trace)) => {
