@@ -3582,6 +3582,56 @@ a checkpoint, slot, restore or rewind.
   it and freezes the exportable prefix. Subsequent play is unrecorded until
   the next accepted start. Journal-mode input is limited to 2 MiB per line.
 
+#### Switch to a verified delivery
+
+Save the **resolved map** with the trace. Here the first line of
+`production.jsonl` is already a map. Try a damaged restore over the working
+street, advance the street one tick, then switch to the intact delivery:
+
+```sh
+set -e -o pipefail
+bin=target/release/strategy-engine
+root=$(mktemp -d)
+{
+  cat scenes/production.jsonl
+  echo '{"op":"step","ticks":360}'
+  echo '{"op":"export_journal"}'
+} | "$bin" --journal | jq -ce --slurpfile source scenes/production.jsonl '
+    select(.result=="journal") |
+    {op:"restore_journal",plan:$source[0].plan,trace}' > "$root/switch"
+
+rc=0
+{
+  cat scenes/street-verge.jsonl; tail -1 scenes/production.jsonl
+  echo '{"op":"step","ticks":29}'
+  jq -c '.trace.checks[1].sections.custody = ("0" * 64)' "$root/switch"
+  echo '{"op":"step","ticks":1}'
+  cat "$root/switch"
+  echo '{"op":"step","ticks":0}'
+} | "$bin" --journal > "$root/out" || rc=$?
+test "$rc" = 1
+jq -se '.[-4].error | select(startswith("tick 360 seq 0 custody:"))' "$root/out"
+jq -se '.[-3].tick==30 and .[-2].result=="restored" and .[-2].paused and
+  .[-2].target=={epoch:1,tick:360,last_applied_seq:0} and .[-1].tick==360' "$root/out"
+rm -r "$root"
+```
+
+Expect `tick 360 seq 0 custody: expected …, actual …` then `true`. The
+failed switch leaves the old trial and recorder alone. The good one
+replaces the whole session, including the clock, with a freshly assembled
+map and verified trial. Recording continues from the supplied trace.
+**Paused** means no automatic time: only an explicit step advances play.
+The delivery's own status (running, shortage, etc.) is unchanged.
+
+`restore_journal` is one command. Rust's `prepare_restore(plan, trace)`
+holds exclusive access until `publish()` or cancellation by dropping the
+handle. Neither an edit nor a step can interleave. The executable identity
+and process worker pool are shared, not the old trial, renderer or jobs.
+The same input and replay limits apply as above (at most 513 checks);
+the resolved plan is also limited to 1,024 sites, roads and spans total
+and 4,096 road points. These bound work, not wall-clock seconds. No disk
+slot or checkpoint is involved.
+
 #### Follow a grain ticket
 
 Version 2 adds `custody` last. The version is part of every digest, so
