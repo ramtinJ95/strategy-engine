@@ -45,6 +45,10 @@ impl Canonical for Leg {
 
 impl Traffic {
     pub(crate) fn fingerprint(&self, world: &World) -> Fingerprint {
+        self.fingerprint_with_plan(Section::plan(world).finish())
+    }
+
+    pub(crate) fn fingerprint_with_plan(&self, plan: String) -> Fingerprint {
         let Self {
             tick,
             status,
@@ -137,8 +141,8 @@ impl Traffic {
         custody.feed(&mut deliveries);
         Fingerprint::new(
             *tick,
+            plan,
             [
-                Section::plan(world),
                 initializer,
                 clock,
                 residents,

@@ -93,7 +93,11 @@ fn fingerprint_v2_encoding_vector() {
 #[test]
 #[should_panic(expected = "duplicate section: clock")]
 fn fingerprint_rejects_duplicate_section_names() {
-    Fingerprint::new(0, [Section::new("clock"), Section::new("clock")]);
+    Fingerprint::new(
+        0,
+        Section::new("plan").finish(),
+        [Section::new("clock"), Section::new("clock")],
+    );
 }
 
 pub(crate) struct Probe<'a> {
