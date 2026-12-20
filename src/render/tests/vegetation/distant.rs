@@ -145,9 +145,12 @@ fn changing_only_the_page_index_list_changes_no_samples() {
                 174. => (0, 0),
                 195. => (0, 68),
                 210. => (68, 136),
-                225. => (204, 272),
-                240. => (1526, 1662),
-                254.9 => (1662, 1662),
+                // One-pass planting puts tree10 on the 3.75 m page.
+                // At 4 m another eight firs and eight oaks qualify;
+                // tree8 and tree48 are still outside the camera at 240 m.
+                225. => (272, 340),
+                240. => (860, 996),
+                254.9 => (996, 996),
                 _ => (11298, 11298),
             },
             "{span}"
