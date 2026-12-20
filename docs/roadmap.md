@@ -409,6 +409,7 @@ parts should fall, and affected routes must update or report a blockage.
 - [x] Save SQLite door and prop overrides separately from the baked map (#41)
 - [x] Drive the viewer offscreen and report frame and renderer counters (#11, #10)
 - [x] Enforce work limits and exercise offscreen graphics in the local verification pass (#40; hosted CI removed in #65)
+- [ ] [Compare resident traffic and supply by simulation section](testing.md#compare-two-deliveries) (in review: #67)
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
@@ -427,6 +428,13 @@ against uninterrupted delivery. Reject a damaged or divergent restore
 without replacing the active world.
 Reserve save and journal hooks for
 [script identities, state and reload versions](#7-gameplay-scripting).
+
+**Owner decisions (2026-12-20):** the first save trial requires the same
+rules and build and the exact plan revision; edits fork a new revision,
+keeping old content available without silently migrating saves.
+Use named manual slots and bounded crash recovery, with full replay history
+only as an optional archive. No time passes while closed: resume paused
+and advance production and regrowth only on simulation ticks.
 
 **Exit checks:**
 

@@ -50,6 +50,7 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `resident` | Look up one traffic agent and their order by zero-based integer `id`. |
 | `forecast` | Predict arrival or first contact on the current layout without changing the trial. |
 | `step` | Advance up to 3,600 ticks at 60 Hz. Zero reads the current trial. |
+| `fingerprint` | [Compare resident traffic or supply](#compare-two-deliveries) without advancing the trial. |
 | `clear_motion` | Discard the trial, keeping the layout. |
 
 Centers and road points are limited to ±10,000 m, site dimensions to 1–10,000 m.
@@ -2608,6 +2609,33 @@ then admits freight. A start takes **all** inputs or none. Goods arriving
 during movement become available for the next tick. The full reply gives
 each station's `finished` batch count and absolute `due` tick (null if
 idle). Processes model elapsed time, not worker staffing or a labour cost.
+
+### Compare two deliveries
+
+Does stopping when the second grain arrives change the mill at tick 564?
+Run two fresh sessions with the same release build. Expect `true`:
+
+```sh
+compare_mill() {
+  {
+    cat scenes/production.jsonl
+    printf '{"op":"step","ticks":%s}\n' "$@"
+    echo '{"op":"fingerprint"}'
+  } | target/release/strategy-engine
+}
+{ compare_mill 564; compare_mill 563 1; } |
+  jq -se 'map(select(.result=="fingerprint")) |
+    length==2 and .[0].tick==564 and .[0]==.[1]'
+```
+
+`{"op":"fingerprint"}` returns `version`, `tick`, a `combined` SHA-256 digest
+and `sections`. Compare the same version and build. If the combined digests
+differ, compare `plan`, `initializer`, `clock`, `residents`, `lanes`, `supply`,
+`production` and `work` to locate the drift. This includes hidden movement
+and dispatch state, not worker counts, scratch space or the camera.
+The query requires a resident `traffic` or `supply` trial. It can detect
+drift or damage against a known reference, not prove authorship or restore
+a trial. A fingerprint is not a save.
 
 ### Share a single-file road
 
