@@ -194,11 +194,12 @@ impl Driver {
         if !(4..=1000).contains(&hz) {
             return Err(RATE_ERROR.into());
         }
-        Self::from_source(open(scene)?, hz)
+        let probes = Probes::requested()?;
+        Self::from_source(open(scene)?, hz, probes)
     }
 
-    fn from_source(source: Source, hz: u32) -> Result<Self, String> {
-        let (renderer, probes) = Probes::open()?;
+    fn from_source(source: Source, hz: u32, probe_gpu: bool) -> Result<Self, String> {
+        let (renderer, probes) = Probes::open(probe_gpu)?;
         let registry = egui_wgpu::Renderer::new(&renderer.device, FORMAT, Default::default());
         let output = render::texture(
             &renderer.device,
@@ -650,8 +651,12 @@ fn daylight_changes_the_paused_image_once() {
     let f = driver.execute(click("Reset layout")).unwrap();
     assert_eq!(f.world.unwrap().environment.minute(), 720);
     assert_eq!(f.motion.unwrap().tick, 180);
-    let mut reopened =
-        Driver::from_source(Source::Editor(Box::new(copied)), driver.clock.hz).unwrap();
+    let mut reopened = Driver::from_source(
+        Source::Editor(Box::new(copied)),
+        driver.clock.hz,
+        Probes::requested().unwrap(),
+    )
+    .unwrap();
     reopened
         .execute(Action::Key {
             key: "F6".into(),
@@ -732,6 +737,7 @@ fn benchmark_avenues() {
         let mut driver = Driver::from_source(
             Source::Editor(Box::new(super::Editor::load(source).unwrap())),
             TICK_HZ,
+            Probes::requested().unwrap(),
         )
         .unwrap();
         if wide {
@@ -978,6 +984,7 @@ fn benchmark_town_frames() {
     let mut driver = Driver::from_source(
         Source::Editor(Box::new(super::Editor::load(source).unwrap())),
         TICK_HZ,
+        Probes::requested().unwrap(),
     )
     .unwrap();
     driver

@@ -664,15 +664,30 @@ mod drive {
     }
 
     #[test]
+    fn gpu_status_flag_is_checked_before_opening_a_scene() {
+        let out = viewer_command(&["missing.jsonl"])
+            .env("STRATEGY_GPU_PROBES", "true")
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("STRATEGY_GPU_PROBES must be 0 or 1")
+        );
+    }
+
+    #[test]
     #[ignore = "offscreen GPU probes; requires a wgpu adapter"]
     fn gpu_status_is_opt_in_and_does_not_change_frames_or_pixels() {
-        let replay = |flag| {
-            let child = viewer_command(&["--compact", "scenes/town.jsonl"])
-                .env("STRATEGY_GPU_PROBES", flag)
-                .spawn()
-                .unwrap();
+        let replay = |flag: Option<&str>| {
+            let mut cmd = viewer_command(&["--compact", "scenes/town.jsonl"]);
+            if let Some(flag) = flag {
+                cmd.env("STRATEGY_GPU_PROBES", flag);
+            } else {
+                cmd.env_remove("STRATEGY_GPU_PROBES");
+            }
             run(
-                child,
+                cmd.spawn().unwrap(),
                 r#"{"op":"observe"}
 {"op":"advance","frames":62}
 {"op":"gpu_status"}
@@ -682,8 +697,12 @@ mod drive {
                 true,
             )
         };
-        let off = replay("0");
-        let on = replay("1");
+        let off = replay(None);
+        assert!(
+            off == replay(Some("0")),
+            "unset must match explicit opt-out"
+        );
+        let on = replay(Some("1"));
         assert_eq!(off[2]["gpu"], json!({"status":"disabled"}));
         for frames in [&off, &on] {
             assert_eq!(frames[2], frames[3]);

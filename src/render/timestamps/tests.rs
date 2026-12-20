@@ -2,6 +2,18 @@ use super::*;
 use crate::traffic::allocations::ALLOCATIONS;
 
 #[test]
+fn probes_require_explicit_opt_in() {
+    use std::env::VarError;
+    assert_eq!(parse_flag(Err(VarError::NotPresent)), Ok(false));
+    assert_eq!(parse_flag(Ok("0".into())), Ok(false));
+    assert_eq!(parse_flag(Ok("1".into())), Ok(true));
+    for bad in ["", "2", "true"] {
+        assert!(parse_flag(Ok(bad.into())).is_err());
+    }
+    assert!(parse_flag(Err(VarError::NotUnicode(Default::default()))).is_err());
+}
+
+#[test]
 fn only_nonzero_increasing_pairs_are_valid() {
     for pair in [[0u64, 0], [0, 5], [5, 5], [6, 5], [5, 6]] {
         assert_eq!(

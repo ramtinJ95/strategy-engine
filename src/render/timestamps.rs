@@ -81,13 +81,20 @@ fn valid_pair(bytes: &[u8]) -> bool {
     start != 0 && end > start
 }
 
+fn parse_flag(flag: Result<String, std::env::VarError>) -> Result<bool, String> {
+    match flag.as_deref() {
+        Err(std::env::VarError::NotPresent) | Ok("0") => Ok(false),
+        Ok("1") => Ok(true),
+        _ => Err("STRATEGY_GPU_PROBES must be 0 or 1".into()),
+    }
+}
+
 impl Probes {
-    pub(crate) fn open() -> Result<(Renderer, Self), String> {
-        let enabled = match std::env::var("STRATEGY_GPU_PROBES").as_deref() {
-            Err(std::env::VarError::NotPresent) | Ok("0") => false,
-            Ok("1") => true,
-            _ => return Err("STRATEGY_GPU_PROBES must be 0 or 1".into()),
-        };
+    pub(crate) fn requested() -> Result<bool, String> {
+        parse_flag(std::env::var("STRATEGY_GPU_PROBES"))
+    }
+
+    pub(crate) fn open(enabled: bool) -> Result<(Renderer, Self), String> {
         let features = if enabled { FEATURE } else { Features::empty() };
         let renderer = Renderer::offscreen(features)?;
         let probes = Self::inactive(enabled, renderer.device.features()).unwrap_or_else(|| {
