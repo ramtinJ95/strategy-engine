@@ -5,9 +5,9 @@
 pub(crate) mod tests;
 
 use crate::{
-    Archetype, Bank, Bay, Construction, CrownClearance, Finish, Hit, Hydrology, Landmark, Part,
-    PlacedSite, Prop, Relief, Road, Roof, Side, Site, Span, SpanOrientation, Spillway, Terrace,
-    World, spatial::Bounds,
+    Archetype, Bank, Bay, Construction, CrownClearance, Finish, Hit, Hydrology, Landmark,
+    NorthSouthBank, Part, PlacedSite, Prop, Relief, Road, Roof, Side, Site, Span, SpanOrientation,
+    Spillway, Terrace, World, spatial::Bounds,
 };
 use glam::{DVec2, DVec3};
 use serde::Serialize;
@@ -49,17 +49,23 @@ impl Section {
     }
 
     /// A single byte string, streamed rather than loaded into memory.
-    pub fn file(mut self, mut file: std::fs::File) -> std::io::Result<String> {
+    pub fn file(mut self, file: std::fs::File) -> std::io::Result<String> {
         use std::io::Read;
-        file.metadata()?.len().feed(&mut self);
+        let length = file.metadata()?.len();
+        length.feed(&mut self);
+        let mut reader = file.take(length + 1);
         let mut buf = [0; 16384];
         loop {
-            let n = file.read(&mut buf)?;
+            let n = reader.read(&mut buf)?;
             if n == 0 {
-                return Ok(self.finish());
+                break;
             }
             self.1.update(&buf[..n]);
         }
+        if reader.limit() != 1 {
+            return Err(std::io::Error::other("file length changed while hashing"));
+        }
+        Ok(self.finish())
     }
 
     pub fn finish(self) -> String {
@@ -223,8 +229,9 @@ record!(Hydrology: spillway, runoff_mm_day);
 record!(Spillway: id, at, release_lps);
 record!(Terrace: edge_z, stair_x, steps);
 record!(Span: center, size, height, clear_height, opening_width, stair_x, west_bank, east_bank,
-    orientation);
+    orientation, north_bank, south_bank);
 record!(Bank: length, height, link_z);
+record!(NorthSouthBank: length, height, link_x);
 record!(PlacedSite: plan; skip model);
 record!(Site: center, size, door, disconnected, wall_height, roof_rise, door_angle, landmark,
     construction, prop, high_crown, asset_seed);

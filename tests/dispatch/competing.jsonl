@@ -1,0 +1,1 @@
+{"op":"supply","plan":{"crews":[{"home":"mill","count":3},{"home":"mill","count":2}],"stock":[{"site":"mill","good":"grain","units":3}],"requests":[{"from":"mill","to":"store","good":"grain","units":2},{"from":"mill","to":"bakery","good":"grain","units":5}]}}

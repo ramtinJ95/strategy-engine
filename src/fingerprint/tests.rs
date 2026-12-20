@@ -10,6 +10,15 @@ macro_rules! encode {
 }
 
 #[test]
+fn fingerprint_rejects_file_shorter_than_its_length_prefix() {
+    use std::io::{Seek, SeekFrom};
+    let mut file = std::fs::File::open("Cargo.toml").unwrap();
+    // A nonzero cursor gives a deterministic short read without a file race.
+    file.seek(SeekFrom::Start(1)).unwrap();
+    assert!(Section::new("build").file(file).is_err());
+}
+
+#[test]
 fn fingerprint_tags_absent_fields() {
     let some = Some(7u32);
     let none = None::<u32>;

@@ -36,6 +36,15 @@ fn the_plan_records_only_a_supported_turn() {
             "north_south spans do not support stairs or banks",
         );
     }
+    let mut conflict = plain();
+    let span = &mut conflict["plan"]["spans"]["ridge"];
+    span["north_bank"] = json!({"length":2,"height":5,"link_x":1,"link_z":0});
+    let err = serde_json::from_value::<Command>(conflict.clone()).unwrap_err();
+    assert!(err.to_string().contains("link_z"));
+    let span = &mut conflict["plan"]["spans"]["ridge"];
+    span["north_bank"].as_object_mut().unwrap().remove("link_z");
+    span["orientation"] = json!("east_west");
+    reject(&mut s, conflict, "north_bank or south_bank");
     for (name, expected) in [("north_south", Some("north_south")), ("east_west", None)] {
         map["plan"]["spans"]["ridge"]["orientation"] = json!(name);
         send(&mut s, map.clone());
@@ -309,26 +318,142 @@ fn turning_the_graph_preserves_both_trips_without_adding_a_junction() {
     }
 }
 
-// Hold the leader 0.7 m ahead. The follower has no hold order: its
+#[test]
+fn blocked_off_centre_exit_stays_on_deck() {
+    let mut s = Session::default();
+    let mut map = plain();
+    let span = &mut map["plan"]["spans"]["ridge"];
+    span["size"] = json!([32, 16]);
+    span["south_bank"] = json!({"length":16,"height":5,"link_x":2});
+    map["plan"]["sites"]["hut"] =
+        json!({"center":[2,21],"size":[6,6],"door":"north","door_angle":90});
+    send(&mut s, map);
+    let cmd = trip(json!({"points":[[2,15],[2,17]]}), 2.);
+    let stop = super::stepped_forecast(&mut s, cmd, 30);
+    assert_eq!(stop["tick"], 27);
+    assert_eq!(stop["status"], "blocked");
+    assert_eq!(stop["level"], "ridge");
+    assert_eq!(stop["hit"]["part"], "door");
+    assert_eq!(stop["hit"]["level"], "ground");
+    reject(
+        &mut s,
+        json!({"op":"road","id":"r","points":[[2.5,15.5],[2.5,16.5]],"level":"ground"}),
+        "ground [2,17], ridge [2,15]",
+    );
+    let svg = send(&mut s, json!({"op":"preview"}));
+    let svg = svg["svg"].as_str().unwrap();
+    assert!(svg.contains(r#"<rect x="-8" y="16" width="16" height="16""#));
+    assert!(svg.contains(r#"points="2,17 2,15 ""#));
+}
+
+fn cross(s: &mut Session, [a, b]: [[f64; 2]; 2], turned: bool, u: f64) {
+    for width in [0.1, 0.5, 0.8, 2.] {
+        send(s, trip(json!({"points":[a,b]}), width));
+        for tick in 0..=60 {
+            let m = s.motion().unwrap();
+            let p = m.position;
+            let t = f64::from(tick) / 60.;
+            assert!((p.x - (a[0] + t * (b[0] - a[0]))).abs() < 1e-12);
+            assert!((p.z - (a[1] + t * (b[1] - a[1]))).abs() < 1e-12);
+            let along = if turned { p.z } else { p.x };
+            let deck = (u - 8. ..=u + 8.).contains(&along);
+            assert_eq!(
+                m.level.as_deref(),
+                Some(if deck { "ridge" } else { "ground" })
+            );
+            assert_eq!(matches!(m.status, MotionStatus::Arrived), tick == 60);
+            if tick < 60 {
+                s.execute(Command::Step { ticks: 1 }).unwrap();
+            }
+        }
+    }
+}
+
+// Reflect the end, transpose and translate literal world intervals.
+// Probe both faces of the 2 m bank, including one ULP beyond the corners.
+#[test]
+fn thin_banks_have_closed_faces_and_exactly_one_crossing() {
+    let mut s = Session::default();
+    for (u, v) in [(0., 0.), (-31., 17.), (31., -17.)] {
+        for (turned, names, key) in [
+            (false, ["west", "east"], "link_z"),
+            (true, ["north", "south"], "link_x"),
+        ] {
+            let at = |a, b| if turned { [b, a] } else { [a, b] };
+            for (end, sign) in names.into_iter().zip([-1., 1.]) {
+                let mut map = plain();
+                let span = &mut map["plan"]["spans"]["ridge"];
+                if !turned {
+                    span["orientation"] = json!("east_west");
+                }
+                span["center"] = json!(at(u, v));
+                let bank = format!("{end}_bank");
+                let rim = u + sign * 8.;
+                for link in [v - 5., v + 2., v + 5.] {
+                    map["plan"]["spans"]["ridge"][&bank] =
+                        json!({"length":2,"height":5,(key):link});
+                    send(&mut s, map.clone());
+                    let pair = [at(rim + sign, link), at(rim - sign, link)];
+                    let snap = send(&mut s, json!({"op":"inspect"}));
+                    assert_eq!(snap["crossings"]["ridge"][end], json!(pair));
+                    for i in [0, 1] {
+                        let mut wrong = pair;
+                        wrong[i][usize::from(!turned)] -= 0.01;
+                        reject(&mut s, trip(json!({"points":wrong}), 0.1), "no connection");
+                    }
+                    cross(&mut s, pair, turned, u);
+                    cross(&mut s, [pair[1], pair[0]], turned, u);
+                }
+                let around = |a: f64| [a.next_down(), a, a.next_up()];
+                for a in [rim, rim + 2. * sign].into_iter().flat_map(around) {
+                    for b in [v - 6., v + 6.].into_iter().flat_map(around) {
+                        let [x, z] = at(a, b);
+                        let solid =
+                            (v - 6. ..=v + 6.).contains(&b) && (u - 10. ..=u + 10.).contains(&a);
+                        let deck = solid && (u - 8. ..=u + 8.).contains(&a);
+                        let level = if deck { "ridge" } else { "ground" };
+                        let surface = s.world.surface_at([x, z].into(), None).unwrap();
+                        assert_eq!(
+                            (surface.level, surface.elevation),
+                            (level, if solid { 5. } else { 0. })
+                        );
+                        let rain = s.world.shelter([x, 1., z], [0.; 2]).unwrap();
+                        assert_eq!(rain.and_then(|h| h.level), solid.then(|| level.into()));
+                    }
+                }
+                map["plan"]["spans"]["ridge"][&bank][key] = json!((v + 5.).next_up());
+                reject(&mut s, map, "must leave 2 m");
+            }
+        }
+    }
+}
+
+// Hold the leader 0.7 m ahead (0.9 m loaded). The follower has no hold order: its
 // proposed step crosses the rim but loses the physical reservation.
 #[test]
 fn a_reservation_wait_keeps_the_committed_rim_owner() {
-    for (scene, tick, rim, level) in [
-        (TURNED, 561, 6., "ground"),
-        // A turned ridge cannot change levels. Use a legal #57 exit to
-        // distinguish the rejected proposal's level from the current one.
-        (include_str!("../../scenes/grade.jsonl"), 621, 8., "pass"),
+    let grade = include_str!("../../scenes/grade.jsonl");
+    let turned = include_str!("../../scenes/turned-grade.jsonl");
+    for (scene, from, to, tick, rim, level, loaded) in [
+        (TURNED, "west", "east", 561, 6., "ground", false),
+        (TURNED, "east", "west", 567, -6., "ground", true),
+        (grade, "west", "east", 621, 8., "pass", false),
+        (turned, "north", "south", 627, 8., "pass", true),
     ] {
+        let axis = if from == "north" { 2 } else { 0 };
         let mut s = Session::default();
         send(
             &mut s,
             serde_json::from_str(scene.lines().next().unwrap()).unwrap(),
         );
-        let flow = json!({"from":"west","to":"east","count":1,"interval_ticks":24});
+        let mut flow = json!({"from":from,"to":to,"count":1,"interval_ticks":24});
+        if loaded {
+            flow["cargo"] = json!("crate");
+        }
         send(&mut s, json!({"op":"traffic","flows":[flow,flow]}));
         let before = send(&mut s, json!({"op":"step","ticks":tick}));
         let follower = &before["agents"][1];
-        assert_eq!(follower["position"][0], rim);
+        assert_eq!(follower["position"][axis], rim);
         assert_eq!(follower["state"], "walking");
         send(&mut s, json!({"op":"convoy","lane":0,"action":"hold"}));
         let waiting = send(&mut s, json!({"op":"step","ticks":5}));
@@ -342,7 +467,12 @@ fn a_reservation_wait_keeps_the_committed_rim_owner() {
         );
         send(&mut s, json!({"op":"convoy","lane":0,"action":"release"}));
         let after = send(&mut s, json!({"op":"step","ticks":1}));
-        assert!(after["agents"][1]["position"][0].as_f64().unwrap() > rim);
+        let position = after["agents"][1]["position"][axis].as_f64().unwrap();
+        assert!(if rim > 0. {
+            position > rim
+        } else {
+            position < rim
+        });
         assert_eq!(after["agents"][1]["level"], "ground");
     }
 }

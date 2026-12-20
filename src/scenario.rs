@@ -55,6 +55,12 @@ fn present_bake<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Bake>, 
 impl Scenario {
     /// Pin the exact executable, including compiled rules, once per headless stream.
     pub fn new(root: &Path) -> io::Result<Self> {
+        if !root.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("expected scenario directory: {}", root.display()),
+            ));
+        }
         let exe = File::open(std::env::current_exe()?)?;
         Ok(Self {
             root: root.into(),
@@ -116,56 +122,51 @@ impl Scenario {
         expected: Option<&Manifest>,
     ) -> Result<(Candidate, Manifest), String> {
         let (command, source) = load(dir, expected.map(|m| m.source.as_str()))?;
-        // Isolate even an engine assertion during terrain assembly. No live state
-        // crosses this unwind boundary; the panic hook still reports the fault.
-        std::panic::catch_unwind(move || {
-            let (session, layout) = match command {
-                Command::Map { .. } => {
-                    let mut session = Box::<Session>::default();
-                    session.execute(command)?;
-                    let layout = Section::plan(&session.world).finish();
-                    (Some(session), layout)
-                }
-                Command::Generate { recipe } if baked && Recipe::bake_only(recipe.side) => {
-                    (None, identity::recipe_id(recipe))
-                }
-                _ if baked => {
-                    return Err("scenario requires one map command or a bake-only recipe".into());
-                }
-                _ => return Err("scenario requires one map command".into()),
-            };
-            if expected.is_some_and(|m| m.layout != layout) {
-                return Err("plan layout mismatch".into());
+        let (session, layout) = match command {
+            Command::Map { .. } => {
+                let mut session = Box::<Session>::default();
+                session.execute(command)?;
+                let layout = Section::plan(&session.world).finish();
+                (Some(session), layout)
             }
-            let (candidate, bake) = if baked {
-                let (id, verified) =
-                    identity::verify(dir, &layout, expected.and_then(|m| m.bake.as_ref()))
-                        .map_err(|e| format!("invalid scenario bake: {e}"))?;
-                let target = match session {
-                    Some(session) => Candidate::Resident(session),
-                    None => Candidate::Survey(Box::new(verified.survey()?)),
-                };
-                (target, Some(id))
-            } else {
-                (
-                    Candidate::Resident(session.ok_or("missing scenario bake")?),
-                    None,
-                )
+            Command::Generate { recipe } if baked && Recipe::bake_only(recipe.side) => {
+                (None, identity::recipe_id(recipe))
+            }
+            _ if baked => {
+                return Err("scenario requires one map command or a bake-only recipe".into());
+            }
+            _ => return Err("scenario requires one map command".into()),
+        };
+        if expected.is_some_and(|m| m.layout != layout) {
+            return Err("plan layout mismatch".into());
+        }
+        let (candidate, bake) = if baked {
+            let (id, verified) =
+                identity::verify(dir, &layout, expected.and_then(|m| m.bake.as_ref()))
+                    .map_err(|e| format!("invalid scenario bake: {e}"))?;
+            let target = match session {
+                Some(session) => Candidate::Resident(session),
+                None => Candidate::Survey(Box::new(verified.survey()?)),
             };
-            Ok((
-                candidate,
-                Manifest {
-                    format: if baked { BAKED } else { FORMAT },
-                    revision: revision.into(),
-                    build: self.build.clone(),
-                    fingerprint_version: VERSION,
-                    source,
-                    layout,
-                    bake,
-                },
-            ))
-        })
-        .map_err(|_| "engine panicked validating plan")?
+            (target, Some(id))
+        } else {
+            (
+                Candidate::Resident(session.ok_or("missing scenario bake")?),
+                None,
+            )
+        };
+        Ok((
+            candidate,
+            Manifest {
+                format: if baked { BAKED } else { FORMAT },
+                revision: revision.into(),
+                build: self.build.clone(),
+                fingerprint_version: VERSION,
+                source,
+                layout,
+                bake,
+            },
+        ))
     }
 }
 

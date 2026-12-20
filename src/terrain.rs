@@ -11,7 +11,7 @@ pub(crate) use relief::{Field, Lattice};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 pub(crate) use span::Spans;
-pub use span::{Bank, Crossing, GROUND, Span, SpanOrientation};
+pub use span::{Bank, Crossing, GROUND, NorthSouthBank, Span, SpanOrientation};
 
 pub(crate) const HALF_WIDTH: f64 = 1.25;
 const RUN: f64 = 0.5;
