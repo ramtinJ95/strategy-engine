@@ -858,12 +858,20 @@ mod tests {
         // Near the incircle, each side of the triangle clips off a different
         // corner of the 18-gon. Three single corners become six.
         let face = [DVec3::ZERO, DVec3::X, DVec3::X + DVec3::Z];
-        let rim = road_rim(DVec2::new(0.701, 0.2905), DVec2::new(0.713, 0.2955), 0.294);
+        let [a, b] = [DVec2::new(0.701, 0.2905), DVec2::new(0.713, 0.2955)];
+        let rim = road_rim(a, b, 0.294);
         assert_eq!(clip_face::<21>(face, &rim).unwrap().len(), 21);
         assert_eq!(
             clip_face::<20>(face, &rim).unwrap_err(),
             "native road clipping exceeds the vertex budget on one terrain facet"
         );
+        let field = Relief {
+            side: 96,
+            ..range()
+        }
+        .bake()
+        .unwrap();
+        field.native_ribbon(&[a, b], 0.588, |_| {}).unwrap();
     }
 
     #[test]

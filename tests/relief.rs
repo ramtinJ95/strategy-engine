@@ -68,12 +68,24 @@ fn native_road_itinerary_forecast_and_lane() {
     assert_eq!(plan["roads"]["climb"]["native_width"], 1.3);
     plan.as_object_mut().unwrap().remove("spans");
     send(&mut s, json!({"op":"map","plan":plan}));
-    let bare = send(
-        &mut s,
-        serde_json::from_str(HILL.lines().nth(2).unwrap()).unwrap(),
-    );
+    let trip: Value = serde_json::from_str(HILL.lines().nth(2).unwrap()).unwrap();
+    let bare = send(&mut s, trip.clone());
     assert_eq!(bare["points"], forecast["points"]);
     assert_eq!(bare["tick"], 1506);
+
+    // A junction splits climb into two legs. Neither now spans the
+    // complete stroke; the second must still follow the hill.
+    send(
+        &mut s,
+        json!({"op":"road","id":"spur","points":[[8.5,10.25],[8.5,12]]}),
+    );
+    let split = send(&mut s, trip);
+    assert_eq!(split["tick"], 1506);
+    assert_eq!(
+        split["points"].as_array().unwrap().len(),
+        bare["points"].as_array().unwrap().len() + 1
+    );
+    assert!((split["distance"].as_f64().unwrap() - 50.1692468318364).abs() < 1e-10);
 }
 
 #[test]
