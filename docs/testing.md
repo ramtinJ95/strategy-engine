@@ -70,7 +70,9 @@ input rather than retry silently.
 ### Open a named scenario revision
 
 Use `--scenario DIR` for a **headless** resident session with two extra
-operations. Here the author saves the [working street](../scenes/street-verge.jsonl)
+operations. Discover them with `--scenario --schema`. Unknown operations
+list the resident commands, just as in the default `--schema` protocol.
+Here the author saves the [working street](../scenes/street-verge.jsonl)
 after both tree edits, not just the generator seed. Only the shell writes
 files. Start with `cargo build --locked` and use the same executable throughout.
 

@@ -47,6 +47,61 @@ fn json(line: &str) -> Value {
     serde_json::from_str(line).unwrap()
 }
 
+#[test]
+fn scenario_preserves_resident_errors_and_names_its_own_fields() {
+    let resident = r#"{"op":"unknown"}
+{"op":"step","ticks":"ten"}
+{"op":"step","ticks":1,"extra":false}
+{"op":"step"}
+"#;
+    let extra = r#"{"op":"describe_scenario"}
+{"op":"open_scenario"}
+{"op":"describe_scenario","revision":"r","extra":true}
+{"op":"open_scenario","revision":"r","extra":true}"#;
+    let output = replies(
+        Some(Path::new("scenes")),
+        &format!("{resident}{extra}"),
+        false,
+    );
+    assert_eq!(output[..4], replies(None, resident, false));
+    assert!(output[0].contains("expected one of"));
+    for (line, field) in output[4..]
+        .iter()
+        .zip(["revision", "revision", "extra", "extra"])
+    {
+        assert!(
+            json(line)["error"].as_str().unwrap().contains(field),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn scenario_schema_lists_both_revision_commands() {
+    let out = Command::new(crate::ENGINE)
+        .args(["--scenario", "--schema"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let schema: Value = serde_json::from_slice(&out.stdout).unwrap();
+    for op in ["describe_scenario", "open_scenario"] {
+        let variant = schema["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["properties"]["op"]["const"] == op)
+            .unwrap();
+        assert_eq!(variant["properties"]["revision"]["type"], "string");
+        assert!(
+            variant["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("revision"))
+        );
+        assert_eq!(variant["additionalProperties"], false);
+    }
+}
+
 // Independent framing oracle. Rebind the exact bytes to reach the layout check.
 fn source(text: &str) -> String {
     Sha256::new_with_prefix(b"strategy-engine/fingerprint\0")
