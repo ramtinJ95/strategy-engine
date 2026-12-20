@@ -4635,6 +4635,12 @@ At tick 360 set the clock to 22:00. Residents 0 and 1 carry grain units
 Only `worker_limit`, `workers_last_tick` and `task_workers_last_tick` may
 differ in census replies. Four workers allowed does not mean four were busy.
 
+The release selection also restores the recorded prefix into a fresh session at
+22:00 on tick 360. Both sessions must show all 16,380 active tickets: two
+grain and ten timber loads carried, and 16,368 timber loads reserved. The
+oldest retained event is #12,296. A reservation missing from the ring still
+has an active ticket with a null sequence.
+
 By 12,610 both machines have finished two batches. The ten deliveries are
 four grain, two flour and four bread. All four bread are in the store.
 Of 16,378 timber loads, 250 are carried and the rest reserved; none has
