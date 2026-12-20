@@ -669,10 +669,11 @@ On one 48-house page, rotate through all four door sides and depths 4.5,
 5.21, 5.23 and 6 m. At 24 m, 30°, 0° the unbounded page took 13 camera
 and seven shadow draws instead of one each. At 180 m the new sun pass
 retains six west-facing tables and skips 42 without an extra draw.
-CI compares colour and depth over three span/tilt pairs and 12 yaws
-at 10:00, noon and 14:00, and checks two streamed grids with a house
-over the seam at noon. The steep
-streamed view saves 432 camera and 240 shadow triangles.
+CI compares colour and depth over three span/tilt pairs and four cardinal
+yaws at 10:00, noon and 14:00 (36 views). The ignored release test uses
+all 12 yaws at 30° intervals (108 views). CI also checks two streamed
+grids with a house over the seam at noon. The steep streamed view saves
+432 camera and 240 shadow triangles.
 
 A separate release fixture builds 25 flat 48 m streamed grids of eight
 houses each, with no terrain or prop draws. At 420 m, yaw 0°, tilt 35°
@@ -688,9 +689,12 @@ page limits. At regional zoom each scene saves 2,160 shadow triangles
 with one extra draw at 10:00, versus 12,000 with no extra draw at noon
 and 14:00. This is not a uniform saving across the day.
 
-For the room guard, sweep five elevations (60°, 30°, 15°, 8°, 3°) and
-six azimuths (−57°, 0°, 45°, 90°, 115°, 180°) at the first three stops
-in both scenes. All 180 views matched the all-room reference on Metal.
+For the room guard, CI checks four elevation/azimuth pairs (30°/0°,
+15°/0°, 8°/45°, 3°/180°) at three stops in both scenes. It compares all
+24 views but stops drawing the stale guard once both depth and colour
+have changed. The ignored release test sweeps five elevations (60°, 30°,
+15°, 8°, 3°) and six azimuths (−57°, 0°, 45°, 90°, 115°, 180°) at the
+same stops. All 180 views matched the all-room reference on Metal.
 Keeping the noon direction only in the doorway test changed depth in
 82 views and colour in six. These are diagnostic directions, not extra
 supported hours.
@@ -1905,6 +1909,17 @@ endpoints and the worst sampled minutes (601 and 631) in the
 [depth test](../src/render/tests/daylight.rs). The ceilings leave a small
 margin for raster rounding; the separate 30° regional probe fails.
 
+At 14:00 the sun grazes the south wall. CI and release also sample a
+west wall at noon and 14:00, under the eave opposite an east entrance.
+At 14:00 alone, a 1024² map misses 84/1,009 at 84 m and doubling the
+slope bias misses 576/1,009 at 204 m. Both pass on the south wall alone.
+
+| West wall | Noon | 14:00 | Ceiling |
+| --- | ---: | ---: | ---: |
+| 36 m | 40/1,762 | 14/1,009 | 4% |
+| 84 m | 64/1,762 | 42/1,009 | 6% |
+| 204 m | 84/1,762 | 91/1,009 | 12% |
+
 **Image check.** Render Town and Forest, roofs on, at 1440×900. Compare
 2048² against 4096² with the same light, bias and geometry. At 64 points
 on each of `home2-7`, `home4-7` and `mill-7`, project the east roof edge
@@ -1945,7 +1960,7 @@ not a halving of resolution: a 1024² control failed the 36 m upper wall
 at minute 665 (3.64 / 15.28%, versus 1.80 / 8.79% at stock noon).
 CI checks noon, both endpoints and one interior peak per zoom (665,
 741, 829). The release command below checks all 241 minutes for both
-the image and physical eave tests.
+the image and south-wall eave tests.
 
 **Keep 10:00–14:00.** The independent review found both endpoints clean
 at all three stops. The ground and wall measurements show more error
@@ -1953,11 +1968,14 @@ than noon in some bands, especially the regional morning edge. They
 support this interval, not a claim that the next minute fails. Improve
 low-sun contacts before widening it.
 
-Two independent checks prevent shared errors in both resolutions. Trace
-the two authored rays from the ground around offset buildings and count
-both false dark and false light against bare-ground pixels. Then compare
-Town and Forest colour and raw depth with all clipping disabled, including
-off-camera tree casters. The [room controls](#building-visibility) also
+CI checks both endpoint directions independently of the shadow maps.
+Trace the two authored rays from the ground around offset buildings and
+count both false dark and false light against bare-ground pixels. On lit
+white south and west walls, check the rendered red channel against the
+authored ray's dot product with the wall normal, allowing one sRGB level
+for rounding. This catches a rotated shader light even if the shadows
+are correct. Compare Town and Forest colour and raw depth with all clipping
+disabled, including off-camera tree casters. The [room controls](#building-visibility) also
 exercise lights outside the public clock range.
 
 Keep one 16 MiB Depth32Float map and `144 + 32 × submitted poses` bytes per
@@ -1970,7 +1988,7 @@ is relaxed at noon.
 
 ```sh
 cargo test --locked --lib -- --include-ignored --test-threads=1 daylight packed_light traffic_retains_an_invisible_walker building_visibility_sun_sweep building_visibility_mixed
-cargo test --locked --release --lib -- --ignored --test-threads=1 daylight_contacts daylight_eave
+cargo test --locked --release --lib -- --ignored --test-threads=1 daylight_contacts daylight_eave building_visibility_sun_sweep building_visibility_mixed
 cargo test --locked --test agents daylight -- --include-ignored --test-threads=1
 cargo test --locked --test regions streamed_protocols
 ```
