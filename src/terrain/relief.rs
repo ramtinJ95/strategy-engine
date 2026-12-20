@@ -1,6 +1,8 @@
 //! One baked height lattice for mesh generation, ground queries and
 //! continuous collision. Fixed diagonal (NW to SE), one metre per cell.
 //! The plan carries only the generating parameters.
+mod crest;
+
 use super::{
     Hydrology, Part, World,
     hydrology::{Drainage, MARGIN, Sample},
@@ -16,6 +18,13 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 const TILE: usize = 8;
+
+// Bound the rise from centre to ANY point of the square body. Integrate
+// along a radius: r * max(|dh/dx| + |dh/dz|) must clear the body's feet.
+fn too_steep(nw: f64, corner: f64, se: f64, radius: f64) -> bool {
+    let rise = (corner - nw).abs() + (se - corner).abs();
+    rise * radius >= crate::geometry::BODY_CLEARANCE
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -646,11 +655,7 @@ impl Field {
                     {
                         continue;
                     }
-                    // Bound the rise from centre to ANY point of the square
-                    // body. Integrate along a radius: even across facets,
-                    // r * max(|dh/dx| + |dh/dz|) must clear the body's feet.
-                    let rise = (corner.y - nw.y).abs() + (se.y - corner.y).abs();
-                    if rise * r >= crate::geometry::BODY_CLEARANCE {
+                    if too_steep(nw.y, corner.y, se.y, r) {
                         return Err("native road too steep for full-width foot clearance");
                     }
                     let polygon = clip_face(face, &rim);
