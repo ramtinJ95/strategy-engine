@@ -283,9 +283,9 @@ expected 0, actual 1` and `cannot open slot: id must be 1..64 ASCII
 letters, digits, underscores or hyphens`. Neither refusal rewinds play.
 The second process exits 1 because it received errors.
 
-- `record:true` on `open_scenario` opts into the [bounded journal](#replay-a-recorded-delivery-without-switching)
-  before starting traffic or supply. Start on the verified layout. Once a
-  recording stops, a save fails rather than keeping only the recorded prefix.
+- `record:true` on `open_scenario` starts a [bounded journal](#replay-a-recorded-delivery-without-switching)
+  for traffic or supply on the verified layout. If it fills, play continues;
+  [save a checkpoint](#save-after-the-full-journal-fills) rather than an incomplete replay.
   Bake-only surveys cannot record. In Rust, use `Scenario::play`.
 - `save_slot` writes `DIR/REVISION/saves/NAME.sqlite`. Use `expected_revision:0`
   for a new name. To update, first open or create that slot, then supply
@@ -300,7 +300,7 @@ The second process exits 1 because it received errors.
   or [supply checkpoint](#resume-a-half-credited-supply-delivery)
   or [replays before switching](#switch-to-a-verified-delivery).
   The loaded delivery is paused at `target` until an explicit step. No time
-  passes while closed. No migration or automatic saves.
+  passes while closed. No automatic saves or upgrades on open.
 - Each slot is SQLite `STPL` version 2. One rollback-journal transaction
   writes the trace (up to 2 MiB), optional checkpoint (up to 10 MiB)
   and generation, with `synchronous=EXTRA` and `fullfsync=ON`. The two
@@ -312,6 +312,86 @@ The second process exits 1 because it received errors.
   with the database for recovery. The interruption test forces dirty pages
   out and exits a child without unwinding during an update. It verifies the
   exact old or new generation after **process exit**, not power loss.
+
+### Save after the full journal fills
+
+Can the mill finish a batch after more than 256 clock stops? Compare a
+fresh process with the delivery that never closed. Run from the repository
+root after `cargo build --locked`.
+
+```sh
+set -e -o pipefail
+bin=target/debug/strategy-engine
+root=$(mktemp -d)
+mkdir "$root/mill"
+head -1 scenes/production.jsonl > "$root/mill/plan.jsonl"
+echo '{"op":"describe_scenario","revision":"mill"}' | "$bin" --scenario "$root" |
+  jq -e '.manifest' > "$root/mill/manifest.json"
+play() { echo '{"op":"open_scenario","revision":"mill","record":true}'; }
+finish() {
+  echo '{"op":"step","ticks":810}'
+  echo '{"op":"step","ticks":53}'
+  echo '{"op":"fingerprint"}'
+}
+rc=0
+{
+  play; tail -1 scenes/production.jsonl
+  echo '{"op":"reorder","request":0,"units":1}'
+  for i in {1..257}; do echo '{"op":"step_census","ticks":1}'; done
+  echo '{"op":"restock","stock":{"site":"store","good":"grain","units":1}}'
+  echo '{"op":"save_slot","slot":"grain","expected_revision":0}'
+  echo '{"op":"save_slot","slot":"grain","expected_revision":0,"checkpoint":true}'
+  finish
+} | "$bin" --scenario "$root" > "$root/live" || rc=$?
+test "$rc" = 1
+jq -se '.[-5].error=="cannot save slot: full journal unavailable; save with checkpoint:true"
+  and .[-4].target=={epoch:1,tick:257,last_applied_seq:2}' "$root/live"
+{
+  play; echo '{"op":"open_slot","slot":"grain"}'
+  finish
+} | "$bin" --scenario "$root" > "$root/resumed"
+jq -se '.[1].paused and .[1].checkpoint==.[1].target and .[1].checked==2
+  and .[2].tick==1067 and .[3].tick==1120
+  and .[3].supply.production[0].finished==1' "$root/resumed"
+tail -3 "$root/live" > "$root/expected"
+tail -3 "$root/resumed" | cmp "$root/expected" -
+rm -r "$root"
+```
+
+Expect two `true` results and a silent `cmp`. The first process exits 1
+for the refused plain save. That refusal consumes neither the slot name
+nor a revision. The reopened trial matches both steps and the fingerprint.
+
+- A manual slot keeps a full journal until an **accepted** command exceeds
+  256 orders, 256 KiB of orders, 256 clock stops or tick 11,889. The
+  initializer and any single order must each fit 256 KiB. Crossing a
+  bound retires the prefix, not the trial. No checkpoint is captured or
+  written during play. Standalone `--journal` still freezes its prefix.
+- Every explicit `checkpoint:true` save writes journal v2 and checkpoint
+  v3 at the current cursor. The initial check binds the initializer.
+  `folds.reordered` counts added demand per request; `folds.restocked`
+  counts external stock per bin, both in compiler order. Check demand
+  against unclaimed, outstanding and delivered units, and each bin against
+  initial stock, restocks, production, claims and deliveries. The snapshot
+  holds the timing, active tickets and newest 4,096 custody events with
+  their absolute history offset. The base check's cursor equals `target`.
+  The reserved `tail` field must be absent, even if empty or null.
+- A live trial that still has its prefix can also save a plain replay.
+  Opening a compact base cannot recover that prefix: use another checkpoint
+  or start a fresh trial. Unsupported orders stay unsupported after retirement.
+- The widest compact journal is 379,821 bytes: a 2,223-byte envelope
+  including the checks and cursors, 262,144 initializer bytes, 256 u32
+  counters at 11 bytes and 2,816 u128 counters at 40 bytes, less two final
+  commas. See `compact_journal_budget_covers_the_widest_json_fields`.
+  The existing 2 MiB journal and 10 MiB checkpoint caps still apply.
+- Exact build and plan identity are required. The reader accepts legacy
+  replay containers (STPL v1), journal v1 and its checkpoint versions
+  1–3. Only an explicit save writes STPL v2. The generation seal covers
+  the slot, revision, manifest, head and, for direct resume, both raw blobs.
+  It cannot detect replacement of the entire file by an older valid copy.
+  The unchanged [legacy fixtures](../tests/fixtures/slots) were written by
+  `7096116` with `--no-default-features`. Only the test supplies that binary's
+  recorded identity; another build is still refused.
 
 ### Resume a walking crowd without replaying the prefix
 
@@ -363,12 +443,11 @@ rm -r "$root"
 Expect `true`, a silent `cmp`, then the daylight diagnostic above with no new
 slot. The two checks on open are the initialized
 trial and the checkpoint, not a resimulation of tick 20. The generation
-seal covers the whole trace and checkpoint, including skipped checks.
+seal covers the whole stored journal and checkpoint.
 
 `save_slot` defaults to journal replay. Set `checkpoint:true` to require a
-version 3 checkpoint in the same journal row. Saves are exact-build only:
-versions 1 and 2 are refused, not migrated. A different build can fail
-the manifest check first. Both `traffic` and `supply` support checkpoints
+version 3 checkpoint in the same journal row as the compact base.
+Both `traffic` and `supply` support checkpoints
 from tick zero, including [holds, diversions and personal work](#resume-a-held-detour-and-personal-work).
 Solo travel, daylight changes and distance tracking are refused, not silently
 saved as replay. The ordered flows identify the routes to rebuild.
@@ -389,9 +468,9 @@ The 10 MiB checkpoint limit rounds two compact JSON budgets up separately:
 
 `checkpoint_budget_covers_the_widest_json_fields` serializes all fields
 at their widest, even mutually exclusive ones (9,500,214 bytes on 64-bit
-targets). It also checks 128 detours, the most that 256 orders can set
-with a hold before each diversion. Oversized blobs are refused before
-decoding. The journal limits still apply; this does not compact history.
+targets). It also checks 128 detours, the most a full v1 journal can
+set with a hold before each diversion. Oversized blobs are refused before
+decoding.
 
 For the full 8,192-walker private-state comparison, run the slower test
 explicitly. It compares both tick 3,200 and tick 6,760 restarts with

@@ -503,7 +503,7 @@ fn slot_writers_are_exclusive_and_keep_conflicting_orders_isolated() {
 }
 
 #[test]
-fn slot_refuses_frozen_prefixes_and_preserves_the_previous_generation() {
+fn slot_retires_full_journals_only_after_an_accepted_overflow() {
     let root = fixture(STREET, false);
     let mut s = Agent::new(&root);
     s.ok(orders());
@@ -532,8 +532,31 @@ fn slot_refuses_frozen_prefixes_and_preserves_the_previous_generation() {
                 step.clone()
             }
         };
-        s.refusal(overflow, reason);
-        s.refusal(save("grain", 1), "cannot save stopped recording");
+        if reason == "256 KiB" {
+            s.refusal(overflow, "journal order exceeds 256 KiB");
+            s.ok(save("still_full", 0));
+        } else {
+            s.ok(overflow);
+            s.refusal(
+                save("grain", 1),
+                "full journal unavailable; save with checkpoint:true",
+            );
+            if reason == "256 orders" {
+                s.refusal(checkpoint(1), "checkpoint does not support set_time");
+            } else {
+                let mut cp = checkpoint(0);
+                cp["slot"] = json!(if reason == "256 clock stops" {
+                    "stops"
+                } else {
+                    "ticks"
+                });
+                let saved = s.ok(cp.clone());
+                assert_eq!(
+                    s.ok(open(cp["slot"].as_str().unwrap()))["target"],
+                    saved["target"]
+                );
+            }
+        }
         let restored = s.ok(open("grain"));
         assert_eq!(restored["target"], saved["target"]);
         assert_eq!(restored["revision"], 1);
@@ -584,6 +607,153 @@ fn checkpoint(revision: u64) -> Value {
     let mut cmd = save("grain", revision);
     cmd["checkpoint"] = json!(true);
     cmd
+}
+
+#[test]
+fn compact_checkpoint_folds_orders_and_matches_an_unrecorded_process() {
+    let root = fixture(STREET, false);
+    let mut control = Agent::new(&root);
+    control.ok(json!({"op":"open_scenario","revision":"street","record":false}));
+    let mut live = Agent::new(&root);
+    let mut same = |live: &mut Agent, cmd: Value| {
+        let line = live.send(&cmd);
+        assert_eq!(line, control.send(&cmd), "{cmd}");
+        let state = parse(&line);
+        assert_ne!(state["result"], "error", "{state}");
+        state
+    };
+    same(&mut live, orders());
+    let grain = json!({"op":"restock","stock":{"site":"store","good":"grain","units":2}});
+    let reorder = json!({"op":"reorder","request":0,"units":2});
+    same(&mut live, grain.clone());
+    same(&mut live, reorder.clone());
+    for _ in 0..253 {
+        same(&mut live, convoy("hold"));
+    }
+    same(&mut live, convoy("release"));
+    live.ok(save("last_full", 0));
+    // Both sides of the retirement boundary contribute to the same counters.
+    same(&mut live, json!({"op":"reorder","request":1,"units":3}));
+    same(&mut live, grain);
+    same(&mut live, reorder);
+    let reason = "full journal unavailable; save with checkpoint:true";
+    live.refusal(save("last_full", 1), reason);
+    assert_eq!(
+        same(&mut live, json!({"op":"step","ticks":1067}))["tick"],
+        1067
+    );
+    let target = json!({"epoch":1,"tick":1067,"last_applied_seq":259});
+    assert_eq!(live.ok(checkpoint(0))["target"], target);
+    drop(live);
+
+    let path = root.0.join("street/saves/grain.sqlite");
+    let trace = || {
+        let db = Connection::open(&path).unwrap();
+        let bytes: Vec<u8> = db
+            .query_one("SELECT trace FROM journal", [], |r| r.get(0))
+            .unwrap();
+        serde_json::from_slice::<Value>(&bytes).unwrap()
+    };
+    let good = trace();
+    assert_eq!(good["format"], 2);
+    assert_eq!(good["base"]["cursor"], target);
+    assert_eq!(good["target"], target);
+    assert_eq!(good["folds"]["reordered"], json!([4, 3, 0]));
+    assert_eq!(good["folds"]["restocked"], json!([4, 0, 0, 0, 0, 0, 0]));
+    for key in ["events", "checks", "tail"] {
+        assert!(good.get(key).is_none());
+    }
+    let before = fs::read(&path).unwrap();
+    let mut fork = Agent::new(&root);
+    assert_eq!(fork.ok(open("grain"))["checkpoint"], target);
+    fork.refusal(save("grain", 1), reason);
+    assert!(fs::read(&path).unwrap() == before);
+    for (tick, delta) in [(1067, 0), (1119, 52), (1120, 1), (3960, 2840)] {
+        assert_eq!(
+            same(&mut fork, json!({"op":"step","ticks":delta}))["tick"],
+            tick
+        );
+        same(&mut fork, json!({"op":"fingerprint"}));
+        if tick == 1120 {
+            same(
+                &mut fork,
+                json!({"op":"restock","stock":{"site":"bakery","good":"fuel","units":1}}),
+            );
+            let saved = fork.ok(checkpoint(1));
+            assert_eq!(saved["target"]["last_applied_seq"], 260);
+            drop(fork);
+            assert_eq!(trace()["folds"]["restocked"], json!([4, 0, 0, 0, 0, 0, 1]));
+            fork = Agent::new(&root);
+            assert_eq!(fork.ok(open("grain"))["checkpoint"], saved["target"]);
+        }
+    }
+}
+
+#[test]
+fn compact_checkpoint_rejects_reserved_tail_and_bad_folds_atomically() {
+    let root = fixture(STREET, false);
+    let path = root.0.join("street/saves/grain.sqlite");
+    let mut source = Agent::new(&root);
+    source.ok(orders());
+    source.ok(json!({"op":"reorder","request":0,"units":1}));
+    source.ok(checkpoint(0));
+    drop(source);
+    let pristine = fs::read(&path).unwrap();
+    let mut live = Agent::new(&root);
+    let mut control = scene(STREET);
+    live.same(&mut control, orders());
+    for (key, value, reason) in [
+        ("$.tail", json!(null), "unsupported compact journal tail"),
+        ("$.tail", json!([]), "unsupported compact journal tail"),
+        (
+            "$.tail",
+            json!([{"tick":1}]),
+            "unsupported compact journal tail",
+        ),
+        (
+            "$.base.cursor.tick",
+            json!(1),
+            "invalid compact journal cursor",
+        ),
+        (
+            "$.folds.reordered",
+            json!([0, 1, 0]),
+            "checkpoint demand balance mismatch",
+        ),
+        (
+            "$.folds.restocked",
+            json!([]),
+            "checkpoint fold count mismatch",
+        ),
+        (
+            "$.folds.reordered",
+            json!([1, 1, 0]),
+            "checkpoint folds exceed order count",
+        ),
+    ] {
+        fs::write(&path, &pristine).unwrap();
+        let edit = |field: &str, value: &Value| {
+            let db = Connection::open(&path).unwrap();
+            db.execute(
+                "UPDATE journal SET trace=CAST(json_set(CAST(trace AS TEXT),?,json(?)) AS BLOB)",
+                [field, &value.to_string()],
+            )
+            .unwrap();
+            reseal(&db);
+        };
+        edit(key, &value);
+        if reason == "checkpoint demand balance mismatch"
+            || reason == "checkpoint fold count mismatch"
+        {
+            let mismatch = parse(&live.send(&open("grain")));
+            let error = mismatch["error"].as_str().unwrap();
+            assert!(error.contains("journal head mismatch"), "{error}");
+            edit("$.head", &json!(error.split_once(", actual ").unwrap().1));
+        }
+        let before = fs::read(&path).unwrap();
+        live.reject(&mut control, open("grain"), reason);
+        assert!(fs::read(&path).unwrap() == before);
+    }
 }
 
 #[test]
@@ -813,8 +983,7 @@ fn supply_checkpoint_rejects_bad_claims_and_wrong_trials() {
     let mut source = Agent::new(&root);
     source.ok(orders());
     source.ok(json!({"op":"restock","stock":{"site":"bakery","good":"fuel","units":1}}));
-    source.ok(checkpoint(0));
-    drop(source);
+    legacy_checkpoint(&root, source);
     let edit = |field: &str, value: &str| {
         let db = Connection::open(&path).unwrap();
         db.execute(
@@ -917,10 +1086,30 @@ fn slot_checkpoint_restarts_a_queue_then_switches_back_to_order_replay() {
         live.ok(cp);
         live.ok(open(&name));
         live.same(&mut control, json!({"op":"step","ticks":0}));
+        live.refusal(
+            save(field, 0),
+            "full journal unavailable; save with checkpoint:true",
+        );
+        live.same(&mut control, walkers());
         live.ok(save(field, 0));
         assert!(live.ok(open(field)).get("checkpoint").is_none());
         live.same(&mut control, json!({"op":"step","ticks":1}));
     }
+}
+
+// Slice 8 stored both the full journal and a v3 snapshot. Keep exercising
+// its validation (including eligibility before checkpoint decode).
+fn legacy_checkpoint(root: &TempDir, mut source: Agent) {
+    source.ok(save("full", 0));
+    source.ok(checkpoint(0));
+    drop(source);
+    let full = Connection::open(root.0.join("street/saves/full.sqlite")).unwrap();
+    let bytes: Vec<u8> = full
+        .query_one("SELECT trace FROM journal", [], |r| r.get(0))
+        .unwrap();
+    let db = Connection::open(root.0.join("street/saves/grain.sqlite")).unwrap();
+    db.execute("UPDATE journal SET trace=?", [bytes]).unwrap();
+    reseal(&db);
 }
 
 fn saved_queue() -> TempDir {
@@ -930,7 +1119,7 @@ fn saved_queue() -> TempDir {
     for _ in 0..2 {
         source.ok(json!({"op":"step","ticks":10}));
     }
-    source.ok(checkpoint(0));
+    legacy_checkpoint(&root, source);
     root
 }
 
@@ -982,6 +1171,45 @@ fn checkpoint_rejects_shuttle_state_on_the_wrong_lane_kind() {
         "checkpoint shuttle mismatch",
     );
     reject_leg(2, "shuttle", Value::Null, "checkpoint shuttle mismatch");
+}
+
+#[test]
+fn legacy_walking_checkpoints_have_implicit_unheld_legs() {
+    let root = saved_queue();
+    let path = root.0.join("street/saves/grain.sqlite");
+    let pristine = fs::read(&path).unwrap();
+    for version in [1, 2] {
+        fs::write(&path, &pristine).unwrap();
+        let db = Connection::open(&path).unwrap();
+        db.execute(
+            "UPDATE journal SET checkpoint=CAST(json_remove(json_set(CAST(checkpoint AS TEXT),
+                '$.format', ?), '$.legs', ?) AS BLOB)",
+            rusqlite::params![
+                version,
+                if version == 1 {
+                    "$.freight"
+                } else {
+                    "$.unused"
+                }
+            ],
+        )
+        .unwrap();
+        reseal(&db);
+        drop(db);
+        let before = fs::read(&path).unwrap();
+        let mut live = Agent::new(&root);
+        assert_eq!(live.ok(open("grain"))["checkpoint"]["tick"], 20);
+        let mut control = scene(STREET);
+        control
+            .execute(serde_json::from_value(walkers()).unwrap())
+            .unwrap();
+        control
+            .execute(strategy_engine::Command::Step { ticks: 20 })
+            .unwrap();
+        live.same(&mut control, json!({"op":"step","ticks":1}));
+        drop(live);
+        assert!(fs::read(&path).unwrap() == before);
+    }
 }
 
 #[test]
@@ -1039,15 +1267,11 @@ fn slot_checkpoint_refuses_corruption_without_replay_or_publication() {
         ),
         (
             format!("json_set({cp},'$.format',1)"),
-            "unsupported checkpoint version 1",
+            "invalid legacy checkpoint legs",
         ),
         (
             format!("json_set({cp},'$.format',4)"),
             "unsupported checkpoint version 4",
-        ),
-        (
-            format!("json_remove(json_set({cp},'$.format',2),'$.legs')"),
-            "unsupported checkpoint version 2",
         ),
         (
             format!("json_set({cp},'$.legs[0].held',json('true'))"),
@@ -1088,6 +1312,10 @@ fn slot_checkpoint_refuses_corruption_without_replay_or_publication() {
         (
             format!("json_set({cp},'$.walkers[0].level','upper')"),
             "resident 0",
+        ),
+        (
+            format!("json_set({cp},'$.walkers[0].level','{}')", "x".repeat(65)),
+            "id must be 1..64 ASCII",
         ),
         (
             format!("json_set({cp},'$.walkers[0].elapsed',21)"),

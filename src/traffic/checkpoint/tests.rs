@@ -23,7 +23,7 @@ fn restore_on(start: &Traffic, live: &Traffic, world: &World) -> Traffic {
     let decoded: Checkpoint = serde_json::from_slice(&bytes).unwrap();
     let mut restored = start.clone();
     decoded
-        .apply(&mut restored, world, cursor, std::iter::empty())
+        .apply(&mut restored, world, cursor, &Folds::new(start))
         .unwrap();
     live.assert_same_state(&restored);
     restored
@@ -116,7 +116,7 @@ fn checkpoint_budget_covers_the_widest_json_fields() {
         elapsed: u64::MAX,
         wait: u64::MAX,
         arrived: Some(u64::MAX),
-        level: Some("r".repeat(crate::MAX_ID_LEN)),
+        level: Some(CheckpointId("r".repeat(crate::MAX_ID_LEN))),
     };
     let header = Checkpoint {
         format: FORMAT,
@@ -140,7 +140,7 @@ fn checkpoint_budget_covers_the_widest_json_fields() {
         ..row
     });
     widest.freight = Some(Freight::widest());
-    let id = DetourId("r".repeat(crate::MAX_ID_LEN));
+    let id = CheckpointId("r".repeat(crate::MAX_ID_LEN));
     widest.legs.resize_with(MAX_FLOWS, || LegState {
         held: false,
         detour: Some((id.clone(), [id.clone(), id.clone()])),
@@ -197,7 +197,7 @@ fn checkpoint_repartitions_without_relying_on_saved_districts() {
     let checkpoint = Checkpoint::capture(&t, cursor);
     t.districts = crate::traffic::Districts::single(t.lanes.len(), t.agents.len());
     checkpoint
-        .apply(&mut t, &World::default(), cursor, std::iter::empty())
+        .apply(&mut t, &World::default(), cursor, &Folds::default())
         .unwrap();
     assert_eq!(t.census().districts, 64);
 }
@@ -250,7 +250,7 @@ fn direct_resume_does_only_the_initializers_movement_work() {
     }
     assert!(CANDIDATES.get() > initial);
     let plan = serde_json::from_value(serde_json::to_value(&s.world).unwrap()).unwrap();
-    let trace =
+    let trace: crate::journal::Trace =
         serde_json::from_value(serde_json::to_value(s.export_journal().unwrap()).unwrap()).unwrap();
     let cursor = s.export_journal().unwrap().target;
     let original = s.traffic().unwrap().clone();

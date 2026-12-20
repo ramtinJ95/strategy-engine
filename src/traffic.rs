@@ -13,6 +13,7 @@ mod fingerprint;
 mod priority;
 mod space;
 mod supply;
+pub(crate) use supply::MAX_BINS;
 pub use supply::{Amount, Crew, Demand, Process, Station, Stock, Supply, SupplyPlan, SupplyTotals};
 mod work;
 use crate::{

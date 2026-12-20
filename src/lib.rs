@@ -1141,7 +1141,11 @@ impl Session {
                 let Some(Trial::Traffic(t)) = &mut self.trial else {
                     return Err("start a supply trial first".into());
                 };
-                t.restock(stock)?;
+                let units = stock.units;
+                let bin = t.restock(stock)?;
+                if let Some(folds) = self.recorder.as_mut().and_then(|r| r.folds_mut()) {
+                    folds.restocked[bin] += u128::from(units);
+                }
                 return Ok(Reply::Traffic(t));
             }
             Command::Reorder { request, units } => {
@@ -1149,6 +1153,9 @@ impl Session {
                     return Err("start a supply trial first".into());
                 };
                 t.reorder(request, units)?;
+                if let Some(folds) = self.recorder.as_mut().and_then(|r| r.folds_mut()) {
+                    folds.reordered[request] += units;
+                }
                 return Ok(Reply::Traffic(t));
             }
             Command::Convoy { lane, action } => {

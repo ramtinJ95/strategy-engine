@@ -1,10 +1,13 @@
 //! A bounded, opt-in trial journal. Orders apply after movement at their
 //! tick. Advancing the clock is a check, not an order: a step may end early.
+mod compact;
 use crate::{
     Command, Fingerprint, Plan, Reply, Session, Trial,
     fingerprint::{Canonical, Section, VERSION},
     traffic::checkpoint::Checkpoint,
 };
+use compact::History;
+pub(crate) use compact::{Folds, SlotTrace};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de};
 use std::collections::BTreeMap;
@@ -31,7 +34,7 @@ struct Event {
     command: Command,
 }
 
-#[derive(Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Check {
     cursor: Cursor,
@@ -147,6 +150,8 @@ pub(crate) struct Recorder {
     build: String,
     trace: Option<Trace>,
     stopped: Option<&'static str>,
+    // Standalone --journal still freezes a replayable prefix at its limits.
+    slot: Option<History>,
 }
 
 fn order(cmd: &Command) -> bool {
@@ -225,9 +230,11 @@ enum Pending {
 
 impl Recorder {
     fn export(recorder: Option<&mut Self>) -> Result<&Trace, String> {
-        let trace = recorder
-            .and_then(|r| r.trace.as_mut())
-            .ok_or("no recorded delivery")?;
+        let recorder = recorder.ok_or("no recorded delivery")?;
+        if recorder.slot.as_ref().is_some_and(|s| s.retired) {
+            return Err("full journal unavailable; save with checkpoint:true".into());
+        }
+        let trace = recorder.trace.as_mut().ok_or("no recorded delivery")?;
         trace.head = trace.digest();
         Ok(trace)
     }
@@ -250,6 +257,15 @@ impl Recorder {
         let reason = match cmd {
             _ if order(cmd) => {
                 let bytes = size(cmd);
+                if self.slot.is_some() {
+                    if bytes > MAX_BYTES {
+                        return Err("journal order exceeds 256 KiB".into());
+                    }
+                    if trace.target.last_applied_seq == usize::MAX {
+                        return Err("journal sequence exhausted".into());
+                    }
+                    return Ok(Some(Pending::Order(bytes)));
+                }
                 if trace.count >= MAX_EVENTS {
                     "256 orders"
                 } else if bytes > MAX_BYTES - trace.command_bytes {
@@ -261,6 +277,12 @@ impl Recorder {
             Command::Step { ticks } | Command::StepCensus { ticks }
                 if (1..=3600).contains(ticks) && t.moving() =>
             {
+                if self.slot.is_some() {
+                    if t.tick > compact::LAST_TICK - u64::from(*ticks) {
+                        return Err("journal clock exhausted".into());
+                    }
+                    return Ok(Some(Pending::Clock));
+                }
                 if trace.checks.len() - trace.count > MAX_STOPS {
                     "256 clock stops"
                 } else if t.tick + u64::from(*ticks) > MAX_TICK {
@@ -282,7 +304,21 @@ impl Recorder {
         Err(format!("recording stopped: {reason}; command not applied"))
     }
 
-    fn commit(&mut self, pending: Pending, command: Command, fp: Fingerprint) {
+    fn commit(
+        &mut self,
+        pending: Pending,
+        command: Command,
+        t: &crate::Traffic,
+        world: &crate::World,
+    ) {
+        if let Some(history) = &mut self.slot {
+            if matches!(pending, Pending::Start(_)) {
+                *history = History::new(t);
+            } else if history.advance(self.trace.as_mut().unwrap(), &pending, &command, t.tick) {
+                return;
+            }
+        }
+        let fp = t.fingerprint(world);
         if let Pending::Start(epoch) = pending {
             self.stopped = None;
             self.trace = Some(Trace {
@@ -316,15 +352,21 @@ impl Recorder {
         let trace = self.trace.as_mut().unwrap();
         trace.target.tick = fp.tick;
         // The last committed check is also the next order's before check.
-        trace.checks.push(Check {
-            cursor: trace.target,
+        trace.checks.push(Check::new(trace.target, fp));
+    }
+}
+
+impl Check {
+    fn new(cursor: Cursor, fp: Fingerprint) -> Self {
+        Self {
+            cursor,
             sections: fp
                 .sections
                 .into_iter()
                 .map(|(k, v)| (k.into(), v))
                 .collect(),
             combined: fp.combined,
-        });
+        }
     }
 }
 
@@ -332,15 +374,16 @@ impl Session {
     /// Each accepted traffic or supply start begins a new recording epoch.
     pub fn recording() -> std::io::Result<Self> {
         let mut session = Self::default();
-        session.record(Section::build()?);
+        session.record(Section::build()?, false);
         Ok(session)
     }
 
-    pub(crate) fn record(&mut self, build: String) {
+    pub(crate) fn record(&mut self, build: String, slot: bool) {
         self.recorder = Some(Box::new(Recorder {
             build,
             trace: None,
             stopped: None,
+            slot: slot.then(History::default),
         }));
     }
 
@@ -351,7 +394,7 @@ impl Session {
         build: &str,
         layout: &str,
         checkpoint: bool,
-    ) -> Result<(&Trace, Option<Checkpoint>), String> {
+    ) -> Result<compact::Save, String> {
         if checkpoint && self.motion().is_some() {
             return Err("checkpoint does not support solo travel".into());
         }
@@ -361,20 +404,23 @@ impl Session {
         if let Some(reason) = self.journal_stop() {
             return Err(format!("cannot save stopped recording: {reason}"));
         }
-        let trace = Recorder::export(self.recorder.as_deref_mut())?;
         if checkpoint {
-            trace.require_checkpoint()?;
+            let recorder = self.recorder.as_ref().ok_or("no recorded delivery")?;
+            return recorder.checkpoint(t, &self.world, build, layout);
         }
+        let trace = Recorder::export(self.recorder.as_deref_mut())?;
         trace.validate(build, layout)?;
         trace
             .checks
             .last()
             .expect("validated trace")
             .compare(&t.fingerprint(&self.world))?;
-        Ok((
-            trace,
-            checkpoint.then(|| Checkpoint::capture(t, trace.target)),
-        ))
+        Ok(compact::Save {
+            bytes: serde_json::to_vec(trace).map_err(|e| e.to_string())?,
+            head: trace.head.clone(),
+            target: trace.target,
+            checkpoint: None,
+        })
     }
 
     // Called only at the commit point, after validation. A later edit must
@@ -408,7 +454,7 @@ impl Session {
         self.recorder
             .as_mut()
             .unwrap()
-            .commit(pending, command, t.fingerprint(&self.world));
+            .commit(pending, command, t, &self.world);
         Ok(owned.unwrap_or(Reply::Traffic(t)))
     }
 
@@ -423,17 +469,24 @@ impl Session {
 }
 
 impl Trace {
+    fn checkpoint_order(&self, command: &Command) -> Result<(), &'static str> {
+        match command {
+            Command::Reorder { .. } | Command::Restock { .. }
+                if matches!(self.initializer, Command::Supply { .. }) =>
+            {
+                Ok(())
+            }
+            Command::Convoy { .. } => Ok(()),
+            Command::TrackDistance {} => Err("checkpoint does not support track_distance"),
+            Command::SetTime { .. } => Err("checkpoint does not support set_time"),
+            _ => Err("unsupported walking checkpoint order"),
+        }
+    }
+
     // Check eligibility before capturing or decoding any walker state.
     pub(crate) fn require_checkpoint(&self) -> Result<(), &'static str> {
-        let supply = matches!(self.initializer, Command::Supply { .. });
         for event in &self.events {
-            return Err(match event.command {
-                Command::Reorder { .. } | Command::Restock { .. } if supply => continue,
-                Command::Convoy { .. } => continue,
-                Command::TrackDistance {} => "checkpoint does not support track_distance",
-                Command::SetTime { .. } => "checkpoint does not support set_time",
-                _ => "unsupported walking checkpoint order",
-            });
+            self.checkpoint_order(&event.command)?;
         }
         if !start(&self.initializer) {
             return Err("unsupported checkpoint initializer");
@@ -647,26 +700,42 @@ impl Session {
     pub(crate) fn prepare_delivery(
         &mut self,
         plan: Plan,
-        trace: Trace,
+        trace: impl Into<SlotTrace>,
         checkpoint: Option<Checkpoint>,
     ) -> Result<Restore<'_>, String> {
-        let build = &self.recorder.as_ref().ok_or("journal mode required")?.build;
+        let recorder = self.recorder.as_ref().ok_or("journal mode required")?;
+        let build = &recorder.build;
         if plan.sites.len() + plan.roads.len() + plan.spans.len() > 1024
             || plan.roads.values().map(|r| r.len()).sum::<usize>() > 4096
         {
             return Err("restore plan exceeds collection limits".into());
         }
-        trace.validate(build, &Section::resolved_plan(&plan).finish())?;
+        let (trace, folded) = trace
+            .into()
+            .validated(build, &Section::resolved_plan(&plan).finish())?;
         let mut candidate = Session::default();
         candidate.execute(Command::Map { plan })?;
-        let report = match checkpoint {
-            Some(checkpoint) => trace.resume_checkpoint(&mut candidate, checkpoint)?,
-            None => trace.verify(&mut candidate)?,
+        let recording_slot = recorder.slot.is_some();
+        let (report, slot) = match checkpoint {
+            Some(checkpoint) => {
+                let (report, history) =
+                    trace.resume_checkpoint(&mut candidate, checkpoint, folded)?;
+                (report, recording_slot.then_some(history))
+            }
+            None if folded.is_some() => return Err("missing compact checkpoint".into()),
+            None => {
+                let report = trace.verify(&mut candidate)?;
+                let slot = recording_slot
+                    .then(|| History::restore(candidate.traffic().unwrap(), &trace, None))
+                    .transpose()?;
+                (report, slot)
+            }
         };
         candidate.recorder = Some(Box::new(Recorder {
             build: build.clone(),
             trace: Some(trace),
             stopped: None,
+            slot,
         }));
         Ok(Restore {
             live: self,
@@ -680,31 +749,39 @@ impl Trace {
     fn resume_checkpoint(
         &self,
         candidate: &mut Session,
-        checkpoint: Checkpoint,
-    ) -> Result<Comparison, String> {
+        mut checkpoint: Checkpoint,
+        folded: Option<Folds>,
+    ) -> Result<(Comparison, History), String> {
         self.require_checkpoint()?;
         candidate.execute(self.initializer.clone())?;
         let Some(Trial::Traffic(t)) = &mut candidate.trial else {
             unreachable!()
         };
         self.checks[0].compare(&t.fingerprint(&candidate.world))?;
-        checkpoint.apply(
-            t,
-            &candidate.world,
-            self.target,
-            self.events.iter().map(|e| &e.command),
-        )?;
+        if folded.is_none() {
+            checkpoint.validate_legacy(
+                &self.initializer,
+                self.events
+                    .iter()
+                    .any(|e| matches!(e.command, Command::Convoy { .. })),
+            )?;
+        }
+        let history = History::restore(t, self, folded)?;
+        checkpoint.apply(t, &candidate.world, self.target, &history.folds)?;
         let fingerprint = t.fingerprint(&candidate.world);
         self.checks
             .last()
             .expect("validated target")
             .compare(&fingerprint)?;
-        Ok(Comparison {
-            target: self.target,
-            checked: 2,
-            checkpoint: Some(self.target),
-            fingerprint,
-        })
+        Ok((
+            Comparison {
+                target: self.target,
+                checked: 2,
+                checkpoint: Some(self.target),
+                fingerprint,
+            },
+            history,
+        ))
     }
 
     fn verify(&self, candidate: &mut Session) -> Result<Comparison, String> {
