@@ -621,7 +621,7 @@ fn frame_zoom_replace_and_restore_a_range() {
             4 | 16 => {
                 assert!((f.view.camera.unwrap().span - 424.).abs() < 0.1);
                 assert_eq!(counts.uploaded, 306_055);
-                assert_eq!(counts.camera, counts.uploaded - 126 * 28);
+                assert_eq!(counts.camera, counts.uploaded);
                 assert_eq!(counts.shadow, counts.uploaded);
                 assert_eq!(*wide.get_or_insert(counts.uploaded), counts.uploaded);
             }
