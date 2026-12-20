@@ -1,6 +1,18 @@
+mod buildings;
 mod vegetation;
 use super::*;
 use crate::{Landscape, Recipe};
+
+fn load(name: &str) -> World {
+    let source = std::fs::read_to_string(format!("scenes/{name}.jsonl")).unwrap();
+    let mut session = crate::Session::default();
+    for line in source.lines() {
+        session
+            .execute(serde_json::from_str(line).unwrap())
+            .unwrap();
+    }
+    session.world
+}
 
 // Exercise the real material lookup, filtering, relief and lighting. Only the
 // texel data changes; the sampler, bindings and both passes are unmodified.

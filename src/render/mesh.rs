@@ -1,6 +1,9 @@
 //! Tessellate shared site assemblies and the ground for drawing and picking.
 
-use super::{Camera, visibility::Chunk};
+use super::{
+    Camera,
+    visibility::{Buildings, Chunk, Room},
+};
 use crate::{
     Part, Snapshot, World,
     geometry::{Cast, Model, Paint, Shape, finish, ground},
@@ -168,10 +171,17 @@ pub(super) struct Section<'a> {
     pub range: std::ops::Range<usize>,
 }
 
+#[derive(Default)]
+struct Tail {
+    indices: Vec<u32>,
+    spans: Vec<(usize, Room)>,
+}
+
 // Identical clipping cells for index spans and tree instance spans.
 pub(super) fn chunks<'a>(
     sites: &mut [(&'a str, &crate::PlacedSite)],
     mut end: usize,
+    clip_buildings: bool,
     mut emit: impl FnMut(&'a str, &crate::PlacedSite) -> usize,
 ) -> Vec<Chunk> {
     let key = |p: DVec2| ((p.y / 16.).floor() as i32, (p.x / 16.).floor() as i32);
@@ -186,7 +196,9 @@ pub(super) fn chunks<'a>(
                 lo = lo.min(site.model.bounds[0]);
                 hi = hi.max(site.model.bounds[1]);
             }
-            Chunk::new(start, end, [lo, hi])
+            let mut chunk = Chunk::new(start, end, [lo, hi]);
+            chunk.has_building = clip_buildings && group.iter().any(|(_, s)| s.door.is_some());
+            chunk
         })
         .collect()
 }
@@ -198,6 +210,7 @@ pub(super) struct Mesh<'a> {
     // Both section and visibility ranges address this index stream.
     pub indices: Vec<u32>,
     pub chunks: Vec<Chunk>,
+    pub buildings: Buildings,
     pub sections: Vec<Section<'a>>,
 }
 
@@ -336,17 +349,49 @@ impl<'a> Mesh<'a> {
     }
 
     pub fn sites(sites: &mut [(&'a str, &crate::PlacedSite)]) -> Self {
-        Self::default().with_sites(sites)
+        Self::default().with_sites::<false>(sites)
     }
 
-    pub fn with_sites(mut self, sites: &mut [(&'a str, &crate::PlacedSite)]) -> Self {
+    // REFERENCE is instantiated only by the original-order graphics oracle.
+    pub fn with_sites<const REFERENCE: bool>(
+        mut self,
+        sites: &mut [(&'a str, &crate::PlacedSite)],
+    ) -> Self {
         debug_assert!(self.chunks.is_empty());
         let mesh = &mut self;
         let mut moving = Self::default();
-        mesh.chunks = chunks(sites, mesh.indices.len(), |id, site| {
+        let mut tails = [Tail::default(), Tail::default()];
+        mesh.chunks = chunks(sites, mesh.indices.len(), !REFERENCE, |id, site| {
+            let start = mesh.indices.len();
+            let first = mesh.sections.len();
             mesh.site(id, &site.model, Some(&mut moving));
+            if !REFERENCE && site.door.is_some() {
+                // Only fitted shells have the closed envelope and glazed
+                // bays checked by the assembly sweeps.
+                if site.construction.is_some() {
+                    mesh.detach_room(first, site, &mut tails);
+                }
+                mesh.buildings.shells.push(Chunk::new(
+                    start,
+                    mesh.indices.len(),
+                    site.model.bounds,
+                ));
+            }
             mesh.indices.len()
         });
+        for Tail { mut indices, spans } in tails {
+            let mut start = mesh.indices.len();
+            for (j, mut room) in spans {
+                let section = &mut mesh.sections[j];
+                let end = start + section.range.len();
+                section.range = start..end;
+                room.range = start as u32..end as u32;
+                mesh.buildings.rooms.push(room);
+                start = end;
+            }
+            mesh.indices.append(&mut indices);
+            debug_assert_eq!(start, mesh.indices.len());
+        }
         // Moving quads occupy a contiguous tail of the same vertex buffer.
         // Only rebase their indices: section and culling ranges stay intact.
         let first = mesh.vertices.len() as u32;
@@ -360,6 +405,31 @@ impl<'a> Mesh<'a> {
         }
         mesh.vertices.extend(moving.vertices);
         self
+    }
+
+    // The fitted builder finishes with hearth, optional furniture, roof.
+    // Slide only the roof forward. Section order and vertex IDs (including
+    // the moving door tail) are unchanged; rebase each tail at page end.
+    fn detach_room(&mut self, first: usize, site: &crate::PlacedSite, tails: &mut [Tail; 2]) {
+        let (roof, body) = self.sections[first..].split_last_mut().unwrap();
+        assert_eq!(roof.part, Part::Roof);
+        let i = body.iter().position(|s| s.part == Part::Interior).unwrap();
+        let room = &body[i..];
+        assert!(room.len() <= tails.len());
+        for (j, section) in room.iter().enumerate() {
+            assert_eq!(section.part, Part::Interior);
+            let src = &self.indices[section.range.clone()];
+            let corners = src
+                .iter()
+                .map(|&v| Vec3::from(self.vertices[v as usize].position));
+            let group = Room::new(site, self.buildings.shells.len(), j == 0, corners);
+            tails[j].spans.push((first + i + j, group));
+            tails[j].indices.extend_from_slice(src);
+        }
+        let start = room[0].range.start;
+        self.indices.copy_within(roof.range.clone(), start);
+        roof.range = start..start + roof.range.len();
+        self.indices.truncate(roof.range.end);
     }
 
     fn span(&mut self, id: &'a str, span: crate::Span) {

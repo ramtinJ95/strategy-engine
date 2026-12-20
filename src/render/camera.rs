@@ -176,7 +176,7 @@ impl Camera {
         footprint + (top * view).max(14. * view + top * sun) + 3.
     }
 
-    fn direction(self) -> Vec3 {
+    pub(super) fn direction(self) -> Vec3 {
         let (sin, cos) = self.yaw.to_radians().sin_cos();
         let (up, horizontal) = self.tilt.unwrap().to_radians().sin_cos();
         Vec3::new(sin * horizontal, up, cos * horizontal)
