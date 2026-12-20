@@ -349,6 +349,21 @@ impl Bounds {
 }
 
 #[test]
+fn mixed_segment_only_accepts_each_landing_on_its_own_level() {
+    let link = Segment {
+        levels: [GROUND, "pass"],
+        a: DVec2::new(-9., 0.),
+        b: DVec2::new(-7., 0.),
+        cuts: vec![0, 1],
+    };
+    for (point, owner, other) in [(link.a, GROUND, "pass"), (link.b, "pass", GROUND)] {
+        assert!(link.contains(point, owner));
+        assert!(!link.contains(point, other));
+        assert!(!link.contains(link.a.midpoint(link.b), owner));
+    }
+}
+
+#[test]
 fn long_roads_share_junctions_without_losing_the_projection_between_two_cuts() {
     use serde_json::json;
     // Two doors on the same small interval + a third across >2,048 cuts.
