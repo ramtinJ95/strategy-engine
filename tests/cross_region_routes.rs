@@ -427,13 +427,27 @@ fn a_prop_can_hit_a_body_in_the_neighbouring_unloaded_cell() {
 
 #[test]
 fn the_survey_does_not_yet_accept_resident_orders() {
-    fn ops(schema: &Value) -> BTreeSet<&str> {
-        schema["oneOf"]
+    fn ops<T: serde::de::DeserializeOwned + std::fmt::Debug>(schema: &Value) -> BTreeSet<&str> {
+        let declared: BTreeSet<_> = schema["oneOf"]
             .as_array()
-            .unwrap()
+            .expect("tagged command schema should have a oneOf array")
             .iter()
-            .map(|case| case["properties"]["op"]["const"].as_str().unwrap())
-            .collect()
+            .map(|case| {
+                case["properties"]["op"]["const"]
+                    .as_str()
+                    .expect("each oneOf case should declare a string properties.op.const")
+            })
+            .collect();
+        // Serde also lists aliases and variants omitted by schemars.
+        let error = serde_json::from_value::<T>(json!({"op":"__unknown__"}))
+            .unwrap_err()
+            .to_string();
+        let list = error
+            .strip_prefix("unknown variant `__unknown__`, expected one of ")
+            .unwrap_or_else(|| panic!("expected decoder's variant list, got {error}"));
+        let decoded: BTreeSet<_> = list.split('`').skip(1).step_by(2).collect();
+        assert_eq!(decoded, declared, "decoder and schema disagree: {error}");
+        declared
     }
 
     let mut allowed = BTreeSet::from([
@@ -450,14 +464,14 @@ fn the_survey_does_not_yet_accept_resident_orders() {
     }
     let survey = json!(schemars::schema_for!(Action));
     assert_eq!(
-        ops(&survey),
+        ops::<Action>(&survey),
         allowed,
         "streamed operations changed: update this contract deliberately and test each new operation"
     );
 
     // Check the decoder too: missing arguments are not an unknown operation.
     let resident = json!(Command::schema());
-    for op in ops(&resident).difference(&allowed) {
+    for op in ops::<Command>(&resident).difference(&allowed) {
         let error = serde_json::from_value::<Action>(json!({"op":op})).unwrap_err();
         assert!(
             error
