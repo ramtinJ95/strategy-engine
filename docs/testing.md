@@ -4763,6 +4763,36 @@ at tick 225 instead: the leader can still turn. At 226 the order fails
 without changing the held convoy. The road remains available to other
 flows and on later legs. This is not a map edit or automatic hazard detection.
 
+### What an edit does to a live delivery
+
+This describes today's behaviour, not a promise that edits will always
+end a trial. Can the four grain carriers still reach the mill if the
+bridge disappears? Run the [session checks](../tests/agents/closure.rs)
+or replay the [removal](../tests/traces/close-bridge.jsonl) directly:
+
+```sh
+cargo test --locked --test agents closure::
+rc=0
+{ head -1 scenes/diversion.jsonl; cat tests/traces/close-bridge.jsonl; } |
+  target/debug/strategy-engine > target/close-bridge.out || rc=$?
+test "$rc" = 1
+jq -c '[.result,.tick,.distance,.error]' target/close-bridge.out
+```
+
+At tick 160 all four tickets are carried. Removing the bridge returns
+`applied`, then census, custody and fingerprint each return an error
+(hence exit 1). The route and 35 m / 1,050 tick forecast via the ridge
+describe a **new trip**. No carriers were transferred. Even resubmitting
+the identical mill or cutting the only connection ends the trial. A
+rejected layout instead leaves the next tick's replies byte-for-byte
+identical to an untouched session.
+
+To keep the delivery running, [divert a held convoy](#divert-a-loaded-convoy)
+before it passes the fork. This excludes one road for one leg, not for
+other lanes. It does not rebuild access paths: avoiding `avenue1` on
+[avenues](../scenes/avenues.jsonl) fails, while removing it connects
+the first pair of doors to `avenue2`.
+
 ### Haul crates through a tight entrance
 
 Add `"cargo":"crate"` to a flow to give each walker one strapped chest.
