@@ -14,7 +14,7 @@ use std::f32::consts::TAU;
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct Vertex {
     pub(super) position: [f32; 3],
-    paint: [u8; 4],
+    pub(super) paint: [u8; 4],
 }
 
 const GRASS: Paint = [126, 151, 92, finish::GRASS];
