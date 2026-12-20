@@ -1,5 +1,6 @@
 use super::*;
 use crate::{Command, Recipe, World};
+use std::collections::HashSet;
 
 fn recipe() -> Recipe {
     let Command::Generate { recipe } =
@@ -15,6 +16,8 @@ fn recipe() -> Recipe {
 #[derive(Default, Debug)]
 pub(super) struct Coverage {
     maps: usize,
+    boundary: usize,
+    receded: usize,
     pairs: usize,
     faces: usize,
     max_cut: f64,
@@ -25,7 +28,9 @@ pub(super) struct Coverage {
 
 impl Coverage {
     pub(super) fn check(&mut self, river: &River, land: &crate::terrain::Field) {
-        check_footprint(river, land);
+        let stats = check_footprint(river, land);
+        self.boundary += stats.boundary;
+        self.receded += stats.receded;
         let side = usize::from(land.plan.side);
         let stride = side + 1;
         let origin = DVec2::splat(-f64::from(land.plan.half()));
@@ -37,6 +42,9 @@ impl Coverage {
         for z in 0..=side {
             for x in 0..=side {
                 let i = z * stride + x;
+                if water[i].depth <= 0. {
+                    assert_eq!(water[i].current, Vec2::ZERO, "dry vertex {i}");
+                }
                 let a = cut(i);
                 assert!((0.0..=4.5 + TOLERANCE).contains(&a));
                 self.max_cut = self.max_cut.max(a);
@@ -261,6 +269,8 @@ fn spillway_survey() {
         }
         println!("{side}: {results:?}; cumulative {coverage:?}");
     }
+    assert_eq!(coverage.maps, 1448);
+    assert_eq!((coverage.boundary, coverage.receded), (78, 1));
 }
 
 #[test]
@@ -439,12 +449,104 @@ fn carve_support_fades_on_varied_shores() {
 #[derive(Clone, Copy)]
 struct Projected {
     stage: f64,
-    current: Vec2,
     segment: usize,
     arc: f64,
     distance: f64,
     head: f64,
     grade: f64,
+    axis: DVec2,
+    inside: bool,
+    dry_divide: bool,
+}
+
+// Independent level-ground section test. Use the projected course,
+// relief seed and published lake stages, never the fit's bank flags,
+// cut/width helpers, transport weights or velocities.
+fn inside_section(path: &[Station], seed: u32, s: Station, a: &Projected, lake: bool) -> bool {
+    let d = a.distance;
+    if d >= 10. || (a.stage - s.head).abs() > TOLERANCE {
+        return false;
+    }
+    let end = path.last().unwrap().at;
+    let capacity = (2.9 - 0.7 * smooth(a.arc / 13.)).min(2.85);
+    if s.head != path.last().unwrap().head && d <= capacity {
+        return true;
+    }
+
+    // Solve the 25 mm contour on a level bed. At the thread's
+    // projection the downstream overrun and native rise are both zero.
+    let from = s.at.distance(path[0].at);
+    let spring = smooth(from / 16.);
+    let hollow = 1. - smooth(from / 3.);
+    let rapid = smooth(a.grade / 0.18);
+    let flow = if lake && a.grade == 0. {
+        1.45
+    } else {
+        (s.q / 1000.).max(1.1)
+    }
+    .sqrt();
+    let broad = noise(seed ^ 0x1ba5, s.at, 6.);
+    let grit = noise(seed ^ 0xcd49, s.at, 2.);
+    let radius = (0.75
+        + 0.9 * spring
+        + 0.85 * flow
+        + 0.56 * smooth(from / 26.)
+        + 1.35 * hollow
+        + 0.6 * broad * (1. - rapid)
+        - 0.52 * rapid)
+        .clamp(1.05, 4.5);
+    let sigma = (radius * (1. + 0.38 * broad + 0.22 * grit)).max(1.3);
+    let depth =
+        spring * (0.38 + 0.19 * flow - 0.05 * rapid) + (1. - spring) * (0.26 + 0.03 * hollow);
+    let edge = 10. - d;
+    let channel = depth * smooth(edge / 10.) * (-(d / sigma).powi(2)).exp();
+    let shelf = smooth((22. - s.at.distance(end)) / 12.)
+        * smooth(from / 12.)
+        * (0.87 + 0.22 * broad + 0.09 * grit)
+        * smooth((9. + 1.8 * broad + 0.6 * grit - d) / 7.)
+        * smooth(edge / 5.);
+    let core = (0.35 * depth).max(0.18) * smooth((1.5 - d) / 0.75);
+    0.1 * edge.powi(2) * (1. + 0.1 * edge) >= 0.025 && channel.max(shelf).max(core) >= 0.025
+}
+
+// Grow the least set reachable from the core by valid outward steps.
+// Exclude both banks of an opposed divide before testing reachability.
+fn flowing(reaches: &HashMap<IVec2, Projected>) -> HashSet<IVec2> {
+    let mut found = HashSet::new();
+    let mut fringe = Vec::new();
+    for (&p, a) in reaches {
+        if a.distance <= 0.9 {
+            found.insert(p);
+        } else if a.inside
+            && !neighbours(p).any(|q| {
+                reaches
+                    .get(&q)
+                    .is_some_and(|b| b.inside && a.axis.dot(b.axis) < 0.)
+            })
+        {
+            fringe.push(p);
+        }
+    }
+    loop {
+        let before = found.len();
+        fringe.retain(|&p| {
+            let a = reaches[&p];
+            let linked = neighbours(p).filter(|q| found.contains(q)).any(|q| {
+                let b = reaches[&q];
+                b.distance <= a.distance
+                    && (b.arc - a.arc).abs() <= 1.5 * (p - q).as_dvec2().length()
+                    && (reaches.contains_key(&IVec2::new(p.x, q.y))
+                        || reaches.contains_key(&IVec2::new(q.x, p.y)))
+            });
+            if linked {
+                found.insert(p);
+            }
+            !linked
+        });
+        if found.len() == before {
+            return found;
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -456,22 +558,84 @@ struct Steps {
     speed: f32,
     cascades: usize,
     cascade_area: usize,
+    boundary: usize,
+    receded: usize,
 }
 
-fn check_sections(path: &[Station], reaches: &HashMap<IVec2, Projected>, stats: &mut Steps) {
-    let mut still = std::collections::HashSet::new();
+fn check_pockets(reaches: &HashMap<IVec2, Projected>, moving: &HashSet<IVec2>, stats: &mut Steps) {
+    let mut still: HashSet<_> = reaches
+        .keys()
+        .copied()
+        .filter(|p| !moving.contains(p))
+        .collect();
+    for &p in reaches.keys() {
+        if !still.remove(&p) {
+            continue;
+        }
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut jump = 0f64;
+        let mut grade = 0f64;
+        let mut area = 0;
+        let mut todo = vec![p];
+        while let Some(q) = todo.pop() {
+            area += 1;
+            let y = reaches[&q].stage;
+            lo = lo.min(y);
+            hi = hi.max(y);
+            for n in neighbours(q) {
+                if let Some(b) = reaches.get(&n) {
+                    if moving.contains(&n) {
+                        jump = jump.max((b.stage - y).abs());
+                        grade = grade.max(b.grade);
+                    } else if (n - q).length_squared() == 1 && still.remove(&n) {
+                        todo.push(n);
+                    }
+                }
+            }
+        }
+        if grade <= 0.3 {
+            assert!(
+                (hi - lo).max(jump) <= 0.03 + TOLERANCE,
+                "still pocket {p} {lo}..{hi}, contact {jump}, grade {grade}"
+            );
+        } else if (hi - lo).max(jump) > 0.03 + TOLERANCE {
+            stats.cascades += 1;
+            stats.cascade_area += area;
+        }
+    }
+}
+
+fn check_sections(river: &River, reaches: &HashMap<IVec2, Projected>, stats: &mut Steps) {
+    let path = &river.path;
+    let current = |p: IVec2| river.corridor[&(p.y, p.x)].1.current;
+    let moving = flowing(reaches);
+    check_pockets(reaches, &moving, stats);
+    // A neighbouring dry sample on an opposed section might have
+    // receded *after* the hairpin split. Allow only an extra stop
+    // within one step of that divide, never extra moving water.
     for (&p, a) in reaches {
-        if a.current == Vec2::ZERO {
-            still.insert(p);
+        let v = current(p);
+        if moving.contains(&p) && a.dry_divide {
+            stats.boundary += 1;
+            stats.receded += usize::from(v == Vec2::ZERO);
+        } else {
+            assert_eq!(
+                v != Vec2::ZERO,
+                moving.contains(&p),
+                "flow at {p} from {:?}: {v}, distance {}",
+                path[0].at,
+                a.distance
+            );
         }
         for q in neighbours(p) {
             let Some(b) = reaches.get(&q) else { continue };
+            let u = current(q);
             assert!(
-                a.current.as_dvec2().dot(b.current.as_dvec2()) >= -1e-6,
+                v.as_dvec2().dot(u.as_dvec2()) >= -1e-6,
                 "opposing current {p} -> {q}"
             );
-            if a.current != Vec2::ZERO && b.current != Vec2::ZERO {
-                let turn = a.current.as_dvec2().angle_to(b.current.as_dvec2()).abs();
+            if v != Vec2::ZERO && u != Vec2::ZERO {
+                let turn = v.as_dvec2().angle_to(u.as_dvec2()).abs();
                 stats.turn = stats.turn.max(turn.to_degrees());
             }
             let drop = a.stage - b.stage;
@@ -511,44 +675,17 @@ fn check_sections(path: &[Station], reaches: &HashMap<IVec2, Projected>, stats: 
             }
         }
     }
-    for &p in reaches.keys() {
-        if !still.remove(&p) {
-            continue;
-        }
-        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
-        let mut jump = 0f64;
-        let mut grade = 0f64;
-        let mut area = 0;
-        let mut todo = vec![p];
-        while let Some(q) = todo.pop() {
-            area += 1;
-            let y = reaches[&q].stage;
-            lo = lo.min(y);
-            hi = hi.max(y);
-            for n in neighbours(q) {
-                if let Some(b) = reaches.get(&n) {
-                    if b.current != Vec2::ZERO {
-                        jump = jump.max((b.stage - y).abs());
-                        grade = grade.max(b.grade);
-                    } else if (n - q).length_squared() == 1 && still.remove(&n) {
-                        todo.push(n);
-                    }
-                }
-            }
-        }
-        if grade <= 0.3 {
-            assert!(
-                (hi - lo).max(jump) <= 0.03 + TOLERANCE,
-                "still pocket {p} {lo}..{hi}, contact {jump}, grade {grade}"
-            );
-        } else if (hi - lo).max(jump) > 0.03 + TOLERANCE {
-            stats.cascades += 1;
-            stats.cascade_area += area;
-        }
+    if stats.receded > 0 {
+        // Also check the larger pockets including any additional stops.
+        let actual = moving
+            .into_iter()
+            .filter(|&p| current(p) != Vec2::ZERO)
+            .collect();
+        check_pockets(reaches, &actual, &mut Steps::default());
     }
 }
 
-fn check_footprint(river: &River, land: &crate::terrain::Field) {
+fn check_footprint(river: &River, land: &crate::terrain::Field) -> Steps {
     let lakes = super::survey::level_components(river);
     let mut stats = Steps::default();
     let mut reaches = HashMap::new();
@@ -562,7 +699,55 @@ fn check_footprint(river: &River, land: &crate::terrain::Field) {
     };
     let outlet = river.path.last().unwrap().head;
     assert!(outlet <= 0.);
-    use std::collections::HashSet;
+    let end = river.path.last().unwrap();
+    let pools: HashSet<_> = lakes
+        .iter()
+        .filter(|(p, y)| land.height(p.as_dvec2()) < **y)
+        .map(|(_, y)| y.to_bits())
+        .collect();
+    let project = |p: IVec2, stage: Option<f64>| {
+        let (distance, s, i, t, grade) = river
+            .path
+            .windows(2)
+            .enumerate()
+            .map(|(i, w)| {
+                let delta = w[1].at - w[0].at;
+                let t =
+                    ((p.as_dvec2() - w[0].at).dot(delta) / delta.length_squared()).clamp(0., 1.);
+                let s = w[0].between(w[1], t);
+                (
+                    s.at.distance(p.as_dvec2()),
+                    s,
+                    i,
+                    t,
+                    (w[0].head - w[1].head) / delta.length(),
+                )
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap();
+        let direction = tangent(i).lerp(tangent(i + 1), t).normalize();
+        let mut a = Projected {
+            stage: stage.unwrap_or(s.head),
+            segment: i,
+            arc: arc[i] + t * (arc[i + 1] - arc[i]),
+            distance,
+            head: s.head,
+            grade,
+            axis: direction,
+            inside: false,
+            dry_divide: false,
+        };
+        let beyond = (p.as_dvec2() - end.at).dot(tangent(river.path.len() - 1));
+        a.inside = (a.arc < *arc.last().unwrap() || beyond < 2.)
+            && inside_section(
+                &river.path,
+                land.plan.seed,
+                s,
+                &a,
+                pools.contains(&s.head.to_bits()),
+            );
+        a
+    };
     let source = river.path[0];
     let mut wet = HashSet::new();
     for (&(z, x), &(bed, sample)) in &river.corridor {
@@ -601,61 +786,21 @@ fn check_footprint(river: &River, land: &crate::terrain::Field) {
         wet.insert(p);
         let surface = f64::from(bed) + f64::from(sample.depth);
         assert!(sample.current.length() < 5.);
-        // Except for a proven level bay outside the channel, the
-        // closest section must match exactly as on an unimpounded reach.
-        let (distance, head, upstream, i, t, grade) = river
-            .path
-            .windows(2)
-            .enumerate()
-            .map(|(i, w)| {
-                let delta = w[1].at - w[0].at;
-                let t =
-                    ((p.as_dvec2() - w[0].at).dot(delta) / delta.length_squared()).clamp(0., 1.);
-                let s = w[0].between(w[1], t);
-                (
-                    s.at.distance(p.as_dvec2()),
-                    s.head,
-                    w[0].head,
-                    i,
-                    t,
-                    (w[0].head - w[1].head) / delta.length(),
-                )
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .unwrap();
-        let current = sample.current;
-        if current != Vec2::ZERO {
-            let direction = tangent(i).lerp(tangent(i + 1), t).normalize();
-            stats.speed = stats.speed.max(current.length());
-            stats.direction_error = stats
-                .direction_error
-                .max(current.as_dvec2().angle_to(direction).abs().to_degrees());
-            assert!(current.as_dvec2().dot(direction) > 0.);
-            assert!(
-                current.as_dvec2().angle_to(direction).abs() < 1e-6,
-                "{p}: {current}, course {direction}"
-            );
-        } else if land.height(p.as_dvec2()) + TOLERANCE < surface {
-            assert!(
-                river
-                    .path
-                    .iter()
-                    .any(|s| (s.head - surface).abs() <= TOLERANCE),
-                "uncontrolled submerged native shore {p}"
-            );
+        let mut a = project(p, Some(surface));
+        let distance = a.distance;
+        let head = a.head;
+        let upstream = river.path[a.segment].head;
+        if distance > 0.9 && a.inside {
+            a.dry_divide = neighbours(p).any(|q| {
+                let (_, w) = river.corridor[&(q.y, q.x)];
+                if w.depth > 0. {
+                    return false;
+                }
+                let b = project(q, None);
+                b.inside && a.axis.dot(b.axis) < 0.
+            });
         }
-        reaches.insert(
-            p,
-            Projected {
-                stage: surface,
-                current,
-                segment: i,
-                arc: arc[i] + t * (arc[i + 1] - arc[i]),
-                distance,
-                head,
-                grade,
-            },
-        );
+        reaches.insert(p, a);
         let (head, upstream) = if distance > 3.
             && let Some(&level) = lakes.get(&p)
         {
@@ -678,7 +823,31 @@ fn check_footprint(river: &River, land: &crate::terrain::Field) {
             );
         }
     }
-    check_sections(&river.path, &reaches, &mut stats);
+    check_sections(river, &reaches, &mut stats);
+    for (&p, a) in &reaches {
+        let current = river.corridor[&(p.y, p.x)].1.current;
+        let direction = a.axis;
+        let surface = a.stage;
+        if current != Vec2::ZERO {
+            stats.speed = stats.speed.max(current.length());
+            stats.direction_error = stats
+                .direction_error
+                .max(current.as_dvec2().angle_to(direction).abs().to_degrees());
+            assert!(current.as_dvec2().dot(direction) > 0.);
+            assert!(
+                current.as_dvec2().angle_to(direction).abs() < 1e-6,
+                "{p}: {current}, course {direction}"
+            );
+        } else if land.height(p.as_dvec2()) + TOLERANCE < surface {
+            assert!(
+                river
+                    .path
+                    .iter()
+                    .any(|s| (s.head - surface).abs() <= TOLERANCE),
+                "uncontrolled submerged native shore {p}"
+            );
+        }
+    }
     if std::env::var_os("SECTION_STATS").is_some() {
         println!(
             "STEPS {} {} {} {stats:?}",
@@ -695,6 +864,7 @@ fn check_footprint(river: &River, land: &crate::terrain::Field) {
         }
     }
     assert!(wet.is_empty(), "isolated water: {wet:?}");
+    stats
 }
 
 #[test]
