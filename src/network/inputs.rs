@@ -81,11 +81,12 @@ pub(crate) fn compare_with(
             nav.inputs.roads,
             reference.roads().cloned().collect::<Vec<_>>()
         );
-        assert_eq!(nav.paths.len(), actual.paths.len());
-        for (id, path) in &mut actual.paths {
-            *path = nav.paths[*id].2.clone();
-        }
-        assert_eq!(actual.paths, reference.paths);
+        assert!(
+            nav.paths().map(|(id, _, _, path)| (id, path)).eq(reference
+                .paths
+                .iter()
+                .map(|(&id, path)| (id, path.as_ref())))
+        );
         &nav.graph
     } else {
         input = Inputs::from(&actual);
@@ -121,11 +122,7 @@ pub(crate) fn compare_with(
             reference
                 .paths
                 .insert(id, Some(Road::Plain(vec![original])));
-            let path = Some(Road::Plain(vec![stored]));
-            nav.paths.insert(
-                id.into(),
-                (crate::Side::West, false, path, (stored, stored)),
-            );
+            nav.bind_pass_end(id, stored);
         }
     }
     let mut session = Session {

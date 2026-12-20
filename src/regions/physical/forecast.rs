@@ -10,11 +10,12 @@ use crate::{
     network::Routing,
     regions::Navigation,
     terrain::{Field, GROUND},
-    traffic::{Flow, Leg, Traffic},
+    traffic::{Flow, Leg, SupplyMap, SupplyPlan, Traffic},
 };
 use glam::{DVec2, DVec3};
 use schemars::JsonSchema;
 use serde::Deserialize;
+use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -75,12 +76,38 @@ impl Forecast {
 pub(in crate::regions) enum Request {
     Solo(Forecast),
     Traffic(Vec<Flow>),
+    Supply(SupplyPlan),
 }
 
 impl Request {
     fn charge(&self) -> usize {
         match self {
             Self::Solo(f) => f.charge(),
+            Self::Supply(plan) => {
+                fn heap<T>(items: &Vec<T>) -> usize {
+                    items.capacity() * size_of::<T>()
+                }
+                let mut bytes = PROFILE
+                    + WORK_BYTES
+                    + heap(&plan.crews)
+                    + heap(&plan.stock)
+                    + heap(&plan.requests)
+                    + heap(&plan.production);
+                for crew in &plan.crews {
+                    bytes += crew.home.capacity();
+                }
+                for bin in &plan.stock {
+                    bytes += bin.site.capacity() + bin.good.capacity();
+                }
+                for r in &plan.requests {
+                    bytes += r.from.capacity() + r.to.capacity() + r.good.capacity();
+                }
+                for p in &plan.production {
+                    bytes += p.site.capacity() + p.output.good.capacity() + heap(&p.inputs);
+                    bytes += p.inputs.iter().map(|a| a.good.capacity()).sum::<usize>();
+                }
+                bytes
+            }
             Self::Traffic(flows) => {
                 let mut bytes = PROFILE + WORK_BYTES + flows.capacity() * size_of::<Flow>();
                 for flow in flows {
@@ -116,6 +143,7 @@ impl Request {
             Err(match self {
                 Self::Solo(_) => "forecast exceeds work budget",
                 Self::Traffic(_) => "traffic exceeds setup work budget",
+                Self::Supply(_) => "supply exceeds setup work budget",
             }
             .into())
         } else if revision != map.sim.revision {
@@ -126,7 +154,14 @@ impl Request {
                     Motion::start_on(&mut map, f.route, f.speed, f.width, f.height, None)
                         .map(Trial::Solo)
                 }
-                Self::Traffic(flows) => map.traffic(flows).map(Trial::Traffic),
+                Self::Traffic(flows) => {
+                    let mut profiles = map.profiles();
+                    Traffic::start_on(flows, |from, to, width| profiles.leg(from, to, width))
+                        .map(Trial::Traffic)
+                }
+                Self::Supply(plan) => {
+                    Traffic::supply_on(plan, || map.profiles()).map(Trial::Traffic)
+                }
             }
         };
         map.sim.stats.forecast = map.cost;
@@ -137,26 +172,50 @@ impl Request {
     }
 }
 
-impl Map<'_> {
-    fn traffic(&mut self, flows: Vec<Flow>) -> Result<Traffic, String> {
+// One table per setup. A leg is shared across crews and requests only
+// when direction and body width agree, including empty return trips.
+struct Profiles<'m, 's> {
+    map: &'m mut Map<'s>,
+    legs: BTreeMap<(String, String, u64), Arc<Leg>>,
+}
+
+impl SupplyMap for Profiles<'_, '_> {
+    fn leg(&mut self, from: &str, to: &str, width: f64) -> Result<Arc<Leg>, String> {
         // Reserve 256 KiB per distinct directed profile (ground only):
         // positions, distance offsets, <=64 corridor boxes and bounded IDs.
-        // Count each Arc once, not once per agent, lane or shuttle trip.
         const PROFILES: usize = (4 << 20) / (256 << 10);
-        let mut legs = std::collections::BTreeMap::new();
-        Traffic::start_on(flows, |from, to, width| {
-            let key = (from.to_owned(), to.to_owned(), width.to_bits());
-            if let Some(leg) = legs.get(&key) {
-                return Ok(std::sync::Arc::clone(leg));
-            }
-            if legs.len() == PROFILES {
-                return Err("traffic exceeds shared profile budget".into());
-            }
-            let leg = Leg::between_on(&mut *self, None, from, to, width)?;
-            legs.insert(key, leg.clone());
-            self.cost.profiles = legs.len();
-            Ok(leg)
-        })
+        let key = (from.to_owned(), to.to_owned(), width.to_bits());
+        if let Some(leg) = self.legs.get(&key) {
+            return Ok(Arc::clone(leg));
+        }
+        if self.legs.len() == PROFILES {
+            return Err("traffic exceeds shared profile budget".into());
+        }
+        let leg = Leg::between_on(&mut *self.map, None, from, to, width)?;
+        self.legs.insert(key, leg.clone());
+        self.map.cost.profiles = self.legs.len();
+        Ok(leg)
+    }
+
+    fn building(&mut self, id: &str) -> Result<bool, String> {
+        let Some(entrance) = self.map.nav.paths.get(id) else {
+            return Ok(false);
+        };
+        // Include even a station that no carrier visits in the save guard.
+        let page = self.map.page(entrance.owner)?;
+        Ok(page
+            .sites
+            .iter()
+            .any(|(name, site)| name == id && site.door.is_some()))
+    }
+}
+
+impl<'s> Map<'s> {
+    fn profiles(&mut self) -> Profiles<'_, 's> {
+        Profiles {
+            map: self,
+            legs: BTreeMap::new(),
+        }
     }
 
     fn page(&mut self, key: Key) -> Result<&Page, String> {
@@ -179,11 +238,12 @@ impl Map<'_> {
 
 impl Reads<'static> for &mut Map<'_> {
     fn entry(&mut self, id: &str, y: f64) -> Result<(DVec3, DVec3, &'static str), String> {
-        let &(_, _, _, (door, outside)) = self
+        let (door, outside) = self
             .nav
             .paths
             .get(id)
-            .ok_or_else(|| format!("doorway requires a building: {id}"))?;
+            .ok_or_else(|| format!("doorway requires a building: {id}"))?
+            .line;
         let (a, b) = World::door_line(door, outside, y + self.height(door)?);
         Ok((a, b, GROUND))
     }

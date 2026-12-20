@@ -952,7 +952,7 @@ fn a_prop_can_hit_a_body_in_the_neighbouring_unloaded_cell() {
 }
 
 #[test]
-fn the_survey_accepts_solo_and_traffic_but_not_resident_only_orders() {
+fn the_survey_accepts_prepared_trials_but_not_resident_only_orders() {
     fn ops<T: serde::de::DeserializeOwned + std::fmt::Debug>(schema: &Value) -> BTreeSet<&str> {
         let declared: BTreeSet<_> = schema["oneOf"]
             .as_array()
@@ -990,6 +990,11 @@ fn the_survey_accepts_solo_and_traffic_but_not_resident_only_orders() {
         "travel",
         "step",
         "traffic",
+        "supply",
+        "restock",
+        "reorder",
+        "supply_plan",
+        "custody_trace",
         "convoy",
         "census",
         "resident",
@@ -1007,6 +1012,10 @@ fn the_survey_accepts_solo_and_traffic_but_not_resident_only_orders() {
         allowed.insert("water");
     }
     let survey = json!(Action::schema());
+    assert_eq!(
+        survey["$defs"]["CustodyTrace"]["properties"]["result"]["const"],
+        "custody_trace"
+    );
     let reply = &survey["$defs"]["NavigationReply"]["oneOf"][0]["properties"];
     assert_eq!(reply["result"]["const"], "route");
     assert_eq!(reply["via"]["items"]["$ref"], "#/$defs/RoutePoint");

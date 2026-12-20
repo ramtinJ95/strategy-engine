@@ -4,6 +4,21 @@ use crate::{
     regions::{Action, Stream, bake_with_navigation},
 };
 
+impl Navigation {
+    pub(crate) fn bind_pass_end(&mut self, id: &str, at: DVec2) {
+        self.paths.insert(
+            id.into(),
+            Entrance {
+                side: Side::West,
+                disconnected: false,
+                road: Some(Road::Plain(vec![at])),
+                line: (at, at),
+                owner: [0; 2], // Synthetic network endpoints never compile physical reads.
+            },
+        );
+    }
+}
+
 #[test]
 fn reopened_graph_matches_resident_endpoint_pairs() {
     for source in [
