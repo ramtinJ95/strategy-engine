@@ -977,6 +977,56 @@ mod tests {
     }
 
     #[test]
+    fn bank_replaces_water_even_above_wet_grid_cells() {
+        // Legal banks are on dry ground. Install a uniformly wet grid
+        // after placement so a leaked sample cannot look like dry land.
+        let mut session = crate::Session::default();
+        let map = include_str!("../../scenes/grade.jsonl")
+            .lines()
+            .next()
+            .unwrap();
+        session.execute(serde_json::from_str(map).unwrap()).unwrap();
+        let mut world = session.world;
+        let sample = Sample {
+            depth: 0.5,
+            wetness: 1.,
+            current: glam::Vec2::new(0.25, -0.5),
+            discharge_lps: 750.,
+        };
+        let grid = Lattice::with_water(
+            DVec2::splat(-48.),
+            96,
+            0,
+            vec![0.; 97 * 97],
+            Some(vec![sample; 97 * 97]),
+        );
+
+        // The 11 m west bank extends from x=-8 to -19 at elevation 5 m.
+        let p = DVec2::new(-10., 0.);
+        let wet = grid.water_at(p);
+        assert_eq!(wet.wetness, 1.);
+        assert_eq!(wet.current, DVec2::new(0.25, -0.5));
+        assert_eq!(wet.discharge_lps, 750.);
+
+        world.relief = Some(Field {
+            plan: Relief {
+                side: 96,
+                ..range()
+            },
+            grid: Arc::new(grid),
+            base: None,
+        });
+
+        let bank = world.water(p);
+        assert_eq!(bank.bed_elevation, 5.);
+        assert_eq!(bank.surface_elevation, None);
+        assert_eq!(bank.depth, 0.);
+        assert_eq!(bank.wetness, 0.);
+        assert_eq!(bank.current, DVec2::ZERO);
+        assert_eq!(bank.discharge_lps, 0.);
+    }
+
+    #[test]
     fn water_on_level_ground_is_not_culled_with_the_base() {
         let mut water = vec![Sample::default(); 81];
         water[40].depth = 0.2;
