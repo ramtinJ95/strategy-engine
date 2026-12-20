@@ -48,14 +48,27 @@ fn bank_bed_is_the_same_ground_on_both_sides_of_the_relief_frame() {
         "south_bank":{"length":11,"height":5,"link_x":0}
     }});
     send(&mut s, map);
-    for z in [46, 48, 50] {
+    // At 36 + 16/2 the deck wins the walking tie, but the closed bank
+    // already replaces the bed. One ULP north, x=0 is still flat pass.
+    let rim = 44_f64;
+    for (z, level, bed) in [
+        (rim.next_down(), "pass", 0.),
+        (rim, "pass", 5.),
+        (rim.next_up(), "ground", 5.),
+        (46., "ground", 5.),
+        (48., "ground", 5.),
+        (50., "ground", 5.),
+    ] {
         let surface = send(&mut s, json!({"op":"surface","at":[0,z]}));
-        assert_eq!(surface["level"], "ground");
+        assert_eq!(surface["level"], level, "z={z}");
         assert_eq!(surface["elevation"], 5.);
         let water = send(&mut s, json!({"op":"water","at":[0,z]}));
-        assert_eq!(water["bed_elevation"], 5., "z={z}");
+        assert_eq!(water["bed_elevation"], bed, "z={z}");
         assert_eq!(water["depth"], 0.);
         assert!(water["surface_elevation"].is_null());
+        assert_eq!(water["wetness"], 0., "z={z}");
+        assert_eq!(water["current"], json!([0., 0.]), "z={z}");
+        assert_eq!(water["discharge_lps"], 0., "z={z}");
     }
     assert_eq!(controls.map(|q| send(&mut s, q)), before);
 }
