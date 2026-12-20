@@ -28,6 +28,7 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `move_stairs` | Shift the flight to `x` on an existing terrace. Reconnect the roads on both levels. |
 | `road` | Set a 2 m wide road through two or more points. Segments must be ≥1 cm. Name the `level` at a [crossing](#put-two-roads-through-the-same-vertex). |
 | `native_road` | Set one straight [hill road](#walk-a-hill-road) on dry ground, with `native_width` in metres. |
+| `road_closure` | [Close or reopen one authored road](#close-a-road-to-new-trips) in an unrecorded resident session without a trial. |
 | `site` | Set center, size and optional midpoint door (north/east/south/west). Omit the door for an obstacle. |
 | `remove` | Remove a known ID. |
 | `reset` | Clear this world. |
@@ -69,7 +70,7 @@ Centers and road points are limited to ±10,000 m, site dimensions to 1–10,000
 Sites reserve 0.75 m on each side for 1 m wide footpaths. Roads cannot cross
 a site's footprint expanded by 1 m. These are prototype constraints.
 
-Edits other than `generate` return `{"result":"applied"}` on success.
+Layout edits other than `generate` return `{"result":"applied"}` on success.
 Failures return `{"result":"error","error":"..."}`.
 A rejected edit leaves the previous layout intact. The stream stays usable
 but exits nonzero at EOF if any command failed. Treat a missing reply or an
@@ -5154,6 +5155,57 @@ of static obstacles and follow the entire path already walked. Try holding
 at tick 225 instead: the leader can still turn. At 226 the order fails
 without changing the held convoy. The road remains available to other
 flows and on later legs. This is not a map edit or automatic hazard detection.
+
+### Close a road to new trips
+
+Can a grain carrier still get to the mill and come home without the bridge?
+Start with **only the layout** from the fork scene. Replay the
+[temporary closure](../tests/traces/road-closure.jsonl):
+
+```sh
+{ head -1 scenes/diversion.jsonl; cat tests/traces/road-closure.jsonl; } |
+  target/release/strategy-engine | jq -c '
+    if .result=="road_closure" then .
+    elif .result=="forecast" then [.tick,.distance]
+    elif .result=="traffic" then [.tick,.agents[0].position,.lanes[0].returning,.status]
+    else empty end'
+cargo test --locked --test agents road_closure
+```
+
+```jsonl
+{"op":"road_closure","id":"bridge","action":"close"}
+{"op":"road_closure","id":"bridge","action":"open"}
+```
+
+Closing returns `{"result":"road_closure","id":"bridge","closed":true,"rerouted":[],"past_fork":[],"stranded":[]}`.
+Opening returns the same fields with `closed:false`. The lists are empty:
+this slice changes **new trips only**. Even a stopped or completed trial
+must be explicitly cleared before either order. The replay waits for the
+crew to come home before sending `clear_motion`; that command discards the
+trial, including its stock. A refusal never clears it.
+
+The indoor endpoints are 23 m apart. The ridge adds two 6 m sides. At
+2 m/s and 60 ticks/s expect **690 → 1,050 → 690** for the three forecasts.
+The carrier crosses [0, −6] at ticks 525 and 1,576, credits one unit at
+1,050 and completes the return at 2,102, including the two turnaround ticks.
+
+- Close one authored road ID, not a span, stair, generated street or
+  physical area. `inspect.closed_road` appears only while closed. Pavement
+  and door paths remain in place. Closing `avenue1` on [avenues](../scenes/avenues.jsonl)
+  disconnects its doors; *removing* it would attach them to `avenue2`.
+- The exclusion applies in both directions to `route`, door-to-door
+  `forecast` and `travel`, candidate trips, traffic, supply and returns.
+  A convoy's `avoid` excludes an additional road. Explicit point routes
+  still test geometry, not road admission. A closure may leave no route.
+- The policy lives in the resident session, not the exported plan or
+  the trial. It survives `clear_motion`. Reopen the ID before replacing or
+  removing it. A successful `map`, `generate` or `reset` starts with all
+  roads open. Only a present closure appends `road_closure.v1` and its ID
+  to the `lanes` fingerprint; the plan digest does not change.
+- Journal and recorded scenario sessions, including reopened slots,
+  refuse both actions with `road_closure unsupported in recorded sessions`
+  before recording anything. No slot, journal replay or checkpoint carries
+  a closure. `--regions` refuses with `road_closure unsupported outside a resident session`.
 
 ### What an edit does to a live delivery
 

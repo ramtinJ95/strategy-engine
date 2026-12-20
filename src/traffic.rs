@@ -491,7 +491,7 @@ impl Traffic {
         }
     }
 
-    pub(crate) fn start(world: &World, flows: Vec<Flow>) -> Result<Self, String> {
+    pub(crate) fn start(session: &crate::Session, flows: Vec<Flow>) -> Result<Self, String> {
         if !(1..=MAX_FLOWS).contains(&flows.len())
             || flows
                 .iter()
@@ -514,7 +514,7 @@ impl Traffic {
                 order.validate()?;
             }
         }
-        let map = world.snapshot();
+        let map = session.snapshot();
         let mut lanes = Vec::with_capacity(flows.len());
         for flow in flows {
             lanes.push(Lane::new(&map, flow)?);

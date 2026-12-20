@@ -7,7 +7,7 @@ mod production;
 #[cfg(test)]
 mod retry;
 use super::{
-    Cargo, Flow, Lane, Leg, MAX_AGENTS, MAX_FLOWS, Manifest, Traffic, TrafficStatus, WIDTH, World,
+    Cargo, Flow, Lane, Leg, MAX_AGENTS, MAX_FLOWS, Manifest, Traffic, TrafficStatus, WIDTH,
 };
 use arrayvec::ArrayVec;
 pub use production::{Amount, Process, Station};
@@ -294,7 +294,7 @@ fn bin(stock: &mut Vec<Stock>, site: &str, good: &str) -> usize {
 }
 
 impl Traffic {
-    pub(crate) fn supply(world: &World, plan: SupplyPlan) -> Result<Self, String> {
+    pub(crate) fn supply(session: &crate::Session, plan: SupplyPlan) -> Result<Self, String> {
         let SupplyPlan {
             right_of_way,
             crews,
@@ -315,7 +315,7 @@ impl Traffic {
                 "supply requires 1..{MAX_FLOWS} crews and requests, 1..{MAX_AGENTS} residents and up to {MAX_BINS} stock entries"
             ));
         }
-        let map = world.snapshot();
+        let map = session.snapshot();
         let mut stock = Vec::new();
         let mut requests = Vec::new();
         for demand in demands {
@@ -353,7 +353,7 @@ impl Traffic {
         let mut production = Vec::new();
         let mut pending_output = 0u32;
         for process in processes {
-            let job = Station::compile(world, &mut stock, process)?;
+            let job = Station::compile(map.world, &mut stock, process)?;
             pending_output = job
                 .remaining_output()
                 .and_then(|n| pending_output.checked_add(n))
@@ -707,7 +707,7 @@ mod tests {
     use super::*;
     use crate::{Command, Session};
 
-    fn ready() -> (World, Traffic) {
+    fn ready() -> (crate::World, Traffic) {
         let mut scene = include_str!("../../scenes/supply.jsonl").lines();
         let mut s = Session::default();
         s.execute(serde_json::from_str(scene.next().unwrap()).unwrap())
@@ -723,7 +723,7 @@ mod tests {
             units: 0,
             ..plan.requests[0].clone()
         });
-        let mut t = Traffic::supply(&s.world, plan).unwrap();
+        let mut t = Traffic::supply(&s, plan).unwrap();
         for item in stock {
             t.restock(item).unwrap();
         }
@@ -796,7 +796,7 @@ mod tests {
                                "output":{"good":"plank","units":3},"batches":2,"ticks":1}]
             }))
             .unwrap();
-            let mut control = Traffic::supply(&s.world, plan).unwrap();
+            let mut control = Traffic::supply(&s, plan).unwrap();
             control
                 .restock(Stock {
                     site: "mill".into(),

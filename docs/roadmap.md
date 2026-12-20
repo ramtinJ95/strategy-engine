@@ -395,7 +395,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] (owner decision) Define the minimum terminal-basin area and shape criteria for a crossing, and confirm 0.15 m/m as the calm-reach limit before using it to reject a site
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
 - [ ] Follow a walker on the deck, sample flow below and check bank planting across the seam
-- [ ] Close and reopen the bridge; report a detour or blockage and restore access
+- [ ] [Close and reopen one authored road for new trips](testing.md#close-a-road-to-new-trips); keep the access paths and report a detour or blockage
 - [x] Change a spillway across a seam and move a tree without changing drainage or pinned roads (#131)
 - [x] Compare all of `active["sites"]` with the expected sites in `check_edited_river`, not only `tree125`, so a move that disturbs another site fails (#153)
 - [ ] Preview a gate and store, test loaded access and cancel without changing the live map
@@ -1000,8 +1000,9 @@ Separate passing benchmarks are not a substitute.
   - [ ] Say in the testing guide that an unknown `from`/`to` or `from == to` is a `route_error` and an absent road id an `invalid_edit`
   - [ ] [Show which lanes and cargo a candidate edit would strand and who has passed the fork](testing.md#check-which-carriers-have-passed-the-fork) (in review: #165)
   - [ ] Check candidate routes and their impact in the saved settlement and on crowded avenues
-  - [ ] Choose the scope of a crossing closure and what happens to access paths (owner decision)
-  - [ ] Decide how to commit a move or closure while carriers are en route (owner decision)
+  - [ ] [Keep a temporary road closure across new trips and returns](testing.md#close-a-road-to-new-trips) without changing the saved plan
+  - [ ] Apply the closure to a live delivery: reroute carriers up to the fork, finish the old leg past it and refuse occupied destination moves until crews are home
+  - [ ] Agree how to persist closures before admitting them in recorded sessions, slots or checkpoints
 - [ ] Follow grain to bread at night in rain; match carrier, cargo and stock after a mid-delivery restart
   - [x] Match the [first bread credit](testing.md#match-the-first-bread-credit-at-night) at tick 5,475 at 19:19 between the headless replay and the viewer at 30 and 144 Hz, on one and four workers (#158)
   - [ ] Run `daylight_first_bread_at_night` with `STRATEGY_WORKERS=1` in the 'What we verify now' graphics selection, or say there that the one-worker whole-viewer comparison only runs from its own section

@@ -1,7 +1,7 @@
 //! Compare each live leg with the same trip on a scratch layout. This is
 //! geometry and custody information, not permission to change anyone's leg.
 use super::{Lane, Leg, Motion, MotionStatus, Route, State, Traffic};
-use crate::{CandidateEdit, Hit, Snapshot, World, network::EPS};
+use crate::{CandidateEdit, Hit, Session, Snapshot, network::EPS};
 use serde::Serialize;
 
 #[derive(Debug, Serialize)]
@@ -71,13 +71,13 @@ impl Residents {
 impl Traffic {
     pub(crate) fn candidate_impact(
         &self,
-        world: &World,
+        session: &Session,
         edit: CandidateEdit,
     ) -> Result<CandidateImpact, String> {
-        world.with_candidate(
+        session.with_candidate(
             edit,
             |error| CandidateImpact::InvalidEdit { error },
-            |scratch| self.impact(scratch.snapshot()),
+            |scratch, closed| self.impact(scratch.snapshot_with(closed)),
         )
     }
 

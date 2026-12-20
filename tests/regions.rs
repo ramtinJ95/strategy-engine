@@ -391,6 +391,8 @@ fn check_resident_queries(mode: &str, scene: &std::path::Path) {
 {"op":"candidate_impact","edit":{"op":"remove","id":"bridge"}}
 {"op":"candidate_route","edit":{"op":"reset"}}
 ["candidate_impact",1]
+{"op":"road_closure","id":"bridge","action":"close"}
+{"op":"road_closure","id":"bridge","action":"open"}
 {"op":"inspect"}
 "#).unwrap();
     drop(input);
@@ -400,7 +402,7 @@ fn check_resident_queries(mode: &str, scene: &std::path::Path) {
         .into_iter()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(replies.len(), 15);
+    assert_eq!(replies.len(), 17);
     assert!(replies[0].get("error").is_none());
     assert_eq!(
         replies[1]["error"],
@@ -433,15 +435,20 @@ fn check_resident_queries(mode: &str, scene: &std::path::Path) {
         );
         assert_eq!(replies[10], replies[12]);
         assert_eq!(replies[11], replies[13]);
+        assert_eq!(
+            replies[14]["error"],
+            "road_closure unsupported outside a resident session"
+        );
+        assert_eq!(replies[14], replies[15]);
     } else {
-        for reply in &replies[10..=13] {
+        for reply in &replies[10..=15] {
             assert!(
                 reply["error"].as_str().unwrap().contains("unknown variant"),
                 "{reply}"
             );
         }
     }
-    assert_eq!(replies[0], replies[14]);
+    assert_eq!(replies[0], replies[16]);
 }
 
 #[test]

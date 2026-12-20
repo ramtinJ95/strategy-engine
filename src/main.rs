@@ -141,7 +141,8 @@ fn main() -> io::Result<ExitCode> {
                 };
                 match tag.op.as_str() {
                     "travel" | "step" | "traffic" | "step_census" => {}
-                    "fingerprint" | "custody_trace" | "candidate_route" | "candidate_impact" => {
+                    "fingerprint" | "custody_trace" | "candidate_route" | "candidate_impact"
+                    | "road_closure" => {
                         return resident_query_error(line, e, true);
                     }
                     _ => return e.to_string(),
@@ -410,6 +411,7 @@ fn resident_query_error(line: &str, e: serde_json::Error, streamed: bool) -> Str
         CustodyTrace(serde::de::IgnoredAny),
         CandidateRoute(serde::de::IgnoredAny),
         CandidateImpact(serde::de::IgnoredAny),
+        RoadClosure(serde::de::IgnoredAny),
     }
 
     match serde_json::from_str(line) {
@@ -424,6 +426,9 @@ fn resident_query_error(line: &str, e: serde_json::Error, streamed: bool) -> Str
         }
         Ok(ResidentQuery::CandidateImpact(_)) if streamed => {
             "candidate impact unsupported outside a resident session".into()
+        }
+        Ok(ResidentQuery::RoadClosure(_)) if streamed => {
+            "road_closure unsupported outside a resident session".into()
         }
         _ => e.to_string(),
     }

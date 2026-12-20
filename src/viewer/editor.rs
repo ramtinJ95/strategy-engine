@@ -34,6 +34,7 @@ pub(super) struct Editor {
     initial_recipe: Option<Recipe>,
     drag: Option<Drag>,
     initial: World,
+    initial_closed_road: Option<String>,
     initial_trial: Option<Trial>,
 }
 
@@ -128,6 +129,7 @@ impl Editor {
         Self {
             title,
             initial: session.world.clone(),
+            initial_closed_road: session.closed_road.clone(),
             initial_trial: session.trial.clone(),
             initial_recipe: None,
             recipe: None,
@@ -142,6 +144,9 @@ impl Editor {
 
     pub fn reset(&mut self) {
         self.session.world.clone_from(&self.initial);
+        self.session
+            .closed_road
+            .clone_from(&self.initial_closed_road);
         self.session.trial.clone_from(&self.initial_trial);
         self.recipe = self.initial_recipe;
         if self.recipe.is_some() {

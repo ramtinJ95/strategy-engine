@@ -58,6 +58,7 @@ impl Traffic {
     pub(crate) fn control(
         &mut self,
         world: &World,
+        closed_road: Option<&str>,
         index: usize,
         action: Control,
     ) -> Result<(), String> {
@@ -109,7 +110,7 @@ impl Traffic {
 
                 // Solve on the unchanged network, not a fresh layout with
                 // new footpaths or freshly generated roads in the gap.
-                let mut map = world.snapshot();
+                let mut map = world.snapshot_with(closed_road);
                 map.avoid_road = Some(&road);
                 let current = &lane.leg.forecast;
                 let [from, to] = current.between.as_ref().expect("building route");

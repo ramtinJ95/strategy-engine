@@ -1,0 +1,14 @@
+{"op":"forecast","route":{"between":{"from":"bakery","to":"mill"}},"speed":2,"width":0.8,"height":1.8}
+{"op":"road_closure","id":"bridge","action":"close"}
+{"op":"route","from":"bakery","to":"mill"}
+{"op":"forecast","route":{"between":{"from":"bakery","to":"mill"}},"speed":2,"width":0.8,"height":1.8}
+{"op":"supply","plan":{"crews":[{"home":"bakery","count":1}],"stock":[{"site":"bakery","good":"grain","units":1}],"requests":[{"from":"bakery","to":"mill","good":"grain","units":1}]}}
+{"op":"step","ticks":525}
+{"op":"step","ticks":525}
+{"op":"step","ticks":1}
+{"op":"step","ticks":525}
+{"op":"step","ticks":525}
+{"op":"step","ticks":1}
+{"op":"clear_motion"}
+{"op":"road_closure","id":"bridge","action":"open"}
+{"op":"forecast","route":{"between":{"from":"bakery","to":"mill"}},"speed":2,"width":0.8,"height":1.8}

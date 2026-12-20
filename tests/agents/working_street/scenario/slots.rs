@@ -126,6 +126,31 @@ impl Drop for Agent {
 }
 
 #[test]
+fn road_closure_is_refused_before_and_after_a_slot_restore() {
+    let root = fixture(STREET, false);
+    let mut live = Agent::new(&root);
+    for action in ["close", "open"] {
+        let cmd = json!({"op":"road_closure","id":"market","action":action});
+        let reply = parse(&live.send(&cmd));
+        live.2 = true;
+        assert_eq!(
+            reply,
+            json!({"result":"error","error":"road_closure unsupported in recorded sessions"})
+        );
+        if action == "close" {
+            live.ok(orders());
+            live.ok(json!({"op":"step","ticks":160}));
+            live.ok(save("grain", 0));
+            live.ok(open("grain"));
+        }
+    }
+    let before = live.send(&json!({"op":"fingerprint"}));
+    live.ok(save("grain", 1));
+    live.ok(open("grain"));
+    assert_eq!(live.send(&json!({"op":"fingerprint"})), before);
+}
+
+#[test]
 fn candidate_route_and_impact_preserve_a_reopened_slot_and_its_journal() {
     let run = |query: Option<Value>| {
         let root = fixture(STREET, false);
