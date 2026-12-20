@@ -518,6 +518,7 @@ but cannot keep a population working across streamed regions.
 - [ ] Test lane distance through an `avoid` diversion, on a physically blocked lane, with mixed trip counts and after a refusal
 - [ ] State the real bound behind the lane distance overflow comment: flat maps do not cap a road at 4,096 points
 - [ ] Give the `result` constant of reply definitions in the schema an explicit string type
+- [ ] Compare [fixed wear grades](testing.md#compare-fixed-wear-grades) on two approaches and a deck without staining the road below (in review: #113)
 - [ ] Compare visible wear on busy and quiet approaches and a stationary queue (human check)
 - [x] Match [off-camera identities, work and cargo](testing.md#check-deliveries-off-camera) across worker counts and display rates (#99)
 - [ ] Replace `assert_eq!(large, parallel)` in `tests/agents/off_camera.rs` with a deterministic sign of parallel dispatch independent of OS scheduling
