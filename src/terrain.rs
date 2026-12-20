@@ -1,8 +1,10 @@
 //! Terrain queries use the same treads and hillside facets as the renderer.
+mod calm_reach;
 mod hydrology;
 mod relief;
 mod span;
 use crate::{Part, World, geometry::Cast, spatial::Bounds};
+pub use calm_reach::{CalmReach, GradeContact};
 use glam::{DVec2, DVec3, Vec3Swizzles};
 pub use hydrology::{Hydrology, Spillway};
 pub(crate) use hydrology::{River, Sample};

@@ -22,6 +22,75 @@ fn process(workers: u32) -> Command {
     cmd
 }
 
+#[test]
+fn calm_reach_distinguishes_the_bridge_footprint_from_the_spring() {
+    let input = format!(
+        r#"{PLAN}{{"op":"calm_reach","min":[174,32],"max":[186,48]}}
+{{"op":"calm_reach","min":[88,39],"max":[89,40]}}
+{{"op":"calm_reach","min":[-192,-192],"max":[-190,-190]}}
+{{"op":"calm_reach","min":[88,40],"max":[88,40]}}
+{{"op":"calm_reach","min":[-192,-192],"max":[192,192]}}
+"#
+    );
+    let replay = |n| transcript_from(process(n).spawn().unwrap(), &input, 0);
+    let bytes = replay(1);
+    assert_eq!(bytes, replay(4));
+    let replies: Vec<_> = bytes.lines().map(parse).collect();
+    let calm = |wet, max| {
+        json!({"result":"calm_reach","wet_samples":wet,
+        "max_grade":max,"first_over_limit":null})
+    };
+    // Seed 26: independent water queries at [174,32] and [175,33]
+    // differ by 2.682209014892578e-7 m across a one-cell diagonal.
+    assert_eq!(replies[1], calm(92, 1.8966081829902314e-7));
+    // The spring square's four sides each differ by < 0.13 m.
+    // SW: (1.416216641664505 - 1.1822834312915802) / sqrt(1² + 1²)
+    // = 0.16541575939943431 m/m. The other diagonal differs by < 1 mm.
+    let mut spring = json!({"result":"calm_reach","wet_samples":4,
+        "max_grade":0.16541575939943431,"first_over_limit":{
+            "rule":"surface_grade","limit":0.15,"from":[89,39],"to":[88,40],
+            "surface_elevations":[1.1822834312915802,1.416216641664505],
+            "grade":0.16541575939943431}});
+    assert_eq!(replies[2], spring);
+    assert_eq!(replies[3], calm(0, 0.));
+    assert_eq!(replies[4], calm(1, 0.));
+    spring["wet_samples"] = json!(502);
+    assert_eq!(replies[5], spring);
+}
+
+#[test]
+fn calm_reach_preserves_plan_journal_and_fingerprint_even_on_refusal() {
+    let mut s = Session::recording().unwrap();
+    s.execute(serde_json::from_str(PLAN).unwrap()).unwrap();
+    let traffic = json!({"op":"traffic","flows":[{
+        "from":"bakery","to":"mill","count":1,"interval_ticks":24}]});
+    s.execute(serde_json::from_value(traffic).unwrap()).unwrap();
+    let state = |s: &mut Session| {
+        (
+            serde_json::to_vec(&s.world).unwrap(),
+            serde_json::to_vec(s.export_journal().unwrap()).unwrap(),
+            serde_json::to_vec(&s.execute(strategy_engine::Command::Fingerprint {}).unwrap())
+                .unwrap(),
+        )
+    };
+    let before = state(&mut s);
+    let query = |min, max| strategy_engine::Command::CalmReach { min, max };
+    s.execute(query([88, 39], [89, 40])).unwrap();
+    assert!(state(&mut s) == before);
+    for cmd in [
+        query([0, 1], [0, 0]),
+        query([1, 0], [0, 0]),
+        query([-193, 0], [0, 0]),
+        query([0, -193], [0, 0]),
+        query([0, 0], [193, 0]),
+        query([0, 0], [0, 193]),
+        query([i32::MIN; 2], [i32::MAX; 2]),
+    ] {
+        s.execute(cmd).unwrap_err();
+        assert!(state(&mut s) == before);
+    }
+}
+
 fn generated(workers: u32) -> [Value; 3] {
     let west = include_str!("../../scenes/forest.jsonl").trim();
     let east = json!({"op":"generate","recipe":{"landscape":"town","seed":18,
