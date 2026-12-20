@@ -264,11 +264,17 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Cross above a tunnel without switching levels and deliver via stairs (#50)
 - [x] Keep authored and generated routes on their surfaces through shared vertices (#55)
 - [x] [Walk a saved road across gentle dry relief](testing.md#walk-a-hill-road) and reject an unsafe width (#76)
-- [ ] Start the single-native-road test with an ordinary road already present and check the first native road is unchanged immediately after refusing a second ID
-- [ ] Pin all three relief profile limits: accept exactly 4,096 points and refuse 4,097
-- [ ] Follow relief per leg or document why an unrelated native road changes a flat 4,095-point `via` trip from arrival to `terrain profile exceeds 4096 points`
-- [ ] Prove or guard the 21-vertex `clip_face` capacity under floating-point rounding; fuzz nearly collinear roads with fixed seeds
-- [ ] Raise or restate the 2,048-cell paint window before larger maps: a 1.3 m wide native road fits about 61.8 m at 45° versus 508–679 m along an axis
+- [x] Start the single-native-road test with an ordinary road already present and check the first native road is unchanged immediately after refusing a second ID (#104)
+- [x] Pin all three relief profile limits: accept exactly 4,096 points and refuse 4,097 (#104)
+- [x] Follow relief per native leg so an unrelated road cannot break a flat 4,095-waypoint trip (#104)
+- [x] Guard the 21-vertex `clip_face` capacity under floating-point rounding; fuzz nearly collinear and tangent roads with fixed seeds (#104)
+- [x] [Explain and test the 2,048-cell paint window](testing.md#walk-a-hill-road) at 45° and along an axis (#104)
+- [ ] Space the three close cuts in `native_road_compares_close_cuts_to_the_last_retained_waypoint` on binary-exact offsets or compare with a stated tolerance: `8.000000012` matches only because `Segment::intersect` cancels the rounding (7.000000012 + 1 is one ULP higher)
+- [ ] Pin the inclusive `<= EPS` merge boundary in `Routing::between_with` with two route cuts exactly 10 nm apart
+- [ ] Remove or test the `p.level == q.level` guard in the `between_with` merge loop: stair and grade landings are at least 2 m apart, so no committed route reaches it
+- [ ] Test a 2,049-cell hill-road window (3 × 683) and the paint budget at exactly 4,096 and 4,097 triangles
+- [ ] Wire `Navigation::native_road()` when a navigation version carries native roads or supports streamed motion
+- [ ] Raise the 2,048-cell paint window before larger maps
 - [ ] Carry a road over water between sloping banks
 - [x] [Find a dry crest](testing.md#find-a-dry-crest) and its uninterrupted cover on generated relief (#95)
 - [ ] Cross a generated cave and ridge at the same point without changing levels

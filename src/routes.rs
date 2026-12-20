@@ -49,6 +49,15 @@ impl Road {
             Self::On { level, .. } => level,
         }
     }
+
+    // A native road is one straight segment. Both endpoints of a ground
+    // leg must lie on it, including projections and cuts at junctions.
+    pub(crate) fn native_leg(&self, a: DVec2, b: DVec2) -> bool {
+        matches!(self, Self::Native { .. })
+            && [a, b]
+                .into_iter()
+                .all(|p| project(p, self).distance <= crate::network::EPS)
+    }
 }
 
 impl World {
