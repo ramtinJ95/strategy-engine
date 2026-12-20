@@ -4102,6 +4102,26 @@ Of 16,378 timber loads, 250 are carried and the rest reserved; none has
 arrived. This is a resident test with a fixed night setting, not streaming,
 rain or a restart from a save. Each process replays from tick zero.
 
+#### Match the first bread credit at night
+
+Keep the same plan and 16,384 residents. Instead of setting the time at
+tick 360, start at 17:00 with [progression](#set-resident-time), rate 91
+and remainder 2,200. Run the [offscreen comparison](../src/viewer/drive/night.rs):
+
+```sh
+for n in 1 4; do
+  STRATEGY_WORKERS=$n cargo test --locked --lib daylight_first_bread_at_night -- --ignored --test-threads=1
+done
+```
+
+At tick 5,474 the store has no bread. At **5,475** it has one: request 2,
+unit 0. The minute changes on that tick: 2,200 + 5,475 × 91 = 139 × 3,600
++ 25, or **19:19** with remainder 25. The viewer replays through 5,465,
+selects bread and plays 5 frames at 30 Hz or 24 at 144 Hz. Both match the
+headless clock, light and nine fingerprint sections. Compare scene PNGs
+at both limits and the full viewer PNG with one worker; the sidebar shows
+how many workers actually ran, which can vary with a pool.
+
 ### Compare two deliveries
 
 Does stopping when the second grain arrives change the mill at tick 564?
