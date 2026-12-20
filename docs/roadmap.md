@@ -72,8 +72,11 @@ with named surfaces. Generated strokes stand in for hand-painted art.
    independent landmarks and roll lists, roof coverage and a loaded
    0.8 m passage through the paired doors, including turns at the setback.
    The [assembled geometry tests](../src/geometry/assembly.rs) sample
-   17 layouts at eight door angles by default. CI also runs the full
-   3,312-layout sweep and 243,936 translated rain probes in release mode.
+   17 layouts at eight door angles by default. CI runs all 3,312 layouts,
+   1,024 translated assemblies, 6,144 translated opening-limit cases and
+   1,322,592 rain probes in release mode. The [roof checks](../src/geometry/assembly/envelope.rs)
+   clip the wall and trim against the tile slopes and verify the corners
+   and gable seams on 320 assemblies.
    On the [planted street](../scenes/street-verge.jsonl), the
    [forest tests](../src/generate/forest.rs) check crown clearance and
    7 m sight lines at all seven entrances after rerolls.

@@ -199,8 +199,8 @@ impl BuildingKit {
                     return Err(format!("{name}.{field} needs at least one choice"));
                 }
             }
-            // The steepest pitch over a minimum 4 m plot must still clear
-            // the swinging leaves below the 16 cm eaves beam.
+            // Keep the original clearance envelope on the steepest 4 m
+            // plot, even though the tile bed now lifts the soffit.
             for &form in &b.roofs {
                 if !kit.clears_door(
                     form,

@@ -166,6 +166,24 @@ the edges. Then set `door_angle` to 90 and compare the same view.
 {"op":"capture","cutaway":"b","camera":{"target":[0,1.7],"target_y":1.4,"yaw":199,"tilt":47,"span":5.2,"size":[1152,720]}}
 ```
 
+Now repeat near an f32 spacing change. Both rays should hit the near
+leaf (`door`, about 0.37 m), not the other jamb or a distant wall.
+
+```jsonl
+{"op":"site","id":"b","center":[0,8191.9994],"size":[4,4],"door":"south","door_angle":0,"wall_height":3,"roof_rise":1.5,"construction":{"archetype":"house","roof":"gable","front_bay":"window","side_bay":"window","plaster":"lime","tile":"tile"}}
+{"op":"shelter","at":[0.9,1.2,8193.78482421875],"drift":[10,-0.25]}
+{"op":"shelter","at":[0.9,1.2,8193.79443359375],"drift":[10,0]}
+{"op":"capture","cutaway":"b","camera":{"target":[0,8193.6994],"target_y":1.4,"yaw":199,"tilt":47,"span":5.2,"size":[1152,720]}}
+```
+
+The kit assembles in one local frame and translates the finished model.
+Its origin, entrance line and hinge offsets use the largest f32 spacing
+on the plot including trim (at most 1/1,024 m). This grid applies to
+geometry, not to the saved parcel, entrance or paths. The two boards and
+all four stops share one depth plane exactly when closed. In motion, the
+builder resolves the rounded centre offset along the two rotated axes
+so rounding changes half-extents slightly instead of moving the pivot.
+
 **Map settings → Street → Replace map** uses the village limits. The
 [inspector replay](../tests/traces/street-inspector.jsonl) cycles the
 mill's landmarks, raises home1's wall to 6 m, adds sails, drags the
@@ -189,8 +207,14 @@ On deep hips the wheel mounts at the rear, away from the door. On wide
 or square hips the ridge runs parallel to the entrance wall and the wheel
 sits on a side wall. Width and depth drags on hips commit on release,
 so crossing square repeatedly during one drag won't spin the roof.
-Separate eave panels carry the full overhang past the 3 cm wall plate on
-every side. Both roof forms allow 15–32 cm of overhang. The sail hub sits
+The tiles start 9 cm above the wall at the eaves and meet at the original
+ridge height. Their edges turn down 5 cm into the beams. The overhang
+folds back under the tiles instead of pushing timber through them. Check
+the last courses with a 4 m square slate roof at wall/rise 3.2/4 m and
+2.6/0.5 m, both gable and hip. Aim at `[0.6,1.8]`, 20 cm above wall
+height, with yaw 24°, span 5.8 m and tilt 40° (steep) or 32° (shallow).
+
+Both roof forms allow 15–32 cm of overhang past the 3 cm plate. The sail hub sits
 17 cm beyond the roof edge, keeping the cap within the 75 cm setback.
 The bearing tower sits 1 m inboard. Even its outer post corners sit 6 cm
 inside the wall line, through the hip rather than above the skirt.
@@ -229,33 +253,41 @@ without losing an active trip. The setback test puts a road beside a
 neighbour's, turning left or right from all four door sides.
 
 The [assembly tests](../src/geometry/assembly.rs) sample 17 layouts by
-default. CI explicitly runs both ignored release sweeps. The full matrix
+default. CI explicitly runs the ignored release sweeps. The full matrix
 checks the emitted boxes and triangles on 3,312 valid layouts at 0°, 1°,
 10°, 15°, 45°, 75°, 87° and 90°. It crosses ten footprints (including
 just off square and the first furnished 4.5 m square), four entrances,
 both archetypes and roofs, all landmarks and six wall/rise pairs.
-Only combinations rejected for eave clearance are skipped.
+Only combinations rejected for eave clearance are skipped. Repeat all
+six checks on 1,024 more assemblies at 32 placements, including fractional
+footprints, mixed-axis offsets and both sides of exponent changes.
 
 - Allow 2 cm of overlap at panel returns, panes and the sill stop.
   At a moving joint, overlap **in projection**, not by pushing one
   solid through another. A strip on one leaf backs the centre seam.
   Shrink the projected edges of all wall solids by 5 mm and sweep
-  every interval between heights. Require uninterrupted coverage
-  from floor to top beam: at least 1 cm of lap after rounding.
-- Trace horizontal and rising rays. Separately, fire 243,936 public
-  `shelter` probes from 40 cm inside the wall at 28 translations through
-  ±9,999.8 m. Aim at actual jamb and glass edges, their midpoint and
-  either side. A zero-distance hit, an eave or a hit past the wall fails.
-  Check the closed centre seam exactly on all four sides.
+  every interval between heights. Require a connected chain through the
+  solid depths from end to end, with 1 cm of fixed lap after rounding.
+  Check both the closed centre seam and stop plane exactly on all sides.
+- Trace horizontal and rising rays. Separately, fire 1,322,592 public
+  `shelter` probes through ±9,999.8 m. Include jambs, glass edges and
+  their midpoint, corners, the wall-to-roof join, vertical rain and
+  grazing shots beside the door up to and including parallel to the
+  wall. A zero-distance hit or escaping to a distant surface fails.
 - Require contact from below or at the side, connected back to ground.
   Require every upright corner inside the footprint and seated in the
   shell or on its base. Each moving board must touch its own jamb along
   the full hinge edge, not just at a point or via its hardware.
-- Allow 10 µm for contact and penetration in the origin-centred matrix.
+- Allow 10 µm for contact and penetration at every distance.
   Test each leaf against the other and every fixed piece. Also assemble
-  192 opening-limit cases, including 1.02 and 1.04 m doors at 85° and 89°.
+  192 opening-limit cases at the origin and 6,144 at the 32 placements,
+  including 1.02 and 1.04 m doors at 85° and 89°.
+- [Clip each face against the tile triangles](../src/geometry/assembly/envelope.rs)
+  on 320 roofs spanning pitch and overhang limits. Check the returned
+  edges share vertices around every corner, land inside the beams and
+  meet the gable infill. Check both rakes contact each gable.
 - Reject same-facing overlaps of different paint above 1 cm² **or**
-  above 10 µm mean width, excluding buried ground faces. Reject plaster
+  above 10 µm mean width, excluding buried ground faces. Reject wall plaster
   touching sloping tiles, even along an edge.
 
 The 960 original single-door layouts are diagnostic only. They pass
@@ -276,11 +308,11 @@ for the whole capture, including ground and roads:
 | Layout | Pieces | Uploaded triangles | Camera + shadow | Vertex bytes | Index bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Meadow | 1,330 | 15,432 | 30,864 | 183,968 | 185,184 |
-| Street | 1,304 | 15,472 | 30,944 | 196,384 | 185,664 |
+| Street | 1,461 | 15,332 | 30,664 | 195,920 | 183,984 |
 
-Both views took six draw calls and two bind group sets on Metal. Solid
-eave trim and the moving quads of both leaves cost more vertices despite
-the lower piece count. These are not savings from reuse or distance
+Both views took six draw calls and two bind group sets on Metal. The eave
+returns and moving quads of both leaves cost more vertices despite the
+lower triangle count. These are not savings from reuse or distance
 simplification.
 
 ### Compare local and shared mills

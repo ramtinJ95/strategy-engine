@@ -126,7 +126,8 @@ impl Model {
             ..
         } = *roof;
         let radius = (depth * 0.5).min(3.2);
-        // Clear the 7.5 cm fascia and 7.2 cm spar with 2.3 cm to spare.
+        // Keep the 7.5 cm fascia allowance even with the new flush edge:
+        // a 7.2 cm spar still has at least 2.3 cm to spare.
         let offset = if fitted { lip + 0.17 } else { 0.61 };
         // Seat the bearing on a timber-framed tower at the gable. The
         // outboard wheel stays above the walls even on a shallow roof.
