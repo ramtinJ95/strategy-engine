@@ -1,30 +1,111 @@
-//! Intercept the route as a named field *before* Serde's internally tagged
-//! enum can buffer it as Content. This also handles a route before the op.
-//! Only the remaining fields go through the tagged operation decoder.
+//! Peel off the bounded route before the tagged decoder buffers any fields.
+//! Forward all other fields once, even when the route precedes the op.
 use super::{Action, Change, Forecast, Probe, route_id};
 use crate::{Route, Waypoint};
 use serde::{
     Deserialize, Deserializer,
-    de::{self, Error, SeqAccess, Visitor},
+    de::{
+        self, DeserializeSeed, Error, IntoDeserializer, MapAccess, SeqAccess, Visitor,
+        value::MapAccessDeserializer,
+    },
 };
 use std::{fmt, marker::PhantomData};
 
-#[derive(Deserialize)]
-struct Message {
-    #[serde(default, deserialize_with = "present_route")]
+struct Message;
+
+impl<'de> Visitor<'de> for Message {
+    type Value = (Result<Operation, String>, Option<Route>);
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a streamed action")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, input: A) -> Result<Self::Value, A::Error> {
+        let mut fields = Fields {
+            input,
+            route: None,
+            phase: Phase::BeforeTag,
+        };
+        let op = Operation::deserialize(MapAccessDeserializer::new(&mut fields));
+        // Preserve the input cursor for tag and syntax errors, but don't
+        // attach the closing brace to errors in the buffered payload.
+        match op {
+            Err(e) if !matches!(fields.phase, Phase::Payload) => Err(e),
+            result => Ok((result.map_err(|e| e.to_string()), fields.route)),
+        }
+    }
+}
+
+struct Fields<A> {
+    input: A,
     route: Option<Route>,
-    #[serde(flatten, deserialize_with = "operation")]
-    op: Result<Operation, String>,
+    phase: Phase,
 }
 
-// Return the tagged decoder's own diagnostic after reading the envelope;
-// otherwise serde_json appends the position of the envelope's closing brace.
-fn operation<'de, D: Deserializer<'de>>(d: D) -> Result<Result<Operation, String>, D::Error> {
-    Ok(Operation::deserialize(d).map_err(|e| e.to_string()))
+enum Phase {
+    BeforeTag,
+    TagValue,
+    AfterTag,
+    Payload,
 }
 
-fn present_route<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Route>, D::Error> {
-    route(d).map(Some)
+impl<'de, A: MapAccess<'de>> MapAccess<'de> for Fields<A> {
+    type Error = A::Error;
+
+    fn next_key_seed<K: DeserializeSeed<'de>>(
+        &mut self,
+        seed: K,
+    ) -> Result<Option<K::Value>, A::Error> {
+        while let Some(key) = self.input.next_key::<String>()? {
+            if key != "route" {
+                if key == "op" {
+                    self.phase = Phase::TagValue;
+                }
+                return seed.deserialize(key.into_deserializer()).map(Some);
+            }
+            if self.route.is_some() {
+                return Err(A::Error::duplicate_field("route"));
+            }
+            #[derive(Deserialize)]
+            struct Bounded(#[serde(deserialize_with = "route")] Route);
+            self.route = Some(self.input.next_value::<Bounded>()?.0);
+        }
+        if matches!(self.phase, Phase::AfterTag) {
+            self.phase = Phase::Payload;
+        }
+        Ok(None)
+    }
+
+    fn next_value_seed<V: DeserializeSeed<'de>>(&mut self, seed: V) -> Result<V::Value, A::Error> {
+        if matches!(self.phase, Phase::TagValue) {
+            // Buffered enum identifiers can also be integer variant indices.
+            // Admit only strings, including inside a scenario's region action.
+            self.phase = Phase::AfterTag;
+            self.input.next_value_seed(Name(seed))
+        } else {
+            self.input.next_value_seed(seed)
+        }
+    }
+}
+
+// Resolve the variant while the cursor is still on the tag string.
+struct Name<T>(T);
+
+impl<'de, T: DeserializeSeed<'de>> DeserializeSeed<'de> for Name<T> {
+    type Value = T::Value;
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_str(self)
+    }
+}
+
+impl<'de, T: DeserializeSeed<'de>> Visitor<'de> for Name<T> {
+    type Value = T::Value;
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("variant identifier")
+    }
+    fn visit_str<E: Error>(self, name: &str) -> Result<T::Value, E> {
+        self.0.deserialize(name.into_deserializer())
+    }
 }
 
 #[derive(Deserialize)]
@@ -66,7 +147,7 @@ enum Operation {
 
 impl<'de> Deserialize<'de> for Action {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let Message { route, op } = Message::deserialize(d)?;
+        let (op, route) = d.deserialize_map(Message)?;
         let op = op.map_err(D::Error::custom)?;
         if route.is_some() && !matches!(op, Operation::Forecast { .. }) {
             return Err(D::Error::custom("unexpected route outside forecast"));
@@ -119,7 +200,24 @@ enum Checked {
 }
 
 pub(super) fn route<'de, D: Deserializer<'de>>(d: D) -> Result<Route, D::Error> {
-    Checked::deserialize(d)
+    struct SingleKey;
+    impl<'de> Visitor<'de> for SingleKey {
+        type Value = Route;
+        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            f.write_str("a route object with a single key")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Route, A::Error> {
+            let route = Checked::deserialize(MapAccessDeserializer::new(&mut map))?;
+            if map.next_key::<de::IgnoredAny>()?.is_some() {
+                return Err(A::Error::invalid_value(
+                    de::Unexpected::Map,
+                    &"map with a single key",
+                ));
+            }
+            Ok(route)
+        }
+    }
+    d.deserialize_map(SingleKey)
 }
 
 const ID_LIMIT: &str = "forecast id exceeds 64 bytes";
@@ -203,5 +301,75 @@ impl Action {
         [Route::LIMIT, ID_LIMIT]
             .into_iter()
             .find(|&limit| limit == reason)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buffered_op_rejects_variant_indices_too() {
+        // Scenario commands buffer their nested action before decoding it.
+        #[derive(Debug, Deserialize)]
+        #[serde(tag = "op", rename_all = "snake_case")]
+        enum Scenario {
+            Region {
+                #[serde(rename = "action")]
+                _action: Action,
+            },
+        }
+        let line = r#"{"op":"region","action":{"op":1}}"#;
+        let err = serde_json::from_str::<Scenario>(line).unwrap_err();
+        assert!(
+            err.to_string().contains("expected variant identifier"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn only_envelope_errors_carry_the_input_cursor() {
+        let err = serde_json::from_str::<Action>(r#"{"op":"foo"}"#).unwrap_err();
+        assert_eq!((err.line(), err.column()), (1, 11));
+        for (line, reason) in [
+            (r#"{"at":[1,1]}"#, "missing field `op` at line 1 column 12"),
+            (r#"{"op":"surface"}"#, "missing field `at`"),
+        ] {
+            let err = serde_json::from_str::<Action>(line).unwrap_err();
+            assert_eq!(err.to_string(), reason);
+        }
+    }
+
+    #[test]
+    fn only_forecast_accepts_route_in_either_field_order() {
+        for line in [
+            r#"{"route":{"path":"plot1"},"op":"focus","at":[0,0]}"#,
+            r#"{"op":"focus","at":[0,0],"route":{"path":"plot1"}}"#,
+            r#"{"op":"pump","route":{"path":"plot1"}}"#,
+        ] {
+            let err = serde_json::from_str::<Action>(line).unwrap_err();
+            assert_eq!(err.to_string(), "unexpected route outside forecast");
+        }
+    }
+
+    #[test]
+    fn malformed_route_reports_the_shape_not_a_json_syntax_error() {
+        for (line, reason) in [
+            (
+                r#"{"op":"forecast","route":123}"#,
+                "invalid type: integer `123`, expected a route object with a single key",
+            ),
+            (
+                r#"{"op":"focus","at":[0,0],"route":123}"#,
+                "invalid type: integer `123`, expected a route object with a single key",
+            ),
+            (
+                r#"{"op":"forecast","route":{"path":"plot1","path":"plot2"}}"#,
+                "invalid value: map, expected map with a single key",
+            ),
+        ] {
+            let err = serde_json::from_str::<Action>(line).unwrap_err();
+            assert!(err.to_string().starts_with(reason), "{err}");
+        }
     }
 }

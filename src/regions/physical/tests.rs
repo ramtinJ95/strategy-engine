@@ -178,6 +178,35 @@ fn forecast_finds_cold_overhang_and_observes_save_revision() {
 }
 
 #[test]
+fn streamed_op_must_be_a_string_before_execution() {
+    let pkg = Package::new(RANGE);
+    let mut s = pkg.stream();
+    for line in [
+        r#"{"op":6,"changes":[{"kind":"door","id":"plot1","angle":25}]}"#,
+        r#"{"op":0,"at":[0,0]}"#,
+        r#"{"op":1}"#,
+        r#"{"op":8,"route":{"points":[[0,-5],[0,5]]},"speed":2,"width":0.6,"height":1.8}"#,
+        r#"{"op":123}"#,
+        r#"{"op":true}"#,
+        r#"{"op":null}"#,
+    ] {
+        let reply = serde_json::from_str::<Action>(line).map(|a| s.execute(a).map(drop));
+        assert_eq!(s.cache.revision, 0, "{line}");
+        assert!(s.cache.focus.is_none());
+        let w = &s.cache.worker;
+        assert_eq!(
+            (w.requests, w.stats.loads, w.stats.forecast.visits),
+            (0, 0, 0)
+        );
+        let error = reply.unwrap_err().to_string();
+        assert!(
+            error.contains("expected variant identifier at line 1 column"),
+            "{line}: {error}"
+        );
+    }
+}
+
+#[test]
 fn forecast_decode_stops_before_the_tail_even_when_route_precedes_op() {
     // Invalid JSON after point 4097 must not be read. A tagged-enum
     // Content buffer or an unbounded Vec would try to parse the tail.
