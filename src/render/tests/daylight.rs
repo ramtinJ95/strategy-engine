@@ -33,12 +33,12 @@ fn daylight_traffic_reaches_a_receiver_below_zero() {
     }
     .resolve()
     .unwrap();
-    let sun = Vec3::new(-1., 15_f32.to_radians().tan(), 0.);
+    let sun = Some(Vec3::new(-1., 15_f32.to_radians().tan(), 0.));
     let body = DVec3::new(-11., -7.88, 0.);
     // The head is 2.02 m above the floor. Its shadow moves 7.54 m
     // east into the image (x = -3.46), well beyond the noon guard.
     assert!(c.traffic_view(-9., sun)(body));
-    assert!(!c.traffic_view(-9., camera::SUN)(body));
+    assert!(!c.traffic_view(-9., Some(camera::SUN))(body));
     assert!(!c.traffic_view(-8., sun)(body));
     assert!(!c.traffic_view(-9., sun)(body - DVec3::X * 6.));
 
@@ -46,8 +46,8 @@ fn daylight_traffic_reaches_a_receiver_below_zero() {
     // time: half-span + 2 m + 2.12 m times 1.495 (14:00) or 1.4 (noon).
     let near = DVec3::new(-9.06, -7.88, 0.);
     let afternoon = crate::Environment::new(840).unwrap().light();
-    assert!(c.traffic_view(-9., afternoon.direction)(near));
-    assert!(!c.traffic_view(-9., camera::SUN)(near));
+    assert!(c.traffic_view(-9., Some(afternoon.direction))(near));
+    assert!(!c.traffic_view(-9., Some(camera::SUN))(near));
 }
 
 #[test]

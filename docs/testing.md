@@ -2678,6 +2678,9 @@ the previous plan and trial survive a rejected edit or map load.
 Run `cargo test --locked --test agents daylight` to check the saved
 environment and `set_time` schemas. Both advertise integers from 0 to
 1439. Both `map` and `set_time` reject `"600"` but accept `600`.
+The decoder rejects the string before `Session::execute`. On Ridge at
+tick 120, compare `inspect` and `fingerprint` before and after each
+rejection. Both replies must match and one more step must reach tick 121.
 
 The session samples daylight once per prepared frame, before choosing
 which walkers can cast shadows into view. Does drawing change the trial?
@@ -2733,7 +2736,7 @@ The [schedule](../src/environment.rs) is **provisional**, not an approved
 look or a calendar. Interpolate linear RGB and horizontal metres per metre
 of rise. Keep 10:00–14:00 unchanged. Fade the sun from 14:00 to 18:00,
 holding its elevation at 15° from 17:00 (Dusk). Only while the direct
-key is zero, 18:00–19:00, turn the same shadow map to the moon. Fade it
+key is zero, 18:00–19:00, turn the light direction to the moon. Fade it
 in by 20:00. Night (22:00) uses option B: ambient floor (.085,.108,.150),
 moon (.16,.19,.23), elevation 53°, azimuth 46° from +Z towards +X.
 Reverse the sequence from 04:00, with the morning azimuth and Dawn at
@@ -2771,6 +2774,18 @@ shadowed grass ≥25. These checks measure contrast, not whether a person
 can find the crossing. Compare RGBA and depth against all casters at
 Dawn, Dusk and Night. At 36 m in Town, the 320×200 night check also pins
 83,686 shadow triangles and 30 total draws, including the camera pass.
+
+**Ambient only.** Repeat the Town queue replay above with
+`for m in 1079 1080 1110 1140 1141`. From 18:00 through 19:00 and
+05:00 through 06:00, inclusive, the direct key is exactly zero. Skip
+the shadow pass and collect walkers for the eye alone. Keep the 2 m
+guard for a body or load straddling the image edge. At 18:00 expect
+zero static shadow triangles instead of 68,702, 9 draws instead of 21,
+and 944 dynamic bytes instead of 1,584 (25 walkers instead of 45).
+The shadow pass returns at 19:01. Run
+`cargo test --locked --lib daylight_ambient_only -- --include-ignored --test-threads=1`
+to check both turns. A nonzero green key too small to affect sky colour
+forces the full pass for a byte comparison of the resolved image.
 
 At the two brightest 15° presets, repeat the [physical workshop
 check](#fit-the-daylight-shadow-map). Missed shadows on Metal at
@@ -2946,7 +2961,7 @@ casters and use the same matrix for submission and sampling.
 
 Run `cargo test --locked --lib shadow_fit` to check the 36 m, 84 m and
 survey lenses through all 1,440 minutes, including moonlight and both
-ambient-only turns: the renderer still projects the map then. Doubling
+ambient-only turns: the projection still exists without a depth pass. Doubling
 the light direction must preserve the matrix exactly. With the 36 m target
 centred between −16 and 22 m, both X half-widths at 14:00 are 50.099 m;
 the old 0.2% square was 49.999 m. At midnight the fitted half-widths

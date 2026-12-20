@@ -1,6 +1,90 @@
-//! Classify visible samples with a second, test-only shader. Read luma
-//! only from the unmodified renderer, never from the classification pass.
+//! Ambient-only submissions and night contrast. The contrast mask uses
+//! a second shader; read luma only from the unmodified renderer.
 use super::*;
+
+#[test]
+fn daylight_ambient_only_culls_offscreen_solo_without_losing_edge_walkers() {
+    let mut s = crate::Session::default();
+    let travel =
+        r#"{"op":"travel","route":{"points":[[0,0],[10,0]]},"speed":2,"width":2,"height":3}"#;
+    s.execute(serde_json::from_str(travel).unwrap()).unwrap();
+    let mut frame = Frame::default();
+    let mut c = Camera {
+        span: 8.,
+        yaw: 0.,
+        target_y: 1.5,
+        ..Camera::default()
+    }
+    .resolve()
+    .unwrap();
+    for (minute, outside) in [
+        (299, 1),
+        (300, 0),
+        (360, 0),
+        (361, 1),
+        (1080, 0),
+        (1140, 0),
+        (1141, 1),
+    ] {
+        s.execute(crate::Command::SetTime { minute }).unwrap();
+        c.target[0] = 7.;
+        s.prepare_frame(&mut frame, c, 0.);
+        assert_eq!(frame.len(), outside, "{minute}");
+        c.target[0] = 4.25; // centre outside, part of the walker still in view
+        s.prepare_frame(&mut frame, c, 0.);
+        assert_eq!(frame.len(), 1, "{minute}");
+    }
+}
+
+#[test]
+#[ignore = "ambient queue versus a full shadow pass; requires a wgpu adapter"]
+fn daylight_ambient_only_skips_casters_but_matches_the_full_pass() {
+    let mut s = crate::Session::default();
+    for line in include_str!("../../../scenes/town.jsonl").lines() {
+        s.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    s.execute(crate::Command::Step { ticks: 900 }).unwrap();
+    let mut r = Renderer::new().unwrap();
+    let g = r.upload(&s.world, None).unwrap();
+    let c = queue_camera([320, 200]).resolve().unwrap();
+    let target = r.target(c.size);
+    let floor = s.world.height_bounds()[0];
+    let mut frame = Frame::default();
+    for minute in [299, 300, 330, 360, 361, 1079, 1080, 1110, 1140, 1141] {
+        s.execute(crate::Command::SetTime { minute }).unwrap();
+        s.prepare_frame(&mut frame, c, floor);
+        let stats = r.draw(&g, c, &target, None, &frame);
+        if matches!(minute, 299 | 361 | 1079 | 1141) {
+            assert!(stats.last_static.shadow > 0, "{minute}");
+            continue;
+        }
+        assert_eq!(stats.last_static.shadow, 0, "{minute}");
+        assert_eq!(stats.dynamic_upload_bytes, 144 + 25 * 32, "{minute}");
+        let pixels = r.readback(&target.output).unwrap();
+        // Force a real shadow pass and caster collection without changing
+        // even one f32 bit when added to the sky (each channel > 0.05).
+        let mut control = s.world.environment.sample();
+        control.light.direct = glam::Vec3::Y * 1e-20;
+        frame.prepare(control, s.trial.as_ref(), c, floor);
+        let full = r.draw(&g, c, &target, None, &frame);
+        assert!(full.last_static.shadow > 0 && full.draw_calls > stats.draw_calls);
+        if matches!(minute, 360 | 1080) {
+            assert_eq!(full.dynamic_upload_bytes, 144 + 45 * 32, "{minute}");
+        }
+        assert!(pixels == r.readback(&target.output).unwrap(), "{minute}");
+    }
+}
+
+fn queue_camera(size: [u32; 2]) -> Camera {
+    Camera {
+        target: [-58., -50.],
+        target_y: 1.,
+        span: 36.,
+        yaw: -19.,
+        tilt: Some(45.),
+        size,
+    }
+}
 
 #[test]
 #[ignore = "night queue and crossing contrast; requires a wgpu adapter"]
@@ -36,14 +120,7 @@ fn daylight_moon_contrast() {
     )
     .unwrap();
     let size = [1440, 900];
-    let queue = Camera {
-        target: [-58., -50.],
-        target_y: 1.,
-        span: 36.,
-        yaw: -19.,
-        tilt: Some(45.),
-        size,
-    };
+    let queue = queue_camera(size);
     let crossing = Camera {
         size,
         ..Camera::default()

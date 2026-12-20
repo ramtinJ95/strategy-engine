@@ -138,6 +138,11 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
+    // Shadow visibility only multiplies the direct key, never the sky.
+    pub(crate) fn shadow_direction(&self) -> Option<glam::Vec3> {
+        (self.light.direct != glam::Vec3::ZERO).then_some(self.light.direction)
+    }
+
     pub fn prepare(
         &mut self,
         environment: crate::environment::Snapshot,
@@ -149,7 +154,12 @@ impl Frame {
         self.walkers.clear();
         self.loaded = 0;
         match trial {
-            Some(crate::Trial::Solo(m)) => self.push(m.pose(), false),
+            Some(crate::Trial::Solo(m)) => {
+                if self.shadow_direction().is_some() || camera.traffic_view(floor, None)(m.position)
+                {
+                    self.push(m.pose(), false);
+                }
+            }
             Some(crate::Trial::Traffic(t)) => t.poses(self, camera, floor),
             None => {}
         }
@@ -672,6 +682,13 @@ impl Renderer {
                 &mut submitted.camera,
             ),
         ] {
+            #[cfg(test)]
+            let draws = &mut self.tree_draws[usize::from(colors.is_empty())];
+            #[cfg(test)]
+            draws.clear();
+            if matches!(sight, visibility::View::Sun(_)) && frame.shadow_direction().is_none() {
+                continue;
+            }
             let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 color_attachments: colors,
                 depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
@@ -718,10 +735,6 @@ impl Renderer {
                     pass.draw_indexed(range, 0, first..first + 1);
                 });
             }
-            #[cfg(test)]
-            let draws = &mut self.tree_draws[usize::from(colors.is_empty())];
-            #[cfg(test)]
-            draws.clear();
             let mut active = None;
             for page in geometry.pages() {
                 let buffers::Kind::Trees { fir, max_radius } = page.kind else {

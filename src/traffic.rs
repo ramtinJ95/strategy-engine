@@ -802,7 +802,7 @@ impl Traffic {
     }
 
     pub(crate) fn poses(&self, output: &mut Frame, camera: crate::Camera, floor: f32) {
-        let visible = camera.traffic_view(floor, output.light.direction);
+        let visible = camera.traffic_view(floor, output.shadow_direction());
         for a in &self.agents {
             let Some(p) = a.position.filter(|p| visible(*p)) else {
                 continue;
