@@ -680,6 +680,14 @@ fn stacked_boulders_pick_walk_restore_and_reject_atomically() {
         assert_eq!(blocked["hit"]["level"], level);
         send(&json!({"op":"remove","id":id})).unwrap();
         assert_eq!(send(walk).unwrap()["status"], "arrived");
+        if id == "high" {
+            // Low is back under the cap. The same ray must stop on the
+            // now bare deck, not select the boulder through the rock.
+            let bare = send(pick).unwrap();
+            assert!(bare["site"].is_null());
+            assert_eq!(bare["level"], "pass");
+            assert_eq!(bare["terrain"], "span");
+        }
         let mut replace = original["sites"][id].clone();
         replace["op"] = json!("site");
         replace["id"] = json!(id);
