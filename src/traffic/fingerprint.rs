@@ -53,6 +53,7 @@ impl Traffic {
             lanes,
             supply,
             custody,
+            distance,
             work,
             districts: _,
             pool: _,
@@ -97,6 +98,12 @@ impl Traffic {
 
         let mut admission = Section::new("lanes");
         lanes.feed(&mut admission);
+        // Optional, versioned suffix: untracked trials keep v2 byte for byte.
+        // Retired traversals cannot be derived after a turn or reassignment.
+        if let Some(ledger) = distance {
+            "surface_distance.v1".feed(&mut admission);
+            ledger.feed(&mut admission);
+        }
         let mut initializer = Section::new("initializer");
         let mut stock = Section::new("supply");
         let mut production = Section::new("production");
