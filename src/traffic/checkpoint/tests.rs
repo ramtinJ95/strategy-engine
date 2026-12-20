@@ -82,6 +82,20 @@ fn checkpoint_budget_covers_the_widest_json_fields() {
     assert!(serde_json::to_vec(&row).unwrap().len() < ROW_BYTES);
     assert!(serde_json::to_vec(&header).unwrap().len() <= HEADER_BYTES);
     const { assert!(HEADER_BYTES + MAX_AGENTS * ROW_BYTES <= MAX_CHECKPOINT) };
+
+    let mut widest = header;
+    widest.walkers.resize_with(MAX_AGENTS, || Walker {
+        level: row.level.clone(),
+        ..row
+    });
+    widest.freight = Some(Freight::widest());
+    let len = serde_json::to_vec(&widest).unwrap().len();
+    assert!(len <= MAX_CHECKPOINT, "{len} exceeds {MAX_CHECKPOINT}");
+    // Only the two whole-MiB roundings may add slack. With 20-digit
+    // indices the unrounded calculation must match every byte.
+    assert!(MAX_CHECKPOINT - len < 2 << 20);
+    #[cfg(target_pointer_width = "64")]
+    assert_eq!(len, TRAFFIC_BYTES + FREIGHT_BYTES);
 }
 
 #[test]

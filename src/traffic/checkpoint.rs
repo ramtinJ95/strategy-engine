@@ -11,8 +11,12 @@ const FORMAT: u32 = 2;
 // one unescaped ASCII level ID. The envelope includes three cursor integers.
 const ROW_BYTES: usize = 104 + 6 * 20 + 3 * 24 + crate::MAX_ID_LEN;
 const HEADER_BYTES: usize = 93 + 3 * 20 + r#","freight":null"#.len();
+// No trailing walker comma; freight replaces the header's null. Keep
+// the walking budget and round the optional freight extension separately.
+const TRAFFIC_BYTES: usize = HEADER_BYTES + MAX_AGENTS * ROW_BYTES - 1;
+const FREIGHT_BYTES: usize = Freight::MAX_BYTES - "null".len();
 pub(crate) const MAX_CHECKPOINT: usize =
-    (HEADER_BYTES + MAX_AGENTS * ROW_BYTES).next_multiple_of(1 << 20);
+    TRAFFIC_BYTES.next_multiple_of(1 << 20) + FREIGHT_BYTES.next_multiple_of(1 << 20);
 
 #[cfg(test)]
 mod tests;
