@@ -343,6 +343,11 @@ night navigation test remain open.
 - [x] Orbit the 3D view and retain direct shadows through camera cutaways (#3, #5)
 - [x] Probe rain cover without changing shelter for a cutaway (#6, #47)
 - [x] Save and replay fixed resident daylight from 10:00 to 14:00 (#58)
+- [ ] Derive both wall-light test rays from stated azimuths and elevations and move the 14:00 west-wall sample away from saturation (254/255)
+- [ ] Run the stale room-guard control in both Forest and Town in the debug graphics selection
+- [ ] Exercise an east-facing door in a sun-pass visibility test
+- [ ] Check the lifted-roof draw bound at street and settlement zoom in the debug graphics selection
+- [ ] Reword the three remaining CI comments in `src/render/tests/buildings.rs` and `src/render/tests/daylight.rs` to describe local verification
 - [ ] Approve the lighting colours (human check)
 - [ ] Light the settlement through day and night and add rain
 - [ ] Inspect roof edges, shadows and foliage in motion at noon, dusk and night, dry and wet (human check)
