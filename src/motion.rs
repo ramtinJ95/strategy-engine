@@ -226,7 +226,7 @@ impl Levels {
         let change = self.changes[..n].last()?;
         let previous = match change.boundary {
             // On either half of a grade link use the same closed footprint
-            // as surface_at. X can round onto the rim while Z is still moving.
+            // as surface_at. One axis can round onto the rim before the other.
             Boundary::Grade(deck) if next <= change.start + 1 => {
                 let entering = change.level != GROUND;
                 deck.contains(position.xz()) != entering
@@ -318,7 +318,7 @@ impl Levels {
                         "no connection between {owner} and {next} on this leg; use both {hint} landings"
                     ));
                 };
-                // Split at link_z: a full-width body has no lateral slack
+                // Split at the declared link: a full-width body has no slack
                 // in the declared strip, even for near-coincident landings.
                 path.push(DVec3::new(rim.x, pair[0].y, rim.y));
                 self.has_grade = true;
