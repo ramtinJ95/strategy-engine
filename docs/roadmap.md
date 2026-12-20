@@ -410,7 +410,10 @@ test remain open.
 - [x] Orbit the 3D view and retain direct shadows through camera cutaways (#3, #5)
 - [x] Probe rain cover without changing shelter for a cutaway (#6, #47)
 - [x] Save and replay fixed resident daylight from 10:00 to 14:00 (#58)
-- [ ] Fit the shadow map to visible receivers away from noon (in review: #73)
+- [x] Fit the shadow map to visible receivers away from noon (#73)
+- [ ] Compare one full-scene stop at the image edge against the unfitted shadow box, since the all-caster check renders both sides into the same fitted map
+- [ ] Use one padding factor for the fitted and unfitted shadow boxes so the fitted box is never the wider one
+- [ ] Gate the 30° and 15° eave rows and the azimuth 0° foot rows in the low-sun contact test, not only 8° at -57°
 - [ ] Test `Camera::traffic_view` with a floor below zero together with a non-noon sun
 - [ ] Derive both wall-light test rays from stated azimuths and elevations and move the 14:00 west-wall sample away from saturation (254/255)
 - [ ] Run the stale room-guard control in both Forest and Town in the debug graphics selection
