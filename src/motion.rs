@@ -11,7 +11,7 @@ use crate::{
     spatial::Bounds,
     terrain::{GROUND, Transition},
 };
-use glam::{DVec3, Vec3Swizzles};
+use glam::{DVec2, DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -53,14 +53,74 @@ struct Resolved<'a> {
     follow: bool,
 }
 
+// Only preparation reads geometry. The resulting Motion owns its whole
+// profile and stop, and uses the same clock for both sources.
+pub(crate) trait Reads<'a> {
+    fn layers(&self) -> Option<&'a World> {
+        None
+    }
+
+    fn entry(&mut self, id: &str, y: f64) -> Result<(DVec3, DVec3, &'a str), String>;
+    fn path(&self, id: &str) -> Result<Vec<RoutePoint<'a>>, String>;
+    fn between(&self, from: &str, to: &str) -> Result<Vec<(RoutePoint<'a>, bool)>, String>;
+    fn support(&mut self, p: DVec2, level: Option<&str>) -> Result<crate::Support<'a>, String>;
+    fn road_height(&mut self, p: RoutePoint<'a>) -> Result<f64, String>;
+    fn wet(&mut self, a: DVec2, b: DVec2, size: DVec2) -> Result<bool, String>;
+    fn profile(&mut self, points: Vec<DVec3>, lift: f64) -> Result<Vec<DVec3>, String>;
+    fn sweep(&mut self, cast: geometry::Cast) -> Result<Option<(f64, Hit)>, String>;
+}
+
+impl<'a> Reads<'a> for &'a World {
+    fn layers(&self) -> Option<&'a World> {
+        Some(*self)
+    }
+    fn entry(&mut self, id: &str, y: f64) -> Result<(DVec3, DVec3, &'a str), String> {
+        let (from, to) = self.entry_line(id, y)?;
+        Ok((from, to, self.sites[id].owner()))
+    }
+    fn path(&self, id: &str) -> Result<Vec<RoutePoint<'a>>, String> {
+        Ok(self.snapshot().path(id)?.tagged(self).collect())
+    }
+    fn between(&self, from: &str, to: &str) -> Result<Vec<(RoutePoint<'a>, bool)>, String> {
+        self.snapshot()
+            .between_with(from, to, |p, native| (p, native))
+    }
+    fn support(&mut self, p: DVec2, level: Option<&str>) -> Result<crate::Support<'a>, String> {
+        self.surface_at(p, level)
+    }
+    fn road_height(&mut self, p: RoutePoint<'a>) -> Result<f64, String> {
+        Ok(World::road_height(self, p.at, p.level))
+    }
+    fn wet(&mut self, a: DVec2, b: DVec2, size: DVec2) -> Result<bool, String> {
+        Ok(self
+            .relief
+            .as_ref()
+            .is_some_and(|f| f.grid.wet_footprint(a, b, size)))
+    }
+    fn profile(&mut self, points: Vec<DVec3>, lift: f64) -> Result<Vec<DVec3>, String> {
+        match &self.relief {
+            Some(field) => field.profile(points, lift),
+            None => Ok(points),
+        }
+    }
+    fn sweep(&mut self, cast: geometry::Cast) -> Result<Option<(f64, Hit)>, String> {
+        Ok(self.sweep_cast(cast))
+    }
+}
+
 impl<'a> RoutePoint<'a> {
-    fn lift(self, world: &World, lift: f64, follow: bool) -> Resolved<'a> {
-        let y = world.road_height(self.at, self.level) + lift;
-        Resolved {
+    fn lift(
+        self,
+        read: &mut impl Reads<'a>,
+        lift: f64,
+        follow: bool,
+    ) -> Result<Resolved<'a>, String> {
+        let y = read.road_height(self)? + lift;
+        Ok(Resolved {
             pos: DVec3::new(self.at.x, y, self.at.y),
             level: self.level,
             follow,
-        }
+        })
     }
 }
 
@@ -78,7 +138,7 @@ impl Route {
 
     fn custom_points<'a>(
         &self,
-        world: &'a World,
+        read: &mut impl Reads<'a>,
         lift: f64,
         points: impl ExactSizeIterator<Item = [f64; 2]>,
     ) -> Result<Vec<Resolved<'a>>, String> {
@@ -91,7 +151,7 @@ impl Route {
                 if !in_bounds(at.into()) {
                     return Err(Self::LIMIT.into());
                 }
-                let support = world.surface_at(at.into(), self.requested(i))?;
+                let support = read.support(at.into(), self.requested(i))?;
                 Ok(Resolved {
                     pos: DVec3::new(at[0], lift + support.elevation, at[1]),
                     level: support.level,
@@ -149,17 +209,17 @@ fn unsupported(level: &str) -> String {
     format!("leg lacks full-width support on {level}; use both stair landings to change elevation")
 }
 
-fn sweep_legs(
-    world: &World,
+fn sweep_legs<'a>(
+    read: &mut impl Reads<'a>,
     path: &[DVec3],
     first: usize,
     size: DVec3,
-    support: Option<&str>,
+    support: Option<(&World, &str)>,
 ) -> Result<Option<Stop>, String> {
     for next in first..path.len() {
         let cast = geometry::Cast::segment(path[next - 1], path[next], size);
-        let contact = world.sweep_cast(cast);
-        if let Some(level) = support
+        let contact = read.sweep(cast)?;
+        if let Some((world, level)) = support
             && !world.supports_leg(level, cast, path[next], contact.as_ref())
         {
             return Err(unsupported(level));
@@ -259,28 +319,29 @@ impl Levels {
         })
     }
 
-    fn profile(
+    fn profile<'a>(
         &mut self,
-        world: &World,
-        input: Vec<Resolved<'_>>,
+        read: &mut impl Reads<'a>,
+        input: Vec<Resolved<'a>>,
         lift: f64,
         size: DVec3,
     ) -> Result<(Vec<DVec3>, Option<Stop>), String> {
         // A mixed itinerary needs the per-leg walk below, even without spans.
         let follow = input[1].follow;
-        if world.spans.is_empty()
-            && world.terrace.is_none()
-            && input[1..].iter().all(|p| p.follow == follow)
-        {
+        let Some(world) = read.layers().filter(|world| {
+            !world.spans.is_empty()
+                || world.terrace.is_some()
+                || input[1..].iter().any(|p| p.follow != follow)
+        }) else {
             let input = input.into_iter().map(|p| p.pos).collect();
-            let path = if follow && let Some(field) = &world.relief {
-                field.profile(input, lift)?
+            let path = if follow {
+                read.profile(input, lift)?
             } else {
                 input
             };
-            let stop = sweep_legs(world, &path, 1, size, None)?;
+            let stop = sweep_legs(read, &path, 1, size, None)?;
             return Ok((path, stop));
-        }
+        };
         let mut path = vec![input[0].pos];
         let mut owner = input[0].level;
         if let Some(owner) = world.level_tag(owner) {
@@ -342,7 +403,13 @@ impl Levels {
             // its first contact, including relief facets and stair links.
             // Later waypoints still have to name valid levels and links.
             if stop.is_none() {
-                stop = sweep_legs(world, &path, first, size, link.is_none().then_some(owner))?;
+                stop = sweep_legs(
+                    read,
+                    &path,
+                    first,
+                    size,
+                    link.is_none().then_some((world, owner)),
+                )?;
             }
         }
         Ok((path, stop))
@@ -350,6 +417,13 @@ impl Levels {
 }
 
 impl Motion {
+    pub(crate) fn body(speed: f64, width: f64, height: f64) -> Result<(DVec3, f64), String> {
+        if !(0.1..=120.).contains(&speed) {
+            return Err("speed must be 0.1..120 m/s".into());
+        }
+        geometry::body(width, height)
+    }
+
     pub(crate) fn start(
         world: &World,
         route: Route,
@@ -360,23 +434,19 @@ impl Motion {
         Self::start_on(world, route, speed, width, height, None)
     }
 
-    fn start_on(
-        world: &World,
+    fn start_on<'a>(
+        mut read: impl Reads<'a>,
         route: Route,
         speed: f64,
         width: f64,
         height: f64,
-        map: Option<&crate::Snapshot<'_>>,
+        map: Option<&crate::Snapshot<'a>>,
     ) -> Result<Self, String> {
-        if !(0.1..=120.).contains(&speed) {
-            return Err("speed must be 0.1..120 m/s".into());
-        }
-        let (size, y) = geometry::body(width, height)?;
+        let (size, y) = Self::body(speed, width, height)?;
         let mut between = None;
         let points: Vec<_> = match &route {
             Route::Doorway(id) => {
-                let (from, to) = world.entry_line(id, y)?;
-                let level = world.sites[id].owner();
+                let (from, to, level) = read.entry(id, y)?;
                 [from, to]
                     .map(|pos| Resolved {
                         pos,
@@ -386,62 +456,61 @@ impl Motion {
                     .to_vec()
             }
             Route::Path(id) => {
-                let (_, inside) = world.entry_line(id, y)?;
-                let snapshot = world.snapshot();
-                let path = snapshot.path(id)?;
-                path.tagged(world)
+                let (_, inside, _) = read.entry(id, y)?;
+                let path = read.path(id)?;
+                let level = path[0].level;
+                path.into_iter()
                     .rev()
-                    .map(|p| p.lift(world, y, false))
-                    .chain([Resolved {
+                    .map(|p| p.lift(&mut read, y, false))
+                    .chain([Ok(Resolved {
                         pos: inside,
-                        level: path.owner(world),
+                        level,
                         follow: false,
-                    }])
-                    .collect()
+                    })])
+                    .collect::<Result<_, _>>()?
             }
             Route::Between { from, to } => {
-                let (_, origin) = world.entry_line(from, y)?;
-                let (_, destination) = world.entry_line(to, y)?;
+                let (_, origin, _) = read.entry(from, y)?;
+                let (_, destination, _) = read.entry(to, y)?;
                 let route = match map {
-                    Some(snapshot) => {
-                        snapshot.between_with(from, to, |p, native| p.lift(world, y, native))?
-                    }
-                    None => world
-                        .snapshot()
-                        .between_with(from, to, |p, native| p.lift(world, y, native))?,
+                    Some(snapshot) => snapshot.between_with(from, to, |p, native| (p, native))?,
+                    None => read.between(from, to)?,
                 };
                 between = Some([from.clone(), to.clone()]);
                 let start = Resolved {
                     pos: origin,
-                    level: route[0].level,
+                    level: route[0].0.level,
                     follow: false,
                 };
                 let end = Resolved {
                     pos: destination,
-                    level: route.last().unwrap().level,
+                    level: route.last().unwrap().0.level,
                     follow: false,
                 };
-                std::iter::once(start).chain(route).chain([end]).collect()
+                std::iter::once(Ok(start))
+                    .chain(
+                        route
+                            .into_iter()
+                            .map(|(p, native)| p.lift(&mut read, y, native)),
+                    )
+                    .chain([Ok(end)])
+                    .collect::<Result<_, _>>()?
             }
             Route::Points(points) | Route::On { points, .. } => {
-                route.custom_points(world, y, points.iter().copied())?
+                route.custom_points(&mut read, y, points.iter().copied())?
             }
-            Route::Via(points) => route.custom_points(world, y, points.iter().map(|p| p.at))?,
+            Route::Via(points) => route.custom_points(&mut read, y, points.iter().map(|p| p.at))?,
         };
         if points.windows(2).any(|p| p[0].pos == p[1].pos) {
             return Err("travel legs must have nonzero length".into());
         }
-        if let Some(f) = &world.relief
-            && f.grid.water.is_some()
-            && points.windows(2).any(|p| {
-                f.grid
-                    .wet_footprint(p[0].pos.xz(), p[1].pos.xz(), size.xz())
-            })
-        {
-            return Err("walking footprint crosses water; no bridge or ford".into());
+        for p in points.windows(2) {
+            if read.wet(p[0].pos.xz(), p[1].pos.xz(), size.xz())? {
+                return Err("walking footprint crosses water; no bridge or ford".into());
+            }
         }
         let mut levels = Levels::default();
-        let (points, stop) = levels.profile(world, points, y, size)?;
+        let (points, stop) = levels.profile(&mut read, points, y, size)?;
         let position = points[0];
         let mut trip = Self {
             tick: 0,
@@ -497,15 +566,15 @@ impl Motion {
         Self::forecast_on(world, route, speed, width, height, None)
     }
 
-    pub(crate) fn forecast_on(
-        world: &World,
+    pub(crate) fn forecast_on<'a>(
+        read: impl Reads<'a>,
         route: Route,
         speed: f64,
         width: f64,
         height: f64,
-        map: Option<&crate::Snapshot<'_>>,
+        map: Option<&crate::Snapshot<'a>>,
     ) -> Result<Self, String> {
-        let mut trip = Self::start_on(world, route, speed, width, height, map)?;
+        let mut trip = Self::start_on(read, route, speed, width, height, map)?;
         if trip.moving() {
             trip.advance_to(f64::INFINITY);
             let estimate = (trip.distance * f64::from(TICK_HZ) / speed).ceil() as u64;
