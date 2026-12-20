@@ -455,6 +455,18 @@ enum Trial {
     Traffic(Traffic),
 }
 
+fn check_step_ticks(ticks: u32) -> Result<(), String> {
+    if ticks > 3600 {
+        return Err("step requires 0..3600 ticks".into());
+    }
+    Ok(())
+}
+
+fn step_trial<T>(trial: Option<&mut T>, ticks: u32) -> Result<&mut T, String> {
+    check_step_ticks(ticks)?;
+    trial.ok_or_else(|| "start a travel or traffic trial first".into())
+}
+
 impl Trial {
     #[cfg(feature = "viewer")]
     fn clock(&self) -> (u64, bool) {
@@ -1264,9 +1276,7 @@ impl Session {
                     .map(Reply::Forecast);
             }
             Command::Step { ticks } | Command::StepCensus { ticks } => {
-                if ticks > 3600 {
-                    return Err("step requires 0..3600 ticks".into());
-                }
+                check_step_ticks(ticks)?;
                 return self.step(ticks, matches!(command, Command::StepCensus { .. }));
             }
             Command::ClearMotion {} => {}

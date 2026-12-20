@@ -12,6 +12,8 @@ pub(super) struct Sample {
     ticks: Option<[u64; 2]>,
     pub throttle_ns: u64,
     pub update_ns: u64,
+    /// Caller nanoseconds in accepted simulation step batches. Subset of update_ns; do not sum.
+    step_ns: u64,
     pub prepare_ns: u64,
     scene_ns: u64,
     pub ui_ns: u64,
@@ -77,6 +79,16 @@ impl Recorder {
         }
     }
 
+    // Nested in update: do not advance the adjacent scopes' lap clock.
+    pub(super) fn step(&mut self, batch: impl FnOnce()) {
+        let Some(now) = self.clock else {
+            return batch();
+        };
+        let start = now();
+        batch();
+        self.current.step_ns += (now() - start).as_nanos() as u64;
+    }
+
     pub fn scene<T>(&mut self, draw: impl FnOnce() -> T) -> T {
         self.lap(|p| &mut p.prepare_ns);
         let result = draw();
@@ -136,16 +148,20 @@ mod tests {
         for ticks in [Some([7, 9]), None] {
             r.begin();
             r.lap(|p| &mut p.throttle_ns);
+            if ticks.is_some() {
+                r.step(|| ());
+            }
             r.lap(|p| &mut p.update_ns);
             r.scene(|| ());
             r.finish(ticks, None);
         }
-        assert_eq!(ALLOCATIONS.get(), before);
+        assert_eq!(ALLOCATIONS.get() - before, 0);
+        // Update spans gaps 2 + 3 + 4; only gap 3 is the batch.
         assert_eq!(
             json!(r.read(0)),
             json!([
-                {"serial":1,"ticks":[7,9],"throttle_ns":1,"update_ns":2,"prepare_ns":3,"scene_ns":4,"ui_ns":5},
-                {"serial":2,"ticks":null,"throttle_ns":7,"update_ns":8,"prepare_ns":9,"scene_ns":10,"ui_ns":11}
+                {"serial":1,"ticks":[7,9],"throttle_ns":1,"update_ns":9,"step_ns":3,"prepare_ns":5,"scene_ns":6,"ui_ns":7},
+                {"serial":2,"ticks":null,"throttle_ns":9,"update_ns":10,"step_ns":0,"prepare_ns":11,"scene_ns":12,"ui_ns":13}
             ])
         );
         let before = ALLOCATIONS.get();
@@ -161,6 +177,7 @@ mod tests {
         let calls = CALLS.get();
         r.stop();
         r.begin();
+        r.step(|| ());
         r.finish(None, None);
         assert_eq!(CALLS.get(), calls);
         assert_eq!(r.samples.back().unwrap().serial, 241);
