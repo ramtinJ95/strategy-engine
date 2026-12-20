@@ -603,9 +603,10 @@ but cannot keep a population working across streamed regions.
 - [x] No reachable detour differs only in level, so the ledger prefix check’s `a.level != b.level` has no direct test. Remove it with a proof or explain why to keep it (#119)
 - [x] Assert `$defs["SurfaceDistance"]` and `$defs["CellDistance"]` in the schema test (#119)
 - [x] Skip `surface_distance` and `lane_distance` in `Editor::load` like the other read-only queries (#119)
-- [ ] After refusing route 4,097 in `tracking_is_explicit_bounded_and_atomic`, check the convoy stays held, then release and step to confirm it follows the original route (in review: #138)
-- [ ] Assert the ledger is unchanged after the level-only `divert` refusal in `diversion_cannot_reassign_a_walked_prefix` (in review: #138)
-- [ ] Catch `elapsed` advancing on a blocked walker: `lane_distance_stops_at_the_closed_door` cannot see it past the `prefix_um` clamp (in review: #138)
+- [x] After refusing route 4,097 in `tracking_is_explicit_bounded_and_atomic`, check the convoy stays held, then release and step to confirm it follows the original route (#138)
+- [x] Assert the ledger is unchanged after the level-only `divert` refusal in `diversion_cannot_reassign_a_walked_prefix` (#138)
+- [x] Catch `elapsed` advancing on a blocked walker: `lane_distance_stops_at_the_closed_door` cannot see it past the `prefix_um` clamp (#138)
+- [ ] Assert `agents[1].state == State::Walking` at both checks in `blocked_walker_keeps_the_contact_tick_while_the_queue_moves` so the moving follower is explicit
 - [ ] Record or refuse `track_distance` in any journal or save of a running trial (it changes the `lanes` fingerprint, not the plan)
 - [x] Compare [fixed wear grades](testing.md#compare-fixed-wear-grades) on two approaches and a deck without staining the road below (#113)
 - [ ] Exercise the `wear.wgsl` finish decode for kinds 4 (span tread) and 7 (relief); the mesh test checks the input tags, not the shader
