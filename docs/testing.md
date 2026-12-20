@@ -2142,6 +2142,10 @@ zero water depth. The sweep first hits `tree108` foliage owned by `[2,1]`,
 even though the box stays in `[1,1]`. Inspect still shows no focus, no
 resident regions, no pending load, zero publications and zero GPU bytes.
 
+Like resident `surface`, `sample` reads only relief, ignoring site footprints
+and tree crowns. It always reports `"level":"ground"`; resident `surface`
+omits `level` on maps without spans.
+
 `sample` uses the resident map origin for triangle weights, including on
 either side of a seam. The older `surface` survey keeps its local arithmetic.
 `sweep` reports the first impact per obstacle (all relief counts as one),
