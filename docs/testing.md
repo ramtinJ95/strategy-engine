@@ -799,15 +799,15 @@ draws cover both passes together.
 
 | Scene, span m | Tree vertices C/S | Scene triangles C/S | Tree triangles saved per pass | Draws | p50/p95 ms |
 |---|---:|---:|---:|---:|---:|
-| Forest 24 | 13,602/31,113 | 27,400/72,102 | 0 | 44 | .441/.527 → .831/.893 |
-| Forest 174 | 35,728/36,933 | 218,332/275,656 | 0 | 70 | .563/.637 → .526/.645 |
-| Forest 320 | 36,933 → 30,633 | 275,656 → 264,358 | 11,298 | 72 | .388/.438 → .492/.544 |
-| Highlands 26 | 4,701/18,794 | 10,370/29,467 | 0 | 16 | .331/.383 → .391/.445 |
-| Highlands 106 | 23,161 | 34,930/34,958 | 0 | 18 | .369/.443 → .506/.617 |
-| Highlands 212 | 23,161 → 22,923 | 34,958 → 34,720 | 238 | 18 | .401/.521 → .625/.716 |
-| Town 25 | 3,696/11,116 | 30,832/108,212 | 0 | 23 | .444/.804 → .730/.858 |
-| Town 84 | 11,921/29,518 | 120,068/262,694 | 0 | 28 | .407/.548 → .692/.828 |
-| Town 186 | 30,361 → 29,227 | 269,240 → 268,106 | 1,134 | 22 | .509/.593 → .716/.781 |
+| Forest 24 | 13,602/31,113 | 27,400/72,102 | 0 | 44 | .734/.833 → .780/.952 |
+| Forest 174 | 35,728/36,933 | 218,332/275,656 | 0 | 70 | .704/1.127 → 1.046/1.512 |
+| Forest 320 | 36,933 → 30,633 | 275,656 → 264,358 | 11,298 | 72 | .724/1.149 → .723/.908 |
+| Highlands 26 | 4,701/18,794 | 10,370/29,467 | 0 | 16 | .577/.858 → .860/1.280 |
+| Highlands 106 | 23,161 | 34,930/34,958 | 0 | 18 | .663/.886 → .930/1.329 |
+| Highlands 212 | 23,161 → 22,923 | 34,958 → 34,720 | 238 | 18 | .704/.938 → .812/1.091 |
+| Town 25 | 3,696/11,116 | 30,832/108,212 | 0 | 23 | .608/.902 → .817/1.510 |
+| Town 84 | 11,921/29,518 | 120,068/262,694 | 0 | 28 | .837/1.325 → .772/1.139 |
+| Town 186 | 30,361 → 29,227 | 269,240 → 268,106 | 1,134 | 22 | .703/.879 → .733/.954 |
 
 | Scene | Static vertex bytes | Static index bytes |
 |---|---:|---:|
@@ -827,7 +827,7 @@ renderer with the old copy layout, 30 warmup and 120 measured pairs per
 stop. Time submission through GPU completion, without simulation, UI,
 readback or presentation. Only shared times shown. Other worktrees were
 active on the Mac. Even the unchanged copy control at Forest 320 ranged
-from 0.379 to 1.292 ms p50; these runs cannot establish a frame-time win
+from 0.547 to 1.520 ms p50; these runs cannot establish a frame-time win
 or regression.
 
 **Visual check.** Use the [forest](../scenes/forest.jsonl) with roofs
@@ -869,8 +869,8 @@ at [0, −41], tilt 63°, for the widest crowns:
 
 | Physical width | 20 px, start | 18 px, morph | 16.125 px, merged | 16 px, index switch |
 |---|---:|---:|---:|---:|
-| 960 | 2.001800 → 2.001243 | 1.793939 → 1.797723 | 1.566697 → 1.568420 | 1.535482 → 1.536380 |
-| 1,440 | 1.863066 → 1.863889 | 1.686373 → 1.686413 | 1.429978 → 1.430828 | 1.410764 → 1.410129 |
+| 960 | 2.001800 → 2.001248 | 1.793939 → 1.797723 | 1.566697 → 1.568419 | 1.535482 → 1.536380 |
+| 1,440 | 1.863066 → 1.863899 | 1.686373 → 1.686403 | 1.429978 → 1.430828 | 1.410764 → 1.410129 |
 
 The test also keeps the original forest stops at 112 and 168 m and
 the single-tree zoom and pan checks above. Across all 23 sequences,
