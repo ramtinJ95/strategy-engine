@@ -1,0 +1,6 @@
+{"op":"water","at":[60.5,106.61]}
+{"op":"water","at":[91.5,123.5]}
+{"op":"water","at":[96,90]}
+{"op":"water","at":[95.92,164.5]}
+{"op":"capture","camera":{"target":[90,110],"target_y":1,"span":102,"tilt":78,"yaw":0,"size":[960,620]}}
+{"op":"capture","camera":{"target":[90,110],"target_y":1,"span":68,"tilt":31,"yaw":35,"size":[960,620]}}

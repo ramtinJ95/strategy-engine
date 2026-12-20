@@ -660,6 +660,23 @@ fn vary_one_tree_and_restore_without_rebuilding_the_range() {
 }
 
 #[test]
+#[ignore = "offscreen river viewer; requires a wgpu adapter"]
+fn resident_river_opens_at_the_spillway_and_frames_the_patch() {
+    let mut driver = Driver::new(Some(Path::new("scenes/river.jsonl"))).unwrap();
+    let mut cameras = Vec::new();
+    for line in include_str!("../../tests/traces/river-view.jsonl").lines() {
+        let f = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
+        assert_eq!(f.view.editor_error, None);
+        if f.view.png_base64.is_some() {
+            cameras.push(f.view.camera.unwrap());
+        }
+    }
+    assert_eq!(cameras.len(), 2);
+    assert_eq!(cameras[0].target, [48., -40.]);
+    assert!(cameras[1].span >= 384.);
+}
+
+#[test]
 #[ignore = "offscreen terrain scale trace; requires a wgpu adapter"]
 fn frame_zoom_replace_and_restore_a_range() {
     let mut driver = Driver::new(Some(Path::new("scenes/range.jsonl"))).unwrap();

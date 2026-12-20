@@ -18,6 +18,12 @@ impl Navigation {
             nav.goal.span = 87.;
             nav.goal.target_y = 4.;
             nav.goal.tilt = Some(42.);
+            if let Some(h) = world.hydrology {
+                nav.goal.target = h.spillway.at.map(|v| v as f32);
+                nav.goal.target_y = world.surface(h.spillway.at.map(f64::from).into()).0 as f32;
+                nav.goal.span = 58.;
+                nav.goal.tilt = Some(56.);
+            }
             nav.current = nav.goal;
         }
         nav

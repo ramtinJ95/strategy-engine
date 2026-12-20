@@ -140,7 +140,7 @@ fn building_visibility() {
             let [a, b] = compare(&mut r, &pages, &target, cam, None);
             let before = a.last_static;
             let after = b.last_static;
-            let matrices = cam.matrices(pages[0].ceiling(), camera::SUN);
+            let matrices = cam.matrices(pages[0].height_bounds(), camera::SUN);
             let unmerged = |n, m, view: &visibility::View| {
                 n - indexed::<false>(&pages[1], m, view) + indexed::<true>(&pages[1], m, view)
             };
@@ -414,7 +414,7 @@ fn check_bound(
     };
     let shift = glam::Mat4::from_translation(glam::Vec3::new(-x, 0., -z));
     let [eye, sun] = local
-        .matrices(scenes[0].ceiling(), light.direction)
+        .matrices(scenes[0].height_bounds(), light.direction)
         .map(|m| m * shift);
     let mut totals = [[0; 2]; 2];
     let mut reference = scenes[0].pages();
@@ -585,8 +585,8 @@ impl Scene for Stream {
     fn pages(&self) -> impl Iterator<Item = &Page> {
         self.pages.iter()
     }
-    fn ceiling(&self) -> f32 {
-        self.top
+    fn height_bounds(&self) -> [f32; 2] {
+        [0., self.top]
     }
     fn last_upload(&self) -> StaticUpload {
         StaticUpload::default()
@@ -801,7 +801,7 @@ fn building_visibility_sweep() {
             n += 1;
             let raw = indexed::<true>(
                 &pages[1],
-                c.matrices(pages[1].ceiling(), camera::SUN)[0],
+                c.matrices(pages[1].height_bounds(), camera::SUN)[0],
                 &visibility::View::Eye(c.direction()),
             );
             let count = (b.last_static.camera, raw);
@@ -836,7 +836,7 @@ fn benchmark_building_ranges() {
     for scene in ["town", "forest"] {
         let pages = pair(&r, &load(scene));
         for cam in stops([960, 600]).into_iter().take(3) {
-            let [eye, light] = cam.matrices(pages[0].ceiling(), camera::SUN);
+            let [eye, light] = cam.matrices(pages[0].height_bounds(), camera::SUN);
             let mut times = [[0; 200]; 2];
             for step in 0..220 {
                 for i in [step % 2, 1 - step % 2] {

@@ -236,10 +236,11 @@ impl Ribbons {
 }
 
 pub(crate) struct Geometry {
-    pub(super) ceiling: f32,
+    pub(super) heights: [f32; 2],
     terrain: (
         Option<Relief>,
         Option<Terrace>,
+        Option<crate::Hydrology>,
         BTreeMap<String, crate::Span>,
     ),
     ribbons: Arc<Ribbons>,
@@ -251,7 +252,7 @@ pub(crate) struct Geometry {
 
 pub(crate) trait Scene {
     fn pages(&self) -> impl Iterator<Item = &Page>;
-    fn ceiling(&self) -> f32;
+    fn height_bounds(&self) -> [f32; 2];
     fn last_upload(&self) -> StaticUpload;
     #[cfg(test)]
     fn disable_culling(&self) -> bool {
@@ -275,8 +276,8 @@ impl Scene for Geometry {
             .flatten()
             .chain(self.sites.values().map(|s| &s.page))
     }
-    fn ceiling(&self) -> f32 {
-        self.ceiling
+    fn height_bounds(&self) -> [f32; 2] {
+        self.heights
     }
     fn last_upload(&self) -> StaticUpload {
         self.upload
@@ -436,6 +437,7 @@ impl Renderer {
         let terrain = (
             world.relief.as_ref().map(|f| f.plan),
             world.terrace,
+            world.hydrology,
             (*world.spans).clone(),
         );
         // In a one-page village the two species draws would otherwise
@@ -516,7 +518,7 @@ impl Renderer {
             sites.insert(key, batch);
         }
         Ok(Geometry {
-            ceiling: world.ceiling(),
+            heights: world.height_bounds(),
             terrain,
             ribbons,
             sites,

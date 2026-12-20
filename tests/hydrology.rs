@@ -1,0 +1,395 @@
+use serde_json::{Value, json};
+use strategy_engine::{Command, Session};
+
+const RIVER: &str = include_str!("../scenes/river.jsonl");
+const TRACE: &str = include_str!("traces/river.jsonl");
+
+fn send(s: &mut Session, input: Value) -> Value {
+    serde_json::to_value(s.execute(serde_json::from_value(input).unwrap()).unwrap()).unwrap()
+}
+
+fn reject(s: &mut Session, input: Value) -> String {
+    s.execute(serde_json::from_value(input).unwrap())
+        .unwrap_err()
+}
+
+fn river() -> Session {
+    let mut s = Session::default();
+    s.execute(serde_json::from_str(RIVER).unwrap()).unwrap();
+    s
+}
+
+#[test]
+fn the_inlet_and_outlet_bracket_one_level_lake() {
+    let mut s = Session::default();
+    s.execute(serde_json::from_str(include_str!("../scenes/river-lake.jsonl")).unwrap())
+        .unwrap();
+    let trace = include_str!("traces/river-lake.jsonl");
+    let mut replies = trace
+        .lines()
+        .take(4)
+        .map(|line| send(&mut s, serde_json::from_str(line).unwrap()));
+    let [above, thread, bay, below] = std::array::from_fn(|_| replies.next().unwrap());
+    let level = |v: &Value| v["surface_elevation"].as_f64().unwrap();
+    assert!(level(&above) > level(&thread) && level(&below) < level(&thread));
+    assert!((level(&thread) - level(&bay)).abs() < 0.00001);
+    assert_ne!(thread["current"], json!([0., 0.]));
+    assert_eq!(bay["current"], json!([0., 0.]));
+}
+
+#[test]
+fn release_reaches_the_other_bank_and_leaves_other_catchments_alone() {
+    let mut s = river();
+    let before = serde_json::to_value(&s.world).unwrap();
+    let replies: Vec<_> = TRACE
+        .lines()
+        .map(|line| send(&mut s, serde_json::from_str(line).unwrap()))
+        .collect();
+    let (a, b) = replies.split_at(9);
+    assert_eq!(b[0]["result"], "applied");
+    let b = &b[1..];
+    assert_eq!(a[..2], b[..2]);
+    for i in [2, 3, 5, 6, 7, 8] {
+        assert!(a[i]["depth"].as_f64().unwrap() > 0.);
+        let delta =
+            b[i]["discharge_lps"].as_f64().unwrap() - a[i]["discharge_lps"].as_f64().unwrap();
+        assert!((delta - 1150.).abs() < 0.001);
+    }
+    for i in [3, 5, 6, 7] {
+        assert_ne!(a[i]["current"], b[i]["current"]);
+        let speed = |v: &Value| {
+            serde_json::from_value::<glam::DVec2>(v["current"].clone())
+                .unwrap()
+                .length()
+        };
+        assert!(speed(&b[i]) > speed(&a[i]));
+    }
+    assert!(a[4]["surface_elevation"].is_null() && b[4]["surface_elevation"].is_null());
+    assert!(b[4]["wetness"].as_f64().unwrap() > a[4]["wetness"].as_f64().unwrap());
+    assert_eq!(
+        serde_json::to_value(&s.world).unwrap()["roads"],
+        before["roads"]
+    );
+    let mut copy = Session::default();
+    let plan = serde_json::to_value(&s.world).unwrap();
+    assert_eq!(plan["hydrology"]["spillway"]["id"], 1);
+    assert!(plan["hydrology"].get("samples").is_none());
+    send(&mut copy, json!({"op":"map","plan":plan}));
+    assert_eq!(send(&mut copy, json!({"op":"water","at":[96,-76]})), b[6]);
+}
+
+#[test]
+fn wet_footprint_precedes_missing_stair_only_on_wet_maps() {
+    let mut map = json!({"op":"map","plan":{
+        "sites":{},
+        "spans":{"ridge":{"center":[0,0],"size":[16,8],"height":5,"clear_height":3.25,"opening_width":4}},
+        "relief":{"seed":73,"side":384,"peak":14,"half_pass":10}
+    }});
+    let route = json!({"op":"forecast","route":{"via":[
+        {"level":"ridge","at":[0,0]}, {"level":"ground","at":[96,-76]}
+    ]},"speed":2,"width":0.5,"height":1.8});
+    let mut s = Session::default();
+    send(&mut s, map.clone());
+    assert_eq!(
+        reject(&mut s, route.clone()),
+        "no connection between ridge and ground on this leg; use both stair landings"
+    );
+    map["plan"]["hydrology"] =
+        serde_json::from_str::<Value>(RIVER).unwrap()["recipe"]["hydrology"].clone();
+    send(&mut s, map);
+    assert_eq!(
+        reject(&mut s, route),
+        "walking footprint crosses water; no bridge or ford"
+    );
+}
+
+#[test]
+fn rejected_changes_keep_world_and_trial() {
+    let mut s = river();
+    let before = send(&mut s, json!({"op":"inspect"}));
+    let trial = send(
+        &mut s,
+        json!({"op":"travel","route":{"points":[[0,0],[0,6]]},"speed":1,"width":0.5,"height":1.8}),
+    );
+    for (id, at, release, runoff) in [
+        (1, [0, 0], 1200, 5),
+        (1, [45, 6], 1200, 5),
+        (1, [188, -40], 1200, 5),
+        (1, [i32::MIN, 10], 1200, 5),
+        (1, [48, -40], 8001, 5),
+        (1, [48, -40], 0, 5),
+        (2, [48, -40], 1500, 5),
+        (1, [48, -40], 1500, 101),
+    ] {
+        reject(
+            &mut s,
+            json!({"op":"hydrology","plan":{"spillway":{"id":id,"at":at,"release_lps":release},"runoff_mm_day":runoff}}),
+        );
+    }
+    let tree = json!({"op":"site","id":"intruder","center":[96,-76],"size":[1,1],"prop":"oak"});
+    assert!(reject(&mut s, tree).contains("river"));
+    let reroll = json!({"op":"relief","plan":{"side":384,"seed":74,"half_pass":10,"peak":14}});
+    let error = reject(&mut s, reroll);
+    let id = error.strip_prefix("river would intersect site ").unwrap();
+    assert!(before["sites"].get(id).is_some());
+    assert_eq!(send(&mut s, json!({"op":"inspect"})), before);
+    assert_eq!(send(&mut s, json!({"op":"step","ticks":0})), trial);
+    let edit = TRACE
+        .lines()
+        .find(|line| line.contains("hydrology"))
+        .unwrap();
+    assert_eq!(
+        send(&mut s, serde_json::from_str(edit).unwrap())["result"],
+        "applied"
+    );
+    assert!(reject(&mut s, json!({"op":"step","ticks":1})).contains("start a travel"));
+}
+
+#[test]
+fn rejected_crest_cuts_keep_the_old_relief_and_live_walk() {
+    for (seed, peak, at, release, runoff, reason) in [
+        (8, 14, [24, 24], 1450, 20, "escape over the bank"),
+        (1, 16, [-24, 12], 8000, 100, "cut exceeds 4.5 m"),
+    ] {
+        let mut s = Session::default();
+        send(
+            &mut s,
+            json!({"op":"relief","plan":{"side":96,"seed":seed,"half_pass":10,"peak":peak}}),
+        );
+        let before = send(&mut s, json!({"op":"inspect"}));
+        let trial = send(
+            &mut s,
+            json!({"op":"travel","route":{"points":[[0,0],[0,6]]},"speed":1,"width":0.5,"height":1.8}),
+        );
+        let error = reject(
+            &mut s,
+            json!({"op":"hydrology","plan":{"spillway":{"id":1,"at":at,"release_lps":release},"runoff_mm_day":runoff}}),
+        );
+        assert!(error.contains(reason), "{error}");
+        assert_eq!(send(&mut s, json!({"op":"inspect"})), before);
+        assert_eq!(send(&mut s, json!({"op":"step","ticks":0})), trial);
+    }
+}
+
+#[test]
+fn the_footprint_not_just_the_centre_must_stay_on_dry_land() {
+    let mut s = Session::default();
+    let Command::Generate { mut recipe } = serde_json::from_str(RIVER).unwrap() else {
+        unreachable!()
+    };
+    recipe.trees = 0;
+    recipe.rocks = 0;
+    s.execute(Command::Generate { recipe }).unwrap();
+    send(
+        &mut s,
+        json!({"op":"site","id":"bank","center":[82,-78.75],"size":[1,1],"prop":"oak"}),
+    );
+    let before = serde_json::to_value(&s.world).unwrap();
+    let mut plan = before["hydrology"].clone();
+    plan["spillway"]["release_lps"] = json!(8000);
+    assert!(reject(&mut s, json!({"op":"hydrology","plan":plan})).contains("site bank"));
+    assert_eq!(serde_json::to_value(&s.world).unwrap(), before);
+    for (points, width) in [
+        ([[96., -84.], [96., -70.]], 0.5),
+        ([[96., -72.9], [96.2, -72.9]], 1.5),
+    ] {
+        for p in points {
+            assert_eq!(s.world.water(p.into()).depth, 0.);
+        }
+        for op in ["travel", "forecast"] {
+            let error = reject(
+                &mut s,
+                json!({"op":op,"route":{"points":points},"speed":2,"width":width,"height":1.8}),
+            );
+            assert!(error.contains("water"), "{error}");
+        }
+    }
+    send(
+        &mut s,
+        json!({"op":"travel","route":{"points":[[94,-71],[100,-71]]},"speed":2,"width":0.35,"height":1.8}),
+    );
+    assert_eq!(
+        send(&mut s, json!({"op":"step","ticks":400}))["status"],
+        "arrived"
+    );
+}
+
+#[test]
+fn wet_and_dry_pass_and_flat_border_have_no_obstacle_or_cover() {
+    for scene in [RIVER, include_str!("../scenes/range.jsonl")] {
+        let mut s = Session::default();
+        s.execute(serde_json::from_str(scene).unwrap()).unwrap();
+        for [x, z] in [[0, 0], [192, -89]] {
+            let surface = send(&mut s, json!({"op":"surface","at":[x,z]}));
+            assert_eq!(surface["elevation"], 0.);
+            assert!(surface["part"].is_null());
+            let picked = send(
+                &mut s,
+                json!({"op":"pick","camera":{"target":[x,z]},"pixel":[480,300]}),
+            );
+            assert_eq!(picked["elevation"], 0.);
+            assert!(picked["terrain"].is_null());
+            let sweep = send(
+                &mut s,
+                json!({"op":"sweep","from":[x,0.5,z-2],"to":[x,0.5,z+2],"size":[1,1,1]}),
+            );
+            assert!(sweep["hit"].is_null());
+            assert!(send(&mut s, json!({"op":"shelter","at":[x,0,z]}))["cover"].is_null());
+        }
+    }
+}
+
+#[test]
+fn walker_follows_dry_bank_below_zero() {
+    let mut s = river();
+    let trial = send(
+        &mut s,
+        json!({"op":"travel","route":{"points":[[150,-49],[152,-49]]},"speed":2,"width":0.35,"height":1.8}),
+    );
+    for p in trial["points"].as_array().unwrap() {
+        let sample = s.world.water(glam::DVec2::new(
+            p[0].as_f64().unwrap(),
+            p[2].as_f64().unwrap(),
+        ));
+        assert!(sample.bed_elevation < 0. && sample.depth == 0.);
+        assert!((sample.bed_elevation + 1.12 - p[1].as_f64().unwrap()).abs() < 1e-6);
+    }
+    assert_eq!(
+        send(&mut s, json!({"op":"step","ticks":150}))["status"],
+        "arrived"
+    );
+}
+
+#[test]
+fn resident_only_baker_rejects_wet_recipes_before_creating_a_file() {
+    let dest =
+        std::env::temp_dir().join(format!("unsupported-river-{}.sqlite", std::process::id()));
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_strategy-engine"))
+        .args(["--bake-regions", "scenes/river.jsonl"])
+        .arg(&dest)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("hydrology requires a resident map"));
+    assert!(!dest.exists());
+}
+
+#[test]
+fn signed_bed_matches_surface_pick_and_sweep_and_water_is_not_solid() {
+    let mut s = river();
+    let at = [96., -76.];
+    let wet = s.world.water(at.into());
+    let bed = wet.bed_elevation;
+    assert!(bed < wet.surface_elevation.unwrap() && wet.surface_elevation.unwrap() < 0.);
+    let surface = send(&mut s, json!({"op":"surface","at":at}));
+    assert_eq!(surface["elevation"], bed);
+    assert_eq!(surface["part"], "relief");
+    let picked = send(
+        &mut s,
+        json!({"op":"pick","camera":{"target":at,"target_y":bed,"tilt":75},"pixel":[480,300]}),
+    );
+    assert!((picked["elevation"].as_f64().unwrap() - bed).abs() < 0.0002);
+    let hit = s
+        .world
+        .sweep([96., 3., -76.], [96., -5., -76.], [0.01; 3])
+        .unwrap()
+        .unwrap();
+    assert!((hit.position.y - bed).abs() < 0.015);
+    assert!(
+        s.world
+            .sweep([96., 3., -76.], [96., bed + 0.1, -76.], [0.01; 3])
+            .unwrap()
+            .is_none()
+    );
+    for x in -10..=10 {
+        for z in -192..=192 {
+            let p = [f64::from(x), f64::from(z)].into();
+            assert_eq!(s.world.surface(p), (0., None));
+            assert_eq!(s.world.water(p).wetness, 0.);
+        }
+    }
+}
+
+fn replay(bin: &str, input: &str) -> String {
+    use std::{
+        io::Write,
+        process::{Command as Process, Stdio},
+    };
+    let mut child = Process::new(bin)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // A whole lattice of replies exceeds pipe capacity. Drain while writing.
+    let mut stdin = child.stdin.take().unwrap();
+    let output = std::thread::scope(|scope| {
+        scope.spawn(move || stdin.write_all(input.as_bytes()).unwrap());
+        child.wait_with_output().unwrap()
+    });
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+#[ignore = "set STRATEGY_WET_BASELINE to the release executable from 3d728fa"]
+fn long_flank_water_replies_match_before_total_limits() {
+    use std::fmt::Write;
+    let reference = std::env::var("STRATEGY_WET_BASELINE").unwrap();
+    let mut probes = String::new();
+    for z in -192..=192 {
+        for x in -192..=192 {
+            writeln!(probes, r#"{{"op":"water","at":[{x},{z}]}}"#).unwrap();
+        }
+    }
+    for q in [50, 1450, 8000] {
+        for runoff in [20, 100] {
+            let map = json!({"op":"map","plan":{"sites":{},
+                "relief":{"seed":1083,"side":384,"peak":12,"half_pass":4},
+                "hydrology":{"spillway":{"id":1,"at":[148,-128],"release_lps":q},"runoff_mm_day":runoff}
+            }});
+            let input = format!("{map}\n{probes}");
+            let old = replay(&reference, &input);
+            let new = replay(env!("CARGO_BIN_EXE_strategy-engine"), &input);
+            assert_eq!(old.matches(r#""result":"applied""#).count(), 1);
+            assert_eq!(old.matches(r#""result":"water""#).count(), 385 * 385);
+            assert!(new == old, "reply changed for {q} L/s, runoff {runoff}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "set STRATEGY_DRY_BASELINE to a pre-hydrology executable on this graphics host"]
+fn dry_plans_bytes_and_captures_match_baseline() {
+    let reference = std::env::var("STRATEGY_DRY_BASELINE").unwrap();
+    let compare = |bin: &str, input: &str| {
+        replay(bin, input)
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .collect::<Vec<_>>()
+    };
+    for scene in [
+        include_str!("../scenes/highlands.jsonl"),
+        include_str!("../scenes/range.jsonl"),
+        r#"{"op":"generate","recipe":{"seed":73,"landscape":"highlands","side":384,"homes":4,"trees":240,"rocks":64,"forest":true}}"#,
+    ] {
+        let input = format!(
+            "{}\n{}\n",
+            scene.trim(),
+            json!({"op":"capture","camera":{"target":[28,0],"span":80}})
+        );
+        let old = compare(&reference, &input);
+        let new = compare(env!("CARGO_BIN_EXE_strategy-engine"), &input);
+        assert_eq!(old[0]["result"], "generated");
+        assert_eq!(new[0], old[0]);
+        assert_eq!(new[1]["stats"], old[1]["stats"]);
+        for key in ["scene_vertex_bytes", "scene_index_bytes"] {
+            assert!(old[1]["stats"][key].as_u64().unwrap() > 0);
+            assert_eq!(new[1]["stats"][key], old[1]["stats"][key]);
+        }
+        assert!(old[1]["png_base64"].is_string());
+        assert!(
+            new[1]["png_base64"] == old[1]["png_base64"],
+            "dry capture changed"
+        );
+    }
+}

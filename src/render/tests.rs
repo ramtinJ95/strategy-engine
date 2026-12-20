@@ -619,6 +619,41 @@ fn scene(landscape: Landscape, side: u16) -> crate::World {
 }
 
 #[test]
+#[ignore = "resident river edits; requires a wgpu adapter"]
+fn tree_edits_never_upload_water_but_a_release_does() {
+    let renderer = Renderer::new().unwrap();
+    let mut session = crate::Session::default();
+    session
+        .execute(serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap())
+        .unwrap();
+    let mut geometry = renderer.upload(&session.world, None).unwrap();
+    assert!(geometry.upload.terrain_bytes > 0);
+    let id = String::from("tree1");
+    let mut site = session.world.sites[&id].plan.clone();
+    site.center = glam::DVec2::new(-203., -20.);
+    for edit in [
+        crate::Command::Site {
+            id: id.clone(),
+            site,
+        },
+        crate::Command::Vary {
+            id: id.clone(),
+            seed: 511,
+        },
+        crate::Command::Remove { id },
+    ] {
+        session.execute(edit).unwrap();
+        geometry = renderer.upload(&session.world, Some(&geometry)).unwrap();
+        assert_eq!(geometry.upload.terrain_bytes, 0);
+    }
+    let mut plan = session.world.hydrology.unwrap();
+    plan.spillway.release_lps = 2600;
+    session.execute(crate::Command::Hydrology { plan }).unwrap();
+    geometry = renderer.upload(&session.world, Some(&geometry)).unwrap();
+    assert!(geometry.upload.terrain_bytes > 0);
+}
+
+#[test]
 #[ignore = "close camera clipping regression; requires a wgpu adapter"]
 fn high_focus_keeps_the_picked_door_visible() {
     let mut renderer = Renderer::new().unwrap();
@@ -663,12 +698,21 @@ fn visibility_matches_the_full_mesh_during_orbit_and_cutaway() {
     let size = [480, 320];
     let target = renderer.target(size);
     let poses = Frame::default();
-    for (landscape, side) in [
-        (Landscape::Town, 96),
-        (Landscape::Highlands, 96),
-        (Landscape::Highlands, 384),
+    for (landscape, side, wet) in [
+        (Landscape::Town, 96, false),
+        (Landscape::Highlands, 96, false),
+        (Landscape::Highlands, 384, false),
+        (Landscape::Highlands, 384, true),
     ] {
-        let world = scene(landscape, side);
+        let world = if wet {
+            let mut session = crate::Session::default();
+            session
+                .execute(serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap())
+                .unwrap();
+            session.world
+        } else {
+            scene(landscape, side)
+        };
         let mut geometry = renderer.upload(&world, None).unwrap();
         let town = landscape == Landscape::Town;
         let mut reduced = false;
@@ -687,6 +731,8 @@ fn visibility_matches_the_full_mesh_during_orbit_and_cutaway() {
                 world.sites[id].center.as_vec2().to_array()
             } else if town {
                 [-20., -17.]
+            } else if wet {
+                [96., -76.]
             } else if side == 384 {
                 [148., -124.]
             } else {
@@ -695,10 +741,16 @@ fn visibility_matches_the_full_mesh_during_orbit_and_cutaway() {
             let camera = Camera {
                 size,
                 target: center,
+                target_y: if wet && cutaway.is_none() {
+                    let y = world.surface(glam::Vec2::from(center).as_dvec2()).0 as f32;
+                    assert!(y < 0.);
+                    y
+                } else {
+                    0.
+                },
                 span,
                 yaw,
                 tilt: Some(tilt),
-                ..Camera::default()
             }
             .resolve()
             .unwrap();

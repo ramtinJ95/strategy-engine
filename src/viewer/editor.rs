@@ -77,6 +77,7 @@ impl Editor {
                     | Command::Census {}
                     | Command::Resident { .. }
                     | Command::Surface { .. }
+                    | Command::Water { .. }
                     | Command::Preview {}
                     | Command::Sweep { .. }
                     | Command::Shelter { .. }

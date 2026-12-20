@@ -138,13 +138,19 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
-    pub fn prepare(&mut self, world: &World, trial: Option<&crate::Trial>, camera: Camera) {
+    pub fn prepare(
+        &mut self,
+        world: &World,
+        trial: Option<&crate::Trial>,
+        camera: Camera,
+        floor: f32,
+    ) {
         self.light = world.environment.light();
         self.walkers.clear();
         self.loaded = 0;
         match trial {
             Some(crate::Trial::Solo(m)) => self.push(m.pose(), false),
-            Some(crate::Trial::Traffic(t)) => t.poses(self, camera),
+            Some(crate::Trial::Traffic(t)) => t.poses(self, camera, floor),
             None => {}
         }
     }
@@ -607,7 +613,7 @@ impl Renderer {
             target: std::array::from_fn(|i| camera.target[i] - origin[i]),
             ..camera
         };
-        let [view, light] = local.matrices(geometry.ceiling(), frame.light.direction);
+        let [view, light] = local.matrices(geometry.height_bounds(), frame.light.direction);
         let pixel = camera.span / target.output.width() as f32;
         let data = SceneUniform::pack([view, light], frame.light, trees::limb_scale(pixel), origin);
         // Visibility bounds are still in absolute world space.

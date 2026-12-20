@@ -35,6 +35,12 @@ fn connect(path: &Path) -> Result<Connection> {
 }
 
 pub(super) fn bake(recipe: Recipe, path: &Path) -> Result<usize> {
+    if recipe.hydrology.is_some() {
+        return Err(
+            "hydrology requires a resident map; region packages currently store only dry terrain"
+                .into(),
+        );
+    }
     if recipe.landscape != Landscape::Highlands {
         return Err("only highlands recipes support region baking".into());
     }

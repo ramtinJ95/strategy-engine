@@ -252,12 +252,12 @@ fn rotated_tree_clips_match_separate_copies() {
         append_tree(&mut inputs, &corners, site);
 
         // These targets are whole atlas repeats. Match draw's local
-        // origin and the actual scene ceiling, not a diagonal test view.
+        // origin and the actual scene height bounds, not a diagonal test view.
         let local = Camera {
             target: [0.; 2],
             ..cam
         };
-        let [view, light] = local.matrices(world.ceiling(), Light::NOON.direction);
+        let [view, light] = local.matrices(world.height_bounds(), Light::NOON.direction);
         let uniform = SceneUniform::pack(
             [view, light],
             Light::NOON,
@@ -358,7 +358,7 @@ fn packed_light_preserves_orthographic_w_and_every_light_bit() {
         yaw: 17.,
         ..Camera::default()
     };
-    let [view, light] = cam.matrices(world.ceiling(), sun.direction);
+    let [view, light] = cam.matrices(world.height_bounds(), sun.direction);
     let uniform = SceneUniform::pack([view, light], sun, FULL, [0.; 2]);
     let c = readback(&r, &pipeline, &uniform, &inputs, &copies.vertices[..1])[0];
     let tree = Vec3::from(c.relative).extend(1.);
