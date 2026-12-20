@@ -10,6 +10,25 @@ fn scene() -> [Value; 2] {
 }
 
 #[test]
+fn a_road_across_a_grade_link_names_both_landings_instead_of_suggesting_a_level() {
+    let [mut map, _] = scene();
+    map["plan"]["roads"] = json!({});
+    let mut s = Session::default();
+    send(&mut s, map);
+    for level in [None, Some("ground"), Some("pass")] {
+        let mut road = json!({"op":"road","id":"lane","points":[[-10,0],[0,0]]});
+        if let Some(level) = level {
+            road["level"] = json!(level);
+        }
+        reject(
+            &mut s,
+            road,
+            "grade link on span pass: end one road at each landing (ground [-9,0], pass [-7,0])",
+        );
+    }
+}
+
+#[test]
 fn contact_exactly_on_either_rim_belongs_to_the_deck_in_both_directions() {
     let mut s = Session::default();
     for (x, bank) in [(-16., "west_bank"), (16., "east_bank")] {

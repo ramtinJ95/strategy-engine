@@ -61,6 +61,30 @@ impl World {
         points: &[DVec2],
         requested: Option<&str>,
     ) -> Result<&str, String> {
+        self.resolve_road(points, requested).map_err(|reason| {
+            // A ribbon through the link cannot be made legal by choosing
+            // either level. The span already supplies this part of the road.
+            for (id, span) in &self.spans {
+                if requested.is_some_and(|level| level != GROUND && level != id) {
+                    continue;
+                }
+                for [g, d] in span.links().grades() {
+                    let strip =
+                        Bounds::segment(g - DVec2::Y * ROAD_RADIUS, d + DVec2::Y * ROAD_RADIUS);
+                    if points.windows(2).any(|p| strip.cuts(p[0], p[1])) {
+                        return format!(
+                            "grade link on span {id}: end one road at each landing \
+                             (ground [{},{}], {id} [{},{}])",
+                            g.x, g.y, d.x, d.y
+                        );
+                    }
+                }
+            }
+            reason
+        })
+    }
+
+    fn resolve_road(&self, points: &[DVec2], requested: Option<&str>) -> Result<&str, String> {
         let level = match requested {
             Some(id) => id,
             None if self.spans.is_empty() => GROUND,
