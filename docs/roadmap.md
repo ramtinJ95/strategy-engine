@@ -269,10 +269,11 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Evict and reload a cross-region route without losing or adding connections
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
-- [ ] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (in review: #72)
+- [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)
+- [ ] Refuse `south_bank` on an east-west span in its own test and pin the "on the west or east ends" wording for turned spans
 - [ ] Pick a turned ridge’s shoulder with the cap lifted and sample slanted rain there
 - [ ] Compare culled and unculled frames for north–south spans in the graphics suite
-- [ ] Repeat the reservation wait at the west mouth and with a wide carrier (in review: #72)
+- [x] Repeat the reservation wait at the west mouth and with a wide carrier (#72)
 - [ ] Resolve site support and clearance per surface and draw graded approaches
 - [x] Carve a riverbed and model flow and wetness on resident terrain (#48)
 - [x] Fit or refuse a river near the map edge without sampling beyond the terrain (#74)
@@ -315,7 +316,8 @@ code still assumes a ridge in these places:
   walkable, non-water support across the entire width. Then turn the
   crossing and repeat the two-walker trial.
 - Extend the random rim-ownership generator to the [fixed cases](../tests/terrain/turn.rs)
-  for reservation waits, off-centre blocks and edge links on 2 m banks.
+  for reservation waits, off-centre blocks, edge links on 2 m banks
+  and widths below 0.6 m.
 - Extend the bank lifecycle test with live relief, `move_stairs` and road edits beside banks.
 - `routes::connect` and `routes::generate` target roads on the site's level,
   but they and `check_plot` still use 2D walls and setbacks. `site_level`
