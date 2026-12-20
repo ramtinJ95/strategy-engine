@@ -61,13 +61,37 @@ fn bits<'a>(via: &[RoutePoint<'a>]) -> Itinerary<'a> {
 }
 
 fn compare(world: &World, avoid: Option<&str>) {
+    compare_with(world, avoid, None);
+}
+
+pub(crate) fn compare_with(
+    world: &World,
+    avoid: Option<&str>,
+    package: Option<crate::regions::Navigation>,
+) {
     let mut reference = world.snapshot();
     let mut actual = world.snapshot();
     reference.avoid_road = avoid;
     actual.avoid_road = avoid;
     let old = original(&reference).unwrap();
-    let input = Inputs::from(&actual);
-    let detached = Network::build(&input, |id| id).unwrap();
+    let input;
+    let graph;
+    let detached = if let Some(nav) = &package {
+        assert_eq!(
+            nav.inputs.roads,
+            reference.roads().cloned().collect::<Vec<_>>()
+        );
+        assert_eq!(nav.paths.len(), actual.paths.len());
+        for (id, path) in &mut actual.paths {
+            *path = nav.paths[*id].2.clone();
+        }
+        assert_eq!(actual.paths, reference.paths);
+        &nav._graph
+    } else {
+        input = Inputs::from(&actual);
+        graph = Network::build(&input, |id| id).unwrap();
+        &graph
+    };
     // Node order is observable even when no door happens to use a link.
     assert_eq!(bits(&old.nodes).1, bits(&detached.nodes).1);
     assert_eq!(old.edges, detached.edges);
@@ -83,6 +107,13 @@ fn compare(world: &World, avoid: Option<&str>) {
         }
     }
     reference.network.set(Ok(old)).unwrap();
+    let baked = package.is_some();
+    let empty = World::default();
+    if let Some(nav) = package {
+        // No resident pass to rebuild if the injected graph is bypassed.
+        actual.world = &empty;
+        actual.network.set(Ok(nav._graph)).unwrap();
+    }
     let mut session = Session {
         world: world.clone(),
         ..Session::default()
@@ -91,7 +122,7 @@ fn compare(world: &World, avoid: Option<&str>) {
     for &from in &ids {
         for &to in &ids {
             let expected = reference.between(from, to);
-            let got = if avoid.is_some() {
+            let got = if baked || avoid.is_some() {
                 actual.between(from, to)
             } else {
                 session

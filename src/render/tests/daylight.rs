@@ -75,7 +75,7 @@ fn traffic_retains_an_invisible_walker_whose_shadow_enters_the_image() {
     traffic.poses(&mut noon, c, 0.);
     assert_eq!(noon.len(), 0);
 
-    // Stress the predicate below the public daylight range. The old
+    // Stress the predicate at the minimum solar elevation. The old
     // noon-only predicate rejected this caster even at 15 degrees.
     let mut low = Frame::default();
     low.light.direction = Vec3::new(-1., 15f32.to_radians().tan(), 0.);
@@ -358,8 +358,8 @@ fn daylight_contacts_match_the_finer_map_at_the_fixed_stops() {
     for name in ["town", "forest"] {
         let mut world = load(name);
         let geometry = r.upload(&world, None).unwrap();
-        // One absolute budget per zoom, including noon. Local checks include
-        // interior peaks; the release probe checks every supported minute.
+        // One budget per zoom. Check interior peaks locally in debug;
+        // the release probe covers every minute of the original arc.
         for (camera, (limit, peak, fitted_peak)) in stops().into_iter().zip([
             ((2.5, 0.125), 665, 703),
             ((4., 0.20), 741, 729),
@@ -538,7 +538,11 @@ fn daylight_low_sun_contacts() {
             .sweep_cast(Cast::segment(a.as_dvec3(), b.as_dvec3(), DVec3::ZERO))
             .map(|(_, hit)| hit)
     };
-    for (el, az, light) in low_suns() {
+    // Both ends of the clamped hour have the same direction. Sample
+    // at maximum key on each plateau; azimuth labels rounded to degrees.
+    let clamped = [(420, -30), (1020, -82)]
+        .map(|(m, az)| (15, az, crate::Environment::new(m).unwrap().light()));
+    for (el, az, light) in low_suns().chain(clamped) {
         let sun = light.direction;
         let mut blocked: [Vec<Vec3>; 3] = Default::default();
         let mut lit_foot = Vec::new();
@@ -576,6 +580,8 @@ fn daylight_low_sun_contacts() {
             (30, 0) => (624, limits([0, 0, 68]), 403, [15, 27, 42], [22, 104, 223]),
             (15, 0) => (232, limits([0, 0, 0]), 57, [19, 19, 0], [0, 122, 263]),
             (8, 0) => (72, limits([0, 0, 0]), 0, [0, 0, 0], [0, 160, 320]),
+            (15, -30) => (304, limits([20, 28, 34]), 2486, [6, 0, 27], [0, 11, 0]),
+            (15, -82) => (1196, limits([3, 6, 12]), 2560, [0, 0, 0], [0, 0, 0]),
             _ => unreachable!(),
         };
         assert_eq!(counts, [roof_count, foot_count, 2560]);

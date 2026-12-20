@@ -256,7 +256,14 @@ impl Camera {
                 .transform_vector3(right.cross(Vec3::Y) * (self.half_height() / dir.y))
                 .abs();
         let bounds = radius + offset.abs() * self.rise(heights);
-        let side = self.extent().max(bounds.x.max(bounds.y) * 1.002 + 0.1);
+        // Blend the filtering margin with the fit, not separately per
+        // box. Keep the exact noon square and the full-fit receiver guard.
+        const SHADOW_MARGIN: f32 = 0.002;
+        let factor = 1. + SHADOW_MARGIN * (1. + fit);
+        let pad_shadow = |half: Vec2| half * factor + Vec2::splat(0.1);
+        let side = self
+            .extent()
+            .max(pad_shadow(bounds.truncate()).max_element());
         let mut shadow = self.projection(sun, side, side, heights);
         if fit > 0. {
             // The two end rectangles have equal radii. Interpolate between
@@ -266,7 +273,7 @@ impl Camera {
             let offset = offset.truncate();
             let center = offset * ((floor + top) * 0.5 - self.target_y) * fit;
             let half = radius.truncate() + offset.abs() * ((top - floor) * 0.5);
-            let half = Vec2::splat(side).lerp(half * 1.004 + Vec2::splat(0.1), fit);
+            let half = Vec2::splat(side).lerp(pad_shadow(half), fit);
             shadow = Mat4::from_translation((-center / half).extend(0.))
                 * Mat4::from_scale((Vec2::splat(side) / half).extend(1.))
                 * shadow;
@@ -470,10 +477,11 @@ mod tests {
         let noon = camera.projection(SUN.normalize(), side, side, heights);
         assert_eq!(camera.matrices(heights, SUN)[1], noon);
 
-        for (sun, weight) in [
-            (SUN + Vec3::X * 0.09, 0.5),
-            (Vec3::new(-0.56, 1., 0.96), 1.),
-            (Vec3::new(-1.10, 1., 0.16), 1.),
+        // Half fit: 0.3% margin. Full fit: the original 0.4%.
+        for (sun, weight, scale) in [
+            (SUN + Vec3::X * 0.09, 0.5, 1.003),
+            (Vec3::new(-0.56, 1., 0.96), 1., 1.004),
+            (Vec3::new(-1.10, 1., 0.16), 1., 1.004),
         ] {
             // At 45 degrees each metre up shifts the rectangle 1 m
             // towards +Z. Measure the eight corners in world metres.
@@ -492,10 +500,100 @@ mod tests {
                         }
                     }
                 }
-                let half = (max - min) * 0.502 + 0.1;
+                let half = (max - min) * 0.5 * scale + 0.1;
                 let expected = side + (half - side) * weight;
                 assert!((row.truncate().length().recip() - expected).abs() < 1e-4);
                 assert!((row.w * expected + (max + min) * 0.5 * weight).abs() < 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn shadow_fit_stays_inside_the_padded_square_and_keeps_its_depth() {
+        // The street slab is centred on the target: at 14:00 the fitted
+        // X radius must exactly fill the padded square. The survey lens
+        // exercises the other limit (8 m beyond the ground diagonal).
+        for (span, yaw, tilt, size, target_y, heights) in [
+            (36., -19., 35., [1440, 900], 3., [-16., 22.]),
+            (84., -21., 49., [1440, 900], 3., [-4., 32.]),
+            (24., -22., 65., [480, 320], 14., [-4., 32.]),
+        ] {
+            let camera = Camera {
+                span,
+                yaw,
+                tilt: Some(tilt),
+                size,
+                target_y,
+                ..Camera::default()
+            }
+            .resolve()
+            .unwrap();
+            let w = span / 2.;
+            let h = w * size[1] as f32 / size[0] as f32;
+            let minimum = w.hypot(2. * h) + 8.;
+            let (s, c) = yaw.to_radians().sin_cos();
+            let along = Vec3::new(s, 0., c);
+            let across = Vec3::new(c, 0., -s);
+            let tilt = tilt.to_radians();
+            // The renderer projects all 1,440 keys: the moon replaces the
+            // sun at night and the map still runs in the ambient-only turns.
+            for minute in crate::Environment::FIRST..=crate::Environment::LAST {
+                let direction = crate::Environment::new(minute)
+                    .unwrap()
+                    .sample()
+                    .light
+                    .direction;
+                let m = camera.matrices(heights, direction)[1];
+                // Exercise non-unit Y even for keys authored with Y = 1.
+                // Doubling a direction is exact and must not change its map.
+                let sun = direction * 2.;
+                assert_eq!(m, camera.matrices(heights, sun)[1], "{span} m {minute}");
+                // Project the eight corners in metres, relative to the
+                // camera target. No use of the renderer's box calculation.
+                let right = Vec3::Y.cross(sun).normalize();
+                let up = sun.cross(right).normalize();
+                let mut radius = 0_f32;
+                for y in heights.map(|y| y - target_y) {
+                    for x in [-w, w] {
+                        for z in [-h, h] {
+                            let p = across * x
+                                + Vec3::Y * y
+                                + along * (y / tilt.tan() + z / tilt.sin());
+                            radius = radius.max(p.dot(right).abs()).max(p.dot(up).abs());
+                        }
+                    }
+                }
+                // Fit and caster travel depend on displacement per metre
+                // of rise, not the magnitude of the authored direction.
+                let per_rise = sun / sun.y;
+                let fit = ((per_rise - SUN).length() / 0.18).min(1.);
+                let side = minimum.max(radius * (1.002 + 0.002 * fit) + 0.1);
+                let half = [0, 1].map(|i| m.row(i).truncate().length().recip());
+                for (i, width) in half.into_iter().enumerate() {
+                    let edge = (1. + m.transform_point3(camera.center())[i].abs()) * width;
+                    assert!(edge <= side + 1e-4, "{span} m {minute}: {edge} > {side}");
+                }
+                // Z spans 0.1 .. twice the eye-to-target distance.
+                let depth = (m.row(2).truncate().length().recip() + 0.1) / 2.;
+                let rise = (target_y - heights[0]).max(heights[1] - target_y);
+                let expected =
+                    (rise * per_rise.length() + side * per_rise.x.hypot(per_rise.z) + 1.)
+                        .max(minimum * 2.);
+                assert!(
+                    (depth - expected).abs() < 1e-4,
+                    "{span} m {minute}: {depth} vs {expected}"
+                );
+                if span == 36. {
+                    let pin = match minute {
+                        600 => [26.98621, 19.06874, 73.62812],
+                        720 => [43.21047, 43.21047, 73.62812],
+                        840 => [50.09878, 22.71013, 85.09723],
+                        _ => continue,
+                    };
+                    for (n, want) in [half[0], half[1], depth].into_iter().zip(pin) {
+                        assert!((n - want).abs() < 1e-4, "{minute}: {n} vs {want}");
+                    }
+                }
             }
         }
     }

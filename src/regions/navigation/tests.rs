@@ -1,0 +1,130 @@
+use super::*;
+use crate::{
+    Command,
+    regions::{Stream, bake_with_navigation},
+};
+
+#[test]
+fn reopened_graph_matches_resident_endpoint_pairs() {
+    for source in [
+        include_str!("../../../scenes/range.jsonl"),
+        include_str!("../../../scenes/highlands.jsonl"),
+    ] {
+        let Command::Generate { mut recipe } = serde_json::from_str(source).unwrap() else {
+            unreachable!()
+        };
+        recipe.homes = 4;
+        let path = std::env::temp_dir().join(format!(
+            "navigation-{}-{}.sqlite",
+            std::process::id(),
+            recipe.side
+        ));
+        bake_with_navigation(recipe, &path).unwrap();
+        let mut stream = Stream::open(&path, false).unwrap();
+        let nav = stream
+            .cache
+            .worker
+            .navigation
+            .take()
+            .expect("compiled navigation");
+        drop(stream);
+        std::fs::remove_file(path).unwrap();
+        crate::network::inputs::compare_with(&recipe.build().unwrap(), None, Some(nav));
+    }
+}
+
+#[test]
+fn two_pinned_roads_keep_ids_order_and_f64_bits() {
+    // Highlands currently has only one road, with exactly representable coordinates.
+    let db = Connection::open_in_memory().unwrap();
+    db.execute_batch(
+        "CREATE TABLE source(recipe); INSERT INTO source VALUES('fixture');
+        CREATE TABLE sites(id TEXT PRIMARY KEY, x, z, plan);",
+    )
+    .unwrap();
+    let mut world = crate::World::default();
+    for (id, x) in [("west", -1.1), ("pass", 1.1)] {
+        world
+            .place_road(
+                id.into(),
+                None,
+                vec![DVec2::new(x, -3.), DVec2::new(x, 3.)],
+                None,
+            )
+            .unwrap();
+    }
+    // Not plot1: even a generator-aware ordinal must not reproduce this key.
+    let farm = Site::new([8., 0.], [2., 2.], Some(Side::West));
+    db.execute(
+        "INSERT INTO sites VALUES('farm',1,1,?)",
+        [serde_json::to_string(&farm).unwrap()],
+    )
+    .unwrap();
+    world.place("farm".into(), farm).unwrap();
+    let map = world.snapshot();
+    write(&db, &map).unwrap();
+    cover(&db, 96, "farm", &world.sites["farm"]).unwrap();
+    let header = super::super::storage::Header {
+        recipe: crate::Recipe {
+            homes: 1,
+            side: 96,
+            ..Default::default()
+        },
+        roads: map.roads().map(|r| r.to_vec()).collect(),
+        paths: map.paths.values().flatten().map(|r| r.to_vec()).collect(),
+        bounds: [0., 0.],
+        revision: 0,
+    };
+    let nav = read(&db, &header, &["pass", "west"]).unwrap().unwrap();
+    assert_eq!(nav.paths().next().unwrap().0, "farm");
+    assert_eq!(
+        nav.roads()
+            .map(|(id, r)| (id, r[0].x.to_bits()))
+            .collect::<Vec<_>>(),
+        [("pass", 1.1f64.to_bits()), ("west", (-1.1f64).to_bits())]
+    );
+}
+
+#[test]
+fn writer_refuses_each_unsupported_link_before_creating_tables() {
+    let db = Connection::open_in_memory().unwrap();
+    let world = crate::World::default();
+    let mut map = world.snapshot();
+    let reject = |map: &Snapshot| {
+        assert_eq!(
+            write(&db, map).unwrap_err().to_string(),
+            "navigation v1 requires pinned Highlands roads"
+        );
+        assert!(!db.table_exists(None, "navigation").unwrap());
+    };
+    let link = [DVec2::ZERO, DVec2::X];
+    map.generated_roads.push(Road::Plain(link.to_vec()));
+    reject(&map);
+    map.generated_roads.clear();
+    map.stair_link = Some(link);
+    reject(&map);
+    map.stair_link = None;
+    map.crossings.insert(
+        "ridge",
+        crate::Crossing {
+            ground: link,
+            upper: link,
+            stairs: None,
+            west: None,
+            east: None,
+            north: None,
+            south: None,
+        },
+    );
+    reject(&map);
+}
+
+#[test]
+fn global_budget_charges_dense_graph_and_owner_cover_together() {
+    budget(1, 4, 18, 19460).unwrap();
+    budget(1, 4, 32, 0).unwrap();
+    assert_eq!(
+        budget(1, 4, 32, 19460).unwrap_err().to_string(),
+        "navigation counts exceed 4 MiB budget"
+    );
+}
