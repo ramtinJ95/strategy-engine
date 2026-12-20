@@ -490,6 +490,7 @@ corrupt_navigation! {
 }
 
 corrupt_navigation! {
+    navigation_missing_baked_path: "UPDATE routes SET paths=json_remove(paths,'$[3]')" => "navigation paths differ from baked routes";
     navigation_extra_road: "UPDATE navigation SET roads=2,points=24;
         UPDATE nav_lines SET rank=rank+10 WHERE rank>0; UPDATE nav_lines SET rank=rank-9 WHERE rank>0;
         INSERT INTO nav_lines SELECT 1,0,'west',level,NULL,0,vertices,points FROM nav_lines WHERE id='pass'" => "navigation roads differ from baked routes";
