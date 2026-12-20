@@ -242,7 +242,7 @@ the release and compare again.
 - [ ] Evict and reload a cross-region route without losing or adding connections
 - [ ] Join a road to a deck at grade without stairs (in review: #57)
 - [ ] Resolve site support and clearance per surface and draw graded approaches
-- [ ] Carve a riverbed and model flow and wetness on resident terrain (in review: #48)
+- [x] Carve a riverbed and model flow and wetness on resident terrain (#48)
 - [ ] Carry riverbeds, flow and wetness across region seams (in review: #49)
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
 - [ ] Follow a walker on the deck, sample flow below and check bank planting across the seam
@@ -299,6 +299,8 @@ Reclaim [over-rejected channels and seven lost or smaller lakes](hydrology.md#ov
 Zeroing dry corners reduces effective transport area and the bulk-speed
 seed can reject the resulting throat. Widen it in `Bank::capacity` or
 seed below the speed limit. Keep dry corners still.
+
+Widen `long_course_work` to peaks 4–10 with half-passes 7–15, explicitly including peak 6 with half-pass 11. Re-derive both total caps from the combined maxima and decide whether limits below nine times the per-profile bounds are worth keeping.
 
 **Build:** use Phase 1 boundaries and Phase 2 footprints. Generate drainage,
 riverbeds, cliffs and overlapping walkable surfaces first. Fit foundations,
