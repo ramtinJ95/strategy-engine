@@ -241,6 +241,7 @@ bases.
 - [x] Pin the resident route results that streamed crossings must match (#59)
 - [ ] Evict and reload a cross-region route without losing or adding connections
 - [x] Join a road to a deck at grade without stairs (#57)
+- [ ] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (in review: #68)
 - [ ] Resolve site support and clearance per surface and draw graded approaches
 - [ ] Carve a riverbed and model flow and wetness on resident terrain (in review: #48)
 - [ ] Carry riverbeds, flow and wetness across region seams (in review: #49)
@@ -260,13 +261,12 @@ level-aware segment intersections in `Network`, the level history shared
 by motion and forecasts, and traffic's physical reservations. The current
 code still assumes a ridge in these places:
 
-- `Span` needs flat ground at y = 0. Its `links()` derives a north–south
-  ground passage and an east–west upper road, with an optional south flight
-  and optional level links to solid west and east banks.
+- `Span` needs flat ground at y = 0. Its `links()` derives perpendicular
+  ground and upper crossings. Only an east–west deck can have a south
+  flight or level links to solid west and east banks.
   `surface_at` recognises overlap only inside that span's `opening()`;
   `supports_leg` assumes each non-ground surface is a flat, axis-aligned
-  `Span::bounds` rectangle. Bridges need other orientations and supports
-  on sloping banks.
+  `Span::bounds` rectangle. Bridges need supports on sloping banks.
 - Land the rim on a terrace or graded relief at matching height. Decouple
   grade-link support from `Span::extent()` and `bank_at()` rather than
   adding terrain controls to the span. Check the general heightfield for
