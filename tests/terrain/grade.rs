@@ -1,6 +1,6 @@
 use super::{near, reject, send, stepped_forecast, trip};
 use serde_json::{Value, json};
-use strategy_engine::{Command, Session};
+use strategy_engine::{Command, Motion, MotionStatus, Route, Session, Waypoint};
 
 fn scene() -> [Value; 2] {
     let mut lines = include_str!("../../scenes/grade.jsonl")
@@ -28,24 +28,183 @@ fn a_road_across_a_grade_link_names_both_landings_instead_of_suggesting_a_level(
     }
 }
 
+fn contact_map(x: f64, d: f64) -> Value {
+    let bank = if x < 0. { "west_bank" } else { "east_bank" };
+    let door = if d > 0. { "west" } else { "east" };
+    json!({"op":"map","plan":{
+        "spans":{"pass":{"center":[0,0],"size":[32,12],"height":5,
+            "clear_height":3.25,"opening_width":5,
+            (bank):{"length":16,"height":5,"link_z":0}}},
+        "sites":{"hut":{"center":[x+5.*d,0],"size":[6,6],"door":door,"door_angle":90}}
+    }})
+}
+
+// At a rounded tick sample (including a blocked forecast) the reported
+// horizontal position is authoritative, not distance along the profile.
+fn check_trip(s: &mut Session, route: Route, width: f64, speed: f64, blocked: bool) -> u64 {
+    let check = |s: &Session, m: &Motion| {
+        let p = m.position;
+        let support = s.world.surface_at([p.x, p.z].into(), None).unwrap();
+        assert_eq!(
+            m.level.as_deref(),
+            Some(support.level),
+            "{route:?}, width {width}, speed {speed}, tick {}, position {p:?}",
+            m.tick
+        );
+    };
+    let end = Motion::forecast(&s.world, route.clone(), speed, width, 1.8).unwrap();
+    check(s, &end);
+    assert_eq!(
+        matches!(end.status, MotionStatus::Blocked { .. }),
+        blocked,
+        "{route:?}, width {width}, speed {speed}"
+    );
+    s.execute(Command::Travel {
+        route: route.clone(),
+        speed,
+        width,
+        height: 1.8,
+    })
+    .unwrap();
+    for tick in 0..=end.tick {
+        let m = s.motion().unwrap();
+        assert_eq!(m.tick, tick);
+        check(s, m);
+        if tick < end.tick {
+            s.execute(Command::Step { ticks: 1 }).unwrap();
+        }
+    }
+    assert_eq!(
+        serde_json::to_value(s.motion().unwrap()).unwrap(),
+        serde_json::to_value(&end).unwrap()
+    );
+    end.tick
+}
+
+fn grade_samples(count: usize) {
+    let mut seed = 0x4b1d_0217u32;
+    let mut random = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        f64::from(seed) / f64::from(u32::MAX)
+    };
+    let mut ticks = 0;
+    for side in [-1., 1.] {
+        for enter in [true, false] {
+            let d = if enter { -side } else { side };
+            let contact: f64 = if enter {
+                1.7340004362926375
+            } else {
+                1.7339985289440045
+            };
+            let mut wall = Session::default();
+            send(&mut wall, contact_map(16. * side, d));
+            let mut open = Session::default();
+            let [mut map, _] = scene();
+            // The first two cases pin the moving and blocked residuals.
+            send(&mut open, map.clone());
+            ticks += check_trip(
+                &mut open,
+                Route::Points(vec![[8. * side - d, 2e-8], [8. * side + d, 2e-8]]),
+                0.6,
+                2.,
+                false,
+            );
+            ticks += check_trip(
+                &mut wall,
+                Route::Points(vec![[16. * side - d, 5e-8], [16. * side + d, 5e-8]]),
+                contact,
+                2.,
+                true,
+            );
+            map["plan"]["roads"] = json!({});
+            map["plan"]["sites"] = json!({});
+            let mut z = 0.;
+            for i in 0..count {
+                if i % 16 == 0 {
+                    z = 9. * random() - 4.5;
+                    for bank in ["west_bank", "east_bank"] {
+                        map["plan"]["spans"]["pass"][bank]["link_z"] = json!(z);
+                    }
+                    send(&mut open, map.clone());
+                }
+                let blocked = i % 5 == 0;
+                let (s, x, link) = if blocked {
+                    (&mut wall, 16. * side, 0.)
+                } else {
+                    (&mut open, 8. * side, z)
+                };
+                // Sample both axes up to the open 100 nm limit, as well as
+                // independently perturbed endpoints inside the tolerance disc.
+                let mut endpoint = |x: f64| {
+                    let r = (2. * random() - 1.) * 9.99999e-8;
+                    let (dx, dz) = match i % 8 {
+                        0 => (9.99999e-8, 0.),
+                        1 => (0., -9.99999e-8),
+                        2 => (r, 0.),
+                        3 => (0., r),
+                        _ => {
+                            let (a, b) = (std::f64::consts::TAU * random()).sin_cos();
+                            (a * r, b * r)
+                        }
+                    };
+                    [x + dx, link + dz]
+                };
+                let a = endpoint(x - d);
+                let b = endpoint(x + d);
+                let width = match (blocked, i % 3) {
+                    (_, 1) => 2.,
+                    (true, 0) => contact.next_down(),
+                    (true, _) => contact.next_up(),
+                    (false, 0) => 0.6,
+                    _ => 0.6 + 1.4 * random(),
+                };
+                // Aim a tick at the first rim, or one ulp to either side.
+                let speed = (x - a[0]).hypot(link - a[1]) * 60. / (5. + (40. * random()).floor());
+                let speed = match (i / 8) % 4 {
+                    0 => speed.next_down(),
+                    1 => speed.next_up(),
+                    2 => speed,
+                    _ => 2.,
+                };
+                let route = if (i / 3) % 3 == 2 {
+                    Route::Via(
+                        [a, b, a, b, a]
+                            .map(|at| Waypoint { at, level: None })
+                            .into(),
+                    )
+                } else {
+                    Route::Points(vec![a, b])
+                };
+                ticks += check_trip(s, route, width, speed, blocked);
+            }
+        }
+    }
+    eprintln!(
+        "{} grade routes, {ticks} stepped ticks plus spawn and forecast",
+        4 * (count + 2)
+    );
+}
+
+#[test]
+fn sampled_levels_match_surface() {
+    grade_samples(4096);
+}
+
+#[test]
+#[ignore = "larger release sweep of grade contacts"]
+fn sampled_levels_match_surface_large() {
+    grade_samples(65536);
+}
+
 #[test]
 fn contact_exactly_on_either_rim_belongs_to_the_deck_in_both_directions() {
     let mut s = Session::default();
-    for (x, bank) in [(-16., "west_bank"), (16., "east_bank")] {
+    for x in [-16., 16.] {
         // The door tip is stored in f32. Its rounding differs at the
         // inner and outer sites; choose widths for exact end-of-leg hits.
         for (enter, width) in [(false, 1.7339985289440045), (true, 1.7340004362926373)] {
             let d = if enter { -x / 16. } else { x / 16. };
-            let door = if d > 0. { "west" } else { "east" };
-            send(
-                &mut s,
-                json!({"op":"map","plan":{
-                    "spans":{"pass":{"center":[0,0],"size":[32,12],"height":5,
-                        "clear_height":3.25,"opening_width":5,
-                        (bank):{"length":16,"height":5,"link_z":0}}},
-                    "sites":{"hut":{"center":[x+5.*d,0],"size":[6,6],"door":door,"door_angle":90}}
-                }}),
-            );
+            send(&mut s, contact_map(x, d));
             let cmd = trip(json!({"points":[[x-d,0],[x+d,0]]}), width);
             let stop = stepped_forecast(&mut s, cmd, 30);
             assert_eq!(stop["status"], "blocked");

@@ -121,8 +121,7 @@ impl Span {
     }
 
     pub(crate) fn covers(self, p: DVec2) -> bool {
-        let b = self.bounds();
-        p.cmpge(b.min).all() && p.cmple(b.max).all()
+        self.bounds().contains(p)
     }
 
     pub(crate) fn flight(self) -> Option<Flight> {

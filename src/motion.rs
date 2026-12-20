@@ -1,5 +1,5 @@
 //! One replayable, fixed-step movement trial. No wall clock, RNG or renderer.
-use crate::{Hit, RoutePoint, World, geometry, in_bounds};
+use crate::{Hit, RoutePoint, World, geometry, in_bounds, spatial::Bounds, terrain::GROUND};
 use glam::{DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -169,22 +169,43 @@ struct Levels {
 struct Change {
     start: usize,
     level: String,
-    // At this waypoint the previous surface may still own the boundary.
-    after: bool,
+    boundary: Boundary,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Boundary {
+    Start,
+    Stairs { up: bool },
+    Grade(Bounds),
 }
 
 impl Levels {
     fn at(&self, next: usize, points: &[DVec3], position: DVec3) -> Option<&str> {
-        // A sweep can stop exactly at the end of a leg before its cursor
-        // advances. Resolve that waypoint just as for an unblocked arrival.
-        let n = self.changes.partition_point(|c| {
-            c.start < next || (c.start == next && position == points[c.start])
-        });
+        // Include the end of the current leg: a blocked sweep can reach
+        // the boundary before the cursor advances.
+        let n = self.changes.partition_point(|c| c.start <= next);
         let change = self.changes[..n].last()?;
-        if change.after && position == points[change.start] {
-            return Some(&self.changes[n - 2].level);
-        }
-        Some(&change.level)
+        let previous = match change.boundary {
+            // On either half of a grade link use the same closed footprint
+            // as surface_at. X can round onto the rim while Z is still moving.
+            Boundary::Grade(deck) if next <= change.start + 1 => {
+                let entering = change.level != GROUND;
+                deck.contains(position.xz()) != entering
+            }
+            // The foot of the lowest riser stays on ground.
+            Boundary::Stairs { up: true } => {
+                next == change.start || position == points[change.start]
+            }
+            Boundary::Stairs { up: false } => {
+                next == change.start && position != points[change.start]
+            }
+            _ => false,
+        };
+        Some(if previous {
+            &self.changes[n - 2].level
+        } else {
+            &change.level
+        })
     }
 
     fn profile(
@@ -212,7 +233,7 @@ impl Levels {
             self.changes.push(Change {
                 start: 0,
                 level: owner.into(),
-                after: false,
+                boundary: Boundary::Start,
             });
         }
         let flights = || {
@@ -237,11 +258,11 @@ impl Levels {
                     self.changes.push(Change {
                         start: if up { first } else { path.len() - 1 },
                         level: next.into(),
-                        after: up,
+                        boundary: Boundary::Stairs { up },
                     });
                 }
             } else if crossing {
-                let entering = owner == crate::terrain::GROUND;
+                let entering = owner == GROUND;
                 let (id, bank, deck) = if entering {
                     (next, a, b)
                 } else {
@@ -258,17 +279,17 @@ impl Levels {
                         "no connection between {owner} and {next} on this leg; use both {hint} landings"
                     ));
                 };
-                // One flat stroke, split at the actual rim for level history.
-                // The deck owns the line in both travel directions.
+                // Split at link_z: a full-width body has no lateral slack
+                // in the declared strip, even for near-coincident landings.
                 path.push(DVec3::new(rim.x, pair[0].y, rim.y));
                 self.has_grade = true;
                 self.changes.push(Change {
                     start: first,
                     level: next.into(),
-                    after: !entering,
+                    boundary: Boundary::Grade(span.bounds()),
                 });
             } else if explicit
-                && owner == crate::terrain::GROUND
+                && owner == GROUND
                 && let Some(field) = &world.relief
                 && world.bank_at(a).is_none()
                 && world.bank_at(b).is_none()

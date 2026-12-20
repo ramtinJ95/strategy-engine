@@ -1726,6 +1726,10 @@ lifts the cap and its paint, not the road at either rim. Both walkers
 arrive without waiting and the crate is delivered at 720. Replaying
 `via` from threshold to threshold takes 690 ticks. The [test](../tests/terrain/grade.rs)
 compares both directions with stepped `between` and traffic on every tick.
+CI also compares the reported level with `surface` at each sampled position
+on 16,392 seeded grade routes, including stops on the rim. Run the larger
+262,152-route sweep with
+`cargo test --release --test terrain sampled_levels -- --ignored --nocapture`.
 
 Close just the west end. Expect `no road connection from west to east`
 and a nonzero batch exit, even with both ground roads still present:

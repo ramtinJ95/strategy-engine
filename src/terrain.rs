@@ -154,13 +154,7 @@ impl Slab {
     fn contains(&self, p: DVec2) -> bool {
         // Landings own both ends: shelf first at edge_z, ground at toe.
         // Within a flight the lower (south) tread owns a shared riser.
-        (self.min.x..=self.max.x).contains(&p.x)
-            && self.min.z <= p.y
-            && if self.role == Role::Tread {
-                p.y < self.max.z
-            } else {
-                p.y <= self.max.z
-            }
+        self.footprint().contains(p) && (self.role != Role::Tread || p.y < self.max.z)
     }
 }
 
@@ -274,10 +268,7 @@ impl World {
     fn upper_at(&self, p: DVec2, requested: Option<&str>) -> Option<Support<'_>> {
         let (level, s) = self
             .span_solids(|id, span| {
-                requested.is_none_or(|name| name == id)
-                    && span
-                        .footprint()
-                        .any(|b| p.cmpge(b.min).all() && p.cmple(b.max).all())
+                requested.is_none_or(|name| name == id) && span.footprint().any(|b| b.contains(p))
             })
             .find(|(_, s)| s.contains(p))?;
         Some(Support {
@@ -296,6 +287,8 @@ impl World {
                 .upper_at(p, Some(id))
                 .ok_or_else(|| format!("point outside span {id} or unknown level"));
         }
+        // A bank and deck share a closed edge. As in visible_land_hit,
+        // try the span first so ties go to the deck.
         if let Some(upper) = self.upper_at(p, None) {
             let gap = self.spans[upper.level].opening();
             let open = gap.min.x < p.x && p.x < gap.max.x;
