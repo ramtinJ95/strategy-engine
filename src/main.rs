@@ -36,13 +36,17 @@ enum ScenarioCommand {
 struct JournalQuery {
     op: JournalOp,
     trace: Option<Trace>,
+    plan: Option<strategy_engine::Plan>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
 enum JournalOp {
-    ExportJournal,
-    ReplayJournal,
+    #[serde(rename = "export_journal")]
+    Export,
+    #[serde(rename = "replay_journal")]
+    Replay,
+    #[serde(rename = "restore_journal")]
+    Restore,
 }
 
 #[derive(Serialize)]
@@ -54,6 +58,11 @@ enum JournalReply<'a> {
         trace: &'a Trace,
     },
     Replayed(Comparison),
+    Restored {
+        paused: bool,
+        #[serde(flatten)]
+        report: Comparison,
+    },
 }
 
 #[derive(Serialize)]
@@ -348,21 +357,32 @@ fn journal() -> io::Result<ExitCode> {
         }
         let line = std::str::from_utf8(line).map_err(|e| e.to_string())?;
         let line = line.strip_suffix('\r').unwrap_or(line);
-        if !serde_json::from_str::<Operation>(line)
-            .is_ok_and(|tag| matches!(tag.op.as_str(), "export_journal" | "replay_journal"))
-        {
+        if !serde_json::from_str::<Operation>(line).is_ok_and(|tag| {
+            matches!(
+                tag.op.as_str(),
+                "export_journal" | "replay_journal" | "restore_journal"
+            )
+        }) {
             let command = serde_json::from_str(line).map_err(|e| e.to_string())?;
             return Ok(serde_json::to_writer(out, &session.execute(command)?));
         }
         let query: JournalQuery = serde_json::from_str(line).map_err(|e| e.to_string())?;
-        let reply = match (query.op, query.trace) {
-            (JournalOp::ExportJournal, None) => JournalReply::Journal {
+        let reply = match (query.op, query.trace, query.plan) {
+            (JournalOp::Export, None, None) => JournalReply::Journal {
                 stopped: session.journal_stop(),
                 trace: session.export_journal()?,
             },
-            (JournalOp::ReplayJournal, Some(trace)) => {
+            (JournalOp::Replay, Some(trace), None) => {
                 JournalReply::Replayed(session.replay_journal(trace)?)
             }
+            (JournalOp::Restore, Some(trace), Some(plan)) => JournalReply::Restored {
+                paused: true,
+                report: session.prepare_restore(plan, trace)?.publish(),
+            },
+            (JournalOp::Restore, ..) => {
+                return Err("restore_journal requires a plan and trace".into());
+            }
+            (_, _, Some(_)) => return Err("only restore_journal takes a plan".into()),
             _ => return Err("only replay_journal requires a trace".into()),
         };
         Ok(serde_json::to_writer(out, &reply))
