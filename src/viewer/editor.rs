@@ -75,6 +75,7 @@ impl Editor {
                     | Command::Route { .. }
                     | Command::SupplyPlan {}
                     | Command::Census {}
+                    | Command::Fingerprint {}
                     | Command::Resident { .. }
                     | Command::Surface { .. }
                     | Command::Preview {}

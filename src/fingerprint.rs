@@ -1,0 +1,223 @@
+//! Fingerprint v1. A fixed schema, not a serialization of protocol replies.
+//! Field order, section names/order and variant tags are part of the version.
+//! Variable lengths and indices are u64 LE. Float bytes include the sign of zero.
+use crate::{
+    Archetype, Bank, Bay, Construction, CrownClearance, Finish, Hit, Landmark, Part, PlacedSite,
+    Prop, Relief, Road, Roof, Side, Site, Span, Terrace, World, spatial::Bounds, terrain::Field,
+};
+use glam::{DVec2, DVec3};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+
+const VERSION: u32 = 1;
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct Fingerprint {
+    pub version: u32,
+    pub tick: u64,
+    pub sections: BTreeMap<&'static str, String>,
+    pub combined: String,
+}
+
+pub(crate) struct Section(&'static str, Sha256);
+
+impl Section {
+    pub fn new(name: &'static str) -> Self {
+        let mut section = Self(
+            name,
+            Sha256::new_with_prefix(b"strategy-engine/fingerprint\0"),
+        );
+        VERSION.feed(&mut section);
+        name.feed(&mut section);
+        section
+    }
+
+    fn finish(self) -> String {
+        use std::fmt::Write;
+        let mut out = String::with_capacity(64);
+        for byte in self.1.finalize() {
+            write!(out, "{byte:02x}").unwrap();
+        }
+        out
+    }
+}
+
+impl Fingerprint {
+    pub(crate) fn new(tick: u64, parts: impl IntoIterator<Item = Section>) -> Self {
+        let mut combined = Section::new("combined");
+        let mut sections = BTreeMap::new();
+        for part in parts {
+            let name = part.0;
+            let digest = part.finish();
+            name.feed(&mut combined);
+            digest.feed(&mut combined);
+            sections.insert(name, digest);
+        }
+        Self {
+            version: VERSION,
+            tick,
+            sections,
+            combined: combined.finish(),
+        }
+    }
+}
+
+pub(crate) trait Canonical {
+    fn feed(&self, out: &mut Section);
+}
+
+// Destructure without a rest pattern: each new field needs an explicit decision.
+macro_rules! record {
+    ($ty:ty: $($field:ident),+ $(; skip $($skip:ident),+)?) => {
+        impl $crate::fingerprint::Canonical for $ty {
+            fn feed(&self, out: &mut $crate::fingerprint::Section) {
+                let Self { $($field,)+ $($($skip: _,)+)? } = self;
+                $($field.feed(out);)+
+            }
+        }
+    };
+}
+pub(crate) use record;
+
+macro_rules! tags {
+    ($ty:ty { $($variant:ident = $tag:literal),+ }) => {
+        impl Canonical for $ty {
+            fn feed(&self, out: &mut Section) {
+                let tag: u8 = match self { $(Self::$variant => $tag,)+ };
+                tag.feed(out);
+            }
+        }
+    };
+}
+pub(crate) use tags;
+
+macro_rules! numbers {
+    ($($ty:ty),+) => {$(
+        impl Canonical for $ty {
+            fn feed(&self, out: &mut Section) {
+                out.1.update(self.to_le_bytes());
+            }
+        }
+    )+};
+}
+numbers!(u8, u16, u32, u64, f32, f64);
+
+impl Canonical for usize {
+    fn feed(&self, out: &mut Section) {
+        (*self as u64).feed(out);
+    }
+}
+
+impl Canonical for bool {
+    fn feed(&self, out: &mut Section) {
+        u8::from(*self).feed(out);
+    }
+}
+
+impl Canonical for str {
+    fn feed(&self, out: &mut Section) {
+        self.len().feed(out);
+        out.1.update(self.as_bytes());
+    }
+}
+
+impl Canonical for String {
+    fn feed(&self, out: &mut Section) {
+        self.as_str().feed(out);
+    }
+}
+
+impl<T: Canonical, const N: usize> Canonical for [T; N] {
+    fn feed(&self, out: &mut Section) {
+        self.as_slice().feed(out);
+    }
+}
+
+impl<T: Canonical> Canonical for Option<T> {
+    fn feed(&self, out: &mut Section) {
+        self.is_some().feed(out);
+        if let Some(value) = self {
+            value.feed(out);
+        }
+    }
+}
+
+impl<T: Canonical> Canonical for Box<T> {
+    fn feed(&self, out: &mut Section) {
+        (**self).feed(out);
+    }
+}
+
+impl<T: Canonical> Canonical for [T] {
+    fn feed(&self, out: &mut Section) {
+        self.len().feed(out);
+        for value in self {
+            value.feed(out);
+        }
+    }
+}
+
+impl<T: Canonical> Canonical for BTreeMap<String, T> {
+    fn feed(&self, out: &mut Section) {
+        self.len().feed(out);
+        for (id, value) in self {
+            id.feed(out);
+            value.feed(out);
+        }
+    }
+}
+
+impl Canonical for DVec2 {
+    fn feed(&self, out: &mut Section) {
+        self.to_array().feed(out);
+    }
+}
+
+impl Canonical for DVec3 {
+    fn feed(&self, out: &mut Section) {
+        self.to_array().feed(out);
+    }
+}
+
+record!(World: spans, relief, terrace, auto_roads, roads, sites);
+record!(Field: plan; skip grid);
+record!(Relief: seed, peak, half_pass, side);
+record!(Terrace: edge_z, stair_x, steps);
+record!(Span: center, size, height, clear_height, opening_width, stair_x, west_bank, east_bank);
+record!(Bank: length, height, link_z);
+record!(PlacedSite: plan; skip model);
+record!(Site: center, size, door, disconnected, wall_height, roof_rise, door_angle, landmark,
+    construction, prop, high_crown, asset_seed);
+record!(Construction: archetype, roof, eave_lip, crown_clearance, front_bay, side_bay, plaster,
+    tile);
+record!(Bounds: min, max);
+record!(Hit: site, part, level, position, distance);
+
+tags!(Side { North = 0, East = 1, South = 2, West = 3 });
+tags!(Landmark { Sails = 0, TwinStacks = 1, Lantern = 2 });
+tags!(Prop { Oak = 0, Fir = 1, Boulder = 2 });
+tags!(Archetype { House = 0, Mill = 1, Store = 2 });
+tags!(Roof { Gable = 0, Hip = 1 });
+tags!(CrownClearance { Setback = 0, Model = 1 });
+tags!(Bay { Window = 0, Slit = 1, Solid = 2 });
+tags!(Finish { Lime = 0, Ochre = 1, Sage = 2, Chalk = 3, Tile = 4, Clay = 5, Slate = 6,
+    Timber = 7, Stone = 8, Oak = 9, Brass = 10, Plank = 11, Glass = 12 });
+tags!(Part { Floor = 0, Wall = 1, Roof = 2, Door = 3, Interior = 4, Basin = 5, Trunk = 6,
+    Foliage = 7, Rock = 8, Relief = 9, Terrace = 10, Span = 11, Stairs = 12 });
+
+impl Canonical for Road {
+    fn feed(&self, out: &mut Section) {
+        match self {
+            Self::Plain(points) => {
+                0u8.feed(out);
+                points.feed(out);
+            }
+            Self::On { level, points } => {
+                1u8.feed(out);
+                level.feed(out);
+                points.feed(out);
+            }
+        }
+    }
+}

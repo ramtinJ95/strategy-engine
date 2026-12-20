@@ -3,6 +3,7 @@
 //! copy of its waypoints or a scan of every building on every tick.
 mod control;
 pub use control::Control;
+mod fingerprint;
 mod priority;
 mod space;
 mod supply;

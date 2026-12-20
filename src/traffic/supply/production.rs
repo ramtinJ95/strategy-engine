@@ -37,6 +37,8 @@ pub struct Station {
     output: usize,
 }
 
+crate::fingerprint::record!(Station: process, finished, due, inputs, output);
+
 impl Station {
     pub(super) fn compile(
         world: &World,

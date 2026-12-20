@@ -179,6 +179,42 @@ enum Boundary {
     Grade(Bounds),
 }
 
+// Immutable lane forecasts include the exact level transitions and collision cursor.
+crate::fingerprint::record!(Motion: tick, speed, size, between, points, position, level, levels,
+    distance, status, next, leg_start, stop);
+crate::fingerprint::record!(Stop: next, hit);
+crate::fingerprint::record!(Levels: changes, has_grade);
+crate::fingerprint::record!(Change: start, level, boundary);
+
+impl crate::fingerprint::Canonical for Boundary {
+    fn feed(&self, out: &mut crate::fingerprint::Section) {
+        match self {
+            Self::Start => 0u8.feed(out),
+            Self::Stairs { up } => {
+                1u8.feed(out);
+                up.feed(out);
+            }
+            Self::Grade(bounds) => {
+                2u8.feed(out);
+                bounds.feed(out);
+            }
+        }
+    }
+}
+
+impl crate::fingerprint::Canonical for MotionStatus {
+    fn feed(&self, out: &mut crate::fingerprint::Section) {
+        match self {
+            Self::Moving => 0u8.feed(out),
+            Self::Arrived => 1u8.feed(out),
+            Self::Blocked { hit } => {
+                2u8.feed(out);
+                hit.feed(out);
+            }
+        }
+    }
+}
+
 impl Levels {
     fn at(&self, next: usize, points: &[DVec3], position: DVec3) -> Option<&str> {
         // Include the end of the current leg: a blocked sweep can reach

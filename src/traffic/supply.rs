@@ -59,6 +59,9 @@ pub struct Request {
     pub demand: Demand,
     pub unclaimed: u32,
     pub delivered: u32,
+    // Reorders change demand.units, not the original order.
+    #[serde(skip)]
+    initial_units: u32,
     #[serde(skip)]
     source: usize,
     #[serde(skip)]
@@ -79,6 +82,9 @@ pub(super) struct Delivery {
 #[derive(Clone, Debug, Serialize)]
 pub struct Supply {
     pub right_of_way: bool,
+    // Preserve the initializer without hashing on every supply start.
+    #[serde(skip)]
+    initial_stock: Vec<Stock>,
     pub stock: Vec<Stock>,
     pub requests: Vec<Request>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -93,6 +99,74 @@ pub struct Supply {
     wake: bool,
     #[serde(skip)]
     total: u32,
+}
+
+crate::fingerprint::record!(Delivery: request, credited);
+
+impl Supply {
+    pub(super) fn fingerprint(
+        &self,
+        initializer: &mut crate::fingerprint::Section,
+        ledger: &mut crate::fingerprint::Section,
+        stations: &mut crate::fingerprint::Section,
+    ) {
+        use crate::fingerprint::Canonical;
+        let Self {
+            right_of_way,
+            initial_stock,
+            stock,
+            requests,
+            production,
+            next_due,
+            pending_output,
+            choices,
+            wake,
+            total,
+        } = self;
+
+        right_of_way.feed(initializer);
+        initial_stock.feed(initializer);
+        requests.len().feed(initializer);
+        right_of_way.feed(ledger);
+        stock.feed(ledger);
+        requests.len().feed(ledger);
+        for Request {
+            demand,
+            initial_units,
+            unclaimed,
+            delivered,
+            source,
+            target,
+            route,
+        } in requests
+        {
+            demand.from.feed(initializer);
+            demand.to.feed(initializer);
+            demand.good.feed(initializer);
+            initial_units.feed(initializer);
+
+            demand.feed(ledger);
+            unclaimed.feed(ledger);
+            delivered.feed(ledger);
+            source.feed(ledger);
+            target.feed(ledger);
+            route.feed(ledger);
+        }
+        choices.len().feed(ledger);
+        for ids in choices {
+            ids.feed(ledger);
+        }
+        wake.feed(ledger);
+        total.feed(ledger);
+
+        production.len().feed(initializer);
+        for station in production {
+            station.process.feed(initializer);
+        }
+        production.feed(stations);
+        next_due.feed(stations);
+        pending_output.feed(stations);
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -174,6 +248,7 @@ impl Traffic {
                 source,
                 target,
                 route,
+                initial_units: demand.units,
                 unclaimed: demand.units,
                 delivered: 0,
                 demand,
@@ -191,22 +266,23 @@ impl Traffic {
         }
         let mut choices = Vec::new();
         let mut lanes = Vec::new();
-        for crew in crews {
+        for Crew { home, count } in crews {
             let ids: Vec<_> = requests
                 .iter()
                 .enumerate()
-                .filter_map(|(id, r)| (r.demand.from == crew.home).then_some(id))
+                .filter_map(|(id, r)| (r.demand.from == home).then_some(id))
                 .collect();
             let Some(&first) = ids.first() else {
-                return Err(format!("no request originates at {}", crew.home));
+                return Err(format!("no request originates at {home}"));
             };
             let mut lane = requests[first].route.clone();
-            lane.flow.count = crew.count;
+            lane.flow.count = count;
             lanes.push(lane);
             choices.push(ids);
         }
         let mut board = Box::new(Supply {
             right_of_way,
+            initial_stock: Vec::new(),
             production,
             pending_output,
             next_due: None,
@@ -216,9 +292,10 @@ impl Traffic {
             wake: true,
             total: 0,
         });
-        for item in initial {
+        for item in &initial {
             board.add_stock(item)?;
         }
+        board.initial_stock = initial;
         Self::with_lanes(lanes, false, Some(board))
     }
 
@@ -227,7 +304,7 @@ impl Traffic {
             return Err("restock needs positive units".into());
         }
         let board = self.supply.as_mut().ok_or("start a supply trial first")?;
-        board.add_stock(item)?;
+        board.add_stock(&item)?;
         board.wake = true;
         self.status = TrafficStatus::Running;
         Ok(())
@@ -362,7 +439,7 @@ impl Supply {
         (&self.stock[r.source], &self.stock[r.target])
     }
 
-    fn add_stock(&mut self, item: Stock) -> Result<(), String> {
+    fn add_stock(&mut self, item: &Stock) -> Result<(), String> {
         let bin = self
             .stock
             .iter_mut()
