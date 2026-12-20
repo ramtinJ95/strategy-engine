@@ -566,6 +566,26 @@ fn terrace_rim_rejects_roads_within_network_tolerance() {
     reject(&mut s, skew, "north terrace landing");
 }
 
+#[test]
+fn terrace_rim_distinguishes_parallel_and_skew_approaches_to_the_landing() {
+    let mut s = Session::default();
+    send(
+        &mut s,
+        serde_json::from_str(SHELF.lines().next().unwrap()).unwrap(),
+    );
+    // Start outside the face (x = -6..6) and end at the exact landing.
+    let road = |z: f64| json!({"op":"road","id":"lane","level":"ground","points":[[-7,z],[1,-9]]});
+    assert_eq!(
+        s.execute(serde_json::from_value(road(-9.)).unwrap())
+            .unwrap_err(),
+        "end the road at the north terrace landing of span pass"
+    );
+    // Even a skew much smaller than the network join tolerance counts.
+    for z in [-9. - 1e-12, -11.] {
+        assert_eq!(send(&mut s, road(z)), json!({"result":"applied"}), "z={z}");
+    }
+}
+
 fn automatic_shelf() -> Value {
     let mut map: Value = serde_json::from_str(SHELF.lines().next().unwrap()).unwrap();
     let plan = &mut map["plan"];
@@ -598,6 +618,28 @@ fn terrace_rim_auto_roads_try_the_stairs_after_a_forbidden_shortcut() {
     // 19.25 m north-south, 4 m west and 20 rises of 0.18 m at 2 m/s.
     assert_eq!(end["status"], "arrived");
     assert_eq!(end["tick"], 806);
+}
+
+#[test]
+fn terrace_rim_retry_skips_a_shorter_connection_to_an_authored_road() {
+    let mut s = Session::default();
+    let mut map = automatic_shelf();
+    let plan = &mut map["plan"];
+    plan["sites"].as_object_mut().unwrap().remove("south");
+    plan["terrace"]["stair_x"] = json!(-18);
+    plan["roads"]["spur"] = json!({"level":"ground","points":[[-18,-9],[-13,-9]]});
+    send(&mut s, map);
+    // The 3 m shortcut east is forbidden. Retrying only portals goes
+    // 10 m west to the stair, duplicating the spur for the last 5 m.
+    let view = send(&mut s, json!({"op":"inspect"}));
+    assert_eq!(
+        view["generated_roads"],
+        json!([{"level":"ground","points":[[-8.,-9.],[-18.,-9.]]}])
+    );
+
+    // The 5 m gap to the tip of the spur is itself a legal road.
+    let short = json!({"op":"road","id":"short","level":"ground","points":[[-8,-9],[-13,-9]]});
+    assert_eq!(send(&mut s, short), json!({"result":"applied"}));
 }
 
 #[test]
