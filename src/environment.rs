@@ -134,7 +134,7 @@ impl Environment {
                 Light {
                     direction: dusk.direction,
                     direct: Vec3::new(0.225, 0.11, 0.04),
-                    ambient: Vec3::new(0.19, 0.16, 0.23),
+                    ambient: Vec3::new(0.19, 0.16, 0.24),
                 }
             } else {
                 low(dusk, Light::AFTERNOON)

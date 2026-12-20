@@ -19,7 +19,7 @@ fn daylight_warm_dusk_tracks_the_two_colour_segments_only() {
     // Linear RGB at 14:00, 17:00 and 18:00. Evaluate each minute from
     // integer weights in f64, independently of the f32 light interpolation.
     let afternoon = [0.88, 0.72, 0.48, 0.41, 0.46, 0.56];
-    let amber = [0.225, 0.11, 0.04, 0.19, 0.16, 0.23];
+    let amber = [0.225, 0.11, 0.04, 0.19, 0.16, 0.24];
     let dark = [0., 0., 0., 0.085, 0.108, 0.15];
     let mut s = Session::default();
     s.load_emission_fixture(include_str!("../../../scenes/dusk-unlit.json"))
@@ -59,7 +59,7 @@ fn daylight_warm_dusk_tracks_the_two_colour_segments_only() {
             "{minute}"
         );
         assert!(
-            light.ambient.abs_diff_eq(previous.ambient, 0.00189),
+            light.ambient.abs_diff_eq(previous.ambient, 0.0018),
             "{minute}"
         );
         previous = light;
@@ -140,6 +140,8 @@ fn emission_capture_survives_refused_wear_and_renderer_reset() {
     let warm = capture(&mut s);
     assert_eq!(warm.stats.last_upload.site_bytes, 0);
     assert!(warm.png_base64 != original.png_base64);
+    assert!(s.load_emission_fixture(r#"{"warm_dusk":false}"#).is_err());
+    assert!(capture(&mut s).png_base64 == warm.png_base64);
     s.load_emission_fixture(BOTH).unwrap();
     let restored = capture(&mut s);
     assert_eq!(restored.stats.last_upload.site_bytes, 0);

@@ -62,8 +62,8 @@ fn captures_show_warm_dusk_and_lamps_independently() {
             "\n{{\"op\":\"set_time\",\"minute\":{minute}}}\n{capture}\n{{\"op\":\"fingerprint\"}}"
         ));
     }
-    let replay = |path| {
-        let mut replies = run(fixture(path), &input, true);
+    let replay = |child| {
+        let mut replies = run(child, &input, true);
         let images: Vec<_> = replies
             .iter_mut()
             .filter(|r| r["result"] == "capture")
@@ -72,17 +72,16 @@ fn captures_show_warm_dusk_and_lamps_independently() {
         assert_eq!(images.len(), minutes.len());
         (replies, images)
     };
-    let (control, legacy) = replay("scenes/emission.json");
-    let (lit, warm) = replay("scenes/dusk-lit.json");
-    let (unlit, off) = replay("scenes/dusk-unlit.json");
+    let (_, plain) = replay(engine());
+    let (control, legacy) = replay(fixture("scenes/emission.json"));
+    let (lit, warm) = replay(fixture("scenes/dusk-lit.json"));
+    let (unlit, off) = replay(fixture("scenes/dusk-unlit.json"));
     // All non-pixel replies, including draw/upload counts and fingerprints.
     assert!(control == lit && lit == unlit);
     for (i, minute) in minutes.into_iter().enumerate() {
-        assert_eq!(
-            warm[i] != legacy[i],
-            (841..1080).contains(&minute),
-            "ramp at {minute}"
-        );
+        let changed = (841..1080).contains(&minute);
+        assert_eq!(warm[i] != legacy[i], changed, "lit ramp at {minute}");
+        assert_eq!(off[i] != plain[i], changed, "unlit ramp at {minute}");
         assert_eq!(warm[i] != off[i], minute >= 1080, "lamps at {minute}");
     }
 }
