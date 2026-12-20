@@ -92,13 +92,13 @@ fn delivery_panel_matches_session_across_pickup_and_credit() {
         let mut driver =
             Driver::from_source(Source::Editor(Box::new(editor)), crate::TICK_HZ, false).unwrap();
         check(
-            driver.execute(Action::Observe {}).unwrap(),
+            driver.frame(Action::Observe {}).unwrap(),
             &mut session,
             false,
         );
         check(
             driver
-                .execute(Action::Click {
+                .frame(Action::Click {
                     label: "Delivery requests".into(),
                 })
                 .unwrap(),
@@ -106,8 +106,8 @@ fn delivery_panel_matches_session_across_pickup_and_credit() {
             true,
         );
         session.execute(Command::Step { ticks: 1 }).unwrap();
-        check(driver.execute(key("N")).unwrap(), &mut session, true);
-        check(driver.execute(key("F7")).unwrap(), &mut session, false);
-        check(driver.execute(key("F7")).unwrap(), &mut session, true);
+        check(driver.frame(key("N")).unwrap(), &mut session, true);
+        check(driver.frame(key("F7")).unwrap(), &mut session, false);
+        check(driver.frame(key("F7")).unwrap(), &mut session, true);
     }
 }

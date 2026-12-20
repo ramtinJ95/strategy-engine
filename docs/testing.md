@@ -4400,7 +4400,8 @@ The closed-door test uses the hinge slider to block the same route.
 The optional startup file is a map, engine command trace or
 [SQLite survey](#survey-a-streaming-map-in-the-viewer), as for
 `--viewer`. With no file the driver opens the terrace. Send **viewer**
-actions on stdin, one JSON object per line. Each returns a flushed frame:
+actions on stdin, one JSON object per line. The following actions return a
+frame. [Recording actions](#record-cpu-work-per-paint) return diagnostics.
 
 | Action | Meaning |
 | --- | --- |
@@ -4454,6 +4455,35 @@ a door hit at tick 542 and finally an `error` when the mill opts out. Reconnecti
 and walking reproduces the predicted blockage. All comparisons are relative to
 the start of the trip, not the current tick. Unpinning, starting a new trial,
 clearing it or resetting the layout removes the comparison. Pins are not saved.
+
+### Record CPU work per paint
+
+These three actions return diagnostics instead of frames, even in compact
+mode. None repaints, advances virtual time or opens F4.
+
+```sh
+STRATEGY_DRIVE_HZ=30 target/release/strategy-engine --drive --compact scenes/shift.jsonl <<'EOF' | jq -c 'select(.result!="frame")'
+{"op":"profile_start"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":2}
+{"op":"profile_read","after":2}
+{"op":"profile_stop"}
+EOF
+```
+
+Start clears the history and returns the last paint serial (2 after layout).
+Expect paints 3–6: key press and release have `ticks:null`, then `[1,2]`
+and `[3,4]` give the inclusive ticks actually advanced. Stop returns serial
+6 and freezes the history. `profile_read` returns `samples` strictly after
+`after` (default 0), oldest first, without consuming them. The last 240
+paints fit; `overrun` counts evictions since start, regardless of cursor.
+
+Caller-thread nanoseconds cover waiting for earlier submissions (`throttle_ns`),
+controls and the tick batch including worker joins (`update_ns`), target,
+geometry and pose preparation (`prepare_ns`), scene encoding and submission
+(`scene_ns`, zero for a cached image), and remaining UI work through submission
+(`ui_ns`). These are not GPU or display timings. Durations vary by machine
+and load and are not a pass criterion.
 
 ### Check GPU probe health
 
