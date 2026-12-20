@@ -193,6 +193,8 @@ fn lower_ground_walks_stop_at_the_terrace_wall_and_tall_stair_sides() {
 mod crest;
 #[path = "terrain/grade.rs"]
 mod grade;
+#[path = "terrain/pose.rs"]
+mod pose;
 #[path = "terrain/roads.rs"]
 mod roads;
 #[path = "terrain/support.rs"]
