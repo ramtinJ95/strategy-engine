@@ -1,6 +1,7 @@
 //! A private, offscreen host for the real viewer. Input enters through egui;
 //! the driver never calls editor actions or issues simulation commands.
-use super::{Mode, Renderer, Source, Viewer, WINDOW_SIZE, open};
+use super::{Mode, Source, Viewer, WINDOW_SIZE, open};
+use crate::render::timestamps::Probes;
 use crate::{Camera, DrawStats, Motion, TICK_HZ, World, render};
 use eframe::{
     egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Rect},
@@ -26,6 +27,8 @@ pub enum Action {
     Observe {},
     /// Full inspection, even under --compact. Never repaints or advances.
     Inspect {},
+    /// Read GPU probe support, pressure and errors without painting or waiting.
+    GpuStatus {},
     /// Compare resident work and the walkers in the displayed scene without repainting.
     ReplayState {},
     /// Primary click at the centre of one exact, visible text label.
@@ -105,6 +108,8 @@ struct View<'a> {
     recipe: Option<crate::Recipe>,
     labels: &'a [(String, [f32; 2])],
     stats: DrawStats,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gpu: Option<&'a Probes>,
     #[serde(skip_serializing_if = "Option::is_none")]
     replay_state: Option<ReplayState<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -191,6 +196,7 @@ pub struct Driver {
     ctx: egui::Context,
     output: wgpu::Texture,
     in_flight: arrayvec::ArrayVec<wgpu::SubmissionIndex, 3>,
+    probes: Probes,
     clock: DisplayTime,
     viewport: Rect,
     labels: Vec<(String, [f32; 2])>,
@@ -215,11 +221,12 @@ impl Driver {
         if !(4..=1000).contains(&hz) {
             return Err(RATE_ERROR.into());
         }
-        Self::from_source(open(scene)?, hz)
+        let probes = Probes::requested()?;
+        Self::from_source(open(scene)?, hz, probes)
     }
 
-    fn from_source(source: Source, hz: u32) -> Result<Self, String> {
-        let renderer = Renderer::new()?;
+    fn from_source(source: Source, hz: u32, probe_gpu: bool) -> Result<Self, String> {
+        let (renderer, probes) = Probes::open(probe_gpu)?;
         let registry = egui_wgpu::Renderer::new(&renderer.device, FORMAT, Default::default());
         let output = render::texture(
             &renderer.device,
@@ -240,6 +247,7 @@ impl Driver {
             ctx,
             output,
             in_flight: Default::default(),
+            probes,
             clock: DisplayTime { frame: 0, hz },
             viewport: Rect::NOTHING,
             labels: Vec::new(),
@@ -263,6 +271,7 @@ impl Driver {
 
     pub fn execute(&mut self, action: Action) -> Result<Reply<'_>, String> {
         let mut png_base64 = None;
+        let mut gpu = None;
         let mut replay_state = None;
         let serial = self.viewer.recording.serial;
         match action {
@@ -281,6 +290,7 @@ impl Driver {
                 return Ok(Reply::ProfileStop { serial });
             }
             Action::Observe {} | Action::Inspect {} => {}
+            Action::GpuStatus {} => gpu = Some(&self.probes),
             Action::ReplayState {} => {
                 let Mode::Edit(w) = &self.viewer.mode else {
                     return Err("replay_state requires resident traffic or supply".into());
@@ -392,6 +402,7 @@ impl Driver {
                 recipe: edit.and_then(|w| w.editor.recipe),
                 labels: &self.labels,
                 stats: v.stats,
+                gpu,
                 replay_state,
                 png_base64,
             },
@@ -493,9 +504,11 @@ impl Driver {
             &screen,
         );
         let view = self.output.create_view(&Default::default());
+        let timestamp_writes = self.probes.prepare(&renderer.device, &mut encoder);
         {
             let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("offscreen viewer"),
+                timestamp_writes,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
                     resolve_target: None,
@@ -537,9 +550,37 @@ fn pixel(p: [f32; 2]) -> Result<Pos2, String> {
 }
 
 #[cfg(test)]
+mod custody;
+#[cfg(test)]
 mod profile;
 #[cfg(test)]
 mod survey;
+
+#[test]
+#[ignore = "offscreen allocation probe; requires a wgpu adapter"]
+fn gpu_probe_paint_allocations() {
+    use crate::traffic::allocations::ALLOCATIONS;
+    for unsupported in [false, true] {
+        let mut driver = Driver::new(Some(Path::new("scenes/town.jsonl"))).unwrap();
+        if unsupported {
+            driver.probes = Probes::Unsupported;
+        }
+        driver.advance(94).unwrap(); // Together with two layout paints, align to probe cadence.
+        let mut counts = [0; 256];
+        for count in &mut counts {
+            let before = ALLOCATIONS.get();
+            driver.advance(1).unwrap();
+            *count = ALLOCATIONS.get() - before;
+        }
+        println!(
+            "{} paint allocations: {counts:?}",
+            serde_json::to_string(&driver.probes).unwrap()
+        );
+        if !matches!(driver.probes, Probes::Disabled) {
+            break;
+        }
+    }
+}
 
 #[test]
 fn display_time_keeps_fractional_ticks_over_a_long_run() {
@@ -671,8 +712,12 @@ fn daylight_changes_the_paused_image_once() {
     let f = driver.frame(click("Reset layout")).unwrap();
     assert_eq!(f.world.unwrap().environment.minute(), 720);
     assert_eq!(f.motion.unwrap().tick, 180);
-    let mut reopened =
-        Driver::from_source(Source::Editor(Box::new(copied)), driver.clock.hz).unwrap();
+    let mut reopened = Driver::from_source(
+        Source::Editor(Box::new(copied)),
+        driver.clock.hz,
+        Probes::requested().unwrap(),
+    )
+    .unwrap();
     reopened
         .execute(Action::Key {
             key: "F6".into(),
@@ -753,6 +798,7 @@ fn benchmark_avenues() {
         let mut driver = Driver::from_source(
             Source::Editor(Box::new(super::Editor::load(source).unwrap())),
             TICK_HZ,
+            Probes::requested().unwrap(),
         )
         .unwrap();
         if wide {
@@ -999,6 +1045,7 @@ fn benchmark_town_frames() {
     let mut driver = Driver::from_source(
         Source::Editor(Box::new(super::Editor::load(source).unwrap())),
         TICK_HZ,
+        Probes::requested().unwrap(),
     )
     .unwrap();
     driver

@@ -203,6 +203,8 @@ mod support;
 mod turn;
 #[path = "terrain/turn_followups.rs"]
 mod turn_followups;
+#[path = "terrain/underpass.rs"]
+mod underpass;
 
 #[test]
 fn randomized_walks_have_support_at_the_centre_shoulders_and_four_corners() {
