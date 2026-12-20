@@ -2405,8 +2405,8 @@ not an empty picture. In Rust, use `Session::execute` for commands and
 
 Keep the roofs on. Can you follow the same road and find the mill as the
 shadows shift? `set_time` takes an **integer civil minute since
-midnight, 0 through 1439 inclusive** (00:00–23:59). The clock stays fixed:
-even stepping the trial does not change it. For example, start at walk tick
+midnight, 0 through 1439 inclusive** (00:00–23:59). The clock stays fixed
+unless the plan [opts in](#advance-time-with-a-trial). Start at walk tick
 180 and compare the same view at noon, dusk, night and noon again:
 
 ```sh
@@ -2454,8 +2454,8 @@ at ticks 60 and 120, match byte for byte. Repeat at 720 and 840.
 
 The saved plan contains `"environment":{"minute":600}` at 10:00. Missing
 `environment` or a missing saved `minute` means noon (720). Omit the
-default environment on save. The command still requires `minute` and
-updates only that field. **Copy map JSON** or
+default environment on save. The command still requires `minute`.
+**Copy map JSON** or
 the full viewer `world` preserves the setting, not a running trial. Replay
 the commands for that. `reset` and a new `generate` start at noon;
 **Reset layout** restores the opened scene, including its time and trial.
@@ -2476,6 +2476,56 @@ the release frame redraws once without a static upload. The following
 layout returned by `click` is already cached (zero draws). A standalone
 `capture` still builds its own geometry. The lighting key uses the same
 frame snapshot for traffic, culling, shadows and shading.
+
+#### Advance time with a trial
+
+Can the same walker reach the mill at the same time on a 30 Hz and a
+144 Hz display? Add `"progression":{"rate":901}` inside a resident plan's
+`environment`. The rate is civil seconds per simulated second (integer
+1–65,535; 1 means real time while playing). Each accepted 60 Hz tick adds
+that many sixtieths of a civil second. Carry every 3,600 into a minute,
+wrap at midnight and save the unused `remainder` (0–3,599, initially 0).
+`set_time` sets the exact minute and clears the remainder, not the rate.
+
+```sh
+{
+  cat tests/progression.jsonl
+  echo '{"op":"step_census","ticks":60}'
+  echo '{"op":"inspect"}'
+} | target/debug/strategy-engine | jq 'select(.result=="snapshot") | .environment'
+
+for hz in 30 144; do
+  printf '%s\n' '{"op":"key","key":"F6"}' '{"op":"key","key":"P"}' \
+    "{\"op\":\"advance\",\"frames\":$hz}" '{"op":"capture"}' |
+    STRATEGY_DRIVE_HZ=$hz target/debug/strategy-engine --drive tests/progression.jsonl |
+    jq 'select(.png_base64) | [.traffic.tick,.world.environment]'
+done
+```
+
+Expect tick 60 at 10:15: the [two-door replay](../tests/progression.jsonl)
+starts at minute 599, and 3,550 + 60 × 901 = 16 × 3,600 + 10. Both displays
+and the headless step save minute 615, rate 901 and remainder 10.
+The first arrival takes 690 ticks. A one-walker trial stops there even
+if asked for 3,600. With four walkers the clock keeps running between
+departures because the trial still takes ticks.
+
+Only `step` and `step_census` contribute, including those issued by Play
+and single-step. No trial, no ticks. Pausing, closing the program, reads,
+captures and rejected commands add nothing. Replacing a trial preserves
+the clock. Opening a copied map resumes the saved phase on the next trial;
+**Reset layout** restores the opened phase. The [fingerprint](#compare-two-deliveries)
+includes the phase and rate in `plan` because both survive trial replacement.
+Only opted-in plans change encoding: a reserved minute (65,535), rate and
+remainder precede the minute, all u16 little-endian. Fixed plans still
+hash just the minute here. Streamed sessions accept no progression.
+
+On Metal at 44 m (916 × 740), that first second drew 30 of 30 frames
+and 60 of 144. Each redraw used 8 draws, 8,664 triangles and 176 dynamic
+bytes (144 for the scene, 32 for the walker). Start instead at tick 690:
+at 60 Hz the next second drew only 15 changed lights, each 6 draws,
+8,448 triangles and 144 bytes. No static upload in either interval.
+The scene cache ignores the remainder; a cached frame uses zero scene
+draws and upload bytes. These counts exclude UI and PNG readback.
 
 #### Check the queue at night
 
