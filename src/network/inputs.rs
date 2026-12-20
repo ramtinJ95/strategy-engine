@@ -120,6 +120,7 @@ fn span_endpoints_and_landing_routes_match() {
         &scene(include_str!("../../scenes/turned-grade.jsonl")),
         None,
     );
+    compare(&scene(include_str!("../../scenes/terrace-rim.jsonl")), None);
     compare(
         &scene(include_str!("../../scenes/turned-ridge.jsonl")),
         None,
