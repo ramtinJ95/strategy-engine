@@ -47,9 +47,11 @@ fn compose([west, east, river]: &[Value; 3]) -> Value {
     let plan = &mut map["plan"];
     // Both first markets meet z=40. Keep the buildings outside the relief bands.
     for (town, prefix, dx, dz) in [(west, "", 280., 90.25), (east, "e-", 480., 91.25)] {
-        let shift = |p: &Value| json!([p[0].as_f64().unwrap()+dx,p[1].as_f64().unwrap()+dz]);
+        let shift = |p: &Value| json!([p[0].as_f64().unwrap() + dx, p[1].as_f64().unwrap() + dz]);
         for (id, site) in town["plan"]["sites"].as_object().unwrap() {
-            let verge = id.strip_prefix("tree").is_some_and(|n| n.parse::<u32>().unwrap() <= 60);
+            let verge = id
+                .strip_prefix("tree")
+                .is_some_and(|n| n.parse::<u32>().unwrap() <= 60);
             if site.get("prop").is_none() || verge {
                 let mut moved = site.clone();
                 moved["center"] = shift(&site["center"]);
@@ -70,7 +72,7 @@ fn compose([west, east, river]: &[Value; 3]) -> Value {
     for (i, tree) in (0..388).zip(crowns.cycle()) {
         let mut tree = tree.clone();
         let side = if i % 2 == 0 { 1 } else { -1 };
-        tree["center"] = json!([370+side*(5+i%3), -2140+i/2*11+i%2*4]);
+        tree["center"] = json!([370 + side * (5 + i % 3), -2140 + i / 2 * 11 + i % 2 * 4]);
         plan["sites"][format!("avenue{i}")] = tree;
     }
     map
@@ -78,8 +80,15 @@ fn compose([west, east, river]: &[Value; 3]) -> Value {
 
 fn check_plan(map: &Value) {
     let rebuilt = format!("{map}\n");
-    let matched = rebuilt.bytes().zip(PLAN.bytes()).take_while(|(a,b)| a==b).count();
-    assert!(rebuilt == PLAN, "readiness plan differs from the three seeds at byte {matched}");
+    let matched = rebuilt
+        .bytes()
+        .zip(PLAN.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    assert!(
+        rebuilt == PLAN,
+        "readiness plan differs from the three seeds at byte {matched}"
+    );
 }
 
 #[test]
@@ -89,7 +98,10 @@ fn three_seeds_reproduce_the_saved_plan_and_pin_siting_limits() {
     check_plan(&map);
 
     let mut s = Session::default();
-    let mut refuse = |input| s.execute(serde_json::from_value(input).unwrap()).unwrap_err();
+    let mut refuse = |input| {
+        s.execute(serde_json::from_value(input).unwrap())
+            .unwrap_err()
+    };
     // Phase 3: generate drainage before fitting settlement plots.
     let mut wet = parse(include_str!("../../scenes/forest.jsonl"));
     wet["recipe"]["hydrology"] = map["plan"]["hydrology"].clone();
@@ -99,13 +111,21 @@ fn three_seeds_reproduce_the_saved_plan_and_pin_siting_limits() {
     let mut original = towns[0]["plan"].clone();
     original["relief"] = map["plan"]["relief"].clone();
     original["hydrology"] = map["plan"]["hydrology"].clone();
-    assert_eq!(refuse(json!({"op":"map","plan":original})),
-        "road link-1: road would enter an ungraded relief band");
+    assert_eq!(
+        refuse(json!({"op":"map","plan":original})),
+        "road link-1: road would enter an ungraded relief band"
+    );
 
     // Bridge slices 6 and 9: move the dry ridge to the flowing channel.
-    map["plan"]["spans"]["ridge"]["center"] = json!([180,40]);
-    map["plan"]["roads"].as_object_mut().unwrap().remove("cross");
-    assert_eq!(refuse(map), "span ridge overlaps raised relief or its ungraded relief band");
+    map["plan"]["spans"]["ridge"]["center"] = json!([180, 40]);
+    map["plan"]["roads"]
+        .as_object_mut()
+        .unwrap()
+        .remove("cross");
+    assert_eq!(
+        refuse(map),
+        "span ridge overlaps raised relief or its ungraded relief band"
+    );
 }
 
 #[test]
@@ -113,10 +133,238 @@ fn the_baker_does_not_yet_import_the_authored_riverside() {
     // Phase 6: bind the authored plan and rebuildable regions in one scenario.
     let dir = TempDir::new("readiness-bake");
     let output = Command::new(ENGINE)
-        .args(["--bake-regions","scenes/readiness.jsonl"])
+        .args(["--bake-regions", "scenes/readiness.jsonl"])
         .arg(dir.0.join("gate.sqlite"))
-        .output().unwrap();
+        .output()
+        .unwrap();
     assert_eq!(output.status.code(), Some(1));
     let err = String::from_utf8(output.stderr).unwrap();
-    assert!(err.contains("expected one highlands generate command"), "{err}");
+    assert!(
+        err.contains("expected one highlands generate command"),
+        "{err}"
+    );
+}
+
+fn scenario(dir: &TempDir, workers: u32) -> std::process::Child {
+    process(workers)
+        .arg("--scenario")
+        .arg(&dir.0)
+        .spawn()
+        .unwrap()
+}
+
+fn revision() -> TempDir {
+    let dir = TempDir::new("readiness");
+    let gate = dir.0.join("gate");
+    fs::create_dir(&gate).unwrap();
+    fs::write(gate.join("plan.jsonl"), PLAN).unwrap();
+    let describe = r#"{"op":"describe_scenario","revision":"gate"}"#;
+    let reply = run(scenario(&dir, 1), describe, true);
+    fs::write(gate.join("manifest.json"), reply[0]["manifest"].to_string()).unwrap();
+    dir
+}
+
+#[test]
+fn a_refused_start_cannot_restore_a_trial_after_reopen_or_edit() {
+    let dir = revision();
+    let mut trace = TRACE.lines();
+    let open = trace.next().unwrap();
+    let mut too_many = parse(trace.next().unwrap());
+    too_many["plan"]["crews"][3]["count"] = json!(16379);
+    let food = include_str!("../../scenes/production.jsonl")
+        .lines()
+        .nth(1)
+        .unwrap();
+    let census = r#"{"op":"census"}"#;
+    let edit = r#"{"op":"remove","id":"avenue0"}"#;
+    let input = format!(
+        "{open}\n{food}\n{census}\n{too_many}\n{census}\n{open}\n{census}\n{food}\n{edit}\n{census}\n{too_many}\n{census}"
+    );
+    let out = run(scenario(&dir, 1), &input, false);
+    // Phase 5 population ceiling: six food workers plus 16,379 at the lodge.
+    let limit = "supply requires 1..256 crews and requests, 1..16384 residents and up to 2816 stock entries";
+    assert_eq!(out[2]["total"], 6);
+    assert_eq!(out[3]["error"], limit);
+    assert_eq!(out[4], out[2], "refusal must preserve a live trial");
+    let absent = "start a traffic trial first";
+    // Phase 6: opening a revision is not restoring a delivery slot.
+    assert_eq!(out[5]["result"], "opened");
+    assert_eq!(out[6]["error"], absent, "reopened revision");
+    // Gate move/closure: successful edits still clear the trial.
+    assert_eq!(out[7]["result"], "traffic");
+    assert_eq!(out[8]["result"], "applied");
+    assert_eq!(out[9]["error"], absent, "edited plan");
+    assert_eq!(out[10]["error"], limit);
+    assert_eq!(out[11]["error"], absent, "stale census after refused start");
+}
+
+fn number(v: &Value) -> u64 {
+    v.as_u64().unwrap()
+}
+
+fn check_balance(traffic: &Value, tick: u64) {
+    let board = &traffic["supply"];
+    let jobs = &board["production"];
+    let finished = |i: usize| number(&jobs[i]["finished"]);
+    // Inputs leave the bin on start. Outputs enter only on completion.
+    let started = |i: usize| finished(i) + u64::from(!jobs[i]["due"].is_null());
+    let free = |good| {
+        board["stock"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|bin| bin["good"] == good)
+            .map(|bin| number(&bin["units"]))
+            .sum::<u64>()
+    };
+    // One crew per good. A returning manifest's delivered count is already in stock.
+    for (i, (good, initial, made, spent)) in [
+        ("grain", 4, 0, 2 * started(0)),
+        ("flour", 0, finished(0), started(1)),
+        ("bread", 0, 2 * finished(1), 0),
+        ("timber", 16378, 0, 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(board["requests"][i]["good"], good);
+        let lane = &traffic["lanes"][i];
+        let in_transit = lane.get("manifest").map_or(0, |m| {
+            assert_eq!(lane["delivery"]["request"], i);
+            number(&m["at_source"]) + number(&m["carried"])
+        });
+        assert_eq!(
+            initial + made,
+            free(good) + in_transit + spent,
+            "{good} at {tick}"
+        );
+    }
+    assert_eq!(2, free("fuel") + started(1), "fuel at {tick}");
+}
+
+fn check_grain(traffic: &Value, trace: &Value) {
+    // At 2 m/s the leader travels 12 m: 4.75 south then 7.25 east from x=207.
+    // The follower's x includes corner waits and is a recorded observation.
+    // Both centres are half a body above the floor plus 4 cm of clearance.
+    let y = f64::from(0.18f32) + 0.04 + 0.9;
+    assert_eq!(trace["tick"], 360);
+    for (id, x) in [214.25, 212.51666666666668].into_iter().enumerate() {
+        let agent = &traffic["agents"][id];
+        assert_eq!(agent["state"], "walking");
+        assert_eq!(agent["position"], json!([x, y, 40.0]));
+        let row = &trace["active"][id];
+        assert_eq!(row["resident"], id);
+        assert_eq!(row["stage"], "carried");
+        assert_eq!(row["good"], "grain");
+        assert_eq!(row["ticket"], json!({"request":0,"unit":id,"attempt":1}));
+    }
+}
+
+fn check_delivery(traffic: &Value) {
+    let board = &traffic["supply"];
+    for (i, delivered) in [4, 2, 4, 0].into_iter().enumerate() {
+        assert_eq!(board["requests"][i]["delivered"], delivered, "request {i}");
+    }
+    for i in [0, 1] {
+        assert_eq!(board["production"][i]["finished"], 2);
+    }
+    let bread = board["stock"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|bin| bin["site"] == "store" && bin["good"] == "bread")
+        .unwrap();
+    assert_eq!(bread["units"], 4);
+    assert_eq!(traffic["status"], "running");
+    assert_eq!(
+        traffic["lanes"][3]["manifest"],
+        json!({"at_source":16128,"carried":250,"delivered":0})
+    );
+}
+
+fn census(mut value: Value, workers: u32) -> Value {
+    let fields = value.as_object_mut().unwrap();
+    assert_eq!(fields.remove("worker_limit"), Some(json!(workers)));
+    fields.remove("workers_last_tick").unwrap();
+    fields.remove("task_workers_last_tick").unwrap();
+    value
+}
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "two full 16,384-resident replays; run in release"
+)]
+fn food_arrives_while_the_timber_convoy_is_still_on_the_road() {
+    let replay = |workers| {
+        check_plan(&compose(&generated(workers)));
+        let dir = revision();
+        transcript_from(scenario(&dir, workers), TRACE, 0)
+    };
+    // Independent revision directories and process-wide worker limits.
+    let (serial, fresh) = std::thread::scope(|scope| {
+        let fresh = scope.spawn(|| replay(4));
+        (replay(1), fresh.join().unwrap())
+    });
+    let mut lines = serial
+        .split_inclusive('\n')
+        .zip(fresh.split_inclusive('\n'));
+    // Keep at most one parsed full traffic reply between stops.
+    let mut read = |result: &str| {
+        let (a, b) = lines.next().unwrap();
+        let reply = parse(a);
+        assert_eq!(reply["result"], result);
+        if result == "census" {
+            let counts = census(reply, 1);
+            assert_eq!(counts, census(parse(b), 4));
+            return counts;
+        }
+        assert!(
+            a == b,
+            "{result} wire bytes differ at tick {}",
+            reply["tick"]
+        );
+        reply
+    };
+    read("opened");
+    assert_eq!(read("traffic")["agents"].as_array().unwrap().len(), 16384);
+    // Recorded observations from the readiness survey, not predictions from the router.
+    for (tick, on_road, queued, delivered) in [
+        (360, 12, 16368, 0),
+        (1360, 31, 16349, 2),
+        (3360, 70, 16311, 3),
+        (5860, 119, 16264, 7),
+        (9210, 185, 16195, 8),
+        (12610, 250, 16128, 10),
+    ] {
+        let counts = read("census");
+        assert_eq!(counts["tick"], tick);
+        assert_eq!(counts["total"], 16384);
+        assert_eq!(counts["on_road"], on_road, "on road at {tick}");
+        assert_eq!(counts["queued"], queued, "queued at {tick}");
+        assert_eq!(
+            counts["supply"]["delivered"], delivered,
+            "delivered at {tick}"
+        );
+        if tick == 360 {
+            read("applied");
+        }
+        let traffic = read("traffic");
+        assert_eq!(traffic["tick"], tick);
+        check_balance(&traffic, tick);
+        if tick == 360 {
+            check_grain(&traffic, &read("custody_trace"));
+        }
+        if tick == 12610 {
+            check_delivery(&traffic);
+        }
+        if tick == 360 || tick == 12610 {
+            // read compares the entire reply, including all nine sections, across processes.
+            let fp = read("fingerprint");
+            assert_eq!(fp["tick"], tick);
+            assert_eq!(fp["sections"].as_object().unwrap().len(), 9);
+        }
+    }
+    assert_eq!(read("snapshot")["environment"]["minute"], 1320);
+    assert!(lines.next().is_none());
 }
