@@ -392,7 +392,7 @@ impl Traffic {
     // infallible native rule runs on a live trial.
     fn dispatch_with(&mut self, rule: fn(&DispatchRow) -> u32) -> Result<(), &'static str> {
         let board = self.supply.as_mut().expect("supply trial");
-        if !std::mem::take(&mut board.wake) && board.next_due != Some(self.tick) {
+        if !board.wake && board.next_due != Some(self.tick) {
             return Ok(());
         }
         board.produce(self.tick);
@@ -451,6 +451,8 @@ impl Traffic {
         if changed && board.right_of_way {
             super::priority::admit(&mut self.lanes, Some(self.tick));
         }
+        // A refused load must not consume the pending dispatch wake.
+        board.wake = false;
         Ok(())
     }
 }
@@ -592,7 +594,7 @@ mod tests {
     use super::*;
     use crate::{Command, Session};
 
-    fn ready() -> Traffic {
+    fn ready() -> (World, Traffic) {
         let mut scene = include_str!("../../scenes/supply.jsonl").lines();
         let mut s = Session::default();
         s.execute(serde_json::from_str(scene.next().unwrap()).unwrap())
@@ -612,12 +614,12 @@ mod tests {
         for item in stock {
             t.restock(item).unwrap();
         }
-        t
+        (s.world, t)
     }
 
     #[test]
     fn skip_first_and_take_a_partial_load() {
-        let mut t = ready();
+        let (_, mut t) = ready();
         t.dispatch_with(|row| {
             if row.request == 0 {
                 assert!(!row.last_eligible);
@@ -649,10 +651,14 @@ mod tests {
 
     #[test]
     fn invalid_load_never_reserves_or_assigns() {
-        let mut t = ready();
+        let (world, mut t) = ready();
         let reject = |mut trial: Traffic, rule| {
             let before = trial.clone();
             assert!(trial.dispatch_with(rule).is_err());
+            assert_eq!(
+                trial.fingerprint(&world).sections,
+                before.fingerprint(&world).sections
+            );
             let board = trial.supply.unwrap();
             let original = before.supply.unwrap();
             assert_eq!(board.stock, original.stock);
