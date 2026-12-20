@@ -60,6 +60,23 @@ fn bays(length: f32) -> u32 {
     ((length / 2.).round() as u32).clamp(1, 11) | 1
 }
 
+impl Site {
+    // Outward normal and local jamb centre of the paired opening. Shared
+    // by assembly and the renderer; the leaves do not move this plane.
+    pub(crate) fn jamb(&self) -> (Vec3, Vec3) {
+        let (front, depth) = match self.door.unwrap() {
+            Side::North => (-Vec3::Z, self.size.y),
+            Side::South => (Vec3::Z, self.size.y),
+            Side::East => (Vec3::X, self.size.x),
+            Side::West => (-Vec3::X, self.size.x),
+        };
+        (
+            front,
+            Grid::for_site(self).snap(front * (depth as f32 * 0.5 - THICKNESS * 0.5)),
+        )
+    }
+}
+
 impl Model {
     pub(super) fn house(&mut self, site: &Site, plaster: Paint, tile: Paint, kit: &BuildingKit) {
         let fitted = site.construction.is_some();
@@ -70,18 +87,12 @@ impl Model {
         let d = site.size.y as f32;
         let wall = site.wall_height.unwrap_or(3.);
         let legacy = || ground(site.entrance().unwrap().0, 0.);
-        let front = if fitted {
-            match site.door.unwrap() {
-                Side::North => -Vec3::Z,
-                Side::South => Vec3::Z,
-                Side::East => Vec3::X,
-                Side::West => -Vec3::X,
-            }
+        let (front, entry) = if fitted {
+            site.jamb()
         } else {
-            (legacy() - c).normalize()
+            ((legacy() - c).normalize(), Vec3::ZERO)
         };
         let (width, depth) = if front.x == 0. { (w, d) } else { (d, w) };
-        let entry = grid.snap(front * (depth * 0.5 - THICKNESS * 0.5));
         let form = site.construction.map_or(Roof::Gable, |c| c.roof);
         let opening = if fitted {
             kit.door.width
@@ -161,12 +172,12 @@ impl Model {
         }
 
         if let Some(back) = hearth {
-            self.section(Part::Interior, |m| {
-                m.hearth(back, front, wall);
-                if w.min(d) >= 4.5 {
-                    m.table(c + UP * FLOOR, front, fitted);
-                }
-            });
+            // Same order and query part. The renderer can retain the
+            // hearth as a shadow caster independently of the furniture.
+            self.section(Part::Interior, |m| m.hearth(back, front, wall));
+            if w.min(d) >= 4.5 {
+                self.section(Part::Interior, |m| m.table(c + UP * FLOOR, front, fitted));
+            }
         }
         // Gables and the upper chimney belong to the roof, not the room.
         self.section(Part::Roof, |m| {
