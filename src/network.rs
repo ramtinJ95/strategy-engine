@@ -389,7 +389,7 @@ impl Bounds {
 }
 
 #[cfg(test)]
-mod inputs;
+pub(crate) mod inputs;
 
 #[test]
 fn mixed_segment_only_accepts_each_landing_on_its_own_level() {

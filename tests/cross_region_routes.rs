@@ -251,6 +251,10 @@ struct Package(PathBuf);
 
 impl Package {
     fn bake(recipe: Recipe) -> Self {
+        Self::write(recipe, regions::bake)
+    }
+
+    fn write(recipe: Recipe, bake: fn(Recipe, &std::path::Path) -> Result<usize, String>) -> Self {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
@@ -258,7 +262,7 @@ impl Package {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        regions::bake(recipe, &path).unwrap();
+        bake(recipe, &path).unwrap();
         Self(path)
     }
 
@@ -297,6 +301,130 @@ fn rows(db: &Connection, table: &str) -> Vec<Vec<SqlValue>> {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap()
+}
+
+#[test]
+fn legacy_arrays_are_not_navigation_keys() {
+    let pkg = Package::bake(four_homes());
+    assert!(!pkg.read().table_exists(None, "navigation").unwrap());
+    assert_eq!(
+        pkg.open().navigation().err().unwrap(),
+        "package has no navigation section"
+    );
+}
+
+#[test]
+fn navigation_rows_are_reproducible_and_independent_of_saves() {
+    use regions::{Change, bake_with_navigation};
+    let pkg = Package::write(four_homes(), bake_with_navigation);
+    let section = |p: &Package| {
+        let db = p.read();
+        ["navigation", "nav_lines", "nav_cover"].map(|t| rows(&db, t))
+    };
+    let before = section(&pkg);
+    assert_eq!(
+        before,
+        section(&Package::write(four_homes(), bake_with_navigation))
+    );
+    let totals: (i32, i32, i32) = pkg
+        .read()
+        .query_one(
+            "SELECT count(*),sum(vertices),sum(length(points)) FROM nav_lines",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(totals, (5, 18, 288));
+    assert_eq!(before[2].len(), 308);
+    // tree108's foliage reaches west of the boundary, into (1,1).
+    assert!(
+        pkg.read()
+            .prepare(
+                "SELECT 1 FROM nav_cover WHERE id='tree108' AND x0=1 AND x1=2 AND z0=1 AND z1=1"
+            )
+            .unwrap()
+            .exists([])
+            .unwrap()
+    );
+    {
+        let mut stream = pkg.open();
+        let nav = stream.navigation().unwrap();
+        assert_eq!(nav.roads().next().unwrap().0, "pass");
+        assert_eq!(
+            nav.paths()
+                .map(|(id, side, _, _)| (id, side))
+                .collect::<Vec<_>>(),
+            [
+                ("plot1", strategy_engine::Side::West),
+                ("plot2", strategy_engine::Side::East),
+                ("plot3", strategy_engine::Side::West),
+                ("plot4", strategy_engine::Side::East)
+            ]
+        );
+        stream
+            .execute(Action::Save {
+                changes: vec![
+                    Change::Door {
+                        id: "plot1".into(),
+                        angle: 0.,
+                    },
+                    Change::Prop {
+                        id: "tree108".into(),
+                        removed: true,
+                    },
+                ],
+            })
+            .unwrap();
+    }
+    assert_eq!(section(&pkg), before);
+    assert_eq!(pkg.open().navigation().unwrap().paths().count(), 4);
+}
+
+#[test]
+fn navigation_opt_out_is_not_an_unreachable_or_missing_path() {
+    let pkg = Package::write(four_homes(), regions::bake_with_navigation);
+    Connection::open(&pkg.0).unwrap().execute_batch("
+        UPDATE navigation SET points=12;
+        UPDATE nav_lines SET vertices=0,points=x'',opted_out=(id='plot1') WHERE id IN ('plot1','plot2');
+        UPDATE sites SET plan=json_set(plan,'$.disconnected',json('true')) WHERE id='plot1';").unwrap();
+    let stream = pkg.open();
+    let find = |key| {
+        stream
+            .navigation()
+            .unwrap()
+            .paths()
+            .find(|(id, ..)| *id == key)
+            .map(|(_, _, out, path)| (out, path))
+    };
+    assert_eq!(find("plot1"), Some((true, None)));
+    assert_eq!(find("plot2"), Some((false, None)));
+    assert_eq!(find("missing"), None);
+}
+
+macro_rules! corrupt_navigation {
+    ($($name:ident: $edit:literal => $message:literal;)+) => {$(
+        #[test]
+        fn $name() {
+            let pkg = Package::write(four_homes(), regions::bake_with_navigation);
+            Connection::open(&pkg.0).unwrap().execute_batch($edit).unwrap();
+            assert_eq!(Stream::open(&pkg.0, false).err().unwrap(), $message);
+        }
+    )+};
+}
+
+corrupt_navigation! {
+    navigation_version: "UPDATE navigation SET version=2" => "unknown navigation version";
+    navigation_duplicate: "UPDATE nav_lines SET id='plot1',points=(SELECT points FROM nav_lines WHERE id='plot1')
+                           WHERE id='plot3'" => "duplicate navigation key";
+    navigation_missing: "DELETE FROM nav_lines WHERE id='plot4'" => "missing navigation key or points";
+    navigation_pinned: "UPDATE nav_lines SET id='lost' WHERE id='pass'" => "missing navigation key or points";
+    navigation_site: "UPDATE nav_lines SET id='gone' WHERE id='plot1'" => "missing navigation site";
+    navigation_level: "UPDATE nav_lines SET level='ridge'" => "missing navigation level";
+    navigation_truncated: "UPDATE nav_lines SET points=substr(points,2)" => "wrong navigation blob length";
+    navigation_budget: "UPDATE navigation SET points=9223372036854775807" => "navigation counts exceed 4 MiB budget";
+    navigation_recipe: "UPDATE source SET recipe=replace(recipe,'73','74')" => "navigation recipe mismatch";
+    navigation_revision: "UPDATE nav_lines SET revision=1 WHERE id='pass'" => "mixed navigation revision";
+    navigation_cover: "DELETE FROM nav_cover WHERE id='tree108'" => "invalid navigation owner cover";
 }
 
 #[test]
