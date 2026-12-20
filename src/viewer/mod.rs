@@ -111,6 +111,7 @@ struct Viewer {
     renderer: Renderer,
     registry: Registry,
     mode: Mode,
+    daylight_panel: bool,
     profiler: Profiler,
     stats: crate::DrawStats,
     surface: Option<(Target, egui::TextureId)>,
@@ -136,6 +137,58 @@ struct Workbench {
 fn heading(ui: &mut Ui, title: &str) {
     ui.label(RichText::new(title).color(GOLD).size(11.).strong());
     ui.add_space(6.);
+}
+
+fn daylight_controls(ui: &mut Ui, mode: &mut Mode) {
+    use crate::{Command, Environment};
+
+    let Mode::Edit(w) = mode else {
+        ui.colored_label(GOLD, "Streamed views support noon only");
+        return;
+    };
+    let editor = &mut w.editor;
+    let current = editor.session.world.environment.minute();
+    let mut minute = current;
+    heading(
+        ui,
+        &format!("DAYLIGHT   {:02}:{:02}", current / 60, current % 60),
+    );
+    ui.add_enabled_ui(!editor.dragging(), |ui| {
+        ui.horizontal(|ui| {
+            for (label, time) in [
+                ("10:00", Environment::FIRST),
+                ("Noon", Environment::NOON),
+                ("14:00", Environment::LAST),
+            ] {
+                if ui.selectable_label(current == time, label).clicked() {
+                    minute = time;
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(current > Environment::FIRST, egui::Button::new("-1m"))
+                .clicked()
+            {
+                minute -= 1;
+            }
+            ui.add(
+                egui::Slider::new(&mut minute, Environment::FIRST..=Environment::LAST)
+                    .show_value(false),
+            );
+            if ui
+                .add_enabled(current < Environment::LAST, egui::Button::new("+1m"))
+                .clicked()
+            {
+                minute += 1;
+            }
+        });
+    });
+    if minute != current {
+        editor.edit(Command::SetTime(
+            Environment::new(minute).expect("bounded daylight control"),
+        ));
+    }
 }
 
 // With the other dimensions fixed the valid steps are contiguous: a
@@ -718,6 +771,7 @@ impl Viewer {
             renderer,
             registry,
             mode,
+            daylight_panel: false,
             profiler: Profiler::default(),
             stats: crate::DrawStats::default(),
             surface: None,
@@ -751,11 +805,18 @@ impl Viewer {
 
     fn show(&mut self, ui: &mut Ui) -> Result<Rect, String> {
         let start = self.profiler.begin(ui).then(Instant::now);
+        if ui.ctx().current_pass_index() == 0 && ui.input(|i| pressed_once(i, Key::F6)) {
+            self.daylight_panel = !self.daylight_panel;
+        }
         egui::Panel::left("tools")
             .exact_size(244.)
             .resizable(false)
             .frame(egui::Frame::NONE.fill(INK).inner_margin(18))
             .show(ui, |ui| {
+                if self.daylight_panel {
+                    daylight_controls(ui, &mut self.mode);
+                    ui.separator();
+                }
                 egui::ScrollArea::vertical().show(ui, |ui| match &mut self.mode {
                     Mode::Survey(s) => s.sidebar(ui),
                     Mode::Edit(w) => sidebar(
