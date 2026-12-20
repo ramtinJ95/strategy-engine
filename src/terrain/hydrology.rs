@@ -110,7 +110,7 @@ impl Work {
     }
 
     fn walk(&mut self, n: usize) -> Result<(), String> {
-        if n > 2048 * self.side - self.visits || n > 4096 * self.side - self.total_visits {
+        if n > 2048 * self.side - self.visits || n > 6912 * self.side - self.total_visits {
             return Err(EXHAUSTED.into());
         }
         self.visits += n;
@@ -130,7 +130,7 @@ impl Work {
     }
 
     fn relax(&mut self) -> Result<(), String> {
-        if self.cones == 768 * self.side || self.total_cones == 1024 * self.side {
+        if self.cones == 768 * self.side || self.total_cones == 1408 * self.side {
             return Err(EXHAUSTED.into());
         }
         self.cones += 1;

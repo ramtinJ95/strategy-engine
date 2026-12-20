@@ -492,8 +492,8 @@ fn check_work(work: &Work) {
     assert!(work.attempts <= 9);
     assert!(work.floods < 2048 * work.side, "{work:?}");
     assert!(work.relaxations < 768 * work.side, "{work:?}");
-    assert!(work.total_visits < 4096 * work.side, "{work:?}");
-    assert!(work.total_cones < 1024 * work.side, "{work:?}");
+    assert!(work.total_visits < 6912 * work.side, "{work:?}");
+    assert!(work.total_cones < 1408 * work.side, "{work:?}");
 }
 
 #[test]
@@ -519,6 +519,67 @@ fn bound_profile_peaks_and_whole_solve_including_rejected_spills() {
     }
 }
 
+// Check the totals recorded before the solve guards (3d728fa), including
+// the last failed attempts needed to return the actual diagnosis.
+#[test]
+fn long_flank_profiles_keep_their_water_or_diagnosis() {
+    let flank = (1083, 12., 4, [148, -128]);
+    let bend = (1017, 12., 4, [-144, 40]);
+    let near = (1017, 12., 4, [-136, 32]);
+    let bank = (811, 14., 10, [-60, -168]);
+    let fall = (1152, 10., 4, [-128, -36]);
+    let gap = (2490, 12., 6, [132, -100]);
+    let flux = Some("release flux did not converge at [-152.50,48.50]");
+    let lip = Some("uncontained section after bank restoration near [-64,-172]");
+    let slope = Some("excessive cross-channel fall near [-145,-36]");
+    let split = Some("unconnected channel sections near [133,-118]");
+    for ((seed, peak, half_pass, at), q, runoff, visits, relaxations, reason) in [
+        (flank, 50, 20, 2_048_679, 143_477, None),
+        (flank, 1450, 20, 1_654_038, 122_768, None),
+        (flank, 8000, 20, 2_117_344, 182_276, None),
+        (flank, 8000, 100, 2_117_470, 182_340, None),
+        (bend, 1450, 20, 1_638_237, 188_078, flux),
+        (bend, 8000, 100, 1_639_485, 188_022, flux),
+        (near, 8000, 100, 1_557_194, 175_460, None),
+        (bank, 8000, 100, 1_279_336, 334_075, lip),
+        (fall, 8000, 100, 796_671, 378_105, slope),
+        (gap, 8000, 100, 1_037_189, 424_762, split),
+    ] {
+        let relief = crate::Relief {
+            side: 384,
+            seed,
+            peak,
+            half_pass,
+        };
+        let land = relief.bake().unwrap();
+        let graph = relief.drainage(|p| land.height(p) as f32);
+        let route = graph
+            .course(plan(at, q, runoff), &|p| land.height(p))
+            .unwrap();
+        let mut work = Work::new(graph.half);
+        let fit = graph.fit_course(route, q, seed, |p| land.height(p), &mut work);
+        if let Some(reason) = reason {
+            assert_eq!(
+                fit.err().unwrap(),
+                format!("spillway cannot sustain a descending channel: {reason}")
+            );
+        } else {
+            let river = fit.unwrap();
+            super::tests::Coverage::default().check(&river, &land);
+            check_flux(&river, &land);
+            if seed == 1083 && q == 1450 {
+                assert_eq!(describe(&river).0, 409);
+            }
+        }
+        check_work(&work);
+        assert_eq!(
+            (work.total_visits, work.total_cones),
+            (visits, relaxations),
+            "{seed}/{q}/{runoff}"
+        );
+    }
+}
+
 #[test]
 fn profile_reset_does_not_replenish_the_solve_budget() {
     let mut budget = Work::new(48);
@@ -538,8 +599,8 @@ fn profile_reset_does_not_replenish_the_solve_budget() {
     let mut budget = Work::new(48);
     for _ in 0..4 {
         budget.attempt().unwrap();
-        budget.walk(1024 * 96).unwrap();
-        for _ in 0..256 * 96 {
+        budget.walk(1728 * 96).unwrap();
+        for _ in 0..352 * 96 {
             budget.relax().unwrap();
         }
     }
@@ -902,6 +963,124 @@ fn widening_a_short_spring_reports_capacity_not_work_exhaustion() {
             }
         }
     }
+}
+
+// Rank actual receiver courses, not straight-line distance from the
+// frame. Include the alternate flank drainage. A first-metre ascent
+// over 14 cm is rejected before the first profile and cannot stress it.
+fn longest_on_each_flank(
+    graph: &Drainage,
+    land: &crate::terrain::Field,
+) -> impl Iterator<Item = [i32; 2]> {
+    let mut best = [None; 2];
+    let height = |p| land.height(p);
+    for i in 0..graph.nodes.len() {
+        let start = graph.point(i as u32);
+        let at = start.as_ivec2().to_array();
+        let Ok(route) = graph.course(plan(at, 1450, 20), &height) else {
+            continue;
+        };
+        let first = start + (route[1].at - start).normalize();
+        if height(first) > height(start) + 0.14 {
+            continue;
+        }
+        let length: f64 = route.windows(2).map(|p| p[0].at.distance(p[1].at)).sum();
+        let flank = &mut best[usize::from(start.x > 0.)];
+        if flank.is_none_or(|(old, _)| length > old) {
+            *flank = Some((length, at));
+        }
+    }
+    best.into_iter().flatten().map(|(_, at)| at)
+}
+
+const LONG_REGRESSIONS: &[(u32, u8, u8, [i32; 2])] = &[
+    (1083, 12, 4, [148, -128]),
+    (1017, 12, 4, [-144, 40]),
+    (1017, 12, 4, [-136, 32]),
+    (811, 14, 10, [-60, -168]),
+    (1152, 10, 4, [-128, -36]),
+];
+
+fn survey_flank(relief: crate::Relief, fixed: Option<[i32; 2]>) {
+    let crate::Relief {
+        side,
+        seed,
+        peak,
+        half_pass,
+    } = relief;
+    let land = relief.bake().unwrap();
+    let g = relief.drainage(|p| land.height(p) as f32);
+    let points = match fixed {
+        Some(at) => vec![at],
+        None => longest_on_each_flank(&g, &land).collect(),
+    };
+    for at in points {
+        for q in [50, 1450, 8000] {
+            for runoff in [0, 20, 100] {
+                let mut work = Work::new(g.half);
+                let route = g.course(plan(at, q, runoff), &|p| land.height(p)).unwrap();
+                let fit = g.fit_course(route, q, seed, |p| land.height(p), &mut work);
+                let error = fit.err();
+                println!(
+                    "WIDE {}",
+                    serde_json::json!({
+                        "key": [side,seed,peak as u8,half_pass,at[0],at[1],q,runoff],
+                        "work": charges(&work), "error": error
+                    })
+                );
+                assert_ne!(
+                    error.as_deref(),
+                    Some(EXHAUSTED),
+                    "{relief:?}, {at:?}, {q}, {runoff}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "work census: longest courses on both flanks, including narrow passes"]
+fn long_course_work() {
+    let mut maps = vec![];
+    for side in [96, 192, 384] {
+        for peak in 1..=16 {
+            for pass in 4..=18 {
+                let seed = 2000 + (peak - 1) * 15 + pass - 4;
+                maps.push((side, seed, peak as u8, pass as u8, None));
+            }
+        }
+    }
+    // A second, disjoint search concentrates on the expensive terrain.
+    for i in 0..768 {
+        maps.push((
+            384,
+            2400 + i,
+            8 + (i / 4 % 9) as u8,
+            4 + (i % 4) as u8,
+            None,
+        ));
+    }
+    for &(seed, peak, pass, at) in LONG_REGRESSIONS {
+        maps.push((384, seed, peak, pass, Some(at)));
+    }
+
+    // Only independent maps run in parallel. No elapsed-time measurement.
+    // Keep the map jobs outside Rayon: baking can enter the engine pool.
+    std::thread::scope(|scope| {
+        for batch in maps.chunks(maps.len().div_ceil(8)) {
+            scope.spawn(move || {
+                for &(side, seed, peak, half_pass, fixed) in batch {
+                    let relief = crate::Relief {
+                        side,
+                        seed,
+                        half_pass,
+                        peak: f32::from(peak),
+                    };
+                    survey_flank(relief, fixed);
+                }
+            });
+        }
+    });
 }
 
 #[test]
