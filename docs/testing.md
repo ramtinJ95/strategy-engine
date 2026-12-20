@@ -69,8 +69,8 @@ input rather than retry silently.
 
 ### Open a named scenario revision
 
-Use `--scenario DIR` for a **headless** resident session with two extra
-operations. Discover them with `--scenario --schema`. Unknown operations
+Use `--scenario DIR` for a **headless** session. Discover the revision
+commands and survey wrapper with `--scenario --schema`. Unknown operations
 list the resident commands, just as in the default `--schema` protocol.
 Here the author saves the [working street](../scenes/street-verge.jsonl)
 after both tree edits, not just the generator seed. Only the shell writes
@@ -120,6 +120,62 @@ and drift, not malicious replacements.
 - Use regular files: 4 KiB maximum manifest, 1 MiB maximum plan. Before JSON
   decoding the plan allows at most 1,024 `{`, 4,096 `[` and 32,768 `,` bytes
   (including those inside strings).
+
+### Verify a Highlands bake before opening
+
+Can the survey still find standing water at the spillway? Build once with
+`cargo build --locked --release`. This example checks the full
+[long river](../scenes/long-river.jsonl) before focusing a single region.
+
+```sh
+set -e -o pipefail
+bin=target/release/strategy-engine
+root=$(mktemp -d)
+mkdir "$root/river"
+cp scenes/long-river.jsonl "$root/river/plan.jsonl"
+"$bin" --bake-regions "$root/river/plan.jsonl" "$root/river/regions.sqlite"
+echo '{"op":"describe_scenario","revision":"river","bake":true}' |
+  "$bin" --scenario "$root" | jq -e '.manifest' > "$root/pending"
+mv "$root/pending" "$root/river/manifest.json"
+{
+  echo '{"op":"open_scenario","revision":"river"}'
+  echo '{"op":"region","action":{"op":"focus","at":[88,40]}}'
+  echo '{"op":"region","action":{"op":"settle"}}'
+  echo '{"op":"region","action":{"op":"water","at":[88,40]}}'
+} | "$bin" --scenario "$root" | jq -se '
+  .[0].result == "opened" and .[0].manifest.format == 2 and
+  .[2].ready and .[3].depth > 0'
+rm -r "$root"
+```
+
+Expect 4,096 regions baked, then `true`. `describe_scenario` with `bake:true`
+compares `regions.sqlite` with a fresh in-memory bake from its recipe. Only
+publish the returned format 2 manifest after that comparison succeeds.
+`open_scenario` checks the same logical rows against the manifest, not a
+page count or a hash of the database file. Repacking or changing JSON spacing
+inside SQLite is fine. Changing even one terrain sample is not.
+
+- **Resident sides (96, 192, 384 m):** keep the resolved `map` in `plan.jsonl`.
+  Its layout must match the plan generated from the bake recipe. Opening
+  activates that resident map, not a streaming substitute.
+- **Bake-only sides (768, 1536, 3072 m):** use one `generate` command instead.
+  `layout` identifies its canonical recipe, not a resident fingerprint.
+  Opening keeps the verified read transaction for a headless survey. Wrap
+  [region actions](#stream-a-mountain-pass-and-revisit-a-save) in `region`
+  as above. No `save`, renderer or resident simulation is available there.
+- **Identity:** the executable pins the baker. The `bake` sections cover
+  the recipe with schema, region size, halo and overview stride; routes
+  and height bounds; site IDs in binary order with owners and plans;
+  keyed terrain; keyed water checksums; and the large-map overview.
+  A missing water field, an empty dry blob and a full field are distinct.
+  On the long river, 76 of 123 standing-water regions have no negative bed
+  sample. Dropping one of their water blobs now fails with
+  `bake water mismatch`; the 3,958 empty blobs still pass.
+- **Limits:** preflight blocks the headless caller, never a viewer frame.
+  Use one closed, regular STRG v2 file in rollback mode, no sidecars,
+  revision zero and no overrides. Maximum 384 MiB, 80 KiB per SQLite row,
+  19,460 sites and 4,096 regions. Failures leave the current session and
+  files unchanged. Standalone `--regions` still accepts v1 and v2 saves.
 
 ## Generate an editable village
 
