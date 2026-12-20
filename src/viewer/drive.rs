@@ -633,11 +633,11 @@ fn drag_levelled_sites_across_the_visible_deck_outline() {
         for centre in centres {
             p += egui::Vec2::from(step);
             d.paint(vec![Event::PointerMoved(p)]).unwrap();
-            check(d.execute(Action::Observe {}).unwrap(), centre);
+            check(d.frame(Action::Observe {}).unwrap(), centre);
         }
         d.paint(vec![button(p, false)]).unwrap();
         assert!(matches!(&d.viewer.mode, Mode::Edit(w) if !w.editor.dragging()));
-        check(d.execute(Action::Inspect {}).unwrap(), centres[2]);
+        check(d.frame(Action::Inspect {}).unwrap(), centres[2]);
     }
 
     // For pixel step (u,v), rotate (u, v/sin(tilt)) by +22 degrees
@@ -671,20 +671,20 @@ fn drag_levelled_sites_across_the_visible_deck_outline() {
     let mut d = Driver::at_rate(Some(Path::new("scenes/stacked-props.jsonl")), 60).unwrap();
     // Zoom until the lower rock is visible below the lip. Both start
     // at [2.75,2.75]; span 20.16986 m, tilt 40.47134 degrees.
-    d.execute(Action::Scroll {
+    d.frame(Action::Scroll {
         at: [776., 380.],
         delta: 260.,
     })
     .unwrap();
     let before = serde_json::to_value(
-        d.execute(Action::Advance { frames: 100 })
+        d.frame(Action::Advance { frames: 100 })
             .unwrap()
             .world
             .unwrap(),
     )
     .unwrap();
     let refused = d
-        .execute(Action::Drag {
+        .frame(Action::Drag {
             from: [776., 447.],
             to: [754., 447.],
         })
@@ -710,7 +710,7 @@ fn drag_levelled_sites_across_the_visible_deck_outline() {
     );
     // Start the upper rock 8 px right and 20 down to leave room for
     // the same three steps without entering the deck road's setback.
-    d.execute(Action::Drag {
+    d.frame(Action::Drag {
         from: [776., 260.],
         to: [784., 280.],
     })
