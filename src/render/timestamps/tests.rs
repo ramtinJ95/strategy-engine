@@ -161,11 +161,14 @@ fn writes_and_maps_retire_out_of_order_without_allocating() {
 fn scripted_profile_joins_only_retained_paints_without_allocating() {
     use crate::viewer::Recorder;
     use serde_json::json;
-    use std::time::Instant;
+    use std::{
+        cell::Cell,
+        time::{Duration, Instant},
+    };
 
     fn clock() -> Instant {
-        thread_local! { static NOW: Instant = Instant::now(); }
-        NOW.with(|t| *t)
+        thread_local! { static NOW: Cell<Instant> = Cell::new(Instant::now()); }
+        NOW.with(|t| t.replace(t.get() + Duration::from_nanos(13)))
     }
     let mut r = Recorder::default();
     let mut ring = Ring::default();
@@ -203,12 +206,23 @@ fn scripted_profile_joins_only_retained_paints_without_allocating() {
             _ => {}
         }
         paint(&mut r, &mut ring);
+        if n == 24 {
+            let before = json!(r.read(115));
+            for i in [0, 8] {
+                assert_eq!(before[i]["gpu"], json!({"status":"pending"}));
+            }
+        }
     }
     let samples = json!(r.read(0));
     assert_eq!(samples[7]["gpu"], json!({"status":"pending"}));
     assert_eq!(samples[8]["gpu"], json!({"status":"not_sampled"}));
-    assert_eq!(samples[15]["serial"], 116);
-    assert_eq!(samples[15]["gpu"], json!({"status":"ready","ui_ns":20.0}));
+    assert_eq!(
+        samples[15],
+        json!({
+            "serial":116, "ticks":null, "throttle_ns":0, "update_ns":0, "prepare_ns":0,
+            "scene_ns":0, "ui_ns":13, "gpu":{"status":"ready","ui_ns":20.0}
+        })
+    );
     assert_eq!(samples[23]["gpu"], json!({"status":"ready","ui_ns":7.5}));
     assert_eq!(samples[31]["gpu"], json!({"status":"invalid"}));
     assert_eq!(samples[39]["gpu"], json!({"status":"map_error"}));
