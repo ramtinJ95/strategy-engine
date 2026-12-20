@@ -31,6 +31,15 @@ fn fingerprint_rejects_file_longer_than_its_length_prefix() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn fingerprint_rejects_file_longer_than_metadata() {
+    // /dev/zero reports zero length but still supplies the overrun byte.
+    let file = std::fs::File::open("/dev/zero").unwrap();
+    let error = Section::new("build").file(file).unwrap_err();
+    assert_eq!(error.to_string(), "file length changed while hashing");
+}
+
 #[test]
 fn fingerprint_tags_absent_fields() {
     let some = Some(7u32);

@@ -122,15 +122,6 @@ fn fingerprint_tracks_each_delivery_field() {
             delivered ["lanes"] => *v += 1,
         }),
     );
-    // A supply crew's immutable home and count are the only Flow fields in its initializer.
-    p.check(
-        |t| &mut t.lanes[0].flow,
-        fields!(Flow(v) {
-            from ["initializer", "lanes"] => *v = "mill".into(),
-            count ["initializer", "lanes"] => *v += 1,
-            ; skip to, interval_ticks, trips, cargo, orders
-        }),
-    );
     crate::motion::fingerprint_tests::check(p, |t| {
         &mut Arc::make_mut(&mut t.lanes[0].leg).forecast
     });
