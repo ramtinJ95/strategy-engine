@@ -461,6 +461,13 @@ fn daylight_changes_the_paused_image_once() {
             serde_json::to_value(initial.last_upload).unwrap()
         );
         assert_eq!(scene(&driver) == noon, minute == 720);
+        let Mode::Edit(w) = &driver.viewer.mode else {
+            unreachable!()
+        };
+        assert_eq!(
+            w.last_frame.light,
+            crate::Environment::new(minute).unwrap().sample().light
+        );
         let f = driver.execute(Action::Advance { frames: 1 }).unwrap();
         assert_eq!(f.world.unwrap().environment.minute(), minute);
         assert_eq!(f.motion.unwrap().tick, 180);

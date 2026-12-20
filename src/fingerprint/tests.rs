@@ -50,7 +50,7 @@ fn fingerprint_frames_variable_length_values() {
 }
 
 #[test]
-fn fingerprint_v1_encoding_vector() {
+fn fingerprint_v2_encoding_vector() {
     let mut s = Section::new("vector");
     0x12u8.feed(&mut s);
     true.feed(&mut s);
@@ -73,7 +73,7 @@ fn fingerprint_v1_encoding_vector() {
     // Independently packed little-endian bytes and SHA-256, not a second feed walk.
     assert_eq!(
         s.finish(),
-        "e38feb1a8d81a05bebeb6505991615e0c12214499cb58286e18a6bcd30eadefe"
+        "6cc263edd7ae7116cd98fce87b792538c70b8159ca2578c7155228ea4f9f3fde"
     );
 }
 

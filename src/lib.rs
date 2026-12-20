@@ -718,6 +718,15 @@ impl World {
 }
 
 impl Session {
+    fn prepare_frame(&self, frame: &mut render::Frame, camera: Camera, floor: f32) {
+        frame.prepare(
+            self.world.environment.sample(),
+            self.trial.as_ref(),
+            camera,
+            floor,
+        );
+    }
+
     pub fn motion(&self) -> Option<&Motion> {
         match self.trial.as_ref()? {
             Trial::Solo(m) => Some(m),
@@ -734,12 +743,14 @@ impl Session {
 
     /// Validate the complete edit before replacing any existing geometry.
     pub fn execute(&mut self, command: Command) -> Result<Reply<'_>, String> {
+        // Borrow returned data from self.world directly so this mutable
+        // borrow need not span the session's read-only frame preparation.
         let world = &mut self.world;
         match command {
             Command::Generate { recipe } => {
                 *world = recipe.build()?;
                 self.trial = None;
-                return Ok(Reply::Generated { plan: world });
+                return Ok(Reply::Generated { plan: &self.world });
             }
             Command::Map { plan } => {
                 let mut next = Session::default();
@@ -830,9 +841,9 @@ impl Session {
                 }
             }
             Command::Reset {} => *world = World::default(),
-            Command::Inspect {} => return Ok(Reply::Snapshot(world.snapshot())),
+            Command::Inspect {} => return Ok(Reply::Snapshot(self.world.snapshot())),
             Command::Route { from, to } => {
-                let via = world.snapshot().between(&from, &to)?;
+                let via = self.world.snapshot().between(&from, &to)?;
                 if !Route::POINT_COUNTS.contains(&via.len()) || !via.iter().all(|p| in_bounds(p.at))
                 {
                     return Err(Route::LIMIT.into());
@@ -847,11 +858,11 @@ impl Session {
                     elevation,
                     part,
                     level,
-                } = world.surface_at(at.into(), level.as_deref())?;
+                } = self.world.surface_at(at.into(), level.as_deref())?;
                 return Ok(Reply::Surface {
                     elevation,
                     part,
-                    level: (!world.spans.is_empty()).then_some(level),
+                    level: (!self.world.spans.is_empty()).then_some(level),
                 });
             }
             Command::Preview {} => {
@@ -979,6 +990,7 @@ impl Session {
                 pixel,
                 cutaway,
             } => {
+                let world = &self.world;
                 let camera = camera.resolve()?;
                 world.validate_cutaway(cutaway.as_deref())?;
                 if !pixel
@@ -1003,10 +1015,11 @@ impl Session {
                 });
             }
             Command::Capture { camera, cutaway } => {
+                let world = &self.world;
                 let camera = camera.resolve()?;
                 world.validate_cutaway(cutaway.as_deref())?;
                 let mut frame = render::Frame::default();
-                frame.prepare(world, self.trial.as_ref(), camera, world.height_bounds()[0]);
+                self.prepare_frame(&mut frame, camera, world.height_bounds()[0]);
                 let renderer = match &mut self.renderer {
                     Some(renderer) => renderer,
                     None => self.renderer.insert(render::Renderer::new()?),

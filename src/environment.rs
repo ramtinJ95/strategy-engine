@@ -14,6 +14,12 @@ pub struct Environment {
 
 crate::fingerprint::record!(Environment: minute);
 
+/// Derived inputs for one instant, independent of any camera or renderer.
+#[derive(Clone, Copy)]
+pub(crate) struct Snapshot {
+    pub light: Light,
+}
+
 impl Environment {
     pub const FIRST: u16 = 600;
     pub const NOON: u16 = 720;
@@ -32,6 +38,12 @@ impl Environment {
 
     pub fn minute(self) -> u16 {
         self.minute
+    }
+
+    pub(crate) fn sample(self) -> Snapshot {
+        Snapshot {
+            light: self.light(),
+        }
     }
 
     /// Interpolate the authored daylight keys in linear RGB and horizontal
@@ -95,6 +107,33 @@ impl Light {
         direct: Vec3::new(0.88, 0.72, 0.48),
         ambient: Vec3::new(0.41, 0.46, 0.56),
     };
+}
+
+#[test]
+fn daylight_snapshot_matches_authored_keys_and_midpoint() {
+    let morning = Light {
+        direction: Vec3::new(-0.56, 1., 0.96),
+        direct: Vec3::new(0.86, 0.73, 0.53),
+        ambient: Vec3::new(0.40, 0.46, 0.58),
+    };
+    let noon = Light {
+        direction: Vec3::new(-0.65, 1., 0.42),
+        direct: Vec3::new(0.93, 0.79, 0.54),
+        ambient: Vec3::new(0.44, 0.49, 0.60),
+    };
+    let afternoon = Light {
+        direction: Vec3::new(-1.10, 1., 0.16),
+        direct: Vec3::new(0.88, 0.72, 0.48),
+        ambient: Vec3::new(0.41, 0.46, 0.56),
+    };
+    let eleven = Light {
+        direction: (morning.direction + noon.direction) / 2.,
+        direct: (morning.direct + noon.direct) / 2.,
+        ambient: (morning.ambient + noon.ambient) / 2.,
+    };
+    for (minute, expected) in [(600, morning), (660, eleven), (720, noon), (840, afternoon)] {
+        assert_eq!(Environment::new(minute).unwrap().sample().light, expected);
+    }
 }
 
 #[test]
