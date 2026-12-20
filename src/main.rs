@@ -143,7 +143,7 @@ fn main() -> io::Result<ExitCode> {
         let path = match rest {
             [] => None,
             [flag] if !compact && flag == "--schema" => {
-                serde_json::to_writer(io::stdout().lock(), &schemars::schema_for!(Action))?;
+                serde_json::to_writer(io::stdout().lock(), &Action::schema())?;
                 println!();
                 return Ok(ExitCode::SUCCESS);
             }
