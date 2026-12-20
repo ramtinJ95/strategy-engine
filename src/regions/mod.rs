@@ -17,7 +17,7 @@ use crate::{
 };
 use glam::DVec2;
 pub use navigation::Navigation;
-pub use physical::{Forecast, Impact, Probe, Reading};
+pub use physical::{CrossingStream, Forecast, Impact, Probe, Reading, import_crossing};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{

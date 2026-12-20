@@ -35,6 +35,29 @@ struct ErrorReply<'a> {
 
 fn main() -> io::Result<ExitCode> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [flag, source, file] = args.as_slice()
+        && flag == "--import-crossing"
+    {
+        let receipt =
+            regions::import_crossing(source.as_ref(), file.as_ref()).map_err(io::Error::other)?;
+        println!(
+            "{}",
+            serde_json::json!({"result":"imported","revision":receipt})
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let [flag, mode, revision, file] = args.as_slice()
+        && flag == "--regions"
+        && mode == "--crossing"
+    {
+        let mut world =
+            regions::CrossingStream::open(file.as_ref(), revision).map_err(io::Error::other)?;
+        return stream(|command, out| {
+            world
+                .execute(command)
+                .map(|reply| serde_json::to_writer(out, &reply))
+        });
+    }
     if let [flag, options @ .., scene, file] = args.as_slice()
         && flag == "--bake-regions"
         && (options.is_empty() || options == ["--navigation"])

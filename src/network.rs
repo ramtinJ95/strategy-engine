@@ -17,7 +17,7 @@ pub struct RoutePoint<'a> {
 }
 
 impl World {
-    fn level_id(&self, level: &str) -> &str {
+    pub(crate) fn level_id(&self, level: &str) -> &str {
         match level {
             GROUND => GROUND,
             id => {
