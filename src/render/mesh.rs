@@ -796,7 +796,7 @@ impl<'a> Mesh<'a> {
     }
 
     // The atlas reserves bit 7. Only tag walk surfaces during their own
-    // emission, never sites, water or vertical faces. See shade_worn.
+    // emission, never sites, water or vertical faces. See worn_surface.
     fn tag(level: u8, code: u8) -> u8 {
         match (level, code) {
             (0, finish::PLAIN) => 128,

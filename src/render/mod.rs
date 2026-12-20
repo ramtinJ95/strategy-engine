@@ -267,7 +267,6 @@ fn pipeline(
     shader: &gpu::ShaderModule,
     shadow: bool,
     input: Input,
-    worn: bool,
 ) -> gpu::RenderPipeline {
     let entry = match (shadow, input) {
         (true, Input::Static) => "shadow",
@@ -337,7 +336,7 @@ fn pipeline(
         },
         fragment: (!shadow).then_some(gpu::FragmentState {
             module: shader,
-            entry_point: Some(if worn { "shade_worn" } else { "shade" }),
+            entry_point: Some("shade"),
             compilation_options: Default::default(),
             targets: &[Some(gpu::ColorTargetState {
                 format: COLOR,
@@ -481,26 +480,32 @@ impl Renderer {
             contents: bytemuck::cast_slice(crate::geometry::nature::DIRECTIONS.as_slice()),
             usage: gpu::BufferUsages::UNIFORM,
         });
-        let mask = wear.map(|contents| {
-            device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+        let fixture = wear.map(|contents| {
+            let mask = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
                 label: Some("wear mask"),
                 contents,
                 usage: gpu::BufferUsages::STORAGE,
-            })
+            });
+            let module = device.create_shader_module(gpu::ShaderModuleDescriptor {
+                label: Some("fixed wear"),
+                source: gpu::ShaderSource::Wgsl(wear::shader().into()),
+            });
+            (mask, module)
         });
-        let wear_bytes = mask.as_ref().map_or(0, gpu::Buffer::size);
+        let wear_bytes = fixture.as_ref().map_or(0, |(mask, _)| mask.size());
         let make_pass = |light: bool| {
             let batch = |input| {
-                let mask = mask
+                let worn = fixture
                     .as_ref()
                     .filter(|_| !light && matches!(input, Input::Static));
-                let pipeline = pipeline(&device, &shader, light, input, mask.is_some());
+                let module = worn.map_or(&shader, |(_, module)| module);
+                let pipeline = pipeline(&device, module, light, input);
                 let mut bindings = if light {
                     entries[..1].to_vec()
                 } else {
                     entries.to_vec()
                 };
-                if let Some(buffer) = mask {
+                if let Some((buffer, _)) = worn {
                     bindings.push(gpu::BindGroupEntry {
                         binding: 6,
                         resource: buffer.as_entire_binding(),
@@ -946,9 +951,11 @@ fn validate_shader_without_an_adapter() {
         front::wgsl,
         valid::{Capabilities, ValidationFlags, Validator},
     };
-    let source = include_str!("settlement.wgsl");
-    let module = wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
-    Validator::new(ValidationFlags::all(), Capabilities::empty())
-        .validate(&module)
-        .unwrap();
+    for source in [include_str!("settlement.wgsl"), &wear::shader()] {
+        let module =
+            wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+        Validator::new(ValidationFlags::all(), Capabilities::empty())
+            .validate(&module)
+            .unwrap();
+    }
 }

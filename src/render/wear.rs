@@ -2,6 +2,21 @@
 //! plan's spans in key order. No terrain, trial or plan owns the mask.
 use crate::{Session, World, terrain::GROUND};
 
+// Keep the ordinary entry point intact. Even forwarding its input
+// through a shared lighting helper moved two blue bytes on Metal.
+pub(super) fn shader() -> String {
+    let (common, lighting) = include_str!("settlement.wgsl")
+        .split_once("@fragment fn shade(s: Surface) -> @location(0) vec4f {")
+        .expect("settlement fragment entry");
+    [
+        common,
+        include_str!("wear.wgsl"),
+        "@fragment fn shade(face: Surface) -> @location(0) vec4f { let s = worn_surface(face);",
+        lighting,
+    ]
+    .concat()
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Cell {
