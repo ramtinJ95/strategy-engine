@@ -429,6 +429,9 @@ test remain open.
 - [x] Reword the three remaining CI comments in `src/render/tests/buildings.rs` and `src/render/tests/daylight.rs` to describe local verification (#78)
 - [ ] Re-measure the 14:00 perimeter gate on a second graphics backend before relying on it there: 200 required against 204 measured leaves a four-pixel margin
 - [ ] Approve the lighting colours (human check)
+- [x] Sample [resident daylight](testing.md#set-resident-daylight) in the session before preparing viewer and capture frames (#84)
+- [ ] Pin the 11:00 midpoint bits as literals in `daylight_snapshot_matches_authored_keys_and_midpoint`; `(morning + noon) / 2` matches bit for bit only with the current interpolation
+- [ ] Restrict crate-wide access to `Environment::light` to tests; `sample` is the only production entry point
 - [ ] Light the settlement through day and night and add rain
 - [ ] Inspect roof edges, shadows and foliage in motion at noon, dusk and night, dry and wet (human check)
 - [ ] Reverse wind across smoke, cloth, branches and waves without reversing river flow

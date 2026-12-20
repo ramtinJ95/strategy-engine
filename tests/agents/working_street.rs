@@ -1,10 +1,9 @@
 #[path = "working_street/scenario.rs"]
 mod scenario;
 
-use super::{engine, run};
+use super::{engine, run, transcript};
 use serde_json::{Value, json};
 use std::fmt::Write;
-use std::io::Write as _;
 use strategy_engine::{
     Camera, Command, Motion, MotionStatus, Plan, Reply, Route, Session, traffic::TrafficStatus::*,
 };
@@ -242,22 +241,6 @@ fn delivery() -> [(u64, Value); 15] {
         ),
         (11889, step(3600)),
     ]
-}
-
-// Keep the wire bytes, including line endings, rather than reserializing JSON.
-fn transcript(input: &str, exit: i32) -> String {
-    let mut child = engine();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.as_bytes())
-        .unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert_eq!(output.status.code(), Some(exit));
-    let replies = String::from_utf8(output.stdout).unwrap();
-    assert_eq!(replies.lines().count(), input.lines().count());
-    replies
 }
 
 #[test]
