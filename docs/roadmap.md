@@ -306,6 +306,12 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Explain in `sweep_region` and the testing guide that streamed sweeps omit `level` while baked packages have no spans
 - [ ] Count aborted decodes in `peak_bytes` and refused visits in `peak_work`, or document why not
 - [ ] [Forecast one body across streamed regions](testing.md#forecast-a-crossing-without-loading-the-view) without starting a trial or loading the view
+- [ ] Bound raw JSON Lines input for streamed sessions before allocating the line or unescaping strings; consider the journal’s 2 MiB limit
+- [ ] Test or remove the early revision check in `Forecast::run`: `Simulation::page` cannot catch a stale forecast rejected before the first page read
+- [ ] Explain why `supply` needs a resident session instead of returning an unknown variant from the streamed decoder
+- [ ] Exercise contact-budget refusal through `Forecast::run`, not only `Query::visit`
+- [ ] Name a test in `tests/cross_region_routes.rs` so the `forecast` filter runs the streamed comparison
+- [ ] Include the `Motion` reply definition in `--regions --schema`
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
 - [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)
