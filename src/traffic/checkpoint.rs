@@ -1,18 +1,22 @@
-//! Fixed, single-trip walking flows only. The ordered initializer is the
+//! Fixed walking flows and supply crews. The ordered initializer is the
 //! route table: recompile each lane once, never copy a route per resident.
-use super::{MAX_AGENTS, State, Traffic, TrafficStatus};
+use super::{MAX_AGENTS, State, Traffic, TrafficStatus, supply::checkpoint::Freight};
 use crate::journal::{Cursor, bounded_named};
 use serde::{Deserialize, Serialize};
 
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
 
 // Compact JSON: 104 bytes of keys, punctuation, longest state and a row
 // separator; six 20-digit integers; three finite f64s (24 bytes each);
 // one unescaped ASCII level ID. The envelope includes three cursor integers.
 const ROW_BYTES: usize = 104 + 6 * 20 + 3 * 24 + crate::MAX_ID_LEN;
-const HEADER_BYTES: usize = 93 + 3 * 20;
+const HEADER_BYTES: usize = 93 + 3 * 20 + r#","freight":null"#.len();
+// No trailing walker comma; freight replaces the header's null. Keep
+// the walking budget and round the optional freight extension separately.
+const TRAFFIC_BYTES: usize = HEADER_BYTES + MAX_AGENTS * ROW_BYTES - 1;
+const FREIGHT_BYTES: usize = Freight::MAX_BYTES - "null".len();
 pub(crate) const MAX_CHECKPOINT: usize =
-    (HEADER_BYTES + MAX_AGENTS * ROW_BYTES).next_multiple_of(1 << 20);
+    TRAFFIC_BYTES.next_multiple_of(1 << 20) + FREIGHT_BYTES.next_multiple_of(1 << 20);
 
 #[cfg(test)]
 mod tests;
@@ -23,6 +27,7 @@ pub(crate) struct Checkpoint {
     format: u32,
     cursor: Cursor,
     status: TrafficStatus,
+    freight: Option<Freight>,
     #[serde(deserialize_with = "walkers")]
     walkers: Vec<Walker>,
 }
@@ -53,6 +58,10 @@ impl Checkpoint {
             format: FORMAT,
             cursor,
             status: traffic.status,
+            freight: traffic
+                .supply
+                .as_ref()
+                .map(|b| Freight::capture(traffic, b)),
             walkers: traffic
                 .agents
                 .iter()
@@ -72,24 +81,40 @@ impl Checkpoint {
     }
 
     // Only the freshly initialized candidate may be partially overlaid.
-    pub(crate) fn apply(self, t: &mut Traffic, target: Cursor) -> Result<(), String> {
-        if self.format != FORMAT || self.cursor != target {
-            return Err("wrong walking checkpoint format or cursor".into());
+    pub(crate) fn apply<'a>(
+        self,
+        t: &mut Traffic,
+        target: Cursor,
+        orders: impl Iterator<Item = &'a crate::Command>,
+    ) -> Result<(), String> {
+        if self.format != FORMAT {
+            return Err(format!("unsupported checkpoint version {}", self.format));
+        }
+        if self.cursor != target {
+            return Err("wrong checkpoint cursor".into());
+        }
+        if t.supply.is_some() != self.freight.is_some() {
+            return Err("checkpoint trial kind mismatch".into());
         }
         if self.walkers.len() != t.agents.len() {
-            return Err("walking checkpoint resident count mismatch".into());
+            return Err("checkpoint resident count mismatch".into());
+        }
+        if let Some(freight) = self.freight {
+            freight.apply(t, target.tick, orders)?;
         }
         t.arrived = 0;
         let mut people = t.agents.iter_mut().zip(self.walkers).enumerate();
         for lane in &mut t.lanes {
             lane.arrived = 0;
+            let mut carried = 0;
             for (local, (id, (a, w))) in people
                 .by_ref()
                 .take(usize::from(lane.flow.count))
                 .enumerate()
             {
-                let invalid = || format!("invalid walking checkpoint at resident {id}");
+                let invalid = || format!("invalid checkpoint at resident {id}");
                 if w.lane != a.lane
+                    || (w.state == State::Idle) != (local >= usize::from(lane.active))
                     || w.release != a.release
                     || w.elapsed > lane.leg.forecast.tick
                     || w.wait > target.tick
@@ -98,14 +123,18 @@ impl Checkpoint {
                     return Err(invalid());
                 }
                 let at = w.arrived.unwrap_or(target.tick);
-                let motion = at.saturating_sub(a.release);
+                let motion = if w.state == State::Idle {
+                    0
+                } else {
+                    at.saturating_sub(a.release)
+                };
                 if at > target.tick
                     || w.elapsed > motion
                     || (w.state != State::Blocked && w.wait != motion - w.elapsed)
                 {
                     return Err(invalid());
                 }
-                let (position, next) = if w.state == State::Queued {
+                let (position, next) = if matches!(w.state, State::Queued | State::Idle) {
                     if w.elapsed != 0 {
                         return Err(invalid());
                     }
@@ -147,12 +176,17 @@ impl Checkpoint {
                 a.wait_ticks = w.wait;
                 a.arrived_at = w.arrived;
                 a.position = w.position;
+                carried += u32::from(!lane.returning && position.is_some());
                 a.next = w.next;
                 a.level = w.level;
             }
+            if t.supply.is_some() {
+                lane.restore_manifest(carried)?;
+            }
         }
-        if self.status == TrafficStatus::Shortage
-            || (self.status == TrafficStatus::Complete) != (t.arrived == t.agents.len())
+        if t.supply.is_none()
+            && (self.status == TrafficStatus::Shortage
+                || (self.status == TrafficStatus::Complete) != (t.arrived == t.agents.len()))
         {
             return Err("invalid walking checkpoint status".into());
         }

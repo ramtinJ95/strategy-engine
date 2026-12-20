@@ -1,0 +1,5 @@
+{"op":"candidate_route","edit":{"op":"remove","id":"bridge"},"from":"bakery","to":"mill","speed":2,"width":0.8,"height":1.8}
+{"op":"candidate_route","edit":{"op":"site","id":"mill","center":[16,0],"size":[6,6],"door":"west","door_angle":90,"landmark":"sails"},"from":"bakery","to":"mill","speed":2,"width":0.8,"height":1.8}
+{"op":"candidate_route","edit":{"op":"site","id":"mill","center":[14,0],"size":[6,6],"door":"west","door_angle":0,"landmark":"sails"},"from":"bakery","to":"mill","speed":2,"width":0.8,"height":1.8}
+{"op":"candidate_route","edit":{"op":"site","id":"mill","center":[14,0],"size":[6,6],"door":"west","door_angle":90,"landmark":"sails","disconnected":true},"from":"bakery","to":"mill","speed":2,"width":0.8,"height":1.8}
+{"op":"candidate_route","edit":{"op":"site","id":"mill","center":[0,0],"size":[6,6],"door":"west","door_angle":90,"landmark":"sails"},"from":"bakery","to":"mill","speed":2,"width":0.8,"height":1.8}

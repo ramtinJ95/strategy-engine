@@ -127,8 +127,23 @@ impl Camera {
         pixel: Vec2,
         cutaway: Option<&str>,
     ) -> (Vec3, Cast, Option<crate::Part>, &'w str) {
-        let mut ray = self.ray(pixel.as_dvec2(), world.height_bounds());
-        if let Some((depth, part, level)) = world.visible_land_hit(ray, cutaway) {
+        let ray = self.ray(pixel.as_dvec2(), world.height_bounds());
+        Self::terrain_point(ray, world.visible_land_hit(ray, cutaway))
+    }
+
+    #[cfg(feature = "viewer")]
+    pub(crate) fn ground_drag(self, world: &crate::World, pixel: Vec2) -> Vec3 {
+        // Explicit levels require dry spans without relief or a terrace.
+        // On ground only a bank can intercept the ray before the floor.
+        let ray = self.ray(pixel.as_dvec2(), world.height_bounds());
+        Self::terrain_point(ray, world.bank_hit(ray)).0
+    }
+
+    fn terrain_point(
+        mut ray: Cast,
+        hit: Option<(f64, crate::Part, &str)>,
+    ) -> (Vec3, Cast, Option<crate::Part>, &str) {
+        if let Some((depth, part, level)) = hit {
             ray.limit = depth;
             return (
                 (ray.start + ray.delta * depth).as_vec3(),
