@@ -305,7 +305,11 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Pin that a streamed sweep with exactly 4,096 contacts succeeds
 - [ ] Explain in `sweep_region` and the testing guide that streamed sweeps omit `level` while baked packages have no spans
 - [ ] Count aborted decodes in `peak_bytes` and refused visits in `peak_work`, or document why not
-- [ ] [Forecast one body across streamed regions](testing.md#forecast-a-crossing-without-loading-the-view) without starting a trial or loading the view
+- [x] [Forecast one body across streamed regions](testing.md#forecast-a-crossing-without-loading-the-view) without starting a trial or loading the view (#146)
+- [ ] Test that duplicate `route` keys are refused before reading the second value, so removing `self.route.is_some()` in `src/regions/decode.rs` fails
+- [ ] List `route` in the unknown-field hint for `forecast`
+- [ ] Report `unexpected route outside forecast` before checking the shape of `route` on other operations
+- [ ] Give `route: {}` the error `expected a route object with a single key`
 - [ ] Bound raw JSON Lines input for streamed sessions before allocating the line or unescaping strings; consider the journal’s 2 MiB limit
 - [ ] Make adding an `Action` variant without updating the streamed `Operation` decoder a compile-time error
 - [ ] State the 64-byte ID and 2..4,096 point limits for `forecast.route` in `--regions --schema`
