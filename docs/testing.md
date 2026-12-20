@@ -4115,6 +4115,80 @@ loading the wet map directly or adding the same `hydrology` to a fresh
 dry map gives identical fingerprints at tick 60. Reflecting the spillway
 from `[24,-16]` to `[-24,-16]` changes only `plan` and `combined`.
 
+#### Replay a recorded delivery without switching
+
+Can the grain crews finish after the fuel shortage, and can we check that
+without moving the live carriers? Run `cargo build --locked --release`,
+then use the same executable throughout:
+
+```sh
+set -e -o pipefail
+bin=target/release/strategy-engine
+root=$(mktemp -d)
+street() { cat scenes/street-verge.jsonl; tail -1 scenes/production.jsonl; }
+step() { printf '{"op":"step","ticks":%s}\n' "$1"; }
+{
+  street; step 360
+  echo '{"op":"convoy","lane":0,"action":"hold"}'
+  echo '{"op":"convoy","lane":0,"action":"release"}'
+  step 3600; step 3600; step 3600
+  echo '{"op":"restock","stock":{"site":"bakery","good":"fuel","units":1}}'
+  step 3600
+  echo '{"op":"export_journal"}'
+} | "$bin" --journal | jq -ce 'select(.result=="journal") |
+    {op:"replay_journal", trace}' > "$root/replay"
+
+{ street; step 29; cat "$root/replay"; step 0; } | "$bin" --journal |
+  jq -se '.[-2].result=="replayed" and .[-2].checked==9 and
+    .[-2].target=={epoch:1,tick:11889,last_applied_seq:3} and .[-1].tick==29'
+
+jq -c '.trace.checks[2].sections.custody = ("0" * 64)' "$root/replay" > "$root/bad"
+rc=0
+{ street; step 29; cat "$root/bad"; step 0; } | "$bin" --journal > "$root/out" || rc=$?
+test "$rc" = 1
+jq -se '.[-2].error | select(startswith("tick 360 seq 1 custody:"))' "$root/out"
+tail -1 "$root/out" | jq -e '.tick==29'
+rm -r "$root"
+```
+
+Expect `true`, a `tick 360 seq 1 custody: expected …, actual …` error,
+then `true`. The second session reaches completion at tick 11,889; both
+comparisons leave the live delivery at tick 29. This is a comparison, not
+a checkpoint, slot, restore or rewind.
+
+- `--journal` opts into recording (`Session::recording()` in Rust). Use
+  `--journal --schema` for the extra queries. Each accepted `traffic` or
+  `supply` starts a fresh epoch. Export before replacing a run. Keep the
+  authored plan separately. A replay requires its fingerprint and the exact
+  executable, not the original process, worker count or live trial.
+- `export_journal` returns the accepted initializer, then numbered `convoy`,
+  `reorder`, `restock`, `set_time` and `track_distance` orders.
+  Replay on the **initial** plan:
+  a daylight change updates later plan checks, not the starting identity.
+  The cursor is `(epoch, tick, last_applied_seq)`.
+  Movement at a tick finishes **before** its orders. At 360 the hold is
+  sequence 1 and the release is 2. At 9,840 the checks before and after
+  fuel differ even though the tick does not. Rejected orders and reads
+  consume no sequence. `step` and `step_census` record the actual clock
+  reached, not the requested duration.
+- The trace includes an explicit target even with no orders. Its head binds
+  the version, build, plan, compact typed inputs, order count and byte length,
+  checked cursors and combined fingerprints, and target. `replay_journal`
+  validates the history, then compares every section and the combined digest
+  on a candidate at start, every clock stop and after each order. The prior
+  check doubles as the next order’s before check. An error identifies the
+  first **checked** divergence, not necessarily the first bad tick. This
+  detects drift, not malicious authorship.
+- Limits per trial: 256 orders and 256 KiB of compact order JSON, a separate
+  256 KiB initializer, 256 advancing clock stops and 11,889 elapsed ticks
+  (the first completion above). An overrun refuses the command before applying
+  it and freezes the exportable prefix. Subsequent play is unrecorded until
+  the next accepted start. During that gap, `export_journal` returns the
+  `stopped` reason alongside the frozen trace (`journal_stop()` in Rust).
+  Editing the layout, starting a solo walk or clearing motion ends the
+  recording; `export_journal` then reports `"stopped":"recorded trial ended"`.
+  Journal-mode input is limited to 2 MiB per line.
+
 #### Follow a grain ticket
 
 Version 2 adds `custody` last. The version is part of every digest, so

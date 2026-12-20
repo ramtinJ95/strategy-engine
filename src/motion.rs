@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 pub const TICK_HZ: u32 = 60;
 
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Waypoint {
     pub at: [f64; 2],
@@ -20,7 +20,7 @@ pub struct Waypoint {
     pub level: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Route {
     /// Straight entry using the same endpoints as the doorway probe.

@@ -1,3 +1,5 @@
+#[path = "working_street/journal.rs"]
+mod journal;
 #[path = "working_street/scenario.rs"]
 mod scenario;
 

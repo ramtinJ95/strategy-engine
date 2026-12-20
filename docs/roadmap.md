@@ -663,7 +663,21 @@ package without invalidating genuinely dry regions.
 - [ ] Avoid walking the whole bake and starting a survey worker when resident-only `Scenario::open` or `describe` cannot accept a bake-only revision
 - [ ] Reuse the working-street scenario test’s atomic temporary directory guard in `tests/scenario_bake.rs` instead of naming directories by process ID alone
 - [ ] Independently recompute all six bake section digests from raw SQLite rows in the scenario tests
+- [ ] Recompute `bake.navigation` independently so omitting `nav_lines.points` from its digest fails a test
+- [ ] Repack `nav_lines` and `nav_cover` in a different physical order and require the same digest, including lines in rank order
+- [ ] Exercise a keyed 768 m bake-only scenario and read navigation once rather than twice when opening it
+- [ ] Define the format/version change and prefix `nav_cover` rows with their count in the digest, as for `sites`
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
+- [x] [Replay a bounded resident delivery journal and compare it without switching sessions](testing.md#replay-a-recorded-delivery-without-switching) (#106)
+- [ ] Accept a 2 MiB journal line terminated by CRLF just as with LF
+- [ ] Test journal mismatch diagnostics directly for the seven sections beyond supply and custody
+- [ ] Send `support` during a recording and verify that it consumes no journal order
+- [ ] Share one section-name list between `src/journal.rs` and the fingerprint code
+- [ ] Test that a layout edit or `clear_motion` after a budget stop keeps the original journal stop reason (replacing `get_or_insert` with an assignment survives)
+- [ ] Call `load_support_fixture` on a recording session in a test (reverting its `end_trial` to `trial = None` survives)
+- [ ] Match the expected error text for the refused `travel` and `generate` in `journal_keeps_running_after_refused_starts_and_observations`
+- [ ] Bound section value length in `sections()` and keep oversized values out of `Check::compare` errors
+- [ ] Record and replay a night `set_time` mid-trial, not only at tick zero
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions
