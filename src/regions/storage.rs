@@ -223,7 +223,7 @@ pub(super) struct Store {
     side: i32,
     halo: i32,
     legacy: bool,
-    wet: bool,
+    pub(super) wet: bool,
     floor: f32,
 }
 

@@ -587,6 +587,8 @@ fn pixel(p: [f32; 2]) -> Result<Pos2, String> {
 #[cfg(test)]
 mod custody;
 #[cfg(test)]
+mod night;
+#[cfg(test)]
 mod profile;
 #[cfg(test)]
 mod survey;
@@ -639,6 +641,128 @@ fn display_time_keeps_whole_ticks_at_large_frame_numbers() {
     assert_eq!(
         [ticks(144, 1, 75_497_485), ticks(60, 7_864_266, 7_864_323)],
         [31_457_285, 57]
+    );
+}
+
+#[test]
+#[ignore = "offscreen site drags; requires a wgpu adapter"]
+fn drag_levelled_sites_across_the_visible_deck_outline() {
+    fn stroke(d: &mut Driver, id: &str, from: [f32; 2], step: [f32; 2], centres: [[f64; 2]; 3]) {
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let check = |frame: Frame<'_>, expected: [f64; 2]| {
+            assert_eq!(frame.view.selected, Some(id));
+            assert_eq!(frame.view.cutaway, None);
+            assert_eq!(frame.view.editor_error, None);
+            let at = frame.world.unwrap().sites[id].center;
+            // Allow f32 projection noise, well below the 1 mm drag threshold.
+            assert!(
+                at.abs_diff_eq(expected.into(), 0.00005),
+                "{id}: {at} vs {expected:?}"
+            );
+        };
+        let mut p: Pos2 = from.into();
+        d.paint(vec![Event::PointerMoved(p), button(p, true)])
+            .unwrap();
+        for centre in centres {
+            p += egui::Vec2::from(step);
+            d.paint(vec![Event::PointerMoved(p)]).unwrap();
+            check(d.frame(Action::Observe {}).unwrap(), centre);
+        }
+        d.paint(vec![button(p, false)]).unwrap();
+        assert!(matches!(&d.viewer.mode, Mode::Edit(w) if !w.editor.dragging()));
+        check(d.frame(Action::Inspect {}).unwrap(), centres[2]);
+    }
+
+    // For pixel step (u,v), rotate (u, v/sin(tilt)) by +22 degrees
+    // in XZ and scale by span/916. Each low stroke passes from the
+    // opening to the front face and then onto the cap in screen space.
+    let mut d = Driver::at_rate(Some(Path::new("scenes/underpass-house.jsonl")), 60).unwrap();
+    // span 44 m, tilt 50.48 degrees, starts [7,4] and [1.5,4].
+    stroke(
+        &mut d,
+        "low",
+        [868., 420.],
+        [-3., -7.],
+        [
+            [7.029675, 3.541870],
+            [7.059349, 3.083739],
+            [7.089024, 2.625609],
+        ],
+    );
+    stroke(
+        &mut d,
+        "high",
+        [762., 320.],
+        [-3., -7.],
+        [
+            [1.529675, 3.541870],
+            [1.559349, 3.083739],
+            [1.589024, 2.625609],
+        ],
+    );
+
+    let mut d = Driver::at_rate(Some(Path::new("scenes/stacked-props.jsonl")), 60).unwrap();
+    // Zoom until the lower rock is visible below the lip. Both start
+    // at [2.75,2.75]; span 20.16986 m, tilt 40.47134 degrees.
+    d.frame(Action::Scroll {
+        at: [776., 380.],
+        delta: 260.,
+    })
+    .unwrap();
+    let before = serde_json::to_value(
+        d.frame(Action::Advance { frames: 100 })
+            .unwrap()
+            .world
+            .unwrap(),
+    )
+    .unwrap();
+    let refused = d
+        .frame(Action::Drag {
+            from: [776., 447.],
+            to: [754., 447.],
+        })
+        .unwrap();
+    assert_eq!(
+        refused.view.editor_error,
+        Some("site low: site would block the ground crossing of pass")
+    );
+    assert_eq!(
+        serde_json::to_value(refused.world.unwrap()).unwrap(),
+        before
+    );
+    stroke(
+        &mut d,
+        "low",
+        [776., 447.],
+        [-4., -8.],
+        [
+            [2.770003, 2.465369],
+            [2.790006, 2.180738],
+            [2.810010, 1.896107],
+        ],
+    );
+    // Start the upper rock 8 px right and 20 down to leave room for
+    // the same three steps without entering the deck road's setback.
+    d.frame(Action::Drag {
+        from: [776., 260.],
+        to: [784., 280.],
+    })
+    .unwrap();
+    stroke(
+        &mut d,
+        "high",
+        [784., 280.],
+        [-4., -8.],
+        [
+            [2.679163, 3.160449],
+            [2.699166, 2.875818],
+            [2.719169, 2.591187],
+        ],
     );
 }
 
@@ -773,6 +897,109 @@ fn daylight_changes_the_paused_image_once() {
     reopened.advance(36).unwrap();
     let reset = reopened.frame(click("Reset layout")).unwrap();
     assert_eq!(reset.world.unwrap().environment.minute(), 1320);
+}
+
+#[test]
+#[ignore = "resident progression at two virtual display rates; requires a wgpu adapter"]
+fn daylight_progression_follows_accepted_ticks_not_paints() {
+    let key = |key: &str| Action::Key {
+        key: key.into(),
+        hold: 0,
+    };
+    let click = |label: &str| Action::Click {
+        label: label.into(),
+    };
+    for hz in [30, 144] {
+        let mut d = Driver::at_rate(Some(Path::new("tests/progression.jsonl")), hz).unwrap();
+        let initial = d.frame(Action::Observe {}).unwrap();
+        let start = initial.world.unwrap().environment;
+        let upload = serde_json::to_value(initial.view.stats.last_upload).unwrap();
+        assert!(upload["site_bytes"].as_u64().unwrap() > 0);
+        d.execute(key("F6")).unwrap();
+        let paused = d.frame(Action::Advance { frames: 5 }).unwrap();
+        assert_eq!(paused.world.unwrap().environment, start);
+        assert_eq!(paused.view.stats.draw_calls, 0);
+        d.execute(key("P")).unwrap();
+        let mut draws = 0;
+        for frame in 1..=hz {
+            let f = d.frame(Action::Advance { frames: 1 }).unwrap();
+            let tick = frame * 60 / hz;
+            assert_eq!(f.traffic.unwrap().tick, u64::from(tick));
+            let minute = 599 + (3550 + 901 * tick) / 3600;
+            assert_eq!(u32::from(f.world.unwrap().environment.minute()), minute);
+            let label = format!("TIME   {:02}:{:02}", minute / 60, minute % 60);
+            assert!(
+                f.view.labels.iter().any(|(s, _)| s == &label),
+                "{hz} Hz frame {frame}: {label}"
+            );
+            let stats = f.view.stats;
+            assert_eq!(serde_json::to_value(stats.last_upload).unwrap(), upload);
+            if tick > (frame - 1) * 60 / hz {
+                assert!(stats.draw_calls > 0);
+                assert_eq!(stats.dynamic_upload_bytes, 144 + 32);
+                draws += 1;
+            } else {
+                assert_eq!((stats.draw_calls, stats.dynamic_upload_bytes), (0, 0));
+            }
+        }
+        assert_eq!(draws, hz.min(60));
+        d.execute(key("P")).unwrap();
+        let paused = d.frame(Action::Advance { frames: 5 }).unwrap();
+        assert_eq!(paused.view.stats.draw_calls, 0);
+        let saved = paused.world.unwrap().environment;
+        assert_eq!(
+            serde_json::to_value(saved).unwrap(),
+            serde_json::json!({"minute":615,"progression":{"rate":901,"remainder":10}})
+        );
+        d.execute(key("F6")).unwrap();
+        d.execute(click("Copy map JSON")).unwrap();
+        let mut reopened = super::Editor::map(d.copied.as_deref().unwrap()).unwrap();
+        assert_eq!(reopened.session.world.environment, saved);
+        reopened.edit(crate::Command::SetTime { minute: 0 });
+        reopened.reset();
+        assert_eq!(reopened.session.world.environment, saved);
+        let reset = d.frame(click("Reset layout")).unwrap();
+        assert_eq!(reset.world.unwrap().environment, start);
+        assert_eq!(reset.traffic.unwrap().tick, 0);
+    }
+}
+
+#[test]
+#[ignore = "advancing light with no walkers; requires a wgpu adapter"]
+fn daylight_progression_redraws_only_the_changed_light_between_departures() {
+    let source = concat!(
+        include_str!("../../tests/progression.jsonl"),
+        r#"{"op":"step","ticks":690}"#
+    );
+    let editor = super::Editor::load(source).unwrap();
+    let mut d = Driver::from_source(
+        Source::Editor(Box::new(editor)),
+        60,
+        Probes::requested().unwrap(),
+    )
+    .unwrap();
+    let upload = d.viewer.stats.last_upload;
+    assert!(upload.site_bytes > 0);
+    d.execute(Action::Key {
+        key: "P".into(),
+        hold: 0,
+    })
+    .unwrap();
+    // At tick 690 one walker arrived. No more departures until tick
+    // 3600. The minute rolls over at 692, not at every phase change.
+    for (tick, minute, bytes) in [(691, 772, 0), (692, 773, 144), (693, 773, 0)] {
+        let f = d.frame(Action::Advance { frames: 1 }).unwrap();
+        let c = f.traffic.unwrap().census();
+        assert_eq!((c.tick, c.on_road), (tick, 0));
+        assert_eq!(f.world.unwrap().environment.minute(), minute);
+        let stats = f.view.stats;
+        assert_eq!(stats.draw_calls > 0, bytes > 0);
+        assert_eq!(stats.dynamic_upload_bytes, bytes);
+        assert_eq!(
+            serde_json::to_value(stats.last_upload).unwrap(),
+            serde_json::to_value(upload).unwrap()
+        );
+    }
 }
 
 // Explicit synchronized benchmark, never a fence in the normal viewer.
