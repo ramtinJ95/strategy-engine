@@ -2769,6 +2769,20 @@ on the rim. Run the larger
 262,152-route sweep with
 `cargo test --release --test terrain sampled_levels -- --ignored --nocapture`.
 
+Try these commands after the first line of `scenes/grade.jsonl`:
+
+```jsonl
+{"op":"surface","at":[-9,0]}
+{"op":"surface","at":[-8,0]}
+{"op":"forecast","route":{"via":[{"at":[-9,0]},{"at":[-7,0]}]},"width":0.6,"height":1.8,"speed":2}
+{"op":"forecast","route":{"via":[{"at":[-9,0]},{"at":[-8,0]}]},"width":0.6,"height":1.8,"speed":2}
+```
+
+Both points are 5 m high, but the first belongs to `ground` and the rim
+to `pass`. The complete crossing arrives on `pass` at tick 60. Stopping
+at the rim instead of the deck landing fails with `no connection`
+(nonzero batch exit).
+
 Close just the west end. Expect `no road connection from west to east`
 and a nonzero batch exit, even with both ground roads still present:
 
