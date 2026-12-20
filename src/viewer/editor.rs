@@ -1,5 +1,5 @@
 use crate::{Camera, Command, Part, Recipe, Reply, Session, Side, Site, Trial, World};
-use glam::{Vec2, Vec3};
+use glam::{Vec2, Vec3, Vec3Swizzles};
 
 struct Drag {
     grab: Grab,
@@ -10,7 +10,6 @@ struct Drag {
 enum Grab {
     Site {
         id: String,
-        plane_y: Option<f32>,
         offset: Vec2,
         original: Site,
         last: Vec2,
@@ -23,30 +22,16 @@ enum Grab {
     },
 }
 
-// Only authored levels constrain dragging. They require a dry span map:
-// the deck has a single top, but ground can rise onto any of its banks.
-fn drag_plane(world: &World, site: &Site, camera: Camera, pixel: Vec2) -> Option<f32> {
+// An explicit deck continues as a plane past its edge, but ground
+// follows the first bank face or floor, even behind a span shoulder.
+fn drag_point(world: &World, site: &Site, camera: Camera, pixel: Vec2) -> Option<Vec3> {
     let level = site.level.as_deref()?;
-    if level != crate::terrain::GROUND {
-        return Some(world.spans[level].top() as f32);
+    if level == crate::terrain::GROUND {
+        return Some(camera.ground_drag(world, pixel));
     }
-    // A downward ray meets the highest matching top first. Ask the same
-    // support query as site placement; never take a side face or a cap.
-    // Beyond a support continue its plane and let Command::Site validate.
-    let mut height = 0.;
-    for bank in world.spans.banks() {
-        let y = bank.max.y;
-        if y > height {
-            let at = camera.plane(pixel, y as f32).as_dvec2();
-            if world
-                .surface_at(at, Some(level))
-                .is_ok_and(|s| s.elevation == y)
-            {
-                height = y;
-            }
-        }
-    }
-    Some(height as f32)
+    let y = world.spans[level].top() as f32;
+    let at = camera.plane(pixel, y);
+    Some(Vec3::new(at.x, y, at.y))
 }
 
 /// A move is reversible until release, including a suspended travel trial.
@@ -230,15 +215,11 @@ impl Editor {
                     && level.is_none_or(|id| id == crate::terrain::GROUND);
                 self.selected = site;
                 let grab = if let Some((id, site)) = self.selection() {
-                    let plane_y = drag_plane(&self.session.world, site, camera, pixel);
-                    let anchor = plane_y.map_or_else(
-                        || glam::DVec2::from(ground).as_vec2(),
-                        |y| camera.plane(pixel, y),
-                    );
+                    let anchor = drag_point(&self.session.world, site, camera, pixel)
+                        .map_or_else(|| glam::DVec2::from(ground).as_vec2(), |p| p.xz());
                     Grab::Site {
                         id: id.to_owned(),
                         original: site.clone(),
-                        plane_y,
                         offset: site.center.as_vec2() - anchor,
                         last: site.center.as_vec2(),
                     }
@@ -284,25 +265,20 @@ impl Editor {
         let command = match &mut drag.grab {
             Grab::Site {
                 id,
-                plane_y,
                 offset,
                 original,
                 last,
             } => {
-                let height = drag_plane(&self.session.world, original, camera, pixel);
-                let point = match height {
-                    Some(y) => camera.plane(pixel, y),
-                    None => {
-                        let (p, _, _, _) =
-                            camera.terrain(&self.session.world, pixel, self.cutaway.as_deref());
-                        Vec2::new(p.x, p.z)
-                    }
-                };
-                let candidate = point + *offset;
-                if *plane_y == height && candidate.distance(*last) < 0.001 {
+                let point = drag_point(&self.session.world, original, camera, pixel)
+                    .unwrap_or_else(|| {
+                        camera
+                            .terrain(&self.session.world, pixel, self.cutaway.as_deref())
+                            .0
+                    });
+                let candidate = point.xz() + *offset;
+                if candidate.distance(*last) < 0.001 {
                     return;
                 }
-                *plane_y = height;
                 *last = candidate;
                 let mut site = original.clone();
                 site.center = candidate.as_dvec2();
@@ -406,9 +382,19 @@ fn drag_plane_is_the_explicit_support_not_the_visible_surface() {
     ] {
         editor.select(camera, pixel.into());
         assert_eq!(editor.selected.as_deref(), Some(id));
-        let Grab::Site { plane_y, .. } = editor.drag.as_ref().unwrap().grab else {
+        let Grab::Site {
+            ref original,
+            offset,
+            ..
+        } = editor.drag.as_ref().unwrap().grab
+        else {
             panic!("expected a site drag");
         };
+        let point = drag_point(&editor.session.world, original, camera, pixel.into());
+        if let Some(p) = point {
+            assert_eq!(offset, original.center.as_vec2() - p.xz());
+        }
+        let plane_y = point.map(|p| p.y);
         assert_eq!(plane_y, expected, "{id}");
         editor.finish(false);
     }
@@ -429,11 +415,14 @@ fn drag_plane_is_the_explicit_support_not_the_visible_surface() {
     editor.select(oblique, pixel);
     assert_eq!(editor.selected.as_deref(), Some("low"));
     let Grab::Site {
-        plane_y, offset, ..
+        ref original,
+        offset,
+        ..
     } = editor.drag.as_ref().unwrap().grab
     else {
         panic!("expected a site drag");
     };
+    let plane_y = drag_point(&editor.session.world, original, oblique, pixel).map(|p| p.y);
     assert_eq!(plane_y, Some(0.));
     assert!(
         offset.abs_diff_eq(Vec2::new(-5.311862, 0.811862), 0.00005),
@@ -451,17 +440,22 @@ fn drag_plane_is_the_explicit_support_not_the_visible_surface() {
 
 #[cfg(test)]
 fn grab_ground_rock() -> (Editor, Camera) {
-    let mut editor = Editor::map(
+    grab_rock_at(
         r#"{
         "spans":{"pass":{"center":[0,0],"size":[20,16],"height":5,
             "clear_height":4.5,"opening_width":12,
             "east_bank":{"length":16,"height":5,"link_z":0}}},
         "sites":{"low":{"center":[3,3],"size":[3,3],"prop":"boulder","level":"ground"}}
     }"#,
+        [3., 3.],
     )
-    .unwrap();
+}
+
+#[cfg(test)]
+fn grab_rock_at(map: &str, target: [f32; 2]) -> (Editor, Camera) {
+    let mut editor = Editor::map(map).unwrap();
     let camera = Camera {
-        target: [3., 3.],
+        target,
         target_y: 0.5,
         yaw: 0.,
         tilt: Some(30.),
@@ -482,6 +476,77 @@ fn check_ground_rock(editor: &Editor, centre: [f64; 2], elevation: f32) {
         super::site_elevation(&editor.session.world, "low", at),
         elevation
     );
+}
+
+#[test]
+fn ground_drag_follows_the_bank_face_to_the_floor() {
+    let (mut editor, camera) = grab_ground_rock();
+    // At X=18 and Z=8 the south face projects to row
+    // 300 + 24 * (5 sin 30° - (y - 0.5) cos 30°). The rim, middle
+    // and base all drag to Z=8 + 0.5 cot 30°. The parcel cannot fit
+    // against that edge: a refusal must not teleport it onto the bank.
+    for (row, y) in [(266.46927, 5.), (318.4308, 2.5), (370.3923, 0.)] {
+        let pixel = Vec2::new(840., row);
+        let hit = camera.ground_drag(&editor.session.world, pixel);
+        assert!(hit.abs_diff_eq(Vec3::new(18., y, 8.), 0.00005), "{hit}");
+        editor.preview(camera, pixel);
+        let Grab::Site { last, .. } = editor.drag.as_ref().unwrap().grab else {
+            panic!("expected a site drag");
+        };
+        assert!(
+            last.abs_diff_eq(Vec2::new(18., 8.866025), 0.00005),
+            "{last}"
+        );
+        assert!(editor.error.is_some());
+        assert_eq!(
+            editor.session.world.sites["low"].center.to_array(),
+            [3., 3.]
+        );
+    }
+    // On the floor 120 pixels south of the press is 120 / (24 sin 30°) = 10 m.
+    editor.preview(camera, Vec2::new(840., 420.));
+    editor.finish(false);
+    check_ground_rock(&editor, [18., 13.], 0.);
+}
+
+#[test]
+fn ground_drag_ignores_the_banked_spans_shoulder() {
+    let (mut editor, camera) = grab_ground_rock();
+    // Through the shoulder at [8,5,-6], then another 5 cot 30° north
+    // to the floor. Add the grab offset of 0.5 cot 30° south.
+    let pixel = Vec2::new(600., 98.46925);
+    let hit = camera.ground_drag(&editor.session.world, pixel);
+    assert!(
+        hit.abs_diff_eq(Vec3::new(8., 0., -14.660254), 0.00005),
+        "{hit}"
+    );
+    editor.preview(camera, pixel);
+    editor.finish(false);
+    check_ground_rock(&editor, [8., -13.794229], 0.);
+}
+
+#[test]
+fn ground_drag_uses_the_nearer_of_two_bank_tops() {
+    // The lower bank sorts first. Both cover X=18. From [18,8,8]
+    // the same ray reaches Y=3.5 at Z=8 - 4.5 cot 30° = 0.206.
+    let (mut editor, camera) = grab_rock_at(
+        r#"{
+        "spans":{
+            "a":{"center":[0,0],"size":[20,6],"height":3.5,"clear_height":3.25,
+                "opening_width":12,"east_bank":{"length":16,"height":3.5}},
+            "b":{"center":[36,10],"size":[20,10],"height":8,"clear_height":7,
+                "opening_width":12,"west_bank":{"length":16,"height":8}}},
+        "sites":{"low":{"center":[4,-12],"size":[3,3],"prop":"boulder","level":"ground"}}
+    }"#,
+        [4., -12.],
+    );
+    // 14 m right; 24 * (20 sin 30° - 7.5 cos 30°) pixels down.
+    let pixel = Vec2::new(816., 384.11542);
+    let hit = camera.ground_drag(&editor.session.world, pixel);
+    assert!(hit.abs_diff_eq(Vec3::new(18., 8., 8.), 0.00005), "{hit}");
+    editor.preview(camera, pixel);
+    editor.finish(false);
+    check_ground_rock(&editor, [18., 8.866025], 8.);
 }
 
 #[test]

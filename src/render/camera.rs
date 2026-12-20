@@ -151,8 +151,15 @@ impl PickCamera {
         pixel: DVec2,
         cutaway: Option<&str>,
     ) -> (DVec3, Cast, Option<crate::Part>, &'w str) {
-        let mut ray = self.ray(pixel, world.height_bounds());
-        if let Some((depth, part, level)) = world.visible_land_hit(ray, cutaway) {
+        let ray = self.ray(pixel, world.height_bounds());
+        Self::terrain_point(ray, world.visible_land_hit(ray, cutaway))
+    }
+
+    fn terrain_point(
+        mut ray: Cast,
+        hit: Option<(f64, crate::Part, &str)>,
+    ) -> (DVec3, Cast, Option<crate::Part>, &str) {
+        if let Some((depth, part, level)) = hit {
             ray.limit = depth;
             return (ray.start + ray.delta * depth, ray, Some(part), level);
         }
@@ -192,6 +199,16 @@ impl Camera {
         let (point, ray, part, owner) =
             PickCamera::from(self).terrain(world, pixel.as_dvec2(), cutaway);
         (point.as_vec3(), ray, part, owner)
+    }
+
+    #[cfg(feature = "viewer")]
+    pub(crate) fn ground_drag(self, world: &crate::World, pixel: Vec2) -> Vec3 {
+        // Explicit levels require dry spans without relief or a terrace.
+        // On ground only a bank can intercept the ray before the floor.
+        let ray = PickCamera::from(self).ray(pixel.as_dvec2(), world.height_bounds());
+        PickCamera::terrain_point(ray, world.bank_hit(ray))
+            .0
+            .as_vec3()
     }
 
     #[cfg(feature = "viewer")]
