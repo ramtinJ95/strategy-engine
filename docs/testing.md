@@ -3634,8 +3634,33 @@ before pickup. Source and destination come from the request.
 Only the trial holds the active tickets, serial and retry state, and last
 4,096 events. Reservations follow crew order; after movement, pickups and
 hand-offs follow resident ID order. The fingerprint includes the oldest
-retained sequence (zero until wrap) and the events in order. The test reads
-the log directly; there is no trace command or reassignment yet.
+retained sequence (zero until wrap) and the events in order. To read them
+without advancing the trial:
+
+```sh
+{
+  head -4 tests/dispatch/working-street.jsonl
+  for n in 30 1089; do
+    printf '{"op":"step","ticks":%s}\n' "$n"
+    echo '{"op":"custody_trace","since":0}'
+  done
+} | target/release/strategy-engine | jq -c 'select(.result=="custody_trace") |
+  [.tick, [.active[].resident], [.events[] | select(.resident==1) |
+    [.sequence,.stage,.previous,.next]]]'
+```
+
+At tick 30, residents 0 and 1 are active. Resident 1 has rows 1 (reserved,
+source → source) and 3 (carried, source → resident). At 1,119 neither is
+active. Expect two more rows for resident 1: 6 (at_destination, resident →
+destination) and 7 (delivered, destination → destination). Bin IDs index
+the trial's fixed `supply.stock` list; here grain goes from store 0 to mill 1.
+
+`limit` is 1–256 events (default 64), from the newest page, returned in
+sequence order. Set `since` to the first sequence wanted, inclusive. If
+`truncated` is true the log has wrapped: earlier cursors start at `oldest`.
+Every page includes all active tickets in resident order, with `sequence`
+null if the last transition has fallen out of the ring. Per request,
+`unclaimed` + active quantity + `delivered` equals `units`. No reassignment yet.
 
 ### Share a single-file road
 
