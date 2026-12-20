@@ -16,7 +16,8 @@ fn profile_preserves_frames_captures_and_fingerprints() {
         ),
     ] {
         let replay = |record| {
-            let mut d = Driver::at_rate(Some(Path::new(scene)), 30).unwrap();
+            let source = super::open(Some(Path::new(scene))).unwrap();
+            let mut d = Driver::from_source(source, 30, false).unwrap();
             if record {
                 assert_eq!(
                     json!(d.execute(Action::ProfileStart {}).unwrap()),
@@ -36,9 +37,11 @@ fn profile_preserves_frames_captures_and_fingerprints() {
             let read =
                 |d: &mut Driver, after| json!(d.execute(Action::ProfileRead { after }).unwrap());
             let first = read(&mut d, 0);
+            assert!(first.get("gpu").is_none());
             assert_eq!(first, read(&mut d, 0));
             assert_eq!(d.clock.frame, 0);
             let samples = first["samples"].as_array().unwrap();
+            assert!(samples.iter().all(|sample| sample.get("gpu").is_none()));
             if record {
                 let serial = samples.last().unwrap()["serial"].as_u64().unwrap();
                 assert_eq!(serial, 2 + samples.len() as u64);

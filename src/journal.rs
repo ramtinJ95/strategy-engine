@@ -177,6 +177,7 @@ fn order(cmd: &Command) -> bool {
         | Preview {}
         | Surface { .. }
         | Water { .. }
+        | CalmReach { .. }
         | Sweep { .. }
         | Shelter { .. }
         | Doorway { .. }
