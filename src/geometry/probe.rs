@@ -231,6 +231,8 @@ impl Cast {
         }
     }
 
+    /// Baked regions have no spans, so streamed sweep hits omit `level`
+    /// just like resident hits on a map without spans.
     pub(crate) fn sweep_region<'a>(
         self,
         grid: &crate::terrain::Lattice,
@@ -275,7 +277,7 @@ impl World {
     }
 
     fn hit(&self, cast: Cast, (time, id, part, owner): Contact<'_>) -> Hit {
-        let level = (!self.spans.is_empty()).then(|| owner.to_owned());
+        let level = self.level_tag(owner).map(str::to_owned);
         cast.hit(time, id, part, level)
     }
 
@@ -301,17 +303,21 @@ impl World {
         let error = || format!("doorway requires a building: {id}");
         let site = self.sites.get(id).ok_or_else(error)?;
         let (door, outside) = site.entrance().ok_or_else(error)?;
-        let n = (outside - door).normalize();
-        let outward = DVec3::new(n.x, 0., n.y);
         let floor = site
             .support
             .as_ref()
             .map_or_else(|| self.surface(door).0, |s| s.elevation);
-        let center = DVec3::new(door.x, center_y + floor, door.y);
-        Ok((
+        Ok(Self::door_line(door, outside, center_y + floor))
+    }
+
+    pub(crate) fn door_line(door: glam::DVec2, outside: glam::DVec2, y: f64) -> (DVec3, DVec3) {
+        let n = (outside - door).normalize();
+        let outward = DVec3::new(n.x, 0., n.y);
+        let center = DVec3::new(door.x, y, door.y);
+        (
             center + outward * crate::routes::DOOR_LANDING,
             center - outward * 0.5,
-        ))
+        )
     }
 
     pub fn doorway(&self, id: &str, width: f64, height: f64) -> Result<Doorway, String> {

@@ -38,16 +38,18 @@ fn budget(roads: i64, paths: i64, points: i64, sites: i64) -> Result<()> {
     Ok(())
 }
 
+type Entrance = (Side, bool, Option<Road>, (DVec2, DVec2));
+
 pub struct Navigation {
     pub(crate) graph: Network<'static>,
     pub(crate) inputs: Inputs,
     road_ids: Vec<String>,
-    pub(crate) paths: BTreeMap<String, (Side, bool, Option<Road>)>,
+    pub(crate) paths: BTreeMap<String, Entrance>,
 }
 
 impl crate::network::Routing<'static> for Navigation {
     fn disconnected(&self, id: &str) -> bool {
-        self.paths.get(id).is_some_and(|(_, out, _)| *out)
+        self.paths.get(id).is_some_and(|(_, out, ..)| *out)
     }
 
     fn connection(&self, id: &str) -> Option<&Road> {
@@ -83,7 +85,7 @@ impl Navigation {
     pub fn paths(&self) -> impl Iterator<Item = (&str, Side, bool, Option<&Road>)> {
         self.paths
             .iter()
-            .map(|(id, (door, out, road))| (id.as_str(), *door, *out, road.as_ref()))
+            .map(|(id, (door, out, road, _))| (id.as_str(), *door, *out, road.as_ref()))
     }
 }
 
@@ -308,10 +310,11 @@ pub(super) fn read(
                 )
                 .map_err(|_| "missing navigation site")?;
             let site: Site = serde_json::from_str(&plan)?;
+            let entry = site.entrance().ok_or("invalid navigation entrance")?;
             if site.door != Some(door)
                 || site.disconnected != out
                 || (out && n != 0)
-                || (n > 0 && site.entrance().map(|p| p.0) != Some(line[0]))
+                || (n > 0 && entry.0 != line[0])
             {
                 return Err("invalid navigation entrance".into());
             }
@@ -323,7 +326,7 @@ pub(super) fn read(
             }
             entrances.insert(
                 id.into(),
-                (door, out, (n != 0).then_some(Road::Plain(line))),
+                (door, out, (n != 0).then_some(Road::Plain(line)), entry),
             );
         }
         remaining -= n;
@@ -341,7 +344,9 @@ pub(super) fn read(
     if road_ids != pinned || !same_lines(inputs.roads.iter(), &baked.roads) {
         return Err("navigation roads differ from baked routes".into());
     }
-    let connected = entrances.values().filter_map(|(_, _, road)| road.as_ref());
+    let connected = entrances
+        .values()
+        .filter_map(|(_, _, road, _)| road.as_ref());
     if !same_lines(connected, &baked.paths) {
         return Err("navigation paths differ from baked routes".into());
     }

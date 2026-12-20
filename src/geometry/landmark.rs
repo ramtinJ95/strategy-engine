@@ -109,11 +109,7 @@ impl Model {
                 );
             }
         }
-        self.block(
-            ridge + UP * 2.94,
-            Vec3::splat(0.25),
-            painted("plain", [236, 171, 48]),
-        );
+        self.block(ridge + UP * 2.94, Vec3::splat(0.25), super::LANTERN_CAP);
     }
 
     fn sails(&mut self, end: Vec3, roof: &RoofFrame) {
