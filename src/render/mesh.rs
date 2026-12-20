@@ -66,6 +66,54 @@ pub(super) struct BodyVertex {
     arm: f32,
 }
 
+// Bake local attachments into the shared mesh, not per-resident matrices.
+// The parent's arm weight selects the same committed swing in both passes.
+#[derive(Clone, Copy)]
+pub(super) enum Socket {
+    Torso,
+    Hand(f32),
+    Leg(f32),
+}
+
+impl Socket {
+    pub(super) fn block(
+        self,
+        mesh: &mut Mesh,
+        vertices: &mut Vec<BodyVertex>,
+        local: [f64; 3],
+        [x, y, z]: [f32; 3],
+        paint: Paint,
+    ) {
+        let (origin, leg, arm) = match self {
+            Self::Torso => ([0., 0.51, 0.], 0., 0.),
+            Self::Hand(side) => ([0.34 * f64::from(side), 0.39, 0.], 0., side),
+            Self::Leg(side) => ([0.16 * f64::from(side), 0.18, 0.], side, 0.),
+        };
+        // Round only the final rest position, as for the original rigid mesh.
+        let offset = (DVec3::from(origin) + DVec3::from(local)).as_vec3();
+        mesh.oriented_block(
+            offset - Vec3::Y * 0.5,
+            Vec3::X * (x * 0.5),
+            Vec3::Y * (y * 0.5),
+            Vec3::Z * (z * 0.5),
+            paint,
+        );
+        vertices.extend(mesh.indices.drain(..).map(|index| {
+            let mut vertex = mesh.vertices[index as usize];
+            // Only the bottom four corners move. Keep the hip attached.
+            let ankle = if leg != 0. && vertex.position[1] < offset.y - 0.5 {
+                vertex.position[0] -= offset.x;
+                vertex.position[2] = vertex.position[2].signum() * crate::motion::BOOT_HALF as f32;
+                leg
+            } else {
+                0.
+            };
+            BodyVertex { vertex, ankle, arm }
+        }));
+        mesh.vertices.clear();
+    }
+}
+
 // Signed 10:10:12, low bits first. Round to nearest (ties away from
 // zero), saturate each axis independently. Y is relative to box bottom.
 fn pack_foot(forward: f64, lateral: f64, y: f64) -> u32 {
@@ -97,54 +145,23 @@ impl Walker {
     pub(super) fn template() -> Vec<BodyVertex> {
         let mut mesh = Mesh::default();
         let mut vertices = Vec::with_capacity(Self::PACKED_VERTICES);
-        let mut block = |offset: [f32; 3], size: [f32; 3], paint, [leg, arm]: [f32; 2]| {
-            let [x, y, z] = size;
-            mesh.oriented_block(
-                Vec3::from(offset) - Vec3::Y * 0.5,
-                Vec3::X * (x * 0.5),
-                Vec3::Y * (y * 0.5),
-                Vec3::Z * (z * 0.5),
-                paint,
-            );
-            vertices.extend(mesh.indices.drain(..).map(|index| {
-                let mut vertex = mesh.vertices[index as usize];
-                // Only the bottom four corners move. Keep the hip attached.
-                let ankle = if leg != 0. && vertex.position[1] < offset[1] - 0.5 {
-                    vertex.position[0] -= offset[0];
-                    vertex.position[2] =
-                        vertex.position[2].signum() * crate::motion::BOOT_HALF as f32;
-                    leg
-                } else {
-                    0.
-                };
-                BodyVertex { vertex, ankle, arm }
-            }));
-            mesh.vertices.clear();
+        let mut block = |socket: Socket, local, size, paint| {
+            socket.block(&mut mesh, &mut vertices, local, size, paint);
         };
         let blue = [31, 123, 184, finish::PLAIN];
         let leather = [65, 43, 41, finish::PLAIN];
         let ochre = [255, 178, 49, finish::PLAIN];
         for side in [-1., 1.] {
-            block(
-                [side * 0.16, 0.18, 0.],
-                [0.23, 0.36, 0.31],
-                leather,
-                [side, 0.],
-            );
-            block(
-                [side * 0.34, 0.54, 0.],
-                [0.15, 0.30, 0.22],
-                blue,
-                [0., side],
-            );
+            block(Socket::Leg(side), [0.; 3], [0.23, 0.36, 0.31], leather);
+            block(Socket::Hand(side), [0., 0.15, 0.], [0.15, 0.30, 0.22], blue);
         }
-        let mut block = |offset, size, paint| block(offset, size, paint, [0.; 2]);
-        block([0., 0.51, 0.], [0.62, 0.42, 0.44], blue);
-        block([0., 0.45, 0.], [0.65, 0.045, 0.47], leather);
-        block([0., 0.73, 0.], [0.73, 0.09, 0.55], ochre);
-        block([0., 0.86, 0.], [0.54, 0.28, 0.58], ochre);
+        let mut block = |local, size, paint| block(Socket::Torso, local, size, paint);
+        block([0.; 3], [0.62, 0.42, 0.44], blue);
+        block([0., -0.06, 0.], [0.65, 0.045, 0.47], leather);
+        block([0., 0.22, 0.], [0.73, 0.09, 0.55], ochre);
+        block([0., 0.35, 0.], [0.54, 0.28, 0.58], ochre);
         block(
-            [0., 0.84, 0.28],
+            [0., 0.33, 0.28],
             [0.38, 0.13, 0.12],
             [230, 160, 113, finish::PLAIN],
         );
@@ -152,12 +169,12 @@ impl Walker {
         // the carrier's 0.4 m horizontal clearance radius, including trim.
         let red = [193, 46, 31, finish::PLAIN];
         let canvas = [255, 232, 161, finish::PLAIN];
-        block([0., 0.60, -0.35], [0.79, 0.32, 0.25], red);
-        block([0., 0.765, -0.35], [0.81, 0.035, 0.27], red);
+        block([0., 0.09, -0.35], [0.79, 0.32, 0.25], red);
+        block([0., 0.255, -0.35], [0.81, 0.035, 0.27], red);
         for side in [-1., 1.] {
-            block([side * 0.245, 0.61, -0.35], [0.088, 0.36, 0.29], canvas);
+            block([side * 0.245, 0.10, -0.35], [0.088, 0.36, 0.29], canvas);
         }
-        block([0., 0.62, -0.49], [0.78, 0.032, 0.035], leather);
+        block([0., 0.11, -0.49], [0.78, 0.032, 0.035], leather);
         assert_eq!(vertices.len(), Self::PACKED_VERTICES);
         vertices
     }
@@ -962,20 +979,7 @@ mod tests {
                 })
                 .collect()
         }
-        let flat = crate::Span {
-            center: [0., 0.],
-            size: [16., 8.],
-            height: 3.5,
-            clear_height: 3.25,
-            opening_width: 3.,
-            stair_x: None,
-            west_bank: None,
-            east_bank: None,
-            north_bank: None,
-            south_bank: None,
-            north_terrace_x: None,
-            orientation: Default::default(),
-        };
+        let flat = crate::Span::new([0., 0.], [16., 8.], 3.5, 3.25, 3.);
         let stairs = crate::Span {
             stair_x: Some(-5.),
             ..flat
@@ -1074,20 +1078,8 @@ mod tests {
 
     #[test]
     fn ridge_casts_match_drawn_rock_faces() {
-        let shelf = crate::Span {
-            center: [7., -4.],
-            size: [32., 10.],
-            height: 5.,
-            clear_height: 3.25,
-            opening_width: 5.,
-            stair_x: Some(12.),
-            west_bank: None,
-            east_bank: None,
-            north_bank: None,
-            south_bank: None,
-            north_terrace_x: None,
-            orientation: Default::default(),
-        };
+        let mut shelf = crate::Span::new([7., -4.], [32., 10.], 5., 3.25, 5.);
+        shelf.stair_x = Some(12.);
         let world = World {
             spans: crate::terrain::Spans::new([("shelf".into(), shelf)].into(), None).unwrap(),
             ..World::default()

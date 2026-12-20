@@ -1,7 +1,7 @@
 //! A bounded, opt-in trial journal. Orders apply after movement at their
 //! tick. Advancing the clock is a check, not an order: a step may end early.
 use crate::{
-    Command, Fingerprint, Reply, Session, Trial,
+    Command, Fingerprint, Plan, Reply, Session, Trial,
     fingerprint::{Canonical, Section, VERSION},
 };
 use schemars::JsonSchema;
@@ -89,8 +89,8 @@ pub struct Trace {
     events: Vec<Event>,
     #[serde(deserialize_with = "bounded::<_, _, { MAX_EVENTS + MAX_STOPS + 1 }>")]
     checks: Vec<Check>,
-    target: Cursor,
-    head: String,
+    pub(crate) target: Cursor,
+    pub(crate) head: String,
 }
 
 // Don't reserve based on an untrusted count or decode an extra element.
@@ -203,7 +203,7 @@ fn size(cmd: &Command) -> usize {
 }
 
 enum Pending {
-    Start,
+    Start(u64),
     Order(usize),
     Clock,
 }
@@ -211,10 +211,12 @@ enum Pending {
 impl Recorder {
     fn prepare(&mut self, cmd: &Command, trial: Option<&Trial>) -> Result<Option<Pending>, String> {
         if start(cmd) {
+            let previous = self.trace.as_ref().map_or(0, |r| r.target.epoch);
+            let epoch = previous.checked_add(1).ok_or("journal epoch exhausted")?;
             if size(cmd) > MAX_BYTES {
                 return Err("journal initializer exceeds 256 KiB".into());
             }
-            return Ok(Some(Pending::Start));
+            return Ok(Some(Pending::Start(epoch)));
         }
         let (Some(trace), Some(Trial::Traffic(t))) = (&self.trace, trial) else {
             return Ok(None);
@@ -258,8 +260,7 @@ impl Recorder {
     }
 
     fn commit(&mut self, pending: Pending, command: Command, fp: Fingerprint) {
-        if let Pending::Start = pending {
-            let epoch = self.trace.as_ref().map_or(1, |r| r.target.epoch + 1);
+        if let Pending::Start(epoch) = pending {
             self.stopped = None;
             self.trace = Some(Trace {
                 format: FORMAT,
@@ -307,14 +308,31 @@ impl Recorder {
 impl Session {
     /// Each accepted traffic or supply start begins a new recording epoch.
     pub fn recording() -> std::io::Result<Self> {
-        Ok(Self {
-            recorder: Some(Box::new(Recorder {
-                build: Section::build()?,
-                trace: None,
-                stopped: None,
-            })),
-            ..Self::default()
-        })
+        let mut session = Self::default();
+        session.record(Section::build()?);
+        Ok(session)
+    }
+
+    pub(crate) fn record(&mut self, build: String) {
+        self.recorder = Some(Box::new(Recorder {
+            build,
+            trace: None,
+            stopped: None,
+        }));
+    }
+
+    // Export deliberately allows a frozen prefix. A manual save must name
+    // the current trial, including every accepted daylight change.
+    pub(crate) fn save_trace(&mut self, build: &str, layout: &str) -> Result<&Trace, String> {
+        let traffic = self.traffic().ok_or("no current delivery")?;
+        if let Some(reason) = self.journal_stop() {
+            return Err(format!("cannot save stopped recording: {reason}"));
+        }
+        let fp = traffic.fingerprint(&self.world);
+        let trace = self.export_journal()?;
+        trace.validate(build, layout)?;
+        trace.checks.last().expect("validated trace").compare(&fp)?;
+        Ok(trace)
     }
 
     // Called only at the commit point, after validation. A later edit must
@@ -527,6 +545,23 @@ impl Check {
     }
 }
 
+/// Dropping this without publishing cancels the switch. No live state has
+/// changed; the exclusive borrow covers both replay and publication.
+#[must_use]
+pub struct Restore<'a> {
+    live: &'a mut Session,
+    candidate: Session,
+    report: Comparison,
+}
+
+impl Restore<'_> {
+    /// Headless time is manual. Stay paused until an explicit step.
+    pub fn publish(self) -> Comparison {
+        *self.live = self.candidate;
+        self.report
+    }
+}
+
 impl Session {
     /// Verify a trace against this layout, not against the live trial's clock.
     /// No candidate state escapes the comparison.
@@ -537,9 +572,49 @@ impl Session {
             world: self.world.clone(),
             ..Self::default()
         };
-        let mut events = trace.events.into_iter();
-        let mut command = trace.initializer;
-        let (mut check, rest) = trace.checks.split_first().expect("validated start cursor");
+        trace.verify(&mut candidate)
+    }
+
+    /// Verify the separately saved, resolved plan before assembling geometry.
+    /// A prepared switch cannot land over an intervening edit or step:
+    ///
+    /// ```compile_fail,E0499
+    /// use strategy_engine::{Command, Plan, Session, journal::Trace};
+    /// fn race(live: &mut Session, plan: Plan, trace: Trace) {
+    ///     let ready = live.prepare_restore(plan, trace).unwrap();
+    ///     live.execute(Command::Reset {}).unwrap();
+    ///     ready.publish();
+    /// }
+    /// ```
+    pub fn prepare_restore(&mut self, plan: Plan, trace: Trace) -> Result<Restore<'_>, String> {
+        let build = &self.recorder.as_ref().ok_or("journal mode required")?.build;
+        if plan.sites.len() + plan.roads.len() + plan.spans.len() > 1024
+            || plan.roads.values().map(|r| r.len()).sum::<usize>() > 4096
+        {
+            return Err("restore plan exceeds collection limits".into());
+        }
+        trace.validate(build, &Section::resolved_plan(&plan).finish())?;
+        let mut candidate = Session::default();
+        candidate.execute(Command::Map { plan })?;
+        let report = trace.verify(&mut candidate)?;
+        candidate.recorder = Some(Box::new(Recorder {
+            build: build.clone(),
+            trace: Some(trace),
+            stopped: None,
+        }));
+        Ok(Restore {
+            live: self,
+            candidate,
+            report,
+        })
+    }
+}
+
+impl Trace {
+    fn verify(&self, candidate: &mut Session) -> Result<Comparison, String> {
+        let mut events = self.events.iter().map(|event| event.command.clone());
+        let mut command = self.initializer.clone();
+        let (mut check, rest) = self.checks.split_first().expect("validated start cursor");
         let mut checks = rest.iter();
         loop {
             candidate
@@ -550,14 +625,14 @@ impl Session {
             let Some(next) = checks.next() else {
                 return Ok(Comparison {
                     target: check.cursor,
-                    checked: trace.checks.len(),
+                    checked: self.checks.len(),
                     fingerprint,
                 });
             };
             let delta = next.cursor.tick - check.cursor.tick;
             check = next;
             command = if delta == 0 {
-                events.next().ok_or("missing journal event")?.command
+                events.next().ok_or("missing journal event")?
             } else {
                 Command::Step {
                     ticks: delta as u32,
@@ -596,4 +671,63 @@ fn journal_rejects_an_early_terminal_even_with_a_matching_head() {
         "{reason}"
     );
     assert_eq!(live.traffic().unwrap().tick, tick);
+}
+
+#[cfg(test)]
+#[test]
+fn restore_validates_the_last_command_and_target_even_with_a_matching_head() {
+    let start = || {
+        let mut s = Session::recording().unwrap();
+        for line in include_str!("../scenes/production.jsonl").lines() {
+            s.execute(serde_json::from_str(line).unwrap()).unwrap();
+        }
+        let hold = r#"{"op":"convoy","lane":0,"action":"hold"}"#;
+        s.execute(Command::Step { ticks: 29 }).unwrap();
+        s.execute(serde_json::from_str(hold).unwrap()).unwrap();
+        s
+    };
+    let (mut live, mut control) = (start(), start());
+    let plan: Plan = serde_json::from_value(serde_json::json!(live.world)).unwrap();
+    let saved = |s: &mut Session| serde_json::to_vec(s.export_journal().unwrap()).unwrap();
+    let bytes = saved(&mut live);
+    let send = |s: &mut Session, c| serde_json::to_vec(&s.execute(c).unwrap()).unwrap();
+    for reason in ["unknown lane 9", "target mismatch"] {
+        let mut bad: Trace = serde_json::from_slice(&bytes).unwrap();
+        if reason == "target mismatch" {
+            bad.target.last_applied_seq = 0;
+        } else if let Command::Convoy { lane, .. } = &mut bad.events[0].command {
+            *lane = 9;
+        }
+        bad.head = bad.digest();
+        let Err(error) = live.prepare_restore(plan.clone(), bad) else {
+            panic!("accepted {reason}")
+        };
+        assert!(error.contains(reason), "{error}");
+        assert_eq!(saved(&mut live), saved(&mut control));
+        for cmd in [
+            Command::Reorder {
+                request: 0,
+                units: 1,
+            },
+            Command::Step { ticks: 1 },
+            Command::Fingerprint {},
+        ] {
+            assert_eq!(send(&mut live, cmd.clone()), send(&mut control, cmd));
+        }
+        assert_eq!(saved(&mut live), saved(&mut control));
+    }
+    // The following start must not wrap or overwrite a restored epoch.
+    let mut last: Trace = serde_json::from_slice(&bytes).unwrap();
+    last.target.epoch = u64::MAX;
+    for check in &mut last.checks {
+        check.cursor.epoch = u64::MAX;
+    }
+    last.head = last.digest();
+    let restart = last.initializer.clone();
+    live.prepare_restore(plan, last).unwrap().publish();
+    assert_eq!(
+        live.execute(restart).unwrap_err(),
+        "journal epoch exhausted"
+    );
+    assert_eq!(live.traffic().unwrap().tick, 29);
 }

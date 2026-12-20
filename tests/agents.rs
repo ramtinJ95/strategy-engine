@@ -12,6 +12,8 @@ mod fingerprint_plan;
 #[cfg(feature = "viewer")]
 #[path = "agents/off_camera.rs"]
 mod off_camera;
+#[path = "agents/readiness.rs"]
+mod readiness;
 #[path = "agents/stacked.rs"]
 mod stacked;
 #[path = "agents/working_street.rs"]
@@ -27,7 +29,10 @@ fn engine() -> Child {
 
 // Keep the wire bytes, including line endings, rather than reserializing JSON.
 fn transcript(input: &str, exit: i32) -> String {
-    let mut child = engine();
+    transcript_from(engine(), input, exit)
+}
+
+fn transcript_from(mut child: Child, input: &str, exit: i32) -> String {
     child
         .stdin
         .take()

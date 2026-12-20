@@ -111,6 +111,10 @@ struct Lane {
 }
 
 impl Lane {
+    fn carrying(&self, agent: &Agent) -> bool {
+        self.flow.cargo.is_some() && !self.returning && agent.position.is_some()
+    }
+
     fn new(map: &crate::Snapshot<'_>, flow: Flow) -> Result<Self, String> {
         let width = if flow.cargo.is_some() { 0.8 } else { WIDTH };
         let leg = Leg::between(map, &flow.from, &flow.to, width)?;
@@ -564,7 +568,7 @@ impl Traffic {
             returning: !idle && lane.returning,
             held: !idle && lane.held,
             yield_to: if idle { None } else { lane.yield_to },
-            carrying: flow.cargo.is_some() && !lane.returning && agent.position.is_some(),
+            carrying: lane.carrying(agent),
             agent,
             order: agent.task.as_ref().map(|t| &flow.orders[t.order]),
         })
@@ -827,7 +831,7 @@ impl Traffic {
                 trip.heading_at(a.next),
                 lane.leg.pose(world, a),
             );
-            output.push(pose, !lane.returning && lane.flow.cargo.is_some());
+            output.push(pose, lane.carrying(a));
         }
     }
 }
@@ -994,6 +998,27 @@ mod scale {
                 s.execute(command).unwrap();
             });
             assert_eq!(s.traffic().unwrap().tick, 1);
+
+            if limit != 1 {
+                continue;
+            }
+            // Negative control in the same isolated child. A join begun
+            // inside an installed pool is invisible to caller-only TLS.
+            let hidden = rayon::ThreadPoolBuilder::new()
+                .num_threads(2)
+                .build()
+                .unwrap();
+            let mut t = s.traffic().unwrap().clone();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                space::assert_split(None, 0, || hidden.install(|| t.run_ticks(1, true)));
+            }));
+            assert_eq!(t.tick, 2);
+            let panic = result.expect_err("missed a join inside step");
+            assert!(
+                panic
+                    .downcast_ref::<String>()
+                    .is_some_and(|s| s.contains("unexpected district join"))
+            );
         }
     }
 
@@ -1092,6 +1117,8 @@ mod scale {
         }
         let mut split = s.traffic().unwrap().clone();
         assert!((2..16).contains(&split.districts.len()));
+        // The seed-17 town has jittered streets, doorsteps and cross links.
+        space::regroup::compare(&split);
         let mut serial = split.clone();
         serial.districts = Districts::single(serial.lanes.len(), serial.agents.len());
         let pool = rayon::ThreadPoolBuilder::new()

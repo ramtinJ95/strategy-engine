@@ -26,6 +26,15 @@ enum ScenarioCommand {
     },
     OpenScenario {
         revision: String,
+        #[serde(default)]
+        record: bool,
+    },
+    SaveSlot {
+        slot: String,
+        expected_revision: u64,
+    },
+    OpenSlot {
+        slot: String,
     },
 }
 
@@ -36,13 +45,17 @@ enum ScenarioCommand {
 struct JournalQuery {
     op: JournalOp,
     trace: Option<Trace>,
+    plan: Option<strategy_engine::Plan>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
 enum JournalOp {
-    ExportJournal,
-    ReplayJournal,
+    #[serde(rename = "export_journal")]
+    Export,
+    #[serde(rename = "replay_journal")]
+    Replay,
+    #[serde(rename = "restore_journal")]
+    Restore,
 }
 
 #[derive(Serialize)]
@@ -54,6 +67,11 @@ enum JournalReply<'a> {
         trace: &'a Trace,
     },
     Replayed(Comparison),
+    Restored {
+        paused: bool,
+        #[serde(flatten)]
+        report: Comparison,
+    },
 }
 
 #[derive(Serialize)]
@@ -207,23 +225,62 @@ fn main() -> io::Result<ExitCode> {
             if !serde_json::from_str::<Operation>(line).is_ok_and(|tag| {
                 matches!(
                     tag.op.as_str(),
-                    "describe_scenario" | "open_scenario" | "region"
+                    "describe_scenario" | "open_scenario" | "region" | "save_slot" | "open_slot"
                 )
             }) {
                 let command = serde_json::from_str(line).map_err(|e| e.to_string())?;
-                let Candidate::Resident(session) = &mut active else {
-                    return Err("bake-only scenario requires a region action".into());
+                let reply = match &mut active {
+                    Candidate::Resident(s) => s.execute(command)?,
+                    Candidate::Playing(play) => play.execute(command)?,
+                    Candidate::Survey(_) => {
+                        return Err("bake-only scenario requires a region action".into());
+                    }
                 };
-                return Ok(serde_json::to_writer(out, &session.execute(command)?));
+                return Ok(serde_json::to_writer(out, &reply));
             }
             let (result, manifest) = match serde_json::from_str(line).map_err(|e| e.to_string())? {
                 DescribeScenario { revision, bake } => {
                     ("described", scenario.describe_with_bake(&revision, bake)?)
                 }
-                OpenScenario { revision } => {
+                OpenScenario {
+                    revision,
+                    record: false,
+                } => {
                     let (candidate, manifest) = scenario.candidate(&revision)?;
                     active = candidate;
                     ("opened", manifest)
+                }
+                OpenScenario {
+                    revision,
+                    record: true,
+                } => {
+                    let play = scenario.play(&revision)?;
+                    let reply = serde_json::json!({"result":"opened", "manifest":play.manifest(), "record":true});
+                    active = Candidate::Playing(Box::new(play));
+                    return Ok(serde_json::to_writer(out, &reply));
+                }
+                SaveSlot {
+                    slot,
+                    expected_revision,
+                } => {
+                    let Candidate::Playing(play) = &mut active else {
+                        return Err("open a resident scenario with record:true first".into());
+                    };
+                    let (revision, target) = play.save_slot(&slot, expected_revision)?;
+                    return Ok(serde_json::to_writer(
+                        out,
+                        &serde_json::json!({"result":"saved","slot":slot,"revision":revision,"target":target}),
+                    ));
+                }
+                OpenSlot { slot } => {
+                    let Candidate::Playing(play) = &mut active else {
+                        return Err("open a resident scenario with record:true first".into());
+                    };
+                    let (revision, report) = play.open_slot(&slot)?;
+                    return Ok(serde_json::to_writer(
+                        out,
+                        &serde_json::json!({"result":"loaded","slot":slot,"revision":revision,"paused":true,"target":report.target,"checked":report.checked,"fingerprint":report.fingerprint}),
+                    ));
                 }
                 Region { action } => {
                     let Candidate::Survey(stream) = &mut active else {
@@ -330,21 +387,32 @@ fn journal() -> io::Result<ExitCode> {
         }
         let line = std::str::from_utf8(line).map_err(|e| e.to_string())?;
         let line = line.strip_suffix('\r').unwrap_or(line);
-        if !serde_json::from_str::<Operation>(line)
-            .is_ok_and(|tag| matches!(tag.op.as_str(), "export_journal" | "replay_journal"))
-        {
+        if !serde_json::from_str::<Operation>(line).is_ok_and(|tag| {
+            matches!(
+                tag.op.as_str(),
+                "export_journal" | "replay_journal" | "restore_journal"
+            )
+        }) {
             let command = serde_json::from_str(line).map_err(|e| e.to_string())?;
             return Ok(serde_json::to_writer(out, &session.execute(command)?));
         }
         let query: JournalQuery = serde_json::from_str(line).map_err(|e| e.to_string())?;
-        let reply = match (query.op, query.trace) {
-            (JournalOp::ExportJournal, None) => JournalReply::Journal {
+        let reply = match (query.op, query.trace, query.plan) {
+            (JournalOp::Export, None, None) => JournalReply::Journal {
                 stopped: session.journal_stop(),
                 trace: session.export_journal()?,
             },
-            (JournalOp::ReplayJournal, Some(trace)) => {
+            (JournalOp::Replay, Some(trace), None) => {
                 JournalReply::Replayed(session.replay_journal(trace)?)
             }
+            (JournalOp::Restore, Some(trace), Some(plan)) => JournalReply::Restored {
+                paused: true,
+                report: session.prepare_restore(plan, trace)?.publish(),
+            },
+            (JournalOp::Restore, ..) => {
+                return Err("restore_journal requires a plan and trace".into());
+            }
+            (_, _, Some(_)) => return Err("only restore_journal takes a plan".into()),
             _ => return Err("only replay_journal requires a trace".into()),
         };
         Ok(serde_json::to_writer(out, &reply))
