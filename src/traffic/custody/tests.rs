@@ -306,7 +306,10 @@ fn holes_and_rollover_preserve_active_slots_without_allocation() {
         assert_eq!(json!(sequences("events")), json!(expected));
     }
     for limit in [0, 257] {
-        assert!(page(&mut s, None, limit).is_err());
+        assert_eq!(
+            page(&mut s, None, limit).unwrap_err(),
+            "custody trace limit must be 1 to 256"
+        );
     }
 }
 
@@ -314,6 +317,7 @@ fn holes_and_rollover_preserve_active_slots_without_allocation() {
 fn trace_is_advertised_but_requires_supply() {
     let schema = json!(Command::schema());
     let reply = &schema["$defs"]["CustodyTrace"]["properties"];
+    assert_eq!(reply["result"]["type"], "string");
     assert_eq!(reply["result"]["const"], "custody_trace");
     assert_eq!(reply["events"]["items"], reply["active"]["items"]);
     let read = || serde_json::from_value(json!({"op":"custody_trace"})).unwrap();
@@ -350,6 +354,29 @@ fn released_unit_precedes_new_demand_for_that_request() {
         }
     );
     assert_eq!(c.issue(0), Ticket { unit: 1, ..first });
+}
+
+#[test]
+fn full_roster_retries_use_the_preallocated_ticket_slots() {
+    use crate::traffic::MAX_AGENTS;
+
+    let mut c = Custody::new(MAX_AGENTS, 2);
+    // Seed returns in issue order. There is no live cancellation path yet.
+    let tickets: Vec<_> = (0..MAX_AGENTS).map(|id| c.issue(id % 2)).collect();
+    let before = ALLOCATIONS.get();
+    c.reusable.extend_from_slice(&tickets);
+    assert_eq!(c.reusable.len(), MAX_AGENTS);
+    for id in [1, 0, 3, 2] {
+        let original = tickets[id];
+        assert_eq!(
+            c.issue(original.request),
+            Ticket {
+                attempt: 2,
+                ..original
+            }
+        );
+    }
+    assert_eq!(ALLOCATIONS.get(), before);
 }
 
 #[test]

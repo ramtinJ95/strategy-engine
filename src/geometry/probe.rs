@@ -45,6 +45,13 @@ fn point(p: [f64; 3]) -> Result<DVec3, String> {
 }
 
 impl Cast {
+    pub(crate) fn checked(from: [f64; 3], to: [f64; 3], size: [f64; 3]) -> Result<Self, String> {
+        if !size.iter().all(|n| (0.01..=100.).contains(n)) {
+            return Err("sweep dimensions must be 0.01..100 m".into());
+        }
+        Ok(Self::segment(point(from)?, point(to)?, size.into()))
+    }
+
     pub(crate) fn segment(from: DVec3, to: DVec3, size: DVec3) -> Self {
         Self {
             start: from,
@@ -168,32 +175,93 @@ impl Cast {
 
 type Contact<'a> = (f64, &'a str, Part, &'a str);
 
-impl World {
-    // Test related probes in one pass over the current assemblies.
-    fn nearest<const N: usize>(&self, casts: [Cast; N]) -> [Option<Contact<'_>>; N] {
-        let mut nearest = casts.map(|cast| {
-            self.land_hit(cast)
-                .map(|(time, part, level)| (time, "$terrain", part, level))
-        });
-        for (id, site) in &self.sites {
+// Terrain first, then site IDs in plan order. Equal contacts within
+// one model keep the original part and piece traversal order.
+pub(crate) fn contact_order((t, id): (f64, &str), (old, other): (f64, &str)) -> std::cmp::Ordering {
+    t.partial_cmp(&old)
+        .expect("finite sweep time")
+        .then_with(|| (id != "$terrain", id).cmp(&(other != "$terrain", other)))
+}
+
+impl Cast {
+    // First contact per model, preserving the original cast even across cells.
+    fn contacts<'a, const N: usize>(
+        casts: [Cast; N],
+        land: impl Fn(Cast) -> Option<(f64, Part, &'a str)>,
+        sites: impl Iterator<Item = (&'a String, &'a crate::PlacedSite)>,
+        mut emit: impl FnMut(usize, Contact<'a>),
+    ) {
+        for (i, &cast) in casts.iter().enumerate() {
+            if let Some((t, part, level)) = land(cast) {
+                emit(i, (t, "$terrain", part, level));
+            }
+        }
+        for (id, site) in sites {
             if !casts.iter().any(|cast| cast.reaches(site.model.bounds)) {
                 continue;
             }
+            let mut nearest = [None; N];
             for (part, pieces) in site.model.parts() {
                 for (shape, _) in pieces {
                     for (cast, best) in casts.iter().zip(&mut nearest) {
                         if let Some(t) = cast.contact(shape)
-                            && best.is_none_or(|(old, ..)| t < old)
+                            && best.is_none_or(|(old, _)| t < old)
                         {
-                            *best = Some((t, id.as_str(), part, site.owner()));
+                            *best = Some((t, part));
                         }
                     }
                 }
             }
+            for (i, contact) in nearest.into_iter().enumerate() {
+                if let Some((t, part)) = contact {
+                    emit(i, (t, id, part, site.owner()));
+                }
+            }
         }
-        nearest
     }
 
+    fn hit(self, time: f64, id: &str, part: Part, level: Option<String>) -> Hit {
+        let travel = self.delta * time;
+        Hit {
+            site: id.into(),
+            part,
+            level,
+            position: self.start + travel,
+            distance: travel.length(),
+        }
+    }
+
+    pub(crate) fn sweep_region<'a>(
+        self,
+        grid: &crate::terrain::Lattice,
+        sites: impl Iterator<Item = (&'a String, &'a crate::PlacedSite)>,
+        mut emit: impl FnMut(f64, Hit, [i32; 2]),
+    ) {
+        let terrain = grid.hit(self);
+        let land = |_| terrain.map(|(t, part, _)| (t, part, crate::terrain::GROUND));
+        // A tile rank only breaks ties between pieces of the same terrain.
+        let rank = terrain.map_or([0; 2], |(_, _, tile)| tile);
+        Self::contacts([self], land, sites, |_, (t, id, part, _)| {
+            emit(t, self.hit(t, id, part, None), rank)
+        });
+    }
+}
+
+impl World {
+    fn nearest<const N: usize>(&self, casts: [Cast; N]) -> [Option<Contact<'_>>; N] {
+        let mut nearest: [Option<Contact<'_>>; N] = [None; N];
+        Cast::contacts(
+            casts,
+            |c| self.land_hit(c),
+            self.sites.iter(),
+            |i, c| {
+                if nearest[i].is_none_or(|old| contact_order((c.0, c.1), (old.0, old.1)).is_lt()) {
+                    nearest[i] = Some(c);
+                }
+            },
+        );
+        nearest
+    }
     // Keep the original sweep parameter for support clipping. Reconstructing
     // it from the rounded hit position can put a shoulder through the wall.
     pub(crate) fn sweep_cast(&self, cast: Cast) -> Option<(f64, Hit)> {
@@ -208,14 +276,7 @@ impl World {
 
     fn hit(&self, cast: Cast, (time, id, part, owner): Contact<'_>) -> Hit {
         let level = self.level_tag(owner).map(str::to_owned);
-        let travel = cast.delta * time;
-        Hit {
-            site: id.into(),
-            part,
-            level,
-            position: cast.start + travel,
-            distance: travel.length(),
-        }
+        cast.hit(time, id, part, level)
     }
 
     pub fn sweep(
@@ -224,10 +285,7 @@ impl World {
         to: [f64; 3],
         size: [f64; 3],
     ) -> Result<Option<Hit>, String> {
-        if !size.iter().all(|n| (0.01..=100.).contains(n)) {
-            return Err("sweep dimensions must be 0.01..100 m".into());
-        }
-        let cast = Cast::segment(point(from)?, point(to)?, size.into());
+        let cast = Cast::checked(from, to, size)?;
         Ok(self.sweep_cast(cast).map(|(_, hit)| hit))
     }
 
@@ -275,4 +333,22 @@ impl World {
             driven,
         })
     }
+}
+
+#[test]
+fn relief_wins_an_initial_overlap_with_rock1() {
+    let mut s = crate::Session::default();
+    s.execute(serde_json::from_str(include_str!("../../scenes/range.jsonl")).unwrap())
+        .unwrap();
+    let sweep = |world: &World| {
+        let hit = world
+            .sweep([-60.5, 0., 6.], [-60.5, 1., 6.], [3., 40., 3.])
+            .unwrap()
+            .unwrap();
+        (hit.site, hit.part, hit.distance)
+    };
+    assert_eq!(sweep(&s.world), ("$terrain".into(), Part::Relief, 0.));
+    // Keep the assembled site at the same elevation and prove it really ties.
+    s.world.relief = None;
+    assert_eq!(sweep(&s.world), ("rock1".into(), Part::Rock, 0.));
 }
