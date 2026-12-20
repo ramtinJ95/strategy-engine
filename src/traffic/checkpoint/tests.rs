@@ -114,6 +114,13 @@ fn checkpoint_budget_covers_the_widest_json_fields() {
         ..row
     });
     widest.freight = Some(Freight::widest());
+    let id = "r".repeat(crate::MAX_ID_LEN);
+    widest.legs.resize_with(MAX_FLOWS, || LegState {
+        held: false,
+        detour: Some((id.clone(), [id.clone(), id.clone()])),
+        shuttle: Some((u16::MAX, false, u64::MAX)),
+        ready_at: u64::MAX,
+    });
     let len = serde_json::to_vec(&widest).unwrap().len();
     assert!(len <= MAX_CHECKPOINT, "{len} exceeds {MAX_CHECKPOINT}");
     // Only the two whole-MiB roundings may add slack. With 20-digit
@@ -121,6 +128,18 @@ fn checkpoint_budget_covers_the_widest_json_fields() {
     assert!(MAX_CHECKPOINT - len < 2 << 20);
     #[cfg(target_pointer_width = "64")]
     assert_eq!(len, TRAFFIC_BYTES + FREIGHT_BYTES);
+
+    // The 256-order journal can divert only 128 legs (hold then avoid).
+    // Keep every work clock; replacing each remaining detour with null
+    // removes three IDs and eight bytes of punctuation.
+    for leg in &mut widest.legs[128..] {
+        leg.detour = None;
+    }
+    let limited = serde_json::to_vec(&widest).unwrap().len();
+    assert_eq!(
+        len - limited,
+        (MAX_FLOWS - 128) * (3 * crate::MAX_ID_LEN + 8)
+    );
 }
 
 #[test]
