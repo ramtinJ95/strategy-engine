@@ -1,5 +1,6 @@
 //! The same command surface is available in-process and over JSON Lines.
 mod environment;
+mod fingerprint;
 mod generate;
 mod geometry;
 mod kit;
@@ -17,6 +18,7 @@ pub mod viewer;
 mod workers;
 
 pub use environment::Environment;
+pub use fingerprint::Fingerprint;
 pub use generate::{Landscape, Recipe};
 pub use geometry::{Doorway, Hit};
 use glam::DVec2;
@@ -195,6 +197,8 @@ pub enum Command {
         /// Match the cutaway used by the capture being queried.
         cutaway: Option<String>,
     },
+    /// Compare resident traffic state at this stop without advancing the trial.
+    Fingerprint {},
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
@@ -459,6 +463,7 @@ pub enum Reply<'a> {
     Doorway(Box<Doorway>),
     Motion(&'a Motion),
     Traffic(&'a Traffic),
+    Fingerprint(Fingerprint),
     SupplyPlan {
         plan: traffic::SupplyPlan,
     },
@@ -923,6 +928,12 @@ impl Session {
                     return Err("start a traffic trial first".into());
                 };
                 return t.resident(id).map(Reply::Resident);
+            }
+            Command::Fingerprint {} => {
+                let Some(Trial::Traffic(t)) = &self.trial else {
+                    return Err("fingerprint unsupported without resident traffic or supply".into());
+                };
+                return Ok(Reply::Fingerprint(t.fingerprint(world)));
             }
             Command::Census {} => {
                 let Some(Trial::Traffic(t)) = &self.trial else {
