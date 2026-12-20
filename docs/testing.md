@@ -3162,7 +3162,10 @@ The [fixture](../scenes/emission.json) is session-wide for resident
 `capture` only. Both booleans are required; set either to false to isolate
 the other. At least one must be true. Unknown fields, duplicate keys and
 files over 256 bytes are errors. You cannot combine `--emission-fixture`
-with `--scenario` or `--support-fixture`. Nothing goes into the plan or fingerprint.
+with `--wear-fixture`, `--scenario` or `--support-fixture`. The library also
+rejects loading wear after emission or emission after wear. The first
+fixture stays active; use separate sessions to compare them. Nothing
+goes into the plan or fingerprint.
 
 At the current ambient night floor (18:00–06:00 inclusive) the shader
 adds a provisional linear `0.5 × (1, .6, .25)` only to those faces.
