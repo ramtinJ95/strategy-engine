@@ -155,6 +155,9 @@ impl World {
         let outline = projection(site.model.bounds);
         let min = plot.min.min(outline.min);
         let max = plot.max.max(outline.max);
+        // An open leaf or rounded f32 rock can reach beyond the parcel.
+        let setback = Bounds { min, max }.expanded(ROAD_RADIUS);
+        let blocks = |[a, b]: [DVec2; 2]| setback.cuts(a, b);
         if let Some(apron) = site.door_apron() {
             let (id, span) = self
                 .spans
@@ -175,14 +178,11 @@ impl World {
             if !fits(apron) {
                 return Err(format!("door apron must fit inside opening of {id}"));
             }
-            if site.blocks(&span.links().ground) {
+            if blocks(span.links().ground) {
                 return Err(format!("site would block the ground crossing of {id}"));
             }
             return Ok(None);
         }
-        // A rounded f32 spoke can reach beyond the parcel into a crossing.
-        let setback = Bounds { min, max }.expanded(ROAD_RADIUS);
-        let blocks = |[a, b]: [DVec2; 2]| setback.cuts(a, b);
         for (slot, (id, span)) in self.spans.iter().enumerate() {
             // Network::build always adds these two through-roads. Reserve
             // their normal road setback, but only on the owning surface.

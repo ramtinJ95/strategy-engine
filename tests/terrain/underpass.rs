@@ -197,6 +197,32 @@ fn door_aprons_and_leaf_clearance_are_not_just_the_parcel() {
 }
 
 #[test]
+fn an_open_leaf_must_clear_the_reserved_ground_crossing() {
+    let mut s = Session::default();
+    let mut map = scene().remove(0);
+    map["plan"]["sites"] = json!({});
+    map["plan"]["roads"] = json!({});
+    send(&mut s, map);
+    let mut low = house();
+    // The west plot edge at x=1 is legal, but the open leaf blocks the lane.
+    low["center"] = json!([3.5, 4]);
+    reject(
+        &mut s,
+        low.clone(),
+        "site low: site would block the ground crossing of pass",
+    );
+    low["center"] = json!([5.5, 4]);
+    send(&mut s, low);
+    let walk = trip(
+        json!({"on":{"level":"ground","points":[[0,-11],[0,11]]}}),
+        0.8,
+    );
+    let end = stepped_forecast(&mut s, walk, 900);
+    assert_eq!(end["status"], "arrived");
+    assert_eq!(end["tick"], 660);
+}
+
+#[test]
 fn only_dry_openings_accept_ground_doors() {
     let mut s = Session::default();
     let mut map = scene().remove(0);
