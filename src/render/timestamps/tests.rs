@@ -17,11 +17,13 @@ fn probes_require_explicit_opt_in() {
 fn only_nonzero_increasing_pairs_are_valid() {
     for pair in [[0u64, 0], [0, 5], [5, 5], [6, 5], [5, 6]] {
         assert_eq!(
-            valid_pair(bytemuck::bytes_of(&pair)),
-            pair == [5, 6],
+            ui_ns(bytemuck::bytes_of(&pair), 2.5),
+            (pair == [5, 6]).then_some(2.5),
             "{pair:?}"
         );
     }
+    let large = [u64::MAX - 3, u64::MAX];
+    assert_eq!(ui_ns(bytemuck::bytes_of(&large), 2.5), Some(7.5));
 }
 
 #[test]
@@ -38,7 +40,13 @@ fn failed_range_retires_without_unmapping() {
     let mut ring = Ring::default();
     let (_, signal) = (0..8).find_map(|_| no_progress(&mut ring)).unwrap();
     signal.mapped(true);
-    ring.paint(nonblocking, |_, _| unreachable!(), |_| buffers.valid());
+    ring.paint(
+        None,
+        |_, _| unreachable!(),
+        nonblocking,
+        |_, _| unreachable!(),
+        |_| buffers.read_ns(1.),
+    );
     assert_eq!((ring.pending, ring.map_errors), (0, 1));
     assert_eq!(ring.slots[0].0.load(Acquire), RETIRED);
 }
@@ -65,10 +73,13 @@ fn nonblocking(mode: wgpu::PollType) -> bool {
 
 fn no_progress(ring: &mut Ring) -> Option<(usize, Signal)> {
     ring.paint(
+        None,
+        |_, _| unreachable!(),
         nonblocking,
         |_, _| panic!("early resolve"),
         |_| panic!("early read"),
     )
+    .1
 }
 
 #[test]
@@ -91,6 +102,8 @@ fn writes_and_maps_retire_out_of_order_without_allocating() {
         write.written();
         let mut callback = None;
         ring.paint(
+            None,
+            |_, _| unreachable!(),
             nonblocking,
             |i, done| {
                 assert_eq!(i, expected);
@@ -106,21 +119,25 @@ fn writes_and_maps_retire_out_of_order_without_allocating() {
     map_a.mapped(true);
     map_c.mapped(false);
     ring.paint(
+        None,
+        |_, _| unreachable!(),
         nonblocking,
         |_, _| unreachable!(),
         |i| {
             assert_eq!(i, 0); // Never read a failed map.
-            Ok(true)
+            Ok(Some(12.))
         },
     );
     let map_b = resolve(&mut ring, b, 1);
     map_b.mapped(true);
     ring.paint(
+        None,
+        |_, _| unreachable!(),
         |mode| !nonblocking(mode),
         |_, _| unreachable!(),
         |i| {
             assert_eq!(i, 1);
-            Ok(false)
+            Ok(None)
         },
     );
     assert_eq!(
@@ -138,4 +155,92 @@ fn writes_and_maps_retire_out_of_order_without_allocating() {
         assert_eq!((0..8).find_map(|_| no_progress(&mut ring)).unwrap().0, next);
     }
     assert_eq!(ALLOCATIONS.get(), before);
+}
+
+#[test]
+fn scripted_profile_joins_only_retained_paints_without_allocating() {
+    use crate::viewer::Recorder;
+    use serde_json::json;
+    use std::time::Instant;
+
+    fn clock() -> Instant {
+        thread_local! { static NOW: Instant = Instant::now(); }
+        NOW.with(|t| *t)
+    }
+    let mut r = Recorder::default();
+    let mut ring = Ring::default();
+    r.serial = 100; // Neither the slot nor the number of probes is the CPU serial.
+    r.start(clock);
+    let paint = |r: &mut Recorder, ring: &mut Ring| {
+        let before = ALLOCATIONS.get();
+        r.begin();
+        let ring_paint = ring.paints + 1;
+        let (state, _) = ring.paint(
+            r.active_serial(),
+            |id, result| r.join(id, result),
+            nonblocking,
+            |_, _| unreachable!(),
+            |slot| {
+                let pair = match (ring_paint, slot) {
+                    (25, 2) => [7_u64, 10],
+                    (26, 1) => [20, 28],
+                    (33, 1) => [40, 40],
+                    (249, 0) | (250, 2) | (251, 3) => [90, 101],
+                    _ => panic!("unexpected read"),
+                };
+                Ok(ui_ns(bytemuck::bytes_of(&pair), 2.5))
+            },
+        );
+        r.finish(None, Some(state));
+        assert_eq!(ALLOCATIONS.get(), before);
+    };
+    for n in 1..=96 {
+        // Slots 2 and 1 return in reverse order. Reuse 1, then retire it.
+        match n {
+            25 => ring.slots[2].clone().mapped(true),
+            26 | 33 => ring.slots[1].clone().mapped(true),
+            41 => ring.slots[1].clone().mapped(false),
+            _ => {}
+        }
+        paint(&mut r, &mut ring);
+    }
+    let samples = json!(r.read(0));
+    assert_eq!(samples[7]["gpu"], json!({"status":"pending"}));
+    assert_eq!(samples[8]["gpu"], json!({"status":"not_sampled"}));
+    assert_eq!(samples[15]["serial"], 116);
+    assert_eq!(samples[15]["gpu"], json!({"status":"ready","ui_ns":20.0}));
+    assert_eq!(samples[23]["gpu"], json!({"status":"ready","ui_ns":7.5}));
+    assert_eq!(samples[31]["gpu"], json!({"status":"invalid"}));
+    assert_eq!(samples[39]["gpu"], json!({"status":"map_error"}));
+    assert_eq!(samples[95]["gpu"], json!({"status":"dropped"}));
+    assert_eq!(
+        (ring.completed, ring.invalid, ring.map_errors, ring.dropped),
+        (2, 1, 1, 1)
+    );
+
+    for _ in 97..=248 {
+        paint(&mut r, &mut ring);
+    }
+    assert_eq!(r.overrun, 8);
+    ring.slots[0].clone().mapped(true); // Serial 108 was evicted; 348 is not its replacement.
+    paint(&mut r, &mut ring);
+    assert_eq!((ring.completed, ring.late_dropped), (3, 1));
+    assert_eq!(json!(r.read(347))[0]["gpu"], json!({"status":"dropped"}));
+    r.stop();
+    let frozen = json!(r.read(0));
+    ring.slots[2].clone().mapped(true);
+    paint(&mut r, &mut ring);
+    assert_eq!(json!(r.read(0)), frozen);
+    r.start(clock);
+    ring.slots[3].clone().mapped(true);
+    paint(&mut r, &mut ring);
+    assert_eq!((ring.completed, ring.late_dropped), (5, 3));
+    assert_eq!(json!(r.read(0))[0]["serial"], 351);
+    r.begin();
+    r.finish(None, Some(GpuSample::Unsupported));
+    r.begin();
+    r.finish(None, None);
+    let last = json!(r.read(351));
+    assert_eq!(last[0]["gpu"], json!({"status":"unsupported"}));
+    assert!(last[1].get("gpu").is_none());
 }
