@@ -1,6 +1,6 @@
 //! Finite production jobs, independent of the carrier roster. Change the
 //! ledger only at tick boundaries, never as a side effect of reading it.
-use super::{Stock, Supply, bin};
+use super::{Candidate, Stock, bin};
 use crate::World;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -85,15 +85,20 @@ impl Station {
         })
     }
 
+    #[cfg(feature = "viewer")]
     pub(crate) fn missing(&self, stock: &[Stock]) -> Option<&Amount> {
         if self.due.is_some() || self.finished == self.process.batches {
             return None;
         }
+        self.shortage(|i| stock[i].units)
+    }
+
+    fn shortage(&self, free: impl Fn(usize) -> u32) -> Option<&Amount> {
         self.process
             .inputs
             .iter()
             .zip(&self.inputs)
-            .find_map(|(a, &i)| (stock[i].units < a.units).then_some(a))
+            .find_map(|(a, &i)| (free(i) < a.units).then_some(a))
     }
 
     pub(super) fn remaining_output(&self) -> Option<u32> {
@@ -104,36 +109,35 @@ impl Station {
     }
 }
 
-impl Supply {
-    pub(super) fn produce(&mut self, tick: u64) {
+impl Candidate {
+    pub(super) fn produce(&mut self, tick: u64, stations: &[Station]) {
         // Publish all completions before any machine claims a new batch:
         // same-tick transfer never depends on which producer was listed first.
-        for station in &mut self.production {
-            if station.due == Some(tick) {
+        for (station, (finished, due)) in stations.iter().zip(&mut self.batches) {
+            if *due == Some(tick) {
                 let n = station.process.output.units;
-                self.stock[station.output].units += n;
+                self.free[station.output] += n;
                 self.total += n;
                 self.pending_output -= n;
-                station.finished += 1;
-                station.due = None;
+                *finished += 1;
+                *due = None;
             }
         }
-        self.next_due = None;
-        for station in &mut self.production {
-            if station.finished == station.process.batches {
+        for (station, (finished, due)) in stations.iter().zip(&mut self.batches) {
+            if *finished == station.process.batches {
                 continue;
             }
-            if station.due.is_none() {
-                if station.missing(&self.stock).is_some() {
+            if due.is_none() {
+                if station.shortage(|i| self.free[i]).is_some() {
                     continue;
                 }
                 for (a, &i) in station.process.inputs.iter().zip(&station.inputs) {
-                    self.stock[i].units -= a.units;
+                    self.free[i] -= a.units;
                     self.total -= a.units;
                 }
-                station.due = Some(tick + u64::from(station.process.ticks));
+                *due = Some(tick + u64::from(station.process.ticks));
             }
-            let due = station.due.expect("active batch");
+            let due = due.expect("active batch");
             self.next_due = Some(self.next_due.map_or(due, |d| d.min(due)));
         }
     }

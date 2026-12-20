@@ -146,6 +146,22 @@ impl Custody {
     fn history(&self) -> (u64, bool, &VecDeque<Event>) {
         (self.oldest, self.oldest != 0, &self.events)
     }
+
+    #[cfg(test)]
+    pub(super) fn trace_bytes(&self) -> Vec<u8> {
+        let (oldest, truncated, events) = self.history();
+        let row = |e: &Event| {
+            let Ticket {
+                request,
+                unit,
+                attempt,
+            } = e.ticket;
+            (e.tick, e.resident, request, unit, attempt, e.stage as u8)
+        };
+        let active: Vec<_> = self.active.iter().flatten().map(row).collect();
+        let log: Vec<_> = events.iter().map(row).collect();
+        serde_json::to_vec(&(oldest, truncated, active, log)).unwrap()
+    }
 }
 
 record!(Ticket: request, unit, attempt);
