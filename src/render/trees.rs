@@ -42,7 +42,7 @@ pub(super) const CONSTANTS: &[(&str, f64)] = &[
 ];
 
 impl Template {
-    pub fn new(device: &gpu::Device, fir: bool) -> Self {
+    pub(super) fn topology(fir: bool) -> (Vec<[u32; 4]>, Vec<u32>, u32) {
         let mut vertices = Vec::<[u32; 4]>::new();
         let mut indices = Vec::new();
         let mut detail = Vec::new();
@@ -86,6 +86,11 @@ impl Template {
         }
         let far = indices.len() as u32;
         indices.extend(detail);
+        (vertices, indices, far)
+    }
+
+    pub fn new(device: &gpu::Device, fir: bool) -> Self {
+        let (vertices, indices, far) = Self::topology(fir);
         let upload = |contents, usage| {
             device.create_buffer_init(&gpu::util::BufferInitDescriptor {
                 label: Some("shared tree"),

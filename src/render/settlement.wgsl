@@ -100,7 +100,8 @@ fn tree_vertex(t: Tree) -> Vertex {
         let d = select(pair.xy,pair.zw,rot%2u==1u);
         let roll = f32((f.z>>(4u*i))&15u);
         let scale = MIN_SCALE + rounded(vec3f(roll*SCALE_STEP)).x;
-        let offset = vec3f(b.w*d.x*scale, select(h*RIM_HEIGHT,0.,fir), b.w*d.y*scale);
+        let spoke = rounded(vec3f(b.w*d.x,0.,b.w*d.y));
+        let offset = vec3f(spoke.x*scale, select(h*RIM_HEIGHT,0.,fir), spoke.z*scale);
         p = rounded(p + rounded(offset));
         if k.z>=2u+SPOKES {
             let shoulder = rounded(b.xyz*(1.-SHOULDER)) + rounded(p*SHOULDER);

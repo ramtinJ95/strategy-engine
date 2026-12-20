@@ -13,7 +13,7 @@ use std::f32::consts::TAU;
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct Vertex {
-    position: [f32; 3],
+    pub(super) position: [f32; 3],
     paint: [u8; 4],
 }
 

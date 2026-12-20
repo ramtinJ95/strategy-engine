@@ -1,5 +1,6 @@
 //! Compare the actual page draws, not two estimates from the recipe.
 mod coverage;
+mod vertices;
 use super::*;
 
 fn load(name: &str) -> World {

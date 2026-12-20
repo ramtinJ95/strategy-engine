@@ -56,7 +56,12 @@ fn check(r: &mut Renderer, world: &World, g: &Silhouette, cam: Camera) {
     r.draw(g, cam, &target, None, &Poses::default());
     let rgba = r.readback(&target.output).unwrap();
     let [w, h] = cam.size.map(|v| v as usize);
-    let drawn: Vec<_> = rgba.chunks_exact(4).map(|p| p[..3] != [0; 3]).collect();
+    let drawn: Vec<_> = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| p[..3] != [0; 3])
+        .collect();
     let at = |x: usize, y: usize| Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
     let hit = |p| pick(world, cam, p, None, 1.).is_some();
     let picked: Vec<_> = (0..w * h).map(|i| hit(at(i % w, i / w))).collect();
