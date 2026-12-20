@@ -688,16 +688,33 @@ fn terrace_rim_counts_the_tolerance_at_the_face_edge_from_the_landing() {
     let mut s = Session::default();
     send(&mut s, map);
 
-    // Start at the landing this time. The east edge (x = 6) is halfway
-    // to the other endpoint, so the gap there is exactly half the offset.
-    let road =
-        |dz: f64| json!({"op":"road","id":"lane","level":"ground","points":[[1,0],[11,-dz]]});
-    let limit = 2e-8_f64;
-    reject(&mut s, road(limit), "north terrace landing of span ridge");
-    assert_eq!(
-        send(&mut s, road(limit.next_up())),
-        json!({"result":"applied"})
-    );
+    // The east edge (x=6) is halfway from the landing to x=11 in either
+    // direction. The skew approach from x=-5 pins the end-to-end 1e-8
+    // boundary with the far endpoint inside the face. Both `cap` and `side`
+    // refuse it at the limit, so `side`'s clamp alone isn't observable here.
+    for (x, from_landing, limit) in [
+        (11., true, 2e-8_f64),
+        (11., false, 2e-8),
+        (-5., false, 1e-8),
+    ] {
+        let road = |dz: f64| {
+            let mut points = [[x, -dz], [1., 0.]];
+            if from_landing {
+                points.reverse();
+            }
+            json!({"op":"road","id":"lane","level":"ground","points":points})
+        };
+        assert_eq!(
+            s.execute(serde_json::from_value(road(limit)).unwrap())
+                .unwrap_err(),
+            "end the road at the north terrace landing of span ridge",
+            "x={x}, from_landing={from_landing}"
+        );
+        assert_eq!(
+            send(&mut s, road(limit.next_up())),
+            json!({"result":"applied"})
+        );
+    }
 }
 
 fn automatic_shelf() -> Value {
@@ -754,6 +771,7 @@ fn terrace_rim_retry_skips_a_shorter_connection_to_an_authored_road() {
     // The 5 m gap to the tip of the spur is itself a legal road.
     let short = json!({"op":"road","id":"short","level":"ground","points":[[-8,-9],[-13,-9]]});
     assert_eq!(send(&mut s, short), json!({"result":"applied"}));
+    assert!(s.world.snapshot().generated_roads.is_empty());
 }
 
 #[test]

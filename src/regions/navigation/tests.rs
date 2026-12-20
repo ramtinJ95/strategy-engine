@@ -1,6 +1,7 @@
 use super::*;
 use crate::{
     Command,
+    network::Routing,
     regions::{Action, Stream, bake_with_navigation},
 };
 
@@ -81,20 +82,24 @@ fn two_pinned_roads_keep_ids_order_and_f64_bits() {
             )
             .unwrap();
     }
-    // Not plot1: even a generator-aware ordinal must not reproduce this key.
-    let farm = Site::new([8., 0.], [2., 2.], Some(Side::West));
-    db.execute(
-        "INSERT INTO sites VALUES('farm',1,1,?)",
-        [serde_json::to_string(&farm).unwrap()],
-    )
-    .unwrap();
-    world.place("farm".into(), farm).unwrap();
+    // Not plot1/plot2: a generator-aware ordinal must not reproduce the keys.
+    for (id, x, door, owner) in [("farm", 8., Side::West, 1), ("mill", -8., Side::East, 0)] {
+        let site = Site::new([x, 0.], [2., 2.], Some(door));
+        db.execute(
+            "INSERT INTO sites VALUES(?,?,1,?)",
+            params![id, owner, serde_json::to_string(&site).unwrap()],
+        )
+        .unwrap();
+        world.place(id.into(), site).unwrap();
+    }
     let map = world.snapshot();
     write(&db, &map).unwrap();
-    cover(&db, 96, "farm", &world.sites["farm"]).unwrap();
+    for (id, site) in &world.sites {
+        cover(&db, 96, id, site).unwrap();
+    }
     let header = super::super::storage::Header {
         recipe: crate::Recipe {
-            homes: 1,
+            homes: 2,
             side: 96,
             ..Default::default()
         },
@@ -111,6 +116,11 @@ fn two_pinned_roads_keep_ids_order_and_f64_bits() {
             .collect::<Vec<_>>(),
         [("pass", 1.1f64.to_bits()), ("west", (-1.1f64).to_bits())]
     );
+    // Both doors reach a road, but the parallel roads are 2.2 m apart.
+    // Reopening must not join the end of one line to the start of the next.
+    let reason = "no road connection from farm to mill";
+    assert_eq!(map.route("farm", "mill").unwrap_err(), reason);
+    assert_eq!(nav.route("farm", "mill").unwrap_err(), reason);
 }
 
 #[test]
