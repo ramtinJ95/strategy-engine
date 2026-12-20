@@ -31,9 +31,9 @@ pub struct Station {
     pub finished: u32,
     pub due: Option<u64>,
     #[serde(skip)]
-    inputs: Vec<usize>,
+    pub(super) inputs: Vec<usize>,
     #[serde(skip)]
-    output: usize,
+    pub(super) output: usize,
 }
 
 crate::fingerprint::record!(Station: process, finished, due, inputs, output);

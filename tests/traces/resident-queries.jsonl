@@ -5,5 +5,6 @@
 {"limit":"wrong","op":"custody_trace"}
 {"op":"custody_trace","since":-1}
 ["custody_trace",1,2]
+["custody_trace","bad"]
 {"op":"not_custody_trace"}
 {"op":"inspect"}

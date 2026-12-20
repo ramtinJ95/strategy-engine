@@ -344,7 +344,11 @@ fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
     var normal = n;
     var cavity = 1.;
     var sun = 1.;
-    let material = s.finish_flags & 255u;
+    // Capture fixture: both the original pane and cap have the plain finish.
+    const EMISSIVE_PLAIN = 131u;
+    let finish = s.finish_flags & 255u;
+    let emitting = finish == EMISSIVE_PLAIN;
+    let material = select(finish, PLAIN, emitting);
     if material == GRASS || material == SCREE {
         let p = s.relative + vec3f(scene.origin.x, 0., scene.origin.y);
         // At regional zoom the small grass patches read as a grid.
@@ -412,5 +416,14 @@ fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
     let sun_dir = normalize(key.direction);
     let direct = max(0., dot(normal, sun_dir)) * visibility * sun;
     let sky = key.ambient * (0.84 + 0.16 * normal.y);
+    // Night floor red is .085; the first lit minute is above .086.
+    const NIGHT_FLOOR_LIMIT = 0.086;
+    if emitting && key.ambient.r < NIGHT_FLOOR_LIMIT {
+        // Provisional linear swatch, not illumination of other surfaces.
+        const LAMP_COLOR = vec3f(1., 0.6, 0.25);
+        const LAMP_STRENGTH = 0.50;
+        let lit = color * cavity * (sky + direct * key.direct);
+        return vec4f(lit + LAMP_COLOR * LAMP_STRENGTH, 1.);
+    }
     return vec4f(color * cavity * (sky + direct * key.direct), 1.);
 }

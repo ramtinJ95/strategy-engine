@@ -8,11 +8,43 @@ pub(super) fn lattice_height(land: &crate::terrain::Field) -> impl Fn(DVec2) -> 
     let half = f64::from(land.plan.half());
     move |p| {
         assert!(
-            p.abs().max_element() <= half,
+            p.x.abs() <= half && p.y.abs() <= half,
             "{:?}: outside lattice at {p}",
             land.plan
         );
         land.grid.height(p)
+    }
+}
+
+#[test]
+fn lattice_height_checks_both_axes_before_sampling() {
+    let land = crate::Relief {
+        side: 96,
+        seed: 12,
+        peak: 14.,
+        half_pass: 10,
+    }
+    .bake()
+    .unwrap();
+    let height = lattice_height(&land);
+    // The closed 96 m frame includes the zero-height corners. A max
+    // reduction can silently discard a NaN when the other axis is valid.
+    for sign in [-1., 1.] {
+        assert_eq!(height(DVec2::new(sign * 48., -sign * 48.)), 0.);
+    }
+    for p in [
+        DVec2::new(f64::NAN, 0.),
+        DVec2::new(0., f64::NAN),
+        DVec2::new(48_f64.next_up(), 0.),
+        DVec2::new(0., (-48_f64).next_down()),
+    ] {
+        // A debug-only panic in the grid itself is not this guard.
+        let err = std::panic::catch_unwind(|| height(p)).expect_err("invalid lattice probe");
+        assert!(
+            err.downcast_ref::<String>()
+                .is_some_and(|s| s.contains("outside lattice at")),
+            "{p}"
+        );
     }
 }
 
@@ -884,6 +916,44 @@ fn check_footprint(river: &River, land: &crate::terrain::Field) -> Steps {
     }
     assert!(wet.is_empty(), "isolated water: {wet:?}");
     stats
+}
+
+#[test]
+fn bank_replaces_even_a_flowing_grid_cell() {
+    let mut world = World::default();
+    let mut plan = recipe().hydrology.unwrap();
+    plan.spillway.at = [24, -16];
+    let relief = crate::Relief {
+        side: 96,
+        seed: 12,
+        peak: 14.,
+        half_pass: 10,
+    };
+    world.set_terrain(relief, Some(plan)).unwrap();
+    let p = DVec2::new(44., 0.);
+    let channel = world.water(p);
+    assert!(channel.depth > 0. && channel.wetness > 0.);
+    assert!(channel.current.x > 0. && channel.discharge_lps > 0.);
+    // Both must differ from the dry, 5 m bank installed below.
+    assert!(channel.surface_elevation.is_some());
+    assert_ne!(channel.bed_elevation, 5.);
+
+    // Valid maps keep banks on dry ground. Install only the span index
+    // over the wet field so copying even one grid field is observable.
+    // The east bank runs from x = 34 + 16/2 = 42 to 46.
+    let span = serde_json::from_value(serde_json::json!({
+        "center":[34,0],"size":[16,12],"height":5,"clear_height":3.25,
+        "opening_width":5,"east_bank":{"length":4,"height":5}
+    }))
+    .unwrap();
+    world.spans = crate::terrain::Spans::new([("pass".into(), span)].into(), None).unwrap();
+    let bank = world.water(p);
+    assert_eq!(bank.bed_elevation, 5.);
+    assert_eq!(bank.surface_elevation, None);
+    assert_eq!(bank.depth, 0.);
+    assert_eq!(bank.wetness, 0.);
+    assert_eq!(bank.current, DVec2::ZERO);
+    assert_eq!(bank.discharge_lps, 0.);
 }
 
 #[test]
