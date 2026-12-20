@@ -1,4 +1,7 @@
-use crate::{Command, Session};
+use crate::{
+    Command, Session,
+    fingerprint::{Canonical, Section},
+};
 use serde_json::{Value, json};
 
 const SCENE: &str = include_str!("../../tests/progression.jsonl");
@@ -16,6 +19,50 @@ fn check(s: &Session, minute: u16, rate: u16, remainder: u16) {
         serde_json::to_value(s.world.environment).unwrap(),
         json!({"minute":minute,"progression":{"rate":rate,"remainder":remainder}})
     );
+}
+
+#[test]
+fn progression_leaves_fixed_plans_unchanged_after_a_full_minute() {
+    let (map, traffic) = SCENE.trim().split_once('\n').unwrap();
+    let solo =
+        r#"{"op":"travel","route":{"points":[[0,8],[150,8]]},"speed":2,"width":0.6,"height":1.8}"#;
+    for fixed in [None, Some(json!({"minute":599}))] {
+        let mut map: Value = serde_json::from_str(map).unwrap();
+        if let Some(env) = &fixed {
+            map["plan"]["environment"] = env.clone();
+        } else {
+            map["plan"].as_object_mut().unwrap().remove("environment");
+        }
+        for trial in [solo, traffic] {
+            let mut s = replay(&format!("{map}\n{trial}"));
+            let environment = s.world.environment;
+            let saved = serde_json::to_value(&s.world).unwrap();
+            assert_eq!(saved.get("environment"), fixed.as_ref());
+            // Solo has no fingerprint command. Use the same plan section for both.
+            let plan = Section::plan(&s.world).finish();
+            s.execute(Command::Step { ticks: 3600 }).unwrap();
+            if trial == solo {
+                assert_eq!(s.motion().unwrap().tick, 3600);
+            } else {
+                assert_eq!(s.traffic().unwrap().tick, 3600);
+            }
+            assert_eq!(s.world.environment, environment);
+            assert_eq!(serde_json::to_value(&s.world).unwrap(), saved);
+            assert_eq!(Section::plan(&s.world).finish(), plan);
+        }
+    }
+}
+
+#[test]
+fn progression_fingerprint_tags_the_environment_before_rate_remainder_and_minute() {
+    let mut actual = Section::new("plan");
+    replay(SCENE).world.environment.feed(&mut actual);
+    let mut expected = Section::new("plan");
+    // Little-endian u16s: impossible minute, 901, 3550, 599.
+    for byte in [0xff_u8, 0xff, 0x85, 0x03, 0xde, 0x0d, 0x57, 0x02] {
+        byte.feed(&mut expected);
+    }
+    assert_eq!(actual.finish(), expected.finish());
 }
 
 #[test]
