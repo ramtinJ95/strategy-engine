@@ -1,7 +1,7 @@
 //! A private, offscreen host for the real viewer. Input enters through egui;
 //! the driver never calls editor actions or issues simulation commands.
 use super::{Mode, Renderer, Source, Viewer, WINDOW_SIZE, open};
-use crate::{Camera, DrawStats, Motion, World, render};
+use crate::{Camera, DrawStats, Motion, TICK_HZ, World, render};
 use eframe::{
     egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Rect},
     egui_wgpu,
@@ -123,23 +123,62 @@ impl Frame<'_> {
 }
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+const RATE_ERROR: &str = "STRATEGY_DRIVE_HZ must be an integer in 4..=1000";
+
+// Only the driver advances time. egui needs seconds; playback uses the
+// original frame fraction, including when play starts between ticks.
+#[derive(Clone, Copy)]
+pub(super) struct DisplayTime {
+    frame: u64,
+    hz: u32,
+}
+
+impl DisplayTime {
+    fn advance(&mut self) {
+        self.frame += 1;
+    }
+
+    fn seconds(self) -> f64 {
+        self.frame as f64 / f64::from(self.hz)
+    }
+
+    pub(super) fn ticks_since(self, origin: Self) -> u64 {
+        debug_assert_eq!(origin.hz, self.hz);
+        (self.frame - origin.frame) * u64::from(TICK_HZ) / u64::from(self.hz)
+    }
+}
 
 pub struct Driver {
     viewer: Viewer,
     ctx: egui::Context,
     output: wgpu::Texture,
     in_flight: arrayvec::ArrayVec<wgpu::SubmissionIndex, 3>,
-    clock: u64,
+    clock: DisplayTime,
     viewport: Rect,
     labels: Vec<(String, [f32; 2])>,
 }
 
 impl Driver {
+    /// Use the default 60 Hz display or the process's STRATEGY_DRIVE_HZ override.
     pub fn new(scene: Option<&Path>) -> Result<Self, String> {
-        Self::from_source(open(scene)?)
+        let hz = match std::env::var("STRATEGY_DRIVE_HZ") {
+            Ok(value) => value.parse().map_err(|_| RATE_ERROR)?,
+            Err(std::env::VarError::NotPresent) => TICK_HZ,
+            Err(_) => return Err(RATE_ERROR.into()),
+        };
+        Self::at_rate(scene, hz)
     }
 
-    fn from_source(source: Source) -> Result<Self, String> {
+    /// Set the virtual display rate for this driver, independent of the environment.
+    pub fn at_rate(scene: Option<&Path>, hz: u32) -> Result<Self, String> {
+        // Below 4 Hz a single frame could trigger the >15-tick stall pause.
+        if !(4..=1000).contains(&hz) {
+            return Err(RATE_ERROR.into());
+        }
+        Self::from_source(open(scene)?, hz)
+    }
+
+    fn from_source(source: Source, hz: u32) -> Result<Self, String> {
         let renderer = Renderer::new()?;
         let registry = egui_wgpu::Renderer::new(&renderer.device, FORMAT, Default::default());
         let output = render::texture(
@@ -161,7 +200,7 @@ impl Driver {
             ctx,
             output,
             in_flight: Default::default(),
-            clock: 0,
+            clock: DisplayTime { frame: 0, hz },
             viewport: Rect::NOTHING,
             labels: Vec::new(),
         };
@@ -260,7 +299,7 @@ impl Driver {
                 result: "frame",
                 backend: &v.renderer.backend,
                 size: WINDOW_SIZE,
-                frame: self.clock,
+                frame: self.clock.frame,
                 viewport: [self.viewport.min.into(), self.viewport.max.into()],
                 camera,
                 regions,
@@ -279,7 +318,7 @@ impl Driver {
 
     fn advance(&mut self, frames: u32) -> Result<(), String> {
         for _ in 0..frames {
-            self.clock += 1;
+            self.clock.advance();
             self.paint(vec![])?;
         }
         Ok(())
@@ -316,12 +355,15 @@ impl Driver {
                 .map_err(|e| format!("waiting for offscreen frame: {e}"))?;
             self.in_flight.remove(0);
         }
+        if let Mode::Edit(w) = &mut self.viewer.mode {
+            w.playback.display_time = Some(self.clock);
+        }
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 Pos2::ZERO,
                 WINDOW_SIZE.map(|n| n as f32).into(),
             )),
-            time: Some(self.clock as f64 / 60.),
+            time: Some(self.clock.seconds()),
             focused: true,
             events,
             ..Default::default()
@@ -401,6 +443,37 @@ fn pixel(p: [f32; 2]) -> Result<Pos2, String> {
 
 #[cfg(test)]
 mod survey;
+
+#[test]
+fn display_time_keeps_fractional_ticks_over_a_long_run() {
+    let mut time = DisplayTime { frame: 0, hz: 144 };
+    time.advance(); // Start play partway through a simulation tick.
+    let start = time;
+    for frame in 1..=1_000_000 {
+        time.advance();
+        assert_eq!(time.ticks_since(start), frame * 5 / 12, "frame {frame}");
+    }
+    assert_eq!(time.seconds(), 1_000_001. / 144.);
+}
+
+#[test]
+#[ignore = "offscreen playback stalls; requires a wgpu adapter"]
+fn display_time_pauses_only_beyond_fifteen_due_ticks() {
+    for (hz, gap, tick, playing) in [(4, 1, 195, true), (30, 7, 194, true), (30, 8, 180, false)] {
+        let mut d = Driver::at_rate(Some(Path::new("scenes/walk.jsonl")), hz).unwrap();
+        d.execute(Action::Key {
+            key: "P".into(),
+            hold: 0,
+        })
+        .unwrap();
+        // Simulate missing paints, not an ordinary multi-frame advance.
+        d.clock.frame += gap;
+        d.paint(vec![]).unwrap();
+        let f = d.execute(Action::Observe {}).unwrap();
+        assert_eq!(f.motion.unwrap().tick, tick);
+        assert_eq!(f.view.playing, playing);
+    }
+}
 
 #[test]
 #[ignore = "paused daylight controls; requires a wgpu adapter"]
@@ -526,9 +599,10 @@ fn benchmark_avenues() {
         r#"{"op":"step","ticks":3200}"#
     );
     for wide in [false, true] {
-        let mut driver = Driver::from_source(Source::Editor(Box::new(
-            super::Editor::load(source).unwrap(),
-        )))
+        let mut driver = Driver::from_source(
+            Source::Editor(Box::new(super::Editor::load(source).unwrap())),
+            TICK_HZ,
+        )
         .unwrap();
         if wide {
             driver
@@ -771,9 +845,10 @@ fn benchmark_town_frames() {
         include_str!("../../scenes/town.jsonl"),
         r#"{"op":"step_census","ticks":3200}"#
     );
-    let mut driver = Driver::from_source(Source::Editor(Box::new(
-        super::Editor::load(source).unwrap(),
-    )))
+    let mut driver = Driver::from_source(
+        Source::Editor(Box::new(super::Editor::load(source).unwrap())),
+        TICK_HZ,
+    )
     .unwrap();
     driver
         .execute(Action::Click {

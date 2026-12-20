@@ -1,15 +1,36 @@
 //! The viewer supplies time, never a variable physics delta. A trace opens
 //! paused at its recorded tick. Losing focus never queues a burst of ticks.
-use super::{Editor, GOLD, Probe, comparison::Comparison, pressed_once};
+use super::{Editor, GOLD, Probe, comparison::Comparison, drive::DisplayTime, pressed_once};
 use crate::{Command, MotionStatus, Route, TICK_HZ, Trial, traffic::TrafficStatus};
 use eframe::egui::{self, Key, Ui};
 use std::time::{Duration, Instant};
+
+#[derive(Clone, Copy)]
+enum Time {
+    Native(f64),
+    Driven(DisplayTime),
+}
+
+impl Time {
+    fn ticks_since(self, origin: Self) -> u64 {
+        match (self, origin) {
+            (Self::Driven(now), Self::Driven(start)) => now.ticks_since(start),
+            // Subtracting two frame times in seconds can land a few ulps
+            // below an integer tick.
+            (Self::Native(now), Self::Native(start)) => {
+                ((now - start) * f64::from(TICK_HZ) + 1e-9).floor() as u64
+            }
+            _ => unreachable!("a viewer never switches time sources"),
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Playback {
     // Time and tick at resume. Compute the number due from the total elapsed
     // time so fractional ticks aren't lost at high display refresh rates.
-    started: Option<(f64, u64)>,
+    started: Option<(Time, u64)>,
+    pub(super) display_time: Option<DisplayTime>,
     pub step_time: Duration,
     pub comparison: Option<Comparison>,
     pub lane: usize,
@@ -25,16 +46,14 @@ impl Playback {
         self.started = None;
     }
 
-    fn advance(&mut self, editor: &mut Editor, now: f64) {
+    fn advance(&mut self, editor: &mut Editor, now: Time) {
         let Some((origin, start)) = self.started else {
             return;
         };
         let Some((tick, true)) = editor.session.trial.as_ref().map(Trial::clock) else {
             return self.pause();
         };
-        // Subtracting two exact frame times represented as seconds can
-        // land a few ulps below an integer tick.
-        let goal = start + ((now - origin) * f64::from(TICK_HZ) + 1e-9).floor() as u64;
+        let goal = start + now.ticks_since(origin);
         let ticks = goal.saturating_sub(tick);
         if ticks > 15 {
             // An OS sleep or a stalled renderer is a pause, not fast forward.
@@ -60,7 +79,7 @@ impl Playback {
         self.step_time = Duration::ZERO;
         let (now, focused, play, single) = ui.input(|i| {
             (
-                i.time,
+                self.display_time.map_or(Time::Native(i.time), Time::Driven),
                 i.focused,
                 pressed_once(i, Key::P),
                 pressed_once(i, Key::N),
