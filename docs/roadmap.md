@@ -974,7 +974,12 @@ Separate passing benchmarks are not a substitute.
   - [x] [Pin what an edit and a held diversion do to a live delivery](testing.md#what-an-edit-does-to-a-live-delivery) (#152)
   - [ ] Compare lane 1's `position[0]` or a fingerprint against an undiverted control after the walk in `only_the_diverted_lane_takes_the_ridge`: bumping its hidden `elapsed` by one tick during `avoid` survives
   - [ ] End `refused` in `tests/agents/closure.rs` with a check that both transcripts are exhausted, as `tests/agents.rs` does
-  - [ ] Preview a new trip after a site move or road removal without changing the live delivery
+  - [x] [Preview a new trip after a site move or road removal without changing the live delivery](testing.md#preview-a-trip-without-changing-a-live-delivery) (#159)
+  - [ ] Check the existing-site and road-only conditions before cloning the world in `candidate_route`
+  - [ ] Refuse `candidate_route` on a streamed session with a resident-only message like `fingerprint` does, and say in the testing guide that it is resident-only
+  - [ ] Pin that `candidate_route` builds one snapshot for both the route and the forecast
+  - [ ] Automate the read-only checks on plain traffic, solo travel, a held diversion, a scenario slot session and a route with a level change
+  - [ ] Say in the testing guide that an unknown `from`/`to` or `from == to` is a `route_error` and an absent road id an `invalid_edit`
   - [ ] Show which lanes and cargo a candidate edit would strand and who has passed the fork
   - [ ] Check candidate routes and their impact in the saved settlement and on crowded avenues
   - [ ] Choose the scope of a crossing closure and what happens to access paths (owner decision)
