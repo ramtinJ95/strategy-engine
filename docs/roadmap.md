@@ -607,6 +607,9 @@ package without invalidating genuinely dry regions.
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions
 - [ ] Match viewer and agent reports for the same save and camera stops
 - [ ] Report [GPU timestamp support, pressure and errors](testing.md#check-gpu-probe-health) with bounded offscreen probes (in review: #107)
+- [ ] Unit-test the adapter feature mask so unsupported timestamp requests never reach device creation
+- [ ] Exercise GPU probe slots 1–7 on a device: the lowest free slot can be slot 0 on every healthy sample
+- [ ] Check probes on a second backend and on an adapter without `TIMESTAMP_QUERY`
 - [ ] Measure profiler overhead and report GPU timing without blocking the frame thread
 - [ ] Check warm seam retention and cold jumps against upload and frame-time limits
 - [ ] Agree on hardware, settings, workload, limits and VRAM accounting (owner decision)

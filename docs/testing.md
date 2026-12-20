@@ -4155,9 +4155,11 @@ clearing it or resetting the layout removes the comparison. Pins are not saved.
 ### Check GPU probe health
 
 Can the offscreen viewer sample the GPU while the street stays on screen?
-Enable probes **before** opening the device. They are off by default
-(`STRATEGY_GPU_PROBES=0`). Only `gpu_status` adds a `gpu` field, in full
-or compact mode. Reading it does not paint, poll, wait or advance a tick.
+Set `STRATEGY_GPU_PROBES=1` at startup. Unset or `0` means off; any other
+value is rejected before opening the scene. Only `gpu_status` adds a `gpu`
+field, in full or compact mode. Reading it does not paint, poll, wait or
+advance a tick. Right after `advance`, the counts can lag GPU completion
+until a later paint polls the device.
 
 ```sh
 printf '%s\n' '{"op":"advance","frames":62}' '{"op":"gpu_status"}' '{"op":"gpu_status"}' |
@@ -4176,8 +4178,10 @@ Every eighth UI paint tries one of eight preallocated slots. A full pool
 increments `dropped` instead of waiting. A later paint resolves the pair
 only after submission completes; resolving immediately can read stale
 timestamps on Metal. A successful map must be read and unmapped before
-reuse. `invalid` counts zero or non-increasing pairs, `map_errors` retires
-failed slots, and `poll_errors` counts failed nonblocking polls. No extra
+reuse. `invalid` counts zero or non-increasing pairs and `poll_errors`
+counts failed nonblocking polls. Each failed map or unreadable range
+retires its slot for the session. At `map_errors: 8` the pool is exhausted:
+`pending` stays at zero and `dropped` rises on every attempt. No extra
 render passes or submissions. Pending work may remain at exit. This checks
 query health, not pass durations, native present or profiler overhead.
 
