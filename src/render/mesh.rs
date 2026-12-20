@@ -944,6 +944,8 @@ mod tests {
             stair_x: None,
             west_bank: None,
             east_bank: None,
+            north_bank: None,
+            south_bank: None,
             orientation: Default::default(),
         };
         let stairs = crate::Span {
@@ -1053,6 +1055,8 @@ mod tests {
             stair_x: Some(12.),
             west_bank: None,
             east_bank: None,
+            north_bank: None,
+            south_bank: None,
             orientation: Default::default(),
         };
         let world = World {

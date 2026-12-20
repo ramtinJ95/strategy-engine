@@ -31,7 +31,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 pub use terrain::{
-    Bank, Crossing, Hydrology, Relief, Span, SpanOrientation, Spillway, Support, Terrace, Water,
+    Bank, Crossing, Hydrology, NorthSouthBank, Relief, Span, SpanOrientation, Spillway, Support,
+    Terrace, Water,
 };
 use traffic::{Flow, Traffic};
 
