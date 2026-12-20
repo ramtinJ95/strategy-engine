@@ -182,7 +182,7 @@ impl Camera {
         let scale = Vec2::new(2. / self.span, 1. / self.half_height());
         move |p| {
             let clip = view.transform_point3(p.as_vec3());
-            // Solo uses the eye margin only; only traffic casts here.
+            // Traffic only (0.6 × 1.8 m). Larger solo walkers bypass this guard.
             // Even saturated traffic soles reach at most 0.5 m per axis
             // plus (0.069, 0.045) corners, <0.80 m after heading rounding.
             // Y is -0.9 +/- 0.8 m: hypot(0.80, 1.7) < 2, and the head

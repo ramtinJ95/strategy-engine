@@ -156,12 +156,7 @@ impl Frame {
         self.walkers.clear();
         self.loaded = 0;
         match trial {
-            Some(crate::Trial::Solo(m)) => {
-                if self.shadow_direction().is_some() || camera.traffic_view(floor, None)(m.position)
-                {
-                    self.push(m.pose(world), false);
-                }
-            }
+            Some(crate::Trial::Solo(m)) => self.push(m.pose(world), false),
             Some(crate::Trial::Traffic(t)) => t.poses(world, self, camera, floor),
             None => {}
         }

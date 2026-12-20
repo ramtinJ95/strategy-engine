@@ -2,12 +2,34 @@
 //! a second shader; read luma only from the unmodified renderer.
 use super::*;
 
+fn upload_bytes(frame: &Frame) -> usize {
+    size_of::<SceneUniform>() + size_of_val(frame.walkers.as_slice())
+}
+
 #[test]
-fn daylight_ambient_only_culls_offscreen_solo_without_losing_edge_walkers() {
-    let mut s = crate::Session::default();
+fn daylight_ambient_only_culls_offscreen_traffic_but_keeps_solo() {
+    let mut solo = crate::Session::default();
     let travel =
         r#"{"op":"travel","route":{"points":[[0,0],[10,0]]},"speed":2,"width":2,"height":3}"#;
-    s.execute(serde_json::from_str(travel).unwrap()).unwrap();
+    solo.execute(serde_json::from_str(travel).unwrap()).unwrap();
+
+    let mut traffic = crate::Session::default();
+    let map = include_str!("../../../scenes/ridge.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    let flow =
+        r#"{"op":"traffic","flows":[{"from":"west","to":"east","count":1,"interval_ticks":24}]}"#;
+    for line in [map, flow] {
+        traffic
+            .execute(serde_json::from_str(line).unwrap())
+            .unwrap();
+    }
+    traffic.execute(crate::Command::Step { ticks: 1 }).unwrap();
+    let p = traffic.traffic().unwrap().agents[0]
+        .position
+        .unwrap()
+        .as_vec3();
     let mut frame = Frame::default();
     let mut c = Camera {
         span: 8.,
@@ -27,14 +49,83 @@ fn daylight_ambient_only_culls_offscreen_solo_without_losing_edge_walkers() {
         (1140, 0),
         (1141, 1),
     ] {
-        s.execute(crate::Command::SetTime { minute }).unwrap();
-        c.target[0] = 7.;
-        s.prepare_frame(&mut frame, c, 0.);
-        assert_eq!(frame.len(), outside, "{minute}");
-        c.target[0] = 4.25; // centre outside, part of the walker still in view
-        s.prepare_frame(&mut frame, c, 0.);
-        assert_eq!(frame.len(), 1, "{minute}");
+        solo.execute(crate::Command::SetTime { minute }).unwrap();
+        traffic.execute(crate::Command::SetTime { minute }).unwrap();
+        // 4 m half-span: first outside the eye guard, then straddling the edge.
+        for (offset, expected) in [(7., outside), (4.25, 1)] {
+            c.target = [offset, 0.];
+            solo.prepare_frame(&mut frame, c, 0.);
+            assert_eq!(upload_bytes(&frame), 176, "solo at {minute}, {offset} m");
+            c.target = [p.x + offset, p.z];
+            traffic.prepare_frame(&mut frame, c, 0.);
+            assert_eq!(frame.len(), expected, "traffic at {minute}, {offset} m");
+        }
     }
+}
+
+fn stair_edge() -> (crate::Session, Camera) {
+    let mut s = crate::Session::default();
+    for line in [
+        r#"{"op":"map","plan":{"sites":{},"terrace":{"edge_z":0,"stair_x":0,"steps":4}}}"#,
+        r#"{"op":"travel","route":{"points":[[0,-1],[0,3]]},"speed":2.001,"width":2.0,"height":3.0}"#,
+    ] {
+        s.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    s.execute(crate::Command::Step { ticks: 60 }).unwrap();
+    s.execute(crate::Command::SetTime { minute: 1080 }).unwrap();
+    let c = Camera {
+        target: [3.8138, 1.001],
+        target_y: 0.,
+        yaw: 90.,
+        tilt: Some(30.),
+        span: 4.,
+        size: [512, 512],
+    }
+    .resolve()
+    .unwrap();
+    (s, c)
+}
+
+#[test]
+fn daylight_ambient_only_submits_the_large_solo_on_stairs() {
+    let (s, c) = stair_edge();
+    let mut frame = Frame::default();
+    s.prepare_frame(&mut frame, c, s.world.height_bounds()[0]);
+    assert!(frame.shadow_direction().is_none());
+    assert_eq!(upload_bytes(&frame), 176, "stair boot at the top edge");
+}
+
+#[test]
+#[ignore = "solo boot against a full shadow pass; requires a wgpu adapter"]
+fn daylight_ambient_only_keeps_the_stair_boot_at_the_top_edge() {
+    let (s, c) = stair_edge();
+    let mut r = Renderer::new().unwrap();
+    let g = r.upload(&s.world, None).unwrap();
+    let target = r.target(c.size);
+    let mut frame = Frame::default();
+    s.prepare_frame(&mut frame, c, s.world.height_bounds()[0]);
+    let stats = r.draw(&g, c, &target, None, &frame);
+    assert_eq!(stats.dynamic_upload_bytes, 176);
+    assert_eq!(stats.last_static.shadow, 0);
+    let actual = r.readback(&target.output).unwrap();
+
+    let mut control = Frame {
+        light: frame.light,
+        ..Frame::default()
+    };
+    r.draw(&g, c, &target, None, &control);
+    let empty = r.readback(&target.output).unwrap();
+    // The planted boot reaches the top eight rows even though its
+    // centre is more than the traffic guard outside the image.
+    assert!((0..8).any(|y| {
+        let row = (y * 512 + 243) * 4..(y * 512 + 257) * 4;
+        actual[row.clone()] != empty[row]
+    }));
+    control.light.direct = glam::Vec3::Y * 1e-20;
+    control.push(s.motion().unwrap().pose(&s.world), false);
+    let full = r.draw(&g, c, &target, None, &control);
+    assert!(full.last_static.shadow > 0);
+    assert!(actual == r.readback(&target.output).unwrap());
 }
 
 #[test]
