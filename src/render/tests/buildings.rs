@@ -274,28 +274,33 @@ fn building_visibility_daylight() {
         (
             "town",
             [
-                [(33750, 14), (136960, 19), (127538, 13)],
-                [(99652, 17), (255048, 13), (255644, 9)],
+                [(33750, 14), (67190, 16), (78494, 15)],
+                [(99652, 17), (140644, 23), (183414, 16)],
                 [(245354, 11), (265946, 12), (256106, 11)],
-                [(40454, 9), (82588, 14), (83202, 10)],
-                [(33190, 10), (85628, 15), (83020, 13)],
+                [(40454, 9), (67190, 14), (60158, 11)],
+                [(33190, 10), (49802, 8), (48640, 10)],
             ],
         ),
         (
             "forest",
             [
-                [(30382, 14), (140566, 32), (122004, 20)],
-                [(100074, 25), (261504, 38), (263600, 36)],
-                [(241800, 33), (273428, 38), (263588, 37)],
-                [(35118, 10), (91988, 29), (94854, 28)],
-                [(27090, 8), (72856, 12), (73432, 14)],
+                [(30382, 14), (60276, 18), (74086, 20)],
+                [(100074, 25), (147272, 38), (184410, 35)],
+                [(241800, 33), (273428, 38), (263052, 37)],
+                [(35118, 10), (64200, 24), (59022, 19)],
+                [(27090, 8), (41322, 7), (39340, 8)],
             ],
         ),
     ] {
-        let pages = pair(&r, &load(name));
+        let mut pages = pair(&r, &load(name));
         for (cam, [eye, morning, afternoon]) in stops(size).into_iter().zip(budget) {
             for (minute, sun) in [(600, morning), (840, afternoon)] {
                 let light = crate::Environment::new(minute).unwrap().light();
+                // Verify every pinned endpoint against all casters too,
+                // including the two off-centre views.
+                pages[0].disable_culling = true;
+                compare_at(&mut r, &pages, &target, cam, None, light);
+                pages[0].disable_culling = false;
                 let [a, b] = compare_at(&mut r, &pages, &target, cam, None, light);
                 let calls = check_bound(&r, &pages, cam, None, light);
                 assert_eq!(calls.map(|[c, s]| c + s), [a.draw_calls, b.draw_calls]);
@@ -334,6 +339,45 @@ fn daylight_culling_matches_all_casters() {
                             .any(|e| e.page == s.page && e.instances.contains(&i))
                     })));
                 }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "fitted light vs all casters, including decks and cutaways; requires a wgpu adapter"]
+fn daylight_fitted_culling_matches_all_casters() {
+    let mut r = Renderer::new().unwrap();
+    let size = [320, 200];
+    let target = r.target(size);
+    let town = load("town");
+    let ridge = load("ridge");
+    let mut far = World::default();
+    for (x, angle, id) in [(-4., 0., "closed"), (4., 90., "open")] {
+        let mut site = town.sites["home2"].plan.clone();
+        site.center = glam::DVec2::new(9989. + x, -9990.);
+        site.door_angle = Some(angle);
+        far.place(id.into(), site).unwrap();
+    }
+    let forest = load("forest");
+    for (world, center, cut) in [
+        (&town, None, None),
+        (&forest, None, None),
+        (&ridge, Some([0.; 2]), None),
+        (&far, Some([9989., -9990.]), Some("open")),
+    ] {
+        let mut pages = pair(&r, world);
+        pages[0].disable_culling = true;
+        let authored = [600, 720, 840].map(|m| crate::Environment::new(m).unwrap().light());
+        for light in authored
+            .into_iter()
+            .chain(super::daylight::low_suns().map(|(_, _, l)| l))
+        {
+            for mut cam in stops(size).into_iter().take(3) {
+                if let Some(center) = center {
+                    cam.target = center;
+                }
+                compare_at(&mut r, &pages, &target, cam, cut, light);
             }
         }
     }

@@ -105,6 +105,9 @@ with named surfaces. Generated strokes stand in for hand-painted art.
 - [ ] Decide whether to use painted facades (owner decision)
 - [x] Replay grain to bread on the planted street and capture four directions (#60)
 - [x] Automate the working-street delivery and stock checks (#61)
+- [x] Check both carriers, balance every handover and replay rejected commands on the working street (#69)
+- [ ] Stop pinning the second store carrier's incidental corner wait at tick 3,960 in the working-street test (accept walking or waiting there)
+- [ ] Reject a convoy order on a moving working-street lane (for example a release on an unheld lane at tick 360) and compare the remaining delivery
 - [ ] Test the mill cap, oven yard and loading canopy one cue at a time
 - [ ] Find the mill, bakery and store and trace the delivery from four sides without labels (human check)
 - [ ] Compare the canopy and cupola and approve the store colour (human check)
@@ -266,11 +269,16 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Evict and reload a cross-region route without losing or adding connections
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
+- [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)
+- [ ] Refuse `south_bank` on an east-west span in its own test and pin the "on the west or east ends" wording for turned spans
 - [ ] Pick a turned ridge’s shoulder with the cap lifted and sample slanted rain there
 - [ ] Compare culled and unculled frames for north–south spans in the graphics suite
-- [ ] Repeat the reservation wait at the west mouth and with a wide carrier
+- [x] Repeat the reservation wait at the west mouth and with a wide carrier (#72)
 - [ ] Resolve site support and clearance per surface and draw graded approaches
 - [x] Carve a riverbed and model flow and wetness on resident terrain (#48)
+- [x] Fit or refuse a river near the map edge without sampling beyond the terrain (#74)
+- [ ] Pin the frame-inclusive bound of the 5 m outlet probe in the edge tests and sample the lattice directly in the hydrology unit tests
+- [ ] Assert that river stations stay 4 m inside the frame where the rim check reads its 4 m stencil
 - [ ] Make `water` report the same `bed_elevation` on a bank slab inside the relief extent (now 0) and outside it (now deck height)
 - [x] Carry riverbeds, flow and wetness across region seams (#49)
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
@@ -292,8 +300,8 @@ by motion and forecasts, and traffic's physical reservations. The current
 code still assumes a ridge in these places:
 
 - `Span` needs flat ground at y = 0. Its `links()` derives perpendicular
-  ground and upper crossings. Only an east–west deck can have a south
-  flight or level links to solid west and east banks.
+  ground and upper crossings. Both orientations can link to flat banks
+  at the ends. Only an east–west deck can have a south flight.
   `surface_at` recognises overlap only inside that span's `opening()`;
   `supports_leg` assumes each non-ground surface is a flat, axis-aligned
   `Span::bounds` rectangle. Bridges need supports on sloping banks.
@@ -307,7 +315,9 @@ code still assumes a ridge in these places:
   adding terrain controls to the span. Check the general heightfield for
   walkable, non-water support across the entire width. Then turn the
   crossing and repeat the two-walker trial.
-- Extend the rim-ownership property generator to traffic agents waiting for a reservation at a rim, blocked contacts on off-centre links, edge `link_z` values on 2 m banks and widths below 0.6 m.
+- Extend the random rim-ownership generator to the [fixed cases](../tests/terrain/turn.rs)
+  for reservation waits, off-centre blocks, edge links on 2 m banks
+  and widths below 0.6 m.
 - Extend the bank lifecycle test with live relief, `move_stairs` and road edits beside banks.
 - `routes::connect` and `routes::generate` target roads on the site's level,
   but they and `check_plot` still use 2D walls and setbacks. `site_level`
@@ -393,18 +403,21 @@ uses the current light without moving geometry. Streamed views stay at noon.
 Camera cutaways keep the physical roof and [rain cover](testing.md#test-passage-and-rain-cover).
 A cover query does not simulate weather.
 
-**Next check:** improve [low-sun shadow contacts](testing.md#why-stop-at-1000-and-1400)
-before extending the hours. Both endpoints looked clean in review, but
-the regional morning roof shadow differs more from the finer map than
-noon does. Compare all three stops again after fitting the shadow map,
-then inspect foliage in motion with a person. Colour approval and the
-night navigation test remain open.
+**Next check:** inspect foliage and roof edges in motion with a person
+before extending the hours. [Fitting the map](testing.md#fit-the-daylight-shadow-map)
+improves endpoint contacts at all three stops, but a sharper still image
+doesn't establish motion quality. Colour approval and the night navigation
+test remain open.
 
 **Progress**
 
 - [x] Orbit the 3D view and retain direct shadows through camera cutaways (#3, #5)
 - [x] Probe rain cover without changing shelter for a cutaway (#6, #47)
 - [x] Save and replay fixed resident daylight from 10:00 to 14:00 (#58)
+- [x] Fit the shadow map to visible receivers away from noon (#73)
+- [ ] Compare one full-scene stop at the image edge against the unfitted shadow box, since the all-caster check renders both sides into the same fitted map
+- [ ] Use one padding factor for the fitted and unfitted shadow boxes so the fitted box is never the wider one
+- [ ] Gate the 30° and 15° eave rows and the azimuth 0° foot rows in the low-sun contact test, not only 8° at -57°
 - [ ] Test `Camera::traffic_view` with a floor below zero together with a non-noon sun
 - [ ] Derive both wall-light test rays from stated azimuths and elevations and move the 14:00 west-wall sample away from saturation (254/255)
 - [ ] Run the stale room-guard control in both Forest and Town in the debug graphics selection
@@ -575,6 +588,9 @@ reassignment policy.
 
 **Progress**
 
+- [x] Isolate the native crew load decision and [pin dispatch replies](testing.md#dispatch-from-finite-stock) before scripting (#71)
+- [ ] Stage the whole dispatch and roll it back (or fall back to the compiled rule) when a rule refuses a later crew, before any fallible rule runs live
+- [ ] Refuse a load for a second crew with production running and tell the refusal reasons apart in the test
 - [ ] Decide which rules move first and which operations stay engine mechanisms (owner decision)
 - [ ] Choose a Rust binding after comparing dependencies, including whether to vendor the C++ Luau VM and how to run Luau's strict type checker at load
 - [ ] Define the typed, versioned API, sandbox and per-tick budgets

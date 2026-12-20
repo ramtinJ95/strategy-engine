@@ -510,6 +510,13 @@ cargo test --locked --test agents working_street
 cargo test --locked --release --test agents working_street::contact_sheet -- --ignored --nocapture
 ```
 
+The headless test follows both store carriers. At ticks 29/30 the second
+grain goes from reserved to carried. The mill holds one grain at 1,118,
+two at 1,119 and none at 1,120 as milling starts. Both carriers are home
+at 2,227; the next two grain are reserved at 2,228. The test balances
+each bin and request and compares replies through completion after
+rejected orders and edits at 0, 360 and 1,119.
+
 To inspect the same street replay command by command:
 
 ```sh
@@ -763,7 +770,8 @@ stops in both scenes. It compares all 24 views but stops drawing the stale
 guard once both depth and colour have changed. The ignored release test
 sweeps five elevations (60°, 30°,
 15°, 8°, 3°) and six azimuths (−57°, 0°, 45°, 90°, 115°, 180°) at the
-same stops. All 180 views matched the all-room reference on Metal.
+same stops. Before the [receiver fit](#fit-the-daylight-shadow-map),
+all 180 views matched the all-room reference on Metal.
 Keeping the noon direction only in the doorway test changed depth in
 82 views and colour in six. These are diagnostic directions, not extra
 supported hours.
@@ -2267,6 +2275,47 @@ and a nonzero batch exit, even with both ground roads still present:
 } | "$bin"
 ```
 
+### Turn a bank delivery
+
+The [turned delivery](../scenes/turned-grade.jsonl) uses `orientation: "north_south"`,
+`north_bank` and `south_bank`. Use world `link_x` instead of `link_z`, at least
+1 m in from either side. For this 12 m wide deck, even x = ±5 fits on
+a 2 m long bank. Don't mix end names or link axes. The deck owns both
+rims at z = ±8.
+
+```sh
+bin=target/release/strategy-engine
+{
+  cat scenes/turned-grade.jsonl
+  echo '{"op":"inspect"}'
+  echo '{"op":"step","ticks":360}'
+  echo '{"op":"capture","camera":{"yaw":-60,"tilt":54,"span":46,"target_y":3,"size":[1104,800]}}'
+  echo '{"op":"step","ticks":360}'
+} | "$bin" > target/turned-grade.jsonl
+jq -c '.crossings.pass // (if .agents then [.tick,.agents,.lanes[0].manifest] else empty end)' target/turned-grade.jsonl
+jq -r 'select(.png_base64) | .png_base64' target/turned-grade.jsonl | base64 -d > target/turned-grade.png
+```
+
+`north` is `[[0,-9],[0,-7]]`, `south` is `[[0,9],[0,7]]`. At tick 360
+the [carrier crosses above the west road](../scenes/turned-grade.jpg)
+at the same point as the lower walker. Both arrive at 720 without waiting;
+the manifest shows one crate delivered.
+
+Close each link separately. Both batches below should exit nonzero:
+the landing is still `ground` at 5 m, but there is no road connection
+from north to south.
+
+```sh
+for bank in north_bank south_bank; do
+  {
+    head -1 scenes/turned-grade.jsonl | jq -c --arg b "$bank" 'del(.plan.spans.pass[$b].link_x)'
+    echo '{"op":"surface","at":[0,-9]}'
+    echo '{"op":"surface","at":[0,9]}'
+    echo '{"op":"route","from":"north","to":"south"}'
+  } | "$bin"
+done
+```
+
 ## Capture a view
 
 Append these lines to a running market scene to compare two views of the
@@ -2351,9 +2400,9 @@ not a calendar or an approved colour grade.
 
 #### Why stop at 10:00 and 14:00?
 
-The authored arc stays between **41.975°** and 52.265° elevation. A 2048²
-map samples ground along the rays about every 5.4 / 11.0 / 25.0 cm at the
-lowest sun for the [three stops](#separate-building-copies). In a release
+The authored arc stays between **41.975°** and 52.265° elevation. At the
+[three stops](#separate-building-copies), the original 2048² map sampled
+ground every 5.4 / 11.0 / 25.0 cm along the lowest rays. In a release
 Metal sweep of all 241 minutes, we traced an 80×32 grid along the upper
 south wall of a closed workshop. Count a miss when a CPU ray hits the roof
 first but the four depth comparisons give at least half light. These are
@@ -2361,30 +2410,28 @@ contact samples, not fractions of the screen.
 
 | Span | Noon | Worst over 241 minutes | Ceiling | 30°, azimuth −57° |
 | --- | ---: | ---: | ---: | ---: |
-| 36 m | 8/2,006 (0.40%) | 38/1,222 (3.11%) | 4% | 23/1,158 |
-| 84 m | 15/2,006 (0.75%) | 63/1,222 (5.16%) | 6% | 43/1,158 |
-| 204 m | 64/2,006 (3.19%) | 143/1,360 (10.51%) | 12% | 209/1,158 (18.05%) |
+| 36 m | 8/2,006 (0.40%) | 35/1,222 (2.86%) | 4% | 15/1,158 |
+| 84 m | 15/2,006 (0.75%) | 40/1,222 (3.27%) | 6% | 27/1,158 |
+| 204 m | 64/2,006 (3.19%) | 119/1,792 (6.64%) | 12% | 45/1,158 (3.89%) |
 
 The roof covers fewer samples as the ray turns, so part of the percentage
 increase comes from the smaller denominator. The 2 cm grid also quantizes
-the result: 143 misses equal 1.79 full rows, about 3.6 cm of wall on
-average, not a 10% gap in the image. This is less than one regional
-ground texel, not a bound on the widest local gap. Keep noon, both
-endpoints and the worst sampled minutes (601 and 631) in the
-[depth test](../src/render/tests/daylight.rs). The ceilings leave a small
-margin for raster rounding; the separate 30° regional probe fails.
+the result: 119 misses equal 1.49 full rows, about 3 cm of wall on
+average, not a bound on the widest local gap. Keep noon, both endpoints
+and peaks before and after fitting (601, 631 and 676) in the
+[depth test](../src/render/tests/daylight.rs).
 
 At 14:00 the sun grazes the south wall. Both the graphics selection of
 the verification pass and the release sweep also sample a west wall at
 noon and 14:00, under the eave opposite an east entrance.
-At 14:00 alone, a 1024² map misses 84/1,009 at 84 m and doubling the
-slope bias misses 576/1,009 at 204 m. Both pass on the south wall alone.
+Before fitting, a 1024² control missed 84/1,009 at 84 m and doubling the
+slope bias missed 576/1,009 at 204 m. Both passed on the south wall alone.
 
 | West wall | Noon | 14:00 | Ceiling |
 | --- | ---: | ---: | ---: |
-| 36 m | 40/1,762 | 14/1,009 | 4% |
-| 84 m | 64/1,762 | 42/1,009 | 6% |
-| 204 m | 84/1,762 | 91/1,009 | 12% |
+| 36 m | 40/1,762 | 2/1,009 | 4% |
+| 84 m | 64/1,762 | 14/1,009 | 6% |
+| 204 m | 84/1,762 | 39/1,009 | 12% |
 
 **Image check.** Render Town and Forest, roofs on, at 1440×900. Compare
 2048² against 4096² with the same light, bias and geometry. At 64 points
@@ -2408,32 +2455,30 @@ across minutes; the two peaks need not coincide.
 
 | Span, band | Noon | 10:00 | 14:00 | Worst over 241 minutes |
 | --- | ---: | ---: | ---: | ---: |
-| 36 m cast edge | 0.88 / 4.02% | 0.94 / 4.27% | 1.01 / 4.18% | 1.38 / 6.86% |
-| 36 m upper wall | 1.80 / 8.79% | 1.33 / 5.47% | 0.15 / 0.63% | 2.09 / 8.90% |
-| 36 m wall base | 0.18 / 0.74% | 0.07 / 0.25% | 0.51 / 1.52% | 0.58 / 1.76% |
-| 84 m cast edge | 1.45 / 6.63% | 2.14 / 9.76% | 1.57 / 6.55% | 2.88 / 13.29% |
-| 84 m upper wall | 2.73 / 13.10% | 1.07 / 4.15% | 0.35 / 1.26% | 3.23 / 15.07% |
-| 84 m wall base | 0.45 / 1.09% | 0.25 / 0.90% | 0.97 / 3.53% | 1.17 / 5.16% |
-| 204 m cast edge | 2.89 / 14.81% | 3.36 / 17.02% | 1.57 / 6.25% | 3.69 / 19.02% |
-| 204 m wall base | 2.07 / 9.48% | 0.87 / 2.61% | 3.41 / 13.73% | 3.75 / 17.32% |
+| 36 m cast edge | 0.88 / 4.02% | 0.53 / 2.50% | 0.95 / 3.76% | 1.23 / 5.32% |
+| 36 m upper wall | 1.80 / 8.79% | 0.61 / 2.89% | 0.13 / 0.39% | 1.93 / 8.92% |
+| 36 m wall base | 0.18 / 0.74% | 0.26 / 1.18% | 0.51 / 1.81% | 0.54 / 1.81% |
+| 84 m cast edge | 1.45 / 6.63% | 1.14 / 5.29% | 1.57 / 6.60% | 2.21 / 10.87% |
+| 84 m upper wall | 2.73 / 13.10% | 1.09 / 3.71% | 0.27 / 0.60% | 2.97 / 13.97% |
+| 84 m wall base | 0.45 / 1.09% | 0.61 / 3.08% | 0.83 / 3.26% | 0.87 / 3.44% |
+| 204 m cast edge | 2.89 / 14.81% | 2.12 / 10.21% | 0.98 / 4.79% | 2.96 / 15.22% |
+| 204 m wall base | 2.07 / 9.48% | 1.19 / 4.90% | 1.58 / 6.54% | 2.49 / 13.07% |
 
 Apply the **same limits at every minute, including noon**, to each band
 and scene separately. Mean / fraction above 8: 2.5 / 12.5% at 36 m,
 4 / 20% at 84 m, 5 / 25% at 204 m. Larger texels affect more of a strip;
 even at regional zoom at least three quarters of its pixels must stay
 within 8 levels. These regression limits leave room for raster rounding,
-not a halving of resolution: a 1024² control failed the 36 m upper wall
+not a halving of resolution: before fitting, a 1024² control failed the 36 m upper wall
 at minute 665 (3.64 / 15.28%, versus 1.80 / 8.79% at stock noon).
 The graphics selection of the verification pass checks noon, both
-endpoints and one interior peak per zoom (665, 741, 829). The release
-command below checks all 241 minutes for both the image and south-wall
-eave tests.
+endpoints and interior peaks before (665, 741, 829) and after fitting
+(703, 729, 726). The release command below checks all 241 minutes for
+both the image and south-wall eave tests.
 
-**Keep 10:00–14:00.** The independent review found both endpoints clean
-at all three stops. The ground and wall measurements show more error
-than noon in some bands, especially the regional morning edge. They
-support this interval, not a claim that the next minute fails. Improve
-low-sun contacts before widening it.
+**Keep 10:00–14:00.** The fitted 30° regional probe now passes at −57°,
+but misses 68/624 at azimuth 0°. These isolated rays do not establish
+another supported clock interval.
 
 The graphics selection of the verification pass checks both endpoint
 directions independently of the shadow maps.
@@ -2460,6 +2505,108 @@ cargo test --locked --release --lib -- --ignored --test-threads=1 daylight_conta
 cargo test --locked --test agents daylight -- --include-ignored --test-threads=1
 cargo test --locked --test regions streamed_protocols
 ```
+
+#### Fit the daylight shadow map
+
+Can you follow the same roof shadow down to the road at both ends of
+the day? Keep roofs on, at settlement zoom:
+
+```sh
+{
+  cat scenes/town.jsonl
+  for m in 600 840; do
+    echo "{\"op\":\"set_time\",\"minute\":$m}"
+    echo '{"op":"capture","camera":{"target":[17,-17],"target_y":3,"span":84,"yaw":-21,"tilt":49,"size":[1440,900]}}'
+  done
+} | target/release/strategy-engine | jq -c 'select(.result=="capture") | .stats.last_static | [.camera,.shadow]'
+cargo test --locked --lib daylight_low_sun_contacts -- --ignored --nocapture
+```
+
+Expect [99652,140644] then [99652,183414] static triangles. With the
+original square these were [99652,255048] and [99652,255644]. Fewer
+triangles can still take more draws: 13 → 23 and 9 → 16 for these
+shadow passes. The page limits remain unchanged.
+
+Project the two visible rectangles at floor and ceiling into light space.
+Centre on their midpoint and pad each half-width by 0.4% + 10 cm. A
+caster on a receiver's ray shares its XY, not its depth, so keep the full
+old Z interval. Use the same matrix for submission and sampling. Blend
+centre and half-widths linearly from the original square to the fitted
+box over the first 18 cm change in horizontal shadow displacement per
+metre of rise relative to noon. Both endpoints get the full fit. At
+noon skip the adjustment entirely. No snapping, bias or colour changes.
+
+**Common reference.** The 4096² check above changes its bounds too:
+at 84 m the 10:00 wall-base mean rose from 0.25 to 0.61. To isolate
+the fit, also compare both 2048² images to **one** original-bounds
+8192² reference per view. Pool Town and Forest samples from the same
+strips; mean max-channel difference, original → fitted:
+
+| Span | 10:00 edge | 10:00 base | 14:00 edge | 14:00 base |
+| --- | ---: | ---: | ---: | ---: |
+| 36 m | 1.037 → 0.482 | 0.250 → 0.226 | 0.935 → 0.848 | 0.555 → 0.473 |
+| 84 m | 2.282 → 1.126 | 0.648 → 0.521 | 2.011 → 1.215 | 0.985 → 0.796 |
+| 204 m | 3.781 → 2.177 | 3.085 → 2.368 | 1.641 → 0.790 | 3.863 → 1.575 |
+
+**Physical check.** Use the 7 × 6 m workshop with a west door closed,
+2.3 m roof rise and the same three camera stops centred on it. Start
+a 300 m ray 0.2 mm toward the source. Compare first hits to the raw
+depth's four LessEqual taps. Eave misses by stop, original → fitted:
+
+| Elevation / azimuth | Blocked per stop | 36 m | 84 m | 204 m |
+| --- | ---: | ---: | ---: | ---: |
+| 30° / −57° | 1,158 | 23 → 15 | 43 → 27 | 209 → 45 |
+| 15° / −57° | 436 | 1 → 0 | 12 → 0 | 177 → 7 |
+| 8° / −57° | 214 | 23 → 0 | 40 → 9 | 132 → 19 |
+| 30° / 0° | 624 | 0 → 0 | 152 → 0 | 80 → 68 |
+| 15° / 0° | 232 | 0 → 0 | 0 → 0 | 232 → 0 |
+| 8° / 0° | 72 | 68 → 0 | 72 → 0 | 72 → 0 |
+
+The 8°/−57° targets are ≤10 at settlement and ≤20 at regional. Across
+these elevations plus 60° and 3°, count false light on blocked ground
+7–37 cm from the east foot and on the interior floor by the door; count
+false dark on the lit roof. These are sample counts, not screen areas.
+
+| Azimuth | Eave | Foot | Closed floor | Lit roof |
+| --- | ---: | ---: | ---: | ---: |
+| −57° | 661 → 122 / 11,094 | 109 → 95 / 38,265 | 6 → 0 / 38,400 | 3 → 0 / 38,400 |
+| 0° | 704 → 178 / 8,394 | 503 → 317 / 4,653 | 0 → 0 / 38,400 | 186 → 18 / 38,400 |
+
+At 10:00 the physical foot has fewer false dark samples (37 → 11)
+but more false light (20 → 33) out of 7,680. Both counts are zero at
+14:00. A finer map is not physical truth.
+
+**Cost and resolution.** Diagnostic release Metal grid, constant noon
+colours, −57°, both scenes and all three stops. Count pixels differing
+by >8 from the original-bounds 8192² reference. Ground pitch along
+rays and GPU times are medians of six views. Timestamp just the shadow
+pass, five warmups then 21 samples per view. Times are **provisional**
+under varying contention, not evidence of a speedup or a budget.
+
+| Elevation | Ground pitch (m) | >8 pixels | GPU p50 (ms) |
+| --- | ---: | ---: | ---: |
+| 60° | .085 → .053 | 128,715 → 94,137 | .334 → .157 |
+| 30° | .147 → .058 | 149,045 → 100,369 | .365 → .132 |
+| 15° | .284 → .070 | 107,015 → 71,305 | .276 → .143 |
+| 8° | .528 → .091 | 52,380 → 35,456 | .262 → .184 |
+| 3° | 1.404 → .164 | 25,368 → 15,654 | .213 → .260 |
+
+**Motion remains open.** Hold Forest at (0,−73), target height 1 m,
+52 m span, yaw 0°, tilt 63°, 1440×900. Over 901 frames at 30 Hz drift
+azimuth +3° and elevation −3°, centred on each direction with its
+colours fixed. Among 710,929 fully covered foliage pixels count changes
+>8 and consecutive opposite changes of mean RGB each exceeding 4.
+Both include real movement. Mean counts per frame:
+
+| Centre | Foliage >8 | Strong reversals |
+| --- | ---: | ---: |
+| 10:00 | 297.21 → 302.92 | 2.48 → 1.36 |
+| 14:00 | 268.57 → 261.26 | 1.32 → 1.97 |
+| 8° / −57° | 314.47 → 256.07 | 2.16 → 4.86 |
+
+The fit increased reversals in the afternoon and at 8°. Check with
+a person before extending the hours. These diagnostic lights, larger
+references and timestamp probes are not runtime options.
 
 ### Inspect painted surfaces
 
@@ -3131,6 +3278,23 @@ At 5,638 all three are home. The bakery has five grain and the store one
 timber. The clock stops at `shortage`, not a road jam. **Restock +1** on
 the first request and **P** finish the missing delivery and return at
 6,691. **Order +1** instead adds demand (`{"op":"reorder","request":0,"units":1}`).
+
+Which crew gets the last grain when two crews leave the same mill?
+
+```sh
+{
+  head -1 scenes/supply.jsonl
+  cat tests/dispatch/competing.jsonl
+  echo '{"op":"step","ticks":3600}'
+} | target/release/strategy-engine | jq -c 'select(.supply) |
+  [.tick,.status,[.lanes[] | [.delivery.request,.active]],.supply.stock]'
+```
+
+At tick zero crew 0 claims two grain for the store (request 0). Crew 1
+claims the one remaining grain for the bakery (request 1), leaving four
+unclaimed. At `shortage` (tick 3,279) the mill has zero, the store two and
+the bakery one. `cargo test --locked --test dispatch` also compares the working
+street's raw replies with the compiled baseline at worker limits 1 and 4.
 
 - Give each crew a home and a positive headcount. Each home needs at least
   one outgoing request. Use 1–256 crews and requests, at most 16,384 people

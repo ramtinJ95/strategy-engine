@@ -38,6 +38,40 @@ fn compare(a: &Value, b: &Value, field: &str) {
     assert_eq!(before.sections, after.sections, "{field}");
 }
 
+#[test]
+fn fingerprint_tracks_turned_bank_fields_off_the_delivery_route() {
+    let mut north = layout();
+    north["spans"]["pass"] = json!({"center":[40,40],"size":[16,12],"height":5,
+        "clear_height":3.25,"opening_width":5,"orientation":"north_south",
+        "north_bank":{"length":11,"height":5,"link_x":41},"south_bank":null});
+    let bank = &north["spans"]["pass"]["north_bank"];
+    for (field, value) in [
+        ("/north_bank", Value::Null),
+        ("/south_bank", bank.clone()),
+        ("/north_bank/length", json!(12)),
+        // Snapped to 5 m in the geometry, but distinct in the authored plan.
+        ("/north_bank/height", json!(5.0000005)),
+        ("/north_bank/link_x", json!(42)),
+        ("/north_bank/link_x", Value::Null),
+    ] {
+        let mut edited = north.clone();
+        *edited["spans"]["pass"].pointer_mut(field).unwrap() = value;
+        compare(&north, &edited, field);
+    }
+
+    let mut south = north.clone();
+    let span = &mut south["spans"]["pass"];
+    span["south_bank"] = span["north_bank"].take();
+    compare(&north, &south, "north vs south");
+
+    let mut west = north.clone();
+    let span = &mut west["spans"]["pass"];
+    span["orientation"] = json!("east_west");
+    span["north_bank"] = Value::Null;
+    span["west_bank"] = json!({"length":11,"height":5,"link_z":41});
+    compare(&north, &west, "north vs west");
+}
+
 // Keep the delivery in the flat pass. Only the saved river controls differ,
 // never the roads, buildings or traffic state.
 fn compare_river(field: &str, value: Value) {

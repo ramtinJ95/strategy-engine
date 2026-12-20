@@ -931,13 +931,11 @@ mod drive {
         check_crossing("scenes/ridge.jsonl", "ridge", "");
         check_crossing("scenes/grade.jsonl", "pass", "");
         // Orbit to look along the turned passage, clear of the near shoulder.
-        check_crossing(
-            "scenes/turned-ridge.jsonl",
-            "ridge",
-            r#"{"op":"key","key":"Q","hold":43}
+        let orbit = r#"{"op":"key","key":"Q","hold":43}
 {"op":"advance","frames":60}
-"#,
-        );
+"#;
+        check_crossing("scenes/turned-ridge.jsonl", "ridge", orbit);
+        check_crossing("scenes/turned-grade.jsonl", "pass", orbit);
     }
 
     fn check_crossing(scene: &str, span: &str, orbit: &str) {
