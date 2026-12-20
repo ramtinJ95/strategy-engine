@@ -2775,7 +2775,9 @@ axis has no slack. Preserve the padded square's depth for upstream
 casters and use the same matrix for submission and sampling.
 
 Run `cargo test --locked --lib shadow_fit` to check the 36 m, 84 m and
-survey lenses through all 241 daylight minutes. With the 36 m target
+survey lenses through all 1,440 minutes, including moonlight and both
+ambient-only turns: the renderer still projects the map then. Doubling
+the light direction must preserve the matrix exactly. With the 36 m target
 centred between −16 and 22 m, both X half-widths at 14:00 are 50.099 m;
 the old 0.2% square was 49.999 m. Noon stays on the original path.
 
