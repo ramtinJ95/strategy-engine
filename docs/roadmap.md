@@ -383,7 +383,7 @@ parts should fall, and affected routes must update or report a blockage.
 
 - [x] Save SQLite door and prop overrides separately from the baked map (#41)
 - [x] Drive the viewer offscreen and report frame and renderer counters (#11, #10)
-- [x] Enforce work limits and exercise offscreen graphics in the local verification pass (#40)
+- [x] Enforce work limits and exercise offscreen graphics in the local verification pass (#40; hosted CI removed in #65)
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
