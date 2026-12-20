@@ -1,9 +1,10 @@
 # Engine roadmap
 
 **Current: Phase 2 — procedural asset construction.** Every ward now
-uses the building kit. Trees share full and coarse templates;
-visual checks remain open. Next, measure building reuse and distant detail
-against [separate copies](testing.md#separate-building-copies).
+uses the building kit. Trees share full and coarse templates; buildings
+now skip [hidden rooms](testing.md#building-visibility) but still use
+[separate copies](testing.md#separate-building-copies). Next, check the
+tree transition visually and compare building reuse designs.
 Can you recognise a mill and follow its road without labels?
 
 **Game development: not ready.** Crowd trials and a two-level crossing
@@ -114,6 +115,26 @@ with named surfaces. Generated strokes stand in for hand-painted art.
      house rolls alone allow 26,136 wall/rise pairs per footprint.
      Measure the moving quads separately: they need ordered face corners
      for local texture coordinates, even when closed.
+
+**Building detail: fewer submitted triangles, no reuse yet.** The
+`9b4bf2b` seed-17 regional forest census found 232,752 building triangles
+out of 264,820 in the camera pass (**87.9%**). Walls and windows alone
+account for 169,152 (**72.7%** of buildings). With the same roofs,
+[per-pass building and room visibility](testing.md#building-visibility)
+now saves **22,752 camera and 12,000 shadow triangles** at regional with
+no extra draws or changed colour or shadow samples in the checked views.
+Street and settlement still cost extra draws, now bounded at two extra
+per building page per pass with roofs on. Neither resident geometry bytes
+nor measured frame time have fallen. Keep the contiguous room ranges
+when comparing the two reuse designs.
+
+Defer buried faces until the reuse design is chosen: an index stream can
+skip individual faces, whereas instanced boxes need different face masks.
+A painted facade is a separate **owner decision**, not a visibility fix.
+The trial saved 209,376 triangles per pass but changed 14,102 / 30,724
+colour pixels at 960 / 1440 width, 1,675 / 3,426 coverage pixels and
+56,075 shadow texels on that forest view. It replaced open entrances with
+dark marks. Neither trial is enabled.
 
 **Next check:** judge crown shape, shadows and road readability in motion
 at the [forest transition](testing.md#compare-tree-detail). For buildings,
