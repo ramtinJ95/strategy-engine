@@ -486,7 +486,7 @@ but cannot keep a population working across streamed regions.
 - [ ] When release or cancellation first returns tickets, bound `reusable` by its preallocated capacity, avoid linear removal and count allocations in a test
 - [ ] Trace one carrier and load through reassignment before pickup, in transit and after hand-off
 - [ ] Compare visible wear on busy and quiet approaches and a stationary queue (human check)
-- [ ] Match [off-camera identities, work and cargo](testing.md#check-deliveries-off-camera) across worker counts and display rates
+- [ ] Match [off-camera identities, work and cargo](testing.md#check-deliveries-off-camera) across worker counts and display rates (in review: #99)
 - [ ] Check footfalls and moving attachments on stairs (human check)
 - [ ] Remove a support, drop only dependent parts and update or block affected routes
 
