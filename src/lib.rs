@@ -161,6 +161,13 @@ pub enum Command {
     },
     /// Export inventory and remaining jobs when crews are home and machines idle.
     SupplyPlan {},
+    /// Active supply tickets and the newest custody events, or a page starting at since (inclusive).
+    CustodyTrace {
+        since: Option<u64>,
+        /// Defaults to 64.
+        #[schemars(range(min = 1, max = 256))]
+        limit: Option<usize>,
+    },
     /// Hold, divert or release a zero-based traffic lane without discarding cargo.
     Convoy {
         lane: usize,
@@ -473,6 +480,7 @@ pub enum Reply<'a> {
     Motion(&'a Motion),
     Traffic(&'a Traffic),
     Fingerprint(Fingerprint),
+    CustodyTrace(traffic::custody::Trace<'a>),
     SupplyPlan {
         plan: traffic::SupplyPlan,
     },
@@ -493,11 +501,12 @@ pub enum Reply<'a> {
 }
 
 impl Command {
-    /// Include the embedded asset format and distance reply in $defs, not as commands.
+    /// Include the embedded asset format and distance and custody replies in $defs, not as commands.
     pub fn schema() -> schemars::Schema {
         let mut generator = schemars::SchemaGenerator::default();
         generator.subschema_for::<kit::BuildingKit>();
         generator.subschema_for::<traffic::LaneDistance>();
+        generator.subschema_for::<traffic::custody::Trace>();
         generator.root_schema_for::<Self>()
     }
 }
@@ -966,6 +975,12 @@ impl Session {
                 return Ok(Reply::SupplyPlan {
                     plan: t.supply_plan()?,
                 });
+            }
+            Command::CustodyTrace { since, limit } => {
+                let Some(Trial::Traffic(t)) = &self.trial else {
+                    return Err("start a supply trial first".into());
+                };
+                return t.custody_trace(since, limit).map(Reply::CustodyTrace);
             }
             Command::Restock { stock } => {
                 let Some(Trial::Traffic(t)) = &mut self.trial else {

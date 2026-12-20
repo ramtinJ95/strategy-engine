@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
-use strategy_engine::{Command, Session, regions, scenario::Scenario};
+use strategy_engine::{
+    Command, Session, regions,
+    scenario::{Candidate, Scenario},
+};
 
 #[derive(Deserialize)]
 struct Operation {
@@ -11,8 +14,17 @@ struct Operation {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum ScenarioCommand {
-    DescribeScenario { revision: String },
-    OpenScenario { revision: String },
+    DescribeScenario {
+        revision: String,
+        #[serde(default)]
+        bake: bool,
+    },
+    Region {
+        action: regions::Action,
+    },
+    OpenScenario {
+        revision: String,
+    },
 }
 
 #[derive(Serialize)]
@@ -23,14 +35,20 @@ struct ErrorReply<'a> {
 
 fn main() -> io::Result<ExitCode> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if let [flag, scene, file] = args.as_slice()
+    if let [flag, options @ .., scene, file] = args.as_slice()
         && flag == "--bake-regions"
+        && (options.is_empty() || options == ["--navigation"])
     {
         let input = std::fs::read_to_string(scene)?;
         let Command::Generate { recipe } = serde_json::from_str(&input)? else {
             return Err(io::Error::other("expected one highlands generate command"));
         };
-        let count = regions::bake(recipe, file.as_ref()).map_err(io::Error::other)?;
+        let bake = if options.is_empty() {
+            regions::bake
+        } else {
+            regions::bake_with_navigation
+        };
+        let count = bake(recipe, file.as_ref()).map_err(io::Error::other)?;
         println!("{}", serde_json::json!({"result":"baked","regions":count}));
         return Ok(ExitCode::SUCCESS);
     }
@@ -42,6 +60,11 @@ fn main() -> io::Result<ExitCode> {
     let package = match args.as_slice() {
         [flag, file] if flag == "--regions" && !file.starts_with('-') => Some((file, false)),
         [flag, mode, file]
+            if flag == "--regions" && mode == "--navigation" && !file.starts_with('-') =>
+        {
+            Some((file, false))
+        }
+        [flag, mode, file]
             if flag == "--regions" && mode == "--render" && !file.starts_with('-') =>
         {
             Some((file, true))
@@ -50,6 +73,9 @@ fn main() -> io::Result<ExitCode> {
     };
     if let Some((file, render)) = package {
         let mut world = regions::Stream::open(file.as_ref(), render).map_err(io::Error::other)?;
+        if args[1] == "--navigation" {
+            world.navigation().map_err(io::Error::other)?;
+        }
         return stream(|action, out| {
             world
                 .execute(action)
@@ -134,20 +160,41 @@ fn main() -> io::Result<ExitCode> {
             }
             Err(e) => return Err(e),
         };
-        let mut session = Session::default();
+        let mut active = Candidate::Resident(Box::default());
         return lines(|line, out| {
             use ScenarioCommand::*;
             // Decode from the original line so resident diagnostics retain
             // the same field names, expected operations and column numbers.
-            if !serde_json::from_str::<Operation>(line)
-                .is_ok_and(|tag| matches!(tag.op.as_str(), "describe_scenario" | "open_scenario"))
-            {
+            if !serde_json::from_str::<Operation>(line).is_ok_and(|tag| {
+                matches!(
+                    tag.op.as_str(),
+                    "describe_scenario" | "open_scenario" | "region"
+                )
+            }) {
                 let command = serde_json::from_str(line).map_err(|e| e.to_string())?;
+                let Candidate::Resident(session) = &mut active else {
+                    return Err("bake-only scenario requires a region action".into());
+                };
                 return Ok(serde_json::to_writer(out, &session.execute(command)?));
             }
             let (result, manifest) = match serde_json::from_str(line).map_err(|e| e.to_string())? {
-                DescribeScenario { revision } => ("described", scenario.describe(&revision)?),
-                OpenScenario { revision } => ("opened", scenario.open(&revision, &mut session)?),
+                DescribeScenario { revision, bake } => {
+                    ("described", scenario.describe_with_bake(&revision, bake)?)
+                }
+                OpenScenario { revision } => {
+                    let (candidate, manifest) = scenario.candidate(&revision)?;
+                    active = candidate;
+                    ("opened", manifest)
+                }
+                Region { action } => {
+                    let Candidate::Survey(stream) = &mut active else {
+                        return Err("region actions require a bake-only scenario".into());
+                    };
+                    if matches!(action, regions::Action::Save { .. }) {
+                        return Err("scenario bake is read-only".into());
+                    }
+                    return Ok(serde_json::to_writer(out, &stream.execute(action)?));
+                }
             };
             Ok(serde_json::to_writer(
                 out,
@@ -158,9 +205,9 @@ fn main() -> io::Result<ExitCode> {
     if !args.is_empty() {
         eprintln!("usage: strategy-engine [--schema]  (reads JSON Lines from stdin)");
         eprintln!("       strategy-engine --scenario DIR or --scenario --schema");
-        eprintln!("       strategy-engine --bake-regions SCENE.jsonl NEW.sqlite");
+        eprintln!("       strategy-engine --bake-regions [--navigation] SCENE.jsonl NEW.sqlite");
         eprintln!(
-            "       strategy-engine --regions [--render] REGION.sqlite or --regions --schema"
+            "       strategy-engine --regions [--render|--navigation] REGION.sqlite or --regions --schema"
         );
         #[cfg(feature = "viewer")]
         eprintln!(
@@ -189,10 +236,14 @@ fn stream<C: serde::de::DeserializeOwned>(
             .map_err(|e| {
                 // Survey and viewer protocols do not accept resident queries.
                 // Keep their action schemas closed and explain this mismatch.
-                if matches!(serde_json::from_str(line), Ok(Command::Fingerprint {})) {
-                    "fingerprint unsupported outside a resident session".into()
-                } else {
-                    e.to_string()
+                match serde_json::from_str(line) {
+                    Ok(Command::Fingerprint {}) => {
+                        "fingerprint unsupported outside a resident session".into()
+                    }
+                    Ok(Command::CustodyTrace { .. }) => {
+                        "custody trace unsupported outside a resident session".into()
+                    }
+                    _ => e.to_string(),
                 }
             })
             .and_then(|cmd| send(cmd, out))
