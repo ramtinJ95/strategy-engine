@@ -19,7 +19,7 @@ impl Bounds {
 
     // Clip a segment to the open interior. Touching a padded edge is legal:
     // that's precisely where a detour follows the side of a building.
-    fn cuts(&self, a: DVec2, b: DVec2) -> bool {
+    pub(crate) fn cuts(&self, a: DVec2, b: DVec2) -> bool {
         #[cfg(all(test, debug_assertions))]
         CLIPS.set(CLIPS.get() + 1);
         let (mut enter, mut exit) = (0.0_f64, 1.0_f64);
@@ -110,7 +110,7 @@ impl Site {
 impl crate::Relief {
     // Ribbons and foundations are horizontal. Reserve both ungraded
     // bands even where a particular seed happens to leave a flat spot.
-    fn bands(self, pad: f64) -> [Bounds; 2] {
+    pub(crate) fn bands(self, pad: f64) -> [Bounds; 2] {
         let outer = f64::from(self.half()) + pad;
         let inner = f64::from(self.half_pass) - pad;
         [(-outer, -inner), (inner, outer)].map(|(x0, x1)| Bounds {
@@ -136,23 +136,25 @@ impl crate::Relief {
     }
 }
 
+impl crate::terrain::Flight {
+    pub(crate) fn bounds(self, clearance: f64) -> Bounds {
+        let w = crate::terrain::HALF_WIDTH + clearance;
+        Bounds {
+            min: DVec2::new(self.stair_x - w, self.edge_z - clearance),
+            max: DVec2::new(self.stair_x + w, self.toe() + clearance),
+        }
+    }
+}
+
 impl crate::Terrace {
     fn blocked(self, clearance: f64) -> [Bounds; 2] {
-        let w = crate::terrain::HALF_WIDTH + clearance;
         [
             Bounds {
                 min: DVec2::new(-30000., self.edge_z - clearance),
                 max: DVec2::new(30000., self.edge_z + clearance),
             },
-            Bounds {
-                min: DVec2::new(self.stair_x - w, self.edge_z - clearance),
-                max: DVec2::new(self.stair_x + w, self.toe() + clearance),
-            },
+            self.flight().bounds(clearance),
         ]
-    }
-
-    pub(crate) fn crosses_stairs(self, a: DVec2, b: DVec2) -> bool {
-        self.blocked(0.)[1].cuts(a, b)
     }
 
     pub(crate) fn blocks_road(self, points: &[DVec2]) -> bool {
@@ -171,13 +173,52 @@ impl crate::Terrace {
     }
 }
 
-// Use the landings as point targets, never project onto the middle of
-// the flight. Its through-link is added only in the traversal network.
+impl crate::Span {
+    // Reserve the rim and crossing for terrain links. Thus every ordinary
+    // road, footprint and doorway path is entirely on one unambiguous level.
+    fn blocked(self, clearance: f64) -> impl Iterator<Item = Bounds> {
+        let [a, b, c, d] = self.bounds().corners();
+        let expand = |b: Bounds| Bounds {
+            min: b.min - clearance,
+            max: b.max + clearance,
+        };
+        [
+            expand(Bounds::segment(a, b)),
+            expand(Bounds::segment(b, c)),
+            expand(Bounds::segment(c, d)),
+            expand(Bounds::segment(d, a)),
+            expand(self.opening()),
+        ]
+        .into_iter()
+        .chain(self.flight().map(|f| f.bounds(clearance)))
+    }
+
+    pub(crate) fn conflicts(self, site: &Site) -> bool {
+        let plot = site.parcel(2.);
+        self.blocked(0.).any(|b| plot.crowds(b))
+    }
+
+    pub(crate) fn blocks_road(self, points: &[DVec2]) -> bool {
+        self.blocked(ROAD_RADIUS)
+            .any(|b| points.windows(2).any(|p| b.cuts(p[0], p[1])))
+    }
+}
+
+// Use the landings as point targets. Through-links are added only in
+// the traversal network, never as projection targets for a new path.
 fn portals(world: &World) -> Vec<[DVec2; 2]> {
     world
         .terrace
         .into_iter()
         .flat_map(|t| t.landings())
+        .chain(world.spans.values().flat_map(|r| {
+            let links = r.links();
+            links
+                .ground
+                .into_iter()
+                .chain(links.upper)
+                .chain(links.stairs.into_iter().flatten())
+        }))
         .map(|p| [p, p])
         .collect()
 }
@@ -360,6 +401,7 @@ fn round_bends(world: &World, points: Vec<DVec2>) -> Vec<DVec2> {
     rounded.push(*points.last().unwrap());
     if world.sites.values().any(|s| s.blocks(&rounded))
         || world.terrace.is_some_and(|t| t.blocks_road(&rounded))
+        || world.spans.values().any(|s| s.blocks_road(&rounded))
         || world
             .relief
             .as_ref()
@@ -391,6 +433,21 @@ impl Visibility {
             bounds.extend(t.blocked(clearance));
             let [_, _, right, left] = t.blocked(clearance + extra)[1].corners();
             corners.extend([left, right]);
+        }
+        for r in world.spans.values() {
+            bounds.extend(r.blocked(clearance));
+            if let Some(f) = r.flight() {
+                let [_, _, right, left] = f.bounds(clearance + extra).corners();
+                corners.extend([left, right]);
+            }
+            let b = r.bounds();
+            corners.extend(
+                Bounds {
+                    min: b.min - clearance - extra,
+                    max: b.max + clearance + extra,
+                }
+                .corners(),
+            );
         }
         if let Some(f) = &world.relief {
             bounds.extend(f.plan.bands(clearance));

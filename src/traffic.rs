@@ -27,8 +27,8 @@ const HEIGHT: f64 = 1.8;
 // Neither body can cross that margin between consecutive samples.
 const RESERVE: f64 = 2. * SPEED / TICK_HZ as f64;
 
-fn gap(width: f64) -> DVec3 {
-    DVec3::new(width + RESERVE, HEIGHT + RESERVE, width + RESERVE)
+fn gap(size: DVec3) -> DVec3 {
+    size + RESERVE
 }
 
 #[cfg_attr(test, derive(PartialEq))]
@@ -149,6 +149,7 @@ impl Lane {
                 State::Idle
             },
             position: None,
+            level: None,
             wait_ticks: 0,
             arrived_at: None,
             elapsed: 0,
@@ -287,7 +288,7 @@ impl Leg {
             remaining -= length;
             start = end;
         }
-        let clearance = gap(self.forecast.size.x);
+        let clearance = gap(self.forecast.size);
         Some((lo - clearance, hi + clearance))
     }
 }
@@ -310,6 +311,8 @@ pub struct Agent {
     pub release: u64,
     pub state: State,
     pub position: Option<DVec3>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
     pub wait_ticks: u64,
     pub arrived_at: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -698,10 +701,10 @@ fn move_agents(
                 continue;
             }
             let elapsed = a.elapsed + u64::from(a.position.is_some());
-            let width = lane.leg.forecast.size.x;
+            let size = lane.leg.forecast.size;
             let (point, next, state) = lane.leg.sample(elapsed);
             let turn = ahead.is_some_and(|(lo, hi)| point.cmpgt(lo).all() && point.cmplt(hi).all());
-            if turn || grid.occupied(i, point, width) {
+            if turn || grid.occupied(i, point, size) {
                 if a.position.is_some() {
                     a.state = State::Waiting;
                 } else {
@@ -734,9 +737,13 @@ fn move_agents(
                 } else {
                     a.position = Some(point);
                 }
+                let id = a.position.and_then(|p| lane.leg.forecast.level_at(next, p));
+                if a.level.as_deref() != id {
+                    a.level = id.map(str::to_owned);
+                }
             }
             a.wait_ticks = tick - a.release - a.elapsed;
-            grid.set(i, a.position, width);
+            grid.set(i, a.position, size);
             ahead = lane.leg.turn_space(a);
         }
         offset += group.agents.len();
@@ -778,6 +785,38 @@ mod scale {
             (1..=walkers * 24 * 8).contains(&visits),
             "{visits} bucket candidates for {walkers} walkers"
         );
+    }
+
+    #[test]
+    fn ridge_crossing_in_one_grid_matches_parallel_districts() {
+        let mut s = Session::default();
+        for line in include_str!("../scenes/ridge.jsonl").lines() {
+            let mut command = serde_json::from_str(line).unwrap();
+            if let crate::Command::Traffic { flows } = &mut command {
+                for flow in flows {
+                    flow.count = 1024;
+                    flow.interval_ticks = 1;
+                }
+            }
+            s.execute(command).unwrap();
+        }
+        let mut split = s.traffic().unwrap().clone();
+        assert_eq!(split.districts.len(), 2);
+        let mut serial = split.clone();
+        serial.districts = vec![District::single(2, 2048)];
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        for ticks in [359, 1, 25, 360] {
+            serial.run_ticks(ticks, false);
+            pool.install(|| split.run_ticks(ticks, true));
+            serial.assert_same_state(&split);
+        }
+        for lane in split.agents.as_chunks::<1024>().0 {
+            assert_eq!(lane[0].arrived_at, Some(720));
+            assert!(lane[1].wait_ticks > 0);
+        }
     }
 
     #[test]

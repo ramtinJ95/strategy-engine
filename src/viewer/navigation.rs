@@ -155,6 +155,7 @@ impl Navigation {
         pixel: Option<Vec2>,
         scale: Vec2,
         world: &crate::World,
+        cutaway: Option<&str>,
     ) {
         let camera = self.camera();
         let (dt, zoom, active) = self.controls(response, scale);
@@ -162,7 +163,7 @@ impl Navigation {
             && response.hovered()
             && zoom != 1.
         {
-            let (anchor, _, _) = camera.terrain(world, pixel);
+            let (anchor, _, _, _) = camera.terrain(world, pixel, cutaway);
             self.zoom(pixel, anchor.y, zoom);
         }
         if self.advance(dt) || active {

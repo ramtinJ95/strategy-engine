@@ -14,6 +14,8 @@ reply in order, so an agent can read the reply before choosing its next action.
 Use `--schema` for the command shapes. Coordinates are metres on the ground
 plane `[x,z]`, east and south positive. IDs use 1–64 ASCII letters, numbers,
 underscores or hyphens. Edits replace an object of the same kind and ID in full.
+On maps with `spans`, `level` identifies `ground` or a named surface.
+Replies omit `level` on maps without spans, including terrace-only maps.
 
 | Operation | Effect |
 | --- | --- |
@@ -30,7 +32,7 @@ underscores or hyphens. Edits replace an object of the same kind and ID in full.
 | `preview` | Return an SVG of the same layout. Grey doors opt out; red doors want a route but have none. |
 | `capture` | Render one orthographic 3D view and return a PNG in the reply. |
 | `pick` | Return the nearest visible site and part at a camera pixel, plus the terrain intersection (`ground`, `elevation`, `terrain`) under that ray. |
-| `surface` | Return the terrain height and supporting part directly under `at: [x,z]`, ignoring sites. |
+| `surface` | Return terrain height and support at `at: [x,z]`, ignoring sites. Supply `level` at an [overlap](#cross-above-a-tunnel). |
 | `sweep` | Move a test box along a straight segment and return the first contact. |
 | `shelter` | Trace upstream from a point to the nearest surface blocking rain. |
 | `doorway` | Check straight entry and two rain directions at a building's entrance. |
@@ -1158,6 +1160,139 @@ At a fixed camera, restoring the sails should restore the viewport exactly.
 Only the inspector hover state may differ. The plain and marked sites have
 the same door, footprint and connections.
 
+## Cross above a tunnel
+
+Can two deliveries cross without either crew waiting? The [ridge scene](../scenes/ridge.jsonl)
+starts two walkers 12 m from the crossing. The west–east road runs over
+the north–south tunnel. They meet at `[0,0]` on tick 360, with body
+centres at 6.12 and 1.12 m. Both arrive on tick 720 with zero wait.
+
+```sh
+cargo build --locked
+bin=target/debug/strategy-engine
+{
+  cat scenes/ridge.jsonl
+  echo '{"op":"step","ticks":360}'
+  echo '{"op":"step","ticks":360}'
+} | "$bin" | jq -c 'select(.agents) | [.tick,.status,.agents]'
+"$bin" --drive scenes/ridge.jsonl < tests/traces/ridge.jsonl > target/ridge.jsonl
+jq -r 'select(.png_base64) | .png_base64' target/ridge.jsonl |
+  for name in ridge tunnel; do
+    read -r png && echo "$png" | base64 -d > "target/$name.png"
+  done
+{ head -1 scenes/ridge.jsonl; echo '{"op":"preview"}'; } | "$bin" |
+  jq -r 'select(.svg) | .svg' > target/ridge.svg
+```
+
+The [trace](../tests/traces/ridge.jsonl) pauses at the crossing. **Reveal
+tunnel: ridge** hides the cap and the strip of road on it for the camera, not
+for the sun, rain or movement. Look for two blue tunics, one in shadow.
+**Restore: ridge** brings the cap back at the same tick. The SVG shows
+the lower road dashed. For a single `capture` or `pick`, use
+`"cutaway":"ridge"` to name this cap.
+
+Append these probes to the scene in a normal session:
+
+```jsonl
+{"op":"surface","at":[0,0],"level":"ground"}
+{"op":"surface","at":[0,0],"level":"ridge"}
+{"op":"pick","camera":{"tilt":75,"yaw":0},"pixel":[480,300],"cutaway":"ridge"}
+{"op":"shelter","at":[0,1,0]}
+{"op":"shelter","at":[0,6,0]}
+{"op":"sweep","from":[0,1,0],"to":[0,6,0],"size":[0.4,0.5,0.4]}
+{"op":"travel","route":{"on":{"level":"ground","points":[[0,-8],[0,0],[0,8]]}},"speed":2,"width":0.6,"height":1.8}
+{"op":"step","ticks":240}
+```
+
+Expect elevations 0 and 5 m, a ground pick, cover at `y=3.25` inside the
+tunnel and none above. The box centre hits at 3 m. Omitting `level` at
+an ambiguous sample or using bare `points` with a waypoint there is an
+error. Use `on` for waypoints on a named level. At unique points the
+engine can infer the level; a leg cannot change height by crossing an
+edge. A ground walk must fit through the mouths or it hits rock.
+On these maps `level` accompanies surface and terrain pick replies,
+walks, forecasts and positioned traffic agents. Every hit from a sweep,
+shelter, doorway, blocked walk or forecast also carries `level`: the
+terrain surface struck or the support of the site hit. For example,
+`doorway` on `west` reports `vertical.level: "ridge"` for its roof.
+The hit level may differ from the walker's support. Body positions remain
+`[x,y,z]`; a pick reports the actual face hit, including cliff sides.
+
+The `spans` object maps **author-chosen IDs** to authored ridge crossings.
+`ridge` is the name of this one, not a kind of terrain. `ground`
+is reserved for the existing base surface. Run `target/debug/strategy-engine
+< scenes/spans.jsonl` to query [two spans](../scenes/spans.jsonl): `chalk`
+returns 4 m, `basalt` 6 m, and `ground` under `basalt` 0 m.
+Here is the ridge plan fragment:
+
+```json
+{"spans":{"ridge":{"center":[0,0],"size":[36,12],"height":5,"clear_height":3.25,"opening_width":5,"stair_x":-7}}}
+```
+
+- Size is 16–256 m east–west by 6–64 m north–south. The centred opening
+  must be at least 2.5 m wide, with ≥4 m of solid shoulder on each side.
+  Height is 3.5–8 m. Leave ≥0.25 m of cap above the opening and more
+  clearance than a 3 m body plus its floor offset (about 0.22 m).
+- Use up to 16 spans on a resident map. Leave **more than 0.5 m** along
+  at least one axis between a span's base and any other span's base or
+  any part of a terrace (shelf, flight or landing), even at corners.
+  The plan compares unpadded coordinates in `f64`; exactly 0.5 m fails.
+  In the drawn mesh the gap can be smaller by the rounding of the two
+  facing coordinates (at most half a local `f32` spacing per face).
+  Bases include the stairs and the bounding squares of the round road caps
+  extending 2 m beyond each mouth and stair toe. Leave more than 4.5 m
+  between facing mouths. A terrace **or** seeded relief can share the map.
+  Keep the base out of ungraded relief bands, even on locally flat patches.
+  Sites keep 2 m clear of the rim, opening and stairs; ordinary roads keep 1 m clear.
+- `inspect` shows `crossings.ridge.ground` and `.upper`. Paths can join
+  their ends; crossing in projection does not make a junction. Optional
+  `stair_x` fits a 2.5 m wide stair on the south edge of a solid shoulder.
+  Only the full `.stairs` link between `[-7,5]` and `[-7,21]` changes
+  surfaces. The upper shelf owns the top edge; the lower tread owns
+  each internal boundary. The toe itself (`[-7,20]`) is `ground` at 0 m.
+  A walker changes to `ridge` when rising from the foot, not before.
+  The same landing convention applies to terrace stairs.
+
+Can the north house send a crate to the west house? Run with and without
+the stairs, keeping both approach roads:
+
+```sh
+bin=target/debug/strategy-engine
+for edit in . 'del(.plan.spans.ridge.stair_x)'; do
+  {
+    head -1 scenes/ridge.jsonl | jq -c "$edit"
+    echo '{"op":"supply","plan":{"crews":[{"home":"north","count":1}],"stock":[{"site":"north","good":"ore","units":1}],"requests":[{"from":"north","to":"west","good":"ore","units":1}]}}'
+    if [ "$edit" = . ]; then echo '{"op":"step_census","ticks":2131}'; fi
+  } | "$bin" | jq -c 'select(.result=="census" or .result=="error")'
+done
+```
+
+With stairs, `supply.delivered` is 1 at tick 2,131. Without stairs the
+order fails with `no road connection from north to west: no connected
+stairs between ground and ridge`. No trial starts.
+The [terrain tests](../tests/terrain.rs) compare the
+carrier and a single walker at every tick. To watch the climb, run
+`"$bin" --drive scenes/ridge.jsonl < tests/traces/climb.jsonl`.
+The [trace](../tests/traces/climb.jsonl) clears the two-way trial,
+selects **north → To west**, zooms out to include the landing and
+captures the walker on the lower treads at tick 1,400.
+
+At tick 360, a fresh Metal `capture` at 916 × 740 with the default 44 m
+span used 229,408 static mesh bytes (14,760 terrain, 14,456 ribbons, 200,192
+sites), 12 draws and 208 dynamic bytes. The shoulders use the shared rock
+finish; the cap masonry and treads use stone. Lifting the cap reduced camera
+triangles from 9,772 to 9,726; the shadow pass kept all 9,772.
+Measure fresh draws rather than cached viewer frames:
+
+```sh
+{
+  cat scenes/ridge.jsonl
+  echo '{"op":"step","ticks":360}'
+  echo '{"op":"capture","camera":{"size":[916,740]}}'
+  echo '{"op":"capture","camera":{"size":[916,740]},"cutaway":"ridge"}'
+} | target/debug/strategy-engine | jq -c 'select(.stats) | [.backend,.stats]'
+```
+
 ## Capture a view
 
 Append these lines to a running market scene to compare two views of the
@@ -1445,10 +1580,9 @@ latency, **not** display FPS or per-pass GPU time. Compare several release
 runs on the same hardware; don't gate CI on a machine-specific time.
 
 The test asserts eight settlement draws for both runs and 176 vs 1,744
-dynamic bytes per frame. A group reuses a swept route; the solo probe
-sweeps each partial leg as it goes. The group step can therefore cost
-less on this small layout. Scene setup and the initial sweep are outside
-the timed interval.
+dynamic bytes per frame. Both runs reuse the route swept at setup,
+once per solo walker or shared lane. Scene setup and the initial sweep
+are outside the timed interval.
 
 The second frames the [town](../scenes/town.jsonl) after 3,200 ticks and
 warms up for 90 frames. Compare the same 240 completed frames and the
@@ -1568,7 +1702,7 @@ For arbitrary locations use **[x,y,z]** in metres, Y up, coordinates within
   of **fall** (each component −10 to 10). Positive X means rain moves east.
   The engine traces the reverse direction to find the nearest cover.
 - Both test all generated site parts, including trim, furniture and basins,
-  and raised terrain (site `$terrain`, part `terrace`, `stairs` or `relief`).
+  and raised terrain (site `$terrain`, part `terrace`, `stairs`, `span` or `relief`).
   Roads, footpaths and the base plane are not obstacles. There is no
   material permeability, general step solver or deflection model. The current
   implementation scans site bounds before testing individual parts.
@@ -1599,15 +1733,50 @@ Choose one route:
   line to the mill path, then walks to 0.5 m inside the mill.
 - `{"points":[[0,0],[1,0],[1,3]]}` visits 2–4,096 ground coordinates
   in order, within ±10,000 m, with no consecutive duplicates. On relief,
-  the engine inserts waypoints at facet crossings to follow the surface
-  (4,096 points maximum after splitting). A wide box can hit a steep slope.
+  the engine inserts waypoints at facet crossings to follow the surface.
+  The 4,096-point limit also applies after inserting relief facets and
+  stair steps, even on a terrace without spans. A wide box can hit a steep slope.
+- `{"on":{"level":"ridge","points":[[-4,0],[0,0],[4,0]]}}` names
+  the support for every waypoint at a [layered crossing](#cross-above-a-tunnel).
+- `via` names the support per waypoint. Omit `level` only at an unambiguous
+  point. In the [ridge scene](../scenes/ridge.jsonl) this route starts
+  inside the tunnel, visits both stair landings in order and arrives
+  directly above its start on tick 1,831:
+
+```json
+{"op":"travel","route":{"via":[{"at":[0,0],"level":"ground"},{"at":[0,7]},{"at":[-3.75,7]},{"at":[-3.75,21]},{"at":[-7,21]},{"at":[-7,5]},{"at":[-7,0]},{"at":[0,0],"level":"ridge"}]},"speed":2,"width":0.6,"height":1.8}
+```
+
+Only a complete pair of stair landings changes surfaces. Otherwise,
+`travel` and `forecast` refuse a valid route for lack of support **if and
+only if** some part of the walker's square footprint lacks walkable ground
+on its level along the reachable path. The body sweep follows the actual
+elevation, including each relief facet. Its first hit ends the check:
+neither the rest of that leg nor later legs need support. All waypoints
+and level changes must still be valid.
+
+The [support check](../src/terrain.rs) covers the entire swept
+footprint, not just the centre or a few samples. A `surface` error, solid
+rock, a stair flight or an overhang beyond a shelf or span edge means no
+support. The toe itself belongs to ground. Touching a blocking face is
+legal; crossing it is not. A footprint may share an edge with a stair
+flight only if that flight's own treads block the body at the same instant.
+At a corner, each flight must pass this test, regardless of which hit is
+reported. Another obstacle cannot make a cleared low tread into support.
+The [regression tests](../tests/terrain/support.rs) compare both outcomes
+against independent surface queries up to the raw sweep stop.
 
 Speed is 0.1–120 m/s. Width (0.1–2 m) sets both horizontal dimensions;
 height is 0.5–3 m. The box stays at the same raised height as the doorway
-probe. Each tick sweeps every traversed segment, including partial ones.
+probe. At startup the engine sweeps each reachable segment once, from
+waypoint to waypoint. Stepped travel stops at that exact full-segment
+contact, not a new sweep between rounded tick positions. A grazing hit
+therefore has the same tick, obstacle, position and distance in `forecast`
+and `step`, regardless of how ticks are batched.
 The motion reply gives 3D centre positions, total distance and status.
 `blocked` includes the first `hit` with distance from the **route start**.
-Initial overlap blocks at tick zero. Both terminal states freeze the clock.
+An initial collision on supported ground blocks at tick zero. Both terminal
+states freeze the clock.
 
 There is no random input or wall clock. Replaying a command prefix in a
 fresh process on the same build restores the trial. A rejected command or

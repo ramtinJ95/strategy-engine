@@ -1,11 +1,13 @@
 //! Terrain queries use the same treads and hillside facets as the renderer.
 mod relief;
-use crate::{Part, World};
-use glam::{DVec2, DVec3};
+mod span;
+use crate::{Part, World, geometry::Cast, spatial::Bounds};
+use glam::{DVec2, DVec3, Vec3Swizzles};
 pub use relief::Relief;
 pub(crate) use relief::{Field, Lattice};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+pub use span::{Crossing, GROUND, Span};
 
 pub(crate) const HALF_WIDTH: f64 = 1.25;
 const RUN: f64 = 0.5;
@@ -20,10 +22,18 @@ pub struct Terrace {
     pub steps: u32,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Role {
+    Shelf,
+    Tread,
+    Shoulder,
+    Cap,
+}
+
 pub(crate) struct Slab {
     pub min: DVec3,
     pub max: DVec3,
-    pub part: Part,
+    role: Role,
 }
 
 impl Terrace {
@@ -34,8 +44,17 @@ impl Terrace {
         Ok(())
     }
 
+    pub(crate) fn flight(self) -> Flight {
+        Flight {
+            edge_z: self.edge_z,
+            stair_x: self.stair_x,
+            steps: self.steps,
+            rise: RISE,
+        }
+    }
+
     pub(crate) fn toe(self) -> f64 {
-        self.edge_z + RUN * f64::from(self.steps)
+        self.flight().toe()
     }
 
     pub(crate) fn rise(self) -> f64 {
@@ -43,92 +62,298 @@ impl Terrace {
     }
 
     pub(crate) fn landings(self) -> [DVec2; 2] {
-        [self.edge_z - 1., self.toe() + 1.].map(|z| DVec2::new(self.stair_x, z))
+        self.flight().landings()
+    }
+
+    fn shelf(self) -> Slab {
+        Slab {
+            min: DVec3::new(-30000., 0., -30000.),
+            max: DVec3::new(30000., self.rise(), self.edge_z),
+            role: Role::Shelf,
+        }
     }
 
     pub(crate) fn slabs(self) -> impl Iterator<Item = Slab> {
-        let shelf = Slab {
-            min: DVec3::new(-30000., 0., -30000.),
-            max: DVec3::new(30000., self.rise(), self.edge_z),
-            part: Part::Terrace,
-        };
-        std::iter::once(shelf).chain((0..self.steps).map(move |i| {
+        std::iter::once(self.shelf()).chain(self.flight().treads())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Flight {
+    pub edge_z: f64,
+    pub stair_x: f64,
+    pub steps: u32,
+    rise: f64,
+}
+
+impl Flight {
+    pub(crate) fn toe(self) -> f64 {
+        self.edge_z + RUN * f64::from(self.steps)
+    }
+
+    pub(crate) fn landings(self) -> [DVec2; 2] {
+        [self.edge_z - 1., self.toe() + 1.].map(|z| DVec2::new(self.stair_x, z))
+    }
+
+    pub(crate) fn treads(self) -> impl DoubleEndedIterator<Item = Slab> {
+        (0..self.steps).map(move |i| {
             let z = self.edge_z + RUN * f64::from(i);
             Slab {
                 min: DVec3::new(self.stair_x - HALF_WIDTH, 0., z),
                 max: DVec3::new(
                     self.stair_x + HALF_WIDTH,
-                    RISE * f64::from(self.steps - i),
+                    self.rise * f64::from(self.steps - i),
                     z + RUN,
                 ),
-                part: Part::Stairs,
+                role: Role::Tread,
             }
-        }))
+        })
     }
 
     // Only the full landing-to-landing link changes level. Walk to each
-    // riser, then change elevation. Reverse the identical polyline downhill.
-    pub(crate) fn profile(
-        self,
-        points: Vec<DVec3>,
-        center_y: f64,
-        width: f64,
-    ) -> Result<Vec<DVec3>, String> {
+    // riser, then change elevation. Reverse the identical polyline uphill.
+    pub(crate) fn direction(self, a: DVec2, b: DVec2) -> Option<bool> {
         let [top, bottom] = self.landings();
-        let xz = |p: DVec3| DVec2::new(p.x, p.z);
-        let mut path = vec![points[0]];
-        for pair in points.windows(2) {
-            let (a, b) = (xz(pair[0]), xz(pair[1]));
-            let down = a.distance(top) < 1e-7 && b.distance(bottom) < 1e-7;
-            let up = b.distance(top) < 1e-7 && a.distance(bottom) < 1e-7;
-            if down || up {
-                // The clearance box starts 22 cm above the support point.
-                // For wide bodies lift before the leading edge can touch
-                // the second riser. No change to the actual sweep shape.
-                let shift = (width * 0.5 - RUN + 0.001).max(0.);
-                let mut flight = Vec::new();
-                for slab in self.slabs().skip(1) {
-                    let edge = DVec3::new(self.stair_x, center_y + slab.max.y, slab.max.z + shift);
-                    flight.extend([edge, edge - DVec3::Y * RISE]);
-                }
-                if up {
-                    flight.reverse();
-                }
-                path.extend(flight);
-            } else if pair[0].y != pair[1].y || self.crosses_stairs(a, b) {
-                return Err("change level only through the two stair landings".into());
-            }
-            path.push(pair[1]);
+        if a.distance(top) < 1e-7 && b.distance(bottom) < 1e-7 {
+            Some(false)
+        } else if b.distance(top) < 1e-7 && a.distance(bottom) < 1e-7 {
+            Some(true)
+        } else {
+            None
         }
-        Ok(path)
+    }
+
+    pub(crate) fn append(self, path: &mut Vec<DVec3>, center_y: f64, width: f64, up: bool) {
+        // Lift wide bodies before the leading edge touches the second riser.
+        let shift = (width * 0.5 - RUN + 0.001).max(0.);
+        let first = path.len();
+        for slab in self.treads() {
+            let edge = DVec3::new(self.stair_x, center_y + slab.max.y, slab.max.z + shift);
+            path.extend([edge, edge - DVec3::Y * self.rise]);
+        }
+        if up {
+            path[first..].reverse();
+        }
     }
 }
 
+impl Slab {
+    fn footprint(&self) -> Bounds {
+        crate::routes::projection([self.min, self.max])
+    }
+
+    fn part(&self) -> Part {
+        match self.role {
+            Role::Shelf => Part::Terrace,
+            Role::Tread => Part::Stairs,
+            Role::Shoulder | Role::Cap => Part::Span,
+        }
+    }
+
+    fn contains(&self, p: DVec2) -> bool {
+        // Landings own both ends: shelf first at edge_z, ground at toe.
+        // Within a flight the lower (south) tread owns a shared riser.
+        (self.min.x..=self.max.x).contains(&p.x)
+            && self.min.z <= p.y
+            && if self.role == Role::Tread {
+                p.y < self.max.z
+            } else {
+                p.y <= self.max.z
+            }
+    }
+}
+
+pub struct Support<'a> {
+    pub level: &'a str,
+    pub elevation: f64,
+    pub part: Option<Part>,
+}
+
 impl World {
+    // Outside complete stair links, a raised support is convex. On lower
+    // ground intersect the swept square with the non-walkable regions in
+    // the same time coordinates as the body sweep, not at a guessed height.
+    pub(crate) fn supports_leg(
+        &self,
+        level: &str,
+        cast: Cast,
+        end: DVec3,
+        stop: Option<&(f64, crate::Hit)>,
+    ) -> bool {
+        let a = cast.start.xz();
+        let b = stop.map_or(end.xz(), |(_, hit)| hit.position.xz());
+        let half = cast.half.x;
+        if level != GROUND {
+            let bounds = self.spans[level].bounds();
+            return [a, b]
+                .into_iter()
+                .all(|p| (p - half).cmpge(bounds.min).all() && (p + half).cmple(bounds.max).all());
+        }
+        let stop = stop.map(|(t, _)| *t);
+        let cast = Cast {
+            limit: stop.unwrap_or(cast.limit),
+            ..cast
+        };
+        let overlaps = |bounds: Bounds, flight: Option<Flight>| {
+            let lo = DVec3::new(bounds.min.x, f64::NEG_INFINITY, bounds.min.y);
+            let hi = DVec3::new(bounds.max.x, f64::INFINITY, bounds.max.y);
+            let Some((enter, exit)) = cast.interval([lo, hi]) else {
+                return false;
+            };
+            // The toe itself is ground (Slab::contains). Exclude a
+            // parallel touch or an isolated contact on that south edge.
+            if flight.is_some() {
+                let south = bounds.max.y + half;
+                if (cast.delta.z == 0. && a.y == south)
+                    || (cast.delta.z != 0.
+                        && enter == exit
+                        && enter == (south - a.y) / cast.delta.z)
+                {
+                    return false;
+                }
+            }
+            // Only tangency at the stop is legal, never an initial
+            // penetration. Each touching flight must itself block the
+            // body, regardless of which simultaneous hit was reported.
+            let starts_inside =
+                a.cmpgt(bounds.min - half).all() && a.cmplt(bounds.max + half).all();
+            if Some(enter) != stop || starts_inside {
+                return true;
+            }
+            flight.is_some_and(|f| !f.treads().any(|s| cast.touches_at([s.min, s.max], enter)))
+        };
+        let overlaps_flight = |f: Flight| overlaps(f.bounds(0.), Some(f));
+        if let Some(t) = self.terrace {
+            if a.y <= t.edge_z {
+                return a.y.max(b.y) + half <= t.edge_z;
+            }
+            if overlaps(t.shelf().footprint(), None) || overlaps_flight(t.flight()) {
+                return false;
+            }
+        }
+        !self.spans.values().any(|span| {
+            span.slabs()
+                .into_iter()
+                .any(|s| s.role == Role::Shoulder && overlaps(s.footprint(), None))
+                || span.flight().is_some_and(overlaps_flight)
+        })
+    }
+
+    fn span_solids(
+        &self,
+        include: impl Fn(&str, &Span) -> bool,
+    ) -> impl Iterator<Item = (&str, Slab)> {
+        self.spans
+            .iter()
+            .filter(move |(id, span)| include(id, span))
+            .flat_map(|(id, span)| {
+                span.slabs()
+                    .into_iter()
+                    .chain(span.flight().into_iter().flat_map(Flight::treads))
+                    .map(move |s| (id.as_str(), s))
+            })
+    }
+
+    fn upper_at(&self, p: DVec2, requested: Option<&str>) -> Option<Support<'_>> {
+        let (level, s) = self
+            .span_solids(|id, span| {
+                requested.is_none_or(|name| name == id)
+                    && span
+                        .footprint()
+                        .any(|b| p.cmpge(b.min).all() && p.cmple(b.max).all())
+            })
+            .find(|(_, s)| s.contains(p))?;
+        Some(Support {
+            level,
+            elevation: s.max.y,
+            part: Some(s.part()),
+        })
+    }
+
+    /// Resolve a walking surface, rejecting an unspecified ID at an overlap.
+    pub fn surface_at(&self, p: DVec2, requested: Option<&str>) -> Result<Support<'_>, String> {
+        if let Some(id) = requested
+            && id != GROUND
+        {
+            return self
+                .upper_at(p, Some(id))
+                .ok_or_else(|| format!("point outside span {id} or unknown level"));
+        }
+        if let Some(upper) = self.upper_at(p, None) {
+            let gap = self.spans[upper.level].opening();
+            let open = gap.min.x < p.x && p.x < gap.max.x;
+            if requested.is_none() {
+                if open {
+                    return Err(format!(
+                        "ambiguous surface: specify level ground or {}",
+                        upper.level
+                    ));
+                }
+                return Ok(upper);
+            }
+            if !open {
+                return Err(format!(
+                    "ground is inside solid rock or stairs of {}",
+                    upper.level
+                ));
+            }
+        }
+        let (elevation, part) = self.base_surface(p);
+        Ok(Support {
+            level: GROUND,
+            elevation,
+            part,
+        })
+    }
+
+    /// Topmost support (e.g. for seating plots). Use surface_at for walking.
     pub fn surface(&self, p: DVec2) -> (f64, Option<Part>) {
+        self.upper_at(p, None)
+            .map_or_else(|| self.base_surface(p), |s| (s.elevation, s.part))
+    }
+
+    fn base_surface(&self, p: DVec2) -> (f64, Option<Part>) {
         if let Some(field) = &self.relief {
             let y = field.height(p);
             return (y, (y > 0.).then_some(Part::Relief));
         }
         if let Some(t) = self.terrace {
             for s in t.slabs() {
-                if (s.min.x..=s.max.x).contains(&p.x) && (s.min.z..=s.max.z).contains(&p.y) {
-                    return (s.max.y, Some(s.part));
+                if s.contains(p) {
+                    return (s.max.y, Some(s.part()));
                 }
             }
         }
         (0., None)
     }
 
-    /// Intersect a ray or swept box against the terrain. Keep bounds
-    /// in double precision even for a shelf thousands of metres across.
-    pub(crate) fn land_hit(&self, cast: crate::geometry::Cast) -> Option<(f64, Part)> {
-        if let Some(field) = &self.relief {
-            return field.hit(cast);
-        }
-        self.terrace?
-            .slabs()
-            .filter_map(|s| cast.entry([s.min, s.max]).map(|t| (t, s.part)))
+    pub(crate) fn land_hit(&self, cast: crate::geometry::Cast) -> Option<(f64, Part, &str)> {
+        self.visible_land_hit(cast, None)
+    }
+
+    // Carry the owner through the cast; a part kind cannot identify a span.
+    pub(crate) fn visible_land_hit(
+        &self,
+        cast: crate::geometry::Cast,
+        cutaway: Option<&str>,
+    ) -> Option<(f64, Part, &str)> {
+        let base = self
+            .relief
+            .as_ref()
+            .and_then(|field| field.hit(cast))
+            .map(|(t, part)| (t, part, GROUND));
+        let slabs = self
+            .terrace
+            .into_iter()
+            .flat_map(Terrace::slabs)
+            .map(|s| (GROUND, s))
+            .chain(
+                self.span_solids(|_, span| cast.reaches(span.envelope()))
+                    .filter(|(id, s)| cutaway != Some(*id) || s.role != Role::Cap),
+            );
+        slabs
+            .filter_map(|(id, s)| cast.entry([s.min, s.max]).map(|t| (t, s.part(), id)))
+            .chain(base)
             .min_by(|a, b| a.0.total_cmp(&b.0))
     }
 }

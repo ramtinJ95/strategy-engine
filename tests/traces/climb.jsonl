@@ -1,0 +1,9 @@
+{"op":"click","label":"Clear"}
+{"op":"click","label":"north"}
+{"op":"click","label":"To west"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":1200}
+{"op":"scroll","at":[702,370],"delta":-70}
+{"op":"advance","frames":200}
+{"op":"capture"}
+{"op":"advance","frames":740}

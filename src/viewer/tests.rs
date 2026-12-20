@@ -434,6 +434,24 @@ fn lifting_a_roof_is_not_a_layout_edit_or_a_geometry_upload() {
 }
 
 #[test]
+fn inspector_trial_cannot_reuse_a_span_id() {
+    let editor = Editor::load(include_str!("../../scenes/ridge.jsonl")).unwrap();
+    let world = &editor.session.world;
+    let mut street = Editor::load(include_str!("../../scenes/street.jsonl")).unwrap();
+    street.selected = Some("home1".into());
+    let mut trial = street.selection().unwrap().1.clone();
+    trial.center = glam::DVec2::splat(40.);
+    assert!(trial.construction.is_some());
+    // Same kit trial as the inspector's width and depth limits. Only
+    // the ID changes; the plot itself is clear of the ridge and roads.
+    world.prepare_site("home1", trial.clone()).unwrap();
+    assert_eq!(
+        world.prepare_site("ridge", trial).err().as_deref(),
+        Some("id already used by a span")
+    );
+}
+
+#[test]
 fn hip_resize_crosses_square_once_on_release() {
     let mut editor = Editor::load(include_str!("../../scenes/street.jsonl")).unwrap();
     editor.selected = Some("home1".into());

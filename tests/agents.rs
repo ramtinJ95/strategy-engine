@@ -660,6 +660,67 @@ mod drive {
     }
 
     #[test]
+    #[ignore = "offscreen stair ascent; requires a wgpu adapter"]
+    fn captures_show_the_walker_switching_to_the_named_span() {
+        let frames = run(
+            drive("scenes/ridge.jsonl"),
+            include_str!("traces/climb.jsonl"),
+            true,
+        );
+        assert!(frames.iter().all(|f| f["editor_error"].is_null()));
+        assert_eq!(frames[4]["motion"]["level"], "ground");
+        let mid = &frames[7];
+        assert!(mid["camera"]["span"].as_f64().unwrap() > 54.);
+        assert_eq!(mid["motion"]["level"], "ridge");
+        assert_eq!(mid["motion"]["tick"], 1400);
+        assert_eq!(mid["motion"]["position"][0], -7.);
+        let pixels = decode_png(mid, [1160, 740]);
+        let blue = (560..594)
+            .flat_map(|y| (680..702).map(move |x| (y * 1160 + x) * 4))
+            .filter(|&i| pixels[i + 2] > pixels[i].saturating_add(35))
+            .count();
+        assert!(blue > 10, "missing walker on the lower treads");
+        let end = &frames.last().unwrap()["motion"];
+        assert_eq!(end["level"], "ridge");
+        assert_eq!(end["status"], "arrived");
+        assert_eq!(end["tick"], 2131);
+    }
+
+    #[test]
+    #[ignore = "offscreen ridge cutaway; requires a wgpu adapter"]
+    fn captures_show_both_walkers_when_only_the_tunnel_cap_is_lifted() {
+        let frames = run(
+            drive("scenes/ridge.jsonl"),
+            include_str!("traces/ridge.jsonl"),
+            true,
+        );
+        assert!(frames.iter().all(|f| f["editor_error"].is_null()));
+        let lifted = &frames[5];
+        assert_eq!(lifted["traffic"]["tick"], 360);
+        assert_eq!(lifted["cutaway"], "ridge");
+        assert_eq!(lifted["traffic"], frames[6]["traffic"]);
+        assert!(frames[6]["cutaway"].is_null());
+        assert_eq!(frames.last().unwrap()["traffic"]["arrived"], 2);
+        let full = &frames[0]["stats"]["last_static"];
+        let cut = &lifted["stats"]["last_static"];
+        assert_eq!(cut["shadow"], full["shadow"]);
+        assert!(cut["camera"].as_u64().unwrap() < full["camera"].as_u64().unwrap());
+        let pixels = decode_png(lifted, [1160, 740]);
+        // Same x, five metres apart in height. Look for each blue tunic,
+        // including the darker one in the cap's shadow.
+        for top in [276, 342] {
+            let mut blue = 0;
+            for y in top..top + 30 {
+                for x in 690..714 {
+                    let i = (1160 * y + x) * 4;
+                    blue += usize::from(pixels[i + 2] > pixels[i].saturating_add(35));
+                }
+            }
+            assert!(blue > 10, "missing walker at row {top}: {blue}");
+        }
+    }
+
+    #[test]
     #[ignore = "requires a wgpu adapter; no window or desktop input"]
     fn hillside_walker_is_visible_on_the_flight_before_focus_moves_uphill() {
         let frames = run(

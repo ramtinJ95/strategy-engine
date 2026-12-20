@@ -202,7 +202,7 @@ pub(super) struct Mesh<'a> {
 }
 
 impl<'a> Mesh<'a> {
-    pub fn ground(world: &World) -> Self {
+    pub fn base_ground(world: &World) -> Self {
         let mut mesh = Self::default();
         // Cover the allowed camera targets plus the widest orthographic view.
         // The entire vertex buffer can then be reused while the camera moves.
@@ -214,6 +214,22 @@ impl<'a> Mesh<'a> {
         }
         if let Some(t) = world.terrace {
             mesh.terrace(t);
+        }
+        mesh
+    }
+
+    pub fn ground(world: &'a World) -> Self {
+        let mut mesh = Self::base_ground(world);
+        for (id, span) in &world.spans {
+            let start = mesh.indices.len();
+            mesh.span(id, *span);
+            // Include the painted landing ribbons and their round caps.
+            let [mut lo, mut hi] = span.envelope();
+            lo.z -= 1. + ROAD_RADIUS;
+            hi.z += 1. + ROAD_RADIUS;
+            hi.y += 0.02;
+            mesh.chunks
+                .push(Chunk::new(start, mesh.indices.len(), [lo, hi]));
         }
         mesh
     }
@@ -288,38 +304,106 @@ impl<'a> Mesh<'a> {
         self
     }
 
+    fn span(&mut self, id: &'a str, span: crate::Span) {
+        let links = span.links();
+        let [west, east, cap] = span.slabs();
+        self.rock(west, finish::ROCK);
+        self.rock(east, finish::ROCK);
+        if let Some(f) = span.flight() {
+            self.stairs(f, span.height, finish::STONE);
+        }
+        self.crossing(links.ground, 0.02);
+        // The cap and its road are one eye-only exclusion. The sun
+        // still sees the entire terrain page and casts into the passage.
+        let start = self.indices.len();
+        self.rock(cap, finish::STONE);
+        self.crossing(links.upper, span.height as f32 + 0.02);
+        self.sections.push(Section {
+            id,
+            part: Part::Roof,
+            range: start..self.indices.len(),
+        });
+    }
+
+    // The reserved ends of a crossing are measured in f64. Apply the
+    // full offset before rounding, including on the landing discs.
+    fn crossing(&mut self, [a, b]: [DVec2; 2], height: f32) {
+        let offset = if a.x == b.x { DVec2::X } else { -DVec2::Y } * ROAD_RADIUS;
+        self.quad(
+            [a - offset, b - offset, b + offset, a + offset].map(|p| ground(p, height)),
+            ROAD,
+        );
+        self.landing(a, height);
+        self.landing(b, height);
+    }
+
+    fn landing(&mut self, p: DVec2, height: f32) {
+        self.disc(ground(p, height), ROAD, |d| {
+            ground(p + d.as_dvec2() * ROAD_RADIUS, height)
+        });
+    }
+
+    // Round each face once, rather than recovering the minimum from
+    // max - width in f32. The latter can lose the gap near the origin.
+    fn slab_top(s: &crate::terrain::Slab) -> [Vec3; 4] {
+        let a = s.min.as_vec3();
+        let b = s.max.as_vec3();
+        [
+            Vec3::new(a.x, b.y, a.z),
+            Vec3::new(b.x, b.y, a.z),
+            b,
+            Vec3::new(a.x, b.y, b.z),
+        ]
+    }
+
+    fn rock(&mut self, s: crate::terrain::Slab, finish: u8) {
+        let h = Vec3::Y * (s.max.y as f32 - s.min.y as f32);
+        let stone = [148, 135, 118, finish];
+        let top = Self::slab_top(&s);
+        self.quad(top, GRASS);
+        self.quad(top.map(|p| p - h), stone);
+        for i in 0..4 {
+            let (a, b) = (top[i], top[(i + 1) % 4]);
+            self.quad([a - h, b - h, b, a], stone);
+        }
+    }
+
     fn terrace(&mut self, t: crate::Terrace) {
+        let shelf = t.slabs().next().unwrap();
+        let top = Self::slab_top(&shelf);
+        let [_, _, b, a] = top;
+        let h = Vec3::Y * b.y;
+        self.quad(top, GRASS);
+        self.quad([a - h, b - h, b, a], [148, 135, 118, finish::STONE]);
+        self.stairs(t.flight(), t.rise(), finish::PLAIN);
+    }
+
+    fn stairs(&mut self, t: crate::terrain::Flight, height: f64, tread: u8) {
         let stone = [148, 135, 118, finish::STONE];
-        for (i, s) in t.slabs().enumerate() {
-            let a = s.min.as_vec3();
-            let b = s.max.as_vec3();
-            let x = Vec3::X * (b.x - a.x);
-            let z = Vec3::Z * (b.z - a.z);
+        for (i, s) in t.treads().enumerate() {
+            let top = Self::slab_top(&s);
+            let [nw, ne, b, a] = top;
             let h = Vec3::Y * b.y;
-            let surface = if s.part == Part::Terrace {
-                GRASS
-            } else if i % 2 == 0 {
-                [211, 191, 151, finish::PLAIN]
+            let surface = if i % 2 == 1 {
+                [211, 191, 151, tread]
             } else {
-                [193, 175, 139, finish::PLAIN]
+                [193, 175, 139, tread]
             };
-            self.quad([b - x - z, b - z, b, b - x], surface);
-            self.quad([b - x - h, b - h, b, b - x], stone);
-            if s.part == Part::Stairs {
-                for side in [b - x, b] {
-                    self.quad([side - h, side - z - h, side - z, side], stone);
-                }
+            self.quad(top, surface);
+            self.quad([a - h, b - h, b, a], stone);
+            for (south, north) in [(a, nw), (b, ne)] {
+                self.quad([south - h, north - h, north, south], stone);
             }
         }
         let [top, bottom] = t.landings();
         // Keep the ground ribbons on their level. The treads themselves
         // supply the sloping connection; never drape a road over them.
-        for (p, end, y) in [(top, t.edge_z, t.rise()), (bottom, t.toe(), 0.)] {
-            let a = ground(p, y as f32 + 0.02);
-            let b = ground(DVec2::new(t.stair_x, end), a.y);
-            let x = Vec3::X * ROAD_RADIUS as f32;
-            self.quad([a - x, a + x, b + x, b - x], ROAD);
-            self.ribbon(&[p], ROAD_RADIUS as f32, a.y, ROAD);
+        for (p, end, y) in [(top, t.edge_z, height), (bottom, t.toe(), 0.)] {
+            let h = y as f32 + 0.02;
+            let b = DVec2::new(t.stair_x, end);
+            let x = DVec2::X * ROAD_RADIUS;
+            self.quad([p - x, p + x, b + x, b - x].map(|q| ground(q, h)), ROAD);
+            self.landing(p, h);
         }
     }
 
@@ -517,17 +601,21 @@ impl<'a> Mesh<'a> {
         }
         for point in points {
             let c = ground(*point, height);
-            let ring = |i: u32| {
-                let (sin, cos) = (TAU * i as f32 / 16.).sin_cos();
-                c + Vec3::new(cos, 0., sin) * radius
-            };
-            let center = self.vertex(c, paint);
-            let mut a = self.vertex(ring(0), paint);
-            for i in 1..=16 {
-                let b = self.vertex(ring(i), paint);
-                self.indices.extend([center, a, b]);
-                a = b;
-            }
+            self.disc(c, paint, |d| c + Vec3::new(d.x, 0., d.y) * radius);
+        }
+    }
+
+    fn disc(&mut self, c: Vec3, paint: Paint, rim: impl Fn(Vec2) -> Vec3) {
+        let ring = |i: u32| {
+            let (sin, cos) = (TAU * i as f32 / 16.).sin_cos();
+            rim(Vec2::new(cos, sin))
+        };
+        let center = self.vertex(c, paint);
+        let mut a = self.vertex(ring(0), paint);
+        for i in 1..=16 {
+            let b = self.vertex(ring(i), paint);
+            self.indices.extend([center, a, b]);
+            a = b;
         }
     }
 }
@@ -542,6 +630,189 @@ mod tests {
     #[should_panic(expected = "invalid mesh finish byte 255")]
     fn invalid_finish_cannot_enter_vertex_buffer() {
         Mesh::default().vertex(Vec3::ZERO, [128, 128, 128, 255]);
+    }
+
+    #[test]
+    fn disconnected_bases_keep_daylight_between_drawn_triangles() {
+        // Project the actual f32 mesh, including the round road caps. Even
+        // triangle bounding boxes from different bases must stay separated.
+        fn boxes(mesh: &Mesh<'_>) -> Vec<(Vec2, Vec2)> {
+            mesh.indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|tri| {
+                    let [a, b, c] = tri.map(|i| {
+                        let [x, _, z] = mesh.vertices[i as usize].position;
+                        Vec2::new(x, z)
+                    });
+                    (a.min(b).min(c), a.max(b).max(c))
+                })
+                .collect()
+        }
+        let flat = crate::Span {
+            center: [0., 0.],
+            size: [16., 8.],
+            height: 3.5,
+            clear_height: 3.25,
+            opening_width: 3.,
+            stair_x: None,
+        };
+        let stairs = crate::Span {
+            stair_x: Some(-5.),
+            ..flat
+        };
+        let terrace = crate::Terrace {
+            edge_z: -10.,
+            stair_x: 0.,
+            steps: 10,
+        };
+        // A left face can round up by half the spacing below it;
+        // the right face can round down by half the spacing above it.
+        fn clears(end: f32, start: f32) -> bool {
+            let gap = f64::from(start) - f64::from(end);
+            let loss = (f64::from(end - end.next_down()) + f64::from(start.next_up() - start)) / 2.;
+            0.5 - gap <= loss
+        }
+        let check = |first: Option<crate::Span>, center: [f64; 2], expected: bool| {
+            let mut world = World::default();
+            let mut left = Mesh::default();
+            if let Some(span) = first {
+                world.spans.insert("a".into(), span);
+                left.span("a", span);
+            } else {
+                world.terrace = Some(terrace);
+                left.terrace(terrace);
+            }
+            for stair_x in [None, Some(center[0] + 5.)] {
+                let second = crate::Span {
+                    center,
+                    stair_x,
+                    ..flat
+                };
+                world.spans.insert("b".into(), second);
+                let valid = world.check_spans(world.terrace).is_ok();
+                assert_eq!(valid, expected, "{first:?} to {second:?}");
+                if valid {
+                    let mut right = Mesh::default();
+                    right.span("b", second);
+                    let right = boxes(&right);
+                    for (lo, hi) in boxes(&left) {
+                        for &(min, max) in &right {
+                            assert!(
+                                (0..2).any(|axis| clears(hi[axis], min[axis])
+                                    || clears(max[axis], lo[axis])),
+                                "{first:?} to {second:?}: {lo}..{hi} vs {min}..{max}"
+                            );
+                        }
+                    }
+                }
+            }
+        };
+        for g in [0., 1e-9, 0.499999, 0.5, 0.500001] {
+            for (first, center) in [
+                // Rock faces and corners; facing mouth caps in X, Z and diagonally.
+                (Some(flat), [16. + g, 0.]),
+                (Some(flat), [10., 8. + g]),
+                (Some(flat), [16. + g, 8. + g]),
+                (Some(flat), [2. + g, 11.]),
+                (Some(flat), [0., 12. + g]),
+                (Some(flat), [2. + g, 12. + g]),
+                (
+                    Some(crate::Span {
+                        center: [9970., 0.],
+                        ..flat
+                    }),
+                    [9986. + g, 0.],
+                ),
+                // Span flight ends at (-5,14); landing extends to z=16.
+                (Some(stairs), [4.25 + g, 11.]),
+                (Some(stairs), [4.25 + g, 18. + g]),
+                (Some(stairs), [-3. + g, 21.]),
+                (Some(stairs), [-5., 22. + g]),
+                (Some(stairs), [-3. + g, 22. + g]),
+                // Terrace flight ends at (0,-5); landing extends to z=-3.
+                (None, [9.25 + g, -3.]),
+                (None, [9.25 + g, -1. + g]),
+                (None, [2. + g, 2.]),
+                (None, [0., 3. + g]),
+                (None, [2. + g, 3. + g]),
+                (None, [20., -4. + g]),
+            ] {
+                check(first, center, g > 0.5);
+            }
+        }
+        // Opposite sides of 8192 round the gap down to 0.49951171875 m.
+        // Fractional faces and caps near zero catch double rounding.
+        for (center, other) in [
+            ([8183.50025, 0.], [8200.000251, 0.]),
+            ([-7.9, 0.], [8.6000000001, 0.]),
+            ([0., -5.7], [0., 6.8000000001]),
+        ] {
+            check(Some(crate::Span { center, ..flat }), other, true);
+        }
+    }
+
+    #[test]
+    fn ridge_casts_match_drawn_rock_faces() {
+        let world = World {
+            spans: [(
+                "shelf".into(),
+                crate::Span {
+                    center: [7., -4.],
+                    size: [32., 10.],
+                    height: 5.,
+                    clear_height: 3.25,
+                    opening_width: 5.,
+                    stair_x: Some(12.),
+                },
+            )]
+            .into(),
+            ..World::default()
+        };
+        let mesh = Mesh::ground(&world);
+        assert_eq!(mesh.moving_vertices, 0);
+        for paint in [
+            [148, 135, 118, finish::ROCK],
+            [148, 135, 118, finish::STONE],
+            [211, 191, 151, finish::STONE],
+        ] {
+            assert!(mesh.vertices.iter().any(|v| v.paint == paint));
+        }
+        // Probe the mouth, side, ceiling and top away from road paint.
+        for (at, delta) in [
+            ([7., 1., 3.], -DVec3::Z),
+            ([7., 1., -4.], DVec3::X),
+            ([7., 1., -4.], DVec3::Y),
+            ([9., 9., -2.], -DVec3::Y),
+            ([15., 1., 3.], -DVec3::Z),
+            ([12., 9., 4.8], -DVec3::Y), // eighth tread, y = 3.75
+        ] {
+            for half in [DVec3::ZERO, DVec3::splat(0.25)] {
+                let cast = Cast {
+                    start: at.into(),
+                    delta,
+                    half,
+                    limit: 16.,
+                };
+                let drawn = mesh
+                    .indices
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .filter_map(|t| {
+                        let points = t.map(|i| Vec3::from(mesh.vertices[i as usize].position));
+                        cast.contact(Shape::Triangle(points))
+                    })
+                    .min_by(f64::total_cmp);
+                // Triangle SAT expands by one nanometre; slab clipping is exact.
+                let physical = world.land_hit(cast).map(|(t, _, _)| t);
+                assert_eq!(physical.is_some(), drawn.is_some(), "{at:?}");
+                if let Some((a, b)) = physical.zip(drawn) {
+                    assert!((a - b).abs() < 2e-9, "{at:?}: {a} vs {b}");
+                }
+            }
+        }
     }
 
     #[test]
@@ -683,8 +954,8 @@ mod tests {
             for y in 0..6 {
                 for x in 0..10 {
                     let pixel = Vec2::new(48. + x as f32 * 96., 50. + y as f32 * 100.);
-                    let (_, depth, _) = camera.terrain(&world, pixel);
                     let cutaway = (x % 2 == 0).then_some("mill");
+                    let (_, depth, _, _) = camera.terrain(&world, pixel, cutaway);
                     let pick = |w| Mesh::pick(w, camera, pixel, cutaway, depth);
                     let expected = pick(&reference);
                     hits += usize::from(expected.is_some());

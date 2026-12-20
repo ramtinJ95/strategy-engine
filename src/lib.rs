@@ -19,14 +19,14 @@ pub use generate::{Landscape, Recipe};
 pub use geometry::{Doorway, Hit};
 use glam::DVec2;
 pub use kit::{Archetype, Bay, Construction, CrownClearance, Finish, Roof};
-pub use motion::{Motion, MotionStatus, Route, TICK_HZ};
+pub use motion::{Motion, MotionStatus, Route, TICK_HZ, Waypoint};
 pub use render::{
     AtlasStats, Camera, Capture, DrawStats, StaticTriangles, StaticUpload, finish_code,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
-pub use terrain::{Relief, Terrace};
+pub use terrain::{Crossing, Relief, Span, Support, Terrace};
 use traffic::{Flow, Traffic};
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -75,6 +75,8 @@ pub enum Command {
     /// Terrain height and support at [x,z], excluding buildings.
     Surface {
         at: [f64; 2],
+        /// Required where two surfaces overlap.
+        level: Option<String>,
     },
     /// Sweep an axis-aligned box between two centre positions [x,y,z] in metres.
     Sweep {
@@ -153,7 +155,7 @@ pub enum Command {
     Capture {
         #[serde(default)]
         camera: Camera,
-        /// Hide just this building's roof in the camera, not in the sun view.
+        /// Hide a building roof or span cap by ID in the camera only.
         cutaway: Option<String>,
     },
     /// Hit-test visible site geometry at a pixel measured from the top left.
@@ -189,6 +191,7 @@ pub enum Part {
     Rock,
     Relief,
     Terrace,
+    Span,
     Stairs,
 }
 
@@ -280,6 +283,8 @@ impl Site {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
+    #[serde(default)]
+    pub spans: BTreeMap<String, Span>,
     pub terrace: Option<Terrace>,
     pub relief: Option<Relief>,
     #[serde(default)]
@@ -317,6 +322,8 @@ impl std::ops::Deref for PlacedSite {
 
 #[derive(Clone, Default, Debug, Serialize)]
 pub struct World {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    spans: BTreeMap<String, Span>,
     #[serde(skip_serializing_if = "Option::is_none")]
     relief: Option<terrain::Field>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -370,7 +377,7 @@ pub struct Session {
 #[derive(Debug, Serialize)]
 pub struct Snapshot<'a> {
     #[serde(skip)]
-    network: std::sync::OnceLock<Result<network::Network, String>>,
+    network: std::sync::OnceLock<Result<network::Network<'a>, String>>,
     #[serde(skip)]
     avoid_road: Option<&'a str>,
     #[serde(flatten)]
@@ -380,6 +387,8 @@ pub struct Snapshot<'a> {
     pub paths: BTreeMap<&'a str, Option<Vec<DVec2>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stair_link: Option<[DVec2; 2]>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub crossings: BTreeMap<&'a str, Crossing>,
 }
 
 impl Snapshot<'_> {
@@ -403,6 +412,8 @@ pub enum Reply<'a> {
     Surface {
         elevation: f64,
         part: Option<Part>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        level: Option<&'a str>,
     },
     Snapshot(Snapshot<'a>),
     Preview {
@@ -430,6 +441,8 @@ pub enum Reply<'a> {
         ground: [f32; 2],
         elevation: f32,
         terrain: Option<Part>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        level: Option<&'a str>,
     },
 }
 
@@ -523,6 +536,9 @@ impl World {
 
     fn prepare_site(&self, id: &str, site: Site) -> Result<PlacedSite, String> {
         validate_id(id)?;
+        if self.spans.contains_key(id) {
+            return Err("id already used by a span".into());
+        }
         if self.roads.contains_key(id) {
             return Err("id already used by a road".into());
         }
@@ -577,6 +593,9 @@ impl World {
         if self.terrace.is_some_and(|t| t.conflicts(site)) {
             return Err("site too close to the terrace edge, stairs or landing");
         }
+        if self.spans.values().any(|r| r.conflicts(site)) {
+            return Err("site too close to a span edge, crossing or stairs");
+        }
         if self.relief.as_ref().is_some_and(|f| f.plan.conflicts(site)) {
             return Err("rigid plots require level ground outside the relief bands");
         }
@@ -584,6 +603,9 @@ impl World {
     }
 
     fn validate_cutaway(&self, id: Option<&str>) -> Result<(), String> {
+        if id.is_some_and(|id| self.spans.contains_key(id)) {
+            return Ok(());
+        }
         if let Some(id) = id
             && self.sites.get(id).and_then(|s| s.door).is_none()
         {
@@ -600,6 +622,11 @@ impl World {
             avoid_road: None,
             world: self,
             stair_link: self.terrace.map(Terrace::landings),
+            crossings: self
+                .spans
+                .iter()
+                .map(|(id, s)| (id.as_str(), s.links()))
+                .collect(),
             generated_roads,
             paths,
         }
@@ -636,6 +663,8 @@ impl Session {
                     t.validate()?;
                     next.world.terrace = Some(t);
                 }
+                next.world.spans = plan.spans;
+                next.world.check_spans(plan.terrace)?;
                 next.world.auto_roads = plan.auto_roads;
                 if let Some(relief) = plan.relief {
                     next.world.set_relief(relief)?;
@@ -661,6 +690,7 @@ impl Session {
                 let mut next = world.terrace.ok_or("moving stairs requires a terrace")?;
                 next.stair_x = x;
                 next.validate()?;
+                world.check_spans(Some(next))?;
                 for (id, site) in &world.sites {
                     if next.conflicts(site) {
                         return Err(format!("stairs too close to {id}"));
@@ -677,6 +707,9 @@ impl Session {
             }
             Command::Road { id, points } => {
                 validate_id(&id)?;
+                if world.spans.contains_key(&id) {
+                    return Err("id already used by a span".into());
+                }
                 if world.sites.contains_key(&id) {
                     return Err("id already used by a site".into());
                 }
@@ -689,6 +722,9 @@ impl Session {
                 }
                 if world.terrace.is_some_and(|t| t.blocks_road(&points)) {
                     return Err("road would cross the terrace edge or stairs".into());
+                }
+                if world.spans.values().any(|s| s.blocks_road(&points)) {
+                    return Err("road would cross a span edge, reserved crossing or stairs".into());
                 }
                 if world
                     .relief
@@ -719,12 +755,20 @@ impl Session {
             }
             Command::Reset {} => *world = World::default(),
             Command::Inspect {} => return Ok(Reply::Snapshot(world.snapshot())),
-            Command::Surface { at } => {
+            Command::Surface { at, level } => {
                 if !in_bounds(at.into()) {
                     return Err("surface query outside +/-10000 m".into());
                 }
-                let (elevation, part) = world.surface(at.into());
-                return Ok(Reply::Surface { elevation, part });
+                let Support {
+                    elevation,
+                    part,
+                    level,
+                } = world.surface_at(at.into(), level.as_deref())?;
+                return Ok(Reply::Surface {
+                    elevation,
+                    part,
+                    level: (!world.spans.is_empty()).then_some(level),
+                });
             }
             Command::Preview {} => {
                 return Ok(Reply::Preview {
@@ -823,7 +867,7 @@ impl Session {
                 let compact = matches!(command, Command::StepCensus { .. });
                 match trial {
                     Trial::Solo(_) if compact => return Err("start a traffic trial first".into()),
-                    Trial::Solo(m) => m.advance(world, ticks),
+                    Trial::Solo(m) => m.advance(ticks),
                     Trial::Traffic(t) => {
                         t.advance(ticks);
                         if compact {
@@ -849,7 +893,8 @@ impl Session {
                     return Err("pixel is outside the camera image".into());
                 }
                 let pixel = pixel.into();
-                let (ground, depth, terrain) = camera.terrain(world, pixel);
+                let (ground, depth, terrain, level) =
+                    camera.terrain(world, pixel, cutaway.as_deref());
                 let (site, part) =
                     render::pick(world, camera, pixel, cutaway.as_deref(), depth).unzip();
                 return Ok(Reply::Pick {
@@ -858,6 +903,7 @@ impl Session {
                     ground: [ground.x, ground.z],
                     elevation: ground.y,
                     terrain,
+                    level: (!world.spans.is_empty()).then_some(level),
                 });
             }
             Command::Capture { camera, cutaway } => {

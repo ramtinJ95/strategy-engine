@@ -10,6 +10,11 @@ impl crate::World {
             || self.terrace.map_or(0., |t| t.rise() as f32),
             |f| f.plan.peak,
         );
+        let surface = self
+            .spans
+            .values()
+            .map(|s| s.height as f32)
+            .fold(surface, f32::max);
         self.sites.values().fold(surface + 4., |top, site| {
             top.max(site.model.bounds[1].y as f32)
         })
@@ -83,23 +88,37 @@ impl Camera {
         (near, step)
     }
 
-    pub(crate) fn terrain(
+    pub(crate) fn terrain<'w>(
         self,
-        world: &crate::World,
+        world: &'w crate::World,
         pixel: Vec2,
-    ) -> (Vec3, f32, Option<crate::Part>) {
+        cutaway: Option<&str>,
+    ) -> (Vec3, f32, Option<crate::Part>, &'w str) {
         let (origin, step) = self.ray(pixel, world.ceiling());
-        if let Some((depth, part)) = world.land_hit(crate::geometry::Cast {
-            start: origin.as_dvec3(),
-            delta: step.as_dvec3(),
-            half: glam::DVec3::ZERO,
-            limit: 1.,
-        }) {
-            return (origin + step * depth as f32, depth as f32, Some(part));
+        if let Some((depth, part, level)) = world.visible_land_hit(
+            crate::geometry::Cast {
+                start: origin.as_dvec3(),
+                delta: step.as_dvec3(),
+                half: glam::DVec3::ZERO,
+                limit: 1.,
+            },
+            cutaway,
+        ) {
+            return (
+                origin + step * depth as f32,
+                depth as f32,
+                Some(part),
+                level,
+            );
         }
         let depth = -origin.y / step.y;
         let p = origin + step * depth;
-        (Vec3::new(p.x, 0., p.z), depth.clamp(0., 1.), None)
+        (
+            Vec3::new(p.x, 0., p.z),
+            depth.clamp(0., 1.),
+            None,
+            crate::terrain::GROUND,
+        )
     }
 
     #[cfg(feature = "viewer")]

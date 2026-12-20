@@ -310,6 +310,13 @@ fn sidebar(
     );
     village::recipe(ui, editor, playback, nav);
     village::relief(ui, editor, playback, nav);
+    for id in editor.session.world.spans.keys() {
+        let lifted = editor.cutaway.as_ref() == Some(id);
+        let action = if lifted { "Restore" } else { "Reveal tunnel" };
+        if ui.button(format!("{action}: {id}")).clicked() {
+            editor.cutaway = (!lifted).then(|| id.clone());
+        }
+    }
     playback.controls(ui, editor, probe);
     ui.add_space(10.);
     ui.separator();
@@ -458,6 +465,7 @@ fn sidebar(
     }
     if editor.cutaway != editor.selected
         && let Some(id) = &editor.cutaway
+        && !editor.session.world.spans.contains_key(id)
         && ui.button(format!("Lower roof: {id}")).clicked()
     {
         editor.cutaway = None;
@@ -585,7 +593,13 @@ fn interact(response: &egui::Response, editor: &mut Editor, nav: &mut Navigation
         if home {
             nav.home();
         }
-        nav.input(response, pixel, scale, &editor.session.world);
+        nav.input(
+            response,
+            pixel,
+            scale,
+            &editor.session.world,
+            editor.cutaway.as_deref(),
+        );
     }
 }
 

@@ -6,9 +6,9 @@ for trees and buildings. Next, measure building reuse and distant detail
 against [separate copies](testing.md#separate-building-copies).
 Can you recognise a mill and follow its road without labels?
 
-**Game development: not ready.** The editable town supports crowd trials,
-but the streamed landscape does not. We start building the game when the
-systems pass [one riverside settlement test](#when-the-engine-is-ready).
+**Game development: not ready.** Crowd trials and a two-level crossing
+work on resident maps, not the streamed landscape. We start building the
+game when the systems pass [one riverside settlement test](#when-the-engine-is-ready).
 
 This page owns priorities, dependencies and completion decisions. The
 [engine brief](engine-direction.md) owns technical and artistic targets;
@@ -19,7 +19,7 @@ The [game design](design.md) explains why these capabilities matter.
 | --- | --- | --- | --- |
 | 1 | [World architecture and streaming](#1-world-architecture-and-streaming) | Passed (camera travel) | A large map with a bounded working set |
 | 2 | [Procedural asset construction](#2-procedural-asset-construction) | In progress | Reusable parts, footprints and entrances for world generation |
-| 3 | [Terrain, water and navigation](#3-terrain-water-and-navigation) | Foundations only | A connected riverside settlement |
+| 3 | [Terrain, water and navigation](#3-terrain-water-and-navigation) | Foundations only (resident crossing) | A connected riverside settlement |
 | 4 | [Rendering and environment](#4-rendering-and-environment) | Foundations only | Readable streets in motion, weather and darkness |
 | 5 | [Physics, animation and population](#5-physics-animation-and-population) | Foundations only | A living settlement independent of the camera |
 | 6 | [Persistence, tooling and performance](#6-persistence-tooling-and-performance) | Foundations only | A reproducible test of the whole engine |
@@ -141,8 +141,47 @@ and trees fixed and repeat the joint and clearance checks.
 
 **Today:** [seeded slopes](testing.md#inspect-a-generated-pass),
 [a terrace with stairs](testing.md#cross-a-terrace) and
-[automatic road connections](testing.md#author-a-map) work in separate
-layouts. One height per location cannot represent a bridge above a river.
+[automatic road connections](testing.md#author-a-map) work on resident
+maps. [Named spans](../scenes/spans.jsonl) can stand on flat ground
+beside relief or a terrace. In the [ridge trial](testing.md#cross-above-a-tunnel)
+two walkers cross at the same horizontal point on tick 360, 5 m apart
+vertically. Neither switches levels or waits. A delivery from the ground
+to the upper road arrives via stairs; removing them disconnects the route.
+These are [tested authored ridge crossings](../tests/terrain.rs), not generated
+caves or streamed navigation.
+
+**Next check:** carry a road over water between sloping banks. Then generate a
+cave beneath a walkable ridge and repeat the two-walker trial on real overlapping
+terrain. Take a crossing across a region boundary. Evict and reload it without
+losing a connection or adding a junction.
+
+**Before bridges:** extend the same navigation system. Keep surface IDs,
+level-aware segment intersections in `Network`, the level history shared
+by motion and forecasts, and traffic's physical reservations. The current
+code still assumes a ridge in these places:
+
+- `Span` needs flat ground at y = 0. Its `links()` derives a north–south
+  ground passage and an east–west upper road, with an optional south flight.
+  `surface_at` recognises overlap only inside that span's `opening()`;
+  `supports_leg` assumes each non-ground surface is a flat, axis-aligned
+  `Span::bounds` rectangle. Bridges need other orientations and supports
+  on sloping banks.
+- Roads store only coordinates. `Network::build` infers road and link
+  endpoint levels with `surface_at(p, None)`; `Snapshot::between` does the
+  same at path connections. `Network::shortest` returns bare points that
+  `Motion::start_on` resolves again. Store surface IDs on roads and carry
+  them through the returned route so points in an overlap are unambiguous.
+- `Levels::profile` changes surfaces only at a flight's landing pair.
+  `Levels::at` keeps the foot of the ascending riser on ground. A bank
+  approach at deck grade needs a different link, not an artificial stair.
+- `routes::connect`, `routes::generate` and `check_plot` use 2D walls and
+  setbacks. `World::assemble` and `entry_line` take the topmost support
+  at the site centre and door respectively. `trace` infers a hit site's
+  level at its centre. Sites need explicit support and clearance per surface.
+- `Mesh::ribbons` draws each road or path at its first point's elevation
+  plus a paint offset. Graded approaches need a height profile.
+  `inspect` exposes the fixed pair and stairs as `crossings.<id>`; the
+  viewer labels every span cutaway **Reveal tunnel: {id}**.
 
 **Build:** use Phase 1 boundaries and Phase 2 footprints. Generate drainage,
 riverbeds, cliffs and overlapping walkable surfaces first. Fit foundations,

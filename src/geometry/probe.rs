@@ -10,6 +10,8 @@ use serde::Serialize;
 pub struct Hit {
     pub site: String,
     pub part: Part,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
     /// Centre of the moving box (or point on the rain ray) at first contact.
     pub position: DVec3,
     pub distance: f64,
@@ -43,7 +45,7 @@ fn point(p: [f64; 3]) -> Result<DVec3, String> {
 }
 
 impl Cast {
-    fn segment(from: DVec3, to: DVec3, size: DVec3) -> Self {
+    pub(crate) fn segment(from: DVec3, to: DVec3, size: DVec3) -> Self {
         Self {
             start: from,
             delta: to - from,
@@ -65,10 +67,19 @@ impl Cast {
     // Clip to the interval in which the cast overlaps all three slabs
     // simultaneously. A long diagonal camera ray can span the whole map
     // on each axis separately but pass through just one terrain tile.
-    pub(crate) fn entry(self, [lo, hi]: [DVec3; 2]) -> Option<f64> {
+    pub(crate) fn interval(self, bounds: [DVec3; 2]) -> Option<(f64, f64)> {
+        self.clip(bounds, 0., self.limit)
+    }
+
+    // Test a single instant in the original cast's coordinates. Rebuilding
+    // the box at the rounded hit position can lose a simultaneous contact.
+    pub(crate) fn touches_at(self, bounds: [DVec3; 2], time: f64) -> bool {
+        self.clip(bounds, time, time).is_some()
+    }
+
+    fn clip(self, [lo, hi]: [DVec3; 2], mut enter: f64, mut exit: f64) -> Option<(f64, f64)> {
         let lo = lo - self.half;
         let hi = hi + self.half;
-        let (mut enter, mut exit) = (0_f64, self.limit);
         for axis in 0..3 {
             let origin = self.start[axis];
             let delta = self.delta[axis];
@@ -86,7 +97,11 @@ impl Cast {
                 }
             }
         }
-        Some(enter)
+        Some((enter, exit))
+    }
+
+    pub(crate) fn entry(self, bounds: [DVec3; 2]) -> Option<f64> {
+        self.interval(bounds).map(|(enter, _)| enter)
     }
 
     pub(crate) fn reaches(mut self, bounds: [DVec3; 2]) -> bool {
@@ -151,12 +166,14 @@ impl Cast {
     }
 }
 
+type Contact<'a> = (f64, &'a str, Part, Option<&'a str>);
+
 impl World {
     // Test related probes in one pass over the current assemblies.
-    fn trace<const N: usize>(&self, casts: [Cast; N]) -> [Option<Hit>; N] {
+    fn nearest<const N: usize>(&self, casts: [Cast; N]) -> [Option<Contact<'_>>; N] {
         let mut nearest = casts.map(|cast| {
             self.land_hit(cast)
-                .map(|(time, part)| (time, "$terrain", part))
+                .map(|(time, part, level)| (time, "$terrain", part, Some(level)))
         });
         for (id, site) in &self.sites {
             if !casts.iter().any(|cast| cast.reaches(site.model.bounds)) {
@@ -166,24 +183,48 @@ impl World {
                 for (shape, _) in pieces {
                     for (cast, best) in casts.iter().zip(&mut nearest) {
                         if let Some(t) = cast.contact(shape)
-                            && best.is_none_or(|(old, _, _)| t < old)
+                            && best.is_none_or(|(old, ..)| t < old)
                         {
-                            *best = Some((t, id.as_str(), part));
+                            *best = Some((t, id.as_str(), part, None));
                         }
                     }
                 }
             }
         }
-        std::array::from_fn(|i| {
-            let (time, id, part) = nearest[i]?;
-            let travel = casts[i].delta * time;
-            Some(Hit {
-                site: id.into(),
-                part,
-                position: casts[i].start + travel,
-                distance: travel.length(),
-            })
-        })
+        nearest
+    }
+
+    // Keep the original sweep parameter for support clipping. Reconstructing
+    // it from the rounded hit position can put a shoulder through the wall.
+    pub(crate) fn sweep_cast(&self, cast: Cast) -> Option<(f64, Hit)> {
+        let contact = self.nearest([cast])[0]?;
+        Some((contact.0, self.hit(cast, contact)))
+    }
+
+    fn trace<const N: usize>(&self, casts: [Cast; N]) -> [Option<Hit>; N] {
+        let nearest = self.nearest(casts);
+        std::array::from_fn(|i| nearest[i].map(|contact| self.hit(casts[i], contact)))
+    }
+
+    fn hit(&self, cast: Cast, (time, id, part, owner): Contact<'_>) -> Hit {
+        let level = (!self.spans.is_empty()).then(|| {
+            owner
+                .unwrap_or_else(|| {
+                    // Plots are validated clear of openings and rims.
+                    self.surface_at(self.sites[id].center, None)
+                        .expect("validated site support")
+                        .level
+                })
+                .to_owned()
+        });
+        let travel = cast.delta * time;
+        Hit {
+            site: id.into(),
+            part,
+            level,
+            position: cast.start + travel,
+            distance: travel.length(),
+        }
     }
 
     pub fn sweep(
@@ -196,8 +237,7 @@ impl World {
             return Err("sweep dimensions must be 0.01..100 m".into());
         }
         let cast = Cast::segment(point(from)?, point(to)?, size.into());
-        let [hit] = self.trace([cast]);
-        Ok(hit)
+        Ok(self.sweep_cast(cast).map(|(_, hit)| hit))
     }
 
     pub fn shelter(&self, at: [f64; 3], drift: [f64; 2]) -> Result<Option<Hit>, String> {

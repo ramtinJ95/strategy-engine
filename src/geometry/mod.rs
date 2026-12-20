@@ -88,11 +88,12 @@ pub(crate) fn ground(p: DVec2, elevation: f32) -> Vec3 {
 }
 
 pub(crate) const BODY_CLEARANCE: f64 = house::FLOOR as f64 + 0.04;
+pub(crate) const MAX_BODY_HEIGHT: f64 = 3.;
 
 /// Clearance relative to the local terrain. Allow 4 cm above the raised
 /// floor for the rug. Both the probe and the moving body use this height.
 pub(crate) fn body(width: f64, height: f64) -> Result<(DVec3, f64), String> {
-    if !(0.1..=2.).contains(&width) || !(0.5..=3.).contains(&height) {
+    if !(0.1..=2.).contains(&width) || !(0.5..=MAX_BODY_HEIGHT).contains(&height) {
         return Err("body width must be 0.1..2 m and height 0.5..3 m".into());
     }
     Ok((
