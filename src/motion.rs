@@ -2,6 +2,7 @@
 #[cfg(test)]
 pub(crate) mod fingerprint_tests;
 mod pose;
+pub(crate) use pose::BOOT_HALF;
 pub use pose::{Foot, Pose};
 
 use crate::network::Routing;
@@ -12,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 pub const TICK_HZ: u32 = 60;
 
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Waypoint {
     pub at: [f64; 2],
@@ -20,7 +21,7 @@ pub struct Waypoint {
     pub level: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Route {
     /// Straight entry using the same endpoints as the doorway probe.
@@ -615,13 +616,12 @@ impl Motion {
             .chain((self.next < self.points.len()).then_some(self.position))
     }
 
-    pub(crate) fn pose(&self) -> crate::render::Walker {
+    pub(crate) fn pose(&self, world: &World) -> crate::render::Walker {
         crate::render::Walker::pose(
             self.position,
             self.size,
             self.heading_at(self.next),
-            self.distance,
-            self.moving(),
+            self.solo_pose(world),
         )
     }
 
