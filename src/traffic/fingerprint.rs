@@ -114,8 +114,17 @@ impl Traffic {
         for lane in lanes {
             if supply.is_some() {
                 // Crews can change destination, never home or roster size.
-                lane.flow.from.feed(&mut initializer);
-                lane.flow.count.feed(&mut initializer);
+                let Flow {
+                    from,
+                    count,
+                    to: _,
+                    interval_ticks: _,
+                    trips: _,
+                    cargo: _,
+                    orders: _,
+                } = &lane.flow;
+                from.feed(&mut initializer);
+                count.feed(&mut initializer);
             } else {
                 lane.flow.feed(&mut initializer);
             }

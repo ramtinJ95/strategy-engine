@@ -69,6 +69,25 @@ fn fingerprint_tracks_each_delivery_field() {
             ready_at ["lanes"] => *v += 1,
         }),
     );
+    // A supply crew's initial identity is its home and roster, not the
+    // mutable route or cargo. Ordinary flows below include every field.
+    p.check(
+        |t| &mut t.lanes[0].flow,
+        fields!(Flow(v) {
+            from ["initializer", "lanes"] => *v = "mill".into(),
+            to ["lanes"] => *v = "bakery".into(),
+            count ["initializer", "lanes"] => *v += 1,
+            interval_ticks ["lanes"] => *v += 1,
+            trips ["lanes"] => *v += 1,
+            cargo ["lanes"] => *v = None,
+            orders ["lanes"] => v.push(Order {
+                job: "carry".into(),
+                prepare_ticks: 1,
+                unit_ticks: 1,
+                units: 1,
+            }),
+        }),
+    );
     p.check(
         |t| Arc::make_mut(&mut t.lanes[0].leg),
         fields!(Leg(v) {
@@ -103,15 +122,6 @@ fn fingerprint_tracks_each_delivery_field() {
             at_source ["lanes"] => *v += 1,
             carried ["lanes"] => *v -= 1,
             delivered ["lanes"] => *v += 1,
-        }),
-    );
-    // A supply crew's immutable home and count are the only Flow fields in its initializer.
-    p.check(
-        |t| &mut t.lanes[0].flow,
-        fields!(Flow(v) {
-            from ["initializer", "lanes"] => *v = "mill".into(),
-            count ["initializer", "lanes"] => *v += 1,
-            ; skip to, interval_ticks, trips, cargo, orders
         }),
     );
     crate::motion::fingerprint_tests::check(p, |t| {
