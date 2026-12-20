@@ -209,6 +209,7 @@ fn check_flux(r: &River, land: &crate::terrain::Field) -> (usize, usize, f64) {
     };
     let mut n = 0;
     let mut lake = 0;
+    let mut hist = std::env::var_os("FLUX_HISTOGRAM").map(|_| [0usize; 10]);
     let mut worst: f64 = 0.;
     for (i, pair) in r.path.windows(2).enumerate() {
         for j in 0..8 {
@@ -220,7 +221,36 @@ fn check_flux(r: &River, land: &crate::terrain::Field) -> (usize, usize, f64) {
             let tangent = axis(i).lerp(axis(i + 1), t).normalize();
             let mut flux = 0.;
             for sign in [-1., 1.] {
+                // A midpoint can skip even a 5 mm wide dry spit.
+                // Independently stop at the first dry grid crossing.
+                let ray = tangent.perp() * sign;
+                let mut bank = 9.;
+                for (start, dir) in [
+                    (s.at.x, ray.x),
+                    (s.at.y, ray.y),
+                    (s.at.x - s.at.y, ray.x - ray.y),
+                ] {
+                    if dir == 0. {
+                        continue;
+                    }
+                    let mut line = if dir > 0. {
+                        start.floor() + 1.
+                    } else {
+                        start.ceil() - 1.
+                    };
+                    while (line - start) / dir < bank {
+                        let distance = (line - start) / dir;
+                        if grid.water_at(s.at + ray * distance).depth <= 0. {
+                            bank = distance;
+                            break;
+                        }
+                        line += dir.signum();
+                    }
+                }
                 for k in 0..900 {
+                    if (f64::from(k) + 0.5) * 0.01 >= bank {
+                        break;
+                    }
                     let p = s.at + tangent.perp() * (sign * (f64::from(k) + 0.5) * 0.01);
                     let w = grid.water_at(p);
                     if w.depth <= 0. {
@@ -240,7 +270,13 @@ fn check_flux(r: &River, land: &crate::terrain::Field) -> (usize, usize, f64) {
             n += 1;
             lake += usize::from(r.lakes[i] && pair[0].head == pair[1].head);
             worst = worst.max(error);
+            if let Some(histogram) = hist.as_mut() {
+                histogram[(error * 100.).floor().min(9.) as usize] += 1;
+            }
         }
+    }
+    if let Some(hist) = hist {
+        println!("FLUX {hist:?}");
     }
     (n, lake, worst)
 }
@@ -382,6 +418,18 @@ pub(super) fn level_components(r: &River) -> HashMap<IVec2, f64> {
             }
         }
     }
+    // At a bend a nearest-point projection can land exactly on
+    // the end of a slope. Attribute the published head to that
+    // station even when there is no horizontal segment to seed.
+    for (&(z, x), &(bed, w)) in &r.corridor {
+        if w.depth <= 0. {
+            continue;
+        }
+        let y = f64::from(bed) + f64::from(w.depth);
+        if let Some(s) = r.path.iter().find(|s| (s.head - y).abs() <= TOLERANCE) {
+            levels.entry(IVec2::new(x, z)).or_insert(s.head);
+        }
+    }
     levels
 }
 
@@ -520,6 +568,31 @@ fn benchmark_spills() {
     }
 }
 
+fn sites(graph: &Drainage, land: &crate::terrain::Field) -> impl Iterator<Item = IVec2> + use<> {
+    let candidates: Vec<_> = (0..graph.nodes.len())
+        .map(|i| graph.point(i as u32))
+        .filter(|p| {
+            p.abs().max_element() <= f64::from(land.plan.half() - 20)
+                && p.x.abs() >= 24.
+                && land.height(*p) >= 4.
+        })
+        .collect();
+    let n = candidates.len().min(8);
+    let seed = land.plan.seed as usize;
+    (0..n).map(move |j| candidates[(j * candidates.len() + seed % candidates.len()) / n].as_ivec2())
+}
+
+fn charges(work: &Work) -> [usize; 6] {
+    [
+        work.attempts,
+        work.floods,
+        work.relaxations,
+        work.total_visits,
+        work.total_cones,
+        work.samples,
+    ]
+}
+
 #[test]
 #[ignore = "paired length, discharge, timing and divide survey"]
 fn river_lengths() {
@@ -534,18 +607,7 @@ fn river_lengths() {
             };
             let land = relief.bake().unwrap();
             let graph = relief.drainage(|p| land.height(p) as f32);
-            let candidates: Vec<_> = (0..graph.nodes.len())
-                .map(|i| graph.point(i as u32))
-                .filter(|p| {
-                    p.abs().max_element() <= f64::from(relief.half() - 20)
-                        && p.x.abs() >= 24.
-                        && land.height(*p) >= 4.
-                })
-                .collect();
-            let n = candidates.len().min(8);
-            for j in 0..n {
-                let p = candidates[(j * candidates.len() + seed as usize % candidates.len()) / n]
-                    .as_ivec2();
+            for (j, p) in sites(&graph, &land).enumerate() {
                 for (test, delta) in [
                     IVec2::ZERO,
                     IVec2::ZERO,
@@ -592,8 +654,8 @@ fn river_lengths() {
                     });
                     let micros = time.elapsed().as_micros();
                     let mut data = serde_json::json!({"key":[side,seed,j,test],"at":at.to_array(),"path":path,"us":micros});
-                    data["work"] =
-                        serde_json::json!([work.attempts, work.floods, work.relaxations]);
+                    data["work"] = serde_json::json!(charges(&work));
+                    assert_ne!(result.as_ref().err().map(String::as_str), Some(EXHAUSTED));
                     match result {
                         Err(e) => data["error"] = e.into(),
                         Ok(r) => {
@@ -641,6 +703,220 @@ fn river_lengths() {
                         }
                     }
                     println!("ROW {data}");
+                }
+            }
+        }
+    }
+}
+
+// Exercise every accepted source, not only those with a flat reach.
+// On the edit path the previous field and cached drainage really exist.
+// Direct authoring starts again from the bare terrain.
+#[test]
+#[ignore = "paired direct and release edits across all accepted sources"]
+fn release_matrix() {
+    for side in [96, 192, 384] {
+        for seed in (0..64).chain(100..164) {
+            let relief = crate::Relief {
+                side,
+                seed,
+                half_pass: 10,
+                peak: 14.,
+            };
+            let land = relief.bake().unwrap();
+            let graph = relief.drainage(|p| land.height(p) as f32);
+            for (j, p) in sites(&graph, &land).enumerate() {
+                let at = p.to_array();
+                let mut world = crate::World::default();
+                if world.set_terrain(relief, Some(plan(at, 1450, 20))).is_err() {
+                    continue;
+                }
+                let base = graph
+                    .river(plan(at, 1450, 20), seed, |p| land.height(p))
+                    .unwrap();
+                let native = measured_lake(&base, &land);
+                for q in [50, 200, 800, 8000] {
+                    let h = plan(at, q, 20);
+                    let mut work = Work::new(graph.half);
+                    let path = graph.course(h, &|p| land.height(p)).unwrap();
+                    let fit = graph.fit_course(path, q, seed, |p| land.height(p), &mut work);
+                    let mut edit = world.clone();
+                    let edited = edit.set_terrain(relief, Some(h));
+                    let mut direct = crate::World::default();
+                    let authored = direct.set_terrain(relief, Some(h));
+                    assert_eq!(edited, authored, "{relief:?}, {h:?}");
+                    assert_ne!(edited.as_ref().err().map(String::as_str), Some(EXHAUSTED));
+                    if q < 1450 {
+                        assert!(edited.is_ok(), "{relief:?}, {h:?}: {edited:?}");
+                    }
+                    assert_eq!(fit.as_ref().err(), edited.as_ref().err());
+                    let flux = fit
+                        .map(|river| {
+                            assert_eq!(measured_lake(&river, &land), native);
+                            check_flux(&river, &land)
+                        })
+                        .ok();
+                    if edited.is_ok() {
+                        let a = &edit.relief.as_ref().unwrap().grid;
+                        let b = &direct.relief.as_ref().unwrap().grid;
+                        assert!(
+                            a.water == b.water
+                                && (0..a.sample_count()).all(|i| a.vertex(i).y == b.vertex(i).y),
+                            "{relief:?}, {h:?}"
+                        );
+                    }
+                    println!(
+                        "EDIT {}",
+                        serde_json::json!({"key":[side,seed,j,q],"at":at,"error":edited.err(),"work":charges(&work),"flux":flux})
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn highlands(side: u16, seed: u32) -> crate::terrain::Field {
+    crate::Relief {
+        side,
+        seed,
+        half_pass: 10,
+        peak: 14.,
+    }
+    .bake()
+    .unwrap()
+}
+
+#[test]
+fn keep_the_chute_not_the_tilted_hollow() {
+    let land = highlands(96, 59);
+    let g = land.plan.drainage(|p| land.height(p) as f32);
+    let Err(e) = g.river(plan([-28, 4], 1450, 20), 59, |p| land.height(p)) else {
+        panic!("uncontrolled native hollow at [-24,0]")
+    };
+    assert!(e.contains("uncontained section"), "{e}");
+    let land = highlands(96, 120);
+    let g = land.plan.drainage(|p| land.height(p) as f32);
+    let r = g
+        .river(plan([28, -24], 1450, 20), 120, |p| land.height(p))
+        .unwrap();
+    for key in [(-30, 29), (-31, 30)] {
+        assert!(r.corridor[&key].1.current.length() > 0.);
+    }
+    super::tests::Coverage::default().check(&r, &land);
+}
+
+#[test]
+fn passing_a_bend_never_reverses_or_clamps_the_current() {
+    for (side, seed, at) in [
+        (384, 8, [60, -88]),
+        (192, 42, [32, 8]),
+        (96, 133, [24, -12]),
+    ] {
+        let land = highlands(side, seed);
+        let g = land.plan.drainage(|p| land.height(p) as f32);
+        let r = g
+            .river(plan(at, 1450, 20), seed, |p| land.height(p))
+            .unwrap();
+        super::tests::Coverage::default().check(&r, &land);
+        check_flux(&r, &land);
+    }
+}
+
+#[test]
+fn lower_releases_can_reuse_a_proven_section() {
+    for (side, seed, at) in [
+        (192, 11, [60, -32]),
+        (192, 153, [48, 12]),
+        (384, 1, [-104, -24]),
+    ] {
+        let land = highlands(side, seed);
+        let g = land.plan.drainage(|p| land.height(p) as f32);
+        let solve = |q| g.river(plan(at, q, 20), seed, |p| land.height(p)).unwrap();
+        let base = measured_lake(&solve(1450), &land);
+        assert!(!base.is_empty());
+        for q in [50, 100, 200, 400, 800, 1100, 1300] {
+            let r = solve(q);
+            assert_eq!(measured_lake(&r, &land), base);
+            check_flux(&r, &land);
+        }
+    }
+}
+
+#[test]
+fn an_endpoint_pool_is_not_a_free_release_edit() {
+    let land = highlands(96, 19);
+    let g = land.plan.drainage(|p| land.height(p) as f32);
+    let solve = |q| g.river(plan([28, -28], q, 20), 19, |p| land.height(p));
+    let native = measured_lake(&solve(1450).unwrap(), &land);
+    assert_eq!(native.len(), 5);
+    match solve(8000) {
+        Ok(r) => assert_eq!(native, measured_lake(&r, &land)),
+        Err(e) => assert!(
+            e.contains("release does not fit the reference course"),
+            "{e}"
+        ),
+    }
+}
+
+#[test]
+fn widening_a_short_spring_reports_capacity_not_work_exhaustion() {
+    for (side, seed, at) in [
+        (96, 21, [24, -20]),
+        (96, 158, [24, 28]),
+        (96, 162, [-24, 28]),
+        (384, 4, [68, 24]),
+    ] {
+        let land = highlands(side, seed);
+        let g = land.plan.drainage(|p| land.height(p) as f32);
+        for q in [7500, 8000] {
+            match g.river(plan(at, q, 20), seed, |p| land.height(p)) {
+                Ok(r) => {
+                    check_flux(&r, &land);
+                }
+                Err(e) => assert!(
+                    e.contains("cannot carry release") || e.contains("cross-channel fall"),
+                    "{e}"
+                ),
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "1620 cold solves including rejected courses"]
+fn stress_spills() {
+    for side in [96, 192, 384] {
+        for seed in 200..260 {
+            let half_pass = [4, 8, 10, 18][seed as usize % 4];
+            let peak = [1., 7., 14., 16.][seed as usize / 4 % 4];
+            let relief = crate::Relief {
+                side,
+                seed,
+                half_pass,
+                peak,
+            };
+            let land = relief.bake().unwrap();
+            let x = (i32::from(half_pass) + 15) / 4 * 4;
+            let at = [
+                if seed % 3 == 0 { -x } else { x },
+                (seed as i32 % 11 - 5) * 4,
+            ];
+            for q in [50, 1450, 8000] {
+                for runoff in [0, 20, 100] {
+                    let h = plan(at, q, runoff);
+                    let begin = std::time::Instant::now();
+                    let graph = relief.drainage(|p| land.height(p) as f32);
+                    let mut work = Work::new(graph.half);
+                    let result = graph.course(h, &|p| land.height(p)).and_then(|path| {
+                        graph.fit_course(path, q, seed, |p| land.height(p), &mut work)
+                    });
+                    let us = begin.elapsed().as_micros();
+                    let reason = result.err();
+                    println!(
+                        "STRESS {}",
+                        serde_json::json!({"key":[side,seed,q,runoff],"at":at,"us":us,"work":charges(&work),"error":reason})
+                    );
+                    assert_ne!(reason.as_deref(), Some(EXHAUSTED), "{relief:?}, {h:?}");
                 }
             }
         }
