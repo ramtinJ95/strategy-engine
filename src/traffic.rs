@@ -5,6 +5,7 @@
 mod allocations;
 mod control;
 pub use control::Control;
+mod custody;
 mod fingerprint;
 mod priority;
 mod space;
@@ -383,6 +384,8 @@ pub struct Traffic {
     pub tick: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub supply: Option<Box<Supply>>,
+    #[serde(skip)]
+    custody: Option<Box<custody::Custody>>,
     pub status: TrafficStatus,
     pub arrived: usize,
     pub agents: Vec<Agent>,
@@ -406,6 +409,7 @@ impl Clone for Traffic {
         let mut copy = Self {
             tick: self.tick,
             supply: self.supply.clone(),
+            custody: self.custody.clone(),
             status: self.status,
             arrived: self.arrived,
             agents: self.agents.clone(),
@@ -488,6 +492,9 @@ impl Traffic {
                 agents.len(),
                 has_orders || districts.len() > 1 || supply.is_some(),
             )?,
+            custody: supply
+                .as_ref()
+                .map(|board| Box::new(custody::Custody::new(agents.len(), board.requests.len()))),
             supply,
             status: TrafficStatus::Running,
             arrived: 0,
@@ -635,6 +642,7 @@ impl Traffic {
         let Self {
             tick,
             supply,
+            custody,
             status,
             arrived,
             agents,
@@ -650,6 +658,7 @@ impl Traffic {
         assert_eq!(*arrived, other.arrived);
         assert_eq!(*work, other.work);
         assert_eq!(supply, &other.supply);
+        assert_eq!(custody, &other.custody);
         assert_eq!(lanes, &other.lanes);
         assert_eq!(agents.len(), other.agents.len());
         for (i, (a, b)) in agents.iter().zip(&other.agents).enumerate() {
@@ -683,6 +692,10 @@ impl Traffic {
         if let Some(board) = &mut self.supply {
             self.workers_last_tick = mask.count_ones();
             self.status = board.settle(&mut self.lanes, arrived, progress);
+            self.custody
+                .as_mut()
+                .expect("supply trial")
+                .commit(self.tick, &self.agents);
             return;
         }
         let mut work_mask = 0;

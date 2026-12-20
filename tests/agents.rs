@@ -18,6 +18,22 @@ fn engine() -> Child {
         .unwrap()
 }
 
+// Keep the wire bytes, including line endings, rather than reserializing JSON.
+fn transcript(input: &str, exit: i32) -> String {
+    let mut child = engine();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(exit));
+    let replies = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(replies.lines().count(), input.lines().count());
+    replies
+}
+
 fn run(mut child: Child, input: &str, success: bool) -> Vec<Value> {
     child
         .stdin
@@ -131,6 +147,11 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
     assert_eq!(one, 1);
     assert!(many > 1);
     assert_eq!(serial, parallel);
+    // Non-supply trials encode the same absent custody table.
+    assert_eq!(
+        serial["sections"]["custody"],
+        "a7420917070f82426acd20e583397dbd82bedbbd4e874b95234521f2162939ad"
+    );
 }
 
 #[test]
@@ -240,6 +261,36 @@ fn captures_show_replayable_daylight_without_advancing_a_trial() {
         assert_eq!(r[1]["stats"][key], r[3]["stats"][key]);
     }
     assert_eq!(r[3]["stats"]["dynamic_upload_bytes"], 144 + 32);
+}
+
+#[test]
+#[ignore = "resident traffic replay; requires a wgpu adapter"]
+fn captures_show_daylight_without_changing_traffic_or_fingerprints() {
+    let (generate, traffic) = include_str!("../scenes/town.jsonl")
+        .trim()
+        .split_once('\n')
+        .unwrap();
+    let step = r#"{"op":"step","ticks":60}"#;
+    let fingerprint = r#"{"op":"fingerprint"}"#;
+    let capture = r#"{"op":"capture","camera":{"span":84,"size":[480,300]}}"#;
+    for minute in [600, 720, 840] {
+        let time = json!({"op":"set_time","minute":minute});
+        let start = format!("{generate}\n{time}\n{traffic}");
+        let plain = format!("{step}\n{fingerprint}");
+        let drawn = format!("{step}\n{capture}\n{fingerprint}");
+        let a = transcript(&format!("{start}\n{plain}\n{plain}"), 0);
+        let b = transcript(&format!("{start}\n{drawn}\n{drawn}"), 0);
+        let (images, replies): (Vec<_>, Vec<_>) = b
+            .split_inclusive('\n')
+            .partition(|line| line.starts_with(r#"{"result":"capture","#));
+        assert_eq!(images.len(), 2);
+        assert!(a == replies.concat(), "traffic changed at minute {minute}");
+        for (tick, image) in [60, 120].into_iter().zip(images) {
+            let advance = json!({"op":"step","ticks":tick});
+            let fresh = transcript(&format!("{start}\n{advance}\n{capture}"), 0);
+            assert!(fresh.ends_with(image), "{minute} at tick {tick}");
+        }
+    }
 }
 
 #[test]
