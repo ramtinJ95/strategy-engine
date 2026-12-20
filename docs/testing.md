@@ -669,11 +669,12 @@ On one 48-house page, rotate through all four door sides and depths 4.5,
 5.21, 5.23 and 6 m. At 24 m, 30°, 0° the unbounded page took 13 camera
 and seven shadow draws instead of one each. At 180 m the new sun pass
 retains six west-facing tables and skips 42 without an extra draw.
-CI compares colour and depth over three span/tilt pairs and four cardinal
-yaws at 10:00, noon and 14:00 (36 views). The ignored release test uses
-all 12 yaws at 30° intervals (108 views). CI also checks two streamed
-grids with a house over the seam at noon. The steep streamed view saves
-432 camera and 240 shadow triangles.
+The graphics selection of the verification pass compares colour and depth
+over three span/tilt pairs and four cardinal yaws at 10:00, noon and 14:00
+(36 views). The ignored release test uses all 12 yaws at 30° intervals
+(108 views). A separate test checks two streamed grids with a house over
+the seam at noon. The steep streamed view saves 432 camera and 240 shadow
+triangles.
 
 A separate release fixture builds 25 flat 48 m streamed grids of eight
 houses each, with no terrain or prop draws. At 420 m, yaw 0°, tilt 35°
@@ -689,10 +690,11 @@ page limits. At regional zoom each scene saves 2,160 shadow triangles
 with one extra draw at 10:00, versus 12,000 with no extra draw at noon
 and 14:00. This is not a uniform saving across the day.
 
-For the room guard, CI checks four elevation/azimuth pairs (30°/0°,
-15°/0°, 8°/45°, 3°/180°) at three stops in both scenes. It compares all
-24 views but stops drawing the stale guard once both depth and colour
-have changed. The ignored release test sweeps five elevations (60°, 30°,
+For the room guard, the graphics selection of the verification pass checks
+four elevation/azimuth pairs (30°/0°, 15°/0°, 8°/45°, 3°/180°) at three
+stops in both scenes. It compares all 24 views but stops drawing the stale
+guard once both depth and colour have changed. The ignored release test
+sweeps five elevations (60°, 30°,
 15°, 8°, 3°) and six azimuths (−57°, 0°, 45°, 90°, 115°, 180°) at the
 same stops. All 180 views matched the all-room reference on Metal.
 Keeping the noon direction only in the doorway test changed depth in
@@ -1909,8 +1911,9 @@ endpoints and the worst sampled minutes (601 and 631) in the
 [depth test](../src/render/tests/daylight.rs). The ceilings leave a small
 margin for raster rounding; the separate 30° regional probe fails.
 
-At 14:00 the sun grazes the south wall. CI and release also sample a
-west wall at noon and 14:00, under the eave opposite an east entrance.
+At 14:00 the sun grazes the south wall. Both the graphics selection of
+the verification pass and the release sweep also sample a west wall at
+noon and 14:00, under the eave opposite an east entrance.
 At 14:00 alone, a 1024² map misses 84/1,009 at 84 m and doubling the
 slope bias misses 576/1,009 at 204 m. Both pass on the south wall alone.
 
@@ -1958,9 +1961,10 @@ even at regional zoom at least three quarters of its pixels must stay
 within 8 levels. These regression limits leave room for raster rounding,
 not a halving of resolution: a 1024² control failed the 36 m upper wall
 at minute 665 (3.64 / 15.28%, versus 1.80 / 8.79% at stock noon).
-CI checks noon, both endpoints and one interior peak per zoom (665,
-741, 829). The release command below checks all 241 minutes for both
-the image and south-wall eave tests.
+The graphics selection of the verification pass checks noon, both
+endpoints and one interior peak per zoom (665, 741, 829). The release
+command below checks all 241 minutes for both the image and south-wall
+eave tests.
 
 **Keep 10:00–14:00.** The independent review found both endpoints clean
 at all three stops. The ground and wall measurements show more error
@@ -1968,7 +1972,8 @@ than noon in some bands, especially the regional morning edge. They
 support this interval, not a claim that the next minute fails. Improve
 low-sun contacts before widening it.
 
-CI checks both endpoint directions independently of the shadow maps.
+The graphics selection of the verification pass checks both endpoint
+directions independently of the shadow maps.
 Trace the two authored rays from the ground around offset buildings and
 count both false dark and false light against bare-ground pixels. On lit
 white south and west walls, check the rendered red channel against the
