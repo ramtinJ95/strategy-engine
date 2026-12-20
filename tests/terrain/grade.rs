@@ -546,6 +546,100 @@ fn bank_corners_are_closed_but_not_padded() {
 }
 
 #[test]
+fn the_only_door_on_a_deck_can_receive_a_delivery() {
+    let mut map = wide_pass();
+    map["plan"]["auto_roads"] = json!(true);
+    map["plan"]["sites"]["source"] =
+        json!({"center":[-24,0],"size":[4,5],"door":"east","door_angle":90});
+    let mill = json!({"center":[-9,0],"size":[4,5],"door":"west","door_angle":90});
+    let route = json!({"op":"route","from":"source","to":"mill"});
+    let delivery = json!({"op":"traffic","flows":[{"from":"source","to":"mill","count":1,"interval_ticks":24,"cargo":"crate"}]});
+    for live in [true, false] {
+        let mut s = Session::default();
+        send(&mut s, map.clone());
+        let empty = send(&mut s, json!({"op":"inspect"}));
+        assert_eq!(empty["paths"].as_object().unwrap().len(), 1);
+        if live {
+            let mut add = mill.clone();
+            add["op"] = json!("site");
+            add["id"] = json!("mill");
+            send(&mut s, add);
+        } else {
+            let mut full = map.clone();
+            full["plan"]["sites"]["mill"] = mill.clone();
+            send(&mut s, full);
+        }
+        let paths = send(&mut s, json!({"op":"inspect"}));
+        assert_eq!(paths["paths"]["source"], empty["paths"]["source"]);
+        assert_eq!(paths["paths"]["mill"]["level"], "pass");
+        let way = send(&mut s, route.clone());
+        assert_eq!(way["via"][3], json!({"at":[-17.,0.],"level":"ground"}));
+        assert_eq!(way["via"][4], json!({"at":[-15.,0.],"level":"pass"}));
+        send(&mut s, delivery.clone());
+        let end = send(&mut s, json!({"op":"step","ticks":360}));
+        assert_eq!(end["agents"][0]["arrived_at"], 360);
+        assert_eq!(end["lanes"][0]["manifest"]["delivered"], 1);
+        send(&mut s, json!({"op":"remove","id":"mill"}));
+        assert_eq!(send(&mut s, json!({"op":"inspect"})), empty);
+        reject(&mut s, route.clone(), "no connected path for mill");
+        reject(
+            &mut s,
+            delivery.clone(),
+            "doorway requires a building: mill",
+        );
+    }
+}
+
+fn compare_banks(s: &mut Session, expected: Value) {
+    let mut fresh = Session::default();
+    send(&mut fresh, expected);
+    // Probe both the old and replacement footprints, including the
+    // old scene's west bank at [-12,0] after returning to bare ground.
+    for x in [-12, 12, 38, 62] {
+        for probe in [
+            json!({"op":"surface","at":[x,0]}),
+            json!({"op":"sweep","from":[x,6,0],"to":[x,1,0],"size":[0.6,0.6,0.6]}),
+            json!({"op":"shelter","at":[x,2,0]}),
+            json!({"op":"pick","camera":{"target":[x,0],"target_y":5,"yaw":0,"span":10},"pixel":[480,300]}),
+        ] {
+            assert_eq!(
+                send(s, probe.clone()),
+                send(&mut fresh, probe.clone()),
+                "{probe}"
+            );
+        }
+    }
+}
+
+#[test]
+fn bank_probes_follow_only_committed_layouts() {
+    let [mut map, _] = scene();
+    map["plan"]["sites"] = json!({});
+    map["plan"]["roads"] = json!({});
+    let mut moved = map.clone();
+    moved["plan"]["spans"]["pass"]["center"] = json!([50, 0]);
+    let mut s = Session::default();
+    send(&mut s, map.clone());
+    compare_banks(&mut s, map.clone());
+    // Fail after the new spans have been built, while seating a site.
+    let mut invalid = moved.clone();
+    invalid["plan"]["sites"]["bad"] = json!({"center":[42,0],"size":[4,5],"door":"east"});
+    reject(&mut s, invalid, "span edge");
+    compare_banks(&mut s, map.clone());
+    send(&mut s, moved.clone());
+    compare_banks(&mut s, moved);
+    for cmd in [
+        json!({"op":"map","plan":{"sites":{}}}),
+        json!({"op":"reset"}),
+        json!({"op":"generate","recipe":{"seed":17,"trees":0,"rocks":0}}),
+    ] {
+        send(&mut s, map.clone());
+        send(&mut s, cmd.clone());
+        compare_banks(&mut s, cmd);
+    }
+}
+
+#[test]
 fn bank_probes_and_cutaway_agree_at_both_ends() {
     let mut s = Session::default();
     send(&mut s, scene()[0].clone());

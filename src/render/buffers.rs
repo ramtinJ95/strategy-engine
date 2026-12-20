@@ -436,7 +436,7 @@ impl Renderer {
         let terrain = (
             world.relief.as_ref().map(|f| f.plan),
             world.terrace,
-            world.spans.clone(),
+            (*world.spans).clone(),
         );
         // In a one-page village the two species draws would otherwise
         // cost more than all the plots. Fold the small plane/terrace and

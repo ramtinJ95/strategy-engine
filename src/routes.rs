@@ -64,7 +64,7 @@ impl World {
         self.resolve_road(points, requested).map_err(|reason| {
             // A ribbon through the link cannot be made legal by choosing
             // either level. The span already supplies this part of the road.
-            for (id, span) in &self.spans {
+            for (id, span) in self.spans.iter() {
                 if requested.is_some_and(|level| level != GROUND && level != id) {
                     continue;
                 }
@@ -100,7 +100,7 @@ impl World {
             }
         };
         if level == GROUND {
-            for (id, span) in &self.spans {
+            for (id, span) in self.spans.iter() {
                 if span
                     .ground_barriers(ROAD_RADIUS)
                     .any(|b| points.windows(2).any(|p| b.cuts(p[0], p[1])))
@@ -618,7 +618,7 @@ impl Visibility {
             let [_, _, right, left] = t.blocked(clearance + extra)[1].corners();
             corners.extend([left, right]);
         }
-        for (id, r) in &world.spans {
+        for (id, r) in world.spans.iter() {
             if level == GROUND {
                 bounds.extend(r.ground_barriers(clearance));
             } else if level == id {

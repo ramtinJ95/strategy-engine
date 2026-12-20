@@ -7,6 +7,7 @@ use crate::{World, spatial::Bounds};
 use glam::{DVec2, DVec3};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const GROUND: &str = "ground";
 
@@ -278,7 +279,7 @@ impl World {
     // patch inside a band would leave the span's approaches unusable.
     pub(crate) fn check_span_relief(&self, field: &super::Field) -> Result<(), String> {
         let bands = field.plan.bands(0.);
-        for (id, span) in &self.spans {
+        for (id, span) in self.spans.iter() {
             if span
                 .base()
                 .any(|b| bands.iter().any(|&band| b.crowds(band)))
@@ -290,9 +291,45 @@ impl World {
         }
         Ok(())
     }
+}
 
-    pub(crate) fn check_spans(&self, terrace: Option<Terrace>) -> Result<(), String> {
-        if self.spans.len() > 16 {
+// Replace the authored spans and their ground index as a unit. Read-only
+// map access keeps both edits and cloned worlds from invalidating the index.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(transparent)]
+pub(crate) struct Spans {
+    by_id: BTreeMap<String, Span>,
+    #[serde(skip)]
+    banks: Vec<Slab>,
+}
+
+impl std::ops::Deref for Spans {
+    type Target = BTreeMap<String, Span>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.by_id
+    }
+}
+
+impl Spans {
+    pub(crate) fn new(
+        by_id: BTreeMap<String, Span>,
+        terrace: Option<Terrace>,
+    ) -> Result<Self, String> {
+        Self::check(&by_id, terrace)?;
+        let banks = by_id.values().flat_map(|s| s.banks()).collect();
+        Ok(Self { by_id, banks })
+    }
+
+    pub(crate) fn banks(&self) -> &[Slab] {
+        &self.banks
+    }
+
+    pub(crate) fn check(
+        spans: &BTreeMap<String, Span>,
+        terrace: Option<Terrace>,
+    ) -> Result<(), String> {
+        if spans.len() > 16 {
             return Err("at most 16 spans per resident map".into());
         }
         let terrace_base = terrace.map(|t| {
@@ -304,7 +341,7 @@ impl World {
             ]
         });
         let mut occupied = Vec::new();
-        for (id, span) in &self.spans {
+        for (id, span) in spans {
             crate::validate_id(id)?;
             if id == GROUND {
                 return Err("ground is reserved for the base surface".into());
@@ -346,12 +383,8 @@ fn half_metre_clearance_is_independent_of_span_ids() {
             }
         };
         let valid = |id: &str| {
-            World {
-                spans: [(id.into(), span(left)), ("b".into(), span(right))].into(),
-                ..World::default()
-            }
-            .check_spans(None)
-            .is_ok()
+            let spans = [(id.into(), span(left)), ("b".into(), span(right))].into();
+            Spans::check(&spans, None).is_ok()
         };
         let applied = valid("a");
         assert_eq!(applied, valid("z"), "axis {axis}: {left} vs {right}");

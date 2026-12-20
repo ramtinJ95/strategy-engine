@@ -7,6 +7,7 @@ pub use relief::Relief;
 pub(crate) use relief::{Field, Lattice};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+pub(crate) use span::Spans;
 pub use span::{Bank, Crossing, GROUND, Span};
 
 pub(crate) const HALF_WIDTH: f64 = 1.25;
@@ -247,7 +248,11 @@ impl World {
                 .into_iter()
                 .any(|s| s.role == Role::Shoulder && overlaps(Obstacle::Solid(s)))
                 || span.flight().is_some_and(|f| overlaps(Obstacle::Stairs(f)))
-        }) && !self.banks.iter().any(|&s| overlaps(Obstacle::Solid(s)))
+        }) && !self
+            .spans
+            .banks()
+            .iter()
+            .any(|&s| overlaps(Obstacle::Solid(s)))
     }
 
     fn span_solids(
@@ -333,7 +338,7 @@ impl World {
     }
 
     pub(crate) fn bank_at(&self, p: DVec2) -> Option<&Slab> {
-        self.banks.iter().find(|s| s.contains(p))
+        self.spans.banks().iter().find(|s| s.contains(p))
     }
 
     fn base_surface(&self, p: DVec2) -> (f64, Option<Part>) {
@@ -383,7 +388,8 @@ impl World {
             // A bank fills its own box: one exact envelope clip is also
             // the hit test. Deck first so it owns ties at the shared rim.
             .chain(
-                self.banks
+                self.spans
+                    .banks()
                     .iter()
                     .filter_map(|s| cast.entry([s.min, s.max]).map(|t| (t, s.part(), GROUND))),
             )

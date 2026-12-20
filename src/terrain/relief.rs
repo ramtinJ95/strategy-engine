@@ -392,7 +392,11 @@ impl World {
         for (id, site) in &mut self.sites {
             if site.prop.is_some()
                 && !self.spans.values().any(|s| s.covers(site.center))
-                && !self.banks.iter().any(|bank| bank.contains(site.center))
+                && !self
+                    .spans
+                    .banks()
+                    .iter()
+                    .any(|bank| bank.contains(site.center))
             {
                 let y = terrain.height(site.center) as f32;
                 let rise = terrain.grid.crown_rise(site, y);
