@@ -535,7 +535,8 @@ but cannot keep a population working across streamed regions.
 - [ ] Reduce the cost of regrouping 256 disjoint lanes without changing which crews share a district
 - [x] Replay two seconds at [30, 59, 60, 120 and 144 virtual Hz](testing.md#compare-virtual-display-rates) and match tick 120 (#79)
 - [ ] Report the virtual display rate in driver replies so a trace records its own cadence
-- [ ] Compare captures at matching ticks inside the cross-rate replay test (in review: #123)
+- [x] Compare captures at matching ticks inside the cross-rate replay test (#123)
+- [ ] Read the viewport origin from the capture reply instead of the literal 244 in `compact_viewer_frames_follow_display_rate_not_paint_count`
 - [ ] Load regions for actors and keep simulation at 60 Hz independent of presentation
 - [ ] Inspect terrain-aware movement in weather and changing light at strategy zoom (human check)
 - [x] Track [supply tickets by resident](testing.md#follow-a-grain-ticket) with a bounded custody log before reassignment (#77)
@@ -566,11 +567,13 @@ but cannot keep a population working across streamed regions.
 - [ ] Record or refuse `track_distance` in any journal or save of a running trial (it changes the `lanes` fingerprint, not the plan)
 - [ ] Compare visible wear on busy and quiet approaches and a stationary queue (human check)
 - [x] Match [off-camera identities, work and cargo](testing.md#check-deliveries-off-camera) across worker counts and display rates (#99)
-- [ ] Replace `assert_eq!(large, parallel)` in `tests/agents/off_camera.rs` with a deterministic sign of parallel dispatch independent of OS scheduling (in review: #123)
-- [ ] Give each off-camera test a unique scene file and let the `Scene` drop guard tolerate a missing file (in review: #123)
-- [ ] Test that `replay_state` never repaints, even if a paint is inserted in `Action::ReplayState` (in review: #123)
-- [ ] Require at least one redraw on moving on-camera ticks to catch a weakened dirty check in `Workbench::draw` (in review: #123)
-- [ ] Assert that `replay_state` appears in `--drive --schema` (in review: #123)
+- [x] Replace `assert_eq!(large, parallel)` in `tests/agents/off_camera.rs` with a deterministic sign of parallel dispatch independent of OS scheduling (#123)
+- [ ] Assert `census.cargo.is_some()` and `census.work.is_some()` on the loaded pass of `avenues_session` so a scene edit cannot silently test plain avenues twice
+- [x] Give each off-camera test a unique scene file and let the `Scene` drop guard tolerate a missing file (#123)
+- [ ] Assert the temporary directory is gone after `drop(a)` in `off_camera_scenes_have_independent_lifetimes`
+- [x] Test that `replay_state` never repaints, even if a paint is inserted in `Action::ReplayState` (#123)
+- [x] Require at least one redraw on moving on-camera ticks to catch a weakened dirty check in `Workbench::draw` (#123)
+- [x] Assert that `replay_state` appears in `--drive --schema` (#123)
 - [x] Inspect [foot contacts](testing.md#inspect-foot-contacts) on stairs and relief without advancing a walker (#82)
 - [ ] Drop the separate `height` argument of `Mesh::stairs` now that `Flight` carries it
 - [ ] Take riser 0's bottom vertex in `Flight::append` from the next tread's top instead of `edge - rise` (up to 2 ULP apart on the 51 heights where `rise * steps != height`)
