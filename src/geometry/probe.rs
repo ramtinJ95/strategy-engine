@@ -166,14 +166,14 @@ impl Cast {
     }
 }
 
-type Contact<'a> = (f64, &'a str, Part, Option<&'a str>);
+type Contact<'a> = (f64, &'a str, Part, &'a str);
 
 impl World {
     // Test related probes in one pass over the current assemblies.
     fn nearest<const N: usize>(&self, casts: [Cast; N]) -> [Option<Contact<'_>>; N] {
         let mut nearest = casts.map(|cast| {
             self.land_hit(cast)
-                .map(|(time, part, level)| (time, "$terrain", part, Some(level)))
+                .map(|(time, part, level)| (time, "$terrain", part, level))
         });
         for (id, site) in &self.sites {
             if !casts.iter().any(|cast| cast.reaches(site.model.bounds)) {
@@ -185,7 +185,7 @@ impl World {
                         if let Some(t) = cast.contact(shape)
                             && best.is_none_or(|(old, ..)| t < old)
                         {
-                            *best = Some((t, id.as_str(), part, None));
+                            *best = Some((t, id.as_str(), part, site.owner()));
                         }
                     }
                 }
@@ -207,16 +207,7 @@ impl World {
     }
 
     fn hit(&self, cast: Cast, (time, id, part, owner): Contact<'_>) -> Hit {
-        let level = (!self.spans.is_empty()).then(|| {
-            owner
-                .unwrap_or_else(|| {
-                    // Plots are validated clear of openings and rims.
-                    self.surface_at(self.sites[id].center, None)
-                        .expect("validated site support")
-                        .level
-                })
-                .to_owned()
-        });
+        let level = (!self.spans.is_empty()).then(|| owner.to_owned());
         let travel = cast.delta * time;
         Hit {
             site: id.into(),

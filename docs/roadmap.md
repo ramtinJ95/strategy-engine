@@ -302,6 +302,13 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Compare culled and unculled frames for north–south spans in the graphics suite (#90)
 - [x] Repeat the reservation wait at the west mouth and with a wide carrier (#72)
 - [ ] Resolve site support and clearance per surface and draw graded approaches
+- [x] [Place boulders under and on a dry span](../scenes/stacked-props.jsonl) (#88)
+- [ ] Keep an under-deck boulder on its own plane while dragging with the cutaway off: `camera.terrain` can jump between deck and ground, though candidates still validate atomically
+- [ ] Reconcile the road setback with the contact pad on authored roads, span through-links, stairs and grade links so a 2.0 m body clears a site at the minimum setback
+- [ ] Pin the `surface_at` error before plot errors for an unsupported levelled boulder centre, test unlevelled road and door approach vetoes on every level in `stacked`, and isolate `obstacle_on` in `round_bends` from `span.blocks_road`
+- [ ] Test `auto_roads` with `north_terrace_x` so removing the `rim_conflict` skip from `generate_on` fails (no fixture with a terrace landing generates roads today)
+- [ ] Generate a bent deck road beside a deck-level boulder on a shoulder so `round_bends(world, GROUND, ..)` in `generate_on` fails a test
+- [ ] Read the cached `self.spans.links(id)` in `check_support` like `road_level` and `rim_conflict`, and expand the reservation as `Site::parcel(ROAD_RADIUS)` does (one ULP apart for non-dyadic sizes)
 - [x] Carve a riverbed and model flow and wetness on resident terrain (#48)
 - [x] Fit or refuse a river near the map edge without sampling beyond the terrain (#74)
 - [x] Pin the frame-inclusive bound of the 5 m outlet probe in the edge tests and sample the lattice directly in the wet-footprint test (#90)
@@ -522,7 +529,12 @@ but cannot keep a population working across streamed regions.
 - [ ] State the real bound behind the lane distance overflow comment: flat maps do not cap a road at 4,096 points
 - [ ] Give the `result` constant of reply definitions in the schema an explicit string type
 - [ ] Compare visible wear on busy and quiet approaches and a stationary queue (human check)
-- [ ] Match off-camera identities, work and cargo across worker counts and display rates
+- [x] Match [off-camera identities, work and cargo](testing.md#check-deliveries-off-camera) across worker counts and display rates (#99)
+- [ ] Replace `assert_eq!(large, parallel)` in `tests/agents/off_camera.rs` with a deterministic sign of parallel dispatch independent of OS scheduling
+- [ ] Give each off-camera test a unique scene file and let the `Scene` drop guard tolerate a missing file
+- [ ] Test that `replay_state` never repaints, even if a paint is inserted in `Action::ReplayState`
+- [ ] Require at least one redraw on moving on-camera ticks to catch a weakened dirty check in `Workbench::draw`
+- [ ] Assert that `replay_state` appears in `--drive --schema`
 - [x] Inspect [foot contacts](testing.md#inspect-foot-contacts) on stairs and relief without advancing a walker (#82)
 - [ ] Drop the separate `height` argument of `Mesh::stairs` now that `Flight` carries it
 - [ ] Take riser 0's bottom vertex in `Flight::append` from the next tread's top instead of `edge - rise` (up to 2 ULP apart on the 51 heights where `rise * steps != height`)

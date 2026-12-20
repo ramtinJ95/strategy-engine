@@ -697,6 +697,13 @@ impl<'a> Mesh<'a> {
         let mut mesh = Self::default();
         // Double-sided ray/triangle intersection, clipped to the terrain hit.
         for (id, site) in &world.sites {
+            if site
+                .support
+                .as_ref()
+                .is_some_and(|s| s.cap.is_some() && Some(s.level.as_str()) == cutaway)
+            {
+                continue;
+            }
             if !ray.reaches(site.model.bounds) {
                 continue;
             }

@@ -2232,7 +2232,8 @@ Here is the ridge plan fragment:
   extending 2 m beyond each mouth and stair toe. Leave more than 4.5 m
   between facing mouths. A terrace **or** seeded relief can share the map.
   Keep the base out of ungraded relief bands, even on locally flat patches.
-  Sites keep 2 m clear of the rim, opening and stairs. Roads with no
+  Sites keep 2 m clear of the rim and stairs, and without an explicit
+  level also keep 2 m clear of the opening. Roads with no
   declared level keep 1 m clear.
 - `inspect` shows `crossings.ridge.ground` and `.upper`. Paths can join
   their ends; crossing in projection does not make a junction. Optional
@@ -2242,6 +2243,34 @@ Here is the ridge plan fragment:
   each internal boundary. The toe itself (`[-7,20]`) is `ground` at 0 m.
   A walker changes to `ridge` when rising from the foot, not before.
   The same landing convention applies to terrace stairs.
+
+To see two rocks at the same point, run the [stacked prop replay](../scenes/stacked-props.jsonl):
+
+```sh
+{
+  cat scenes/stacked-props.jsonl
+  echo '{"op":"capture","camera":{"target":[2.75,2.75],"yaw":0,"tilt":30,"target_y":3,"span":18}}'
+} | target/debug/strategy-engine > target/stacked.jsonl
+jq -c '.site_supports // .hit // .site // empty' target/stacked.jsonl
+jq -r '.png_base64 // empty' target/stacked.jsonl | base64 -d > target/stacked.png
+```
+
+`inspect.site_supports` puts **high** on `pass` at 5 m and **low** on
+`ground` at 0 m. Both sit at [2.75, 2.75], beside the two crossing lines.
+Each through-road reserves the same 1 m setback as an authored road
+on its level. Moving low to [0, 0] blocks the ground crossing; moving
+high there blocks the deck crossing. Both edits are refused.
+An authored road can run under a deck rock or over a ground rock in
+either placement order. Roads stay on one surface: shoulders belong to
+the deck, banks to ground, and only separate stair or grade links change
+levels. Plots without a level keep their 2D setbacks.
+The same pixel picks high, then low with the cap lifted.
+The ground walk stops at low, the deck walk at high. The last sweep hits
+high even though it starts outside the span. The capture shows both.
+Only boulders on dry span maps without relief or a terrace accept
+`site.level`. The parcel and rock must fit their support; touching the
+underside is allowed, protruding through it is not. Lifting the cap hides
+rocks overlapping it from the eye, not from light, rain or walkers.
 
 Can the north house send a crate to the west house? Run with and without
 the stairs, keeping both approach roads:
@@ -4120,6 +4149,7 @@ actions on stdin, one JSON object per line. Each returns a flushed frame:
 | --- | --- |
 | `{"op":"observe"}` | Read the last frame and visible text centres in `labels`. |
 | `{"op":"inspect"}` | Read one full frame even in compact mode. No repaint or clock advance. |
+| `{"op":"replay_state"}` | Read a resident trial's [fingerprint, stock and walker count](#check-deliveries-off-camera) in `replay_state`. No repaint or clock advance. |
 | `{"op":"click","label":"To mill"}` | Press and release at a unique exact text centre. Missing or ambiguous labels are errors. Text can be non-interactive; check the resulting state. |
 | `{"op":"key","key":"E","hold":70}` | Tap an egui key or hold for 0–1,200 virtual frames. Omit `hold` for a tap. |
 | `{"op":"drag","from":[702,370],"to":[655,280]}` | Left drag in full-frame pixels. This moves the courtyard fountain clear. Use equal points for a coordinate click. |
@@ -4197,6 +4227,51 @@ paints eight times, so it runs all 16 ticks without a stall.
 F4's virtual clock label stays at the 60 Hz simulation rate. This is
 **not** an FPS benchmark. CPU timings, text and pixels can vary. The driver
 cannot verify native presentation, window focus, hardware gestures or feel.
+
+### Check deliveries off camera
+
+Does the grain still move when the street is out of view? Start at tick
+3,100 with roofs on. Pause while panning, resume for a second out of sight,
+then bring the street back while the simulation keeps running.
+
+```sh
+cargo build --locked --release
+{
+  head -4 tests/dispatch/working-street.jsonl
+  echo '{"op":"step_census","ticks":3100}'
+} > target/off-camera.jsonl
+{
+  echo '{"op":"key","key":"P"}'
+  echo '{"op":"advance","frames":60}'
+  echo '{"op":"replay_state"}'
+  echo '{"op":"key","key":"P"}'
+  echo '{"op":"key","key":"D","hold":120}'
+  echo '{"op":"advance","frames":6}'
+  echo '{"op":"key","key":"P"}'
+  echo '{"op":"advance","frames":60}'
+  echo '{"op":"replay_state"}'
+  echo '{"op":"key","key":"Home"}'
+  echo '{"op":"advance","frames":60}'
+  echo '{"op":"replay_state"}'
+} | STRATEGY_DRIVE_HZ=60 target/release/strategy-engine --drive --compact target/off-camera.jsonl |
+  jq -c 'select(.replay_state) | [.census.tick,.replay_state.walkers,
+    .census.supply.carried,.census.supply.delivered,.replay_state.fingerprint.combined]'
+```
+
+Expect `[3160,1,1,2,…]`, `[3220,0,2,3,…]`, `[3280,2,2,3,…]`: tick,
+walkers in the displayed scene, loads carried, deliveries and fingerprint.
+Flour reaches the bakery at 3,181. Baking starts and a carrier picks up
+grain at 3,182; a second grain pickup follows at 3,208. No walker was
+submitted during that second. A cached paint uploads nothing even if a
+walker is still on screen, so `walkers` counts the last drawn scene.
+
+Run `cargo test --locked --test agents -- --ignored --test-threads=1 off_camera`
+to compare every [fingerprint section](#compare-two-deliveries), stock bin
+and census field except worker telemetry against both an unrendered replay
+and a camera that stays put. The test checks each away paint at 30, 60 and
+144 Hz, with worker limits 1 and 4. The street runs serially; a second case
+uses 8,192 loaded residents on 64 independent avenues and checks completed
+packing work at ticks 4,660, 4,720 and 4,780. Both maps stay resident.
 
 ## Replay a layout in the viewer
 
