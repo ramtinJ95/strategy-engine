@@ -334,10 +334,11 @@ mod tests {
         let noon = camera.projection(SUN.normalize(), side, side, heights);
         assert_eq!(camera.matrices(heights, SUN)[1], noon);
 
-        for (sun, weight) in [
-            (SUN + Vec3::X * 0.09, 0.5),
-            (Vec3::new(-0.56, 1., 0.96), 1.),
-            (Vec3::new(-1.10, 1., 0.16), 1.),
+        // Half fit: 0.3% margin. Full fit: the original 0.4%.
+        for (sun, weight, scale) in [
+            (SUN + Vec3::X * 0.09, 0.5, 1.003),
+            (Vec3::new(-0.56, 1., 0.96), 1., 1.004),
+            (Vec3::new(-1.10, 1., 0.16), 1., 1.004),
         ] {
             // At 45 degrees each metre up shifts the rectangle 1 m
             // towards +Z. Measure the eight corners in world metres.
@@ -356,8 +357,7 @@ mod tests {
                         }
                     }
                 }
-                // Half fit: 0.3% margin. Full fit: the original 0.4%.
-                let half = (max - min) * if weight == 0.5 { 0.5015 } else { 0.502 } + 0.1;
+                let half = (max - min) * 0.5 * scale + 0.1;
                 let expected = side + (half - side) * weight;
                 assert!((row.truncate().length().recip() - expected).abs() < 1e-4);
                 assert!((row.w * expected + (max + min) * 0.5 * weight).abs() < 1e-4);
@@ -392,8 +392,12 @@ mod tests {
             let along = Vec3::new(s, 0., c);
             let across = Vec3::new(c, 0., -s);
             let tilt = tilt.to_radians();
-            for minute in 600..=840 {
-                let sun = crate::Environment::new(minute).unwrap().light().direction;
+            for minute in crate::Environment::FIRST..=crate::Environment::LAST {
+                let sun = crate::Environment::new(minute)
+                    .unwrap()
+                    .sample()
+                    .light
+                    .direction;
                 let m = camera.matrices(heights, sun)[1];
                 // Project the eight corners in metres, relative to the
                 // camera target. No use of the renderer's box calculation.
