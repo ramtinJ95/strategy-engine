@@ -69,8 +69,9 @@ impl World {
                     continue;
                 }
                 for [g, d] in span.links().grades() {
-                    let strip =
-                        Bounds::segment(g - DVec2::Y * ROAD_RADIUS, d + DVec2::Y * ROAD_RADIUS);
+                    let [_, across] = span.axes();
+                    let offset = DVec2::AXES[across] * ROAD_RADIUS;
+                    let strip = Bounds::segment(g - offset, d + offset);
                     if points.windows(2).any(|p| strip.cuts(p[0], p[1])) {
                         return format!(
                             "grade link on span {id}: end one road at each landing \
@@ -332,8 +333,8 @@ impl crate::Terrace {
 
 impl crate::Span {
     fn ground_barriers(self, pad: f64) -> impl Iterator<Item = Bounds> {
-        let [west, east, _] = self.slabs();
-        [west, east]
+        let [first, last, _] = self.slabs();
+        [first, last]
             .into_iter()
             .map(move |s| Bounds {
                 min: s.min.xz() - pad,

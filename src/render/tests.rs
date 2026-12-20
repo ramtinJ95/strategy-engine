@@ -480,6 +480,7 @@ fn distant_spans_cull_without_losing_visible_landings_or_cutaway_shadows() {
                 stair_x: Some(x - 5.),
                 west_bank: None,
                 east_bank: None,
+                orientation: Default::default(),
             },
         );
     }
