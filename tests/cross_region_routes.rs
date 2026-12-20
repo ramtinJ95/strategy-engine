@@ -304,6 +304,36 @@ fn rows(db: &Connection, table: &str) -> Vec<Vec<SqlValue>> {
 }
 
 #[test]
+fn navigation_rejects_flags_as_package_names() {
+    for flag in ["--schema", "--bogus"] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_strategy-engine"))
+            .args(["--regions", "--navigation", flag])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert!(out.stderr.starts_with(b"usage: strategy-engine"));
+    }
+}
+
+#[test]
+fn navigation_cli_requires_the_section_before_reading_commands() {
+    let legacy = Package::bake(four_homes());
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_strategy-engine"))
+        .args(["--regions", "--navigation"])
+        .arg(&legacy.0)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("package has no navigation section")
+    );
+}
+
+#[test]
 fn legacy_arrays_are_not_navigation_keys() {
     let pkg = Package::bake(four_homes());
     assert!(!pkg.read().table_exists(None, "navigation").unwrap());

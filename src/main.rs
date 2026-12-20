@@ -35,7 +35,11 @@ fn main() -> io::Result<ExitCode> {
     }
     let package = match args.as_slice() {
         [flag, file] if flag == "--regions" && !file.starts_with('-') => Some((file, false)),
-        [flag, mode, file] if flag == "--regions" && mode == "--navigation" => Some((file, false)),
+        [flag, mode, file]
+            if flag == "--regions" && mode == "--navigation" && !file.starts_with('-') =>
+        {
+            Some((file, false))
+        }
         [flag, mode, file]
             if flag == "--regions" && mode == "--render" && !file.starts_with('-') =>
         {
