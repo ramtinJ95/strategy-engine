@@ -38,7 +38,7 @@ impl Worker {
         let thread = thread::Builder::new()
             .name("regions".into())
             .spawn(move || {
-                let _ = start.send(store.navigation(header).map_err(|e| e.to_string()));
+                let _ = start.send(store.navigation(&header).map_err(|e| e.to_string()));
                 while let Ok(job) = rx.recv() {
                     match job {
                         Job::Stop => break,
