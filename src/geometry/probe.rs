@@ -231,6 +231,8 @@ impl Cast {
         }
     }
 
+    /// Baked regions have no spans, so streamed sweep hits omit `level`
+    /// just like resident hits on a map without spans.
     pub(crate) fn sweep_region<'a>(
         self,
         grid: &crate::terrain::Lattice,

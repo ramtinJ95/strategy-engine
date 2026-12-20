@@ -290,7 +290,8 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Pin the resident route results that streamed crossings must match (#59)
 - [x] Build the exact route graph from [owned, ordered roads and links](testing.md#compare-resident-and-streamed-routes) (#70)
 - [x] Bake and reopen [keyed Highlands navigation](testing.md#compare-resident-and-streamed-routes) (#81)
-- [ ] Distinguish a missing site from a wrong-type `sites.plan`, or otherwise pin the guard: both now return `missing navigation site`, so tests also pass with the old `length(CAST(plan AS BLOB))` check
+- [x] Pin the `sites.plan` type guard even though a missing site and a wrong-type plan both return `missing navigation site` (#154)
+- [ ] `navigation_site_plan_filters_blob_before_lookup` relies on the owner-cover check running after the `nav_lines` loop: if cover were checked first the duplicate would give the same message without reaching the `sites.plan` type guard
 - [ ] Compare `navigation.recipe` with `source.recipe` under `COLLATE BINARY`
 - [ ] Bound type and byte length of every package column before reading it when a package is opened, beyond the navigation section
 - [ ] Reject a second `navigation` header row with a plain package error instead of `QueryReturnedMoreThanOneRow`
@@ -311,8 +312,8 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Preserve the cached page when a replacement exceeds its budget, or document why a failed load evicts it
 - [ ] Check the cell index bounds with `debug_assert!` in `mark`
 - [ ] Assert `stats.peak_pages` in both failed-load tests so counting only after publication fails
-- [ ] Pin that a streamed sweep with exactly 4,096 contacts succeeds
-- [ ] Explain in `sweep_region` and the testing guide that streamed sweeps omit `level` while baked packages have no spans
+- [x] Pin that a streamed sweep with exactly 4,096 contacts succeeds (#154)
+- [x] Explain in `sweep_region` and the testing guide that streamed sweeps omit `level` while baked packages have no spans (#154)
 - [ ] Count aborted decodes in `peak_bytes` and refused visits in `peak_work`, or document why not
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
