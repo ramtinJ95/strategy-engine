@@ -687,12 +687,12 @@ package without invalidating genuinely dry regions.
 - [ ] Avoid walking the whole bake and starting a survey worker when resident-only `Scenario::open` or `describe` cannot accept a bake-only revision
 - [x] Reuse the working-street scenario test’s atomic temporary directory guard in `tests/scenario_bake.rs` instead of naming directories by process ID alone (#126)
 - [x] Independently recompute all six bake section digests from raw SQLite rows in the scenario tests (#126)
-- [ ] Exercise halo 4 and `high_crown` in the bake digest test with a Highlands fixture using `"forest": true`
-- [ ] Test a synthetic `sites` row for north and south doors, `disconnected`, `landmark`, `construction` and a null `asset_seed`; swapping north and south currently passes
-- [ ] Check the `overview` digest by side (768, 1536 or 3072), not by whether the table exists
-- [ ] Name `hydrology.spillway.{id,at,release_lps}` in the testing guide’s bake digest format
-- [ ] Recompute `bake.navigation` independently so omitting `nav_lines.points` from its digest fails a test
-- [ ] Repack `nav_lines` and `nav_cover` in a different physical order and require the same digest, including lines in rank order
+- [ ] Exercise halo 4 and `high_crown` in the bake digest test with a Highlands fixture using `"forest": true` (in review: #141)
+- [ ] Test a synthetic `sites` row for north and south doors, `disconnected`, `landmark`, `construction` and a null `asset_seed`; swapping north and south currently passes (in review: #141)
+- [ ] Check the `overview` digest by side (768, 1536 or 3072), not by whether the table exists (in review: #141)
+- [ ] Name `hydrology.spillway.{id,at,release_lps}` in the testing guide’s bake digest format (in review: #141)
+- [ ] Recompute `bake.navigation` independently so omitting `nav_lines.points` from its digest fails a test (in review: #141)
+- [ ] Repack `nav_lines` and `nav_cover` in a different physical order and require the same digest, including lines in rank order (in review: #141)
 - [ ] Exercise a keyed 768 m bake-only scenario and read navigation once rather than twice when opening it
 - [ ] Define the format/version change and prefix `nav_cover` rows with their count in the digest, as for `sites`
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario

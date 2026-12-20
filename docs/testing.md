@@ -191,9 +191,10 @@ inside SQLite is fine. Changing even one terrain sample is not.
 #### Format 2 bake digests
 
 The [independent reader](../tests/scenario_bake/digests.rs) checks the six
-required `manifest.bake` entries directly from SQLite. Each is the lowercase
-hex SHA-256 of the literal bytes `strategy-engine/fingerprint` followed by
-one NUL byte, `2` as u32, the framed section name and the payload below.
+required `manifest.bake` entries and optional `navigation` directly from
+SQLite. Each is the lowercase hex SHA-256 of the literal bytes
+`strategy-engine/fingerprint` followed by one NUL byte, `2` as u32,
+the framed section name and the payload below.
 The name for key `recipe` is `bake/recipe`, and likewise for the other keys.
 
 Use little-endian integers and IEEE float bits. A string or blob is a u64
@@ -207,8 +208,9 @@ values, not their spelling. Tags are u8 indices starting at zero.
   (overview stride), i32 halo (4 for forest, otherwise 1), then the
   `source.recipe` fields: seed u32, landscape tag 4 (Highlands), side u16
   (default 96), homes u8, trees u8, forest bool (default false), roadside
-  u8 (default 0), rocks u8, hydrology?. Hydrology is spillway ID u32,
-  `at` as an i32 pair, release_lps u32 and runoff_mm_day u16.
+  u8 (default 0), rocks u8, hydrology?. When present, encode
+  `hydrology.spillway.{id,at,release_lps}` (u32, i32 pair, u32), then
+  `hydrology.runoff_mm_day` (u16).
 - **`routes`:** `routes.floor` and `ceiling` as one f64 pair, then `roads`
   and `paths`, each a list of lines. A line is a list of f64 coordinate
   pairs. Preserve JSON array order and SQLite REAL precision.
@@ -221,8 +223,15 @@ values, not their spelling. Tags are u8 indices starting at zero.
   with the same prefix and version. Its payload is absent for SQL NULL,
   a framed zero-length blob for an empty field, or the framed `water`
   blob otherwise.
-- **`overview`:** the framed `overview.heights` blob for bake-only sides;
-  no payload, not even a length, for resident sides.
+- **`overview`:** the framed `overview.heights` blob for sides 768, 1536
+  and 3072. Resident sides have no payload, even if the table exists.
+- **`navigation` (keyed bakes only):** `navigation.version` i32, then the
+  fields of `navigation.recipe` from seed through hydrology (no bake prefix),
+  then a list of three i32 counts: roads, paths, points. Append `nav_lines`
+  in ascending rank order: rank and revision i32, ID and level strings,
+  entrance (optional door tag), opted_out and vertices i32, points blob.
+  Finish with `nav_cover` in binary ID order: ID string, then revision,
+  x0, z0, x1, z1 as i32. Neither table has a row-count prefix.
 
 The site plan is center and size (two f64 pairs), door?, disconnected bool,
 wall_height f32?, roof_rise f32?, door_angle f32?, landmark?, construction?,
