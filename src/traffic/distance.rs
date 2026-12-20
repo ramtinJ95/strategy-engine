@@ -358,6 +358,35 @@ fn lane_distance_refuses_overflow_within_one_live_lane() {
 }
 
 #[test]
+fn blocked_walker_keeps_the_contact_tick_while_the_queue_moves() {
+    use crate::{Command, Session, traffic::State};
+    let mut plan: crate::Plan =
+        serde_json::from_str(include_str!("../../scenes/highroad.json")).unwrap();
+    plan.sites.get_mut("mill").unwrap().door_angle = Some(0.);
+    let mut s = Session::default();
+    s.execute(Command::Map { plan }).unwrap();
+    s.execute(
+        serde_json::from_str(
+            r#"{"op":"traffic","flows":[{"from":"bakery","to":"mill","count":2,"interval_ticks":60}]}"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+
+    // The 87 m switchback stops 0.5 + 0.155 + 0.3 m short at the
+    // closed door. At 2 m/s, ceil(86.045 × 30) = 2582 ticks.
+    // A follower two metres behind keeps the trial live after contact.
+    for (ticks, now, following) in [(2582, 2582, 2522), (30, 2612, 2552)] {
+        s.execute(Command::Step { ticks }).unwrap();
+        let t = s.traffic().unwrap();
+        assert_eq!(t.tick, now);
+        assert_eq!(t.agents[0].state, State::Blocked);
+        assert_eq!(t.agents[0].elapsed, 2582);
+        assert_eq!(t.agents[1].elapsed, following);
+    }
+}
+
+#[test]
 fn diversion_cannot_reassign_a_walked_prefix() {
     let mut s = crate::Session::default();
     for line in include_str!("../../scenes/diversion.jsonl").lines().take(2) {
@@ -389,10 +418,16 @@ fn diversion_cannot_reassign_a_walked_prefix() {
     // No authored detour differs only in level. Change just the cached
     // owner to exercise this check independently of endpoints and XZ.
     ledger.lanes[0][1].cuts[0].level = "deck".into();
+    let before_level_refusal = ledger.clone();
     assert_eq!(
         ledger.divert(0, lane, &detour, "bridge", 160).unwrap_err(),
         "detour changes an already travelled surface"
     );
+    assert_eq!(ledger, before_level_refusal);
+    // One ordinary route plus one detour; seven retired trips from
+    // x=-11.5 to x=11.5 still belong to the original 23 m crossing.
+    assert_eq!(ledger.remaining_routes, 4094);
+    assert_eq!(ledger.retired_um(0), 161_000_000);
 
     // A detour registered before departure is legal even with a
     // different first cell. Reusing its stored cuts later is not.
