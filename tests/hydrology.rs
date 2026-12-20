@@ -378,6 +378,7 @@ fn walker_follows_dry_bank_below_zero() {
 fn baker_rejects_invalid_spillways_before_creating_a_file_and_writes_valid_water_in_v2() {
     let temp = common::TempDir::new("cli-river");
     let dest = temp.0.join("river.sqlite");
+    assert_eq!(dest.parent(), Some(temp.0.as_path()));
     let bake = |scene: &std::path::Path| {
         std::process::Command::new(env!("CARGO_BIN_EXE_strategy-engine"))
             .arg("--bake-regions")
