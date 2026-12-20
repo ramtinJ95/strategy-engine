@@ -271,7 +271,7 @@ without losing an active trip. The setback test puts a road beside a
 neighbour's, turning left or right from all four door sides.
 
 The [assembly tests](../src/geometry/assembly.rs) sample 17 layouts by
-default. CI explicitly runs the ignored release sweeps. The full matrix
+default. The local pass runs the ignored release sweeps. The full matrix
 checks the emitted boxes and triangles on 4,968 valid layouts at 0°, 1°,
 10°, 15°, 45°, 75°, 87° and 90°. It crosses ten footprints (including
 just off square and the first furnished 4.5 m square), four entrances,
@@ -652,7 +652,7 @@ geometry emits nothing. The one camera page with a lifted roof can split
 once more (eight draws, at most three extra). No per-frame heap storage:
 the linear walk keeps up to six gaps on the stack.
 
-**Draw stress.** CI counts both passes per page at the origin, target
+**Draw stress.** The tests count both passes per page at the origin, target
 height 3 m, nine spans × nine tilts × 24 yaws. Counts below are total
 draws: reference → unbounded → bounded.
 
@@ -666,7 +666,7 @@ On one 48-house page, rotate through all four door sides and depths 4.5,
 5.21, 5.23 and 6 m. At 24 m, 30°, 0° the unbounded page took 13 camera
 and seven shadow draws instead of one each. At 180 m the new sun pass
 retains six west-facing tables and skips 42 without an extra draw.
-CI compares colour and depth over three span/tilt pairs and 12 yaws,
+The tests compare colour and depth over three span/tilt pairs and 12 yaws,
 and across two streamed grids with a house over the seam. The steep
 streamed view saves 432 camera and 240 shadow triangles.
 
@@ -689,8 +689,8 @@ including near 10 km, paired leaves in 5° steps through 90° at fixed
 views on axis and ±2°, ±5° and ±15° off axis, a full orbit in 15° steps,
 tilt 30–80°, spans 4–512 m and 0.05° steps across both unmerged and final
 submission changes. These samples do not cover every seed or adapter.
-CI checks that removing furniture or the `home2-8` hearth changes a 30°
-doorway view. It checks a 10° opening at 15° off axis, a legacy single
+The tests check that removing furniture or the `home2-8` hearth changes a 30°
+doorway view. They check a 10° opening at 15° off axis, a legacy single
 leaf and an incomplete kit with the physical roof removed. Use the same
 `--drive` [zoom trace](#compare-static-geometry-at-different-zoom-levels)
 to inspect the result interactively or offscreen.
@@ -943,8 +943,8 @@ shape constants at pipeline creation. Keep the CPU's f32 operation order,
 including the rounded shoulder weight and its complement. Moving the
 addition of the base to the end would change pick geometry. The shader
 uses `rounded()` before subtracting the shared camera origin. This
-signed-zero barrier is verified by exact readback on Metal locally and
-Mesa lavapipe in CI, **not guaranteed**. WGSL has no precise qualifier,
+signed-zero barrier passed exact readback on Metal and Mesa lavapipe
+but is **not guaranteed**. WGSL has no precise qualifier,
 Naga emits no NoContraction and Metal fast math may erase the barrier.
 If a driver folds it away, expect up to about 1.4 mm of corner drift
 at 9,900 m; `tree_vertices_match_full_precision_picks` and
@@ -2136,7 +2136,7 @@ wall times in ms for the full frame and its CPU simulation step. The waits
 are test-only. Includes the 916×740 scene and 1,160×740 composite, not
 window presentation, PNG readback or JSON encoding. This measures serialized
 latency, **not** display FPS or per-pass GPU time. Compare several release
-runs on the same hardware; don't gate CI on a machine-specific time.
+runs on the same hardware; don't require a machine-specific time to pass.
 
 The test asserts eight settlement draws for both runs and 176 vs 1,744
 dynamic bytes per frame. Both runs reuse the route swept at setup,
@@ -2895,26 +2895,30 @@ the original record. The viewer never writes back to the input file.
 
 ## What we verify now
 
-The [Engine workflow](../.github/workflows/engine.yml) runs on pull
-requests and pushes to main. It checks formatting, strict Clippy, both
-feature configurations and selected offscreen tests on Linux. A real
-PNG request must report Vulkan through Mesa's CPU driver (lavapipe).
+For every pull request, run this **local verification pass** on the
+developer's machine (currently macOS with Metal) and report the results
+in the PR. There is no longer a hosted Linux x86_64 run or a Vulkan
+check on Mesa's software renderer (lavapipe).
+
 The graphics suite compares culled and uncropped draws, incremental and
 fresh uploads, streamed and complete regions, shadows, walker motion,
 orbit, routing and editor replies.
 It doesn't benchmark a hardware GPU or replace the full graphics run.
 
-To reproduce the CI regression tests on a graphics host:
-
 ```sh
-cargo test --locked --lib work_budget -- --nocapture
+cargo fmt --check
+cargo clippy --locked --no-default-features --all-targets -- -D warnings
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --no-default-features
+cargo test --locked
+cargo test --locked --release --no-default-features --lib geometry::assembly -- --ignored --nocapture
 cargo test --locked --lib -- --ignored --test-threads=1 render::tests:: vary_one_tree_and_restore survey_holds_last_image zoom_changes_static_submission_without_reloading_or_advancing
 cargo test --locked --test agents -- --ignored --test-threads=1 captures_show cutaway_keeps capture_follows compact_viewer_frames
 cargo test --locked --test regions -- --ignored --test-threads=1
 ```
 
-The debug tests count work on fixed scenes rather than timing shared CI
-machines. Counters are local to the measuring thread, not part of release
+The debug tests count work on fixed scenes rather than timing them.
+Counters are local to the measuring thread, not part of release
 or normal engine builds. The movement test uses the serial schedule.
 
 | Probe | Ceiling |
