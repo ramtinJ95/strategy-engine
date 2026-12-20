@@ -26,7 +26,7 @@ The [game design](design.md) explains why these capabilities matter.
 | 1 | [World architecture and streaming](#1-world-architecture-and-streaming) | Passed (camera travel) | A large map with a bounded working set |
 | 2 | [Procedural asset construction](#2-procedural-asset-construction) | In progress | Reusable parts, footprints and entrances for world generation |
 | 3 | [Terrain, water and navigation](#3-terrain-water-and-navigation) | Foundations only (resident crossing) | A connected riverside settlement |
-| 4 | [Rendering and environment](#4-rendering-and-environment) | Foundations only (resident daylight) | Readable streets in motion, weather and darkness |
+| 4 | [Rendering and environment](#4-rendering-and-environment) | Foundations only (fixed resident time) | Readable streets in motion, weather and darkness |
 | 5 | [Physics, animation and population](#5-physics-animation-and-population) | Foundations only | A living settlement independent of the camera |
 | 6 | [Persistence, tooling and performance](#6-persistence-tooling-and-performance) | Foundations only (traffic fingerprints, no trial saves) | A reproducible test of the whole engine |
 | 7 | [Gameplay scripting](#7-gameplay-scripting) | Planned | Change game mechanics during play without recompiling the engine |
@@ -422,18 +422,18 @@ the preview must leave live routes, sight lines and pinned roads unchanged.
 
 ## 4. Rendering and environment
 
-**Today:** resident plans save [fixed daylight from 10:00 to 14:00](testing.md#set-resident-daylight).
-The viewer and captures share one light. Noon remains the default; the
-other colours are provisional. The [room guard](testing.md#building-visibility)
+**Today:** resident plans save [any fixed minute of the day](testing.md#set-resident-time).
+The viewer and captures use one shadow map for either sun or moon.
+Noon remains the default. Dusk and night colours are provisional.
+The [room guard](testing.md#building-visibility)
 uses the current light without moving geometry. Streamed views stay at noon.
 Camera cutaways keep the physical roof and [rain cover](testing.md#test-passage-and-rain-cover).
 A cover query does not simulate weather.
 
-**Next check:** inspect foliage and roof edges in motion with a person
-before extending the hours. [Fitting the map](testing.md#fit-the-daylight-shadow-map)
-improves endpoint contacts at all three stops, but a sharper still image
-doesn't establish motion quality. Colour approval and the night navigation
-test remain open.
+**Next check:** inspect foliage and roof edges in motion at noon, dusk
+and night. [Queue contrast](testing.md#check-the-queue-at-night) measures
+still images, not whether a person can follow a carrier through town.
+Colour approval and the night navigation test remain open.
 
 **Progress**
 
@@ -441,6 +441,12 @@ test remain open.
 - [x] Probe rain cover without changing shelter for a cutaway (#6, #47)
 - [x] Save and replay fixed resident daylight from 10:00 to 14:00 (#58)
 - [x] Fit the shadow map to visible receivers away from noon (#73)
+- [x] Save and replay a full day and night on resident maps (#83)
+- [ ] Pin the saved and command schemas' `minute` bounds to 0–1439
+- [ ] Include a string minute in the refusal table for both `map` and `set_time`
+- [ ] Check whether ambient-only hours can skip the shadow pass and off-camera walkers without changing pixels (88,916 vs 69,680 shadow triangles)
+- [ ] Use the named dirt finish instead of material code 2 in the night contrast mask
+- [ ] Review the 0.00189 ambient step limit (5.5% headroom versus under 2.5% for the other limits)
 - [x] Compare one full-scene stop at the image edge against the unfitted shadow box, since the all-caster check renders both sides into the same fitted map (#78)
 - [x] Use one padding factor for the fitted and unfitted shadow boxes so the fitted box is never the wider one (#93)
 - [ ] Check containment against the actual unfitted square so XY alone catches a full padding revert, compare noon matrices bit for bit when padded bounds exceed the camera extent, and pin a partial fit with literal values
@@ -453,7 +459,7 @@ test remain open.
 - [x] Reword the three remaining CI comments in `src/render/tests/buildings.rs` and `src/render/tests/daylight.rs` to describe local verification (#78)
 - [ ] Re-measure the 14:00 perimeter gate on a second graphics backend before relying on it there: 200 required against 204 measured leaves a four-pixel margin
 - [ ] Approve the lighting colours (human check)
-- [x] Sample [resident daylight](testing.md#set-resident-daylight) in the session before preparing viewer and capture frames (#84)
+- [x] Sample [resident daylight](testing.md#set-resident-time) in the session before preparing viewer and capture frames (#84)
 - [ ] Pin the 11:00 midpoint bits as literals in `daylight_snapshot_matches_authored_keys_and_midpoint`; `(morning + noon) / 2` matches bit for bit only with the current interpolation
 - [ ] Restrict crate-wide access to `Environment::light` to tests; `sample` is the only production entry point
 - [ ] Light the settlement through day and night and add rain
