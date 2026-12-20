@@ -179,22 +179,60 @@ impl World {
         Ok(id)
     }
 
-    // Plots and door approaches cannot straddle a rim, opening or flight.
-    pub(crate) fn site_level(&self, site: &Site) -> &str {
-        self.spans
-            .iter()
-            .find(|(_, s)| s.covers(site.center))
-            .map_or(GROUND, |(id, _)| id)
+    // The projected plot and actual triangle extrema must both fit. No
+    // corner can escape a rectangular support if their union fits.
+    pub(crate) fn check_support(
+        &self,
+        site: &crate::PlacedSite,
+        level: &str,
+    ) -> Result<Option<usize>, String> {
+        if site.level.is_none() {
+            return Ok(None);
+        }
+        let plot = site.parcel(0.);
+        let rock = projection(site.model.bounds);
+        let min = plot.min.min(rock.min);
+        let max = plot.max.max(rock.max);
+        // A rounded f32 spoke can reach beyond the parcel into a crossing.
+        let setback = Bounds { min, max }.expanded(ROAD_RADIUS);
+        let blocks = |[a, b]: [DVec2; 2]| setback.cuts(a, b);
+        for (slot, (id, span)) in self.spans.iter().enumerate() {
+            // Network::build always adds these two through-roads. Reserve
+            // their normal road setback, but only on the owning surface.
+            if level == id {
+                if !span.covers(min) || !span.covers(max) {
+                    return Err(format!("boulder must fit entirely on deck {id}"));
+                }
+                if blocks(span.links().upper) {
+                    return Err(format!("site would block the deck crossing of {id}"));
+                }
+                return Ok(span.opening().overlaps(rock).then_some(slot));
+            }
+            if level == GROUND && span.bounds().overlaps(Bounds { min, max }) {
+                let gap = span.opening();
+                let [along, _] = span.axes();
+                if min[along] <= gap.min[along] || max[along] >= gap.max[along] {
+                    return Err(format!("boulder must clear opening walls of {id}"));
+                }
+                if site.model.bounds[1].y > span.clear_height {
+                    return Err(format!("boulder protrudes through underside of {id}"));
+                }
+            }
+            if level == GROUND && blocks(span.links().ground) {
+                return Err(format!("site would block the ground crossing of {id}"));
+            }
+        }
+        Ok(None)
     }
 
     // Generate approaches only where a door can use them. A through
     // deck still participates in Network, but needs no visibility graph
     // or grade landing targets of its own.
     fn approach_levels(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(GROUND).chain(self.spans.iter().filter_map(|(id, span)| {
+        std::iter::once(GROUND).chain(self.spans.keys().filter_map(|id| {
             self.sites
                 .values()
-                .any(|s| s.door.is_some() && span.covers(s.center))
+                .any(|s| s.door.is_some() && s.owner() == id)
                 .then_some(id.as_str())
         }))
     }
@@ -390,11 +428,11 @@ impl crate::Span {
     }
 
     // Plots and legacy roads must stay outside the opening and off the rim.
-    fn blocked(self, clearance: f64) -> impl Iterator<Item = Bounds> {
+    fn blocked(self, clearance: f64, reserve_opening: bool) -> impl Iterator<Item = Bounds> {
         self.bounds()
             .rim(clearance)
             .chain(self.bank_rims(clearance))
-            .chain([self.opening().expanded(clearance)])
+            .chain(reserve_opening.then(|| self.opening().expanded(clearance)))
             .chain(self.flight().map(|f| f.bounds(clearance)))
     }
 
@@ -405,11 +443,12 @@ impl crate::Span {
 
     pub(crate) fn conflicts(self, site: &Site) -> bool {
         let plot = site.parcel(2.);
-        self.blocked(0.).any(|b| plot.crowds(b))
+        self.blocked(0., site.level.is_none())
+            .any(|b| plot.crowds(b))
     }
 
     pub(crate) fn blocks_road(self, points: &[DVec2]) -> bool {
-        self.blocked(ROAD_RADIUS)
+        self.blocked(ROAD_RADIUS, true)
             .any(|b| points.windows(2).any(|p| b.cuts(p[0], p[1])))
     }
 }
@@ -462,7 +501,7 @@ pub(super) fn connect<'a>(world: &'a World, generated: &[Road]) -> BTreeMap<&'a 
             world
                 .sites
                 .iter()
-                .filter(|(_, site)| world.site_level(site) == level)
+                .filter(|(_, site)| site.owner() == level)
                 .filter_map(|(id, site)| {
                     let (door, start) = site.entrance()?;
                     let path = if site.disconnected {
@@ -519,7 +558,7 @@ fn generate_on(world: &World, level: &str) -> Vec<Vec<DVec2>> {
     for site in world
         .sites
         .values()
-        .filter(|s| s.door.is_some() && !s.disconnected && world.site_level(s) == level)
+        .filter(|s| s.door.is_some() && !s.disconnected && s.owner() == level)
     {
         // Shorten the doorstep in tight lanes. Two facing doors can otherwise
         // request exactly the same seed point and produce no road at all.
@@ -598,7 +637,7 @@ fn generate_on(world: &World, level: &str) -> Vec<Vec<DVec2>> {
         }
         let a = pending.remove(best.1);
         if a.cost >= 0.01 {
-            let road = round_bends(world, a.path.unwrap());
+            let road = round_bends(world, level, a.path.unwrap());
             if world.rim_conflict(&road).is_some() {
                 continue;
             }
@@ -617,7 +656,7 @@ fn generate_on(world: &World, level: &str) -> Vec<Vec<DVec2>> {
 
 // Sample the same quadratic for the mesh, preview and traversal.
 // Retain the safe angular route if rounding would violate a setback.
-fn round_bends(world: &World, points: Vec<DVec2>) -> Vec<DVec2> {
+fn round_bends(world: &World, level: &str, points: Vec<DVec2>) -> Vec<DVec2> {
     if points.len() <= 2 {
         return points;
     }
@@ -632,7 +671,10 @@ fn round_bends(world: &World, points: Vec<DVec2>) -> Vec<DVec2> {
         }
     }
     rounded.push(*points.last().unwrap());
-    if world.sites.values().any(|s| s.blocks(&rounded))
+    if world
+        .sites
+        .values()
+        .any(|s| s.obstacle_on(level) && s.blocks(&rounded))
         || world.terrace.is_some_and(|t| t.blocks_road(&rounded))
         || world.spans.values().any(|s| s.blocks_road(&rounded))
         || world
@@ -656,10 +698,9 @@ struct Visibility {
 
 impl Visibility {
     fn new(world: &World, clearance: f64, extra: f64, level: &str) -> Self {
-        let mut bounds: Vec<_> = world.sites.values().map(|s| s.padded(clearance)).collect();
-        let mut corners: Vec<_> = world
-            .sites
-            .values()
+        let obstacles = world.sites.values().filter(|s| s.obstacle_on(level));
+        let mut bounds: Vec<_> = obstacles.clone().map(|s| s.padded(clearance)).collect();
+        let mut corners: Vec<_> = obstacles
             .flat_map(|s| s.padded(clearance + extra).corners())
             .collect();
         if let Some(t) = world.terrace {
