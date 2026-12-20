@@ -142,6 +142,29 @@ impl Flight {
         })
     }
 
+    // Keep the entire sole on the owning slab. At a vertical edge choose
+    // the lower tread (larger z), and at the toe choose ground. The body
+    // may start climbing early, so use the real edges rather than its Y.
+    pub(crate) fn seat_foot(self, p: &mut DVec3, inset: f64) -> bool {
+        if (p.x - self.stair_x).abs() > HALF_WIDTH || p.z < self.edge_z || p.z > self.toe() + 1. {
+            return false;
+        }
+        if p.z >= self.toe() {
+            p.z = p.z.max(self.toe() + inset);
+            p.y = 0.;
+        } else {
+            // Subtracting a negative edge can round across a riser.
+            let mut i = ((p.z - self.edge_z) / RUN) as u32;
+            if p.z < self.edge_z + f64::from(i) * RUN {
+                i -= 1;
+            }
+            let slab = self.treads().nth(i as usize).expect("inside flight");
+            p.z = p.z.clamp(slab.min.z + inset, slab.max.z - inset);
+            p.y = slab.max.y;
+        }
+        true
+    }
+
     // Only the full landing-to-landing link changes level. Walk to each
     // riser, then change elevation. Reverse the identical polyline uphill.
     pub(crate) fn direction(self, a: DVec2, b: DVec2) -> Option<bool> {

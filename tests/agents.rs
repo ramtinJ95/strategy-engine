@@ -54,7 +54,7 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
     for _ in 0..8 {
         input.push_str("{\"op\":\"step_census\",\"ticks\":16}\n");
     }
-    input.push_str("{\"op\":\"fingerprint\"}\n");
+    input.push_str("{\"op\":\"fingerprint\"}\n{\"op\":\"pose\",\"id\":0}\n");
     let sample = |workers: &str| {
         let child = Command::new(ENGINE)
             .env("STRATEGY_WORKERS", workers)
@@ -63,6 +63,8 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
             .spawn()
             .unwrap();
         let mut replies = run(child, &input, true);
+        let pose = replies.pop().unwrap();
+        assert_eq!(pose["result"], "pose");
         let fp = replies.pop().unwrap();
         assert_eq!(fp["tick"], 128);
         let used = replies
@@ -70,7 +72,7 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
             .filter_map(|r| r["workers_last_tick"].as_u64())
             .max()
             .unwrap();
-        (fp, used)
+        ((fp, pose), used)
     };
     let (serial, one) = sample("1");
     let (parallel, many) = sample("4");
