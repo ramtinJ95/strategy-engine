@@ -7,6 +7,8 @@ use std::process::{Child, Command, Stdio};
 const ENGINE: &str = env!("CARGO_BIN_EXE_strategy-engine");
 const SCENE: &str = include_str!("../scenes/terrace.jsonl");
 
+#[path = "agents/emission.rs"]
+mod emission;
 #[path = "agents/fingerprint_plan.rs"]
 mod fingerprint_plan;
 #[cfg(feature = "viewer")]

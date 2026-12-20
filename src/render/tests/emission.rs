@@ -1,0 +1,206 @@
+use super::*;
+use crate::{Command, Session, Side, geometry::Shape};
+use glam::{Vec2, Vec3};
+
+const BOTH: &str = include_str!("../../../scenes/emission.json");
+const CAPS: &str = r#"{"lantern_caps":true,"door_glass":false}"#;
+const PANES: &str = r#"{"lantern_caps":false,"door_glass":true}"#;
+
+#[test]
+fn emission_fixture_rejects_partial_updates() {
+    let mut s = Session::default();
+    s.load_emission_fixture(PANES).unwrap();
+    let original = s.emission.as_ref().unwrap().lamps;
+    for bad in [
+        r#"{"lantern_caps":true}"#,
+        r#"{"lantern_caps":true,"door_glass":0}"#,
+        r#"{"lantern_caps":true,"door_glass":false,"radius":1}"#,
+        r#"{"lantern_caps":true,"door_glass":true,"door_glass":false}"#,
+        r#"{"lantern_caps":false,"door_glass":false}"#,
+        "[true,false]",
+    ] {
+        assert!(s.load_emission_fixture(bad).is_err(), "{bad}");
+        assert_eq!(s.emission.as_ref().unwrap().lamps, original);
+    }
+}
+
+#[test]
+fn emission_only_replaces_existing_finish_bytes() {
+    let mut world = load("town");
+    let mut s = Session::default();
+    s.load_emission_fixture(BOTH).unwrap();
+    let lamps = s.emission.unwrap().lamps;
+    let mut tagged = 0;
+    let check = |id: &str, site: &crate::PlacedSite| {
+        let plain = Mesh::sites(&mut [(id, site)]);
+        let lit = Mesh::default().with_sites::<false>(&mut [(id, site)], Some(lamps));
+        assert_eq!(plain.indices, lit.indices);
+        assert_eq!(plain.vertices.len(), lit.vertices.len());
+        let mut count = 0;
+        for (a, b) in plain.vertices.iter().zip(lit.vertices) {
+            assert_eq!(a.position, b.position);
+            assert_eq!(a.paint[..3], b.paint[..3]);
+            if a.paint[3] != b.paint[3] {
+                assert_eq!((a.paint[3], b.paint[3]), (0, 131));
+                count += 1;
+            }
+        }
+        count
+    };
+    for (id, site) in &world.sites {
+        let panes = if site.door.is_some() { 2 } else { 0 };
+        let cap = usize::from(site.landmark == Some(crate::Landmark::Lantern));
+        let count = check(id, site);
+        assert_eq!(count, 8 * (panes + cap), "{id}");
+        tagged += count;
+    }
+    assert_eq!(tagged, 8 * (224 + 16));
+
+    // Authored pigment is not a role: even a glass-coloured facade
+    // must not light the wall, jambs or gable.
+    let mut store = world.sites["store"].plan.clone();
+    store.construction.as_mut().unwrap().plaster = crate::Finish::Glass;
+    world.place("store".into(), store).unwrap();
+    assert_eq!(check("store", &world.sites["store"]), 8 * 3);
+}
+
+// A box projects to the sum of three line segments. Test the pixel square
+// against the screen axes and the normals of those segments (separating axes).
+// No colour, finish byte, shader output or fixture predicate selects a box.
+struct Mask {
+    center: Vec2,
+    edges: [(Vec2, f32); 5],
+    cap: bool,
+}
+
+impl Mask {
+    fn covers(&self, pixel: Vec2) -> bool {
+        self.edges
+            .iter()
+            .all(|&(n, limit)| (pixel - self.center).dot(n).abs() <= limit)
+    }
+}
+
+fn masks(world: &World, c: Camera) -> Vec<Mask> {
+    let mut masks = Vec::new();
+    for site in world.sites.values() {
+        let front = match site.door {
+            Some(Side::North) => -Vec3::Z,
+            Some(Side::South) => Vec3::Z,
+            Some(Side::East) => Vec3::X,
+            Some(Side::West) => -Vec3::X,
+            None => continue,
+        };
+        let origin = Vec3::new(site.center.x as f32, 0., site.center.y as f32);
+        for (part, pieces) in site.model.parts() {
+            for (shape, _) in pieces {
+                let Shape::Block { center, axes } = shape else {
+                    continue;
+                };
+                let cap = part == Part::Roof && axes.iter().all(|a| a.length() == 0.125);
+                // Only glazing is 4 cm thick on a wall facing the door side.
+                let pane = part == Part::Wall
+                    && (center - origin).dot(front) > 0.
+                    && axes.iter().any(|a| a.dot(front).abs() == 0.02);
+                if !cap && !pane {
+                    continue;
+                }
+                let p = c.project(center);
+                let a = axes.map(|axis| c.project(center + axis) - p);
+                let edges = [Vec2::X, Vec2::Y, a[0].perp(), a[1].perp(), a[2].perp()].map(|n| {
+                    let radius: f32 = a.iter().map(|v| v.dot(n).abs()).sum();
+                    // Half a pixel plus 0.01 px for f32 projection rounding.
+                    (n, radius + 0.51 * n.abs().element_sum())
+                });
+                masks.push(Mask {
+                    center: p,
+                    edges,
+                    cap,
+                });
+            }
+        }
+    }
+    masks
+}
+
+#[test]
+#[ignore = "CPU-projected fixture masks and resolved pixels; requires a wgpu adapter"]
+fn daylight_emission_is_confined_to_caps_and_entrance_panes() {
+    let mut s = Session::default();
+    for line in include_str!("../../../scenes/town.jsonl").lines() {
+        s.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    s.execute(Command::Step { ticks: 900 }).unwrap();
+    let c = Camera {
+        target: [-58., -50.],
+        target_y: 1.,
+        span: 36.,
+        yaw: -19.,
+        tilt: Some(45.),
+        size: [1440, 900],
+    }
+    .resolve()
+    .unwrap();
+    let mask = masks(&s.world, c);
+    assert_eq!(mask.iter().filter(|m| m.cap).count(), 16);
+    assert_eq!(mask.iter().filter(|m| !m.cap).count(), 224);
+    let mut renderer = Renderer::new().unwrap();
+    let target = renderer.target(c.size);
+    let plain = renderer.upload(&s.world, None).unwrap();
+    let mut frame = Frame::default();
+    for minute in [1320, 720, 361, 1079] {
+        s.execute(Command::SetTime { minute }).unwrap();
+        s.prepare_frame(&mut frame, c, s.world.height_bounds()[0]);
+        renderer.draw(&plain, c, &target, None, &frame);
+        let reference = renderer.readback(&target.output).unwrap();
+        for fixture in [CAPS, PANES, BOTH] {
+            if minute != 1320 && fixture != BOTH {
+                continue;
+            }
+            s.load_emission_fixture(fixture).unwrap();
+            let g = s
+                .emission
+                .as_mut()
+                .unwrap()
+                .upload(&renderer, &s.world)
+                .unwrap();
+            let stats = renderer.draw(g, c, &target, None, &frame);
+            assert_eq!(stats.dynamic_upload_bytes, 144 + 32 * frame.len() as u64);
+            let actual = renderer.readback(&target.output).unwrap();
+            if minute != 1320 {
+                assert!(reference == actual, "emission in daylight at {minute}");
+                continue;
+            }
+            let mut bright = [0; 2];
+            for (i, (a, b)) in reference
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(actual.as_chunks::<4>().0)
+                .enumerate()
+            {
+                if a == b {
+                    continue;
+                }
+                let p = Vec2::new((i % 1440) as f32, (i / 1440) as f32) + 0.5;
+                let piece = mask
+                    .iter()
+                    .find(|m| {
+                        (if m.cap {
+                            fixture != PANES
+                        } else {
+                            fixture != CAPS
+                        }) && m.covers(p)
+                    })
+                    .unwrap_or_else(|| panic!("{fixture}: spill at {p}"));
+                let rgb = |p: &[u8; 4]| Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32);
+                let gain = (rgb(b) - rgb(a)).dot(Vec3::new(0.2126, 0.7152, 0.0722));
+                assert!(gain > 0.);
+                bright[usize::from(piece.cap)] += usize::from(gain >= 50.);
+            }
+            eprintln!("{fixture}: {bright:?} pane/cap pixels gained at least 50 luma");
+            assert!(fixture == CAPS || bright[0] >= 1000);
+            assert!(fixture == PANES || bright[1] >= 50);
+        }
+    }
+}
