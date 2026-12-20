@@ -43,20 +43,17 @@ pub enum Route {
 struct Resolved<'a> {
     pos: DVec3,
     level: &'a str,
-}
-
-enum Follow<'a> {
-    Direct,
-    Terrain,
-    Native(&'a crate::Road),
+    // Follow relief on the leg ending here.
+    follow: bool,
 }
 
 impl<'a> RoutePoint<'a> {
-    fn lift(self, world: &World, lift: f64) -> Resolved<'a> {
+    fn lift(self, world: &World, lift: f64, follow: bool) -> Resolved<'a> {
         let y = world.road_height(self.at, self.level) + lift;
         Resolved {
             pos: DVec3::new(self.at.x, y, self.at.y),
             level: self.level,
+            follow,
         }
     }
 }
@@ -92,6 +89,7 @@ impl Route {
                 Ok(Resolved {
                     pos: DVec3::new(at[0], lift + support.elevation, at[1]),
                     level: support.level,
+                    follow: true,
                 })
             })
             .collect()
@@ -259,17 +257,17 @@ impl Levels {
         &mut self,
         world: &World,
         input: Vec<Resolved<'_>>,
-        follow: Follow<'_>,
         lift: f64,
         size: DVec3,
     ) -> Result<(Vec<DVec3>, Option<Stop>), String> {
         // A mixed itinerary needs the per-leg walk below, even without spans.
-        if world.spans.is_empty() && world.terrace.is_none() && !matches!(follow, Follow::Native(_))
+        let follow = input[1].follow;
+        if world.spans.is_empty()
+            && world.terrace.is_none()
+            && input[1..].iter().all(|p| p.follow == follow)
         {
             let input = input.into_iter().map(|p| p.pos).collect();
-            let path = if matches!(follow, Follow::Terrain)
-                && let Some(field) = &world.relief
-            {
+            let path = if follow && let Some(field) = &world.relief {
                 field.profile(input, lift)?
             } else {
                 input
@@ -341,11 +339,7 @@ impl Levels {
                 });
             } else if owner == GROUND
                 && let Some(field) = &world.relief
-                && match follow {
-                    Follow::Direct => false,
-                    Follow::Terrain => true,
-                    Follow::Native(road) => road.native_leg(a, b),
-                }
+                && leg[1].follow
                 && world.bank_at(a).is_none()
                 && world.bank_at(b).is_none()
             {
@@ -404,16 +398,18 @@ impl Motion {
             return Err("speed must be 0.1..120 m/s".into());
         }
         let (size, y) = geometry::body(width, height)?;
-        let mut follow = match route {
-            Route::Points(_) | Route::On { .. } | Route::Via(_) => Follow::Terrain,
-            _ => Follow::Direct,
-        };
         let mut between = None;
         let points: Vec<_> = match &route {
             Route::Doorway(id) => {
                 let (from, to) = world.entry_line(id, y)?;
                 let level = world.sites[id].owner();
-                vec![Resolved { pos: from, level }, Resolved { pos: to, level }]
+                [from, to]
+                    .map(|pos| Resolved {
+                        pos,
+                        level,
+                        follow: false,
+                    })
+                    .to_vec()
             }
             Route::Path(id) => {
                 let (_, inside) = world.entry_line(id, y)?;
@@ -421,10 +417,11 @@ impl Motion {
                 let path = snapshot.path(id)?;
                 path.tagged(world)
                     .rev()
-                    .map(|p| p.lift(world, y))
+                    .map(|p| p.lift(world, y, false))
                     .chain([Resolved {
                         pos: inside,
                         level: path.owner(world),
+                        follow: false,
                     }])
                     .collect()
             }
@@ -432,40 +429,25 @@ impl Motion {
                 let (_, origin) = world.entry_line(from, y)?;
                 let (_, destination) = world.entry_line(to, y)?;
                 let route = match map {
-                    Some(snapshot) => snapshot.between(from, to)?,
-                    None => world.snapshot().between(from, to)?,
-                };
-                // Only the one native stroke can carry a road over relief.
-                // A spur touching a junction does not put this trip on it.
-                if world.relief.is_some()
-                    && let Some(road) = world
-                        .roads
-                        .values()
-                        .find(|r| matches!(r, crate::Road::Native { .. }))
-                    && route.windows(2).any(|p| {
-                        p[0].level == GROUND
-                            && p[1].level == GROUND
-                            && road.native_leg(p[0].at, p[1].at)
-                    })
-                {
-                    if route.len() + 2 > *Route::POINT_COUNTS.end() {
-                        return Err("terrain profile exceeds 4096 points".into());
+                    Some(snapshot) => {
+                        snapshot.between_with(from, to, |p, native| p.lift(world, y, native))?
                     }
-                    follow = Follow::Native(road);
-                }
+                    None => world
+                        .snapshot()
+                        .between_with(from, to, |p, native| p.lift(world, y, native))?,
+                };
                 between = Some([from.clone(), to.clone()]);
                 let start = Resolved {
                     pos: origin,
                     level: route[0].level,
+                    follow: false,
                 };
                 let end = Resolved {
                     pos: destination,
                     level: route.last().unwrap().level,
+                    follow: false,
                 };
-                std::iter::once(start)
-                    .chain(route.into_iter().map(|p| p.lift(world, y)))
-                    .chain([end])
-                    .collect()
+                std::iter::once(start).chain(route).chain([end]).collect()
             }
             Route::Points(points) | Route::On { points, .. } => {
                 route.custom_points(world, y, points.iter().copied())?
@@ -485,7 +467,7 @@ impl Motion {
             return Err("walking footprint crosses water; no bridge or ford".into());
         }
         let mut levels = Levels::default();
-        let (points, stop) = levels.profile(world, points, follow, y, size)?;
+        let (points, stop) = levels.profile(world, points, y, size)?;
         let position = points[0];
         let mut trip = Self {
             tick: 0,

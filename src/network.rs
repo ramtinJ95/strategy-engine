@@ -119,6 +119,16 @@ impl<'a> Snapshot<'a> {
     }
 
     pub(crate) fn between(&self, from: &str, to: &str) -> Result<Vec<RoutePoint<'a>>, String> {
+        self.between_with(from, to, |point, _| point)
+    }
+
+    // The flag belongs to the incoming graph leg, never a door approach.
+    pub(crate) fn between_with<T>(
+        &self,
+        from: &str,
+        to: &str,
+        mut resolve: impl FnMut(RoutePoint<'a>, bool) -> T,
+    ) -> Result<Vec<T>, String> {
         if from == to {
             return Err("choose two different buildings".into());
         }
@@ -153,11 +163,34 @@ impl<'a> Snapshot<'a> {
             }
             reason
         })?;
+        // Classify each original pair before coalescing junctions. A chain
+        // of EPS joins can leave the retained point off the next stroke.
+        // The first graph point is already the end of the start path.
+        let native = self
+            .world
+            .relief
+            .as_ref()
+            .and_then(|_| self.roads().find(|r| matches!(r, Road::Native { .. })));
+        let legs = road.windows(2).map(|p| {
+            let follows = p[0].level == GROUND
+                && p[1].level == GROUND
+                && native.is_some_and(|r| r.native_leg(p[0].at, p[1].at));
+            (p[1], follows)
+        });
         let mut route = Vec::with_capacity(start.len() + road.len() + end.len());
-        route.extend(start.tagged(self.world));
-        route.extend(road);
-        route.extend(end.tagged(self.world).rev());
-        route.dedup_by(|a, b| a.level == b.level && a.at.distance(b.at) <= EPS);
+        let mut last: Option<RoutePoint<'a>> = None;
+        for (p, follows) in start
+            .tagged(self.world)
+            .map(|p| (p, false))
+            .chain(legs)
+            .chain(end.tagged(self.world).rev().map(|p| (p, false)))
+        {
+            if last.is_some_and(|q| p.level == q.level && p.at.distance(q.at) <= EPS) {
+                continue;
+            }
+            route.push(resolve(p, follows));
+            last = Some(p);
+        }
         Ok(route)
     }
 }

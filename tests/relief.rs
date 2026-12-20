@@ -89,6 +89,51 @@ fn native_road_itinerary_forecast_and_lane() {
 }
 
 #[test]
+fn native_road_survives_chained_junctions_in_both_directions() {
+    let mut s = Session::default();
+    let mut map: Value = serde_json::from_str(HILL.lines().next().unwrap()).unwrap();
+    let plan = &mut map["plan"];
+    plan.as_object_mut().unwrap().remove("spans");
+    plan["sites"]["west"] = json!({"center":[4,15],"size":[4,4],"door":"east","door_angle":90});
+    plan["roads"]["spur1"] = json!([[8.5, 10.250000008], [7.5, 10.250000008]]);
+    plan["roads"]["spur2"] = json!([[8.5, 16], [8.5, 10.250000016]]);
+    send(&mut s, map);
+
+    // Both joins are 8 nm apart. Eastbound the route keeps the first
+    // point, 16 nm off climb; westbound it keeps the nearer junction.
+    for (from, to, z, y) in [
+        ("west", "east", 10.250000016, 1.6246933630952995),
+        ("east", "west", 10.250000008, 1.6084319169549217),
+    ] {
+        let route = send(&mut s, json!({"op":"route","from":from,"to":to}));
+        assert_eq!(route["via"][3]["at"], json!([8.5, z]));
+        let mut trip = json!({"op":"forecast","route":{"between":{"from":from,"to":to}},
+            "speed":2,"width":0.6,"height":1.8});
+        let forecast = send(&mut s, trip.clone());
+        assert_eq!(forecast["status"], "arrived");
+        assert_eq!(forecast["tick"], 1588);
+        trip["op"] = json!("travel");
+        let start = send(&mut s, trip);
+        assert_eq!(start["points"], forecast["points"]);
+        let sample = send(&mut s, json!({"op":"step","ticks":500}));
+        let arrived = send(&mut s, json!({"op":"step","ticks":1088}));
+        assert_eq!(arrived["status"], "arrived");
+        assert_eq!(arrived["tick"], 1588);
+
+        send(
+            &mut s,
+            json!({"op":"traffic","flows":[{"from":from,"to":to,"count":1,"interval_ticks":24}]}),
+        );
+        let traffic = send(&mut s, json!({"op":"step","ticks":500}));
+        for state in [&sample, &traffic["agents"][0]] {
+            assert!((state["position"][1].as_f64().unwrap() - y).abs() < 1e-10);
+        }
+        let end = send(&mut s, json!({"op":"step","ticks":1088}));
+        assert_eq!(end["agents"][0]["arrived_at"], 1588);
+    }
+}
+
+#[test]
 fn native_road_rejects_a_bank_without_touching_the_walk() {
     let start = || {
         let mut s = Session::default();
@@ -229,8 +274,14 @@ fn unrelated_native_road_does_not_limit_a_flat_trip() {
     assert_eq!(before["status"], "arrived");
     assert_eq!(before["tick"], 4045);
     assert_eq!(before["points"].as_array().unwrap().len(), 4097);
-    // Neither a remote road nor a spur sharing a single junction is a leg.
-    for points in [[[0, 0], [0, 2]], [[100, 90], [100, 91]]] {
+    // A remote stroke, a single junction, a collinear extension and a
+    // parallel near miss are all outside the flat itinerary.
+    for points in [
+        [[0., 0.], [0., 2.]],
+        [[100., 90.], [100., 91.]],
+        [[0., 90.], [2., 90.]],
+        [[100., 90.0001], [102., 90.0001]],
+    ] {
         send(
             &mut s,
             json!({"op":"native_road","id":"spur","points":points,"native_width":1.3}),
