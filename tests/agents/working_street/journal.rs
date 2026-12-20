@@ -517,6 +517,37 @@ fn journal_rejects_bad_section_names_before_replay() {
 }
 
 #[test]
+fn journal_keeps_running_after_refused_starts_and_observations() {
+    let mut live = recording();
+    let mut control = scene(STREET);
+    let step = json!({"op":"step","ticks":1});
+    same(&mut live, &mut control, &orders());
+    same(&mut live, &mut control, &step);
+    for cmd in [
+        json!({"op":"travel","route":{"between":{"from":"store","to":"missing"}},"speed":2,"width":0.6,"height":1.8}),
+        json!({"op":"generate","recipe":{"seed":25,"landscape":"street","homes":5,"trees":0,"rocks":0}}),
+        json!({"op":"fingerprint"}),
+    ] {
+        let before = serde_json::to_vec(live.export_journal().unwrap()).unwrap();
+        if cmd["op"] == "fingerprint" {
+            let reply: Value = serde_json::from_slice(&execute(&mut live, &cmd).unwrap()).unwrap();
+            assert_eq!(reply["result"], "fingerprint");
+            assert_eq!(reply["tick"], 3);
+        } else {
+            assert!(execute(&mut live, &cmd).is_err(), "{cmd}");
+        }
+        assert_eq!(live.journal_stop(), None, "{cmd}");
+        assert_eq!(
+            serde_json::to_vec(live.export_journal().unwrap()).unwrap(),
+            before,
+            "{cmd}"
+        );
+        let next = same(&mut live, &mut control, &step);
+        assert_eq!(next["tick"], trace(&mut live)["target"]["tick"]);
+    }
+}
+
+#[test]
 fn journal_freezes_only_when_an_accepted_command_ends_the_trial() {
     let first = |scene: &str| serde_json::from_str::<Value>(scene.lines().next().unwrap()).unwrap();
     let map = first(include_str!("../../../scenes/production.jsonl"));
