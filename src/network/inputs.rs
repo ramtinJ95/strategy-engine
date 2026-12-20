@@ -61,13 +61,37 @@ fn bits<'a>(via: &[RoutePoint<'a>]) -> Itinerary<'a> {
 }
 
 fn compare(world: &World, avoid: Option<&str>) {
+    compare_with(world, avoid, None);
+}
+
+pub(crate) fn compare_with(
+    world: &World,
+    avoid: Option<&str>,
+    package: Option<crate::regions::Navigation>,
+) {
     let mut reference = world.snapshot();
     let mut actual = world.snapshot();
     reference.avoid_road = avoid;
     actual.avoid_road = avoid;
     let old = original(&reference).unwrap();
-    let input = Inputs::from(&actual);
-    let detached = Network::build(&input, |id| id).unwrap();
+    let input;
+    let graph;
+    let detached = if let Some(nav) = &package {
+        assert_eq!(
+            nav.inputs.roads,
+            reference.roads().cloned().collect::<Vec<_>>()
+        );
+        assert_eq!(nav.paths.len(), actual.paths.len());
+        for (id, path) in &mut actual.paths {
+            *path = nav.paths[*id].2.clone();
+        }
+        assert_eq!(actual.paths, reference.paths);
+        &nav._graph
+    } else {
+        input = Inputs::from(&actual);
+        graph = Network::build(&input, |id| id).unwrap();
+        &graph
+    };
     // Node order is observable even when no door happens to use a link.
     assert_eq!(bits(&old.nodes).1, bits(&detached.nodes).1);
     assert_eq!(old.edges, detached.edges);
@@ -83,6 +107,13 @@ fn compare(world: &World, avoid: Option<&str>) {
         }
     }
     reference.network.set(Ok(old)).unwrap();
+    let baked = package.is_some();
+    let empty = World::default();
+    if let Some(nav) = package {
+        // No resident pass to rebuild if the injected graph is bypassed.
+        actual.world = &empty;
+        actual.network.set(Ok(nav._graph)).unwrap();
+    }
     let mut session = Session {
         world: world.clone(),
         ..Session::default()
@@ -91,7 +122,7 @@ fn compare(world: &World, avoid: Option<&str>) {
     for &from in &ids {
         for &to in &ids {
             let expected = reference.between(from, to);
-            let got = if avoid.is_some() {
+            let got = if baked || avoid.is_some() {
                 actual.between(from, to)
             } else {
                 session
@@ -120,6 +151,7 @@ fn span_endpoints_and_landing_routes_match() {
         &scene(include_str!("../../scenes/turned-grade.jsonl")),
         None,
     );
+    compare(&scene(include_str!("../../scenes/terrace-rim.jsonl")), None);
     compare(
         &scene(include_str!("../../scenes/turned-ridge.jsonl")),
         None,
@@ -265,6 +297,58 @@ fn span_id_order_breaks_a_tie_between_tunnels() {
 }
 
 #[test]
+fn three_spans_break_a_tunnel_tie_by_id_not_position() {
+    let span =
+        |x| json!({"center":[x,0],"size":[16,8],"height":4,"clear_height":3.4,"opening_width":3});
+    let plan = json!({
+        "spans":{"z":span(-10),"a":span(10),"m":span(-34)},
+        "roads":{"north_road":[[-36,-5],[12,-5]],"south_road":[[-36,5],[12,5]]},
+        "sites":{
+            "north":{"center":[0,-10],"size":[4,4],"door":"south","door_angle":90},
+            "south":{"center":[0,10],"size":[4,4],"door":"north","door_angle":90}
+        }
+    });
+    // West to east: m, z, a. The two 30 m alternatives are z and a.
+    // Check all three ordinals, not just the winning passage.
+    let world = scene(&json!({"op":"map","plan":plan}).to_string());
+    let input = Inputs::from(&world.snapshot());
+    let graph = Network::build(&input, |id| id).unwrap();
+    let decks: Vec<_> = graph
+        .nodes
+        .iter()
+        .filter(|p| p.level != GROUND)
+        .map(|p| (p.level, p.at.x))
+        .collect();
+    // The upper link ends 1 m beyond each side of the 3 m opening.
+    assert_eq!(
+        decks,
+        [
+            ("a", 7.5),
+            ("a", 12.5),
+            ("m", -36.5),
+            ("m", -31.5),
+            ("z", -12.5),
+            ("z", -7.5)
+        ]
+    );
+    check_tie(
+        plan,
+        ["north", "south"],
+        GROUND,
+        &[
+            [0., -8.],
+            [0., -7.25],
+            [0., -5.],
+            [10., -5.],
+            [10., 5.],
+            [0., 5.],
+            [0., 7.25],
+            [0., 8.],
+        ],
+    );
+}
+
+#[test]
 fn duplicate_consecutive_point_adds_no_segment() {
     let input = |points| Inputs {
         roads: vec![Road::Plain(points)],
@@ -283,6 +367,18 @@ fn duplicate_consecutive_point_adds_no_segment() {
     assert_eq!(
         bits(&graph.shortest(start, end).unwrap()),
         bits(&original.shortest(start, end).unwrap())
+    );
+    // The raw graph keeps two coincident nodes, but takes this corner once.
+    let via = graph.shortest(start, end).unwrap();
+    assert_eq!(
+        via.iter()
+            .map(|p| (p.at.to_array(), p.level))
+            .collect::<Vec<_>>(),
+        [
+            ([0.5, 0.], "ground"),
+            ([1., 0.], "ground"),
+            ([1., 0.5], "ground")
+        ]
     );
 }
 

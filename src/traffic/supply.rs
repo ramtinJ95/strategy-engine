@@ -64,9 +64,9 @@ pub struct Request {
     #[serde(skip)]
     initial_units: u32,
     #[serde(skip)]
-    source: usize,
+    pub(super) source: usize,
     #[serde(skip)]
-    target: usize,
+    pub(super) target: usize,
     #[serde(skip)]
     route: Lane,
 }

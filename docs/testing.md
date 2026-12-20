@@ -50,6 +50,7 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `supply_plan` | Export stock, crew sizes and remaining requests once everyone is home. |
 | `convoy` | Hold, divert or release one zero-based traffic `lane`. Returns the full traffic state. |
 | `census` | Read population, road occupancy, queues, arrivals and CPU worker usage without the agent list. |
+| `lane_distance` | Read [cumulative distance by lane](#measure-distance-travelled) for single-trip resident traffic. |
 | `step_census` | Advance traffic by 0–3,600 ticks and return only the census, including work totals. |
 | `resident` | Look up one traffic agent and their order by zero-based integer `id`. |
 | `forecast` | Predict arrival or first contact on the current layout without changing the trial. |
@@ -1414,6 +1415,27 @@ each facet touched by the swept square body, half the width times
 0.22 m). No ground is cut or raised. The bounding window is limited
 to 2,048 cells, paint to 4,096 triangles and motion to 4,096 points.
 
+### Compare the ridge and flat walks
+
+Can a walker on the native crest reach the same XZ at the same tick
+as one on flat ground? Run these **separate worlds** in one session:
+
+```sh
+target/release/strategy-engine <<'EOF'
+{"op":"generate","recipe":{"landscape":"highlands","seed":73,"homes":0,"trees":0,"rocks":0}}
+{"op":"travel","route":{"on":{"level":"ground","points":[[22,-3.987118138533175],[22,0],[22,4]]}},"speed":2,"width":0.6,"height":1.8}
+{"op":"step","ticks":120}
+{"op":"map","plan":{"sites":{}}}
+{"op":"travel","route":{"on":{"level":"ground","points":[[18,0],[26,0]]}},"speed":2,"width":0.6,"height":1.8}
+{"op":"step","ticks":120}
+EOF
+```
+
+Both walkers reach `[22,0]` at tick 120, with centres about 13.507 and
+1.120 m high. This is not a cave yet. The [controls](../tests/terrain/crest.rs)
+also pin the unsplit walk: omit the middle waypoint and z at tick 120
+is `2.220446049250313e-16`, not zero.
+
 ## Inspect a generated pass
 
 Open `--viewer scenes/highlands.jsonl`. **Frame terrain** shows the whole
@@ -1962,6 +1984,24 @@ Expect one point on `pass`, none on `ground`. Raw nodes / directed arcs
 are 10 / 26 on highlands, 26 / 86 on town, 128 / 128 on avenues and
 24 / 84 on the layered ridge. Coincident endpoints count separately.
 
+Bake keyed Highlands navigation and require it on open:
+
+```sh
+cargo build --locked --release
+bin=target/release/strategy-engine
+dir=$(mktemp -d)
+jq -c '.recipe.homes=4' scenes/range.jsonl > "$dir/pass.jsonl"
+"$bin" --bake-regions --navigation "$dir/pass.jsonl" "$dir/pass.sqlite"
+"$bin" --regions --navigation "$dir/pass.sqlite" </dev/null
+sqlite3 -readonly "$dir/pass.sqlite" 'SELECT count(*),sum(vertices),sum(length(points)) FROM nav_lines;'
+cargo test --locked --lib regions::navigation
+```
+
+Expect 64 regions, a silent open and `5|18|288` (lines, points, bytes).
+The tests compare every ordered endpoint pair with the resident graph.
+Ordinary bakes omit navigation. Requiring it then fails with `package has
+no navigation section`. No survey command uses the graph yet.
+
 Three controls explain what the simulation must preserve:
 
 - The straight walk from [1, −192] to [−1, 192] must keep exactly two
@@ -2102,6 +2142,7 @@ Here is the ridge plan fragment:
 - Use up to 16 spans on a resident map. Leave **more than 0.5 m** along
   at least one axis between a span's base and any other span's base or
   any part of a terrace (shelf, flight or landing), even at corners.
+  The only exception is a [declared flush face](#walk-from-a-terrace-onto-a-deck).
   The plan compares unpadded coordinates in `f64`; exactly 0.5 m fails.
   In the drawn mesh the gap can be smaller by the rounding of the two
   facing coordinates (at most half a local `f32` spacing per face).
@@ -2371,6 +2412,45 @@ for bank in north_bank south_bank; do
   } | "$bin"
 done
 ```
+
+### Walk from a terrace onto a deck
+
+In [terrace-rim](../scenes/terrace-rim.jsonl), `pass.north_terrace_x: 1`
+connects the plan's 20-step shelf to the north end of a `north_south`
+deck. The faces must meet exactly, with no gap or overlap. Use the shelf
+height (3.6 m here). Both the decimal height and `steps × 0.18` are
+accepted; the physical top uses the latter on both sides.
+
+Keep the link at least 1 m inside each side of the deck. No north bank
+or span stairs. Only the deck's north face may touch the shelf; all
+other base clearances still apply, including the terrace stairs.
+`inspect.crossings.pass.north` is `[[1,-9],[1,-7]]`, ground first.
+End each road at its landing. A road may neither cross this face nor
+run along it. Within the face width, a vertex or parallel segment within
+`1e-8` m of a landing line counts as touching it, matching the network’s
+join tolerance. Only an endpoint at the exact landing is allowed; a road
+1e-6 m farther out can run parallel without joining. A skew road cannot
+join mid-segment either. Only the complete landing pair transfers a walker.
+
+```sh
+bin=target/release/strategy-engine
+{
+  cat scenes/terrace-rim.jsonl
+  echo '{"op":"step","ticks":120}'
+  echo '{"op":"pick","camera":{"target":[1,-8.01],"target_y":3.6,"tilt":75,"span":12},"pixel":[480,300]}'
+  echo '{"op":"pick","camera":{"target":[1,-7.99],"target_y":3.6,"tilt":75,"span":12},"pixel":[480,300]}'
+  echo '{"op":"capture","camera":{"yaw":-38,"tilt":54,"span":46,"target_y":3,"size":[1104,800]}}'
+  echo '{"op":"move_stairs","x":1}'
+  echo '{"op":"step","ticks":600}'
+} | "$bin" > target/terrace-rim.jsonl
+jq -c 'if .agents then [.tick,.agents,.lanes[0].manifest] elif .result=="pick" then [.level,.terrain] else .error // empty end' target/terrace-rim.jsonl
+```
+
+Expect a **nonzero** batch exit for the rejected stair move. At [tick
+120](../scenes/terrace-rim.jpg), the walker is on `pass` at `[1,-8]`.
+Picks 1 cm either side report `ground`/`terrace` then `pass`/`span`.
+Camera rounding can put a pick aimed at the line on either side. Use
+`surface` for exact ownership. The same trial delivers one crate at tick 720.
 
 ## Capture a view
 
@@ -2685,14 +2765,19 @@ outside the camera view. A separate traffic check puts the floor at −9 m
 and tests both the 14:00 submission bound and a 15° shadow from an
 offscreen walker.
 
-Project the two visible rectangles at floor and ceiling into light space.
-Centre on their midpoint and pad each half-width by 0.4% + 10 cm. A
-caster on a receiver's ray shares its XY, not its depth, so keep the full
-old Z interval. Use the same matrix for submission and sampling. Blend
-centre and half-widths linearly from the original square to the fitted
-box over the first 18 cm change in horizontal shadow displacement per
-metre of rise relative to noon. Both endpoints get the full fit. At
-noon skip the adjustment entirely. No snapping, bias or colour changes.
+Project the visible rectangles at floor and ceiling into light space.
+Blend from the square to a box centred on their midpoint over the first
+18 cm change in horizontal shadow displacement per metre of rise from
+noon. Use **one margin for both boxes** at each instant: 10 cm plus
+0.2% of each half-width at noon, 0.3% halfway and 0.4% at full fit.
+Pad before blending. The square encloses the shifted fit even when one
+axis has no slack. Preserve the padded square's depth for upstream
+casters and use the same matrix for submission and sampling.
+
+Run `cargo test --locked --lib shadow_fit` to check the 36 m, 84 m and
+survey lenses through all 241 daylight minutes. With the 36 m target
+centred between −16 and 22 m, both X half-widths at 14:00 are 50.099 m;
+the old 0.2% square was 49.999 m. Noon stays on the original path.
 
 **Common reference.** The 4096² check above changes its bounds too:
 at 84 m the 10:00 wall-base mean rose from 0.25 to 0.61. To isolate
@@ -3329,6 +3414,33 @@ to 1–64 before launch. The census includes timing-dependent worker usage;
 traffic replay state does not. This deliberately favourable layout tests
 throughput, not a town where everyone competes for the same bridge.
 
+### Measure distance travelled
+
+Which road stays busy when a convoy stops? The `lane_distance` reply
+contains `tick`, `lanes_um` in zero-based input order (1–256 lanes) and
+`total_um`. Each walker contributes their accepted 3D route distance,
+rounded once to integer micrometres, including the last fraction before
+arrival or obstruction. Subtract two readings for an interval. Waiting,
+queueing and drawing add nothing. This measures travel, not surface wear.
+
+```sh
+{
+  cat scenes/avenues.jsonl
+  echo '{"op":"step_census","ticks":3200}'
+  echo '{"op":"lane_distance"}'
+  echo '{"op":"convoy","lane":0,"action":"hold"}'
+  echo '{"op":"step_census","ticks":264}'
+  echo '{"op":"lane_distance"}'
+} | target/release/strategy-engine | jq -c 'select(.result=="lane_distance") | [.tick,.lanes_um[:2],.total_um]'
+```
+
+Expect `[3200,[7150933376,7150933376],457659736064]` and
+`[3464,[7150933376,8277333376],528622936064]`. Lane 0 stays still;
+each other lane adds 128 × 264/30 metres. Start a new trial to reset.
+Supply and multiple trips are refused: turning home discards the previous
+leg's progress and can discard a detour. The query requires a resident
+`traffic` trial, not solo travel or a streamed survey.
+
 ### Follow individual work orders
 
 [Shift](../scenes/shift.jsonl) sends 12 residents to the mill with
@@ -3580,8 +3692,33 @@ before pickup. Source and destination come from the request.
 Only the trial holds the active tickets, serial and retry state, and last
 4,096 events. Reservations follow crew order; after movement, pickups and
 hand-offs follow resident ID order. The fingerprint includes the oldest
-retained sequence (zero until wrap) and the events in order. The test reads
-the log directly; there is no trace command or reassignment yet.
+retained sequence (zero until wrap) and the events in order. To read them
+without advancing the trial:
+
+```sh
+{
+  head -4 tests/dispatch/working-street.jsonl
+  for n in 30 1089; do
+    printf '{"op":"step","ticks":%s}\n' "$n"
+    echo '{"op":"custody_trace","since":0}'
+  done
+} | target/release/strategy-engine | jq -c 'select(.result=="custody_trace") |
+  [.tick, [.active[].resident], [.events[] | select(.resident==1) |
+    [.sequence,.stage,.previous,.next]]]'
+```
+
+At tick 30, residents 0 and 1 are active. Resident 1 has rows 1 (reserved,
+source → source) and 3 (carried, source → resident). At 1,119 neither is
+active. Expect two more rows for resident 1: 6 (at_destination, resident →
+destination) and 7 (delivered, destination → destination). Bin IDs index
+the trial's fixed `supply.stock` list; here grain goes from store 0 to mill 1.
+
+`limit` is 1–256 events (default 64), from the newest page, returned in
+sequence order. Set `since` to the first sequence wanted, inclusive. If
+`truncated` is true the log has wrapped: earlier cursors start at `oldest`.
+Every page includes all active tickets in resident order, with `sequence`
+null if the last transition has fallen out of the ring. Per request,
+`unclaimed` + active quantity + `delivered` equals `units`. No reassignment yet.
 
 ### Share a single-file road
 
