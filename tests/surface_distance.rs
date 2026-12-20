@@ -259,6 +259,21 @@ fn tracking_is_explicit_bounded_and_atomic() {
                 Some("distance tracking exceeds 4096 directed routes")
             );
             assert_eq!(fingerprint(&mut s), before);
+
+            let held = read(&mut s, 30);
+            assert_eq!((held.tick, held.total_um), (30, 0));
+            assert!(s.traffic().unwrap().resident(0).unwrap().held);
+            send(&mut s, r#"{"op":"convoy","lane":0,"action":"release"}"#);
+            // 225 ticks at 2 m/s: 3.5 m from s2 to the road, then 4 m
+            // west along z=0. The bypass turns south at x=-1 instead.
+            let resumed = read(&mut s, 225);
+            let carrier = s.traffic().unwrap().resident(0).unwrap();
+            assert!(!carrier.held);
+            let p = carrier.agent.position.unwrap();
+            assert_eq!([p.x, p.z], [-4., 0.]);
+            assert_eq!(resumed.lanes_um[0], [7_500_000, 0]);
+            assert_eq!(cell(&resumed, "ground", [-3, 0]), 1_000_000);
+            assert_eq!(cell(&resumed, "ground", [-3, 1]), 0);
         } else {
             assert_eq!(
                 result.unwrap_err(),

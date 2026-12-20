@@ -1,0 +1,510 @@
+use super::super::{check_balance, check_store_crew, delivery};
+use super::json as parse;
+use super::{STREET, TempDir, orders, replies, scene};
+use rusqlite::Connection;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    io::{BufRead, BufReader, Write},
+    process::{Child, ChildStdout, Command, Stdio},
+};
+use strategy_engine::{Session, regions};
+
+fn fixture(source: &str, bake: bool) -> TempDir {
+    let root = TempDir::new("scenario");
+    let dir = root.0.join("street");
+    fs::create_dir(&dir).unwrap();
+    let plan = json!({"op":"map","plan":scene(source).world});
+    fs::write(dir.join("plan.jsonl"), format!("{plan}\n")).unwrap();
+    if bake {
+        regions::bake_with_navigation(
+            serde_json::from_value(parse(source)["recipe"].take()).unwrap(),
+            &dir.join("regions.sqlite"),
+        )
+        .unwrap();
+    }
+    let describe = json!({"op":"describe_scenario","revision":"street","bake":bake});
+    let reply = replies(Some(&root.0), &format!("{describe}\n"), true);
+    fs::write(
+        dir.join("manifest.json"),
+        parse(&reply[0])["manifest"].to_string(),
+    )
+    .unwrap();
+    root
+}
+
+fn save(name: &str, expected: u64) -> Value {
+    json!({"op":"save_slot","slot":name,"expected_revision":expected})
+}
+
+fn open(name: &str) -> Value {
+    json!({"op":"open_slot","slot":name})
+}
+
+fn convoy(action: &str) -> Value {
+    json!({"op":"convoy","lane":0,"action":action})
+}
+
+struct Agent(Child, BufReader<ChildStdout>, bool);
+
+impl Agent {
+    fn new(root: &TempDir) -> Self {
+        let mut child = Command::new(crate::ENGINE)
+            .arg("--scenario")
+            .arg(&root.0)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let out = BufReader::new(child.stdout.take().unwrap());
+        let mut agent = Self(child, out, false);
+        assert_eq!(
+            agent.ok(json!({"op":"open_scenario","revision":"street","record":true}))["record"],
+            true
+        );
+        agent
+    }
+
+    fn send(&mut self, cmd: &Value) -> String {
+        writeln!(self.0.stdin.as_mut().unwrap(), "{cmd}").unwrap();
+        let mut line = String::new();
+        assert_ne!(self.1.read_line(&mut line).unwrap(), 0);
+        line
+    }
+
+    fn ok(&mut self, cmd: Value) -> Value {
+        let reply = parse(&self.send(&cmd));
+        assert_ne!(reply["result"], "error", "{reply}");
+        reply
+    }
+
+    fn same(&mut self, control: &mut Session, cmd: Value) -> Value {
+        let reply = self.send(&cmd);
+        let expected = control
+            .execute(serde_json::from_value(cmd.clone()).unwrap())
+            .unwrap();
+        assert_eq!(
+            reply,
+            format!("{}\n", serde_json::to_string(&expected).unwrap()),
+            "{cmd}"
+        );
+        parse(&reply)
+    }
+
+    fn refusal(&mut self, cmd: Value, reason: &str) {
+        let reply = parse(&self.send(&cmd));
+        assert!(
+            reply["error"].as_str().is_some_and(|s| s.contains(reason)),
+            "{reason}: {reply}"
+        );
+        self.2 = true;
+    }
+
+    fn reject(&mut self, control: &mut Session, cmd: Value, reason: &str) {
+        self.refusal(cmd, reason);
+        for query in [
+            json!({"op":"inspect"}),
+            json!({"op":"step","ticks":0}),
+            json!({"op":"fingerprint"}),
+            json!({"op":"reorder","request":0,"units":1}),
+            json!({"op":"step","ticks":1}),
+        ] {
+            self.same(control, query);
+        }
+    }
+}
+
+impl Drop for Agent {
+    fn drop(&mut self) {
+        drop(self.0.stdin.take());
+        let status = self.0.wait().unwrap();
+        if !std::thread::panicking() {
+            assert_eq!(status.code(), Some(i32::from(self.2)));
+        }
+    }
+}
+
+#[test]
+fn slot_reopens_in_fresh_processes_between_orders_and_after_fuel() {
+    let root = fixture(STREET, false);
+    let mut live = Agent::new(&root);
+    let mut control = scene(STREET);
+    let mut fuel = 0;
+    let mut revision = 0;
+    for (tick, cmd) in delivery() {
+        fuel += u32::from(cmd["op"] == "restock");
+        let state = live.same(&mut control, cmd);
+        assert_eq!(state["tick"], tick);
+        check_balance(&mut control, &state, tick, fuel);
+        check_store_crew(&mut control, tick);
+        if tick == 360 {
+            live.same(&mut control, convoy("hold"));
+        }
+        let fp = live.same(&mut control, json!({"op":"fingerprint"}));
+        assert_eq!(fp["sections"].as_object().unwrap().len(), 9);
+        if tick == 360 || (tick == 9840 && fuel == 1) {
+            let saved = live.ok(save("grain", revision));
+            revision += 1;
+            let target =
+                json!({"epoch":1,"tick":tick,"last_applied_seq":if tick==360 {1} else {4}});
+            assert_eq!(
+                saved,
+                json!({"result":"saved","slot":"grain","revision":revision,"target":target})
+            );
+            drop(live);
+            live = Agent::new(&root);
+            let restored = live.ok(open("grain"));
+            assert_eq!(restored["paused"], true);
+            assert_eq!(restored["target"], target);
+            assert_eq!(restored["revision"], revision);
+            assert_eq!(restored["fingerprint"]["sections"], fp["sections"]);
+            for cmd in [
+                json!({"op":"inspect"}),
+                json!({"op":"step","ticks":0}),
+                json!({"op":"fingerprint"}),
+            ] {
+                live.same(&mut control, cmd);
+            }
+        }
+        if tick == 360 {
+            live.same(&mut control, convoy("release"));
+            live.same(&mut control, json!({"op":"set_time","minute":600}));
+        }
+    }
+    assert_eq!(revision, 2);
+    assert_eq!(live.ok(json!({"op":"census"}))["tick"], 11889);
+}
+
+// Rebind edited identities independently: they must fail even with a
+// consistent generation seal. This fixture is "grain", revision 1.
+fn reseal(db: &Connection) {
+    let (manifest, head): (String, String) = db.query_one(
+        "SELECT manifest,json_extract(CAST(trace AS TEXT),'$.head') FROM generation CROSS JOIN journal",
+        [],
+        |r| Ok((r.get(0)?,r.get(1)?)),
+    ).unwrap();
+    let mut hash = Sha256::new_with_prefix(b"strategy-engine/fingerprint\0");
+    hash.update(2u32.to_le_bytes());
+    for text in ["slot", "grain"] {
+        hash.update((text.len() as u64).to_le_bytes());
+        hash.update(text);
+    }
+    hash.update(1u64.to_le_bytes());
+    for text in [manifest, head] {
+        hash.update((text.len() as u64).to_le_bytes());
+        hash.update(text);
+    }
+    let seal: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    db.execute("UPDATE generation SET seal=?", [seal]).unwrap();
+}
+
+#[test]
+fn slot_identity_damage_and_unsafe_names_leave_the_next_turn_unchanged() {
+    let root = fixture(STREET, false);
+    let dir = root.0.join("street");
+    let path = dir.join("saves/grain.sqlite");
+    let mut source = Agent::new(&root);
+    source.ok(orders());
+    for name in [
+        "",
+        "../grain",
+        "a/b",
+        "a\\b",
+        "a.b",
+        "grain?",
+        "✕",
+        &"a".repeat(65),
+    ] {
+        source.refusal(save(name, 0), "1..64 ASCII");
+        source.refusal(open(name), "1..64 ASCII");
+    }
+    assert!(!dir.join("saves").exists());
+    source.ok(json!({"op":"step","ticks":10}));
+    source.ok(convoy("hold"));
+    source.ok(save("grain", 0));
+    drop(source);
+    let pristine = fs::read(&path).unwrap();
+    let mut live = Agent::new(&root);
+    let mut control = scene(STREET);
+    live.same(&mut control, orders());
+    live.same(&mut control, json!({"op":"step","ticks":17}));
+    live.ok(save("other", 0));
+    for (sql, reason) in [
+        (
+            "UPDATE generation SET manifest=json_set(manifest,'$.build','bad')",
+            "slot build mismatch",
+        ),
+        (
+            "UPDATE generation SET manifest=json_set(manifest,'$.revision','next')",
+            "slot plan revision mismatch",
+        ),
+        (
+            "UPDATE generation SET manifest=json_set(manifest,'$.fingerprint_version',0)",
+            "slot fingerprint version mismatch",
+        ),
+        (
+            "UPDATE generation SET manifest=json_set(manifest,'$.layout','bad')",
+            "layout or bake mismatch",
+        ),
+        (
+            "UPDATE generation SET revision=7",
+            "slot generation mismatch",
+        ),
+        ("PRAGMA application_id=0", "slot application id"),
+        ("PRAGMA user_version=9", "slot schema version"),
+        ("CREATE TABLE extra(value)", "unexpected slot schema"),
+        (
+            "UPDATE journal SET trace=CAST(json_set(CAST(trace AS TEXT),'$.checks[2].sections.custody','wrong') AS BLOB)",
+            "tick 10 seq 1 custody: expected wrong, actual",
+        ),
+        (
+            "UPDATE journal SET trace=CAST(replace(CAST(trace AS TEXT),'\"lane\":0','\"lane\":1') AS BLOB)",
+            "journal head mismatch",
+        ),
+        (
+            "UPDATE journal SET trace=CAST(json_set(CAST(trace AS TEXT),'$.count',257) AS BLOB)",
+            "event count",
+        ),
+        (
+            "UPDATE journal SET trace=CAST(json_set(CAST(trace AS TEXT),'$.target.tick',11) AS BLOB)",
+            "target mismatch",
+        ),
+        ("", "slot"),
+    ] {
+        fs::write(&path, &pristine).unwrap();
+        if sql.is_empty() {
+            fs::write(&path, &pristine[..pristine.len() / 2]).unwrap();
+        } else {
+            let db = Connection::open(&path).unwrap();
+            db.execute_batch(sql).unwrap();
+            if sql.starts_with("UPDATE generation SET manifest") {
+                reseal(&db);
+            }
+        }
+        let before = fs::read(&path).unwrap();
+        live.reject(&mut control, open("grain"), reason);
+        assert_eq!(fs::read(&path).unwrap(), before);
+    }
+    // A failed load never hands off the old slot's exclusive connection.
+    assert_eq!(live.ok(save("other", 1))["revision"], 2);
+    assert_eq!(live.ok(open("other"))["revision"], 2);
+    live.same(&mut control, json!({"op":"fingerprint"}));
+}
+
+#[test]
+fn closed_slot_cannot_be_replaced_by_either_creator() {
+    let root = fixture(STREET, false);
+    let mut live = Agent::new(&root);
+    live.ok(orders());
+    live.ok(json!({"op":"step","ticks":37}));
+    let fp = live.ok(json!({"op":"fingerprint"}));
+    let saved = live.ok(save("a", 0));
+    assert_eq!(saved["revision"], 1);
+    live.ok(convoy("hold"));
+    live.ok(save("b", 0));
+    let path = root.0.join("street/saves/a.sqlite");
+    let original = fs::read(&path).unwrap();
+    let mut other = Agent::new(&root);
+    other.ok(orders());
+    for writer in [&mut live, &mut other] {
+        writer.refusal(save("a", 0), "cannot create new slot:");
+        assert!(fs::read(&path).unwrap() == original);
+    }
+    let restored = live.ok(open("a"));
+    assert_eq!(restored["revision"], 1);
+    assert_eq!(restored["target"], saved["target"]);
+    assert_eq!(live.ok(json!({"op":"fingerprint"})), fp);
+}
+
+#[test]
+fn slot_restore_uses_the_scenario_not_the_edited_world() {
+    let root = fixture(STREET, false);
+    let mut live = Agent::new(&root);
+    let mut control = scene(STREET);
+    let inspect = json!({"op":"inspect"});
+    let fingerprint = json!({"op":"fingerprint"});
+    live.same(&mut control, orders());
+    live.same(&mut control, json!({"op":"step","ticks":83}));
+    let plan = live.send(&inspect);
+    let fp = live.same(&mut control, fingerprint.clone());
+    live.ok(save("grain", 0));
+
+    live.ok(json!({"op":"remove","id":"tree1"}));
+    live.ok(json!({"op":"set_time","minute":600}));
+    let edited = live.send(&inspect);
+    assert_ne!(edited, plan);
+    live.refusal(open("missing"), "cannot open slot:");
+    assert_eq!(live.send(&inspect), edited);
+    let loaded = live.ok(open("grain"));
+    assert_eq!(loaded["fingerprint"]["sections"], fp["sections"]);
+    assert_eq!(live.send(&inspect), plan);
+    live.same(&mut control, fingerprint.clone());
+    live.same(&mut control, json!({"op":"step","ticks":17}));
+    assert_eq!(live.ok(save("grain", 1))["revision"], 2);
+    drop(live);
+    let mut next = Agent::new(&root);
+    assert_eq!(next.ok(open("grain"))["revision"], 2);
+    next.same(&mut control, inspect);
+    next.same(&mut control, fingerprint);
+    next.same(&mut control, json!({"op":"step","ticks":1}));
+}
+
+#[test]
+fn first_save_requires_an_empty_unclaimed_database() {
+    let root = fixture(STREET, false);
+    let mut live = Agent::new(&root);
+    live.ok(orders());
+    let dir = root.0.join("street/saves");
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("a.sqlite");
+    let refused = |agent: &mut Agent| {
+        let before = fs::read(&path).unwrap();
+        agent.refusal(save("a", 0), "cannot create new slot:");
+        assert!(fs::read(&path).unwrap() == before);
+    };
+    for sql in [
+        "CREATE TABLE foreign_data(value)",
+        "PRAGMA application_id=42",
+        "PRAGMA user_version=1",
+    ] {
+        Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+        refused(&mut live);
+        fs::remove_file(&path).unwrap();
+    }
+    fs::write(&path, b"not a database").unwrap();
+    refused(&mut live);
+    fs::write(&path, []).unwrap();
+    #[cfg(unix)]
+    {
+        let alias = dir.join("alias.sqlite");
+        fs::hard_link(&path, &alias).unwrap();
+        refused(&mut live);
+        fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&path, &alias).unwrap();
+        live.refusal(save("alias", 0), "cannot create new slot:");
+        fs::remove_file(alias).unwrap();
+    }
+    let owner = Connection::open(&path).unwrap();
+    owner.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    assert!(dir.join("a.sqlite-journal").is_file());
+    live.refusal(save("a", 0), "unexpected slot sidecar");
+    drop(owner);
+    assert_eq!(live.ok(save("a", 0))["revision"], 1);
+    drop(live);
+    assert_eq!(Agent::new(&root).ok(open("a"))["revision"], 1);
+}
+
+#[test]
+fn slot_writers_are_exclusive_and_keep_conflicting_orders_isolated() {
+    let root = fixture(STREET, false);
+    let (mut a, mut b) = (Agent::new(&root), Agent::new(&root));
+    let mut control = scene(STREET);
+    a.ok(orders());
+    b.same(&mut control, orders());
+    a.ok(convoy("hold"));
+    a.ok(save("first", 0));
+    b.reject(&mut control, open("first"), "slot busy");
+    drop(a);
+    let mut a = Agent::new(&root);
+    a.ok(open("first"));
+    b.reject(&mut control, open("first"), "slot busy");
+    b.same(&mut control, convoy("hold"));
+    b.same(&mut control, convoy("release"));
+    let right = b.same(&mut control, json!({"op":"fingerprint"}));
+    b.ok(save("second", 0));
+    b.reject(
+        &mut control,
+        save("second", 0),
+        "slot revision mismatch: expected 0, actual 1",
+    );
+    let left = a.ok(json!({"op":"fingerprint"}));
+    assert_eq!(
+        b.ok(open("second"))["fingerprint"]["sections"],
+        right["sections"]
+    );
+    assert_ne!(left["combined"], right["combined"]);
+    drop((a, b));
+    for (slot, fp) in [("first", left), ("second", right)] {
+        let mut player = Agent::new(&root);
+        let reply = player.ok(open(slot));
+        assert_eq!(reply["revision"], 1);
+        assert_eq!(reply["fingerprint"]["combined"], fp["combined"]);
+        assert_eq!(
+            player.ok(json!({"op":"fingerprint"}))["sections"],
+            fp["sections"]
+        );
+    }
+}
+
+#[test]
+fn slot_refuses_frozen_prefixes_and_preserves_the_previous_generation() {
+    let root = fixture(STREET, false);
+    let mut s = Agent::new(&root);
+    s.ok(orders());
+    let saved = s.ok(save("grain", 0));
+    let step = json!({"op":"step_census","ticks":1});
+    for reason in ["256 orders", "256 clock stops", "256 KiB", "11889 ticks"] {
+        s.ok(json!({"op":"traffic","flows":[{"from":"store","to":"mill","count":8,"interval_ticks":3600}]}));
+        let overflow = match reason {
+            "256 orders" => {
+                for _ in 0..256 {
+                    s.ok(json!({"op":"set_time","minute":720}));
+                }
+                convoy("hold")
+            }
+            "256 clock stops" => {
+                for _ in 0..256 {
+                    s.ok(step.clone());
+                }
+                step.clone()
+            }
+            "256 KiB" => json!({"op":"convoy","lane":0,"action":{"avoid":"a".repeat(256<<10)}}),
+            _ => {
+                for ticks in [3600, 3600, 3600, 1089] {
+                    s.ok(json!({"op":"step_census","ticks":ticks}));
+                }
+                step.clone()
+            }
+        };
+        s.refusal(overflow, reason);
+        s.refusal(save("grain", 1), "cannot save stopped recording");
+        let restored = s.ok(open("grain"));
+        assert_eq!(restored["target"], saved["target"]);
+        assert_eq!(restored["revision"], 1);
+    }
+    s.ok(json!({"op":"clear_motion"}));
+    s.refusal(json!({"op":"traffic","flows":[{"from":"a".repeat(256<<10),"to":"mill","count":1,"interval_ticks":1}]}),"initializer exceeds");
+    s.refusal(save("grain", 1), "no current delivery");
+    s.ok(json!({"op":"set_time","minute":600}));
+    s.ok(orders());
+    s.refusal(save("grain", 1), "journal plan mismatch");
+    drop(s);
+    assert_eq!(Agent::new(&root).ok(open("grain"))["revision"], 1);
+}
+
+#[test]
+fn slot_never_writes_the_verified_revision_files() {
+    let source = r#"{"op":"generate","recipe":{"seed":73,"landscape":"highlands","side":96,"homes":4,"trees":4,"rocks":3}}"#;
+    let root = fixture(source, true);
+    let dir = root.0.join("street");
+    let snapshot = || {
+        ["manifest.json", "plan.jsonl", "regions.sqlite"]
+            .map(|file| fs::read(dir.join(file)).unwrap())
+    };
+    let before = snapshot();
+    let mut player = Agent::new(&root);
+    player.ok(json!({"op":"traffic","flows":[{"from":"plot1","to":"plot2","count":1,"interval_ticks":1}]}));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&dir, dir.join("saves")).unwrap();
+        player.refusal(save("regions", 0), "expected saves directory");
+        fs::remove_file(dir.join("saves")).unwrap();
+    }
+    player.ok(save("regions", 0));
+    drop(player);
+    assert!(dir.join("saves/regions.sqlite").is_file());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
+    Agent::new(&root).ok(open("regions"));
+    assert!(snapshot() == before);
+}
