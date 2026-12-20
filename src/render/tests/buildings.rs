@@ -2,7 +2,7 @@
 //! and camera-only roof exclusion. Compare actual GPU results, not masks.
 use super::*;
 
-fn stops(size: [u32; 2]) -> [Camera; 5] {
+pub(super) fn stops(size: [u32; 2]) -> [Camera; 5] {
     [
         ([25., -22.], 36., -19., 35.),
         ([17., -17.], 84., -21., 49.),
