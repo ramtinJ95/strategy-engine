@@ -43,6 +43,11 @@ impl Section {
         section
     }
 
+    pub fn blob(&mut self, bytes: &[u8]) {
+        bytes.len().feed(self);
+        self.1.update(bytes);
+    }
+
     /// A single byte string, streamed rather than loaded into memory.
     pub fn file(mut self, file: std::fs::File) -> std::io::Result<String> {
         use std::io::Read;

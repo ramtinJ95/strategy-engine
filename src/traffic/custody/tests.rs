@@ -23,23 +23,115 @@ fn trial(s: &mut Session) -> &mut Traffic {
     t
 }
 
+// Independent pre-custody replay: request, unit, resident, dispatch,
+// first placement and arrival (lane start and agent replies on 2dbd058).
+const TRIPS: [(usize, u32, usize, u64, u64, u64); 10] = [
+    (0, 0, 0, 0, 0, 1067),
+    (0, 1, 1, 0, 30, 1119),
+    (1, 0, 2, 1420, 2228, 3181),
+    (0, 2, 0, 2228, 3182, 4249),
+    (0, 3, 1, 2228, 3208, 4301),
+    (2, 0, 4, 3662, 5256, 5993),
+    (2, 1, 5, 3662, 5282, 6045),
+    (1, 1, 2, 5256, 7154, 8107),
+    (2, 2, 4, 10321, 10321, 11058),
+    (2, 3, 5, 10321, 10351, 11110),
+];
+
+fn expected_trace(now: u64) -> serde_json::Value {
+    let mut events = Vec::new();
+    let mut requests =
+        [4, 2, 4].map(|units| json!({"units":units,"unclaimed":units,"delivered":0}));
+    for (request, unit, resident, dispatch, pickup, arrival) in TRIPS {
+        let (source, destination, good) = [
+            ("store", "mill", "grain"),
+            ("mill", "bakery", "flour"),
+            ("bakery", "store", "bread"),
+        ][request];
+        for (tick, stage, previous, next) in [
+            (dispatch, "reserved", "source", "source"),
+            (pickup, "carried", "source", "resident"),
+            (arrival, "at_destination", "resident", "destination"),
+            (arrival, "delivered", "destination", "destination"),
+        ] {
+            if tick <= now {
+                events.push(json!({
+                    "tick":tick,"resident":resident,"stage":stage,"previous":previous,"next":next,
+                    "ticket":{"request":request,"unit":unit,"attempt":1},
+                    "source":source,"source_bin":2*request,"destination":destination,
+                    "destination_bin":2*request+1,"good":good,"quantity":1
+                }));
+            }
+        }
+    }
+    events.sort_by_key(|e| {
+        (
+            e["tick"].as_u64(),
+            e["stage"] != "reserved",
+            e["resident"].as_u64(),
+        )
+    });
+    let mut active = std::collections::BTreeMap::new();
+    for (seq, e) in events.iter_mut().enumerate() {
+        e["sequence"] = json!(seq);
+        let r = &mut requests[e["ticket"]["request"].as_u64().unwrap() as usize];
+        let id = e["resident"].as_u64().unwrap();
+        if e["stage"] == "reserved" {
+            r["unclaimed"] = json!(r["unclaimed"].as_u64().unwrap() - 1);
+        }
+        if e["stage"] == "delivered" {
+            r["delivered"] = json!(r["delivered"].as_u64().unwrap() + 1);
+            active.remove(&id);
+        } else {
+            active.insert(id, e.clone());
+        }
+    }
+    json!({"result":"custody_trace","tick":now,"oldest":0,"truncated":false,
+        "requests":requests,"active":active.into_values().collect::<Vec<_>>(),"events":events})
+}
+
+#[test]
+fn trace_matches_street_and_leaves_every_other_reply_unchanged() {
+    let (mut a, mut b) = (street(), street());
+    fn send(s: &mut Session, cmd: serde_json::Value) -> Vec<u8> {
+        serde_json::to_vec(&s.execute(serde_json::from_value(cmd).unwrap()).unwrap()).unwrap()
+    }
+    let mut last = 0;
+    for tick in [0, 30, 1067, 1119, 1120, 2228, 3960, 7560, 9840, 11889] {
+        let step = json!({"op":"step","ticks":tick-last});
+        assert_eq!(send(&mut a, step.clone()), send(&mut b, step));
+        last = tick;
+        let fp = json!({"op":"fingerprint"});
+        let before = send(&mut a, fp.clone());
+        let reply: serde_json::Value =
+            serde_json::from_slice(&send(&mut a, json!({"op":"custody_trace"}))).unwrap();
+        assert_eq!(send(&mut a, fp.clone()), before);
+        assert_eq!(send(&mut b, fp), before);
+        assert_eq!(reply, expected_trace(tick));
+        for (id, r) in reply["requests"].as_array().unwrap().iter().enumerate() {
+            let held: u64 = reply["active"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["ticket"]["request"] == id)
+                .map(|e| e["quantity"].as_u64().unwrap())
+                .sum();
+            assert_eq!(
+                r["units"],
+                held + r["delivered"].as_u64().unwrap() + r["unclaimed"].as_u64().unwrap()
+            );
+        }
+        if tick == 9840 {
+            let add = json!({"op":"restock","stock":{"site":"bakery","good":"fuel","units":1}});
+            assert_eq!(send(&mut a, add.clone()), send(&mut b, add));
+        }
+    }
+}
+
 #[test]
 fn street_tickets_balance_every_tick() {
-    // Independent pre-custody replay: request, unit, resident, dispatch,
-    // first placement and arrival (lane start and agent replies on 2dbd058).
     let mut expected = Vec::new();
-    for (request, unit, resident, dispatch, pickup, arrival) in [
-        (0, 0, 0, 0, 0, 1067),
-        (0, 1, 1, 0, 30, 1119),
-        (1, 0, 2, 1420, 2228, 3181),
-        (0, 2, 0, 2228, 3182, 4249),
-        (0, 3, 1, 2228, 3208, 4301),
-        (2, 0, 4, 3662, 5256, 5993),
-        (2, 1, 5, 3662, 5282, 6045),
-        (1, 1, 2, 5256, 7154, 8107),
-        (2, 2, 4, 10321, 10321, 11058),
-        (2, 3, 5, 10321, 10351, 11110),
-    ] {
+    for (request, unit, resident, dispatch, pickup, arrival) in TRIPS {
         for (tick, stage) in [
             (dispatch, Reserved),
             (pickup, Carried),
@@ -183,6 +275,53 @@ fn holes_and_rollover_preserve_active_slots_without_allocation() {
         let e = c.active[id].unwrap();
         assert_eq!((e.resident, e.ticket.unit), (id, unit as u32));
     }
+    trial(&mut s).custody = Some(Box::new(c));
+    let page = |s: &mut Session, since, limit| {
+        s.execute(Command::CustodyTrace {
+            since,
+            limit: Some(limit),
+        })
+        .map(|r| json!(r))
+    };
+    for (since, limit, expected) in [
+        (Some(0), 1, vec![1]),
+        (Some(1), 256, vec![1, 2]),
+        (Some(2), 1, vec![2]),
+        (None, 1, vec![2]),
+        (Some(u64::MAX), 1, vec![]),
+    ] {
+        let reply = page(&mut s, since, limit).unwrap();
+        assert_eq!(reply["oldest"], 1);
+        assert_eq!(reply["truncated"], true);
+        let sequences = |key: &str| {
+            reply[key]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| &e["sequence"])
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(json!(sequences("active")), json!([null, 1, 2]));
+        assert_eq!(json!(sequences("events")), json!(expected));
+    }
+    for limit in [0, 257] {
+        assert!(page(&mut s, None, limit).is_err());
+    }
+}
+
+#[test]
+fn trace_is_advertised_but_requires_supply() {
+    let schema = json!(Command::schema());
+    let reply = &schema["$defs"]["CustodyTrace"]["properties"];
+    assert_eq!(reply["result"]["const"], "custody_trace");
+    assert_eq!(reply["events"]["items"], reply["active"]["items"]);
+    let mut s = Session::default();
+    let read = || serde_json::from_value(json!({"op":"custody_trace"})).unwrap();
+    assert_eq!(s.execute(read()).unwrap_err(), "start a supply trial first");
+    for line in include_str!("../../../scenes/shift.jsonl").lines().take(2) {
+        s.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    assert_eq!(s.execute(read()).unwrap_err(), "start a supply trial first");
 }
 
 #[test]
@@ -301,4 +440,16 @@ fn simultaneous_pickups_match_on_one_and_four_workers() {
     assert!(log.2.len() >= 68);
     assert_eq!(log, four.custody.as_ref().unwrap().history());
     assert_eq!(one.fingerprint(&s.world), four.fingerprint(&s.world));
+    let mut reply = |trial| {
+        s.trial = Some(Trial::Traffic(trial));
+        serde_json::to_vec(
+            &s.execute(Command::CustodyTrace {
+                since: Some(0),
+                limit: Some(256),
+            })
+            .unwrap(),
+        )
+        .unwrap()
+    };
+    assert_eq!(reply(one), reply(four));
 }
