@@ -3,9 +3,10 @@
 **Current: Phase 2 — procedural asset construction.** Every ward now
 uses the building kit. Trees share full and coarse templates; buildings
 now skip [hidden rooms](testing.md#building-visibility) but still use
-[separate copies](testing.md#separate-building-copies). Next, check the
-tree transition visually and compare building reuse designs.
-Can you recognise a mill and follow its road without labels?
+[separate copies](testing.md#separate-building-copies). Next, follow a
+[delivery on one working street](testing.md#read-a-working-street) with
+the roofs on. Can you recognise the mill even when its sails are edge-on?
+Use that street to compare part reuse, then check the forest transition.
 
 **Game development: not ready.** Crowd trials and a two-level crossing
 work on resident maps, not the streamed landscape. We start building the
@@ -136,14 +137,20 @@ colour pixels at 960 / 1440 width, 1,675 / 3,426 coverage pixels and
 56,075 shadow texels on that forest view. It replaced open entrances with
 dark marks. Neither trial is enabled.
 
-**Next check:** judge crown shape, shadows and road readability in motion
-at the [forest transition](testing.md#compare-tree-detail). For buildings,
-ask a player to find a mill and trace its approach on
-the unlabelled forest town. Can they also distinguish stores by the
-slate cupola and matching roof at regional zoom, or do stores need
-their own colour? At the [three fixed stops](testing.md#separate-building-copies),
-compare uploads, draws and submitted triangles after reuse. Keep roads
-and trees fixed and repeat the joint and clearance checks.
+**Next checks, before adding more building types:**
+
+1. [Read one working street](testing.md#read-a-working-street). Try a
+   distinctive mill cap, a bakery oven yard and a store loading canopy.
+   Change one cue at a time. Can someone identify all three from four
+   directions and trace the delivery without labels? Compare the canopy
+   with the existing slate cupola before deciding on a store colour.
+2. Compare [shared parts](engine-direction.md#3-asset-construction-and-the-painted-surface)
+   with separate copies at the [three town stops](testing.md#separate-building-copies).
+   Keep the design, roads and trees fixed. Measure bytes, uploads, draws,
+   triangles and frame times. Repeat the joint and loaded clearance checks.
+3. Check that the cues still work in the unlabelled forest town. Judge
+   crown shape, shadows and road readability in motion at the
+   [forest transition](testing.md#compare-tree-detail).
 
 **Exit checks:**
 
@@ -219,6 +226,11 @@ it and restore access. Change an upstream spillway and verify flow and
 wetness agree on both sides of the seam. Moving a tree must not carve a
 new river or overwrite a pinned road.
 
+**Planning trial:** once routes work, [preview a future gate](engine-direction.md#street-growth-and-wear)
+between two wards and suggest a site for a new store. Can a loaded
+carrier still reach both wards? Show the obstruction if not. Cancelling
+the preview must leave live routes, sight lines and pinned roads unchanged.
+
 ## 4. Rendering and environment
 
 **Today:** the angled 3D camera, direct shadows, cutaways and
@@ -236,8 +248,10 @@ Reverse a gust: smoke, cloth, branches and waves should respond while
 the river still runs downstream. A camera cutaway must keep shelter;
 a roofless test plan must let rain in. Listen for the change in rain
 sound under cover and check that river sound follows the river as the
-camera moves. With audio and selection outlines off, have a person
-locate the gate, queue and river crossing at night.
+camera moves. Compare lamps attached to doorways, loading bays and gates
+with the same shot unlit. With audio and selection outlines off, have a
+person locate the gate, queue and river crossing at night. Check that
+the approach beyond the last lamp is still readable.
 
 ## 5. Physics, animation and population
 
@@ -250,6 +264,13 @@ but cannot keep a population working across streamed regions.
 loading. Keep the 60 Hz simulation independent of presentation. Add
 terrain-aware animation, moving attachments, physical support and damage.
 Use the Phase 4 lighting and weather to inspect movement at strategy zoom.
+
+**First trials:** replay the [working street](testing.md#read-a-working-street)
+with one carrier reassigned before pickup, in transit and after hand-off.
+Track [the same person and load](engine-direction.md#interrupting-a-delivery)
+through each change. Compare busy and quiet approaches for visible
+[traffic wear](engine-direction.md#street-growth-and-wear), including a
+queue that waits without moving.
 
 **Exit checks:** dispatch thousands of inhabitants. Leave a working group
 behind, cross the map and return. Compare their identities, progress and
@@ -268,6 +289,9 @@ parts should fall, and affected routes must update or report a blockage.
 **Build:** integrate the preceding phases into one versioned scenario.
 Keep authored plans, rebuildable regions and play saves separate. Expose
 save, reload, diagnostics and comparisons to agents and the desktop viewer.
+Compare [checkpoint and replay](engine-direction.md#7-region-packages-streaming-and-saves)
+against uninterrupted delivery. Reject a damaged or divergent restore
+without replacing the active world.
 
 **Exit checks:**
 
@@ -302,8 +326,10 @@ Separate passing benchmarks are not a substitute.
    mountains, cliffs, a river, bridges and hundreds of varied buildings.
 2. Follow thousands of animated inhabitants using roads, stairs and bridges.
    Move a building and close a crossing. Inspect the new routes or failures.
-3. Follow a delivery into night and rain. Travel away while work continues,
-   return, save, restart and verify the same world and ongoing work.
+3. As night falls and rain starts, follow grain from the store to the mill,
+   flour to the bakery and bread back to the store. Leave while work continues,
+   return and save mid-delivery. Restart and verify the same carrier,
+   cargo and final stock at each site.
 4. Replay the sequence unattended in isolated sessions. Compare state at
    named ticks and capture the same camera stops. Run the performance pass
    alone on the agreed hardware. Review the moving scene and controls with
@@ -314,8 +340,11 @@ replay and passing hardware results are linked here, and human review
 confirms the settlement is readable and responsive. Record the decision
 before starting the game.
 
-Combat, horde behaviour, campaign progression and economy balancing are
-outside this gate. Existing logistics examples are engine test cases.
+Combat, horde behaviour, campaign progression, economy balancing and
+[scout reports](design.md#a-siege-on-the-river-proposed-mechanics)
+are outside this gate. Logistics and reassignment are engine tests.
+The trials above compare designs; a particular lamp,
+canopy or placement algorithm is not a condition for starting the game.
 
 ## Keeping this page current
 
