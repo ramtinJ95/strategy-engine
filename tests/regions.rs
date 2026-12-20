@@ -127,6 +127,8 @@ fn both_releases_match_resident_on_a_seam_and_at_a_wet_four_way_corner() {
     let mut edited = Session::default();
     let recipe = river();
     edited.execute(Command::Generate { recipe }).unwrap();
+    // Keep every site from before either edit. Only tree125's centre
+    // should change, and only after the second edit.
     let mut expected = serde_json::to_value(&edited.world).unwrap();
     assert!(expected["roads"]["pass"].is_array());
     assert_eq!(expected["sites"]["tree125"]["center"], json!([96., -97.25]));
@@ -149,7 +151,7 @@ fn both_releases_match_resident_on_a_seam_and_at_a_wet_four_way_corner() {
 fn check_edited_river(session: &mut Session, expected: &Value, baked: &[Value]) {
     let active = serde_json::to_value(&session.world).unwrap();
     assert_eq!(active["roads"], expected["roads"]);
-    assert_eq!(active["sites"]["tree125"], expected["sites"]["tree125"]);
+    assert_eq!(active["sites"], expected["sites"]);
     assert_eq!(active["hydrology"], expected["hydrology"]);
     assert_eq!(active["relief"], expected["relief"]);
     for sample in baked {
