@@ -342,6 +342,15 @@ fn road_label(world: &crate::World, id: &str) -> String {
     }
 }
 
+// Focus and selection share the site's support. On unlevelled terrain
+// keep sampling the local height at each corner.
+fn site_elevation(world: &crate::World, id: &str, at: glam::DVec2) -> f32 {
+    world.sites[id]
+        .support
+        .as_ref()
+        .map_or_else(|| world.surface(at).0, |s| s.elevation) as f32
+}
+
 fn sidebar(
     ui: &mut Ui,
     editor: &mut Editor,
@@ -447,12 +456,7 @@ fn sidebar(
         let can_rotate = site.door.is_some() || site.size.x != site.size.y;
         let room = site.door.map(|_| site.size.length() as f32);
         let target = site.center.as_vec2().to_array();
-        let world = &editor.session.world;
-        let elevation = world.sites[id]
-            .support
-            .as_ref()
-            .map_or_else(|| world.surface(site.center).0, |s| s.elevation)
-            as f32;
+        let elevation = site_elevation(&editor.session.world, id, site.center);
         let mut candidate = site.clone();
         if ui
             .add_enabled_ui(!editor.dragging(), |ui| {
@@ -697,13 +701,13 @@ fn overlay(
                 p.y * rect.height() / camera.size[1] as f32,
             )
     };
-    if let Some((_, site)) = editor.selection() {
+    if let Some((id, site)) = editor.selection() {
         let to_screen = |corner: Vec2| {
             let v =
                 site.center.as_vec2() + corner * (site.size.as_vec2() * 0.5 + Vec2::splat(0.23));
             project(Vec3::new(
                 v.x,
-                editor.session.world.surface(v.as_dvec2()).0 as f32,
+                site_elevation(&editor.session.world, id, v.as_dvec2()),
                 v.y,
             ))
         };
