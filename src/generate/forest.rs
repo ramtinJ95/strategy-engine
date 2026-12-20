@@ -313,56 +313,129 @@ fn slopes_keep_cargo_clear_after_refitting_the_terrain() {
     for seed in [73, 74] {
         if seed != recipe.seed {
             world
-                .set_relief(crate::Relief {
-                    seed,
-                    ..recipe.highland_relief()
-                })
+                .set_terrain(
+                    crate::Relief {
+                        seed,
+                        ..recipe.highland_relief()
+                    },
+                    None,
+                )
                 .unwrap();
         }
-        let mut uphill = 0;
+        check_crown_clearance(&world);
+    }
+}
+
+#[test]
+fn wet_forest_refits_after_a_release_without_moving_roots_into_water() {
+    let Command::Generate { mut recipe } =
+        serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap()
+    else {
+        unreachable!()
+    };
+    recipe.forest = true;
+    let mut session = Session::default();
+    session.execute(Command::Generate { recipe }).unwrap();
+    let before = session.world.clone();
+    let mut plan = recipe.hydrology.unwrap();
+    plan.spillway.release_lps = 2600;
+    session.execute(Command::Hydrology { plan }).unwrap();
+    let release = session.world.clone();
+    let mut relief = recipe.highland_relief();
+    relief.peak = 13.;
+    session.execute(Command::Relief { plan: relief }).unwrap();
+    let peak = session.world.clone();
+    assert_eq!(peak.relief.as_ref().unwrap().plan, relief);
+    relief.seed = 75;
+    session.execute(Command::Relief { plan: relief }).unwrap();
+    let reseeded = &session.world;
+    assert_eq!(reseeded.relief.as_ref().unwrap().plan, relief);
+    for world in [&before, &release, &peak, reseeded] {
+        check_crown_clearance(world);
+        let grid = &world.relief.as_ref().unwrap().grid;
+        let mut trees = 0;
         for (id, site) in &world.sites {
-            let Some(tree) = &site.model.tree else {
-                continue;
-            };
-            let root = world.surface(site.center).0;
-            let envelope = site.crown_envelope();
-            let lo = (envelope.min - 1.).floor().as_ivec2();
-            let hi = (envelope.max + 1.).ceil().as_ivec2();
-            // Independent oracle, including terrain across lattice seams.
-            for z in lo.y..=hi.y {
-                for x in lo.x..=hi.x {
-                    let y = world.surface(DVec2::new(x.into(), z.into())).0;
-                    assert!(
-                        tree.crown[0].y > y + 3. + crate::geometry::BODY_CLEARANCE,
-                        "{id}"
-                    );
-                }
-            }
-            // Check actual swept bodies alongside each trunk on all four
-            // sides. Slopes themselves may impede travel, never the head.
-            for d in [DVec2::X, DVec2::Y, -DVec2::X, -DVec2::Y] {
-                let p = site.center + d * 1.2;
-                let at = |q: DVec2| [q.x, world.surface(q).0 + 1.72, q.y];
-                uphill += usize::from(world.surface(p).0 > root + 0.2);
-                let delta = d.perp() * 0.25;
-                // Start the inner side of the cargo 1 mm off the actual
-                // trunk face. Sweep radially under the whole limb, including
-                // the low inner end and the shortest (3.25 m plot) oaks.
-                let trunk = site.trunk();
-                let radius = (trunk.max - trunk.min).x * 0.5;
-                let start = (trunk.min + trunk.max) * 0.5 + d * (radius + 0.301);
-                for (from, to) in [(start, p), (p - delta, p + delta)] {
-                    let hit = world.sweep(at(from), at(to), [0.6, 3., 0.6]).unwrap();
-                    assert!(
-                        !matches!(hit, Some(ref h) if h.part == Part::Foliage
-                            || (h.part == Part::Trunk && h.site == *id)),
-                        "{id}: {hit:?}"
-                    );
-                }
+            if site.high_crown {
+                trees += 1;
+                assert!(
+                    !grid.wet_footprint(site.center, site.center, site.size),
+                    "{id}"
+                );
             }
         }
-        assert!(uphill > 20);
+        assert_eq!(trees, 240);
     }
+    for (before, after) in [(&before, &release), (&release, &peak), (&peak, reseeded)] {
+        assert_eq!(after.hydrology, Some(plan));
+        check_refits(before, after);
+    }
+}
+
+fn check_refits(before: &World, after: &World) {
+    let mut refits = 0;
+    for (id, site) in &after.sites {
+        let Some(tree) = &site.model.tree else {
+            continue;
+        };
+        let old = &before.sites[id];
+        assert_eq!(site.center, old.center);
+        let rebuilt = after.assemble(id, site.plan.clone());
+        assert_eq!(
+            tree.crown,
+            rebuilt.model.tree.as_ref().unwrap().crown,
+            "{id}"
+        );
+        if tree.crown != old.model.tree.as_ref().unwrap().crown {
+            refits += 1;
+        }
+    }
+    assert!(refits > 0);
+}
+
+fn check_crown_clearance(world: &World) {
+    let mut uphill = 0;
+    for (id, site) in &world.sites {
+        let Some(tree) = &site.model.tree else {
+            continue;
+        };
+        let root = world.surface(site.center).0;
+        let envelope = site.crown_envelope();
+        let lo = (envelope.min - 1.).floor().as_ivec2();
+        let hi = (envelope.max + 1.).ceil().as_ivec2();
+        // Independent oracle, including terrain across lattice seams.
+        for z in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                let y = world.surface(DVec2::new(x.into(), z.into())).0;
+                assert!(
+                    tree.crown[0].y > y + 3. + crate::geometry::BODY_CLEARANCE,
+                    "{id}"
+                );
+            }
+        }
+        // Check actual swept bodies alongside each trunk on all four
+        // sides. Slopes themselves may impede travel, never the head.
+        for d in [DVec2::X, DVec2::Y, -DVec2::X, -DVec2::Y] {
+            let p = site.center + d * 1.2;
+            let at = |q: DVec2| [q.x, world.surface(q).0 + 1.72, q.y];
+            uphill += usize::from(world.surface(p).0 > root + 0.2);
+            let delta = d.perp() * 0.25;
+            // Start the inner side of the cargo 1 mm off the actual
+            // trunk face. Sweep radially under the whole limb, including
+            // the low inner end and the shortest (3.25 m plot) oaks.
+            let trunk = site.trunk();
+            let radius = (trunk.max - trunk.min).x * 0.5;
+            let start = (trunk.min + trunk.max) * 0.5 + d * (radius + 0.301);
+            for (from, to) in [(start, p), (p - delta, p + delta)] {
+                let hit = world.sweep(at(from), at(to), [0.6, 3., 0.6]).unwrap();
+                assert!(
+                    !matches!(hit, Some(ref h) if h.part == Part::Foliage
+                        || (h.part == Part::Trunk && h.site == *id)),
+                    "{id}: {hit:?}"
+                );
+            }
+        }
+    }
+    assert!(uphill > 20);
 }
 
 #[test]

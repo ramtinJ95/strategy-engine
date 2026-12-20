@@ -1,0 +1,11 @@
+{"op":"settle"}
+{"op":"capture"}
+{"op":"drag","from":[168,193],"to":[168,193]}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"drag","from":[193,208],"to":[193,208]}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"key","key":"Home"}
+{"op":"settle"}
+{"op":"capture"}

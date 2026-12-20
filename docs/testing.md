@@ -36,6 +36,8 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `capture` | Render one orthographic 3D view and return a PNG in the reply. |
 | `pick` | Return the nearest visible site and part at a camera pixel, plus the terrain intersection (`ground`, `elevation`, `terrain`) under that ray. |
 | `surface` | Return terrain height and support at `at: [x,z]`, ignoring sites. Supply `level` at an [overlap](#cross-above-a-tunnel). |
+| `water` | Sample the [river or bank](#follow-a-spillway-downstream) at `[x,z]`. |
+| `hydrology` | Apply a spillway and runoff `plan` to an existing relief. |
 | `sweep` | Move a test box along a straight segment and return the first contact. |
 | `shelter` | Trace upstream from a point to the nearest surface blocking rain. |
 | `doorway` | Check straight entry and two rain directions at a building's entrance. |
@@ -1384,6 +1386,233 @@ tile bounds. It alternates inline and four-worker runs for 50 pairs after
 five warmup pairs, excluding pool creation, scattering and mesh upload.
 The regression test compares every height between both schedules.
 
+### Follow a spillway downstream
+
+Open `--viewer scenes/river.jsonl`. The first view looks down on the spring.
+Choose **Frame terrain** and follow the stream east to the lake. To change
+the release, edit the plan or replay the same scene in a session:
+
+```sh
+bin=target/release/strategy-engine
+cat scenes/river.jsonl tests/traces/river.jsonl | "$bin" |
+  jq -c 'select(.result=="water") | [.at,.surface_elevation,.depth,.current,.wetness,.discharge_lps]'
+"$bin" --drive scenes/river.jsonl < tests/traces/river-view.jsonl |
+  jq -c 'select(.png_base64) | [.camera.target,.camera.span,.editor_error]'
+```
+
+The [trace](../tests/traces/river.jsonl) opens spillway 1 from 1,450 to
+2,600 litres/s. At `[96,-76]` and a quarter metre on either side, discharge
+rises by 1,150 litres/s and the current speeds up. The bank at `[82,-74]`
+gets wetter without going underwater. The probes behind the spring and
+across the pass stay dry.
+
+```jsonl
+{"op":"water","at":[96,-76]}
+{"op":"hydrology","plan":{"spillway":{"id":1,"at":[48,-40],"release_lps":2600},"runoff_mm_day":20}}
+{"op":"water","at":[96,-76]}
+```
+
+The same `hydrology` object is optional on a Highlands recipe or beside
+`relief` in a map. The spillway uses a stable positive 32-bit integer ID,
+a position on the 4 m grid and 50–8,000 litres/s. Runoff is 0–100 mm/day.
+Leave at least 12 m from the pass and the outer edge, and room for three
+drainage links. Only a fresh generation scatters scenery. On wet forest
+maps at least 192 m across, scenery grows in stands with a 16 m clearing
+around the spring. Edits refit crowns and roots in place; flooding any
+owned footprint rejects the edit and preserves the previous map and walk.
+
+For an in-line lake, replay [a second scene](../scenes/river-lake.jsonl):
+
+```sh
+cat scenes/river-lake.jsonl tests/traces/river-lake.jsonl | "$bin" |
+  jq -c 'select(.result=="water" or .result=="capture") | del(.png_base64,.stats)'
+```
+
+The [trace](../tests/traces/river-lake.jsonl) samples the inlet (1.106 m),
+the thread and the bay (both 0.802 m, no current at the far shore), then
+the channel below the sill (−0.298 m). The last two replies include
+overhead and low-angle PNGs; omit the filter to keep the image data.
+
+#### Where the river goes
+
+A priority flood on the 4 m grid finds an outlet and sums upstream
+catchment area. A deep flat against the protected pass can be rerouted
+on the interior flank. Cache this second graph with the same uncut terrain.
+The 12 m setback only starts the outlet search. Follow high receivers
+farther down the slope, as close as 4 m to the frame, and turn a steep
+last link square to it. Cut the receiving basin to a stage of −0.06 m or
+lower. Reject if any dry bed on the map is lower than that stage by more
+than 0.00001 m. This includes the whole 12 m shore buffer: terrain outside
+the cut is nonnegative. Never substitute an earlier pool, cut the frame
+or flood the pass.
+
+Fit the course to the 1 m bed triangles, which may lie below zero. Where
+a hollow fills, the lowered saddle sets a level in-line lake. Try both
+lake profiles before any drainage cut. Classify each flat once from
+submerged stations and submerged native samples within 2 m.
+Flood connected low ground beyond the usual channel
+width, then carry flow over the sill. The spillway is not a dam: backwater
+cannot rise to the source ground level. Try at most eight full profiles
+with different outlet cuts, smoothing and incision. This is a steady
+model, not erosion, a filling simulation or a viewer slider.
+
+The closest bend may not feed a bay. Carry the saddle's stage across
+submerged ground from the level reach. Do not steal a different reach's
+inner 3 m to do it. An inherited shore may touch only its own level
+(within 0.00001 m). A sloping section must connect outwards to the thread
+through wet neighbours on the local bend. Reject contacts between remote
+turns at different stages. On a calm reach (all contacts at grades
+≤0.3 m/m), each four-connected still pocket stays within a 3 cm band,
+and within 3 cm of the channel wherever they touch, diagonals included.
+On cascades the metre grid can leave steep steps on a flooded bank.
+Site a mill or bridge on a [calm reach](hydrology.md#where-a-rapid-is-allowed).
+
+“Drains downhill” refers to the **surface**. At fitted stations (roughly
+metre spacing), it cannot rise downstream beyond 0.00001 m rounding.
+Depth must be at least 7 cm. Probe the normal in 15 cm steps on each side
+for at least 45 cm total contiguous wet span. The spring may cross up to
+14 cm of native grit in the first metre. The finished channel bed may
+rise at most 14 cm above its running low. Reset that low in each in-line
+lake: its submerged floor must be allowed to rise towards the saddle.
+
+`water` reports `bed_elevation`, `surface_elevation` and their difference
+`depth` in metres. `discharge_lps` is the through-flow of the local reach
+(release plus accumulated runoff), **not** litres per sample to sum across
+the lake. `current` in m/s `[east,south]` follows that reach. It slows
+in deep water and dies away at the terminal shelf. At wet vertices
+outside the connected channel section it is exactly zero. Choose the
+course at 1,450 L/s, then size the thread for the requested flow.
+A release edit must preserve each [pool's native footprint
+and level](hydrology.md#which-hollows-fill) or fail, including pockets
+at the end of a slope. Excavated depth can change. A low release can
+reuse the reference cut if a narrower one fails. Integrate
+current on the finished bed, including the thread across a lake, up to
+the final 6 m receiving shelf. Reject a fit that cannot transport the
+flow within the [section tolerance](hydrology.md#release-and-speed)
+at <5 m/s. Actual flow drives current and wetness. Dry ground has a
+null surface, zero depth, current and discharge, but can retain wetness
+(0 to 1).
+
+Flood only through shared edges. A dry neighbour, diagonals included,
+must be at or above the adjacent stage to within 0.00001 m. At a dry
+corner store the highest incident stage minus bed, never positive. Each
+wet-to-dry edge clips at **its own wet endpoint's level**; two edges
+meeting at the same dry corner can have different stages. Queries use
+the same clipped triangles. Check shoreline positions within 0.00003 m
+on resident maps and stage within 0.00001 m, including the no-climb check.
+
+Cut at most 4.5 m, at most 11 cm in the last metre of support. Added
+grade is at most 0.48 m/m where both local eight-neighbour slopes are
+at most 0.22. It ramps to 0.90 at native slopes of 0.40 and above
+(1.273 m cut difference diagonally). Natural cliffs remain. Wetness
+fades from real water by at most 0.25 per metre.
+
+#### If the spillway is rejected
+
+The error names a failed fit, preferring a conflict between reaches when
+one was found. Other profiles can fail for different reasons.
+
+| Message or reason | What to change |
+|---|---|
+| Requires Highlands / relief | Generate Highlands or define relief before editing water. |
+| ID, release, runoff or grid | Use the ranges above and an interior multiple of 4 m on both axes. |
+| Spillway id does not match the current control | Keep the current ID when editing an existing spillway. |
+| Excluded band, no outlet or fewer than three reaches | Move farther from the pass and frame, with room downstream. |
+| Descending channel at the spring | Move one grid point up to an open, downhill start. |
+| Cut exceeds 4.5 m (including “without ponding”) | Choose a lower saddle or a source above the obstructing rim. |
+| Water would escape, uncontained spillway or uncontained section after bank restoration | Water leaves the corridor sideways, often on an interior side slope. Move into the valley bottom or choose a route with higher banks on both sides. At 384 m, seed 4, [−136,76], inspect [−143,82]. |
+| Bank too steep at the edge / for corridor taper | Leave room for the bank to taper within 3 m of the frame / farther inside the map. At 96 m, seed 0, [−28,8], the edge failure is at [−46,−3]. |
+| No low terminal basin | Choose a tributary that reaches a lower foothill, or use a wider map. A thin lip near the border cannot hold the river. |
+| Overlapping or unconnected sections, cross-channel fall, water disconnected from its section | Choose a wider divide between the lake and the next bend. |
+| Wet pocket disconnected from the controlling sill | Move the source to a basin with an uninterrupted wet path to its outlet. This can also appear with “release does not fit the reference course”. |
+| Cannot carry release at 5 m/s / wider section required / release needs a wider section | Choose a wider course or reduce the release. The last message concerns the stored speed after rounding. |
+| Opposed section | Choose a less folded course; the section has no net downstream transport area. |
+| No free section | Move the spring upstream so the channel has a measurable section before the receiving shelf. |
+| Release flux did not converge / abrupt section velocity | The joint fit failed, not proof of insufficient area. Try a gentler bend. |
+| Release would change the lake footprint / does not fit the reference course | Keep the prior release or move the source. Do not drain a lake to make the edit fit. |
+| Fit work limit exceeded | Try a shorter course or a smaller basin. See the [limits](hydrology.md#checks-and-cost). |
+| Lake footprint too large | Choose a smaller catchment. Flood expansion beyond the corridor is limited to 8,192 extra points per 384 m of side, minimum 8,192. |
+| Disconnected bank or pinched cross-section | Avoid a narrow ridge or sharp bend. |
+| Shallow or rising bed, invalid stage or descending channel near a point | Choose a steadier descent; inspect the indicated lip. |
+| River or relief intersects a site or road | Move the conflicting footprint or the source before retrying. |
+| No clear plot | Reduce scenery density or choose a drier course. |
+
+See the [paired measurements](hydrology.md). Run
+`cargo test --locked --release --lib -- --ignored --nocapture bank_survey spillway_survey`
+for whole-map adjacency, clipped shores and spillway acceptance. Use
+`SECTION_STATS=1` for current angles, speeds and stage steps. Add
+`release_matrix` for direct-versus-edit comparisons on every accepted
+site or `stress_spills` for cold solves on varied landforms. Run the
+[longest-course work census](hydrology.md#checks-and-cost) alone with
+`STRATEGY_WORKERS=1 cargo test --locked --release --lib long_course_work -- --ignored --nocapture`.
+To compare all water replies on 384/1083 at three releases and two runoff
+rates, set `STRATEGY_WET_BASELINE` to the release executable from `3d728fa`
+and run `cargo test --locked --release --test hydrology long_flank -- --ignored`.
+Run
+`cargo test --locked --lib carve_support_fades` for the boundary over 64 seeds.
+
+`surface`, terrain picks and `sweep` test the bed, not the water. A
+`travel` or `forecast` leg from `[96,-84]` to `[96,-70]` fails even though
+both endpoints are dry: the walking box needs a bridge or ford. A 0.35 m
+wide walker can follow the bank from `[94,-71]` to `[100,-71]`.
+
+Run `cargo test --locked --release --lib benchmark_hydrology -- --ignored --nocapture`
+for the 384 m landform, drainage solve and carving times (20 samples after
+five warmups). For the dry regression, set `STRATEGY_DRY_BASELINE` to the
+pre-hydrology executable on the same graphics host, then run
+`cargo test --locked --release --test hydrology dry_plans_bytes -- --ignored`.
+It compares generated plans, static vertex and index bytes, capture stats and pixels.
+
+### Follow water across region edges
+
+Bake two releases into separate files, then sample the same banks:
+
+```sh
+cargo build --locked --release
+bin=target/release/strategy-engine
+dir=$(mktemp -d)
+for release in 1450 2600; do
+  jq -c ".recipe.hydrology.spillway.release_lps=$release" scenes/river.jsonl > "$dir/source.jsonl"
+  "$bin" --bake-regions "$dir/source.jsonl" "$dir/$release.sqlite"
+  "$bin" --regions "$dir/$release.sqlite" < tests/traces/river-regions.jsonl |
+    jq -c 'select(.result=="water") | [.at,.owner,.depth,.current,.wetness,.discharge_lps]'
+done
+"$bin" --drive "$dir/1450.sqlite" < tests/traces/river-survey.jsonl |
+  jq -c 'select(.png_base64) | [.camera.target,.camera.target_y,.regions.ready]'
+cargo test --locked --lib survey_river -- --ignored
+```
+
+The [probes](../tests/traces/river-regions.jsonl) straddle the edge at
+`[96,-76]` and all four regions meeting at `[144,-48]`. Expect the same
+1,150 litres/s increase in each channel sample. The bank at `[82,-74]`
+gets wetter. The [survey](../tests/traces/river-survey.jsonl) opens at
+the spillway, jumps to the edge and corner, then returns Home to the pass.
+The local verification pass compares the four scene textures to the
+resident map pixel for pixel, including the clipped shoreline.
+
+For a submerged seam, bake [the lake](../scenes/river-lake.jsonl).
+Focus at [96,96], settle, then query water at [95.75,90], [96,90] and
+[96.25,90]. Both owners give the same 0.802 m water level. Across this
+corner, 390 probes per release (50, 1,450 and 8,000 L/s) matched the
+resident replies apart from the owner field. Repeat around [144,144] on
+side 384, seed 44, source [132,4]: 435 matches including the repaired bay
+at x=153…157, z=134…142.
+
+Version 2 packages store signed bed heights and, on wet maps, signed
+depth, two current components, wetness and discharge at each metre,
+including the halo (4 m for forests, 1 m otherwise). Nonpositive depth
+marks dry corners. Each edge clips at the incident wet stage, just like
+the resident map. Queries return zero on land. A region with all zero water
+samples stores an empty blob. A below-zero bed with an empty blob is
+invalid. At open, the full height range must fit the survey’s 95 m
+prefetch radius at maximum span. Dry recipes store no water. Version 1 opens
+as dry without migrating the package or changing its saves.
+
+**Changing a release requires a new bake.** Opening a package never
+recomputes the channel, even after the carving rules change. Door and prop
+overrides stay with the old file; matching site IDs across bakes is not
+supported.
+
 ### Stream a mountain pass and revisit a save
 
 Can a tree stay gone after we leave its region, evict it and return?
@@ -1427,7 +1656,7 @@ PNGs against full-map renders at the same camera and checks a fresh reopen.
   then the centre and its eight neighbours, clipped at the map edge.
   Keep already loaded regions within a 5×5 square to avoid reloading
   when moving back and forth. At most 29 regions are resident plus one
-  load in flight. The flat ground and pass network stay resident.
+  load in flight. The exterior ground and pass network stay resident.
 - **Frame loop.** Call `pump` once per frame. Neither it nor `focus` waits
   for the worker reading SQLite and building meshes. One pump publishes
   at most one region, dropping obsolete results. Check `ready`, `missing`,
@@ -1437,8 +1666,9 @@ PNGs against full-map renders at the same camera and checks a fresh reopen.
   regions and driver overhead. It is zero without `--render`.
   Use blocking `settle` for repeatable tests, not in a frame loop.
 - **Queries.** `inspect` includes only resident sites. `surface` returns
-  elevation and a centred gradient using the extra samples; it rejects
-  absent regions instead of inventing ground. `capture` requires
+  bed elevation and a centred gradient using the extra samples. `water`
+  returns the same fields as in a resident world plus the owning region.
+  Both reject absent regions instead of inventing ground. `capture` requires
   `--render` and a ready window. The lens is fixed at 24 m, roofs on.
 - **Save barrier.** `save` writes one transaction of 1–308 distinct site
   overrides, even for absent regions: door angle (0–90 degrees) or prop
@@ -1484,7 +1714,7 @@ displayed camera does not. The test compares the actual scene texture under
 the overlays against full-map renders for all six captures.
 
 - The viewer requests at least the central 3×3, expanding for visible
-  terrain, offscreen shadow casters, overlapping sites and 8 m of prefetch.
+  terrain, offscreen shadow casters, overlapping sites and up to 8 m of prefetch.
   It retains up to 5×5 regions. Each frame publishes at most one region.
   F4 and `regions.gpu_bytes` count currently loaded geometry even when
   the last complete image is held. This is not a hardware VRAM reading.
@@ -1529,6 +1759,41 @@ west, pans 3,168 m in four legs and returns Home. The release test checks
 that the final scene matches the first pixel for pixel. It also checks
 the peaks across **all** survey frames, not just captures: at most 25
 resident regions and under 4 MiB of static geometry for this trip.
+
+The test repeats the trip on [a river map](../scenes/long-river.jsonl).
+It starts at the spillway, presses Home, then uses the unmodified trace.
+The third pan crosses water 0.404 m deep near [91,39.7]. On seed 26
+the river runs from [88,40] through 2,028 stations over 2,626.19 m
+to [1524,−808]. The 57,999 wet points occupy 118 regions, ten more
+than half flooded. One and four workers produced identical 60,366,848-byte
+packages. The wet pan peaked at 25 regions and 2,940,248 bytes.
+
+Currents at dry corners no longer help carry the flow. On the former
+seed 73, springs at [96,60] and [100,60] cannot carry the release at
+5 m/s at [228,−84] and [275,−183] respectively. [104,60] still rejects
+an excessive cross-channel fall near [1009,−616]. Check all three.
+
+Like resident placement, the baker excludes standing water, not damp
+ground. On seed 26, 47 of 19,460 sites have wetness > 0 and depth 0
+at the centre (55 of 19,460 on the seed 73 river at `dff2942`).
+Whether scenery belongs on damp banks is a shoreline decision.
+
+**Never copy `saves` rows into a different bake.** They apply to whatever
+now has that ID. A 25° door override can open a different house and a
+removal can fell a different tree. No bake identity guards this yet.
+
+Compare scene textures, not screenshots including F4 and the changing
+resident count. Run
+`cargo test --locked --release --lib long_basin_course -- --ignored --nocapture`
+for the route and sector counts. To replay the pan:
+
+```sh
+"$bin" --bake-regions scenes/long-river.jsonl "$dir/wet.sqlite"
+(echo '{"op":"settle"}'; echo '{"op":"key","key":"Home"}'; cat tests/traces/long-range.jsonl) |
+  "$bin" --drive --compact "$dir/wet.sqlite" |
+  jq -c 'select(.png_base64) | [.camera.target,.regions.peak_resident,.regions.peak_gpu_bytes]'
+```
+
 `uncovered_frames` counts viewer redraws without coverage, including
 startup, jumps and input events that do not advance the virtual clock.
 Subtract the second capture's count from the sixth to measure redraws
@@ -1539,11 +1804,22 @@ frame fails the replay rather than dropping input.
 
 Highlands sides **768, 1536 and 3072** are exclusive to `--bake-regions`.
 Open the resulting SQLite package, not the recipe. The baker first finds
-one peak for the whole field, then writes one row of 48 m regions at a
-time. Neighbours share identical edge samples. The overview samples
-elevation every 12 m; the actual ground still uses one-metre cells.
+one peak for the whole field. Wet maps share a global 4 m drainage
+graph, with one optional pass-flank reroute. The baker fits the river
+to the same one-metre ground triangles as the
+resident map and checks both banks before splitting the river at seams.
+It keeps only that carved strip, not the drainage graph, while writing
+one row of 48 m regions at a time. Neighbours share identical edge
+samples. Run `cargo test --locked --lib strip_carving_matches` to compare
+the two bakes at every station and every lattice point, including halos.
+`cargo test --locked --lib inundated_seam` also compares a reopened 192 m
+map with a lake across a 48 m boundary (seed 36, 8,000 L/s).
+The overview samples elevation every 12 m; the actual ground still uses
+one-metre cells.
 
 On these larger maps `trees` and `rocks` are counts **per 384 m square**.
+A slot assigned to a region over half submerged tries a drier region of
+the same square if one exists. It still needs a legal dry footprint.
 `homes` is still the total along the central pass. Placement checks
 clearance across region and sector borders. The building check works
 because all plots are in the pass and known before planting. Scattered
@@ -1950,8 +2226,8 @@ same approach. No command changes the camera of a subsequent request.
 
 All camera fields are optional. The defaults are shown in `--schema`.
 
-- `target` is the [x,z] at image centre. Set `target_y` (0–16 m,
-  default 0) to aim above the base plane, for example on a terrace.
+- `target` is the [x,z] at image centre. Set `target_y` (−16 to 16 m,
+  default 0) to aim above or below the base plane, for example at a riverbed.
   `yaw` orbits that point in degrees. At 0° north is up;
   at 90° the camera looks from the east.
 - `span` is the image width in metres (4–512). Increase it to zoom out.
@@ -3205,7 +3481,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --no-default-features
 cargo test --locked
 cargo test --locked --release --no-default-features --lib geometry::assembly -- --ignored --nocapture
-cargo test --locked --lib -- --ignored --test-threads=1 render::tests:: daylight vary_one_tree_and_restore survey_holds_last_image zoom_changes_static_submission_without_reloading_or_advancing
+cargo test --locked --lib -- --ignored --test-threads=1 render::tests:: daylight vary_one_tree_and_restore survey_holds_last_image zoom_changes_static_submission_without_reloading_or_advancing survey_river
 cargo test --locked --test agents -- --ignored --test-threads=1 captures_show cutaway_keeps capture_follows compact_viewer_frames
 cargo test --locked --test regions -- --ignored --test-threads=1
 ```

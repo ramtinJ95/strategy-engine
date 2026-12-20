@@ -18,6 +18,12 @@ impl Navigation {
             nav.goal.span = 87.;
             nav.goal.target_y = 4.;
             nav.goal.tilt = Some(42.);
+            if let Some(h) = world.hydrology {
+                nav.goal.target = h.spillway.at.map(|v| v as f32);
+                nav.goal.target_y = world.surface(h.spillway.at.map(f64::from).into()).0 as f32;
+                nav.goal.span = 58.;
+                nav.goal.tilt = Some(56.);
+            }
             nav.current = nav.goal;
         }
         nav
@@ -206,7 +212,7 @@ impl Navigation {
     pub fn survey() -> Self {
         let camera = Camera {
             span: 54.,
-            tilt: Some(60.),
+            tilt: Some(crate::regions::SURVEY_TILT),
             ..Camera::default()
         };
         Self {
@@ -230,7 +236,7 @@ impl Navigation {
             *self = Self::survey();
             self.resize(size);
         }
-        let limit = 72. * (w / h).min(1.);
+        let limit = crate::regions::SURVEY_MAX_SPAN * (w / h).min(1.);
         if response.hovered() {
             self.goal.span *= zoom;
         }

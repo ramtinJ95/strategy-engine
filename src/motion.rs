@@ -434,6 +434,15 @@ impl Motion {
         if points.windows(2).any(|p| p[0].pos == p[1].pos) {
             return Err("travel legs must have nonzero length".into());
         }
+        if let Some(f) = &world.relief
+            && f.grid.water.is_some()
+            && points.windows(2).any(|p| {
+                f.grid
+                    .wet_footprint(p[0].pos.xz(), p[1].pos.xz(), size.xz())
+            })
+        {
+            return Err("walking footprint crosses water; no bridge or ford".into());
+        }
         let mut levels = Levels::default();
         let (points, stop) = levels.profile(world, points, &route, y, size)?;
         let position = points[0];

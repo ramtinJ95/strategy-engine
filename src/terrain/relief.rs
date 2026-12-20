@@ -1,7 +1,10 @@
 //! One baked height lattice for mesh generation, ground queries and
 //! continuous collision. Fixed diagonal (NW to SE), one metre per cell.
 //! The plan carries only the generating parameters.
-use super::{Part, World};
+use super::{
+    Hydrology, Part, World,
+    hydrology::{Drainage, MARGIN, Sample},
+};
 use crate::{
     generate::Stream,
     geometry::{Cast, Shape},
@@ -39,6 +42,14 @@ pub(crate) struct Field {
     pub plan: Relief,
     #[serde(skip)]
     pub(crate) grid: Arc<Lattice>,
+    #[serde(skip)]
+    base: Option<Arc<Base>>,
+}
+
+#[derive(Debug)]
+struct Base {
+    land: Arc<Lattice>,
+    drainage: Drainage,
 }
 
 /// One diagonal and one interpolation rule for whole maps and region
@@ -48,6 +59,9 @@ pub(crate) struct Lattice {
     origin: DVec2,
     stride: usize,
     heights: Vec<f32>,
+    pub(crate) water: Option<Vec<Sample>>,
+    // Rendering only: pieces of the level base, never solid relief.
+    base: Vec<[usize; 3]>,
     tiles: Vec<Tile>,
 }
 
@@ -56,15 +70,16 @@ struct Tile {
     x: usize,
     z: usize,
     bounds: [DVec3; 2],
+    wet: bool,
 }
 
-fn smooth(t: f64) -> f64 {
+pub(super) fn smooth(t: f64) -> f64 {
     let t = t.clamp(0., 1.);
     t * t * (3. - 2. * t)
 }
 
 // Value noise at stable world lattice coordinates. No execution-order RNG.
-fn noise(seed: u32, p: DVec2, period: f64) -> f64 {
+pub(super) fn noise(seed: u32, p: DVec2, period: f64) -> f64 {
     let p = p / period;
     let base = p.floor();
     let f = p - base;
@@ -175,7 +190,15 @@ impl Relief {
         Field {
             plan: self,
             grid: Arc::new(Lattice::new(DVec2::splat(-half), side, 0, heights)),
+            base: None,
         }
+    }
+
+    pub(crate) fn drainage(self, height: impl Fn(DVec2) -> f32) -> Drainage {
+        Drainage::solve(self.half(), i32::from(self.half_pass), |p| {
+            // Reserve room for the bank and bends along the level pass.
+            (p.x.abs() >= f64::from(self.half_pass) + MARGIN + 2.).then(|| height(p))
+        })
     }
 }
 
@@ -205,23 +228,67 @@ impl Lattice {
     }
 
     pub(crate) fn new(start: DVec2, side: usize, halo: usize, heights: Vec<f32>) -> Self {
+        Self::with_water(start, side, halo, heights, None)
+    }
+
+    pub(crate) fn with_water(
+        start: DVec2,
+        side: usize,
+        halo: usize,
+        heights: Vec<f32>,
+        water: Option<Vec<Sample>>,
+    ) -> Self {
         let stride = side + 1 + 2 * halo;
         assert_eq!(stride * stride, heights.len());
         assert!(side.is_multiple_of(TILE));
         let origin = start - DVec2::splat(halo as f64);
         let mut tiles = Vec::new();
+        let mut base = Vec::new();
         for z in (halo..halo + side).step_by(TILE) {
             for x in (halo..halo + side).step_by(TILE) {
-                let hi = (z..=z + TILE)
-                    .flat_map(|j| &heights[j * stride + x..=j * stride + x + TILE])
-                    .copied()
-                    .fold(0f32, f32::max);
-                if hi > 0. {
-                    let min = DVec3::new(x as f64 + origin.x, 0., z as f64 + origin.y);
+                let (lo, hi, wet) = (z..=z + TILE)
+                    .flat_map(|j| j * stride + x..=j * stride + x + TILE)
+                    .fold(
+                        (f32::INFINITY, f32::NEG_INFINITY, false),
+                        |(lo, hi, wet), i| {
+                            let depth = water.as_ref().map_or(0., |w| w[i].depth.max(0.));
+                            (
+                                lo.min(heights[i]),
+                                hi.max(heights[i] + depth),
+                                wet || depth > 0.,
+                            )
+                        },
+                    );
+                if water.is_some() && lo == 0. {
+                    // A single grass quad can underlay the entire tile.
+                    let a = z * stride + x;
+                    let b = a + TILE;
+                    let c = b + stride * TILE;
+                    let d = a + stride * TILE;
+                    base.extend([[a, b, c], [a, c, d]]);
+                } else if lo < 0. && hi >= 0. {
+                    // A plane here would cap a signed bed. Fill only
+                    // the isolated level faces around its edges.
+                    base.extend(
+                        Self::faces(x, z, stride).filter(|p| p.iter().all(|&i| heights[i] == 0.)),
+                    );
+                }
+                if hi > 0. || lo < 0. {
+                    // Dry tiles historically cull from the level base.
+                    let lo = if water.is_some() { lo } else { 0. };
+                    let min = DVec3::new(x as f64 + origin.x, lo.into(), z as f64 + origin.y);
                     tiles.push(Tile {
                         x,
                         z,
-                        bounds: [min, min + DVec3::new(TILE as f64, hi.into(), TILE as f64)],
+                        wet,
+                        bounds: [
+                            min,
+                            min + DVec3::new(
+                                TILE as f64,
+                                f64::from(hi) - f64::from(lo),
+                                TILE as f64,
+                            ),
+                        ],
                     });
                 }
             }
@@ -230,6 +297,8 @@ impl Lattice {
             origin,
             stride,
             heights,
+            water,
+            base,
             tiles,
         }
     }
@@ -246,17 +315,112 @@ impl Lattice {
         self.heights.len()
     }
 
-    fn tile<'a>(&'a self, t: &'a Tile) -> impl Iterator<Item = [usize; 3]> + 'a {
-        let stride = self.stride;
-        (t.z..t.z + TILE)
-            .flat_map(move |z| {
-                (t.x..t.x + TILE).flat_map(move |x| {
-                    let a = z * stride + x;
-                    let d = a + stride;
-                    [[a, a + 1, d + 1], [a, d + 1, d]]
-                })
+    /// Raw lattice point for a bake, including signed depth on a dry bank.
+    /// Exterior halo points beyond the whole map are level and dry.
+    pub(crate) fn sample(&self, p: DVec2) -> (f32, Option<Sample>) {
+        let q = p - self.origin;
+        debug_assert_eq!(q, q.floor());
+        if q.min_element() < 0. || q.max_element() >= self.stride as f64 {
+            return (0., self.water.as_ref().map(|_| Sample::default()));
+        }
+        let i = q.y as usize * self.stride + q.x as usize;
+        (self.heights[i], self.water.as_ref().map(|w| w[i]))
+    }
+
+    pub(crate) fn floor(&self) -> f32 {
+        self.tiles
+            .iter()
+            .map(|t| t.bounds[0].y as f32)
+            .fold(0., f32::min)
+    }
+
+    pub(crate) fn base_faces(&self) -> impl Iterator<Item = [Vec3; 3]> {
+        self.base
+            .iter()
+            .map(|tri| tri.map(|i| self.vertex(i).with_y(0.)))
+    }
+
+    fn faces(x: usize, z: usize, stride: usize) -> impl Iterator<Item = [usize; 3]> {
+        (z..z + TILE).flat_map(move |z| {
+            (x..x + TILE).flat_map(move |x| {
+                let a = z * stride + x;
+                let d = a + stride;
+                [[a, a + 1, d + 1], [a, d + 1, d]]
             })
-            .filter(|p| p.iter().any(|&i| self.heights[i] > 0.))
+        })
+    }
+
+    fn tile(&self, t: &Tile) -> impl Iterator<Item = [usize; 3]> {
+        Self::faces(t.x, t.z, self.stride).filter(move |p| {
+            p.iter().any(|&i| {
+                self.heights[i] != 0.
+                    || (t.wet && self.water.as_ref().is_some_and(|w| w[i].depth > 0.))
+            })
+        })
+    }
+
+    // A dry corner can border two different stages. Its physical signed
+    // depth belongs to an edge, not to the vertex. Split a shoreline quad
+    // from the higher wet corner A to the lower corner B's intersection.
+    fn shoreline(&self, face: [usize; 3], samples: &[Sample]) -> [usize; 3] {
+        let mut order = [0, 1, 2];
+        order.sort_by(|&a, &b| {
+            let stage = |i: usize| {
+                if samples[i].depth > 0. {
+                    f64::from(self.heights[i]) + f64::from(samples[i].depth)
+                } else {
+                    f64::NEG_INFINITY
+                }
+            };
+            stage(face[b]).total_cmp(&stage(face[a]))
+        });
+        order
+    }
+
+    pub(crate) fn water_faces(&self, face: [usize; 3]) -> arrayvec::ArrayVec<[Vec3; 3], 2> {
+        let mut out = arrayvec::ArrayVec::new();
+        let Some(w) = &self.water else { return out };
+        let wet = face.map(|i| w[i].depth > 0.);
+        let point = |i: usize| self.vertex(i) + Vec3::Y * w[i].depth;
+        if !wet.contains(&true) {
+            return out;
+        }
+        if !wet.contains(&false) {
+            out.push(face.map(point));
+            return out;
+        }
+        let order = self.shoreline(face, w);
+        let [a, b, c] = order.map(|k| face[k]);
+        let cut = |i: usize, j: usize| {
+            let level = f64::from(self.heights[i]) + f64::from(w[i].depth);
+            let above = (f64::from(self.heights[j]) - level).max(0.);
+            let t = f64::from(w[i].depth) / (f64::from(w[i].depth) + above);
+            let a = self.vertex(i).as_dvec3();
+            let b = self.vertex(j).as_dvec3();
+            // Round a diagonal's parameter once, on its coarser axis.
+            // Independent f32 X and Z rounding can move it off the edge.
+            let x = (a.x - b.x).abs() * a.x.abs().max(b.x.abs());
+            let z = (a.z - b.z).abs() * a.z.abs().max(b.z.abs());
+            let (lo, hi) = if x > z { (a.x, b.x) } else { (a.z, b.z) };
+            let t = (f64::from((lo + (hi - lo) * t) as f32) - lo) / (hi - lo);
+            a.lerp(b, t).as_vec3().with_y(level as f32)
+        };
+        let mut emit = |mut tri: [Vec3; 3]| {
+            if (order[0] + 1) % 3 != order[1] {
+                tri.swap(1, 2);
+            }
+            if tri[1].with_y(0.) != tri[2].with_y(0.) {
+                out.push(tri);
+            }
+        };
+        if w[b].depth > 0. {
+            let q = cut(b, c);
+            emit([point(a), point(b), q]);
+            emit([point(a), q, cut(a, c)]);
+        } else {
+            emit([point(a), cut(a, b), cut(a, c)]);
+        }
+        out
     }
 
     pub(crate) fn patches(
@@ -271,24 +435,158 @@ impl Lattice {
             .map(|p| p.map(|i| self.vertex(i)))
     }
 
-    pub(crate) fn height(&self, p: DVec2) -> f64 {
-        let stride = self.stride;
-        let local = p - self.origin;
+    /// Project the identical clipped shoreline used by the renderer.
+    /// A stationary parcel is a sweep of length zero.
+    pub(crate) fn wet_footprint(&self, a: DVec2, b: DVec2, size: DVec2) -> bool {
+        if self.water.is_none() {
+            return false;
+        }
+        let flat = |p: DVec2| DVec3::new(p.x, 0., p.y);
+        let cast = Cast {
+            start: flat(a),
+            delta: flat(b - a),
+            half: flat(size * 0.5),
+            limit: 1.,
+        };
+        self.tiles
+            .iter()
+            .filter(|t| t.wet && cast.reaches(t.bounds.map(|p| p.with_y(0.))))
+            .flat_map(|tile| self.tile(tile))
+            .flat_map(|indices| self.water_faces(indices))
+            .any(|face| {
+                cast.contact(Shape::Triangle(face.map(|p| p.with_y(0.))))
+                    .is_some()
+            })
+    }
+
+    pub(super) fn facet(&self, p: DVec2) -> ([usize; 3], [f64; 3]) {
+        Self::triangle(self.origin, self.stride, self.water.is_some(), p)
+    }
+
+    fn triangle(origin: DVec2, stride: usize, wet: bool, p: DVec2) -> ([usize; 3], [f64; 3]) {
+        let local = p - origin;
         debug_assert!(local.min_element() >= 0. && local.max_element() <= (stride - 1) as f64);
-        let coord = local.floor().min(DVec2::splat((stride - 2) as f64));
-        let uv = local - coord;
+        // A decimal coordinate can lose different low bits when
+        // translated into two windows. Match wet seams in world space.
+        let last = DVec2::splat((stride - 2) as f64);
+        let (coord, uv) = if wet {
+            let corner = p.floor().min(origin + last);
+            (corner - origin, p - corner)
+        } else {
+            let coord = local.floor().min(last);
+            (coord, local - coord)
+        };
         let i = coord.y as usize * stride + coord.x as usize;
-        let h = |k| f64::from(self.heights[i + k]);
         let (u, v, corner) = if uv.x >= uv.y {
             (uv.x, uv.y, 1)
         } else {
             (uv.y, uv.x, stride)
         };
-        h(0) * (1. - u) + h(corner) * (u - v) + h(stride + 1) * v
+        ([i, i + corner, i + stride + 1], [1. - u, u - v, v])
+    }
+
+    /// Sample the same facets during a strip bake, without a resident map.
+    pub(crate) fn interpolate(half: i32, p: DVec2, land: impl Fn(DVec2) -> f32) -> f64 {
+        let origin = DVec2::splat(-f64::from(half));
+        let stride = 2 * half as usize + 1;
+        let (indices, weights) = Self::triangle(origin, stride, false, p);
+        let [a, b, c] = indices.map(|i| {
+            f64::from(land(
+                origin + DVec2::new((i % stride) as f64, (i / stride) as f64),
+            ))
+        });
+        a * weights[0] + b * weights[1] + c * weights[2]
+    }
+
+    pub(crate) fn height(&self, p: DVec2) -> f64 {
+        let (indices, weights) = self.facet(p);
+        let [a, b, c] = indices.map(|i| f64::from(self.heights[i]));
+        a * weights[0] + b * weights[1] + c * weights[2]
+    }
+
+    pub(crate) fn water_at(&self, p: DVec2) -> super::Water {
+        let mut reply = super::Water::dry(p, self.height(p));
+        let Some(samples) = &self.water else {
+            return reply;
+        };
+        let (indices, weights) = self.facet(p);
+        let corners = indices.map(|i| samples[i]);
+        let mix = |f: fn(Sample) -> f32| {
+            let [a, b, c] = corners.map(|s| f64::from(f(s)));
+            a * weights[0] + b * weights[1] + c * weights[2]
+        };
+        reply.wetness = mix(|s| s.wetness);
+        let depth = match corners.map(|s| s.depth > 0.) {
+            [false, false, false] => return reply,
+            [true, true, true] => mix(|s| s.depth),
+            // Exactly on an edge, ignore the opposite corner even if
+            // the neighbouring triangle chose a different wet diagonal.
+            _ if weights.contains(&0.) => {
+                let mut wet = (0..3).filter(|&i| weights[i] > 0. && corners[i].depth > 0.);
+                let Some(i) = wet.next() else { return reply };
+                if wet.next().is_some() {
+                    mix(|s| s.depth)
+                } else {
+                    f64::from(self.heights[indices[i]]) + f64::from(corners[i].depth)
+                        - reply.bed_elevation
+                }
+            }
+            _ => {
+                // Use the very same rounded XZ intersections as the
+                // renderer. A thin shore triangle on a steep slope can
+                // otherwise amplify a subpixel coordinate difference.
+                let Some(y) = self.water_faces(indices).iter().find_map(|tri| {
+                    let [a, b, c] = tri.map(|v| DVec2::new(v.x.into(), v.z.into()));
+                    let area = (b - a).perp_dot(c - a);
+                    if area == 0. {
+                        return None;
+                    }
+                    let u = (p - a).perp_dot(c - a) / area;
+                    let v = (b - a).perp_dot(p - a) / area;
+                    (u >= -1e-10 && v >= -1e-10 && u + v <= 1. + 1e-10).then(|| {
+                        let [x, y, z] = tri.map(|w| f64::from(w.y));
+                        x + (y - x) * u + (z - x) * v
+                    })
+                }) else {
+                    return reply;
+                };
+                y - reply.bed_elevation
+            }
+        };
+        if depth > 0. {
+            reply.depth = depth;
+            reply.surface_elevation = Some(reply.bed_elevation + depth);
+            reply.current = DVec2::new(mix(|s| s.current.x), mix(|s| s.current.y));
+            reply.discharge_lps = mix(|s| s.discharge_lps);
+        }
+        reply
     }
 }
 
 impl Field {
+    fn flood(&mut self, plan: Hydrology) -> Result<(), String> {
+        let base = self.base.get_or_insert_with(|| {
+            Arc::new(Base {
+                land: self.grid.clone(),
+                drainage: self.plan.drainage(|p| self.grid.height(p) as f32),
+            })
+        });
+        let river = base
+            .drainage
+            .river(plan, self.plan.seed, |p| base.land.height(p))?;
+        let land = &base.land;
+        let mut heights = land.heights.clone();
+        let water = river.carve(land.origin, land.stride, &mut heights);
+        self.grid = Arc::new(Lattice::with_water(
+            land.origin,
+            land.stride - 1,
+            0,
+            heights,
+            Some(water),
+        ));
+        Ok(())
+    }
+
     pub(crate) fn height(&self, p: DVec2) -> f64 {
         if p.abs().max_element() >= f64::from(self.plan.half()) {
             0.
@@ -375,17 +673,35 @@ impl Field {
 }
 
 impl World {
-    pub(crate) fn set_relief(&mut self, plan: Relief) -> Result<(), String> {
+    pub(crate) fn set_terrain(
+        &mut self,
+        plan: Relief,
+        hydrology: Option<Hydrology>,
+    ) -> Result<(), String> {
         if self.terrace.is_some() {
             return Err("a plan cannot combine relief with a terrace".into());
         }
-        let terrain = plan.bake()?;
+        let mut terrain = match self.relief.as_ref() {
+            Some(f) if f.plan == plan && hydrology.is_some() => f.clone(),
+            _ => plan.bake()?,
+        };
         self.check_span_relief(&terrain)?;
+        if let Some(h) = hydrology {
+            terrain.flood(h)?;
+        }
         if self.roads.values().any(|r| plan.blocks_road(r)) {
             return Err("relief would intersect a road".into());
         }
         if let Some((id, _)) = self.sites.iter().find(|(_, s)| plan.conflicts(s)) {
             return Err(format!("relief would intersect site {id}"));
+        }
+
+        if let Some((id, _)) = self
+            .sites
+            .iter()
+            .find(|(_, s)| terrain.grid.wet_footprint(s.center, s.center, s.size))
+        {
+            return Err(format!("river would intersect site {id}"));
         }
         // Only props can lie on slopes. Refitting preserves authored
         // positions and every asset seed, including across undo/reset.
@@ -400,10 +716,18 @@ impl World {
             {
                 let y = terrain.height(site.center) as f32;
                 let rise = terrain.grid.crown_rise(site, y);
+                // A recut bank can change the high point under a crown
+                // even if the height at its trunk is unchanged.
+                if self.relief.as_ref().is_some_and(|old| {
+                    old.height(site.center) as f32 == y && old.grid.crown_rise(site, y) == rise
+                }) {
+                    continue;
+                }
                 site.model = Arc::new(crate::geometry::Model::build(id, site, y, rise));
             }
         }
         self.relief = Some(terrain);
+        self.hydrology = hydrology;
         Ok(())
     }
 }
@@ -418,6 +742,99 @@ mod tests {
             seed: 73,
             peak: 14.,
             half_pass: 10,
+        }
+    }
+
+    #[test]
+    fn water_on_level_ground_is_not_culled_with_the_base() {
+        let mut water = vec![Sample::default(); 81];
+        water[40].depth = 0.2;
+        let grid = Lattice::with_water(DVec2::ZERO, 8, 0, vec![0.; 81], Some(water));
+        assert_eq!(
+            grid.patches()
+                .flat_map(|(_, faces)| faces)
+                .flat_map(|f| grid.water_faces(f))
+                .count(),
+            6
+        );
+    }
+
+    #[test]
+    fn water_and_bed_match_on_repeat_inline_and_four_workers() {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        let crate::Command::Generate { recipe } =
+            serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap()
+        else {
+            unreachable!()
+        };
+        let plan = recipe.hydrology.unwrap();
+        let reference = recipe.build().unwrap().relief.unwrap();
+        for schedule in [None, Some(&pool)] {
+            let mut field = range().build(schedule);
+            field.flood(plan).unwrap();
+            assert_eq!(field.grid.heights, reference.grid.heights);
+            assert_eq!(field.grid.water, reference.grid.water);
+            let base = field.base.clone().unwrap();
+            let mut high = plan;
+            high.spillway.release_lps += 1000;
+            field.flood(high).unwrap();
+            assert!(Arc::ptr_eq(&base, field.base.as_ref().unwrap()));
+            field.flood(plan).unwrap();
+            assert_eq!(field.grid.heights, reference.grid.heights);
+            assert_eq!(field.grid.water, reference.grid.water);
+        }
+
+        let mut lake = plan;
+        lake.spillway.at = [108, 112];
+        let basin = Relief {
+            seed: 101,
+            ..range()
+        };
+        let mut inline = basin.build(None);
+        let mut parallel = basin.build(Some(&pool));
+        inline.flood(lake).unwrap();
+        parallel.flood(lake).unwrap();
+        assert_eq!(inline.grid.heights, parallel.grid.heights);
+        assert_eq!(inline.grid.water, parallel.grid.water);
+    }
+
+    #[test]
+    fn signed_ground_has_tight_tiles_and_no_level_relief_faces() {
+        let crate::Command::Generate { recipe } =
+            serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap()
+        else {
+            unreachable!()
+        };
+        let grid = recipe.build().unwrap().relief.unwrap().grid;
+        assert!(grid.triangles().all(|face| face.iter().any(|v| v.y != 0.)));
+        for i in 0..grid.sample_count() {
+            let p = grid.vertex(i);
+            if p.x.abs().max(p.z.abs()) == 192. {
+                assert_eq!(p.y, 0.);
+            }
+        }
+        // A 2D footprint can hit water even if neither bed nor water
+        // bounds of its tile touch the base plane.
+        for y in [-4., 4.] {
+            let grid = Lattice::with_water(
+                DVec2::ZERO,
+                8,
+                0,
+                vec![y; 81],
+                Some(vec![
+                    Sample {
+                        depth: 0.5,
+                        ..Sample::default()
+                    };
+                    81
+                ]),
+            );
+            let [lo, hi] = grid.tiles[0].bounds;
+            assert_eq!([lo.y, hi.y], [f64::from(y), f64::from(y) + 0.5]);
+            assert!(grid.wet_footprint(DVec2::ONE, DVec2::splat(5.), DVec2::ONE));
         }
     }
 

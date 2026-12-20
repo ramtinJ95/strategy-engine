@@ -1,8 +1,12 @@
-//! Version 1 packages are disposable bakes plus a transactional save layer.
+//! Disposable bakes plus a transactional save layer. Version 1 is dry;
+//! version 2 stores signed beds and optional water, never inferred at load.
 //! The streaming worker owns the only open connection during playback.
 use super::{Change, Chunk, Key, SIDE, owner, start};
-use crate::{Landscape, PlacedSite, Recipe, Site, terrain::Lattice};
-use glam::DVec2;
+use crate::{
+    Landscape, PlacedSite, Recipe, Site,
+    terrain::{Lattice, Sample},
+};
+use glam::{DVec2, Vec2};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -21,7 +25,7 @@ pub(super) fn halo(recipe: Recipe) -> i32 {
 
 pub(super) struct Header {
     pub recipe: Recipe,
-    pub ceiling: f32,
+    pub bounds: [f32; 2],
     pub roads: Vec<Vec<DVec2>>,
     pub paths: Vec<Vec<DVec2>>,
     pub revision: i64,
@@ -34,18 +38,91 @@ fn connect(path: &Path) -> Result<Connection> {
     Ok(db)
 }
 
+// NULL means a dry recipe. An empty blob in a wet recipe means all
+// samples are zero, including the halo. Otherwise keep all five f32s.
+const WATER_BYTES: usize = 5 * 4;
+
+pub(super) fn write_grid(
+    tx: &rusqlite::Transaction<'_>,
+    recipe: Recipe,
+    key: Key,
+    grid: &Lattice,
+) -> Result<()> {
+    let origin = start(recipe.side.into(), key);
+    let halo = halo(recipe);
+    let stride = (SIDE + 1 + 2 * halo) as usize;
+    let mut bed = Vec::with_capacity(stride * stride * 4);
+    let mut water = grid.water.as_ref().map(|_| Vec::new());
+    for z in -halo..=SIDE + halo {
+        for x in -halo..=SIDE + halo {
+            let (h, sample) = grid.sample(origin + DVec2::new(x.into(), z.into()));
+            if let (Some(s), Some(bytes)) = (sample, &mut water)
+                && (!bytes.is_empty() || s != Sample::default())
+            {
+                if bytes.is_empty() {
+                    bytes.reserve_exact(stride * stride * WATER_BYTES);
+                    bytes.resize(bed.len() / 4 * WATER_BYTES, 0);
+                }
+                for v in [
+                    s.depth,
+                    s.current.x,
+                    s.current.y,
+                    s.wetness,
+                    s.discharge_lps,
+                ] {
+                    bytes.extend_from_slice(&v.to_le_bytes());
+                }
+            }
+            bed.extend_from_slice(&h.to_le_bytes());
+        }
+    }
+    tx.prepare_cached("INSERT INTO terrain VALUES(?,?,?,?)")?
+        .execute(params![key[0], key[1], bed, water])?;
+    Ok(())
+}
+
+fn read_water(bytes: &[u8], stride: usize) -> Result<Vec<Sample>> {
+    if bytes.is_empty() {
+        return Ok(vec![Sample::default(); stride * stride]);
+    }
+    if bytes.len() != stride * stride * WATER_BYTES {
+        return Err("wrong water sample count".into());
+    }
+    bytes
+        .as_chunks::<WATER_BYTES>()
+        .0
+        .iter()
+        .map(|row| {
+            let [depth, x, z, wetness, discharge_lps] =
+                std::array::from_fn(|i| f32::from_le_bytes(row.as_chunks::<4>().0[i]));
+            if ![depth, x, z, discharge_lps].iter().all(|v| v.is_finite())
+                || !(0.0..=1.).contains(&wetness)
+                || discharge_lps < 0.
+            {
+                return Err("invalid water sample".into());
+            }
+            Ok(Sample {
+                depth,
+                current: Vec2::new(x, z),
+                wetness,
+                discharge_lps,
+            })
+        })
+        .collect()
+}
+
 pub(super) fn bake(recipe: Recipe, path: &Path) -> Result<usize> {
     if recipe.landscape != Landscape::Highlands {
         return Err("only highlands recipes support region baking".into());
     }
-    let wide = Recipe::bake_only(recipe.side);
-    let world = if wide {
+    let (world, wide) = if Recipe::bake_only(recipe.side) {
         recipe.validate()?;
+        let land = super::large::prepare(recipe)?;
         let mut session = crate::Session::default();
         recipe.pass(&mut session)?;
-        session.world
+        (session.world, Some(land))
     } else {
-        recipe.build()?
+        (recipe.build()?, None)
     };
     let map = world.snapshot();
     let roads: Vec<_> = map.roads().collect();
@@ -60,10 +137,10 @@ pub(super) fn bake(recipe: Recipe, path: &Path) -> Result<usize> {
         tx.execute_batch(
             "
             PRAGMA application_id=0x53545247;
-            PRAGMA user_version=1;
+            PRAGMA user_version=2;
             CREATE TABLE source(recipe TEXT NOT NULL);
-            CREATE TABLE routes(ceiling REAL NOT NULL, roads TEXT NOT NULL, paths TEXT NOT NULL);
-            CREATE TABLE terrain(x INTEGER,z INTEGER, samples BLOB NOT NULL, PRIMARY KEY(x,z));
+            CREATE TABLE routes(floor REAL NOT NULL, ceiling REAL NOT NULL, roads TEXT NOT NULL, paths TEXT NOT NULL);
+            CREATE TABLE terrain(x INTEGER,z INTEGER, samples BLOB NOT NULL, water BLOB, PRIMARY KEY(x,z));
             CREATE TABLE sites(id TEXT PRIMARY KEY, x INTEGER,z INTEGER, plan TEXT NOT NULL,
                 FOREIGN KEY(x,z) REFERENCES terrain(x,z));
             CREATE INDEX owners ON sites(x,z);
@@ -75,30 +152,21 @@ pub(super) fn bake(recipe: Recipe, path: &Path) -> Result<usize> {
             "INSERT INTO source VALUES(?)",
             [serde_json::to_string(&recipe)?],
         )?;
-        let ceiling = if wide {
-            super::large::write(&tx, recipe, &world, &paths)?
+        let [floor, ceiling] = if let Some(land) = wide {
+            super::large::write(&tx, recipe, land, &world, &paths)?
         } else {
             let field = world.relief.as_ref().unwrap();
-            let halo = halo(recipe);
-            let stride = (SIDE + 1 + 2 * halo) as usize;
             for z in 0..count {
                 for x in 0..count {
-                    let origin = start(side, [x, z]);
-                    let mut bytes = Vec::with_capacity(stride * stride * 4);
-                    for j in -halo..=SIDE + halo {
-                        for i in -halo..=SIDE + halo {
-                            let p = origin + DVec2::new(i.into(), j.into());
-                            bytes.extend_from_slice(&(field.height(p) as f32).to_le_bytes());
-                        }
-                    }
-                    tx.execute("INSERT INTO terrain VALUES(?,?,?)", params![x, z, bytes])?;
+                    write_grid(&tx, recipe, [x, z], &field.grid)?;
                 }
             }
-            world.ceiling()
+            [field.grid.floor(), world.ceiling()]
         };
         tx.execute(
-            "INSERT INTO routes VALUES(?,?,?)",
+            "INSERT INTO routes VALUES(?,?,?,?)",
             params![
+                floor,
                 ceiling,
                 serde_json::to_string(&roads)?,
                 serde_json::to_string(&paths)?
@@ -127,6 +195,9 @@ pub(super) struct Store {
     db: Connection,
     side: i32,
     halo: i32,
+    legacy: bool,
+    wet: bool,
+    floor: f32,
 }
 
 impl Store {
@@ -134,12 +205,17 @@ impl Store {
         let db = connect(path)?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         let application: i32 = db.query_row("PRAGMA application_id", [], |row| row.get(0))?;
-        if application != i32::from_be_bytes(*b"STRG") || version != 1 {
-            return Err("expected version 1 region package".into());
+        if application != i32::from_be_bytes(*b"STRG") || !matches!(version, 1 | 2) {
+            return Err("expected version 1 or 2 region package".into());
         }
         let source: String = db.query_row("SELECT recipe FROM source", [], |row| row.get(0))?;
         let recipe: Recipe = serde_json::from_str(&source)?;
         recipe.validate()?;
+        let legacy = version == 1;
+        let wet = recipe.hydrology.is_some();
+        if legacy && wet {
+            return Err("version 1 packages must be dry".into());
+        }
         if recipe.landscape != Landscape::Highlands
             || !(matches!(recipe.side, 96 | 192 | 384) || Recipe::bake_only(recipe.side))
         {
@@ -157,9 +233,14 @@ impl Store {
                 return Err("invalid region overview data".into());
             }
         }
-        let (ceiling, roads, paths): (f32, String, String) =
-            db.query_row("SELECT ceiling, roads, paths FROM routes", [], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        let routes = if legacy {
+            "SELECT 0, ceiling, roads, paths FROM routes"
+        } else {
+            "SELECT floor, ceiling, roads, paths FROM routes"
+        };
+        let (floor, ceiling, roads, paths): (f32, f32, String, String) =
+            db.query_row(routes, [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })?;
         let revision = db.query_row(
             "SELECT min(revision) FROM clock HAVING count(*)=1",
@@ -168,12 +249,14 @@ impl Store {
         )?;
         let header = Header {
             recipe,
-            ceiling,
+            bounds: [floor, ceiling],
             roads: serde_json::from_str(&roads)?,
             paths: serde_json::from_str(&paths)?,
             revision,
         };
         if !(18.0..=32.).contains(&ceiling)
+            || !(-14.0..=0.).contains(&floor)
+            || (!wet && floor != 0.)
             || header.roads.is_empty()
             || header
                 .roads
@@ -183,11 +266,25 @@ impl Store {
         {
             return Err("invalid region geometry".into());
         }
+        // The survey limits both dimensions to the same span. A square
+        // at maximum zoom-out bounds every landscape and portrait view.
+        let widest = crate::Camera {
+            span: super::SURVEY_MAX_SPAN,
+            tilt: Some(super::SURVEY_TILT),
+            size: [1024; 2],
+            ..Default::default()
+        };
+        if widest.region_radius(header.bounds) > super::PREFETCH_LIMIT {
+            return Err("region height range exceeds survey prefetch at maximum span".into());
+        }
         Ok((
             Self {
                 db,
                 side: recipe.side.into(),
                 halo: halo(recipe),
+                legacy,
+                wet,
+                floor,
             },
             header,
         ))
@@ -206,11 +303,17 @@ impl Store {
     }
 
     pub fn load(&self, coord: Key) -> Result<Chunk> {
-        let bytes: Vec<u8> = self.db.query_row(
-            "SELECT samples FROM terrain WHERE x=? AND z=?",
-            coord,
-            |row| row.get(0),
-        )?;
+        let sql = if self.legacy {
+            "SELECT samples, NULL FROM terrain WHERE x=? AND z=?"
+        } else {
+            "SELECT samples, water FROM terrain WHERE x=? AND z=?"
+        };
+        let (bytes, water): (Vec<u8>, Option<Vec<u8>>) = self
+            .db
+            .query_row(sql, coord, |row| Ok((row.get(0)?, row.get(1)?)))?;
+        if self.wet != water.is_some() {
+            return Err("water samples do not match region source".into());
+        }
         let stride = (SIDE + 1 + 2 * self.halo) as usize;
         if bytes.len() != stride * stride * 4 {
             return Err("wrong region sample count".into());
@@ -221,14 +324,24 @@ impl Store {
             .iter()
             .map(|b| f32::from_le_bytes(*b))
             .collect();
-        if samples.iter().any(|h| !(0.0..=14.).contains(h)) {
+        if samples.iter().any(|h| !(self.floor..=14.).contains(h)) {
             return Err("invalid terrain sample".into());
         }
-        let grid = Lattice::new(
+        // Only a carved channel can put the bed below native datum.
+        // An empty blob promises a completely dry region and halo.
+        if water.as_deref() == Some(&[]) && samples.iter().any(|&h| h < 0.) {
+            return Err("empty water blob on a below-datum riverbed".into());
+        }
+        let water = water
+            .as_deref()
+            .map(|bytes| read_water(bytes, stride))
+            .transpose()?;
+        let grid = Lattice::with_water(
             start(self.side, coord),
             SIDE as usize,
             self.halo as usize,
             samples,
+            water,
         );
         let mut sites = BTreeMap::new();
         let mut query = self.db.prepare_cached(

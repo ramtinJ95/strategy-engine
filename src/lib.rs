@@ -32,7 +32,9 @@ pub use routes::Road;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
-pub use terrain::{Bank, Crossing, Relief, Span, SpanOrientation, Support, Terrace};
+pub use terrain::{
+    Bank, Crossing, Hydrology, Relief, Span, SpanOrientation, Spillway, Support, Terrace, Water,
+};
 use traffic::{Flow, Traffic};
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -60,6 +62,10 @@ pub enum Command {
     /// Rebake a pair of ridges, keeping authored plots, roads and prop seeds.
     Relief {
         plan: Relief,
+    },
+    /// Replace the authored spillway and runoff on an existing relief.
+    Hydrology {
+        plan: Hydrology,
     },
     /// Slide the terrace flight along its edge to this x coordinate.
     MoveStairs {
@@ -97,6 +103,10 @@ pub enum Command {
         at: [f64; 2],
         /// Required where two surfaces overlap.
         level: Option<String>,
+    },
+    /// Sample the channel and bank at world [x,z], in metres.
+    Water {
+        at: [f64; 2],
     },
     /// Sweep an axis-aligned box between two centre positions [x,y,z] in metres.
     Sweep {
@@ -311,6 +321,7 @@ pub struct Plan {
     pub spans: BTreeMap<String, Span>,
     pub terrace: Option<Terrace>,
     pub relief: Option<Relief>,
+    pub hydrology: Option<Hydrology>,
     #[serde(default)]
     pub auto_roads: bool,
     #[serde(default)]
@@ -352,6 +363,8 @@ pub struct World {
     spans: terrain::Spans,
     #[serde(skip_serializing_if = "Option::is_none")]
     relief: Option<terrain::Field>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hydrology: Option<Hydrology>,
     #[serde(skip_serializing_if = "Option::is_none")]
     terrace: Option<Terrace>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -432,6 +445,7 @@ pub enum Reply<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         level: Option<&'a str>,
     },
+    Water(Water),
     Snapshot(Snapshot<'a>),
     Route {
         via: Vec<RoutePoint<'a>>,
@@ -660,6 +674,13 @@ impl World {
         if self.relief.as_ref().is_some_and(|f| f.plan.conflicts(site)) {
             return Err("rigid plots require level ground outside the relief bands");
         }
+        if self
+            .relief
+            .as_ref()
+            .is_some_and(|f| f.grid.wet_footprint(site.center, site.center, site.size))
+        {
+            return Err("site footprint would enter the river");
+        }
         Ok(())
     }
 
@@ -728,7 +749,9 @@ impl Session {
                 next.world.spans = terrain::Spans::new(plan.spans, plan.terrace)?;
                 next.world.auto_roads = plan.auto_roads;
                 if let Some(relief) = plan.relief {
-                    next.world.set_relief(relief)?;
+                    next.world.set_terrain(relief, plan.hydrology)?;
+                } else if plan.hydrology.is_some() {
+                    return Err("hydrology requires relief".into());
                 }
                 for (id, road) in plan.roads {
                     let (level, points) = match road {
@@ -752,7 +775,21 @@ impl Session {
                 world.environment.set_minute(minute)?;
                 return Ok(Reply::Applied);
             }
-            Command::Relief { plan } => world.set_relief(plan)?,
+            Command::Relief { plan } => world.set_terrain(plan, world.hydrology)?,
+            Command::Hydrology { plan } => {
+                let relief = world
+                    .relief
+                    .as_ref()
+                    .ok_or("hydrology requires relief")?
+                    .plan;
+                if world
+                    .hydrology
+                    .is_some_and(|h| h.spillway.id != plan.spillway.id)
+                {
+                    return Err("spillway id does not match the current control".into());
+                }
+                world.set_terrain(relief, Some(plan))?;
+            }
             Command::MoveStairs { x } => {
                 let mut next = world.terrace.ok_or("moving stairs requires a terrace")?;
                 next.stair_x = x;
@@ -819,6 +856,12 @@ impl Session {
                 return Ok(Reply::Preview {
                     svg: world.snapshot().svg(),
                 });
+            }
+            Command::Water { at } => {
+                if !in_bounds(at.into()) {
+                    return Err("water query outside +/-10000 m".into());
+                }
+                return Ok(Reply::Water(world.water(at.into())));
             }
             Command::Sweep { from, to, size } => {
                 return Ok(Reply::Sweep {
@@ -961,7 +1004,7 @@ impl Session {
                 let camera = camera.resolve()?;
                 world.validate_cutaway(cutaway.as_deref())?;
                 let mut frame = render::Frame::default();
-                frame.prepare(world, self.trial.as_ref(), camera);
+                frame.prepare(world, self.trial.as_ref(), camera, world.height_bounds()[0]);
                 let renderer = match &mut self.renderer {
                     Some(renderer) => renderer,
                     None => self.renderer.insert(render::Renderer::new()?),

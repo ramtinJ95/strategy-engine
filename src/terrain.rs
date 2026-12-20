@@ -1,8 +1,11 @@
 //! Terrain queries use the same treads and hillside facets as the renderer.
+mod hydrology;
 mod relief;
 mod span;
 use crate::{Part, World, geometry::Cast, spatial::Bounds};
 use glam::{DVec2, DVec3, Vec3Swizzles};
+pub use hydrology::{Hydrology, Spillway};
+pub(crate) use hydrology::{River, Sample};
 pub use relief::Relief;
 pub(crate) use relief::{Field, Lattice};
 use schemars::JsonSchema;
@@ -13,6 +16,33 @@ pub use span::{Bank, Crossing, GROUND, Span, SpanOrientation};
 pub(crate) const HALF_WIDTH: f64 = 1.25;
 const RUN: f64 = 0.5;
 const RISE: f64 = 0.18;
+
+/// Horizontal velocity in m/s; discharge in litres/s. Damp banks
+/// retain wetness but have no surface, current or channel discharge.
+#[derive(Debug, Serialize)]
+pub struct Water {
+    pub at: DVec2,
+    pub bed_elevation: f64,
+    pub surface_elevation: Option<f64>,
+    pub depth: f64,
+    pub current: DVec2,
+    pub discharge_lps: f64,
+    pub wetness: f64,
+}
+
+impl Water {
+    fn dry(at: DVec2, bed_elevation: f64) -> Self {
+        Self {
+            at,
+            bed_elevation,
+            surface_elevation: None,
+            depth: 0.,
+            current: DVec2::ZERO,
+            discharge_lps: 0.,
+            wetness: 0.,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -166,6 +196,16 @@ pub struct Support<'a> {
 }
 
 impl World {
+    pub fn water(&self, p: DVec2) -> Water {
+        if let Some(f) = &self.relief
+            && p.abs().max_element() <= f64::from(f.plan.half())
+        {
+            f.grid.water_at(p)
+        } else {
+            Water::dry(p, self.base_surface(p).0)
+        }
+    }
+
     // Outside complete stair links, a raised support is convex. On lower
     // ground intersect the swept square with the non-walkable regions in
     // the same time coordinates as the body sweep, not at a guessed height.
@@ -346,7 +386,7 @@ impl World {
         }
         if let Some(field) = &self.relief {
             let y = field.height(p);
-            return (y, (y > 0.).then_some(Part::Relief));
+            return (y, (y != 0.).then_some(Part::Relief));
         }
         if let Some(t) = self.terrace {
             for s in t.slabs() {

@@ -78,6 +78,7 @@ impl Editor {
                     | Command::Fingerprint {}
                     | Command::Resident { .. }
                     | Command::Surface { .. }
+                    | Command::Water { .. }
                     | Command::Preview {}
                     | Command::Sweep { .. }
                     | Command::Shelter { .. }

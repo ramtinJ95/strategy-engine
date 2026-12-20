@@ -215,13 +215,35 @@ pub(super) struct Mesh<'a> {
 }
 
 impl<'a> Mesh<'a> {
-    pub fn base_ground(world: &World) -> Self {
+    pub fn datum(wet_side: Option<u16>) -> Self {
         let mut mesh = Self::default();
         // Cover the allowed camera targets plus the widest orthographic view.
         // The entire vertex buffer can then be reused while the camera moves.
         let x = Vec3::X * 30_000.;
         let z = Vec3::Z * 30_000.;
-        mesh.quad([-x - z, x - z, x + z, -x + z], GRASS);
+        if let Some(side) = wet_side {
+            // Wet patches supply their own complete ground, including
+            // the level pass. Leave the bed visible below the datum.
+            let a = Vec3::X * f32::from(side / 2);
+            let b = Vec3::Z * f32::from(side / 2);
+            mesh.quad([-x - z, x - z, x - b, -x - b], GRASS);
+            mesh.quad([-x + b, x + b, x + z, -x + z], GRASS);
+            mesh.quad([-x - b, -a - b, -a + b, -x + b], GRASS);
+            mesh.quad([a - b, x - b, x + b, a + b], GRASS);
+        } else {
+            mesh.quad([-x - z, x - z, x + z, -x + z], GRASS);
+        }
+        mesh
+    }
+
+    pub fn base_ground(world: &World) -> Self {
+        let mut mesh = Self::datum(
+            world
+                .relief
+                .as_ref()
+                .filter(|f| f.grid.water.is_some())
+                .map(|f| f.plan.side),
+        );
         if let Some(field) = &world.relief {
             mesh.add_terrain(&field.grid);
         }
@@ -250,6 +272,11 @@ impl<'a> Mesh<'a> {
     }
 
     pub fn add_terrain(&mut self, field: &crate::terrain::Lattice) {
+        let mut recent = [u32::MAX; 128];
+        for tri in field.base_faces() {
+            let face = tri.map(|p| self.corner(p, GRASS, &mut recent, false));
+            self.indices.extend(face);
+        }
         // One vertex per referenced lattice point, even on tile seams.
         let mut corners = vec![None; field.sample_count()];
         for (bounds, triangles) in field.patches() {
@@ -257,10 +284,45 @@ impl<'a> Mesh<'a> {
             for triangle in triangles {
                 let face = triangle.map(|i| {
                     *corners[i].get_or_insert_with(|| {
-                        self.vertex(field.vertex(i), [126, 151, 92, finish::SCREE])
+                        let w = field.water.as_ref().map_or(0., |s| s[i].wetness);
+                        self.vertex(
+                            field.vertex(i),
+                            [
+                                (126. - 15. * w) as u8,
+                                (151. - 35. * w) as u8,
+                                (92. - 12. * w) as u8,
+                                finish::SCREE,
+                            ],
+                        )
                     })
                 });
                 self.indices.extend(face);
+                if let Some(samples) = &field.water {
+                    for tri in field.water_faces(triangle) {
+                        let deep = (triangle
+                            .map(|i| samples[i].depth.max(0.))
+                            .iter()
+                            .sum::<f32>()
+                            * 0.62)
+                            .min(1.);
+                        // Depth pigment is per face. Reuse an exact
+                        // position and paint, never a different shade.
+                        let water = tri.map(|p| {
+                            self.corner(
+                                p,
+                                [
+                                    (76. - 23. * deep) as u8,
+                                    (141. - 25. * deep) as u8,
+                                    (138. - 10. * deep) as u8,
+                                    finish::WATER,
+                                ],
+                                &mut recent,
+                                false,
+                            )
+                        });
+                        self.indices.extend(water);
+                    }
+                }
             }
             self.chunks
                 .push(Chunk::new(start, self.indices.len(), bounds));
@@ -616,7 +678,7 @@ impl<'a> Mesh<'a> {
         cutaway: Option<&str>,
         mut nearest: f32,
     ) -> Option<(String, Part)> {
-        let (origin, step) = camera.ray(pixel, world.ceiling());
+        let (origin, step) = camera.ray(pixel, world.height_bounds());
         nearest = nearest.min(1.);
         // Model bounds include overhangs and open leaves. Allow for f32
         // rounding of the rendered corners and the triangle depth test,
