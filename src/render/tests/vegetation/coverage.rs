@@ -74,9 +74,9 @@ fn tree_pixels_do_not_depend_on_page_neighbours() {
             let (n, a) = draw(&alone);
             let (m, b) = draw(&grouped);
             let (full, coarse) = if prop == Prop::Fir {
-                (68, 56)
+                (68, 54)
             } else {
-                (200, 160)
+                (200, 132)
             };
             let (small, big) = if crown {
                 (if factor > 1. { coarse } else { full }, full)
@@ -151,7 +151,7 @@ fn check_constants(entry: &str) {
                 ) => {}
                 // The midpoint of a collapsed edge, not a shape coefficient.
                 Expression::Literal(Literal::F32(0.5))
-                    if function.name.as_deref() == Some("tree_vertex") => {}
+                    if function.name.as_deref() == Some("midpoint") => {}
                 Expression::Literal(Literal::F32(255.))
                     if function.name.as_deref() == Some("tree_project") => {}
                 Expression::Literal(_) | Expression::Constant(_) => {
@@ -278,17 +278,19 @@ fn drawn_tree_coverage_matches_pick() {
             };
             // Include the interval where paired spokes approach each
             // other, and both sides of the actual index switch.
-            for px in pixels
-                .iter()
-                .copied()
-                .chain([17., 15., 13.125, 13.01, 12.99, 10.].map(|p| {
+            for px in pixels.iter().copied().chain(
+                [
+                    17., 15., 13.125, 13.01, 12.99, 10., 20., 19.5, 19., 18., 17.75, 17.5, 17.25,
+                    16.75, 16.5, 16.25, 16.125, 16.01, 15.99, 15.625, 15.5, 15.49,
+                ]
+                .map(|p| {
                     if prop == Prop::Oak {
                         p * radius * trees::limb_scale(1.) / width
                     } else {
                         p
                     }
-                }))
-            {
+                }),
+            ) {
                 let diameter = if prop == Prop::Oak {
                     radius * trees::limb_scale(1.)
                 } else {

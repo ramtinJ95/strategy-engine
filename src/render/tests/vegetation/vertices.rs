@@ -36,14 +36,24 @@ fn tree_vertices_match_full_precision_picks() {
     let light = Mat4::from_scale(Vec3::new(1., -1., 0.25));
     // At twelve pixels the short crown list is selected but all limbs
     // are still full size. Also exercise the long list on collapsed crowns.
-    for (scale, origin, coarse_width) in [
+    for (scale, origin, projection) in [
         (FULL, [9899.75, 9900.5], None),
         (PARTIAL, [0.25, -0.75], None),
         (HIDDEN, [0.25, -0.75], None),
     ]
     .into_iter()
-    .chain([1., 3.25, 4., 18.].map(|w| (trees::limb_scale(w / 12.), [9899.75, 9900.5], Some(w))))
+    .chain([1., 3.25, 4., 18.].map(|w| {
+        (
+            trees::limb_scale(w / 12.),
+            [9899.75, 9900.5],
+            Some((w, 12.)),
+        )
+    }))
+    .chain([16.5, 18., 19.5].map(|d| (trees::limb_scale(4. / d), [0.25, -0.75], Some((4., d)))))
     {
+        let diameter = projection.map_or(0., |(_, d)| d);
+        let coarse = projection.is_some() && diameter <= 16.;
+        let morph = diameter > 16.125 && diameter < 20.;
         let mut inputs = Vec::new();
         let mut expected = Vec::new();
         let mut cases = Vec::new();
@@ -59,7 +69,7 @@ fn tree_vertices_match_full_precision_picks() {
                     near,
                     limbs,
                 } = trees::Topology::new(prop == Prop::Fir);
-                if coarse_width.is_some() {
+                if coarse {
                     indices.drain(..near as usize);
                 } else {
                     indices.truncate(near as usize);
@@ -73,7 +83,7 @@ fn tree_vertices_match_full_precision_picks() {
                     (4., 0, false),
                     (18., u32::MAX, false),
                 ] {
-                    if let Some(w) = coarse_width {
+                    if let Some((w, _)) = projection {
                         if w != width {
                             continue;
                         }
@@ -92,12 +102,13 @@ fn tree_vertices_match_full_precision_picks() {
                     }
                     let expansion;
                     let reference = if scale != FULL {
-                        expansion = distant::merged(
+                        expansion = distant::expanded(
                             site,
                             trees::Detail {
-                                coarse: coarse_width.is_some(),
+                                coarse,
                                 hidden_limbs: false,
                             },
+                            diameter,
                         );
                         &expansion
                     } else {
@@ -115,7 +126,7 @@ fn tree_vertices_match_full_precision_picks() {
                     ));
                     let start = expected.len();
                     expected.extend(mesh.indices.iter().map(|&i| mesh.vertices[i as usize]));
-                    if scale != FULL && coarse_width.is_none() {
+                    if scale != FULL && projection.is_none() {
                         retract(&site.model, scale, &mut expected[start..]);
                     }
                 }
@@ -126,7 +137,7 @@ fn tree_vertices_match_full_precision_picks() {
             cases.len(),
             if scale == FULL {
                 64
-            } else if coarse_width.is_some() {
+            } else if projection.is_some() {
                 16
             } else {
                 1
@@ -152,7 +163,18 @@ fn tree_vertices_match_full_precision_picks() {
                         i - range.start
                     )
                 };
-                if scale == PARTIAL && (BLOCK..5 * BLOCK).contains(&(i - range.start)) {
+                if morph && b.paint != crate::geometry::TIMBER {
+                    // Only the new interpolated foliage. At most one f32
+                    // step at a translated coordinate, or 2 µm near zero.
+                    for (got, want) in a.world.into_iter().zip(b.position) {
+                        let ulp = want.abs().next_up() - want.abs();
+                        assert!(
+                            (got - want).abs() <= ulp.max(0.000002),
+                            "{} at {diameter} px: {got} vs {want}",
+                            msg()
+                        );
+                    }
+                } else if scale == PARTIAL && (BLOCK..5 * BLOCK).contains(&(i - range.start)) {
                     // Only the additional partly retained beam cases use this
                     // tolerance (smoothstep and interpolation round separately).
                     assert!(

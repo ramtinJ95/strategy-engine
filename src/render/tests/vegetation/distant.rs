@@ -8,6 +8,10 @@ use crate::{
 use glam::Vec3;
 
 pub(super) fn merged(site: &PlacedSite, detail: trees::Detail) -> PlacedSite {
+    expanded(site, detail, 0.)
+}
+
+pub(super) fn expanded(site: &PlacedSite, detail: trees::Detail, diameter: f32) -> PlacedSite {
     let fir = site.prop == Some(Prop::Fir);
     let mut model = Model {
         bounds: site.model.bounds,
@@ -39,16 +43,37 @@ pub(super) fn merged(site: &PlacedSite, detail: trees::Detail) -> PlacedSite {
                 points[i] = v;
             }
         }
-        // Rim starts after the centre and tip. Shoulders use a second ring.
-        for ring in points[2..]
-            .as_chunks_mut::<7>()
-            .0
-            .iter_mut()
-            .take(if fir { 1 } else { 2 })
-        {
-            for i in [0, 3] {
-                ring[i] = (ring[i] + ring[i + 1]) * 0.5;
-                ring[i + 1] = ring[i];
+        let full = points;
+        if fir || i == 4 {
+            let pairs: &[usize] = if !fir || i == 3 { &[0, 2, 4] } else { &[0, 3] };
+            for ring in points[2..]
+                .as_chunks_mut::<7>()
+                .0
+                .iter_mut()
+                .take(if fir { 1 } else { 2 })
+            {
+                for &j in pairs {
+                    ring[j] = (ring[j] + ring[j + 1]) * 0.5;
+                    ring[j + 1] = ring[j];
+                }
+            }
+        } else {
+            // Rim X/Z and the height halfway up to the shoulder.
+            for j in 2..9 {
+                points[j].y = (points[j].y + points[j + 7].y) * 0.5;
+                points[j + 7] = points[j];
+            }
+        }
+        // Literal reference thresholds: detect drift in Rust or the shader.
+        let t = ((diameter - 16.125) / (20. - 16.125)).clamp(0., 1.);
+        if t > 0. {
+            for (p, original) in points.iter_mut().zip(full) {
+                if *p != original {
+                    *p = p
+                        .as_dvec3()
+                        .lerp(original.as_dvec3(), f64::from(t * t * (3. - 2. * t)))
+                        .as_vec3();
+                }
             }
         }
         for (&(face, _), &(_, paint)) in faces.iter().zip(layer) {
@@ -75,7 +100,9 @@ fn changing_only_the_page_index_list_changes_no_samples() {
     let g = r.upload(&load("forest"), None).unwrap();
     let target = r.target([960, 600]);
     let coarse = r.trees.each_ref().map(|t| t.coarse);
-    for span in [174., 240., 275., 313.8, 313.9, 320.] {
+    for span in [
+        174., 195., 210., 225., 240., 254.9, 255., 255.1, 275., 313.8, 313.9, 320.,
+    ] {
         let cam = camera([0., -41.], span, 0., 63.);
         let mut frame = |counts| {
             for (tree, n) in r.trees.iter_mut().zip(counts) {
@@ -101,10 +128,12 @@ fn changing_only_the_page_index_list_changes_no_samples() {
             savings,
             match span {
                 174. => (0, 0),
-                240. => (0, 40),
-                275. => (80, 80),
-                313.8 => (1004, 1004),
-                _ => (6996, 6996),
+                195. => (0, 68),
+                210. => (68, 136),
+                225. => (204, 272),
+                240. => (1526, 1662),
+                254.9 => (1662, 1662),
+                _ => (11298, 11298),
             },
             "{span}"
         );
@@ -174,7 +203,7 @@ fn both_passes_follow_the_same_overrides_and_offscreen_casters() {
             };
             let (counts, colour, shadow) = capture(&g);
             let (_, a, b) = capture(&cpu);
-            let (oak, fir) = if coarse { (160, 56) } else { (200, 68) };
+            let (oak, fir) = if coarse { (132, 54) } else { (200, 68) };
             let eye = 2
                 + oak
                 + if world.sites.contains_key("fir") {
@@ -216,10 +245,12 @@ fn projected_crown_size_alone_selects_the_page_template() {
                 .as_ref()
                 .unwrap()
                 .detail_radius();
-            for pixels in [13.01, 12.99, 13.01, 12.99, 17., 10., 4., 3., 1.] {
+            for pixels in [
+                13.01, 12.99, 16.01, 15.99, 16.01, 15.99, 17., 10., 4., 3., 1.,
+            ] {
                 let detail =
                     trees::Detail::for_page(fir, radius, trees::limb_scale(width / pixels));
-                assert_eq!(detail.coarse, pixels <= 13.);
+                assert_eq!(detail.coarse, pixels <= 16.);
                 assert_eq!(detail.hidden_limbs, !fir && pixels <= 3.);
             }
         }

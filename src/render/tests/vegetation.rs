@@ -113,29 +113,14 @@ fn shared_tree_budget() {
         .map(|t| t.vertices.size() + t.indices.size())
         .sum::<u64>()
         + size_of_val(&*crate::geometry::nature::DIRECTIONS) as u64;
-    assert_eq!(overhead, 13_000);
+    assert_eq!(overhead, 12_820);
     assert_eq!(shared.upload.site_bytes, 240 * 208);
     assert!((shared.upload.site_bytes + overhead) * 15 < copies.upload.site_bytes);
     shared.disable_culling = true;
     copies.disable_culling = true;
     let full = 2 + 147 * 200 + 93 * 68;
     let limbs = 147 * 48;
-    let crown_savings = 147 * 40 + 93 * 12;
-    let [coarse, bare] = [false, true].map(|hidden_limbs| {
-        let mut expanded = world.clone();
-        for site in expanded.sites.values_mut() {
-            *site = distant::merged(
-                site,
-                trees::Detail {
-                    coarse: true,
-                    hidden_limbs,
-                },
-            );
-        }
-        let mut g = renderer.upload_copies(&expanded).unwrap();
-        g.disable_culling = true;
-        g
-    });
+    let crown_savings = 147 * 68 + 93 * 14;
     for (span, size, camera_saved, shadow_saved, limit) in [
         (24., [960, 600], 0, 0, 0.00001),
         (112., [960, 600], 0, 0, 0.00001),
@@ -149,6 +134,25 @@ fn shared_tree_budget() {
             ..camera([0., -73.], span, 0., 50.)
         };
         let target = renderer.target(size);
+        let savings = if span == 320. { crown_savings } else { 0 };
+        let adaptive = span > 112.;
+        let expanded = adaptive.then(|| {
+            let mut reference = world.clone();
+            for site in reference.sites.values_mut() {
+                let diameter = site.size.x as f32 * size[0] as f32 / span;
+                *site = distant::expanded(
+                    site,
+                    trees::Detail {
+                        coarse: savings != 0,
+                        hidden_limbs: camera_saved != 0,
+                    },
+                    diameter,
+                );
+            }
+            let mut g = renderer.upload_copies(&reference).unwrap();
+            g.disable_culling = true;
+            g
+        });
         let mut frame = |g: &Geometry| {
             let stats = renderer.draw(g, cam, &target, None, &Poses::default());
             // No culling: both passes must use the exact same pages,
@@ -156,14 +160,7 @@ fn shared_tree_budget() {
             assert_eq!(renderer.tree_draws[0], renderer.tree_draws[1]);
             (stats, renderer.readback(&target.output).unwrap())
         };
-        let savings = if span == 320. { crown_savings } else { 0 };
-        let (reference, a) = frame(if savings == 0 {
-            &copies
-        } else if camera_saved == 0 {
-            &coarse
-        } else {
-            &bare
-        });
+        let (reference, a) = frame(expanded.as_ref().unwrap_or(&copies));
         let (actual, b) = frame(&shared);
         assert_eq!(reference.last_static.camera, full - savings - camera_saved);
         assert_eq!(reference.last_static.shadow, full - savings - shadow_saved);
@@ -178,7 +175,7 @@ fn shared_tree_budget() {
         let error = mean_change(&a, &b);
         eprintln!("{size:?} span {span}: {error}");
         assert!(error < limit, "{span}: {error}");
-        if savings != 0 {
+        if adaptive {
             // Keep the original independent full-precision budget too.
             let (original, a) = frame(&copies);
             assert_eq!(original.last_static.camera, full);
@@ -216,7 +213,9 @@ fn shared_tree_budget() {
         };
         let error = mean_change(&frame(a), &frame(b));
         eprintln!("oak {x}: {error}");
-        assert!(error < 0.0002, "oak at {x}: {error}");
+        // The -9,900 m case uses 20 one-level RGB differences on Metal.
+        // Allow 24 channel levels in the entire 960 × 600 frame.
+        assert!(error <= 24. / (960. * 600. * 3.), "oak at {x}: {error}");
     }
 
     // Same staging as a region worker: no page-local copies, including
@@ -423,6 +422,23 @@ fn tree_transition_frames() {
             true,
         ),
     ];
+    // The widest generated crowns are 4.25 m. Exercise their whole
+    // transition, including the last page switching to short indices.
+    for size in [[960, 600], [1440, 900]] {
+        for (detail, diameter) in [
+            ("open", 20.),
+            ("morph", 18.),
+            ("merged", 16.125),
+            ("switch", 16.),
+        ] {
+            let span = size[0] as f32 * 4.25 / diameter;
+            let cam = Camera {
+                size,
+                ..camera([0., -41.], span, 0., 63.)
+            };
+            stops.push((format!("{}-zoom-{detail}", size[0]), cam, false));
+        }
+    }
     for small_oak in [false, true] {
         if small_oak {
             let mut oak = crate::Site::new([42., -76.], [1.; 2], None);
