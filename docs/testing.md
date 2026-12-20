@@ -4450,8 +4450,9 @@ still use input priority. Resident and lane IDs never move.
 
 At setup, on a destination change or after a diversion, regroup the
 lanes. Up to four lanes compare directly. For more, sort lane envelopes
-along X or Z. Choose the axis where fewer envelopes cover an average
-point: divide the sum of their widths by the full extent on that axis.
+along X or Z. Choose the axis with lower mean coverage: the sum of lane
+envelope widths on that axis divided by its full extent (highest upper
+bound minus lowest lower bound).
 Staggering parallel streets can spread their starts far apart even when
 their lengths overlap. This estimate can be fooled by outliers; dense
 layouts can still require every pair.
@@ -4467,9 +4468,10 @@ not the shared final ordering. On 256 disjoint streets with starts
 staggered by 9 m along the road and rows 8 m apart, choosing the widest
 spread of starts took 65,535 checks, against 32,640 for all pairs. The
 new sweep took 2,458 in either orientation. On 128 streets shared by
-pairs of lanes, checks fell from 67,244 to 2,864. Allow 8,192 per layout
-for differences in sorting. The tests compare district sizes and lane
-order with an all-pairs scan and check for allocations during regroup.
+pairs of lanes, checks fell from 67,244 to 2,864. The 8,192-check budget
+applies only to the listed layouts and allows for differences in sorting.
+The tests compare district sizes and lane order with an all-pairs scan
+and check for allocations during regroup.
 
 For timings on unstaggered streets, run
 `cargo test --locked --lib measure_regroup -- --ignored --nocapture`.
