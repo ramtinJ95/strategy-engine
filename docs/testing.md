@@ -1509,6 +1509,44 @@ settlements would need neighbouring building bounds too.
 Use `inspect` for local IDs
 before saving changes; for example, `tree2_3` is tree slot 3 in sector 2.
 
+### Compare resident and streamed routes
+
+The [route contract](../tests/cross_region_routes.rs) runs without a GPU:
+
+```sh
+cargo test --locked --test cross_region_routes
+```
+
+The test sets `homes` to 4 in [range](../scenes/range.jsonl). In either
+direction between `plot1` and `plot2`, the resident walker covers 18 m,
+reaches the four-region corner on tick 270 and arrives on tick 540.
+Two carriers finish delivering their crates on tick 591. The
+[layered crossing](#put-two-roads-through-the-same-vertex) checks that a
+shared point does not connect two levels. The test checks the survey's
+exact command set and rejects every resident-only order. Both homes
+disappear on eviction and return unchanged. The byte comparison pins
+vertex order within the single road and the order of the four paths.
+Check road array order when a bake can include more than one road.
+
+Three controls explain what the simulation must preserve:
+
+- The straight walk from [1, −192] to [−1, 192] must keep exactly two
+  points. Its one leg needs no sum. With seven collinear waypoints at
+  region edges, adding the eight lengths in order loses one unit in
+  the last place (2⁻⁴⁴ m) on leg seven. At 46.08062499576149 m/s, chosen
+  for that rounding boundary, the unsplit walk takes 501 ticks and the
+  split walk takes 500. Changing the summation alone can change arrival
+  ticks here and on the ridge stairs. That's a replay change, not evidence
+  of a new waypoint. Update the tick expectations deliberately.
+- At all 99 samples from x = 96.01 to 96.99 m, z = 30.77 m, survey and
+  resident elevations differed by less than 10⁻¹⁰ m. The test checks three.
+  Keep the survey as it is, but use the whole map's origin for simulation.
+- On the 3 km map, 1,693 prop bounds reach another region. On the small
+  fixture, a 5 cm box swept 50 cm west of the boundary hits `tree108`
+  foliage even though the tree belongs to the region to the east. Loading
+  only the region under the box misses the tree. The ID is specific to
+  seed 73 and the current scatter order; changing that order can rename it.
+
 ## Cross a terrace
 
 The optional plan field `"terrace":{"edge_z":-3,"stair_x":2,"steps":16}`
