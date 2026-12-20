@@ -600,6 +600,27 @@ fn generate_on(world: &World, level: &str) -> Vec<Vec<DVec2>> {
         if a.cost >= 0.01 {
             let road = round_bends(world, a.path.unwrap());
             if world.rim_conflict(&road).is_some() {
+                // The nearest landing may require running along a shared
+                // face. Try the nearest visible legal portal instead. Put
+                // it back at its original tie-break position: a longer
+                // connector may no longer be the next road to build.
+                let alternative = portals
+                    .iter()
+                    .map(|&[end, _]| [a.start, end])
+                    .filter(|&[start, end]| {
+                        !graph.blocked(start, end) && world.rim_conflict(&[start, end]).is_none()
+                    })
+                    .min_by(|p, q| a.start.distance(p[1]).total_cmp(&a.start.distance(q[1])));
+                if let Some([start, end]) = alternative {
+                    pending.insert(
+                        best.1,
+                        Anchor {
+                            start,
+                            cost: start.distance(end),
+                            path: Some(vec![start, end]),
+                        },
+                    );
+                }
                 continue;
             }
             for other in &mut pending {

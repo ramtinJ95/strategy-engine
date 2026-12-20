@@ -567,6 +567,36 @@ fn terrace_rim_rejects_roads_within_network_tolerance() {
 }
 
 #[test]
+fn terrace_rim_auto_roads_try_the_stairs_after_a_forbidden_shortcut() {
+    let mut s = Session::default();
+    let mut map: Value = serde_json::from_str(SHELF.lines().next().unwrap()).unwrap();
+    let plan = &mut map["plan"];
+    plan["auto_roads"] = json!(true);
+    plan["roads"] = json!({});
+    plan["spans"]["pass"]["north_terrace_x"] = json!(-5);
+    plan["sites"] = json!({
+        "shelf":{"center":[-8,-13.25],"size":[5,4],"door":"south","door_angle":90},
+        "south":{"center":[-12,9],"size":[5,4],"door":"north","door_angle":90}
+    });
+    send(&mut s, map);
+    // The 3 m segment east from the shelf runs along the shared face.
+    // The 4 m segment west stays outside it and meets the top stair.
+    let view = send(&mut s, json!({"op":"inspect"}));
+    assert_eq!(
+        view["generated_roads"],
+        json!([
+            {"level":"ground","points":[[-12.,4.75],[-12.,3.]]},
+            {"level":"ground","points":[[-8.,-9.],[-12.,-9.]]}
+        ])
+    );
+    let walk = trip(json!({"between":{"from":"shelf","to":"south"}}), 0.8);
+    let end = super::stepped_forecast(&mut s, walk, 900);
+    // 19.25 m north-south, 4 m west and 20 rises of 0.18 m at 2 m/s.
+    assert_eq!(end["status"], "arrived");
+    assert_eq!(end["tick"], 806);
+}
+
+#[test]
 fn terrace_rim_delivery_survives_rejected_edits() {
     let mut s = Session::default();
     for line in SHELF.lines() {
