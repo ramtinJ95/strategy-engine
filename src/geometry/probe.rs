@@ -298,23 +298,24 @@ impl World {
     }
 
     pub(crate) fn entry_line(&self, id: &str, center_y: f64) -> Result<(DVec3, DVec3), String> {
-        let (door, outside) = self
-            .sites
-            .get(id)
-            .and_then(|s| s.entrance())
-            .ok_or_else(|| format!("doorway requires a building: {id}"))?;
-        Ok(Self::door_line(
-            door,
-            outside,
-            center_y + self.surface(door).0,
-        ))
+        let error = || format!("doorway requires a building: {id}");
+        let site = self.sites.get(id).ok_or_else(error)?;
+        let (door, outside) = site.entrance().ok_or_else(error)?;
+        let floor = site
+            .support
+            .as_ref()
+            .map_or_else(|| self.surface(door).0, |s| s.elevation);
+        Ok(Self::door_line(door, outside, center_y + floor))
     }
 
     pub(crate) fn door_line(door: glam::DVec2, outside: glam::DVec2, y: f64) -> (DVec3, DVec3) {
         let n = (outside - door).normalize();
         let outward = DVec3::new(n.x, 0., n.y);
         let center = DVec3::new(door.x, y, door.y);
-        (center + outward * 1.5, center - outward * 0.5)
+        (
+            center + outward * crate::routes::DOOR_LANDING,
+            center - outward * 0.5,
+        )
     }
 
     pub fn doorway(&self, id: &str, width: f64, height: f64) -> Result<Doorway, String> {

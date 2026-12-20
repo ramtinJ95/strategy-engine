@@ -180,8 +180,12 @@ pub enum Command {
     },
     /// Read population and worker counts without serializing every person.
     Census {},
-    /// Read cumulative micrometres by lane and in total for single-trip traffic.
+    /// Read cumulative micrometres for single-trip or tracked traffic.
     LaneDistance {},
+    /// At tick zero, retain completed traversals for surface and lane totals.
+    TrackDistance {},
+    /// Read accepted travel per direction and one-metre surface cell.
+    SurfaceDistance {},
     /// Step traffic by 0..3600 ticks and return only the census.
     StepCensus {
         ticks: u32,
@@ -273,7 +277,7 @@ pub enum Prop {
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Site {
-    /// Explicit boulder support on a dry span map: ground or a span ID.
+    /// Dry span support: ground or a span ID for boulders; ground for a house inside an opening.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub level: Option<String>,
     #[schemars(with = "[f64; 2]")]
@@ -395,7 +399,7 @@ impl PlacedSite {
         self.support.as_ref().map_or(terrain::GROUND, |s| &s.level)
     }
 
-    // Legacy plots keep their 2D reservation. Explicit rocks can overlap
+    // Legacy plots keep their 2D reservation. Explicit plots can overlap
     // a different walk surface only at a clear, validated opening.
     fn obstacle_on(&self, level: &str) -> bool {
         self.level.is_none() || self.owner() == level
@@ -533,6 +537,7 @@ pub enum Reply<'a> {
     },
     Census(traffic::Census),
     LaneDistance(traffic::LaneDistance),
+    SurfaceDistance(traffic::SurfaceDistance),
     Resident(traffic::Resident<'a>),
     Pose(Pose),
     Forecast(Box<Motion>),
@@ -554,6 +559,7 @@ impl Command {
         let mut generator = schemars::SchemaGenerator::default();
         generator.subschema_for::<kit::BuildingKit>();
         generator.subschema_for::<traffic::LaneDistance>();
+        generator.subschema_for::<traffic::SurfaceDistance>();
         generator.subschema_for::<traffic::custody::Trace>();
         generator.root_schema_for::<Self>()
     }
@@ -721,11 +727,11 @@ impl World {
         if self.roads.contains_key(id) {
             return Err("id already used by a road".into());
         }
-        if site.level.is_some() {
-            if site.door.is_some() {
+        if let Some(level) = site.level.as_deref() {
+            if site.door.is_some() && level != terrain::GROUND {
                 return Err("doors on explicit site levels are not supported yet".into());
             }
-            if site.prop != Some(Prop::Boulder) {
+            if site.door.is_none() && site.prop != Some(Prop::Boulder) {
                 return Err("explicit site levels support only boulders".into());
             }
             if self.spans.is_empty() || self.terrace.is_some() || self.relief.is_some() {
@@ -762,6 +768,9 @@ impl World {
             }
             placed
         };
+        if placed.level.is_some() && placed.owner() == terrain::GROUND {
+            self.check_door_aprons(id, &placed)?;
+        }
         self.check_plot_with_model(id, &placed, Some(&placed))?;
         if placed.door.is_some() {
             let building = routes::projection(placed.model.bounds);
@@ -1154,6 +1163,17 @@ impl Session {
                     return Err("lane_distance requires a resident traffic trial".into());
                 };
                 return t.lane_distance().map(Reply::LaneDistance);
+            }
+            Command::TrackDistance {} | Command::SurfaceDistance {} => {
+                let Some(Trial::Traffic(t)) = &mut self.trial else {
+                    return Err(
+                        "distance tracking requires a resident traffic or supply trial".into(),
+                    );
+                };
+                if matches!(command, Command::TrackDistance {}) {
+                    t.track_distance()?;
+                }
+                return t.surface_distance().map(Reply::SurfaceDistance);
             }
             Command::Census {} => {
                 let Some(Trial::Traffic(t)) = &self.trial else {

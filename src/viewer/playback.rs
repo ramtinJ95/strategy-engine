@@ -1,5 +1,7 @@
 //! The viewer supplies time, never a variable physics delta. A trace opens
 //! paused at its recorded tick. Losing focus never queues a burst of ticks.
+mod custody;
+
 use super::{Editor, GOLD, Probe, comparison::Comparison, drive::DisplayTime, pressed_once};
 use crate::{Command, MotionStatus, Route, TICK_HZ, Trial, traffic::TrafficStatus};
 use eframe::egui::{self, Key, Ui};
@@ -375,7 +377,7 @@ impl Playback {
         self.request = self.request.min(board.requests.len() - 1);
         let mut command = None;
         ui.add_enabled_ui(enabled, |ui| {
-            ui.colored_label(GOLD, "Delivery requests");
+            custody::heading(ui, t);
             let label = |i: usize| {
                 let r = &board.requests[i];
                 format!(
