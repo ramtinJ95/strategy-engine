@@ -4310,6 +4310,14 @@ The traffic reply, custody log and fingerprint match a run stopped just
 before dispatch. The live rule is still compiled Rust; the test retries
 explicitly, never by automatic fallback.
 
+Replay the session boundary with `cargo test --locked --lib traffic::supply::retry`.
+The tests inject a refusal, not a new JSON command. A four-tick `step`
+stops at tick 1 when crew 1 refuses tick 2. A `step_census` refusal leaves
+it there again, with six planks pending. Remove the refusal and the next
+`step` finishes three planks at tick 2 and reserves two. The second batch
+finishes at tick 4. Stock, custody and every fingerprint section match an
+uninterrupted run through tick 6.
+
 - Give each crew a home and a positive headcount. Each home needs at least
   one outgoing request. Use 1–256 crews and requests, at most 16,384 people
   and up to 2,816 stock rows for site/good pairs used by requests or
