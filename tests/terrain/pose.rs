@@ -1,7 +1,7 @@
 use super::{reject, ridge, send, trip};
 use glam::DVec3;
 use serde_json::json;
-use strategy_engine::{Command, Pose, Reply, Session};
+use strategy_engine::{Command, Pose, Reply, Session, traffic::State};
 
 fn pose(s: &mut Session, id: usize) -> Pose {
     let Reply::Pose(p) = s.execute(Command::Pose { id }).unwrap() else {
@@ -34,6 +34,10 @@ fn pose_uses_the_walkers_level_and_distance_even_during_a_hold() {
     assert!(p.left.position.distance(DVec3::new(0.096, 0., 0.12)) < 1e-12);
     assert!((p.right.position.z - 0.08).abs() < 1e-12);
     send(&mut s, json!({"op":"convoy","lane":1,"action":"hold"}));
+    assert_eq!(
+        s.traffic().unwrap().resident(1).unwrap().agent.state,
+        State::Waiting
+    );
     let held = read(&mut s, 1);
     assert_eq!(held["left"], before["left"]);
     assert_eq!(held["right"]["planted"], true);
@@ -53,7 +57,7 @@ fn pose_uses_the_walkers_level_and_distance_even_during_a_hold() {
 }
 
 #[test]
-fn pose_stays_planted_while_yielding_right_of_way() {
+fn pose_stays_at_home_while_queued_for_right_of_way() {
     let mut s = Session::default();
     for line in include_str!("../../scenes/crossing.jsonl").lines() {
         s.execute(serde_json::from_str(line).unwrap()).unwrap();
@@ -64,7 +68,9 @@ fn pose_stays_planted_while_yielding_right_of_way() {
     let bytes = serde_json::to_vec(&home).unwrap();
     for _ in 0..60 {
         step(&mut s, 1);
-        assert_eq!(s.traffic().unwrap().resident(3).unwrap().yield_to, Some(0));
+        let resident = s.traffic().unwrap().resident(3).unwrap();
+        assert_eq!(resident.yield_to, Some(0));
+        assert_eq!(resident.agent.state, State::Queued);
         assert_eq!(serde_json::to_vec(&pose(&mut s, 3)).unwrap(), bytes);
     }
 }
@@ -87,7 +93,12 @@ fn pose_stops_at_a_mid_leg_collision() {
         json!({"op":"map","plan":{"sites":{"stone":{"center":[0,0],"size":[2,2]}}}}),
     );
     send(&mut s, trip(json!({"points":[[-3,0],[3,0]]}), 0.6));
-    let stop = send(&mut s, json!({"op":"step","ticks":60}));
+    step(&mut s, 50); // Centre has travelled 5/3 m, just short of contact at 1.70 m.
+    let moving = pose(&mut s, 0);
+    assert!(!moving.right.planted);
+    assert!((moving.position.unwrap().x + 4. / 3.).abs() < 1e-8);
+    assert!((moving.right.position.x + 1.3).abs() < 1e-8);
+    let stop = send(&mut s, json!({"op":"step","ticks":10}));
     assert_eq!(stop["status"], "blocked");
     let p = pose(&mut s, 0);
     assert!(p.left.planted && p.right.planted);
@@ -186,6 +197,80 @@ fn pose_uses_the_walk_surface_at_exact_non_dyadic_risers() {
             assert!((foot.position.z - (z + 0.05)).abs() < 1e-12);
         }
     }
+}
+
+fn stair_span(depth: f64, height: f64) -> Session {
+    let mut s = Session::default();
+    send(
+        &mut s,
+        json!({"op":"map","plan":{"sites":{},"spans":{"s":{
+            "center":[0,0],"size":[16,depth],"height":height,
+            "clear_height":3.25,"opening_width":3,"stair_x":-6
+        }}}}),
+    );
+    s
+}
+
+fn check_support(s: &mut Session, p: DVec3) {
+    let surface = send(s, json!({"op":"surface","at":[p.x,p.z]}));
+    assert_eq!(
+        p.y.to_bits(),
+        surface["elevation"].as_f64().unwrap().to_bits(),
+        "{p}"
+    );
+}
+
+#[test]
+fn pose_never_drops_between_fractional_treads() {
+    let mut terrace = Session::default();
+    send(
+        &mut terrace,
+        json!({"op":"map","plan":{"sites":{},"terrace":{
+            "edge_z":0.001,"stair_x":0,"steps":10
+        }}}),
+    );
+    for (mut s, x, top, bottom, riser, down) in [
+        (terrace, 0., -0.999, 6.001, 4.001, 188),
+        (stair_span(6.002, 5.), -6., 2.001, 18.001, 16.001, 555),
+    ] {
+        for (start, end, tick) in [(bottom, top, 72), (top, bottom, down)] {
+            send(&mut s, trip(json!({"points":[[x,start],[x,end]]}), 0.6));
+            step(&mut s, tick);
+            let p = pose(&mut s, 0);
+            let foot = if tick == 555 { p.right } else { p.left };
+            assert!(foot.planted);
+            check_support(&mut s, foot.position);
+            // A shared gap in both queries would also agree, at ground height.
+            assert!((foot.position.z - (riser + 0.05)).abs() < 1e-12);
+            assert!(foot.position.y > 0. && foot.position.y < 0.4);
+        }
+    }
+}
+
+#[test]
+fn pose_top_tread_matches_the_exact_deck_height() {
+    let mut checked = 0;
+    for cm in 350..=800 {
+        let height = f64::from(cm) / 100.;
+        let steps = (height / 0.18).ceil();
+        if height / steps * steps == height {
+            continue;
+        }
+        let mut s = stair_span(12., height);
+        let bottom = 7. + 0.5 * steps;
+        send(
+            &mut s,
+            trip(json!({"points":[[-6,4.92],[-6,5],[-6,bottom]]}), 0.6),
+        );
+        step(&mut s, 30);
+        let foot = pose(&mut s, 0).left;
+        assert!(foot.planted);
+        assert_eq!(foot.position.z, 6.);
+        assert_eq!(foot.position.y.to_bits(), height.to_bits(), "{height}");
+        check_support(&mut s, foot.position);
+        checked += 1;
+    }
+    assert_eq!(checked, 51);
 }
 
 #[test]

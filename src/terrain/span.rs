@@ -238,6 +238,7 @@ impl Span {
             stair_x: self.stair_x?,
             edge_z: self.bounds().max.y,
             steps,
+            height: self.height,
             rise: self.height / f64::from(steps),
         })
     }

@@ -552,7 +552,7 @@ impl Traffic {
             world,
             a.position,
             distance,
-            a.state == State::Walking && !lane.held && lane.yield_to.is_none(),
+            a.state == State::Walking,
             |d| leg.point(d),
         ))
     }
