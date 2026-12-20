@@ -14,6 +14,9 @@ use std::{
     time::Duration,
 };
 
+#[cfg(test)]
+mod tests;
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const APP: i32 = i32::from_be_bytes(*b"STPL");
@@ -40,15 +43,22 @@ impl Scenario {
             return Err("save slots require a resident scenario".into());
         };
         // Keep the resolved input, not a later edited layout or time of day.
-        let plan = serde_json::to_value(&session.world)
+        let plan: Plan = serde_json::to_value(&session.world)
             .and_then(serde_json::from_value)
             .map_err(|e| e.to_string())?;
+        if Section::plan(&plan).finish() != manifest.layout {
+            return Err("resolved save plan does not match the scenario".into());
+        }
         session.record(manifest.build.clone());
         Ok(Play {
             session,
             plan,
             manifest,
-            directory: self.directory(revision)?.join("saves"),
+            directory: self
+                .directory(revision)?
+                .canonicalize()
+                .map_err(|e| e.to_string())?
+                .join("saves"),
             writer: None,
         })
     }
@@ -109,26 +119,35 @@ impl Play {
     }
 
     pub fn open_slot(&mut self, slot: &str) -> std::result::Result<(u64, Comparison), String> {
-        self.open(slot)
-            .map_err(|e| format!("cannot open slot: {e}"))
+        // Even a connection pragma can encounter another writer's lock.
+        self.open(slot).map_err(|e| {
+            match e
+                .downcast_ref::<rusqlite::Error>()
+                .and_then(|e| e.sqlite_error_code())
+            {
+                Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+                    "cannot open slot: slot busy: another writer".into()
+                }
+                _ => format!("cannot open slot: {e}"),
+            }
+        })
     }
 
     fn open(&mut self, name: &str) -> Result<(u64, Comparison)> {
         validate_id(name)?;
+        let path = path(&self.directory, name, false)?;
         // Reopening our own slot must use its pinned connection. Keep both
         // old owners (world and writer) until all checks on the new one pass.
         let next = if self.writer.as_ref().is_some_and(|s| s.name == name) {
             None
         } else {
-            let path = path(&self.directory, name, false)?;
-            let slot = Slot::connect(&path, name)?;
-            slot.check(&path)?;
-            Some(slot)
+            Some(Slot::connect(&path, name)?)
         };
         let slot = next
             .as_ref()
             .or(self.writer.as_ref())
             .expect("selected writer");
+        slot.check(&path)?;
         let (revision, trace) = slot.read(&self.manifest)?;
         let report = self
             .session
@@ -151,7 +170,7 @@ fn path(dir: &Path, name: &str, create: bool) -> Result<PathBuf> {
     if !dir.symlink_metadata()?.is_dir() {
         return Err("expected saves directory".into());
     }
-    let path = dir.canonicalize()?.join(format!("{name}.sqlite"));
+    let path = dir.join(format!("{name}.sqlite"));
     if !create {
         regular(&path, MAX_FILE)?;
     }
@@ -216,13 +235,7 @@ impl Slot {
     fn check(&self, path: &Path) -> Result<()> {
         let db = &self.db;
         // SQLite rolls back any hot journal before we inspect the generation.
-        db.execute_batch("BEGIN EXCLUSIVE; COMMIT;")
-            .map_err(|e| match e.sqlite_error_code() {
-                Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
-                    "slot busy: another writer".to_string()
-                }
-                _ => format!("invalid slot container: {e}"),
-            })?;
+        db.execute_batch("BEGIN EXCLUSIVE; COMMIT;")?;
         let pragma = |sql| db.query_one(sql, [], |r| r.get::<_, i64>(0));
         if pragma("PRAGMA application_id")? != i64::from(APP) {
             return Err("wrong slot application id".into());
@@ -323,7 +336,7 @@ impl Slot {
         let revision = previous + 1;
         tx.execute("INSERT OR REPLACE INTO journal VALUES(1,?)", [bytes])?;
         #[cfg(test)]
-        interrupt("journal");
+        tests::interrupt("journal", &tx);
         tx.execute(
             "INSERT OR REPLACE INTO generation VALUES(1,?,?,?,?)",
             params![
@@ -334,19 +347,12 @@ impl Slot {
             ],
         )?;
         #[cfg(test)]
-        interrupt("generation");
+        tests::interrupt("generation", &tx);
         #[cfg(test)]
-        interrupt("before-commit");
+        tests::interrupt("before-commit", &tx);
         tx.commit()?;
         #[cfg(test)]
-        interrupt("after-commit");
+        tests::interrupt("after-commit", &self.db);
         Ok(revision)
-    }
-}
-
-#[cfg(test)]
-fn interrupt(point: &str) {
-    if std::env::var("TEST_SLOT_EXIT").as_deref() == Ok(point) {
-        std::process::exit(77);
     }
 }

@@ -1,10 +1,16 @@
+#[path = "../../support/scenario_dir.rs"]
+mod scenario_dir;
+#[path = "scenario/slots.rs"]
+mod slots;
+
 use super::{STREET, orders, scene};
+use scenario_dir::ScenarioDir;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{ErrorKind, Write},
-    path::{Path, PathBuf},
+    io::Write,
+    path::Path,
     process::{Command, Stdio},
 };
 
@@ -102,19 +108,35 @@ fn scenario_schema_lists_both_revision_commands() {
         .unwrap();
     assert!(out.status.success());
     let schema: Value = serde_json::from_slice(&out.stdout).unwrap();
-    for op in ["describe_scenario", "open_scenario"] {
+    for (op, field) in [
+        ("describe_scenario", "revision"),
+        ("open_scenario", "revision"),
+        ("save_slot", "slot"),
+        ("open_slot", "slot"),
+    ] {
         let variant = schema["oneOf"]
             .as_array()
             .unwrap()
             .iter()
             .find(|v| v["properties"]["op"]["const"] == op)
             .unwrap();
-        assert_eq!(variant["properties"]["revision"]["type"], "string");
+        assert_eq!(variant["properties"][field]["type"], "string");
+        if op == "open_scenario" {
+            assert_eq!(variant["properties"]["record"]["default"], false);
+        }
+        if op == "save_slot" {
+            assert!(
+                variant["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("expected_revision"))
+            );
+        }
         assert!(
             variant["required"]
                 .as_array()
                 .unwrap()
-                .contains(&json!("revision"))
+                .contains(&json!(field))
         );
         assert_eq!(variant["additionalProperties"], false);
     }
@@ -132,36 +154,6 @@ fn source(text: &str) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
-}
-
-struct ScenarioDir(PathBuf);
-
-impl ScenarioDir {
-    fn new() -> Self {
-        let base = std::env::temp_dir();
-        let pid = std::process::id();
-        for n in 0..1024 {
-            let path = base.join(format!("scenario-{pid}-{n}"));
-            match fs::create_dir(&path) {
-                Ok(()) => return Self(path),
-                Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
-                Err(e) => panic!("create {}: {e}", path.display()),
-            }
-        }
-        panic!("no free scenario directory for {pid} in {}", base.display())
-    }
-}
-
-impl Drop for ScenarioDir {
-    fn drop(&mut self) {
-        if let Err(e) = fs::remove_dir_all(&self.0) {
-            if std::thread::panicking() {
-                eprintln!("remove {}: {e}", self.0.display());
-            } else {
-                panic!("remove {}: {e}", self.0.display());
-            }
-        }
-    }
 }
 
 #[test]
