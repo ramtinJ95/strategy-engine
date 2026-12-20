@@ -1,0 +1,361 @@
+//! Retire whole trips on turn, not metres on tick. Each live prefix remains
+//! in Agent.elapsed until the entire crew turns, including early arrivals.
+use super::{Lane, Leg, Traffic};
+use crate::{
+    fingerprint::{Canonical, Section, record},
+    terrain::GROUND,
+};
+use schemars::JsonSchema;
+use serde::Serialize;
+use std::collections::BTreeMap;
+
+const MAX_ROUTES: usize = 4096;
+const MAX_CUTS: usize = 65536;
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[schemars(extend("allOf" = [{"required":["result"], "properties":{"result":{"const":"surface_distance"}}}]))]
+pub struct SurfaceDistance {
+    pub tick: u64,
+    /// [outbound, returning] for each lane in input order.
+    #[schemars(length(min = 1, max = 256))]
+    pub lanes_um: Vec<[u128; 2]>,
+    #[schemars(length(max = 65536))]
+    pub cells: Vec<CellDistance>,
+    pub total_um: u128,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CellDistance {
+    pub level: String,
+    /// Lower corner in world metres. Cells own [x,x+1) × [z,z+1).
+    pub xz: [i32; 2],
+    pub um: u128,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Ledger {
+    lanes: Vec<Vec<Traversal>>,
+    remaining_routes: usize,
+    remaining_cuts: usize,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Traversal {
+    to: String,
+    returning: bool,
+    avoid: Option<String>,
+    cuts: Vec<Cut>,
+    retired: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Cut {
+    end: u64,
+    level: String,
+    xz: [i32; 2],
+}
+
+// The remaining budgets follow from vector lengths. Retired detours may no
+// longer have a live forecast; keep their directed, ordered cut tables.
+impl Canonical for Ledger {
+    fn feed(&self, out: &mut Section) {
+        let Self {
+            lanes,
+            remaining_routes: _,
+            remaining_cuts: _,
+        } = self;
+        lanes.len().feed(out);
+        for routes in lanes {
+            routes.feed(out);
+        }
+    }
+}
+record!(Traversal: to, returning, avoid, cuts, retired);
+record!(Cut: end, level, xz);
+
+fn um(metres: f64) -> u64 {
+    (metres * 1_000_000.).round() as u64
+}
+
+impl Leg {
+    pub(super) fn prefix_um(&self, elapsed: u64) -> u64 {
+        um(self.forecast.goal(elapsed).min(self.forecast.distance))
+    }
+
+    fn cuts(&self, limit: usize) -> Result<Vec<Cut>, String> {
+        let f = &self.forecast;
+        let mut cuts: Vec<Cut> = Vec::new();
+        let mut crossings = Vec::new();
+        // Motion already splits facets, risers and grade rims. Within one
+        // linear segment only integer X/Z planes can change the cell.
+        for (i, pair) in f.points.windows(2).enumerate() {
+            let start = self.offsets[i];
+            if start >= f.distance {
+                break;
+            }
+            let a = pair[0];
+            let b = pair[1];
+            let length = self.offsets[i + 1] - start;
+            crossings.clear();
+            for (p, q) in [(a.x, b.x), (a.z, b.z)] {
+                for edge in (p.min(q).floor() as i32 + 1)..(p.max(q).ceil() as i32) {
+                    crossings.push((f64::from(edge) - p) / (q - p));
+                }
+            }
+            crossings.push(1.);
+            crossings.sort_unstable_by(f64::total_cmp);
+            let mut left = 0.;
+            for &right in &crossings {
+                let end = um((start + right * length).min(f.distance));
+                let mid = a + (b - a) * ((left + right) * 0.5);
+                left = right;
+                if end == cuts.last().map_or(0, |c| c.end) {
+                    continue;
+                }
+                let xz = [mid.x.floor() as i32, mid.z.floor() as i32];
+                let level = f.level_at(i + 1, mid).unwrap_or(GROUND);
+                if let Some(last) = cuts.last_mut()
+                    && last.level == level
+                    && last.xz == xz
+                {
+                    last.end = end;
+                } else {
+                    if cuts.len() == limit {
+                        return Err(format!(
+                            "distance tracking exceeds {MAX_CUTS} surface intervals"
+                        ));
+                    }
+                    cuts.push(Cut {
+                        end,
+                        xz,
+                        level: level.into(),
+                    });
+                }
+            }
+        }
+        Ok(cuts)
+    }
+}
+
+impl Traversal {
+    fn matches(&self, lane: &Lane) -> bool {
+        self.to == lane.flow.to
+            && self.returning == lane.returning
+            && self.avoid.as_deref() == lane.detour.as_ref().map(|d| d.avoid.as_str())
+    }
+
+    // Consume sorted live tips once, rather than replaying the entire route
+    // for every walker. Each interval receives differences of rounded ends.
+    fn credit<'a>(
+        &'a self,
+        mut tips: &[u64],
+        cells: &mut BTreeMap<(&'a str, [i32; 2]), u128>,
+    ) -> u128 {
+        let mut start = 0;
+        let mut total = 0;
+        for cut in &self.cuts {
+            if tips.is_empty() && self.retired == 0 {
+                break;
+            }
+            let mut partial = 0;
+            while let Some((&tip, rest)) = tips.split_first()
+                && tip <= cut.end
+            {
+                partial += u128::from(tip - start);
+                tips = rest;
+            }
+            let full = self.retired + tips.len() as u64;
+            let amount = partial + u128::from(full) * u128::from(cut.end - start);
+            if amount != 0 {
+                *cells.entry((&cut.level, cut.xz)).or_default() += amount;
+            }
+            total += amount;
+            start = cut.end;
+        }
+        total
+    }
+}
+
+impl Ledger {
+    fn add(
+        &mut self,
+        id: usize,
+        lane: &Lane,
+        returning: bool,
+        leg: &Leg,
+        avoid: Option<&str>,
+        walked: u64,
+    ) -> Result<(), String> {
+        let routes = &mut self.lanes[id];
+        // Control proves a shared geometric prefix. Also require identical
+        // quantised ownership: a near-coincident seam must not move credit.
+        let verify = |cuts: &[Cut]| -> Result<(), String> {
+            let prefix = lane.leg.prefix_um(walked);
+            if prefix == 0 {
+                return Ok(());
+            }
+            let old = routes.iter().find(|r| r.matches(lane)).unwrap();
+            for (a, b) in old.cuts.iter().zip(cuts) {
+                if a.end.min(prefix) != b.end.min(prefix) || a.xz != b.xz || a.level != b.level {
+                    break;
+                }
+                if a.end >= prefix {
+                    return Ok(());
+                }
+            }
+            Err("detour changes an already travelled surface".into())
+        };
+        if let Some(route) = routes.iter().find(|r| {
+            r.to == lane.flow.to && r.returning == returning && r.avoid.as_deref() == avoid
+        }) {
+            return verify(&route.cuts);
+        }
+        if self.remaining_routes == 0 {
+            return Err(format!(
+                "distance tracking exceeds {MAX_ROUTES} directed routes"
+            ));
+        }
+        let cuts = leg.cuts(self.remaining_cuts)?;
+        verify(&cuts)?;
+        self.remaining_routes -= 1;
+        self.remaining_cuts -= cuts.len();
+        routes.push(Traversal {
+            to: lane.flow.to.clone(),
+            returning,
+            avoid: avoid.map(str::to_owned),
+            cuts,
+            retired: 0,
+        });
+        Ok(())
+    }
+
+    pub(super) fn divert(
+        &mut self,
+        id: usize,
+        lane: &Lane,
+        leg: &Leg,
+        road: &str,
+        walked: u64,
+    ) -> Result<(), String> {
+        self.add(id, lane, lane.returning, leg, Some(road), walked)
+    }
+
+    pub(super) fn retire(&mut self, id: usize, lane: &Lane) {
+        let route = self.lanes[id]
+            .iter_mut()
+            .find(|r| r.matches(lane))
+            .expect("registered directed route");
+        // Even across reorders: at most 256 requests of u32::MAX units.
+        route.retired += u64::from(lane.arrived);
+    }
+
+    pub(super) fn retired_um(&self, id: usize) -> u128 {
+        self.lanes[id]
+            .iter()
+            .map(|r| u128::from(r.retired) * u128::from(r.cuts.last().map_or(0, |c| c.end)))
+            .sum()
+    }
+}
+
+impl Traffic {
+    pub(crate) fn track_distance(&mut self) -> Result<(), String> {
+        if self.tick != 0
+            || self.distance.is_some()
+            || self.lanes.iter().any(|l| l.detour.is_some())
+        {
+            return Err(
+                "track_distance requires tick zero, before any diversion or tracking".into(),
+            );
+        }
+        let mut ledger = Ledger {
+            lanes: vec![Vec::new(); self.lanes.len()],
+            remaining_routes: MAX_ROUTES,
+            remaining_cuts: MAX_CUTS,
+        };
+        for (id, lane) in self.lanes.iter().enumerate() {
+            let mut register = |route: &Lane| -> Result<(), String> {
+                ledger.add(id, route, false, &route.leg, None, 0)?;
+                if let Some(reverse) = &route.reverse {
+                    ledger.add(id, route, true, reverse, None, 0)?;
+                }
+                Ok(())
+            };
+            if let Some(board) = &self.supply {
+                for route in board.routes(id) {
+                    register(route)?;
+                }
+            } else {
+                register(lane)?;
+            }
+        }
+        self.distance = Some(ledger);
+        Ok(())
+    }
+
+    pub(crate) fn surface_distance(&self) -> Result<SurfaceDistance, String> {
+        let ledger = self
+            .distance
+            .as_ref()
+            .ok_or("use track_distance at tick zero first")?;
+        let mut cells = BTreeMap::new();
+        let mut lanes_um = vec![[0; 2]; self.lanes.len()];
+        let mut agents = self.agents.as_slice();
+        let mut tips = Vec::new();
+        for (id, lane) in self.lanes.iter().enumerate() {
+            let group = agents.split_off(..usize::from(lane.flow.count)).unwrap();
+            tips.clear();
+            tips.extend(group.iter().map(|a| lane.leg.prefix_um(a.elapsed)));
+            tips.sort_unstable();
+            let routes = &ledger.lanes[id];
+            let current = routes
+                .iter()
+                .position(|r| r.matches(lane))
+                .expect("registered directed route");
+            for (index, route) in routes.iter().enumerate() {
+                let live = if index == current { &tips[..] } else { &[] };
+                lanes_um[id][usize::from(route.returning)] += route.credit(live, &mut cells);
+            }
+        }
+        Ok(SurfaceDistance {
+            tick: self.tick,
+            total_um: lanes_um.iter().flatten().sum(),
+            lanes_um,
+            cells: cells
+                .into_iter()
+                .map(|((level, xz), um)| CellDistance {
+                    level: level.into(),
+                    xz,
+                    um,
+                })
+                .collect(),
+        })
+    }
+}
+
+#[test]
+fn reassignment_retires_partial_crews_without_allocating_and_hashes_counts() {
+    use super::{TrafficStatus, allocations::ALLOCATIONS};
+    use crate::{Command, Session};
+    let mut s = Session::default();
+    for line in include_str!("../../scenes/supply.jsonl").lines() {
+        s.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    s.execute(Command::TrackDistance {}).unwrap();
+    let mut t = s.traffic().unwrap().clone();
+    assert_eq!(t.census().worker_limit, 1);
+    ALLOCATIONS.set(0);
+    t.advance(12000);
+    assert_eq!(ALLOCATIONS.get(), 0);
+    assert_eq!(t.status, TrafficStatus::Shortage);
+    let before = t.fingerprint(&s.world);
+    let routes = &mut t.distance.as_mut().unwrap().lanes[0];
+    assert_eq!(routes.len(), 4);
+    for r in routes.iter() {
+        assert_eq!(r.retired, if r.to == "store" { 1 } else { 5 });
+    }
+    routes[0].retired -= 1;
+    assert_ne!(
+        before.sections["lanes"],
+        t.fingerprint(&s.world).sections["lanes"]
+    );
+}

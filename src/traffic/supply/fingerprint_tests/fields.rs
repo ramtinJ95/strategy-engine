@@ -15,6 +15,7 @@ use std::sync::Arc;
 #[test]
 fn fingerprint_tracks_each_delivery_field() {
     let mut s = session(include_str!("../../../../scenes/production.jsonl"));
+    s.execute(crate::Command::TrackDistance {}).unwrap();
     step(&mut s, 360);
     let p = Probe::new(&s);
 
@@ -28,6 +29,7 @@ fn fingerprint_tracks_each_delivery_field() {
             lanes ["initializer", "lanes"] => v.swap(0, 1),
             supply ["initializer", "production", "supply"] => *v = None,
             custody ["custody"] => *v = None,
+            distance ["lanes"] => *v = None,
             work ["work"] => *v = Some(Work::default()),
             ; skip districts, pool, workers_last_tick, task_workers_last_tick
         }),

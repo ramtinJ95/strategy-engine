@@ -162,8 +162,12 @@ pub enum Command {
     },
     /// Read population and worker counts without serializing every person.
     Census {},
-    /// Read cumulative micrometres by lane and in total for single-trip traffic.
+    /// Read cumulative micrometres for single-trip or tracked traffic.
     LaneDistance {},
+    /// At tick zero, retain completed traversals for surface and lane totals.
+    TrackDistance {},
+    /// Read accepted travel per direction and one-metre surface cell.
+    SurfaceDistance {},
     /// Step traffic by 0..3600 ticks and return only the census.
     StepCensus {
         ticks: u32,
@@ -472,6 +476,7 @@ pub enum Reply<'a> {
     },
     Census(traffic::Census),
     LaneDistance(traffic::LaneDistance),
+    SurfaceDistance(traffic::SurfaceDistance),
     Resident(traffic::Resident<'a>),
     Forecast(Box<Motion>),
     Capture(Capture),
@@ -492,6 +497,7 @@ impl Command {
         let mut generator = schemars::SchemaGenerator::default();
         generator.subschema_for::<kit::BuildingKit>();
         generator.subschema_for::<traffic::LaneDistance>();
+        generator.subschema_for::<traffic::SurfaceDistance>();
         generator.root_schema_for::<Self>()
     }
 }
@@ -956,6 +962,17 @@ impl Session {
                     return Err("lane_distance requires a resident traffic trial".into());
                 };
                 return t.lane_distance().map(Reply::LaneDistance);
+            }
+            Command::TrackDistance {} | Command::SurfaceDistance {} => {
+                let Some(Trial::Traffic(t)) = &mut self.trial else {
+                    return Err(
+                        "distance tracking requires a resident traffic or supply trial".into(),
+                    );
+                };
+                if matches!(command, Command::TrackDistance {}) {
+                    t.track_distance()?;
+                }
+                return t.surface_distance().map(Reply::SurfaceDistance);
             }
             Command::Census {} => {
                 let Some(Trial::Traffic(t)) = &self.trial else {

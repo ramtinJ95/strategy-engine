@@ -6,6 +6,8 @@ mod allocations;
 mod control;
 pub use control::Control;
 mod custody;
+mod distance;
+pub use distance::{CellDistance, SurfaceDistance};
 mod fingerprint;
 mod priority;
 mod space;
@@ -173,7 +175,12 @@ impl Lane {
 
     // One single-file road cannot safely reverse while the tail is still
     // outbound. Only this flow waits for its last worker, not the town.
-    fn turn(&mut self, agents: &mut [Agent], tick: u64) {
+    fn turn(&mut self, agents: &mut [Agent], tick: u64, distance: &mut Option<distance::Ledger>) {
+        // Supply may already have cleared active. Arrived still belongs to
+        // the route we actually walked, including any diversion.
+        if let Some(ledger) = distance {
+            ledger.retire(agents[0].lane, self);
+        }
         if let Some(detour) = self.detour.take() {
             self.leg = detour.original;
         }
@@ -386,6 +393,8 @@ pub struct Traffic {
     pub supply: Option<Box<Supply>>,
     #[serde(skip)]
     custody: Option<Box<custody::Custody>>,
+    #[serde(skip)]
+    distance: Option<distance::Ledger>,
     pub status: TrafficStatus,
     pub arrived: usize,
     pub agents: Vec<Agent>,
@@ -410,6 +419,7 @@ impl Clone for Traffic {
             tick: self.tick,
             supply: self.supply.clone(),
             custody: self.custody.clone(),
+            distance: self.distance.clone(),
             status: self.status,
             arrived: self.arrived,
             agents: self.agents.clone(),
@@ -495,6 +505,7 @@ impl Traffic {
             custody: supply
                 .as_ref()
                 .map(|board| Box::new(custody::Custody::new(agents.len(), board.requests.len()))),
+            distance: None,
             supply,
             status: TrafficStatus::Running,
             arrived: 0,
@@ -546,10 +557,11 @@ impl Traffic {
     }
 
     pub(crate) fn lane_distance(&self) -> Result<LaneDistance, String> {
-        // A turn discards elapsed prefixes and can restore a different route.
-        if self.supply.is_some() || self.lanes.iter().any(|lane| lane.flow.trips != 1) {
+        if self.distance.is_none()
+            && (self.supply.is_some() || self.lanes.iter().any(|lane| lane.flow.trips != 1))
+        {
             return Err(
-                "lane_distance requires single-trip traffic; returns discard travel history".into(),
+                "lane_distance requires single-trip traffic or track_distance at tick zero".into(),
             );
         }
         // Traffic::start bounds lanes and residents before building the trial.
@@ -558,13 +570,23 @@ impl Traffic {
         for a in &self.agents {
             // Only accepted moves advance elapsed. Arrival keeps it even
             // after position disappears; clamp the last step to the stop.
-            let f = &self.lanes[a.lane].leg.forecast;
-            let metres = f.goal(a.elapsed).min(f.distance);
-            lanes_um[a.lane] += (metres * 1_000_000.).round() as u64;
+            lanes_um[a.lane] += self.lanes[a.lane].leg.prefix_um(a.elapsed);
+        }
+        let overflow = "lane_distance exceeds u64; read surface_distance instead";
+        if let Some(ledger) = &self.distance {
+            for (id, value) in lanes_um.iter_mut().enumerate() {
+                *value = (u128::from(*value) + ledger.retired_um(id))
+                    .try_into()
+                    .map_err(|_| overflow)?;
+            }
         }
         Ok(LaneDistance {
             tick: self.tick,
-            total_um: lanes_um.iter().sum(),
+            total_um: lanes_um
+                .iter()
+                .copied()
+                .try_fold(0u64, u64::checked_add)
+                .ok_or(overflow)?,
             lanes_um,
         })
     }
@@ -643,6 +665,7 @@ impl Traffic {
             tick,
             supply,
             custody,
+            distance,
             status,
             arrived,
             agents,
@@ -659,6 +682,7 @@ impl Traffic {
         assert_eq!(*work, other.work);
         assert_eq!(supply, &other.supply);
         assert_eq!(custody, &other.custody);
+        assert_eq!(distance, &other.distance);
         assert_eq!(lanes, &other.lanes);
         assert_eq!(agents.len(), other.agents.len());
         for (i, (a, b)) in agents.iter().zip(&other.agents).enumerate() {
@@ -723,7 +747,11 @@ impl Traffic {
         for lane in &mut self.lanes {
             let n = usize::from(lane.flow.count);
             if lane.needs_turn() && lane.arrived == lane.flow.count && self.tick > lane.ready_at {
-                lane.turn(&mut self.agents[offset..offset + n], self.tick);
+                lane.turn(
+                    &mut self.agents[offset..offset + n],
+                    self.tick,
+                    &mut self.distance,
+                );
                 self.arrived -= n;
             }
             offset += n;
