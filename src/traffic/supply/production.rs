@@ -37,6 +37,17 @@ pub struct Station {
     output: usize,
 }
 
+crate::fingerprint::record!(Station: process, finished, due, inputs, output);
+
+#[cfg(test)]
+pub(super) const STATION_CASES: &[crate::fingerprint::tests::Case<Station>] = crate::fingerprint::tests::fields!(Station(v) {
+    process ["initializer", "production"] => v.ticks += 1,
+    finished ["production"] => *v += 1,
+    due ["production"] => *v = Some(864),
+    inputs ["production"] => v[0] = 2,
+    output ["production"] => *v = 3,
+});
+
 impl Station {
     pub(super) fn compile(
         world: &World,
