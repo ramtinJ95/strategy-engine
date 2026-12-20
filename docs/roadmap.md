@@ -106,8 +106,8 @@ with named surfaces. Generated strokes stand in for hand-painted art.
 - [x] Replay grain to bread on the planted street and capture four directions (#60)
 - [x] Automate the working-street delivery and stock checks (#61)
 - [x] Check both carriers, balance every handover and replay rejected commands on the working street (#69)
-- [ ] Stop pinning the second store carrier's incidental corner wait at tick 3,960 in the working-street test (accept walking or waiting there)
-- [ ] Reject a convoy order on a moving working-street lane (for example a release on an unheld lane at tick 360) and compare the remaining delivery
+- [x] Reject a convoy order on a moving working-street lane (for example a release on an unheld lane at tick 360) and compare the remaining delivery (#91)
+- [ ] Replay `avoid` on a moving, unheld working-street lane in the rejected-commands test (refused with `hold the convoy before diverting it`) and credit `Grid::occupied` beside `Leg::turn_space` in the corner-wait comment
 - [ ] Test the mill cap, oven yard and loading canopy one cue at a time
 - [ ] Find the mill, bakery and store and trace the delivery from four sides without labels (human check)
 - [ ] Compare the canopy and cupola and approve the store colour (human check)
@@ -237,12 +237,10 @@ a crate goes from one flat bank to the other over a lower road. Both
 walkers arrive at tick 720. [Closing either link](../tests/terrain/grade.rs)
 leaves the bank in place but disconnects the delivery.
 
-A grade link reaches **only a bank declared on that span**. There is no
-way off the bank except onto the deck; from there a walker can cross to
-another bank or descend the span’s own stairs, if present. A rim cannot
-yet meet an existing plan terrace or relief. Even a flush terrace at
-exactly the right height fails the rule requiring more than 0.5 m between
-bases.
+A grade link can also reach the [plan terrace](testing.md#walk-from-a-terrace-onto-a-deck)
+at a declared flush north face. The deck owns the shared edge. Moving the
+stairs into the landing fails without stopping the delivery. Other bases
+still need more than 0.5 m of separation. A rim cannot yet meet relief.
 
 A [resident river](testing.md#follow-a-spillway-downstream) cuts
 below the hills. [Lake bays](../scenes/river-lake.jsonl) share the level
@@ -263,24 +261,39 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Generate resident slopes, cross terrace stairs and connect roads automatically (#29, #13, #4)
 - [x] Cross above a tunnel without switching levels and deliver via stairs (#50)
 - [x] Keep authored and generated routes on their surfaces through shared vertices (#55)
+- [x] [Walk a saved road across gentle dry relief](testing.md#walk-a-hill-road) and reject an unsafe width (#76)
+- [ ] Start the single-native-road test with an ordinary road already present and check the first native road is unchanged immediately after refusing a second ID
+- [ ] Pin all three relief profile limits: accept exactly 4,096 points and refuse 4,097
+- [ ] Follow relief per leg or document why an unrelated native road changes a flat 4,095-point `via` trip from arrival to `terrain profile exceeds 4096 points`
+- [ ] Prove or guard the 21-vertex `clip_face` capacity under floating-point rounding; fuzz nearly collinear roads with fixed seeds
+- [ ] Raise or restate the 2,048-cell paint window before larger maps: a 1.3 m wide native road fits about 61.8 m at 45° versus 508–679 m along an axis
 - [ ] Carry a road over water between sloping banks
 - [ ] Cross a generated cave and ridge at the same point without changing levels
 - [x] Pin the resident route results that streamed crossings must match (#59)
 - [x] Build the exact route graph from [owned, ordered roads and links](testing.md#compare-resident-and-streamed-routes) (#70)
-- [ ] Pin span ID order with three spans whose IDs do not follow their positions, and pin the duplicate-point route as literal waypoints
+- [x] Pin span ID order with three spans whose IDs do not follow their positions, and pin the duplicate-point route as literal waypoints (#90)
 - [ ] Evict and reload a cross-region route without losing or adding connections
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
 - [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)
-- [ ] Refuse `south_bank` on an east-west span in its own test and pin the "on the west or east ends" wording for turned spans
-- [ ] Pick a turned ridge’s shoulder with the cap lifted and sample slanted rain there
-- [ ] Compare culled and unculled frames for north–south spans in the graphics suite
+- [x] [Walk from a terrace onto a deck](testing.md#walk-from-a-terrace-onto-a-deck) through a declared north rim (#80)
+- [ ] Remove `f32` inverse-matrix drift from pick rays so exact picks match `surface`, `shelter` and `sweep` at grade rims, turned rims, terrace edges and terrace rims
+- [ ] Try another portal when `auto_roads` drops a connector at the terrace rim; test a shelf site at `[-8,-13.25]` with `stair_x: -12` and `north_terrace_x: -5`
+- [ ] Normalise decimal flush faces like heights: `center: [0,0.2]`, `size: [16.2,12]` and `edge_z: -7.9` currently miss by a rounding step
+- [ ] Pin north before south in `Crossing::grades` and the position of `north_terrace_x` in the `Span` fingerprint encoding
+- [ ] Assert the pick's ground point and elevation beside the terrace rim (about `[1, z]` and 3.6) so a side-face hit cannot pass
+- [ ] Refuse or document a nearly parallel road that runs along the rim line from outside the face width and ends exactly at the landing (`[[-7, -9 - 1e-12], [1, -9]]` is accepted while the exactly parallel one is refused)
+- [x] Refuse `south_bank` on an east-west span in its own test and pin the "on the west or east ends" wording for turned spans (#90)
+- [x] Pick a turned ridge’s shoulder with the cap lifted and sample slanted rain there (#90)
+- [ ] Mirror the slanted-rain probe against the west face of a turned shoulder
+- [x] Compare culled and unculled frames for north–south spans in the graphics suite (#90)
 - [x] Repeat the reservation wait at the west mouth and with a wide carrier (#72)
 - [ ] Resolve site support and clearance per surface and draw graded approaches
 - [x] Carve a riverbed and model flow and wetness on resident terrain (#48)
 - [x] Fit or refuse a river near the map edge without sampling beyond the terrain (#74)
-- [ ] Pin the frame-inclusive bound of the 5 m outlet probe in the edge tests and sample the lattice directly in the hydrology unit tests
-- [ ] Assert that river stations stay 4 m inside the frame where the rim check reads its 4 m stencil
+- [x] Pin the frame-inclusive bound of the 5 m outlet probe in the edge tests and sample the lattice directly in the wet-footprint test (#90)
+- [ ] Sample the lattice directly in the remaining hydrology unit tests (varied shores, conservation, fitted profile, the ignored sweeps and the survey closures) and assert the frame bound there in release builds, where the lattice only debug-asserts
+- [x] Assert that river stations stay 4 m inside the frame where the rim check reads its 4 m stencil (#90)
 - [ ] Make `water` report the same `bed_elevation` on a bank slab inside the relief extent (now 0) and outside it (now deck height)
 - [x] Carry riverbeds, flow and wetness across region seams (#49)
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
@@ -289,7 +302,8 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Change a spillway across a seam and move a tree without changing drainage or pinned roads
 - [ ] Preview a gate and store, test loaded access and cancel without changing the live map
 
-**Next check:** carry a road over water between sloping banks. Then generate a
+**Next check:** fit the approaches to graded relief before carrying a road
+over water between sloping banks. Then generate a
 cave beneath a walkable ridge and repeat the two-walker trial on real overlapping
 terrain. Take a crossing across a region boundary. Evict and reload it without
 losing a connection or adding a junction. Phase 4 owns smoother
@@ -312,9 +326,7 @@ code still assumes a ridge in these places:
   water. On a wet map with a span, a route that both crosses water and
   lacks a stair or grade link reports water first. Check only the ground
   portions of the resolved surface profile when decks over water are allowed.
-- Land the rim on a terrace or graded relief at matching height. Decouple
-  grade-link support from `Span::extent()` and `bank_at()` rather than
-  adding terrain controls to the span. Check the general heightfield for
+- Extend the resolved landing pair to graded relief. Check the heightfield for
   walkable, non-water support across the entire width. Then turn the
   crossing and repeat the two-walker trial.
 - Extend the random rim-ownership generator to the [fixed cases](../tests/terrain/turn.rs)
@@ -326,8 +338,9 @@ code still assumes a ridge in these places:
   uses the site centre. `World::assemble` and `entry_line` take the topmost
   support at the centre and door respectively. `trace` infers a hit site's
   level at its centre. Sites need explicit support and clearance per surface.
-- `Mesh::with_ribbons` draws each road or path at its first point's elevation
-  plus a paint offset. Graded approaches need a height profile.
+- Only the opt-in straight hill road clips its paint to native facets.
+  Other roads and paths still draw at the first point's elevation plus
+  an offset. A level landing and tapered fill still need terrain support.
   `inspect` exposes the fixed pair, stairs and grade links as
   `crossings.<id>`; the viewer labels each span cutaway **Reveal tunnel: {id}**.
 - A bridge over water needs hydrology. Do not treat water as walkable
@@ -470,12 +483,18 @@ but cannot keep a population working across streamed regions.
 - [x] Test loaded clearance at a tight entrance (#20)
 - [x] Keep [traffic ticks](testing.md#measure-thousands-of-walkers) allocation-free through crew and route changes (#64)
 - [ ] Reduce the cost of regrouping 256 disjoint lanes without changing which crews share a district
+- [x] Replay two seconds at [30, 59, 60, 120 and 144 virtual Hz](testing.md#compare-virtual-display-rates) and match tick 120 (#79)
+- [ ] Report the virtual display rate in driver replies so a trace records its own cadence
+- [ ] Compare captures at matching ticks inside the cross-rate replay test
 - [ ] Load regions for actors and keep simulation at 60 Hz independent of presentation
 - [ ] Inspect terrain-aware movement in weather and changing light at strategy zoom (human check)
 - [x] Track [supply tickets by resident](testing.md#follow-a-grain-ticket) with a bounded custody log before reassignment (#77)
 - [ ] When release or cancellation first returns tickets, bound `reusable` by its preallocated capacity, avoid linear removal and count allocations in a test
 - [ ] Trace one carrier and load through reassignment before pickup, in transit and after hand-off
-- [ ] Measure [distance travelled per lane](testing.md#measure-distance-travelled) in single-trip resident traffic (in review: #87)
+- [x] Measure [distance travelled per lane](testing.md#measure-distance-travelled) in single-trip resident traffic (#87)
+- [ ] Test lane distance through an `avoid` diversion, on a physically blocked lane, with mixed trip counts and after a refusal
+- [ ] State the real bound behind the lane distance overflow comment: flat maps do not cap a road at 4,096 points
+- [ ] Give the `result` constant of reply definitions in the schema an explicit string type
 - [ ] Measure [distance by surface through diversions and return trips](testing.md#follow-a-diverted-crew)
 - [ ] Compare visible wear on busy and quiet approaches and a stationary queue (human check)
 - [ ] Match off-camera identities, work and cargo across worker counts and display rates
@@ -537,7 +556,8 @@ package without invalidating genuinely dry regions.
 - [ ] Change only the sign of a spillway coordinate in the fingerprint field tests
 - [ ] Revisit direct `Flow` and `Demand` field reads in `initializer`; only the lane and supply walks destructure them exhaustively
 - [x] [Open a named resident scenario revision and verify its authored plan](testing.md#open-a-named-scenario-revision) (#75)
-- [ ] Give the scenario test a unique temporary directory and a cleanup guard instead of relying on the process ID and successful completion
+- [x] Give the scenario test a unique temporary directory and a cleanup guard instead of relying on the process ID and successful completion (#91)
+- [ ] Guard the `cli-river-{pid}.sqlite` temporary file in tests/hydrology.rs like the scenario directory
 - [ ] Report JSON syntax errors in malformed scenario commands instead of falling through to the resident decoder and reporting an unknown operation
 - [ ] Test that fingerprinting rejects files longer than their length prefix on non-Unix targets without relying on `/dev/zero`
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario

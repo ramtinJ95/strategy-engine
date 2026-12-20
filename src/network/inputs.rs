@@ -120,6 +120,7 @@ fn span_endpoints_and_landing_routes_match() {
         &scene(include_str!("../../scenes/turned-grade.jsonl")),
         None,
     );
+    compare(&scene(include_str!("../../scenes/terrace-rim.jsonl")), None);
     compare(
         &scene(include_str!("../../scenes/turned-ridge.jsonl")),
         None,
@@ -265,6 +266,58 @@ fn span_id_order_breaks_a_tie_between_tunnels() {
 }
 
 #[test]
+fn three_spans_break_a_tunnel_tie_by_id_not_position() {
+    let span =
+        |x| json!({"center":[x,0],"size":[16,8],"height":4,"clear_height":3.4,"opening_width":3});
+    let plan = json!({
+        "spans":{"z":span(-10),"a":span(10),"m":span(-34)},
+        "roads":{"north_road":[[-36,-5],[12,-5]],"south_road":[[-36,5],[12,5]]},
+        "sites":{
+            "north":{"center":[0,-10],"size":[4,4],"door":"south","door_angle":90},
+            "south":{"center":[0,10],"size":[4,4],"door":"north","door_angle":90}
+        }
+    });
+    // West to east: m, z, a. The two 30 m alternatives are z and a.
+    // Check all three ordinals, not just the winning passage.
+    let world = scene(&json!({"op":"map","plan":plan}).to_string());
+    let input = Inputs::from(&world.snapshot());
+    let graph = Network::build(&input, |id| id).unwrap();
+    let decks: Vec<_> = graph
+        .nodes
+        .iter()
+        .filter(|p| p.level != GROUND)
+        .map(|p| (p.level, p.at.x))
+        .collect();
+    // The upper link ends 1 m beyond each side of the 3 m opening.
+    assert_eq!(
+        decks,
+        [
+            ("a", 7.5),
+            ("a", 12.5),
+            ("m", -36.5),
+            ("m", -31.5),
+            ("z", -12.5),
+            ("z", -7.5)
+        ]
+    );
+    check_tie(
+        plan,
+        ["north", "south"],
+        GROUND,
+        &[
+            [0., -8.],
+            [0., -7.25],
+            [0., -5.],
+            [10., -5.],
+            [10., 5.],
+            [0., 5.],
+            [0., 7.25],
+            [0., 8.],
+        ],
+    );
+}
+
+#[test]
 fn duplicate_consecutive_point_adds_no_segment() {
     let input = |points| Inputs {
         roads: vec![Road::Plain(points)],
@@ -283,6 +336,18 @@ fn duplicate_consecutive_point_adds_no_segment() {
     assert_eq!(
         bits(&graph.shortest(start, end).unwrap()),
         bits(&original.shortest(start, end).unwrap())
+    );
+    // The raw graph keeps two coincident nodes, but takes this corner once.
+    let via = graph.shortest(start, end).unwrap();
+    assert_eq!(
+        via.iter()
+            .map(|p| (p.at.to_array(), p.level))
+            .collect::<Vec<_>>(),
+        [
+            ([0.5, 0.], "ground"),
+            ([1., 0.], "ground"),
+            ([1., 0.5], "ground")
+        ]
     );
 }
 

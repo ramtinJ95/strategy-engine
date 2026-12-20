@@ -24,6 +24,154 @@ fn height(s: &Session, x: f64, z: f64) -> f64 {
     s.world.surface(DVec2::new(x, z)).0
 }
 
+const HILL: &str = include_str!("../scenes/hill-road.jsonl");
+
+#[test]
+fn native_road_itinerary_forecast_and_lane() {
+    let mut s = Session::default();
+    let mut replies = HILL
+        .lines()
+        .map(|line| send(&mut s, serde_json::from_str(line).unwrap()));
+    let [_, route, forecast, start, a, b, c, end] =
+        std::array::from_fn(|_| replies.next().unwrap());
+    // Knots belong to the shared motion profile, never to the route graph.
+    let via = [4., 4.75, 7., 50., 52.25, 53.].map(|x| json!({"at":[x,10.25],"level":"ground"}));
+    assert_eq!(route["via"], json!(via));
+    assert_eq!(start["points"], forecast["points"]);
+    assert_eq!(end["tick"], 1506);
+    assert_eq!(end["status"], "arrived");
+    for key in ["position", "status", "points", "distance", "tick", "level"] {
+        assert_eq!(forecast[key], end[key]);
+    }
+    let pins = [
+        (a, 15.990354591015667, 1.425234879720448),
+        (b, 28.363356751255104, 1.8678934751304541),
+        (c, 40.841962281281525, 1.4949388210485126),
+    ];
+    send(
+        &mut s,
+        json!({"op":"traffic","flows":[{"from":"west","to":"east","count":1,"interval_ticks":24}]}),
+    );
+    for (i, (motion, x, y)) in pins.into_iter().enumerate() {
+        assert_eq!(motion["tick"], 375 * (i + 1));
+        let lane = send(&mut s, json!({"op":"step","ticks":375}));
+        for state in [&motion, &lane["agents"][0]] {
+            assert_eq!(state["level"], "ground");
+            let p: glam::DVec3 = serde_json::from_value(state["position"].clone()).unwrap();
+            assert!(p.distance(glam::DVec3::new(x, y, 10.25)) < 1e-10);
+        }
+    }
+    let finish = send(&mut s, json!({"op":"step","ticks":381}));
+    assert_eq!(finish["agents"][0]["arrived_at"], 1506);
+
+    let mut plan = serde_json::to_value(&s.world).unwrap();
+    assert_eq!(plan["roads"]["climb"]["native_width"], 1.3);
+    plan.as_object_mut().unwrap().remove("spans");
+    send(&mut s, json!({"op":"map","plan":plan}));
+    let bare = send(
+        &mut s,
+        serde_json::from_str(HILL.lines().nth(2).unwrap()).unwrap(),
+    );
+    assert_eq!(bare["points"], forecast["points"]);
+    assert_eq!(bare["tick"], 1506);
+}
+
+#[test]
+fn native_road_rejects_a_bank_without_touching_the_walk() {
+    let start = || {
+        let mut s = Session::default();
+        let map = json!({"op":"map","plan":{
+            "sites":{},"relief":{"seed":73,"peak":1.5,"half_pass":10},
+            "spans":{"ridge":{"center":[-60,72],"size":[16,12],"height":5,
+                "clear_height":3.25,"opening_width":5,"east_bank":{"length":40,"height":5}}}
+        }});
+        let walk = json!({"op":"travel","route":{"points":[[0,0],[0,10]]},
+            "speed":2,"width":0.6,"height":1.8});
+        send(&mut s, map);
+        send(&mut s, walk);
+        send(&mut s, json!({"op":"step","ticks":30}));
+        s
+    };
+    let (mut s, mut control) = (start(), start());
+    // Both endpoints are inside the bank [-52,-12] x [66,78], away from
+    // its rims. The field below it is flat, so grade cannot reject this.
+    let road = json!({"op":"native_road","id":"bank","native_width":1.3,
+        "points":[[-42,72],[-22,72]]});
+    assert_eq!(
+        s.execute(serde_json::from_value(road).unwrap())
+            .unwrap_err(),
+        "road bank: native road cannot lie on a span bank"
+    );
+    for cmd in [json!({"op":"inspect"}), json!({"op":"step","ticks":1})] {
+        let bytes = |s: &mut Session| {
+            let cmd = serde_json::from_value(cmd.clone()).unwrap();
+            serde_json::to_vec(&s.execute(cmd).unwrap()).unwrap()
+        };
+        assert_eq!(bytes(&mut s), bytes(&mut control));
+    }
+}
+
+#[test]
+fn native_road_allows_replacement_but_not_a_second_id() {
+    let mut s = field();
+    let road =
+        |id, z| json!({"op":"native_road","id":id,"native_width":1.3,"points":[[-5,z],[5,z]]});
+    send(&mut s, road("one", 0));
+    let second = serde_json::from_value(road("two", 5)).unwrap();
+    assert_eq!(
+        s.execute(second).unwrap_err(),
+        "road two: only one native road is supported"
+    );
+    send(&mut s, road("one", 5));
+    let roads = &send(&mut s, json!({"op":"inspect"}))["roads"];
+    assert_eq!(roads["one"]["points"], json!([[-5.0, 5.0], [5.0, 5.0]]));
+    assert!(roads.get("two").is_none());
+}
+
+#[test]
+fn native_road_refuses_width_and_regrade_without_replacing_trial() {
+    let mut s = Session::default();
+    for line in HILL.lines().take(5) {
+        s.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    let before = serde_json::to_value(&s.world).unwrap();
+    let trial = send(&mut s, json!({"op":"step","ticks":0}));
+    let points = &before["roads"]["climb"]["points"];
+    for edit in [
+        json!({"op":"native_road","id":"climb","native_width":2,"points":points}),
+        json!({"op":"relief","plan":{"seed":73,"peak":3,"half_pass":10}}),
+    ] {
+        let e = s
+            .execute(serde_json::from_value(edit).unwrap())
+            .unwrap_err();
+        assert_eq!(
+            e,
+            "road climb: native road too steep for full-width foot clearance"
+        );
+    }
+    let old = json!({"op":"road","id":"climb","points":points,"level":"ground"});
+    assert_eq!(
+        s.execute(serde_json::from_value(old).unwrap()).unwrap_err(),
+        "road would enter an ungraded relief band"
+    );
+    let huge = json!({"op":"native_road","id":"climb","points":[[-10000,-10000],[10000,10000]],"native_width":1});
+    assert!(
+        s.execute(serde_json::from_value(huge).unwrap())
+            .unwrap_err()
+            .contains("4096 terrain facets")
+    );
+    let long =
+        json!({"op":"native_road","id":"climb","points":[[100,0.5],[1500,0.5]],"native_width":0.5});
+    assert!(
+        s.execute(serde_json::from_value(long).unwrap())
+            .unwrap_err()
+            .contains("4096 paint triangles")
+    );
+    assert_eq!(before, serde_json::to_value(&s.world).unwrap());
+    assert_eq!(trial, send(&mut s, json!({"op":"step","ticks":0})));
+    assert_eq!(send(&mut s, json!({"op":"step","ticks":1}))["tick"], 376);
+}
+
 #[test]
 fn shared_facets_agree_at_interiors_seams_and_the_peak() {
     let mut s = field();

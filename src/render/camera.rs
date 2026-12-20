@@ -18,7 +18,7 @@ impl crate::World {
         let surface = self
             .spans
             .values()
-            .map(|s| s.height as f32)
+            .map(|s| s.top() as f32)
             .fold(surface, f32::max);
         self.sites.values().fold(surface + 4., |top, site| {
             top.max(site.model.bounds[1].y as f32)
