@@ -160,7 +160,7 @@ impl Room {
     // Sorting is just for locality; still test each group's actual bounds.
     pub fn furnishing_order(&self) -> (bool, i8, i8, u32) {
         (
-            !self.exposed(super::camera::SUN),
+            !self.exposed(super::Light::NOON.direction),
             self.front.x as i8,
             self.front.z as i8,
             self.reach.max(0.).to_bits(),
@@ -182,7 +182,7 @@ impl Room {
 
 pub(super) enum View {
     Eye(Vec3),
-    Sun,
+    Sun(Vec3),
     #[cfg(test)]
     AllRooms,
 }
@@ -329,7 +329,7 @@ impl Buildings {
                 }
                 // The physical roof stays on. Bias makes the hearth at
                 // the roof line significant even in an enclosed room.
-                View::Sun => room.hearth || room.exposed(super::camera::SUN),
+                View::Sun(dir) => room.hearth || room.exposed(*dir),
                 #[cfg(test)]
                 View::AllRooms => true,
             };

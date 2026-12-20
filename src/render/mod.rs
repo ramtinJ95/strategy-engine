@@ -643,7 +643,7 @@ impl Renderer {
                 &self.shadow,
                 &[][..],
                 light,
-                visibility::View::Sun,
+                visibility::View::Sun(frame.light.direction),
                 None,
                 &mut submitted.shadow,
             ),

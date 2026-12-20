@@ -32,7 +32,7 @@ fn compare<S: Scene>(
     cut: Option<&str>,
 ) -> [DrawStats; 2] {
     let mut frame = |g: &S| {
-        let stats = r.draw(g, camera, target, cut, &Poses::default());
+        let stats = r.draw(g, camera, target, cut, &Frame::default());
         let color = r.readback(&target.output).unwrap();
         let depth = r.readback(r.shadow.texture()).unwrap();
         (stats, color, depth)
@@ -125,7 +125,7 @@ fn building_visibility() {
             let [a, b] = compare(&mut r, &pages, &target, cam, None);
             let before = a.last_static;
             let after = b.last_static;
-            let matrices = cam.matrices(pages[0].ceiling());
+            let matrices = cam.matrices(pages[0].ceiling(), camera::SUN);
             let unmerged = |n, m, view: &visibility::View| {
                 n - indexed::<false>(&pages[1], m, view) + indexed::<true>(&pages[1], m, view)
             };
@@ -135,7 +135,11 @@ fn building_visibility() {
                     matrices[0],
                     &visibility::View::Eye(cam.direction()),
                 ),
-                unmerged(after.shadow, matrices[1], &visibility::View::Sun),
+                unmerged(
+                    after.shadow,
+                    matrices[1],
+                    &visibility::View::Sun(camera::SUN),
+                ),
             ];
             assert_eq!(unmerged, raw, "{name} {cam:?}");
             let clipped = matrices.map(|m| {
@@ -185,7 +189,7 @@ fn building_visibility() {
             .unwrap();
         model.sections.remove(i);
         let missing = r.upload_reference(&w).unwrap();
-        r.draw(&missing, cam, &target, None, &Poses::default());
+        r.draw(&missing, cam, &target, None, &Frame::default());
         assert!(full != r.readback(&target.output).unwrap(), "{id}");
     }
 
@@ -247,14 +251,16 @@ fn check_bound(r: &Renderer, scenes: &[impl Scene; 2], cam: Camera) -> [[u32; 2]
         ..cam
     };
     let shift = glam::Mat4::from_translation(glam::Vec3::new(-x, 0., -z));
-    let [eye, sun] = local.matrices(scenes[0].ceiling()).map(|m| m * shift);
+    let [eye, sun] = local
+        .matrices(scenes[0].ceiling(), camera::SUN)
+        .map(|m| m * shift);
     let mut totals = [[0; 2]; 2];
     let mut reference = scenes[0].pages();
     for page in scenes[1].pages() {
         let original = reference.next().unwrap();
         let passes = [
             (eye, visibility::View::Eye(cam.direction())),
-            (sun, visibility::View::Sun),
+            (sun, visibility::View::Sun(camera::SUN)),
         ];
         for (i, (matrix, view)) in passes.into_iter().enumerate() {
             let [a, b] = [original, page].map(|p| {
@@ -610,7 +616,7 @@ fn building_visibility_sweep() {
             n += 1;
             let raw = indexed::<true>(
                 &pages[1],
-                c.matrices(pages[1].ceiling())[0],
+                c.matrices(pages[1].ceiling(), camera::SUN)[0],
                 &visibility::View::Eye(c.direction()),
             );
             let count = (b.last_static.camera, raw);
@@ -645,14 +651,18 @@ fn benchmark_building_ranges() {
     for scene in ["town", "forest"] {
         let pages = pair(&r, &load(scene));
         for cam in stops([960, 600]).into_iter().take(3) {
-            let [eye, light] = cam.matrices(pages[0].ceiling());
+            let [eye, light] = cam.matrices(pages[0].ceiling(), camera::SUN);
             let mut times = [[0; 200]; 2];
             for step in 0..220 {
                 for i in [step % 2, 1 - step % 2] {
                     let start = Instant::now();
                     for _ in 0..100 {
                         let g = black_box(&pages[i]);
-                        black_box(indexed::<false>(g, light, &visibility::View::Sun));
+                        black_box(indexed::<false>(
+                            g,
+                            light,
+                            &visibility::View::Sun(camera::SUN),
+                        ));
                         black_box(indexed::<false>(
                             g,
                             eye,
@@ -685,7 +695,7 @@ fn benchmark_building_frames() {
     let mut r = Renderer::new().unwrap();
     let size = [960, 600];
     let target = r.target(size);
-    let poses = Poses::default();
+    let poses = Frame::default();
     for scene in ["town", "forest"] {
         let pages = pair(&r, &load(scene));
         for cam in stops(size).into_iter().take(3) {
