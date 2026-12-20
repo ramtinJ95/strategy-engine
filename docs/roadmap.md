@@ -203,6 +203,11 @@ code still assumes a ridge in these places:
   `supports_leg` assumes each non-ground surface is a flat, axis-aligned
   `Span::bounds` rectangle. Bridges need other orientations and supports
   on sloping banks.
+- `Motion::start_on` resolves tagged points, then tests `wet_footprint`
+  in 2D before `Levels::profile`. It would refuse a walker on a deck over
+  water. On a wet map with a span, a route that both crosses water and
+  lacks a stair link reports water first. Check only the ground portions
+  of the resolved surface profile when decks over water are allowed.
 - `Levels::profile` changes surfaces only at a flight's landing pair.
   `Levels::at` keeps the foot of the ascending riser on ground. A bank
   approach at deck grade needs a different link, not an artificial stair.
@@ -220,8 +225,15 @@ code still assumes a ridge in these places:
 edge, or ends in a basin of stated minimum area and shape. A low
 [terminal stub](hydrology.md#open-terminal-stubs) does not pass.
 Give the settlement a graded reach where the [calm-water rule](hydrology.md#where-a-rapid-is-allowed)
-holds across the channel and beside it. Put the bridge and mill there,
-not on a cascade.
+holds across the channel and beside it. Measure grade over a reach window
+or per contact, not by the steepest single segment touching a whole bay.
+Keep the settlement reach at or below about 0.15 m/m. Put the bridge and
+mill there, not on a cascade.
+
+Reclaim [over-rejected channels and seven lost or smaller lakes](hydrology.md#over-rejected-channels).
+Zeroing dry corners reduces effective transport area and the bulk-speed
+seed can reject the resulting throat. Widen it in `Bank::capacity` or
+seed below the speed limit. Keep dry corners still.
 
 **Build:** use Phase 1 boundaries and Phase 2 footprints. Generate drainage,
 riverbeds, cliffs and overlapping walkable surfaces first. Fit foundations,

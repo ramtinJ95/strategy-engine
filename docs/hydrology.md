@@ -119,8 +119,11 @@ A step of length r can advance at most 1.5r along the course; no diagonal
 through a dry corner. Split the inside of a hairpin where adjacent
 tangents oppose. Other water is still, **exactly zero** at grid vertices.
 
-For each four-connected still component, take the steepest thread grade
-at its eight-way contacts with moving water. Up to 0.3 m/m, require a
+For each four-connected still component, find every moving vertex in
+eight-way contact with it. Project each onto the thread and take the
+**maximum single-segment grade** (head drop divided by horizontal length)
+over those contacts. This is neither a reach average nor the measured
+water-surface slope at the edge. Up to 0.3 m/m, require a
 3 cm band over the whole component and a 3 cm limit on each contact.
 Restore the bank under a failed pocket, then recheck containment, cut
 grade, connectivity and sections. Reject unsafe profiles. This also
@@ -133,6 +136,23 @@ can have a steep sideways step. For example, 192/124 [−32,60] has
 2.5 cm of water north of the channel. The 45 cm step from [−36,55]
 to [−36,56] is a bank artifact, not a navigable rapid.
 
+One steep inlet can exempt a whole connected bay. At 384/131 [76,28],
+a 0.379 m/m segment tags 187 still vertices; the largest contact jump
+is 0.216 m. Conversely, measure the local surface grade as the steepest
+stage difference per metre from any moving contact to another moving
+eight-neighbour. **Eight pockets on seven accepted maps** have surface
+grade ≤0.3 m/m but retain these jumps:
+
+| Side / seed | Spring | Contact jump (m) |
+|---|---|---:|
+| 96 / 148 | [−28,20] | 0.297 |
+| 192 / 8 | [−72,−76] | 0.219, 0.280 |
+| 192 / 24 | [−72,−8] | 0.199 |
+| 192 / 104 | [−44,−4] | 0.125 |
+| 192 / 140 | [60,−52] | 0.252 |
+| 384 / 100 | [−124,−172] | 0.319 |
+| 384 / 137 | [−160,136] | 0.185 |
+
 All wet neighbours, including diagonals, still have to pass the section
 tests. For an edge of length r, a fall above 3 cm needs downstream travel
 above 0.05r along the intervening course chord. Bound the fall by the
@@ -142,10 +162,22 @@ the thread), also limit it to grade × r + 0.03 m. Keep the per-metre
 limit clamp(2 × grade, 0.03, 1.8) and reject remote or borrowed contacts.
 
 The [independent oracle](../src/terrain/hydrology/tests.rs) projects
-published samples onto the polyline, checks travel, arc, bend and
-contact limits, then walks the zero-current components. Maximum stage
+the wet vertices onto the polyline and reconstructs the level-bed cut,
+capacity width, shelf, divides and outward connectivity without reading
+current. It checks the resulting still components before comparing the
+published velocities. A dry neighbour on an opposing section might have
+receded after the split. Only within one lattice step of such a divide
+may a predicted moving vertex be still, never the reverse. Of 764,407
+wet vertices, 78 were in that band and one stopped: [−172,50] at 384/147
+[−156,60]. Check the enlarged pockets too. Dry vertices must be still.
+
+The oracle also checks travel, arc, bend and contact limits. Maximum stage
 step across the course (absolute chord projection ≤0.05r): **0.029985 m**
 at 96/57 [24,−8]. Along it: **2.420713 m** at 96/122 [−28,−20].
+The chord is not the local current. Using the higher endpoint’s published
+direction instead (same projection threshold, both endpoints moving),
+the largest across-current step is **0.506 m** on the sharp inside bend
+from [76,−54] to [76,−55] at 192/17 [72,−56].
 These are edge steps, not slopes or a guarantee about visual appearance.
 
 ### Why stop at grade 0.3?
@@ -190,6 +222,35 @@ The two spring steps at 96/149 and 384/123 (1.903 and 1.132 m) advance
 at grades 1.206 and 0.679. None of those four pairs is a still pocket.
 96/120 [28,−24] keeps the real diagonal chute: 4.418 → 2.827 m.
 
+### Over-rejected channels
+
+Dry corners no longer carry current. Near a narrow throat the effective
+area can be much smaller than the wetted area. The capacity test and
+the `flow / area >= LIMIT` seed check can reject a profile before the
+joint solve. This is not proof that the original valley needs a fast river.
+At 1,450 L/s, integrating the old `d898f69` wetted cuts every centimetre
+gave modest bulk speeds (discharge / wetted area): 192/102 [−72,20]
+2.28 m/s, 192/38 [72,40] 2.29 m/s and 384/37 [−52,0] about 1.46 m/s.
+These compare nearby sections on different profiles, not identical cuts.
+At the last site the nearest old survey slice is 1.57 m from the new
+rejection point and gives 1.45 m/s.
+
+Retries can also keep a map but drain or shrink a clean lake. Compare
+individual native footprints at the reference release, not total wet area:
+
+| Side / seed | Spring | `d898f69` → now (m²) |
+|---|---|---:|
+| 384 / 27 | [72,−60] | 2,173 → 0 |
+| 384 / 115 | [−120,60] | 1,146 → 0 |
+| 192 / 38 | [56,−44] | 372 → 0 |
+| 384 / 31 | [112,24] | 3,580 → 554 |
+| 384 / 131 | [76,28] | 1,649 → 872 |
+| 384 / 27 | [104,44] | 952 → 546 |
+| 384 / 151 | [−88,4] | 1,268 → 880 |
+
+Follow up by widening the throat in `Bank::capacity` or seeding below
+the speed limit where feasible, not by restoring dry-corner currents.
+
 ## Release and speed
 
 There is one unknown speed at each moving vertex. Its basis is the
@@ -198,7 +259,9 @@ normalized interpolation of the course's central-difference tangents
 10⁻⁶ radians; maximum measured error **0.000003195°**. Largest turn
 between adjacent nonzero currents **90°** (384/45 [68,132]); no opposed
 neighbours. Peak stored speed **4.9999933 m/s**, 192/150 [−52,56].
-No transverse velocity, minimum speed or speed clamp.
+No transverse velocity, minimum speed or post-solve speed clamp. The
+logistic parameterization is a barrier at 5 m/s, not a smoothness
+guarantee: five vertices reached at least 4.99 m/s in the reference sweep.
 
 Integrate depth × downstream current on the finished, clipped facets.
 Take eight transects per span including its start, sampling every
@@ -214,7 +277,8 @@ Allow neighbours to differ in proportion to the local bulk-speed ratio
 (including the terminal taper). Project towards at most 8× that ratio;
 reject a remaining discrepancy of 10× or more. This is not a uniform
 speed guarantee. Among neighbours both ≥0.05 m/s the largest ratio
-was 39.68 at 192/23 [−52,64], where the bulk ratio was 6.23. At the
+was 39.68× at the lake inlet lip on 192/23 [−52,64]: 3.235 m/s at
+[−43,58] beside 0.0815 m/s at [−42,59]. The bulk ratio was 6.23. At the
 very tip of a taper, ratios to nearly zero are not useful.
 
 If a lower release cannot fit a narrower bed, retain the proven bed

@@ -1412,7 +1412,9 @@ one was found. Other profiles can fail for different reasons.
 | Bank too steep at the edge / for corridor taper | Leave room for the bank to taper within 3 m of the frame / farther inside the map. At 96 m, seed 0, [−28,8], the edge failure is at [−46,−3]. |
 | No low terminal basin | Choose a tributary that reaches a lower foothill, or use a wider map. A thin lip near the border cannot hold the river. |
 | Overlapping or unconnected sections, cross-channel fall, disconnected or tilted water | Choose a wider divide between the lake and the next bend. |
-| Cannot carry release at 5 m/s / wider section required | Choose a wider course or reduce the release. |
+| Cannot carry release at 5 m/s / wider section required / release needs a wider section | Choose a wider course or reduce the release. The last message concerns the stored speed after rounding. |
+| Opposed section | Choose a less folded course; the section has no net downstream transport area. |
+| No free section | Move the spring upstream so the channel has a measurable section before the receiving shelf. |
 | Release flux did not converge / abrupt section velocity | The joint fit failed, not proof of insufficient area. Try a gentler bend. |
 | Release would change the lake footprint / does not fit the reference course | Keep the prior release or move the source. Do not drain a lake to make the edit fit. |
 | Fit work limit exceeded | Try a shorter course or a smaller basin. See the [limits](hydrology.md#checks-and-cost). |
