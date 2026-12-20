@@ -831,6 +831,8 @@ reassignment policy.
 - [ ] Test a session retry after a refused wake tick with all production finished, and pin the tick-2 reservation timestamp directly in `retry.rs`
 - [ ] Test a refused clock-bound probe in `Recorder::prepare`: replacing `?` with `.ok()` survives the journal tests
 - [ ] Document or align the recorded step across the 11,889-tick bound, which commits nothing on a refusal, with the unrecorded step, which commits the accepted prefix
+- [ ] Guard `space::assert_split(None, ..)` so only the avenues child process can call it: a future shared-process test would reintroduce the `JOIN_ATTEMPTS` race
+- [ ] Assert `workers_last_tick == 1` after the one-worker step in `refused_due_tick_retries_once_on_one_and_four_workers`
 - [ ] Decide whether a refused dispatch may ever retry with the compiled rule instead of returning the refusal (owner decision)
 - [ ] Decide which rules move first and which operations stay engine mechanisms (owner decision)
 - [ ] Choose a Rust binding after comparing dependencies, including whether to vendor the C++ Luau VM and how to run Luau's strict type checker at load
