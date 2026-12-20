@@ -68,7 +68,7 @@ impl World {
                 if requested.is_some_and(|level| level != GROUND && level != id) {
                     continue;
                 }
-                for [g, d] in span.links().grades() {
+                for [g, d] in self.spans.links(id).grades() {
                     let [_, across] = span.axes();
                     let offset = DVec2::AXES[across] * ROAD_RADIUS;
                     let strip = Bounds::segment(g - offset, d + offset);
@@ -85,7 +85,35 @@ impl World {
         })
     }
 
+    // The ordinary terrace barrier excludes crossings. Only an end cap
+    // at a declared landing can touch the shared face, not a road along it.
+    fn rim_conflict(&self, points: &[DVec2]) -> Option<&str> {
+        self.spans.iter().find_map(|(id, span)| {
+            span.north_terrace_x?;
+            let face = span.bounds();
+            let pair = self.spans.links(id).north.unwrap();
+            let tangent = |p: DVec2| p.y == pair[0].y || p.y == pair[1].y;
+            let cap = points.iter().enumerate().any(|(i, &p)| {
+                tangent(p)
+                    && (face.min.x..=face.max.x).contains(&p.x)
+                    && (!(i == 0 || i + 1 == points.len()) || !pair.contains(&p))
+            });
+            let side = points.windows(2).any(|p| {
+                tangent(p[0])
+                    && p[0].y == p[1].y
+                    && p[0].x.max(p[1].x) >= face.min.x
+                    && p[0].x.min(p[1].x) <= face.max.x
+            });
+            (cap || side).then_some(id.as_str())
+        })
+    }
+
     fn resolve_road(&self, points: &[DVec2], requested: Option<&str>) -> Result<&str, String> {
+        if let Some(id) = self.rim_conflict(points) {
+            return Err(format!(
+                "end the road at the north terrace landing of span {id}"
+            ));
+        }
         let level = match requested {
             Some(id) => id,
             None if self.spans.is_empty() => GROUND,
@@ -377,14 +405,14 @@ fn portals(world: &World, level: &str) -> Vec<[DVec2; 2]> {
         if let Some(t) = world.terrace {
             ends.extend(t.landings());
         }
-        for span in world.spans.values() {
-            let links = span.links();
+        for id in world.spans.keys() {
+            let links = world.spans.links(id);
             ends.extend(links.ground);
             ends.extend(links.stairs.map(|[_, bottom]| bottom));
             ends.extend(links.grades().map(|[bank, _]| bank));
         }
     } else {
-        let links = world.spans[level].links();
+        let links = world.spans.links(level);
         ends.extend(links.upper);
         ends.extend(links.stairs.map(|[top, _]| top));
         ends.extend(links.grades().map(|[_, deck]| deck));
@@ -554,6 +582,9 @@ fn generate_on(world: &World, level: &str) -> Vec<Vec<DVec2>> {
         let a = pending.remove(best.1);
         if a.cost >= 0.01 {
             let road = round_bends(world, a.path.unwrap());
+            if world.rim_conflict(&road).is_some() {
+                continue;
+            }
             for other in &mut pending {
                 let distance = nearest(other.start, &[&road]).unwrap().distance;
                 if distance <= other.cost {

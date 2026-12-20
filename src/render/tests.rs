@@ -484,6 +484,7 @@ fn distant_spans_cull_without_losing_visible_landings_or_cutaway_shadows() {
                 east_bank: None,
                 north_bank: None,
                 south_bank: None,
+                north_terrace_x: None,
                 orientation: Default::default(),
             },
         );

@@ -707,8 +707,8 @@ impl World {
             stair_link: self.terrace.map(Terrace::landings),
             crossings: self
                 .spans
-                .iter()
-                .map(|(id, s)| (id.as_str(), s.links()))
+                .keys()
+                .map(|id| (id.as_str(), self.spans.links(id)))
                 .collect(),
             generated_roads,
             paths,
