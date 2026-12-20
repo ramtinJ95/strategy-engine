@@ -266,6 +266,17 @@ impl Store {
         {
             return Err("invalid region geometry".into());
         }
+        // The survey limits both dimensions to the same span. A square
+        // at maximum zoom-out bounds every landscape and portrait view.
+        let widest = crate::Camera {
+            span: super::SURVEY_MAX_SPAN,
+            tilt: Some(super::SURVEY_TILT),
+            size: [1024; 2],
+            ..Default::default()
+        };
+        if widest.region_radius(header.bounds) > super::PREFETCH_LIMIT {
+            return Err("region height range exceeds survey prefetch at maximum span".into());
+        }
         Ok((
             Self {
                 db,
@@ -304,10 +315,6 @@ impl Store {
             return Err("water samples do not match region source".into());
         }
         let stride = (SIDE + 1 + 2 * self.halo) as usize;
-        let water = water
-            .as_deref()
-            .map(|bytes| read_water(bytes, stride))
-            .transpose()?;
         if bytes.len() != stride * stride * 4 {
             return Err("wrong region sample count".into());
         }
@@ -320,6 +327,15 @@ impl Store {
         if samples.iter().any(|h| !(self.floor..=14.).contains(h)) {
             return Err("invalid terrain sample".into());
         }
+        // Only a carved channel can put the bed below native datum.
+        // An empty blob promises a completely dry region and halo.
+        if water.as_deref() == Some(&[]) && samples.iter().any(|&h| h < 0.) {
+            return Err("empty water blob on a below-datum riverbed".into());
+        }
+        let water = water
+            .as_deref()
+            .map(|bytes| read_water(bytes, stride))
+            .transpose()?;
         let grid = Lattice::with_water(
             start(self.side, coord),
             SIDE as usize,

@@ -56,7 +56,7 @@ impl Cache {
         let radius = f64::from(camera.region_radius(self.window.bounds));
         // A below-datum receiver can extend the shadow footprint. Trim
         // speculative prefetch, never coverage or the two-ring limit.
-        let limit = f64::from(SIDE * 2 - 1);
+        let limit = f64::from(super::PREFETCH_LIMIT);
         let prefetch = (radius + 8.).min(limit);
         if radius > limit {
             return Err("view exceeds the region prefetch margin".into());

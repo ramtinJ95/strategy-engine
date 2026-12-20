@@ -21,6 +21,9 @@ use std::{
 use worker::Worker;
 
 const SIDE: i32 = 48;
+const PREFETCH_LIMIT: f32 = (2 * SIDE - 1) as f32;
+pub(crate) const SURVEY_TILT: f32 = 60.;
+pub(crate) const SURVEY_MAX_SPAN: f32 = 72.;
 type Key = [i32; 2];
 
 fn start(side: i32, [x, z]: Key) -> DVec2 {

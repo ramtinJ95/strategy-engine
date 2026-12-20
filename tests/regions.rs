@@ -169,7 +169,12 @@ fn legacy_packages_stay_dry_and_keep_their_saves_without_migration() {
 #[test]
 fn missing_or_malformed_water_never_publishes_as_dry_terrain() {
     let pkg = Package::new(river());
-    for data in [None, Some(vec![0u8]), Some(vec![255; 51 * 51 * 20])] {
+    for data in [
+        None,
+        Some(vec![]),
+        Some(vec![0u8]),
+        Some(vec![255; 51 * 51 * 20]),
+    ] {
         let db = rusqlite::Connection::open(&pkg.0).unwrap();
         db.execute("UPDATE terrain SET water=? WHERE x=6 AND z=2", [data])
             .unwrap();
@@ -178,6 +183,25 @@ fn missing_or_malformed_water_never_publishes_as_dry_terrain() {
         send(&mut stream, json!({"op":"focus","at":[96,-76]}));
         assert!(reject(&mut stream, json!({"op":"settle"})).contains("water"));
         assert!(reject(&mut stream, json!({"op":"water","at":[96,-76]})).contains("not resident"));
+    }
+}
+
+#[test]
+fn the_widest_survey_must_fit_the_package_at_open() {
+    let pkg = Package::new(river());
+    // At ceiling 32, the two-ring radius crosses 95 m between these floors.
+    for (floor, ceiling, fits) in [(-6.62, 32., true), (-6.63, 32., false), (-6.63, 31., true)] {
+        let db = rusqlite::Connection::open(&pkg.0).unwrap();
+        db.execute("UPDATE routes SET floor=?, ceiling=?", [floor, ceiling])
+            .unwrap();
+        drop(db);
+        let result = Stream::open(&pkg.0, false);
+        if fits {
+            result.unwrap();
+        } else {
+            let error = result.err().expect("uncoverable survey opened");
+            assert!(error.contains("survey prefetch"), "{error}");
+        }
     }
 }
 

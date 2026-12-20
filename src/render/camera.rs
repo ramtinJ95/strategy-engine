@@ -170,7 +170,6 @@ impl Camera {
         (self.span * 0.5).hypot(2. * self.half_height()) + 8.
     }
 
-    #[cfg(feature = "viewer")]
     pub(crate) fn region_radius(self, [floor, top]: [f32; 2]) -> f32 {
         // The target follows the terrain, between floor and 14 m. Bound each
         // horizontal axis at the receiver, then at its highest possible
