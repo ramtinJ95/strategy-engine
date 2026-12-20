@@ -68,12 +68,100 @@ fn native_road_itinerary_forecast_and_lane() {
     assert_eq!(plan["roads"]["climb"]["native_width"], 1.3);
     plan.as_object_mut().unwrap().remove("spans");
     send(&mut s, json!({"op":"map","plan":plan}));
-    let bare = send(
-        &mut s,
-        serde_json::from_str(HILL.lines().nth(2).unwrap()).unwrap(),
-    );
+    let trip: Value = serde_json::from_str(HILL.lines().nth(2).unwrap()).unwrap();
+    let bare = send(&mut s, trip.clone());
     assert_eq!(bare["points"], forecast["points"]);
     assert_eq!(bare["tick"], 1506);
+
+    // A junction splits climb into two legs. Neither now spans the
+    // complete stroke; the second must still follow the hill.
+    send(
+        &mut s,
+        json!({"op":"road","id":"spur","points":[[8.5,10.25],[8.5,12]]}),
+    );
+    let split = send(&mut s, trip);
+    assert_eq!(split["tick"], 1506);
+    assert_eq!(
+        split["points"].as_array().unwrap().len(),
+        bare["points"].as_array().unwrap().len() + 1
+    );
+    assert!((split["distance"].as_f64().unwrap() - 50.1692468318364).abs() < 1e-10);
+}
+
+#[test]
+fn native_road_compares_close_cuts_to_the_last_retained_waypoint() {
+    let mut s = Session::default();
+    let mut commands = HILL
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let mut map = commands.next().unwrap();
+    let plan = &mut map["plan"];
+    plan.as_object_mut().unwrap().remove("spans");
+    // At z=10.25 each diagonal cuts climb 1 m east of its first point.
+    plan["roads"]["s1"] = json!([[7., 9.25], [8.5, 10.75]]);
+    plan["roads"]["s2"] = json!([[7.000000006, 9.25], [8.500000006, 10.75]]);
+    plan["roads"]["s3"] = json!([[7.000000012, 9.25], [8.500000012, 10.75]]);
+    send(&mut s, map);
+
+    // Drop the 6 nm cut, but keep the one 12 nm from x=8 (EPS=10 nm).
+    let route = send(&mut s, commands.next().unwrap());
+    let via = [4., 4.75, 7., 8., 8.000000012, 50., 52.25, 53.]
+        .map(|x| json!({"at":[x,10.25],"level":"ground"}));
+    assert_eq!(route["via"], json!(via));
+
+    // Eight waypoints, two indoor ends, 39 grid lines (10..=48)
+    // and 38 diagonal cuts (10.25..=47.25) on the hill.
+    let end = send(&mut s, commands.next().unwrap());
+    assert_eq!(end["points"].as_array().unwrap().len(), 87);
+    assert_eq!(end["points"][4][0], 8.);
+    assert_eq!(end["points"][5][0], 8.000000012);
+    assert_eq!(end["status"], "arrived");
+    assert_eq!(end["tick"], 1506);
+}
+
+#[test]
+fn native_road_survives_chained_junctions_in_both_directions() {
+    let mut s = Session::default();
+    let mut map: Value = serde_json::from_str(HILL.lines().next().unwrap()).unwrap();
+    let plan = &mut map["plan"];
+    plan.as_object_mut().unwrap().remove("spans");
+    plan["sites"]["west"] = json!({"center":[4,15],"size":[4,4],"door":"east","door_angle":90});
+    plan["roads"]["spur1"] = json!([[8.5, 10.250000008], [7.5, 10.250000008]]);
+    plan["roads"]["spur2"] = json!([[8.5, 16], [8.5, 10.250000016]]);
+    send(&mut s, map);
+
+    // Both joins are 8 nm apart. Eastbound the route keeps the first
+    // point, 16 nm off climb; westbound it keeps the nearer junction.
+    for (from, to, z, y) in [
+        ("west", "east", 10.250000016, 1.6246933630952995),
+        ("east", "west", 10.250000008, 1.6084319169549217),
+    ] {
+        let route = send(&mut s, json!({"op":"route","from":from,"to":to}));
+        assert_eq!(route["via"][3]["at"], json!([8.5, z]));
+        let mut trip = json!({"op":"forecast","route":{"between":{"from":from,"to":to}},
+            "speed":2,"width":0.6,"height":1.8});
+        let forecast = send(&mut s, trip.clone());
+        assert_eq!(forecast["status"], "arrived");
+        assert_eq!(forecast["tick"], 1588);
+        trip["op"] = json!("travel");
+        let start = send(&mut s, trip);
+        assert_eq!(start["points"], forecast["points"]);
+        let sample = send(&mut s, json!({"op":"step","ticks":500}));
+        let arrived = send(&mut s, json!({"op":"step","ticks":1088}));
+        assert_eq!(arrived["status"], "arrived");
+        assert_eq!(arrived["tick"], 1588);
+
+        send(
+            &mut s,
+            json!({"op":"traffic","flows":[{"from":from,"to":to,"count":1,"interval_ticks":24}]}),
+        );
+        let traffic = send(&mut s, json!({"op":"step","ticks":500}));
+        for state in [&sample, &traffic["agents"][0]] {
+            assert!((state["position"][1].as_f64().unwrap() - y).abs() < 1e-10);
+        }
+        let end = send(&mut s, json!({"op":"step","ticks":1088}));
+        assert_eq!(end["agents"][0]["arrived_at"], 1588);
+    }
 }
 
 #[test]
@@ -116,16 +204,142 @@ fn native_road_allows_replacement_but_not_a_second_id() {
     let mut s = field();
     let road =
         |id, z| json!({"op":"native_road","id":id,"native_width":1.3,"points":[[-5,z],[5,z]]});
+    send(
+        &mut s,
+        json!({"op":"road","id":"lane","points":[[-5,-5],[5,-5]]}),
+    );
     send(&mut s, road("one", 0));
+    let before = send(&mut s, json!({"op":"inspect"}));
     let second = serde_json::from_value(road("two", 5)).unwrap();
     assert_eq!(
         s.execute(second).unwrap_err(),
         "road two: only one native road is supported"
     );
+    assert_eq!(send(&mut s, json!({"op":"inspect"})), before);
     send(&mut s, road("one", 5));
     let roads = &send(&mut s, json!({"op":"inspect"}))["roads"];
+    assert_eq!(roads["lane"], json!([[-5., -5.], [5., -5.]]));
     assert_eq!(roads["one"]["points"], json!([[-5.0, 5.0], [5.0, 5.0]]));
     assert!(roads.get("two").is_none());
+}
+
+#[test]
+fn relief_profile_counts_the_final_grid_cut_with_and_without_spans() {
+    let mut s = Session::default();
+    let mut map: Value = serde_json::from_str(HILL.lines().next().unwrap()).unwrap();
+    for layered in [true, false] {
+        if !layered {
+            map["plan"].as_object_mut().unwrap().remove("spans");
+        }
+        send(&mut s, map.clone());
+        // All but the last point lie in one facet. At z=10 the x=22
+        // grid and diagonal cuts coincide, adding exactly one point.
+        for n in [4095, 4096] {
+            let mut points: Vec<_> = (0..n - 1)
+                .map(|i| [21.25 + f64::from(i) / 8192., 10.])
+                .collect();
+            points.push([22.25, 10.]);
+            let cmd = json!({"op":"forecast","route":{"points":points},
+                "speed":2,"width":0.6,"height":1.8});
+            if n == 4095 {
+                let end = send(&mut s, cmd);
+                assert_eq!(end["status"], "arrived");
+                assert_eq!(end["points"].as_array().unwrap().len(), 4096);
+                assert_eq!(end["points"][4094][0], 22.);
+            } else {
+                assert_eq!(
+                    s.execute(serde_json::from_value(cmd).unwrap()).unwrap_err(),
+                    "terrain profile exceeds 4096 points"
+                );
+            }
+        }
+    }
+}
+
+// A flat lane outside the field. The two thresholds and setbacks add four
+// graph points; door-to-door motion adds two more just inside the houses.
+fn flat_lane(n: i32, native_start: bool) -> Session {
+    let mut s = field();
+    let lane: Vec<_> = (0..n).map(|i| [100. + f64::from(i) / 32., 90.]).collect();
+    let x = lane.last().unwrap()[0];
+    for (id, x, door) in [("west", 95., "east"), ("east", x + 5., "west")] {
+        send(
+            &mut s,
+            json!({"op":"site","id":id,"center":[x,90],"size":[4,5],"door":door,"door_angle":90}),
+        );
+    }
+    if native_start {
+        send(
+            &mut s,
+            json!({"op":"native_road","id":"first","points":lane[..2],"native_width":1.3}),
+        );
+    }
+    send(
+        &mut s,
+        json!({"op":"road","id":"lane","points":lane[usize::from(native_start)..]}),
+    );
+    let route = send(&mut s, json!({"op":"route","from":"west","to":"east"}));
+    assert_eq!(route["via"].as_array().unwrap().len(), n as usize + 4);
+    s
+}
+
+#[test]
+fn native_road_profile_counts_both_inside_points() {
+    let trip: Value = serde_json::from_str(HILL.lines().nth(2).unwrap()).unwrap();
+    let end = send(&mut flat_lane(4090, true), trip.clone());
+    assert_eq!(end["status"], "arrived");
+    assert_eq!(end["points"].as_array().unwrap().len(), 4096);
+    assert_eq!(
+        flat_lane(4091, true)
+            .execute(serde_json::from_value(trip).unwrap())
+            .unwrap_err(),
+        "terrain profile exceeds 4096 points"
+    );
+}
+
+#[test]
+fn unrelated_native_road_does_not_limit_a_flat_trip() {
+    let mut s = flat_lane(4091, false);
+    let trip: Value = serde_json::from_str(HILL.lines().nth(2).unwrap()).unwrap();
+    let before = send(&mut s, trip.clone());
+    assert_eq!(before["status"], "arrived");
+    assert_eq!(before["tick"], 4045);
+    assert_eq!(before["points"].as_array().unwrap().len(), 4097);
+    // A remote stroke, a single junction, a collinear extension and a
+    // parallel near miss are all outside the flat itinerary.
+    for points in [
+        [[0., 0.], [0., 2.]],
+        [[100., 90.], [100., 91.]],
+        [[0., 90.], [2., 90.]],
+        [[100., 90.0001], [102., 90.0001]],
+    ] {
+        send(
+            &mut s,
+            json!({"op":"native_road","id":"spur","points":points,"native_width":1.3}),
+        );
+        assert_eq!(send(&mut s, trip.clone()), before);
+    }
+}
+
+#[test]
+fn native_road_window_counts_empty_cells_before_paint() {
+    let mut s = field();
+    let road = |a, b| json!({"op":"native_road","id":"lane","native_width":1.3,"points":[a,b]});
+    let window = "road lane: native road bounding window exceeds 2048 cells (4096 terrain facets)";
+    let paint = "road lane: native road exceeds 4096 paint triangles";
+    // Outside the field, grade cannot mask either budget. Expand the two
+    // endpoints by 0.65 m, then round the box out to whole cells.
+    let a = [100.65, 100.65];
+    for (from, fits, exceeds, reason) in [
+        (a, [131.35, 163.35], [131.351, 163.35], window), // 32×64 vs 33×64
+        (a, [144.35, 144.35], [144.351, 144.351], window), // 45² vs 46²
+        ([100.65, 100.], [779.65, 100.], [780.65, 100.], paint),
+        ([100.65, 100.5], [608.65, 100.5], [609.65, 100.5], paint),
+    ] {
+        send(&mut s, road(from, fits));
+        let next = serde_json::from_value(road(from, exceeds)).unwrap();
+        assert_eq!(s.execute(next).unwrap_err(), reason);
+    }
 }
 
 #[test]
