@@ -29,6 +29,37 @@ fn fingerprint_rejects_file_longer_than_its_length_prefix() {
 }
 
 #[test]
+fn terrace_attachment_precedes_span_orientation() {
+    let plan: serde_json::Value = serde_json::from_str(
+        include_str!("../../scenes/terrace-rim.jsonl")
+            .lines()
+            .next()
+            .unwrap(),
+    )
+    .unwrap();
+    let span: Span = serde_json::from_value(plan["plan"]["spans"]["pass"].clone()).unwrap();
+    // The attachment tag and X must be immediately before orientation.
+    assert_eq!(
+        encode!(span),
+        encode!(
+            span.center,
+            span.size,
+            span.height,
+            span.clear_height,
+            span.opening_width,
+            span.stair_x,
+            span.west_bank,
+            span.east_bank,
+            2u8,
+            1_f64,
+            span.orientation,
+            span.north_bank,
+            span.south_bank
+        )
+    );
+}
+
+#[test]
 fn fingerprint_tags_absent_fields() {
     let some = Some(7u32);
     let none = None::<u32>;

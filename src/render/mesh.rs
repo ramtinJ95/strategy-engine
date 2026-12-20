@@ -1,9 +1,6 @@
 //! Tessellate shared site assemblies and the ground for drawing and picking.
 
-use super::{
-    Camera,
-    visibility::{Buildings, Chunk, Room},
-};
+use super::visibility::{Buildings, Chunk, Room};
 use crate::{
     Part, Snapshot, World,
     geometry::{Cast, Model, Paint, Shape, finish, ground},
@@ -684,31 +681,21 @@ impl<'a> Mesh<'a> {
         }
     }
 
-    pub fn pick(
-        world: &'a World,
-        camera: Camera,
-        pixel: Vec2,
-        cutaway: Option<&str>,
-        mut nearest: f32,
-    ) -> Option<(String, Part)> {
-        let (origin, step) = camera.ray(pixel, world.height_bounds());
-        nearest = nearest.min(1.);
+    pub fn pick(world: &'a World, cast: Cast, cutaway: Option<&str>) -> Option<(String, Part)> {
+        let (origin, step) = (cast.start, cast.delta);
+        let mut nearest = cast.limit;
         // Model bounds include overhangs and open leaves. Allow for f32
-        // rounding of the rendered corners and the triangle depth test,
-        // especially far from the origin or with a very wide view.
-        let scale = origin.abs().max_element() + step.abs().max_element();
+        // corner rounding far from the origin or with a very wide view.
+        let scale = origin.abs().max_element() + step.abs().max_element() * cast.limit;
         let ray = Cast {
-            start: origin.as_dvec3(),
-            delta: step.as_dvec3(),
-            half: DVec3::splat(f64::from(16. * f32::EPSILON * scale)),
-            limit: f64::from(nearest),
+            half: DVec3::splat(f64::from(16. * f32::EPSILON) * scale),
+            ..cast
         };
         let mut selected = None;
         // Selection needs neither a GPU nor a route rebuild. Reuse scratch
         // space for the same site triangles used by the colour pass.
         let mut mesh = Self::default();
-        // Double-sided ray/triangle intersection. Depth is in the same [0,1]
-        // range as the render pass, including the near and far clipping planes.
+        // Double-sided ray/triangle intersection, clipped to the terrain hit.
         for (id, site) in &world.sites {
             if !ray.reaches(site.model.bounds) {
                 continue;
@@ -723,7 +710,7 @@ impl<'a> Mesh<'a> {
                 }
                 for triangle in mesh.indices[section.range.clone()].as_chunks::<3>().0 {
                     let [a, b, c] =
-                        triangle.map(|i| Vec3::from(mesh.vertices[i as usize].position));
+                        triangle.map(|i| Vec3::from(mesh.vertices[i as usize].position).as_dvec3());
                     let edge = b - a;
                     let cross = step.cross(c - a);
                     let determinant = edge.dot(cross);
@@ -857,7 +844,7 @@ impl<'a> Mesh<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Landscape, Recipe};
+    use crate::{Camera, Landscape, Recipe};
     use std::sync::Arc;
 
     #[test]
@@ -1263,8 +1250,8 @@ mod tests {
                 for x in 0..10 {
                     let pixel = Vec2::new(48. + x as f32 * 96., 50. + y as f32 * 100.);
                     let cutaway = (x % 2 == 0).then_some("mill");
-                    let (_, depth, _, _) = camera.terrain(&world, pixel, cutaway);
-                    let pick = |w| Mesh::pick(w, camera, pixel, cutaway, depth);
+                    let (_, ray, _, _) = camera.terrain(&world, pixel, cutaway);
+                    let pick = |w| Mesh::pick(w, ray, cutaway);
                     let expected = pick(&reference);
                     hits += usize::from(expected.is_some());
                     assert_eq!(pick(&world), expected, "{camera:?} at {pixel}");

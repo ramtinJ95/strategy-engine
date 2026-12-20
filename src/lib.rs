@@ -1060,10 +1060,9 @@ impl Session {
                     return Err("pixel is outside the camera image".into());
                 }
                 let pixel = pixel.into();
-                let (ground, depth, terrain, level) =
+                let (ground, ray, terrain, level) =
                     camera.terrain(world, pixel, cutaway.as_deref());
-                let (site, part) =
-                    render::pick(world, camera, pixel, cutaway.as_deref(), depth).unzip();
+                let (site, part) = render::pick(world, ray, cutaway.as_deref()).unzip();
                 return Ok(Reply::Pick {
                     site,
                     part,

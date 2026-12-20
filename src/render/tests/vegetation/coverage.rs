@@ -183,7 +183,7 @@ fn check(r: &mut Renderer, world: &World, g: &Silhouette, cam: Camera) -> [u32; 
         .map(|p| p[..3] != [0; 3])
         .collect();
     let at = |x: usize, y: usize| Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
-    let hit = |p| pick(world, cam, p, None, 1.).is_some();
+    let hit = |p: Vec2| pick(world, cam.ray(p.as_dvec2(), world.height_bounds()), None).is_some();
     let picked: Vec<_> = (0..w * h).map(|i| hit(at(i % w, i / w))).collect();
     let site = &world.sites["tree"].plan;
     assert!(
@@ -259,8 +259,9 @@ fn coarse_trees_on_decks_and_terraces_match_picks() {
                     [triangles; 2],
                     "{part:?} {prop:?} at {span}"
                 );
+                let ray = cam.ray(glam::DVec2::new(480.5, 300.5), world.height_bounds());
                 assert_eq!(
-                    pick(&world, cam, Vec2::new(480.5, 300.5), None, 1.),
+                    pick(&world, ray, None),
                     Some(("tree".into(), Part::Foliage))
                 );
                 let target = r.target(cam.size);

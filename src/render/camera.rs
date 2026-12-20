@@ -1,4 +1,5 @@
-use glam::{Mat4, Vec2, Vec3, camera::rh};
+use crate::geometry::Cast;
+use glam::{DVec2, DVec3, Mat4, Vec2, Vec3, camera::rh};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -84,13 +85,40 @@ impl Camera {
 
     // The camera is resolved before projection or picking. Pixel coordinates
     // start at the top left of the scene texture, excluding any editor panels.
-    pub(super) fn ray(self, pixel: Vec2, bounds: [f32; 2]) -> (Vec3, Vec3) {
-        let ndc = pixel / Vec2::new(self.size[0] as f32, self.size[1] as f32) * Vec2::new(2., -2.)
-            + Vec2::new(-1., 1.);
-        let inverse = self.view(bounds).inverse();
-        let near = inverse.transform_point3(ndc.extend(0.));
-        let step = inverse.transform_vector3(Vec3::Z);
-        (near, step)
+    pub(super) fn ray(self, pixel: DVec2, [floor, top]: [f32; 2]) -> Cast {
+        // Keep cardinal views parallel to edges, even one ULP from a rim.
+        let (sin, cos) = match self.yaw {
+            0. | 360. => (0., 1.),
+            90. => (1., 0.),
+            180. => (0., -1.),
+            270. => (-1., 0.),
+            yaw => f64::from(yaw).to_radians().sin_cos(),
+        };
+        let (up, horizontal) = f64::from(self.tilt.unwrap()).to_radians().sin_cos();
+        let eye = DVec3::new(sin * horizontal, up, cos * horizontal);
+        let right = DVec3::new(cos, 0., -sin);
+        let center = self.center().as_dvec3();
+        let [width, height] = self.size.map(f64::from);
+        let scale = f64::from(self.span) / width;
+        let offset = (pixel - DVec2::new(width, height) * 0.5) * scale;
+        let point = center + right * offset.x - eye.cross(right) * offset.y;
+
+        // Same orthographic clip slab as projection(), without inverting
+        // its rounded GPU matrix.
+        let h = height * 0.5 * scale;
+        let extent = (f64::from(self.span) * 0.5).hypot(2. * h) + 8.;
+        let rise = (center.y - f64::from(floor)).max(f64::from(top) - center.y);
+        let depth = ((rise + h * horizontal) / up + 1.).max(extent * 2.);
+        // Parameterize by the pixel's point on the target plane, not
+        // the far plane. Aiming at a corner now gives t=1 on both slabs:
+        // each clip divides (point - start) by that very same difference.
+        let start = point + eye * (depth - 0.1);
+        Cast {
+            start,
+            delta: point - start,
+            half: DVec3::ZERO,
+            limit: (2. * depth - 0.1) / (depth - 0.1),
+        }
     }
 
     pub(crate) fn terrain<'w>(
@@ -98,37 +126,31 @@ impl Camera {
         world: &'w crate::World,
         pixel: Vec2,
         cutaway: Option<&str>,
-    ) -> (Vec3, f32, Option<crate::Part>, &'w str) {
-        let (origin, step) = self.ray(pixel, world.height_bounds());
-        if let Some((depth, part, level)) = world.visible_land_hit(
-            crate::geometry::Cast {
-                start: origin.as_dvec3(),
-                delta: step.as_dvec3(),
-                half: glam::DVec3::ZERO,
-                limit: 1.,
-            },
-            cutaway,
-        ) {
+    ) -> (Vec3, Cast, Option<crate::Part>, &'w str) {
+        let mut ray = self.ray(pixel.as_dvec2(), world.height_bounds());
+        if let Some((depth, part, level)) = world.visible_land_hit(ray, cutaway) {
+            ray.limit = depth;
             return (
-                origin + step * depth as f32,
-                depth as f32,
+                (ray.start + ray.delta * depth).as_vec3(),
+                ray,
                 Some(part),
                 level,
             );
         }
-        let depth = -origin.y / step.y;
-        let p = origin + step * depth;
-        (
-            Vec3::new(p.x, 0., p.z),
-            depth.clamp(0., 1.),
-            None,
-            crate::terrain::GROUND,
-        )
+        let depth = -ray.start.y / ray.delta.y;
+        let p = (ray.start + ray.delta * depth).as_vec3();
+        ray.limit = depth.clamp(0., ray.limit);
+        (Vec3::new(p.x, 0., p.z), ray, None, crate::terrain::GROUND)
     }
 
     #[cfg(feature = "viewer")]
     pub(crate) fn plane(self, pixel: Vec2, y: f32) -> Vec2 {
-        let (origin, step) = self.ray(pixel, [y.min(0.), y.max(0.)]);
+        // Pan and zoom track the displayed f32 transform, not a scene pick.
+        let ndc = pixel / Vec2::new(self.size[0] as f32, self.size[1] as f32) * Vec2::new(2., -2.)
+            + Vec2::new(-1., 1.);
+        let inverse = self.view([y.min(0.), y.max(0.)]).inverse();
+        let origin = inverse.transform_point3(ndc.extend(0.));
+        let step = inverse.transform_vector3(Vec3::Z);
         let p = origin - step * ((origin.y - y) / step.y);
         Vec2::new(p.x, p.z)
     }
@@ -259,6 +281,145 @@ pub(super) const SUN: Vec3 = super::Light::NOON.direction;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pixel_rays_match_hand_computed_near_and_far() {
+        // Half-width 3, half-height 2: extent = 5 + 8, eye 26 m out.
+        // (128,48) is one metre right and half a metre up from centre.
+        let r = 0.5_f64.sqrt();
+        for (yaw, tilt, eye, offset) in [
+            (
+                0.,
+                30.,
+                DVec3::new(0., 0.5, 3_f64.sqrt() / 2.),
+                DVec3::new(1., 3_f64.sqrt() / 4., -0.25),
+            ),
+            (
+                45.,
+                45.,
+                DVec3::new(0.5, r, 0.5),
+                DVec3::new(r - 0.25, r / 2., -r - 0.25),
+            ),
+        ] {
+            let camera = Camera {
+                target: [7., -4.],
+                target_y: 1.,
+                size: [192, 128],
+                span: 6.,
+                yaw,
+                tilt: Some(tilt),
+            };
+            let ray = camera.ray(DVec2::new(128., 48.), [0., 4.]);
+            let point = DVec3::new(7., 1., -4.) + offset;
+            assert!(ray.start.distance(point + eye * 25.9) < 1e-13);
+            assert!(ray.delta.distance(-eye * 25.9) < 1e-13);
+            assert!((ray.start + ray.delta * ray.limit).distance(point - eye * 26.) < 1e-13);
+            assert_eq!(ray.half, DVec3::ZERO);
+        }
+    }
+
+    #[test]
+    fn pixel_rays_respect_closed_edges_at_adjacent_floats() {
+        use crate::{Command, Part, Reply, Session};
+        const SHELF: &str = include_str!("../../scenes/terrace-rim.jsonl");
+        let deck = ("pass", Some(Part::Span));
+        let shelf = ("ground", Some(Part::Terrace));
+        for (scene, axis, target, height, owners) in [
+            (
+                include_str!("../../scenes/grade.jsonl"),
+                0,
+                [-8., 0.],
+                5.,
+                [shelf, deck, deck],
+            ),
+            (
+                include_str!("../../scenes/turned-grade.jsonl"),
+                1,
+                [0., -8.],
+                5.,
+                [shelf, deck, deck],
+            ),
+            (SHELF, 1, [9., -8.], 3.6, [shelf, shelf, ("ground", None)]),
+            (SHELF, 1, [1., -8.], 3.6, [shelf, deck, deck]),
+        ] {
+            let mut session = Session::default();
+            session
+                .execute(serde_json::from_str(scene.lines().next().unwrap()).unwrap())
+                .unwrap();
+            // Look along the edge: 3.6 as f32 isn't the exact shelf height.
+            // Screen right is -X or -Z; 32 px at 0.25 m/px is exactly 8 m.
+            let camera = Camera {
+                target,
+                target_y: height,
+                size: [64; 2],
+                span: 16.,
+                yaw: if axis == 0 { 180. } else { 90. },
+                tilt: Some(75.),
+            };
+            let edge = -8_f64;
+            let center = 32_f64;
+            for ((owner, part), p, coord, input) in [
+                (
+                    owners[0],
+                    center.next_up(),
+                    edge.next_down(),
+                    (-8_f32).next_down(),
+                ),
+                (owners[1], center, edge, -8.),
+                (
+                    owners[2],
+                    center.next_down(),
+                    edge.next_up(),
+                    (-8_f32).next_up(),
+                ),
+            ] {
+                let mut public = camera;
+                public.target[axis] = input;
+                let reply = session
+                    .execute(Command::Pick {
+                        camera: public,
+                        pixel: [32.; 2],
+                        cutaway: None,
+                    })
+                    .unwrap();
+                let Reply::Pick {
+                    ground,
+                    elevation,
+                    terrain,
+                    level,
+                    ..
+                } = reply
+                else {
+                    panic!()
+                };
+                assert_eq!((level, terrain), (Some(owner), part));
+                assert_eq!(ground[axis], input);
+                assert_eq!(elevation, if part.is_some() { height } else { 0. });
+
+                let world = &session.world;
+                for (cam, x, at) in [(camera, p, coord), (public, center, f64::from(input))] {
+                    let ray = cam.ray(DVec2::new(x, center), world.height_bounds());
+                    let hit = world.sweep_cast(ray);
+                    let point = hit.as_ref().map_or_else(
+                        || ray.start - ray.delta * (ray.start.y / ray.delta.y),
+                        |(_, hit)| hit.position,
+                    );
+                    let pos = DVec2::new(point.x, point.z);
+                    assert_eq!(pos[axis], at);
+                    let support = world.surface_at(pos, None).unwrap();
+                    assert_eq!((support.level, support.part), (owner, part));
+                    assert!((support.elevation - point.y).abs() < 1e-12);
+                    let cover = world.shelter([point.x, 1., point.z], [0.; 2]).unwrap();
+                    for probe in [hit.map(|(_, h)| h), cover] {
+                        assert_eq!(
+                            probe.as_ref().map(|h| (h.level.as_deref(), h.part)),
+                            part.map(|kind| (Some(owner), kind))
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[cfg(feature = "viewer")]
     #[test]
