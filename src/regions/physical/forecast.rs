@@ -93,7 +93,7 @@ impl Forecast {
                 self.speed,
                 self.width,
                 self.height,
-                None,
+                crate::motion::Between::Read,
             )
         };
         map.sim.stats.forecast = map.cost;

@@ -134,14 +134,16 @@ fn main() -> io::Result<ExitCode> {
                     return reason.into();
                 }
                 if line.trim_start().starts_with('[') {
-                    return resident_query_error(line, e);
+                    return resident_query_error(line, e, true);
                 }
                 let Ok(tag) = serde_json::from_str::<Operation>(line) else {
                     return e.to_string();
                 };
                 match tag.op.as_str() {
                     "travel" | "step" | "traffic" | "step_census" => {}
-                    "fingerprint" | "custody_trace" => return resident_query_error(line, e),
+                    "fingerprint" | "custody_trace" | "candidate_route" | "candidate_impact" => {
+                        return resident_query_error(line, e, true);
+                    }
                     _ => return e.to_string(),
                 }
                 match serde_json::from_str(line) {
@@ -400,12 +402,14 @@ fn main() -> io::Result<ExitCode> {
 
 // Only the survey and viewer lack resident queries. Identify the operation
 // even when its arguments are wrong, without changing resident diagnostics.
-fn resident_query_error(line: &str, e: serde_json::Error) -> String {
+fn resident_query_error(line: &str, e: serde_json::Error, streamed: bool) -> String {
     #[derive(Deserialize)]
     #[serde(tag = "op", rename_all = "snake_case")]
     enum ResidentQuery {
         Fingerprint(serde::de::IgnoredAny),
         CustodyTrace(serde::de::IgnoredAny),
+        CandidateRoute(serde::de::IgnoredAny),
+        CandidateImpact(serde::de::IgnoredAny),
     }
 
     match serde_json::from_str(line) {
@@ -415,7 +419,13 @@ fn resident_query_error(line: &str, e: serde_json::Error) -> String {
         Ok(ResidentQuery::CustodyTrace(_)) => {
             "custody trace unsupported outside a resident session".into()
         }
-        Err(_) => e.to_string(),
+        Ok(ResidentQuery::CandidateRoute(_)) if streamed => {
+            "candidate route unsupported outside a resident session".into()
+        }
+        Ok(ResidentQuery::CandidateImpact(_)) if streamed => {
+            "candidate impact unsupported outside a resident session".into()
+        }
+        _ => e.to_string(),
     }
 }
 
@@ -424,7 +434,8 @@ fn action_stream<C: serde::de::DeserializeOwned>(
     mut send: impl FnMut(C, &mut dyn Write) -> Result<serde_json::Result<()>, String>,
 ) -> io::Result<ExitCode> {
     lines(|line, out| {
-        let action = serde_json::from_str(line).map_err(|e| resident_query_error(line, e))?;
+        let action =
+            serde_json::from_str(line).map_err(|e| resident_query_error(line, e, false))?;
         send(action, out)
     })
 }

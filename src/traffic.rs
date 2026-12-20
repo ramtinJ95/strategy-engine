@@ -247,7 +247,14 @@ impl Leg {
             from: from.into(),
             to: to.into(),
         };
-        let forecast = Motion::forecast_on(map.world, route, SPEED, width, HEIGHT, Some(map))?;
+        let forecast = Motion::forecast_on(
+            map.world,
+            route,
+            SPEED,
+            width,
+            HEIGHT,
+            crate::motion::Between::Map(map),
+        )?;
         // A tight turn at a tunnel door can catch an open leaf even on
         // a connected path. Refuse dispatch before publishing a stuck crew.
         if let MotionStatus::Blocked { hit } = &forecast.status

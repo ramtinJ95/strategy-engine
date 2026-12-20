@@ -5190,7 +5190,12 @@ the first pair of doors to `avenue2`.
 Could a new carrier reach the mill if the bridge disappeared? Send one
 `candidate_route` with `from`, `to`, speed (m/s), width and height (m).
 For `edit` use the exact `site` command to replace an existing site or
-`remove` to delete one authored road. For example:
+`remove` to delete one authored road. Both `candidate_route` and
+`candidate_impact` require a resident session. A streamed `--regions`
+session refuses them with `candidate route unsupported outside a resident
+session` or `candidate impact unsupported outside a resident session`.
+
+For example, to preview a trip on a resident map:
 
 ```json
 {"op":"candidate_route","edit":{"op":"remove","id":"bridge"},"from":"bakery","to":"mill","speed":2,"width":0.8,"height":1.8}
@@ -5220,15 +5225,17 @@ Match on the reply's top-level `status`:
   instead gives 750. Closing its door still gives a route but the body
   is `blocked` by the door at 659.
 - `route_error` gives `error` for a valid edit but no usable route or
-  forecast (here, `mill disconnected from roads`).
+  forecast (here, `mill disconnected from roads`). An unknown `from` or
+  `to`, or `from == to`, also gives `route_error`.
 - `invalid_edit` gives the live edit's `error` (here, `sites require 1.5 m
-  of clearance`). Bad arguments, inserting a site, removing a site or
+  of clearance`). Removing an absent road ID gives `invalid_edit` with
+  `unknown id`. Bad arguments, inserting a site, removing a site or
   another edit operation are ordinary command errors.
 
 These are independent future trips, not detours for the current crew.
 Expect `[161,23]` at the end. The query consumes no tick or journal
-order. It copies the layout once, not residents or custody. One route
-and one forecast share the candidate snapshot and road graph.
+order. It copies the layout once, not residents or custody. The itinerary
+and forecast share one snapshot and one shortest-path solve.
 
 One provisional release measurement on an Apple M5 Pro, one worker:
 on the [readiness map](#run-the-readiness-reference-replay) at tick 360
