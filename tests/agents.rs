@@ -1179,8 +1179,10 @@ fn captures_show_a_continuous_grade_ribbon_even_with_the_cap_lifted() {
     let [deck, tunnel] = [1, 2].map(|i| decode_png(&frames[i], [768, 352]));
     // At 32 px/m each rim is 256 px from centre. Check dirt, not
     // grass or rock, continuously from bank road to deck road.
+    // At 75 degrees the strip projects to 61.8 px around row 175.8.
+    // A 20 cm lift shifts it up 1.66 px, exposing grass in row 205.
     for rim in [128, 640] {
-        for y in 152..200 {
+        for y in 146..206 {
             for x in rim - 36..rim + 36 {
                 let i = (768 * y + x) * 4;
                 assert!(
