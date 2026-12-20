@@ -201,9 +201,10 @@ record!(Span: center, size, height, clear_height, opening_width, stair_x, west_b
     orientation, north_bank, south_bank);
 record!(Bank: length, height, link_z);
 record!(NorthSouthBank: length, height, link_x);
-record!(PlacedSite: plan; skip model);
+record!(PlacedSite: plan; skip model, support);
+// Explicit levels are a sparse suffix of the plan section (see traffic/fingerprint).
 record!(Site: center, size, door, disconnected, wall_height, roof_rise, door_angle, landmark,
-    construction, prop, high_crown, asset_seed);
+    construction, prop, high_crown, asset_seed; skip level);
 record!(Construction: archetype, roof, eave_lip, crown_clearance, front_bay, side_bay, plaster,
     tile);
 record!(Bounds: min, max);

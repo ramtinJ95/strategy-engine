@@ -441,7 +441,12 @@ fn sidebar(
         let can_rotate = site.door.is_some() || site.size.x != site.size.y;
         let room = site.door.map(|_| site.size.length() as f32);
         let target = site.center.as_vec2().to_array();
-        let elevation = editor.session.world.surface(site.center).0 as f32;
+        let world = &editor.session.world;
+        let elevation = world.sites[id]
+            .support
+            .as_ref()
+            .map_or_else(|| world.surface(site.center).0, |s| s.elevation)
+            as f32;
         let mut candidate = site.clone();
         if ui
             .add_enabled_ui(!editor.dragging(), |ui| {

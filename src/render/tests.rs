@@ -15,6 +15,97 @@ fn load(name: &str) -> World {
     session.world
 }
 
+#[test]
+fn stacked_rock_triangles_fit_at_exact_clearance() {
+    // Hand fixture: shoulders end at x = +/-5; deck [3.4944000244140625,5].
+    // Seed zero makes the 7 m rock 7 * 1.56 * .32 m high (f32).
+    let top = 3.4944000244140625_f64;
+    let plan = |clear| {
+        serde_json::from_value(serde_json::json!({
+        "spans":{"pass":{"center":[0,0],"size":[36,16],"height":5,"clear_height":clear,"opening_width":10}},
+        "sites":{"low":{"center":[0,0],"size":[7,7],"prop":"boulder","level":"ground"},
+                 "high":{"center":[0,0],"size":[7,7],"prop":"boulder","level":"pass"}}
+    })).unwrap()
+    };
+    let mut s = crate::Session::default();
+    s.execute(crate::Command::Map { plan: plan(top) }).unwrap();
+    for (name, floor) in [("low", 0.), ("high", 5.)] {
+        let mesh = Mesh::sites(&mut [(name, &s.world.sites[name])]);
+        let mut heights = Vec::new();
+        for &i in &mesh.indices {
+            let [x, y, z] = mesh.vertices[i as usize].position;
+            assert!(x.abs() < 5. && z.abs() < 8.);
+            heights.push(y);
+        }
+        assert_eq!(heights.iter().copied().reduce(f32::min), Some(floor));
+        assert_eq!(
+            heights.into_iter().reduce(f32::max),
+            Some(floor + top as f32)
+        );
+        let cover = s
+            .world
+            .shelter([0., f64::from(floor) + 0.1, 0.], [0.; 2])
+            .unwrap()
+            .unwrap();
+        assert_eq!(cover.site, name);
+        assert!((cover.position.y - f64::from(floor + top as f32)).abs() < 1e-8);
+    }
+    let err = s
+        .execute(crate::Command::Map {
+            plan: plan(top.next_down()),
+        })
+        .unwrap_err();
+    assert!(
+        err.contains("site low") && err.contains("underside"),
+        "{err}"
+    );
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter"]
+fn stacked_prop_culling_cutaway_and_level_edit() {
+    let mut w = load("stacked-props");
+    let mut r = Renderer::new().unwrap();
+    let mut g = r.upload(&w, None).unwrap();
+    w.sites.remove("high");
+    let mut lower = r.upload(&w, Some(&g)).unwrap();
+    lower.disable_culling = true;
+    let mut site = w.sites["low"].plan.clone();
+    site.level = Some("pass".into());
+    w.place("low".into(), site).unwrap();
+    let edited = r.upload(&w, Some(&lower)).unwrap();
+    assert!(edited.upload.rerouted);
+    let fresh = r.upload(&w, None).unwrap();
+    let camera = Camera {
+        size: [384, 240],
+        span: 18.,
+        tilt: Some(30.),
+        yaw: 0.,
+        target_y: 3.,
+        ..Default::default()
+    }
+    .resolve()
+    .unwrap();
+    let target = r.target(camera.size);
+    let mut draw = |g: &Geometry, cut| {
+        let stats = r
+            .draw(g, camera, &target, cut, &Frame::default())
+            .last_static;
+        (stats, r.readback(&target.output).unwrap())
+    };
+    for cut in [None, Some("pass")] {
+        g.disable_culling = false;
+        let (_, pixels) = draw(&g, cut);
+        g.disable_culling = true;
+        assert!(pixels == draw(&g, cut).1);
+    }
+    let (closed, _) = draw(&g, None);
+    let (open, _) = draw(&g, Some("pass"));
+    assert_eq!(closed.shadow, open.shadow);
+    assert_eq!(open.camera, draw(&lower, Some("pass")).0.camera);
+    assert!(draw(&edited, None).1 == draw(&fresh, None).1);
+}
+
 // Exercise the real material lookup, filtering, relief and lighting. Only the
 // texel data changes; the sampler, bindings and both passes are unmodified.
 fn paint_layer(renderer: &Renderer, layer: u32, pixel: impl Fn(u32, u32, u32) -> [u8; 4]) {

@@ -248,6 +248,9 @@ pub enum Prop {
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Site {
+    /// Explicit boulder support on a dry span map: ground or a span ID.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
     #[schemars(with = "[f64; 2]")]
     pub center: DVec2,
     #[schemars(with = "[f64; 2]")]
@@ -286,6 +289,7 @@ pub struct Site {
 impl Site {
     pub fn new(center: [f64; 2], size: [f64; 2], door: Option<Side>) -> Self {
         Self {
+            level: None,
             center: center.into(),
             size: size.into(),
             door,
@@ -338,13 +342,32 @@ struct PlacedSite {
     plan: Site,
     #[serde(skip)]
     model: Arc<geometry::Model>,
+    #[serde(skip)]
+    support: Option<Arc<SiteSupport>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SiteSupport {
+    pub level: String,
+    pub elevation: f64,
+    /// Ordered span slot for eye-only removal with the supporting cap.
+    #[serde(skip)]
+    cap: Option<usize>,
 }
 
 impl PlacedSite {
     fn assemble(id: &str, plan: Site, elevation: f32, grid: Option<&terrain::Lattice>) -> Self {
         let rise = grid.map_or(0., |g| g.crown_rise(&plan, elevation));
         let model = Arc::new(geometry::Model::build(id, &plan, elevation, rise));
-        Self { plan, model }
+        Self {
+            plan,
+            model,
+            support: None,
+        }
+    }
+
+    fn owner(&self) -> &str {
+        self.support.as_ref().map_or(terrain::GROUND, |s| &s.level)
     }
 }
 
@@ -420,6 +443,8 @@ pub struct Snapshot<'a> {
     pub stair_link: Option<[DVec2; 2]>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub crossings: BTreeMap<&'a str, Crossing>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub site_supports: BTreeMap<&'a str, &'a SiteSupport>,
 }
 
 impl Snapshot<'_> {
@@ -605,7 +630,18 @@ impl World {
     }
 
     fn place(&mut self, id: String, site: Site) -> Result<(), String> {
-        let placed = self.prepare_site(&id, site)?;
+        let name_error = site.level.is_some();
+        self.install_site(id, site, name_error)
+    }
+
+    fn install_site(&mut self, id: String, site: Site, name_error: bool) -> Result<(), String> {
+        let placed = self.prepare_site(&id, site).map_err(|e| {
+            if name_error {
+                format!("site {id}: {e}")
+            } else {
+                e
+            }
+        })?;
         self.sites.insert(id, placed);
         Ok(())
     }
@@ -618,9 +654,50 @@ impl World {
         if self.roads.contains_key(id) {
             return Err("id already used by a road".into());
         }
+        if site.level.is_some() {
+            if site.door.is_some() {
+                return Err("doors on explicit site levels are not supported yet".into());
+            }
+            if site.prop != Some(Prop::Boulder) {
+                return Err("explicit site levels support only boulders".into());
+            }
+            if self.spans.is_empty() || self.terrace.is_some() || self.relief.is_some() {
+                return Err(
+                    "explicit site levels require dry spans without terrace or relief".into(),
+                );
+            }
+        }
         validate_site(&site)?;
-        let placed = self.assemble(id, site);
-        self.check_plot(id, &placed)?;
+        let placed = if self.spans.is_empty() {
+            self.assemble(id, site)
+        } else {
+            let support = self
+                .surface_at(site.center, site.level.as_deref())
+                .map_err(|e| {
+                    if site.level.is_some() {
+                        e
+                    } else {
+                        "site too close to a span edge, crossing or stairs".into()
+                    }
+                })?;
+            let mut placed = PlacedSite::assemble(
+                id,
+                site,
+                support.elevation as f32,
+                self.relief.as_ref().map(|f| f.grid.as_ref()),
+            );
+            // Implicit ground is the default, including props that can
+            // be refitted by a later relief edit.
+            if placed.level.is_some() || support.level != terrain::GROUND {
+                placed.support = Some(Arc::new(SiteSupport {
+                    level: support.level.into(),
+                    elevation: support.elevation,
+                    cap: self.check_support(&placed, support.level)?,
+                }));
+            }
+            placed
+        };
+        self.check_plot_with_model(id, &placed, Some(&placed.model))?;
         if placed.door.is_some() {
             let building = routes::projection(placed.model.bounds);
             if self.sites.iter().any(|(key, tree)| {
@@ -633,6 +710,15 @@ impl World {
     }
 
     fn check_plot(&self, id: &str, site: &Site) -> Result<(), &'static str> {
+        self.check_plot_with_model(id, site, None)
+    }
+
+    fn check_plot_with_model(
+        &self,
+        id: &str,
+        site: &Site,
+        model: Option<&geometry::Model>,
+    ) -> Result<(), &'static str> {
         let setback = site.setback();
         let crown = site.high_crown.then(|| site.crown_envelope());
         for (key, other) in &self.sites {
@@ -640,6 +726,15 @@ impl World {
                 continue;
             }
             if setback.crowds(other.setback()) {
+                if site.level.is_some()
+                    && other.level.is_some()
+                    && site.level != other.level
+                    && let Some(m) = model
+                    && (m.bounds[1].y < other.model.bounds[0].y
+                        || other.model.bounds[1].y < m.bounds[0].y)
+                {
+                    continue;
+                }
                 return Err("sites require 1.5 m of clearance");
             }
             // Always check the actual roof and attachments. A setback
@@ -712,6 +807,12 @@ impl World {
                 .collect(),
             generated_roads,
             paths,
+            site_supports: self
+                .sites
+                .iter()
+                .filter(|(_, s)| s.level.is_some())
+                .filter_map(|(id, s)| Some((id.as_str(), s.support.as_deref()?)))
+                .collect(),
         }
     }
 }
@@ -764,11 +865,7 @@ impl Session {
                         .map_err(|e| format!("road {id}: {e}"))?;
                 }
                 for (id, site) in plan.sites {
-                    next.execute(Command::Site {
-                        id: id.clone(),
-                        site,
-                    })
-                    .map_err(|e| format!("site {id}: {e}"))?;
+                    next.world.install_site(id, site, true)?;
                 }
                 *world = next.world;
             }
@@ -992,6 +1089,11 @@ impl Session {
                     camera.terrain(world, pixel, cutaway.as_deref());
                 let (site, part) =
                     render::pick(world, camera, pixel, cutaway.as_deref(), depth).unzip();
+                let level = site
+                    .as_ref()
+                    .map(|id| &world.sites[id])
+                    .filter(|s| s.level.is_some())
+                    .map_or(level, PlacedSite::owner);
                 return Ok(Reply::Pick {
                     site,
                     part,
