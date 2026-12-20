@@ -175,7 +175,11 @@ struct Change {
 
 impl Levels {
     fn at(&self, next: usize, points: &[DVec3], position: DVec3) -> Option<&str> {
-        let n = self.changes.partition_point(|c| c.start < next);
+        // A sweep can stop exactly at the end of a leg before its cursor
+        // advances. Resolve that waypoint just as for an unblocked arrival.
+        let n = self.changes.partition_point(|c| {
+            c.start < next || (c.start == next && position == points[c.start])
+        });
         let change = self.changes[..n].last()?;
         if change.after && position == points[change.start] {
             return Some(&self.changes[n - 2].level);

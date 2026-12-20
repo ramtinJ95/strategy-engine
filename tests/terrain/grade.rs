@@ -10,6 +10,54 @@ fn scene() -> [Value; 2] {
 }
 
 #[test]
+fn contact_exactly_on_either_rim_belongs_to_the_deck_in_both_directions() {
+    let mut s = Session::default();
+    for (x, bank) in [(-16., "west_bank"), (16., "east_bank")] {
+        // The door tip is stored in f32. Its rounding differs at the
+        // inner and outer sites; choose widths for exact end-of-leg hits.
+        for (enter, width) in [(false, 1.7339985289440045), (true, 1.7340004362926373)] {
+            let d = if enter { -x / 16. } else { x / 16. };
+            let door = if d > 0. { "west" } else { "east" };
+            send(
+                &mut s,
+                json!({"op":"map","plan":{
+                    "spans":{"pass":{"center":[0,0],"size":[32,12],"height":5,
+                        "clear_height":3.25,"opening_width":5,
+                        (bank):{"length":16,"height":5,"link_z":0}}},
+                    "sites":{"hut":{"center":[x+5.*d,0],"size":[6,6],"door":door,"door_angle":90}}
+                }}),
+            );
+            let cmd = trip(json!({"points":[[x-d,0],[x+d,0]]}), width);
+            let stop = stepped_forecast(&mut s, cmd, 30);
+            assert_eq!(stop["status"], "blocked");
+            assert_eq!(stop["tick"], 30);
+            assert_eq!(stop["distance"], 1.);
+            assert_eq!(stop["position"], stop["points"][1]);
+            assert_eq!(stop["position"][0], x);
+            assert_eq!(stop["hit"]["level"], if enter { "pass" } else { "ground" });
+            assert_eq!(stop["level"], "pass");
+        }
+    }
+}
+
+#[test]
+fn holding_a_carrier_at_either_rim_keeps_it_on_the_deck() {
+    for (ticks, x) in [(120, -8.), (600, 8.)] {
+        let mut s = Session::default();
+        for cmd in scene() {
+            send(&mut s, cmd);
+        }
+        send(&mut s, json!({"op":"step","ticks":ticks}));
+        send(&mut s, json!({"op":"convoy","lane":0,"action":"hold"}));
+        let held = send(&mut s, json!({"op":"step","ticks":2}));
+        let agent = &held["agents"][0];
+        assert_eq!(agent["state"], "waiting");
+        assert_eq!(agent["position"][0], x);
+        assert_eq!(agent["level"], "pass");
+    }
+}
+
+#[test]
 fn the_crate_changes_surface_at_each_rim_without_climbing_or_waiting() {
     for (from, to) in [("west", "east"), ("east", "west")] {
         let [map, mut flows] = scene();
