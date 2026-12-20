@@ -415,15 +415,15 @@ test remain open.
 - [x] Probe rain cover without changing shelter for a cutaway (#6, #47)
 - [x] Save and replay fixed resident daylight from 10:00 to 14:00 (#58)
 - [x] Fit the shadow map to visible receivers away from noon (#73)
-- [ ] Compare one full-scene stop at the image edge against the unfitted shadow box, since the all-caster check renders both sides into the same fitted map
+- [ ] Compare one full-scene stop at the image edge against the unfitted shadow box, since the all-caster check renders both sides into the same fitted map (in review: #78)
 - [ ] Use one padding factor for the fitted and unfitted shadow boxes so the fitted box is never the wider one
-- [ ] Gate the 30° and 15° eave rows and the azimuth 0° foot rows in the low-sun contact test, not only 8° at -57°
-- [ ] Test `Camera::traffic_view` with a floor below zero together with a non-noon sun
-- [ ] Derive both wall-light test rays from stated azimuths and elevations and move the 14:00 west-wall sample away from saturation (254/255)
-- [ ] Run the stale room-guard control in both Forest and Town in the debug graphics selection
-- [ ] Exercise an east-facing door in a sun-pass visibility test
-- [ ] Check the lifted-roof draw bound at street and settlement zoom in the debug graphics selection
-- [ ] Reword the three remaining CI comments in `src/render/tests/buildings.rs` and `src/render/tests/daylight.rs` to describe local verification
+- [ ] Gate the 30° and 15° eave rows and the azimuth 0° foot rows in the low-sun contact test, not only 8° at -57° (in review: #78)
+- [ ] Test `Camera::traffic_view` with a floor below zero together with a non-noon sun (in review: #78)
+- [ ] Derive both wall-light test rays from stated azimuths and elevations and move the 14:00 west-wall sample away from saturation (254/255) (in review: #78)
+- [ ] Run the stale room-guard control in both Forest and Town in the debug graphics selection (in review: #78)
+- [ ] Exercise an east-facing door in a sun-pass visibility test (in review: #78)
+- [ ] Check the lifted-roof draw bound at street and settlement zoom in the debug graphics selection (in review: #78)
+- [ ] Reword the three remaining CI comments in `src/render/tests/buildings.rs` and `src/render/tests/daylight.rs` to describe local verification (in review: #78)
 - [ ] Approve the lighting colours (human check)
 - [ ] Light the settlement through day and night and add rain
 - [ ] Inspect roof edges, shadows and foliage in motion at noon, dusk and night, dry and wet (human check)
