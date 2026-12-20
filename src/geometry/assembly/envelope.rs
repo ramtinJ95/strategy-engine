@@ -2,7 +2,7 @@
 //! crosses a hip, and testing just the wall silhouettes misses loose ends.
 use super::*;
 
-fn protrusions(shell: &[Piece], tile: Paint) -> (f64, f64) {
+pub(super) fn protrusions(shell: &[Piece], tile: Paint) -> (f64, f64) {
     let mut wall: f64 = 0.;
     let mut trim: f64 = 0.;
     for panel in shell.iter().filter(|p| p.paint == tile) {
@@ -100,7 +100,7 @@ fn closed_rim(site: &Site, shell: &[Piece], tile: Paint) -> bool {
 // A returned edge must start at the actual tile vertices and end *in*
 // the beam. The two triangles of each return must share their diagonal,
 // meet the neighbouring returns at both corners, and close the gables.
-fn closed_top(site: &Site, shell: &[Piece], tile: Paint) -> bool {
+pub(super) fn closed_top(site: &Site, shell: &[Piece], tile: Paint) -> bool {
     if !closed_rim(site, shell, tile) {
         return false;
     }

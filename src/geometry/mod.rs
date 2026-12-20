@@ -107,6 +107,8 @@ pub(crate) struct Model {
     pub bounds: [DVec3; 2],
     pub tree: Option<TreeBounds>,
     pub form: Option<Box<nature::Tree>>,
+    #[cfg(test)]
+    shell_end: usize,
 }
 
 #[derive(Debug, PartialEq)]

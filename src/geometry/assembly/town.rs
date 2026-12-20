@@ -1,0 +1,101 @@
+//! Repeat the street checks on the actual placed sections, not just
+//! representative houses. Include attachments in contact and clearance
+//! checks; only the chimney or landmark may break the tile envelope.
+use super::*;
+use crate::{Command, Motion, MotionStatus, Recipe, Route, routes::projection};
+
+fn building(id: &str, placed: &crate::PlacedSite, seed: u32) {
+    let c = placed.construction.unwrap();
+    let mill = id.split('-').next() == Some("mill");
+    assert_eq!(c.archetype == Archetype::Mill, mill);
+    assert_eq!(placed.landmark == Some(Landmark::Sails), mill);
+    assert!(c.close_eaves);
+    assert_eq!(placed.door_angle, Some(90.));
+
+    let pieces = parts(&placed.model);
+    let shell = &pieces[..placed.model.shell_end];
+    let tile = c.tile.paint();
+    let (wall, trim) = envelope::protrusions(shell, tile);
+    assert!(
+        wall <= EPS && trim <= EPS,
+        "{seed} {id}: protrusion {wall} {trim}"
+    );
+    assert!(
+        envelope::closed_top(placed, shell, tile),
+        "{seed} {id}: open roof"
+    );
+
+    let mut audit = Audit::default();
+    let mut plan = placed.plan.clone();
+    for angle in ANGLES {
+        plan.door_angle = Some(angle);
+        let rebuilt;
+        let model = if angle == 90. {
+            placed.model.as_ref()
+        } else {
+            rebuilt = Model::build(id, &plan, 0., 0.);
+            &rebuilt
+        };
+        inspect(&plan, model, &mut audit, kit().unwrap(), 0.);
+        if angle == 0. {
+            let gaps = unsealed_strips(&plan, &parts(model));
+            assert!(gaps.is_empty(), "{seed} {id}: {gaps:?}");
+        }
+    }
+    assert_eq!(audit, Audit::default(), "{seed} {id}");
+}
+
+#[test]
+#[ignore = "all poses, both loads and every joint in 100 forest towns; release CI"]
+fn planted_wards() {
+    let Command::Generate { recipe } =
+        serde_json::from_str(include_str!("../../../scenes/forest.jsonl")).unwrap()
+    else {
+        unreachable!()
+    };
+    let mut count = 0;
+    for seed in 0..100 {
+        let world = Recipe { seed, ..recipe }.build().unwrap();
+        let map = world.snapshot();
+        assert_eq!(map.paths.len(), 112);
+        let trees: Vec<_> = world.sites.values().filter(|s| s.high_crown).collect();
+        assert_eq!(trees.len(), 240);
+        for (&id, path) in &map.paths {
+            let path = path.as_ref().unwrap();
+            let site = &world.sites[id];
+            building(id, site, seed);
+            let bounds = projection(site.model.bounds);
+            for tree in &trees {
+                assert!(
+                    !tree.obstructs(path, 3.5),
+                    "{seed} {id}: trunk at {}",
+                    tree.center
+                );
+                assert!(
+                    !tree.crown_envelope().overlaps(bounds),
+                    "{seed} {id}: crown at {}",
+                    tree.center
+                );
+            }
+            for width in [0.6, 0.8] {
+                let route = Route::Between {
+                    from: if id == "bakery" { "mill" } else { "bakery" }.into(),
+                    to: id.into(),
+                };
+                let trip = Motion::forecast_on(&world, route, 2., width, 1.8, Some(&map)).unwrap();
+                assert_eq!(
+                    trip.status,
+                    MotionStatus::Arrived,
+                    "{seed} {id} width {width}"
+                );
+            }
+            count += 1;
+        }
+    }
+    eprintln!(
+        "{count} planted ward buildings × {} poses; {} arrivals",
+        ANGLES.len(),
+        count * 2
+    );
+    assert_eq!(count, 100 * 112);
+}

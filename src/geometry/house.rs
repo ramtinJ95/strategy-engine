@@ -192,6 +192,10 @@ impl Model {
                 lip: site.construction.map_or(0., |c| kit.eaves(c)),
             };
             m.roof(&frame, kit, site, tile);
+            #[cfg(test)]
+            {
+                m.shell_end = m.pieces.len();
+            }
             if let Some(landmark) = site.landmark {
                 m.landmark(landmark, &frame);
             }

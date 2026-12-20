@@ -7,6 +7,7 @@ use crate::{
 use glam::DVec3 as V;
 
 mod envelope;
+mod town;
 
 // Same SAT tolerance everywhere, even where an f32 step is nearly 1 mm.
 const EPS: f64 = 1e-5;
@@ -202,10 +203,11 @@ fn clipped_area(poly: Vec<V>, clip: &[V], n: V) -> (f64, f64) {
         .iter()
         .flat_map(|p| poly.iter().map(|q| p.distance(*q)))
         .fold(0., f64::max);
+    // Fan from a clipped vertex. Subtracting large world-space cross
+    // products gave positive area to a zero-width join (seed 1, mill-15).
     let area = poly
-        .iter()
-        .zip(poly.iter().cycle().skip(1))
-        .map(|(p, q)| p.cross(*q).dot(n))
+        .windows(3)
+        .map(|v| (v[1] - poly[0]).cross(v[2] - poly[0]).dot(n))
         .sum::<f64>()
         .abs()
         * 0.5;
@@ -453,7 +455,7 @@ fn on_jamb(site: &Site, board: &Piece, jamb: &Piece) -> bool {
     false
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, PartialEq)]
 struct Audit {
     seal: Option<String>,
     support: Option<String>,
