@@ -1,5 +1,7 @@
 //! Authored walkable spans. The plan's map key is the persistent surface
 //! identity, independent of its shape, height or order in the map.
+//! Unpadded f64 base rectangles must be more than 0.5 m apart on at
+//! least one axis. Exactly 0.5 m is rejected, including at corners.
 use super::{Flight, HALF_WIDTH, RISE, Role, Slab, Terrace};
 use crate::{World, spatial::Bounds};
 use glam::{DVec2, DVec3};
@@ -11,6 +13,12 @@ pub const GROUND: &str = "ground";
 // Keep disconnected bases visibly separate even after rounding to f32:
 // half a metre spans about ten pixels in the default 44 m view.
 const BASE_GAP: f64 = 0.5;
+
+fn separated(a: Bounds, b: Bounds) -> bool {
+    // Measure the gap directly. Padding either box can round across
+    // a power of two and make the result depend on iteration order.
+    (a.min - b.max).max(b.min - a.max).max_element() > BASE_GAP
+}
 
 fn landing(p: DVec2) -> Bounds {
     let r = crate::routes::ROAD_RADIUS;
@@ -185,6 +193,14 @@ impl World {
         if self.spans.len() > 16 {
             return Err("at most 16 spans per resident map".into());
         }
+        let terrace_base = terrace.map(|t| {
+            let shelf = t.slabs().next().unwrap();
+            [
+                crate::routes::projection([shelf.min, shelf.max]),
+                t.flight().bounds(0.),
+                landing(t.landings()[1]),
+            ]
+        });
         let mut occupied = Vec::new();
         for (id, span) in &self.spans {
             crate::validate_id(id)?;
@@ -192,23 +208,13 @@ impl World {
                 return Err("ground is reserved for the base surface".into());
             }
             span.validate().map_err(|e| format!("span {id}: {e}"))?;
-            // Pad just the incoming base. Touching the buffer counts as
-            // overlap for every face, corner, flight and landing.
             for b in span.base() {
-                let keepout = Bounds {
-                    min: b.min - BASE_GAP,
-                    max: b.max + BASE_GAP,
-                };
-                if occupied.iter().any(|&a| keepout.overlaps(a)) {
+                if occupied.iter().any(|&a| !separated(a, b)) {
                     return Err(format!(
                         "span {id} overlaps another span's base or its {BASE_GAP} m clearance"
                     ));
                 }
-                if terrace.is_some_and(|t| {
-                    keepout.min.y <= t.edge_z
-                        || keepout.overlaps(t.flight().bounds(0.))
-                        || keepout.overlaps(landing(t.landings()[1]))
-                }) {
+                if terrace_base.iter().flatten().any(|&a| !separated(a, b)) {
                     return Err(format!(
                         "span {id} overlaps raised terrace, stairs, landing or their {BASE_GAP} m clearance"
                     ));
@@ -217,5 +223,55 @@ impl World {
             occupied.extend(span.base());
         }
         Ok(())
+    }
+}
+
+#[test]
+fn half_metre_clearance_is_independent_of_span_ids() {
+    let check = |axis: usize, left: f64, right: f64| {
+        let span = |at| {
+            let mut center = [0.; 2];
+            center[axis] = at;
+            Span {
+                center,
+                size: [16., 8.],
+                height: 3.5,
+                clear_height: 3.25,
+                opening_width: 3.,
+                stair_x: None,
+            }
+        };
+        let valid = |id: &str| {
+            World {
+                spans: [(id.into(), span(left)), ("b".into(), span(right))].into(),
+                ..World::default()
+            }
+            .check_spans(None)
+            .is_ok()
+        };
+        let applied = valid("a");
+        assert_eq!(applied, valid("z"), "axis {axis}: {left} vs {right}");
+        applied
+    };
+    assert!(check(0, 7.500000000000005, 24.000000000000007));
+    let unit = 2_f64.powi(-40);
+    assert!(check(0, 8183.5 + 3. * unit, 8200. + 4. * unit));
+
+    // Straddle powers of two where adding a buffer can lose one bit.
+    // In Z the two landing caps, not the rock faces, determine the gap.
+    let mut rng = crate::generate::Stream::new(73, 4);
+    for exponent in 4..=13 {
+        let edge = 2_f64.powi(exponent);
+        let ulp = edge - edge.next_down();
+        let mut jitter = || (f64::from(rng.pick(17)) - 8.) * ulp;
+        for (axis, radius) in [(0, 8.), (1, 6.)] {
+            for _ in 0..100 {
+                let a = edge - radius - 0.5 + jitter();
+                let b = edge + radius + jitter();
+                let clear = (b - radius) - (a + radius) > 0.5;
+                assert_eq!(check(axis, a, b), clear);
+                assert_eq!(check(axis, -b, -a), clear);
+            }
+        }
     }
 }
