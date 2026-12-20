@@ -34,8 +34,45 @@ struct Event {
 #[serde(deny_unknown_fields)]
 struct Check {
     cursor: Cursor,
+    #[serde(deserialize_with = "sections")]
     sections: BTreeMap<String, String>,
     combined: String,
+}
+
+// Reject unknown and duplicate keys before decoding even their values.
+fn sections<'de, D: de::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, String>, D::Error> {
+    const NAMES: &[&str] = &[
+        "plan",
+        "initializer",
+        "clock",
+        "residents",
+        "lanes",
+        "supply",
+        "production",
+        "work",
+        "custody",
+    ];
+    struct Sections;
+    impl<'de> de::Visitor<'de> for Sections {
+        type Value = BTreeMap<String, String>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("exactly the nine fingerprint sections")
+        }
+        fn visit_map<A: de::MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut sections = BTreeMap::new();
+            while let Some(name) = map.next_key::<String>()? {
+                if !NAMES.contains(&name.as_str()) || sections.contains_key(&name) {
+                    return Err(de::Error::custom("unknown or duplicate journal section"));
+                }
+                sections.insert(name, map.next_value()?);
+            }
+            if sections.len() != NAMES.len() {
+                return Err(de::Error::custom("missing journal section"));
+            }
+            Ok(sections)
+        }
+    }
+    d.deserialize_map(Sections)
 }
 
 #[derive(Deserialize, JsonSchema, Serialize)]
@@ -95,14 +132,48 @@ pub struct Comparison {
 pub(crate) struct Recorder {
     build: String,
     trace: Option<Trace>,
-    stopped: bool,
+    stopped: Option<&'static str>,
 }
 
 fn order(cmd: &Command) -> bool {
-    matches!(
-        cmd,
-        Command::Convoy { .. } | Command::Restock { .. } | Command::Reorder { .. }
-    )
+    // Every new command must decide whether it changes fingerprinted
+    // state while leaving the active traffic trial in place.
+    use Command::*;
+    match cmd {
+        Convoy { .. } | Restock { .. } | Reorder { .. } | SetTime { .. } => true,
+        Traffic { .. } | Supply { .. } | Step { .. } | StepCensus { .. } => false,
+        // Replace or clear the trial.
+        Generate { .. }
+        | Vary { .. }
+        | Map { .. }
+        | Relief { .. }
+        | Hydrology { .. }
+        | MoveStairs { .. }
+        | Road { .. }
+        | NativeRoad { .. }
+        | Site { .. }
+        | Remove { .. }
+        | Reset {}
+        | Travel { .. }
+        | ClearMotion {} => false,
+        // Observations.
+        Inspect {}
+        | Route { .. }
+        | Preview {}
+        | Surface { .. }
+        | Water { .. }
+        | Sweep { .. }
+        | Shelter { .. }
+        | Doorway { .. }
+        | SupplyPlan {}
+        | Census {}
+        | LaneDistance {}
+        | Resident { .. }
+        | Forecast { .. }
+        | Capture { .. }
+        | Pick { .. }
+        | Fingerprint {} => false,
+    }
 }
 
 fn start(cmd: &Command) -> bool {
@@ -146,7 +217,7 @@ impl Recorder {
         let (Some(trace), Some(Trial::Traffic(t))) = (&self.trace, trial) else {
             return Ok(None);
         };
-        if self.stopped {
+        if self.stopped.is_some() {
             return Ok(None);
         }
         let reason = match cmd {
@@ -180,13 +251,13 @@ impl Recorder {
             }
             _ => return Ok(None),
         };
-        self.stopped = true;
+        self.stopped = Some(reason);
         Err(format!("recording stopped: {reason}; command not applied"))
     }
 
     fn commit(&mut self, pending: Pending, command: Command, fp: Fingerprint) {
         if let Pending::Start(epoch) = pending {
-            self.stopped = false;
+            self.stopped = None;
             self.trace = Some(Trace {
                 format: FORMAT,
                 fingerprint_version: VERSION,
@@ -237,7 +308,7 @@ impl Session {
             recorder: Some(Box::new(Recorder {
                 build: Section::build()?,
                 trace: None,
-                stopped: false,
+                stopped: None,
             })),
             ..Self::default()
         })
@@ -250,8 +321,9 @@ impl Session {
         };
         // Do not publish even a sequence number until the normal rules accept.
         let reply = self.apply(command.clone())?;
-        let census = match reply {
-            Reply::Census(c) => Some(c),
+        let owned = match reply {
+            Reply::Census(c) => Some(Reply::Census(c)),
+            Reply::Applied => Some(Reply::Applied),
             Reply::Traffic(_) => None,
             _ => unreachable!(),
         };
@@ -262,7 +334,12 @@ impl Session {
             .as_mut()
             .unwrap()
             .commit(pending, command, t.fingerprint(&self.world));
-        Ok(census.map_or(Reply::Traffic(t), Reply::Census))
+        Ok(owned.unwrap_or(Reply::Traffic(t)))
+    }
+
+    /// An exported trace is only a frozen prefix while this is set.
+    pub fn journal_stop(&self) -> Option<&'static str> {
+        self.recorder.as_ref()?.stopped
     }
 
     pub fn export_journal(&mut self) -> Result<&Trace, String> {
@@ -490,7 +567,7 @@ impl Session {
         candidate.recorder = Some(Box::new(Recorder {
             build: build.clone(),
             trace: Some(trace),
-            stopped: false,
+            stopped: None,
         }));
         Ok(Restore {
             live: self,
@@ -504,14 +581,15 @@ impl Trace {
     fn verify(&self, candidate: &mut Session) -> Result<Comparison, String> {
         let mut events = self.events.iter().map(|event| event.command.clone());
         let mut command = self.initializer.clone();
-        let mut checks = self.checks.iter().peekable();
-        while let Some(check) = checks.next() {
+        let (mut check, rest) = self.checks.split_first().expect("validated start cursor");
+        let mut checks = rest.iter();
+        loop {
             candidate
                 .execute(command)
                 .map_err(|e| format!("replay at {:?}: {e}", check.cursor))?;
             let fingerprint = candidate.traffic().unwrap().fingerprint(&candidate.world);
             check.compare(&fingerprint)?;
-            let Some(next) = checks.peek() else {
+            let Some(next) = checks.next() else {
                 return Ok(Comparison {
                     target: check.cursor,
                     checked: self.checks.len(),
@@ -519,6 +597,7 @@ impl Trace {
                 });
             };
             let delta = next.cursor.tick - check.cursor.tick;
+            check = next;
             command = if delta == 0 {
                 events.next().ok_or("missing journal event")?
             } else {
@@ -527,7 +606,6 @@ impl Trace {
                 }
             };
         }
-        Err("empty journal".into())
     }
 }
 

@@ -81,6 +81,12 @@ pub enum Command {
         level: Option<String>,
         points: Vec<[f64; 2]>,
     },
+    /// Fit a straight ground road to relief. Width in metres.
+    NativeRoad {
+        id: String,
+        native_width: f64,
+        points: [[f64; 2]; 2],
+    },
     /// Add or replace a rectangular footprint. Omit door for an obstacle.
     Site {
         id: String,
@@ -163,6 +169,8 @@ pub enum Command {
     },
     /// Read population and worker counts without serializing every person.
     Census {},
+    /// Read cumulative micrometres by lane and in total for single-trip traffic.
+    LaneDistance {},
     /// Step traffic by 0..3600 ticks and return only the census.
     StepCensus {
         ticks: u32,
@@ -471,6 +479,7 @@ pub enum Reply<'a> {
         plan: traffic::SupplyPlan,
     },
     Census(traffic::Census),
+    LaneDistance(traffic::LaneDistance),
     Resident(traffic::Resident<'a>),
     Forecast(Box<Motion>),
     Capture(Capture),
@@ -486,10 +495,11 @@ pub enum Reply<'a> {
 }
 
 impl Command {
-    /// Include the embedded asset format in $defs, not as a session command.
+    /// Include the embedded asset format and distance reply in $defs, not as commands.
     pub fn schema() -> schemars::Schema {
         let mut generator = schemars::SchemaGenerator::default();
         generator.subschema_for::<kit::BuildingKit>();
+        generator.subschema_for::<traffic::LaneDistance>();
         generator.root_schema_for::<Self>()
     }
 }
@@ -574,6 +584,7 @@ impl World {
         id: String,
         level: Option<String>,
         points: Vec<DVec2>,
+        native_width: Option<f64>,
     ) -> Result<(), String> {
         validate_id(&id)?;
         if self.spans.contains_key(&id) {
@@ -592,7 +603,20 @@ impl World {
             return Err("road would cross the terrace edge or stairs".into());
         }
         let level = self.road_level(&points, level.as_deref())?;
-        if self
+        if let Some(width) = native_width {
+            if self
+                .roads
+                .iter()
+                .any(|(name, r)| name != &id && matches!(r, Road::Native { .. }))
+            {
+                return Err("only one native road is supported".into());
+            }
+            let field = self.relief.as_ref().ok_or("native road requires relief")?;
+            field.native_ribbon(&points, width, |_| {})?;
+            if self.bank_at(points[0]).is_some() {
+                return Err("native road cannot lie on a span bank".into());
+            }
+        } else if self
             .relief
             .as_ref()
             .is_some_and(|f| f.plan.blocks_road(&points))
@@ -602,7 +626,13 @@ impl World {
         if self.sites.values().any(|s| s.blocks(&points)) {
             return Err("road would intersect a site or its setback".into());
         }
-        let road = self.polyline(level, points);
+        let road = match native_width {
+            Some(native_width) => Road::Native {
+                points,
+                native_width,
+            },
+            None => self.polyline(level, points),
+        };
         self.roads.insert(id, road);
         Ok(())
     }
@@ -710,8 +740,8 @@ impl World {
             stair_link: self.terrace.map(Terrace::landings),
             crossings: self
                 .spans
-                .iter()
-                .map(|(id, s)| (id.as_str(), s.links()))
+                .keys()
+                .map(|id| (id.as_str(), self.spans.links(id)))
                 .collect(),
             generated_roads,
             paths,
@@ -776,12 +806,16 @@ impl Session {
                     return Err("hydrology requires relief".into());
                 }
                 for (id, road) in plan.roads {
-                    let (level, points) = match road {
-                        Road::Plain(points) => (None, points),
-                        Road::On { level, points } => (Some(level), points),
+                    let (level, points, width) = match road {
+                        Road::Plain(points) => (None, points, None),
+                        Road::On { level, points } => (Some(level), points, None),
+                        Road::Native {
+                            native_width,
+                            points,
+                        } => (Some(terrain::GROUND.into()), points, Some(native_width)),
                     };
                     next.world
-                        .place_road(id.clone(), level, points)
+                        .place_road(id.clone(), level, points, width)
                         .map_err(|e| format!("road {id}: {e}"))?;
                 }
                 for (id, site) in plan.sites {
@@ -832,7 +866,26 @@ impl Session {
                 world.terrace = Some(next);
             }
             Command::Road { id, level, points } => {
-                world.place_road(id, level, points.into_iter().map(DVec2::from).collect())?;
+                world.place_road(
+                    id,
+                    level,
+                    points.into_iter().map(DVec2::from).collect(),
+                    None,
+                )?;
+            }
+            Command::NativeRoad {
+                id,
+                native_width,
+                points,
+            } => {
+                world
+                    .place_road(
+                        id.clone(),
+                        Some(terrain::GROUND.into()),
+                        points.map(DVec2::from).to_vec(),
+                        Some(native_width),
+                    )
+                    .map_err(|e| format!("road {id}: {e}"))?;
             }
             Command::Site { id, site } => world.place(id, site)?,
             Command::Vary { id, seed } => {
@@ -955,6 +1008,12 @@ impl Session {
                     return Err("fingerprint unsupported without resident traffic or supply".into());
                 };
                 return Ok(Reply::Fingerprint(t.fingerprint(world)));
+            }
+            Command::LaneDistance {} => {
+                let Some(Trial::Traffic(t)) = &self.trial else {
+                    return Err("lane_distance requires a resident traffic trial".into());
+                };
+                return t.lane_distance().map(Reply::LaneDistance);
             }
             Command::Census {} => {
                 let Some(Trial::Traffic(t)) = &self.trial else {

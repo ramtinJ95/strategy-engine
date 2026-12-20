@@ -53,6 +53,8 @@ enum JournalOp {
 #[serde(tag = "result", rename_all = "snake_case")]
 enum JournalReply<'a> {
     Journal {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stopped: Option<&'static str>,
         trace: &'a Trace,
     },
     Replayed(Comparison),
@@ -71,14 +73,20 @@ struct ErrorReply<'a> {
 
 fn main() -> io::Result<ExitCode> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if let [flag, scene, file] = args.as_slice()
+    if let [flag, options @ .., scene, file] = args.as_slice()
         && flag == "--bake-regions"
+        && (options.is_empty() || options == ["--navigation"])
     {
         let input = std::fs::read_to_string(scene)?;
         let Command::Generate { recipe } = serde_json::from_str(&input)? else {
             return Err(io::Error::other("expected one highlands generate command"));
         };
-        let count = regions::bake(recipe, file.as_ref()).map_err(io::Error::other)?;
+        let bake = if options.is_empty() {
+            regions::bake
+        } else {
+            regions::bake_with_navigation
+        };
+        let count = bake(recipe, file.as_ref()).map_err(io::Error::other)?;
         println!("{}", serde_json::json!({"result":"baked","regions":count}));
         return Ok(ExitCode::SUCCESS);
     }
@@ -90,6 +98,11 @@ fn main() -> io::Result<ExitCode> {
     let package = match args.as_slice() {
         [flag, file] if flag == "--regions" && !file.starts_with('-') => Some((file, false)),
         [flag, mode, file]
+            if flag == "--regions" && mode == "--navigation" && !file.starts_with('-') =>
+        {
+            Some((file, false))
+        }
+        [flag, mode, file]
             if flag == "--regions" && mode == "--render" && !file.starts_with('-') =>
         {
             Some((file, true))
@@ -98,6 +111,9 @@ fn main() -> io::Result<ExitCode> {
     };
     if let Some((file, render)) = package {
         let mut world = regions::Stream::open(file.as_ref(), render).map_err(io::Error::other)?;
+        if args[1] == "--navigation" {
+            world.navigation().map_err(io::Error::other)?;
+        }
         return stream(|action, out| {
             world
                 .execute(action)
@@ -236,9 +252,9 @@ fn main() -> io::Result<ExitCode> {
         eprintln!("usage: strategy-engine [--schema]  (reads JSON Lines from stdin)");
         eprintln!("       strategy-engine --scenario DIR or --scenario --schema");
         eprintln!("       strategy-engine --journal [--schema]");
-        eprintln!("       strategy-engine --bake-regions SCENE.jsonl NEW.sqlite");
+        eprintln!("       strategy-engine --bake-regions [--navigation] SCENE.jsonl NEW.sqlite");
         eprintln!(
-            "       strategy-engine --regions [--render] REGION.sqlite or --regions --schema"
+            "       strategy-engine --regions [--render|--navigation] REGION.sqlite or --regions --schema"
         );
         #[cfg(feature = "viewer")]
         eprintln!(
@@ -316,6 +332,7 @@ fn journal() -> io::Result<ExitCode> {
         let query: JournalQuery = serde_json::from_str(line).map_err(|e| e.to_string())?;
         let reply = match (query.op, query.trace, query.plan) {
             (JournalOp::Export, None, None) => JournalReply::Journal {
+                stopped: session.journal_stop(),
                 trace: session.export_journal()?,
             },
             (JournalOp::Replay, Some(trace), None) => {
