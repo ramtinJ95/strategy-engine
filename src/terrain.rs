@@ -185,10 +185,12 @@ impl World {
                 .all(|p| (p - half).cmpge(bounds.min).all() && (p + half).cmple(bounds.max).all());
         }
         if let Some(t) = self.terrace {
-            if a.y.max(b.y) + half <= t.edge_z {
-                return true;
+            if a.y.min(b.y) <= t.edge_z {
+                // A centre on the shelf needs the entire box on it.
+                return a.y.max(b.y) + half <= t.edge_z;
             }
-            if a.y.min(b.y) - half <= t.edge_z || t.flight().blocks_walk(a, b, half) {
+            // On lower ground the sweep stops the leading face at the cliff.
+            if t.flight().blocks_walk(a, b, half) {
                 return false;
             }
         }

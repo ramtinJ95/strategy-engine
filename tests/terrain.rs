@@ -124,6 +124,32 @@ fn custom_routes_cannot_use_tread_edges_or_overhang_the_rim() {
 }
 
 #[test]
+fn lower_ground_walk_stops_at_the_terrace_wall() {
+    let mut s = hillside();
+    let mut cmd = trip(json!({"points":[[5,0],[5,-2.8]]}), 0.6);
+    cmd["op"] = json!("forecast");
+    // Same reply as before spans: support underneath the wall does not
+    // let the box pass through it. The front stops at z = -3.
+    let y = 1.1200000071525573;
+    assert_eq!(
+        send(&mut s, cmd),
+        json!({
+            "result":"forecast", "tick":81, "speed":2., "size":[0.6,1.8,0.6],
+            "points":[[5.,y,0.],[5.,y,-2.8]], "position":[5.,y,-2.7],
+            "distance":2.7, "status":"blocked",
+            "hit":{"site":"$terrain","part":"terrace","position":[5.,y,-2.7],"distance":2.7}
+        })
+    );
+    for z in [-3., -3.1] {
+        reject(
+            &mut s,
+            trip(json!({"points":[[5,0],[5,z]]}), 0.6),
+            "full-width support",
+        );
+    }
+}
+
+#[test]
 fn randomized_walks_have_support_at_the_centre_and_both_shoulders() {
     use glam::{DVec2, Vec3Swizzles};
     use strategy_engine::{Motion, MotionStatus, Route};
