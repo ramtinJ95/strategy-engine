@@ -839,7 +839,7 @@ package without invalidating genuinely dry regions.
 - [ ] Name the list in bounded decode errors for freight and custody lists instead of `journal entries`
 - [ ] Derive the slot limit test's `10_485_761` and `10485760` literals from `MAX_CHECKPOINT`, or say why they are a tripwire
 - [ ] Test the `set_time` and `track_distance` checkpoint refusals on a supply trial, not only on a walking one
-- [ ] [Resume a held detour, shift or shuttle at its checkpoint](testing.md#resume-a-held-detour-and-personal-work)
+- [ ] [Resume a held detour, shift or shuttle at its checkpoint](testing.md#resume-a-held-detour-and-personal-work) (in review: #175)
 - [ ] In `Checkpoint::apply`, reject a blocked detour or one that avoids an unused existing road (`same_path`) before the final `lanes` fingerprint
 - [ ] Limit the original-position exception to pre-fork ticks instead of relying on the `residents` fingerprint
 - [ ] Measure allocations across a resumed traffic shuttle turn (`trips > 1`)
