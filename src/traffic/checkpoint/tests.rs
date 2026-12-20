@@ -10,6 +10,10 @@ fn initialized(source: &str) -> Traffic {
 }
 
 fn restore(start: &Traffic, live: &Traffic) -> Traffic {
+    restore_on(start, live, &World::default())
+}
+
+fn restore_on(start: &Traffic, live: &Traffic, world: &World) -> Traffic {
     let cursor = Cursor {
         epoch: 1,
         tick: live.tick,
@@ -19,7 +23,7 @@ fn restore(start: &Traffic, live: &Traffic) -> Traffic {
     let decoded: Checkpoint = serde_json::from_slice(&bytes).unwrap();
     let mut restored = start.clone();
     decoded
-        .apply(&mut restored, cursor, std::iter::empty())
+        .apply(&mut restored, world, cursor, std::iter::empty())
         .unwrap();
     live.assert_same_state(&restored);
     restored
@@ -33,6 +37,26 @@ fn stairs() -> String {
     let walk =
         r#"{"op":"traffic","flows":[{"from":"north","to":"west","count":4,"interval_ticks":1}]}"#;
     format!("{plan}\n{walk}").replace("ridge", &"r".repeat(crate::MAX_ID_LEN))
+}
+
+#[test]
+fn checkpoint_detour_allocates_nothing_after_release() {
+    use crate::traffic::Control::*;
+    let mut scene = Session::default();
+    for line in include_str!("../../../scenes/diversion.jsonl").lines() {
+        scene.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    let start = scene.traffic().unwrap();
+    let mut live = start.clone();
+    for action in [Hold, Avoid("bridge".into()), Release] {
+        live.control(&scene.world, 0, action).unwrap();
+    }
+    let mut resumed = restore_on(start, &live, &scene.world);
+    ALLOCATIONS.set(0);
+    resumed.advance(360);
+    assert_eq!(ALLOCATIONS.get(), 0);
+    live.advance(360);
+    live.assert_same_state(&resumed);
 }
 
 #[test]
@@ -81,7 +105,7 @@ fn checkpoint_repartitions_without_relying_on_saved_districts() {
     let checkpoint = Checkpoint::capture(&t, cursor);
     t.districts = crate::traffic::Districts::single(t.lanes.len(), t.agents.len());
     checkpoint
-        .apply(&mut t, cursor, std::iter::empty())
+        .apply(&mut t, &World::default(), cursor, std::iter::empty())
         .unwrap();
     assert_eq!(t.census().districts, 64);
 }

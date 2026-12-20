@@ -103,23 +103,8 @@ impl Traffic {
                 if lane.arrived != 0 {
                     return Err("some carriers have already arrived".into());
                 }
-                if !world.roads.contains_key(&road) {
-                    return Err(format!("unknown authored road {road}"));
-                }
-
-                // Solve on the unchanged network, not a fresh layout with
-                // new footpaths or freshly generated roads in the gap.
-                let mut map = world.snapshot();
-                map.avoid_road = Some(&road);
+                let next = lane.leg.avoiding(world, &road)?;
                 let current = &lane.leg.forecast;
-                let [from, to] = current.between.as_ref().expect("building route");
-                let next = Leg::between(&map, from, to, current.size.x)?;
-                if let MotionStatus::Blocked { hit } = &next.forecast.status {
-                    return Err(format!("detour blocked by {} / {:?}", hit.site, hit.part));
-                }
-                if lane.leg.same_path(&next) {
-                    return Err(format!("avoiding {road} does not change this route"));
-                }
                 let walked = people.iter().map(|a| a.elapsed).max().unwrap();
                 if next.forecast.tick <= walked
                     || !lane.leg.shares_prefix(&next, current.goal(walked))
@@ -159,6 +144,29 @@ impl Traffic {
 }
 
 impl Leg {
+    // Rebuild on the original network. Permission to turn at the fork is
+    // checked only by control(), never again on a later checkpoint.
+    pub(super) fn avoiding(
+        &self,
+        world: &World,
+        road: &str,
+    ) -> Result<std::sync::Arc<Self>, String> {
+        if !world.roads.contains_key(road) {
+            return Err(format!("unknown authored road {road}"));
+        }
+        let mut map = world.snapshot();
+        map.avoid_road = Some(road);
+        let [from, to] = self.forecast.between.as_ref().expect("building route");
+        let next = Self::between(&map, from, to, self.forecast.size.x)?;
+        if let MotionStatus::Blocked { hit } = &next.forecast.status {
+            return Err(format!("detour blocked by {} / {:?}", hit.site, hit.part));
+        }
+        if self.same_path(&next) {
+            return Err(format!("avoiding {road} does not change this route"));
+        }
+        Ok(next)
+    }
+
     fn same_path(&self, other: &Self) -> bool {
         (self.forecast.distance - other.forecast.distance).abs() <= 1e-8
             && self.shares_prefix(other, self.forecast.distance.min(other.forecast.distance))

@@ -80,6 +80,7 @@ impl Freight {
             match order {
                 Command::Restock { stock } if stock.units > 0 => restocks.push(stock),
                 Command::Reorder { request, units } => t.reorder(*request, *units)?,
+                Command::Convoy { .. } => {} // Already reflected in the current leg.
                 _ => return Err("unsupported supply checkpoint order".into()),
             }
         }
