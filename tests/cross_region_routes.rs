@@ -642,6 +642,7 @@ corrupt_navigation! {
 }
 
 corrupt_navigation! {
+    navigation_missing_baked_path: "UPDATE routes SET paths=json_remove(paths,'$[3]')" => "navigation paths differ from baked routes";
     navigation_extra_road: "UPDATE navigation SET roads=2,points=24;
         UPDATE nav_lines SET rank=rank+10 WHERE rank>0; UPDATE nav_lines SET rank=rank-9 WHERE rank>0;
         INSERT INTO nav_lines SELECT 1,0,'west',level,NULL,0,vertices,points FROM nav_lines WHERE id='pass'" => "navigation roads differ from baked routes";
@@ -650,6 +651,70 @@ corrupt_navigation! {
     navigation_signed_zero: "UPDATE nav_lines SET points=CAST(substr(points,1,32)||x'0000000000000080'||substr(points,41) AS BLOB) WHERE id='pass'" => "navigation roads differ from baked routes";
     navigation_other_door: "UPDATE nav_lines SET points=(SELECT points FROM nav_lines WHERE id='plot3') WHERE id='plot1'" => "invalid navigation entrance";
     navigation_spliced_path: "UPDATE nav_lines SET points=CAST(substr(points,1,16)||(SELECT substr(points,17) FROM nav_lines WHERE id='plot3') AS BLOB) WHERE id='plot1'" => "navigation paths differ from baked routes";
+}
+
+corrupt_navigation! {
+    navigation_version_type: "UPDATE navigation SET version='bad'" => "unknown navigation version";
+    navigation_roads_type: "UPDATE navigation SET roads=x'01'" => "navigation counts exceed 4 MiB budget";
+    navigation_paths_type: "UPDATE navigation SET paths=4.5" => "navigation counts exceed 4 MiB budget";
+    navigation_points_type: "UPDATE navigation SET points='bad'" => "navigation counts exceed 4 MiB budget";
+    navigation_recipe_size: "ALTER TABLE navigation RENAME TO old;
+        CREATE TABLE navigation(version,recipe TEXT COLLATE RTRIM,roads,paths,points);
+        INSERT INTO navigation SELECT version,recipe||' ',roads,paths,points FROM old" => "navigation recipe mismatch";
+    navigation_recipe_type: "UPDATE navigation SET recipe=CAST(recipe AS BLOB)" => "navigation recipe mismatch";
+    navigation_site_plan_size: "UPDATE sites SET plan=printf('%-4097s',plan) WHERE id='plot1'" => "missing navigation site";
+    navigation_site_plan_type: "UPDATE sites SET plan=CAST(plan AS BLOB) WHERE id='plot1'" => "missing navigation site";
+    navigation_rank_type: "ALTER TABLE nav_lines RENAME TO old;
+        CREATE TABLE nav_lines AS SELECT * FROM old;
+        UPDATE nav_lines SET rank='bad' WHERE id='plot4'" => "invalid navigation rank";
+    navigation_revision_type: "UPDATE nav_lines SET revision=x'00' WHERE id='pass'" => "mixed navigation revision";
+    navigation_opted_out_type: "UPDATE nav_lines SET opted_out='bad' WHERE id='plot1'" => "invalid navigation entrance";
+    navigation_vertices_type: "UPDATE nav_lines SET vertices=1.5 WHERE id='pass'" => "invalid navigation point count";
+    navigation_pinned_entrance_blob: "UPDATE nav_lines SET entrance=x'01' WHERE id='pass'" => "invalid pinned navigation order";
+    navigation_pinned_entrance_size: "UPDATE nav_lines SET entrance='12345678' WHERE id='pass'" => "invalid pinned navigation order";
+    navigation_cover_id_size: "PRAGMA foreign_keys=OFF;
+        UPDATE nav_cover SET id=printf('%065d',1) WHERE id='tree108';
+        UPDATE sites SET id=printf('%065d',1) WHERE id='tree108'" => "invalid navigation owner cover";
+    navigation_cover_id_type: "PRAGMA foreign_keys=OFF;
+        UPDATE nav_cover SET id=CAST(id AS BLOB) WHERE id='tree108';
+        UPDATE sites SET id=CAST(id AS BLOB) WHERE id='tree108'" => "invalid navigation owner cover";
+    navigation_cover_revision_type: "ALTER TABLE nav_cover RENAME TO old;
+        CREATE TABLE nav_cover(id,revision,x0,z0,x1,z1);
+        INSERT INTO nav_cover SELECT id,0.0,x0,z0,x1,z1 FROM old" => "invalid navigation owner cover";
+    navigation_cover_x0_type: "UPDATE nav_cover SET x0=0.5 WHERE id='plot1'" => "invalid navigation owner cover";
+    navigation_cover_z0_type: "UPDATE nav_cover SET z0=0.5 WHERE id='plot1'" => "invalid navigation owner cover";
+    navigation_cover_x1_type: "UPDATE nav_cover SET x1=7.5 WHERE id='plot1'" => "invalid navigation owner cover";
+    navigation_cover_z1_type: "UPDATE nav_cover SET z1=7.5 WHERE id='plot1'" => "invalid navigation owner cover";
+}
+
+corrupt_navigation! {
+    navigation_cover_nocase: "ALTER TABLE nav_cover RENAME TO old;
+        CREATE TABLE nav_cover(id TEXT COLLATE NOCASE,revision,x0,z0,x1,z1);
+        INSERT INTO nav_cover SELECT * FROM old;
+        UPDATE nav_cover SET id='PLOT1' WHERE id='plot1'" => "invalid navigation owner cover";
+    navigation_cover_rtrim: "ALTER TABLE nav_cover RENAME TO old;
+        CREATE TABLE nav_cover(id TEXT COLLATE RTRIM,revision,x0,z0,x1,z1);
+        INSERT INTO nav_cover SELECT * FROM old;
+        UPDATE nav_cover SET id='plot1   ' WHERE id='plot1'" => "invalid navigation owner cover";
+}
+
+#[test]
+fn navigation_cover_counts_case_distinct_owners() {
+    // The binary join finds both. DISTINCT must not fold them together.
+    let pkg = Package::write(four_homes(), regions::bake_with_navigation);
+    Connection::open(&pkg.0)
+        .unwrap()
+        .execute_batch(
+            "
+        PRAGMA foreign_keys=OFF;
+        ALTER TABLE nav_cover RENAME TO old;
+        CREATE TABLE nav_cover(id TEXT COLLATE NOCASE,revision,x0,z0,x1,z1);
+        INSERT INTO nav_cover SELECT * FROM old;
+        UPDATE nav_cover SET id='TREE108' WHERE id='tree109';
+        UPDATE sites SET id='TREE108' WHERE id='tree109';",
+        )
+        .unwrap();
+    pkg.open().navigation().unwrap();
 }
 
 #[test]
