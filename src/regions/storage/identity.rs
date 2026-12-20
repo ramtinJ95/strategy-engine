@@ -59,8 +59,9 @@ fn read_only(dir: &Path) -> Result<Connection> {
     if version != 2 {
         return Err("scenario requires region schema 2".into());
     }
+    // Resolve both columns used by the chunk loader even on an empty table.
     let dirty: bool = db.query_one(
-        "SELECT revision != 0 OR EXISTS(SELECT 1 FROM saves) FROM clock",
+        "SELECT revision != 0 OR EXISTS(SELECT id,change FROM saves) FROM clock",
         [],
         |r| r.get(0),
     )?;

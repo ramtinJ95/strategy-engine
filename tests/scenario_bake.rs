@@ -197,6 +197,10 @@ fn logical_bake_matches_plan_after_repacking_and_rejects_bad_rows() {
     fs::write(t.dir.join("manifest.json"), manifest.to_string()).unwrap();
     for (sql, reason) in [
         ("PRAGMA application_id=0", "region header"),
+        (
+            "ALTER TABLE saves DROP COLUMN change",
+            "no such column: change",
+        ),
         ("PRAGMA user_version=1", "region schema"),
         ("PRAGMA user_version=9", "region schema"),
         ("PRAGMA journal_mode=WAL", "without WAL"),
@@ -333,12 +337,12 @@ fn long_river_checks_standing_water_and_overview_before_survey() {
         parse(&t.send(r#"{"op":"region","action":{"op":"settle"}}"#))["ready"],
         true
     );
-    assert!(
-        parse(&t.send(r#"{"op":"region","action":{"op":"water","at":[88,40]}}"#))["depth"]
-            .as_f64()
-            .unwrap()
-            > 0.
-    );
+    let water = r#"{"op":"region","action":{"op":"water","at":[88,40]}}"#;
+    let sample = t.send(water);
+    assert!(parse(&sample)["depth"].as_f64().unwrap() > 0.);
+    let missing = t.send(r#"{"op":"open_scenario","revision":"absent"}"#);
+    assert!(missing.contains("expected revision directory"));
+    assert_eq!(t.send(water), sample);
     assert!(t.send(r#"{"op":"region","action":{"op":"save","changes":[{"kind":"prop","id":"tree1_1","removed":true}]}}"#).contains("read-only"));
     assert!([plan, manifest, clean] == t.files());
 }
