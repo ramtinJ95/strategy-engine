@@ -752,7 +752,7 @@ fn terrace_rim_auto_roads_try_the_stairs_after_a_forbidden_shortcut() {
 }
 
 #[test]
-fn terrace_rim_retry_skips_a_shorter_connection_to_an_authored_road() {
+fn terrace_rim_retry_joins_the_authored_spur() {
     let mut s = Session::default();
     let mut map = automatic_shelf();
     let plan = &mut map["plan"];
@@ -760,18 +760,100 @@ fn terrace_rim_retry_skips_a_shorter_connection_to_an_authored_road() {
     plan["terrace"]["stair_x"] = json!(-18);
     plan["roads"]["spur"] = json!({"level":"ground","points":[[-18,-9],[-13,-9]]});
     send(&mut s, map);
-    // The 3 m shortcut east is forbidden. Retrying only portals goes
-    // 10 m west to the stair, duplicating the spur for the last 5 m.
+    // The 3 m shortcut east is forbidden. The 10 m route west to the stair
+    // is already paved for 5 m. Build only the missing half.
     let view = send(&mut s, json!({"op":"inspect"}));
     assert_eq!(
         view["generated_roads"],
-        json!([{"level":"ground","points":[[-8.,-9.],[-18.,-9.]]}])
+        json!([{"level":"ground","points":[[-8.,-9.],[-13.,-9.]]}])
     );
 
-    // The 5 m gap to the tip of the spur is itself a legal road.
+    assert_eq!(
+        view["roads"]["spur"]["points"],
+        json!([[-18., -9.], [-13., -9.]])
+    );
+
+    // Pinning the missing half suppresses the generated connector.
     let short = json!({"op":"road","id":"short","level":"ground","points":[[-8,-9],[-13,-9]]});
     assert_eq!(send(&mut s, short), json!({"result":"applied"}));
     assert!(s.world.snapshot().generated_roads.is_empty());
+}
+
+#[test]
+fn terrace_rim_retry_only_shortens_a_visible_join_to_the_same_landing() {
+    // At (-8,-9) the nearest portal (-5,-9) is forbidden. Project onto
+    // (-18,-9) + t(3,-9): t=1/3. The second segment ends closer but the
+    // line to it cuts the house. Reversing the stroke changes neither.
+    for (stair, points, end) in [
+        (
+            -18,
+            json!([[-18, -9], [-15, -18], [-13, -14]]),
+            [-17., -12.],
+        ),
+        (
+            -18,
+            json!([[-13, -14], [-15, -18], [-18, -9]]),
+            [-17., -12.],
+        ),
+        // The entire shorter projection is blocked by the same house.
+        (-18, json!([[-18, -9], [-15, -15]]), [-18., -9.]),
+        // 7-24-25: a tie does not replace the straight portal retry.
+        (-33, json!([[-33, -9], [-33, -18], [-32, -16]]), [-33., -9.]),
+    ] {
+        let mut s = Session::default();
+        let mut map = automatic_shelf();
+        let plan = &mut map["plan"];
+        plan["sites"].as_object_mut().unwrap().remove("south");
+        plan["terrace"]["stair_x"] = json!(stair);
+        plan["roads"]["spur"] = json!({"level":"ground","points":points});
+        send(&mut s, map);
+        let view = send(&mut s, json!({"op":"inspect"}));
+        assert_eq!(
+            view["generated_roads"],
+            json!([{"level":"ground","points":[[-8.,-9.],end]}]),
+            "{points}"
+        );
+    }
+}
+
+#[test]
+fn terrace_rim_retry_does_not_strand_the_delivery_on_a_detached_spur() {
+    let mut s = Session::default();
+    let mut map = automatic_shelf();
+    let plan = &mut map["plan"];
+    plan["terrace"]["stair_x"] = json!(-18);
+    plan["sites"]["south"]["center"] = json!([-18, 9]);
+    // Joining this road 5 m west instead of continuing to the landing
+    // would disconnect the upper house from the only stairs.
+    plan["roads"]["spur"] = json!({"level":"ground","points":[[-13,-9],[-13,-11]]});
+    send(&mut s, map);
+    let walk = trip(json!({"between":{"from":"shelf","to":"south"}}), 0.8);
+    let end = super::stepped_forecast(&mut s, walk, 1000);
+    assert_eq!(end["status"], "arrived");
+    assert_eq!(end["tick"], 806 + 6 * 30); // 6 m farther than the -12 stair.
+}
+
+#[test]
+fn terrace_rim_retry_reprices_a_new_generated_join_before_the_next_winner() {
+    let mut s = Session::default();
+    let mut map = automatic_shelf();
+    let plan = &mut map["plan"];
+    plan["terrace"]["stair_x"] = json!(-18);
+    plan["sites"]["west"] =
+        json!({"center":[-13,-13.25],"size":[2,4],"door":"south","door_angle":90});
+    plan["sites"]["south"]["center"] = json!([-18, 14.25]);
+    send(&mut s, map);
+    // The 3 m rejected shortcut still beats the new 5 m join. But this
+    // join beats both the 10 m retry and the next site's 7 m road.
+    let view = send(&mut s, json!({"op":"inspect"}));
+    assert_eq!(
+        view["generated_roads"],
+        json!([
+            {"level":"ground","points":[[-13.,-9.],[-18.,-9.]]},
+            {"level":"ground","points":[[-8.,-9.],[-13.,-9.]]},
+            {"level":"ground","points":[[-18.,10.],[-18.,3.]]}
+        ])
+    );
 }
 
 #[test]
@@ -890,6 +972,32 @@ fn terrace_rim_retry_on_the_deck_connects_to_the_upper_crossing() {
     assert_eq!(end["level"], "pass");
     super::near(&end["distance"], 36.26383837);
     assert_eq!(end["tick"], 1088);
+
+    // Build less road, not necessarily a faster trip. This existing
+    // stroke reaches the same upper crossing and saves over 4 m of new
+    // road. Its 8-by-1.5 m join now wins before the southern road.
+    send(
+        &mut s,
+        json!({"op":"road","id":"spur","level":"pass","points":[[0,-3],[3,-8]]}),
+    );
+    let view = send(&mut s, json!({"op":"inspect"}));
+    assert_eq!(
+        view["generated_roads"],
+        json!([
+            {"level":"pass","points":[[11.,-9.5],[3.,-8.]]},
+            {"level":"pass","points":[[-11.25,9.],[0.,3.]]}
+        ])
+    );
+    let walk = trip(json!({"between":{"from":"deck_h","to":"south"}}), 0.6);
+    let end = super::stepped_forecast(&mut s, walk, 1200);
+    let join = 8_f64.hypot(1.5);
+    // Same approaches and crossing. Project the north doorstep onto
+    // the join and follow the existing 3-by-5 m stroke to the crossing.
+    let metres = 2. * 2.75 + join - 1.5 * 1.5 / join + 3_f64.hypot(5.) + 6. + 12.75;
+    super::near(&end["distance"], metres);
+    assert_eq!(end["level"], "pass");
+    assert_eq!(end["status"], "arrived");
+    assert_eq!(end["tick"], 1139);
 }
 
 #[test]
