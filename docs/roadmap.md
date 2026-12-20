@@ -469,6 +469,8 @@ but cannot keep a population working across streamed regions.
 - [ ] Reduce the cost of regrouping 256 disjoint lanes without changing which crews share a district
 - [ ] Load regions for actors and keep simulation at 60 Hz independent of presentation
 - [ ] Inspect terrain-aware movement in weather and changing light at strategy zoom (human check)
+- [x] Track [supply tickets by resident](testing.md#follow-a-grain-ticket) with a bounded custody log before reassignment (#77)
+- [ ] When release or cancellation first returns tickets, bound `reusable` by its preallocated capacity, avoid linear removal and count allocations in a test
 - [ ] Trace one carrier and load through reassignment before pickup, in transit and after hand-off
 - [ ] Compare visible wear on busy and quiet approaches and a stationary queue (human check)
 - [ ] Match off-camera identities, work and cargo across worker counts and display rates
@@ -525,6 +527,7 @@ package without invalidating genuinely dry regions.
 - [x] Drive the viewer offscreen and report frame and renderer counters (#11, #10)
 - [x] Enforce work limits and exercise offscreen graphics in the local verification pass (#40; hosted CI removed in #65)
 - [x] [Compare resident traffic and supply by simulation section](testing.md#compare-two-deliveries) (#67)
+- [ ] Make `fingerprint_matches_across_worker_counts_on_parallel_avenues` independent of machine load while still requiring more than one worker in the parallel run
 - [ ] Match fingerprints for a wet `map` and an independent dry `map` followed by the same `hydrology` edit, regardless of terrain allocation
 - [ ] Change only the sign of a spillway coordinate in the fingerprint field tests
 - [ ] Revisit direct `Flow` and `Demand` field reads in `initializer`; only the lane and supply walks destructure them exhaustively

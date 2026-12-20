@@ -347,8 +347,8 @@ fn fingerprint_matches_fresh_replay_and_leaves_future_steps_unchanged() {
         let fp = serde_json::to_value(live.execute(Command::Fingerprint {}).unwrap()).unwrap();
         assert_eq!(fp["tick"], tick);
         assert_eq!(fp["result"], "fingerprint");
-        assert_eq!(fp["version"], 1);
-        assert_eq!(fp["sections"].as_object().unwrap().len(), 8);
+        assert_eq!(fp["version"], 2);
+        assert_eq!(fp["sections"].as_object().unwrap().len(), 9);
         expected.push(fp);
 
         // One replay uses the same commands, the other splits every step.
@@ -371,14 +371,43 @@ fn fingerprint_matches_fresh_replay_and_leaves_future_steps_unchanged() {
             .collect();
         assert_eq!(actual, expected);
     }
-    // SHA-256 v1 clock section: 360 (u64 LE), Running (0), 0 arrivals (u64 LE).
+    // SHA-256 v2 clock section: 360 (u64 LE), Running (0), 0 arrivals (u64 LE).
     assert_eq!(
         expected[0]["sections"]["clock"],
-        "471ab073df7a1e136eb8bb1824dfbabe87d030d78be628801f432d8e0f903f8f"
+        "06a9b05e904ace4ebd4d20ed4a803854a867477ac7d5f14d14d8cf644a7669d2"
     );
+    // Reconstruct the combined domain without the engine's section encoder.
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"strategy-engine/fingerprint\0");
+    hash.update(2u32.to_le_bytes());
+    let mut frame = |value: &str| {
+        hash.update((value.len() as u64).to_le_bytes());
+        hash.update(value.as_bytes());
+    };
+    frame("combined");
+    for name in [
+        "plan",
+        "initializer",
+        "clock",
+        "residents",
+        "lanes",
+        "supply",
+        "production",
+        "work",
+        "custody",
+    ] {
+        frame(name);
+        frame(expected[0]["sections"][name].as_str().unwrap());
+    }
+    let mut combined = String::new();
+    for byte in hash.finalize() {
+        write!(combined, "{byte:02x}").unwrap();
+    }
+    assert_eq!(expected[0]["combined"], combined);
     assert_eq!(
         expected[0]["combined"],
-        "ce00e1528136aaf5ad7e63715332b770ccd7e42ed50dab2c0ffe7ff83581e9a3"
+        "2ce7f327c0ffff12aff5e6bbde6e81f380d28180a2b032688b985982a04f1d6f"
     );
     let (before, after) = (&expected[5], &expected[6]);
     assert_eq!(

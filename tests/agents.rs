@@ -77,6 +77,11 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
     assert_eq!(one, 1);
     assert!(many > 1);
     assert_eq!(serial, parallel);
+    // Non-supply trials encode the same absent custody table.
+    assert_eq!(
+        serial["sections"]["custody"],
+        "a7420917070f82426acd20e583397dbd82bedbbd4e874b95234521f2162939ad"
+    );
 }
 
 #[test]

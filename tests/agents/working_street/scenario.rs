@@ -123,7 +123,7 @@ fn scenario_schema_lists_both_revision_commands() {
 // Independent framing oracle. Rebind the exact bytes to reach the layout check.
 fn source(text: &str) -> String {
     Sha256::new_with_prefix(b"strategy-engine/fingerprint\0")
-        .chain_update(1u32.to_le_bytes())
+        .chain_update(2u32.to_le_bytes())
         .chain_update(6u64.to_le_bytes())
         .chain_update(b"source")
         .chain_update((text.len() as u64).to_le_bytes())
@@ -228,7 +228,12 @@ fn scenario_opens_only_the_named_validated_street() {
     for (field, value, reason) in [
         ("revision", json!("other"), "revision mismatch"),
         ("format", json!(2), "unsupported scenario"),
-        ("fingerprint_version", json!(2), "fingerprint version"),
+        ("fingerprint_version", json!(1), "fingerprint version"),
+        (
+            "fingerprint_version",
+            json!(manifest["fingerprint_version"].as_u64().unwrap() + 1),
+            "fingerprint version",
+        ),
         ("build", json!("0".repeat(64)), "build mismatch"),
         ("layout", json!("f".repeat(64)), "layout mismatch"),
         ("bake", json!("unrelated"), "bake"),
