@@ -2514,6 +2514,32 @@ Picks 1 cm either side report `ground`/`terrace` then `pass`/`span`.
 Camera rounding can put a pick aimed at the line on either side. Use
 `surface` for exact ownership. The same trial delivers one crate at tick 720.
 
+### Decimal terrace faces
+
+An exact binary match still wins. If the centre Z and length are both
+whole centimetres, the declared terrace edge may also match their exact
+centimetre difference (centre minus half the length). Only this attached
+face uses the declared edge. The free south bank still uses the binary
+sum, hence the long decimals for its road ends below.
+
+```sh
+{
+  head -1 scenes/terrace-rim.jsonl | jq -c '
+    .plan.terrace.edge_z = -7.9 |
+    .plan.spans.pass.center = [0,0.2] |
+    .plan.spans.pass.size = [16.2,12] |
+    .plan.roads.north_lane.points[1] = [1,-8.9] |
+    .plan.roads.deck.points = [[1,-6.9],[1,0],[1,7.299999999999999]] |
+    .plan.roads.south_lane.points[0] = [1,9.299999999999999]'
+  echo '{"op":"surface","at":[1,-7.9]}'
+  echo '{"op":"route","from":"north","to":"south"}'
+} | target/release/strategy-engine
+```
+
+Expect `applied`, then `surface` on `pass` at the line. The route crosses
+from `[1,-8.9]` on ground to `[1,-6.9]` on `pass`. Changing `0.2` to
+`0.204` rejects the map: a real 4 mm gap is not a rounding error.
+
 ## Capture a view
 
 Append these lines to a running market scene to compare two views of the

@@ -115,6 +115,9 @@ pub struct Span {
     /// World X of a level link from the plan terrace to the north rim.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub north_terrace_x: Option<f64>,
+    // Resolved from the authored dimensions and terrace, never from the wire.
+    #[serde(skip)]
+    pub(crate) resolved_north_z: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -174,6 +177,53 @@ impl Grade {
 impl Span {
     pub(crate) const MIN_HEIGHT: f64 = 3.5;
 
+    /// An east-west span with no stairs, banks or links. Map loading
+    /// validates the resulting plan and resolves any attached terrace.
+    pub fn new(
+        center: [f64; 2],
+        size: [f64; 2],
+        height: f64,
+        clear_height: f64,
+        opening_width: f64,
+    ) -> Self {
+        Self {
+            center,
+            size,
+            height,
+            clear_height,
+            opening_width,
+            stair_x: None,
+            west_bank: None,
+            east_bank: None,
+            orientation: SpanOrientation::EastWest,
+            north_bank: None,
+            south_bank: None,
+            north_terrace_x: None,
+            resolved_north_z: None,
+        }
+    }
+
+    fn resolve_north_face(&mut self, terrace: Option<Terrace>) {
+        self.resolved_north_z = None;
+        let Some(t) = terrace else { return };
+        if self.north_terrace_x.is_none()
+            || self.orientation != SpanOrientation::NorthSouth
+            || self.bounds().min.y == t.edge_z
+        {
+            return;
+        }
+        // Subtract in centimetres only if BOTH inputs round-trip exactly.
+        // Rounding the result instead would admit real gaps of up to 5 mm.
+        let z = (self.center[1] * 100.).round();
+        let length = (self.size[0] * 100.).round();
+        if z / 100. == self.center[1]
+            && length / 100. == self.size[0]
+            && (z - length * 0.5) / 100. == t.edge_z
+        {
+            self.resolved_north_z = Some(t.edge_z);
+        }
+    }
+
     // Preserve the saved decimal height, but use the shelf's exact
     // tread arithmetic for every physical face of a validated attachment.
     pub(crate) fn top(self) -> f64 {
@@ -199,10 +249,11 @@ impl Span {
     pub(crate) fn bounds(self) -> Bounds {
         let c = DVec2::from(self.center);
         let half = DVec2::from(self.world_size()) * 0.5;
-        Bounds {
-            min: c - half,
-            max: c + half,
+        let mut min = c - half;
+        if let Some(z) = self.resolved_north_z {
+            min.y = z;
         }
+        Bounds { min, max: c + half }
     }
 
     // Low then high along the deck. Never reinterpret a named bank
@@ -555,9 +606,15 @@ impl std::ops::Deref for Spans {
 
 impl Spans {
     pub(crate) fn new(
-        by_id: BTreeMap<String, Span>,
+        mut by_id: BTreeMap<String, Span>,
         terrace: Option<Terrace>,
     ) -> Result<Self, String> {
+        if by_id.len() > 16 {
+            return Err("at most 16 spans per resident map".into());
+        }
+        for span in by_id.values_mut() {
+            span.resolve_north_face(terrace);
+        }
         let resolved = Self::check(&by_id, terrace)?;
         let banks = by_id.values().flat_map(|s| s.banks()).collect();
         Ok(Self {
@@ -595,9 +652,6 @@ impl Spans {
         spans: &BTreeMap<String, Span>,
         terrace: Option<Terrace>,
     ) -> Result<BTreeMap<String, Resolved>, String> {
-        if spans.len() > 16 {
-            return Err("at most 16 spans per resident map".into());
-        }
         let terrace_base = terrace.map(|t| {
             let shelf = t.slabs().next().unwrap();
             [
@@ -639,25 +693,34 @@ impl Spans {
 }
 
 #[test]
+fn decimal_terrace_rim_is_resolved_only_for_the_current_plan() {
+    let mut span = Span::new([0., 0.2], [16.2, 12.], 3.6, 3.25, 5.);
+    span.orientation = SpanOrientation::NorthSouth;
+    span.north_terrace_x = Some(1.);
+    assert_eq!(span.bounds().min.y, (-7.9_f64).next_up());
+    let terrace = Terrace {
+        edge_z: -7.9,
+        stair_x: -12.,
+        steps: 20,
+    };
+    let resolve = |s| Spans::new([("pass".into(), s)].into(), Some(terrace));
+    let mut edited = resolve(span).unwrap()["pass"];
+    assert_eq!(edited.bounds().min.y, -7.9);
+    edited.center[1] = 0.204;
+    assert!(
+        resolve(edited)
+            .unwrap_err()
+            .contains("meet the terrace edge exactly")
+    );
+}
+
+#[test]
 fn half_metre_clearance_is_independent_of_span_ids() {
     let check = |axis: usize, left: f64, right: f64| {
         let span = |at| {
             let mut center = [0.; 2];
             center[axis] = at;
-            Span {
-                center,
-                size: [16., 8.],
-                height: 3.5,
-                clear_height: 3.25,
-                opening_width: 3.,
-                stair_x: None,
-                west_bank: None,
-                east_bank: None,
-                north_bank: None,
-                south_bank: None,
-                north_terrace_x: None,
-                orientation: SpanOrientation::EastWest,
-            }
+            Span::new(center, [16., 8.], 3.5, 3.25, 3.)
         };
         let valid = |id: &str| {
             let spans = [(id.into(), span(left)), ("b".into(), span(right))].into();
