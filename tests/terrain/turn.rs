@@ -667,6 +667,7 @@ fn terrace_rim_retry_skips_a_shorter_connection_to_an_authored_road() {
     // The 5 m gap to the tip of the spur is itself a legal road.
     let short = json!({"op":"road","id":"short","level":"ground","points":[[-8,-9],[-13,-9]]});
     assert_eq!(send(&mut s, short), json!({"result":"applied"}));
+    assert!(s.world.snapshot().generated_roads.is_empty());
 }
 
 #[test]
