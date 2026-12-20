@@ -60,8 +60,6 @@ impl Traffic {
             task_workers_last_tick: _,
         } = self;
 
-        let mut plan = Section::new("plan");
-        world.feed(&mut plan);
         let mut clock = Section::new("clock");
         tick.feed(&mut clock);
         status.feed(&mut clock);
@@ -124,7 +122,7 @@ impl Traffic {
         Fingerprint::new(
             *tick,
             [
-                plan,
+                Section::plan(world),
                 initializer,
                 clock,
                 residents,
