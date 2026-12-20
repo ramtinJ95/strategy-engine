@@ -2451,11 +2451,11 @@ The first drop blocks the ground crossing and leaves **low** at
 ground. Move **high** clear of its own road, then repeat the same
 12 px left, 24 px up stroke. It ends at [2.7192, 2.5912] on the deck.
 
-An explicit level keeps the grab on that level's walking surface. A
-ground drag follows the floor under the deck and rises onto a ground
-bank when the pointer crosses its top. A deck drag follows that deck,
-not a wall or an exposed patch of ground. Off the support, the floor
-or deck plane continues; the usual site checks still decide the move.
+A ground drag follows the first bank or floor hit, ignoring the deck
+and its shoulders. Across a bank rim the grab runs down the vertical
+face to the floor, not back across the top. A plot too close to the rim
+is still refused. A deck drag stays on that deck's plane even past the
+edge; the usual site checks decide whether the drop can stand there.
 
 The same rule moves the house in `scenes/underpass-house.jsonl` from
 [7, 4] to [7.0890, 2.6256] with a drag from [868, 420] to [859, 399]
