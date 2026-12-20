@@ -368,14 +368,16 @@ fn native_road_window_counts_empty_cells_before_paint() {
         paint,
     );
 
-    // Euler's formula gives 2I + B - 2 triangles. Inside the ribbon are
-    // I = 680 grid points (x=100..=779 at z=100). The 18-sided rim crosses
-    // 680 verticals, one horizontal and 680 diagonals twice each. Both
-    // ends of the z=99.5 rail already lie on diagonals, so the boundary
-    // has B = 18 + 2*(680+1+680) - 2 = 2738 vertices: 4096 triangles.
-    // Shift the east cap 1/8 m: one crossing is now distinct, so 4097.
-    let start = [100.5, 100.125];
-    check(1.25, start, [778.5, 100.125], [778.625, 100.125], paint);
+    // Both rims cross 680 verticals (101..=780), z=101 and 680
+    // diagonals (x-z=0..=679) twice each. No rim vertex is on a grid
+    // line in the first case: B = 18 + 2*(680+1+680) = 2740.
+    // Inside are I = 679 grid points (101..=779 at z=101); (780,101)
+    // is sqrt(41)/16 from the east centre, outside the 6/16 cap.
+    // Euler: 2I + B - 2 = 4096. Extending the rail adds (780,101)
+    // inside, but its end (780.0625,101.0625) now lies on x-z=679,
+    // merging one boundary crossing with a corner: 4096 + 2 - 1 = 4097.
+    let start = [100.5, 100.6875];
+    check(0.75, start, [779.75, 100.6875], [780.0625, 100.6875], paint);
 }
 
 #[test]
