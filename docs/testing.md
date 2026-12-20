@@ -3094,7 +3094,7 @@ Which crew gets the last grain when two crews leave the same mill?
   head -1 scenes/supply.jsonl
   cat tests/dispatch/competing.jsonl
   echo '{"op":"step","ticks":3600}'
-} | target/debug/strategy-engine | jq -c 'select(.supply) |
+} | target/release/strategy-engine | jq -c 'select(.supply) |
   [.tick,.status,[.lanes[] | [.delivery.request,.active]],.supply.stock]'
 ```
 
