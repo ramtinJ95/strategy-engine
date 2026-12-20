@@ -140,7 +140,7 @@ fn order(cmd: &Command) -> bool {
     // state while leaving the active traffic trial in place.
     use Command::*;
     match cmd {
-        Convoy { .. } | Restock { .. } | Reorder { .. } | SetTime { .. } => true,
+        Convoy { .. } | Restock { .. } | Reorder { .. } | SetTime { .. } | TrackDistance {} => true,
         Traffic { .. } | Supply { .. } | Step { .. } | StepCensus { .. } => false,
         // Replace or clear the trial.
         Generate { .. }
@@ -170,6 +170,7 @@ fn order(cmd: &Command) -> bool {
         | CustodyTrace { .. }
         | Census {}
         | LaneDistance {}
+        | SurfaceDistance {}
         | Resident { .. }
         | Pose { .. }
         | Forecast { .. }
@@ -325,6 +326,7 @@ impl Session {
         let reply = self.apply(command.clone())?;
         let owned = match reply {
             Reply::Census(c) => Some(Reply::Census(c)),
+            Reply::SurfaceDistance(d) => Some(Reply::SurfaceDistance(d)),
             Reply::Applied => Some(Reply::Applied),
             Reply::Traffic(_) => None,
             _ => unreachable!(),
