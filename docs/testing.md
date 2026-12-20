@@ -1854,6 +1854,20 @@ disappear on eviction and return unchanged. The byte comparison pins
 vertex order within the single road and the order of the four paths.
 Check road array order when a bake can include more than one road.
 
+The [graph input tests](../src/network/inputs.rs) compare the original
+snapshot traversal with owned roads and links. Run them, then check which
+level the bank-to-bank route takes at the tunnel:
+
+```sh
+cargo test --locked --lib network::inputs
+{ head -1 scenes/grade.jsonl; echo '{"op":"route","from":"west","to":"east"}'; } |
+  cargo run --locked --quiet | jq -c '.via[]? | select(.at == [0,0])'
+```
+
+Expect one point on `pass`, none on `ground`. Raw nodes / directed arcs
+are 10 / 26 on highlands, 26 / 86 on town, 128 / 128 on avenues and
+24 / 84 on the layered ridge. Coincident endpoints count separately.
+
 Three controls explain what the simulation must preserve:
 
 - The straight walk from [1, −192] to [−1, 192] must keep exactly two
