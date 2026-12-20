@@ -159,7 +159,8 @@ with named surfaces. Generated strokes stand in for hand-painted art.
 out of 264,820 in the camera pass (**87.9%**). Walls and windows alone
 account for 169,152 (**72.7%** of buildings). With the same roofs,
 [per-pass building and room visibility](testing.md#building-visibility)
-now saves **22,752 camera and 12,000 shadow triangles** at regional with
+now saves **22,752 camera and 12,000 shadow triangles** at regional zoom
+at noon with
 no extra draws or changed colour or shadow samples in the checked views.
 Street and settlement still cost extra draws, now bounded at two extra
 per building page per pass with roofs on. Resident bytes are unchanged;
@@ -302,14 +303,17 @@ the preview must leave live routes, sight lines and pinned roads unchanged.
 
 **Today:** resident plans save [fixed daylight from 10:00 to 14:00](testing.md#set-resident-daylight).
 The viewer and captures share one light. Noon remains the default; the
-other colours are provisional. Streamed views stay at noon. Camera
-cutaways keep the physical roof and [rain cover](testing.md#test-passage-and-rain-cover).
+other colours are provisional. The [room guard](testing.md#building-visibility)
+uses the current light without moving geometry. Streamed views stay at noon.
+Camera cutaways keep the physical roof and [rain cover](testing.md#test-passage-and-rain-cover).
 A cover query does not simulate weather.
 
-**Next check:** improve low-sun shadow contacts before extending the hours.
-Compare roof edges and wall bases at all three stops, then inspect foliage
-in motion with a person. Colour approval and the night navigation test
-remain open.
+**Next check:** improve [low-sun shadow contacts](testing.md#why-stop-at-1000-and-1400)
+before extending the hours. Both endpoints looked clean in review, but
+the regional morning roof shadow differs more from the finer map than
+noon does. Compare all three stops again after fitting the shadow map,
+then inspect foliage in motion with a person. Colour approval and the
+night navigation test remain open.
 
 **Progress**
 
@@ -327,8 +331,9 @@ remain open.
 
 **Build:** light the painted Phase 2 assets in the Phase 3 landscape.
 Add day and night lighting, wind, rain, water motion and environmental
-sound. Drive related effects from shared fields rather than independent
-animations.
+sound. Before simulation or audio consumes the snapshot, evaluate it
+outside `render` so rain drift, wetness, river and wind sound share
+the same inputs even when no frame is drawn.
 
 **Exit checks:** replay the same moving shot at noon, dusk and night,
 dry and in rain. Inspect roof edges, shadow leaks and foliage shimmer.

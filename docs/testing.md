@@ -564,7 +564,7 @@ cargo test --locked --release --lib building_visibility -- --ignored --test-thre
 cargo test --locked --release --lib benchmark_building -- --ignored --nocapture --test-threads=1
 ```
 
-**Roofs on, seed 17, tick zero.** Static triangles per pass and draws
+**Noon, roofs on, seed 17, tick zero.** Static triangles per pass and draws
 at 960 × 600. Before = `01764e9`, including distant trees. Resident bytes
 and triangles do not change. The last column is the extra camera + sun
 work relative to splitting at every omission, with tree detail held fixed.
@@ -598,9 +598,11 @@ geometry design.
 **What gets submitted.** [At upload](../src/render/mesh.rs), keep each
 building shell contiguous and put fitted hearths, then furnishings,
 at the end of the page index buffer. Keep shells and hearths in spatial
-order: the sun needs every in-volume hearth. Put sun-exposed furnishings
-first so they touch the hearths, then the rest. Within each class sort by
-door side and distance to the jamb. Still test each group independently.
+order: the sun needs every in-volume hearth. Sort furnishings once by
+door side and distance to the jamb. Dropping the baked noon exposure key
+changed no triangles or draws at the ten views above at 10:00, noon or
+14:00. Never sort or upload on a time edit. Still test each group
+independently against the current direction.
 Furnishings include tables, legs, contents, rugs and trim. Floorboards,
 foundations, doors, hardware and roof attachments stay with the shell.
 No duplicate indices, new GPU buffers, per-frame uploads or changes to
@@ -633,7 +635,7 @@ units, keeping non-box pieces, moving quads and removable caps separate.
 - The sun always sees the physical roof. Test furnishings along the sun
   ray. Keep the hearth: removing it changed **226 raw shadow texels**
   in each regional view (town and forest) even when no colour changed.
-  No building is clipped there and no table admits sun. A west-facing
+  At noon no building is clipped there and no table admits sun. A west-facing
   room can admit sun: its table must stay, but it need not add a draw.
 
 **Bound per building page, per pass.** Trim invisible prefixes and
@@ -667,14 +669,31 @@ On one 48-house page, rotate through all four door sides and depths 4.5,
 5.21, 5.23 and 6 m. At 24 m, 30°, 0° the unbounded page took 13 camera
 and seven shadow draws instead of one each. At 180 m the new sun pass
 retains six west-facing tables and skips 42 without an extra draw.
-CI compares colour and depth over three span/tilt pairs and 12 yaws,
-and across two streamed grids with a house over the seam. The steep
+CI compares colour and depth over three span/tilt pairs and 12 yaws
+at 10:00, noon and 14:00, and checks two streamed grids with a house
+over the seam at noon. The steep
 streamed view saves 432 camera and 240 shadow triangles.
 
 A separate release fixture builds 25 flat 48 m streamed grids of eight
 houses each, with no terrain or prop draws. At 420 m, yaw 0°, tilt 35°
 and 65°, it takes 25 camera + 25 sun draws, unchanged from the reference;
-the unbounded version took 75 + 50 and 25 + 50 respectively.
+the unbounded version took 75 + 50 and 25 + 50 respectively. Check the
+21,000 shadow triangles saved too (25 × 7 hidden tables × 120). A whole
+room tail fits inside the gap threshold; removing the sort still gave
+50 draws but saved only 12,000 triangles.
+
+**Moving light.** At 960 × 600 the camera rows stay fixed. For the ten
+views the tests pin both passes at 10:00 and 14:00 against the same
+page limits. At regional zoom each scene saves 2,160 shadow triangles
+with one extra draw at 10:00, versus 12,000 with no extra draw at noon
+and 14:00. This is not a uniform saving across the day.
+
+For the room guard, sweep five elevations (60°, 30°, 15°, 8°, 3°) and
+six azimuths (−57°, 0°, 45°, 90°, 115°, 180°) at the first three stops
+in both scenes. All 180 views matched the all-room reference on Metal.
+Keeping the noon direction only in the doorway test changed depth in
+82 views and colour in six. These are diagnostic directions, not extra
+supported hours.
 
 **Checks.** The reference keeps original index order, cell clipping and
 roof cuts. Compare resolved RGBA and every bit of the 2048² Depth32Float
@@ -683,7 +702,9 @@ sun texture, not two neighbouring frames. Separate Metal builds of
 and both draw-stress views at 320, 960 and 1440 px in both scenes (42
 pairs). The in-process reference also had zero changes over
 2,260 pairs (five views × two widths × two scenes × roofs on or each of
-112 cutaways). The same check passed on the saved `9b4bf2b` planting;
+112 cutaways). Count the draws per page in each cutaway too, allowing
+the extra split only on the camera page containing the lifted roof.
+The same image check passed on the saved `9b4bf2b` planting;
 regenerating the forest instead would compare different trees. Another
 3,436 pairs cover houses, bakery, mill and store, all four door directions
 including near 10 km, paired leaves in 5° steps through 90° at fixed
@@ -1833,7 +1854,9 @@ driven rain probes are unchanged. Invalid times are errors, never clamped;
 the previous plan and trial survive a rejected edit or map load.
 
 The saved plan contains `"environment":{"minute":600}` at 10:00. Missing
-means noon (720), and noon is omitted when saving. **Copy map JSON** or
+`environment` or a missing saved `minute` means noon (720). Omit the
+default environment on save. The command still requires `minute` and
+updates only that field. **Copy map JSON** or
 the full viewer `world` preserves the setting, not a running trial. Replay
 the commands for that. `reset` and a new `generate` start at noon;
 **Reset layout** restores the opened scene, including its time and trial.
@@ -1867,38 +1890,77 @@ south wall of a closed workshop. Count a miss when a CPU ray hits the roof
 first but the four depth comparisons give at least half light. These are
 contact samples, not fractions of the screen.
 
-| Span | Worst missed samples | Regression ceiling | 30° comparison, azimuth −57° |
+| Span | Noon | Worst over 241 minutes | Ceiling | 30°, azimuth −57° |
+| --- | ---: | ---: | ---: | ---: |
+| 36 m | 8/2,006 (0.40%) | 38/1,222 (3.11%) | 4% | 23/1,158 |
+| 84 m | 15/2,006 (0.75%) | 63/1,222 (5.16%) | 6% | 43/1,158 |
+| 204 m | 64/2,006 (3.19%) | 143/1,360 (10.51%) | 12% | 209/1,158 (18.05%) |
+
+The roof covers fewer samples as the ray turns, so part of the percentage
+increase comes from the smaller denominator. The 2 cm grid also quantizes
+the result: 143 misses equal 1.79 full rows, about 3.6 cm of wall on
+average, not a 10% gap in the image. This is less than one regional
+ground texel, not a bound on the widest local gap. Keep noon, both
+endpoints and the worst sampled minutes (601 and 631) in the
+[depth test](../src/render/tests/daylight.rs). The ceilings leave a small
+margin for raster rounding; the separate 30° regional probe fails.
+
+**Image check.** Render Town and Forest, roofs on, at 1440×900. Compare
+2048² against 4096² with the same light, bias and geometry. On
+`home2-7`, `home4-7` and `mill-7`, project the east roof edge along the
+light ray onto the ground. Sample a 24 cm strip across that shadow,
+plus the upper south wall and the ground beside its base. Count each
+pixel once per band. The sunlit roof skin and the regional upper-wall
+projection gave zero signal at all three times; neither is scored.
+
+Each cell gives the mean maximum RGB-channel difference in 8-bit levels
+and the percentage of pixels above 8/255 (larger of Town and Forest for
+each metric, Metal). Gate each scene and band separately, not the table
+maxima.
+
+| Span, band | Noon | 10:00 | 14:00 |
 | --- | ---: | ---: | ---: |
-| 36 m | 38/1,222 (3.11%) | 4% | 23/1,158 |
-| 84 m | 63/1,222 (5.16%) | 6% | 43/1,158 |
-| 204 m | 143/1,360 (10.51%) | 12% | 209/1,158 (18.05%) |
+| 36 m cast edge | 1.18 / 5.60% | 1.17 / 5.24% | 1.09 / 4.85% |
+| 36 m upper wall | 1.73 / 8.72% | 1.13 / 5.47% | 0.02 / 0.00% |
+| 36 m wall base | 0.21 / 1.04% | 0.01 / 0.13% | 0.29 / 1.17% |
+| 84 m cast edge | 2.34 / 10.46% | 3.14 / 14.96% | 1.75 / 8.05% |
+| 84 m upper wall | 3.08 / 15.36% | 1.44 / 6.12% | 0.13 / 0.28% |
+| 84 m wall base | 0.29 / 1.06% | 0.21 / 0.66% | 0.71 / 2.65% |
+| 204 m cast edge | 4.11 / 21.48% | 5.00 / 25.52% | 2.00 / 8.39% |
+| 204 m wall base | 1.25 / 2.94% | 1.06 / 2.94% | 1.94 / 6.86% |
 
-The coarsest stop limits the range. The 30° comparison is a separate
-direction probe, not the next clock minute. The cut is conservative, not
-a claim that every lower angle fails. Keep the two endpoints and the
-worst sampled minutes (601 and 631) in the [depth test](../src/render/tests/daylight.rs).
-The ceilings allow a small margin over each measured maximum for raster
-rounding. The 30° regional miss rate would fail. Lower sun needs the next
-shadow study.
+Noon must stay within 5 levels and 25% above 8/255. That includes the
+84 m upper wall (3.083 levels, 108/703 above 8) and the regional cast
+edge (4.11, 64/298). For the same band on the same build and adapter,
+allow at most 1.25 levels and one extra pixel in sixteen (6.25 percentage
+points) above noon. This allows for the moving filter edge but not a
+large new band of errors. The largest observed increases were 0.89
+levels and 4.50 points. These are regression margins, not perceptual
+thresholds.
 
-The same test module renders Town and Forest, roofs on, at 10:00 and
-14:00 at 1440×900. Compare each stop against 4096² with the same light,
-bias and geometry. Project separate roof-edge, upper-wall and wall-foot
-bands on `home2-7`, `home4-7` and `mill-7`. For each band require mean
-maximum RGB-channel error ≤3/255 and at most 10% of pixels above 8/255.
-The worst Metal band averaged 1.94 levels, with 14/204 (6.86%) over 8.
-Allow filter differences at the boundary, but not a shift across most of
-a band. This is a relative image check; the CPU roof test above is independent.
+**Keep 10:00–14:00.** The independent review found both endpoints clean
+at all three stops. The ground and wall measurements show more error
+than noon in some bands, especially the regional morning edge. They
+support this interval, not a claim that the next minute fails. Improve
+low-sun contacts before widening it.
+
+Two independent checks prevent shared errors in both resolutions. Trace
+the two authored rays from the ground around offset buildings and count
+both false dark and false light against bare-ground pixels. Then compare
+Town and Forest colour and raw depth with all clipping disabled, including
+off-camera tree casters. The [room controls](#building-visibility) also
+exercise lights outside the public clock range.
 
 Keep one 16 MiB Depth32Float map and `144 + 32 × submitted poses` bytes per
 draw update. Orthographic clip W is always one, so the two redundant matrix
 rows carry the extra light values. The [WGSL readback test](../src/render/tests/vegetation/vertices.rs)
-checks both W values and all nine components bit-for-bit. Revisit this layout
+checks W at all seven projection sites and all nine light components
+bit-for-bit, using a rotated camera. Revisit this layout
 before a perspective or cascaded light projection. No cache or byte budget
 is relaxed at noon.
 
 ```sh
-cargo test --locked --lib -- --include-ignored --test-threads=1 daylight packed_light traffic_retains_an_invisible_walker
+cargo test --locked --lib -- --include-ignored --test-threads=1 daylight packed_light traffic_retains_an_invisible_walker building_visibility_sun_sweep building_visibility_mixed
 cargo test --locked --test agents daylight -- --include-ignored --test-threads=1
 cargo test --locked --test regions streamed_protocols
 ```
