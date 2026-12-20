@@ -485,7 +485,10 @@ but cannot keep a population working across streamed regions.
 - [x] Track [supply tickets by resident](testing.md#follow-a-grain-ticket) with a bounded custody log before reassignment (#77)
 - [ ] When release or cancellation first returns tickets, bound `reusable` by its preallocated capacity, avoid linear removal and count allocations in a test
 - [ ] Trace one carrier and load through reassignment before pickup, in transit and after hand-off
-- [ ] Measure [distance travelled per lane](testing.md#measure-distance-travelled) in single-trip resident traffic (in review: #87)
+- [x] Measure [distance travelled per lane](testing.md#measure-distance-travelled) in single-trip resident traffic (#87)
+- [ ] Test lane distance through an `avoid` diversion, on a physically blocked lane, with mixed trip counts and after a refusal
+- [ ] State the real bound behind the lane distance overflow comment: flat maps do not cap a road at 4,096 points
+- [ ] Give the `result` constant of reply definitions in the schema an explicit string type
 - [ ] Compare visible wear on busy and quiet approaches and a stationary queue (human check)
 - [ ] Match off-camera identities, work and cargo across worker counts and display rates
 - [ ] Check footfalls and moving attachments on stairs (human check)
