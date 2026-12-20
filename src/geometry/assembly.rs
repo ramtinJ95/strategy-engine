@@ -1211,13 +1211,7 @@ fn opening_limits(positions: &[([f64; 2], [f64; 2])]) {
                                 site.door_angle = Some(angle);
                                 let mut model = Model::default();
                                 let (plaster, tile) = super::pigments("b", &site);
-                                model.house(
-                                    &site,
-                                    super::ground(site.entrance().unwrap().0, 0.),
-                                    plaster,
-                                    tile,
-                                    &kit,
-                                );
+                                model.house(&site, plaster, tile, &kit);
                                 if angle == 0. {
                                     gap = !unsealed_strips(&site, &parts(&model)).is_empty();
                                 }

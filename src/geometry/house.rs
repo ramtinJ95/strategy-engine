@@ -1,7 +1,7 @@
 //! Emit the same parts for drawing, picking, collision and rain cover.
 use super::{Model, Paint, Part, STONE, Site, TIMBER, Vec3, ground, painted};
 use crate::{
-    Bay, Finish, Roof,
+    Bay, Finish, Roof, Side,
     kit::{BuildingKit, PLATE},
 };
 
@@ -13,6 +13,23 @@ const DOOR_FRAME: f32 = 0.25;
 const LAP: f32 = 0.02;
 
 const UP: Vec3 = Vec3::Y;
+
+// Assemble the kit locally, then translate the whole model once. Share
+// the coarsest f32 spacing anywhere on the parcel, including its trim.
+// A sum of grid coordinates is exact on both sides of an exponent change.
+#[derive(Clone, Copy)]
+struct Grid(f32);
+
+impl Grid {
+    fn for_site(site: &Site) -> Self {
+        let far = (site.center.abs() + site.size * 0.5).max_element() as f32 + 2.;
+        Self(far.next_up() - far)
+    }
+
+    fn snap(self, v: Vec3) -> Vec3 {
+        (v / self.0).round() * self.0
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Panel {
@@ -45,21 +62,27 @@ fn bays(length: f32) -> u32 {
 }
 
 impl Model {
-    pub(super) fn house(
-        &mut self,
-        site: &Site,
-        door: Vec3,
-        plaster: Paint,
-        tile: Paint,
-        kit: &BuildingKit,
-    ) {
-        let c = ground(site.center, 0.);
+    pub(super) fn house(&mut self, site: &Site, plaster: Paint, tile: Paint, kit: &BuildingKit) {
+        let fitted = site.construction.is_some();
+        let grid = Grid::for_site(site);
+        let origin = ground(site.center, 0.);
+        let c = if fitted { Vec3::ZERO } else { origin };
         let w = site.size.x as f32;
         let d = site.size.y as f32;
         let wall = site.wall_height.unwrap_or(3.);
-        let front = (door - c).normalize();
+        let legacy = || ground(site.entrance().unwrap().0, 0.);
+        let front = if fitted {
+            match site.door.unwrap() {
+                Side::North => -Vec3::Z,
+                Side::South => Vec3::Z,
+                Side::East => Vec3::X,
+                Side::West => -Vec3::X,
+            }
+        } else {
+            (legacy() - c).normalize()
+        };
         let (width, depth) = if front.x == 0. { (w, d) } else { (d, w) };
-        let fitted = site.construction.is_some();
+        let entry = grid.snap(front * (depth * 0.5 - THICKNESS * 0.5));
         let form = site.construction.map_or(Roof::Gable, |c| c.roof);
         let opening = if fitted {
             kit.door.width
@@ -84,8 +107,12 @@ impl Model {
         self.section(Part::Wall, |m| {
             for n in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
                 let (length, across) = if n.x == 0. { (w, d) } else { (d, w) };
-                let face = c + n * (across * 0.5);
                 let entrance = n.dot(front) > 0.;
+                let line = if fitted && entrance {
+                    entry
+                } else {
+                    c + n * (across * 0.5) - n * (THICKNESS * 0.5)
+                };
                 let flanks = site.construction.map_or(Bay::Window, |c| {
                     if entrance { c.front_bay } else { c.side_bay }
                 });
@@ -97,7 +124,7 @@ impl Model {
                     Panel::Bay(flanks)
                 };
                 m.facade(
-                    face,
+                    line,
                     n,
                     length,
                     wall,
@@ -114,14 +141,25 @@ impl Model {
         });
         let t = UP.cross(front);
         if fitted {
+            // The very same line and half depth as the jambs, head and stop.
+            let back = entry - front * (DOOR_FRAME * 0.5);
             // Each section is one rigid leaf, including its hardware.
             for sign in [-1., 1.] {
                 self.section(Part::Door, |m| {
-                    m.inward_leaf(kit, door, -front, t * sign, site.door_angle.unwrap_or(0.));
+                    m.inward_leaf(
+                        kit,
+                        grid,
+                        back,
+                        -front,
+                        t * sign,
+                        site.door_angle.unwrap_or(0.),
+                    );
                 });
             }
         } else {
-            self.section(Part::Door, |m| m.leaf(kit, door, front, t, opening, site));
+            self.section(Part::Door, |m| {
+                m.leaf(kit, legacy(), front, t, opening, site)
+            });
         }
 
         if let Some(back) = hearth {
@@ -172,6 +210,9 @@ impl Model {
                 m.block(base + UP * height, Vec3::new(0.76, 0.16, 0.78), TIMBER);
             }
         });
+        if fitted {
+            self.translate(grid.snap(origin));
+        }
     }
 
     fn roof(&mut self, frame: &RoofFrame, kit: &BuildingKit, site: &Site, tile: Paint) {
@@ -304,7 +345,7 @@ impl Model {
 
     // Work in the wall's local frame. Panels have thickness, with real
     // openings through both faces rather than paint on an unbroken block.
-    fn facade(&mut self, face: Vec3, n: Vec3, length: f32, wall: f32, style: Facade) {
+    fn facade(&mut self, line: Vec3, n: Vec3, length: f32, wall: f32, style: Facade) {
         let Facade {
             kit,
             fitted,
@@ -318,7 +359,6 @@ impl Model {
         let size = |w, h, d| t.abs() * w + UP * h + n.abs() * d;
         let count = bays(length);
         let bay = length / count as f32;
-        let line = face - n * (THICKNESS * 0.5);
         // The upper beam doubles as a solid eave apron. Cross the
         // wall line into the skirt rather than meeting a tile edge.
         let post_height = if fitted { wall - 0.14 } else { wall };
@@ -442,34 +482,49 @@ impl Model {
         }
     }
 
-    fn inward_leaf(&mut self, kit: &BuildingKit, door: Vec3, inward: Vec3, t: Vec3, angle: f32) {
+    fn inward_leaf(
+        &mut self,
+        kit: &BuildingKit,
+        grid: Grid,
+        back: Vec3,
+        inward: Vec3,
+        t: Vec3,
+        angle: f32,
+    ) {
         // The entire board lies on the room side of its hinge edge.
         // Closed, its front face laps the backs of the jamb and lintel.
         // Opening, even the free edge can only retreat from the centre.
         const HINGE_LAP: f32 = 1. / 32.;
-        // Use the coarser of the two hinges' f32 grids for both boards.
-        // Independent rounding off origin can leave a ray-sized slit even
-        // though the seam is indistinguishable in the mesh.
-        let center = door.dot(t);
-        let far = center.abs() + kit.door.width * 0.5 + HINGE_LAP;
-        let step = far.next_up() - far;
-        let snap = |x: f32| (x / step).round() * step;
-        let radius = snap(kit.door.width * 0.25 + HINGE_LAP * 0.5);
+        let radius = ((kit.door.width * 0.25 + HINGE_LAP * 0.5) / grid.0).round() * grid.0;
         let head = kit.door.head + LAP;
-        let back = door + inward * (THICKNESS * 0.5) + inward * (DOOR_FRAME * 0.5);
-        let hinge = back - t * center + t * (snap(center) - 2. * radius);
-        let (sin, cos) = angle.to_radians().sin_cos();
+        let hinge = back - t * (2. * radius);
+        let (sin, cos) = if angle == 90. {
+            (1., 0.)
+        } else {
+            angle.to_radians().sin_cos()
+        };
         let along = t * cos + inward * sin;
         let normal = inward * cos - t * sin;
+        // The centre is stored as one f32, the two half axes separately.
+        // Resolve the nearest representable diagonal onto the same
+        // orthogonal axes. Rounding just the centre moves the hinge
+        // through the jamb. Near shut, round towards the hinge if the
+        // free corner would otherwise cross the centre seam.
+        let diagonal = along * radius + normal / 32.;
+        let mut offset = grid.snap(diagonal);
+        if offset.dot(along) * cos > radius {
+            offset -= t * grid.0;
+        }
+        let radius = offset.dot(along);
         let half = along * radius;
         let mid = hinge + half;
-        let depth = normal * (1. / 32.);
+        let depth = normal * offset.dot(normal);
         // Both leaves carry right-handed quads, so the grain starts
         // from the same side on the closed pair.
         let handed = t.cross(UP).dot(inward);
         let grain = along * handed;
         self.oriented_block(
-            mid + depth + UP * ((head + FLOOR) * 0.5),
+            hinge + offset + UP * ((head + FLOOR) * 0.5),
             grain * radius,
             UP * ((head - FLOOR) * 0.5),
             depth,
@@ -478,11 +533,12 @@ impl Model {
         if handed > 0. {
             // An astragal laps the meeting edges on the room side.
             // It moves ahead of the other leaf as the doors swing in.
+            let strip = grid.snap(normal / 64.);
             self.oriented_block(
-                mid + half + normal * (5. / 64.) + UP * ((head + FLOOR) * 0.5),
+                hinge + offset * 2. + strip + UP * ((head + FLOOR) * 0.5),
                 grain * (1. / 32.),
                 UP * ((head - FLOOR) * 0.5),
-                normal * (1. / 64.),
+                normal * strip.dot(normal),
                 kit.door.leaf.paint(),
             );
         }

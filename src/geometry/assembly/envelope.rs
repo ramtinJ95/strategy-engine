@@ -145,13 +145,7 @@ fn wall_and_trim_stay_under_the_tile_skin() {
                         assert_eq!(site.landmark, None);
                         let mut model = Model::default();
                         let (plaster, tile) = super::super::pigments("b", &site);
-                        model.house(
-                            &site,
-                            super::super::ground(site.entrance().unwrap().0, 0.),
-                            plaster,
-                            tile,
-                            &kit,
-                        );
+                        model.house(&site, plaster, tile, &kit);
                         let pieces = parts(&model);
                         let (shell, flue) = pieces.split_at(pieces.len() - 2);
                         assert_eq!(flue[0].paint, super::super::STONE);

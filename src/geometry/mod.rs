@@ -118,26 +118,17 @@ impl Model {
     pub fn build(id: &str, site: &Site, elevation: f32, crown_rise: f32) -> Self {
         let mut model = Self::default();
         let mut tree = None;
-        if let Some((door, _)) = site.entrance() {
+        if site.door.is_some() {
             let (plaster, tile) = pigments(id, site);
             let kit = crate::kit::kit().expect("building kit validated at placement");
-            model.house(site, ground(door, 0.), plaster, tile, kit);
+            model.house(site, plaster, tile, kit);
         } else if let Some(prop) = site.prop {
             tree = model.nature(site, prop, crown_rise);
         } else {
             model.section(Part::Basin, |m| m.basin(site));
         }
         if elevation != 0. {
-            for (piece, _) in &mut model.pieces {
-                match piece {
-                    Shape::Block { center, .. } => center.y += elevation,
-                    Shape::Triangle(points) => {
-                        for p in points {
-                            p.y += elevation;
-                        }
-                    }
-                }
-            }
+            model.translate(Vec3::Y * elevation);
         }
         model.bounds = if let Some(tree) = tree {
             let trunk = Self::extent(&model.pieces[tree.trunk]);
@@ -149,6 +140,19 @@ impl Model {
             Self::extent(&model.pieces)
         };
         model
+    }
+
+    fn translate(&mut self, offset: Vec3) {
+        for (piece, _) in &mut self.pieces {
+            match piece {
+                Shape::Block { center, .. } => *center += offset,
+                Shape::Triangle(points) => {
+                    for p in points {
+                        *p += offset;
+                    }
+                }
+            }
+        }
     }
 
     // Include roof overhangs, open leaves and attachments outside
