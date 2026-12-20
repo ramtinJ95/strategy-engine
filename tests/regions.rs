@@ -164,12 +164,23 @@ fn survey_explicitly_rejects_resident_fingerprint() {
         .stdin
         .take()
         .unwrap()
-        .write_all(b"{\"op\":\"fingerprint\"}\n")
+        .write_all(b"{\"op\":\"inspect\"}\n{\"op\":\"fingerprint\"}\n{\"op\":\"inspect\"}\n")
         .unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(!out.status.success());
-    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert!(reply["error"].as_str().unwrap().contains("unsupported"));
+    let replies: Vec<Value> = serde_json::Deserializer::from_slice(&out.stdout)
+        .into_iter()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(replies.len(), 3);
+    assert!(replies[0].get("error").is_none());
+    assert!(
+        replies[1]["error"]
+            .as_str()
+            .unwrap()
+            .contains("unsupported")
+    );
+    assert_eq!(replies[0], replies[2]);
 }
 
 #[test]

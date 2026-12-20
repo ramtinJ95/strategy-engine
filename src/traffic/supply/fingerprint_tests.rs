@@ -1,3 +1,5 @@
+mod fields;
+
 use super::*;
 use crate::{Command, Fingerprint, Session, Trial};
 

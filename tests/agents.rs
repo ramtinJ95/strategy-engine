@@ -5,6 +5,8 @@ use std::process::{Child, Command, Stdio};
 const ENGINE: &str = env!("CARGO_BIN_EXE_strategy-engine");
 const SCENE: &str = include_str!("../scenes/terrace.jsonl");
 
+#[path = "agents/fingerprint_plan.rs"]
+mod fingerprint_plan;
 #[path = "agents/working_street.rs"]
 mod working_street;
 
@@ -384,6 +386,26 @@ mod drive {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap()
+    }
+
+    #[test]
+    #[ignore = "offscreen inspection; requires a wgpu adapter"]
+    fn compact_viewer_frames_reject_fingerprint_without_changing_the_trial() {
+        let replies = run(
+            viewer(&["--compact", "scenes/production.jsonl"]),
+            r#"{"op":"inspect"}
+{"op":"fingerprint"}
+{"op":"inspect"}"#,
+            false,
+        );
+        assert_eq!(replies[0]["traffic"]["tick"], 0);
+        assert!(
+            replies[1]["error"]
+                .as_str()
+                .unwrap()
+                .contains("unsupported")
+        );
+        assert_eq!(replies[0], replies[2]);
     }
 
     #[test]

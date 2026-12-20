@@ -173,6 +173,10 @@ fn fingerprint_matches_fresh_replay_and_leaves_future_steps_unchanged() {
         expected[0]["sections"]["clock"],
         "471ab073df7a1e136eb8bb1824dfbabe87d030d78be628801f432d8e0f903f8f"
     );
+    assert_eq!(
+        expected[0]["combined"],
+        "c6d8033cd0e20b1cb7b193cf8665de876f569c8d6310331b533029cbfd352a5f"
+    );
     let (before, after) = (&expected[5], &expected[6]);
     assert_eq!(
         before["sections"]["initializer"],

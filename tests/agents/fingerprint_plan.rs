@@ -1,0 +1,106 @@
+use serde_json::{Value, json};
+use strategy_engine::{Command, Fingerprint, Reply, Session};
+
+fn layout() -> Value {
+    json!({
+        "roads":{"path":[[-5,0],[5,0]]},
+        "sites":{
+            "from":{"center":[-9,0],"size":[4,4],"door":"east","door_angle":90},
+            "to":{"center":[9,0],"size":[4,4],"door":"west","door_angle":90},
+            "extra":{"center":[0,24],"size":[6,6],"door":"north"}
+        }
+    })
+}
+
+fn read(plan: &Value) -> Fingerprint {
+    let mut s = Session::default();
+    for cmd in [
+        json!({"op":"map","plan":plan}),
+        json!({"op":"traffic","flows":[{"from":"from","to":"to","count":1,"interval_ticks":24}]}),
+        json!({"op":"step","ticks":60}),
+    ] {
+        s.execute(serde_json::from_value(cmd).unwrap()).unwrap();
+    }
+    let Reply::Fingerprint(f) = s.execute(Command::Fingerprint {}).unwrap() else {
+        unreachable!()
+    };
+    f
+}
+
+fn compare(a: &Value, b: &Value, field: &str) {
+    let (mut before, mut after) = (read(a), read(b));
+    assert_ne!(
+        before.sections.remove("plan"),
+        after.sections.remove("plan"),
+        "{field}"
+    );
+    assert_ne!(before.combined, after.combined, "{field}");
+    assert_eq!(before.sections, after.sections, "{field}");
+}
+
+#[test]
+fn fingerprint_distinguishes_adjacent_optional_site_heights() {
+    let (mut wall, mut roof) = (layout(), layout());
+    wall["sites"]["extra"]["wall_height"] = json!(3.0);
+    roof["sites"]["extra"]["roof_rise"] = json!(3.0);
+    compare(&wall, &roof, "wall_height vs roof_rise");
+}
+
+#[test]
+fn fingerprint_tracks_authored_fields_off_the_delivery_route() {
+    // All changes go through map validation, not a private World edit.
+    let check = |base: &Value, at: &str, field: &str, value: Value| {
+        let mut edited = base.clone();
+        edited.pointer_mut(at).unwrap()[field] = value;
+        compare(base, &edited, field);
+    };
+    let mut plan = layout();
+    let site = "/sites/extra";
+    for (field, value) in [
+        ("door", Value::Null),
+        ("wall_height", json!(3.0)),
+        ("roof_rise", json!(3.0)),
+        ("door_angle", json!(45)),
+        ("landmark", json!("sails")),
+        ("asset_seed", json!(7)),
+    ] {
+        check(&plan, site, field, value);
+    }
+    plan["sites"]["extra"]["door"] = Value::Null;
+    check(&plan, site, "prop", json!("oak"));
+
+    let building = &mut plan["sites"]["extra"];
+    *building = json!({"center":[0,24],"size":[6,5.25],"door":"east",
+        "wall_height":3.64,"roof_rise":1.33,"door_angle":90});
+    let kit = json!({"roof":"hip","front_bay":"window","side_bay":"window",
+        "plaster":"lime","tile":"tile"});
+    check(&plan, site, "construction", kit.clone());
+    plan["sites"]["extra"]["construction"] = kit;
+    check(
+        &plan,
+        "/sites/extra/construction",
+        "plaster",
+        json!("ochre"),
+    );
+
+    let mut plan = layout();
+    plan["spans"]["pass"] = json!({"center":[0,-40],"size":[16,12],"height":5,
+        "clear_height":3.25,"opening_width":5});
+    let span = "/spans/pass";
+    check(&plan, span, "stair_x", json!(5));
+    let bank = json!({"length":11,"height":5});
+    check(&plan, span, "west_bank", bank.clone());
+    check(&plan, span, "east_bank", bank.clone());
+    plan["spans"]["pass"]["west_bank"] = bank;
+    check(&plan, "/spans/pass/west_bank", "link_z", json!(-40));
+
+    let mut plan = layout();
+    plan["terrace"] = json!({"edge_z":-25,"stair_x":0,"steps":10});
+    check(&plan, "/terrace", "steps", json!(11));
+    let mut plan = layout();
+    plan["relief"] = json!({"seed":17,"peak":4,"half_pass":18});
+    check(&plan, "/relief", "seed", json!(18));
+    let mut plan = layout();
+    plan["roads"]["spur"] = json!([[-5, -20], [5, -20]]);
+    check(&plan, "/roads", "spur", json!([[-5, -20], [6, -20]]));
+}

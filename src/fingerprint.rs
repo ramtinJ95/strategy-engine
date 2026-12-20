@@ -1,6 +1,9 @@
 //! Fingerprint v1. A fixed schema, not a serialization of protocol replies.
 //! Field order, section names/order and variant tags are part of the version.
 //! Variable lengths and indices are u64 LE. Float bytes include the sign of zero.
+#[cfg(test)]
+pub(crate) mod tests;
+
 use crate::{
     Archetype, Bank, Bay, Construction, CrownClearance, Finish, Hit, Landmark, Part, PlacedSite,
     Prop, Relief, Road, Roof, Side, Site, Span, Terrace, World, spatial::Bounds, terrain::Field,
@@ -44,11 +47,13 @@ impl Section {
 }
 
 impl Fingerprint {
+    /// Hash the combined domain (prefix, version, "combined"), then each name and 64-character hex digest in order: plan, initializer, clock (includes tick), residents, lanes, supply, production, work.
     pub(crate) fn new(tick: u64, parts: impl IntoIterator<Item = Section>) -> Self {
         let mut combined = Section::new("combined");
         let mut sections = BTreeMap::new();
         for part in parts {
             let name = part.0;
+            debug_assert!(!sections.contains_key(name), "duplicate section: {name}");
             let digest = part.finish();
             name.feed(&mut combined);
             digest.feed(&mut combined);
