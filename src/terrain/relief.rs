@@ -46,6 +46,9 @@ pub(crate) struct Field {
     base: Option<Arc<Base>>,
 }
 
+// Relief rebuilds the dry base and drainage; the saved hydrology recuts the grid.
+crate::fingerprint::record!(Field: plan; skip grid, base);
+
 #[derive(Debug)]
 struct Base {
     land: Arc<Lattice>,

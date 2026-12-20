@@ -1,0 +1,136 @@
+//! Sections are computed only on request, never during advancement.
+use super::{
+    Agent, Amount, Assignment, Cargo, Demand, Flow, Lane, Leg, Manifest, Order, Phase, Process,
+    State, Stock, Traffic, TrafficStatus, Work, control::Detour,
+};
+use crate::{
+    Fingerprint, World,
+    fingerprint::{Canonical, Section, record, tags},
+};
+
+tags!(State { Idle = 0, Queued = 1, Walking = 2, Waiting = 3, Blocked = 4, Arrived = 5 });
+tags!(TrafficStatus { Running = 0, Complete = 1, Shortage = 2, Stalled = 3 });
+tags!(Cargo { Crate = 0 });
+tags!(Phase { Preparing = 0, Ready = 1, Travelling = 2, Working = 3, AwaitingReturn = 4,
+    Returning = 5, Finished = 6 });
+
+record!(Order: job, prepare_ticks, unit_ticks, units);
+record!(Flow: from, to, count, interval_ticks, trips, cargo, orders);
+record!(Assignment: order, phase, units_done, ticks_left);
+record!(Work: assigned, preparing, working, finished, units_done);
+record!(Stock: site, good, units);
+record!(Demand: from, to, good, units);
+record!(Amount: good, units);
+record!(Process: site, inputs, output, batches, ticks);
+record!(Manifest: at_source, carried, delivered);
+record!(Detour: avoid, original);
+// level_names is scratch capacity; Agent.level holds the current name.
+record!(Lane: flow, leg, reverse, active, delivery, yield_to, held, detour, manifest, trip,
+    returning, started_at, arrived, ready_at; skip level_names);
+
+impl Canonical for Leg {
+    fn feed(&self, out: &mut Section) {
+        let Self {
+            forecast,
+            bounds: (lo, hi),
+            corridor: _, // District broad phase derived from forecast and bounds.
+            offsets,
+        } = self;
+        forecast.feed(out);
+        lo.feed(out);
+        hi.feed(out);
+        offsets.feed(out);
+    }
+}
+
+impl Traffic {
+    pub(crate) fn fingerprint(&self, world: &World) -> Fingerprint {
+        let Self {
+            tick,
+            status,
+            arrived,
+            agents,
+            lanes,
+            supply,
+            work,
+            districts: _,
+            pool: _,
+            workers_last_tick: _,
+            task_workers_last_tick: _,
+        } = self;
+
+        let mut plan = Section::new("plan");
+        world.feed(&mut plan);
+        let mut clock = Section::new("clock");
+        tick.feed(&mut clock);
+        status.feed(&mut clock);
+        arrived.feed(&mut clock);
+
+        let mut residents = Section::new("residents");
+        let mut jobs = Section::new("work");
+        work.feed(&mut jobs);
+        agents.len().feed(&mut residents);
+        agents.len().feed(&mut jobs);
+        for Agent {
+            lane,
+            release,
+            state,
+            position,
+            level,
+            wait_ticks,
+            arrived_at,
+            task,
+            elapsed,
+            next,
+        } in agents
+        {
+            lane.feed(&mut residents);
+            release.feed(&mut residents);
+            state.feed(&mut residents);
+            position.feed(&mut residents);
+            level.feed(&mut residents);
+            wait_ticks.feed(&mut residents);
+            arrived_at.feed(&mut residents);
+            elapsed.feed(&mut residents);
+            next.feed(&mut residents);
+            task.feed(&mut jobs);
+        }
+
+        let mut admission = Section::new("lanes");
+        lanes.feed(&mut admission);
+        let mut initializer = Section::new("initializer");
+        let mut stock = Section::new("supply");
+        let mut production = Section::new("production");
+        supply.is_some().feed(&mut initializer);
+        supply.is_some().feed(&mut stock);
+        supply.is_some().feed(&mut production);
+        lanes.len().feed(&mut initializer);
+        for lane in lanes {
+            if supply.is_some() {
+                // Crews can change destination, never home or roster size.
+                lane.flow.from.feed(&mut initializer);
+                lane.flow.count.feed(&mut initializer);
+            } else {
+                lane.flow.feed(&mut initializer);
+            }
+        }
+        if let Some(board) = supply {
+            board.fingerprint(&mut initializer, &mut stock, &mut production);
+        }
+
+        // "scripts" reserved for future controller identity and state, absent in v1.
+        Fingerprint::new(
+            *tick,
+            [
+                plan,
+                initializer,
+                clock,
+                residents,
+                admission,
+                stock,
+                production,
+                jobs,
+            ],
+        )
+    }
+}
