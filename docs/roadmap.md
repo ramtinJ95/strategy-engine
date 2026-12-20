@@ -338,9 +338,9 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Add `scenes/crossing.jsonl`'s standalone terrace edge to `pixel_rays_respect_closed_edges_at_adjacent_floats`
 - [ ] Move `Camera::plane` (pan, zoom, minimap) onto the analytic `f64` ray or document why it keeps the `f32` inverse
 - [x] Try another portal when `auto_roads` drops a connector at the terrace rim; test a shelf site at `[-8,-13.25]` with `stair_x: -12` and `north_terrace_x: -5` (#112)
-- [ ] Consider shorter legal straight connectors to authored or generated roads after a rim rejection; the retry currently considers only portals
-- [x] Pin today's portal-only retry: a shelf house beside a shorter authored spur still gets the 10 m stair connection (#125)
-- [x] Assert that `generated_roads` is empty after the authored `short` road is added in `terrace_rim_retry_skips_a_shorter_connection_to_an_authored_road` (#139)
+- [ ] [Shorten straight rim retries](testing.md#retry-a-terrace-landing) on authored and generated roads serving the chosen landing; preserve the delivery beside a detached spur
+- [x] Pin the original portal-only retry: a shelf house beside a shorter authored spur got the 10 m stair connection (#125)
+- [x] Assert that `generated_roads` is empty after the authored `short` road fills the gap to the spur (#139)
 - [ ] [Reuse the router across rim rejections](testing.md#retry-a-terrace-landing) while the roads are unchanged; bound solves on an eight-house shelf (in review: #171)
 - [x] [Normalise decimal flush faces](testing.md#decimal-terrace-faces) like heights: `center: [0,0.2]`, `size: [16.2,12]` and `edge_z: -7.9` (#108)
 - [ ] Draw the SVG preview’s south edge from the span bounds; the rectangle starts at the resolved north face but takes its height from `world_size`

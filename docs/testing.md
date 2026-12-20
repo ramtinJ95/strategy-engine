@@ -3177,27 +3177,51 @@ directly on the same level without hitting an obstacle or violating a rim.
 The retry competes at its actual length, keeping the site's original tie
 order. If no such landing exists, the connector is omitted.
 
-The retry considers only portals, not shorter connections to existing roads.
-In the [authored spur test](../tests/terrain/turn.rs), remove the south
-house, set `stair_x` to −18 and add a ground road `[[-18,-9],[-13,-9]]`.
-The retry builds all 10 m to the stair, overlapping the spur for 5 m.
-An explicit road from `[-8,-9]` to `[-13,-9]` is legal and needs only 5 m.
+How much of the road to the stair still needs building? Give the shelf
+a 5 m spur from the landing:
 
-The router now keeps its reverse search and corner budget until a road
-is added. A new segment farther from a house than its rejected shortcut
-cannot change that first choice, even if it is closer than the retry.
-An equal distance can: generated roads come before portals. Run:
+```sh
+{
+  head -1 scenes/terrace-rim.jsonl | jq -c '.plan |= (
+    .auto_roads = true | .terrace.stair_x = -18 |
+    .spans.pass.north_terrace_x = -5 | .sites.north.center = [-8,-13.25] |
+    .sites.south.center = [-18,9] |
+    .roads = {spur:{level:"ground",points:[[-18,-9],[-13,-9]]}})'
+  echo '{"op":"inspect"}'
+  tail -1 scenes/terrace-rim.jsonl
+  echo '{"op":"step","ticks":1000}'
+} | target/release/strategy-engine | jq -c '.generated_roads // .agents // empty'
+```
+
+Look for `[[-8,-9],[-13,-9]]`, not a 10 m road duplicating the spur.
+The crate still arrives at tick 986. A detached spur at `[[-13,-9],[-13,-11]]`
+would strand the delivery, so the retry runs all the way to the stair.
+
+For each segment of a road serving the chosen landing, try the nearest
+point on that segment. Keep a strictly shorter, visible, rim-safe join
+on the same level. Ties keep the landing, then the first road in build
+order. A road qualifies if it touches the landing or is a generated
+branch ending on an already qualifying road. This conservative check
+doesn't search arbitrary chains of pinned roads. It saves new road, not
+necessarily travel time: the [deck test](../tests/terrain/turn.rs) uses
+an existing stroke via `[3,-8]` and arrives at 1,139 instead of 1,088.
+
+The router keeps its reverse search and corner budget until a road is
+added. A new segment farther away than the rejected shortcut can't beat
+that first choice, but can shorten the retry. Check just that new stroke.
+A tie with the shortcut reopens the first choice: roads precede portals.
 
 ```sh
 cargo test --locked --lib rim_retries_share_the_unchanged_road_set -- --nocapture
 ```
 
-On the eight-house shelf, four 24 m links win before a long retry.
-Expect the same eight roads with at most eight routers and ten solves
-(previously 17 and 15). The two-house case checks the equal-distance
-join. In general there is at most one router per added road plus a final
-unsuccessful round. Each remaining entrance can be solved once and
-retried once per round, so total solves can still be quadratic.
+On the eight-house shelf, expect five 24 m links and three 6 m links
+without overlap, at most eight routers, ten solves and seven road
+classifications for one retry landing. Each landing used for retries
+classifies each stroke at most once, checking a generated endpoint
+against earlier qualifying strokes. Each remaining entrance can be
+solved once and retried once per round, so total solves can still be
+quadratic. The two-house case checks the equal-distance join.
 
 ### Decimal terrace faces
 
@@ -5732,7 +5756,7 @@ or normal engine builds. The movement test uses the serial schedule.
 | Town with a blocked bakery approach | 1,000 footprint clips |
 | Same town, no pinned roads, generate the network | 4,000,000 clips |
 | 96 entrances behind one 380 m wall | 400,000 clips |
-| [Eight shelf entrances with rim retries](#retry-a-terrace-landing) | 8 routers, 10 solves |
+| [Eight shelf entrances with rim retries](#retry-a-terrace-landing) | 8 routers, 10 solves, 7 feeder checks |
 | Avenues ticks 481–504 | 8 bucket visits per final on-road walker per tick, averaged |
 | Regroup 256 disjoint lanes | 8,192 endpoint comparisons and corridor checks combined |
 | 384 m range initial static upload | 7 MiB |
