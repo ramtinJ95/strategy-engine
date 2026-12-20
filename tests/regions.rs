@@ -311,14 +311,25 @@ fn rapid_refocus_budget_pins_and_hysteresis() {
 
 #[test]
 fn survey_explicitly_rejects_resident_fingerprint() {
+    let pkg = Package::new(range());
+    check_resident_queries("--regions", &pkg.0);
+}
+
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "offscreen inspection; requires a wgpu adapter"]
+fn drive_rejects_malformed_resident_queries() {
+    check_resident_queries("--drive", "scenes/production.jsonl".as_ref());
+}
+
+fn check_resident_queries(mode: &str, scene: &std::path::Path) {
     use std::{
         io::Write,
         process::{Command, Stdio},
     };
-    let pkg = Package::new(range());
     let mut child = Command::new(env!("CARGO_BIN_EXE_strategy-engine"))
-        .arg("--regions")
-        .arg(&pkg.0)
+        .arg(mode)
+        .arg(scene)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -327,7 +338,7 @@ fn survey_explicitly_rejects_resident_fingerprint() {
         .stdin
         .take()
         .unwrap()
-        .write_all(b"{\"op\":\"inspect\"}\n{\"op\":\"fingerprint\"}\n{\"op\":\"custody_trace\"}\n{\"op\":\"inspect\"}\n")
+        .write_all(include_bytes!("traces/resident-queries.jsonl"))
         .unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(!out.status.success());
@@ -335,21 +346,27 @@ fn survey_explicitly_rejects_resident_fingerprint() {
         .into_iter()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(replies.len(), 4);
+    assert_eq!(replies.len(), 9);
     assert!(replies[0].get("error").is_none());
+    assert_eq!(
+        replies[1]["error"],
+        "fingerprint unsupported outside a resident session"
+    );
+    assert_eq!(
+        replies[2]["error"],
+        "custody trace unsupported outside a resident session"
+    );
+    assert_eq!(replies[1], replies[3]);
+    assert_eq!(replies[2], replies[4]);
+    assert_eq!(replies[2], replies[5]);
+    assert_eq!(replies[2], replies[6]);
     assert!(
-        replies[1]["error"]
+        replies[7]["error"]
             .as_str()
             .unwrap()
-            .contains("unsupported")
+            .contains("unknown variant")
     );
-    assert!(
-        replies[2]["error"]
-            .as_str()
-            .unwrap()
-            .contains("unsupported")
-    );
-    assert_eq!(replies[0], replies[3]);
+    assert_eq!(replies[0], replies[8]);
 }
 
 #[test]

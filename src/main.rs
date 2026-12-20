@@ -2,7 +2,9 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
 use strategy_engine::{
-    Command, Session, regions,
+    Command, Session,
+    journal::{Comparison, Trace},
+    regions,
     scenario::{Candidate, Scenario},
 };
 
@@ -24,6 +26,42 @@ enum ScenarioCommand {
     },
     OpenScenario {
         revision: String,
+    },
+}
+
+// Keep the envelope untagged at the serde level: decode the trace directly
+// into its bounded collections, without buffering a tagged enum's contents.
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct JournalQuery {
+    op: JournalOp,
+    trace: Option<Trace>,
+    plan: Option<strategy_engine::Plan>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+enum JournalOp {
+    #[serde(rename = "export_journal")]
+    Export,
+    #[serde(rename = "replay_journal")]
+    Replay,
+    #[serde(rename = "restore_journal")]
+    Restore,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+enum JournalReply<'a> {
+    Journal {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        stopped: Option<&'static str>,
+        trace: &'a Trace,
+    },
+    Replayed(Comparison),
+    Restored {
+        paused: bool,
+        #[serde(flatten)]
+        report: Comparison,
     },
 }
 
@@ -78,7 +116,7 @@ fn main() -> io::Result<ExitCode> {
             regions::Stream::open(file.as_ref(), render)
         }
         .map_err(io::Error::other)?;
-        return stream(|action, out| {
+        return action_stream(|action, out| {
             world
                 .execute(action)
                 .map(|reply| serde_json::to_writer(out, &reply))
@@ -107,7 +145,7 @@ fn main() -> io::Result<ExitCode> {
             }
         };
         let mut driver = Driver::new(path).map_err(io::Error::other)?;
-        return stream(|action, out| {
+        return action_stream(|action, out| {
             let summary = compact && !matches!(action, Action::Inspect {});
             let reply = driver.execute(action)?;
             Ok(if summary && let Reply::Frame(frame) = &reply {
@@ -144,6 +182,14 @@ fn main() -> io::Result<ExitCode> {
         serde_json::to_writer(io::stdout().lock(), &Command::schema())?;
         println!();
         return Ok(ExitCode::SUCCESS);
+    }
+    if args == ["--journal", "--schema"] {
+        serde_json::to_writer(io::stdout().lock(), &schemars::schema_for!(JournalQuery))?;
+        println!();
+        return Ok(ExitCode::SUCCESS);
+    }
+    if args == ["--journal"] {
+        return journal();
     }
     if args == ["--scenario", "--schema"] {
         serde_json::to_writer(io::stdout().lock(), &schemars::schema_for!(ScenarioCommand))?;
@@ -216,6 +262,7 @@ fn main() -> io::Result<ExitCode> {
         eprintln!("usage: strategy-engine [--schema]  (reads JSON Lines from stdin)");
         eprintln!("       strategy-engine --support-fixture FILE.json");
         eprintln!("       strategy-engine --scenario DIR or --scenario --schema");
+        eprintln!("       strategy-engine --journal [--schema]");
         eprintln!("       strategy-engine --bake-regions [--navigation] SCENE.jsonl NEW.sqlite");
         eprintln!(
             "       strategy-engine --regions [--render|--navigation] REGION.sqlite or --regions --schema"
@@ -231,42 +278,113 @@ fn main() -> io::Result<ExitCode> {
         return Ok(ExitCode::from(2));
     }
 
-    stream(|cmd, out| {
+    lines(|line, out| {
+        let cmd = serde_json::from_str(line).map_err(|e| e.to_string())?;
         session
             .execute(cmd)
             .map(|reply| serde_json::to_writer(out, &reply))
     })
 }
 
-fn stream<C: serde::de::DeserializeOwned>(
+// Only the survey and viewer lack resident queries. Identify the operation
+// even when its arguments are wrong, without changing resident diagnostics.
+fn action_stream<C: serde::de::DeserializeOwned>(
     mut send: impl FnMut(C, &mut dyn Write) -> Result<serde_json::Result<()>, String>,
 ) -> io::Result<ExitCode> {
+    #[derive(Deserialize)]
+    #[serde(tag = "op", rename_all = "snake_case")]
+    enum ResidentQuery {
+        Fingerprint(serde::de::IgnoredAny),
+        CustodyTrace(serde::de::IgnoredAny),
+    }
+
     lines(|line, out| {
-        serde_json::from_str::<C>(line)
-            .map_err(|e| {
-                // Survey and viewer protocols do not accept resident queries.
-                // Keep their action schemas closed and explain this mismatch.
-                match serde_json::from_str(line) {
-                    Ok(Command::Fingerprint {}) => {
-                        "fingerprint unsupported outside a resident session".into()
-                    }
-                    Ok(Command::CustodyTrace { .. }) => {
-                        "custody trace unsupported outside a resident session".into()
-                    }
-                    _ => e.to_string(),
-                }
-            })
-            .and_then(|cmd| send(cmd, out))
+        let action = serde_json::from_str(line).map_err(|e| match serde_json::from_str(line) {
+            Ok(ResidentQuery::Fingerprint(_)) => {
+                "fingerprint unsupported outside a resident session".into()
+            }
+            Ok(ResidentQuery::CustodyTrace(_)) => {
+                "custody trace unsupported outside a resident session".into()
+            }
+            Err(_) => e.to_string(),
+        })?;
+        send(action, out)
+    })
+}
+
+fn journal() -> io::Result<ExitCode> {
+    use std::io::Read;
+    const LIMIT: usize = 2 << 20;
+    let mut session = Session::recording()?;
+    let mut input = io::stdin().lock();
+    let records = std::iter::from_fn(|| {
+        let mut line = Vec::new();
+        match input
+            .by_ref()
+            .take(LIMIT as u64 + 1)
+            .read_until(b'\n', &mut line)
+        {
+            Ok(0) => None,
+            Ok(n) if n > LIMIT && !line.ends_with(b"\n") => {
+                Some(input.skip_until(b'\n').map(|_| line))
+            }
+            Ok(_) => Some(Ok(line)),
+            Err(error) => Some(Err(error)),
+        }
+    });
+    responses(records, |line, out| {
+        let line = line.strip_suffix(b"\n").unwrap_or(&line);
+        if line.len() > LIMIT {
+            return Err("journal input exceeds 2 MiB".into());
+        }
+        let line = std::str::from_utf8(line).map_err(|e| e.to_string())?;
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if !serde_json::from_str::<Operation>(line).is_ok_and(|tag| {
+            matches!(
+                tag.op.as_str(),
+                "export_journal" | "replay_journal" | "restore_journal"
+            )
+        }) {
+            let command = serde_json::from_str(line).map_err(|e| e.to_string())?;
+            return Ok(serde_json::to_writer(out, &session.execute(command)?));
+        }
+        let query: JournalQuery = serde_json::from_str(line).map_err(|e| e.to_string())?;
+        let reply = match (query.op, query.trace, query.plan) {
+            (JournalOp::Export, None, None) => JournalReply::Journal {
+                stopped: session.journal_stop(),
+                trace: session.export_journal()?,
+            },
+            (JournalOp::Replay, Some(trace), None) => {
+                JournalReply::Replayed(session.replay_journal(trace)?)
+            }
+            (JournalOp::Restore, Some(trace), Some(plan)) => JournalReply::Restored {
+                paused: true,
+                report: session.prepare_restore(plan, trace)?.publish(),
+            },
+            (JournalOp::Restore, ..) => {
+                return Err("restore_journal requires a plan and trace".into());
+            }
+            (_, _, Some(_)) => return Err("only restore_journal takes a plan".into()),
+            _ => return Err("only replay_journal requires a trace".into()),
+        };
+        Ok(serde_json::to_writer(out, &reply))
     })
 }
 
 fn lines(
     mut send: impl FnMut(&str, &mut dyn Write) -> Result<serde_json::Result<()>, String>,
 ) -> io::Result<ExitCode> {
+    responses(io::stdin().lock().lines(), |line, out| send(&line, out))
+}
+
+fn responses<T>(
+    records: impl Iterator<Item = io::Result<T>>,
+    mut send: impl FnMut(T, &mut dyn Write) -> Result<serde_json::Result<()>, String>,
+) -> io::Result<ExitCode> {
     let mut output = io::stdout().lock();
     let mut status = ExitCode::SUCCESS;
-    for line in io::stdin().lock().lines() {
-        match send(&line?, &mut output) {
+    for line in records {
+        match send(line?, &mut output) {
             Ok(written) => written?,
             Err(error) => {
                 status = ExitCode::FAILURE;
