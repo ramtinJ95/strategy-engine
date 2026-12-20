@@ -12,7 +12,7 @@ static COUNTER: Counter = Counter;
 // Other library tests allocate concurrently. These trials step entirely
 // on the calling thread, so only count that thread's allocations.
 thread_local! {
-    static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+    pub(super) static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
 }
 
 // SAFETY: the counter uses constant-initialized, non-dropping TLS and
