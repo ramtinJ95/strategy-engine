@@ -282,3 +282,91 @@ impl<'a> Reads<'a> for &mut Map<'a> {
         Ok(best)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::traffic::allocations::ALLOCATIONS;
+    use serde_json::json;
+
+    #[test]
+    fn cold_crossing_sites_block_but_ticks_need_no_pages_or_allocations() {
+        let map = include_str!("../../../scenes/ridge.jsonl")
+            .lines()
+            .next()
+            .unwrap();
+        let roads = include_str!("../../../tests/terrain/layered-roads.jsonl");
+        let order = include_str!("../../../tests/terrain/stair-delivery.jsonl");
+        let (bypass, supply) = order.split_once('\n').unwrap();
+        let input = format!("{map}\n{roads}{bypass}\n");
+        let dir = std::env::temp_dir().join(format!("stair-trial-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let source = dir.join("source");
+        let package = dir.join("package");
+        std::fs::write(&source, &input).unwrap();
+        let receipt = import_crossing(&source, &package).unwrap();
+        let mut s = CrossingStream::open(&package, &receipt).unwrap();
+
+        // The crossing sits on the shared corner of four 48 m cells.
+        assert_eq!(
+            s.index.inputs.spans[0].1.stairs,
+            Some([DVec2::new(-7., 5.), DVec2::new(-7., 21.)])
+        );
+        assert!(s.index.layers.sites.is_empty());
+        assert_eq!(s.pages.loads, 0);
+        let mut reader = s.index.map(&mut s.pages).unwrap();
+        for _ in 0..2 {
+            for (record, key) in s.index.pages.iter().zip([[3, 3], [3, 4], [4, 3], [4, 4]]) {
+                assert_eq!(reader.page(record).unwrap().key, key);
+                assert!(reader.pages.cache.len() <= 2);
+            }
+        }
+        assert_eq!(s.pages.loads, 8);
+
+        let mut r = Session::default();
+        for line in input.lines() {
+            r.execute(serde_json::from_str(line).unwrap()).unwrap();
+        }
+        for (level, points, site) in [
+            ("ridge", [[-9, 1], [-14, 1]], "west"),
+            ("ground", [[8, 9], [6, 9]], "stone"),
+        ] {
+            s.pages.cache.clear();
+            let cmd = json!({"op":"forecast","route":{"on":{ "level":level,"points":points }},
+                             "speed":2,"width":0.8,"height":1.8});
+            let expected = r
+                .execute(serde_json::from_value(cmd.clone()).unwrap())
+                .unwrap();
+            let actual = s.execute(serde_json::from_value(cmd).unwrap()).unwrap();
+            assert_eq!(json!(actual), json!(expected));
+            assert_eq!(json!(actual)["hit"]["site"], site);
+            assert_eq!(json!(actual)["hit"]["level"], level);
+        }
+
+        s.execute(serde_json::from_str(supply).unwrap()).unwrap();
+        assert_eq!(s.session.traffic().unwrap().census().worker_limit, 1);
+        s.pages.cache.clear();
+        let before = s.pages.loads;
+        ALLOCATIONS.set(0);
+        for tick in 1..=3151 {
+            let Reply::Traffic(t) = s.execute(Command::Step { ticks: 1 }).unwrap() else {
+                unreachable!()
+            };
+            assert_eq!(t.tick, tick);
+        }
+        assert_eq!(ALLOCATIONS.get(), 0);
+        assert_eq!(s.pages.loads, before);
+        assert_eq!(
+            s.session
+                .traffic()
+                .unwrap()
+                .census()
+                .supply
+                .unwrap()
+                .delivered,
+            2
+        );
+        drop(s);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
