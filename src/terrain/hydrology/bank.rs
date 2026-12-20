@@ -5,8 +5,14 @@ use std::collections::{HashMap, VecDeque};
 
 // Cut is relative to the original terrain: a native cliff isn't a bank
 // built by the solver. Limit the added grade to 90%, including diagonals.
-const MAX_CUT: f64 = 4.5;
-const GRADE: f64 = 0.9;
+pub(super) const MAX_CUT: f64 = 4.5;
+pub(super) const CORE: f64 = 0.90;
+
+// Use the steeper of the two native eight-neighbour stencils. Gentle
+// ground gets a grassy shoulder. Allow an exposed cut at a cliff.
+fn grade(a: f64, b: f64, r: f64) -> f64 {
+    r * (0.48 + 0.42 * smooth((a.max(b) - 0.22) / 0.18))
+}
 const DIAGONAL: f64 = std::f64::consts::SQRT_2;
 const DIRECTIONS: [IVec2; 8] = [
     IVec2::X,
@@ -25,8 +31,10 @@ struct Bank {
     at: IVec2,
     links: [usize; 8],
     native: f64,
+    slope: f64,
     stage: f64,
     edge: f64,
+    margin: f64,
     distance: f64,
     desired: f64,
     cut: f64,
@@ -45,10 +53,12 @@ impl Bank {
 
     fn fill(&mut self) {
         self.wet = true;
-        self.cut = self.cut.max(self.native - self.stage + 0.025);
+        self.cut = self
+            .cut
+            .max(self.native - self.stage + 0.025 * smooth(self.edge.max(self.margin - 1.)));
         self.sample.wetness = (0.65 + 0.18 * (self.sample.discharge_lps * 0.001).sqrt())
             .min(1.)
-            .min(0.25 * self.edge as f32);
+            .min(0.25 * self.margin as f32);
     }
 
     fn error(&self, reason: &str) -> String {
@@ -60,7 +70,7 @@ impl Bank {
 
     // Grow only across shared edges. A low vertex behind a dry ridge
     // isn't a lake. Reserve room for a narrower spring on steep ground.
-    fn flood(points: &mut [Self], source: usize, width: f64) {
+    fn flood(points: &mut [Self], source: usize) {
         let start = points[source].at;
         let mut stack = vec![source];
         while let Some(i) = stack.pop() {
@@ -70,17 +80,19 @@ impl Bank {
             }
             let d = p.distance;
             let limit = if (p.at - start).length_squared() <= 14 * 14 {
-                width.min(1.4)
+                1.4
             } else {
-                width
+                8.
             };
-            if d > 0.72
+            if d > CORE
                 && (d >= limit
                     || p.sample.depth <= 0.
                     || p.native - p.stage > MAX_CUT - 0.1
                     || p.edge < 2.
-                    || p.neighbours()
-                        .any(|(j, r)| points[j].native < p.stage.max(p.native - GRADE * r)))
+                    || p.neighbours().any(|(j, r)| {
+                        points[j].native
+                            < p.stage.max(p.native - grade(p.slope, points[j].slope, r))
+                    }))
             {
                 continue;
             }
@@ -106,18 +118,38 @@ impl Bank {
             if p.cut > MAX_CUT {
                 return Err(p.error("cut exceeds 4.5 m"));
             }
-            if p.wet && p.edge < 1.42 {
+            if p.wet && p.margin < 2. {
                 return Err(p.error("water would escape over the bank"));
             }
             let cut = p.cut;
+            let slope = p.slope;
             let stage = if p.wet { p.stage } else { f64::NEG_INFINITY };
             for (j, r) in p.neighbours() {
                 let n = &mut points[j];
                 let old = n.cut;
-                n.cut = n.cut.max(cut - GRADE * r);
+                n.cut = n.cut.max(cut - grade(slope, n.slope, r));
                 n.bank = n.bank.max(stage);
-                if !n.wet && n.native - n.cut < n.bank {
+                if !n.wet && n.native - n.cut < n.bank - 1e-10 {
                     n.fill();
+                    // If the flood just crossed a diagonal saddle, wet
+                    // the lower of its two edge-sharing intermediates.
+                    if r > 1.
+                        && points[i].wet
+                        && !points[j].links[..4].iter().any(|&k| points[k].wet)
+                    {
+                        let cross = points[j].links[..4]
+                            .iter()
+                            .copied()
+                            .filter(|k| points[i].links[..4].contains(k))
+                            .min_by(|&a, &b| points[a].native.total_cmp(&points[b].native));
+                        if let Some(k) = cross {
+                            points[k].fill();
+                            if !queued[k] {
+                                queued[k] = true;
+                                queue.push_back(k);
+                            }
+                        }
+                    }
                 } else if n.cut == old {
                     continue;
                 }
@@ -164,14 +196,24 @@ impl Bank {
                         p.desired
                     }
                 } else {
-                    p.desired + (average - p.desired) * smooth(p.edge - 2.)
+                    let target = p.desired + (average - p.desired) * smooth(p.edge - 2.);
+                    // Retain more original ground at convex corners.
+                    // Shape the bed before grade limiting, never the
+                    // water or its intersection.
+                    let shoulder =
+                        (0.16 * (3. - axial)).max(0.04) * smooth((p.distance - CORE) / 0.4);
+                    target.min(p.native - p.bank - shoulder)
                 }
             })
             .collect();
         for (p, target) in points.iter_mut().zip(targets) {
             let edge = p.edge;
             let bank = if p.wet { MAX_CUT } else { p.native - p.bank };
-            let cap = bank.min(edge_limit(edge));
+            let cap = bank.min(edge_limit(if p.distance >= MARGIN - 2. && p.margin >= 3. {
+                edge.max(p.margin - 1.)
+            } else {
+                edge
+            }));
             if p.cut > cap + TOLERANCE {
                 return Err(p.error("bank too steep at the edge"));
             }
@@ -183,9 +225,10 @@ impl Bank {
             queued[i] = false;
             let p = &points[i];
             let (cut, damp) = (p.cut, p.sample.wetness);
+            let slope = p.slope;
             for (j, r) in p.neighbours() {
                 let n = &mut points[j];
-                let limit = cut + GRADE * r;
+                let limit = cut + grade(slope, n.slope, r);
                 // Moisture travels up to four metres from actual water,
                 // never from a hypothetical extension behind a ridge.
                 let moisture = damp - 0.25 * r as f32;
@@ -212,16 +255,156 @@ pub(super) fn edge_limit(edge: f64) -> f64 {
 }
 
 impl River {
+    // Expand only flat reaches. The radius of a stream is not a limit
+    // on how far a connected depression can flood. Cache candidate reaches
+    // for each 8 m tile outside the regular corridor.
+    fn lake_sections(
+        &self,
+        height: &impl Fn(DVec2) -> f64,
+        half: i32,
+        pass: i32,
+    ) -> Result<HashMap<IVec2, (f64, usize, f64)>, String> {
+        let mut sections = self.sections();
+        let mut stack = vec![];
+        for (&at, &(d, i, _)) in &sections {
+            if d < 7.
+                && self.path[i].head == self.path[i + 1].head
+                && height(at.as_dvec2()) < self.path[i].head
+            {
+                stack.push(at);
+            }
+        }
+        let mut tiles = HashMap::<IVec2, Vec<usize>>::new();
+        let mut project = |at: IVec2| {
+            let p = at.as_dvec2();
+            let tile = at.div_euclid(IVec2::splat(8));
+            let candidates = tiles.entry(tile).or_insert_with(|| {
+                let center = (tile * 8).as_dvec2() + 3.5;
+                let near = self
+                    .path
+                    .iter()
+                    .map(|s| s.at.distance_squared(center))
+                    .fold(f64::INFINITY, f64::min)
+                    .sqrt();
+                // 2 * centre-to-corner plus the longest fitted segment.
+                self.path
+                    .windows(2)
+                    .enumerate()
+                    .filter_map(|(i, w)| {
+                        (w[0].at.distance_squared(center) <= (near + 16.).powi(2)).then_some(i)
+                    })
+                    .collect()
+            });
+            candidates
+                .iter()
+                .map(|&i| {
+                    let a = self.path[i].at;
+                    let b = self.path[i + 1].at;
+                    let v = b - a;
+                    let t = ((p - a).dot(v) / v.length_squared()).clamp(0., 1.);
+                    (p.distance_squared(a.lerp(b, t)), i, t)
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(d, i, t)| (d.sqrt(), i, t))
+                .unwrap()
+        };
+        let mut added = vec![];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(at) = stack.pop() {
+            if !seen.insert(at) || at.x.abs() <= pass + 3 || at.abs().max_element() >= half - 3 {
+                continue;
+            }
+            let (d, i, _) = *sections.entry(at).or_insert_with(|| project(at));
+            if self.path[i].head != self.path[i + 1].head
+                || height(at.as_dvec2()) >= self.path[i].head
+            {
+                continue;
+            }
+            if d > MARGIN - 2. {
+                added.push(at);
+            }
+            if added.len() > 8192 * (half as usize / 192).max(1) {
+                return Err(
+                    "spillway cannot sustain a descending channel: lake footprint too large".into(),
+                );
+            }
+            stack.extend(neighbours(at));
+        }
+        // Surround the flooded cells with a four-metre moisture halo.
+        seen.clear();
+        for _ in 0..4 {
+            let mut halo = Vec::new();
+            for at in added {
+                for p in neighbours(at) {
+                    if p.x.abs() > pass && p.abs().max_element() < half && seen.insert(p) {
+                        sections.entry(p).or_insert_with(|| project(p));
+                        halo.push(p);
+                    }
+                }
+            }
+            added = halo;
+        }
+        Ok(sections)
+    }
+
+    // Project the station constraints onto the same three bed vertices
+    // the query interpolates. Keep the lake floor natural: the outlet
+    // must rise out of a depression even though the surface stays level.
+    fn thalweg(&self, points: &mut [Bank], index: &HashMap<IVec2, usize>) -> bool {
+        let mut low = f64::INFINITY;
+        let mut changed = false;
+        for (i, s) in self.path.iter().enumerate() {
+            let at = s.at.floor();
+            let uv = s.at - at;
+            let (a, b, off) = if uv.x >= uv.y {
+                (uv.x, uv.y, DVec2::X)
+            } else {
+                (uv.y, uv.x, DVec2::Y)
+            };
+            let facet = [(at, 1. - a), (at + off, a - b), (at + 1., b)]
+                .map(|(p, w)| (index[&p.as_ivec2()], w));
+            let mut bed = 0.;
+            let mut stage = 0.;
+            let mut norm = 0.;
+            for (j, w) in facet {
+                let p = &points[j];
+                bed += w * (p.native - p.cut);
+                stage += w * p.stage;
+                if p.wet {
+                    norm += w * w;
+                }
+            }
+            let pool = self.lakes[i];
+            if pool {
+                low = f64::INFINITY;
+            }
+            let delta = bed - (stage - 0.13).min(low + 0.12);
+            if delta > 0.0001 && norm > 0. {
+                for (j, w) in facet {
+                    if points[j].wet {
+                        points[j].cut = (points[j].cut + w * delta / norm).min(MAX_CUT);
+                    }
+                }
+                bed -= delta;
+                changed = true;
+            }
+            if !pool {
+                low = low.min(bed);
+            }
+        }
+        changed
+    }
+
     pub(super) fn contain(
         &mut self,
         height: impl Fn(DVec2) -> f64,
-        width: f64,
         half: i32,
+        pass: i32,
     ) -> Result<(), String> {
         let mut sections: Vec<_> = self
-            .sections()
+            .lake_sections(&height, half, pass)?
             .into_iter()
-            .filter(|(p, _)| p.abs().max_element() < half)
+            .filter(|(p, _)| p.abs().max_element() < half && p.x.abs() > pass)
             .collect();
         sections.sort_unstable_by_key(|(p, _)| (p.y, p.x));
         let index: HashMap<_, _> = sections
@@ -237,14 +420,20 @@ impl River {
                 let p = at.as_dvec2();
                 let native = height(p);
                 let mut bed = native as f32;
-                let sample = self.channel(p, &mut bed, i, t, d);
+                let sample = self.channel(p, &mut bed, i, t, d.min(MARGIN));
+                let edge = (MARGIN - d).max(0.).min(f64::from(
+                    (half - at.abs().max_element()).min(at.x.abs() - pass),
+                ));
+                let margin = 4.;
                 Bank {
                     at,
                     links: DIRECTIONS.map(|v| index.get(&(at + v)).copied().unwrap_or(k)),
                     native,
+                    slope: 0.,
                     stage: self.path[i].between(self.path[i + 1], t).head,
                     distance: d,
-                    edge: (MARGIN - d).min(f64::from(half - at.abs().max_element())),
+                    edge,
+                    margin,
                     desired: (native - f64::from(bed)).min(MAX_CUT),
                     cut: 0.,
                     bank: f64::NEG_INFINITY,
@@ -253,9 +442,42 @@ impl River {
                 }
             })
             .collect();
-        Bank::flood(&mut points, source, width);
+        // Wetness needs four rows of support even where a lake
+        // extends beyond the carve. Measure distance to missing rows.
+        let mut ring = VecDeque::new();
+        for (i, p) in points.iter_mut().enumerate() {
+            if p.links.contains(&i) {
+                p.margin = 1.;
+                ring.push_back(i);
+            }
+        }
+        while let Some(i) = ring.pop_front() {
+            let d = points[i].margin + 1.;
+            for j in points[i].links {
+                if points[j].margin > d {
+                    points[j].margin = d;
+                    ring.push_back(j);
+                }
+            }
+        }
+        for i in 0..points.len() {
+            points[i].slope = points[i]
+                .neighbours()
+                .map(|(j, r)| (points[j].native - points[i].native).abs() / r)
+                .fold(0., f64::max);
+        }
+        Bank::flood(&mut points, source);
         Bank::constrain(&mut points, source)?;
         Bank::finish(&mut points)?;
+        // Two bounded passes tighten station constraints. check_profile
+        // verifies the actual result even if the projections conflict.
+        for _ in 0..2 {
+            if !self.thalweg(&mut points, &index) {
+                break;
+            }
+            Bank::constrain(&mut points, source)?;
+            Bank::finish(&mut points)?;
+        }
         for p in &points {
             let mut sample = p.sample;
             let bed = (p.native - p.cut) as f32;

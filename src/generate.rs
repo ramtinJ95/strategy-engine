@@ -452,6 +452,11 @@ impl Recipe {
             }
             _ => (75, 56, 200),
         };
+        // In roomy wet forests keep a 16 m clearing around the spillway
+        // and group the scatter into stands. This reserves open banks
+        // for settlement without giving later water edits any right to
+        // move a root or rock. Dry scenery keeps its original streams.
+        let wet_forest = self.hydrology.filter(|_| self.forest && self.side >= 192);
         for (prefix, count, first) in [("tree", self.trees, 100), ("rock", self.rocks, rock_seed)] {
             for i in 0..count {
                 let mut roll = Stream::new(self.seed, first + u32::from(i));
@@ -477,6 +482,14 @@ impl Recipe {
                         } else {
                             [roll.offset(312), street + sign * 1.5]
                         }
+                    } else if wet_forest.is_some() {
+                        const STANDS: u32 = 12;
+                        let mut grove = Stream::new(self.seed, 600 + u32::from(i) % STANDS);
+                        let range = extent_x - 64;
+                        [
+                            grove.offset(range) + roll.offset(64 + extra),
+                            grove.offset(range) + roll.offset(64 + extra),
+                        ]
                     } else if self.landscape == Landscape::Town && site.high_crown {
                         // Taper the edges of the stand; expand away from
                         // the houses as the middle fills up.
@@ -490,6 +503,14 @@ impl Recipe {
                         [roll.offset(extent_x + extra), roll.offset(extent_z + extra)]
                     }
                     .into();
+                    if let Some(h) = wet_forest
+                        && site
+                            .center
+                            .distance(glam::IVec2::from(h.spillway.at).as_dvec2())
+                            < 16. + site.size.max_element() * 0.5
+                    {
+                        return false;
+                    }
                     if let Some(field) = &world.relief
                         && !site.on_slope(prop, &field.grid, |p| field.height(p))
                     {

@@ -195,9 +195,8 @@ impl Relief {
     }
 
     pub(crate) fn drainage(self, height: impl Fn(DVec2) -> f32) -> Drainage {
-        Drainage::solve(self.half(), |p| {
-            // Until bridges and grading exist, protect the level pass,
-            // including the full influence of a bank, before routing.
+        Drainage::solve(self.half(), i32::from(self.half_pass), |p| {
+            // Reserve room for the bank and bends along the level pass.
             (p.x.abs() >= f64::from(self.half_pass) + MARGIN + 2.).then(|| height(p))
         })
     }
@@ -492,6 +491,18 @@ impl Lattice {
         let depth = match corners.map(|s| s.depth > 0.) {
             [false, false, false] => return reply,
             [true, true, true] => mix(|s| s.depth),
+            // Exactly on an edge, ignore the opposite corner even if
+            // the neighbouring triangle chose a different wet diagonal.
+            _ if weights.contains(&0.) => {
+                let mut wet = (0..3).filter(|&i| weights[i] > 0. && corners[i].depth > 0.);
+                let Some(i) = wet.next() else { return reply };
+                if wet.next().is_some() {
+                    mix(|s| s.depth)
+                } else {
+                    f64::from(self.heights[indices[i]]) + f64::from(corners[i].depth)
+                        - reply.bed_elevation
+                }
+            }
             _ => {
                 // Use the very same rounded XZ intersections as the
                 // renderer. A thin shore triangle on a steep slope can
@@ -656,6 +667,7 @@ impl World {
         if let Some((id, _)) = self.sites.iter().find(|(_, s)| plan.conflicts(s)) {
             return Err(format!("relief would intersect site {id}"));
         }
+
         if let Some((id, _)) = self
             .sites
             .iter()
@@ -739,6 +751,19 @@ mod tests {
             assert_eq!(field.grid.heights, reference.grid.heights);
             assert_eq!(field.grid.water, reference.grid.water);
         }
+
+        let mut lake = plan;
+        lake.spillway.at = [108, 112];
+        let basin = Relief {
+            seed: 101,
+            ..range()
+        };
+        let mut inline = basin.build(None);
+        let mut parallel = basin.build(Some(&pool));
+        inline.flood(lake).unwrap();
+        parallel.flood(lake).unwrap();
+        assert_eq!(inline.grid.heights, parallel.grid.heights);
+        assert_eq!(inline.grid.water, parallel.grid.water);
     }
 
     #[test]

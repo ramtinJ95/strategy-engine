@@ -58,6 +58,7 @@ struct Node {
 pub(crate) struct Drainage {
     half: i32,
     stride: i32,
+    pass: i32,
     nodes: Vec<Node>,
 }
 
@@ -71,12 +72,13 @@ impl Drainage {
     /// Priority flood. Each newly discovered node drains to an already
     /// settled neighbour. Compare spill height, steps across a flat, then
     /// world row and column. The reverse order sums exact square metres.
-    pub(super) fn solve(half: i32, sample: impl Fn(DVec2) -> Option<f32>) -> Self {
+    pub(super) fn solve(half: i32, pass: i32, sample: impl Fn(DVec2) -> Option<f32>) -> Self {
         let stride = 2 * half / STEP + 1;
         let count = (stride * stride) as u32;
         let mut graph = Self {
             half,
             stride,
+            pass,
             nodes: Vec::with_capacity(count as usize),
         };
         let mut queue = BinaryHeap::new();
@@ -153,6 +155,40 @@ impl Drainage {
         {
             return Err("spillway must lie inside the terrain on a 4 m grid point".into());
         }
+        let path = self.course(plan, &height)?;
+        self.fit_course(path, seed, height)
+    }
+
+    fn course(
+        &self,
+        plan: Hydrology,
+        height: &impl Fn(DVec2) -> f64,
+    ) -> Result<Vec<Station>, String> {
+        let mut path = self.receivers(plan)?;
+        // A flat reaching the excluded strip may be held up only by
+        // the exclusion itself. If even the deepest outlet would leave
+        // it flooded there, route on the interior side of the pass flank.
+        let band = f64::from(self.pass) + MARGIN + 2.;
+        let interior = band + f64::from(2 * STEP);
+        if path[0].at.x.abs() >= interior
+            && path
+                .iter()
+                .any(|s| s.at.x.abs() < band + f64::from(STEP) && s.head - height(s.at) > 3.1)
+        {
+            path = Self::solve(self.half, self.pass, |p| {
+                (p.x.abs() >= interior).then(|| height(p) as f32)
+            })
+            .receivers(plan)?;
+        }
+        Ok(path)
+    }
+
+    fn receivers(&self, plan: Hydrology) -> Result<Vec<Station>, String> {
+        let Spillway {
+            at: [x, z],
+            release_lps,
+            ..
+        } = plan.spillway;
         let mut i = ((z + self.half) / STEP * self.stride + (x + self.half) / STEP) as u32;
         let mut path = Vec::new();
         loop {
@@ -184,7 +220,13 @@ impl Drainage {
             .iter()
             .position(|s| s.at.abs().max_element() > inset)
             .unwrap_or(path.len());
-        path.truncate(n.max(4));
+        // A steep lip here still has one legal cell below it. Take
+        // that last step rather than perch the outlet on the crest.
+        let crest = n >= 4
+            && n < path.len()
+            && path[n - 1].head > 3.
+            && path[n - 1].head - path[n].head > 1.;
+        path.truncate((n + usize::from(crest)).max(4));
         let source = path[0].at;
         if path.len() < 4
             || source.abs().max_element() > inset
@@ -194,6 +236,16 @@ impl Drainage {
         {
             return Err("spillway needs three reaches inside the outlet setback".into());
         }
+        Ok(path)
+    }
+
+    fn fit_course(
+        &self,
+        path: Vec<Station>,
+        seed: u32,
+        height: impl Fn(DVec2) -> f64,
+    ) -> Result<River, String> {
+        let source = path[0].at;
         // Probe the first metre, not the sign of the very first facet.
         // Small surface grit fits under a shallow cut. The finished
         // profile, including the spring, must still drain at every station.
@@ -201,52 +253,64 @@ impl Drainage {
         if height(first) > height(source) + 0.14 {
             return Err("spillway cannot sustain a descending channel at the spring".into());
         }
-        let attempt = |segment: &[Station], incision, width, wander| {
-            let mut river = River::fit(segment.to_vec(), seed, &height, incision, wander);
-            river.contain(&height, width, self.half)?;
-            river.check_profile(&height)?;
-            Ok::<_, String>(river)
-        };
-        // Try the same valley with a shallower incision before changing course.
-        let reason = match attempt(&path, 1.8, 8., true) {
-            Ok(river) => return Ok(river),
-            Err(error) => error,
-        };
-        if let Ok(river) = attempt(&path, 1.35, 8., true) {
-            return Ok(river);
-        }
-        // A distant ridge should not collapse a long river to a spring.
-        // Try successively earlier basins while there is room for at
-        // least twice the minimum reach. Halving bounds the total extra
-        // length fitted here by the original length. Refit the terminal
-        // shelf each time; never publish an interrupted carve.
-        let mut reaches = (path.len() - 1) / 2;
-        while reaches >= 6 {
-            if let Ok(river) = attempt(&path[..=reaches], 1.8, 8., true) {
-                return Ok(river);
+        // Settle an entire profile or reject it. Try shallow outlets
+        // first over deep hollows, then vary bend smoothing, vertical
+        // fit and sill depth. Never move an endpoint or drop a receiver.
+        let deep = path.iter().any(|s| s.head - height(s.at) > 1.85);
+        let mut candidate = path.clone();
+        let mut reason = None;
+        use Outlet::{Channel, Lake};
+        for (bend, cap, outlet, wander) in [
+            (0.65, 1.8, Lake(1.4), false),
+            (0.65, 1.8, Lake(1.85), false),
+            (0., 1.8, Channel(2.5), true),
+            (0., 1.8, Channel(2.), true),
+            (0.35, 1.8, Channel(1.8), false),
+            (0.65, 1.3, Channel(2.3), false),
+            (0., 1.75, Channel(3.1), false),
+            (0., 2.4, Channel(2.5), false),
+        ] {
+            if matches!(outlet, Lake(_)) && !deep {
+                continue;
             }
-            reaches /= 2;
-        }
-        // Last resort: a narrow pool at the third receiver. Keep its
-        // catchment and discharge; straighten the bend towards that pool,
-        // testing the centre and each bank within half a grid cell.
-        let pool = &path[..4];
-        if let Ok(river) = attempt(pool, 1.8, 1.45, true) {
-            return Ok(river);
-        }
-        let normal = (pool[3].at - source).normalize().perp();
-        for offset in [0., 1., -1., 2., -2.] {
-            let mut segment = pool.to_vec();
-            for j in [1, 2] {
-                let target = source.lerp(pool[3].at, j as f64 / 3.);
-                segment[j].at = pool[j].at.lerp(target, 0.75) + normal * offset;
+            for j in 1..path.len() - 1 {
+                candidate[j].at = path[j]
+                    .at
+                    .lerp((path[j - 1].at + path[j + 1].at) / 2., bend);
             }
-            if let Ok(river) = attempt(&segment, 1.35, 1.4, false) {
-                return Ok(river);
+            let mut river = River::fit(candidate.clone(), seed, &height, cap, wander, outlet);
+            match river
+                .contain(&height, self.half, self.pass)
+                .and_then(|()| river.check_profile(&height, self.half))
+            {
+                Ok(()) => return Ok(river),
+                Err(e) => {
+                    reason.get_or_insert(e);
+                }
+            }
+        }
+        let mut reason = reason.expect("always try the channel profiles");
+        // Diagnose a blocked crest separately from a leaking lake.
+        if !reason.contains("cut exceeds") {
+            let drained = River::fit(path, seed, &height, 1.8, true, Channel(f64::INFINITY));
+            if drained.sections().into_iter().any(|(at, (d, j, t))| {
+                d <= bank::CORE
+                    && height(at.as_dvec2()) - drained.path[j].between(drained.path[j + 1], t).head
+                        > bank::MAX_CUT
+            }) {
+                reason.push_str("; without ponding the cut exceeds 4.5 m");
             }
         }
         Err(reason)
     }
+}
+
+// A channel profile limits incision throughout. A lake profile
+// preserves a shallower sill on flats without lifting the approaches.
+#[derive(Clone, Copy)]
+enum Outlet {
+    Lake(f64),
+    Channel(f64),
 }
 
 #[derive(Clone, Copy)]
@@ -268,6 +332,8 @@ impl Station {
 
 pub(crate) struct River {
     path: Vec<Station>,
+    lakes: Vec<bool>,
+    impounded: bool,
     // Sparse rows in world (z, x) order, including both banks.
     corridor: BTreeMap<(i32, i32), (f32, Sample)>,
     seed: u32,
@@ -278,7 +344,8 @@ impl River {
     // the 1 m facets, even though its 4 m receiver chain descends. Check
     // the actual rasterized stations with a single tile of scratch space,
     // also when baking out of core. Never publish a broken channel.
-    fn check_profile(&self, height: impl Fn(DVec2) -> f64) -> Result<(), String> {
+
+    fn check_profile(&self, height: impl Fn(DVec2) -> f64, half: i32) -> Result<(), String> {
         // Check the final bed, including diagonal neighbours and clipped
         // banks. A centreline-only check misses water perched on a cliff.
         for (&(z, x), &(bed, sample)) in &self.corridor {
@@ -298,8 +365,12 @@ impl River {
         }
         let mut tile = None;
         let mut previous = f64::INFINITY;
-        for s in &self.path {
-            let origin = (s.at / 8.).floor() * 8.;
+        let mut low = f64::INFINITY;
+        for (i, s) in self.path.iter().enumerate() {
+            let origin = ((s.at / 6.).floor() * 6. - 1.).clamp(
+                DVec2::splat(-f64::from(half)),
+                DVec2::splat(f64::from(half - 8)),
+            );
             if tile.as_ref().is_none_or(|(p, _)| *p != origin) {
                 let mut bed: Vec<_> = (0..81)
                     .map(|k| height(origin + DVec2::new((k % 9).into(), (k / 9).into())) as f32)
@@ -310,7 +381,40 @@ impl River {
                     super::Lattice::with_water(origin, 8, 0, bed, Some(water)),
                 ));
             }
-            let water = tile.as_ref().unwrap().1.water_at(s.at);
+            let grid = &tile.as_ref().unwrap().1;
+            let water = grid.water_at(s.at);
+            let axis =
+                self.path[(i + 1).min(self.path.len() - 1)].at - self.path[i.saturating_sub(1)].at;
+            let across = axis.normalize().perp() * 0.15;
+            let width: usize = [-1., 1.]
+                .into_iter()
+                .map(|side| {
+                    (1..=3)
+                        .take_while(|&j| {
+                            grid.water_at(s.at + across * side * f64::from(j)).depth > 0.
+                        })
+                        .count()
+                })
+                .sum();
+            if width < 3 {
+                return Err(format!(
+                    "spillway cannot sustain a descending channel: pinched cross-section near [{:.1},{:.1}]",
+                    s.at.x, s.at.y
+                ));
+            }
+            let pool = self.lakes[i];
+            if pool {
+                low = f64::INFINITY;
+            }
+            if water.depth < 0.07 || water.bed_elevation > low + 0.14 {
+                return Err(format!(
+                    "spillway cannot sustain a descending channel: shallow or rising bed near [{:.1},{:.1}]",
+                    s.at.x, s.at.y
+                ));
+            }
+            if !pool {
+                low = low.min(water.bed_elevation);
+            }
             match water.surface_elevation {
                 Some(y) if y <= previous + TOLERANCE => previous = y,
                 _ => {
@@ -330,6 +434,7 @@ impl River {
         height: impl Fn(DVec2) -> f64,
         cap: f64,
         wander: bool,
+        outlet: Outlet,
     ) -> Self {
         // Break up straight runs on gentle ground, then cut corners
         // twice (quadratic B-spline, roughly one sample per metre).
@@ -354,6 +459,20 @@ impl River {
             std::mem::swap(&mut curve, &mut path);
         }
         path = curve;
+        let (Outlet::Lake(incision) | Outlet::Channel(incision)) = outlet;
+        let mut spill: Vec<_> = path.iter().map(|s| s.head - incision).collect();
+        if matches!(outlet, Outlet::Lake(_)) {
+            let mut last = f64::NEG_INFINITY;
+            for i in (0..path.len()).rev() {
+                if !(i > 0 && path[i - 1].head == path[i].head
+                    || i + 1 < path.len() && path[i + 1].head == path[i].head)
+                {
+                    spill[i] = last.max(path[i].head - 2.5);
+                }
+                last = spill[i];
+            }
+        }
+
         // The graph's spill heights would require dams. Cut a lower
         // profile, limited by low ground on either side of the stream.
         // The two sweeps impose a downstream fall and limit cascades
@@ -403,10 +522,107 @@ impl River {
         for i in 1..end {
             path[i].head = 0.25 * path[i - 1].head + 0.5 * path[i].head + 0.25 * path[i + 1].head;
         }
+        // The channel cannot drain below its downstream spill control.
+        // Both profiles are non-increasing. Limit backwater by the dry
+        // source: an authored spillway is not a dam.
+        let ceiling = height(source);
+        for (station, level) in path.iter_mut().zip(spill) {
+            station.head = station.head.max(level.min(ceiling - 0.02));
+        }
+        // A sill and its downstream channel may have very different
+        // incision. Spread the fall back across the dry saddle without
+        // tilting any part of the impounded water over submerged ground.
+        if matches!(outlet, Outlet::Lake(_)) {
+            // Leave the first four drainage links for the spring fit.
+            for j in (16..end).rev() {
+                let upper = path[j + 1].head + 0.24 * path[j].at.distance(path[j + 1].at);
+                if path[j].head > upper && height(path[j].at) > path[j].head {
+                    path[j].head = upper;
+                }
+            }
+        }
+        // Merge a low spring lip into its receiving lake rather than
+        // forcing two stages onto the same shore.
+        if matches!(outlet, Outlet::Lake(_))
+            && let Some(s) = path
+                .windows(2)
+                .take(9)
+                .find(|w| w[0].head == w[1].head)
+                .map(|w| w[0])
+            && path[0].head - s.head < 0.7
+        {
+            for p in &mut path {
+                p.head = p.head.min(s.head);
+            }
+        }
+        if path[0].head >= ceiling - 0.03 {
+            Self::avoid_rims(&mut path, &height);
+        }
+        let mut lakes = Vec::with_capacity(path.len());
+        for run in path.chunk_by(|a, b| a.head == b.head) {
+            let pool = run.len() > 1 && run.iter().any(|s| height(s.at) < s.head);
+            lakes.extend(std::iter::repeat_n(pool, run.len()));
+        }
         Self {
             path,
+            impounded: lakes.contains(&true),
+            lakes,
             corridor: BTreeMap::new(),
             seed,
+        }
+    }
+
+    // In a source-limited lake we cannot lift the stage any farther.
+    // Slide each station at most half a cell to avoid a ledge the 4 m
+    // graph missed. Penalise high ground under the *whole* core as
+    // well as displacement and sharp turns. Cache just the risky points
+    // once: on a strip bake every height is an analytic terrain sample.
+    fn avoid_rims(path: &mut [Station], height: &impl Fn(DVec2) -> f64) {
+        let obstacles: Vec<_> = path
+            .iter()
+            .map(|s| {
+                let mut high = Vec::new();
+                for z in -4..=4 {
+                    for x in -4..=4 {
+                        let p = s.at.round() + DVec2::new(x.into(), z.into());
+                        let rise = height(p) - s.head - 3.8;
+                        if rise > 0. {
+                            high.push((p, rise * rise));
+                        }
+                    }
+                }
+                (s.at, high)
+            })
+            .collect();
+        for _ in 0..4 {
+            for j in 1..path.len() - 1 {
+                let (center, high) = &obstacles[j];
+                let prev = path[j - 1].at;
+                let next = path[j + 1].at;
+                let mut best = (f64::INFINITY, path[j].at);
+                for z in -2..=2 {
+                    for x in -2..=2 {
+                        let at = path[j].at + DVec2::new(x.into(), z.into()) * 0.25;
+                        if at.distance_squared(*center) > 4.
+                            || at.distance_squared(prev) < 0.02
+                            || at.distance_squared(next) < 0.02
+                        {
+                            continue;
+                        }
+                        let terrain: f64 = high
+                            .iter()
+                            .map(|&(p, cost)| cost * smooth((1.6 - p.distance(at)) / 0.8))
+                            .sum();
+                        let cost = terrain
+                            + (0.12 * at.distance_squared(*center)
+                                + 0.4 * at.distance_squared((prev + next) * 0.5));
+                        if cost < best.0 {
+                            best = (cost, at);
+                        }
+                    }
+                }
+                path[j].at = best.1;
+            }
         }
     }
 
@@ -418,7 +634,15 @@ impl River {
         let rapids = smooth(grade / 0.18);
         let from = s.at.distance(self.path[0].at);
         let to = s.at.distance(self.path.last().unwrap().at);
-        let flow = (s.q * 0.001).sqrt();
+        // A lake's shore is set by the saddle, not today's release.
+        // Use the reference river's 1.45 m³/s section for excavation so
+        // a wider spring cannot force a lower outlet. Actual q still
+        // controls current and wetness throughout the lake.
+        let flow = if self.impounded {
+            1.45_f64.sqrt()
+        } else {
+            (s.q * 0.001).sqrt()
+        };
         let broad = noise(self.seed ^ 0x1ba5, at, 6.);
         let grit = noise(self.seed ^ 0xcd49, at, 2.);
         let softness = 1. + 0.38 * broad + 0.22 * grit;
@@ -431,7 +655,7 @@ impl River {
             + hollow * 1.35)
             .clamp(1.05, 4.5);
         let depth =
-            (0.38 + flow * 0.19 - rapids * 0.05) * (1. - spring) + spring * (0.16 + hollow * 0.19);
+            (0.38 + flow * 0.19 - rapids * 0.05) * (1. - spring) + spring * (0.26 + hollow * 0.03);
         let r = d / (radius * softness).max(1.3);
         // A broad fold into the original slope, then a rounded
         // thalweg. The shoreline is the intersection with the fitted
@@ -452,7 +676,7 @@ impl River {
             * (1. - smooth((d + 0.45 * excess - 2. - 1.8 * broad - 0.6 * grit) / 7.));
         // Keep a connected core even on steep diagonal facets. Both
         // channel and shelf meet the exterior with zero cut and slope.
-        let core = (rise + 0.35 * depth) * (1. - smooth((d - 0.75) / 0.75));
+        let core = (rise + (0.35 * depth).max(0.18)) * (1. - smooth((d - 0.75) / 0.75));
         let edge = MARGIN - d;
         let cut = (valley * channel)
             .max(lake * shelf * smooth(edge / 5.))
@@ -461,7 +685,8 @@ impl River {
         *land = (native - cut) as f32;
         let submergence = s.head - f64::from(*land);
 
-        let speed = s.q * 0.001 / (4. / 3. * radius * depth);
+        let speed = s.q * 0.001 / (4. / 3. * radius * depth.max(submergence))
+            * (1. - smooth((d - radius) / radius));
         Sample {
             depth: submergence as f32,
             current: (delta.normalize() * speed * smooth(to / 6.)).as_vec2(),
