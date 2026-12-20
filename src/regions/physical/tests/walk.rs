@@ -98,7 +98,8 @@ fn exact_seams_and_fractional_positions_survive_churn() {
             stats.peak_bytes,
             stats.forecast.visits
         ),
-        (6, 2, 62_869, 55)
+        // #86: 3 + 9 cached models at peak; 62869 + 16 × 12 = 63061 bytes.
+        (6, 2, 63_061, 55)
     );
     assert_eq!(
         send(&mut s, &mut r, json!({"op":"step","ticks":48}))
@@ -221,7 +222,8 @@ fn view_traces_do_not_notice_a_walk_or_change_its_ticks() {
                             stats.peak_bytes,
                             stats.forecast.visits
                         ),
-                        (2, 32, 64_568, 619)
+                        // #86: 6 + 9 cached models at peak; 64568 + 16 × 15 = 64808 bytes.
+                        (2, 32, 64_808, 619)
                     );
                 }
             }

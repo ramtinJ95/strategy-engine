@@ -87,7 +87,8 @@ fn forecast_crosses_seams_and_revisits_cold_pages() {
     let stats = s.cache.worker.stats;
     assert_eq!(
         (stats.peak_pages, stats.loads, stats.peak_bytes),
-        (2, 32, 64_568)
+        // #86: 6 + 9 cached models at peak; 64568 + 16 × 15 = 64808 bytes.
+        (2, 32, 64_808)
     );
     let cost = stats.forecast;
     assert_eq!((cost.visits, cost.contacts, cost.work), (619, 0, 3_145_776));
@@ -508,7 +509,8 @@ fn revisits_pin_cache_and_work() {
     assert_eq!(stats.peak_pages, 2);
     assert_eq!(
         (stats.loads, stats.peak_bytes, stats.peak_work),
-        (12, 63_414, 527_216)
+        // #86: 4 + 6 cached models at peak; 63414 + 16 × 10 = 63574 bytes.
+        (12, 63_574, 527_216)
     );
 }
 
