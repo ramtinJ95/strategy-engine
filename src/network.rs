@@ -1,11 +1,43 @@
 //! Route on the actual road centre lines. Pavement overlap alone does not
 //! authorize a shortcut. Share junctions across queries on one snapshot.
-use crate::Snapshot;
 use crate::spatial::{Bounds, Index};
+use crate::{Road, Snapshot, World, terrain::GROUND};
 use glam::DVec2;
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 const EPS: f64 = 1e-8;
+
+/// An already resolved network waypoint. Its ID is borrowed from the
+/// world, so a route can outlive the snapshot's temporary projections.
+#[derive(Clone, Copy, Debug, serde::Serialize)]
+pub struct RoutePoint<'a> {
+    pub at: DVec2,
+    pub level: &'a str,
+}
+
+impl Road {
+    // Reborrow the canonical ID, not a string owned by the snapshot.
+    pub(crate) fn owner<'a>(&self, world: &'a World) -> &'a str {
+        match self.level() {
+            GROUND => GROUND,
+            id => {
+                world
+                    .spans
+                    .get_key_value(id)
+                    .expect("validated road level")
+                    .0
+            }
+        }
+    }
+
+    pub(crate) fn tagged<'a>(
+        &self,
+        world: &'a World,
+    ) -> impl DoubleEndedIterator<Item = RoutePoint<'a>> {
+        let level = self.owner(world);
+        self.iter().map(move |&at| RoutePoint { at, level })
+    }
+}
 
 #[derive(Debug)]
 struct Segment<'a> {
@@ -19,7 +51,7 @@ struct Segment<'a> {
     cuts: Vec<usize>,
 }
 
-impl Segment<'_> {
+impl<'a> Segment<'a> {
     fn contains(&self, p: DVec2, level: &str) -> bool {
         if self.levels[0] != self.levels[1] {
             return (level == self.levels[0] && p.distance(self.a) <= EPS)
@@ -39,13 +71,13 @@ impl Segment<'_> {
         }
     }
 
-    fn intersect(&mut self, other: &mut Self, nodes: &mut Vec<DVec2>) {
+    fn intersect(&mut self, other: &mut Self, nodes: &mut Vec<RoutePoint<'a>>) {
         // Endpoint contacts also cover T junctions, reversed and overlapping
         // collinear roads, and neighbouring samples on the same bend.
         for i in 0..2 {
             let (a, b) = (self.cuts[i], other.cuts[i]);
-            self.insert_if_on(b, nodes[b], other.levels[i]);
-            other.insert_if_on(a, nodes[a], self.levels[i]);
+            self.insert_if_on(b, nodes[b].at, nodes[b].level);
+            other.insert_if_on(a, nodes[a].at, nodes[a].level);
         }
         if self.levels != other.levels || self.levels[0] != self.levels[1] {
             return;
@@ -64,21 +96,24 @@ impl Segment<'_> {
             if point.distance(other.a + v * s) <= EPS {
                 self.cuts.push(nodes.len());
                 other.cuts.push(nodes.len());
-                nodes.push(point);
+                nodes.push(RoutePoint {
+                    at: point,
+                    level: self.levels[0],
+                });
             }
         }
     }
 }
 
-impl Snapshot<'_> {
-    pub(crate) fn path(&self, id: &str) -> Result<&[DVec2], String> {
+impl<'a> Snapshot<'a> {
+    pub(crate) fn path(&self, id: &str) -> Result<&Road, String> {
         self.paths
             .get(id)
-            .and_then(|p| p.as_deref())
+            .and_then(|p| p.as_ref())
             .ok_or_else(|| format!("no connected path for {id}"))
     }
 
-    pub(crate) fn between(&self, from: &str, to: &str) -> Result<Vec<DVec2>, String> {
+    pub(crate) fn between(&self, from: &str, to: &str) -> Result<Vec<RoutePoint<'a>>, String> {
         if from == to {
             return Err("choose two different buildings".into());
         }
@@ -96,25 +131,23 @@ impl Snapshot<'_> {
             .get_or_init(|| Network::build(self))
             .as_ref()
             .map_err(Clone::clone)?;
-        let endpoint = |path: &[DVec2]| {
-            let p = *path.last().unwrap();
-            Ok::<_, String>((p, self.world.surface_at(p, None)?.level))
-        };
-        let (a, b) = (endpoint(start)?, endpoint(end)?);
+        let endpoint = |path: &Road| path.tagged(self.world).next_back().expect("connected path");
+        let (a, b) = (endpoint(start), endpoint(end));
         let road = graph.shortest(a, b).ok_or_else(|| {
             let mut reason = format!("no road connection from {from} to {to}");
-            if a.1 != b.1 {
+            if a.level != b.level {
                 reason.push_str(&format!(
                     ": no connected stairs between {} and {}",
-                    a.1, b.1
+                    a.level, b.level
                 ));
             }
             reason
         })?;
-        let mut route = start.to_vec();
+        let mut route = Vec::with_capacity(start.len() + road.len() + end.len());
+        route.extend(start.tagged(self.world));
         route.extend(road);
-        route.extend(end.iter().rev());
-        route.dedup_by(|a, b| a.distance(*b) <= EPS);
+        route.extend(end.tagged(self.world).rev());
+        route.dedup_by(|a, b| a.level == b.level && a.at.distance(b.at) <= EPS);
         Ok(route)
     }
 }
@@ -124,7 +157,7 @@ impl Snapshot<'_> {
 // graph: unrelated doorsteps must not add waypoints or change tie breaks.
 #[derive(Debug)]
 pub(crate) struct Network<'a> {
-    nodes: Vec<DVec2>,
+    nodes: Vec<RoutePoint<'a>>,
     edges: Vec<Vec<usize>>,
     segments: Vec<Segment<'a>>,
     index: Index,
@@ -133,35 +166,44 @@ pub(crate) struct Network<'a> {
 impl<'a> Network<'a> {
     fn build(map: &Snapshot<'a>) -> Result<Self, String> {
         let mut segments = Vec::<Segment>::new();
-        let pairs: Vec<_> = map
-            .roads()
-            .map(|r| &r[..])
-            .chain(map.stair_link.as_ref().map(|p| p.as_slice()))
-            .chain(map.crossings.values().flat_map(|c| {
-                [c.ground.as_slice(), c.upper.as_slice()]
-                    .into_iter()
-                    .chain(c.stairs.as_ref().map(|p| p.as_slice()))
-            }))
-            .flat_map(|road| road.windows(2))
-            .filter(|p| p[0] != p[1])
+        let mut pairs = Vec::new();
+        for road in map.roads() {
+            let level = road.owner(map.world);
+            pairs.extend(
+                road.windows(2)
+                    .filter(|p| p[0] != p[1])
+                    .map(|p| ([p[0], p[1]], [level; 2])),
+            );
+        }
+        if let Some(stairs) = map.stair_link {
+            pairs.push((stairs, [GROUND; 2]));
+        }
+        for (&level, c) in &map.crossings {
+            pairs.push((c.ground, [GROUND; 2]));
+            pairs.push((c.upper, [level; 2]));
+            if let Some(stairs) = c.stairs {
+                pairs.push((stairs, [level, GROUND]));
+            }
+        }
+        let boxes: Vec<_> = pairs
+            .iter()
+            .map(|(p, _)| Bounds::segment(p[0], p[1]))
             .collect();
-        let boxes: Vec<_> = pairs.iter().map(|p| Bounds::segment(p[0], p[1])).collect();
         let index = Index::new(&boxes);
         let mut nodes = Vec::new();
         let mut candidates = Vec::new();
         let mut overlaps = 0;
-        for (i, p) in pairs.into_iter().enumerate() {
+        for (i, (p, levels)) in pairs.into_iter().enumerate() {
             let mut segment = Segment {
-                // Approaches and link ends are outside the overlap.
-                levels: [
-                    map.world.surface_at(p[0], None)?.level,
-                    map.world.surface_at(p[1], None)?.level,
-                ],
+                levels,
                 a: p[0],
                 b: p[1],
                 cuts: vec![nodes.len(), nodes.len() + 1],
             };
-            nodes.extend_from_slice(p);
+            nodes.extend([0, 1].map(|i| RoutePoint {
+                at: p[i],
+                level: levels[i],
+            }));
             let area = boxes[i].padded();
             candidates.clear();
             // The old 1024-segment limit penalized long, sparse roads.
@@ -187,8 +229,9 @@ impl<'a> Network<'a> {
         for segment in &mut segments {
             segment.cuts.sort_by(|&a, &b| {
                 nodes[a]
+                    .at
                     .distance_squared(segment.a)
-                    .total_cmp(&nodes[b].distance_squared(segment.a))
+                    .total_cmp(&nodes[b].at.distance_squared(segment.a))
             });
             for pair in segment.cuts.windows(2) {
                 edges[pair[0]].push(pair[1]);
@@ -216,19 +259,15 @@ impl<'a> Network<'a> {
                 let d = p.distance_squared(s.a);
                 let at = s
                     .cuts
-                    .partition_point(|&i| self.nodes[i].distance_squared(s.a) < d);
+                    .partition_point(|&i| self.nodes[i].at.distance_squared(s.a) < d);
                 Some((id, at))
             })
             .collect()
     }
 
-    fn shortest(
-        &self,
-        (start, from): (DVec2, &str),
-        (end, to): (DVec2, &str),
-    ) -> Option<Vec<DVec2>> {
-        let origins = self.attach(start, from);
-        let ends = self.attach(end, to);
+    fn shortest(&self, start: RoutePoint<'a>, end: RoutePoint<'a>) -> Option<Vec<RoutePoint<'a>>> {
+        let origins = self.attach(start.at, start.level);
+        let ends = self.attach(end.at, end.level);
         if origins.iter().any(|a| ends.contains(a)) {
             return Some(vec![start, end]);
         }
@@ -253,7 +292,7 @@ impl<'a> Network<'a> {
             if cost[i].is_finite() {
                 continue;
             }
-            cost[i] = self.nodes[i].distance(start);
+            cost[i] = self.nodes[i].at.distance(start.at);
             queue.push(Reverse((cost[i].to_bits(), i)));
         }
         let mut best = f64::INFINITY;
@@ -267,14 +306,14 @@ impl<'a> Network<'a> {
                 continue;
             }
             if goals.binary_search(&i).is_ok() {
-                let total = d + self.nodes[i].distance(end);
+                let total = d + self.nodes[i].at.distance(end.at);
                 if total < best {
                     best = total;
                     last = Some(i);
                 }
             }
             for &j in &self.edges[i] {
-                let candidate = d + self.nodes[i].distance(self.nodes[j]);
+                let candidate = d + self.nodes[i].at.distance(self.nodes[j].at);
                 if candidate < cost[j] {
                     cost[j] = candidate;
                     parent[j] = Some(i);
@@ -322,7 +361,10 @@ fn long_roads_share_junctions_without_losing_the_projection_between_two_cuts() {
     let before = serde_json::to_value(s.world.snapshot()).unwrap();
     let snapshot = s.world.snapshot();
     let near = snapshot.between("a", "b").unwrap();
-    assert!(near.iter().all(|p| (-10.0..=-3.).contains(&p.x)));
+    assert!(
+        near.iter()
+            .all(|p| p.level == GROUND && (-10.0..=-3.).contains(&p.at.x))
+    );
     let far = snapshot.between("c", "a").unwrap();
     assert!(far.len() > 2048);
     assert_eq!(before, serde_json::to_value(&snapshot).unwrap());

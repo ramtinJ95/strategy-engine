@@ -20,6 +20,7 @@ pub use geometry::{Doorway, Hit};
 use glam::DVec2;
 pub use kit::{Archetype, Bay, Construction, CrownClearance, Finish, Roof};
 pub use motion::{Motion, MotionStatus, Route, TICK_HZ, Waypoint};
+pub use network::RoutePoint;
 pub use render::{
     AtlasStats, Camera, Capture, DrawStats, StaticTriangles, StaticUpload, finish_code,
 };
@@ -73,6 +74,12 @@ pub enum Command {
     Reset {},
     /// Return all authored geometry and derived paths.
     Inspect {},
+    /// Return the door-to-door road itinerary as [x,z] waypoints with
+    /// explicit levels, ready for a travel or forecast via route.
+    Route {
+        from: String,
+        to: String,
+    },
     /// Return a top-down SVG of the same geometry used by inspect.
     Preview {},
     /// Terrain height and support at [x,z], excluding buildings.
@@ -419,6 +426,9 @@ pub enum Reply<'a> {
         level: Option<&'a str>,
     },
     Snapshot(Snapshot<'a>),
+    Route {
+        via: Vec<RoutePoint<'a>>,
+    },
     Preview {
         svg: String,
     },
@@ -768,6 +778,11 @@ impl Session {
             }
             Command::Reset {} => *world = World::default(),
             Command::Inspect {} => return Ok(Reply::Snapshot(world.snapshot())),
+            Command::Route { from, to } => {
+                return Ok(Reply::Route {
+                    via: world.snapshot().between(&from, &to)?,
+                });
+            }
             Command::Surface { at, level } => {
                 if !in_bounds(at.into()) {
                     return Err("surface query outside +/-10000 m".into());

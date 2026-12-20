@@ -61,15 +61,19 @@ impl World {
         points: &[DVec2],
         requested: Option<&str>,
     ) -> Result<&str, String> {
-        // Until paths and network junctions carry the same tag, keep
-        // crossings reserved for terrain links.
-        if self.spans.values().any(|s| s.blocks_road(points)) {
-            return Err("road crosses a span edge, opening or stairs".into());
-        }
         let level = match requested {
             Some(id) => id,
             None if self.spans.is_empty() => GROUND,
-            None => self.surface_at(points[0], None)?.level,
+            None => {
+                // Legacy roads never crossed an opening. Don't guess
+                // which of two surfaces a new crossing was intended for.
+                if self.spans.values().any(|s| s.blocks_road(points)) {
+                    return Err(
+                        "road crosses a span edge, opening or stairs; specify a level".into(),
+                    );
+                }
+                self.surface_at(points[0], None)?.level
+            }
         };
         if level == GROUND {
             for (id, span) in &self.spans {
