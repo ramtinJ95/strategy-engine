@@ -548,7 +548,10 @@ impl World {
         // by the network. A different span's landing can never authorize it.
         let up = from == GROUND;
         let (id, ground, deck) = if up { (to, a, b) } else { (from, b, a) };
-        let span = &self.spans[id];
+        let span = self
+            .spans
+            .get(id)
+            .ok_or_else(|| format!("unknown level {id}"))?;
         if up || to == GROUND {
             let crossing = &self.spans.resolved[id];
             if let Some(pair) = crossing.links.stairs
@@ -736,6 +739,11 @@ fn stairs_require_their_own_pair_of_levels() {
     assert!(matches!(
         two.transition(["a", GROUND], [b[1], b[0]], 0.3),
         Err(e) if e.contains("no connection")
+    ));
+
+    assert!(matches!(
+        two.transition([GROUND, "missing"], a, 0.3),
+        Err(e) if e.contains("unknown level")
     ));
 
     let shelf = world(
