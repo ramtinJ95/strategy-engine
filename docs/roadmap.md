@@ -279,7 +279,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Remove or test the `p.level == q.level` guard in the `between_with` merge loop: stair and grade landings are at least 2 m apart, so no committed route reaches it
 - [ ] Test the hill-road paint budget at exactly 4,096 and 4,097 triangles
 - [ ] Wire `Navigation::native_road()` when a navigation version carries native roads or supports streamed motion
-- [ ] [Count swept cells instead of the bounding box](testing.md#walk-a-hill-road) for diagonal hill roads; test the 2,048/2,049 boundary and a 3 × 683 strip
+- [ ] [Count swept cells instead of the bounding box](testing.md#walk-a-hill-road) for diagonal hill roads; test the 2,048/2,049 boundary and a 3 × 683 strip (in review: #176)
 - [ ] Check the 2,048-cell and 4,096-triangle limits on longer routes before moving hill roads to larger maps
 - [ ] Carry a road over water between sloping banks
 - [x] [Find a dry crest](testing.md#find-a-dry-crest) and its uninterrupted cover on generated relief (#95)
