@@ -1,3 +1,6 @@
+#[path = "scenario/slots.rs"]
+mod slots;
+
 use super::{STREET, orders, scene};
 use crate::common::TempDir;
 use serde_json::{Value, json};
@@ -103,19 +106,35 @@ fn scenario_schema_lists_both_revision_commands() {
         .unwrap();
     assert!(out.status.success());
     let schema: Value = serde_json::from_slice(&out.stdout).unwrap();
-    for op in ["describe_scenario", "open_scenario"] {
+    for (op, field) in [
+        ("describe_scenario", "revision"),
+        ("open_scenario", "revision"),
+        ("save_slot", "slot"),
+        ("open_slot", "slot"),
+    ] {
         let variant = schema["oneOf"]
             .as_array()
             .unwrap()
             .iter()
             .find(|v| v["properties"]["op"]["const"] == op)
             .unwrap();
-        assert_eq!(variant["properties"]["revision"]["type"], "string");
+        assert_eq!(variant["properties"][field]["type"], "string");
+        if op == "open_scenario" {
+            assert_eq!(variant["properties"]["record"]["default"], false);
+        }
+        if op == "save_slot" {
+            assert!(
+                variant["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("expected_revision"))
+            );
+        }
         assert!(
             variant["required"]
                 .as_array()
                 .unwrap()
-                .contains(&json!("revision"))
+                .contains(&json!(field))
         );
         assert_eq!(variant["additionalProperties"], false);
     }

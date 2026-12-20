@@ -16,6 +16,8 @@ mod off_camera;
 mod readiness;
 #[path = "agents/stacked.rs"]
 mod stacked;
+#[path = "agents/wear.rs"]
+mod wear;
 #[path = "agents/working_street.rs"]
 mod working_street;
 
@@ -229,7 +231,17 @@ fn malformed_resident_queries_keep_their_argument_errors() {
         let error = serde_json::from_str::<strategy_engine::Command>(line).unwrap_err();
         assert_eq!(reply["error"], error.to_string());
     }
-    assert_eq!(replies[0], replies[8]);
+    assert_eq!(
+        replies[4]["error"],
+        r#"invalid type: string "wrong", expected usize"#
+    );
+    // The first array decodes and reaches the session, the second fails on since.
+    assert_eq!(replies[6]["error"], "start a supply trial first");
+    assert_eq!(
+        replies[7]["error"],
+        r#"invalid type: string "bad", expected u64"#
+    );
+    assert_eq!(replies[0], replies[9]);
 }
 
 #[test]
