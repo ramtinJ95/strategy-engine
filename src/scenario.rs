@@ -1,4 +1,5 @@
-//! Headless, read-only scenario revisions. Files live under a trusted, immutable root.
+//! Headless, immutable scenario revisions with separate, private play saves.
+mod slots;
 use crate::{
     Command, Recipe, Session,
     fingerprint::{Canonical, Section, VERSION},
@@ -9,6 +10,7 @@ use crate::{
     validate_id,
 };
 use serde::{Deserialize, Serialize};
+pub use slots::Play;
 use std::{
     fs::{self, File},
     io::{self, Read},
@@ -20,6 +22,7 @@ const BAKED: u32 = 2;
 
 pub enum Candidate {
     Resident(Box<Session>),
+    Playing(Box<Play>),
     Survey(Box<Stream>),
 }
 
