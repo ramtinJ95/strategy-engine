@@ -3353,6 +3353,13 @@ The first arrival takes 690 ticks. A one-walker trial stops there even
 if asked for 3,600. With four walkers the clock keeps running between
 departures because the trial still takes ticks.
 
+Run `cargo test --locked --lib daylight_clock_ -- --ignored --test-threads=1`
+with a graphics adapter to inspect the triggering paint. With **F6** open,
+press **N** or release **+1 N**. Tick 1 shows 10:00, not 09:59, before
+the driver's next repaint. With **F4** and **Play** on, a second layout
+pass at tick 1 keeps the first pass's exact step time once. The next
+paint at the same virtual time has no step to report.
+
 Only `step` and `step_census` contribute, including those issued by Play
 and single-step. No trial, no ticks. Pausing, closing the program, reads,
 captures and rejected commands add nothing. Replacing a trial preserves
