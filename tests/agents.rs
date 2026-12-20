@@ -9,6 +9,9 @@ const SCENE: &str = include_str!("../scenes/terrace.jsonl");
 
 #[path = "agents/fingerprint_plan.rs"]
 mod fingerprint_plan;
+#[cfg(feature = "viewer")]
+#[path = "agents/off_camera.rs"]
+mod off_camera;
 #[path = "agents/working_street.rs"]
 mod working_street;
 
@@ -64,6 +67,34 @@ fn run(mut child: Child, input: &str, success: bool) -> Vec<Value> {
         .collect();
     assert_eq!(replies.len(), input.lines().count());
     replies
+}
+
+#[test]
+fn pose_reads_preserve_motion_traffic_and_fingerprint_bytes() {
+    let step = "{\"op\":\"step\",\"ticks\":1}\n";
+    let pose = "{\"op\":\"pose\",\"id\":0}\n";
+    let ridge = include_str!("../scenes/ridge.jsonl").trim_end();
+    let solo =
+        r#"{"op":"travel","route":{"points":[[0,0],[2,0]]},"speed":2,"width":0.6,"height":1.8}"#;
+    for (scene, end) in [(ridge, "{\"op\":\"fingerprint\"}\n"), (solo, "")] {
+        let input = format!("{scene}\n{}{end}", step.repeat(16));
+        let clean = transcript(&input, 0);
+        let interleaved = input.replace(step, &format!("{step}{pose}{pose}"));
+        let observed = transcript(&interleaved, 0);
+        let mut lines = observed.split_inclusive('\n');
+        for (cmd, expected) in input.split_inclusive('\n').zip(clean.split_inclusive('\n')) {
+            assert_eq!(lines.next(), Some(expected), "{cmd}");
+            if cmd == step {
+                let first = lines.next().unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(first).unwrap()["result"],
+                    "pose"
+                );
+                assert_eq!(lines.next(), Some(first));
+            }
+        }
+        assert!(lines.next().is_none());
+    }
 }
 
 #[test]
@@ -126,7 +157,7 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
     for _ in 0..8 {
         input.push_str("{\"op\":\"step_census\",\"ticks\":16}\n");
     }
-    input.push_str("{\"op\":\"fingerprint\"}\n");
+    input.push_str("{\"op\":\"fingerprint\"}\n{\"op\":\"pose\",\"id\":0}\n");
     let sample = |workers: &str| {
         let child = Command::new(ENGINE)
             .env("STRATEGY_WORKERS", workers)
@@ -135,6 +166,8 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
             .spawn()
             .unwrap();
         let mut replies = run(child, &input, true);
+        let pose = replies.pop().unwrap();
+        assert_eq!(pose["result"], "pose");
         let fp = replies.pop().unwrap();
         assert_eq!(fp["tick"], 128);
         let used = replies
@@ -142,7 +175,7 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
             .filter_map(|r| r["workers_last_tick"].as_u64())
             .max()
             .unwrap();
-        (fp, used)
+        ((fp, pose), used)
     };
     let (serial, one) = sample("1");
     let (parallel, many) = sample("4");
@@ -151,7 +184,7 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
     assert_eq!(serial, parallel);
     // Non-supply trials encode the same absent custody table.
     assert_eq!(
-        serial["sections"]["custody"],
+        serial.0["sections"]["custody"],
         "a7420917070f82426acd20e583397dbd82bedbbd4e874b95234521f2162939ad"
     );
 }
@@ -209,8 +242,10 @@ fn daylight_edits_keep_the_trial_routes_and_rain_probes() {
 {obs}
 {{"op":"set_time","minute":600}}
 {obs}
-{{"op":"set_time","minute":599}}
-{{"op":"map","plan":{{"sites":{{}},"environment":{{"minute":841}}}}}}
+{{"op":"set_time","minute":1440}}
+{{"op":"map","plan":{{"sites":{{}},"environment":{{"minute":1440}}}}}}
+{obs}
+{{"op":"set_time","minute":1320}}
 {obs}
 {{"op":"set_time","minute":720}}
 {obs}
@@ -227,11 +262,14 @@ fn daylight_edits_keep_the_trial_routes_and_rain_probes() {
     changed["environment"] = json!({"minute":600});
     assert_eq!(r[10], changed);
     for failure in &r[11..13] {
-        assert!(failure["error"].as_str().unwrap().contains("600..=840"));
+        assert!(failure["error"].as_str().unwrap().contains("0..=1439"));
     }
     assert_eq!(&r[6..11], &r[13..18]);
-    assert_eq!(&r[..5], &r[19..24]);
-    assert_eq!(r[24]["tick"], 121);
+    assert_eq!(&r[..4], &r[19..23]);
+    changed["environment"] = json!({"minute":1320});
+    assert_eq!(r[23], changed);
+    assert_eq!(&r[..5], &r[25..30]);
+    assert_eq!(r[30]["tick"], 121);
 }
 
 #[test]
@@ -243,26 +281,32 @@ fn captures_show_replayable_daylight_without_advancing_a_trial() {
         r#"{"op":"capture"}
 {"op":"set_time","minute":600}
 {"op":"capture"}
+{"op":"set_time","minute":1020}
+{"op":"capture"}
+{"op":"set_time","minute":1320}
+{"op":"capture"}
 {"op":"step","ticks":0}
 {"op":"set_time","minute":720}
 {"op":"capture"}"#
     );
     let replies = run(engine(), &input, true);
     assert!(replies == run(engine(), &input, true));
-    let r = &replies[replies.len() - 7..];
-    assert_eq!(r[0], r[4]);
-    assert!(r[1] == r[6]);
+    let r = &replies[replies.len() - 11..];
+    assert_eq!(r[0], r[8]);
+    assert!(r[1] == r[10]);
     assert_ne!(r[1]["png_base64"].as_str().unwrap(), "");
-    assert!(r[1]["png_base64"] != r[3]["png_base64"]);
-    for key in [
-        "scene_vertex_bytes",
-        "scene_index_bytes",
-        "last_upload",
-        "estimated_renderer_bytes",
-    ] {
-        assert_eq!(r[1]["stats"][key], r[3]["stats"][key]);
+    for i in [3, 5, 7] {
+        assert!(r[i - 2]["png_base64"] != r[i]["png_base64"]);
+        for key in [
+            "scene_vertex_bytes",
+            "scene_index_bytes",
+            "last_upload",
+            "estimated_renderer_bytes",
+        ] {
+            assert_eq!(r[1]["stats"][key], r[i]["stats"][key]);
+        }
+        assert_eq!(r[i]["stats"]["dynamic_upload_bytes"], 144 + 32);
     }
-    assert_eq!(r[3]["stats"]["dynamic_upload_bytes"], 144 + 32);
 }
 
 #[test]
@@ -312,7 +356,7 @@ fn saved_daylight_is_validated_and_reset_restores_noon() {
     let input: Value = serde_json::from_str(&saved).unwrap();
     apply(&mut session, json!({"op":"map","plan":input}));
     assert_eq!(saved, plan(&session));
-    assert!(session.execute(Command::SetTime { minute: 599 }).is_err());
+    assert!(session.execute(Command::SetTime { minute: 1440 }).is_err());
     assert_eq!(saved, plan(&session));
     assert!(serde_json::from_value::<Command>(json!({"op":"set_time"})).is_err());
     apply(
@@ -324,6 +368,15 @@ fn saved_daylight_is_validated_and_reset_restores_noon() {
     apply(&mut session, json!({"op":"map","plan":{"sites":{}}}));
     assert_eq!(original, plan(&session));
 
+    for minute in [0, 599, 841, 1020, 1320, 1439] {
+        apply(&mut session, json!({"op":"set_time","minute":minute}));
+        let saved: Value = serde_json::from_str(&plan(&session)).unwrap();
+        assert_eq!(saved["environment"]["minute"], minute);
+        apply(&mut session, json!({"op":"reset"}));
+        assert_eq!(plan(&session), original);
+        apply(&mut session, json!({"op":"map","plan":saved}));
+        assert_eq!(session.world.environment.minute(), minute);
+    }
     for minute in [json!(-1), json!(600.5), json!(1440), json!(65536)] {
         for cmd in [
             json!({"op":"set_time","minute":minute}),
@@ -333,7 +386,7 @@ fn saved_daylight_is_validated_and_reset_restores_noon() {
                 serde_json::from_value::<Command>(cmd)
                     .unwrap_err()
                     .to_string()
-                    .contains("600..=840")
+                    .contains("0..=1439")
             );
         }
     }
@@ -599,7 +652,7 @@ mod drive {
         viewer(&[map])
     }
 
-    fn viewer_command(args: &[&str]) -> Command {
+    pub(super) fn viewer_command(args: &[&str]) -> Command {
         let mut cmd = Command::new(ENGINE);
         cmd.arg("--drive")
             .args(args)
