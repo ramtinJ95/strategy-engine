@@ -1,4 +1,4 @@
-use super::{Action, Driver, Mode};
+use super::{Action, Driver, Mode, Reply};
 use serde_json::{Value, json, to_vec};
 use std::path::Path;
 
@@ -25,14 +25,18 @@ fn profile_preserves_frames_captures_and_fingerprints() {
             }
             let mut bytes = vec![];
             for line in trace.lines().chain([r#"{"op":"capture"}"#]) {
-                let frame = d.frame(serde_json::from_str(line).unwrap()).unwrap();
-                bytes.extend(to_vec(&frame).unwrap());
+                let reply = d.execute(serde_json::from_str(line).unwrap()).unwrap();
+                bytes.extend(to_vec(&reply).unwrap());
+                let Reply::Frame(frame) = reply else {
+                    unreachable!()
+                };
                 bytes.extend(to_vec(&frame.compact()).unwrap());
             }
             let read =
                 |d: &mut Driver, after| json!(d.execute(Action::ProfileRead { after }).unwrap());
             let first = read(&mut d, 0);
             assert_eq!(first, read(&mut d, 0));
+            assert_eq!(d.clock.frame, 0);
             let samples = first["samples"].as_array().unwrap();
             if record {
                 let serial = samples.last().unwrap()["serial"].as_u64().unwrap();
@@ -42,7 +46,7 @@ fn profile_preserves_frames_captures_and_fingerprints() {
                     assert_eq!(samples[0]["ticks"], json!([1, 1]));
                     assert_eq!(samples[1]["ticks"], Value::Null);
                 } else {
-                    assert_eq!(serial, 15); // Two key taps and three three-paint clicks.
+                    assert_eq!(serial, 15); // Two key taps; each of three clicks paints three times.
                     assert!(samples.iter().all(|s| s["ticks"] == Value::Null));
                 }
                 assert_eq!(
@@ -68,8 +72,9 @@ fn profile_preserves_frames_captures_and_fingerprints() {
                     json!([start, start + 1])
                 );
             }
-            d.execute(Action::Advance { frames: 1 }).unwrap();
+            bytes.extend(to_vec(&d.execute(Action::Advance { frames: 1 }).unwrap()).unwrap());
             assert_eq!(read(&mut d, 0), page);
+            assert_eq!(d.clock.frame, 2);
             let Mode::Edit(w) = &d.viewer.mode else {
                 unreachable!()
             };
