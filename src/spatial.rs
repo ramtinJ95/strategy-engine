@@ -2,7 +2,7 @@
 //! exact geometric predicate and any ordering used for tie breaks.
 use glam::DVec2;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Bounds {
     pub min: DVec2,
     pub max: DVec2,
@@ -14,6 +14,9 @@ impl Bounds {
             min: a.min(b),
             max: a.max(b),
         }
+    }
+    pub fn contains(self, point: DVec2) -> bool {
+        point.cmpge(self.min).all() && point.cmple(self.max).all()
     }
     pub fn overlaps(self, other: Self) -> bool {
         self.min.cmple(other.max).all() && self.max.cmpge(other.min).all()

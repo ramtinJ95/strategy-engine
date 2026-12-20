@@ -233,7 +233,7 @@ impl<'a> Mesh<'a> {
 
     pub fn ground(world: &'a World) -> Self {
         let mut mesh = Self::base_ground(world);
-        for (id, span) in &world.spans {
+        for (id, span) in world.spans.iter() {
             let start = mesh.indices.len();
             mesh.span(id, *span);
             // Include the painted landing ribbons and their round caps.
@@ -458,13 +458,20 @@ impl<'a> Mesh<'a> {
 
     fn span(&mut self, id: &'a str, span: crate::Span) {
         let links = span.links();
-        let [west, east, cap] = span.slabs();
+        let [mut west, mut east, cap] = span.slabs();
+        // Continuous grass and rock; no internal wall at a shared rim.
+        let base = span.extent();
+        west.min.x = base.min.x;
+        east.max.x = base.max.x;
         self.rock(west, finish::ROCK);
         self.rock(east, finish::ROCK);
         if let Some(f) = span.flight() {
             self.stairs(f, span.height, finish::STONE);
         }
         self.crossing(links.ground, 0.02);
+        for grade in links.grades() {
+            self.crossing(grade, span.height as f32 + 0.02);
+        }
         // The cap and its road are one eye-only exclusion. The sun
         // still sees the entire terrain page and casts into the passage.
         let start = self.indices.len();
@@ -841,6 +848,8 @@ mod tests {
             clear_height: 3.25,
             opening_width: 3.,
             stair_x: None,
+            west_bank: None,
+            east_bank: None,
         };
         let stairs = crate::Span {
             stair_x: Some(-5.),
@@ -859,13 +868,12 @@ mod tests {
             0.5 - gap <= loss
         }
         let check = |first: Option<crate::Span>, center: [f64; 2], expected: bool| {
-            let mut world = World::default();
+            let mut spans = std::collections::BTreeMap::new();
             let mut left = Mesh::default();
             if let Some(span) = first {
-                world.spans.insert("a".into(), span);
+                spans.insert("a".into(), span);
                 left.span("a", span);
             } else {
-                world.terrace = Some(terrace);
                 left.terrace(terrace);
             }
             for stair_x in [None, Some(center[0] + 5.)] {
@@ -874,8 +882,10 @@ mod tests {
                     stair_x,
                     ..flat
                 };
-                world.spans.insert("b".into(), second);
-                let valid = world.check_spans(world.terrace).is_ok();
+                spans.insert("b".into(), second);
+                let valid =
+                    crate::terrain::Spans::check(&spans, first.is_none().then_some(terrace))
+                        .is_ok();
                 assert_eq!(valid, expected, "{first:?} to {second:?}");
                 if valid {
                     let mut right = Mesh::default();
@@ -939,19 +949,18 @@ mod tests {
 
     #[test]
     fn ridge_casts_match_drawn_rock_faces() {
+        let shelf = crate::Span {
+            center: [7., -4.],
+            size: [32., 10.],
+            height: 5.,
+            clear_height: 3.25,
+            opening_width: 5.,
+            stair_x: Some(12.),
+            west_bank: None,
+            east_bank: None,
+        };
         let world = World {
-            spans: [(
-                "shelf".into(),
-                crate::Span {
-                    center: [7., -4.],
-                    size: [32., 10.],
-                    height: 5.,
-                    clear_height: 3.25,
-                    opening_width: 5.,
-                    stair_x: Some(12.),
-                },
-            )]
-            .into(),
+            spans: crate::terrain::Spans::new([("shelf".into(), shelf)].into(), None).unwrap(),
             ..World::default()
         };
         let mesh = Mesh::ground(&world);

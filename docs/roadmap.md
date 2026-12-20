@@ -11,6 +11,8 @@ Use that street to compare part reuse, then check the forest transition.
 **Game development: not ready.** Crowd trials and a two-level crossing
 work on resident maps, not the streamed landscape. We start building the
 game when the systems pass [one riverside settlement test](#when-the-engine-is-ready).
+That includes [replacing a gameplay controller](#7-gameplay-scripting)
+while a delivery is under way.
 
 This page owns priorities, dependencies and completion decisions. The
 [engine brief](engine-direction.md) owns technical and artistic targets;
@@ -25,7 +27,9 @@ The [game design](design.md) explains why these capabilities matter.
 | 4 | [Rendering and environment](#4-rendering-and-environment) | Foundations only (resident daylight) | Readable streets in motion, weather and darkness |
 | 5 | [Physics, animation and population](#5-physics-animation-and-population) | Foundations only | A living settlement independent of the camera |
 | 6 | [Persistence, tooling and performance](#6-persistence-tooling-and-performance) | Foundations only | A reproducible test of the whole engine |
+| 7 | [Gameplay scripting](#7-gameplay-scripting) | Planned | Change game mechanics during play without recompiling the engine |
 
+**Planned** means no implementation exists yet.
 **Foundations only** means individual capabilities work in isolation.
 **In progress** marks the current integration work. **Passed** requires
 evidence for the stated exit checks. Add stable identities, save coverage,
@@ -47,8 +51,8 @@ match the original scene pixel for pixel.
 **Evidence:** the release replay travelled 3,168 m across a 3,072 m square
 and peaked at 25 of 4,096 regions and 2,392,620 bytes of region data
 with [shared trees](testing.md#compare-tree-detail). Run this release-only
-test explicitly when changing streaming. CI checks the smaller survey,
-not the long crossing.
+test explicitly when changing streaming. The local verification pass
+checks the smaller survey, not the long crossing.
 
 [Region storage](https://github.com/ramtinJ95/strategy-engine/pull/41),
 [the survey viewer](https://github.com/ramtinJ95/strategy-engine/pull/42)
@@ -95,7 +99,7 @@ with named surfaces. Generated strokes stand in for hand-painted art.
 - [ ] Revisit buried faces after choosing a reuse design
 - [ ] Decide whether to use painted facades (owner decision)
 - [x] Replay grain to bread on the planted street and capture four directions (#60)
-- [ ] Automate the working-street delivery and stock checks (in review: #61)
+- [x] Automate the working-street delivery and stock checks (#61)
 - [ ] Test the mill cap, oven yard and loading canopy one cue at a time
 - [ ] Find the mill, bakery and store and trace the delivery from four sides without labels (human check)
 - [ ] Compare the canopy and cupola and approve the store colour (human check)
@@ -113,7 +117,7 @@ with named surfaces. Generated strokes stand in for hand-painted art.
    independent landmarks and roll lists, roof coverage and a loaded
    0.8 m passage through the paired doors, including turns at the setback.
    The [assembled geometry tests](../src/geometry/assembly.rs) sample
-   17 layouts at eight door angles by default. CI runs all 4,968 layouts,
+   17 layouts at eight door angles by default. The local pass runs all 4,968 layouts,
    4,096 translated assemblies, 49,152 translated opening-limit cases and
    21,614,112 rain probes in release mode, including first contact at
    the glass joints. The [roof checks](../src/geometry/assembly/envelope.rs)
@@ -182,6 +186,8 @@ dark marks. Neither trial is enabled.
    Change one cue at a time. Can someone identify all three from four
    directions and trace the delivery without labels? Compare the canopy
    with the existing slate cupola before deciding on a store colour.
+   The [replay](../tests/agents/working_street.rs) pins delivery times and
+   stock; recognition still needs a person to judge the unlabelled views.
 2. Keep the working street as the fixed visual reference. Measure uploads
    for one door opening or one reroll. Compare [shared parts](engine-direction.md#3-asset-construction-and-the-painted-surface)
    with separate copies at the [three town stops](testing.md#separate-building-copies) (112 buildings).
@@ -218,7 +224,17 @@ to the upper road arrives via stairs; removing them disconnects the route.
 carry a surface through paths, junctions and returned itineraries. Even with
 an explicit shared vertex, [ore travels below and above it via the stairs](../tests/terrain/roads.rs)
 rather than switching floors there. These are authored ridge crossings,
-not generated caves or streamed navigation.
+not generated caves or streamed navigation. In the [stairless trial](testing.md#deliver-across-a-level-rim)
+a crate goes from one flat bank to the other over a lower road. Both
+walkers arrive at tick 720. [Closing either link](../tests/terrain/grade.rs)
+leaves the bank in place but disconnects the delivery.
+
+A grade link reaches **only a bank declared on that span**. There is no
+way off the bank except onto the deck; from there a walker can cross to
+another bank or descend the span’s own stairs, if present. A rim cannot
+yet meet an existing plan terrace or relief. Even a flush terrace at
+exactly the right height fails the rule requiring more than 0.5 m between
+bases.
 
 **Progress**
 
@@ -227,9 +243,9 @@ not generated caves or streamed navigation.
 - [x] Keep authored and generated routes on their surfaces through shared vertices (#55)
 - [ ] Carry a road over water between sloping banks
 - [ ] Cross a generated cave and ridge at the same point without changing levels
-- [ ] Pin the resident route results that streamed crossings must match (in review: #59)
+- [x] Pin the resident route results that streamed crossings must match (#59)
 - [ ] Evict and reload a cross-region route without losing or adding connections
-- [ ] Join a road to a deck at grade without stairs (in review: #57)
+- [x] Join a road to a deck at grade without stairs (#57)
 - [ ] Resolve site support and clearance per surface and draw graded approaches
 - [ ] Carve a riverbed and model flow and wetness on resident terrain (in review: #48)
 - [ ] Carry riverbeds, flow and wetness across region seams (in review: #49)
@@ -250,14 +266,19 @@ by motion and forecasts, and traffic's physical reservations. The current
 code still assumes a ridge in these places:
 
 - `Span` needs flat ground at y = 0. Its `links()` derives a north–south
-  ground passage and an east–west upper road, with an optional south flight.
+  ground passage and an east–west upper road, with an optional south flight
+  and optional level links to solid west and east banks.
   `surface_at` recognises overlap only inside that span's `opening()`;
   `supports_leg` assumes each non-ground surface is a flat, axis-aligned
   `Span::bounds` rectangle. Bridges need other orientations and supports
   on sloping banks.
-- `Levels::profile` changes surfaces only at a flight's landing pair.
-  `Levels::at` keeps the foot of the ascending riser on ground. A bank
-  approach at deck grade needs a different link, not an artificial stair.
+- Land the rim on a terrace or graded relief at matching height. Decouple
+  grade-link support from `Span::extent()` and `bank_at()` rather than
+  adding terrain controls to the span. Check the general heightfield for
+  walkable, non-water support across the entire width. Then turn the
+  crossing and repeat the two-walker trial.
+- Extend the rim-ownership property generator to traffic agents waiting for a reservation at a rim, blocked contacts on off-centre links, edge `link_z` values on 2 m banks and widths below 0.6 m.
+- Extend the bank lifecycle test with live relief, `move_stairs` and road edits beside banks.
 - `routes::connect` and `routes::generate` target roads on the site's level,
   but they and `check_plot` still use 2D walls and setbacks. `site_level`
   uses the site centre. `World::assemble` and `entry_line` take the topmost
@@ -265,8 +286,10 @@ code still assumes a ridge in these places:
   level at its centre. Sites need explicit support and clearance per surface.
 - `Mesh::with_ribbons` draws each road or path at its first point's elevation
   plus a paint offset. Graded approaches need a height profile.
-  `inspect` exposes the fixed pair and stairs as `crossings.<id>`; the
-  viewer labels every span cutaway **Reveal tunnel: {id}**.
+  `inspect` exposes the fixed pair, stairs and grade links as
+  `crossings.<id>`; the viewer labels each span cutaway **Reveal tunnel: {id}**.
+- A bridge over water needs hydrology. Do not treat water as walkable
+  ground just because the heights match.
 
 **Build:** use Phase 1 boundaries and Phase 2 footprints. Generate drainage,
 riverbeds, cliffs and overlapping walkable surfaces first. Fit foundations,
@@ -369,6 +392,8 @@ but cannot keep a population working across streamed regions.
 loading. Keep the 60 Hz simulation independent of presentation. Add
 terrain-aware animation, moving attachments, physical support and damage.
 Use the Phase 4 lighting and weather to inspect movement at strategy zoom.
+Keep delivery controllers and reassignment policy separate from movement
+and collision: they are the first candidates for [scripts](#7-gameplay-scripting).
 
 **First trials:** replay the [working street](testing.md#read-a-working-street)
 with one carrier reassigned before pickup, in transit and after hand-off.
@@ -389,13 +414,13 @@ parts should fall, and affected routes must update or report a blockage.
 **Today:** [SQLite overrides](testing.md#stream-a-mountain-pass-and-revisit-a-save),
 [offscreen controls](testing.md#drive-the-viewer-without-a-window),
 [frame counters](testing.md#read-frame-and-renderer-counters) and
-[CI work limits](testing.md#what-we-verify-now) provide partial coverage.
+[work limits](testing.md#what-we-verify-now) provide partial coverage.
 
 **Progress**
 
 - [x] Save SQLite door and prop overrides separately from the baked map (#41)
 - [x] Drive the viewer offscreen and report frame and renderer counters (#11, #10)
-- [x] Enforce work limits and exercise offscreen graphics in CI (#40)
+- [x] Enforce work limits and exercise offscreen graphics in the local verification pass (#40; hosted CI removed in #65)
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
@@ -412,6 +437,8 @@ save, reload, diagnostics and comparisons to agents and the desktop viewer.
 Compare [checkpoint and replay](engine-direction.md#7-region-packages-streaming-and-saves)
 against uninterrupted delivery. Reject a damaged or divergent restore
 without replacing the active world.
+Reserve save and journal hooks for
+[script identities, state and reload versions](#7-gameplay-scripting).
 
 **Exit checks:**
 
@@ -434,8 +461,70 @@ devices, resolution, quality, view distance, workload, upload, frame-time and hi
 limits, and what counts toward the [roughly 400 MiB PC VRAM target](engine-direction.md#1-engine-and-performance-envelope).
 Record cold and warm runs, p50/p99 frame times, CPU and GPU timings, peak
 memory and streaming stalls. Separate estimates from hardware measurements.
-Process memory, static geometry counts and software-renderer CI cannot
+Process memory, static geometry counts and software rendering cannot
 establish a VRAM pass. Missing target measurements leave this gate open.
+
+## 7. Gameplay scripting
+
+**Today:** there is no scripting runtime or chosen binding. [JSONL session
+commands](../src/lib.rs) supply plans, orders and recipes. Compiled Rust
+decides [which load to dispatch](../src/traffic/supply.rs),
+[when to start a batch](../src/traffic/supply/production.rs),
+[who gets each order](../src/traffic.rs) and
+[when work finishes](../src/traffic/work.rs). It also governs
+[convoy orders](../src/traffic/control.rs) and
+[right of way](../src/traffic/priority.rs). Phase 5 has yet to test
+reassignment policy.
+
+**Progress**
+
+- [ ] Decide which rules move first and which operations stay engine mechanisms (owner decision)
+- [ ] Choose a Rust binding after comparing dependencies, including whether to vendor the C++ Luau VM and how to run Luau's strict type checker at load
+- [ ] Define the typed, versioned API, sandbox and per-tick budgets
+- [ ] Match the compiled dispatcher's working-street replies byte for byte in strict Luau
+- [ ] Hot reload during play without recompiling; keep the old controller on type, load, migration or budget failure
+- [ ] Replay and restore a delivery across a reload and match uninterrupted play
+- [ ] Meet tick-time, memory and allocation budgets with scripted controllers and 8,192 walkers
+
+**Build:** put all game mechanics in [strict Luau scripts](engine-direction.md#9-gameplay-scripting).
+Hot reload gameplay controllers during play without recompiling the engine.
+Rust keeps the simulation clock and kernel, movement, geometry, routing,
+rendering, streaming and saves. Run the same script in the agent session
+and desktop viewer. Give it access to the engine only through a typed,
+versioned API.
+
+Expose only simulation state and the tick. Give scripts no wall clock,
+OS randomness, file or network access. Fix iteration and event order
+across replays and worker counts. Run controllers on decisions and events,
+never inside the per-walker movement loop. Keep the [movement schedule](../src/traffic/space.rs)
+allocation-free. Luau has a garbage-collected heap. Set a fixed per-tick
+instruction budget, a heap memory cap and an allocation limit. Measure
+tick time and allocations against the Rust baseline, including collection
+pauses.
+
+At load, run Luau's analyzer in strict mode on every script against the
+API type definitions. Stage the replacement separately. Migrate state through
+a declared hook or restart from engine state. Reject a type error, failed
+load or migration, or budget overrun without changing the running
+controller or world. Switch only at a tick boundary. Journal the tick and
+script identity, retain the exact version for replay and save all script
+state that can affect later ticks.
+
+**Exit checks:**
+
+- Match the Rust replies on the [working street](../tests/agents/working_street.rs)
+  byte for byte. At tick 360, while two carriers have grain, edit the
+  dispatch script to send one carrier at a time. Switch at the next tick
+  boundary without restarting. Both loads must arrive, then just one
+  carrier must leave on the next grain trip.
+- Try a type error, a load error, a failed migration and a forbidden
+  sandbox call, then exceed each budget separately. Report each refusal
+  and match a run with no edit.
+- Replay the journal and restore from checkpoints before and after the
+  reload. Match uninterrupted simulation replies byte for byte.
+- Run scripted controllers in the [8,192-walker trial](testing.md#measure-thousands-of-walkers).
+  Check tick time, peak memory and allocations against the agreed limits,
+  including garbage collection. Match serial and multi-worker replay.
 
 ## When the engine is ready
 
@@ -447,10 +536,11 @@ Separate passing benchmarks are not a substitute.
 - [ ] Approach the riverside settlement through kilometres of forest
 - [ ] Follow thousands of inhabitants and check rerouting after a move and a closure
 - [ ] Follow grain to bread at night in rain; match carrier, cargo and stock after a mid-delivery restart
+- [ ] Hot reload the Luau delivery controller and reproduce the change on replay and restore
 - [ ] Replay in isolated sessions and compare named ticks and camera stops
 - [ ] Run the performance pass alone on agreed hardware
 - [ ] Review the moving settlement and controls for readability and responsiveness (human check)
-- [ ] Confirm all six phases meet their exit checks and link the replay and hardware results
+- [ ] Confirm all seven phases meet their exit checks and link the replay and hardware results
 - [ ] Record the decision to start game development (owner decision)
 
 1. Approach through dense forest from several kilometres away. Reveal
@@ -458,15 +548,16 @@ Separate passing benchmarks are not a substitute.
 2. Follow thousands of animated inhabitants using roads, stairs and bridges.
    Move a building and close a crossing. Inspect the new routes or failures.
 3. As night falls and rain starts, follow grain from the store to the mill,
-   flour to the bakery and bread back to the store. Leave while work continues,
-   return and save mid-delivery. Restart and verify the same carrier,
-   cargo and final stock at each site.
+   flour to the bakery and bread back to the store. Hot reload the Luau
+   dispatcher during the trip. Leave while work continues, return and save
+   mid-delivery. Restart and verify the same controller, carrier, cargo and
+   final stock at each site.
 4. Replay the sequence unattended in isolated sessions. Compare state at
    named ticks and capture the same camera stops. Run the performance pass
    alone on the agreed hardware. Review the moving scene and controls with
    a person, not just the counters.
 
-**Pass only when** all six phases meet their exit checks, the integrated
+**Pass only when** all seven phases meet their exit checks, the integrated
 replay and passing hardware results are linked here, and human review
 confirms the settlement is readable and responsive. Record the decision
 before starting the game.

@@ -468,10 +468,10 @@ fn partial_door_pixels_never_use_world_mapping() {
 #[test]
 #[ignore = "span chunk culling; requires a wgpu adapter"]
 fn distant_spans_cull_without_losing_visible_landings_or_cutaway_shadows() {
-    let mut world = crate::World::default();
+    let mut spans = std::collections::BTreeMap::new();
     for i in 0..16 {
         let x = f64::from(i) * 48.;
-        world.spans.insert(
+        spans.insert(
             format!("s{i:02}"),
             crate::Span {
                 center: [x, 0.],
@@ -480,9 +480,15 @@ fn distant_spans_cull_without_losing_visible_landings_or_cutaway_shadows() {
                 clear_height: 3.25,
                 opening_width: 3.,
                 stair_x: Some(x - 5.),
+                west_bank: None,
+                east_bank: None,
             },
         );
     }
+    let world = crate::World {
+        spans: crate::terrain::Spans::new(spans, None).unwrap(),
+        ..Default::default()
+    };
     let mut renderer = Renderer::new().unwrap();
     let mut geometry = renderer.upload(&world, None).unwrap();
     let size = [320, 240];
