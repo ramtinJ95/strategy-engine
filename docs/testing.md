@@ -2889,14 +2889,10 @@ jq -c 'if .agents then [.tick,.agents,.lanes[0].manifest] elif .result=="pick" t
 
 Expect a **nonzero** batch exit for the rejected stair move. At [tick
 120](../scenes/terrace-rim.jpg), the walker is on `pass` at `[1,-8]`.
-The three picks look along the rim, so the slight rounding of `target_y`
-cannot shift the ray across it. Expect `ground`/`terrace` at `[1,-8.000001]`,
+The three picks look along the rim. Expect `ground`/`terrace` at `[1,-8.000001]`,
 then `pass`/`span` both on the edge at `[1,-8]` and at `[1,-7.9999995]`.
-All three report 3.6 m. Those are the nearest distinct camera targets on
-either side. A 1 cm box sweep overlaps both sides; it is not a point probe.
-At non-dyadic heights such as 3.6 m, the `f32` ground reply can round a
-hit 25–82 nm outside the rim onto it (observed near `[±6,-8]` and at yaw
-211°), so `surface` at the reported point can disagree with the pick’s owner.
+All three hit at about 3.6 m. A 1 cm box sweep overlaps both sides; it is
+not a point probe.
 The same trial delivers one crate at tick 720.
 
 ### Retry a terrace landing
@@ -2946,11 +2942,14 @@ sum, hence the long decimals for its road ends below.
     .plan.roads.deck.points = [[1,-6.9],[1,0],[1,7.299999999999999]] |
     .plan.roads.south_lane.points[0] = [1,9.299999999999999]'
   echo '{"op":"surface","at":[1,-7.9]}'
+  echo '{"op":"pick","camera":{"target":[1,-7.9],"target_y":3.6,"yaw":90,"tilt":75,"span":10,"size":[100,100]},"pixel":[50,50]}'
   echo '{"op":"route","from":"north","to":"south"}'
 } | target/release/strategy-engine
 ```
 
-Expect `applied`, then `surface` on `pass` at the line. The route crosses
+Expect `applied`, then both `surface` and `pick` on `pass` (`span`) at
+Z = −7.9. Change only pixel X to 50.000001 to hit `ground` (`terrace`)
+0.0000001 m north of the line. The route crosses
 from `[1,-8.9]` on ground to `[1,-6.9]` on `pass`. Changing `0.2` to
 `0.204` rejects the map: a real 4 mm gap is not a rounding error.
 
@@ -3678,10 +3677,14 @@ on each side fit a hearth; at 4.5 m they also fit a table and rug.
 Use the same camera as the capture. Pixel coordinates start at the top
 left of the scene image and exclude the editor sidebar. Use fractional
 coordinates for subpixel queries. The right and bottom bounds are exclusive.
-There is no implicit half-pixel shift. The CPU builds the ray in `f64`
-from the supplied `f32` camera and pixel, not the rounded rendering matrix.
-Reported coordinates are still `f32`. If two targets round to the same
-input, use `surface` with `f64` coordinates to distinguish them.
+There is no implicit half-pixel shift. `pick` takes `target`, `target_y`
+and `pixel` in `f64` and returns `ground` and `elevation` in `f64`, even
+on a miss. The CPU casts from this aim, not the rounded rendering matrix.
+`yaw`, `tilt`, `span` and the viewer and capture cameras remain `f32`.
+
+Replay the [decimal terrace face](#decimal-terrace-faces) to compare a
+centre pick at `[1,-7.9]`, 3.6 m up, with `surface`. At yaw 90° the ray
+runs along the rim: changing pixel X moves the point across it.
 
 ```jsonl
 {"op":"pick","camera":{"target":[-6,2],"size":[800,600]},"pixel":[400,300]}

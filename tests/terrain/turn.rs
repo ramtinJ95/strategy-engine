@@ -496,6 +496,36 @@ fn terrace_rim_uses_both_landings_and_the_complete_strip() {
 }
 
 #[test]
+fn terrace_rim_pick_keeps_height_and_fractional_pixels() {
+    let mut s = Session::default();
+    send(
+        &mut s,
+        serde_json::from_str(SHELF.lines().next().unwrap()).unwrap(),
+    );
+    // At 249°, lowering the aim to f32(3.6) shifts the ray north by
+    // (3.6 - target_y) * cot(75°) * |cos(249°)| ≈ 9 nm at deck height.
+    // At 90°, screen right is -Z and each pixel spans 10/100 m.
+    for (yaw, span, x, z, owner) in [
+        (249, 204, 50., -8., "pass"),
+        (90, 10, 50., -8., "pass"),
+        (90, 10, 50.000001, -8.0000001, "ground"),
+    ] {
+        let pick = send(
+            &mut s,
+            json!({"op":"pick","camera":{"target":[1,-8],"target_y":3.6,
+                "yaw":yaw,"tilt":75,"span":span,"size":[100,100]},"pixel":[x,50]}),
+        );
+        let surface = send(&mut s, json!({"op":"surface","at":[1,z]}));
+        assert_eq!(surface["level"], owner);
+        assert_eq!(pick["level"], owner, "{pick}");
+        assert_eq!(pick["terrain"], surface["part"]);
+        assert_eq!(pick["ground"][1], z);
+        assert!((pick["ground"][0].as_f64().unwrap() - 1.).abs() < 1e-12);
+        assert!((pick["elevation"].as_f64().unwrap() - 3.6).abs() < 1e-12);
+    }
+}
+
+#[test]
 fn decimal_terrace_rim_uses_the_declared_edge_across_map_reloads() {
     let mut s = Session::default();
     let map: Value = serde_json::from_str(SHELF.lines().next().unwrap()).unwrap();
@@ -542,6 +572,16 @@ fn decimal_terrace_rim_uses_the_declared_edge_across_map_reloads() {
                 let surface = send(s, json!({"op":"surface","at":[1,z]}));
                 assert_eq!(surface["level"], if z < edge { "ground" } else { "pass" });
                 assert_eq!(surface["elevation"], 20. * 0.18);
+                // At yaw 90 the centre ray keeps this exact Z, even one
+                // representable coordinate either side of the declared rim.
+                let pick = send(
+                    s,
+                    json!({"op":"pick","camera":{"target":[1,z],"target_y":3.6,
+                        "yaw":90,"tilt":75,"span":10,"size":[100,100]},"pixel":[50,50]}),
+                );
+                assert_eq!(pick["level"], surface["level"], "{pick}");
+                assert_eq!(pick["terrain"], surface["part"]);
+                assert_eq!(pick["ground"][1], z);
             }
             let path = send(s, route.clone());
             assert_eq!(path["via"][3], json!({"at":[1.,edge-1.],"level":"ground"}));

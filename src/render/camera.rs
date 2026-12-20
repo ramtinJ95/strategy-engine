@@ -27,22 +27,31 @@ impl crate::World {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Camera {
-    /// Horizontal point [x,z] at the image centre, in metres.
-    pub target: [f32; 2],
-    /// Height at the image centre in metres, -16..16.
-    pub target_y: f32,
-    /// Orbit in degrees. At zero, north is up. Positive moves the eye east.
-    pub yaw: f32,
-    /// Horizontal field width in metres, 4..512.
-    pub span: f32,
-    /// Angle below horizontal in degrees, 30..80. Defaults to steeper at wider spans.
-    pub tilt: Option<f32>,
-    /// Output [width, height] in pixels, each 64..2048.
-    pub size: [u32; 2],
+// Keep the wire shape and defaults shared. Rendering stays in f32; a
+// pick must not round its aim on the way to the f64 terrain cast.
+macro_rules! camera {
+    ($name:ident, $coord:ty) => {
+        #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+        #[serde(default, deny_unknown_fields)]
+        pub struct $name {
+            /// Horizontal point [x,z] at the image centre, in metres.
+            pub target: [$coord; 2],
+            /// Height at the image centre in metres, -16..16.
+            pub target_y: $coord,
+            /// Orbit in degrees. At zero, north is up. Positive moves the eye east.
+            pub yaw: f32,
+            /// Horizontal field width in metres, 4..512.
+            pub span: f32,
+            /// Angle below horizontal in degrees, 30..80. Defaults to steeper at wider spans.
+            pub tilt: Option<f32>,
+            /// Output [width, height] in pixels, each 64..2048.
+            pub size: [u32; 2],
+        }
+    };
 }
+
+camera!(Camera, f32);
+camera!(PickCamera, f64);
 
 impl Default for Camera {
     fn default() -> Self {
@@ -57,7 +66,26 @@ impl Default for Camera {
     }
 }
 
-impl Camera {
+impl Default for PickCamera {
+    fn default() -> Self {
+        Camera::default().into()
+    }
+}
+
+impl From<Camera> for PickCamera {
+    fn from(camera: Camera) -> Self {
+        Self {
+            target: camera.target.map(f64::from),
+            target_y: camera.target_y.into(),
+            yaw: camera.yaw,
+            span: camera.span,
+            tilt: camera.tilt,
+            size: camera.size,
+        }
+    }
+}
+
+impl PickCamera {
     pub(crate) fn resolve(mut self) -> Result<Self, &'static str> {
         if !self.size.iter().all(|n| (64..=2048).contains(n)) {
             return Err("camera size must be 64..2048 pixels per side");
@@ -79,10 +107,6 @@ impl Camera {
         Ok(self)
     }
 
-    pub(super) fn center(self) -> Vec3 {
-        Vec3::new(self.target[0], self.target_y, self.target[1])
-    }
-
     // The camera is resolved before projection or picking. Pixel coordinates
     // start at the top left of the scene texture, excluding any editor panels.
     pub(super) fn ray(self, pixel: DVec2, [floor, top]: [f32; 2]) -> Cast {
@@ -97,7 +121,7 @@ impl Camera {
         let (up, horizontal) = f64::from(self.tilt.unwrap()).to_radians().sin_cos();
         let eye = DVec3::new(sin * horizontal, up, cos * horizontal);
         let right = DVec3::new(cos, 0., -sin);
-        let center = self.center().as_dvec3();
+        let center = DVec3::new(self.target[0], self.target_y, self.target[1]);
         let [width, height] = self.size.map(f64::from);
         let scale = f64::from(self.span) / width;
         let offset = (pixel - DVec2::new(width, height) * 0.5) * scale;
@@ -124,23 +148,50 @@ impl Camera {
     pub(crate) fn terrain<'w>(
         self,
         world: &'w crate::World,
+        pixel: DVec2,
+        cutaway: Option<&str>,
+    ) -> (DVec3, Cast, Option<crate::Part>, &'w str) {
+        let mut ray = self.ray(pixel, world.height_bounds());
+        if let Some((depth, part, level)) = world.visible_land_hit(ray, cutaway) {
+            ray.limit = depth;
+            return (ray.start + ray.delta * depth, ray, Some(part), level);
+        }
+        let depth = -ray.start.y / ray.delta.y;
+        let p = ray.start + ray.delta * depth;
+        ray.limit = depth.clamp(0., ray.limit);
+        (DVec3::new(p.x, 0., p.z), ray, None, crate::terrain::GROUND)
+    }
+}
+
+impl Camera {
+    pub(crate) fn resolve(self) -> Result<Self, &'static str> {
+        let view = PickCamera::from(self).resolve()?;
+        Ok(Self {
+            yaw: view.yaw,
+            tilt: view.tilt,
+            ..self
+        })
+    }
+
+    pub(super) fn center(self) -> Vec3 {
+        Vec3::new(self.target[0], self.target_y, self.target[1])
+    }
+
+    #[cfg(test)]
+    pub(super) fn ray(self, pixel: DVec2, bounds: [f32; 2]) -> Cast {
+        PickCamera::from(self).ray(pixel, bounds)
+    }
+
+    #[cfg(any(feature = "viewer", test))]
+    pub(crate) fn terrain<'w>(
+        self,
+        world: &'w crate::World,
         pixel: Vec2,
         cutaway: Option<&str>,
     ) -> (Vec3, Cast, Option<crate::Part>, &'w str) {
-        let mut ray = self.ray(pixel.as_dvec2(), world.height_bounds());
-        if let Some((depth, part, level)) = world.visible_land_hit(ray, cutaway) {
-            ray.limit = depth;
-            return (
-                (ray.start + ray.delta * depth).as_vec3(),
-                ray,
-                Some(part),
-                level,
-            );
-        }
-        let depth = -ray.start.y / ray.delta.y;
-        let p = (ray.start + ray.delta * depth).as_vec3();
-        ray.limit = depth.clamp(0., ray.limit);
-        (Vec3::new(p.x, 0., p.z), ray, None, crate::terrain::GROUND)
+        let (point, ray, part, owner) =
+            PickCamera::from(self).terrain(world, pixel.as_dvec2(), cutaway);
+        (point.as_vec3(), ray, part, owner)
     }
 
     #[cfg(feature = "viewer")]
@@ -340,14 +391,14 @@ mod tests {
     }
 
     fn low_pick(
-        target: [f32; 2],
-        target_y: f32,
+        target: [f64; 2],
+        target_y: f64,
         yaw: f32,
-        x: f32,
+        x: f64,
         cutaway: Option<&str>,
     ) -> crate::Command {
         crate::Command::Pick {
-            camera: Camera {
+            camera: PickCamera {
                 target,
                 target_y,
                 yaw,
@@ -358,6 +409,52 @@ mod tests {
             pixel: [x, 32.],
             cutaway: cutaway.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn pick_validates_the_full_aim_before_casting() {
+        use crate::{Command, Session};
+        let mut s = Session::default();
+        for line in include_str!("../../scenes/terrace-rim.jsonl").lines() {
+            s.execute(serde_json::from_str(line).unwrap()).unwrap();
+        }
+        let state = |s: &mut Session| {
+            [Command::Inspect {}, Command::Fingerprint {}]
+                .map(|cmd| serde_json::to_value(s.execute(cmd).unwrap()).unwrap())
+        };
+        let before = state(&mut s);
+        let camera = PickCamera {
+            size: [100; 2],
+            ..Default::default()
+        };
+        let pick = |camera, pixel| Command::Pick {
+            camera,
+            pixel,
+            cutaway: None,
+        };
+        s.execute(pick(camera, [-0., 99.999999])).unwrap();
+        s.execute(pick(camera, [99.999999, -0.])).unwrap();
+        for p in [100., f64::NAN, -f64::MIN_POSITIVE] {
+            for pixel in [[p, 0.], [0., p]] {
+                assert_eq!(
+                    s.execute(pick(camera, pixel)).unwrap_err(),
+                    "pixel is outside the camera image"
+                );
+            }
+        }
+        for invalid in [
+            PickCamera {
+                target: [10000_f64.next_up(), 0.],
+                ..camera
+            },
+            PickCamera {
+                target_y: 16_f64.next_up(),
+                ..camera
+            },
+        ] {
+            assert!(s.execute(pick(invalid, [50.; 2])).is_err());
+        }
+        assert_eq!(state(&mut s), before);
     }
 
     #[test]
@@ -489,7 +586,7 @@ mod tests {
                 public.target[axis] = input;
                 let reply = session
                     .execute(Command::Pick {
-                        camera: public,
+                        camera: public.into(),
                         pixel: [32.; 2],
                         cutaway: None,
                     })
@@ -505,8 +602,16 @@ mod tests {
                     panic!()
                 };
                 assert_eq!((level, terrain), (Some(owner), part));
-                assert_eq!(ground[axis], input);
-                assert_eq!(elevation, if part.is_some() { height } else { 0. });
+                assert_eq!(ground[axis], f64::from(input));
+                // The terrace top is 20 binary rises, not the rounded camera height.
+                let y = if part.is_none() {
+                    0.
+                } else if scene == SHELF {
+                    20. * 0.18
+                } else {
+                    5.
+                };
+                assert!((elevation - y).abs() < 1e-12);
 
                 let world = &session.world;
                 for (cam, x, at) in [(camera, p, coord), (public, center, f64::from(input))] {

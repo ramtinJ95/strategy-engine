@@ -187,8 +187,8 @@ impl Editor {
     pub fn select(&mut self, camera: Camera, pixel: Vec2) {
         self.error = None;
         let reply = self.session.execute(Command::Pick {
-            camera,
-            pixel: pixel.into(),
+            camera: camera.into(),
+            pixel: pixel.as_dvec2().into(),
             cutaway: self.cutaway.clone(),
         });
         match reply {
@@ -206,7 +206,7 @@ impl Editor {
                     Grab::Site {
                         id: id.to_owned(),
                         original: site.clone(),
-                        offset: site.center.as_vec2() - Vec2::from(ground),
+                        offset: site.center.as_vec2() - glam::DVec2::from(ground).as_vec2(),
                         last: site.center.as_vec2(),
                     }
                 } else if terrace_step {

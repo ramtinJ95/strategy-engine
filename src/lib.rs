@@ -28,7 +28,7 @@ pub use kit::{Archetype, Bay, Construction, CrownClearance, Finish, Roof};
 pub use motion::{Foot, Motion, MotionStatus, Pose, Route, TICK_HZ, Waypoint};
 pub use network::RoutePoint;
 pub use render::{
-    AtlasStats, Camera, Capture, DrawStats, StaticTriangles, StaticUpload, finish_code,
+    AtlasStats, Camera, Capture, DrawStats, PickCamera, StaticTriangles, StaticUpload, finish_code,
 };
 pub use routes::Road;
 use schemars::JsonSchema;
@@ -222,8 +222,8 @@ pub enum Command {
     /// Hit-test visible site geometry at a pixel measured from the top left.
     Pick {
         #[serde(default)]
-        camera: Camera,
-        pixel: [f32; 2],
+        camera: PickCamera,
+        pixel: [f64; 2],
         /// Match the cutaway used by the capture being queried.
         cutaway: Option<String>,
     },
@@ -548,8 +548,8 @@ pub enum Reply<'a> {
     Pick {
         site: Option<String>,
         part: Option<Part>,
-        ground: [f32; 2],
-        elevation: f32,
+        ground: [f64; 2],
+        elevation: f64,
         terrain: Option<Part>,
         #[serde(skip_serializing_if = "Option::is_none")]
         level: Option<&'a str>,
@@ -1235,7 +1235,7 @@ impl Session {
                 if !pixel
                     .iter()
                     .zip(camera.size)
-                    .all(|(&p, limit)| (0.0..limit as f32).contains(&p))
+                    .all(|(&p, limit)| (0.0..f64::from(limit)).contains(&p))
                 {
                     return Err("pixel is outside the camera image".into());
                 }
