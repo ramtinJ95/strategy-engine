@@ -3,6 +3,7 @@ mod daylight;
 mod native;
 mod night;
 mod vegetation;
+mod wear;
 use super::*;
 use crate::{Landscape, Recipe};
 
