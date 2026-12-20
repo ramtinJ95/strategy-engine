@@ -217,7 +217,17 @@ to the upper road arrives via stairs; removing them disconnects the route.
 carry a surface through paths, junctions and returned itineraries. Even with
 an explicit shared vertex, [ore travels below and above it via the stairs](../tests/terrain/roads.rs)
 rather than switching floors there. These are authored ridge crossings,
-not generated caves or streamed navigation.
+not generated caves or streamed navigation. In the [stairless trial](testing.md#deliver-across-a-level-rim)
+a crate goes from one flat bank to the other over a lower road. Both
+walkers arrive at tick 720. [Closing either link](../tests/terrain/grade.rs)
+leaves the bank in place but disconnects the delivery.
+
+A grade link reaches **only a bank declared on that span**. There is no
+way off the bank except onto the deck; from there a walker can cross to
+another bank or descend the span’s own stairs, if present. A rim cannot
+yet meet an existing plan terrace or relief. Even a flush terrace at
+exactly the right height fails the rule requiring more than 0.5 m between
+bases.
 
 **Progress**
 
@@ -228,7 +238,7 @@ not generated caves or streamed navigation.
 - [ ] Cross a generated cave and ridge at the same point without changing levels
 - [ ] Pin the resident route results that streamed crossings must match (in review: #59)
 - [ ] Evict and reload a cross-region route without losing or adding connections
-- [ ] Join a road to a deck at grade without stairs (in review: #57)
+- [x] Join a road to a deck at grade without stairs (#57)
 - [ ] Resolve site support and clearance per surface and draw graded approaches
 - [ ] Carve a riverbed and model flow and wetness on resident terrain (in review: #48)
 - [ ] Carry riverbeds, flow and wetness across region seams (in review: #49)
@@ -249,14 +259,19 @@ by motion and forecasts, and traffic's physical reservations. The current
 code still assumes a ridge in these places:
 
 - `Span` needs flat ground at y = 0. Its `links()` derives a north–south
-  ground passage and an east–west upper road, with an optional south flight.
+  ground passage and an east–west upper road, with an optional south flight
+  and optional level links to solid west and east banks.
   `surface_at` recognises overlap only inside that span's `opening()`;
   `supports_leg` assumes each non-ground surface is a flat, axis-aligned
   `Span::bounds` rectangle. Bridges need other orientations and supports
   on sloping banks.
-- `Levels::profile` changes surfaces only at a flight's landing pair.
-  `Levels::at` keeps the foot of the ascending riser on ground. A bank
-  approach at deck grade needs a different link, not an artificial stair.
+- Land the rim on a terrace or graded relief at matching height. Decouple
+  grade-link support from `Span::extent()` and `bank_at()` rather than
+  adding terrain controls to the span. Check the general heightfield for
+  walkable, non-water support across the entire width. Then turn the
+  crossing and repeat the two-walker trial.
+- Extend the rim-ownership property generator to traffic agents waiting for a reservation at a rim, blocked contacts on off-centre links, edge `link_z` values on 2 m banks and widths below 0.6 m.
+- Extend the bank lifecycle test with live relief, `move_stairs` and road edits beside banks.
 - `routes::connect` and `routes::generate` target roads on the site's level,
   but they and `check_plot` still use 2D walls and setbacks. `site_level`
   uses the site centre. `World::assemble` and `entry_line` take the topmost
@@ -264,8 +279,10 @@ code still assumes a ridge in these places:
   level at its centre. Sites need explicit support and clearance per surface.
 - `Mesh::with_ribbons` draws each road or path at its first point's elevation
   plus a paint offset. Graded approaches need a height profile.
-  `inspect` exposes the fixed pair and stairs as `crossings.<id>`; the
-  viewer labels every span cutaway **Reveal tunnel: {id}**.
+  `inspect` exposes the fixed pair, stairs and grade links as
+  `crossings.<id>`; the viewer labels each span cutaway **Reveal tunnel: {id}**.
+- A bridge over water needs hydrology. Do not treat water as walkable
+  ground just because the heights match.
 
 **Build:** use Phase 1 boundaries and Phase 2 footprints. Generate drainage,
 riverbeds, cliffs and overlapping walkable surfaces first. Fit foundations,

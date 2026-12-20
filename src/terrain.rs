@@ -7,7 +7,8 @@ pub use relief::Relief;
 pub(crate) use relief::{Field, Lattice};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-pub use span::{Crossing, GROUND, Span};
+pub(crate) use span::Spans;
+pub use span::{Bank, Crossing, GROUND, Span};
 
 pub(crate) const HALF_WIDTH: f64 = 1.25;
 const RUN: f64 = 0.5;
@@ -22,7 +23,7 @@ pub struct Terrace {
     pub steps: u32,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Role {
     Shelf,
     Tread,
@@ -30,6 +31,7 @@ enum Role {
     Cap,
 }
 
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Slab {
     pub min: DVec3,
     pub max: DVec3,
@@ -153,13 +155,7 @@ impl Slab {
     fn contains(&self, p: DVec2) -> bool {
         // Landings own both ends: shelf first at edge_z, ground at toe.
         // Within a flight the lower (south) tread owns a shared riser.
-        (self.min.x..=self.max.x).contains(&p.x)
-            && self.min.z <= p.y
-            && if self.role == Role::Tread {
-                p.y < self.max.z
-            } else {
-                p.y <= self.max.z
-            }
+        self.footprint().contains(p) && (self.role != Role::Tread || p.y < self.max.z)
     }
 }
 
@@ -183,11 +179,16 @@ impl World {
         let a = cast.start.xz();
         let b = stop.map_or(end.xz(), |(_, hit)| hit.position.xz());
         let half = cast.half.x;
-        if level != GROUND {
-            let bounds = self.spans[level].bounds();
-            return [a, b]
+        let fits = |bounds: Bounds| {
+            [a, b]
                 .into_iter()
-                .all(|p| (p - half).cmpge(bounds.min).all() && (p + half).cmple(bounds.max).all());
+                .all(|p| (p - half).cmpge(bounds.min).all() && (p + half).cmple(bounds.max).all())
+        };
+        if level != GROUND {
+            return fits(self.spans[level].bounds());
+        }
+        if let Some(bank) = self.bank_at(a) {
+            return fits(bank.footprint());
         }
         let stop = stop.map(|(t, _)| *t);
         let cast = Cast {
@@ -247,7 +248,11 @@ impl World {
                 .into_iter()
                 .any(|s| s.role == Role::Shoulder && overlaps(Obstacle::Solid(s)))
                 || span.flight().is_some_and(|f| overlaps(Obstacle::Stairs(f)))
-        })
+        }) && !self
+            .spans
+            .banks()
+            .iter()
+            .any(|&s| overlaps(Obstacle::Solid(s)))
     }
 
     fn span_solids(
@@ -268,10 +273,7 @@ impl World {
     fn upper_at(&self, p: DVec2, requested: Option<&str>) -> Option<Support<'_>> {
         let (level, s) = self
             .span_solids(|id, span| {
-                requested.is_none_or(|name| name == id)
-                    && span
-                        .footprint()
-                        .any(|b| p.cmpge(b.min).all() && p.cmple(b.max).all())
+                requested.is_none_or(|name| name == id) && span.footprint().any(|b| b.contains(p))
             })
             .find(|(_, s)| s.contains(p))?;
         Some(Support {
@@ -290,6 +292,8 @@ impl World {
                 .upper_at(p, Some(id))
                 .ok_or_else(|| format!("point outside span {id} or unknown level"));
         }
+        // A bank and deck share a closed edge. As in visible_land_hit,
+        // try the span first so ties go to the deck.
         if let Some(upper) = self.upper_at(p, None) {
             let gap = self.spans[upper.level].opening();
             let open = gap.min.x < p.x && p.x < gap.max.x;
@@ -333,7 +337,14 @@ impl World {
         }
     }
 
+    pub(crate) fn bank_at(&self, p: DVec2) -> Option<&Slab> {
+        self.spans.banks().iter().find(|s| s.contains(p))
+    }
+
     fn base_surface(&self, p: DVec2) -> (f64, Option<Part>) {
+        if let Some(bank) = self.bank_at(p) {
+            return (bank.max.y, Some(bank.part()));
+        }
         if let Some(field) = &self.relief {
             let y = field.height(p);
             return (y, (y > 0.).then_some(Part::Relief));
@@ -374,6 +385,14 @@ impl World {
             );
         slabs
             .filter_map(|(id, s)| cast.entry([s.min, s.max]).map(|t| (t, s.part(), id)))
+            // A bank fills its own box: one exact envelope clip is also
+            // the hit test. Deck first so it owns ties at the shared rim.
+            .chain(
+                self.spans
+                    .banks()
+                    .iter()
+                    .filter_map(|s| cast.entry([s.min, s.max]).map(|t| (t, s.part(), GROUND))),
+            )
             .chain(base)
             .min_by(|a, b| a.0.total_cmp(&b.0))
     }

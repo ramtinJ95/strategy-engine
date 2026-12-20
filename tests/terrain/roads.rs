@@ -83,6 +83,26 @@ fn road_and_map_reject_bad_surface_edits_atomically() {
     }
 }
 
+#[test]
+fn ground_ribbons_can_touch_but_not_clip_shoulders_or_stairs() {
+    let mut s = ridge();
+    for (x, inside, z, end, reason) in [
+        (1.5, 1.51, -8., 8., "shoulder"),
+        (-4.75, -5., 9., 16., "stairs"),
+    ] {
+        let lane =
+            |x: f64| json!({"op":"road","id":"lane","level":"ground","points":[[x,z],[x,end]]});
+        send(&mut s, lane(x));
+        let map = round_trip(&mut s);
+        let clipped = lane(inside);
+        reject(&mut s, clipped.clone(), reason);
+        let mut bad = serde_json::to_value(&s.world).unwrap();
+        bad["roads"]["lane"]["points"] = clipped["points"].clone();
+        reject(&mut s, json!({"op":"map","plan":bad}), reason);
+        assert_eq!(send(&mut s, json!({"op":"inspect"})), map);
+    }
+}
+
 fn crossing() -> Session {
     let mut s = ridge();
     for line in include_str!("layered-roads.jsonl").lines() {
@@ -184,7 +204,7 @@ fn tagged_routes_keep_the_point_limit_including_door_approaches() {
     // Offset from the built-in upper link: every cut in the road is used.
     let route = json!({"op":"route","from":"a","to":"b"});
     let cmd = trip(json!({"between":{"from":"a","to":"b"}}), 0.6);
-    for n in [4090, 4091, 4093] {
+    for n in [4090, 4091, 4092, 4093] {
         let points: Vec<_> = (0..n)
             .map(|i| [-46. + 92. * f64::from(i) / f64::from(n - 1), 2.])
             .collect();

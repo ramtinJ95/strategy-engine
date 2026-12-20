@@ -28,7 +28,7 @@ pub use routes::Road;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
-pub use terrain::{Crossing, Relief, Span, Support, Terrace};
+pub use terrain::{Bank, Crossing, Relief, Span, Support, Terrace};
 use traffic::{Flow, Traffic};
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -333,7 +333,7 @@ impl std::ops::Deref for PlacedSite {
 #[derive(Clone, Default, Debug, Serialize)]
 pub struct World {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    spans: BTreeMap<String, Span>,
+    spans: terrain::Spans,
     #[serde(skip_serializing_if = "Option::is_none")]
     relief: Option<terrain::Field>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -714,8 +714,7 @@ impl Session {
                     t.validate()?;
                     next.world.terrace = Some(t);
                 }
-                next.world.spans = plan.spans;
-                next.world.check_spans(plan.terrace)?;
+                next.world.spans = terrain::Spans::new(plan.spans, plan.terrace)?;
                 next.world.auto_roads = plan.auto_roads;
                 if let Some(relief) = plan.relief {
                     next.world.set_relief(relief)?;
@@ -743,7 +742,7 @@ impl Session {
                 let mut next = world.terrace.ok_or("moving stairs requires a terrace")?;
                 next.stair_x = x;
                 next.validate()?;
-                world.check_spans(Some(next))?;
+                terrain::Spans::check(&world.spans, Some(next))?;
                 for (id, site) in &world.sites {
                     if next.conflicts(site) {
                         return Err(format!("stairs too close to {id}"));
