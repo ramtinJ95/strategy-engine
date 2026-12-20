@@ -274,6 +274,9 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Pin the resident route results that streamed crossings must match (#59)
 - [x] Build the exact route graph from [owned, ordered roads and links](testing.md#compare-resident-and-streamed-routes) (#70)
 - [ ] Bake and reopen [keyed Highlands navigation](testing.md#compare-resident-and-streamed-routes) (in review: #81)
+- [ ] Bound type and byte length of every package column before reading it when a package is opened, beyond the navigation section
+- [ ] Reject a second `navigation` header row with a plain package error instead of `QueryReturnedMoreThanOneRow`
+- [ ] Make the reopened graph comparison use the actual roads, stairs, crossings and site opt-outs so it distinguishes “disconnected from roads” from “no connected path”
 - [ ] Compare a disconnected or unreachable endpoint pair through the reopened graph; all tested four-home Highlands layouts are connected
 - [ ] Pin span ID order with three spans whose IDs do not follow their positions, and pin the duplicate-point route as literal waypoints
 - [ ] Evict and reload a cross-region route without losing or adding connections
