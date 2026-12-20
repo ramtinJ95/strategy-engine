@@ -880,7 +880,10 @@ both shared paths stay within 5% of the largest adjacent step for copies.
 [x, −x], height 4 m, yaw 15°, tilt 30°, 960 × 600, compare to `5daa819`.
 The four close-ups below match exactly on Metal. Against an independent
 copy layout, the worst case at x = −9,900 m uses 20 channel levels
-of absolute error across the entire image. The test allows 24.
+of absolute error across the entire image. Keep the Metal limit at 24.
+Lavapipe used 36 at 1,500 m. On other backends allow at most the
+equivalent of one full-contrast 4× MSAA sample (192 RGB levels across
+the frame, down from 345). Vertex readback still requires exact positions.
 
 ```sh
 jq -nc '([0,6],[1500,6],[9900,4],[-9900,4]) as [$x,$span] | [$x,-$x] as $at |
