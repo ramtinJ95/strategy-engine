@@ -236,17 +236,36 @@ struct Surface {
 struct Body {
     @location(0) local: vec3f,
     @location(1) paint: vec4f,
-    @location(2) swing_sole: vec2f,
+    @location(2) ankle_arm: vec2f,
     @location(3) center_width: vec4f,
-    @location(4) heading_height_stride: vec4f,
+    @location(4) heading: vec2f,
+    @location(5) height: f32,
+    @location(6) feet: vec2u,
+}
+
+fn foot(word: u32) -> vec3f {
+    let bits = bitcast<i32>(word);
+    return vec3f(f32(extractBits(bits, 0u, 10u)), f32(extractBits(bits, 10u, 10u)),
+                 f32(extractBits(bits, 20u, 12u))) / vec3f(1024., 1024., 2560.);
 }
 
 fn pose(b: Body) -> vec3f {
-    let f = b.heading_height_stride;
+    let f = b.heading;
     let side = vec2f(-f.y, f.x);
-    let along = b.local.z + b.swing_sole.x * f.w;
-    let offset = (side * b.local.x + f.xy * along) * b.center_width.w;
-    return b.center_width.xyz + vec3f(offset.x, b.local.y * f.z - b.swing_sole.y, offset.y);
+    let width = b.center_width.w;
+    let left = foot(b.feet.x);
+    let right = foot(b.feet.y);
+    var p = b.local * vec3f(width, b.height, width);
+    if b.ankle_arm.x != 0. {
+        let anchor = select(left, right, b.ankle_arm.x > 0.);
+        p.x += anchor.y;
+        p.z = anchor.x + b.local.z * min(width / 0.6, 1.);
+        p.y = anchor.z - b.height * 0.5;
+    } else {
+        p.z += b.ankle_arm.y * (left.x - right.x) * 0.25;
+    }
+    let offset = side * p.x + f * p.z;
+    return b.center_width.xyz + vec3f(offset.x, p.y, offset.y);
 }
 
 @vertex fn body_shadow(b: Body) -> @builtin(position) vec4f {

@@ -1,13 +1,25 @@
 //! Same ticks on the wire, with the camera watching or pointed away.
-use super::{Value, drive::viewer_command, engine, json, run};
-use std::{fs, io::Write, path::PathBuf};
+#[path = "off_camera/avenues.rs"]
+mod avenues;
 
-struct Scene(PathBuf);
+use super::{Value, common::TempDir, drive::viewer_command, engine, json, run};
+use std::{fs, path::PathBuf};
 
-impl Drop for Scene {
-    fn drop(&mut self) {
-        fs::remove_file(&self.0).unwrap();
-    }
+fn scene_file(scene: &str) -> (TempDir, PathBuf) {
+    let dir = TempDir::new("off-camera");
+    let path = dir.0.join("scene.jsonl");
+    fs::write(&path, scene).unwrap();
+    (dir, path)
+}
+
+#[test]
+fn off_camera_scenes_have_independent_lifetimes() {
+    let (a, first) = scene_file("first");
+    let (_b, second) = scene_file("second");
+    assert_ne!(first, second);
+    fs::remove_file(first).unwrap();
+    drop(a);
+    assert_eq!(fs::read_to_string(second).unwrap(), "second");
 }
 
 fn simulation(mut census: Value) -> Value {
@@ -73,19 +85,15 @@ fn trace(home: &str, hz: u32, away: bool) -> String {
 }
 
 fn compare(scene: &str, home: &str, start: u64, expected: &[Value]) {
-    let path =
-        std::env::temp_dir().join(format!("off-camera-{}-{start}.jsonl", std::process::id()));
-    let mut file = fs::File::create_new(&path).unwrap();
-    let fixture = Scene(path);
-    file.write_all(scene.as_bytes()).unwrap();
-    drop(file);
+    let (_dir, path) = scene_file(scene);
 
+    // traffic::scale checks the loaded avenues split at the actual join.
+    // A worker census alone depends on whether Rayon stole any work.
     let large = expected[0]["census"]["total"] == 8192;
-    let mut parallel = false;
     for hz in [30, 60, 144] {
         for workers in [1, 4] {
             for away in [true, false] {
-                let child = viewer_command(&["--compact", fixture.0.to_str().unwrap()])
+                let child = viewer_command(&["--compact", path.to_str().unwrap()])
                     .env("STRATEGY_DRIVE_HZ", hz.to_string())
                     .env("STRATEGY_WORKERS", workers.to_string())
                     .spawn()
@@ -117,14 +125,20 @@ fn compare(scene: &str, home: &str, start: u64, expected: &[Value]) {
                 }
                 assert!(stops.next().is_none());
                 let mut paints = 0;
-                for (cmd, f) in input.lines().zip(&replies) {
+                let mut redrew_motion = false;
+                for (cmd, pair) in input.lines().skip(1).zip(replies.windows(2)) {
+                    let (prev, f) = (&pair[0], &pair[1]);
+                    if f.get("replay_state").is_some() {
+                        // A second paint at the same time would cache the scene
+                        // and zero the just-submitted draw and upload counts.
+                        assert_eq!(f["stats"], prev["stats"], "{case} replay_state");
+                    }
                     if cmd != r#"{"op":"advance","frames":1}"# {
                         continue;
                     }
                     paints += 1;
                     let c = &f["census"];
                     assert_eq!(c["worker_limit"], if large { workers } else { 1 });
-                    parallel |= c["workers_last_tick"].as_u64().unwrap() > 1;
                     // Cached paints upload nothing; redraws have a uniform
                     // plus one 32-byte instance per submitted walker.
                     let walkers = if away {
@@ -135,6 +149,9 @@ fn compare(scene: &str, home: &str, start: u64, expected: &[Value]) {
                     let bytes = if f["stats"]["draw_calls"] == 0 {
                         0
                     } else {
+                        redrew_motion |= walkers > 0
+                            && c["tick"] != prev["census"]["tick"]
+                            && c["on_road"] == prev["census"]["on_road"];
                         144 + 32 * walkers
                     };
                     assert_eq!(
@@ -143,10 +160,10 @@ fn compare(scene: &str, home: &str, start: u64, expected: &[Value]) {
                     );
                 }
                 assert_eq!(paints, hz);
+                assert!(away || redrew_motion, "{case} no redraw at steady count");
             }
         }
     }
-    assert_eq!(large, parallel);
 }
 
 #[test]
@@ -178,10 +195,7 @@ fn off_camera_street() {
 #[ignore = "offscreen 8,192-resident replay; requires a wgpu adapter"]
 fn off_camera_avenues() {
     // 64 lanes, first arrival at tick 4680, one pack unit 30 ticks later.
-    let mut scene = include_str!("../../scenes/avenues.jsonl").replace(
-        r#""interval_ticks":24"#,
-        r#""interval_ticks":24,"cargo":"crate","orders":[{"job":"pack","unit_ticks":30,"units":6}]"#,
-    );
+    let mut scene = avenues::loaded();
     scene.push_str(
         "{\"op\":\"step_census\",\"ticks\":3200}\n{\"op\":\"step_census\",\"ticks\":1400}\n",
     );

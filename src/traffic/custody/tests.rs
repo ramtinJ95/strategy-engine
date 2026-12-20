@@ -314,6 +314,7 @@ fn holes_and_rollover_preserve_active_slots_without_allocation() {
 fn trace_is_advertised_but_requires_supply() {
     let schema = json!(Command::schema());
     let reply = &schema["$defs"]["CustodyTrace"]["properties"];
+    assert_eq!(reply["result"]["type"], "string");
     assert_eq!(reply["result"]["const"], "custody_trace");
     assert_eq!(reply["events"]["items"], reply["active"]["items"]);
     let read = || serde_json::from_value(json!({"op":"custody_trace"})).unwrap();

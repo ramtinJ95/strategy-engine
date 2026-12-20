@@ -192,7 +192,8 @@ impl Custody {
 
 // Reply supplies this discriminator when serializing the session response.
 fn reply_tag(schema: &mut schemars::Schema) {
-    schema.get_mut("properties").unwrap()["result"] = serde_json::json!({"const": "custody_trace"});
+    schema.get_mut("properties").unwrap()["result"] =
+        serde_json::json!({"type": "string", "const": "custody_trace"});
     schema
         .get_mut("required")
         .unwrap()

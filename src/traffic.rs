@@ -2,7 +2,7 @@
 //! against static geometry once. Walkers then share that route, not a
 //! copy of its waypoints or a scan of every building on every tick.
 #[cfg(test)]
-mod allocations;
+pub(crate) mod allocations;
 mod control;
 pub use control::Control;
 pub mod custody;
@@ -270,6 +270,17 @@ impl Leg {
         }))
     }
 
+    fn pose(&self, world: &World, a: &Agent) -> crate::Pose {
+        let trip = &self.forecast;
+        trip.foot_pose(
+            world,
+            a.position,
+            trip.goal(a.elapsed).min(trip.distance),
+            a.state == State::Walking,
+            |d| self.point(d),
+        )
+    }
+
     fn sample(&self, elapsed: u64) -> (DVec3, usize, State) {
         let distance = self.forecast.goal(elapsed).min(self.forecast.distance);
         let (point, end) = self.point(distance);
@@ -365,7 +376,7 @@ pub enum TrafficStatus {
 
 /// Cumulative route distance in integer micrometres, indexed by lane.
 #[derive(Debug, Serialize, JsonSchema)]
-#[schemars(extend("allOf" = [{"required":["result"], "properties":{"result":{"const":"lane_distance"}}}]))]
+#[schemars(extend("allOf" = [{"required":["result"], "properties":{"result":{"type":"string","const":"lane_distance"}}}]))]
 pub struct LaneDistance {
     pub tick: u64,
     #[schemars(length(min = 1, max = 256))]
@@ -579,15 +590,7 @@ impl Traffic {
         } else {
             &lane.leg
         };
-        let trip = &leg.forecast;
-        let distance = trip.goal(a.elapsed).min(trip.distance);
-        Ok(trip.foot_pose(
-            world,
-            a.position,
-            distance,
-            a.state == State::Walking,
-            |d| leg.point(d),
-        ))
+        Ok(leg.pose(world, a))
     }
 
     pub(crate) fn lane_distance(&self) -> Result<LaneDistance, String> {
@@ -598,15 +601,18 @@ impl Traffic {
                 "lane_distance requires single-trip traffic or track_distance at tick zero".into(),
             );
         }
-        // Traffic::start bounds lanes and residents before building the trial.
-        // Even 16,384 routes of 4,095 segments of 30 km fit in u64 µm.
-        let mut lanes_um = vec![0; self.lanes.len()];
+        // Up to 2^14 residents contribute one u64 prefix each (sum < 2^78).
+        // Flat building routes bypass the 4,096-point terrain profile cap,
+        // so check even the live sum against the compact reply's u64 limit.
+        let overflow = "lane_distance exceeds u64; read surface_distance instead";
+        let mut lanes_um = vec![0u64; self.lanes.len()];
         for a in &self.agents {
             // Only accepted moves advance elapsed. Arrival keeps it even
             // after position disappears; clamp the last step to the stop.
-            lanes_um[a.lane] += self.lanes[a.lane].leg.prefix_um(a.elapsed);
+            lanes_um[a.lane] = lanes_um[a.lane]
+                .checked_add(self.lanes[a.lane].leg.prefix_um(a.elapsed))
+                .ok_or(overflow)?;
         }
-        let overflow = "lane_distance exceeds u64; read surface_distance instead";
         if let Some(ledger) = &self.distance {
             for (id, value) in lanes_um.iter_mut().enumerate() {
                 *value = (u128::from(*value) + ledger.retired_um(id))
@@ -801,7 +807,13 @@ impl Traffic {
             })
     }
 
-    pub(crate) fn poses(&self, output: &mut Frame, camera: crate::Camera, floor: f32) {
+    pub(crate) fn poses(
+        &self,
+        world: &World,
+        output: &mut Frame,
+        camera: crate::Camera,
+        floor: f32,
+    ) {
         let visible = camera.traffic_view(floor, output.light.direction);
         for a in &self.agents {
             let Some(p) = a.position.filter(|p| visible(*p)) else {
@@ -813,8 +825,7 @@ impl Traffic {
                 p,
                 DVec3::new(WIDTH, HEIGHT, WIDTH),
                 trip.heading_at(a.next),
-                trip.goal(a.elapsed),
-                a.state == State::Walking,
+                lane.leg.pose(world, a),
             );
             output.push(pose, !lane.returning && lane.flow.cargo.is_some());
         }
@@ -921,13 +932,17 @@ fn move_agents(
 }
 
 #[cfg(test)]
+#[path = "../tests/agents/off_camera/avenues.rs"]
+mod avenues;
+
+#[cfg(test)]
 mod scale {
     use super::*;
     use crate::Session;
 
-    fn avenues_session() -> Session {
+    fn avenues_session(scene: &str) -> Session {
         let mut s = Session::default();
-        for line in include_str!("../scenes/avenues.jsonl").lines() {
+        for line in scene.lines() {
             s.execute(serde_json::from_str(line).unwrap()).unwrap();
         }
         let t = s.traffic().unwrap();
@@ -937,7 +952,7 @@ mod scale {
     }
 
     fn avenues() -> Traffic {
-        avenues_session().traffic().unwrap().clone()
+        avenues_session(avenues::SCENE).traffic().unwrap().clone()
     }
 
     #[test]
@@ -966,16 +981,23 @@ mod scale {
             return;
         }
 
-        let mut s = avenues_session();
         let limit: usize = std::env::var("STRATEGY_WORKERS").unwrap().parse().unwrap();
-        assert_eq!(s.traffic().unwrap().census().worker_limit, limit);
-        let pool = crate::workers::pool().unwrap();
-        space::assert_split(pool, if limit == 4 { 64 } else { 0 }, || {
-            s.execute(crate::Command::StepCensus { ticks: 1 }).unwrap();
-        });
-        assert_eq!(s.traffic().unwrap().tick, 1);
+        for (scene, command) in [
+            (avenues::SCENE, crate::Command::StepCensus { ticks: 1 }),
+            // Playback advances the off-camera trial with Step.
+            (&avenues::loaded(), crate::Command::Step { ticks: 1 }),
+        ] {
+            let mut s = avenues_session(scene);
+            assert_eq!(s.traffic().unwrap().census().worker_limit, limit);
+            let pool = crate::workers::pool().unwrap();
+            space::assert_split(pool, if limit == 4 { 64 } else { 0 }, || {
+                s.execute(command).unwrap();
+            });
+            assert_eq!(s.traffic().unwrap().tick, 1);
 
-        if limit == 1 {
+            if limit != 1 {
+                continue;
+            }
             // Negative control in the same isolated child. A join begun
             // inside an installed pool is invisible to caller-only TLS.
             let hidden = rayon::ThreadPoolBuilder::new()
