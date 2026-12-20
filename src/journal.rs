@@ -89,8 +89,8 @@ pub struct Trace {
     events: Vec<Event>,
     #[serde(deserialize_with = "bounded::<_, _, { MAX_EVENTS + MAX_STOPS + 1 }>")]
     checks: Vec<Check>,
-    target: Cursor,
-    head: String,
+    pub(crate) target: Cursor,
+    pub(crate) head: String,
 }
 
 // Don't reserve based on an untrusted count or decode an extra element.
@@ -305,14 +305,33 @@ impl Recorder {
 impl Session {
     /// Each accepted traffic or supply start begins a new recording epoch.
     pub fn recording() -> std::io::Result<Self> {
-        Ok(Self {
-            recorder: Some(Box::new(Recorder {
-                build: Section::build()?,
-                trace: None,
-                stopped: None,
-            })),
-            ..Self::default()
-        })
+        let mut session = Self::default();
+        session.record(Section::build()?);
+        Ok(session)
+    }
+
+    pub(crate) fn record(&mut self, build: String) {
+        self.recorder = Some(Box::new(Recorder {
+            build,
+            trace: None,
+            stopped: None,
+        }));
+    }
+
+    // Export deliberately allows a frozen prefix. A manual save must name
+    // the current trial, including every accepted daylight change.
+    pub(crate) fn save_trace(&mut self, build: &str, layout: &str) -> Result<&Trace, String> {
+        if let Some(reason) = self.journal_stop() {
+            return Err(format!("cannot save stopped recording: {reason}"));
+        }
+        let fp = self
+            .traffic()
+            .ok_or("no current delivery")?
+            .fingerprint(&self.world);
+        let trace = self.export_journal()?;
+        trace.validate(build, layout)?;
+        trace.checks.last().expect("validated trace").compare(&fp)?;
+        Ok(trace)
     }
 
     pub(super) fn execute_recorded(&mut self, command: Command) -> Result<Reply<'_>, String> {
