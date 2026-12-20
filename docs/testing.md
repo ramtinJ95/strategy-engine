@@ -301,11 +301,11 @@ The second process exits 1 because it received errors.
   The loaded delivery is paused at `target` until an explicit step. No time
   passes while closed. No migration or automatic saves.
 - Each slot is SQLite `STPL` version 2. One rollback-journal transaction
-  writes the trace (up to 2 MiB), optional checkpoint (up to 6 MiB)
+  writes the trace (up to 2 MiB), optional checkpoint (up to 10 MiB)
   and generation, with `synchronous=EXTRA` and `fullfsync=ON`. The two
-  blobs share a record capped at 8,392,704 bytes (8 MiB + 4 KiB).
-  The database limit is 18 MiB to fit both the old and replacement
-  payloads during an update. The rollback journal limit is 36 MiB.
+  blobs share a record capped at 12,587,008 bytes (12 MiB + 4 KiB).
+  The database limit is 26 MiB to fit both the old and replacement
+  payloads during an update. The rollback journal limit is 52 MiB.
   Wait for `saved` after commit. If the reply is lost,
   reopen and check the revision; do not retry blindly. Keep SQLite sidecars
   with the database for recovery. The interruption test forces dirty pages
@@ -376,10 +376,20 @@ waypoint and level against the route and elapsed movement time, rebuilds
 districts and spare name buffers, and compares all nine
 fingerprint sections before switching. `loaded.checkpoint` names that cursor.
 A missing or invalid checkpoint is an error, never a request to try replay.
-The checkpoint budget covers 16,384 walkers with 64-byte level names:
-360 bytes per row including its separator, plus a 168-byte envelope,
-rounded up to a whole MiB. Oversized blobs are refused before decoding.
-The journal limits still apply; this does not compact history.
+
+The 10 MiB checkpoint limit rounds two compact JSON budgets up separately:
+
+- Traffic (6 MiB): 16,384 walkers with 64-byte level names, 360 bytes
+  per row including a separator, plus a 168-byte envelope. Without a
+  trailing comma this totals 5,898,407 bytes.
+- Freight (4 MiB): 2,816 free bins, 256 each of requests, jobs and crews,
+  plus 16,384 active tickets and 4,096 history events. Replacing `null`
+  adds at most 3,523,462 bytes.
+
+`checkpoint_budget_covers_the_widest_json_fields` serializes all fields
+at their widest, even mutually exclusive ones (9,421,869 bytes on 64-bit
+targets). Oversized blobs are refused before decoding. The journal limits
+still apply; this does not compact history.
 
 For the full 8,192-walker private-state comparison, run the slower test
 explicitly. It compares both tick 3,200 and tick 6,760 restarts with
