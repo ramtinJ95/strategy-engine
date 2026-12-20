@@ -2689,14 +2689,19 @@ outside the camera view. A separate traffic check puts the floor at −9 m
 and tests both the 14:00 submission bound and a 15° shadow from an
 offscreen walker.
 
-Project the two visible rectangles at floor and ceiling into light space.
-Centre on their midpoint and pad each half-width by 0.4% + 10 cm. A
-caster on a receiver's ray shares its XY, not its depth, so keep the full
-old Z interval. Use the same matrix for submission and sampling. Blend
-centre and half-widths linearly from the original square to the fitted
-box over the first 18 cm change in horizontal shadow displacement per
-metre of rise relative to noon. Both endpoints get the full fit. At
-noon skip the adjustment entirely. No snapping, bias or colour changes.
+Project the visible rectangles at floor and ceiling into light space.
+Blend from the square to a box centred on their midpoint over the first
+18 cm change in horizontal shadow displacement per metre of rise from
+noon. Use **one margin for both boxes** at each instant: 10 cm plus
+0.2% of each half-width at noon, 0.3% halfway and 0.4% at full fit.
+Pad before blending. The square encloses the shifted fit even when one
+axis has no slack. Preserve the padded square's depth for upstream
+casters and use the same matrix for submission and sampling.
+
+Run `cargo test --locked --lib shadow_fit` to check the 36 m, 84 m and
+survey lenses through all 241 daylight minutes. With the 36 m target
+centred between −16 and 22 m, both X half-widths at 14:00 are 50.099 m;
+the old 0.2% square was 49.999 m. Noon stays on the original path.
 
 **Common reference.** The 4096² check above changes its bounds too:
 at 84 m the 10:00 wall-base mean rose from 0.25 to 0.61. To isolate
