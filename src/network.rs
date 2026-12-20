@@ -137,6 +137,13 @@ impl<'a> Routing<'a> for Snapshot<'a> {
     fn has_grades(&self) -> bool {
         self.crossings.values().any(|c| c.grades().next().is_some())
     }
+
+    fn native_road(&self) -> Option<&Road> {
+        self.world
+            .relief
+            .as_ref()
+            .and_then(|_| self.roads().find(|r| matches!(r, Road::Native { .. })))
+    }
 }
 
 /// Door access, level identity and the graph must belong to one revision.
@@ -146,6 +153,7 @@ pub(crate) trait Routing<'a> {
     fn level(&self, path: &Road) -> &'a str;
     fn graph(&self) -> Result<&Network<'a>, String>;
     fn has_grades(&self) -> bool;
+    fn native_road(&self) -> Option<&Road>;
 
     fn path(&self, id: &str) -> Result<&Road, String> {
         self.connection(id)
@@ -163,6 +171,16 @@ pub(crate) trait Routing<'a> {
     }
 
     fn between(&self, from: &str, to: &str) -> Result<Vec<RoutePoint<'a>>, String> {
+        self.between_with(from, to, |point, _| point)
+    }
+
+    // The flag belongs to the incoming graph leg, never a door approach.
+    fn between_with<T>(
+        &self,
+        from: &str,
+        to: &str,
+        mut resolve: impl FnMut(RoutePoint<'a>, bool) -> T,
+    ) -> Result<Vec<T>, String> {
         if from == to {
             return Err("choose two different buildings".into());
         }
@@ -196,11 +214,30 @@ pub(crate) trait Routing<'a> {
             }
             reason
         })?;
+        // Classify each original pair before coalescing junctions. A chain
+        // of EPS joins can leave the retained point off the next stroke.
+        // The first graph point is already the end of the start path.
+        let native = self.native_road();
+        let legs = road.windows(2).map(|p| {
+            let follows = p[0].level == GROUND
+                && p[1].level == GROUND
+                && native.is_some_and(|r| r.native_leg(p[0].at, p[1].at));
+            (p[1], follows)
+        });
         let mut route = Vec::with_capacity(start.len() + road.len() + end.len());
-        route.extend(start.on_level(a.level));
-        route.extend(road);
-        route.extend(end.on_level(b.level).rev());
-        route.dedup_by(|a, b| a.level == b.level && a.at.distance(b.at) <= EPS);
+        let mut last: Option<RoutePoint<'a>> = None;
+        for (p, follows) in start
+            .on_level(a.level)
+            .map(|p| (p, false))
+            .chain(legs)
+            .chain(end.on_level(b.level).rev().map(|p| (p, false)))
+        {
+            if last.is_some_and(|q| p.level == q.level && p.at.distance(q.at) <= EPS) {
+                continue;
+            }
+            route.push(resolve(p, follows));
+            last = Some(p);
+        }
         Ok(route)
     }
 }

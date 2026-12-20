@@ -1,5 +1,6 @@
 //! A bounded working set over existing Highlands recipes. Baking and explicit
 //! save/settle are barriers; focus and pump never wait for the storage worker.
+mod decode;
 mod large;
 mod navigation;
 mod physical;
@@ -84,7 +85,7 @@ impl Change {
     }
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     /// Replace the focus and up to four independent actor pins.
@@ -159,11 +160,9 @@ pub enum Action {
     },
     /// Door-to-door itinerary only; no physical clearance check. Requires --navigation.
     Route {
-        #[serde(deserialize_with = "route_id")]
-        #[schemars(with = "String", length(min = 1, max = 64))]
+        #[schemars(length(min = 1, max = 64))]
         from: String,
-        #[serde(deserialize_with = "route_id")]
-        #[schemars(with = "String", length(min = 1, max = 64))]
+        #[schemars(length(min = 1, max = 64))]
         to: String,
     },
 }
