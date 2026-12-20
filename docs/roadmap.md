@@ -266,6 +266,8 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Carry a road over water between sloping banks
 - [ ] Cross a generated cave and ridge at the same point without changing levels
 - [x] Pin the resident route results that streamed crossings must match (#59)
+- [x] Build the exact route graph from [owned, ordered roads and links](testing.md#compare-resident-and-streamed-routes) (#70)
+- [ ] Pin span ID order with three spans whose IDs do not follow their positions, and pin the duplicate-point route as literal waypoints
 - [ ] Evict and reload a cross-region route without losing or adding connections
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
@@ -374,10 +376,11 @@ bounded. Its heap used 2,704 bytes for the 3 km pass and 660,480 bytes for
 a synthetic grid with 4,096 junctions. Let the simulation, not the camera,
 load terrain and collision data. A seam must not add a waypoint or junction,
 change level or alter the arithmetic used to sample the whole map.
-Start with the [resident reference](testing.md#compare-resident-and-streamed-routes),
-then share graph inputs and bake keyed routes. Check road array order at
-the first multi-road bake. Compare itineraries, forecasts, walkers and
-cargo before adding authored crossings, views and edits.
+The [resident reference](testing.md#compare-resident-and-streamed-routes)
+now checks that the graph builds after dropping the world. Next, bake
+keyed routes and check road array order at the first multi-road bake.
+Compare itineraries, forecasts, walkers and cargo before adding authored
+crossings, views and edits.
 
 **Exit checks:** route two walkers through the same horizontal position,
 one on a ridge and one in the cave below. Neither may jump between levels.
@@ -524,9 +527,10 @@ package without invalidating genuinely dry regions.
 - [ ] Match fingerprints for a wet `map` and an independent dry `map` followed by the same `hydrology` edit, regardless of terrain allocation
 - [ ] Change only the sign of a spillway coordinate in the fingerprint field tests
 - [ ] Revisit direct `Flow` and `Demand` field reads in `initializer`; only the lane and supply walks destructure them exhaustively
-- [ ] [Open a named resident scenario revision and verify its authored plan](testing.md#open-a-named-scenario-revision) (in review: #75)
+- [x] [Open a named resident scenario revision and verify its authored plan](testing.md#open-a-named-scenario-revision) (#75)
 - [ ] Give the scenario test a unique temporary directory and a cleanup guard instead of relying on the process ID and successful completion
 - [ ] Report JSON syntax errors in malformed scenario commands instead of falling through to the resident decoder and reporting an unknown operation
+- [ ] Test that fingerprinting rejects files longer than their length prefix on non-Unix targets without relying on `/dev/zero`
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
