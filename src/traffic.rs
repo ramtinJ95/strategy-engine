@@ -829,7 +829,7 @@ mod scale {
     use super::*;
     use crate::Session;
 
-    fn avenues() -> Traffic {
+    fn avenues_session() -> Session {
         let mut s = Session::default();
         for line in include_str!("../scenes/avenues.jsonl").lines() {
             s.execute(serde_json::from_str(line).unwrap()).unwrap();
@@ -837,24 +837,44 @@ mod scale {
         let t = s.traffic().unwrap();
         assert_eq!(t.census().total, 8192);
         assert_eq!(t.census().districts, 64);
-        t.clone()
+        s
+    }
+
+    fn avenues() -> Traffic {
+        avenues_session().traffic().unwrap().clone()
     }
 
     #[test]
     fn fingerprint_avenues_hands_all_districts_to_the_pool() {
-        // The CLI census proves pool size, but not that advance used it.
-        // Observe the actual split, even if a single worker finishes both halves.
-        static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
-        let pool = POOL.get_or_init(|| {
-            rayon::ThreadPoolBuilder::new()
-                .num_threads(4)
-                .build()
-                .unwrap()
+        // workers::pool is process-wide. Give each limit a fresh OnceLock
+        // without changing the environment or the pool of any other test.
+        const CHILD: &str = "AVENUES_SPLIT_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            for limit in ["1", "4"] {
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", std::thread::current().name().unwrap()])
+                    .env(CHILD, "1")
+                    .env("STRATEGY_WORKERS", limit)
+                    .output()
+                    .unwrap();
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                assert!(
+                    output.status.success() && stdout.contains("1 passed"),
+                    "{limit} workers: {stdout}{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            return;
+        }
+
+        let mut s = avenues_session();
+        let limit: usize = std::env::var("STRATEGY_WORKERS").unwrap().parse().unwrap();
+        assert_eq!(s.traffic().unwrap().census().worker_limit, limit);
+        let pool = crate::workers::pool().unwrap();
+        space::assert_split(pool, if limit == 4 { 64 } else { 0 }, || {
+            s.execute(crate::Command::StepCensus { ticks: 1 }).unwrap();
         });
-        let mut t = avenues();
-        t.pool = Some(pool);
-        t.advance(1);
-        space::assert_four_worker_split(pool, 64);
+        assert_eq!(s.traffic().unwrap().tick, 1);
     }
 
     #[cfg(debug_assertions)]

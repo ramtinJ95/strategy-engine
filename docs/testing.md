@@ -3497,8 +3497,11 @@ a trial. A fingerprint is not a save.
 Run `cargo test --locked --test agents fingerprint` and
 `cargo test --locked --lib fingerprint`. On the avenues, expect equal
 fingerprints at tick 128 with worker limits 1 and 4. Both runs have 64
-districts. The library test checks that the four-worker pool gets the
-full split, not how many threads the scheduler keeps busy. On the river,
+districts. The library test runs the binary's `step_census` path through
+`Session::execute`. With one worker it checks that no join occurs. With four,
+the first tick must split all 64 districts, and the two halves must meet on
+separate workers. The test doesn't count how many stay busy afterwards.
+On the river,
 loading the wet map directly or adding the same `hydrology` to a fresh
 dry map gives identical fingerprints at tick 60. Reflecting the spillway
 from `[24,-16]` to `[-24,-16]` changes only `plan` and `combined`.

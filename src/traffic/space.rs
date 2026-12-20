@@ -212,7 +212,7 @@ impl Districts {
         let r = || Self::run(right, y, b, tick, parallel);
         let ((n, p, x), (m, q, y)) = if parallel && total >= 512 {
             #[cfg(test)]
-            JOINED_DISTRICTS.update(|n| n.max(districts.len()));
+            let (l, r) = probe_join(districts.len(), tick, l, r);
             rayon::join(l, r)
         } else {
             (l(), r())
@@ -221,15 +221,70 @@ impl Districts {
     }
 }
 
-// Per worker so a test can inspect its own pool without observing other trials.
 #[cfg(test)]
-thread_local! { static JOINED_DISTRICTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+thread_local! {
+    static JOINED_DISTRICTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static RENDEZVOUS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// Only the first tick's root join in a private, armed pool must overlap.
+#[cfg(test)]
+fn probe_join<T>(
+    n: usize,
+    tick: u64,
+    l: impl FnOnce() -> T,
+    r: impl FnOnce() -> T,
+) -> (impl FnOnce() -> T, impl FnOnce() -> T) {
+    use std::sync::mpsc::{Receiver, Sender, channel};
+    type Gate = (Sender<()>, Receiver<()>);
+
+    fn enter<T>(gate: Option<Gate>, n: usize, run: impl FnOnce() -> T) -> T {
+        if let Some((send, recv)) = gate {
+            // Signal before waiting; a serial join fails rather than hanging.
+            send.send(()).unwrap();
+            recv.recv_timeout(std::time::Duration::from_secs(5))
+                .expect("district halves must run on separate workers");
+        }
+        JOINED_DISTRICTS.update(|max| max.max(n));
+        run()
+    }
+
+    let gates = if tick == 1 && RENDEZVOUS.get() == n {
+        let (tx, rx) = channel();
+        let (ty, ry) = channel();
+        Some(((tx, ry), (ty, rx)))
+    } else {
+        None
+    };
+    let (a, b) = gates.unzip();
+    let observed = if tick == 1 { n } else { 0 };
+    (move || enter(a, observed, l), move || enter(b, observed, r))
+}
 
 #[cfg(test)]
-pub(super) fn assert_four_worker_split(pool: &rayon::ThreadPool, districts: usize) {
-    let splits = pool.broadcast(|_| JOINED_DISTRICTS.take());
-    assert_eq!(splits.len(), 4);
-    assert_eq!(splits.into_iter().max(), Some(districts));
+pub(super) fn assert_split(
+    pool: Option<&rayon::ThreadPool>,
+    districts: usize,
+    step: impl FnOnce(),
+) {
+    if let Some(pool) = pool {
+        assert_eq!(pool.current_num_threads(), 4);
+        pool.broadcast(|_| {
+            JOINED_DISTRICTS.set(0);
+            RENDEZVOUS.set(districts);
+        });
+        step();
+        let mut splits = pool.broadcast(|_| {
+            RENDEZVOUS.set(0);
+            JOINED_DISTRICTS.take()
+        });
+        splits.sort_unstable();
+        assert_eq!(splits[2..], [districts; 2]);
+    } else {
+        JOINED_DISTRICTS.set(0);
+        step();
+        assert_eq!(JOINED_DISTRICTS.take(), districts);
+    }
 }
 
 const EMPTY: usize = usize::MAX;
