@@ -473,6 +473,39 @@ fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
         for workers in ["1", "4"] {
             assert_eq!(run(walk, workers, true), expected);
         }
+        // Decode refusals must not retry the route as a resident command,
+        // leak JSON cursor positions, or poison the next line.
+        let mut batch = String::new();
+        for route in [
+            json!({"points":vec![[1,1];4097]}),
+            json!({"via":vec![json!({"at":[1,1]});4097]}),
+            json!({"doorway":"x".repeat(65)}),
+            json!({"doorway":"plot1"}),
+        ] {
+            let cmd = json!({"op":"forecast","route":route,"speed":3.0,"width":0.3,"height":1.8});
+            batch.push_str(&format!("{cmd}\n"));
+        }
+        let output = run(&batch, "1", true);
+        let mut replies = output.lines();
+        for _ in 0..2 {
+            assert_eq!(
+                replies.next(),
+                Some(
+                    r#"{"result":"error","error":"travel requires 2..4096 points within +/-10000 m"}"#
+                )
+            );
+        }
+        assert_eq!(
+            replies.next(),
+            Some(r#"{"result":"error","error":"forecast id exceeds 64 bytes"}"#)
+        );
+        assert!(
+            replies
+                .next()
+                .unwrap()
+                .starts_with(r#"{"result":"forecast","#)
+        );
+        assert!(replies.next().is_none());
         // The small trial is serial, including census telemetry. The last
         // two independent streets actually dispatch at four workers, so
         // compare full replies there, not scheduler telemetry.
