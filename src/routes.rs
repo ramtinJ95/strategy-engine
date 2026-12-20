@@ -12,7 +12,7 @@ const SETBACK: f64 = PATH_RADIUS + 0.25;
 
 /// A single-surface road or doorway connection. Plain arrays are the
 /// original wire format. On layered maps they must avoid crossings and
-/// are resolved at load; every saved road there uses { level, points }.
+/// are resolved at load to { level, points }. Native always means ground.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum Road {
@@ -23,6 +23,12 @@ pub enum Road {
         #[schemars(with = "Vec<[f64; 2]>")]
         points: Vec<DVec2>,
     },
+    /// One straight ground stroke fitted to unmodified relief.
+    Native {
+        native_width: f64,
+        #[schemars(with = "Vec<[f64; 2]>")]
+        points: Vec<DVec2>,
+    },
 }
 
 impl std::ops::Deref for Road {
@@ -30,7 +36,7 @@ impl std::ops::Deref for Road {
 
     fn deref(&self) -> &Self::Target {
         match self {
-            Self::Plain(points) | Self::On { points, .. } => points,
+            Self::Plain(points) | Self::On { points, .. } | Self::Native { points, .. } => points,
         }
     }
 }
@@ -38,7 +44,7 @@ impl std::ops::Deref for Road {
 impl Road {
     pub fn level(&self) -> &str {
         match self {
-            Self::Plain(_) => GROUND,
+            Self::Plain(_) | Self::Native { .. } => GROUND,
             Self::On { level, .. } => level,
         }
     }

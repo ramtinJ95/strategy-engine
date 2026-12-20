@@ -52,6 +52,7 @@ impl Traffic {
             agents,
             lanes,
             supply,
+            custody,
             work,
             districts: _,
             pool: _,
@@ -59,8 +60,6 @@ impl Traffic {
             task_workers_last_tick: _,
         } = self;
 
-        let mut plan = Section::new("plan");
-        world.feed(&mut plan);
         let mut clock = Section::new("clock");
         tick.feed(&mut clock);
         status.feed(&mut clock);
@@ -118,11 +117,12 @@ impl Traffic {
             board.fingerprint(&mut initializer, &mut stock, &mut production);
         }
 
-        // "scripts" reserved for future controller identity and state, absent in v1.
+        let mut deliveries = Section::new("custody");
+        custody.feed(&mut deliveries);
         Fingerprint::new(
             *tick,
             [
-                plan,
+                Section::plan(world),
                 initializer,
                 clock,
                 residents,
@@ -130,6 +130,7 @@ impl Traffic {
                 stock,
                 production,
                 jobs,
+                deliveries,
             ],
         )
     }

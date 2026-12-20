@@ -347,6 +347,17 @@ impl<'a> Mesh<'a> {
             .flatten()
             .map(|r| (r, PATH_RADIUS, 0.012, PATH));
         for (road, radius, offset, paint) in roads.chain(paths) {
+            if let crate::Road::Native { native_width, .. } = road {
+                let field = scene.world.relief.as_ref().expect("native road on relief");
+                field
+                    .native_ribbon(road, *native_width, |face| {
+                        let indices =
+                            face.map(|p| self.vertex(p.as_vec3() + Vec3::Y * offset, paint));
+                        self.indices.extend(indices);
+                    })
+                    .expect("validated native road");
+                continue;
+            }
             let level = road.owner(scene.world);
             let y = scene.world.road_height(road[0], level) as f32 + offset;
             let Some(span) = scene.world.spans.get(level) else {
