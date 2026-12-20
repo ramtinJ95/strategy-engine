@@ -77,6 +77,58 @@ fn native_road_itinerary_forecast_and_lane() {
 }
 
 #[test]
+fn native_road_rejects_a_bank_without_touching_the_walk() {
+    let start = || {
+        let mut s = Session::default();
+        let map = json!({"op":"map","plan":{
+            "sites":{},"relief":{"seed":73,"peak":1.5,"half_pass":10},
+            "spans":{"ridge":{"center":[-60,72],"size":[16,12],"height":5,
+                "clear_height":3.25,"opening_width":5,"east_bank":{"length":40,"height":5}}}
+        }});
+        let walk = json!({"op":"travel","route":{"points":[[0,0],[0,10]]},
+            "speed":2,"width":0.6,"height":1.8});
+        send(&mut s, map);
+        send(&mut s, walk);
+        send(&mut s, json!({"op":"step","ticks":30}));
+        s
+    };
+    let (mut s, mut control) = (start(), start());
+    // Both endpoints are inside the bank [-52,-12] x [66,78], away from
+    // its rims. The field below it is flat, so grade cannot reject this.
+    let road = json!({"op":"native_road","id":"bank","native_width":1.3,
+        "points":[[-42,72],[-22,72]]});
+    assert_eq!(
+        s.execute(serde_json::from_value(road).unwrap())
+            .unwrap_err(),
+        "road bank: native road cannot lie on a span bank"
+    );
+    for cmd in [json!({"op":"inspect"}), json!({"op":"step","ticks":1})] {
+        let bytes = |s: &mut Session| {
+            let cmd = serde_json::from_value(cmd.clone()).unwrap();
+            serde_json::to_vec(&s.execute(cmd).unwrap()).unwrap()
+        };
+        assert_eq!(bytes(&mut s), bytes(&mut control));
+    }
+}
+
+#[test]
+fn native_road_allows_replacement_but_not_a_second_id() {
+    let mut s = field();
+    let road =
+        |id, z| json!({"op":"native_road","id":id,"native_width":1.3,"points":[[-5,z],[5,z]]});
+    send(&mut s, road("one", 0));
+    let second = serde_json::from_value(road("two", 5)).unwrap();
+    assert_eq!(
+        s.execute(second).unwrap_err(),
+        "road two: only one native road is supported"
+    );
+    send(&mut s, road("one", 5));
+    let roads = &send(&mut s, json!({"op":"inspect"}))["roads"];
+    assert_eq!(roads["one"]["points"], json!([[-5.0, 5.0], [5.0, 5.0]]));
+    assert!(roads.get("two").is_none());
+}
+
+#[test]
 fn native_road_refuses_width_and_regrade_without_replacing_trial() {
     let mut s = Session::default();
     for line in HILL.lines().take(5) {
