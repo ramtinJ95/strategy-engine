@@ -603,6 +603,7 @@ fn slot_checkpoint_refuses_unsupported_trials_before_creating_a_slot() {
     live.ok(json!({"op":"set_time","minute":600}));
     live.refusal(checkpoint(0), "does not support set_time");
     assert!(!root.0.join("street/saves").exists());
+    let mut live = Agent::new(&root);
     live.ok(orders());
     live.ok(convoy("hold"));
     live.ok(checkpoint(0));
@@ -647,17 +648,24 @@ fn slot_checkpoint_restarts_a_queue_then_switches_back_to_order_replay() {
     assert!(loaded.get("checkpoint").is_none());
     assert_eq!(loaded["checked"], 4);
     live.same(&mut control, json!({"op":"step","ticks":1}));
-    for (revision, (field, value)) in (4..).zip([
-        ("trips", json!(2)),
-        ("cargo", json!("crate")),
-        ("orders", json!([{"job":"pack","units":2,"unit_ticks":10}])),
-    ]) {
+    for (field, value, kind) in [
+        ("trips", json!(2), "shuttle"),
+        ("cargo", json!("crate"), "cargo"),
+        (
+            "orders",
+            json!([{"job":"pack","units":2,"unit_ticks":10}]),
+            "shift",
+        ),
+    ] {
         let mut start = walkers();
         start["flows"][0][field] = value;
         live.same(&mut control, start);
         live.same(&mut control, json!({"op":"step","ticks":120}));
-        live.ok(checkpoint(revision));
-        live.ok(open("grain"));
+        let name = format!("{kind}_cp");
+        let mut cp = checkpoint(0);
+        cp["slot"] = json!(name);
+        live.ok(cp);
+        live.ok(open(&name));
         live.same(&mut control, json!({"op":"step","ticks":0}));
         live.ok(save(field, 0));
         assert!(live.ok(open(field)).get("checkpoint").is_none());
@@ -740,6 +748,10 @@ fn slot_checkpoint_refuses_corruption_without_replay_or_publication() {
         (
             format!("json_set({cp},'$.legs[0].ready_at',1)"),
             "ready_at mismatch",
+        ),
+        (
+            format!(r#"json_set({cp},'$.legs[0].detour',json('[["store","mill"]]'))"#),
+            "expected a string",
         ),
         (
             format!(r#"json_set({cp},'$.legs[0].detour',json('["missing",["store","mill"]]'))"#),

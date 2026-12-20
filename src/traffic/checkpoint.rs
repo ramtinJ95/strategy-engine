@@ -1,7 +1,7 @@
 //! Resident traffic and supply crews. The ordered initializer is the
 //! route table: recompile each lane once, never copy a route per resident.
 use super::{
-    MAX_AGENTS, MAX_FLOWS, State, Traffic, TrafficStatus, Work, World, control::Detour,
+    Leg, MAX_AGENTS, MAX_FLOWS, State, Traffic, TrafficStatus, Work, World, control::Detour,
     supply::checkpoint::Freight,
 };
 use crate::journal::{Cursor, bounded};
@@ -66,10 +66,8 @@ impl Checkpoint {
                 .map(|l| LegState {
                     held: l.held,
                     detour: l.detour.as_ref().map(|d| {
-                        (
-                            d.avoid.clone(),
-                            d.original.forecast.between.clone().unwrap(),
-                        )
+                        let route = &d.original.forecast.between;
+                        (d.avoid.clone(), route.clone().unwrap())
                     }),
                     shuttle: (l.flow.trips > 1).then_some((l.trip, l.returning, l.started_at)),
                     ready_at: l.ready_at,
@@ -126,11 +124,8 @@ impl Checkpoint {
                 return Err("checkpoint shuttle mismatch".into());
             }
             if let Some((trip, returning, start)) = leg.shuttle {
-                if trip == 0
-                    || trip > lane.flow.trips
-                    || returning && trip == lane.flow.trips
-                    || start > target.tick
-                {
+                let last = lane.flow.trips - u16::from(returning);
+                if !(1..=last).contains(&trip) || start > target.tick {
                     return Err("invalid checkpoint trip".into());
                 }
                 lane.trip = trip;
@@ -145,7 +140,15 @@ impl Checkpoint {
                 if lane.leg.forecast.between.as_ref() != Some(&endpoints) {
                     return Err("checkpoint original leg mismatch".into());
                 }
-                let next = lane.leg.avoiding(world, &avoid)?;
+                if !world.roads.contains_key(&avoid) {
+                    return Err(format!("unknown authored road {avoid}"));
+                }
+                // Recompile the recorded route, not the turn order: the
+                // convoy may already have passed the fork.
+                let mut map = world.snapshot();
+                map.avoid_road = Some(&avoid);
+                let [from, to] = &endpoints;
+                let next = Leg::between(&map, from, to, lane.leg.forecast.size.x)?;
                 let original = std::mem::replace(&mut lane.leg, next);
                 lane.detour = Some(Box::new(Detour { avoid, original }));
             }
@@ -243,12 +246,12 @@ impl Checkpoint {
             } else if let Some(load) = &mut lane.manifest {
                 let n = u32::from(lane.flow.count);
                 load.carried = carried;
-                load.delivered = n * u32::from(lane.trip - 1)
-                    + if lane.returning {
-                        n
-                    } else {
-                        u32::from(lane.arrived)
-                    };
+                let credited = if lane.returning {
+                    lane.active
+                } else {
+                    lane.arrived
+                };
+                load.delivered = n * u32::from(lane.trip - 1) + u32::from(credited);
                 load.at_source = n * u32::from(lane.flow.trips) - load.delivered - carried;
             }
         }
