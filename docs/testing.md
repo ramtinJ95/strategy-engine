@@ -3087,6 +3087,23 @@ timber. The clock stops at `shortage`, not a road jam. **Restock +1** on
 the first request and **P** finish the missing delivery and return at
 6,691. **Order +1** instead adds demand (`{"op":"reorder","request":0,"units":1}`).
 
+Which crew gets the last grain when two crews leave the same mill?
+
+```sh
+{
+  head -1 scenes/supply.jsonl
+  cat tests/dispatch/competing.jsonl
+  echo '{"op":"step","ticks":3600}'
+} | target/release/strategy-engine | jq -c 'select(.supply) |
+  [.tick,.status,[.lanes[] | [.delivery.request,.active]],.supply.stock]'
+```
+
+At tick zero crew 0 claims two grain for the store (request 0). Crew 1
+claims the one remaining grain for the bakery (request 1), leaving four
+unclaimed. At `shortage` (tick 3,279) the mill has zero, the store two and
+the bakery one. `cargo test --locked --test dispatch` also compares the working
+street's raw replies with the compiled baseline at worker limits 1 and 4.
+
 - Give each crew a home and a positive headcount. Each home needs at least
   one outgoing request. Use 1–256 crews and requests, at most 16,384 people
   and up to 2,816 stock rows for site/good pairs used by requests or

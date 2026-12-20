@@ -20,6 +20,44 @@ fn river() -> Session {
 }
 
 #[test]
+fn outlet_four_metres_from_the_frame_keeps_its_basin() {
+    let mut s = Session::default();
+    let mut map = json!({"op":"map","plan":{
+        "sites":{},"relief":{"seed":12,"side":96,"peak":14,"half_pass":10},
+        "hydrology":{"spillway":{"id":1,"at":[24,-16],"release_lps":1450},"runoff_mm_day":20}
+    }});
+    send(&mut s, map.clone());
+    let probe = json!({"op":"water","at":[44,0]});
+    let basin = send(&mut s, probe.clone());
+    assert!(basin["depth"].as_f64().unwrap() >= 0.07);
+    assert!(basin["surface_elevation"].as_f64().unwrap() <= -0.06 + 0.00001);
+    let frame = send(&mut s, json!({"op":"water","at":[48,0]}));
+    assert_eq!(frame["bed_elevation"], 0.);
+    assert_eq!(frame["depth"], 0.);
+
+    // Both replacements reach the outer flank but cannot fit a basin.
+    let before = send(&mut s, json!({"op":"inspect"}));
+    let trial = send(
+        &mut s,
+        json!({"op":"travel","route":{"points":[[0,0],[0,6]]},"speed":1,"width":0.5,"height":1.8}),
+    );
+    map["plan"]["relief"]["seed"] = json!(2);
+    let edit = json!({"op":"hydrology","plan":{
+        "spillway":{"id":1,"at":[24,32],"release_lps":1450},"runoff_mm_day":20
+    }});
+    for candidate in [map, edit] {
+        let error = reject(&mut s, candidate);
+        assert!(
+            error.ends_with("no low terminal basin fits on the outer flank"),
+            "{error}"
+        );
+        assert_eq!(send(&mut s, json!({"op":"inspect"})), before);
+        assert_eq!(send(&mut s, probe.clone()), basin);
+        assert_eq!(send(&mut s, json!({"op":"step","ticks":0})), trial);
+    }
+}
+
+#[test]
 fn the_inlet_and_outlet_bracket_one_level_lake() {
     let mut s = Session::default();
     s.execute(serde_json::from_str(include_str!("../scenes/river-lake.jsonl")).unwrap())

@@ -274,6 +274,9 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Repeat the reservation wait at the west mouth and with a wide carrier
 - [ ] Resolve site support and clearance per surface and draw graded approaches
 - [x] Carve a riverbed and model flow and wetness on resident terrain (#48)
+- [x] Fit or refuse a river near the map edge without sampling beyond the terrain (#74)
+- [ ] Pin the frame-inclusive bound of the 5 m outlet probe in the edge tests and sample the lattice directly in the hydrology unit tests
+- [ ] Assert that river stations stay 4 m inside the frame where the rim check reads its 4 m stencil
 - [ ] Make `water` report the same `bed_elevation` on a bank slab inside the relief extent (now 0) and outside it (now deck height)
 - [x] Carry riverbeds, flow and wetness across region seams (#49)
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
@@ -577,6 +580,9 @@ reassignment policy.
 
 **Progress**
 
+- [x] Isolate the native crew load decision and [pin dispatch replies](testing.md#dispatch-from-finite-stock) before scripting (#71)
+- [ ] Stage the whole dispatch and roll it back (or fall back to the compiled rule) when a rule refuses a later crew, before any fallible rule runs live
+- [ ] Refuse a load for a second crew with production running and tell the refusal reasons apart in the test
 - [ ] Decide which rules move first and which operations stay engine mechanisms (owner decision)
 - [ ] Choose a Rust binding after comparing dependencies, including whether to vendor the C++ Luau VM and how to run Luau's strict type checker at load
 - [ ] Define the typed, versioned API, sandbox and per-tick budgets
