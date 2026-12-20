@@ -264,9 +264,10 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Evict and reload a cross-region route without losing or adding connections
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
+- [ ] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (in review: #72)
 - [ ] Pick a turned ridge’s shoulder with the cap lifted and sample slanted rain there
 - [ ] Compare culled and unculled frames for north–south spans in the graphics suite
-- [ ] Repeat the reservation wait at the west mouth and with a wide carrier
+- [ ] Repeat the reservation wait at the west mouth and with a wide carrier (in review: #72)
 - [ ] Resolve site support and clearance per surface and draw graded approaches
 - [x] Carve a riverbed and model flow and wetness on resident terrain (#48)
 - [ ] Make `water` report the same `bed_elevation` on a bank slab inside the relief extent (now 0) and outside it (now deck height)
@@ -290,8 +291,8 @@ by motion and forecasts, and traffic's physical reservations. The current
 code still assumes a ridge in these places:
 
 - `Span` needs flat ground at y = 0. Its `links()` derives perpendicular
-  ground and upper crossings. Only an east–west deck can have a south
-  flight or level links to solid west and east banks.
+  ground and upper crossings. Both orientations can link to flat banks
+  at the ends. Only an east–west deck can have a south flight.
   `surface_at` recognises overlap only inside that span's `opening()`;
   `supports_leg` assumes each non-ground surface is a flat, axis-aligned
   `Span::bounds` rectangle. Bridges need supports on sloping banks.
@@ -305,7 +306,8 @@ code still assumes a ridge in these places:
   adding terrain controls to the span. Check the general heightfield for
   walkable, non-water support across the entire width. Then turn the
   crossing and repeat the two-walker trial.
-- Extend the rim-ownership property generator to traffic agents waiting for a reservation at a rim, blocked contacts on off-centre links, edge `link_z` values on 2 m banks and widths below 0.6 m.
+- Extend the random rim-ownership generator to the [fixed cases](../tests/terrain/turn.rs)
+  for reservation waits, off-centre blocks and edge links on 2 m banks.
 - Extend the bank lifecycle test with live relief, `move_stairs` and road edits beside banks.
 - `routes::connect` and `routes::generate` target roads on the site's level,
   but they and `check_plot` still use 2D walls and setbacks. `site_level`
