@@ -1,6 +1,11 @@
+// Mirror SceneUniform::pack. Both projections are orthographic, so
+// their fourth rows carry light parameters instead of clip W.
+struct Projection {
+    columns: mat4x4f,
+}
 struct Scene {
-    view: mat4x4f,
-    light: mat4x4f,
+    view: Projection,
+    light: Projection,
     limb_scale: f32,
     sun_y: f32,
     origin: vec2f,
@@ -10,8 +15,24 @@ struct Scene {
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
 @group(0) @binding(3) var atlas: texture_2d_array<f32>;
 @group(0) @binding(4) var brush: sampler;
-override SUN_X: f32;
-override SUN_Z: f32;
+
+fn clip(projection: Projection, p: vec3f) -> vec4f {
+    return vec4f((projection.columns * vec4f(p, 1.)).xyz, 1.);
+}
+
+struct Light {
+    direction: vec3f,
+    direct: vec3f,
+    ambient: vec3f,
+}
+
+fn lighting() -> Light {
+    let v = scene.view.columns;
+    let l = scene.light.columns;
+    return Light(vec3f(v[3].w, scene.sun_y, l[3].w),
+                 vec3f(l[0].w, l[1].w, l[2].w),
+                 vec3f(v[0].w, v[1].w, v[2].w));
+}
 
 const PLAIN = 0u;
 const GRASS = 1u;
@@ -52,7 +73,7 @@ struct Tree {
 }
 
 // Signed-zero canonicalization makes the assembly's intermediate f32
-// rounding observable on Metal and lavapipe (exact readback; lavapipe in CI).
+// rounding observable on Metal and lavapipe (exact readback).
 // Not guaranteed: WGSL has no precise, Naga emits no NoContraction and fast
 // math can erase this. Expect up to ~1.4 mm drift at 9,900 m in that case;
 // tree_vertices_match_full_precision_picks and shared_tree_budget catch it.
@@ -171,14 +192,14 @@ fn tree_vertex(t: Tree) -> Vertex {
 }
 
 @vertex fn tree_shadow(t: Tree) -> @builtin(position) vec4f {
-    return scene.light * vec4f(relative(tree_vertex(t).world),1.);
+    return clip(scene.light, relative(tree_vertex(t).world));
 }
 
 @vertex fn tree_project(t: Tree) -> Surface {
     let v = tree_vertex(t);
     let p = relative(v.world);
     let finish = u32(round(v.paint.a*255.));
-    return Surface(scene.view * vec4f(p,1.),p,v.paint.rgb,vec2f(0.),finish);
+    return Surface(clip(scene.view, p),p,v.paint.rgb,vec2f(0.),finish);
 }
 
 fn relative(p: vec3f) -> vec3f {
@@ -186,7 +207,7 @@ fn relative(p: vec3f) -> vec3f {
 }
 
 @vertex fn shadow(v: Vertex) -> @builtin(position) vec4f {
-    return scene.light * vec4f(relative(v.world), 1.);
+    return clip(scene.light, relative(v.world));
 }
 
 struct Surface {
@@ -209,7 +230,7 @@ struct Surface {
         let corner = (index - first_moving) % 4u;
         quad = array(vec2f(0,0), vec2f(1,0), vec2f(1,1), vec2f(0,1))[corner];
     }
-    return Surface(scene.view * vec4f(p, 1.), p, v.paint.rgb, quad, flags);
+    return Surface(clip(scene.view, p), p, v.paint.rgb, quad, flags);
 }
 
 struct Body {
@@ -229,13 +250,13 @@ fn pose(b: Body) -> vec3f {
 }
 
 @vertex fn body_shadow(b: Body) -> @builtin(position) vec4f {
-    return scene.light * vec4f(relative(pose(b)), 1.);
+    return clip(scene.light, relative(pose(b)));
 }
 
 @vertex fn body_project(b: Body) -> Surface {
     let p = relative(pose(b));
     let finish = u32(round(b.paint.a * 255.));
-    return Surface(scene.view * vec4f(p, 1.), p, b.paint.rgb, vec2f(0.), finish);
+    return Surface(clip(scene.view, p), p, b.paint.rgb, vec2f(0.), finish);
 }
 
 fn hash(p: vec2f) -> f32 {
@@ -296,7 +317,7 @@ fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
     let qx = dpdx(s.quad);
     let qy = dpdy(s.quad);
     let p = s.relative;
-    let light = scene.light * vec4f(p, 1.);
+    let light = clip(scene.light, p);
     let uv = light.xy * vec2f(0.5, -0.5) + 0.5;
     let inside = all(uv >= vec2f(0.)) && all(uv <= vec2f(1.)) && light.z >= 0. && light.z <= 1.;
     let visibility = select(1., textureSampleCompare(shadow_map, shadow_sampler, uv, light.z), inside);
@@ -368,8 +389,9 @@ fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
     }
     // Decode the sRGB swatch before lighting. The sRGB attachment encodes once.
     let color = select(pow((rgb + 0.055) / 1.055, vec3f(2.4)), rgb / 12.92, rgb <= vec3f(0.04045));
-    let sun_dir = normalize(vec3f(SUN_X, scene.sun_y, SUN_Z));
+    let key = lighting();
+    let sun_dir = normalize(key.direction);
     let direct = max(0., dot(normal, sun_dir)) * visibility * sun;
-    let sky = vec3f(0.44, 0.49, 0.60) * (0.84 + 0.16 * normal.y);
-    return vec4f(color * cavity * (sky + direct * vec3f(0.93, 0.79, 0.54)), 1.);
+    let sky = key.ambient * (0.84 + 0.16 * normal.y);
+    return vec4f(color * cavity * (sky + direct * key.direct), 1.);
 }

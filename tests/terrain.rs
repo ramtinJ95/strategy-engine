@@ -189,10 +189,14 @@ fn lower_ground_walks_stop_at_the_terrace_wall_and_tall_stair_sides() {
     }
 }
 
+#[path = "terrain/grade.rs"]
+mod grade;
 #[path = "terrain/roads.rs"]
 mod roads;
 #[path = "terrain/support.rs"]
 mod support;
+#[path = "terrain/turn.rs"]
+mod turn;
 
 #[test]
 fn randomized_walks_have_support_at_the_centre_shoulders_and_four_corners() {

@@ -1,4 +1,5 @@
 mod buildings;
+mod daylight;
 mod vegetation;
 use super::*;
 use crate::{Landscape, Recipe};
@@ -85,7 +86,7 @@ fn brush_crosses_the_repeat_edge_continuously_at_every_scale() {
         }
         .resolve()
         .unwrap();
-        renderer.draw(&geometry, camera, &target, None, &Poses::default());
+        renderer.draw(&geometry, camera, &target, None, &Frame::default());
         let rgba = renderer.readback(&target.output).unwrap();
         let [r, g, b, _] = rgba.as_chunks::<4>().0[32 * 257 + 128];
         [r, g, b]
@@ -157,7 +158,7 @@ fn address(
     code: u8,
 ) -> [u8; 2] {
     use glam::Vec3;
-    renderer.draw(geometry, camera, target, None, &Poses::default());
+    renderer.draw(geometry, camera, target, None, &Frame::default());
     let rgba = renderer.readback(&target.output).unwrap();
     let i = pixel[1] * camera.size[0] as usize + pixel[0];
     let [r, g, b, _] = rgba.as_chunks::<4>().0[i];
@@ -402,6 +403,7 @@ fn partial_door_pixels_never_use_world_mapping() {
             label: Some("world mapping marker"),
             source: gpu::ShaderSource::Wgsl(source.into()),
         },
+        SHADOW_SIDE,
     )
     .unwrap();
     let size = [321, 129];
@@ -449,7 +451,7 @@ fn partial_door_pixels_never_use_world_mapping() {
                     .resolve()
                     .unwrap();
                     let draw = |r: &mut Renderer| {
-                        r.draw(&geometry, camera, &target, None, &Poses::default());
+                        r.draw(&geometry, camera, &target, None, &Frame::default());
                         r.readback(&target.output).unwrap()
                     };
                     assert_eq!(
@@ -466,10 +468,10 @@ fn partial_door_pixels_never_use_world_mapping() {
 #[test]
 #[ignore = "span chunk culling; requires a wgpu adapter"]
 fn distant_spans_cull_without_losing_visible_landings_or_cutaway_shadows() {
-    let mut world = crate::World::default();
+    let mut spans = std::collections::BTreeMap::new();
     for i in 0..16 {
         let x = f64::from(i) * 48.;
-        world.spans.insert(
+        spans.insert(
             format!("s{i:02}"),
             crate::Span {
                 center: [x, 0.],
@@ -478,9 +480,16 @@ fn distant_spans_cull_without_losing_visible_landings_or_cutaway_shadows() {
                 clear_height: 3.25,
                 opening_width: 3.,
                 stair_x: Some(x - 5.),
+                west_bank: None,
+                east_bank: None,
+                orientation: Default::default(),
             },
         );
     }
+    let world = crate::World {
+        spans: crate::terrain::Spans::new(spans, None).unwrap(),
+        ..Default::default()
+    };
     let mut renderer = Renderer::new().unwrap();
     let mut geometry = renderer.upload(&world, None).unwrap();
     let size = [320, 240];
@@ -494,7 +503,7 @@ fn distant_spans_cull_without_losing_visible_landings_or_cutaway_shadows() {
         }
         .resolve()
         .unwrap();
-        let poses = Poses::default();
+        let poses = Frame::default();
         geometry.disable_culling = false;
         let clipped = renderer.draw(&geometry, camera, &target, cutaway, &poses);
         let pixels = renderer.readback(&target.output).unwrap();
@@ -631,7 +640,7 @@ fn high_focus_keeps_the_picked_door_visible() {
     let pixel = glam::Vec2::splat(64.);
     let mut render = |w: &crate::World| {
         let mesh = renderer.upload(w, None).unwrap();
-        renderer.draw(&mesh, camera, &target, None, &Poses::default());
+        renderer.draw(&mesh, camera, &target, None, &Frame::default());
         let image = renderer.readback(&target.output).unwrap();
         assert!(image.as_chunks::<4>().0.iter().all(|p| p[..3] != [0, 0, 0]));
         image[4 * (64 * 128 + 64)..][..3].to_vec()
@@ -653,7 +662,7 @@ fn visibility_matches_the_full_mesh_during_orbit_and_cutaway() {
     let mut renderer = Renderer::new().unwrap();
     let size = [480, 320];
     let target = renderer.target(size);
-    let poses = Poses::default();
+    let poses = Frame::default();
     for (landscape, side) in [
         (Landscape::Town, 96),
         (Landscape::Highlands, 96),
@@ -744,7 +753,7 @@ fn an_invisible_house_can_still_shadow_the_view() {
     let mut world = crate::World::default();
     let mut render = |world: &crate::World| {
         let geometry = renderer.upload(world, None).unwrap();
-        let stats = renderer.draw(&geometry, camera, &target, None, &Poses::default());
+        let stats = renderer.draw(&geometry, camera, &target, None, &Frame::default());
         (
             stats.last_static,
             renderer.readback(&target.output).unwrap(),
@@ -846,7 +855,7 @@ fn edited_pages_match_fresh_pixels_after_moves_deletion_and_reset() {
         let reference = renderer.upload(world, None).unwrap();
         for cutaway in [None, Some("right")] {
             let draw = |renderer: &mut Renderer, g: &Geometry| {
-                let stats = renderer.draw(g, camera, &target, cutaway, &Poses::default());
+                let stats = renderer.draw(g, camera, &target, cutaway, &Frame::default());
                 (
                     stats.triangles,
                     stats.draw_calls,
@@ -881,7 +890,7 @@ fn benchmark_visibility() {
     use std::time::Instant;
     let mut renderer = Renderer::new().unwrap();
     let target = renderer.target([960, 600]);
-    let poses = Poses::default();
+    let poses = Frame::default();
     for (landscape, side, center, spans) in [
         (Landscape::Town, 96, [-20., -17.], &[14., 44., 232.][..]),
         (Landscape::Highlands, 96, [25., -10.], &[26., 120.][..]),

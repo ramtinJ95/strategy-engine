@@ -1,4 +1,5 @@
 //! The same command surface is available in-process and over JSON Lines.
+mod environment;
 mod generate;
 mod geometry;
 mod kit;
@@ -15,6 +16,7 @@ pub mod traffic;
 pub mod viewer;
 mod workers;
 
+pub use environment::Environment;
 pub use generate::{Landscape, Recipe};
 pub use geometry::{Doorway, Hit};
 use glam::DVec2;
@@ -28,7 +30,7 @@ pub use routes::Road;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
-pub use terrain::{Crossing, Relief, Span, Support, Terrace};
+pub use terrain::{Bank, Crossing, Relief, Span, SpanOrientation, Support, Terrace};
 use traffic::{Flow, Traffic};
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -46,6 +48,12 @@ pub enum Command {
     /// Validate and replace the entire authored layout in one edit.
     Map {
         plan: Plan,
+    },
+    /// Change resident daylight without editing geometry or restarting the trial.
+    SetTime {
+        #[schemars(range(min = 600, max = 840))]
+        #[serde(deserialize_with = "environment::read_minute")]
+        minute: u16,
     },
     /// Rebake a pair of ridges, keeping authored plots, roads and prop seeds.
     Relief {
@@ -294,6 +302,8 @@ impl Site {
 #[serde(deny_unknown_fields)]
 pub struct Plan {
     #[serde(default)]
+    pub environment: Environment,
+    #[serde(default)]
     pub spans: BTreeMap<String, Span>,
     pub terrace: Option<Terrace>,
     pub relief: Option<Relief>,
@@ -332,8 +342,10 @@ impl std::ops::Deref for PlacedSite {
 
 #[derive(Clone, Default, Debug, Serialize)]
 pub struct World {
+    #[serde(skip_serializing_if = "Environment::is_default")]
+    pub environment: Environment,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    spans: BTreeMap<String, Span>,
+    spans: terrain::Spans,
     #[serde(skip_serializing_if = "Option::is_none")]
     relief: Option<terrain::Field>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -363,15 +375,6 @@ impl Trial {
         match self {
             Self::Solo(m) => Reply::Motion(m),
             Self::Traffic(t) => Reply::Traffic(t),
-        }
-    }
-
-    fn poses(trial: Option<&Self>, output: &mut render::Poses, camera: Camera) {
-        output.clear();
-        match trial {
-            Some(Self::Solo(m)) => output.push(m.pose(), false),
-            Some(Self::Traffic(t)) => t.poses(output, camera),
-            None => {}
         }
     }
 }
@@ -716,8 +719,8 @@ impl Session {
                     t.validate()?;
                     next.world.terrace = Some(t);
                 }
-                next.world.spans = plan.spans;
-                next.world.check_spans(plan.terrace)?;
+                next.world.environment = plan.environment;
+                next.world.spans = terrain::Spans::new(plan.spans, plan.terrace)?;
                 next.world.auto_roads = plan.auto_roads;
                 if let Some(relief) = plan.relief {
                     next.world.set_relief(relief)?;
@@ -740,12 +743,16 @@ impl Session {
                 }
                 *world = next.world;
             }
+            Command::SetTime { minute } => {
+                world.environment.set_minute(minute)?;
+                return Ok(Reply::Applied);
+            }
             Command::Relief { plan } => world.set_relief(plan)?,
             Command::MoveStairs { x } => {
                 let mut next = world.terrace.ok_or("moving stairs requires a terrace")?;
                 next.stair_x = x;
                 next.validate()?;
-                world.check_spans(Some(next))?;
+                terrain::Spans::check(&world.spans, Some(next))?;
                 for (id, site) in &world.sites {
                     if next.conflicts(site) {
                         return Err(format!("stairs too close to {id}"));
@@ -942,14 +949,14 @@ impl Session {
             Command::Capture { camera, cutaway } => {
                 let camera = camera.resolve()?;
                 world.validate_cutaway(cutaway.as_deref())?;
+                let mut frame = render::Frame::default();
+                frame.prepare(world, self.trial.as_ref(), camera);
                 let renderer = match &mut self.renderer {
                     Some(renderer) => renderer,
                     None => self.renderer.insert(render::Renderer::new()?),
                 };
-                let mut poses = render::Poses::default();
-                Trial::poses(self.trial.as_ref(), &mut poses, camera);
                 return renderer
-                    .capture(world, camera, cutaway, &poses)
+                    .capture(world, camera, cutaway, &frame)
                     .map(Reply::Capture);
             }
         }

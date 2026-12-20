@@ -7,8 +7,23 @@ use crate::{World, spatial::Bounds};
 use glam::{DVec2, DVec3};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const GROUND: &str = "ground";
+
+/// A flat ground terrace adjoining the full depth of one end of a span.
+/// The terrace remains in place even when the crossing is closed.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bank {
+    /// Metres outward from the rim.
+    pub length: f64,
+    /// Within 1 µm of deck height; snapped to the deck for all geometry.
+    pub height: f64,
+    /// World Z of the two-metre-wide crossing. Omit for a closed rim.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link_z: Option<f64>,
+}
 
 // Keep disconnected bases visibly separate even after rounding to f32:
 // half a metre spans about ten pixels in the default 44 m view.
@@ -28,11 +43,34 @@ fn landing(p: DVec2) -> Bounds {
     }
 }
 
+/// The axis of the upper road. Both crossings run from low to high
+/// coordinates, so a quarter turn only interchanges the two axes.
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpanOrientation {
+    #[default]
+    EastWest,
+    NorthSouth,
+}
+
+impl SpanOrientation {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    // Serde also accepts {"north_south": null} for a unit variant.
+    // The plan and its schema allow only the string spelling.
+    fn from_name<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::IntoDeserializer;
+        Self::deserialize(String::deserialize(d)?.into_deserializer())
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Span {
     pub center: [f64; 2],
-    /// Full east-west length and north-south depth in metres.
+    /// Full length along the deck and depth along the passage, in metres.
     pub size: [f64; 2],
     pub height: f64,
     pub clear_height: f64,
@@ -40,6 +78,17 @@ pub struct Span {
     /// Optional flight descending from the south rim, at this world X.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stair_x: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub west_bank: Option<Bank>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub east_bank: Option<Bank>,
+    /// Defaults to east_west. A north_south deck has no stairs or banks.
+    #[serde(
+        default,
+        deserialize_with = "SpanOrientation::from_name",
+        skip_serializing_if = "SpanOrientation::is_default"
+    )]
+    pub orientation: SpanOrientation,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -48,31 +97,82 @@ pub struct Crossing {
     pub upper: [DVec2; 2],
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stairs: Option<[DVec2; 2]>,
+    /// Grade links run from a ground landing to a deck landing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub west: Option<[DVec2; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub east: Option<[DVec2; 2]>,
+}
+
+impl Crossing {
+    pub(crate) fn grades(&self) -> impl Iterator<Item = [DVec2; 2]> {
+        self.west.into_iter().chain(self.east)
+    }
 }
 
 impl Span {
     pub(crate) const MIN_HEIGHT: f64 = 3.5;
 
+    /// Indices into world [x, z], in [deck, passage] order.
+    pub(crate) fn axes(self) -> [usize; 2] {
+        match self.orientation {
+            SpanOrientation::EastWest => [0, 1],
+            SpanOrientation::NorthSouth => [1, 0],
+        }
+    }
+
+    pub(crate) fn world_size(self) -> [f64; 2] {
+        self.axes().map(|i| self.size[i])
+    }
+
     pub(crate) fn bounds(self) -> Bounds {
         let c = DVec2::from(self.center);
-        let half = DVec2::from(self.size) * 0.5;
+        let half = DVec2::from(self.world_size()) * 0.5;
         Bounds {
             min: c - half,
             max: c + half,
         }
     }
 
+    pub(crate) fn extent(self) -> Bounds {
+        let mut b = self.bounds();
+        let [along, _] = self.axes();
+        b.min[along] -= self.west_bank.map_or(0., |bank| bank.length);
+        b.max[along] += self.east_bank.map_or(0., |bank| bank.length);
+        b
+    }
+
+    pub(crate) fn banks(self) -> impl Iterator<Item = Slab> {
+        let deck = self.bounds();
+        let base = self.extent();
+        let shelf = move |left, right| Slab {
+            min: DVec3::new(left, 0., deck.min.y),
+            max: DVec3::new(right, self.height, deck.max.y),
+            role: Role::Shelf,
+        };
+        self.west_bank
+            .map(|_| shelf(base.min.x, deck.min.x))
+            .into_iter()
+            .chain(self.east_bank.map(|_| shelf(deck.max.x, base.max.x)))
+    }
+
     pub(crate) fn opening(self) -> Bounds {
-        let b = self.bounds();
-        Bounds {
-            min: DVec2::new(self.center[0] - self.opening_width * 0.5, b.min.y),
-            max: DVec2::new(self.center[0] + self.opening_width * 0.5, b.max.y),
-        }
+        let [along, _] = self.axes();
+        let mut b = self.bounds();
+        b.min[along] = self.center[along] - self.opening_width * 0.5;
+        b.max[along] = self.center[along] + self.opening_width * 0.5;
+        b
+    }
+
+    // Called only under a span. The shoulders own both jambs.
+    pub(super) fn over_passage(self, p: DVec2) -> bool {
+        let [along, _] = self.axes();
+        let gap = self.opening();
+        gap.min[along] < p[along] && p[along] < gap.max[along]
     }
 
     pub(crate) fn covers(self, p: DVec2) -> bool {
-        let b = self.bounds();
-        p.cmpge(b.min).all() && p.cmple(b.max).all()
+        self.bounds().contains(p)
     }
 
     pub(crate) fn flight(self) -> Option<Flight> {
@@ -85,36 +185,79 @@ impl Span {
         })
     }
 
-    pub(crate) fn links(self) -> Crossing {
+    pub(crate) fn links(&self) -> Crossing {
         let b = self.opening();
-        let [x, z] = self.center;
+        let [along, across] = self.axes();
+        let crossing = |axis: usize| {
+            [b.min[axis] - 1., b.max[axis] + 1.].map(|v| {
+                let mut p = DVec2::from(self.center);
+                p[axis] = v;
+                p
+            })
+        };
+        let deck = self.bounds();
+        let grade = |bank: Bank, rim: f64, outward: f64| {
+            let at = DVec2::new(rim, bank.link_z?);
+            let d = DVec2::X * (outward * crate::routes::ROAD_RADIUS);
+            Some([at + d, at - d])
+        };
         Crossing {
-            ground: [b.min.y - 1., b.max.y + 1.].map(|z| DVec2::new(x, z)),
-            upper: [b.min.x - 1., b.max.x + 1.].map(|x| DVec2::new(x, z)),
+            ground: crossing(across),
+            upper: crossing(along),
             stairs: self.flight().map(Flight::landings),
+            west: self.west_bank.and_then(|bank| grade(bank, deck.min.x, -1.)),
+            east: self.east_bank.and_then(|bank| grade(bank, deck.max.x, 1.)),
         }
+    }
+
+    // The network can merge almost-coincident endpoints. Match them as
+    // for flights, but never let that tolerance enlarge the solid ground.
+    pub(crate) fn grade_rim(self, bank: DVec2, deck: DVec2, half: f64) -> Option<DVec2> {
+        let [g, d] = self
+            .links()
+            .grades()
+            .find(|[g, d]| g.distance(bank) < 1e-7 && d.distance(deck) < 1e-7)?;
+        let base = self.extent();
+        if [bank, deck]
+            .into_iter()
+            .any(|p| p.cmplt(base.min + half).any() || p.cmpgt(base.max - half).any())
+        {
+            return None;
+        }
+        let b = self.bounds();
+        Some(DVec2::new(if g.x < d.x { b.min.x } else { b.max.x }, g.y))
     }
 
     // Shoulders and removable cap. Both the renderer and all physical
     // casts use these solids and the same Flight::treads iterator.
     pub(crate) fn slabs(self) -> [Slab; 3] {
-        let b = self.bounds();
+        self.slabs_over(self.bounds())
+    }
+
+    // The mesh merges adjoining banks into the shoulders to omit buried walls.
+    pub(crate) fn slabs_over(self, b: Bounds) -> [Slab; 3] {
+        let [along, _] = self.axes();
         let gap = self.opening();
-        let slab = |left, right, bottom, role| Slab {
-            min: DVec3::new(left, bottom, b.min.y),
-            max: DVec3::new(right, self.height, b.max.y),
-            role,
+        let slab = |start, end, bottom, role| {
+            let Bounds { mut min, mut max } = b;
+            min[along] = start;
+            max[along] = end;
+            Slab {
+                min: DVec3::new(min.x, bottom, min.y),
+                max: DVec3::new(max.x, self.height, max.y),
+                role,
+            }
         };
         [
-            slab(b.min.x, gap.min.x, 0., Role::Shoulder),
-            slab(gap.max.x, b.max.x, 0., Role::Shoulder),
-            slab(gap.min.x, gap.max.x, self.clear_height, Role::Cap),
+            slab(b.min[along], gap.min[along], 0., Role::Shoulder),
+            slab(gap.max[along], b.max[along], 0., Role::Shoulder),
+            slab(gap.min[along], gap.max[along], self.clear_height, Role::Cap),
         ]
     }
 
     // The flight fits between the shoulders' outer edges and extends south.
     pub(crate) fn envelope(self) -> [DVec3; 2] {
-        let b = self.bounds();
+        let b = self.extent();
         let south = self.flight().map_or(b.max.y, Flight::toe);
         [
             DVec3::new(b.min.x, 0., b.min.y),
@@ -129,16 +272,23 @@ impl Span {
     // The ground ribbons and their round end caps also require flat land.
     fn base(self) -> impl Iterator<Item = Bounds> {
         let links = self.links();
-        self.footprint().chain(
-            links
-                .ground
-                .into_iter()
-                .chain(links.stairs.map(|[_, toe]| toe))
-                .map(landing),
-        )
+        self.footprint()
+            .chain(self.banks().map(|s| s.footprint()))
+            .chain(
+                links
+                    .ground
+                    .into_iter()
+                    .chain(links.stairs.map(|[_, toe]| toe))
+                    .map(landing),
+            )
     }
 
     fn validate(self) -> Result<(), String> {
+        if self.orientation == SpanOrientation::NorthSouth
+            && (self.stair_x.is_some() || self.west_bank.is_some() || self.east_bank.is_some())
+        {
+            return Err("north_south spans do not support stairs or banks".into());
+        }
         let b = self.bounds();
         if !(16.0..=256.).contains(&self.size[0])
             || !(6.0..=64.).contains(&self.size[1])
@@ -150,8 +300,33 @@ impl Span {
         {
             return Err("span requires size [16..256,6..64], opening width >=2.5 with 4 m shoulders, height 3.5..8, clearance above a 3 m body and at least 0.25 m of cap".into());
         }
+        // A bank is a single solid slab, not point samples: both landing
+        // discs and the full strip between them must have flat support.
+        let r = crate::routes::ROAD_RADIUS;
+        for (end, bank) in [("west", self.west_bank), ("east", self.east_bank)] {
+            let Some(bank) = bank else { continue };
+            if !(2. * r..=256.).contains(&bank.length) {
+                return Err(format!(
+                    "{end} bank length requires 2..256 m of solid ground"
+                ));
+            }
+            if !(self.height - 1e-6..=self.height + 1e-6).contains(&bank.height) {
+                return Err(format!(
+                    "{end} bank height must match deck height within 0.000001 m"
+                ));
+            }
+            if bank
+                .link_z
+                .is_some_and(|z| !(b.min.y + r..=b.max.y - r).contains(&z))
+            {
+                return Err(format!(
+                    "{end} bank link_z must leave 2 m of flat ground across the full width"
+                ));
+            }
+        }
+        let base = self.extent();
         let links = self.links();
-        if ![b.min, b.max]
+        if ![base.min, base.max]
             .into_iter()
             .chain(links.ground)
             .chain(links.stairs.into_iter().flatten())
@@ -176,7 +351,7 @@ impl World {
     // patch inside a band would leave the span's approaches unusable.
     pub(crate) fn check_span_relief(&self, field: &super::Field) -> Result<(), String> {
         let bands = field.plan.bands(0.);
-        for (id, span) in &self.spans {
+        for (id, span) in self.spans.iter() {
             if span
                 .base()
                 .any(|b| bands.iter().any(|&band| b.crowds(band)))
@@ -188,9 +363,45 @@ impl World {
         }
         Ok(())
     }
+}
 
-    pub(crate) fn check_spans(&self, terrace: Option<Terrace>) -> Result<(), String> {
-        if self.spans.len() > 16 {
+// Replace the authored spans and their ground index as a unit. Read-only
+// map access keeps both edits and cloned worlds from invalidating the index.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(transparent)]
+pub(crate) struct Spans {
+    by_id: BTreeMap<String, Span>,
+    #[serde(skip)]
+    banks: Vec<Slab>,
+}
+
+impl std::ops::Deref for Spans {
+    type Target = BTreeMap<String, Span>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.by_id
+    }
+}
+
+impl Spans {
+    pub(crate) fn new(
+        by_id: BTreeMap<String, Span>,
+        terrace: Option<Terrace>,
+    ) -> Result<Self, String> {
+        Self::check(&by_id, terrace)?;
+        let banks = by_id.values().flat_map(|s| s.banks()).collect();
+        Ok(Self { by_id, banks })
+    }
+
+    pub(crate) fn banks(&self) -> &[Slab] {
+        &self.banks
+    }
+
+    pub(crate) fn check(
+        spans: &BTreeMap<String, Span>,
+        terrace: Option<Terrace>,
+    ) -> Result<(), String> {
+        if spans.len() > 16 {
             return Err("at most 16 spans per resident map".into());
         }
         let terrace_base = terrace.map(|t| {
@@ -202,7 +413,7 @@ impl World {
             ]
         });
         let mut occupied = Vec::new();
-        for (id, span) in &self.spans {
+        for (id, span) in spans {
             crate::validate_id(id)?;
             if id == GROUND {
                 return Err("ground is reserved for the base surface".into());
@@ -239,15 +450,14 @@ fn half_metre_clearance_is_independent_of_span_ids() {
                 clear_height: 3.25,
                 opening_width: 3.,
                 stair_x: None,
+                west_bank: None,
+                east_bank: None,
+                orientation: SpanOrientation::EastWest,
             }
         };
         let valid = |id: &str| {
-            World {
-                spans: [(id.into(), span(left)), ("b".into(), span(right))].into(),
-                ..World::default()
-            }
-            .check_spans(None)
-            .is_ok()
+            let spans = [(id.into(), span(left)), ("b".into(), span(right))].into();
+            Spans::check(&spans, None).is_ok()
         };
         let applied = valid("a");
         assert_eq!(applied, valid("z"), "axis {axis}: {left} vs {right}");

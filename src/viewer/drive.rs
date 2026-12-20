@@ -402,6 +402,74 @@ fn pixel(p: [f32; 2]) -> Result<Pos2, String> {
 #[cfg(test)]
 mod survey;
 
+#[test]
+#[ignore = "paused daylight controls; requires a wgpu adapter"]
+fn daylight_changes_the_paused_image_once() {
+    let mut driver = Driver::new(Some(Path::new("scenes/walk.jsonl"))).unwrap();
+    let scene = |d: &Driver| {
+        let v = &d.viewer;
+        v.renderer
+            .png_base64(&v.surface.as_ref().unwrap().0.output)
+            .unwrap()
+    };
+    let noon = scene(&driver);
+    let initial = driver.viewer.stats;
+    assert!(initial.last_upload.site_bytes > 0);
+    driver
+        .execute(Action::Key {
+            key: "F6".into(),
+            hold: 0,
+        })
+        .unwrap();
+    assert_eq!(driver.viewer.stats.draw_calls, 0);
+    for (label, minute) in [
+        ("10:00", 600),
+        ("+1m", 601),
+        ("14:00", 840),
+        ("-1m", 839),
+        ("Noon", 720),
+    ] {
+        let pos = driver
+            .labels
+            .iter()
+            .find(|(s, _)| s == label)
+            .unwrap()
+            .1
+            .into();
+        // Click normally returns the following layout. Inspect the release
+        // frame as well, so a redundant draw can't hide behind the cache.
+        let button = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        driver
+            .paint(vec![Event::PointerMoved(pos), button(true)])
+            .unwrap();
+        assert_eq!(driver.viewer.stats.draw_calls, 0);
+        driver.paint(vec![button(false)]).unwrap();
+        let stats = driver.viewer.stats;
+        assert!(stats.draw_calls > 0);
+        assert_eq!(stats.dynamic_upload_bytes, 144 + 32);
+        assert_eq!(
+            stats.estimated_renderer_bytes,
+            initial.estimated_renderer_bytes
+        );
+        assert_eq!(
+            serde_json::to_value(stats.last_upload).unwrap(),
+            serde_json::to_value(initial.last_upload).unwrap()
+        );
+        assert_eq!(scene(&driver) == noon, minute == 720);
+        let f = driver.execute(Action::Advance { frames: 1 }).unwrap();
+        assert_eq!(f.world.unwrap().environment.minute(), minute);
+        assert_eq!(f.motion.unwrap().tick, 180);
+        assert!(!f.view.playing);
+        assert_eq!(f.view.stats.draw_calls, 0);
+        assert_eq!(f.view.stats.dynamic_upload_bytes, 0);
+    }
+}
+
 // Explicit synchronized benchmark, never a fence in the normal viewer.
 // Includes the real UI, simulation, submission and GPU completion, but not
 // OS presentation, PNG readback or JSON serialization.
@@ -744,7 +812,7 @@ fn measure(
             let last = driver.viewer.stats.last_static;
             assert!(last.camera + last.shadow < last.uploaded / 4);
         }
-        let visible = w.last_poses.len() as u64;
+        let visible = w.last_frame.len() as u64;
         assert!(
             expected.contains(&visible),
             "{visible} visible, expected {expected:?}"

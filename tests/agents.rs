@@ -5,6 +5,9 @@ use std::process::{Child, Command, Stdio};
 const ENGINE: &str = env!("CARGO_BIN_EXE_strategy-engine");
 const SCENE: &str = include_str!("../scenes/terrace.jsonl");
 
+#[path = "agents/working_street.rs"]
+mod working_street;
+
 fn engine() -> Child {
     Command::new(ENGINE)
         .stdin(Stdio::piped())
@@ -58,6 +61,120 @@ fn forest_generation_replays_identically_across_worker_counts() {
     assert!(!serial.is_empty());
     assert!(serial == generate("1"));
     assert!(serial == generate("4"));
+}
+
+#[test]
+fn daylight_edits_keep_the_trial_routes_and_rain_probes() {
+    let obs = r#"{"op":"step","ticks":0}
+{"op":"route","from":"bakery","to":"mill"}
+{"op":"shelter","at":[-6,1,-4],"drift":[0.3,0.2]}
+{"op":"doorway","id":"bakery","width":0.6,"height":1.8}
+{"op":"inspect"}"#;
+    let input = format!(
+        r#"{SCENE}{{"op":"site","id":"bakery","center":[-6,-6],"size":[7,5],"door":"south","door_angle":90}}
+{{"op":"traffic","flows":[{{"from":"bakery","to":"mill","count":5,"interval_ticks":24}}]}}
+{{"op":"step","ticks":120}}
+{obs}
+{{"op":"set_time","minute":600}}
+{obs}
+{{"op":"set_time","minute":599}}
+{{"op":"map","plan":{{"sites":{{}},"environment":{{"minute":841}}}}}}
+{obs}
+{{"op":"set_time","minute":720}}
+{obs}
+{{"op":"step","ticks":1}}"#
+    );
+    let replies = run(engine(), &input, false);
+    let r = &replies[SCENE.lines().count() + 3..];
+    assert_eq!(r[0]["status"], "running");
+    assert_eq!(r[2]["cover"]["part"], "roof");
+    assert_eq!(r[3]["vertical"]["part"], "roof");
+    assert_eq!(&r[..4], &r[6..10]);
+    let mut changed = r[4].clone();
+    assert!(changed.get("environment").is_none());
+    changed["environment"] = json!({"minute":600});
+    assert_eq!(r[10], changed);
+    for failure in &r[11..13] {
+        assert!(failure["error"].as_str().unwrap().contains("600..=840"));
+    }
+    assert_eq!(&r[6..11], &r[13..18]);
+    assert_eq!(&r[..5], &r[19..24]);
+    assert_eq!(r[24]["tick"], 121);
+}
+
+#[test]
+#[ignore = "resident daylight replay; requires a wgpu adapter"]
+fn captures_show_replayable_daylight_without_advancing_a_trial() {
+    let input = format!(
+        "{}{}",
+        include_str!("../scenes/walk.jsonl"),
+        r#"{"op":"capture"}
+{"op":"set_time","minute":600}
+{"op":"capture"}
+{"op":"step","ticks":0}
+{"op":"set_time","minute":720}
+{"op":"capture"}"#
+    );
+    let replies = run(engine(), &input, true);
+    assert!(replies == run(engine(), &input, true));
+    let r = &replies[replies.len() - 7..];
+    assert_eq!(r[0], r[4]);
+    assert!(r[1] == r[6]);
+    assert_ne!(r[1]["png_base64"].as_str().unwrap(), "");
+    assert!(r[1]["png_base64"] != r[3]["png_base64"]);
+    for key in [
+        "scene_vertex_bytes",
+        "scene_index_bytes",
+        "last_upload",
+        "estimated_renderer_bytes",
+    ] {
+        assert_eq!(r[1]["stats"][key], r[3]["stats"][key]);
+    }
+    assert_eq!(r[3]["stats"]["dynamic_upload_bytes"], 144 + 32);
+}
+
+#[test]
+fn saved_daylight_is_validated_and_reset_restores_noon() {
+    use strategy_engine::{Command, Session};
+    let mut session = Session::default();
+    let apply = |s: &mut Session, value| {
+        s.execute(serde_json::from_value(value).unwrap()).unwrap();
+    };
+    let plan = |s: &Session| serde_json::to_string(&s.world).unwrap();
+    let original = plan(&session);
+    apply(&mut session, json!({"op":"set_time","minute":840}));
+    let saved = plan(&session);
+    assert_ne!(saved, original);
+    apply(&mut session, json!({"op":"reset"}));
+    assert_eq!(original, plan(&session));
+    let input: Value = serde_json::from_str(&saved).unwrap();
+    apply(&mut session, json!({"op":"map","plan":input}));
+    assert_eq!(saved, plan(&session));
+    assert!(session.execute(Command::SetTime { minute: 599 }).is_err());
+    assert_eq!(saved, plan(&session));
+    assert!(serde_json::from_value::<Command>(json!({"op":"set_time"})).is_err());
+    apply(
+        &mut session,
+        json!({"op":"map","plan":{"sites":{},"environment":{}}}),
+    );
+    assert_eq!(original, plan(&session));
+    apply(&mut session, json!({"op":"set_time","minute":600}));
+    apply(&mut session, json!({"op":"map","plan":{"sites":{}}}));
+    assert_eq!(original, plan(&session));
+
+    for minute in [json!(-1), json!(600.5), json!(1440), json!(65536)] {
+        for cmd in [
+            json!({"op":"set_time","minute":minute}),
+            json!({"op":"map","plan":{"sites":{},"environment":{"minute":minute}}}),
+        ] {
+            assert!(
+                serde_json::from_value::<Command>(cmd)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("600..=840")
+            );
+        }
+    }
 }
 
 #[test]
@@ -736,15 +853,26 @@ mod drive {
     #[test]
     #[ignore = "offscreen ridge cutaway; requires a wgpu adapter"]
     fn captures_show_both_walkers_when_only_the_tunnel_cap_is_lifted() {
-        let frames = run(
-            drive("scenes/ridge.jsonl"),
-            include_str!("traces/ridge.jsonl"),
-            true,
+        check_crossing("scenes/ridge.jsonl", "ridge", "");
+        check_crossing("scenes/grade.jsonl", "pass", "");
+        // Orbit to look along the turned passage, clear of the near shoulder.
+        check_crossing(
+            "scenes/turned-ridge.jsonl",
+            "ridge",
+            r#"{"op":"key","key":"Q","hold":43}
+{"op":"advance","frames":60}
+"#,
         );
+    }
+
+    fn check_crossing(scene: &str, span: &str, orbit: &str) {
+        let trace = include_str!("traces/ridge.jsonl").replace("ridge", span);
+        let frames = run(drive(scene), &format!("{orbit}{trace}"), true);
         assert!(frames.iter().all(|f| f["editor_error"].is_null()));
+        let frames = &frames[orbit.lines().count()..];
         let lifted = &frames[5];
         assert_eq!(lifted["traffic"]["tick"], 360);
-        assert_eq!(lifted["cutaway"], "ridge");
+        assert_eq!(lifted["cutaway"], span);
         assert_eq!(lifted["traffic"], frames[6]["traffic"]);
         assert!(frames[6]["cutaway"].is_null());
         assert_eq!(frames.last().unwrap()["traffic"]["arrived"], 2);
@@ -1144,7 +1272,6 @@ mod drive {
 
 fn decode_png(reply: &Value, size: [u32; 2]) -> Vec<u8> {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    use std::io::Cursor;
 
     assert!(matches!(
         reply["result"].as_str(),
@@ -1154,6 +1281,12 @@ fn decode_png(reply: &Value, size: [u32; 2]) -> Vec<u8> {
     let bytes = STANDARD
         .decode(reply["png_base64"].as_str().unwrap())
         .unwrap();
+    decode_rgba(&bytes, size)
+}
+
+fn decode_rgba(bytes: &[u8], size: [u32; 2]) -> Vec<u8> {
+    use std::io::Cursor;
+
     let mut reader = png::Decoder::new(Cursor::new(bytes)).read_info().unwrap();
     let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
     let info = reader.next_frame(&mut rgba).unwrap();
@@ -1161,6 +1294,36 @@ fn decode_png(reply: &Value, size: [u32; 2]) -> Vec<u8> {
     assert_eq!(info.color_type, png::ColorType::Rgba);
     assert!(rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
     rgba
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter; run explicitly on a graphics host"]
+fn captures_show_a_continuous_grade_ribbon_even_with_the_cap_lifted() {
+    let map = include_str!("../scenes/grade.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    let camera = json!({"span":24,"size":[768,352],"yaw":0,"tilt":75,"target_y":5});
+    let full = json!({"op":"capture","camera":camera});
+    let cut = json!({"op":"capture","camera":camera,"cutaway":"pass"});
+    let frames = run(engine(), &format!("{map}\n{full}\n{cut}"), true);
+    let [deck, tunnel] = [1, 2].map(|i| decode_png(&frames[i], [768, 352]));
+    // At 32 px/m each rim is 256 px from centre. Check dirt, not
+    // grass or rock, continuously from bank road to deck road.
+    // At 75 degrees the strip projects to 61.8 px around row 175.8.
+    // A 20 cm lift shifts it up 1.66 px, exposing grass in row 205.
+    for rim in [128, 640] {
+        for y in 146..206 {
+            for x in rim - 36..rim + 36 {
+                let i = (768 * y + x) * 4;
+                assert!(
+                    deck[i] > deck[i + 1] && deck[i + 1] > deck[i + 2],
+                    "gap at {x},{y}"
+                );
+                assert_eq!(deck[i..i + 4], tunnel[i..i + 4]);
+            }
+        }
+    }
 }
 
 #[test]

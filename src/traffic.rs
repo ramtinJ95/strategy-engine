@@ -12,7 +12,7 @@ pub use supply::{Amount, Crew, Demand, Process, Station, Stock, Supply, SupplyPl
 mod work;
 use crate::{
     Motion, MotionStatus, Route, TICK_HZ, World,
-    render::{Poses, Walker},
+    render::{Frame, Walker},
 };
 use glam::DVec3;
 use schemars::JsonSchema;
@@ -268,12 +268,11 @@ impl Leg {
             .offsets
             .partition_point(|&d| d <= distance)
             .min(self.offsets.len() - 1);
-        let t = (distance - self.offsets[end - 1]) / (self.offsets[end] - self.offsets[end - 1]);
-        let points = &self.forecast.points;
-        // Keep constant coordinates exact. A weighted sum can wobble one
-        // ulp into a follower's reserved gap along a perfectly straight leg.
-        let start = points[end - 1];
-        (start + (points[end] - start) * t, end)
+        (
+            self.forecast
+                .sample_leg(end, distance, self.offsets[end - 1], self.offsets[end]),
+            end,
+        )
     }
 
     // At a tight turn the leader can briefly double back in X or Z.
@@ -692,8 +691,8 @@ impl Traffic {
             })
     }
 
-    pub(crate) fn poses(&self, output: &mut Poses, camera: crate::Camera) {
-        let visible = camera.traffic_view();
+    pub(crate) fn poses(&self, output: &mut Frame, camera: crate::Camera) {
+        let visible = camera.traffic_view(output.light.direction);
         for a in &self.agents {
             let Some(p) = a.position.filter(|p| visible(*p)) else {
                 continue;
