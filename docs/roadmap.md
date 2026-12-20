@@ -50,8 +50,11 @@ match the original scene pixel for pixel.
 
 **Evidence:** the release replay travelled 3,168 m across a 3,072 m square
 and peaked at 25 of 4,096 regions and 2,392,620 bytes of region data
-with [shared trees](testing.md#compare-tree-detail). Run this release-only
-test explicitly when changing streaming. The local verification pass
+with [shared trees](testing.md#compare-tree-detail). The same pan across
+[the river](../scenes/long-river.jsonl) peaked at 25 regions and 2,940,248
+bytes. Both returned to identical Home scene textures (not the changing
+survey counters or F4 overlay). Run this release-only test
+explicitly when changing streaming. The local verification pass
 checks the smaller survey, not the long crossing.
 
 [Region storage](https://github.com/ramtinJ95/strategy-engine/pull/41),
@@ -242,11 +245,13 @@ of their connected saddle, not the nearest bend. The river reaches a
 [receiving basin](hydrology.md) below the dry ground, or the edit fails.
 Change one spillway to alter current and bank wetness without moving
 the lake shore over native ground. The [measured current](hydrology.md#release-and-speed)
-follows the channel, not the bays. Walkers cannot cross the channel.
-The pass stays dry.
+follows the channel, not the bays. [Streamed samples](testing.md#follow-water-across-region-edges)
+match the resident field at every station and across a four-region corner
+at both releases. A reopened lake also matches on both sides of a seam.
+The survey is read-only. Walkers cannot cross the channel.
 
-Sample that same river on both sides of a streamed region edge, change
-the release and compare again.
+At a region edge, walk on the deck and query flow beneath it at the same
+point. The pass still assumes dry, level ground at zero.
 
 **Progress**
 
@@ -265,7 +270,7 @@ the release and compare again.
 - [ ] Resolve site support and clearance per surface and draw graded approaches
 - [x] Carve a riverbed and model flow and wetness on resident terrain (#48)
 - [ ] Make `water` report the same `bed_elevation` on a bank slab inside the relief extent (now 0) and outside it (now deck height)
-- [ ] Carry riverbeds, flow and wetness across region seams (in review: #49)
+- [x] Carry riverbeds, flow and wetness across region seams (#49)
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
 - [ ] Follow a walker on the deck, sample flow below and check bank planting across the seam
 - [ ] Close and reopen the bridge; report a detour or blockage and restore access
@@ -327,6 +332,22 @@ Reclaim [over-rejected channels and seven lost or smaller lakes](hydrology.md#ov
 Zeroing dry corners reduces effective transport area and the bulk-speed
 seed can reject the resulting throat. Widen it in `Bank::capacity` or
 seed below the speed limit. Keep dry corners still.
+
+The river must also read as a river, not a canal. Check bends, downhill
+reaches and the length of impoundments, not just seam continuity.
+On the [long river at dff2942](https://github.com/ramtinJ95/strategy-engine/blob/dff2942/scenes/long-river.jsonl),
+79.7% of flowing vertices ran within 7.5° of the 4 m graph’s eight
+directions (48.7% on one diagonal). Straight diagonals exceeded 100 m,
+with a 90° kink at [1191,−727]. The first 800 m and next 1,150 m were
+two flat impoundments. Investigate tie-breaking on flats in
+`Drainage::solve` and both lake profiles disabling wander. Even the
+[new seed](../scenes/long-river.jsonl) gives 63.9% and 39.6% respectively.
+Streaming the field correctly does not meet the landform requirement.
+
+The replacement long-river pan never brings a tile with bed below zero
+into view. Only `survey_river` exercises below-datum streamed rendering.
+In a follow-up test PR, pan or stop over the deep pockets in regions
+(40,26) and (34,31), where water reaches 2.225 m and 2.217 m deep.
 
 Widen `long_course_work` to peaks 4–10 with half-passes 7–15, explicitly including peak 6 with half-pass 11. Re-derive both total caps from the combined maxima and decide whether limits below nine times the per-profile bounds are worth keeping.
 
@@ -464,7 +485,16 @@ parts should fall, and affected routes must update or report a blockage.
 
 Rebaking after an authored terrain change does not carry play overrides
 forward. Site IDs are stable only within one bake. Resolve identity across
-plan revisions before moving a save onto a changed river.
+plan revisions before moving a save onto a changed river. Give each
+package a bake identity and refuse stale saves before applying any
+site overrides.
+
+Include a per-region wet flag or checksum in the bake identity. Today
+an empty water blob passes as dry if the bed stays at or above zero,
+even when the region should hold standing water. On the
+[long river](../scenes/long-river.jsonl) that affects 76 of the 123
+standing-water regions. Test that dropping such a blob rejects the
+package without invalidating genuinely dry regions.
 
 **Progress**
 

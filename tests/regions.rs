@@ -62,6 +62,149 @@ fn focus(stream: &mut Stream, at: [f64; 2]) -> Value {
     send(stream, json!({"op":"settle"}))
 }
 
+fn river() -> Recipe {
+    let Command::Generate { recipe } =
+        serde_json::from_str(include_str!("../scenes/river.jsonl")).unwrap()
+    else {
+        unreachable!()
+    };
+    recipe
+}
+
+#[test]
+fn both_releases_match_resident_on_a_seam_and_at_a_wet_four_way_corner() {
+    let [low, high] = [1450, 2600].map(|release| {
+        let mut recipe = river();
+        recipe.hydrology.as_mut().unwrap().spillway.release_lps = release;
+        let pkg = Package::new(recipe);
+        let mut source = Session::default();
+        source.execute(Command::Generate { recipe }).unwrap();
+        let mut stream = pkg.open();
+        assert!(reject(&mut stream, json!({"op":"water","at":[96,-76]})).contains("not resident"));
+        let mut replies = Vec::new();
+        for line in include_str!("traces/river-regions.jsonl").lines() {
+            let request: Value = serde_json::from_str(line).unwrap();
+            let mut reply = send(&mut stream, request.clone());
+            if request["op"] != "water" {
+                continue;
+            }
+            let p: [f64; 2] = serde_json::from_value(request["at"].clone()).unwrap();
+            let owner = p.map(|x| (x / 48.).floor() as i32 + 4);
+            assert_eq!(
+                reply.as_object_mut().unwrap().remove("owner"),
+                Some(json!(owner))
+            );
+            let resident = source.execute(Command::Water { at: p }).unwrap();
+            assert_eq!(reply, serde_json::to_value(resident).unwrap());
+            let surface = send(&mut stream, json!({"op":"surface","at":p}));
+            assert_eq!(surface["elevation"], reply["bed_elevation"]);
+            replies.push(reply);
+        }
+        replies
+    });
+    assert_eq!(&low[..2], &high[..2]);
+    assert!(high[4]["wetness"].as_f64().unwrap() > low[4]["wetness"].as_f64().unwrap());
+    assert_eq!(low.len(), 14);
+    for (a, b) in low[5..].iter().zip(&high[5..]) {
+        assert!(a["depth"].as_f64().unwrap() > 0.);
+        let delta = b["discharge_lps"].as_f64().unwrap() - a["discharge_lps"].as_f64().unwrap();
+        assert!((delta - 1150.).abs() < 0.001);
+    }
+}
+
+#[test]
+fn legacy_packages_stay_dry_and_keep_their_saves_without_migration() {
+    let pkg = Package::new(Recipe {
+        homes: 4,
+        ..range()
+    });
+    let db = rusqlite::Connection::open(&pkg.0).unwrap();
+    assert_eq!(
+        db.query_one("PRAGMA user_version", [], |row| row.get::<_, i32>(0))
+            .unwrap(),
+        2
+    );
+    db.execute_batch(
+        "ALTER TABLE terrain DROP COLUMN water;
+                      ALTER TABLE routes DROP COLUMN floor;
+                      PRAGMA user_version=1;",
+    )
+    .unwrap();
+    drop(db);
+    let mut stream = pkg.open();
+    send(
+        &mut stream,
+        json!({"op":"save","changes":[{"kind":"door","id":"plot1","angle":0}]}),
+    );
+    drop(stream);
+    let mut stream = pkg.open();
+    focus(&mut stream, [5., -6.]);
+    assert_eq!(
+        send(&mut stream, json!({"op":"inspect"}))["sites"]["plot1"]["door_angle"],
+        0.
+    );
+    let water = send(&mut stream, json!({"op":"water","at":[48,-40]}));
+    assert!(water["surface_elevation"].is_null());
+    assert_eq!(water["depth"], 0.);
+    assert_eq!(
+        water["bed_elevation"],
+        send(&mut stream, json!({"op":"surface","at":[48,-40]}))["elevation"]
+    );
+    drop(stream);
+    let db = rusqlite::Connection::open(&pkg.0).unwrap();
+    assert_eq!(
+        db.query_one("PRAGMA user_version", [], |row| row.get::<_, i32>(0))
+            .unwrap(),
+        1
+    );
+    db.execute(
+        "UPDATE source SET recipe=?",
+        [serde_json::to_string(&river()).unwrap()],
+    )
+    .unwrap();
+    drop(db);
+    assert!(Stream::open(&pkg.0, false).is_err());
+}
+
+#[test]
+fn missing_or_malformed_water_never_publishes_as_dry_terrain() {
+    let pkg = Package::new(river());
+    for data in [
+        None,
+        Some(vec![]),
+        Some(vec![0u8]),
+        Some(vec![255; 51 * 51 * 20]),
+    ] {
+        let db = rusqlite::Connection::open(&pkg.0).unwrap();
+        db.execute("UPDATE terrain SET water=? WHERE x=6 AND z=2", [data])
+            .unwrap();
+        drop(db);
+        let mut stream = pkg.open();
+        send(&mut stream, json!({"op":"focus","at":[96,-76]}));
+        assert!(reject(&mut stream, json!({"op":"settle"})).contains("water"));
+        assert!(reject(&mut stream, json!({"op":"water","at":[96,-76]})).contains("not resident"));
+    }
+}
+
+#[test]
+fn the_widest_survey_must_fit_the_package_at_open() {
+    let pkg = Package::new(river());
+    // At ceiling 32, the two-ring radius crosses 95 m between these floors.
+    for (floor, ceiling, fits) in [(-6.62, 32., true), (-6.63, 32., false), (-6.63, 31., true)] {
+        let db = rusqlite::Connection::open(&pkg.0).unwrap();
+        db.execute("UPDATE routes SET floor=?, ceiling=?", [floor, ceiling])
+            .unwrap();
+        drop(db);
+        let result = Stream::open(&pkg.0, false);
+        if fits {
+            result.unwrap();
+        } else {
+            let error = result.err().expect("uncoverable survey opened");
+            assert!(error.contains("survey prefetch"), "{error}");
+        }
+    }
+}
+
 #[test]
 fn streamed_protocols_reject_resident_daylight() {
     // These are separate protocols. A resident edit must be an error,

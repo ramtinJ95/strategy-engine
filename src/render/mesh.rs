@@ -215,19 +215,17 @@ pub(super) struct Mesh<'a> {
 }
 
 impl<'a> Mesh<'a> {
-    pub fn base_ground(world: &World) -> Self {
+    pub fn datum(wet_side: Option<u16>) -> Self {
         let mut mesh = Self::default();
         // Cover the allowed camera targets plus the widest orthographic view.
         // The entire vertex buffer can then be reused while the camera moves.
         let x = Vec3::X * 30_000.;
         let z = Vec3::Z * 30_000.;
-        if let Some(field) = &world.relief
-            && field.grid.water.is_some()
-        {
+        if let Some(side) = wet_side {
             // Wet patches supply their own complete ground, including
             // the level pass. Leave the bed visible below the datum.
-            let a = Vec3::X * field.plan.half() as f32;
-            let b = Vec3::Z * field.plan.half() as f32;
+            let a = Vec3::X * f32::from(side / 2);
+            let b = Vec3::Z * f32::from(side / 2);
             mesh.quad([-x - z, x - z, x - b, -x - b], GRASS);
             mesh.quad([-x + b, x + b, x + z, -x + z], GRASS);
             mesh.quad([-x - b, -a - b, -a + b, -x + b], GRASS);
@@ -235,6 +233,17 @@ impl<'a> Mesh<'a> {
         } else {
             mesh.quad([-x - z, x - z, x + z, -x + z], GRASS);
         }
+        mesh
+    }
+
+    pub fn base_ground(world: &World) -> Self {
+        let mut mesh = Self::datum(
+            world
+                .relief
+                .as_ref()
+                .filter(|f| f.grid.water.is_some())
+                .map(|f| f.plan.side),
+        );
         if let Some(field) = &world.relief {
             mesh.add_terrain(&field.grid);
         }

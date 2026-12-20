@@ -212,7 +212,7 @@ impl Navigation {
     pub fn survey() -> Self {
         let camera = Camera {
             span: 54.,
-            tilt: Some(60.),
+            tilt: Some(crate::regions::SURVEY_TILT),
             ..Camera::default()
         };
         Self {
@@ -236,7 +236,7 @@ impl Navigation {
             *self = Self::survey();
             self.resize(size);
         }
-        let limit = 72. * (w / h).min(1.);
+        let limit = crate::regions::SURVEY_MAX_SPAN * (w / h).min(1.);
         if response.hovered() {
             self.goal.span *= zoom;
         }

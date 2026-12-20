@@ -53,9 +53,12 @@ impl Cache {
         previous: Option<&Status>,
     ) -> Result<(Status, Option<Camera>), String> {
         let at = DVec2::from(camera.target.map(f64::from));
-        let radius = f64::from(camera.region_radius(self.window.ceiling));
-        let prefetch = radius + 8.;
-        if prefetch >= f64::from(SIDE * 2) {
+        let radius = f64::from(camera.region_radius(self.window.bounds));
+        // A below-datum receiver can extend the shadow footprint. Trim
+        // speculative prefetch, never coverage or the two-ring limit.
+        let limit = f64::from(super::PREFETCH_LIMIT);
+        let prefetch = (radius + 8.).min(limit);
+        if radius > limit {
             return Err("view exceeds the region prefetch margin".into());
         }
         self.focus(at, vec![], prefetch)?;

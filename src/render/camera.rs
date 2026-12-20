@@ -172,9 +172,8 @@ impl Camera {
         (self.span * 0.5).hypot(2. * self.half_height()) + 8.
     }
 
-    #[cfg(feature = "viewer")]
-    pub(crate) fn region_radius(self, top: f32) -> f32 {
-        // The target follows the terrain, between 0 and 14 m. Bound each
+    pub(crate) fn region_radius(self, [floor, top]: [f32; 2]) -> f32 {
+        // The target follows the terrain, between floor and 14 m. Bound each
         // horizontal axis at the receiver, then at its highest possible
         // caster. The displacement is linear in receiver height, so check
         // the extremes. Add 3 m for a plot straddling a region boundary.
@@ -182,7 +181,7 @@ impl Camera {
         let footprint = (self.span * 0.5).hypot(self.half_height() / tilt.sin());
         let sun = SUN.x.abs().max(SUN.z.abs()) / SUN.y;
         let view = tilt.tan().recip();
-        footprint + (top * view).max(14. * view + top * sun) + 3.
+        footprint + ((top - floor) * view).max((14. - floor) * view + (top - floor) * sun) + 3.
     }
 
     pub(super) fn direction(self) -> Vec3 {
@@ -241,7 +240,6 @@ impl Camera {
 }
 
 // The streamed survey only supports the noon coverage proof.
-#[cfg(any(test, feature = "viewer"))]
 pub(super) const SUN: Vec3 = super::Light::NOON.direction;
 
 #[cfg(test)]
@@ -253,7 +251,7 @@ mod tests {
     fn survey_prefetch_covers_receivers_and_casters_in_two_rings() {
         for (span, size) in [(72., [1024, 1024]), (72., [2048, 64]), (4., [64, 1152])] {
             for yaw in (0..360).step_by(10) {
-                for target_y in [0., 14.] {
+                for (floor, target_y) in [(0., 0.), (0., 14.), (-4., -4.), (-4., 14.)] {
                     let camera = Camera {
                         target_y,
                         span,
@@ -264,11 +262,14 @@ mod tests {
                     }
                     .resolve()
                     .unwrap();
-                    let radius = camera.region_radius(32.);
-                    assert!(radius + 8. < 96.);
+                    let radius = camera.region_radius([floor, 32.]);
+                    assert!(radius <= 95.);
+                    if floor == 0. {
+                        assert!(radius + 8. < 96.);
+                    }
                     for x in [0., size[0] as f32] {
                         for y in [0., size[1] as f32] {
-                            for h in [0., 14., 32.] {
+                            for h in [floor, 14., 32.] {
                                 let p = camera.plane(Vec2::new(x, y), h);
                                 let caster = p + Vec2::new(SUN.x, SUN.z) * ((32. - h) / SUN.y);
                                 for q in [p, caster] {

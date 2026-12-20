@@ -24,9 +24,14 @@ pub(super) struct Survey {
 
 impl Survey {
     pub fn new(path: &Path, renderer: &Renderer) -> Result<Self, String> {
+        let cache = Cache::open(path, Some(renderer))?;
+        let mut navigation = Navigation::survey();
+        if let Some(at) = cache.spillway {
+            navigation.jump(at.map(|v| v as f32));
+        }
         Ok(Self {
-            cache: Cache::open(path, Some(renderer))?,
-            navigation: Navigation::survey(),
+            cache,
+            navigation,
             status: None,
             displayed: None,
             panel: None,

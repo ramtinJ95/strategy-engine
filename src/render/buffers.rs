@@ -534,9 +534,10 @@ impl Renderer {
         &self,
         roads: &[Vec<DVec2>],
         paths: &[Vec<DVec2>],
+        wet_side: Option<u16>,
     ) -> Result<Vec<Page>, String> {
         Ok(vec![
-            self.page(Mesh::ground(&World::default()))?,
+            self.page(Mesh::datum(wet_side))?,
             self.page(Mesh::default().ribbons_at(roads.iter(), paths.iter(), |_| 0.))?,
         ])
     }
