@@ -2,7 +2,7 @@
 //! against static geometry once. Walkers then share that route, not a
 //! copy of its waypoints or a scan of every building on every tick.
 #[cfg(test)]
-mod allocations;
+pub(crate) mod allocations;
 mod control;
 pub use control::Control;
 pub mod custody;
@@ -380,7 +380,7 @@ pub enum TrafficStatus {
 
 /// Cumulative route distance in integer micrometres, indexed by lane.
 #[derive(Debug, Serialize, JsonSchema)]
-#[schemars(extend("allOf" = [{"required":["result"], "properties":{"result":{"const":"lane_distance"}}}]))]
+#[schemars(extend("allOf" = [{"required":["result"], "properties":{"result":{"type":"string","const":"lane_distance"}}}]))]
 pub struct LaneDistance {
     pub tick: u64,
     #[schemars(length(min = 1, max = 256))]
@@ -605,15 +605,18 @@ impl Traffic {
                 "lane_distance requires single-trip traffic or track_distance at tick zero".into(),
             );
         }
-        // Traffic::start bounds lanes and residents before building the trial.
-        // Even 16,384 routes of 4,095 segments of 30 km fit in u64 µm.
-        let mut lanes_um = vec![0; self.lanes.len()];
+        // Up to 2^14 residents contribute one u64 prefix each (sum < 2^78).
+        // Flat building routes bypass the 4,096-point terrain profile cap,
+        // so check even the live sum against the compact reply's u64 limit.
+        let overflow = "lane_distance exceeds u64; read surface_distance instead";
+        let mut lanes_um = vec![0u64; self.lanes.len()];
         for a in &self.agents {
             // Only accepted moves advance elapsed. Arrival keeps it even
             // after position disappears; clamp the last step to the stop.
-            lanes_um[a.lane] += self.lanes[a.lane].leg.prefix_um(a.elapsed);
+            lanes_um[a.lane] = lanes_um[a.lane]
+                .checked_add(self.lanes[a.lane].leg.prefix_um(a.elapsed))
+                .ok_or(overflow)?;
         }
-        let overflow = "lane_distance exceeds u64; read surface_distance instead";
         if let Some(ledger) = &self.distance {
             for (id, value) in lanes_um.iter_mut().enumerate() {
                 *value = (u128::from(*value) + ledger.retired_um(id))
@@ -937,7 +940,7 @@ mod scale {
     use super::*;
     use crate::Session;
 
-    fn avenues() -> Traffic {
+    fn avenues_session() -> Session {
         let mut s = Session::default();
         for line in include_str!("../scenes/avenues.jsonl").lines() {
             s.execute(serde_json::from_str(line).unwrap()).unwrap();
@@ -945,7 +948,47 @@ mod scale {
         let t = s.traffic().unwrap();
         assert_eq!(t.census().total, 8192);
         assert_eq!(t.census().districts, 64);
-        t.clone()
+        s
+    }
+
+    fn avenues() -> Traffic {
+        avenues_session().traffic().unwrap().clone()
+    }
+
+    #[test]
+    fn fingerprint_avenues_hands_all_districts_to_the_pool() {
+        // workers::pool is process-wide. Give each limit a fresh OnceLock
+        // without changing the environment or the pool of any other test.
+        const CHILD: &str = "AVENUES_SPLIT_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            for limit in ["1", "4"] {
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "traffic::scale::fingerprint_avenues_hands_all_districts_to_the_pool",
+                    ])
+                    .env(CHILD, "1")
+                    .env("STRATEGY_WORKERS", limit)
+                    .output()
+                    .unwrap();
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                assert!(
+                    output.status.success() && stdout.contains("1 passed"),
+                    "{limit} workers: {stdout}{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            return;
+        }
+
+        let mut s = avenues_session();
+        let limit: usize = std::env::var("STRATEGY_WORKERS").unwrap().parse().unwrap();
+        assert_eq!(s.traffic().unwrap().census().worker_limit, limit);
+        let pool = crate::workers::pool().unwrap();
+        space::assert_split(pool, if limit == 4 { 64 } else { 0 }, || {
+            s.execute(crate::Command::StepCensus { ticks: 1 }).unwrap();
+        });
+        assert_eq!(s.traffic().unwrap().tick, 1);
     }
 
     #[cfg(debug_assertions)]
