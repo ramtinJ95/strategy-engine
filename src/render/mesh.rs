@@ -1,9 +1,6 @@
 //! Tessellate shared site assemblies and the ground for drawing and picking.
 
-use super::{
-    Camera,
-    visibility::{Buildings, Chunk, Room},
-};
+use super::visibility::{Buildings, Chunk, Room};
 use crate::{
     Part, Snapshot, World,
     geometry::{Cast, Model, Paint, Shape, finish, ground},
@@ -50,45 +47,95 @@ pub(super) fn quad_indices([a, b, c, d]: [u32; 4]) -> [u32; 6] {
     [a, b, c, a, c, d]
 }
 
-// Each moving body streams two vec4s. The body, optional pack and stride
-// weights are immutable and shared between both passes and all walkers.
+// One 32-byte instance, shared by the colour and sun passes.
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
 pub(crate) struct Walker {
     center: [f32; 3],
     width: f32,
-    forward: [f32; 2],
+    forward: [i16; 2],
     height: f32,
-    stride: f32,
+    feet: [u32; 2],
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct BodyVertex {
     vertex: Vertex,
-    swing: f32,
-    sole: f32,
+    ankle: f32,
+    arm: f32,
+}
+
+// Bake local attachments into the shared mesh, not per-resident matrices.
+// The parent's arm weight selects the same committed swing in both passes.
+#[derive(Clone, Copy)]
+pub(super) enum Socket {
+    Torso,
+    Hand(f32),
+    Leg(f32),
+}
+
+impl Socket {
+    pub(super) fn block(
+        self,
+        mesh: &mut Mesh,
+        vertices: &mut Vec<BodyVertex>,
+        local: [f64; 3],
+        [x, y, z]: [f32; 3],
+        paint: Paint,
+    ) {
+        let (origin, leg, arm) = match self {
+            Self::Torso => ([0., 0.51, 0.], 0., 0.),
+            Self::Hand(side) => ([0.34 * f64::from(side), 0.39, 0.], 0., side),
+            Self::Leg(side) => ([0.16 * f64::from(side), 0.18, 0.], side, 0.),
+        };
+        // Round only the final rest position, as for the original rigid mesh.
+        let offset = (DVec3::from(origin) + DVec3::from(local)).as_vec3();
+        mesh.oriented_block(
+            offset - Vec3::Y * 0.5,
+            Vec3::X * (x * 0.5),
+            Vec3::Y * (y * 0.5),
+            Vec3::Z * (z * 0.5),
+            paint,
+        );
+        vertices.extend(mesh.indices.drain(..).map(|index| {
+            let mut vertex = mesh.vertices[index as usize];
+            // Only the bottom four corners move. Keep the hip attached.
+            let ankle = if leg != 0. && vertex.position[1] < offset.y - 0.5 {
+                vertex.position[0] -= offset.x;
+                vertex.position[2] = vertex.position[2].signum() * crate::motion::BOOT_HALF as f32;
+                leg
+            } else {
+                0.
+            };
+            BodyVertex { vertex, ankle, arm }
+        }));
+        mesh.vertices.clear();
+    }
+}
+
+// Signed 10:10:12, low bits first. Round to nearest (ties away from
+// zero), saturate each axis independently. Y is relative to box bottom.
+fn pack_foot(forward: f64, lateral: f64, y: f64) -> u32 {
+    let horizontal = |v: f64| (v * 1024.).round().clamp(-512., 511.) as i32 as u32 & 1023;
+    let vertical = (y * 2560.).round().clamp(-2048., 2047.) as i32 as u32;
+    horizontal(forward) | horizontal(lateral) << 10 | vertical << 20
 }
 
 impl Walker {
-    pub(crate) fn pose(
-        position: DVec3,
-        size: DVec3,
-        heading: DVec3,
-        distance: f64,
-        moving: bool,
-    ) -> Self {
-        let heading = heading.as_vec3();
+    pub(crate) fn pose(position: DVec3, size: DVec3, heading: DVec3, pose: crate::Pose) -> Self {
+        let side = DVec3::new(-heading.z, 0., heading.x);
         Self {
             center: position.as_vec3().to_array(),
             width: size.x as f32,
-            forward: [heading.x, heading.z],
+            forward: [heading.x, heading.z].map(|v| (v * 32767.).round() as i16),
             height: size.y as f32,
-            stride: if moving {
-                (distance * std::f64::consts::TAU / 1.4).sin() as f32
-            } else {
-                0.
-            },
+            // At a turn an anchor can already be on the next segment.
+            // A loaded walk also has wider foot spacing, not a wider body.
+            feet: [pose.left, pose.right].map(|foot| {
+                let d = foot.position - position;
+                pack_foot(d.dot(heading), d.dot(side), d.y + size.y * 0.5)
+            }),
         }
     }
 
@@ -98,68 +145,36 @@ impl Walker {
     pub(super) fn template() -> Vec<BodyVertex> {
         let mut mesh = Mesh::default();
         let mut vertices = Vec::with_capacity(Self::PACKED_VERTICES);
-        let mut block = |offset: [f32; 3], size: [f32; 3], paint, swing| {
-            let [x, y, z] = size;
-            mesh.oriented_block(
-                Vec3::from(offset) - Vec3::Y * 0.5,
-                Vec3::X * (x * 0.5),
-                Vec3::Y * (y * 0.5),
-                Vec3::Z * (z * 0.5),
-                paint,
-            );
-            vertices.extend(mesh.indices.drain(..).map(|index| {
-                let vertex = mesh.vertices[index as usize];
-                BodyVertex {
-                    vertex,
-                    swing,
-                    // Boots extend below the clearance box by a fixed number
-                    // of metres, not a fraction of the body's height.
-                    sole: if vertex.position[1] <= -0.499 {
-                        crate::geometry::BODY_CLEARANCE as f32
-                    } else {
-                        0.
-                    },
-                }
-            }));
-            mesh.vertices.clear();
+        let mut block = |socket: Socket, local, size, paint| {
+            socket.block(&mut mesh, &mut vertices, local, size, paint);
         };
         let blue = [31, 123, 184, finish::PLAIN];
         let leather = [65, 43, 41, finish::PLAIN];
         let ochre = [255, 178, 49, finish::PLAIN];
         for side in [-1., 1.] {
-            block(
-                [side * 0.16, 0.18, 0.],
-                [0.23, 0.36, 0.31],
-                leather,
-                side * 0.14,
-            );
-            block(
-                [side * 0.34, 0.54, 0.],
-                [0.15, 0.30, 0.22],
-                blue,
-                -side * 0.10,
-            );
+            block(Socket::Leg(side), [0.; 3], [0.23, 0.36, 0.31], leather);
+            block(Socket::Hand(side), [0., 0.15, 0.], [0.15, 0.30, 0.22], blue);
         }
-        block([0., 0.51, 0.], [0.62, 0.42, 0.44], blue, 0.);
-        block([0., 0.45, 0.], [0.65, 0.045, 0.47], leather, 0.);
-        block([0., 0.73, 0.], [0.73, 0.09, 0.55], ochre, 0.);
-        block([0., 0.86, 0.], [0.54, 0.28, 0.58], ochre, 0.);
+        let mut block = |local, size, paint| block(Socket::Torso, local, size, paint);
+        block([0.; 3], [0.62, 0.42, 0.44], blue);
+        block([0., -0.06, 0.], [0.65, 0.045, 0.47], leather);
+        block([0., 0.22, 0.], [0.73, 0.09, 0.55], ochre);
+        block([0., 0.35, 0.], [0.54, 0.28, 0.58], ochre);
         block(
-            [0., 0.84, 0.28],
+            [0., 0.33, 0.28],
             [0.38, 0.13, 0.12],
             [230, 160, 113, finish::PLAIN],
-            0.,
         );
         // A strapped delivery chest. The whole rotating load fits within
         // the carrier's 0.4 m horizontal clearance radius, including trim.
         let red = [193, 46, 31, finish::PLAIN];
         let canvas = [255, 232, 161, finish::PLAIN];
-        block([0., 0.60, -0.35], [0.79, 0.32, 0.25], red, 0.);
-        block([0., 0.765, -0.35], [0.81, 0.035, 0.27], red, 0.);
+        block([0., 0.09, -0.35], [0.79, 0.32, 0.25], red);
+        block([0., 0.255, -0.35], [0.81, 0.035, 0.27], red);
         for side in [-1., 1.] {
-            block([side * 0.245, 0.61, -0.35], [0.088, 0.36, 0.29], canvas, 0.);
+            block([side * 0.245, 0.10, -0.35], [0.088, 0.36, 0.29], canvas);
         }
-        block([0., 0.62, -0.49], [0.78, 0.032, 0.035], leather, 0.);
+        block([0., 0.11, -0.49], [0.78, 0.032, 0.035], leather);
         assert_eq!(vertices.len(), Self::PACKED_VERTICES);
         vertices
     }
@@ -684,31 +699,21 @@ impl<'a> Mesh<'a> {
         }
     }
 
-    pub fn pick(
-        world: &'a World,
-        camera: Camera,
-        pixel: Vec2,
-        cutaway: Option<&str>,
-        mut nearest: f32,
-    ) -> Option<(String, Part)> {
-        let (origin, step) = camera.ray(pixel, world.height_bounds());
-        nearest = nearest.min(1.);
+    pub fn pick(world: &'a World, cast: Cast, cutaway: Option<&str>) -> Option<(String, Part)> {
+        let (origin, step) = (cast.start, cast.delta);
+        let mut nearest = cast.limit;
         // Model bounds include overhangs and open leaves. Allow for f32
-        // rounding of the rendered corners and the triangle depth test,
-        // especially far from the origin or with a very wide view.
-        let scale = origin.abs().max_element() + step.abs().max_element();
+        // corner rounding far from the origin or with a very wide view.
+        let scale = origin.abs().max_element() + step.abs().max_element() * cast.limit;
         let ray = Cast {
-            start: origin.as_dvec3(),
-            delta: step.as_dvec3(),
-            half: DVec3::splat(f64::from(16. * f32::EPSILON * scale)),
-            limit: f64::from(nearest),
+            half: DVec3::splat(f64::from(16. * f32::EPSILON) * scale),
+            ..cast
         };
         let mut selected = None;
         // Selection needs neither a GPU nor a route rebuild. Reuse scratch
         // space for the same site triangles used by the colour pass.
         let mut mesh = Self::default();
-        // Double-sided ray/triangle intersection. Depth is in the same [0,1]
-        // range as the render pass, including the near and far clipping planes.
+        // Double-sided ray/triangle intersection, clipped to the terrain hit.
         for (id, site) in &world.sites {
             if site
                 .support
@@ -730,7 +735,7 @@ impl<'a> Mesh<'a> {
                 }
                 for triangle in mesh.indices[section.range.clone()].as_chunks::<3>().0 {
                     let [a, b, c] =
-                        triangle.map(|i| Vec3::from(mesh.vertices[i as usize].position));
+                        triangle.map(|i| Vec3::from(mesh.vertices[i as usize].position).as_dvec3());
                     let edge = b - a;
                     let cross = step.cross(c - a);
                     let determinant = edge.dot(cross);
@@ -864,8 +869,27 @@ impl<'a> Mesh<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Landscape, Recipe};
+    use crate::{Camera, Landscape, Recipe};
     use std::sync::Arc;
+
+    #[test]
+    fn foot_words_round_then_saturate_each_axis() {
+        assert_eq!(size_of::<Walker>(), 32);
+        for (shift, bits, scale) in [(0, 10, 1024.), (10, 10, 1024.), (20, 12, 2560.)] {
+            let limit = 1 << (bits - 1);
+            for i in -limit - 1..=limit {
+                for fraction in [-0.5, 0., 0.5] {
+                    let v = (f64::from(i) + fraction) / scale;
+                    let word = pack_foot(v, v, v);
+                    let value = ((word << (32 - shift - bits)) as i32 >> (32 - bits)) as f64;
+                    let clamped = v.clamp(f64::from(-limit) / scale, f64::from(limit - 1) / scale);
+                    assert!((value / scale - clamped).abs() <= 0.5 / scale + 1e-15);
+                }
+            }
+        }
+        assert_eq!(pack_foot(-0.5, 511. / 1024., -0.8), 0x8007_fe00);
+        assert_eq!(pack_foot(1., -1., 1.), 0x7ff8_01ff);
+    }
 
     #[test]
     #[should_panic(expected = "invalid mesh finish byte 255")]
@@ -955,20 +979,7 @@ mod tests {
                 })
                 .collect()
         }
-        let flat = crate::Span {
-            center: [0., 0.],
-            size: [16., 8.],
-            height: 3.5,
-            clear_height: 3.25,
-            opening_width: 3.,
-            stair_x: None,
-            west_bank: None,
-            east_bank: None,
-            north_bank: None,
-            south_bank: None,
-            north_terrace_x: None,
-            orientation: Default::default(),
-        };
+        let flat = crate::Span::new([0., 0.], [16., 8.], 3.5, 3.25, 3.);
         let stairs = crate::Span {
             stair_x: Some(-5.),
             ..flat
@@ -1067,20 +1078,8 @@ mod tests {
 
     #[test]
     fn ridge_casts_match_drawn_rock_faces() {
-        let shelf = crate::Span {
-            center: [7., -4.],
-            size: [32., 10.],
-            height: 5.,
-            clear_height: 3.25,
-            opening_width: 5.,
-            stair_x: Some(12.),
-            west_bank: None,
-            east_bank: None,
-            north_bank: None,
-            south_bank: None,
-            north_terrace_x: None,
-            orientation: Default::default(),
-        };
+        let mut shelf = crate::Span::new([7., -4.], [32., 10.], 5., 3.25, 5.);
+        shelf.stair_x = Some(12.);
         let world = World {
             spans: crate::terrain::Spans::new([("shelf".into(), shelf)].into(), None).unwrap(),
             ..World::default()
@@ -1270,8 +1269,8 @@ mod tests {
                 for x in 0..10 {
                     let pixel = Vec2::new(48. + x as f32 * 96., 50. + y as f32 * 100.);
                     let cutaway = (x % 2 == 0).then_some("mill");
-                    let (_, depth, _, _) = camera.terrain(&world, pixel, cutaway);
-                    let pick = |w| Mesh::pick(w, camera, pixel, cutaway, depth);
+                    let (_, ray, _, _) = camera.terrain(&world, pixel, cutaway);
+                    let pick = |w| Mesh::pick(w, ray, cutaway);
                     let expected = pick(&reference);
                     hits += usize::from(expected.is_some());
                     assert_eq!(pick(&world), expected, "{camera:?} at {pixel}");

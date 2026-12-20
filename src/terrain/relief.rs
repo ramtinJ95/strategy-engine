@@ -673,18 +673,11 @@ impl Field {
         // Two supporting facets per cell. Bound even an empty diagonal
         // window, then cap actual fan triangles separately before upload.
         if (hi.x - lo.x) * (hi.y - lo.y) > 2048 {
-            return Err("native road exceeds 4096 terrain facets");
+            return Err("native road bounding window exceeds 2048 cells (4096 terrain facets)");
         }
         let flat = |p: DVec2| DVec3::new(p.x, 0., p.y);
         let body = Cast::segment(flat(a), flat(b), flat(DVec2::splat(width)));
-        // The two outer halves of 16-sided discs, joined by both rails.
-        let normal = (b - a).normalize().perp() * r;
-        let rim: [DVec2; 18] = std::array::from_fn(|i| {
-            let d = normal.rotate(DVec2::from_angle(
-                std::f64::consts::PI * (i % 9) as f64 / 8.,
-            ));
-            if i < 9 { a + d } else { b - d }
-        });
+        let rim = road_rim(a, b, r);
         let mut count = 0;
         for z in lo.y..hi.y {
             for x in lo.x..hi.x {
@@ -701,7 +694,7 @@ impl Field {
                     if too_steep(nw.y, corner.y, se.y, r) {
                         return Err("native road too steep for full-width foot clearance");
                     }
-                    let polygon = clip_face(face, &rim);
+                    let polygon = clip_face::<21>(face, &rim)?;
                     for pair in polygon.windows(2).skip(1) {
                         count += 1;
                         if count > 4096 {
@@ -806,10 +799,26 @@ impl Lattice {
     }
 }
 
-// Interpolate in 3D so even new cap vertices stay on their supporting plane.
-// Each half-plane adds at most one corner to a convex polygon.
-fn clip_face(face: [DVec3; 3], rim: &[DVec2; 18]) -> arrayvec::ArrayVec<DVec3, 21> {
-    let mut poly: arrayvec::ArrayVec<_, 21> = face.into_iter().collect();
+// The two outer halves of 16-sided discs, joined by both rails.
+fn road_rim(a: DVec2, b: DVec2, r: f64) -> [DVec2; 18] {
+    let normal = (b - a).normalize().perp() * r;
+    std::array::from_fn(|i| {
+        let d = normal.rotate(DVec2::from_angle(
+            std::f64::consts::PI * (i % 9) as f64 / 8.,
+        ));
+        if i < 9 { a + d } else { b - d }
+    })
+}
+
+// Each half-plane adds at most one corner in exact arithmetic. A rounded
+// intersection need not preserve convexity, so check every intermediate cut.
+fn clip_face<const N: usize>(
+    face: [DVec3; 3],
+    rim: &[DVec2; 18],
+) -> Result<arrayvec::ArrayVec<DVec3, N>, &'static str> {
+    const FULL: &str = "native road clipping exceeds the vertex budget on one terrain facet";
+    let mut poly = arrayvec::ArrayVec::new();
+    poly.try_extend_from_slice(&face).map_err(|_| FULL)?;
     let mut a = rim[17];
     for &b in rim {
         let Some(mut prev) = poly.last().copied() else {
@@ -817,20 +826,22 @@ fn clip_face(face: [DVec3; 3], rim: &[DVec2; 18]) -> arrayvec::ArrayVec<DVec3, 2
         };
         let side = |p: DVec3| (b - a).perp_dot(p.xz() - a);
         let mut next = arrayvec::ArrayVec::new();
+        let mut push = |p| next.try_push(p).map_err(|_| FULL);
         for p in poly {
             let (s, t) = (side(prev), side(p));
             if (s < 0. && t > 0.) || (s > 0. && t < 0.) {
-                next.push(prev.lerp(p, s / (s - t)));
+                // Interpolate in 3D to stay on the supporting plane.
+                push(prev.lerp(p, s / (s - t)))?;
             }
             if t >= 0. {
-                next.push(p);
+                push(p)?;
             }
             prev = p;
         }
         poly = next;
         a = b;
     }
-    poly
+    Ok(poly)
 }
 
 impl World {
@@ -907,6 +918,62 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_short_road_uses_every_clip_vertex_or_refuses_the_cut() {
+        // Near the incircle, each side of the triangle clips off a different
+        // corner of the 18-gon. Three single corners become six.
+        let face = [DVec3::ZERO, DVec3::X, DVec3::X + DVec3::Z];
+        let [a, b] = [DVec2::new(0.701, 0.2905), DVec2::new(0.713, 0.2955)];
+        let rim = road_rim(a, b, 0.294);
+        assert_eq!(clip_face::<21>(face, &rim).unwrap().len(), 21);
+        assert_eq!(
+            clip_face::<20>(face, &rim).unwrap_err(),
+            "native road clipping exceeds the vertex budget on one terrain facet"
+        );
+        let field = Relief {
+            side: 96,
+            ..range()
+        }
+        .bake()
+        .unwrap();
+        field.native_ribbon(&[a, b], 0.588, |_| {}).unwrap();
+    }
+
+    #[test]
+    fn nearly_collinear_and_tangent_roads_fit_the_clip_budget() {
+        for (seed, origin) in [(73, 0.), (251, 9990.), (1291, -9990.)] {
+            let mut rng = Stream::new(seed, 0);
+            let o = DVec2::splat(origin);
+            let face = [o, o + DVec2::X, o + 1.].map(|p| DVec3::new(p.x, 0., p.y));
+            for axis in [DVec2::X, DVec2::Y, DVec2::ONE.normalize()] {
+                for _ in 0..512 {
+                    let r = f64::from(50 + rng.pick(951)) / 1000.;
+                    let jitter =
+                        (f64::from(rng.pick(33)) - 16.) * f64::EPSILON * (1. + origin.abs());
+                    let normal = axis.perp();
+                    // Nearly parallel rails along cell edges and the diagonal;
+                    // then place each rail or the round cap against the corner.
+                    for offset in [0., r, -r] {
+                        let a = o - axis * 2. + normal * offset;
+                        let b = o + axis * 2. + normal * (offset + jitter);
+                        let poly = clip_face::<21>(face, &road_rim(a, b, r)).unwrap();
+                        assert!(poly.len() <= 21);
+                        if offset == 0. {
+                            assert!(poly.contains(&face[0]));
+                        }
+                        for p in poly {
+                            assert!(((p.xz() - o).dot(normal) - offset).abs() <= r + 1e-10);
+                        }
+                    }
+                    let a = o + axis * (r + jitter);
+                    let cap = clip_face::<21>(face, &road_rim(a, a + axis * 2., r)).unwrap();
+                    assert!(cap.len() <= 21);
+                    assert!(cap.iter().all(|p| (p.xz() - o).dot(axis) >= -1e-10));
+                }
+            }
+        }
+    }
 
     fn range() -> Relief {
         Relief {
