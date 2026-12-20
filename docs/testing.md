@@ -2244,7 +2244,8 @@ omits `level` on maps without spans.
 either side of a seam. The older `surface` survey keeps its local arithmetic.
 `sweep` reports the first impact per obstacle (all relief counts as one),
 ordered by fraction of the original segment, terrain before site IDs on
-ties. These are geometry queries, not a forecast or permission to travel.
+ties. Streamed sweep hits omit `level` because baked region packages have no
+spans. These are geometry queries, not a forecast or permission to travel.
 
 Simulation and presentation each have one outstanding read and a separate
 reply slot on the storage worker. Between CPU pages the worker services a

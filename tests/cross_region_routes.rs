@@ -957,3 +957,45 @@ corrupt_navigation! {
         INSERT INTO sites SELECT id,x,z,CAST(plan AS BLOB) FROM original WHERE id='plot1';"
         => "invalid navigation owner cover";
 }
+
+#[test]
+fn full_length_route_ids_survive_rejected_endpoint_queries() {
+    let pkg = Package::write(four_homes(), regions::bake_with_navigation);
+    let mut world = resident(four_homes());
+    let expected = send(
+        &mut world,
+        json!({"op":"route","from":"plot1","to":"plot2"}),
+    );
+
+    // Keep path order and geometry, changing only the two endpoint keys.
+    let [from, to] = ["plot1", "plot2"].map(|id| format!("{id:x<64}"));
+    let db = Connection::open(&pkg.0).unwrap();
+    db.execute_batch("BEGIN; PRAGMA defer_foreign_keys=ON;")
+        .unwrap();
+    for table in ["sites", "nav_lines", "nav_cover"] {
+        for (old, new) in [("plot1", &from), ("plot2", &to)] {
+            db.execute(
+                &format!("UPDATE {table} SET id=?1 WHERE id=?2"),
+                [new.as_str(), old],
+            )
+            .unwrap();
+        }
+    }
+    db.execute_batch("COMMIT").unwrap();
+    drop(db);
+
+    let mut s = Stream::open_with_navigation(&pkg.0).unwrap();
+    let before = inspect(&mut s, [0., 0.], vec![]);
+    let line = json!({"op":"route","from":from,"to":to}).to_string();
+    let valid = || serde_json::from_str::<Action>(&line).unwrap();
+    assert_eq!(json!(s.execute(valid()).unwrap()), expected);
+    for (query, reason) in [
+        (route(&from, &from), "choose two different buildings"),
+        (route("gone", &to), "no connected path for gone"),
+        (route(&from, "gone"), "no connected path for gone"),
+    ] {
+        assert_eq!(s.execute(query).unwrap_err(), reason);
+        assert_eq!(json!(s.execute(Action::Inspect {}).unwrap()), before);
+        assert_eq!(json!(s.execute(valid()).unwrap()), expected);
+    }
+}
