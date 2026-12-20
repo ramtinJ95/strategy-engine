@@ -1,7 +1,8 @@
 //! Check both admission and refusal, independently of the support geometry.
-use super::{hillside, reject, ridge, send, trip};
+use super::{hillside, one_span, reject, ridge, send, trip};
+use glam::{DVec2, Vec3Swizzles};
 use serde_json::{Value, json};
-use strategy_engine::Session;
+use strategy_engine::{Command, Motion, MotionStatus, Part, Route, Session, Waypoint, World};
 
 fn beside_relief(seed: u32, height: f64) -> Value {
     // Keep the second tread beside the same patch of sloping ground.
@@ -164,4 +165,241 @@ fn opening_a_door_makes_an_unsupported_later_leg_reachable() {
     send(&mut s, json!({"op":"map","plan":plan}));
     assert!(s.motion().is_none());
     reject(&mut s, trip(route, 0.5), "full-width support");
+}
+
+fn kind(part: Option<Part>) -> Option<Part> {
+    part.filter(|p| *p != Part::Relief)
+}
+
+// The bare map supplies just the centreline and facet splits: it has
+// neither spans nor terrace, hence no full-width support check. Sweep
+// against the real map and ask only surface_at about the reachable area.
+fn sample(
+    world: &World,
+    profile: &Motion,
+    level: &str,
+    part: Option<Part>,
+    rise: f64,
+) -> (bool, Option<Part>) {
+    let half = profile.size.x * 0.5;
+    for pair in profile.points.windows(2) {
+        let [a, b] = [pair[0], pair[1]].map(|mut p| {
+            p.y += rise;
+            p
+        });
+        let hit = world
+            .sweep(a.into(), b.into(), profile.size.into())
+            .unwrap();
+        let end = hit.as_ref().map_or(b, |h| h.position);
+        let shoulder = (b - a).xz().normalize().perp() * half;
+        let offsets = [
+            DVec2::ZERO,
+            shoulder,
+            -shoulder,
+            DVec2::new(-half, -half),
+            DVec2::new(-half, half),
+            DVec2::new(half, -half),
+            DVec2::new(half, half),
+        ];
+        // At most 5 mm between samples. A wall face at first contact
+        // isn't an overhang. Always include spawn (even if blocked there).
+        let n = (a.distance(end) / 0.005).ceil().max(1.) as u32;
+        for i in 0..=if hit.is_some() { n - 1 } else { n } {
+            let at = a.lerp(end, f64::from(i) / f64::from(n)).xz();
+            if offsets.iter().any(|offset| {
+                !world
+                    .surface_at(at + offset, Some(level))
+                    .is_ok_and(|s| s.level == level && kind(s.part) == part)
+            }) {
+                return (false, None);
+            }
+        }
+        if let Some(h) = hit {
+            return (true, Some(h.part));
+        }
+    }
+    (true, None)
+}
+
+fn compare(name: &str, mut s: Session, bare: &World, patches: &[(&str, [f64; 2])]) {
+    let mut seed = 641_u32;
+    let mut rand = || {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        f64::from(seed) / f64::from(u32::MAX)
+    };
+    let (mut started, mut refused, mut sides) = (0, 0, 0);
+    for i in 0..180 {
+        let (level, [x, z]) = patches[i % patches.len()];
+        // Choose only valid, unambiguous (for points) same-surface
+        // waypoints: a missing landing is a separate admission rule.
+        let form = (i / patches.len()) % 6;
+        let (points, part, rise) = (0..1000)
+            .find_map(|_| {
+                let points: Vec<_> = (0..2 + form % 2)
+                    .map(|_| [x + 4. * rand() - 2., z + 4. * rand() - 2.])
+                    .collect();
+                let query = |at: [f64; 2]| {
+                    s.world
+                        .surface_at(at.into(), (form >= 2).then_some(level))
+                        .ok()
+                };
+                let start = query(points[0])?;
+                let part = kind(start.part);
+                if part == Some(Part::Stairs)
+                    || !points.iter().all(|&p| {
+                        query(p).is_some_and(|q| q.level == level && kind(q.part) == part)
+                    })
+                {
+                    return None;
+                }
+                Some((
+                    points,
+                    part,
+                    if part.is_none() { 0. } else { start.elevation },
+                ))
+            })
+            .expect("patch must contain walkable terrain");
+        let width = 0.1 + 1.9 * rand();
+        let height = 0.5 + 2.5 * rand();
+        let profile =
+            Motion::forecast(bare, Route::Points(points.clone()), 2., width, height).unwrap();
+        let (supported, stop) = sample(&s.world, &profile, level, part, rise);
+        let route = match form / 2 {
+            0 => Route::Points(points),
+            1 => Route::On {
+                level: level.into(),
+                points,
+            },
+            _ => Route::Via(
+                points
+                    .into_iter()
+                    .map(|at| Waypoint {
+                        at,
+                        level: Some(level.into()),
+                    })
+                    .collect(),
+            ),
+        };
+        let forecast = Motion::forecast(&s.world, route.clone(), 2., width, height);
+        let travel = s
+            .execute(Command::Travel {
+                route: route.clone(),
+                speed: 2.,
+                width,
+                height,
+            })
+            .map(|_| ());
+        let case =
+            || format!("{name} {route:?} w={width} h={height} expected supported={supported}");
+        for result in [forecast.as_ref().map(|_| ()), travel.as_ref().map(|_| ())] {
+            assert_eq!(result.is_ok(), supported, "{}: {result:?}", case());
+            if let Err(e) = result {
+                assert!(e.contains("full-width support"), "{}: {e}", case());
+            }
+        }
+        if !supported {
+            refused += 1;
+            continue;
+        }
+        started += 1;
+        s.execute(Command::Step { ticks: 3600 }).unwrap();
+        for m in [&forecast.unwrap(), s.motion().unwrap()] {
+            let actual = match &m.status {
+                MotionStatus::Blocked { hit } => Some(hit.part),
+                MotionStatus::Arrived => None,
+                MotionStatus::Moving => panic!("{}", case()),
+            };
+            assert_eq!(actual, stop, "{}", case());
+        }
+        if matches!(stop, Some(Part::Stairs | Part::Terrace | Part::Span)) {
+            sides += 1;
+        }
+    }
+    eprintln!("{name}: started {started}, refused {refused}, blocked at side/cliff {sides}");
+    assert!(started > 0 && refused > 0 && sides > 0, "{name}");
+}
+
+#[test]
+fn refusal_matches_public_surface_samples_up_to_the_raw_sweep_stop() {
+    let flat = World::default();
+    compare(
+        "hillside",
+        hillside(),
+        &flat,
+        &[
+            ("ground", [3.7, 4.]),
+            ("ground", [4., -2.]),
+            ("ground", [3.6, 0.]),
+        ],
+    );
+    compare(
+        "ridge",
+        ridge(),
+        &flat,
+        &[
+            ("ground", [-5., 19.]),
+            ("ground", [-5., 11.]),
+            ("ridge", [-6., 5.]),
+            ("ground", [2., 6.]),
+        ],
+    );
+    let mut spans = Session::default();
+    send(
+        &mut spans,
+        serde_json::from_str(
+            include_str!("../../scenes/spans.jsonl")
+                .lines()
+                .next()
+                .unwrap(),
+        )
+        .unwrap(),
+    );
+    compare(
+        "spans",
+        spans,
+        &flat,
+        &[
+            ("ground", [-10., 4.5]),
+            ("chalk", [-13., 3.]),
+            ("ground", [7., 5.]),
+            ("basalt", [18., 1.]),
+        ],
+    );
+    let mut terrace = Session::default();
+    let mut map = one_span();
+    map["plan"]["terrace"] = json!({"edge_z":-8,"stair_x":16,"steps":12});
+    send(&mut terrace, map);
+    compare(
+        "terrace + span",
+        terrace,
+        &flat,
+        &[
+            ("ground", [18., -3.]),
+            ("ground", [14., -7.]),
+            ("high", [7., 3.]),
+            ("ground", [2., -5.]),
+        ],
+    );
+    for seed in [3, 73, 109] {
+        for rise in [3.5, 5.] {
+            let map = beside_relief(seed, rise);
+            let mut bare = Session::default();
+            send(
+                &mut bare,
+                json!({"op":"relief","plan":map["plan"]["relief"]}),
+            );
+            let mut s = Session::default();
+            send(&mut s, map);
+            compare(
+                &format!("relief {seed} + {rise}m"),
+                s,
+                &bare.world,
+                &[
+                    ("ground", [10., 6.]),
+                    ("ground", [10., 4.]),
+                    ("ground", [7., 4.]),
+                ],
+            );
+        }
+    }
 }
