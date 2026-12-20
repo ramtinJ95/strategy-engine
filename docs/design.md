@@ -80,16 +80,21 @@ the detail needed to make decisions with the roofs on.
 
 ## A siege on the river: proposed mechanics
 
-**Morning.** A scout finds monsters gathering in a wooded hollow. The map
-distinguishes a fresh sighting from yesterday's report. A daylight raid
-could cut their numbers before they march, but the raiders might struggle
-to get home before dark. You keep them in the fields to bring in grain.
+**Morning.** A scout finds monsters gathering in a wooded hollow. Try
+dating a report twice: when the scout saw the horde and when the scout
+got home. A washed-out crossing delays the news. On return, mark the
+last known position and the age of the sighting, not the horde's current
+position. Is there still time for a raid? You keep the raiders in the
+fields to bring in grain.
 
 **Dusk.** Keep the carriers working and muster the rest of the levy at
 the lower gate. A small standing guard covers the approach while villagers
 collect weapons and climb down from the terrace. Call the levy too early
 and grain stays in the fields. Wait too long and the guard faces the
-first rush alone.
+first rush alone. Compare calling up a carrier now with letting them
+finish the trip. Show who left work, where their grain ended up and
+which bakery will run short. A survivor standing down is the same
+person who left the job.
 
 **Night.** Give squads orders in real time, with the option to pause.
 Spears hold the narrow gate while archers cover the bend. Fast attackers
@@ -143,5 +148,8 @@ for the protocol and how to test the controls themselves.
   keep the point you were watching under the pointer?
 - In a 3D trial, can you follow a carrier from the mill to the terrace
   after rotating the camera? What disappears at night?
+- With the same sighting but a longer trip home, do you change when you
+  muster? Can you tell old intelligence from a current threat without
+  mistaking an unreported area for a safe one?
 - After a siege, what would you change about the town you built? What
   makes you want to stay and rebuild?

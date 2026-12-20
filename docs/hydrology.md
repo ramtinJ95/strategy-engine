@@ -349,8 +349,16 @@ Stop the entire solve at **6,912 × S visits or 1,408 × S relaxations**.
 A new profile resets neither total. This is an empirical latency guard,
 not proof that every valid river or useful rejection will fit. Take the
 largest total per metre for each counter, including rejected solves,
-add 25% and round up to a multiple of 64. That leaves 25.35% and 27.29%
-above the observed maxima respectively.
+add 25% and round up to a multiple of 64. That left 25.35% and 27.29%
+above the maxima in the four sets below, respectively.
+
+An independent review sweep of 35,878 solves on disjoint seeds found no
+work-limit rejection but left only **about 10–14% headroom**. At 384 m
+and 8,000 L/s, visits reached 5,980.23 per metre (86.5% of the cap) on
+seed 5271, peak 8, half-pass 7, [−148,172], runoff 100 mm/day.
+Relaxations reached 1,272.08 per metre (90.3%) on seed 7022, peak 6,
+half-pass 11, [56,−124], runoff 20 mm/day. Neither case was in
+`long_course_work`. The caps are unchanged.
 
 Count linear passes, bank and support floods, connectivity, each
 transect probe (eight slices × at most 288 probes per span), and flux

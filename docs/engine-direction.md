@@ -23,6 +23,13 @@ which route is affected and where to intervene? A cutaway is useful for
 debugging. Room detail is low priority unless it changes a decision at
 settlement scale.
 
+**Reference for the street trials:** Hearth & Levy connects
+[street use](https://github.com/SamG-Coder/hearth-and-levy/blob/9ab0a4a/game/src/town/streets.cpp#L202-L231)
+to [site choice](https://github.com/SamG-Coder/hearth-and-levy/blob/9ab0a4a/game/src/town/districts.cpp#L314-L325).
+Its [gate checks](https://github.com/SamG-Coder/hearth-and-levy/blob/9ab0a4a/game/tests/test_landscape.cpp#L281-L292)
+and [interrupted deliveries](https://github.com/SamG-Coder/hearth-and-levy/blob/9ab0a4a/game/tests/test_interruption.cpp)
+give us cases to try with our own layered routes and site-specific stock.
+
 ## 1. Engine and performance envelope
 
 Build a custom Rust 2024 engine using wgpu and WGSL, not a third-party game
@@ -79,6 +86,23 @@ same **16 pixels per metre** density, hand-painted atlas, lighting and shadow
 pipeline. Avoid flat billboard props and unrelated imported sculpted meshes.
 A static cupboard and an interactive one should look painted by the same hand.
 
+**Design for recognition before variety.** Pair a silhouette with a second
+cue visible from above or from the other side. Sails can turn edge-on;
+a mill cap and grain yard should still distinguish the mill from a house.
+Fit ovens, canopies and yard fences to the same plan and clearance rules
+as the building. A crate showing real stock must follow the delivery,
+not reappear whenever the scenery regenerates.
+
+**Reuse trial:** keep the [working street](testing.md#read-a-working-street)
+visually fixed. Compare instanced boxes, indexed geometry records and
+[shared parts](https://github.com/SamG-Coder/hearth-and-levy/blob/9ab0a4a/engine/src/render/crowd.cpp#L83-L165)
+such as window frames, door leaves and chimneys. One
+mesh can serve many placements, each with its own transform and finish.
+Separate moving parts from static uploads. Open one door, then reroll one
+building: measure what gets uploaded and check picking, texture scale,
+room visibility, shadows and shelter. Keep continuous dimensions unless
+stepping them demonstrates a worthwhile saving.
+
 - Describe custom props and reusable finish layers in JSON: wood grain, iron
   hoops, glazed tile, wet stone and cloth. Combine finishes rather than baking a
   separate texture variant for every object.
@@ -87,6 +111,9 @@ A static cupboard and an interactive one should look painted by the same hand.
   neighbouring cells. Inspect at street and settlement zoom and during motion.
 - Use real trunks, branches and pixel-art foliage clusters driven by the common
   wind field. Pruning keeps unaffected branches; felling leaves a stump.
+  Separate the growth recipe, shared geometry and individual planting.
+  Coarse detail, a new season or a region reload must not give a harvested
+  tree a new identity or restart its regrowth clock.
 - Build moving and breakable things from attached parts with support links.
   A wheel can detach without exploding the cart. A crate carries its fruit
   until spilled. A turning waterwheel reveals masonry through its spokes.
@@ -157,6 +184,25 @@ walking time and failure explanation. Can an opt-out be passed nearby? Who
 pays for grading and bridges? When should a detour preserve the existing road
 rather than optimise the entire network?
 
+### Street growth and wear
+
+Compare the regular wards with a layout that groups homes along lanes,
+puts workshops near their inputs and suggests a store where it shortens
+trips for poorly served homes. Rank legal sites by actual routes, not
+straight-line distance across water. Show the player the tradeoff and
+leave manual placement available. Test a future wall on a copy of the
+route graph: keep cart approaches clear through open gates, then close
+them and look for gaps. An unbuilt wall blocks neither movement nor sight.
+
+Give junctions a worn centre, quieter lanes grassy verges and cart tracks
+paired ruts. Start with fixed examples; later compare them with wear from
+actual distance travelled on each surface. Waiting, teleporting and camera
+movement contribute nothing. Try a few visible grades and repaint only
+affected ground. Check both sides of a region seam and the road below a
+bridge. Wear must not create a shortcut, speed bonus or new junction.
+Test whether it helps identify busy approaches before using it to suggest
+new sites. A busy road can still be a bottleneck.
+
 ## 6. Time, determinism and presentation
 
 Run gameplay at a deterministic **60 Hz fixed timestep**, independent of the
@@ -171,6 +217,26 @@ interpolation on and off, and compare simulation state at matching ticks.
 Look for jitter at attachments, teleport smearing and pause/resume jumps.
 Define determinism across builds and hardware before making a portability
 promise. How should the simulation handle prolonged frame stalls?
+
+### Interrupting a delivery
+
+Keep the resident ID when a carrier changes jobs. Keep stock by site and
+good, even if the interface shows a town total. Record the tick, order,
+resident, source and destination. Distinguish the owner from the person
+carrying the goods. A player and an agent should be able to trace a
+missing delivery to the same event.
+
+| Reassignment | What the replay must show |
+| --- | --- |
+| Before pickup | Release the reservation once. Stock stays at the source. |
+| In transit | Identify the holder or drop site. Credit a store only on hand-off. Record any loss explicitly. |
+| After delivery | Leave the destination credit intact. Do not refund or repeat the transfer. |
+
+Cancel related work once: release equipment and input reservations and
+account for partial work. Reject an invalid group order before changing
+anyone's work. Compare finishing the leg with handing the load to another
+carrier. Which policy is worth the delay? Test with ordinary work orders
+before introducing military service.
 
 ## 7. Region packages, streaming and saves
 
@@ -192,6 +258,16 @@ Keep three kinds of data separate:
 Commit related changes atomically. Leaving a zone, quitting and returning
 must preserve the same world, including regrowth timers. A stale background
 job must not resurrect a destroyed part or a harvested pickup.
+
+**Restore trial:** compare periodic SQLite checkpoints plus a bounded
+[command journal](https://github.com/SamG-Coder/hearth-and-levy/blob/9ab0a4a/game/src/rts/town_save.cpp)
+with a fresh replay on the same build.
+Record the plan revision, seed and tick. Restore into a separate world,
+replay only commands after the checkpoint and compare state fingerprints
+at named ticks before switching worlds. Include resident IDs, jobs, cargo,
+site balances, damage and regrowth deadlines; exclude camera and render
+caches. On mismatch, report the first divergent check and retain the
+live session. Measure recovery time and journal size on a long run.
 
 **Revisit with:** move the camera away from a working actor, oscillate across
 a seam, interrupt a save and reload after a regrowth deadline. Compare the
