@@ -48,6 +48,314 @@ impl Drop for Package {
     }
 }
 
+fn order(route: serde_json::Value) -> serde_json::Value {
+    json!({"op":"forecast","route":route,"speed":3.,"width":0.3,"height":3.})
+}
+
+fn predict(
+    s: &mut Stream,
+    resident: &mut Session,
+    input: serde_json::Value,
+) -> std::result::Result<Box<crate::Motion>, String> {
+    let want = resident.execute(serde_json::from_value(input.clone()).unwrap());
+    let got = s.execute(serde_json::from_value(input).unwrap());
+    assert_eq!(
+        got.as_ref().map(|m| serde_json::to_string(m).unwrap()),
+        want.as_ref().map(|m| serde_json::to_string(m).unwrap())
+    );
+    let Reply::Forecast(actual) = got? else {
+        unreachable!()
+    };
+    let crate::Reply::Forecast(expected) = want? else {
+        unreachable!()
+    };
+    assert_eq!(actual, expected); // Include skipped levels, stop and cursor.
+    Ok(actual)
+}
+
+#[test]
+fn forecast_crosses_seams_and_revisits_cold_pages() {
+    let pkg = Package::new(RANGE);
+    let mut r = pkg.resident();
+    let mut s = pkg.stream();
+    let trip = order(json!({"points":[[1,-150],[1,150],[1,-150]]}));
+    let m = predict(&mut s, &mut r, trip).unwrap();
+    assert_eq!(m.distance, 600.);
+    let stats = s.cache.worker.stats;
+    assert_eq!(
+        (stats.peak_pages, stats.loads, stats.peak_bytes),
+        // #86: 6 + 9 cached models at peak; 64568 + 16 × 15 = 64808 bytes.
+        // #88: level and support add 32 bytes per site; 64808 + 32 × 15 = 65288.
+        (2, 32, 65_288)
+    );
+    let cost = stats.forecast;
+    assert_eq!((cost.visits, cost.contacts, cost.work), (619, 0, 3_145_776));
+    for route in [
+        json!({"points":[[0,0],[1,48]]}),
+        json!({"on":{"points":[[1,48],[0,0]],"level":"ground"}}),
+        json!({"via":[{"at":[96.01,30.77],"level":"ground"},{"at":[96,31]}]}),
+        json!({"points":[[22,0.001],[22,-0.001]]}),
+        json!({"doorway":"plot1"}),
+        json!({"path":"plot1"}),
+    ] {
+        predict(&mut s, &mut r, order(route)).unwrap();
+    }
+    assert_eq!(s.cache.worker.requests, 0);
+    assert!(s.cache.focus.is_none());
+}
+
+#[test]
+fn forecast_ties_at_seam_and_corner_use_site_order() {
+    let pkg = Package::new(RANGE);
+    let mut r = pkg.resident();
+    // Two matching south walls. West page (rock2) visits first.
+    let db = rusqlite::Connection::open(&pkg.0).unwrap();
+    for (id, x) in [("rock1", 2.75), ("rock2", -2.75)] {
+        let mut plan = r.world.sites["plot1"].plan.clone();
+        plan.center = DVec2::new(x, 51.);
+        let [i, j] = owner(384, plan.center);
+        db.execute(
+            "UPDATE sites SET x=?,z=?,plan=? WHERE id=?",
+            rusqlite::params![i, j, serde_json::to_string(&plan).unwrap(), id],
+        )
+        .unwrap();
+        db.execute("UPDATE nav_cover SET x0=3,x1=4,z0=4,z1=5 WHERE id=?", [id])
+            .unwrap();
+        r.world.sites.insert(id.into(), r.world.assemble(id, plan));
+    }
+    drop(db);
+    let mut s = pkg.stream();
+    // Twice the clearance to the assembled corner post and wall respectively.
+    for (x, width, hits) in [(0., 0.870000002768372, 2), (1., 0.80000364580426, 1)] {
+        let mut cmd = order(json!({"points":[[x,46],[x,50]]}));
+        cmd["width"] = json!(width);
+        let m = predict(&mut s, &mut r, cmd).unwrap();
+        assert_eq!(m.position.z, 48.);
+        assert_eq!(m.distance, 2.);
+        assert_eq!(s.cache.worker.stats.forecast.contacts, hits);
+        let crate::MotionStatus::Blocked { hit } = &m.status else {
+            panic!()
+        };
+        assert_eq!(hit.site, "rock1");
+        assert_eq!(s.cache.worker.stats.forecast.owner, Some([4, 5]));
+    }
+}
+
+#[test]
+fn forecast_finds_cold_overhang_and_observes_save_revision() {
+    let pkg = Package::new(RANGE);
+    let mut r = pkg.resident();
+    let mut s = pkg.stream();
+    // Entire footprint west of -96. The foliage belongs to the east.
+    let cmd = order(json!({"points":[[-96.5,-102],[-96.5,-99]]}));
+    let before = predict(&mut s, &mut r, cmd.clone()).unwrap();
+    let crate::MotionStatus::Blocked { hit } = &before.status else {
+        panic!()
+    };
+    assert_eq!(hit.site, "tree108");
+    assert_eq!(s.cache.worker.stats.forecast.owner, Some([2, 1]));
+    s.execute(Action::Save {
+        changes: vec![Change::Prop {
+            id: hit.site.clone(),
+            removed: true,
+        }],
+    })
+    .unwrap();
+    r.execute(Command::Remove {
+        id: hit.site.clone(),
+    })
+    .unwrap();
+    let Action::Forecast(old) = serde_json::from_value(cmd.clone()).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(
+        s.cache.worker.forecast(0, old).unwrap_err(),
+        "stale physical read"
+    );
+    let after = predict(&mut s, &mut r, cmd).unwrap();
+    assert!(matches!(after.status, crate::MotionStatus::Arrived));
+    assert_eq!(s.cache.worker.stats.forecast.owner, None);
+}
+
+#[test]
+fn streamed_op_must_be_a_string_before_execution() {
+    let pkg = Package::new(RANGE);
+    let mut s = pkg.stream();
+    for line in [
+        r#"{"op":6,"changes":[{"kind":"door","id":"plot1","angle":25}]}"#,
+        r#"{"op":0,"at":[0,0]}"#,
+        r#"{"op":1}"#,
+        r#"{"op":8,"route":{"points":[[0,-5],[0,5]]},"speed":2,"width":0.6,"height":1.8}"#,
+        r#"{"op":123}"#,
+        r#"{"op":true}"#,
+        r#"{"op":null}"#,
+    ] {
+        let reply = serde_json::from_str::<Action>(line).map(|a| s.execute(a).map(drop));
+        assert_eq!(s.cache.revision, 0, "{line}");
+        assert!(s.cache.focus.is_none());
+        let w = &s.cache.worker;
+        assert_eq!(
+            (w.requests, w.stats.loads, w.stats.forecast.visits),
+            (0, 0, 0)
+        );
+        let error = reply.unwrap_err().to_string();
+        assert!(
+            error.contains("expected variant identifier at line 1 column"),
+            "{line}: {error}"
+        );
+    }
+}
+
+#[test]
+fn forecast_decode_stops_before_the_tail_even_when_route_precedes_op() {
+    // Invalid JSON after point 4097 must not be read. A tagged-enum
+    // Content buffer or an unbounded Vec would try to parse the tail.
+    for (field, point) in [("points", "[1,2]"), ("via", r#"{"at":[1,2]}"#)] {
+        let line = format!(
+            r#"{{"route":{{"{field}":[{}not_json"#,
+            format!("{point},").repeat(4097)
+        );
+        let error = serde_json::from_str::<Action>(&line).unwrap_err();
+        assert_eq!(
+            Action::forecast_limit(&error),
+            Some("travel requires 2..4096 points within +/-10000 m"),
+            "{error}"
+        );
+    }
+    let long = "x".repeat(65);
+    for route in [
+        json!({"doorway":long}),
+        json!({"path":long}),
+        json!({"between":{"from":"plot1","to":long}}),
+        json!({"between":{"from":long,"to":"plot1"}}),
+        json!({"on":{"level":long,"points":[[1,1],[1,2]]}}),
+        json!({"via":[{"at":[1,1],"level":long},{"at":[1,2]}]}),
+    ] {
+        let err = serde_json::from_value::<Action>(order(route)).unwrap_err();
+        assert_eq!(err.to_string(), "forecast id exceeds 64 bytes");
+    }
+    let id = "x".repeat(64);
+    serde_json::from_value::<Action>(order(json!({"path":id}))).unwrap();
+}
+
+#[test]
+fn forecast_decode_keeps_4096_points_and_rejects_the_next_one() {
+    let pkg = Package::new(RANGE);
+    let mut r = pkg.resident();
+    let mut s = pkg.stream();
+    let points: Vec<_> = (0..4096).map(|i| [1., 1. + f64::from(i % 2)]).collect();
+    let full = order(json!({"points":points}));
+    let motion = predict(&mut s, &mut r, full).unwrap();
+    assert_eq!(motion.points.len(), 4096);
+    for route in [
+        json!({"points":vec![[1,1];4097]}),
+        json!({"via":vec![json!({"at":[1,1]});4097]}),
+        json!({"on":{"level":"ground","points":vec![[1,1];4097]}}),
+    ] {
+        let cmd = order(route);
+        let reason = "travel requires 2..4096 points within +/-10000 m";
+        assert_eq!(
+            r.execute(serde_json::from_value(cmd.clone()).unwrap())
+                .unwrap_err(),
+            reason
+        );
+        assert_eq!(
+            serde_json::from_value::<Action>(cmd)
+                .unwrap_err()
+                .to_string(),
+            reason
+        );
+    }
+    predict(&mut s, &mut r, order(json!({"points":[[1,1],[1,2]]}))).unwrap();
+}
+
+#[test]
+fn forecast_checks_water_and_resident_limits_before_sweeping() {
+    let pkg = Package::new(RIVER);
+    let mut r = pkg.resident();
+    let mut s = pkg.stream();
+    let wet = order(json!({"points":[[82,-74],[82,-78]]}));
+    assert_eq!(
+        predict(&mut s, &mut r, wet).unwrap_err(),
+        "walking footprint crosses water; no bridge or ford"
+    );
+    // Two endpoint heights and one wet footprint in the same owner.
+    // No visits left over for profiling or a sweep, even a clear one.
+    let cost = s.cache.worker.stats.forecast;
+    assert_eq!((cost.visits, cost.contacts), (3, 0));
+    for route in [
+        json!({"points":[[1,1],[1,1]]}),
+        json!({"on":{"points":[[1,1],[1,2]],"level":"ridge"}}),
+    ] {
+        predict(&mut s, &mut r, order(route)).unwrap_err();
+    }
+    let mut cmd = order(json!({"points":[[1,1],[1,2]]}));
+    cmd["speed"] = json!(0);
+    predict(&mut s, &mut r, cmd.clone()).unwrap_err();
+    cmd["speed"] = json!(1);
+    cmd["width"] = json!(3);
+    predict(&mut s, &mut r, cmd).unwrap_err();
+}
+
+#[test]
+fn forecast_limits_refuse_instead_of_truncating() {
+    let pkg = Package::new(RANGE);
+    let mut r = pkg.resident();
+    let action = serde_json::from_value(order(json!({"path":"plot1"}))).unwrap();
+    // Navigation must have been requested, not merely present on disk.
+    assert_eq!(
+        Stream::open(&pkg.0, false)
+            .unwrap()
+            .execute(action)
+            .unwrap_err(),
+        "forecast requires --regions --navigation"
+    );
+    let mut s = pkg.stream();
+    let long = (0..20)
+        .map(|i| [100, if i % 2 == 0 { 180 } else { -180 }])
+        .collect::<Vec<_>>();
+    assert_eq!(
+        predict(&mut s, &mut r, order(json!({"points":long}))).unwrap_err(),
+        "terrain profile exceeds 4096 points"
+    );
+    // The Rust API can still receive a previously allocated request.
+    let mut run = |route| {
+        s.execute(Action::Forecast(Forecast {
+            route: serde_json::from_value(route).unwrap(),
+            speed: 3.,
+            width: 0.3,
+            height: 3.,
+        }))
+        .unwrap_err()
+    };
+    assert_eq!(
+        run(json!({"points":[[1,1],[192.001,0]]})),
+        "point outside baked terrain"
+    );
+    assert_eq!(
+        run(json!({"path":"a".repeat(1_048_577)})),
+        "forecast exceeds work budget"
+    );
+    let pass = (0..50)
+        .map(|i| [1, if i % 2 == 0 { 190 } else { -190 }])
+        .collect::<Vec<_>>();
+    assert_eq!(run(json!({"points":pass})), "forecast exceeds page budget");
+    assert_eq!(s.cache.worker.stats.forecast.visits, 16_384);
+    assert_eq!(s.cache.worker.requests, 0);
+    drop(s);
+    // A real leg with the contact allowance already spent. No single
+    // generated four-home collision produces this many impacts.
+    let (store, _) = Store::open(&pkg.0).unwrap();
+    let page = Page::load(&store, 384, 0, [4, 3]).unwrap();
+    let cast = Cast::segment(DVec3::new(1., 1., -8.), DVec3::new(4., 1., -8.), DVec3::ONE);
+    let mut q = Query::cast(Some(&store), 384, 0, cast).unwrap();
+    assert_eq!(MAX_HITS, 4096);
+    assert_eq!(
+        q.visit(384, &page, &mut 4096).unwrap_err().to_string(),
+        "physical sweep exceeds contact budget"
+    );
+}
+
 fn probe(s: &mut Stream, query: serde_json::Value) -> Reading {
     let action = serde_json::from_value(json!({"op":"probe","query":query})).unwrap();
     let Reply::Probe { revision, reading } = s.execute(action).unwrap() else {
@@ -399,6 +707,8 @@ fn simulation_never_changes_the_presentation_lane() {
         let mut step = |action| {
             let reply = s.execute(action).unwrap();
             if interleave {
+                s.execute(serde_json::from_value(order(json!({"points":[[0,0],[1,48]]}))).unwrap())
+                    .unwrap();
                 probe(&mut s, json!({"kind":"sample","at":[96.01,30.77]}));
                 probe(
                     &mut s,
