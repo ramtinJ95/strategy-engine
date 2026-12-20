@@ -11,6 +11,8 @@ Use that street to compare part reuse, then check the forest transition.
 **Game development: not ready.** Crowd trials and a two-level crossing
 work on resident maps, not the streamed landscape. We start building the
 game when the systems pass [one riverside settlement test](#when-the-engine-is-ready).
+That includes [replacing a gameplay controller](#7-gameplay-scripting)
+while a delivery is under way.
 
 This page owns priorities, dependencies and completion decisions. The
 [engine brief](engine-direction.md) owns technical and artistic targets;
@@ -25,7 +27,9 @@ The [game design](design.md) explains why these capabilities matter.
 | 4 | [Rendering and environment](#4-rendering-and-environment) | Foundations only | Readable streets in motion, weather and darkness |
 | 5 | [Physics, animation and population](#5-physics-animation-and-population) | Foundations only | A living settlement independent of the camera |
 | 6 | [Persistence, tooling and performance](#6-persistence-tooling-and-performance) | Foundations only | A reproducible test of the whole engine |
+| 7 | [Gameplay scripting](#7-gameplay-scripting) | Planned | Change game mechanics during play without recompiling the engine |
 
+**Planned** means no implementation exists yet.
 **Foundations only** means individual capabilities work in isolation.
 **In progress** marks the current integration work. **Passed** requires
 evidence for the stated exit checks. Add stable identities, save coverage,
@@ -376,6 +380,8 @@ but cannot keep a population working across streamed regions.
 loading. Keep the 60 Hz simulation independent of presentation. Add
 terrain-aware animation, moving attachments, physical support and damage.
 Use the Phase 4 lighting and weather to inspect movement at strategy zoom.
+Keep delivery controllers and reassignment policy separate from movement
+and collision: they are the first candidates for [scripts](#7-gameplay-scripting).
 
 **First trials:** replay the [working street](testing.md#read-a-working-street)
 with one carrier reassigned before pickup, in transit and after hand-off.
@@ -419,6 +425,8 @@ save, reload, diagnostics and comparisons to agents and the desktop viewer.
 Compare [checkpoint and replay](engine-direction.md#7-region-packages-streaming-and-saves)
 against uninterrupted delivery. Reject a damaged or divergent restore
 without replacing the active world.
+Reserve save and journal hooks for
+[script identities, state and reload versions](#7-gameplay-scripting).
 
 **Exit checks:**
 
@@ -444,6 +452,68 @@ memory and streaming stalls. Separate estimates from hardware measurements.
 Process memory, static geometry counts and software rendering cannot
 establish a VRAM pass. Missing target measurements leave this gate open.
 
+## 7. Gameplay scripting
+
+**Today:** there is no scripting runtime or chosen binding. [JSONL session
+commands](../src/lib.rs) supply plans, orders and recipes. Compiled Rust
+decides [which load to dispatch](../src/traffic/supply.rs),
+[when to start a batch](../src/traffic/supply/production.rs),
+[who gets each order](../src/traffic.rs) and
+[when work finishes](../src/traffic/work.rs). It also governs
+[convoy orders](../src/traffic/control.rs) and
+[right of way](../src/traffic/priority.rs). Phase 5 has yet to test
+reassignment policy.
+
+**Progress**
+
+- [ ] Decide which rules move first and which operations stay engine mechanisms (owner decision)
+- [ ] Choose a Rust binding after comparing dependencies, including whether to vendor the C++ Luau VM and how to run Luau's strict type checker at load
+- [ ] Define the typed, versioned API, sandbox and per-tick budgets
+- [ ] Match the compiled dispatcher's working-street replies byte for byte in strict Luau
+- [ ] Hot reload during play without recompiling; keep the old controller on type, load, migration or budget failure
+- [ ] Replay and restore a delivery across a reload and match uninterrupted play
+- [ ] Meet tick-time, memory and allocation budgets with scripted controllers and 8,192 walkers
+
+**Build:** put all game mechanics in [strict Luau scripts](engine-direction.md#9-gameplay-scripting).
+Hot reload gameplay controllers during play without recompiling the engine.
+Rust keeps the simulation clock and kernel, movement, geometry, routing,
+rendering, streaming and saves. Run the same script in the agent session
+and desktop viewer. Give it access to the engine only through a typed,
+versioned API.
+
+Expose only simulation state and the tick. Give scripts no wall clock,
+OS randomness, file or network access. Fix iteration and event order
+across replays and worker counts. Run controllers on decisions and events,
+never inside the per-walker movement loop. Keep the [movement schedule](../src/traffic/space.rs)
+allocation-free. Luau has a garbage-collected heap. Set a fixed per-tick
+instruction budget, a heap memory cap and an allocation limit. Measure
+tick time and allocations against the Rust baseline, including collection
+pauses.
+
+At load, run Luau's analyzer in strict mode on every script against the
+API type definitions. Stage the replacement separately. Migrate state through
+a declared hook or restart from engine state. Reject a type error, failed
+load or migration, or budget overrun without changing the running
+controller or world. Switch only at a tick boundary. Journal the tick and
+script identity, retain the exact version for replay and save all script
+state that can affect later ticks.
+
+**Exit checks:**
+
+- Match the Rust replies on the [working street](../tests/agents/working_street.rs)
+  byte for byte. At tick 360, while two carriers have grain, edit the
+  dispatch script to send one carrier at a time. Switch at the next tick
+  boundary without restarting. Both loads must arrive, then just one
+  carrier must leave on the next grain trip.
+- Try a type error, a load error, a failed migration and a forbidden
+  sandbox call, then exceed each budget separately. Report each refusal
+  and match a run with no edit.
+- Replay the journal and restore from checkpoints before and after the
+  reload. Match uninterrupted simulation replies byte for byte.
+- Run scripted controllers in the [8,192-walker trial](testing.md#measure-thousands-of-walkers).
+  Check tick time, peak memory and allocations against the agreed limits,
+  including garbage collection. Match serial and multi-worker replay.
+
 ## When the engine is ready
 
 Run **one saved, seeded riverside settlement** through the following sequence.
@@ -454,10 +524,11 @@ Separate passing benchmarks are not a substitute.
 - [ ] Approach the riverside settlement through kilometres of forest
 - [ ] Follow thousands of inhabitants and check rerouting after a move and a closure
 - [ ] Follow grain to bread at night in rain; match carrier, cargo and stock after a mid-delivery restart
+- [ ] Hot reload the Luau delivery controller and reproduce the change on replay and restore
 - [ ] Replay in isolated sessions and compare named ticks and camera stops
 - [ ] Run the performance pass alone on agreed hardware
 - [ ] Review the moving settlement and controls for readability and responsiveness (human check)
-- [ ] Confirm all six phases meet their exit checks and link the replay and hardware results
+- [ ] Confirm all seven phases meet their exit checks and link the replay and hardware results
 - [ ] Record the decision to start game development (owner decision)
 
 1. Approach through dense forest from several kilometres away. Reveal
@@ -465,15 +536,16 @@ Separate passing benchmarks are not a substitute.
 2. Follow thousands of animated inhabitants using roads, stairs and bridges.
    Move a building and close a crossing. Inspect the new routes or failures.
 3. As night falls and rain starts, follow grain from the store to the mill,
-   flour to the bakery and bread back to the store. Leave while work continues,
-   return and save mid-delivery. Restart and verify the same carrier,
-   cargo and final stock at each site.
+   flour to the bakery and bread back to the store. Hot reload the Luau
+   dispatcher during the trip. Leave while work continues, return and save
+   mid-delivery. Restart and verify the same controller, carrier, cargo and
+   final stock at each site.
 4. Replay the sequence unattended in isolated sessions. Compare state at
    named ticks and capture the same camera stops. Run the performance pass
    alone on the agreed hardware. Review the moving scene and controls with
    a person, not just the counters.
 
-**Pass only when** all six phases meet their exit checks, the integrated
+**Pass only when** all seven phases meet their exit checks, the integrated
 replay and passing hardware results are linked here, and human review
 confirms the settlement is readable and responsive. Record the decision
 before starting the game.
