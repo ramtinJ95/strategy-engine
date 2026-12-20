@@ -57,7 +57,7 @@ and Phase 6 must restore them after a restart.
 ## 2. Procedural asset construction
 
 **Today:** on [one street](testing.md#reroll-one-street) and in the
-[112-building town](testing.md#walk-the-kit-town), houses and mills
+[112-building town](testing.md#walk-the-kit-town), houses, stores and mills
 share wall bays, doors, roof sections and finishes from a
 [JSON kit](../assets/buildings.json). Reroll a building and reload its
 plan without moving the entrance or changing the roads or paths. The
@@ -74,11 +74,12 @@ with named surfaces. Generated strokes stand in for hand-painted art.
    independent landmarks and roll lists, roof coverage and a loaded
    0.8 m passage through the paired doors, including turns at the setback.
    The [assembled geometry tests](../src/geometry/assembly.rs) sample
-   17 layouts at eight door angles by default. CI runs all 3,312 layouts,
+   17 layouts at eight door angles by default. CI runs all 4,968 layouts,
    4,096 translated assemblies, 49,152 translated opening-limit cases and
-   14,141,088 rain probes in release mode. The [roof checks](../src/geometry/assembly/envelope.rs)
+   21,614,112 rain probes in release mode, including first contact at
+   the glass joints. The [roof checks](../src/geometry/assembly/envelope.rs)
    clip the wall and trim against the tile slopes and verify the corners
-   and gable seams on 320 assemblies.
+   and gable seams on 1,280 flat and raised assemblies.
    On the [planted street](../scenes/street-verge.jsonl), the
    [forest tests](../src/generate/forest.rs) check crown clearance and
    7 m sight lines at all seven entrances after rerolls.
@@ -94,6 +95,9 @@ with named surfaces. Generated strokes stand in for hand-painted art.
    - Retire the temporary `Street` opt-in and the `fitted` branches in
      `house.rs` and `landmark.rs` once other recipes and saved plans no
      longer need the single-door geometry or its planting footprint.
+     Retire the [two-pass forest refit](../src/generate.rs) with them:
+     preserving the exact planting currently costs 112 extra building
+     assemblies and 43,344 extra plot-pair checks on forest seed 17.
    - Choose height steps alongside instancing. At 1 cm intervals the
      house rolls alone allow 26,136 wall/rise pairs per footprint.
      Measure the moving quads separately: they need ordered face corners
@@ -114,7 +118,9 @@ Detail saves **zero triangles in either pass** at all nine fixed stops.
 
 **Next check:** repeat those stops with coarser trees. For buildings,
 ask a player to find a mill and trace its approach on
-the unlabelled forest town. At the [three fixed stops](testing.md#separate-building-copies),
+the unlabelled forest town. Can they also distinguish stores by the
+slate cupola and matching roof at regional zoom, or do stores need
+their own colour? At the [three fixed stops](testing.md#separate-building-copies),
 compare uploads, draws and submitted triangles after reuse. Keep roads
 and trees fixed and repeat the joint and clearance checks.
 

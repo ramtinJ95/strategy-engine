@@ -195,13 +195,21 @@ depth also stop before a neighbouring plot or road setback.
 
 On a kit site both sides must be at least 4 m. Give explicit `wall_height`
 and `roof_rise` in metres. The saved `construction` names the roof, front
-and side bays, plaster and tile. Its `archetype` (`house` by default, or
-`mill`) selects future rolls, independently of any landmark. Only generation
+and side bays, plaster and tile. Its `archetype` (`house` by default,
+`mill` or `store`) selects future rolls, independently of any landmark. Only generation
 and `vary` use the lists and inclusive centimetre ranges in
 [the kit](../assets/buildings.json). Loading checks known parts and
 physical fit, not the current roll distribution or `asset_seed`. All three
 opening heads must fit below the lowest plate (2.28 m). See
 `$defs.BuildingKit` and `$defs.Construction` in `--schema`.
+
+Each list entry gets one chance in the draw. Repeating entries weights
+the choice without taking another random number. Homes and bakeries
+roll 4 windows : 3 slits : 1 solid for the two sides and rear together.
+Stores roll windows or slits, sage plaster and slate roofs. Their
+lantern cap uses the resolved roof finish, including after a tile edit.
+The older teal pigments aren't named finishes. A lantern on a non-store
+keeps its original cap so existing plans don't change colour.
 
 Hip ridges follow the long axis and extend to seat the chosen landmark.
 On deep hips the wheel mounts at the rear, away from the door. On wide
@@ -260,10 +268,10 @@ neighbour's, turning left or right from all four door sides.
 
 The [assembly tests](../src/geometry/assembly.rs) sample 17 layouts by
 default. CI explicitly runs the ignored release sweeps. The full matrix
-checks the emitted boxes and triangles on 3,312 valid layouts at 0°, 1°,
+checks the emitted boxes and triangles on 4,968 valid layouts at 0°, 1°,
 10°, 15°, 45°, 75°, 87° and 90°. It crosses ten footprints (including
 just off square and the first furnished 4.5 m square), four entrances,
-both archetypes and roofs, all landmarks and six wall/rise pairs.
+all three archetypes, both roofs, all landmarks and six wall/rise pairs.
 Only combinations rejected for eave clearance are skipped. Repeat all
 six checks on 4,096 translated assemblies at 32 placements, including
 fractional footprints, mixed-axis offsets and both sides of exponent
@@ -277,14 +285,22 @@ and 6/4 m at 0.36, 2.34 and 4.32 m elevation respectively, both roofs.
   every interval between heights. Require a connected chain through the
   solid depths from end to end, with 1 cm of fixed lap after rounding.
   Check both the closed centre seam and stop plane exactly on all sides.
-- Trace horizontal and rising rays. Separately, fire 14,141,088 public
+- Trace horizontal and rising rays. Separately, fire 21,614,112 public
   `shelter` probes through ±9,999.8 m. Include jambs, glass edges and
   their midpoint, corners, the wall-to-roof join, vertical rain and
   grazing shots beside the door up to and including parallel to the
-  wall. For window and slit jambs, add tangential/normal ratios ±1,
-  ±4 and ±10 starting 2 mm behind the reveal. Keep the flat case at
-  the map limit where the stair landing won't fit. A zero-distance
-  hit or escaping to a distant surface fails.
+  wall. Keep the flat case at the map limit where the stair landing
+  won't fit. A zero-distance hit or escaping to a distant surface fails.
+  Keep the original 14,141,088 shots, including ±1, ±4 and ±10 at
+  the jamb backs. Add 1,482,624 door shots at tangential/normal ratios
+  ±0.5, ±1, ±2, ±3, ±4 and ±10. For glass, measure each timber edge
+  (jamb, head, sill or mullion) in the room-side pane plane. Start up
+  to 2 mm behind it inside the reveal. Aim 0.5 mm into the light at
+  ratios ±1, ±4, ±10 and ±100, plus rising shots at ±0.001. All
+  5,990,400 must hit within 10 µm of that target, not later on wood.
+  In a scratch build, removing the 2 cm lap and leaving 3 mm clear
+  at each jamb produced 1,198,080 late hits and 299,520 escapes here.
+  The earlier steep shots caught none; the shallow ones caught 149,760.
 - Require contact from below or at the side, connected back to ground.
   Require every upright corner inside the footprint and seated in the
   shell or on its base. Each moving board must touch its own jamb along
@@ -294,7 +310,8 @@ and 6/4 m at 0.36, 2.34 and 4.32 m elevation respectively, both roofs.
   192 opening-limit cases at the origin and 49,152 at the 32 placements,
   including 1.02 and 1.04 m doors at 85° and 89°.
 - [Clip each face against the tile triangles](../src/geometry/assembly/envelope.rs)
-  on 320 roofs spanning pitch and overhang limits. Check the returned
+  on 320 roofs spanning pitch and overhang limits at each of 0, 0.36,
+  2.34 and 4.32 m elevation (1,280 assemblies). Check the returned
   edges share vertices around every corner, land inside the beams and
   meet the gable infill. Check both rakes contact each gable and join
   at the ridge. Each outboard edge must belong to two triangles, with
@@ -321,33 +338,47 @@ for the whole capture, including ground and roads:
 | Layout | Pieces | Uploaded triangles | Camera + shadow | Vertex bytes | Index bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Meadow | 1,330 | 15,432 | 30,864 | 183,968 | 185,184 |
-| Street | 1,525 | 15,220 | 30,440 | 190,576 | 182,640 |
+| Street | 1,605 | 16,180 | 32,360 | 200,752 | 194,160 |
 
-Both views took six draw calls and two bind group sets on Metal. The eave
-returns and moving quads of both leaves cost more vertices despite the
-lower triangle count. These are not savings from reuse or distance
-simplification.
+Both views took six draw calls and two bind group sets on Metal.
+More openings, the eave returns and two moving leaves add geometry.
+There is no reuse or distance simplification here.
 
 ### Walk the kit town
 
-Every ward uses the [same kit](#reroll-one-street). Slot 1 rolls a mill
-even if you later remove its sails; the other plots roll houses. A town
-plan saves `construction.close_eaves: true` and retains it on `vary`.
-The lip stops at 25 cm from the wall, inside the original fascia (26 cm
-at the ends, 32.5 cm on the sides). The closed and open paired leaves
-are inside the wall or room. The step and mill axle also fit inside the
-original top-down bounds. A new attachment that would hit a crown
-is rejected rather than shifting a tree.
+Every ward uses the [same kit](#reroll-one-street). Slot 1 rolls a mill,
+slot 2 a store and the rest houses, even if you remove a landmark.
+Select the bakery and scroll below **Roof landmark**. Compare **Eave lip**
+and **Crowns** with `inspect`. A town plan retains two independent
+`construction` values on `vary`:
+
+- `eave_lip: 0.25` comes from `town_eave_lip` in the kit. It measures
+  from the wall, including the plate, inside the original 26 cm fascia.
+  The resolved projection controls doorway clearance. Omit it to use
+  the roof part's overhang plus the plate, as on the street.
+- `crown_clearance: "model"` checks the actual assembly instead of
+  reserving the full 75 cm setback for future attachments (the street
+  default, `"setback"`). A later sails or wider-roof edit can therefore
+  be rejected by an existing crown. The edit never shifts a tree.
 
 Planting tests raised crowns against the actual assemblies. Rolling the
 ordinary street kit first moved 27 scenery slots on forest seed 17.
 Instead, [town generation](../src/generate.rs) places the original plots
 for that scatter, then fits and validates each kit building against the
-existing trees. Reloading neither scatters props nor rolls buildings.
+existing trees. This costs 112 extra assemblies and 43,344 extra pair
+checks on forest seed 17. Reloading neither scatters props nor rolls buildings.
 Without raised crowns, place the kit directly. Across 100 seeds each for town,
 forest and varying home/verge counts, `generate` and `inspect` match
 with one and four workers. Against `92e5e57` the only plan or snapshot
 differences are `wall_height`, `roof_rise` and `construction`.
+
+Against both `92e5e57` and `f68b33b`, only **town, forest, street and
+street-verge** change generated plans, inspected snapshots and captures.
+On the streets only `construction` changes. The other 17 scene replays
+and control captures match byte for byte, including a fresh long-range
+bake. Reloading the original town and forest plans or an all-hip street
+gives the original images. Previously saved street gables retain the
+corner and peak repairs from `f68b33b`.
 
 Start with roofs on, no selection. Ask someone to find a mill and trace
 the approach **before** showing labels. Then forecast both loads to all
@@ -369,6 +400,9 @@ cargo test --locked --release --no-default-features --lib planted_wards -- --ign
 
 The [release sweep](../src/geometry/assembly/town.rs) repeats this for
 seeds 0–99: 22,400 arrivals, 11,200 buildings at eight door poses each.
+Side rolls (window / slit / solid) are 3,226 / 2,392 / 782 for homes,
+807 / 580 / 213 for bakeries, 792 / 808 / 0 for stores and 810 / 790 / 0
+for mills. That leaves 995 of 8,000 homes and bakeries blank on three walls.
 It checks every trunk against a 7 m corridor on each entrance path and
 every crown envelope against the whole building, including landmarks.
 Check joints and seals with the attachments in place. Clip the shell
@@ -425,13 +459,14 @@ done
 | Seed 17, 112 buildings | Pieces | Uploaded triangles | Vertex bytes | Index bytes | Draws: street / settlement / regional |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Town, `92e5e57` | 21,320 | 273,672 | 3,337,200 | 3,284,064 | 21 / 24 / 22 |
-| Town, kit | 22,644 | 249,080 | 3,217,504 | 2,988,960 | 21 / 23 / 22 |
+| Town, kit | 24,324 | 269,240 | 3,432,576 | 3,230,880 | 21 / 23 / 22 |
 | Forest, `92e5e57` | 21,320 | 280,088 | 3,412,112 | 3,361,056 | 35 / 67 / 79 |
-| Forest, kit | 22,644 | 255,496 | 3,292,416 | 3,065,952 | 35 / 66 / 79 |
+| Forest, kit | 24,324 | 275,656 | 3,507,488 | 3,307,872 | 35 / 66 / 79 |
 
-More pieces need not mean more triangles: a sheet counts as triangles
-rather than a solid beam, and some bays roll solid walls. Each building
-still has its own geometry at every zoom. The difference is not reuse.
+More open bays add 1,680 pieces and 20,160 triangles to either town
+versus `f68b33b`. Relative to `92e5e57`, each town still uploads 4,432
+fewer triangles but **42,192 more bytes** of combined vertex and index
+data. Each building still has its own geometry at every zoom.
 
 ### Compare local and shared mills
 
