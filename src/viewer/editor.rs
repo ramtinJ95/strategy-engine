@@ -74,6 +74,7 @@ impl Editor {
                 Command::Inspect {}
                     | Command::Route { .. }
                     | Command::SupplyPlan {}
+                    | Command::CustodyTrace { .. }
                     | Command::Census {}
                     | Command::Fingerprint {}
                     | Command::Resident { .. }
