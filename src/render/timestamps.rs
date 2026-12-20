@@ -68,13 +68,17 @@ impl Buffers {
     }
 
     fn valid(&self) -> Result<bool, ()> {
-        let result = self.read.slice(..).get_mapped_range().map(|bytes| {
-            let [start, end] = bytemuck::pod_read_unaligned::<[u64; 2]>(&bytes);
-            start != 0 && end > start
-        });
+        let bytes = self.read.slice(..).get_mapped_range().map_err(|_| ())?;
+        let valid = valid_pair(&bytes);
+        drop(bytes);
         self.read.unmap();
-        result.map_err(|_| ())
+        Ok(valid)
     }
+}
+
+fn valid_pair(bytes: &[u8]) -> bool {
+    let [start, end] = bytemuck::pod_read_unaligned::<[u64; 2]>(bytes);
+    start != 0 && end > start
 }
 
 impl Probes {

@@ -2,6 +2,36 @@ use super::*;
 use crate::traffic::allocations::ALLOCATIONS;
 
 #[test]
+fn only_nonzero_increasing_pairs_are_valid() {
+    for pair in [[0u64, 0], [0, 5], [5, 5], [6, 5], [5, 6]] {
+        assert_eq!(
+            valid_pair(bytemuck::bytes_of(&pair)),
+            pair == [5, 6],
+            "{pair:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "exercise a real idle read buffer; requires timestamp queries"]
+fn failed_range_retires_without_unmapping() {
+    let renderer = Renderer::offscreen(FEATURE).unwrap();
+    if !renderer.device.features().contains(FEATURE) {
+        eprintln!("no timestamp queries on this adapter");
+        return;
+    }
+    let buffers = Buffers::new(&renderer.device);
+    // Model a successful callback followed by an unreadable range. Calling
+    // unmap on an idle buffer would trigger wgpu's uncaptured error handler.
+    let mut ring = Ring::default();
+    let (_, signal) = (0..8).find_map(|_| no_progress(&mut ring)).unwrap();
+    signal.mapped(true);
+    ring.paint(nonblocking, |_, _| unreachable!(), |_| buffers.valid());
+    assert_eq!((ring.pending, ring.map_errors), (0, 1));
+    assert_eq!(ring.slots[0].0.load(Acquire), RETIRED);
+}
+
+#[test]
 fn basic_timestamps_suffice_and_an_empty_mask_is_unsupported() {
     // Metal here offers pass boundaries, not in-pass timestamp commands.
     assert!(Probes::inactive(true, Features::TIMESTAMP_QUERY).is_none());
