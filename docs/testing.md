@@ -118,7 +118,8 @@ and drift, not malicious replacements.
   the session, clearing the previous trial. `opened` returns the verified
   manifest. A mismatch, even a different build or a missing final newline,
   returns `error` and leaves the previous trial usable. No migration, region
-  bake, script dependency or play save is supported in this format.
+  bake or script dependency is supported in this format. Optional play
+  saves live separately from the manifest and plan.
 - Use regular files: 4 KiB maximum manifest, 1 MiB maximum plan. Before JSON
   decoding the plan allows at most 1,024 `{`, 4,096 `[` and 32,768 `,` bytes
   (including those inside strings).
@@ -183,6 +184,72 @@ inside SQLite is fine. Changing even one terrain sample is not.
   revision zero and no overrides. Maximum 384 MiB, 80 KiB per SQLite row,
   19,460 sites and 4,096 regions. Failures leave the current session and
   files unchanged. Standalone `--regions` still accepts v1 and v2 saves.
+
+### Save and reopen a short delivery
+
+Use the same executable and [resident scenario revision](#open-a-named-scenario-revision)
+in two processes. Save between a hold and a release at tick 360. After
+reopening, try a stale write and an invalid name before stepping once.
+
+```sh
+set -e -o pipefail
+bin=target/debug/strategy-engine
+root=$(mktemp -d)
+mkdir "$root/mill"
+head -1 scenes/production.jsonl > "$root/mill/plan.jsonl"
+echo '{"op":"describe_scenario","revision":"mill"}' | "$bin" --scenario "$root" |
+  jq -e '.manifest' > "$root/mill/manifest.json"
+play() { echo '{"op":"open_scenario","revision":"mill","record":true}'; }
+{
+  play
+  tail -1 scenes/production.jsonl
+  echo '{"op":"step","ticks":360}'
+  echo '{"op":"convoy","lane":0,"action":"hold"}'
+  echo '{"op":"save_slot","slot":"grain","expected_revision":0}'
+} | "$bin" --scenario "$root" | jq -se '
+  .[-1].result=="saved" and .[-1].revision==1 and .[-1].target.tick==360'
+
+rc=0
+{
+  play
+  echo '{"op":"open_slot","slot":"grain"}'
+  echo '{"op":"convoy","lane":0,"action":"release"}'
+  echo '{"op":"save_slot","slot":"grain","expected_revision":0}'
+  echo '{"op":"open_slot","slot":"../grain"}'
+  echo '{"op":"step","ticks":1}'
+} | "$bin" --scenario "$root" > "$root/out" || rc=$?
+test "$rc" = 1
+jq -se '.[1].result=="loaded" and .[1].paused and
+  .[1].target=={epoch:1,tick:360,last_applied_seq:1} and .[5].tick==361' "$root/out"
+jq -se '.[3].error | select(contains("slot revision mismatch: expected 0, actual 1"))' "$root/out"
+jq -se '.[4].error | select(startswith("cannot open slot: id must be"))' "$root/out"
+rm -r "$root"
+```
+
+Expect `true` twice, then `cannot save slot: slot revision mismatch:
+expected 0, actual 1` and `cannot open slot: id must be 1..64 ASCII
+letters, digits, underscores or hyphens`. Neither refusal rewinds play.
+The second process exits 1 because it received errors.
+
+- `record:true` on `open_scenario` opts into the [bounded journal](#replay-a-recorded-delivery-without-switching)
+  before starting traffic or supply. Start on the verified layout. Once a
+  recording stops, a save fails rather than keeping only the recorded prefix.
+  Bake-only surveys cannot record. In Rust, use `Scenario::play`.
+- `save_slot` writes `DIR/REVISION/saves/NAME.sqlite`. Use `expected_revision:0`
+  for a new name. To update, first open or create that slot, then supply
+  its last returned revision. A session owns one writer until it successfully
+  switches slots or scenarios, or exits. A second writer gets `slot busy`.
+- `open_slot` verifies the container and the exact scenario manifest, including
+  build, plan and fingerprint version, then [replays before switching](#switch-to-a-verified-delivery).
+  The loaded delivery is paused at `target` until an explicit step. No time
+  passes while closed. No migration, checkpoints or automatic saves.
+- Each slot is SQLite `STPL` version 1. One rollback-journal transaction
+  writes the trace (up to 2 MiB) and generation, with `synchronous=EXTRA`
+  and `fullfsync=ON`. Wait for `saved` after commit. If the reply is lost,
+  reopen and check the revision; do not retry blindly. Keep SQLite sidecars
+  with the database for recovery. The interruption test forces dirty pages
+  out and exits a child without unwinding during an update. It verifies the
+  exact old or new generation after **process exit**, not power loss.
 
 ## Generate an editable village
 
