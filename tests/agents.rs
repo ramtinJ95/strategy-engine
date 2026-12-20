@@ -366,6 +366,25 @@ fn captures_show_daylight_without_changing_traffic_or_fingerprints() {
 }
 
 #[test]
+fn daylight_schema_bounds_saved_and_command_minutes() {
+    let schema = json!(strategy_engine::Command::schema());
+    let set_time = schema["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|cmd| cmd["properties"]["op"]["const"] == "set_time")
+        .unwrap();
+    for minute in [
+        &schema["$defs"]["Environment"]["properties"]["minute"],
+        &set_time["properties"]["minute"],
+    ] {
+        assert_eq!(minute["type"], "integer");
+        assert_eq!(minute["minimum"], 0);
+        assert_eq!(minute["maximum"], 1439);
+    }
+}
+
+#[test]
 fn saved_daylight_is_validated_and_reset_restores_noon() {
     use strategy_engine::{Command, Session};
     let mut session = Session::default();
@@ -403,7 +422,13 @@ fn saved_daylight_is_validated_and_reset_restores_noon() {
         apply(&mut session, json!({"op":"map","plan":saved}));
         assert_eq!(session.world.environment.minute(), minute);
     }
-    for minute in [json!(-1), json!(600.5), json!(1440), json!(65536)] {
+    for minute in [
+        json!(-1),
+        json!(600.5),
+        json!("600"),
+        json!(1440),
+        json!(65536),
+    ] {
         for cmd in [
             json!({"op":"set_time","minute":minute}),
             json!({"op":"map","plan":{"sites":{},"environment":{"minute":minute}}}),
