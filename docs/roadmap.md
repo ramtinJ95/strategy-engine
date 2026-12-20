@@ -294,14 +294,15 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Refuse or document a nearly parallel road that runs along the rim line from outside the face width and ends exactly at the landing (`[[-7, -9 - 1e-12], [1, -9]]` is accepted while the exactly parallel one is refused)
 - [x] Refuse `south_bank` on an east-west span in its own test and pin the "on the west or east ends" wording for turned spans (#90)
 - [x] Pick a turned ridge’s shoulder with the cap lifted and sample slanted rain there (#90)
-- [ ] Mirror the slanted-rain probe against the west face of a turned shoulder
+- [x] Mirror the slanted-rain probe against the west face of a turned shoulder (#98)
 - [x] Compare culled and unculled frames for north–south spans in the graphics suite (#90)
 - [x] Repeat the reservation wait at the west mouth and with a wide carrier (#72)
 - [ ] Resolve site support and clearance per surface and draw graded approaches
 - [x] Carve a riverbed and model flow and wetness on resident terrain (#48)
 - [x] Fit or refuse a river near the map edge without sampling beyond the terrain (#74)
 - [x] Pin the frame-inclusive bound of the 5 m outlet probe in the edge tests and sample the lattice directly in the wet-footprint test (#90)
-- [ ] Sample the lattice directly in the remaining hydrology unit tests (varied shores, conservation, fitted profile, the ignored sweeps and the survey closures) and assert the frame bound there in release builds, where the lattice only debug-asserts
+- [x] Sample the lattice directly in the remaining hydrology unit tests (varied shores, conservation, fitted profile, the ignored sweeps and the survey closures) and assert the frame bound there in release builds, where the lattice only debug-asserts (#98)
+- [ ] Check each axis separately in `lattice_height` so a single-axis NaN probe fails, and fix the `turn_followups` comment (the shoulder top and the cap are both at 5 m)
 - [x] Assert that river stations stay 4 m inside the frame where the rim check reads its 4 m stencil (#90)
 - [ ] Make `water` report the same `bed_elevation` on a bank slab inside the relief extent (now 0) and outside it (now deck height)
 - [x] Carry riverbeds, flow and wetness across region seams (#49)
@@ -520,7 +521,15 @@ but cannot keep a population working across streamed regions.
 - [ ] Give the `result` constant of reply definitions in the schema an explicit string type
 - [ ] Compare visible wear on busy and quiet approaches and a stationary queue (human check)
 - [ ] Match off-camera identities, work and cargo across worker counts and display rates
+- [x] Inspect [foot contacts](testing.md#inspect-foot-contacts) on stairs and relief without advancing a walker (#82)
+- [ ] Drop the separate `height` argument of `Mesh::stairs` now that `Flight` carries it
+- [ ] Take riser 0's bottom vertex in `Flight::append` from the next tread's top instead of `edge - rise` (up to 2 ULP apart on the 51 heights where `rise * steps != height`)
+- [ ] Pin double stance when rounding leaves the step fraction near zero instead of exactly zero
 - [ ] Check footfalls and moving attachments on stairs (human check)
+- [x] [Predict which parts would lose support](testing.md#check-support-without-removing-a-part) on an opt-in rig (#86)
+- [ ] Probe `shelter` at a point the replaced block would not cover (for example `[0, 0.2, 0]`) in `block_limits_include_the_boundary_not_the_next_sliver`, so the `[0, 0.499999, 0]` case also proves the rig was kept
+- [ ] Reject the next representable `f32` below the 0.5 m floor and below the 0.1 m minimum block size in the block limit test, not 0.499999 and 0.09
+- [ ] Include support state in the fingerprint when it first becomes mutable (S2)
 - [ ] Remove a support, drop only dependent parts and update or block affected routes
 
 **Build:** couple Phase 3 routes and Phase 2 parts to actor-driven region
@@ -582,6 +591,12 @@ package without invalidating genuinely dry regions.
 - [ ] Guard the `cli-river-{pid}.sqlite` temporary file in tests/hydrology.rs like the scenario directory
 - [ ] Report JSON syntax errors in malformed scenario commands instead of falling through to the resident decoder and reporting an unknown operation
 - [ ] Test that fingerprinting rejects files longer than their length prefix on non-Unix targets without relying on `/dev/zero`
+- [x] [Verify a clean Highlands bake and its per-region water checksums before opening a scenario](testing.md#verify-a-highlands-bake-before-opening) (#85)
+- [ ] Include the directory modification time in the refusal snapshot in `tests/scenario_bake.rs` to catch sidecars created and removed during a refused open
+- [ ] Assert `manifest.format == 2` directly in the bake-only survey test
+- [ ] Avoid walking the whole bake and starting a survey worker when resident-only `Scenario::open` or `describe` cannot accept a bake-only revision
+- [ ] Reuse the working-street scenario test’s atomic temporary directory guard in `tests/scenario_bake.rs` instead of naming directories by process ID alone
+- [ ] Independently recompute all six bake section digests from raw SQLite rows in the scenario tests
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
@@ -646,8 +661,10 @@ reassignment policy.
 **Progress**
 
 - [x] Isolate the native crew load decision and [pin dispatch replies](testing.md#dispatch-from-finite-stock) before scripting (#71)
-- [ ] Stage the whole dispatch and roll it back (or fall back to the compiled rule) when a rule refuses a later crew, before any fallible rule runs live
-- [ ] Refuse a load for a second crew with production running and tell the refusal reasons apart in the test
+- [x] Stage the whole dispatch and roll it back (or fall back to the compiled rule) when a rule refuses a later crew, before any fallible rule runs live (#92)
+- [x] Refuse a load for a second crew with production running and tell the refusal reasons apart in the test (#92)
+- [ ] Before enabling a fallible live rule, retry a refused due tick before advancing or make production catch up: `Candidate::produce` requires `due == Some(tick)`
+- [ ] Decide whether a refused dispatch may ever retry with the compiled rule instead of returning the refusal (owner decision)
 - [ ] Decide which rules move first and which operations stay engine mechanisms (owner decision)
 - [ ] Choose a Rust binding after comparing dependencies, including whether to vendor the C++ Luau VM and how to run Luau's strict type checker at load
 - [ ] Define the typed, versioned API, sandbox and per-tick budgets

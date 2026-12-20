@@ -65,6 +65,34 @@ fn run(mut child: Child, input: &str, success: bool) -> Vec<Value> {
 }
 
 #[test]
+fn pose_reads_preserve_motion_traffic_and_fingerprint_bytes() {
+    let step = "{\"op\":\"step\",\"ticks\":1}\n";
+    let pose = "{\"op\":\"pose\",\"id\":0}\n";
+    let ridge = include_str!("../scenes/ridge.jsonl").trim_end();
+    let solo =
+        r#"{"op":"travel","route":{"points":[[0,0],[2,0]]},"speed":2,"width":0.6,"height":1.8}"#;
+    for (scene, end) in [(ridge, "{\"op\":\"fingerprint\"}\n"), (solo, "")] {
+        let input = format!("{scene}\n{}{end}", step.repeat(16));
+        let clean = transcript(&input, 0);
+        let interleaved = input.replace(step, &format!("{step}{pose}{pose}"));
+        let observed = transcript(&interleaved, 0);
+        let mut lines = observed.split_inclusive('\n');
+        for (cmd, expected) in input.split_inclusive('\n').zip(clean.split_inclusive('\n')) {
+            assert_eq!(lines.next(), Some(expected), "{cmd}");
+            if cmd == step {
+                let first = lines.next().unwrap();
+                assert_eq!(
+                    serde_json::from_str::<Value>(first).unwrap()["result"],
+                    "pose"
+                );
+                assert_eq!(lines.next(), Some(first));
+            }
+        }
+        assert!(lines.next().is_none());
+    }
+}
+
+#[test]
 fn lane_distance_replay_is_pure_and_worker_independent() {
     let read = "{\"op\":\"lane_distance\"}\n";
     let once = distance_replay("1", read);
@@ -118,12 +146,12 @@ fn distance_replay(workers: &str, extra: &str) -> String {
     bytes
 }
 
-fn parallel_avenues(prefix: &str, environment: Value) -> Value {
+fn parallel_avenues(prefix: &str, environment: Value) -> (Value, Value) {
     let mut input = format!("{prefix}{}", include_str!("../scenes/avenues.jsonl"));
     for _ in 0..8 {
         input.push_str("{\"op\":\"step_census\",\"ticks\":16}\n");
     }
-    input.push_str("{\"op\":\"inspect\"}\n{\"op\":\"fingerprint\"}\n");
+    input.push_str("{\"op\":\"inspect\"}\n{\"op\":\"fingerprint\"}\n{\"op\":\"pose\",\"id\":0}\n");
     let sample = |workers: &str| {
         let child = Command::new(ENGINE)
             .env("STRATEGY_WORKERS", workers)
@@ -132,6 +160,8 @@ fn parallel_avenues(prefix: &str, environment: Value) -> Value {
             .spawn()
             .unwrap();
         let mut replies = run(child, &input, true);
+        let pose = replies.pop().unwrap();
+        assert_eq!(pose["result"], "pose");
         let fp = replies.pop().unwrap();
         assert_eq!(fp["tick"], 128);
         assert_eq!(replies.pop().unwrap()["environment"], environment);
@@ -140,7 +170,7 @@ fn parallel_avenues(prefix: &str, environment: Value) -> Value {
             .filter_map(|r| r["workers_last_tick"].as_u64())
             .max()
             .unwrap();
-        (fp, used)
+        ((fp, pose), used)
     };
     let (serial, one) = sample("1");
     let (parallel, many) = sample("4");
@@ -155,7 +185,7 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
     let serial = parallel_avenues("", Value::Null);
     // Non-supply trials encode the same absent custody table.
     assert_eq!(
-        serial["sections"]["custody"],
+        serial.0["sections"]["custody"],
         "a7420917070f82426acd20e583397dbd82bedbbd4e874b95234521f2162939ad"
     );
 }

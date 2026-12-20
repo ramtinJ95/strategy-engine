@@ -41,6 +41,7 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `hydrology` | Apply a spillway and runoff `plan` to an existing relief. |
 | `sweep` | Move a test box along a straight segment and return the first contact. |
 | `shelter` | Trace upstream from a point to the nearest surface blocking rain. |
+| `support` | [Read the test rig](#check-support-without-removing-a-part) and optionally omit a slot in a dry run. |
 | `doorway` | Check straight entry and two rain directions at a building's entrance. |
 | `travel` | Start or replace the session's trial with one walker, at tick zero. |
 | `traffic` | Replace the trial with up to 16,384 walkers sharing the route network and clock. |
@@ -53,6 +54,7 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `lane_distance` | Read [cumulative distance by lane](#measure-distance-travelled) for single-trip resident traffic. |
 | `step_census` | Advance traffic by 0–3,600 ticks and return only the census, including work totals. |
 | `resident` | Look up one traffic agent and their order by zero-based integer `id`. |
+| `pose` | [Inspect foot contacts](#inspect-foot-contacts) for walker `id` without stepping. |
 | `forecast` | Predict arrival or first contact on the current layout without changing the trial. |
 | `step` | Advance up to 3,600 ticks at 60 Hz. Zero reads the current trial. |
 | `fingerprint` | [Compare resident traffic or supply](#compare-two-deliveries) without advancing the trial. |
@@ -71,8 +73,8 @@ input rather than retry silently.
 
 ### Open a named scenario revision
 
-Use `--scenario DIR` for a **headless** resident session with two extra
-operations. Discover them with `--scenario --schema`. Unknown operations
+Use `--scenario DIR` for a **headless** session. Discover the revision
+commands and survey wrapper with `--scenario --schema`. Unknown operations
 list the resident commands, just as in the default `--schema` protocol.
 Here the author saves the [working street](../scenes/street-verge.jsonl)
 after both tree edits, not just the generator seed. Only the shell writes
@@ -122,6 +124,67 @@ and drift, not malicious replacements.
 - Use regular files: 4 KiB maximum manifest, 1 MiB maximum plan. Before JSON
   decoding the plan allows at most 1,024 `{`, 4,096 `[` and 32,768 `,` bytes
   (including those inside strings).
+
+### Verify a Highlands bake before opening
+
+Can the survey still find standing water at the spillway? Build once with
+`cargo build --locked --release`. This example checks the full
+[long river](../scenes/long-river.jsonl) before focusing a single region.
+
+```sh
+set -e -o pipefail
+bin=target/release/strategy-engine
+root=$(mktemp -d)
+mkdir "$root/river"
+cp scenes/long-river.jsonl "$root/river/plan.jsonl"
+"$bin" --bake-regions "$root/river/plan.jsonl" "$root/river/regions.sqlite"
+echo '{"op":"describe_scenario","revision":"river","bake":true}' |
+  "$bin" --scenario "$root" | jq -e '.manifest' > "$root/pending"
+mv "$root/pending" "$root/river/manifest.json"
+{
+  echo '{"op":"open_scenario","revision":"river"}'
+  echo '{"op":"region","action":{"op":"focus","at":[88,40]}}'
+  echo '{"op":"region","action":{"op":"settle"}}'
+  echo '{"op":"region","action":{"op":"water","at":[88,40]}}'
+} | "$bin" --scenario "$root" | jq -se '
+  .[0].result == "opened" and .[0].manifest.format == 2 and
+  .[2].ready and .[3].depth > 0'
+rm -r "$root"
+```
+
+Expect 4,096 regions baked, then `true`. `describe_scenario` with `bake:true`
+compares `regions.sqlite` with a fresh in-memory bake from its recipe. Only
+publish the returned format 2 manifest after that comparison succeeds.
+`open_scenario` checks the same logical rows against the manifest, not a
+page count or a hash of the database file. Repacking or changing JSON spacing
+inside SQLite is fine. Changing even one terrain sample is not.
+
+- **Resident sides (96, 192, 384 m):** keep the resolved `map` in `plan.jsonl`.
+  Its layout must match the plan generated from the bake recipe. Opening
+  activates that resident map, not a streaming substitute.
+- **Bake-only sides (768, 1536, 3072 m):** use one `generate` command instead.
+  `layout` identifies its canonical recipe, not a resident fingerprint.
+  Opening keeps the verified read transaction for a headless survey. Wrap
+  [region actions](#stream-a-mountain-pass-and-revisit-a-save) in `region`
+  as above. No `save`, renderer or resident simulation is available there.
+- **Identity:** the executable pins the baker. The `bake` sections cover
+  the recipe with schema, region size, halo and overview stride; routes
+  and height bounds; site IDs in binary order with owners and plans;
+  keyed terrain; keyed water checksums; and the large-map overview.
+  A missing water field, an empty dry blob and a full field are distinct.
+  On the long river, 76 of 123 standing-water regions have no negative bed
+  sample. Dropping one of their water blobs now fails with
+  `bake water mismatch`; the 3,958 empty blobs still pass.
+- **Optional navigation:** for a [keyed bake](#compare-resident-and-streamed-routes),
+  the reference bake also includes navigation. The manifest binds the
+  navigation header, ranked lines and exact owner covers. Adding, dropping
+  or changing the section fails verification before activation. Ordinary
+  bakes omit the navigation digest.
+- **Limits:** preflight blocks the headless caller, never a viewer frame.
+  Use one closed, regular STRG v2 file in rollback mode, no sidecars,
+  revision zero and no overrides. Maximum 384 MiB, 80 KiB per SQLite row,
+  19,460 sites and 4,096 regions. Failures leave the current session and
+  files unchanged. Standalone `--regions` still accepts v1 and v2 saves.
 
 ## Generate an editable village
 
@@ -3254,6 +3317,36 @@ includes terrain and site intersections, not generation, JSON, rendering
 or input latency. The picker still scans site bounds; only intersecting
 assemblies need their triangles built and tested.
 
+## Check support without removing a part
+
+Which beam depends on the post? Load the [test rig](../scenes/support.json)
+instead of a map. Replay from the fixture, a regular file of at most
+32 KiB. `preview` and `inspect` show only its 16 × 16 m parcel. A
+fingerprint taken in a rig session does not cover the blocks or support
+groups. Ordinary sites have no authored support groups.
+
+```sh
+target/release/strategy-engine --support-fixture scenes/support.json <<'EOF'
+{"op":"support","site":"rig"}
+{"op":"support","site":"rig","without":"post"}
+{"op":"support","site":"rig","without":"left"}
+{"op":"support","site":"rig","without":"right"}
+{"op":"support","site":"rig","without":"neighbour"}
+{"op":"shelter","at":[0,1,-2]}
+EOF
+```
+
+Each `groups` entry names a slot within the site. Edges run from each
+`parents` ID to that slot. A root or a group with **any** attached parent
+stays attached. Among groups whose parents have been visited, the smallest
+ID goes first. The rig allows 32 groups, four parents and four children per
+group. Each block is at least 0.1 m per side within x,z ±8 and y 0–8 m.
+
+`unsupported` lists only newly unsupported slots, never the omitted one.
+Expect `[]`, `["beam"]`, `[]`, `[]`, `[]`. The neighbour touches the beam
+but does not carry it. The control beam has two independent supports.
+Nothing moves: the shelter probe still hits the beam at y = 2.5 m.
+
 ## Test passage and rain cover
 
 The renderer, picker and physical queries share one assembly per placed
@@ -3379,6 +3472,37 @@ There is no random input or wall clock. Replaying a command prefix in a
 fresh process on the same build restores the trial. A rejected command or
 query leaves it intact. Committing a layout edit clears it; `step` then
 requires a new `travel` or `traffic`. Map exports contain no runtime state.
+
+### Inspect foot contacts
+
+In a session, use `pose` with `id: 0` for solo travel or the resident
+index for traffic and supply. Read ticks 68–83 climbing the ridge:
+
+```sh
+{
+  head -n 1 scenes/ridge.jsonl
+  echo '{"op":"travel","route":{"points":[[-7,21],[-7,5]]},"speed":2,"width":0.6,"height":1.8}'
+  echo '{"op":"step","ticks":67}'
+  for tick in $(seq 68 83); do
+    echo '{"op":"step","ticks":1}'
+    echo '{"op":"pose","id":0}'
+  done
+} | target/release/strategy-engine |
+  jq -c 'select(.result=="pose") | [.left.planted,.right.planted,.left.position,.right.position]'
+```
+
+The right foot starts planted. At tick 72 both touch down; the left
+stays at `[-7.096, 10/28, 19.05]` through tick 79. At 80 the right
+is planted again. Positions are world `[x,y,z]` metres. The body’s
+`position` stays `null` for queued, idle and arrived residents; their
+feet are reported at rest on the route, not added to the road.
+
+Provisional contacts alternate every 0.24 m of accepted travel. Through
+each step, the swing lifts `0.07 × 4t(1−t)` metres above its own surface
+for fraction `t`. Waiting or blocking sets both feet down. Samples stop
+at the leg start, end or earlier collision. On stairs a 0.045 m half-boot
+gets 0.005 m margin at each riser. Horizontal measurements scale down
+below 0.6 m width. This read changes neither collision nor drawing.
 
 ### Queue a group
 
@@ -3628,6 +3752,21 @@ claims the one remaining grain for the bakery (request 1), leaving four
 unclaimed. At `shortage` (tick 3,279) the mill has zero, the store two and
 the bakery one. `cargo test --locked --test dispatch` also compares the working
 street's raw replies with the compiled baseline at worker limits 1 and 4.
+
+What if a rule refuses the second load? Replay the test-only rule:
+
+```sh
+cargo test --locked --lib refused_dispatch_is_atomic_with_production_due
+```
+
+At tick 1 the mill would finish three planks and start its next batch.
+Crew 0 asks for one plank. Crew 1 sees two left but has only one carrier.
+Taking two returns `crew 1: load exceeds stock, demand or crew capacity`;
+taking zero returns `crew 1: cannot skip the last eligible request`.
+Neither refusal publishes the batch, stock changes, turns or tickets.
+The traffic reply, custody log and fingerprint match a run stopped just
+before dispatch. The live rule is still compiled Rust; the test retries
+explicitly, never by automatic fallback.
 
 - Give each crew a home and a positive headcount. Each home needs at least
   one outgoing request. Use 1–256 crews and requests, at most 16,384 people
