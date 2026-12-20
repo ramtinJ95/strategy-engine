@@ -131,6 +131,9 @@ impl Traffic {
                 if reserve {
                     super::priority::check_detour(&self.lanes, index, &next)?;
                 }
+                if let Some(ledger) = &mut self.distance {
+                    ledger.divert(index, lane, &next, &road, walked)?;
+                }
                 // No mutations until all checks pass. Preserve even the
                 // exact stored positions. Collinear cuts may have changed.
                 for person in people {
