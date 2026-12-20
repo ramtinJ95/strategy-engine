@@ -4820,6 +4820,25 @@ headless clock, light and nine fingerprint sections. Compare scene PNGs
 at both limits and the full viewer PNG with one worker; the sidebar shows
 how many workers actually ran, which can vary with a pool.
 
+#### Follow grain through dusk
+
+Follow resident 0 from the store to the mill on the same readiness plan.
+Start at 10:31 with rate 1,800 (one minute every two ticks). Run the
+[offscreen replay](../src/viewer/drive/night.rs) at 30 and 144 Hz:
+
+```sh
+for n in 1 4; do
+  STRATEGY_WORKERS=$n cargo test --locked --lib daylight_grain_through_dusk -- --ignored --test-threads=1
+done
+```
+
+Compare the displayed time, frame light, carrier and delivery against the
+headless replay at ticks 896/898/900 (17:59–18:01) and 1,016/1,018/1,020
+(18:59–19:01). At 18:00 and 19:00 the light is ambient only. Lift the
+mill roof with L at each of those stops: the scene changes, but `shelter`
+at [232.25, 2.5, 35] still hits the same roof. At 19:01 direct moonlight
+begins and the mill receives its first grain.
+
 ### Compare two deliveries
 
 Does stopping when the second grain arrives change the mill at tick 564?
