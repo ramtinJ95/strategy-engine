@@ -40,8 +40,9 @@ match the original scene pixel for pixel.
 **Evidence:** the release replay travelled 3,168 m across a 3,072 m square
 and peaked at 25 of 4,096 regions and 2,392,620 bytes of region data
 with [shared trees](testing.md#compare-tree-detail). The same pan across
-[the river](../scenes/long-river.jsonl) peaked at 25 regions and 3,222,544
-bytes. Both returned to identical Home views. Run this release-only test
+[the river](../scenes/long-river.jsonl) peaked at 25 regions and 3,003,308
+bytes. Both returned to identical Home scene textures (not the changing
+survey counters or F4 overlay). Run this release-only test
 explicitly when changing streaming. CI checks the smaller survey, not the
 long crossing.
 

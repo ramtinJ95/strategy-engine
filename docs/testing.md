@@ -1648,9 +1648,13 @@ resident regions and under 4 MiB of static geometry for this trip.
 
 The test repeats the trip on [a river map](../scenes/long-river.jsonl).
 It starts at the spillway, presses Home, then uses the unmodified trace.
-The third pan crosses water 1.57 m deep near [91, 39.7]. From [96,60]
-the river follows 1,776 stations over 2,207 m to [1524,-604]. The
-44,583 wet points occupy 93 regions. Run
+The third pan crosses water 1.95 m deep near [91, 39.7]. From [100,60]
+the river follows 1,776 stations over 2,274 m to [1524,-604]. The
+34,591 wet points occupy 87 regions, nine more than half flooded.
+The former spring one grid step west at [96,60] now rejects an excessive
+cross-channel fall near [1009,-616]. The test checks that rejection too.
+Compare scene textures, not screenshots including F4 and the changing
+resident count. Run
 `cargo test --locked --release --lib long_basin_course -- --ignored --nocapture`
 for the route and sector counts. To replay the pan:
 

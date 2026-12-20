@@ -408,6 +408,13 @@ fn long_basin_course() {
     else {
         unreachable!()
     };
+    // The previous spring shares the outlet but no longer fits. Keep
+    // exercising its rejection as well as the complete replacement.
+    let mut previous = recipe;
+    previous.hydrology.as_mut().unwrap().spillway.at = [96, 60];
+    let failure = prepare(previous).err().expect("unsafe bank accepted");
+    assert!(failure.to_string().contains("excessive cross-channel fall"));
+
     let land = prepare(recipe).unwrap();
     let river = land.river.as_ref().unwrap();
     let stations: Vec<_> = river.stations().collect();
