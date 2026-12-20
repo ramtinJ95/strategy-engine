@@ -361,6 +361,52 @@ fn journal_refuses_elapsed_and_clock_stop_overflow_before_advancing() {
 }
 
 #[test]
+fn journal_tracks_distance_in_tick_zero_order_and_refuses_a_late_start() {
+    let mut live = recording();
+    let mut control = scene(STREET);
+    let track = json!({"op":"track_distance"});
+    let step = json!({"op":"step","ticks":10});
+    for cmd in [
+        orders(),
+        convoy("hold"),
+        track.clone(),
+        convoy("release"),
+        step.clone(),
+        json!({"op":"surface_distance"}),
+    ] {
+        same(&mut live, &mut control, &cmd);
+    }
+    let saved = trace(&mut live);
+    assert_eq!(
+        saved["events"],
+        json!([
+            {"tick":0,"seq":1,"command":convoy("hold")},
+            {"tick":0,"seq":2,"command":track},
+            {"tick":0,"seq":3,"command":convoy("release")}
+        ])
+    );
+    let fp = same(&mut live, &mut control, &json!({"op":"fingerprint"}));
+    assert_ne!(
+        saved["checks"][1]["sections"]["lanes"],
+        saved["checks"][2]["sections"]["lanes"]
+    );
+    assert_eq!(
+        replay(&recording(), &saved).unwrap()["fingerprint"]["sections"],
+        fp["sections"]
+    );
+    same(&mut live, &mut control, &orders());
+    same(&mut live, &mut control, &step);
+    let before = trace(&mut live);
+    assert!(
+        execute(&mut live, &track)
+            .unwrap_err()
+            .contains("tick zero")
+    );
+    assert_eq!(trace(&mut live), before);
+    assert_eq!(live.journal_stop(), None);
+}
+
+#[test]
 fn journal_records_daylight_and_replays_on_the_initial_plan() {
     let mut source = recording();
     let mut control = scene(STREET);
@@ -471,21 +517,111 @@ fn journal_rejects_bad_section_names_before_replay() {
 }
 
 #[test]
+fn journal_freezes_only_when_an_accepted_command_ends_the_trial() {
+    let first = |scene: &str| serde_json::from_str::<Value>(scene.lines().next().unwrap()).unwrap();
+    let map = first(include_str!("../../../scenes/production.jsonl"));
+    let hill = first(include_str!("../../../scenes/hill-road.jsonl"));
+    let supply = orders();
+    let traffic =
+        json!({"op":"traffic","flows":[{"from":"west","to":"east","count":1,"interval_ticks":10}]});
+    let mut live = Session::recording().unwrap();
+    let mut initial = Session::recording().unwrap();
+    let mut missed = Vec::new();
+    for (plan, start, end) in [
+        (&map, &supply, hill.clone()),
+        (&map, &supply, json!({"op":"reset"})),
+        (
+            &hill,
+            &traffic,
+            json!({"op":"relief","plan":{"seed":73,"peak":1.4,"half_pass":10}}),
+        ),
+        (
+            &hill,
+            &traffic,
+            json!({"op":"hydrology","plan":{"spillway":{"id":1,"at":[-24,-16],"release_lps":1450},"runoff_mm_day":20}}),
+        ),
+        (&map, &supply, json!({"op":"move_stairs","x":3})),
+        (
+            &map,
+            &supply,
+            json!({"op":"road","id":"lane","points":[[30,30],[36,30]]}),
+        ),
+        (
+            &hill,
+            &traffic,
+            json!({"op":"native_road","id":"climb","native_width":1.4,"points":[[7,10.25],[50,10.25]]}),
+        ),
+        (
+            &map,
+            &supply,
+            json!({"op":"site","id":"plot","center":[22,10],"size":[3,3]}),
+        ),
+        (&map, &supply, json!({"op":"remove","id":"fountain"})),
+        (&map, &supply, json!({"op":"vary","id":"bakery","seed":25})),
+        (&map, &supply, first(STREET)),
+        (
+            &map,
+            &supply,
+            json!({"op":"travel","route":{"between":{"from":"store","to":"mill"}},"speed":2,"width":0.6,"height":1.8}),
+        ),
+        (&map, &supply, json!({"op":"clear_motion"})),
+    ] {
+        execute(&mut initial, plan).unwrap();
+        execute(&mut live, plan).unwrap();
+        execute(&mut live, start).unwrap();
+        execute(&mut live, &json!({"op":"step","ticks":1})).unwrap();
+        let before = serde_json::to_vec(live.export_journal().unwrap()).unwrap();
+        let refused = json!({"op":"remove","id":"missing"});
+        assert!(execute(&mut live, &refused).is_err());
+        assert_eq!(live.journal_stop(), None);
+        assert_eq!(
+            serde_json::to_vec(live.export_journal().unwrap()).unwrap(),
+            before
+        );
+
+        execute(&mut live, &end).unwrap();
+        if live.journal_stop() != Some("recorded trial ended") {
+            missed.push(end["op"].clone());
+        }
+        let frozen = serde_json::to_vec(live.export_journal().unwrap()).unwrap();
+        assert_eq!(frozen, before, "{end}");
+        let saved: Value = serde_json::from_slice(&frozen).unwrap();
+        assert_eq!(replay(&initial, &saved).unwrap()["target"], saved["target"]);
+
+        execute(&mut live, &map).unwrap();
+        execute(&mut live, &supply).unwrap();
+        assert_eq!(live.journal_stop(), None);
+        let epoch = saved["target"]["epoch"].as_u64().unwrap();
+        assert_eq!(
+            trace(&mut live)["target"],
+            json!({"epoch":epoch+1,"tick":0,"last_applied_seq":0})
+        );
+    }
+    assert!(missed.is_empty(), "missing stop for {missed:?}");
+}
+
+#[test]
 fn journal_wire_marks_a_frozen_prefix_until_the_next_start() {
     let step = "{\"op\":\"step_census\",\"ticks\":1}\n";
     let export = "{\"op\":\"export_journal\"}\n";
     let input = format!(
-        "{STREET}{}\n{}{export}{step}{step}{export}{}\n{export}",
+        "{STREET}{}\n{}{export}{step}{step}{export}{}\n{export}{}\n{export}",
         orders(),
         step.repeat(256),
-        orders()
+        orders(),
+        json!({"op":"clear_motion"})
     );
     let out = run("1", &input, 1);
     let mut replies = out
         .lines()
         .rev()
         .map(|line| serde_json::from_str::<Value>(line).unwrap());
-    assert!(replies.next().unwrap().get("stopped").is_none());
+    let ended = replies.next().unwrap();
+    assert_eq!(ended["stopped"], "recorded trial ended");
+    replies.next().unwrap();
+    let fresh = replies.next().unwrap();
+    assert!(fresh.get("stopped").is_none());
+    assert_eq!(ended["trace"], fresh["trace"]);
     replies.next().unwrap();
     let stopped = replies.next().unwrap();
     assert_eq!(stopped["stopped"], "256 clock stops");

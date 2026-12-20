@@ -317,6 +317,17 @@ impl Session {
         })
     }
 
+    // Called only at the commit point, after validation. A later edit must
+    // not obscure the reason a prefix was already frozen.
+    pub(super) fn end_trial(&mut self) {
+        self.trial = None;
+        if let Some(recorder) = &mut self.recorder
+            && recorder.trace.is_some()
+        {
+            recorder.stopped.get_or_insert("recorded trial ended");
+        }
+    }
+
     pub(super) fn execute_recorded(&mut self, command: Command) -> Result<Reply<'_>, String> {
         let recorder = self.recorder.as_mut().unwrap();
         let Some(pending) = recorder.prepare(&command, self.trial.as_ref())? else {

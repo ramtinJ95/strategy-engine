@@ -936,7 +936,7 @@ impl Session {
         match command {
             Command::Generate { recipe } => {
                 *world = recipe.build()?;
-                self.trial = None;
+                self.end_trial();
                 return Ok(Reply::Generated { plan: &self.world });
             }
             Command::Map { plan } => {
@@ -1102,6 +1102,7 @@ impl Session {
                 height,
             } => {
                 let motion = Motion::start(world, route, speed, width, height)?;
+                self.end_trial();
                 return Ok(self.trial.insert(Trial::Solo(motion)).reply());
             }
             Command::Traffic { flows } => {
@@ -1273,7 +1274,7 @@ impl Session {
         }
         // Only committed layout edits and clear_motion reach here. A trial
         // cannot outlive the geometry and derived paths it was built against.
-        self.trial = None;
+        self.end_trial();
         Ok(Reply::Applied)
     }
 }
