@@ -1,4 +1,4 @@
-//! Saved inputs only. Time changes by command, never by drawing a frame.
+//! Time changes by command, never by drawing a frame.
 use glam::Vec3;
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
@@ -18,6 +18,34 @@ crate::fingerprint::record!(Environment: minute);
 #[derive(Clone, Copy)]
 pub(crate) struct Snapshot {
     pub light: Light,
+    raining: bool,
+}
+
+/// Instantaneous exposure at a point, not accumulated surface water.
+#[derive(Debug, Serialize)]
+#[serde(tag = "result", rename = "rain_sample")]
+pub struct RainSample {
+    pub at: [f64; 3],
+    pub raining: bool,
+    pub cover: Option<crate::Hit>,
+    pub wet: bool,
+}
+
+impl crate::Session {
+    /// Fixture input belongs to this read, never to the saved plan or trial.
+    pub fn rain_sample(&self, at: [f64; 3], raining: bool) -> Result<RainSample, String> {
+        let snapshot = Snapshot {
+            raining,
+            ..self.world.environment.sample()
+        };
+        let cover = self.world.shelter(at, [0.; 2])?;
+        Ok(RainSample {
+            at,
+            raining: snapshot.raining,
+            wet: snapshot.raining && cover.is_none(),
+            cover,
+        })
+    }
 }
 
 impl Environment {
@@ -43,6 +71,7 @@ impl Environment {
     pub(crate) fn sample(self) -> Snapshot {
         Snapshot {
             light: self.scheduled_light(),
+            raining: false,
         }
     }
 
