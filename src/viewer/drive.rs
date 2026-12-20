@@ -753,7 +753,12 @@ fn daylight_progression_redraws_only_the_changed_light_between_departures() {
         r#"{"op":"step","ticks":690}"#
     );
     let editor = super::Editor::load(source).unwrap();
-    let mut d = Driver::from_source(Source::Editor(Box::new(editor)), 60).unwrap();
+    let mut d = Driver::from_source(
+        Source::Editor(Box::new(editor)),
+        60,
+        Probes::requested().unwrap(),
+    )
+    .unwrap();
     let upload = d.viewer.stats.last_upload;
     assert!(upload.site_bytes > 0);
     d.execute(Action::Key {
