@@ -638,8 +638,10 @@ reassignment policy.
 **Progress**
 
 - [x] Isolate the native crew load decision and [pin dispatch replies](testing.md#dispatch-from-finite-stock) before scripting (#71)
-- [ ] Stage the whole dispatch and roll it back (or fall back to the compiled rule) when a rule refuses a later crew, before any fallible rule runs live
-- [ ] Refuse a load for a second crew with production running and tell the refusal reasons apart in the test
+- [x] Stage the whole dispatch and roll it back (or fall back to the compiled rule) when a rule refuses a later crew, before any fallible rule runs live (#92)
+- [x] Refuse a load for a second crew with production running and tell the refusal reasons apart in the test (#92)
+- [ ] Before enabling a fallible live rule, retry a refused due tick before advancing or make production catch up: `Candidate::produce` requires `due == Some(tick)`
+- [ ] Decide whether a refused dispatch may ever retry with the compiled rule instead of returning the refusal (owner decision)
 - [ ] Decide which rules move first and which operations stay engine mechanisms (owner decision)
 - [ ] Choose a Rust binding after comparing dependencies, including whether to vendor the C++ Luau VM and how to run Luau's strict type checker at load
 - [ ] Define the typed, versioned API, sandbox and per-tick budgets

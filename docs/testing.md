@@ -3519,6 +3519,21 @@ unclaimed. At `shortage` (tick 3,279) the mill has zero, the store two and
 the bakery one. `cargo test --locked --test dispatch` also compares the working
 street's raw replies with the compiled baseline at worker limits 1 and 4.
 
+What if a rule refuses the second load? Replay the test-only rule:
+
+```sh
+cargo test --locked --lib refused_dispatch_is_atomic_with_production_due
+```
+
+At tick 1 the mill would finish three planks and start its next batch.
+Crew 0 asks for one plank. Crew 1 sees two left but has only one carrier.
+Taking two returns `crew 1: load exceeds stock, demand or crew capacity`;
+taking zero returns `crew 1: cannot skip the last eligible request`.
+Neither refusal publishes the batch, stock changes, turns or tickets.
+The traffic reply, custody log and fingerprint match a run stopped just
+before dispatch. The live rule is still compiled Rust; the test retries
+explicitly, never by automatic fallback.
+
 - Give each crew a home and a positive headcount. Each home needs at least
   one outgoing request. Use 1–256 crews and requests, at most 16,384 people
   and up to 2,816 stock rows for site/good pairs used by requests or

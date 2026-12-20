@@ -148,6 +148,46 @@ impl Custody {
     fn history(&self) -> (u64, bool, &VecDeque<Event>) {
         (self.oldest, self.oldest != 0, &self.events)
     }
+
+    #[cfg(test)]
+    pub(super) fn assert_single_reservation(
+        &self,
+        tick: u64,
+        resident: usize,
+        request: usize,
+        unit: u32,
+    ) {
+        let reservation = Event {
+            tick,
+            resident,
+            ticket: Ticket {
+                request,
+                unit,
+                attempt: 1,
+            },
+            stage: Stage::Reserved,
+        };
+        let mut events = self.events.iter().filter(|e| e.tick == tick);
+        assert_eq!(events.next(), Some(&reservation));
+        assert_eq!(events.next(), None);
+        assert_eq!(self.active[resident], Some(reservation));
+    }
+
+    #[cfg(test)]
+    pub(super) fn trace_bytes(&self) -> Vec<u8> {
+        let (oldest, truncated, events) = self.history();
+        let row = |e: &Event| {
+            let Ticket {
+                request,
+                unit,
+                attempt,
+            } = e.ticket;
+            (e.tick, e.resident, request, unit, attempt, e.stage as u8)
+        };
+        let active: Vec<_> = self.active.iter().flatten().map(row).collect();
+        let log: Vec<_> = events.iter().map(row).collect();
+        serde_json::to_vec(&(oldest, truncated, active, log)).unwrap()
+    }
 }
 
 // Reply supplies this discriminator when serializing the session response.
