@@ -314,6 +314,8 @@ impl Recipe {
                 // Raised crowns pick their slots against the original
                 // silhouette, including open doors and mill axle. Even
                 // one changed rejection can move later trees and rocks.
+                // Retiring fitted must also replace this two-pass refit:
+                // 112 extra assemblies and 43,344 plot pairs in forest.jsonl.
                 if self.roadside > 0 || (self.forest && self.trees > 0) {
                     let mut original = site.clone();
                     original.vary_building(seed)?;
@@ -349,8 +351,13 @@ impl Recipe {
             } else {
                 Archetype::House
             };
-            crate::kit::kit()?.roll(site, archetype, seed);
-            site.construction.as_mut().unwrap().close_eaves = self.landscape == Landscape::Town;
+            let kit = crate::kit::kit()?;
+            kit.roll(site, archetype, seed);
+            if self.landscape == Landscape::Town {
+                let c = site.construction.as_mut().unwrap();
+                c.eave_lip = Some(kit.town_eave_lip);
+                c.crown_clearance = crate::CrownClearance::Model;
+            }
             Ok(())
         } else {
             site.vary_building(seed)

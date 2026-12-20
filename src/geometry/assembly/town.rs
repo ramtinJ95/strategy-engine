@@ -9,7 +9,8 @@ fn building(id: &str, placed: &crate::PlacedSite, seed: u32) {
     let mill = id.split('-').next() == Some("mill");
     assert_eq!(c.archetype == Archetype::Mill, mill);
     assert_eq!(placed.landmark == Some(Landmark::Sails), mill);
-    assert!(c.close_eaves);
+    assert_eq!(c.eave_lip, Some(kit().unwrap().town_eave_lip));
+    assert_eq!(c.crown_clearance, crate::CrownClearance::Model);
     assert_eq!(placed.door_angle, Some(90.));
 
     let pieces = parts(&placed.model);

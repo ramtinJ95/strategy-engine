@@ -18,7 +18,7 @@ mod workers;
 pub use generate::{Landscape, Recipe};
 pub use geometry::{Doorway, Hit};
 use glam::DVec2;
-pub use kit::{Archetype, Bay, Construction, Finish, Roof};
+pub use kit::{Archetype, Bay, Construction, CrownClearance, Finish, Roof};
 pub use motion::{Motion, MotionStatus, Route, TICK_HZ};
 pub use render::{
     AtlasStats, Camera, Capture, DrawStats, StaticTriangles, StaticUpload, finish_code,
@@ -550,13 +550,17 @@ impl World {
             if setback.crowds(other.setback()) {
                 return Err("sites require 1.5 m of clearance");
             }
-            // Standard kit plots also reserve room for future sails.
-            // Close-eaved plots have existing planting instead: test
-            // the actual roof and attachments in both insertion orders.
-            if (site.construction.is_some_and(|c| !c.close_eaves)
+            // Always check the actual roof and attachments. A setback
+            // reservation also leaves space for future sails, regardless
+            // of the current eave dimension.
+            if (site
+                .construction
+                .is_some_and(|c| c.crown_clearance == CrownClearance::Setback)
                 && other.high_crown
                 && setback.overlaps(other.crown_envelope()))
-                || (other.construction.is_some_and(|c| !c.close_eaves)
+                || (other
+                    .construction
+                    .is_some_and(|c| c.crown_clearance == CrownClearance::Setback)
                     && crown.is_some_and(|c| c.overlaps(other.setback())))
             {
                 return Err("tree would intersect the building's kit setback");

@@ -8,6 +8,7 @@
   "glass": "glass",
   "gable": { "overhang": 0.25 },
   "hip": { "overhang": 0.32, "ridge_fraction": 0.42 },
+  "town_eave_lip": 0.25,
   "house": {
     "wall_cm": [290, 410], "rise_cm": [105, 320],
     "roofs": ["gable", "hip"],

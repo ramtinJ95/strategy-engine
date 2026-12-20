@@ -47,16 +47,28 @@ pub enum Archetype {
     Mill,
 }
 
+/// Space reserved above the plot for trees and future attachments.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CrownClearance {
+    #[default]
+    Setback,
+    Model,
+}
+
 /// Resolved choices. Wall height and rise stay on Site, in metres.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Construction {
     #[serde(default)]
     pub archetype: Archetype,
     pub roof: Roof,
-    /// Town plots fit inside the original planting line, including on reroll.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub close_eaves: bool,
+    /// Total projection from the wall in metres, including the plate.
+    /// Without an override, use the chosen roof's standard overhang.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eave_lip: Option<f32>,
+    #[serde(default)]
+    pub crown_clearance: CrownClearance,
     /// Bays beside the entrance. The centre always holds the paired door.
     pub front_bay: Bay,
     /// Side and back bays, except the solid panel behind the hearth.
@@ -121,6 +133,8 @@ pub(crate) struct BuildingKit {
     pub glass: Finish,
     pub gable: Gable,
     pub hip: Hip,
+    /// Full lip from the wall; town plots must fit the old planting line.
+    pub town_eave_lip: f32,
     house: Building,
     mill: Building,
 }
@@ -146,14 +160,9 @@ impl BuildingKit {
     }
 
     pub(crate) fn eaves(&self, construction: Construction) -> f32 {
-        let lip = self.lip(construction.roof);
-        // Original town fascia projects at least 26 cm sideways and
-        // 32.5 cm at the eaves. Keep both roof forms inside that line.
-        if construction.close_eaves {
-            lip.min(0.25)
-        } else {
-            lip
-        }
+        construction
+            .eave_lip
+            .unwrap_or_else(|| self.lip(construction.roof))
     }
 
     fn clears_door(&self, lip: f32, span: f32, wall: f32, rise: f32) -> bool {
@@ -188,6 +197,10 @@ impl BuildingKit {
                 ));
             }
         }
+        // The narrowest original town fascia projects 26 cm sideways.
+        if !(0.18..0.26).contains(&kit.town_eave_lip) {
+            return Err("town_eave_lip must be at least 0.18 m and below 0.26 m".into());
+        }
         if !(0.2..=0.8).contains(&kit.hip.ridge_fraction) {
             return Err("hip ridge_fraction must be 0.2..0.8".into());
         }
@@ -217,7 +230,7 @@ impl BuildingKit {
             // plot, even though the tile bed now lifts the soffit.
             for &form in &b.roofs {
                 if !kit.clears_door(
-                    kit.lip(form),
+                    kit.lip(form).max(kit.town_eave_lip),
                     4.,
                     f32::from(b.wall_cm[0]) / 100.,
                     f32::from(b.rise_cm[1]) / 100.,
@@ -248,7 +261,10 @@ impl BuildingKit {
         site.roof_rise = Some(height(b.rise_cm, roll));
         site.construction = Some(Construction {
             archetype,
-            close_eaves: site.construction.is_some_and(|c| c.close_eaves),
+            eave_lip: site.construction.and_then(|c| c.eave_lip),
+            crown_clearance: site
+                .construction
+                .map_or(CrownClearance::default(), |c| c.crown_clearance),
             roof: choose(&b.roofs, roll),
             front_bay: choose(&b.front_bays, roll),
             side_bay: choose(&b.side_bays, roll),
@@ -260,6 +276,9 @@ impl BuildingKit {
     pub(crate) fn validate(&self, site: &Site, door: Side, c: Construction) -> Result<(), String> {
         if site.size.min_element() < 4. {
             return Err("kit buildings need at least 4 m of width and depth".into());
+        }
+        if c.eave_lip.is_some_and(|lip| !(0.18..=0.35).contains(&lip)) {
+            return Err("eave_lip must be 0.18..0.35 m including the plate".into());
         }
         // Saved plans name parts, not entries in a generation distribution.
         let wall = site.wall_height.ok_or("kit requires wall_height")?;

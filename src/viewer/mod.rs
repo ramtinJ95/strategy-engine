@@ -431,6 +431,15 @@ fn sidebar(
                         ui.selectable_value(&mut kit, value, label);
                     }
                 });
+                if let Some(c) = site.construction {
+                    let lip = crate::kit::kit().expect("validated site").eaves(c);
+                    let clearance = match c.crown_clearance {
+                        crate::CrownClearance::Model => "actual model",
+                        crate::CrownClearance::Setback => "0.75 m setback",
+                    };
+                    ui.label(format!("Eave lip   {lip:.2} m from wall"));
+                    ui.label(format!("Crowns   {clearance}"));
+                }
                 if kit != site.landmark {
                     let mut candidate = site.clone();
                     candidate.landmark = kit;
