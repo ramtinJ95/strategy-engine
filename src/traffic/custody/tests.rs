@@ -440,13 +440,14 @@ fn simultaneous_pickups_match_on_one_and_four_workers() {
         .num_threads(4)
         .build()
         .unwrap();
-    let mut used = 0;
-    for _ in 0..60 {
-        one.run_ticks(1, false);
-        pool.install(|| four.run_ticks(1, true));
-        used = used.max(four.workers_last_tick);
-    }
-    assert!(used > 1);
+    crate::traffic::space::assert_split(Some(&pool), 2, || {
+        for _ in 0..60 {
+            one.run_ticks(1, false);
+            pool.install(|| four.run_ticks(1, true));
+            assert_eq!(one.workers_last_tick, 1);
+            assert!((1..=4).contains(&four.workers_last_tick));
+        }
+    });
     let log = one.custody.as_ref().unwrap().history();
     assert!(log.2.len() >= 68);
     assert_eq!(log, four.custody.as_ref().unwrap().history());
