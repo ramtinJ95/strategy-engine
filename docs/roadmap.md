@@ -251,6 +251,11 @@ two flat impoundments. Investigate tie-breaking on flats in
 [new seed](../scenes/long-river.jsonl) gives 63.9% and 39.6% respectively.
 Streaming the field correctly does not meet the landform requirement.
 
+The replacement long-river pan never brings a tile with bed below zero
+into view. Only `survey_river` exercises below-datum streamed rendering.
+In a follow-up test PR, pan or stop over the deep pockets in regions
+(40,26) and (34,31), where water reaches 2.225 m and 2.217 m deep.
+
 **Build:** use Phase 1 boundaries and Phase 2 footprints. Generate drainage,
 riverbeds, cliffs and overlapping walkable surfaces first. Fit foundations,
 graded roads and bridges to them. Connect routes across regions, then place
@@ -318,6 +323,13 @@ forward. Site IDs are stable only within one bake. Resolve identity across
 plan revisions before moving a save onto a changed river. Give each
 package a bake identity and refuse stale saves before applying any
 site overrides.
+
+Include a per-region wet flag or checksum in the bake identity. Today
+an empty water blob passes as dry if the bed stays at or above zero,
+even when the region should hold standing water. On the
+[long river](../scenes/long-river.jsonl) that affects 76 of the 123
+standing-water regions. Test that dropping such a blob rejects the
+package without invalidating genuinely dry regions.
 
 **Build:** integrate the preceding phases into one versioned scenario.
 Keep authored plans, rebuildable regions and play saves separate. Expose
