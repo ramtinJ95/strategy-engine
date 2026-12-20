@@ -268,6 +268,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Prove or guard the 21-vertex `clip_face` capacity under floating-point rounding; fuzz nearly collinear roads with fixed seeds
 - [ ] Raise or restate the 2,048-cell paint window before larger maps: a 1.3 m wide native road fits about 61.8 m at 45° versus 508–679 m along an axis
 - [ ] Carry a road over water between sloping banks
+- [x] [Find a dry crest](testing.md#find-a-dry-crest) and its uninterrupted cover on generated relief (#95)
 - [ ] Cross a generated cave and ridge at the same point without changing levels
 - [x] [Synchronize the dry crest and flat walks](testing.md#compare-the-ridge-and-flat-walks) in separate worlds (#94)
 - [ ] Explain or relax the last-bit pins in `tests/terrain/crest.rs`: the unsplit walk's `z = 2.22e-16` at tick 120 (a lerp rounding at the grid cut, not geometry), `x = 22.000000000000004` at tick 121 and the two-ULP nudge in the start `z`

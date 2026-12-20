@@ -1544,6 +1544,25 @@ Rigid plots require 2 m extra clearance. An incompatible road, plot or
 existing terrace rejects the edit without changing the map or trial.
 There is no grading. The viewer keeps the full terrain in memory.
 
+### Find a dry crest
+
+This private test searches the east ridge at z = 0 without changing the map:
+
+```sh
+cargo test --locked --lib terrain::relief::crest::
+```
+
+On dry Highlands seed 73 (96 m), expect x = 22 and uninterrupted cover
+from x = 16 through 30. All five vertices across z = −2…2 must reach
+4 m in each column, with four covered metres on each side of the centre.
+The test checks both facets in every cell around a 0.6 m walk from z = −4
+to 4, including the end caps. This is stricter than checking only the
+facets a road touches. The lowest qualifying integer x wins.
+
+Leave 6 m at each end of the strip between the pass and the east edge.
+Refuse hydrology, more than 27 possible centres or no match. The search
+does not check sites, lay a road or carve a tunnel.
+
 ### Zoom from a region to a single ridge
 
 Open [the range](../scenes/range.jsonl) in the viewer. Choose **Frame
