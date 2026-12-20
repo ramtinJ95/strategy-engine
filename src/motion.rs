@@ -43,6 +43,12 @@ struct Resolved<'a> {
     level: &'a str,
 }
 
+enum Follow<'a> {
+    Direct,
+    Terrain,
+    Native(&'a crate::Road),
+}
+
 impl<'a> RoutePoint<'a> {
     fn lift(self, world: &World, lift: f64) -> Resolved<'a> {
         let y = world.road_height(self.at, self.level) + lift;
@@ -251,13 +257,17 @@ impl Levels {
         &mut self,
         world: &World,
         input: Vec<Resolved<'_>>,
-        follow: bool,
+        follow: Follow<'_>,
         lift: f64,
         size: DVec3,
     ) -> Result<(Vec<DVec3>, Option<Stop>), String> {
-        if world.spans.is_empty() && world.terrace.is_none() {
+        // A mixed itinerary needs the per-leg walk below, even without spans.
+        if world.spans.is_empty() && world.terrace.is_none() && !matches!(follow, Follow::Native(_))
+        {
             let input = input.into_iter().map(|p| p.pos).collect();
-            let path = if follow && let Some(field) = &world.relief {
+            let path = if matches!(follow, Follow::Terrain)
+                && let Some(field) = &world.relief
+            {
                 field.profile(input, lift)?
             } else {
                 input
@@ -327,9 +337,13 @@ impl Levels {
                     level: next.into(),
                     boundary: Boundary::Grade(bounds),
                 });
-            } else if follow
-                && owner == GROUND
+            } else if owner == GROUND
                 && let Some(field) = &world.relief
+                && match follow {
+                    Follow::Direct => false,
+                    Follow::Terrain => true,
+                    Follow::Native(road) => road.native_leg(a, b),
+                }
                 && world.bank_at(a).is_none()
                 && world.bank_at(b).is_none()
             {
@@ -388,15 +402,10 @@ impl Motion {
             return Err("speed must be 0.1..120 m/s".into());
         }
         let (size, y) = geometry::body(width, height)?;
-        // Between routes (including traffic lanes) can now traverse relief
-        // even with two level endpoints. Keep cuts out of the XZ graph.
-        let follow = matches!(route, Route::Points(_) | Route::On { .. } | Route::Via(_))
-            || (matches!(route, Route::Between { .. })
-                && world.relief.is_some()
-                && world
-                    .roads
-                    .values()
-                    .any(|r| matches!(r, crate::Road::Native { .. })));
+        let mut follow = match route {
+            Route::Points(_) | Route::On { .. } | Route::Via(_) => Follow::Terrain,
+            _ => Follow::Direct,
+        };
         let mut between = None;
         let points: Vec<_> = match &route {
             Route::Doorway(id) => {
@@ -424,8 +433,23 @@ impl Motion {
                     Some(snapshot) => snapshot.between(from, to)?,
                     None => world.snapshot().between(from, to)?,
                 };
-                if follow && route.len() + 2 > *Route::POINT_COUNTS.end() {
-                    return Err("terrain profile exceeds 4096 points".into());
+                // Only the one native stroke can carry a road over relief.
+                // A spur touching a junction does not put this trip on it.
+                if world.relief.is_some()
+                    && let Some(road) = world
+                        .roads
+                        .values()
+                        .find(|r| matches!(r, crate::Road::Native { .. }))
+                    && route.windows(2).any(|p| {
+                        p[0].level == GROUND
+                            && p[1].level == GROUND
+                            && road.native_leg(p[0].at, p[1].at)
+                    })
+                {
+                    if route.len() + 2 > *Route::POINT_COUNTS.end() {
+                        return Err("terrain profile exceeds 4096 points".into());
+                    }
+                    follow = Follow::Native(road);
                 }
                 between = Some([from.clone(), to.clone()]);
                 let start = Resolved {
