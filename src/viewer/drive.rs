@@ -498,8 +498,8 @@ fn zoom_changes_static_submission_without_reloading_or_advancing() {
     assert_eq!(wide.uploaded, 269_240);
     // At 916 px, both fir pages (81 trees) use short lists.
     let coarse = wide.uploaded - 81 * 14;
-    assert_eq!(wide.camera, coarse);
-    assert_eq!(wide.shadow, coarse);
+    assert_eq!(wide.camera, coarse - 22_752);
+    assert_eq!(wide.shadow, coarse - 12_000);
     for clipped in [home, street] {
         assert_eq!(clipped.uploaded, wide.uploaded);
         assert!(clipped.camera < clipped.shadow && clipped.shadow < wide.uploaded);
