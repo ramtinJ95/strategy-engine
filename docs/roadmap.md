@@ -307,6 +307,8 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Count aborted decodes in `peak_bytes` and refused visits in `peak_work`, or document why not
 - [ ] [Forecast one body across streamed regions](testing.md#forecast-a-crossing-without-loading-the-view) without starting a trial or loading the view
 - [ ] Bound raw JSON Lines input for streamed sessions before allocating the line or unescaping strings; consider the journal’s 2 MiB limit
+- [ ] Make adding an `Action` variant without updating the streamed `Operation` decoder a compile-time error
+- [ ] State the 64-byte ID and 2..4,096 point limits for `forecast.route` in `--regions --schema`
 - [ ] Test or remove the early revision check in `Forecast::run`: `Simulation::page` cannot catch a stale forecast rejected before the first page read
 - [ ] Explain why `supply` needs a resident session instead of returning an unknown variant from the streamed decoder
 - [ ] Exercise contact-budget refusal through `Forecast::run`, not only `Query::visit`
