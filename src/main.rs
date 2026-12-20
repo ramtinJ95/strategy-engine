@@ -283,10 +283,14 @@ fn stream<C: serde::de::DeserializeOwned>(
             .map_err(|e| {
                 // Survey and viewer protocols do not accept resident queries.
                 // Keep their action schemas closed and explain this mismatch.
-                if matches!(serde_json::from_str(line), Ok(Command::Fingerprint {})) {
-                    "fingerprint unsupported outside a resident session".into()
-                } else {
-                    e.to_string()
+                match serde_json::from_str(line) {
+                    Ok(Command::Fingerprint {}) => {
+                        "fingerprint unsupported outside a resident session".into()
+                    }
+                    Ok(Command::CustodyTrace { .. }) => {
+                        "custody trace unsupported outside a resident session".into()
+                    }
+                    _ => e.to_string(),
                 }
             })
             .and_then(|cmd| send(cmd, out))

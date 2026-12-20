@@ -166,6 +166,7 @@ fn order(cmd: &Command) -> bool {
         | Shelter { .. }
         | Doorway { .. }
         | SupplyPlan {}
+        | CustodyTrace { .. }
         | Census {}
         | LaneDistance {}
         | Resident { .. }

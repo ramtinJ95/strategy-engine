@@ -499,6 +499,11 @@ but cannot keep a population working across streamed regions.
 - [ ] Load regions for actors and keep simulation at 60 Hz independent of presentation
 - [ ] Inspect terrain-aware movement in weather and changing light at strategy zoom (human check)
 - [x] Track [supply tickets by resident](testing.md#follow-a-grain-ticket) with a bounded custody log before reassignment (#77)
+- [x] Read [active tickets and ordered custody events](testing.md#follow-a-grain-ticket) without advancing supply (#89)
+- [ ] Let `custody_trace` omit or page `active`: each page repeats up to 16,384 rows (3.9 MiB measured, about 6.8 MiB with 64-byte IDs)
+- [ ] Test `since == last + 1` on a wrapped ring and `custody_trace` refusals for solo travel, a shuttle and `--drive`
+- [ ] Report “unsupported outside a resident session” rather than “unknown variant” for malformed `custody_trace` and `fingerprint` lines in `--regions` and `--drive`
+- [ ] Say “1 to 256” instead of `1..256` in limit errors or adopt one inclusive notation across refusals
 - [ ] When release or cancellation first returns tickets, bound `reusable` by its preallocated capacity, avoid linear removal and count allocations in a test
 - [ ] Trace one carrier and load through reassignment before pickup, in transit and after hand-off
 - [x] Measure [distance travelled per lane](testing.md#measure-distance-travelled) in single-trip resident traffic (#87)
@@ -575,8 +580,12 @@ package without invalidating genuinely dry regions.
 - [ ] Avoid walking the whole bake and starting a survey worker when resident-only `Scenario::open` or `describe` cannot accept a bake-only revision
 - [ ] Reuse the working-street scenario test’s atomic temporary directory guard in `tests/scenario_bake.rs` instead of naming directories by process ID alone
 - [ ] Independently recompute all six bake section digests from raw SQLite rows in the scenario tests
+- [ ] Recompute `bake.navigation` independently so omitting `nav_lines.points` from its digest fails a test
+- [ ] Repack `nav_lines` and `nav_cover` in a different physical order and require the same digest, including lines in rank order
+- [ ] Exercise a keyed 768 m bake-only scenario and read navigation once rather than twice when opening it
+- [ ] Define the format/version change and prefix `nav_cover` rows with their count in the digest, as for `sites`
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
-- [ ] [Replay a bounded resident delivery journal and compare it without switching sessions](testing.md#replay-a-recorded-delivery-without-switching)
+- [ ] [Replay a bounded resident delivery journal and compare it without switching sessions](testing.md#replay-a-recorded-delivery-without-switching) (in review: #106)
 - [ ] Accept a 2 MiB journal line terminated by CRLF just as with LF
 - [ ] Test journal mismatch diagnostics directly for the seven sections beyond supply and custody
 - [ ] [Switch to a verified delivery paused at its journal cursor or keep playing the old world](testing.md#switch-to-a-verified-delivery)
@@ -643,8 +652,10 @@ reassignment policy.
 **Progress**
 
 - [x] Isolate the native crew load decision and [pin dispatch replies](testing.md#dispatch-from-finite-stock) before scripting (#71)
-- [ ] Stage the whole dispatch and roll it back (or fall back to the compiled rule) when a rule refuses a later crew, before any fallible rule runs live
-- [ ] Refuse a load for a second crew with production running and tell the refusal reasons apart in the test
+- [x] Stage the whole dispatch and roll it back (or fall back to the compiled rule) when a rule refuses a later crew, before any fallible rule runs live (#92)
+- [x] Refuse a load for a second crew with production running and tell the refusal reasons apart in the test (#92)
+- [ ] Before enabling a fallible live rule, retry a refused due tick before advancing or make production catch up: `Candidate::produce` requires `due == Some(tick)`
+- [ ] Decide whether a refused dispatch may ever retry with the compiled rule instead of returning the refusal (owner decision)
 - [ ] Decide which rules move first and which operations stay engine mechanisms (owner decision)
 - [ ] Choose a Rust binding after comparing dependencies, including whether to vendor the C++ Luau VM and how to run Luau's strict type checker at load
 - [ ] Define the typed, versioned API, sandbox and per-tick budgets

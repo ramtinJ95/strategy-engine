@@ -3580,6 +3580,21 @@ unclaimed. At `shortage` (tick 3,279) the mill has zero, the store two and
 the bakery one. `cargo test --locked --test dispatch` also compares the working
 street's raw replies with the compiled baseline at worker limits 1 and 4.
 
+What if a rule refuses the second load? Replay the test-only rule:
+
+```sh
+cargo test --locked --lib refused_dispatch_is_atomic_with_production_due
+```
+
+At tick 1 the mill would finish three planks and start its next batch.
+Crew 0 asks for one plank. Crew 1 sees two left but has only one carrier.
+Taking two returns `crew 1: load exceeds stock, demand or crew capacity`;
+taking zero returns `crew 1: cannot skip the last eligible request`.
+Neither refusal publishes the batch, stock changes, turns or tickets.
+The traffic reply, custody log and fingerprint match a run stopped just
+before dispatch. The live rule is still compiled Rust; the test retries
+explicitly, never by automatic fallback.
+
 - Give each crew a home and a positive headcount. Each home needs at least
   one outgoing request. Use 1–256 crews and requests, at most 16,384 people
   and up to 2,816 stock rows for site/good pairs used by requests or
@@ -3816,8 +3831,33 @@ before pickup. Source and destination come from the request.
 Only the trial holds the active tickets, serial and retry state, and last
 4,096 events. Reservations follow crew order; after movement, pickups and
 hand-offs follow resident ID order. The fingerprint includes the oldest
-retained sequence (zero until wrap) and the events in order. The test reads
-the log directly; there is no trace command or reassignment yet.
+retained sequence (zero until wrap) and the events in order. To read them
+without advancing the trial:
+
+```sh
+{
+  head -4 tests/dispatch/working-street.jsonl
+  for n in 30 1089; do
+    printf '{"op":"step","ticks":%s}\n' "$n"
+    echo '{"op":"custody_trace","since":0}'
+  done
+} | target/release/strategy-engine | jq -c 'select(.result=="custody_trace") |
+  [.tick, [.active[].resident], [.events[] | select(.resident==1) |
+    [.sequence,.stage,.previous,.next]]]'
+```
+
+At tick 30, residents 0 and 1 are active. Resident 1 has rows 1 (reserved,
+source → source) and 3 (carried, source → resident). At 1,119 neither is
+active. Expect two more rows for resident 1: 6 (at_destination, resident →
+destination) and 7 (delivered, destination → destination). Bin IDs index
+the trial's fixed `supply.stock` list; here grain goes from store 0 to mill 1.
+
+`limit` is 1–256 events (default 64), from the newest page, returned in
+sequence order. Set `since` to the first sequence wanted, inclusive. If
+`truncated` is true the log has wrapped: earlier cursors start at `oldest`.
+Every page includes all active tickets in resident order, with `sequence`
+null if the last transition has fallen out of the ring. Per request,
+`unclaimed` + active quantity + `delivered` equals `units`. No reassignment yet.
 
 ### Share a single-file road
 
