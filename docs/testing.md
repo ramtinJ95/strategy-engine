@@ -2258,12 +2258,12 @@ with three arrivals at tick 922. The plots remain unloaded. Change
 As in resident `traffic`, an occupied space makes a walker wait; there are
 no supply grants to keep the whole pass clear.
 
-`traffic` replaces a solo or traffic trial only after every outbound and
+`traffic` replaces the current trial only after every outbound and
 return leg is ready. `step`, `step_census`, `census`, `resident`,
 `lane_distance` (single trips only), convoy hold/release and `clear_motion`
 work as in the resident session. `avoid` needs an authored-road snapshot
-and returns `avoid not supported on a streamed session yet`. Supply and
-the whole-plan `fingerprint` still require a resident session. Worker counts
+and returns `avoid not supported on a streamed session yet`. The
+whole-plan `fingerprint` still requires a resident session. Worker counts
 in a parallel census are scheduler telemetry, not replay state.
 
 The [forecast limits](#forecast-a-crossing-without-loading-the-view) apply
@@ -2279,6 +2279,39 @@ until it succeeds.
 One 512-byte mask guards the union of all lane dependencies, even during
 holds and return trips. Conflicting saves fail as for a solo walk. Disjoint
 saves leave the trial running. Ticks allocate no memory and read no pages.
+
+### Deliver stock across an unloaded pass
+
+Use the same unedited four-home `pass.sqlite`. Two crews leave opposite
+ends of the pass. One carries ore to a mill at `plot2`; the other needs
+the same road to deliver coal. No `focus` or `settle` is required.
+
+```sh
+"$bin" --regions --navigation "$dir/pass.sqlite" < tests/terrain/pass-supply.jsonl
+```
+
+At tick 270 the ore is crossing the seam, not yet in the mill. The coal
+is reserved at `plot3` while its crew yields. Read `custody_trace` to see
+both tickets. The mill receives the ore at 540, starts work at 541 and
+finishes one bar at 561. The coal reaches `plot4` at 1,081. Both crews
+are home at 2,164. `supply_plan` now shows one bar at `plot2` and one
+coal at `plot4`. Set `right_of_way` to `false` in the plan to see both
+carriers stall at tick 258 before either delivery.
+
+`supply` prepares every loaded trip and empty return, including requests
+waiting for stock. It checks each production building on its own simulation
+page and guards that page against saves even when no carrier visits it.
+`restock`, `reorder`, `supply_plan` and `custody_trace` use the resident
+[stock rules](#dispatch-from-finite-stock). Replacing a trial starts a
+new custody log. Evicting a region does not.
+
+The traffic budgets above apply to the entire plan, including stations.
+More than 1 MiB of decoded plan storage fails with `supply exceeds setup
+work budget` before reading pages. The resident limits on crews, requests,
+stock bins, production and custody history still apply. The optional
+`track_distance` and `surface_distance` commands remain resident-only.
+The tests reconstruct the baked plan separately to compare all nine
+fingerprint sections; the streamed session never loads a whole plan.
 
 ## Cross a terrace
 
