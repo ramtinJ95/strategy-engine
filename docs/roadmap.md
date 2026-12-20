@@ -318,7 +318,11 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Pin today's portal-only retry: a shelf house beside a shorter authored spur still gets the 10 m stair connection (#125)
 - [ ] Assert that `generated_roads` is empty after the authored `short` road is added in `terrace_rim_retry_skips_a_shorter_connection_to_an_authored_road`
 - [ ] Reuse the router across rim rejections while the roads are unchanged, or bound the work: each later road can trigger another solve of a retried anchor, giving O(N²) loop passes
-- [ ] Normalise decimal flush faces like heights: `center: [0,0.2]`, `size: [16.2,12]` and `edge_z: -7.9` currently miss by a rounding step
+- [x] [Normalise decimal flush faces](testing.md#decimal-terrace-faces) like heights: `center: [0,0.2]`, `size: [16.2,12]` and `edge_z: -7.9` (#108)
+- [ ] Draw the SVG preview’s south edge from the span bounds; the rectangle starts at the resolved north face but takes its height from `world_size`
+- [ ] Test an unattached east–west span beside a terrace when its north face matches `edge_z` in whole-centimetre arithmetic
+- [ ] Check the 4 m shoulders at a resolved rim: `opening_width <= size[0] - 8` uses the authored length, not the resolved length
+- [ ] Pin the limits of decimal face resolution: only the north face attached to a terrace uses the declared edge; free faces still use the binary size
 - [x] Pin north before south in `Crossing::grades` and the position of `north_terrace_x` in the `Span` fingerprint encoding (#100, #125)
 - [x] Assert the pick's ground point and elevation beside the terrace rim (about `[1, z]` and 3.6) so a side-face hit cannot pass (#100)
 - [x] Document and pin the nearly parallel approach to the north terrace landing: `[[-7, -9 - 1e-12], [1, -9]]` is accepted while the exactly parallel road is refused (#125)
