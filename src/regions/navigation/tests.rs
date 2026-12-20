@@ -69,6 +69,40 @@ fn two_pinned_roads_keep_ids_order_and_f64_bits() {
 }
 
 #[test]
+fn writer_refuses_each_unsupported_link_before_creating_tables() {
+    let db = Connection::open_in_memory().unwrap();
+    let world = crate::World::default();
+    let mut map = world.snapshot();
+    let reject = |map: &Snapshot| {
+        assert_eq!(
+            write(&db, map).unwrap_err().to_string(),
+            "navigation v1 requires pinned Highlands roads"
+        );
+        assert!(!db.table_exists(None, "navigation").unwrap());
+    };
+    let link = [DVec2::ZERO, DVec2::X];
+    map.generated_roads.push(Road::Plain(link.to_vec()));
+    reject(&map);
+    map.generated_roads.clear();
+    map.stair_link = Some(link);
+    reject(&map);
+    map.stair_link = None;
+    map.crossings.insert(
+        "ridge",
+        crate::Crossing {
+            ground: link,
+            upper: link,
+            stairs: None,
+            west: None,
+            east: None,
+            north: None,
+            south: None,
+        },
+    );
+    reject(&map);
+}
+
+#[test]
 fn global_budget_charges_dense_graph_and_owner_cover_together() {
     budget(1, 4, 18, 19460).unwrap();
     budget(1, 4, 32, 0).unwrap();

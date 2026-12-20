@@ -108,7 +108,10 @@ pub(crate) fn compare_with(
     }
     reference.network.set(Ok(old)).unwrap();
     let baked = package.is_some();
+    let empty = World::default();
     if let Some(nav) = package {
+        // No resident pass to rebuild if the injected graph is bypassed.
+        actual.world = &empty;
         actual.network.set(Ok(nav._graph)).unwrap();
     }
     let mut session = Session {
