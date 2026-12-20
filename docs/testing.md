@@ -1477,8 +1477,40 @@ Expect a width refusal naming `climb`, then tick 751 on the original
 1.3 m road. The batch exits nonzero. A wet footprint fails first. For
 each facet touched by the swept square body, half the width times
 `|dh/dx| + |dh/dz|` must stay below the walking clearance (about
-0.22 m). No ground is cut or raised. The bounding window is limited
-to 2,048 cells, paint to 4,096 triangles and motion to 4,096 points.
+0.22 m). No ground is cut or raised.
+
+**Which trips follow the hill?** A door-to-door trip, including a traffic
+lane, follows the native road only on ground legs whose two graph endpoints
+lie on the stroke. Check those endpoints before merging nearby junctions
+in the route reply. A spur meeting the trip at just one point does not
+count. Custom `points`, `on` and `via` walks still follow ground relief
+without a road.
+
+Replay `cargo test --locked --test relief native_road_survives_chained`.
+Two joins 8 nm apart leave the eastbound waypoint 16 nm off the hill
+road. The carrier still climbs: at tick 500 its centre is 1.6247 m high
+eastbound and 1.6084 m westbound. Either direction takes 1,588 ticks.
+
+A relief profile fits **4,096 points**, including facet cuts and both
+indoor endpoints on a door-to-door trip. A flat trip without spans,
+stairs or a native leg needs no such profile. Replay
+`cargo test --locked --test relief unrelated_native_road`: 4,095 graph
+waypoints plus two indoor points arrive at tick **4,045**, unchanged
+after adding a remote hill road or a spur.
+
+**How far can one stroke reach?** The first paint budget counts the
+entire axis-aligned box, including empty corners. On each axis subtract
+`floor(min − width/2)` from `ceil(max + width/2)`. The product must not
+exceed **2,048** one-metre cells (4,096 terrain facets). The second
+budget limits actual clipped paint to **4,096 triangles**.
+
+For example, on dry flat ground outside the field, a 1.3 m road from
+[100.65, 100.65] to [144.35, 144.35] spans 61.8 m at 45° and fits
+45 × 45 cells. Adding 1 mm to both end coordinates needs 46 × 46 and
+fails the window check. Along X from 100.65, the paint budget instead
+allows 679 m at Z = 100 or 508 m at Z = 100.5, but not another whole
+metre. These depend on grid alignment, not just length. Replay
+`cargo test --locked --test relief native_road_window` for both limits.
 
 ### Compare the ridge and flat walks
 
