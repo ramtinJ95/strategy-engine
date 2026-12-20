@@ -187,7 +187,9 @@ fn daylight_reset_restores_the_saved_minute_and_trial() {
             .minute(),
         613
     );
-    editor.edit(crate::Command::SetTime(crate::Environment::default()));
+    editor.edit(crate::Command::SetTime {
+        minute: crate::Environment::NOON,
+    });
     assert_eq!(editor.session.world.environment.minute(), 720);
     editor.reset();
     assert_eq!(editor.session.world.environment.minute(), 613);

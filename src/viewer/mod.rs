@@ -185,9 +185,7 @@ fn daylight_controls(ui: &mut Ui, mode: &mut Mode) {
         });
     });
     if minute != current {
-        editor.edit(Command::SetTime(
-            Environment::new(minute).expect("bounded daylight control"),
-        ));
+        editor.edit(Command::SetTime { minute });
     }
 }
 

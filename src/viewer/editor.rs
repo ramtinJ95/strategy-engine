@@ -235,7 +235,7 @@ impl Editor {
     }
 
     pub fn edit(&mut self, command: Command) {
-        let geometry_edit = !matches!(command, Command::SetTime(_));
+        let geometry_edit = !matches!(command, Command::SetTime { .. });
         self.error = self.session.execute(command).err();
         self.dirty |= geometry_edit && self.error.is_none();
     }

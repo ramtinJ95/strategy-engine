@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize, de::Error};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct Environment {
     /// Fixed civil minute since midnight. Omit the environment for noon.
     #[schemars(range(min = 600, max = 840))]
@@ -18,10 +18,14 @@ impl Environment {
     pub const LAST: u16 = 840;
 
     pub fn new(minute: u16) -> Result<Self, &'static str> {
-        if !(Self::FIRST..=Self::LAST).contains(&minute) {
-            return Err(RANGE_ERROR);
-        }
-        Ok(Self { minute })
+        let mut environment = Self::default();
+        environment.set_minute(minute)?;
+        Ok(environment)
+    }
+
+    pub(crate) fn set_minute(&mut self, minute: u16) -> Result<(), &'static str> {
+        self.minute = checked_minute(minute)?;
+        Ok(())
     }
 
     pub fn minute(self) -> u16 {
@@ -46,8 +50,8 @@ impl Environment {
         }
     }
 
-    pub(crate) fn is_noon(&self) -> bool {
-        self.minute == Self::NOON
+    pub(crate) fn is_default(&self) -> bool {
+        *self == Self::default()
     }
 }
 
@@ -108,9 +112,14 @@ fn daylight_stays_inside_the_measured_arc() {
 
 const RANGE_ERROR: &str = "daylight requires an integer minute in 600..=840 (10:00–14:00)";
 
-fn read_minute<'de, D: Deserializer<'de>>(input: D) -> Result<u16, D::Error> {
+fn checked_minute(minute: u16) -> Result<u16, &'static str> {
+    (Environment::FIRST..=Environment::LAST)
+        .contains(&minute)
+        .then_some(minute)
+        .ok_or(RANGE_ERROR)
+}
+
+pub(crate) fn read_minute<'de, D: Deserializer<'de>>(input: D) -> Result<u16, D::Error> {
     let minute = u16::deserialize(input).map_err(|_| D::Error::custom(RANGE_ERROR))?;
-    Environment::new(minute)
-        .map(Environment::minute)
-        .map_err(D::Error::custom)
+    checked_minute(minute).map_err(D::Error::custom)
 }

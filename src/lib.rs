@@ -50,7 +50,11 @@ pub enum Command {
         plan: Plan,
     },
     /// Change resident daylight without editing geometry or restarting the trial.
-    SetTime(Environment),
+    SetTime {
+        #[schemars(range(min = 600, max = 840))]
+        #[serde(deserialize_with = "environment::read_minute")]
+        minute: u16,
+    },
     /// Rebake a pair of ridges, keeping authored plots, roads and prop seeds.
     Relief {
         plan: Relief,
@@ -338,7 +342,7 @@ impl std::ops::Deref for PlacedSite {
 
 #[derive(Clone, Default, Debug, Serialize)]
 pub struct World {
-    #[serde(skip_serializing_if = "Environment::is_noon")]
+    #[serde(skip_serializing_if = "Environment::is_default")]
     pub environment: Environment,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     spans: BTreeMap<String, Span>,
@@ -738,8 +742,8 @@ impl Session {
                 }
                 *world = next.world;
             }
-            Command::SetTime(environment) => {
-                world.environment = environment;
+            Command::SetTime { minute } => {
+                world.environment.set_minute(minute)?;
                 return Ok(Reply::Applied);
             }
             Command::Relief { plan } => world.set_relief(plan)?,

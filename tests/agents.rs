@@ -147,6 +147,15 @@ fn saved_daylight_is_validated_and_reset_restores_noon() {
     let input: Value = serde_json::from_str(&saved).unwrap();
     apply(&mut session, json!({"op":"map","plan":input}));
     assert_eq!(saved, plan(&session));
+    assert!(session.execute(Command::SetTime { minute: 599 }).is_err());
+    assert_eq!(saved, plan(&session));
+    assert!(serde_json::from_value::<Command>(json!({"op":"set_time"})).is_err());
+    apply(
+        &mut session,
+        json!({"op":"map","plan":{"sites":{},"environment":{}}}),
+    );
+    assert_eq!(original, plan(&session));
+    apply(&mut session, json!({"op":"set_time","minute":600}));
     apply(&mut session, json!({"op":"map","plan":{"sites":{}}}));
     assert_eq!(original, plan(&session));
 
