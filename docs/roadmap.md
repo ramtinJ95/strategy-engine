@@ -264,6 +264,7 @@ the release and compare again.
 - [ ] Repeat the reservation wait at the west mouth and with a wide carrier
 - [ ] Resolve site support and clearance per surface and draw graded approaches
 - [x] Carve a riverbed and model flow and wetness on resident terrain (#48)
+- [ ] Make `water` report the same `bed_elevation` on a bank slab inside the relief extent (now 0) and outside it (now deck height)
 - [ ] Carry riverbeds, flow and wetness across region seams (in review: #49)
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
 - [ ] Follow a walker on the deck, sample flow below and check bank planting across the seam
