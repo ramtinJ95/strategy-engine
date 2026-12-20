@@ -448,6 +448,36 @@ fn long_range_route_keeps_the_six_threshold_waypoints() {
 }
 
 #[test]
+fn navigation_rejects_flags_as_package_names() {
+    for flag in ["--schema", "--bogus"] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_strategy-engine"))
+            .args(["--regions", "--navigation", flag])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert!(out.stderr.starts_with(b"usage: strategy-engine"));
+    }
+}
+
+#[test]
+fn navigation_cli_requires_the_section_before_reading_commands() {
+    let legacy = Package::bake(four_homes());
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_strategy-engine"))
+        .args(["--regions", "--navigation"])
+        .arg(&legacy.0)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert!(
+        String::from_utf8(out.stderr)
+            .unwrap()
+            .contains("package has no navigation section")
+    );
+}
+
+#[test]
 fn legacy_arrays_are_not_navigation_keys() {
     let pkg = Package::bake(four_homes());
     assert!(!pkg.read().table_exists(None, "navigation").unwrap());
@@ -529,6 +559,7 @@ fn navigation_opt_out_is_not_an_unreachable_or_missing_path() {
     let pkg = Package::write(four_homes(), regions::bake_with_navigation);
     Connection::open(&pkg.0).unwrap().execute_batch("
         UPDATE navigation SET points=12;
+        UPDATE routes SET paths=json_remove(paths,'$[1]','$[0]');
         UPDATE nav_lines SET vertices=0,points=x'',opted_out=(id='plot1') WHERE id IN ('plot1','plot2');
         UPDATE sites SET plan=json_set(plan,'$.disconnected',json('true')) WHERE id='plot1';").unwrap();
     let mut stream = Stream::open_with_navigation(&pkg.0).unwrap();
@@ -565,6 +596,16 @@ macro_rules! corrupt_navigation {
 }
 
 corrupt_navigation! {
+    navigation_empty_header: "DELETE FROM navigation" => "empty navigation header";
+    navigation_missing_lines: "DROP TABLE nav_lines" => "missing navigation lines";
+    navigation_missing_cover: "DROP TABLE nav_cover" => "missing navigation owner cover";
+    navigation_id_size: "UPDATE nav_lines SET id=printf('%063d',1)||'é'" => "invalid navigation id type or size";
+    navigation_level_size: "UPDATE nav_lines SET level='grounéd'" => "invalid navigation level type or size";
+    navigation_entrance_size: "UPDATE nav_lines SET entrance=printf('%08d',1) WHERE id='plot1'" => "invalid navigation entrance type or size";
+    navigation_id_type: "UPDATE nav_lines SET id=CAST(id AS BLOB)" => "invalid navigation id type or size";
+    navigation_level_type: "UPDATE nav_lines SET level=CAST(level AS BLOB)" => "invalid navigation level type or size";
+    navigation_entrance_type: "UPDATE nav_lines SET entrance=CAST(entrance AS BLOB) WHERE id='plot1'" => "invalid navigation entrance type or size";
+    navigation_short_point: "UPDATE nav_lines SET points=substr(points,1,length(points)-16) WHERE id='plot1'" => "wrong navigation blob length";
     navigation_version: "UPDATE navigation SET version=2" => "unknown navigation version";
     navigation_duplicate: "UPDATE nav_lines SET id='plot1',points=(SELECT points FROM nav_lines WHERE id='plot1')
                            WHERE id='plot3'" => "duplicate navigation key";
@@ -577,6 +618,38 @@ corrupt_navigation! {
     navigation_recipe: "UPDATE source SET recipe=replace(recipe,'73','74')" => "navigation recipe mismatch";
     navigation_revision: "UPDATE nav_lines SET revision=1 WHERE id='pass'" => "mixed navigation revision";
     navigation_cover: "DELETE FROM nav_cover WHERE id='tree108'" => "invalid navigation owner cover";
+}
+
+corrupt_navigation! {
+    navigation_outside_map: "UPDATE nav_lines SET points=CAST(substr(points,1,16)||x'00000000000069400000000000000000'||substr(points,33) AS BLOB) WHERE id='plot1'" => "point outside baked terrain";
+    navigation_nan: "UPDATE nav_lines SET points=CAST(x'000000000000F87F'||substr(points,9) AS BLOB) WHERE id='pass'" => "point outside baked terrain";
+    navigation_infinity: "UPDATE nav_lines SET points=CAST(x'000000000000F07F'||substr(points,9) AS BLOB) WHERE id='pass'" => "point outside baked terrain";
+    navigation_negative_infinity: "UPDATE nav_lines SET points=CAST(x'000000000000F0FF'||substr(points,9) AS BLOB) WHERE id='pass'" => "point outside baked terrain";
+    navigation_cover_dangling: "PRAGMA foreign_keys=OFF; UPDATE nav_cover SET id='lost' WHERE id='tree108'" => "invalid navigation owner cover";
+    navigation_cover_revision: "UPDATE nav_cover SET revision=1 WHERE id='tree108'" => "invalid navigation owner cover";
+    navigation_cover_bounds: "UPDATE nav_cover SET x1=8 WHERE id='tree108'" => "invalid navigation owner cover";
+    navigation_cover_duplicate: "ALTER TABLE nav_cover RENAME TO originals;
+        CREATE TABLE nav_cover AS SELECT * FROM originals;
+        UPDATE nav_cover SET id='tree109' WHERE id='tree108';
+        UPDATE nav_cover SET (x0,z0,x1,z1)=(0,0,7,7)" => "invalid navigation owner cover";
+    navigation_rank_gap: "UPDATE nav_lines SET rank=7 WHERE id='plot4'" => "invalid navigation rank";
+    navigation_negative_rank: "UPDATE nav_lines SET rank=-1 WHERE id='pass'" => "invalid navigation rank";
+    navigation_swapped_paths: "UPDATE nav_lines SET rank=9 WHERE id='plot1';
+        UPDATE nav_lines SET rank=1 WHERE id='plot2'; UPDATE nav_lines SET rank=2 WHERE id='plot1'" => "invalid navigation path order";
+    navigation_descending_roads: "UPDATE navigation SET roads=2,points=24;
+        UPDATE nav_lines SET rank=rank+10; UPDATE nav_lines SET rank=rank-9;
+        INSERT INTO nav_lines SELECT 0,0,'west',level,NULL,0,vertices,points FROM nav_lines WHERE id='pass'" => "invalid pinned navigation order";
+}
+
+corrupt_navigation! {
+    navigation_extra_road: "UPDATE navigation SET roads=2,points=24;
+        UPDATE nav_lines SET rank=rank+10 WHERE rank>0; UPDATE nav_lines SET rank=rank-9 WHERE rank>0;
+        INSERT INTO nav_lines SELECT 1,0,'west',level,NULL,0,vertices,points FROM nav_lines WHERE id='pass'" => "navigation roads differ from baked routes";
+    navigation_replaced_road: "UPDATE navigation SET points=14; UPDATE nav_lines SET vertices=2,
+        points=x'0000000000002440000000000000244000000000000034400000000000003440' WHERE id='pass'" => "navigation roads differ from baked routes";
+    navigation_signed_zero: "UPDATE nav_lines SET points=CAST(substr(points,1,32)||x'0000000000000080'||substr(points,41) AS BLOB) WHERE id='pass'" => "navigation roads differ from baked routes";
+    navigation_other_door: "UPDATE nav_lines SET points=(SELECT points FROM nav_lines WHERE id='plot3') WHERE id='plot1'" => "invalid navigation entrance";
+    navigation_spliced_path: "UPDATE nav_lines SET points=CAST(substr(points,1,16)||(SELECT substr(points,17) FROM nav_lines WHERE id='plot3') AS BLOB) WHERE id='plot1'" => "navigation paths differ from baked routes";
 }
 
 #[test]

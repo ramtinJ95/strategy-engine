@@ -84,9 +84,21 @@ fn two_pinned_roads_keep_ids_order_and_f64_bits() {
     )
     .unwrap();
     world.place("farm".into(), farm).unwrap();
-    write(&db, &world.snapshot()).unwrap();
+    let map = world.snapshot();
+    write(&db, &map).unwrap();
     cover(&db, 96, "farm", &world.sites["farm"]).unwrap();
-    let nav = read(&db, 96, 1).unwrap().unwrap();
+    let header = super::super::storage::Header {
+        recipe: crate::Recipe {
+            homes: 1,
+            side: 96,
+            ..Default::default()
+        },
+        roads: map.roads().map(|r| r.to_vec()).collect(),
+        paths: map.paths.values().flatten().map(|r| r.to_vec()).collect(),
+        bounds: [0., 0.],
+        revision: 0,
+    };
+    let nav = read(&db, &header, &["pass", "west"]).unwrap().unwrap();
     assert_eq!(nav.paths().next().unwrap().0, "farm");
     assert_eq!(
         nav.roads()
@@ -94,6 +106,40 @@ fn two_pinned_roads_keep_ids_order_and_f64_bits() {
             .collect::<Vec<_>>(),
         [("pass", 1.1f64.to_bits()), ("west", (-1.1f64).to_bits())]
     );
+}
+
+#[test]
+fn writer_refuses_each_unsupported_link_before_creating_tables() {
+    let db = Connection::open_in_memory().unwrap();
+    let world = crate::World::default();
+    let mut map = world.snapshot();
+    let reject = |map: &Snapshot| {
+        assert_eq!(
+            write(&db, map).unwrap_err().to_string(),
+            "navigation v1 requires pinned Highlands roads"
+        );
+        assert!(!db.table_exists(None, "navigation").unwrap());
+    };
+    let link = [DVec2::ZERO, DVec2::X];
+    map.generated_roads.push(Road::Plain(link.to_vec()));
+    reject(&map);
+    map.generated_roads.clear();
+    map.stair_link = Some(link);
+    reject(&map);
+    map.stair_link = None;
+    map.crossings.insert(
+        "ridge",
+        crate::Crossing {
+            ground: link,
+            upper: link,
+            stairs: None,
+            west: None,
+            east: None,
+            north: None,
+            south: None,
+        },
+    );
+    reject(&map);
 }
 
 #[test]

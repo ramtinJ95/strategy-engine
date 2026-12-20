@@ -147,12 +147,36 @@ pub(super) fn cover(db: &Connection, side: i32, id: &str, site: &PlacedSite) -> 
     Ok(())
 }
 
-pub(super) fn read(db: &Connection, side: i32, homes: u8) -> Result<Option<Navigation>> {
+// Compare the keyed lines to the exact geometry used by the survey.
+// The unkeyed arrays are a check only, never a source of identities.
+fn same_lines<'a>(mut keyed: impl Iterator<Item = &'a Road>, baked: &[Vec<DVec2>]) -> bool {
+    let bits = |p: &DVec2| p.to_array().map(f64::to_bits);
+    baked.iter().all(|points| {
+        keyed
+            .next()
+            .is_some_and(|line| line.iter().map(bits).eq(points.iter().map(bits)))
+    }) && keyed.next().is_none()
+}
+
+pub(super) fn read(
+    db: &Connection,
+    baked: &super::storage::Header,
+    pinned: &[&str],
+) -> Result<Option<Navigation>> {
     if !db.table_exists(None, "navigation")? {
         if db.table_exists(None, "nav_lines")? || db.table_exists(None, "nav_cover")? {
             return Err("missing navigation header".into());
         }
         return Ok(None);
+    }
+    if !db.prepare("SELECT 1 FROM navigation")?.exists([])? {
+        return Err("empty navigation header".into());
+    }
+    if !db.table_exists(None, "nav_lines")? {
+        return Err("missing navigation lines".into());
+    }
+    if !db.table_exists(None, "nav_cover")? {
+        return Err("missing navigation owner cover".into());
     }
     let (version, same, roads, paths, points): (i64, bool, i64, i64, i64) = db.query_one(
         "SELECT version, recipe=(SELECT recipe FROM source),roads,paths,points FROM navigation",
@@ -167,6 +191,7 @@ pub(super) fn read(db: &Connection, side: i32, homes: u8) -> Result<Option<Navig
     }
     let sites = db.query_one("SELECT count(*) FROM sites", [], |r| r.get(0))?;
     budget(roads, paths, points, sites)?;
+    let side = i32::from(baked.recipe.side);
 
     let mut inputs = Inputs {
         roads: vec![],
@@ -174,21 +199,32 @@ pub(super) fn read(db: &Connection, side: i32, homes: u8) -> Result<Option<Navig
         spans: vec![],
     };
     let mut road_ids: Vec<String> = vec![];
-    let mut entrances = BTreeMap::new();
-    // Check the blob length in SQLite before materializing its contents.
+    let mut entrances = BTreeMap::<String, _>::new();
+    // typeof and octet_length read column metadata without fetching the
+    // payload. Cap text at 64 bytes, "ground" and a quoted side ("north").
+    // Keep SQL NULL distinct from a malformed entrance on a pinned road.
     let mut lines = db.prepare(
-        "SELECT rank,revision,id,level,entrance,opted_out,vertices,
-        CASE WHEN vertices BETWEEN 0 AND 32 AND length(points)=16*vertices THEN points END
+        "SELECT rank,revision,
+        CASE WHEN typeof(id)='text' AND octet_length(id)<=?1 THEN id END,
+        CASE WHEN typeof(level)='text' AND octet_length(level)<=?2 THEN level END,
+        CASE WHEN typeof(entrance)='text' AND octet_length(entrance)<=7 THEN entrance
+             WHEN typeof(entrance)!='null' THEN 0 END,
+        opted_out,vertices,
+        CASE WHEN typeof(points)='blob' AND vertices BETWEEN 0 AND 32
+             AND length(points)=16*vertices THEN points END
         FROM nav_lines ORDER BY rank",
     )?;
-    let mut rows = lines.query([])?;
+    let mut rows = lines.query(params![crate::MAX_ID_LEN as i64, GROUND.len() as i64])?;
     let mut remaining = points;
     let mut rank = 0;
     while let Some(row) = rows.next()? {
         if row.get::<_, i64>(1)? != 0 {
             return Err("mixed navigation revision".into());
         }
-        let id = row.get_ref(2)?.as_str()?;
+        let id = row
+            .get_ref(2)?
+            .as_str()
+            .map_err(|_| "invalid navigation id type or size")?;
         if crate::validate_id(id).is_err() {
             return Err("missing or invalid navigation key".into());
         }
@@ -198,7 +234,12 @@ pub(super) fn read(db: &Connection, side: i32, homes: u8) -> Result<Option<Navig
         if rank >= roads + paths || row.get::<_, i64>(0)? != rank {
             return Err("invalid navigation rank".into());
         }
-        if row.get_ref(3)?.as_str()? != GROUND {
+        if row
+            .get_ref(3)?
+            .as_str()
+            .map_err(|_| "invalid navigation level type or size")?
+            != GROUND
+        {
             return Err("missing navigation level".into());
         }
         let n = row.get::<_, i64>(6)?;
@@ -213,9 +254,7 @@ pub(super) fn read(db: &Connection, side: i32, homes: u8) -> Result<Option<Navig
         for pair in data.as_chunks::<16>().0 {
             let xy = pair.as_chunks::<8>().0;
             let at = DVec2::new(f64::from_le_bytes(xy[0]), f64::from_le_bytes(xy[1]));
-            if !crate::in_bounds(at) {
-                return Err("invalid navigation coordinate".into());
-            }
+            super::check_point(side, at)?;
             line.push(at);
         }
         let out: bool = row.get(5)?;
@@ -230,10 +269,10 @@ pub(super) fn read(db: &Connection, side: i32, homes: u8) -> Result<Option<Navig
             road_ids.push(id.into());
             inputs.roads.push(Road::Plain(line));
         } else {
-            let key = row.get_ref(4)?.as_str()?;
-            if key.len() > 7 {
-                return Err("invalid navigation entrance".into());
-            }
+            let key = row
+                .get_ref(4)?
+                .as_str()
+                .map_err(|_| "invalid navigation entrance type or size")?;
             let door: Side = serde_json::from_str(key)?;
             let plan: String = db
                 .query_one(
@@ -250,6 +289,12 @@ pub(super) fn read(db: &Connection, side: i32, homes: u8) -> Result<Option<Navig
             {
                 return Err("invalid navigation entrance".into());
             }
+            if entrances
+                .last_key_value()
+                .is_some_and(|(key, _)| key.as_str() >= id)
+            {
+                return Err("invalid navigation path order".into());
+            }
             entrances.insert(
                 id.into(),
                 (door, out, (n != 0).then_some(Road::Plain(line))),
@@ -259,17 +304,33 @@ pub(super) fn read(db: &Connection, side: i32, homes: u8) -> Result<Option<Navig
         rank += 1;
     }
     if rank != roads + paths
-        || paths != i64::from(homes)
+        || paths != i64::from(baked.recipe.homes)
         || remaining != 0
-        || !road_ids.iter().any(|id| id == "pass")
+        || pinned
+            .iter()
+            .any(|key| !road_ids.iter().any(|id| id == key))
     {
         return Err("missing navigation key or points".into());
     }
+    if road_ids != pinned || !same_lines(inputs.roads.iter(), &baked.roads) {
+        return Err("navigation roads differ from baked routes".into());
+    }
+    let connected = entrances.values().filter_map(|(_, _, road)| road.as_ref());
+    if !same_lines(connected, &baked.paths) {
+        return Err("navigation paths differ from baked routes".into());
+    }
     let count: i64 = db.query_one("SELECT count(*) FROM nav_cover", [], |r| r.get(0))?;
-    if count != sites || db.prepare("SELECT 1 FROM nav_cover c LEFT JOIN sites s USING(id)
-        WHERE s.id IS NULL OR c.revision IS NOT 0 OR
-          (0<=x0 AND x0<=x AND x<=x1 AND x1<?1 AND 0<=z0 AND z0<=z AND z<=z1 AND z1<?1) IS NOT TRUE")?
-        .exists([side/SIDE])? {
+    // Equal row counts and that many distinct valid matches prove both
+    // directions, even if a damaged table lost its primary key.
+    if count != sites
+        || db.query_one(
+            "SELECT count(DISTINCT c.id) FROM nav_cover c JOIN sites s USING(id)
+         WHERE c.revision IS 0 AND 0<=x0 AND x0<=x AND x<=x1 AND x1<?1
+           AND 0<=z0 AND z0<=z AND z<=z1 AND z1<?1",
+            [side / SIDE],
+            |r| r.get::<_, i64>(0),
+        )? != sites
+    {
         return Err("invalid navigation owner cover".into());
     }
     // Every level was validated above; ground needs no borrowed registry.
