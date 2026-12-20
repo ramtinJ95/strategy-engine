@@ -457,6 +457,13 @@ cargo test --locked --test agents working_street
 cargo test --locked --release --test agents working_street::contact_sheet -- --ignored --nocapture
 ```
 
+The headless test follows both store carriers. At ticks 29/30 the second
+grain goes from reserved to carried. The mill holds one grain at 1,118,
+two at 1,119 and none at 1,120 as milling starts. Both carriers are home
+at 2,227; the next two grain are reserved at 2,228. The test balances
+each bin and request and compares replies through completion after
+rejected orders and edits at 0, 360 and 1,119.
+
 To inspect the same street replay command by command:
 
 ```sh
