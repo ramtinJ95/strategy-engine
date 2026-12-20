@@ -81,7 +81,8 @@ fn captures_show_wear_only_on_the_named_surface() {
     for i in [1, 3] {
         let [a, b] = [&clean, &worn].map(|r| decode_png(&r[i], [832, 832]));
         let mut sums = [(0i64, 0); 6];
-        for (k, (p, q)) in a.chunks_exact(4).zip(b.chunks_exact(4)).enumerate() {
+        let pixels = a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0);
+        for (k, (p, q)) in pixels.enumerate() {
             let x = (k % 832) as f64 + 0.5;
             let y = (k / 832) as f64 + 0.5;
             let mask = cells.iter().position(|&(u, v, h)| {
