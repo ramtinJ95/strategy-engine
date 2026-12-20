@@ -212,29 +212,37 @@ impl Drainage {
             }
             i = node.receiver;
         }
-        // Prefer a complete 10 m bank, including room for the lateral
-        // bends. For a short reach let the terminal shelf taper against
-        // the frame instead, still at least two drainage cells inland.
+        // Seek a receiving bed that can be cut below base level. Keep
+        // following receivers on the outer flank, leaving room for the
+        // last four metres of shore. The fit verifies the actual low.
         let inset = f64::from(self.half) - MARGIN - 2.;
-        let n = path
+        let limit = f64::from(self.half - STEP);
+        let mut n = path
             .iter()
             .position(|s| s.at.abs().max_element() > inset)
-            .unwrap_or(path.len());
-        // A steep lip here still has one legal cell below it. Take
-        // that last step rather than perch the outlet on the crest.
-        let crest = n >= 4
-            && n < path.len()
-            && path[n - 1].head > 3.
-            && path[n - 1].head - path[n].head > 1.;
-        path.truncate((n + usize::from(crest)).max(4));
-        let source = path[0].at;
-        if path.len() < 4
-            || source.abs().max_element() > inset
-            || path
-                .iter()
-                .any(|s| s.at.abs().max_element() > inset + f64::from(STEP))
+            .unwrap_or(path.len())
+            .max(4);
+        if path.len() < n
+            || path[0].at.abs().max_element() > inset
+            || path[..n].iter().any(|s| s.at.abs().max_element() > limit)
         {
             return Err("spillway needs three reaches inside the outlet setback".into());
+        }
+        while n < path.len() && path[n - 1].head > 2.3 && path[n].at.abs().max_element() <= limit {
+            n += 1;
+        }
+        path.truncate(n);
+
+        // Keep a steep final step normal to the frame, so the bank
+        // does not spill down the flank beside a diagonal outlet.
+        if path[n - 1].at.abs().max_element() == limit && path[n - 2].at.abs().max_element() < limit
+        {
+            let outer = path[n - 1].at.abs();
+            if outer.x > outer.y {
+                path[n - 1].at.y = path[n - 2].at.y;
+            } else {
+                path[n - 1].at.x = path[n - 2].at.x;
+            }
         }
         Ok(path)
     }
@@ -257,6 +265,8 @@ impl Drainage {
         // first over deep hollows, then vary bend smoothing, vertical
         // fit and sill depth. Never move an endpoint or drop a receiver.
         let deep = path.iter().any(|s| s.head - height(s.at) > 1.85);
+        let path_end_high =
+            path.last().unwrap().at.abs().max_element() == f64::from(self.half - STEP);
         let mut candidate = path.clone();
         let mut reason = None;
         use Outlet::{Channel, Lake};
@@ -301,6 +311,9 @@ impl Drainage {
                 reason.push_str("; without ponding the cut exceeds 4.5 m");
             }
         }
+        if path_end_high {
+            reason.push_str("; no low terminal basin fits on the outer flank");
+        }
         Err(reason)
     }
 }
@@ -333,7 +346,6 @@ impl Station {
 pub(crate) struct River {
     path: Vec<Station>,
     lakes: Vec<bool>,
-    impounded: bool,
     // Sparse rows in world (z, x) order, including both banks.
     corridor: BTreeMap<(i32, i32), (f32, Sample)>,
     seed: u32,
@@ -362,6 +374,20 @@ impl River {
                     return Err(format!("uncontained spillway near [{x},{z}]"));
                 }
             }
+        }
+        // Native terrain outside the corridor is nonnegative. Check
+        // *all* dry cuts, stronger than a twelve-metre shore buffer.
+        let terminal = self.path.last().unwrap().head;
+        if terminal > 0.
+            || self
+                .corridor
+                .values()
+                .any(|&(bed, w)| w.depth <= 0. && f64::from(bed) + TOLERANCE < terminal)
+        {
+            return Err(
+                "spillway cannot sustain a descending channel: terminal basin above nearby ground"
+                    .into(),
+            );
         }
         let mut tile = None;
         let mut previous = f64::INFINITY;
@@ -555,6 +581,19 @@ impl River {
                 p.head = p.head.min(s.head);
             }
         }
+        // Lower the receiving bed below the zero plain, not just
+        // below a lip at the edge. Approach it along the course (not
+        // distance across a bend) with a fall based on the last link.
+        let basin = path[end].head.min(-0.06);
+        let heel = height(path[end].at);
+        let drop = ((height(path[end - 4].at) - heel) / 4. + 0.3).clamp(0.25, 1.35);
+        let mut d: f64 = 0.;
+        for i in (0..=end).rev() {
+            if i < end {
+                d += path[i].at.distance(path[i + 1].at);
+            }
+            path[i].head = path[i].head.min(basin + (d - 0.25).max(0.) * drop);
+        }
         if path[0].head >= ceiling - 0.03 {
             Self::avoid_rims(&mut path, &height);
         }
@@ -565,7 +604,6 @@ impl River {
         }
         Self {
             path,
-            impounded: lakes.contains(&true),
             lakes,
             corridor: BTreeMap::new(),
             seed,
@@ -635,10 +673,9 @@ impl River {
         let from = s.at.distance(self.path[0].at);
         let to = s.at.distance(self.path.last().unwrap().at);
         // A lake's shore is set by the saddle, not today's release.
-        // Use the reference river's 1.45 m³/s section for excavation so
-        // a wider spring cannot force a lower outlet. Actual q still
-        // controls current and wetness throughout the lake.
-        let flow = if self.impounded {
+        // Use the reference section only within the lake. Above and
+        // below it size the channel for the actual discharge.
+        let flow = if self.lakes[reach] && a.head == b.head {
             1.45_f64.sqrt()
         } else {
             (s.q * 0.001).sqrt()
@@ -656,6 +693,9 @@ impl River {
             .clamp(1.05, 4.5);
         let depth =
             (0.38 + flow * 0.19 - rapids * 0.05) * (1. - spring) + spring * (0.26 + hollow * 0.03);
+        // Allow up to 5 m/s in the steepest rapids. Deepen the
+        // section if it cannot otherwise transport its through-flow.
+        let depth = depth.max(s.q * 0.001 / (4. / 3. * radius * 5.));
         let r = d / (radius * softness).max(1.3);
         // A broad fold into the original slope, then a rounded
         // thalweg. The shoreline is the intersection with the fitted

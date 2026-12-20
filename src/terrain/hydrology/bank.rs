@@ -87,8 +87,11 @@ impl Bank {
             if d > CORE
                 && (d >= limit
                     || p.sample.depth <= 0.
-                    || p.native - p.stage > MAX_CUT - 0.1
+                    // Above base level, widening a deep cut risks
+                    // opening the channel down the side of the hill.
+                    || p.native - p.stage > if p.stage > 0. { 2.5 } else {MAX_CUT - 0.1}
                     || p.edge < 2.
+                    || p.margin < 4.
                     || p.neighbours().any(|(j, r)| {
                         points[j].native
                             < p.stage.max(p.native - grade(p.slope, points[j].slope, r))
@@ -179,7 +182,7 @@ impl Bank {
     // Fit the sculpted channel between the minimum cut and the highest
     // neighbouring stage. A second relaxation (cones in the other
     // direction) takes the greatest grade-limited cut below this target.
-    fn finish(points: &mut [Self]) -> Result<(), String> {
+    fn finish(points: &mut [Self], terminal: f64) -> Result<(), String> {
         // Blend the preferred cuts across bends. Count edge-sharing wet
         // corners to ramp the signed depth through zero between samples
         // on diagonal shores. Never reshape the centreline facets here.
@@ -208,12 +211,23 @@ impl Bank {
             .collect();
         for (p, target) in points.iter_mut().zip(targets) {
             let edge = p.edge;
-            let bank = if p.wet { MAX_CUT } else { p.native - p.bank };
-            let cap = bank.min(edge_limit(if p.distance >= MARGIN - 2. && p.margin >= 3. {
+            let bank = if p.wet {
+                MAX_CUT
+            } else {
+                p.native - p.bank.max(terminal)
+            };
+            let support = if p.distance >= MARGIN - 2. && p.margin >= 3. {
                 edge.max(p.margin - 1.)
             } else {
                 edge
-            }));
+            };
+            // A steep outlet may need the full grade on the third row
+            // from the frame. The final two rows still taper to zero.
+            let cap = bank.min(if edge == 3. && p.margin == 3. {
+                edge_limit(2.) + 0.9
+            } else {
+                edge_limit(support)
+            });
             if p.cut > cap + TOLERANCE {
                 return Err(p.error("bank too steep at the edge"));
             }
@@ -431,6 +445,7 @@ impl River {
                     native,
                     slope: 0.,
                     stage: self.path[i].between(self.path[i + 1], t).head,
+
                     distance: d,
                     edge,
                     margin,
@@ -467,8 +482,10 @@ impl River {
                 .fold(0., f64::max);
         }
         Bank::flood(&mut points, source);
+
         Bank::constrain(&mut points, source)?;
-        Bank::finish(&mut points)?;
+        let terminal = self.path.last().unwrap().head;
+        Bank::finish(&mut points, terminal)?;
         // Two bounded passes tighten station constraints. check_profile
         // verifies the actual result even if the projections conflict.
         for _ in 0..2 {
@@ -476,7 +493,7 @@ impl River {
                 break;
             }
             Bank::constrain(&mut points, source)?;
-            Bank::finish(&mut points)?;
+            Bank::finish(&mut points, terminal)?;
         }
         for p in &points {
             let mut sample = p.sample;
