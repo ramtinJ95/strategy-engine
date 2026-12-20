@@ -922,14 +922,19 @@ impl Session {
             .trial
             .as_mut()
             .ok_or("start a travel or traffic trial first")?;
-        // A trial may finish before the end of the batch. Count only the
-        // ticks it consumed, once, before choosing either reply format.
-        let accepted = match trial {
+        // Count the accepted prefix even if production refuses the next
+        // tick. Traffic commits its tick only after dispatch succeeds.
+        let (accepted, result) = match trial {
             Trial::Solo(_) if compact => return Err("start a traffic trial first".into()),
-            Trial::Solo(m) => m.advance(ticks),
-            Trial::Traffic(t) => t.advance(ticks),
+            Trial::Solo(m) => (m.advance(ticks), Ok(())),
+            Trial::Traffic(t) => {
+                let before = t.tick;
+                let result = t.advance(ticks);
+                ((t.tick - before) as u32, result)
+            }
         };
         self.world.environment.advance(accepted);
+        result?;
         Ok(match trial {
             Trial::Traffic(t) if compact => Reply::Census(t.census()),
             _ => trial.reply(),
