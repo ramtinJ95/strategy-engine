@@ -1,0 +1,259 @@
+use super::{near, reject, send, stepped_forecast, trip};
+use serde_json::{Value, json};
+use strategy_engine::{Command, Session};
+
+fn scene() -> [Value; 2] {
+    let mut lines = include_str!("../../scenes/grade.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap());
+    [lines.next().unwrap(), lines.next().unwrap()]
+}
+
+#[test]
+fn the_crate_changes_surface_at_each_rim_without_climbing_or_waiting() {
+    for (from, to) in [("west", "east"), ("east", "west")] {
+        let [map, mut flows] = scene();
+        flows["flows"][0]["from"] = json!(from);
+        flows["flows"][0]["to"] = json!(to);
+        let mut traffic = Session::default();
+        send(&mut traffic, map.clone());
+        let start = send(&mut traffic, flows);
+        let mut solo = Session::default();
+        send(&mut solo, map.clone());
+        let cmd = trip(json!({"between":{"from":from,"to":to}}), 0.8);
+        let mut forecast = stepped_forecast(&mut solo, cmd.clone(), 720);
+        assert_eq!(forecast["tick"], 720);
+        assert_eq!(forecast["distance"], 24.);
+        forecast.as_object_mut().unwrap().remove("result");
+        assert_eq!(start["lanes"][0]["forecast"], forecast);
+        send(&mut solo, cmd);
+
+        let mut via = Session::default();
+        send(&mut via, map);
+        let route = send(&mut via, json!({"op":"route","from":from,"to":to}));
+        for p in route["via"].as_array().unwrap() {
+            let x = p["at"][0].as_f64().unwrap();
+            assert_eq!(p["level"], if x.abs() < 8. { "pass" } else { "ground" });
+        }
+        let cmd = trip(json!({"via":route["via"]}), 0.8);
+        let doors = stepped_forecast(&mut via, cmd.clone(), 690);
+        assert_eq!(doors["tick"], 690);
+        send(&mut via, cmd);
+        for tick in 0..720 {
+            let agent = &traffic.traffic().unwrap().agents[0];
+            let walker = solo.motion().unwrap();
+            let level = if (120..=600).contains(&tick) {
+                "pass"
+            } else {
+                "ground"
+            };
+            assert_eq!(agent.level.as_deref(), Some(level), "tick {tick}");
+            assert_eq!(agent.position, Some(walker.position));
+            assert_eq!(agent.level, walker.level);
+            assert_eq!(walker.position.y, walker.points[0].y);
+            assert_eq!(agent.wait_ticks, 0);
+            if tick == 360 {
+                let below = &traffic.traffic().unwrap().agents[1];
+                let p = below.position.unwrap();
+                assert_eq!([p.x, p.z, walker.position.x, walker.position.z], [0.; 4]);
+                assert_eq!(walker.position.y - p.y, 5.);
+                assert_eq!(below.level.as_deref(), Some("ground"));
+            }
+            // Route starts on the threshold, half a metre (15 ticks) later.
+            if (15..=705).contains(&tick) {
+                let door = via.motion().unwrap();
+                assert_eq!(door.level, walker.level);
+                assert!(door.position.distance(walker.position) < 1e-12);
+                via.execute(Command::Step { ticks: 1 }).unwrap();
+            }
+            traffic.execute(Command::Step { ticks: 1 }).unwrap();
+            solo.execute(Command::Step { ticks: 1 }).unwrap();
+        }
+        let end = send(&mut traffic, json!({"op":"step","ticks":0}));
+        for agent in end["agents"].as_array().unwrap() {
+            assert_eq!(agent["arrived_at"], 720);
+            assert_eq!(agent["wait_ticks"], 0);
+        }
+        assert_eq!(end["lanes"][0]["manifest"]["delivered"], 1);
+    }
+}
+
+#[test]
+fn a_closed_link_leaves_ground_intact_but_disconnects_the_delivery() {
+    let [map, traffic] = scene();
+    let mut s = Session::default();
+    send(&mut s, map.clone());
+    let saved = serde_json::to_string(&s.world).unwrap();
+    let before = send(&mut s, json!({"op":"inspect"}));
+    let plan: Value = serde_json::from_str(&saved).unwrap();
+    send(&mut s, json!({"op":"map","plan":plan}));
+    assert_eq!(serde_json::to_string(&s.world).unwrap(), saved);
+    assert_eq!(send(&mut s, json!({"op":"inspect"})), before);
+    for (side, x) in [("west", -1.), ("east", 1.)] {
+        let ends = [[9. * x, 0.], [7. * x, 0.]];
+        assert_eq!(before["crossings"]["pass"][side], json!(ends));
+        assert_eq!(before["paths"][side]["level"], "ground");
+        let doorway = stepped_forecast(&mut s, trip(json!({"path":side}), 0.6), 120);
+        assert_eq!(doorway["status"], "arrived");
+        let mut closed = map.clone();
+        closed["plan"]["spans"]["pass"][format!("{side}_bank")]
+            .as_object_mut()
+            .unwrap()
+            .remove("link_z");
+        send(&mut s, closed);
+        assert_eq!(
+            send(&mut s, json!({"op":"surface","at":ends[0]}))["elevation"],
+            5.
+        );
+        reject(&mut s, trip(json!({"points":ends}), 0.6), "no connection");
+        reject(
+            &mut s,
+            json!({"op":"route","from":"west","to":"east"}),
+            "no road connection",
+        );
+        reject(&mut s, traffic.clone(), "no road connection");
+        send(&mut s, map.clone());
+    }
+}
+
+#[test]
+fn grade_links_require_a_full_flat_strip_and_both_landings() {
+    let [mut map, _] = scene();
+    map["plan"]["sites"] = json!({});
+    map["plan"]["roads"] = json!({});
+    let mut s = Session::default();
+    for (key, value, reason) in [
+        ("height", 4.999998, "match deck height"),
+        ("height", 5.000002, "match deck height"),
+        ("length", 1.999, "solid ground"),
+        ("link_z", 5.001, "full width"),
+        ("link_z", -5.001, "full width"),
+    ] {
+        let mut invalid = map.clone();
+        invalid["plan"]["spans"]["pass"]["west_bank"][key] = json!(value);
+        reject(&mut s, invalid, reason);
+    }
+    for field in ["slope", "opening", "water"] {
+        let mut invalid = map.clone();
+        invalid["plan"]["spans"]["pass"]["west_bank"][field] = json!(1);
+        assert!(
+            serde_json::from_value::<Command>(invalid)
+                .unwrap_err()
+                .to_string()
+                .contains(field)
+        );
+    }
+    for (z, y) in [(5., 5.000001), (-5., 4.999999)] {
+        map["plan"]["spans"]["pass"]["west_bank"] = json!({"length":2,"height":y,"link_z":z});
+        send(&mut s, map.clone());
+        let end = stepped_forecast(&mut s, trip(json!({"points":[[-9,z],[-7,z]]}), 2.), 60);
+        assert_eq!(end["tick"], 60);
+        assert_eq!(end["distance"], 2.);
+        assert_eq!(end["level"], "pass");
+        assert_eq!(end["points"][0][1], end["position"][1]);
+    }
+    for points in [
+        [[-9., 0.], [-7., 0.]],
+        [[-8.5, -5.], [-7., -5.]],
+        [[7., 1.], [9., 1.]],
+        [[-9., -5.], [-7., -5.00000001]],
+    ] {
+        reject(&mut s, trip(json!({"points":points}), 2.), "no connection");
+    }
+    for points in [
+        [[9., 2.], [9., 7.]],
+        [[9., 2.], [9., 5.71]],
+        [[9., 2.], [8.29, 2.]],
+    ] {
+        reject(
+            &mut s,
+            trip(json!({"points":points}), 0.6),
+            "full-width support",
+        );
+    }
+    for points in [
+        [[9., 2.], [8.98, 2.]],
+        [[9., 2.], [9., 5.01]],
+        [[18.01, 2.], [18.01, 3.]],
+    ] {
+        reject(
+            &mut s,
+            json!({"op":"road","id":"lane","level":"ground","points":points}),
+            "bank rim",
+        );
+    }
+}
+
+#[test]
+fn generated_lanes_end_on_their_own_bank_beside_relief() {
+    let [mut map, _] = scene();
+    let mut s = Session::default();
+    let plan = &mut map["plan"];
+    plan["auto_roads"] = json!(true);
+    for side in ["west", "east"] {
+        plan["roads"]
+            .as_object_mut()
+            .unwrap()
+            .remove(&format!("{side}_lane"));
+    }
+    plan["relief"] = json!({"seed":73,"peak":12,"half_pass":18});
+    // The deck fits but the banks intrude one metre into ungraded relief.
+    reject(&mut s, map.clone(), "ungraded relief band");
+    for side in ["west_bank", "east_bank"] {
+        map["plan"]["spans"]["pass"][side]["length"] = json!(10);
+    }
+    send(&mut s, map);
+    let snap = send(&mut s, json!({"op":"inspect"}));
+    assert_eq!(
+        snap["generated_roads"],
+        json!([
+            {"level":"ground","points":[[9.25,0.],[9.,0.]]},
+            {"level":"ground","points":[[-9.25,0.],[-9.,0.]]}
+        ])
+    );
+    let path = send(&mut s, json!({"op":"route","from":"west","to":"east"}));
+    let end = stepped_forecast(&mut s, trip(json!({"via":path["via"]}), 0.6), 690);
+    assert_eq!(end["status"], "arrived");
+    assert_eq!(end["distance"], 23.);
+    reject(
+        &mut s,
+        json!({"op":"route","from":"north","to":"east"}),
+        "no road connection",
+    );
+}
+
+#[test]
+fn bank_probes_and_cutaway_agree_at_both_ends() {
+    let mut s = Session::default();
+    send(&mut s, scene()[0].clone());
+    for x in [-9_f64, -8., -7., 7., 8., 9.] {
+        let (level, part) = if x.abs() <= 8. {
+            ("pass", "span")
+        } else {
+            ("ground", "terrace")
+        };
+        let at = [x, 0.];
+        let surface = send(&mut s, json!({"op":"surface","at":at}));
+        assert_eq!(surface["level"], level);
+        assert_eq!(surface["part"], part);
+        assert_eq!(surface["elevation"], 5.);
+        for cutaway in [None, Some("pass")] {
+            let pick = send(
+                &mut s,
+                json!({"op":"pick","camera":{"target":at,"target_y":5,"yaw":0,"span":16},"pixel":[480,300],"cutaway":cutaway}),
+            );
+            assert_eq!(pick["terrain"], part);
+            assert_eq!(pick["level"], level);
+            near(&pick["elevation"], 5.);
+        }
+        let down = send(
+            &mut s,
+            json!({"op":"sweep","from":[x,6,0],"to":[x,4,0],"size":[0.1,0.1,0.1]}),
+        );
+        assert_eq!(down["hit"]["level"], level);
+        near(&down["hit"]["distance"], 0.95);
+        let rain = send(&mut s, json!({"op":"shelter","at":[x,4,0]}));
+        assert_eq!(rain["cover"]["level"], level);
+        assert!(send(&mut s, json!({"op":"shelter","at":[x,5.1,0]}))["cover"].is_null());
+    }
+}

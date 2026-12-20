@@ -736,15 +736,17 @@ mod drive {
     #[test]
     #[ignore = "offscreen ridge cutaway; requires a wgpu adapter"]
     fn captures_show_both_walkers_when_only_the_tunnel_cap_is_lifted() {
-        let frames = run(
-            drive("scenes/ridge.jsonl"),
-            include_str!("traces/ridge.jsonl"),
-            true,
-        );
+        check_crossing("scenes/ridge.jsonl", "ridge");
+        check_crossing("scenes/grade.jsonl", "pass");
+    }
+
+    fn check_crossing(scene: &str, span: &str) {
+        let trace = include_str!("traces/ridge.jsonl").replace("ridge", span);
+        let frames = run(drive(scene), &trace, true);
         assert!(frames.iter().all(|f| f["editor_error"].is_null()));
         let lifted = &frames[5];
         assert_eq!(lifted["traffic"]["tick"], 360);
-        assert_eq!(lifted["cutaway"], "ridge");
+        assert_eq!(lifted["cutaway"], span);
         assert_eq!(lifted["traffic"], frames[6]["traffic"]);
         assert!(frames[6]["cutaway"].is_null());
         assert_eq!(frames.last().unwrap()["traffic"]["arrived"], 2);
@@ -1161,6 +1163,34 @@ fn decode_png(reply: &Value, size: [u32; 2]) -> Vec<u8> {
     assert_eq!(info.color_type, png::ColorType::Rgba);
     assert!(rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
     rgba
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter; run explicitly on a graphics host"]
+fn captures_show_a_continuous_grade_ribbon_even_with_the_cap_lifted() {
+    let map = include_str!("../scenes/grade.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    let camera = json!({"span":24,"size":[768,352],"yaw":0,"tilt":75,"target_y":5});
+    let full = json!({"op":"capture","camera":camera});
+    let cut = json!({"op":"capture","camera":camera,"cutaway":"pass"});
+    let frames = run(engine(), &format!("{map}\n{full}\n{cut}"), true);
+    let [deck, tunnel] = [1, 2].map(|i| decode_png(&frames[i], [768, 352]));
+    // At 32 px/m each rim is 256 px from centre. Check dirt, not
+    // grass or rock, continuously from bank road to deck road.
+    for rim in [128, 640] {
+        for y in 152..200 {
+            for x in rim - 36..rim + 36 {
+                let i = (768 * y + x) * 4;
+                assert!(
+                    deck[i] > deck[i + 1] && deck[i + 1] > deck[i + 2],
+                    "gap at {x},{y}"
+                );
+                assert_eq!(deck[i..i + 4], tunnel[i..i + 4]);
+            }
+        }
+    }
 }
 
 #[test]
