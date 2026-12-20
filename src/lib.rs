@@ -923,6 +923,30 @@ impl Session {
         }
     }
 
+    fn step(&mut self, ticks: u32, compact: bool) -> Result<Reply<'_>, String> {
+        let trial = self
+            .trial
+            .as_mut()
+            .ok_or("start a travel or traffic trial first")?;
+        // Count the accepted prefix even if production refuses the next
+        // tick. Traffic commits its tick only after dispatch succeeds.
+        let (accepted, result) = match trial {
+            Trial::Solo(_) if compact => return Err("start a traffic trial first".into()),
+            Trial::Solo(m) => (m.advance(ticks), Ok(())),
+            Trial::Traffic(t) => {
+                let before = t.tick;
+                let result = t.advance(ticks);
+                ((t.tick - before) as u32, result)
+            }
+        };
+        self.world.environment.advance(accepted);
+        result?;
+        Ok(match trial {
+            Trial::Traffic(t) if compact => Reply::Census(t.census()),
+            _ => trial.reply(),
+        })
+    }
+
     /// Validate the complete edit before replacing any existing geometry.
     pub fn execute(&mut self, command: Command) -> Result<Reply<'_>, String> {
         if self.recorder.is_some() {
@@ -1215,22 +1239,7 @@ impl Session {
                 if ticks > 3600 {
                     return Err("step requires 0..3600 ticks".into());
                 }
-                let trial = self
-                    .trial
-                    .as_mut()
-                    .ok_or("start a travel or traffic trial first")?;
-                let compact = matches!(command, Command::StepCensus { .. });
-                match trial {
-                    Trial::Solo(_) if compact => return Err("start a traffic trial first".into()),
-                    Trial::Solo(m) => m.advance(ticks),
-                    Trial::Traffic(t) => {
-                        t.advance(ticks)?;
-                        if compact {
-                            return Ok(Reply::Census(t.census()));
-                        }
-                    }
-                }
-                return Ok(trial.reply());
+                return self.step(ticks, matches!(command, Command::StepCensus { .. }));
             }
             Command::ClearMotion {} => {}
             Command::Pick {
