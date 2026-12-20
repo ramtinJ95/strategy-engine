@@ -170,6 +170,9 @@ impl<'a> Routing<'a> for Map<'a> {
     fn has_grades(&self) -> bool {
         false
     }
+    fn native_road(&self) -> Option<&Road> {
+        None // Crossing imports exclude relief and native roads.
+    }
 }
 
 impl Map<'_> {
@@ -244,8 +247,8 @@ impl<'a> Reads<'a> for &mut Map<'a> {
             .tagged(&self.index.layers)
             .collect())
     }
-    fn between(&self, from: &str, to: &str) -> Result<Vec<RoutePoint<'a>>, String> {
-        Routing::between(*self, from, to)
+    fn between(&self, from: &str, to: &str) -> Result<Vec<(RoutePoint<'a>, bool)>, String> {
+        Routing::between_with(*self, from, to, |p, native| (p, native))
     }
     fn support(&mut self, p: DVec2, level: Option<&str>) -> Result<Support<'a>, String> {
         self.index.layers.surface_at(p, level)

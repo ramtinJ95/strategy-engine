@@ -20,6 +20,8 @@ use std::{collections::BTreeMap, sync::Arc};
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Forecast {
+    #[serde(deserialize_with = "crate::regions::decode::route")]
+    #[schemars(with = "Route")]
     pub route: Route,
     pub speed: f64,
     pub width: f64,
@@ -283,8 +285,8 @@ impl Reads<'static> for &mut Map<'_> {
             .map(|&at| RoutePoint { at, level: GROUND })
             .collect())
     }
-    fn between(&self, from: &str, to: &str) -> Result<Vec<RoutePoint<'static>>, String> {
-        self.nav.between(from, to)
+    fn between(&self, from: &str, to: &str) -> Result<Vec<(RoutePoint<'static>, bool)>, String> {
+        self.nav.between_with(from, to, |p, native| (p, native))
     }
     fn support(&mut self, p: DVec2, level: Option<&str>) -> Result<Support<'static>, String> {
         if let Some(id) = level
@@ -325,11 +327,9 @@ impl Reads<'static> for &mut Map<'_> {
             Query::cast(Some(self.store), side, self.revision, cast).map_err(|e| e.to_string())?;
         let mut contacts = self.cost.contacts;
         while let Some(key) = query.next() {
-            let answer = query
-                .visit(side, self.page(key)?, &mut contacts)
-                .map_err(|e| e.to_string())?;
+            let answer = query.visit(side, self.page(key)?, &mut contacts);
             self.cost.contacts = contacts;
-            if let Some(Reading::Sweep { impacts }) = answer {
+            if let Some(Reading::Sweep { impacts }) = answer.map_err(|e| e.to_string())? {
                 return Ok(impacts.into_iter().next().map(|i| {
                     self.cost.owner = Some(i.owner);
                     (i.time, i.hit)
