@@ -471,9 +471,11 @@ impl Command {
     }
 }
 
+const MAX_ID_LEN: usize = 64;
+
 fn validate_id(id: &str) -> Result<(), &'static str> {
     if id.is_empty()
-        || id.len() > 64
+        || id.len() > MAX_ID_LEN
         || !id
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))

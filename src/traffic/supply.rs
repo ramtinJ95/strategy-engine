@@ -2,8 +2,7 @@
 //! Workers never race a shared inventory or pick a job in completion order.
 mod production;
 use super::{
-    Cargo, District, Flow, Lane, Leg, MAX_AGENTS, MAX_FLOWS, Manifest, Traffic, TrafficStatus,
-    WIDTH, World,
+    Cargo, Flow, Lane, Leg, MAX_AGENTS, MAX_FLOWS, Manifest, Traffic, TrafficStatus, WIDTH, World,
 };
 pub use production::{Amount, Process, Station};
 use schemars::JsonSchema;
@@ -330,9 +329,11 @@ impl Traffic {
             *stock -= claim;
             r.unclaimed -= claim;
             if lane.flow.to != r.demand.to {
-                let count = lane.flow.count;
-                lane.clone_from(&r.route);
-                lane.flow.count = count;
+                // Home, crew and cargo are unchanged. Share the immutable
+                // forecasts instead of copying both paths on every switch.
+                lane.flow.to.clone_from(&r.demand.to);
+                lane.leg.clone_from(&r.route.leg);
+                lane.reverse.clone_from(&r.route.reverse);
                 rerouted = true;
             }
             lane.delivery = Some(Delivery {
@@ -347,7 +348,7 @@ impl Traffic {
             lane.restart(people, self.tick);
         }
         if rerouted {
-            self.districts = District::partition(&self.lanes);
+            self.districts.partition(&self.lanes);
         }
         if changed && board.right_of_way {
             super::priority::admit(&mut self.lanes, Some(self.tick));

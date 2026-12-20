@@ -2661,6 +2661,14 @@ behind detours. Long legs group adjacent segments into at most 64 boxes;
 false positives only reduce parallelism. Within each group, collisions
 still use input priority. Resident and lane IDs never move.
 
+Traffic ticks must not allocate, even when a crew changes destination.
+The verification pass counts allocations on each step through departures,
+stair crossings, district changes, shortage and restock. Run just this
+check with `cargo test --locked --test traffic_allocations`.
+This isolated test runs inline. It excludes setup,
+orders between ticks, JSON and submission to the worker pool. Rayon's
+submission queue can still allocate when a caller starts a parallel batch.
+
 In the avenues fixture, replace the last flow with a copy of the first:
 only that pair shares a district (63 total). A trip from the bakery to
 mill-16 in the town fixture links some wards but leaves 13 districts.
