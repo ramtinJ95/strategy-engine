@@ -36,13 +36,17 @@ enum ScenarioCommand {
 struct JournalQuery {
     op: JournalOp,
     trace: Option<Trace>,
+    plan: Option<strategy_engine::Plan>,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
-#[serde(rename_all = "snake_case")]
 enum JournalOp {
-    ExportJournal,
-    ReplayJournal,
+    #[serde(rename = "export_journal")]
+    Export,
+    #[serde(rename = "replay_journal")]
+    Replay,
+    #[serde(rename = "restore_journal")]
+    Restore,
 }
 
 #[derive(Serialize)]
@@ -54,6 +58,11 @@ enum JournalReply<'a> {
         trace: &'a Trace,
     },
     Replayed(Comparison),
+    Restored {
+        paused: bool,
+        #[serde(flatten)]
+        report: Comparison,
+    },
 }
 
 #[derive(Serialize)]
@@ -107,7 +116,7 @@ fn main() -> io::Result<ExitCode> {
             regions::Stream::open(file.as_ref(), render)
         }
         .map_err(io::Error::other)?;
-        return stream(|action, out| {
+        return action_stream(|action, out| {
             world
                 .execute(action)
                 .map(|reply| serde_json::to_writer(out, &reply))
@@ -136,7 +145,7 @@ fn main() -> io::Result<ExitCode> {
             }
         };
         let mut driver = Driver::new(path).map_err(io::Error::other)?;
-        return stream(|action, out| {
+        return action_stream(|action, out| {
             let summary = compact && !matches!(action, Action::Inspect {});
             let reply = driver.execute(action)?;
             Ok(if summary && let Reply::Frame(frame) = &reply {
@@ -269,32 +278,37 @@ fn main() -> io::Result<ExitCode> {
         return Ok(ExitCode::from(2));
     }
 
-    stream(|cmd, out| {
+    lines(|line, out| {
+        let cmd = serde_json::from_str(line).map_err(|e| e.to_string())?;
         session
             .execute(cmd)
             .map(|reply| serde_json::to_writer(out, &reply))
     })
 }
 
-fn stream<C: serde::de::DeserializeOwned>(
+// Only the survey and viewer lack resident queries. Identify the operation
+// even when its arguments are wrong, without changing resident diagnostics.
+fn action_stream<C: serde::de::DeserializeOwned>(
     mut send: impl FnMut(C, &mut dyn Write) -> Result<serde_json::Result<()>, String>,
 ) -> io::Result<ExitCode> {
+    #[derive(Deserialize)]
+    #[serde(tag = "op", rename_all = "snake_case")]
+    enum ResidentQuery {
+        Fingerprint(serde::de::IgnoredAny),
+        CustodyTrace(serde::de::IgnoredAny),
+    }
+
     lines(|line, out| {
-        serde_json::from_str::<C>(line)
-            .map_err(|e| {
-                // Survey and viewer protocols do not accept resident queries.
-                // Keep their action schemas closed and explain this mismatch.
-                match serde_json::from_str(line) {
-                    Ok(Command::Fingerprint {}) => {
-                        "fingerprint unsupported outside a resident session".into()
-                    }
-                    Ok(Command::CustodyTrace { .. }) => {
-                        "custody trace unsupported outside a resident session".into()
-                    }
-                    _ => e.to_string(),
-                }
-            })
-            .and_then(|cmd| send(cmd, out))
+        let action = serde_json::from_str(line).map_err(|e| match serde_json::from_str(line) {
+            Ok(ResidentQuery::Fingerprint(_)) => {
+                "fingerprint unsupported outside a resident session".into()
+            }
+            Ok(ResidentQuery::CustodyTrace(_)) => {
+                "custody trace unsupported outside a resident session".into()
+            }
+            Err(_) => e.to_string(),
+        })?;
+        send(action, out)
     })
 }
 
@@ -325,21 +339,32 @@ fn journal() -> io::Result<ExitCode> {
         }
         let line = std::str::from_utf8(line).map_err(|e| e.to_string())?;
         let line = line.strip_suffix('\r').unwrap_or(line);
-        if !serde_json::from_str::<Operation>(line)
-            .is_ok_and(|tag| matches!(tag.op.as_str(), "export_journal" | "replay_journal"))
-        {
+        if !serde_json::from_str::<Operation>(line).is_ok_and(|tag| {
+            matches!(
+                tag.op.as_str(),
+                "export_journal" | "replay_journal" | "restore_journal"
+            )
+        }) {
             let command = serde_json::from_str(line).map_err(|e| e.to_string())?;
             return Ok(serde_json::to_writer(out, &session.execute(command)?));
         }
         let query: JournalQuery = serde_json::from_str(line).map_err(|e| e.to_string())?;
-        let reply = match (query.op, query.trace) {
-            (JournalOp::ExportJournal, None) => JournalReply::Journal {
+        let reply = match (query.op, query.trace, query.plan) {
+            (JournalOp::Export, None, None) => JournalReply::Journal {
                 stopped: session.journal_stop(),
                 trace: session.export_journal()?,
             },
-            (JournalOp::ReplayJournal, Some(trace)) => {
+            (JournalOp::Replay, Some(trace), None) => {
                 JournalReply::Replayed(session.replay_journal(trace)?)
             }
+            (JournalOp::Restore, Some(trace), Some(plan)) => JournalReply::Restored {
+                paused: true,
+                report: session.prepare_restore(plan, trace)?.publish(),
+            },
+            (JournalOp::Restore, ..) => {
+                return Err("restore_journal requires a plan and trace".into());
+            }
+            (_, _, Some(_)) => return Err("only restore_journal takes a plan".into()),
             _ => return Err("only replay_journal requires a trace".into()),
         };
         Ok(serde_json::to_writer(out, &reply))
