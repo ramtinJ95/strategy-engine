@@ -29,6 +29,7 @@ The [game design](design.md) explains why these capabilities matter.
 | 6 | [Persistence, tooling and performance](#6-persistence-tooling-and-performance) | Foundations only | A reproducible test of the whole engine |
 | 7 | [Gameplay scripting](#7-gameplay-scripting) | Planned | Change game mechanics during play without recompiling the engine |
 
+**Planned** means no implementation exists yet.
 **Foundations only** means individual capabilities work in isolation.
 **In progress** marks the current integration work. **Passed** requires
 evidence for the stated exit checks. Add stable identities, save coverage,
@@ -424,8 +425,8 @@ save, reload, diagnostics and comparisons to agents and the desktop viewer.
 Compare [checkpoint and replay](engine-direction.md#7-region-packages-streaming-and-saves)
 against uninterrupted delivery. Reject a damaged or divergent restore
 without replacing the active world.
-Save [script identities and state](#7-gameplay-scripting) and journal
-each reload with its tick and exact script version.
+Reserve save and journal hooks for
+[script identities, state and reload versions](#7-gameplay-scripting).
 
 **Exit checks:**
 
@@ -466,10 +467,10 @@ reassignment policy.
 **Progress**
 
 - [ ] Decide which rules move first and which operations stay engine mechanisms (owner decision)
-- [ ] Choose a Rust binding after comparing dependencies, including whether to vendor the C++ Luau VM
+- [ ] Choose a Rust binding after comparing dependencies, including whether to vendor the C++ Luau VM and how to run Luau's strict type checker at load
 - [ ] Define the typed, versioned API, sandbox and per-tick budgets
 - [ ] Match the compiled dispatcher's working-street replies byte for byte in strict Luau
-- [ ] Hot reload during play without recompiling; keep the old controller on type, load or budget failure
+- [ ] Hot reload during play without recompiling; keep the old controller on type, load, migration or budget failure
 - [ ] Replay and restore a delivery across a reload and match uninterrupted play
 - [ ] Meet tick-time, memory and allocation budgets with scripted controllers and 8,192 walkers
 
@@ -484,13 +485,14 @@ Expose only simulation state and the tick. Give scripts no wall clock,
 OS randomness, file or network access. Fix iteration and event order
 across replays and worker counts. Run controllers on decisions and events,
 never inside the per-walker movement loop. Keep the [movement schedule](../src/traffic/space.rs)
-allocation-free. Luau has a garbage-collected heap. Set a fixed instruction
-budget and memory cap per tick. Measure tick time and allocations against
-the Rust baseline, including collection pauses.
+allocation-free. Luau has a garbage-collected heap. Set a fixed per-tick
+instruction budget, a heap memory cap and an allocation limit. Measure
+tick time and allocations against the Rust baseline, including collection
+pauses.
 
-At load, check every script in Luau's strict mode against the API type
-definitions. Stage the replacement separately. Migrate state through a
-declared hook or restart from engine state. Reject a type error, failed
+At load, run Luau's analyzer in strict mode on every script against the
+API type definitions. Stage the replacement separately. Migrate state through
+a declared hook or restart from engine state. Reject a type error, failed
 load or migration, or budget overrun without changing the running
 controller or world. Switch only at a tick boundary. Journal the tick and
 script identity, retain the exact version for replay and save all script
@@ -503,13 +505,14 @@ state that can affect later ticks.
   dispatch script to send one carrier at a time. Switch at the next tick
   boundary without restarting. Both loads must arrive, then just one
   carrier must leave on the next grain trip.
-- Try a type error, a load error and a failed migration, then exceed each
-  budget separately. Report each refusal and match a run with no edit.
+- Try a type error, a load error, a failed migration and a forbidden
+  sandbox call, then exceed each budget separately. Report each refusal
+  and match a run with no edit.
 - Replay the journal and restore from checkpoints before and after the
   reload. Match uninterrupted simulation replies byte for byte.
 - Run scripted controllers in the [8,192-walker trial](testing.md#measure-thousands-of-walkers).
   Check tick time, peak memory and allocations against the agreed limits,
-  including garbage collection.
+  including garbage collection. Match serial and multi-worker replay.
 
 ## When the engine is ready
 

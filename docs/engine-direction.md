@@ -316,7 +316,11 @@ agents and the viewer.
 
 [Prove hot reload on a delivery](roadmap.md#7-gameplay-scripting) first.
 Run decisions, not movement steps, in a deterministic sandbox with
-per-tick instruction and memory limits. Check replacements against the
-API types at load and keep the running controller on failure. Switch at
-a tick boundary, journal the exact script version and save the state
-needed to replay and restore the change.
+per-tick instruction limits and a heap memory cap. Check replacements
+against the API types at load and keep the running controller on failure.
+Switch at a tick boundary, journal the exact script version and save the
+state needed to replay and restore the change.
+
+**Revisit with:** after the first scripted delivery, compare tick time,
+heap use and allocations with the compiled controller. Which rules gained
+enough iteration speed to justify the scripting cost?
