@@ -667,10 +667,8 @@ impl Renderer {
                 } else {
                     chunks
                 };
-                // A grouped oak can still submit collapsed limbs. Never
-                // omit a face that could contribute a sample on its own.
-                let far = !fir && max_radius * data.limb_scale <= trees::HIDDEN_PIXELS;
-                let range = template.range(far);
+                let detail = trees::Detail::for_page(fir, max_radius, data.limb_scale);
+                let range = template.range(detail);
                 visibility::ranges(
                     chunks,
                     page.count,
@@ -686,7 +684,7 @@ impl Renderer {
                             pass.set_vertex_buffer(0, template.vertices.slice(..));
                             pass.set_index_buffer(
                                 template.indices.slice(..),
-                                gpu::IndexFormat::Uint32,
+                                gpu::IndexFormat::Uint16,
                             );
                         }
                         pass.set_vertex_buffer(1, page.vertices.slice(..));

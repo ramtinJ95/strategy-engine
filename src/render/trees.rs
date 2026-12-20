@@ -1,4 +1,4 @@
-//! Two fixed topologies. A 16-byte vertex addresses the same block or
+//! Two levels for each species. A 16-byte vertex addresses the same block or
 //! crown controls used by the physical query, not a baked world position.
 use super::{gpu, visibility::Chunk};
 use crate::{
@@ -15,7 +15,37 @@ pub(super) struct Template {
     pub vertices: gpu::Buffer,
     pub indices: gpu::Buffer,
     pub near: u32,
-    pub far: u32,
+    pub coarse: u32,
+    pub limbs: u32,
+}
+
+// Project the crown envelope (the plot's shorter side). detail_radius is
+// the widest skirt radius on firs, the half-beam on oaks. limb_scale already
+// contains the square diagonal factor. Use the actual render target width.
+const DIAGONAL: f32 = 2. * std::f32::consts::SQRT_2;
+const FIR_SCALE: f32 = 2. / DIAGONAL;
+const OAK_SCALE: f32 = 1. / (DIAGONAL * nature::BEAM_RADIUS);
+pub(super) const COARSE_PIXELS: f32 = 13.;
+// Leave a small interval with identical endpoints before dropping indices:
+// CPU and GPU products need not round the threshold the same way.
+pub(super) const MERGED_PIXELS: f32 = COARSE_PIXELS + 0.125;
+pub(super) const OPEN_PIXELS: f32 = 17.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Detail {
+    pub coarse: bool,
+    pub hidden_limbs: bool,
+}
+
+impl Detail {
+    pub fn for_page(fir: bool, max_radius: f32, scale: f32) -> Self {
+        let projected = max_radius * scale;
+        let diameter = projected * if fir { FIR_SCALE } else { OAK_SCALE };
+        Self {
+            coarse: diameter <= COARSE_PIXELS,
+            hidden_limbs: !fir && projected <= HIDDEN_PIXELS,
+        }
+    }
 }
 
 // An orthographic pixel has the same scale along every screen axis.
@@ -24,7 +54,7 @@ pub(super) struct Template {
 pub(super) const FULL_PIXELS: f32 = 1.;
 pub(super) const HIDDEN_PIXELS: f32 = 0.3;
 pub(super) fn limb_scale(metres_per_pixel: f32) -> f32 {
-    2. * std::f32::consts::SQRT_2 / metres_per_pixel
+    DIAGONAL / metres_per_pixel
 }
 
 // Pipeline overrides are typed f32s, not WGSL abstract floats. In
@@ -38,10 +68,32 @@ pub(super) const CONSTANTS: &[(&str, f64)] = &[
     ("SPOKES", nature::SPOKES as f64),
     ("FULL_PIXELS", FULL_PIXELS as f64),
     ("HIDDEN_PIXELS", HIDDEN_PIXELS as f64),
+    ("FIR_SCALE", FIR_SCALE as f64),
+    ("OAK_SCALE", OAK_SCALE as f64),
+    ("MERGED_PIXELS", MERGED_PIXELS as f64),
+    ("OPEN_PIXELS", OPEN_PIXELS as f64),
 ];
 
-impl Template {
-    pub(super) fn topology(fir: bool) -> (Vec<[u32; 4]>, Vec<u32>, u32) {
+// Merge spokes 0/1 and 3/4 in every ring. Use identical partners on
+// corresponding oak shoulders and on both paints of a fir rim.
+fn partner(point: usize) -> Option<usize> {
+    let i = point.checked_sub(2)? % nature::SPOKES;
+    match i {
+        0 | 3 => Some(point + 1),
+        1 | 4 => Some(point - 1),
+        _ => None,
+    }
+}
+
+pub(super) struct Topology {
+    pub vertices: Vec<[u32; 4]>,
+    pub indices: Vec<u16>,
+    pub near: u32,
+    pub limbs: u32,
+}
+
+impl Topology {
+    pub fn new(fir: bool) -> Self {
         let mut vertices = Vec::<[u32; 4]>::new();
         let mut indices = Vec::new();
         let mut detail = Vec::new();
@@ -64,31 +116,71 @@ impl Template {
                 output.extend(super::mesh::quad_indices(corners));
             }
         }
+        let mut coarse = indices.clone();
         for layer in 0..if fir { 4 } else { 5 } {
+            // The broad first skirt defines a fir's footprint even at a
+            // steep tilt. Keep all seven points on both sides of that rim.
+            let partner = |point| {
+                if fir && layer == 0 {
+                    None
+                } else {
+                    partner(point)
+                }
+            };
             let mut ids = [[None; 16]; 2];
             for (face, bottom) in nature::faces(fir) {
-                indices.extend(face.map(|point| {
-                    let underside = bottom && layer > 0;
-                    *ids[usize::from(underside)][point].get_or_insert_with(|| {
+                let underside = bottom && layer > 0;
+                let ids = &mut ids[usize::from(underside)];
+                let mut vertex = |point: usize| {
+                    *ids[point].get_or_insert_with(|| {
                         let index = vertices.len() as u32;
+                        let mate = partner(point).unwrap_or(0) as u32;
                         vertices.push([
                             1 + u32::from(fir),
                             layer,
                             point as u32,
-                            u32::from(underside),
+                            (mate << 1) | u32::from(underside),
                         ]);
                         index
                     })
-                }));
+                };
+                indices.extend(face.map(&mut vertex));
+                let [a, b, c] = face.map(|i| partner(i).map_or(i, |j| i.min(j)));
+                if a != b && b != c && c != a {
+                    coarse.extend([a, b, c].map(vertex));
+                }
             }
         }
-        let far = indices.len() as u32;
+        let limbs = detail.len() as u32;
+        indices.extend_from_slice(&detail);
+        let near = indices.len() as u32;
+        indices.extend(coarse);
         indices.extend(detail);
-        (vertices, indices, far)
+        let indices = indices
+            .into_iter()
+            .map(|i| u16::try_from(i).unwrap())
+            .collect();
+        Self {
+            vertices,
+            indices,
+            near,
+            limbs,
+        }
+    }
+}
+
+impl Template {
+    pub fn new(device: &gpu::Device, fir: bool) -> Self {
+        Self::upload(device, Topology::new(fir))
     }
 
-    pub fn new(device: &gpu::Device, fir: bool) -> Self {
-        let (vertices, indices, far) = Self::topology(fir);
+    fn upload(device: &gpu::Device, topology: Topology) -> Self {
+        let Topology {
+            vertices,
+            indices,
+            near,
+            limbs,
+        } = topology;
         let upload = |contents, usage| {
             device.create_buffer_init(&gpu::util::BufferInitDescriptor {
                 label: Some("shared tree"),
@@ -99,13 +191,32 @@ impl Template {
         Self {
             vertices: upload(bytemuck::cast_slice(&vertices), gpu::BufferUsages::VERTEX),
             indices: upload(bytemuck::cast_slice(&indices), gpu::BufferUsages::INDEX),
-            near: indices.len() as u32,
-            far,
+            near,
+            coarse: indices.len() as u32 - near,
+            limbs,
         }
     }
 
-    pub fn range(&self, far: bool) -> Range<u32> {
-        0..if far { self.far } else { self.near }
+    pub fn range(&self, detail: Detail) -> Range<u32> {
+        let (start, count) = if detail.coarse && self.coarse != 0 {
+            (self.near, self.coarse)
+        } else {
+            (0, self.near)
+        };
+        start..start + count - if detail.hidden_limbs { self.limbs } else { 0 }
+    }
+
+    // Replay the pre-LOD controls for the original precision budgets.
+    #[cfg(test)]
+    pub fn original(device: &gpu::Device, fir: bool) -> Self {
+        let mut t = Topology::new(fir);
+        for v in &mut t.vertices {
+            if v[0] != 0 {
+                v[3] &= 1;
+            }
+        }
+        t.indices.truncate(t.near as usize);
+        Self::upload(device, t)
     }
 }
 
