@@ -184,6 +184,19 @@ fn a_closed_link_leaves_ground_intact_but_disconnects_the_delivery() {
 }
 
 #[test]
+fn endpoint_tolerance_does_not_move_the_declared_crossing() {
+    let mut s = Session::default();
+    send(&mut s, scene()[0].clone());
+    for (z, ticks) in [(0., 60), (5e-8, 61)] {
+        let cmd = trip(json!({"points":[[-9,z],[-7,z]]}), 2.);
+        let end = stepped_forecast(&mut s, cmd, ticks);
+        assert_eq!(end["tick"], ticks);
+        assert_eq!(end["points"][1][2], 0.);
+        assert_eq!(end["status"], "arrived");
+    }
+}
+
+#[test]
 fn grade_links_require_a_full_flat_strip_and_both_landings() {
     let [mut map, _] = scene();
     map["plan"]["sites"] = json!({});

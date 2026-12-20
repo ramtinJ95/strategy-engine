@@ -1693,6 +1693,13 @@ two flat ground terraces. Here is the west end of `spans.pass`:
   then deck, 1 m back on either side. Use both points, in either order,
   as one straight leg. The **deck owns the rim** at x = −8; likewise x = 8
   on the east. `surface`, picks and motion use this same boundary.
+- Use the exact landing coordinates from `inspect`. To tolerate merged
+  network endpoints, a point less than 0.0000001 m from a landing also
+  matches. This does **not** move the crossing: the inserted rim point
+  stays at `link_z` so even a 2 m body fits the declared strip at the rim.
+  An offset approach can add a tick. For example, on the west link above,
+  `[[-9,0.00000005],[-7,0.00000005]]` goes through `[-8,0]` and takes
+  61 ticks at 2 m/s instead of 60. Forecast and travel use the same path.
 - Stop each road at its own landing. The span supplies the 2 m connecting
   stroke, like a stair link but flat. Keeping one level per road lets
   junctions, doorway paths and paint use the existing single-surface
