@@ -13,7 +13,7 @@ fn recipe() -> Recipe {
 // Inspect the whole baked lattice, not just the distance cutoff. Four
 // forward edges cover all undirected axial and diagonal pairs exactly once.
 #[derive(Default, Debug)]
-struct Coverage {
+pub(super) struct Coverage {
     maps: usize,
     pairs: usize,
     faces: usize,
@@ -24,7 +24,7 @@ struct Coverage {
 }
 
 impl Coverage {
-    fn check(&mut self, river: &River, land: &crate::terrain::Field) {
+    pub(super) fn check(&mut self, river: &River, land: &crate::terrain::Field) {
         check_footprint(river, land);
         let side = usize::from(land.plan.side);
         let stride = side + 1;
@@ -87,6 +87,37 @@ impl Coverage {
             }
         }
         let grid = crate::terrain::Lattice::with_water(origin, side, 0, bed, Some(water));
+        // Independently query the published bed, not the proposed cuts.
+        let mut low = f64::INFINITY;
+        let mut last = land.height(river.path[0].at);
+        for (i, s) in river.path.iter().enumerate() {
+            let w = grid.water_at(s.at);
+            let surface = w.surface_elevation.unwrap();
+            assert!(w.depth >= 0.07 && surface <= last + TOLERANCE);
+            last = surface;
+            if river.lakes[i] {
+                low = f64::INFINITY;
+            } else {
+                assert!(w.bed_elevation <= low + 0.14);
+                low = low.min(w.bed_elevation);
+            }
+            let tangent = river.path[(i + 1).min(river.path.len() - 1)].at
+                - river.path[i.saturating_sub(1)].at;
+            let unit = tangent.normalize().perp();
+            let span: usize = [-1., 1.]
+                .into_iter()
+                .map(|side| {
+                    (1..=3)
+                        .take_while(|&j| {
+                            grid.water_at(s.at + unit * (0.15 * side * f64::from(j)))
+                                .depth
+                                > 0.
+                        })
+                        .count()
+                })
+                .sum();
+            assert!(span >= 3, "pinch at {:?}", s.at);
+        }
         self.faces += check_water_faces(&grid);
         self.maps += 1;
     }

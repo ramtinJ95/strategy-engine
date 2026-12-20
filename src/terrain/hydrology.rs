@@ -737,4 +737,6 @@ impl River {
 }
 
 #[cfg(test)]
+mod survey;
+#[cfg(test)]
 mod tests;
