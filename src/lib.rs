@@ -24,7 +24,7 @@ pub use generate::{Landscape, Recipe};
 pub use geometry::{Doorway, Hit, SupportGroup};
 use glam::DVec2;
 pub use kit::{Archetype, Bay, Construction, CrownClearance, Finish, Roof};
-pub use motion::{Motion, MotionStatus, Route, TICK_HZ, Waypoint};
+pub use motion::{Foot, Motion, MotionStatus, Pose, Route, TICK_HZ, Waypoint};
 pub use network::RoutePoint;
 pub use render::{
     AtlasStats, Camera, Capture, DrawStats, StaticTriangles, StaticUpload, finish_code,
@@ -188,6 +188,10 @@ pub enum Command {
     },
     /// Inspect one person by zero-based index in this traffic trial.
     Resident {
+        id: usize,
+    },
+    /// Inspect body and foot contacts for a resident, or id 0 for solo travel.
+    Pose {
         id: usize,
     },
     /// Predict the terminal motion on this layout without starting or changing a trial.
@@ -499,6 +503,7 @@ pub enum Reply<'a> {
     Census(traffic::Census),
     LaneDistance(traffic::LaneDistance),
     Resident(traffic::Resident<'a>),
+    Pose(Pose),
     Forecast(Box<Motion>),
     Capture(Capture),
     Pick {
@@ -1023,6 +1028,14 @@ impl Session {
                     return Err("start a traffic trial first".into());
                 };
                 return t.resident(id).map(Reply::Resident);
+            }
+            Command::Pose { id } => {
+                return match &self.trial {
+                    Some(Trial::Solo(m)) if id == 0 => Ok(Reply::Pose(m.solo_pose(world))),
+                    Some(Trial::Solo(_)) => Err("solo travel has only walker 0".into()),
+                    Some(Trial::Traffic(t)) => t.resident_pose(world, id).map(Reply::Pose),
+                    None => Err("start a movement trial first".into()),
+                };
             }
             Command::Fingerprint {} => {
                 let Some(Trial::Traffic(t)) = &self.trial else {

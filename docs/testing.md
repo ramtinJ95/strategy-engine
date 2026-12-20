@@ -54,6 +54,7 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `lane_distance` | Read [cumulative distance by lane](#measure-distance-travelled) for single-trip resident traffic. |
 | `step_census` | Advance traffic by 0–3,600 ticks and return only the census, including work totals. |
 | `resident` | Look up one traffic agent and their order by zero-based integer `id`. |
+| `pose` | [Inspect foot contacts](#inspect-foot-contacts) for walker `id` without stepping. |
 | `forecast` | Predict arrival or first contact on the current layout without changing the trial. |
 | `step` | Advance up to 3,600 ticks at 60 Hz. Zero reads the current trial. |
 | `fingerprint` | [Compare resident traffic or supply](#compare-two-deliveries) without advancing the trial. |
@@ -3421,6 +3422,37 @@ There is no random input or wall clock. Replaying a command prefix in a
 fresh process on the same build restores the trial. A rejected command or
 query leaves it intact. Committing a layout edit clears it; `step` then
 requires a new `travel` or `traffic`. Map exports contain no runtime state.
+
+### Inspect foot contacts
+
+In a session, use `pose` with `id: 0` for solo travel or the resident
+index for traffic and supply. Read ticks 68–83 climbing the ridge:
+
+```sh
+{
+  head -n 1 scenes/ridge.jsonl
+  echo '{"op":"travel","route":{"points":[[-7,21],[-7,5]]},"speed":2,"width":0.6,"height":1.8}'
+  echo '{"op":"step","ticks":67}'
+  for tick in $(seq 68 83); do
+    echo '{"op":"step","ticks":1}'
+    echo '{"op":"pose","id":0}'
+  done
+} | target/release/strategy-engine |
+  jq -c 'select(.result=="pose") | [.left.planted,.right.planted,.left.position,.right.position]'
+```
+
+The right foot starts planted. At tick 72 both touch down; the left
+stays at `[-7.096, 10/28, 19.05]` through tick 79. At 80 the right
+is planted again. Positions are world `[x,y,z]` metres. The body’s
+`position` stays `null` for queued, idle and arrived residents; their
+feet are reported at rest on the route, not added to the road.
+
+Provisional contacts alternate every 0.24 m of accepted travel. Through
+each step, the swing lifts `0.07 × 4t(1−t)` metres above its own surface
+for fraction `t`. Waiting or blocking sets both feet down. Samples stop
+at the leg start, end or earlier collision. On stairs a 0.045 m half-boot
+gets 0.005 m margin at each riser. Horizontal measurements scale down
+below 0.6 m width. This read changes neither collision nor drawing.
 
 ### Queue a group
 
