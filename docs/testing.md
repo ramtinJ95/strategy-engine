@@ -3915,6 +3915,17 @@ Only tracked trials append `surface_distance.v1`, the directed cut tables
 and retired counts to the v2 `lanes` fingerprint section. Untracked
 fingerprints are unchanged. This measures movement, not visible wear.
 
+Run `cargo test --locked --test surface_distance tracking_is_explicit`
+to fill the 4,096 routes, then refuse a bypass. The held carrier moves
+zero metres in 30 ticks. Release it and step 225 ticks: it reaches
+`[-4,0]` on the original shortcut, with 7,500,000 µm outbound and no
+credit on the bypass at `[-3,1]`.
+
+`cargo test --locked --lib traffic::distance` also checks that a refused
+level change preserves seven retired 23 m trips. At a closed mill door
+the lead walker’s travel clock stops at tick 2,582 even as the follower
+keeps walking through tick 2,612.
+
 The editor skips `lane_distance` and `surface_distance` when loading a
 trace, even where a live session would refuse the read. Keep `track_distance`
 in the trace: it changes the trial, not the saved plan. A future journal
