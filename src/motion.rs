@@ -216,7 +216,7 @@ impl Levels {
                 path.extend_from_slice(&leg[1..leg.len() - 1]);
             }
             path.push(pair[1]);
-            if !world.spans.is_empty() && path.len() > 4096 {
+            if path.len() > 4096 {
                 return Err("terrain profile exceeds 4096 points".into());
             }
             // A layout edit ends the trial. Sweep this fixed profile up to

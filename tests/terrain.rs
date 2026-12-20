@@ -891,6 +891,31 @@ fn surface_camera_and_solid_probes_agree_on_treads_and_shelf() {
 }
 
 #[test]
+fn terrace_only_stair_profiles_have_the_same_point_limit() {
+    let mut s = Session::default();
+    send(
+        &mut s,
+        json!({"op":"map","plan":{"sites":{},"terrace":{
+            "edge_z":0,"stair_x":0,"steps":24
+        }}}),
+    );
+    let ping_pong = |count| {
+        let points: Vec<_> = [[0, -1], [0, 13]].into_iter().cycle().take(count).collect();
+        trip(json!({"points":points}), 0.6)
+    };
+    // Each crossing inserts 48 points between its landings.
+    send(&mut s, ping_pong(84));
+    assert_eq!(s.motion().unwrap().points.len(), 1 + 83 * 49);
+    for count in [85, 4096] {
+        let mut cmd = ping_pong(count);
+        for op in ["travel", "forecast"] {
+            cmd["op"] = json!(op);
+            reject(&mut s, cmd.clone(), "terrain profile exceeds 4096 points");
+        }
+    }
+}
+
+#[test]
 fn ascent_and_descent_pay_for_every_riser_even_with_a_wide_body() {
     let mut s = hillside();
     for width in [0.1, 0.6, 1., 1.4, 2.] {
