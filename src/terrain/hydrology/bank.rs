@@ -99,7 +99,9 @@ impl Bank {
             .enumerate()
             .filter_map(|(i, p)| p.wet.then_some(i))
             .collect();
+        let mut queued: Vec<_> = points.iter().map(|p| p.wet).collect();
         while let Some(i) = queue.pop_front() {
+            queued[i] = false;
             let p = &points[i];
             if p.cut > MAX_CUT {
                 return Err(p.error("cut exceeds 4.5 m"));
@@ -119,7 +121,10 @@ impl Bank {
                 } else if n.cut == old {
                     continue;
                 }
-                queue.push_back(j);
+                if !queued[j] {
+                    queued[j] = true;
+                    queue.push_back(j);
+                }
             }
         }
         // Diagonal containment must not introduce corner-only islands.
@@ -173,7 +178,9 @@ impl Bank {
             p.cut = target.max(p.cut).min(cap).max(0.);
         }
         let mut queue: VecDeque<_> = (0..points.len()).collect();
+        let mut queued = vec![true; points.len()];
         while let Some(i) = queue.pop_front() {
+            queued[i] = false;
             let p = &points[i];
             let (cut, damp) = (p.cut, p.sample.wetness);
             for (j, r) in p.neighbours() {
@@ -185,7 +192,10 @@ impl Bank {
                 if n.cut > limit || n.sample.wetness < moisture {
                     n.cut = n.cut.min(limit);
                     n.sample.wetness = n.sample.wetness.max(moisture);
-                    queue.push_back(j);
+                    if !queued[j] {
+                        queued[j] = true;
+                        queue.push_back(j);
+                    }
                 }
             }
         }
