@@ -10,7 +10,8 @@ Use that street to compare part reuse, then check the forest transition.
 
 **Game development: not ready.** Crowd trials and a two-level crossing
 work on resident maps, not the streamed landscape. We can compare two
-resident deliveries at the same tick, but cannot yet save and resume one.
+resident deliveries at the same tick and [save and resume a short
+delivery](testing.md#save-and-reopen-a-short-delivery) in a private slot.
 We start building the game when the systems pass
 [one riverside settlement test](#when-the-engine-is-ready).
 That includes [replacing a gameplay controller](#7-gameplay-scripting)
@@ -677,7 +678,10 @@ parts should fall, and affected routes must update or report a blockage.
 
 **Today:** a [read-only fingerprint](testing.md#compare-two-deliveries)
 compares resident traffic and supply by section without advancing the trial.
-It cannot save or restore a delivery.
+[Private slots](testing.md#save-and-reopen-a-short-delivery) replay short
+resident delivery journals and reopen paused on the same build and plan
+revision. [Fixed walking flows](testing.md#resume-a-walking-crowd-without-replaying-the-prefix)
+can also resume from a checkpoint without replaying earlier ticks.
 [SQLite overrides](testing.md#stream-a-mountain-pass-and-revisit-a-save),
 [offscreen controls](testing.md#drive-the-viewer-without-a-window),
 [frame counters](testing.md#read-frame-and-renderer-counters) and
@@ -762,6 +766,9 @@ package without invalidating genuinely dry regions.
 - [ ] Interrupt a first save with `checkpoint:true` at every point in `interrupted_first_save_reclaims_only_an_uncommitted_name` (review probe: never torn at six points)
 - [ ] Terminate a child at the `empty` interrupt hook itself: the test reuses that name only as the blocked creator's tag
 - [ ] Cover empty SQLite databases with non-default page sizes and unlocked `-journal` sidecars for a first checkpoint save
+- [ ] Pin the size test of the empty-database check (`page_size * page_count == file length`) with a trailing-bytes empty SQLite file: skipping it survives both first-save tests
+- [ ] The `non-database` case of the first-save tests is refused in `Slot::connect` and never reaches the emptiness check: say so in the test or add a case that does
+- [ ] Match the first-save refusal without the Unix-only `(os error 17)` text
 - [ ] Test mixed checkpoint/replay transitions in `interrupted_update` and include `direct` in the generation tuple
 - [ ] Pin when corrupted intermediate checks surface: direct resume compares only the first and last checks; full replay checks every stop
 - [ ] Clarify why `workers_last_tick` telemetry can differ before the first step after resume
