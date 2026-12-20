@@ -252,6 +252,8 @@ follows the channel, not the bays. [Streamed samples](testing.md#follow-water-ac
 match the resident field at every station and across a four-region corner
 at both releases. A reopened lake also matches on both sides of a seam.
 The survey is read-only. Walkers cannot cross the channel.
+An opt-in Highlands package can return an itinerary before the camera
+loads either endpoint. It does not check body clearance or start a walk.
 
 At a region edge, walk on the deck and query flow beneath it at the same
 point. The pass still assumes dry, level ground at zero.
@@ -282,7 +284,13 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Make the reopened graph comparison use the actual roads, stairs, crossings and site opt-outs so it distinguishes “disconnected from roads” from “no connected path”
 - [ ] Compare a disconnected or unreachable endpoint pair through the reopened graph; all tested four-home Highlands layouts are connected
 - [x] Pin span ID order with three spans whose IDs do not follow their positions, and pin the duplicate-point route as literal waypoints (#90)
-- [ ] Evict and reload a cross-region route without losing or adding connections
+- [x] Evict and reload the regions along a [cross-region route](testing.md#compare-resident-and-streamed-routes) without losing or adding connections (#101)
+- [ ] Describe `RoutePoint.level` as the level the waypoint is on, not the level to follow there, especially at ascending stair or grade landings and the final door
+- [ ] Test that streamed `route` accepts 64-byte IDs and leaves the session unchanged after `Stream::execute` rejects identical endpoints or unknown IDs
+- [ ] Remove `op: "route"` from `--scenario --schema` or document why it is advertised when scenario surveys open with routes disabled
+- [ ] Align refusal order for malformed route IDs: JSON Lines checks IDs before `route requires --regions --navigation` or `package has no navigation section`, unlike `Stream::execute`
+- [ ] Remove the unused `actual.paths` copy in `compare_with` or query it
+- [ ] Make `--lib network` catch a start path tagged with the wrong level; only the terrain tests catch that mutation today
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
 - [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)
@@ -323,8 +331,9 @@ point. The pass still assumes dry, level ground at zero.
 **Next check:** fit the approaches to graded relief before carrying a road
 over water between sloping banks. Then generate a
 cave beneath a walkable ridge and repeat the two-walker trial on real overlapping
-terrain. Take a crossing across a region boundary. Evict and reload it without
-losing a connection or adding a junction. Phase 4 owns smoother
+terrain. For streamed routes, compare terrain, water and the first obstacle
+with the resident map while both endpoints are off camera. Then take a layered
+crossing across a region boundary without adding a junction. Phase 4 owns smoother
 wet banks (interpolate the pigment, not the finish ID) and streaks that
 follow the current instead of the world axes.
 

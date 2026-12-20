@@ -1034,11 +1034,8 @@ impl Session {
                 return self.world.support(&site, without.as_deref());
             }
             Command::Route { from, to } => {
-                let via = self.world.snapshot().between(&from, &to)?;
-                if !Route::POINT_COUNTS.contains(&via.len()) || !via.iter().all(|p| in_bounds(p.at))
-                {
-                    return Err(Route::LIMIT.into());
-                }
+                use network::Routing;
+                let via = self.world.snapshot().route(&from, &to)?;
                 return Ok(Reply::Route { via });
             }
             Command::Surface { at, level } => {

@@ -2082,7 +2082,26 @@ cargo test --locked --lib regions::navigation
 Expect 64 regions, a silent open and `5|18|288` (lines, points, bytes).
 The tests compare every ordered endpoint pair with the resident graph.
 Ordinary bakes omit navigation. Requiring it then fails with `package has
-no navigation section`. No survey command uses the graph yet.
+no navigation section`. With the section, ask before focusing any region:
+
+```sh
+echo '{"op":"route","from":"plot1","to":"plot2"}' |
+  "$bin" --regions --navigation "$dir/pass.sqlite"
+```
+
+Expect `result: "route"` and six `via` entries, all on `level: "ground"`.
+Their `at` pairs are `[2.5,-6]`, `[1.75,-6]`, `[0,-6]`, `[0,6]`,
+`[-1.75,6]`, `[-2.5,6]`. Without `--navigation` this command fails.
+Eviction, saved door angles and removed props leave the itinerary unchanged.
+It checks neither body clearance nor permission to travel.
+`--regions --navigation` and `--regions --render` cannot be combined,
+so `route` and `capture` cannot both succeed in one session.
+
+The streamed `route` action checks both IDs when it decodes the JSON line
+and refuses malformed ones with
+`id must be 1..64 ASCII letters, digits, underscores or hyphens`.
+The resident command instead reports `no connected path for <id>`, or
+`choose two different buildings` when the IDs are identical.
 
 Three controls explain what the simulation must preserve:
 
