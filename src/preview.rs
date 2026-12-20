@@ -27,7 +27,7 @@ impl Snapshot<'_> {
             min = -max;
         }
         for r in self.world.spans.values() {
-            let b = r.bounds();
+            let b = r.extent();
             min = min.min(b.min);
             max = max.max(b.max);
         }
@@ -100,6 +100,10 @@ impl Snapshot<'_> {
             }
         };
         if !self.world.spans.is_empty() {
+            for bank in self.world.spans.banks() {
+                let size = bank.max - bank.min;
+                write!(svg, r##"<rect x="{}" y="{}" width="{}" height="{}" fill="#829761" stroke="#675f52" stroke-width=".28"/>"##, bank.min.x, bank.min.z, size.x, size.z).unwrap();
+            }
             paint_roads(&mut svg, true);
         }
         for r in self.world.spans.values() {
@@ -114,6 +118,9 @@ impl Snapshot<'_> {
             svg.push_str("</g>");
             stroke(&mut svg, &links.upper, ROAD_RADIUS + 0.2, "#f5e1b5");
             stroke(&mut svg, &links.upper, ROAD_RADIUS, "#b08a5f");
+            for grade in links.grades() {
+                stroke(&mut svg, &grade, ROAD_RADIUS, "#b08a5f");
+            }
         }
         if let Some(t) = self.world.terrace {
             stroke(

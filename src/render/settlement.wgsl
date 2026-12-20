@@ -52,7 +52,7 @@ struct Tree {
 }
 
 // Signed-zero canonicalization makes the assembly's intermediate f32
-// rounding observable on Metal and lavapipe (exact readback; lavapipe in CI).
+// rounding observable on Metal and lavapipe (exact readback).
 // Not guaranteed: WGSL has no precise, Naga emits no NoContraction and fast
 // math can erase this. Expect up to ~1.4 mm drift at 9,900 m in that case;
 // tree_vertices_match_full_precision_picks and shared_tree_budget catch it.
