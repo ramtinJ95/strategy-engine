@@ -2618,6 +2618,29 @@ Picks 1 cm either side report `ground`/`terrace` then `pass`/`span`.
 Camera rounding can put a pick aimed at the line on either side. Use
 `surface` for exact ownership. The same trial delivers one crate at tick 720.
 
+### Retry a terrace landing
+
+Can the shelf still send a crate south when the shortest road would run
+along the shared face? Remove the pinned roads and move the two houses:
+
+```sh
+{
+  head -1 scenes/terrace-rim.jsonl | jq -c '.plan |= (
+    .auto_roads = true | .roads = {} | .spans.pass.north_terrace_x = -5 |
+    .sites.north.center = [-8,-13.25] | .sites.south.center = [-12,9])'
+  echo '{"op":"inspect"}'
+  tail -1 scenes/terrace-rim.jsonl
+  echo '{"op":"step","ticks":900}'
+} | target/release/strategy-engine | jq -c '.generated_roads // .agents // empty'
+```
+
+The 3 m shortcut east to `[-5,-9]` is forbidden. Look for a 4 m road
+west from `[-8,-9]` to the stair at `[-12,-9]` and arrival at tick 806.
+After a rim rejection, `auto_roads` tries the nearest landing it can reach
+directly on the same level without hitting an obstacle or violating a rim.
+The retry competes at its actual length, keeping the site's original tie
+order. If no such landing exists, the connector is omitted.
+
 ## Capture a view
 
 Append these lines to a running market scene to compare two views of the
