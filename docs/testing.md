@@ -2087,7 +2087,7 @@ EOF
 Expect `arrived` at tick 501 with two points, then `blocked` at tick 45
 by `tree108` foliage after `2.2079152112785554` m. Inspect still shows no
 focus or resident regions. These are predicted ticks: no trial starts.
-`travel`, `step` and `traffic` require a resident session.
+Use `travel` to start the walk and `step` to advance it.
 
 The command runs on the storage worker at one save revision. Like `probe`,
 it rejects points outside the package. Across the entire forecast it allows
@@ -2096,6 +2096,40 @@ it rejects points outside the package. Across the entire forecast it allows
 1 MiB for decoded route storage. These limits exclude the two cached pages,
 the reopened graph, SQLite and transport. Exceeding a limit returns an
 error, not a shortened trip.
+
+### Step a walker across unloaded regions
+
+Use the unedited four-home `pass.sqlite` [baked above](#compare-resident-and-streamed-routes).
+The camera stays off. Each `step` reports the complete motion, so compare
+the tick, position and status with the prediction:
+
+```sh
+"$bin" --regions --navigation "$dir/pass.sqlite" <<'EOF'
+{"op":"forecast","route":{"points":[[1,-150],[1,150]]},"speed":60,"width":0.6,"height":1.8}
+{"op":"travel","route":{"points":[[1,-150],[1,150]]},"speed":60,"width":0.6,"height":1.8}
+{"op":"step","ticks":150}
+{"op":"step","ticks":150}
+{"op":"inspect"}
+EOF
+```
+
+Expect `moving` at tick 0, `[1,1.1200000071525573,0]` on the seam at
+tick 150 and `arrived` at tick 300, exactly as forecast. Inspect shows no
+focus, no resident regions and zero uploads. Traffic and supply still
+require a resident session.
+
+`travel` prepares the full profile and first stop under the forecast limits.
+The storage worker fetches cold pages before the command succeeds. A missing
+or invalid page leaves any previous walk untouched. `step` accepts 0–3,600
+ticks. Each tick checks at most 4,095 legs in a profile of at most 98,304
+bytes (4,096 positions). It reads no pages and allocates no heap memory.
+Command decoding and reply serialization are outside that loop.
+
+A 512-byte mask records the regions read, including neighbouring owners
+whose obstacles reach the walk. While moving, a save touching any of them
+fails as a whole with `cannot save a region used by the active walk`.
+Disjoint saves do not interrupt the walk. A successful save after arrival
+or blockage clears the finished trial.
 
 ## Cross a terrace
 
