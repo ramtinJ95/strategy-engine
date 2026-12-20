@@ -1236,6 +1236,9 @@ Here is the ridge plan fragment:
 - Use up to 16 spans on a resident map. Leave **more than 0.5 m** along
   at least one axis between a span's base and any other span's base or
   any part of a terrace (shelf, flight or landing), even at corners.
+  The plan compares unpadded coordinates in `f64`; exactly 0.5 m fails.
+  In the drawn mesh the gap can be smaller by the rounding of the two
+  facing coordinates (at most half a local `f32` spacing per face).
   Bases include the stairs and the bounding squares of the round road caps
   extending 2 m beyond each mouth and stair toe. Leave more than 4.5 m
   between facing mouths. A terrace **or** seeded relief can share the map.
@@ -1746,6 +1749,9 @@ Choose one route:
 
 Every leg needs support for the full body width. A tread edge cannot
 extend a shelf. Only a complete stair link can change surfaces.
+On lower ground a shoulder hitting the cliff or a tall stair side stops
+the walker with `blocked`. A centre entering the flight, or a box hanging
+over a low tread beneath its clearance, is refused before travel starts.
 
 Speed is 0.1–120 m/s. Width (0.1–2 m) sets both horizontal dimensions;
 height is 0.5–3 m. The box stays at the same raised height as the doorway
