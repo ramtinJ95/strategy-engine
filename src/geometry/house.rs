@@ -8,6 +8,9 @@ use crate::{
 pub(super) const FLOOR: f32 = 0.18;
 const THICKNESS: f32 = 0.16;
 const DOOR_FRAME: f32 = 0.25;
+// A 2 cm lap tolerates accumulated world-space rounding at 10 km.
+// The assembly sweep requires 1 cm to remain after rounding.
+const LAP: f32 = 0.02;
 
 const UP: Vec3 = Vec3::Y;
 
@@ -215,13 +218,8 @@ impl Model {
                 w + 0.52
             };
             self.block(edge, beam(span, 0.16, 0.15), timber);
-            // Close the 12 cm between the lowered plate and each pitch.
-            // Run the apron into the timber, never along a plaster face.
             let side = eaves + across * sign * run;
             let inner = axis * half;
-            if fitted {
-                self.apron(side, inner, timber);
-            }
             if hip {
                 // End and side slopes differ. Join them at the wall corners
                 // and use a separate, constant-width skirt all the way round.
@@ -231,7 +229,6 @@ impl Model {
                     tile,
                 );
                 let base = eaves + inner * sign;
-                self.apron(base, across * run, timber);
                 let end = eaves + corner * sign - up * drop;
                 self.triangle(
                     [base - across * run, base + across * run, ridge + x * sign],
@@ -250,9 +247,9 @@ impl Model {
                 continue;
             }
             let end = eaves + axis * sign * w * 0.5;
-            // End the plaster at the plate, not on top of the wall face.
+            // Return the gable infill into the centre of the top beam.
             let (base, radius) = if fitted {
-                (end, run)
+                (end - axis * sign * 0.04 - up * LAP, run)
             } else {
                 (end - up * drop, reach)
             };
@@ -260,12 +257,31 @@ impl Model {
                 [
                     base - across * radius,
                     base + across * radius,
-                    end + up * rise,
+                    if fitted {
+                        base + up * (rise + LAP)
+                    } else {
+                        end + up * rise
+                    },
                 ],
                 plaster,
             );
             self.block(end + up * rise * 0.5, beam(0.13, rise, 0.14), timber);
             for z in [-1., 1.] {
+                if fitted {
+                    // A solid rake straddles the tile and the edge of
+                    // the triangular infill, including on shallow roofs.
+                    let tip = end + up * rise;
+                    let down = across * z * reach - up * (rise + drop);
+                    let normal = (up * reach + across * z * (rise + drop)).normalize();
+                    self.oriented_block(
+                        tip + down * 0.5 - normal * 0.065,
+                        down * 0.5,
+                        normal * 0.085,
+                        axis * 0.075,
+                        timber,
+                    );
+                    continue;
+                }
                 let tip = end + axis * sign * 0.025 + up * rise;
                 let base = tip + across * z * reach - up * (rise + drop);
                 self.quad([base, tip, tip - up * 0.17, base - up * 0.17], timber);
@@ -277,14 +293,6 @@ impl Model {
             w + 0.5
         };
         self.block(ridge, beam(cap, 0.16, 0.21), timber);
-    }
-
-    fn apron(&mut self, edge: Vec3, half: Vec3, timber: Paint) {
-        let bottom = edge - UP * 0.15;
-        self.quad(
-            [edge - half, edge + half, bottom + half, bottom - half],
-            timber,
-        );
     }
 
     // Work in the wall's local frame. Panels have thickness, with real
@@ -304,27 +312,36 @@ impl Model {
         let count = bays(length);
         let bay = length / count as f32;
         let line = face - n * (THICKNESS * 0.5);
-        // Keep the projecting plate clear of the pitch. At a gable, seat
-        // the ridge posts on a flush beam above it.
+        // The upper beam doubles as a solid eave apron. Cross the
+        // wall line into the skirt rather than meeting a tile edge.
         let post_height = if fitted { wall - 0.14 } else { wall };
         let plate = post_height - 0.08;
         let span = length + if fitted { 2. * PLATE } else { 0.1 };
-        if fitted && gable_end {
-            self.block(
-                line + UP * (wall - 0.08),
-                size(length, 0.16, THICKNESS),
-                timber,
-            );
+        if fitted {
+            let depth = if gable_end {
+                THICKNESS
+            } else {
+                THICKNESS + 2. * LAP
+            };
+            self.block(line + UP * (wall - 0.08), size(span, 0.16, depth), timber);
         }
         let thickness = if fitted { THICKNESS + 2. * PLATE } else { 0.29 };
         self.block(line + UP * plate, size(span, 0.20, thickness), timber);
         // Stop the plaster inside the plate, including on cutaway tops.
         let wall = if fitted { plate + 0.04 } else { wall };
+        let lap = if fitted { LAP } else { 0. };
+        // Keep both flanking posts behind the hinge plane, even
+        // with the widest legal leaves on the narrowest plot.
+        let post_depth = if fitted && matches!(center, Panel::Entrance(_)) {
+            0.22
+        } else {
+            0.27
+        };
         for i in 0..=count {
             let post = line + t * (i as f32 * bay - length * 0.5);
             self.block(
                 post + UP * (post_height * 0.5),
-                size(0.13, post_height, 0.27),
+                size(0.13, post_height, post_depth),
                 timber,
             );
             if i == count {
@@ -368,14 +385,14 @@ impl Model {
                 );
                 self.block(
                     mid + t * (sign * (width + 0.09) * 0.5) + UP * ((top + bottom) * 0.5),
-                    size(0.09, top - bottom, reveal),
+                    size(0.09, top - bottom + 3. * lap, reveal),
                     timber,
                 );
             }
             let above = if fitted { top + 0.02 } else { top };
             self.block(
                 mid + UP * ((wall + above) * 0.5),
-                size(rough, wall - above, THICKNESS),
+                size(rough + 2. * lap, wall - above, THICKNESS - lap * 0.5),
                 plaster,
             );
             self.block(
@@ -384,6 +401,15 @@ impl Model {
                 timber,
             );
             if matches!(panel, Panel::Entrance(_)) {
+                if fitted {
+                    // A low stop laps the foot of the boards and is
+                    // still below the 4 cm travel clearance.
+                    self.block(
+                        mid + UP * FLOOR,
+                        size(width + 0.12, 2. * LAP, reveal),
+                        timber,
+                    );
+                }
                 self.block(
                     mid + n * 0.32 + UP * (FLOOR * 0.5),
                     size(width + 0.25, FLOOR, 0.48),
@@ -392,12 +418,16 @@ impl Model {
             } else {
                 self.block(
                     mid + UP * (bottom * 0.5),
-                    size(rough, bottom, THICKNESS),
+                    size(rough + 2. * lap, bottom, THICKNESS - lap * 0.5),
                     plaster,
                 );
                 let pane = mid + UP * ((top + bottom) * 0.5);
-                self.block(pane, size(width, top - bottom, 0.04), kit.glass.paint());
-                let tenons = if fitted { 0.02 } else { 0. };
+                self.block(
+                    pane,
+                    size(width + 2. * lap, top - bottom + 2. * lap, 0.04),
+                    kit.glass.paint(),
+                );
+                let tenons = 3. * lap;
                 self.block(pane, size(0.065, top - bottom + tenons, 0.12), timber);
                 self.block(pane, size(width + tenons, 0.07, 0.12), timber);
                 self.block(mid + UP * bottom, size(width + 0.26, 0.11, 0.36), timber);
@@ -427,13 +457,28 @@ impl Model {
         let half = along * radius;
         let mid = hinge + half;
         let depth = normal * (1. / 32.);
+        // Both leaves carry right-handed quads, so the grain starts
+        // from the same side on the closed pair.
+        let handed = t.cross(UP).dot(inward);
+        let grain = along * handed;
         self.oriented_block(
             mid + depth + UP * ((head + FLOOR) * 0.5),
-            half,
+            grain * radius,
             UP * ((head - FLOOR) * 0.5),
             depth,
             kit.door.leaf.paint(),
         );
+        if handed > 0. {
+            // An astragal laps the meeting edges on the room side.
+            // It moves ahead of the other leaf as the doors swing in.
+            self.oriented_block(
+                mid + half + normal * (5. / 64.) + UP * ((head + FLOOR) * 0.5),
+                grain * (1. / 32.),
+                UP * ((head - FLOOR) * 0.5),
+                normal * (1. / 64.),
+                kit.door.leaf.paint(),
+            );
+        }
         // Inset the hardware past the lap at both ends. Its outermost
         // corner sweeps a smaller radius than the tip of the board.
         // At 90 degrees only 7 cm per brace projects into the opening.
@@ -441,7 +486,7 @@ impl Model {
         for y in [0.55, 1.87] {
             self.oriented_block(
                 mid + UP * y - normal * (projection - 0.06),
-                half - along * 0.05,
+                grain * (radius - 0.05),
                 UP * 0.05,
                 normal * 0.06,
                 kit.frame.paint(),
@@ -449,7 +494,7 @@ impl Model {
         }
         self.oriented_block(
             mid + UP * 1.17 + along * 0.15 - normal * 0.035,
-            along * 0.055,
+            grain * 0.055,
             UP * 0.06,
             normal * 0.05,
             kit.door.handle.paint(),
@@ -523,7 +568,7 @@ impl Model {
         for sign in [-1., 1.] {
             self.block(
                 c + UP * 0.032 + t * (sign * 1.08),
-                size(0.07, 0.01, 1.76),
+                size(0.07, 0.01, if fitted { 1.72 } else { 1.76 }),
                 Finish::Brass.paint(),
             );
             for end in [-1., 1.] {
