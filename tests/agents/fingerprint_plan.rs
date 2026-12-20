@@ -12,10 +12,15 @@ fn layout() -> Value {
     })
 }
 
-fn read(plan: &Value) -> Fingerprint {
+fn map(plan: &Value) -> Session {
     let mut s = Session::default();
+    let cmd = json!({"op":"map","plan":plan});
+    s.execute(serde_json::from_value(cmd).unwrap()).unwrap();
+    s
+}
+
+fn read(s: &mut Session) -> Fingerprint {
     for cmd in [
-        json!({"op":"map","plan":plan}),
         json!({"op":"traffic","flows":[{"from":"from","to":"to","count":1,"interval_ticks":24}]}),
         json!({"op":"step","ticks":60}),
     ] {
@@ -28,7 +33,7 @@ fn read(plan: &Value) -> Fingerprint {
 }
 
 fn compare(a: &Value, b: &Value, field: &str) {
-    let (mut before, mut after) = (read(a), read(b));
+    let (mut before, mut after) = (read(&mut map(a)), read(&mut map(b)));
     assert_ne!(
         before.sections.remove("plan"),
         after.sections.remove("plan"),
@@ -109,8 +114,8 @@ fn fingerprint_tracks_turned_bank_fields_off_the_delivery_route() {
 
 // Keep the delivery in the flat pass. Only the saved river controls differ,
 // never the roads, buildings or traffic state.
-fn compare_river(field: &str, value: Value) {
-    let plan = json!({
+fn river_plan() -> Value {
+    json!({
         "roads":{"path":[[-2,0],[2,0]]},
         "sites":{
             "from":{"center":[-6,0],"size":[4,4],"door":"east","door_angle":90},
@@ -118,7 +123,22 @@ fn compare_river(field: &str, value: Value) {
         },
         "relief":{"seed":3,"side":96,"peak":14,"half_pass":10},
         "hydrology":{"spillway":{"id":1,"at":[24,-16],"release_lps":1450},"runoff_mm_day":20}
-    });
+    })
+}
+
+#[test]
+fn fingerprint_matches_wet_map_and_independent_hydrology_edit() {
+    let mut plan = river_plan();
+    let mut wet = map(&plan);
+    let water = plan["hydrology"].take();
+    let mut dry = map(&plan);
+    let edit = json!({"op":"hydrology","plan":water});
+    dry.execute(serde_json::from_value(edit).unwrap()).unwrap();
+    assert_eq!(read(&mut wet), read(&mut dry));
+}
+
+fn compare_river(field: &str, value: Value) {
+    let plan = river_plan();
     let mut edited = plan.clone();
     *edited.pointer_mut(field).unwrap() = value;
     compare(&plan, &edited, field);
@@ -139,6 +159,7 @@ river_fields! {
     fingerprint_spillway: "/hydrology/spillway" => json!({"id":2,"at":[28,-16],"release_lps":1450}),
     fingerprint_spillway_id: "/hydrology/spillway/id" => json!(2),
     fingerprint_spillway_at: "/hydrology/spillway/at" => json!([28,-16]),
+    fingerprint_spillway_sign: "/hydrology/spillway/at/0" => json!(-24),
     fingerprint_spillway_release: "/hydrology/spillway/release_lps" => json!(1500),
 }
 
