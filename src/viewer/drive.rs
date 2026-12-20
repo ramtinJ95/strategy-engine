@@ -440,6 +440,7 @@ fn daylight_changes_the_paused_image_once() {
         ("Dawn", 420),
         ("Dusk", 1020),
         ("Night", 1320),
+        ("+1m", 1321), // Same moon light, different saved minute.
         ("Noon", 720),
     ] {
         let pos = driver

@@ -189,6 +189,9 @@ fn daylight_controls(ui: &mut Ui, mode: &mut Mode) {
     });
     if minute != current {
         editor.edit(Command::SetTime { minute });
+        // A saved minute can change under a steady moon without changing
+        // the light in Frame. Invalidate the image, not the geometry.
+        w.rendered = None;
     }
 }
 
