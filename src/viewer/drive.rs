@@ -17,6 +17,8 @@ pub enum Action {
     Observe {},
     /// Full inspection, even under --compact. Never repaints or advances.
     Inspect {},
+    /// Compare resident work and the walkers in the displayed scene without repainting.
+    ReplayState {},
     /// Primary click at the centre of one exact, visible text label.
     Click { label: String },
     /// A key press and release (e.g. P, N, L, F4 or Home).
@@ -51,6 +53,13 @@ pub struct Frame<'a> {
 }
 
 #[derive(Serialize)]
+struct ReplayState<'a> {
+    fingerprint: crate::Fingerprint,
+    stock: Option<&'a [crate::traffic::Stock]>,
+    walkers: usize,
+}
+
+#[derive(Serialize)]
 struct View<'a> {
     result: &'static str,
     backend: &'a str,
@@ -69,6 +78,8 @@ struct View<'a> {
     recipe: Option<crate::Recipe>,
     labels: &'a [(String, [f32; 2])],
     stats: DrawStats,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replay_state: Option<ReplayState<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     png_base64: Option<String>,
 }
@@ -217,8 +228,24 @@ impl Driver {
 
     pub fn execute(&mut self, action: Action) -> Result<Frame<'_>, String> {
         let mut png_base64 = None;
+        let mut replay_state = None;
         match action {
             Action::Observe {} | Action::Inspect {} => {}
+            Action::ReplayState {} => {
+                let Mode::Edit(w) = &self.viewer.mode else {
+                    return Err("replay_state requires resident traffic or supply".into());
+                };
+                let session = &w.editor.session;
+                let traffic = session
+                    .traffic()
+                    .ok_or("replay_state requires resident traffic or supply")?;
+                replay_state = Some(ReplayState {
+                    fingerprint: traffic.fingerprint(&session.world),
+                    stock: traffic.supply.as_ref().map(|s| s.stock.as_slice()),
+                    // A cached repaint uploads nothing but keeps these walkers on screen.
+                    walkers: w.last_frame.len(),
+                });
+            }
             Action::Settle {} => {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
                 loop {
@@ -315,6 +342,7 @@ impl Driver {
                 recipe: edit.and_then(|w| w.editor.recipe),
                 labels: &self.labels,
                 stats: v.stats,
+                replay_state,
                 png_base64,
             },
         })
@@ -451,6 +479,8 @@ fn pixel(p: [f32; 2]) -> Result<Pos2, String> {
     Ok(p.into())
 }
 
+#[cfg(test)]
+mod custody;
 #[cfg(test)]
 mod survey;
 

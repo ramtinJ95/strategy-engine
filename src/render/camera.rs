@@ -219,6 +219,11 @@ impl Camera {
     }
 
     pub(super) fn matrices(self, heights: [f32; 2], sun: Vec3) -> [Mat4; 2] {
+        [self.view(heights), self.shadow_projection(heights, sun).0]
+    }
+
+    // Fitted projection and the half-width of its original light-space square.
+    fn shadow_projection(self, heights: [f32; 2], sun: Vec3) -> (Mat4, f32) {
         debug_assert!(sun.y > 0. && sun.is_finite());
         // At fixed world Y the visible rectangle has half-height h/sin(tilt).
         // Its centre moves along the view ray as Y increases. Project both
@@ -259,7 +264,7 @@ impl Camera {
                 * Mat4::from_scale((Vec2::splat(side) / half).extend(1.))
                 * shadow;
         }
-        [self.view(heights), shadow]
+        (shadow, side)
     }
 }
 
@@ -335,7 +340,23 @@ mod tests {
         let heights = [-2., 6.];
         let side = 10_f32.hypot(20.) + 8.;
         let noon = camera.projection(SUN.normalize(), side, side, heights);
-        assert_eq!(camera.matrices(heights, SUN)[1], noon);
+        let bits = |m: Mat4| m.to_cols_array().map(f32::to_bits);
+        assert_eq!(bits(camera.matrices(heights, SUN)[1]), bits(noon));
+
+        // A taller slab makes the legacy 0.2%-padded X radius dominate.
+        // At yaw 0°, tilt 45°, the upper rectangle shifts 22 m along Z.
+        let tall = [-16., 22.];
+        let x = rh::view::look_at_mat4(Vec3::ZERO, -SUN.normalize(), Vec3::Y).row(0);
+        // Keep the original f32 basis rounding: normalizing is not exact.
+        let dir = camera.direction();
+        let unit = Vec3::Y.cross(dir).normalize().x;
+        let radius = x.x.abs() * (unit * 10.)
+            + x.z.abs() * (unit * (10. / dir.y))
+            + (x.z * (dir.z / dir.y)).abs() * 22.;
+        let padded = radius * 1.002 + 0.1;
+        assert!(padded > side);
+        let noon = camera.projection(SUN.normalize(), padded, padded, tall);
+        assert_eq!(bits(camera.matrices(tall, SUN)[1]), bits(noon));
 
         // Half fit: 0.3% margin. Full fit: the original 0.4%.
         for (sun, weight, scale) in [
@@ -404,6 +425,7 @@ mod tests {
                     .light
                     .direction;
                 let m = camera.matrices(heights, direction)[1];
+                let (_, square) = camera.shadow_projection(heights, direction);
                 // Exercise non-unit Y even for keys authored with Y = 1.
                 // Doubling a direction is exact and must not change its map.
                 let sun = direction * 2.;
@@ -431,6 +453,10 @@ mod tests {
                 let half = [0, 1].map(|i| m.row(i).truncate().length().recip());
                 for (i, width) in half.into_iter().enumerate() {
                     let edge = (1. + m.transform_point3(camera.center())[i].abs()) * width;
+                    assert!(
+                        edge <= square + 1e-4,
+                        "{span} m {minute}: {edge} > square {square}"
+                    );
                     assert!(edge <= side + 1e-4, "{span} m {minute}: {edge} > {side}");
                 }
                 // Z spans 0.1 .. twice the eye-to-target distance.
@@ -445,7 +471,10 @@ mod tests {
                 );
                 if span == 36. {
                     let pin = match minute {
+                        0 => [50.27564, 22.11227, 73.62812],
                         600 => [26.98621, 19.06874, 73.62812],
+                        // 11:40: displacement (0.015, 0.09) m per metre of rise.
+                        700 => [40.37957, 33.23554, 73.62812],
                         720 => [43.21047, 43.21047, 73.62812],
                         840 => [50.09878, 22.71013, 85.09723],
                         _ => continue,

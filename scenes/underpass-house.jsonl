@@ -1,0 +1,13 @@
+{"op":"map","plan":{"spans":{"pass":{"center":[0,0],"size":[48,20],"height":7,"clear_height":6,"opening_width":24}},"roads":{"street":{"level":"ground","points":[[0,-16],[0,16]]},"upper":{"level":"pass","points":[[-14,0],[4.5,0],[14,0]]},"spur":{"level":"pass","points":[[4.5,0],[4.5,6]]}},"sites":{"low":{"center":[7,4],"size":[5,5],"door":"west","door_angle":90,"wall_height":2.8,"roof_rise":0.8,"level":"ground"},"store":{"center":[0,-20],"size":[5,5],"door":"south","door_angle":90},"west":{"center":[-18,0],"size":[5,5],"door":"east","door_angle":90},"east":{"center":[18,0],"size":[5,5],"door":"west","door_angle":90},"high":{"level":"pass","center":[1.5,4],"size":[3,3],"prop":"boulder"}}}}
+{"op":"inspect"}
+{"op":"doorway","id":"low","width":0.8,"height":1.8}
+{"op":"pick","camera":{"target":[7,4],"target_y":3,"tilt":80,"yaw":0,"size":[400,400],"span":18},"pixel":[200,200]}
+{"op":"pick","camera":{"target":[7,4],"target_y":3,"tilt":80,"yaw":0,"size":[400,400],"span":18},"pixel":[200,200],"cutaway":"pass"}
+{"op":"traffic","flows":[{"from":"low","to":"store","count":1,"interval_ticks":24,"cargo":"crate","trips":2},{"from":"west","to":"east","count":1,"interval_ticks":24}]}
+{"op":"resident","id":0}
+{"op":"step","ticks":810}
+{"op":"step","ticks":1}
+{"op":"resident","id":0}
+{"op":"step","ticks":149}
+{"op":"step","ticks":661}
+{"op":"step","ticks":811}
