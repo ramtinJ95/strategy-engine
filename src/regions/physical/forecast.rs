@@ -1,6 +1,9 @@
-//! One headless command runs entirely on the exclusive storage owner.
+//! Prepare both travel and forecast entirely on the exclusive storage owner.
 //! A save cannot interleave its reads. No page reference escapes a visit.
-use super::{Cast, Key, Page, Query, Reading, Simulation, Store, WORK_BYTES, check_point, owner};
+use super::{
+    Cast, Key, Owners, Page, Query, Reading, Simulation, Store, WORK_BYTES, Walk, check_point,
+    owner,
+};
 use crate::{
     Hit, Motion, Route, RoutePoint, Support, World,
     motion::Reads,
@@ -26,8 +29,8 @@ pub struct Forecast {
 const VISITS: usize = 16_384;
 const WORK: usize = 4 << 20;
 // Resolved waypoints, source and output profiles (4096 each), one leg's
-// x, z, x-z cuts (at most 4 * 3072) and growth. Charge decoded input
-// separately, and reserve the full probe workspace for every forecast.
+// x, z, x-z cuts (at most 4 * 3072), the owner mask and growth. Charge
+// decoded input separately and reserve the full probe workspace.
 const PROFILE: usize = 1 << 20;
 
 #[derive(Default, Debug, Clone, Copy)]
@@ -44,6 +47,7 @@ struct Map<'a> {
     nav: &'a Navigation,
     revision: i64,
     cost: Cost,
+    owners: Owners,
 }
 
 impl Forecast {
@@ -71,12 +75,13 @@ impl Forecast {
         store: &Store,
         nav: &Navigation,
         revision: i64,
-    ) -> Result<Motion, String> {
+    ) -> Result<Walk, String> {
         let mut map = Map {
             sim,
             store,
             nav,
             revision,
+            owners: Owners([0; 64]),
             cost: Cost {
                 work: self.charge(),
                 ..Cost::default()
@@ -87,7 +92,7 @@ impl Forecast {
         } else if revision != map.sim.revision {
             Err("stale physical read".into())
         } else {
-            Motion::forecast_on(
+            Motion::start_on(
                 &mut map,
                 self.route,
                 self.speed,
@@ -97,7 +102,10 @@ impl Forecast {
             )
         };
         map.sim.stats.forecast = map.cost;
-        answer
+        answer.map(|motion| Walk {
+            motion,
+            owners: map.owners.into(),
+        })
     }
 }
 
@@ -107,6 +115,7 @@ impl Map<'_> {
             return Err("forecast exceeds page budget".into());
         }
         self.cost.visits += 1;
+        self.owners.mark(key);
         self.sim
             .page(self.store, key, self.revision)
             .map_err(|e| e.to_string())

@@ -43,6 +43,7 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `reset` | Clear this world. |
 | `inspect` | Return sites, authored roads, generated roads (if any) and paths by site ID. A door with no path has a null entry. |
 | `route` | Read a threshold-to-threshold `via` itinerary from `from` to `to` without starting a trial. |
+| `candidate_route` | [Preview a new trip](#preview-a-trip-without-changing-a-live-delivery) after replacing one site or removing one road, without applying the edit. |
 | `preview` | Return an SVG of the same layout. Grey doors opt out; red doors want a route but have none. |
 | `capture` | Render one orthographic 3D view and return a PNG in the reply. |
 | `pick` | Return the nearest visible site and part at a camera pixel, plus the terrain intersection (`ground`, `elevation`, `terrain`) under that ray. |
@@ -315,16 +316,17 @@ The second process exits 1 because it received errors.
   unclaimed database under its exclusive lock. Even a refused open may
   roll back a hot journal on disk; this is intentional recovery.
 - `open_slot` verifies the container and the exact scenario manifest, including
-  build, plan and fingerprint version, then verifies a [walking checkpoint](#resume-a-walking-crowd-without-replaying-the-prefix)
+  build, plan and fingerprint version, then verifies a [walking](#resume-a-walking-crowd-without-replaying-the-prefix)
+  or [supply checkpoint](#resume-a-half-credited-supply-delivery)
   or [replays before switching](#switch-to-a-verified-delivery).
   The loaded delivery is paused at `target` until an explicit step. No time
   passes while closed. No migration or automatic saves.
 - Each slot is SQLite `STPL` version 2. One rollback-journal transaction
-  writes the trace (up to 2 MiB), optional checkpoint (up to 6 MiB)
+  writes the trace (up to 2 MiB), optional checkpoint (up to 10 MiB)
   and generation, with `synchronous=EXTRA` and `fullfsync=ON`. The two
-  blobs share a record capped at 8,392,704 bytes (8 MiB + 4 KiB).
-  The database limit is 18 MiB to fit both the old and replacement
-  payloads during an update. The rollback journal limit is 36 MiB.
+  blobs share a record capped at 12,587,008 bytes (12 MiB + 4 KiB).
+  The database limit is 26 MiB to fit both the old and replacement
+  payloads during an update. The rollback journal limit is 52 MiB.
   Wait for `saved` after commit. If the reply is lost,
   reopen and check the revision; do not retry blindly. Keep SQLite sidecars
   with the database for recovery. The interruption test forces dirty pages
@@ -374,7 +376,7 @@ rc=0
 test "$rc" = 1
 test ! -e "$root/pass/saves/held.sqlite"
 tail -1 "$root/rejected" | jq -er '.error | select(. ==
-  "cannot save slot: walking checkpoint does not support diversion or hold")'
+  "cannot save slot: checkpoint does not support diversion or hold")'
 rm -r "$root"
 ```
 
@@ -384,9 +386,10 @@ trial and the checkpoint, not a resimulation of tick 20. The generation
 seal covers the whole trace and checkpoint, including skipped checks.
 
 `save_slot` defaults to journal replay. Set `checkpoint:true` to require a
-version 1 walking checkpoint in the same journal row. This requires a
-`traffic` trial past tick zero with single-trip walkers, no cargo, no
-work and no recorded orders. Supply, solo travel, shuttles, shifts,
+version 2 checkpoint in the same journal row. Saves are exact-build only:
+version 1 (walking only) is refused, not migrated. A different build can
+fail the manifest check first. For `traffic`, use single-trip walkers past
+tick zero with no cargo, work or recorded orders. Solo travel, shuttles, shifts,
 diversions, holds, daylight and distance orders are refused, not silently
 saved as replay. The ordered flows identify the routes to rebuild.
 The engine restores each resident by slot, checks lane, release, position,
@@ -394,10 +397,20 @@ waypoint and level against the route and elapsed movement time, rebuilds
 districts and spare name buffers, and compares all nine
 fingerprint sections before switching. `loaded.checkpoint` names that cursor.
 A missing or invalid checkpoint is an error, never a request to try replay.
-The checkpoint budget covers 16,384 walkers with 64-byte level names:
-360 bytes per row including its separator, plus a 153-byte envelope,
-rounded up to a whole MiB. Oversized blobs are refused before decoding.
-The journal limits still apply; this does not compact history.
+
+The 10 MiB checkpoint limit rounds two compact JSON budgets up separately:
+
+- Traffic (6 MiB): 16,384 walkers with 64-byte level names, 360 bytes
+  per row including a separator, plus a 168-byte envelope. Without a
+  trailing comma this totals 5,898,407 bytes.
+- Freight (4 MiB): 2,816 free bins, 256 each of requests, jobs and crews,
+  plus 16,384 active tickets and 4,096 history events. Replacing `null`
+  adds at most 3,523,462 bytes.
+
+`checkpoint_budget_covers_the_widest_json_fields` serializes all fields
+at their widest, even mutually exclusive ones (9,421,869 bytes on 64-bit
+targets). Oversized blobs are refused before decoding. The journal limits
+still apply; this does not compact history.
 
 For the full 8,192-walker private-state comparison, run the slower test
 explicitly. It compares both tick 3,200 and tick 6,760 restarts with
@@ -409,6 +422,58 @@ for workers in 1 4; do
     walking_checkpoint_matches_private_avenues_state_and_suffix -- --ignored --nocapture || exit 1
 done
 ```
+
+### Resume a half-credited supply delivery
+
+Save on the working street when only the first carrier has delivered.
+Reopen in a fresh process, then advance both trials through the turn home.
+
+```sh
+set -e -o pipefail
+bin=target/debug/strategy-engine
+root=$(mktemp -d)
+mkdir "$root/street"
+head -1 scenes/street-verge.jsonl | "$bin" |
+  jq -ce --slurpfile edits scenes/street-verge.jsonl '
+    reduce $edits[1:][] as $e ({op:"map",plan:.plan};
+      .plan.sites[$e.id] = ($e | del(.op,.id)))' > "$root/street/plan.jsonl"
+echo '{"op":"describe_scenario","revision":"street"}' | "$bin" --scenario "$root" |
+  jq -e '.manifest' > "$root/street/manifest.json"
+play() { echo '{"op":"open_scenario","revision":"street","record":true}'; }
+finish() {
+  echo '{"op":"step","ticks":53}'
+  echo '{"op":"fingerprint"}'
+}
+{
+  play; tail -1 scenes/production.jsonl
+  echo '{"op":"step","ticks":1067}'
+  echo '{"op":"save_slot","slot":"grain","expected_revision":0,"checkpoint":true}'
+  finish
+} | "$bin" --scenario "$root" > "$root/live"
+{
+  play; echo '{"op":"open_slot","slot":"grain"}'
+  echo '{"op":"step","ticks":0}'
+  finish
+} | "$bin" --scenario "$root" > "$root/restored"
+jq -se '.[1].paused and .[1].checkpoint==.[1].target and .[2].tick==1067 and
+  .[2].lanes[0].manifest=={at_source:0,carried:1,delivered:1} and
+  .[3].tick==1120 and .[3].lanes[0].returning and
+  .[3].supply.production[0].due==1420' "$root/restored"
+tail -2 "$root/live" > "$root/expected"
+tail -2 "$root/restored" | cmp "$root/expected" -
+rm -r "$root"
+```
+
+Expect `true` and a silent `cmp`. The second grain reaches the mill at
+1,119. At 1,120 the crew is returning and the mill has spent two grain
+on a batch due at 1,420. Both the step and fingerprint match byte for byte.
+
+A `supply` checkpoint can include restocks and reorders, even at tick zero.
+It restores the crews, admission order, station timers, dispatch wake and
+custody log against the original plan. Free stock must balance in each bin
+after production, deliveries and claims. A hold or diversion still requires
+journal replay: asking for a checkpoint fails with `cannot save slot:
+checkpoint does not support diversion or hold`.
 
 ## Generate an editable village
 
@@ -2497,7 +2562,7 @@ EOF
 Expect `arrived` at tick 501 with two points, then `blocked` at tick 45
 by `tree108` foliage after `2.2079152112785554` m. Inspect still shows no
 focus or resident regions. These are predicted ticks: no trial starts.
-`travel`, `step` and `traffic` require a resident session.
+Use `travel` to start the walk and `step` to advance it.
 
 The command runs on the storage worker at one save revision. Like `probe`,
 it rejects points outside the package. Across the entire forecast it allows
@@ -2506,6 +2571,49 @@ it rejects points outside the package. Across the entire forecast it allows
 1 MiB for decoded route storage. These limits exclude the two cached pages,
 the reopened graph, SQLite and transport. Exceeding a limit returns an
 error, not a shortened trip.
+
+### Step a walker across unloaded regions
+
+Use the unedited four-home `pass.sqlite` [baked above](#compare-resident-and-streamed-routes).
+The camera stays off. Each `step` reports the complete motion, so compare
+the tick, position and status with the prediction:
+
+```sh
+"$bin" --regions --navigation "$dir/pass.sqlite" <<'EOF'
+{"op":"forecast","route":{"points":[[1,-150],[1,150]]},"speed":60,"width":0.6,"height":1.8}
+{"op":"travel","route":{"points":[[1,-150],[1,150]]},"speed":60,"width":0.6,"height":1.8}
+{"op":"step","ticks":150}
+{"op":"step","ticks":150}
+{"op":"inspect"}
+EOF
+```
+
+Expect `moving` at tick 0, `[1,1.1200000071525573,0]` on the seam at
+tick 150 and `arrived` at tick 300, exactly as forecast. Inspect shows no
+focus, no resident regions and zero uploads. Traffic and supply still
+require a resident session.
+
+Without `--navigation`, the refusals are `travel requires --regions --navigation`
+and `step requires --regions --navigation`. For any unknown streamed `op`,
+the `unknown variant ..., expected one of ...` error now lists `travel` and
+`step` too.
+
+`travel` prepares the full profile and first stop under the forecast limits.
+The storage worker fetches cold pages before the command succeeds. A missing
+or invalid page leaves any previous walk untouched. For a missing page,
+`probe`, `forecast` and `travel` report `missing terrain region [x, z]`.
+A camera `settle` still reports `region [x, z]: Query returned no rows`.
+
+`step` accepts 0–3,600 ticks. Each tick checks at most 4,095 legs in a
+profile of at most 98,304 bytes (4,096 positions). It reads no pages
+and allocates no heap memory.
+Command decoding and reply serialization are outside that loop.
+
+A 512-byte mask records the regions read, including neighbouring owners
+whose obstacles reach the walk. While moving, a save touching any of them
+fails as a whole with `cannot save a region used by the active walk`.
+Disjoint saves do not interrupt the walk. A successful save after arrival
+or blockage clears the finished trial.
 
 ## Cross a terrace
 
@@ -2675,6 +2783,41 @@ Explicit levels require dry spans without relief or a terrace. A boulder's
 parcel and rock must fit their support; touching the
 underside is allowed, protruding through it is not. Lifting the cap hides
 rocks overlapping it from the eye, not from light, rain or walkers.
+
+### Drag under a visible deck
+
+Leave the cap on. Zoom in until the lower boulder is visible through
+the opening. Drag it toward the road, then across the deck outline:
+
+```sh
+bin=target/release/strategy-engine
+"$bin" --drive scenes/stacked-props.jsonl <<'EOF' > target/stacked-drag.jsonl
+{"op":"scroll","at":[776,380],"delta":260}
+{"op":"advance","frames":100}
+{"op":"drag","from":[776,447],"to":[754,447]}
+{"op":"drag","from":[776,447],"to":[764,423]}
+{"op":"drag","from":[776,260],"to":[784,280]}
+{"op":"drag","from":[784,280],"to":[772,256]}
+EOF
+jq -c 'select(.selected) | [.selected,.editor_error,.world.sites[.selected].center]' target/stacked-drag.jsonl
+```
+
+The first drop blocks the ground crossing and leaves **low** at
+[2.75, 2.75]. The second moves it to about [2.8100, 1.8961] on the
+ground. Move **high** clear of its own road, then repeat the same
+12 px left, 24 px up stroke. It ends at [2.7192, 2.5912] on the deck.
+
+A ground drag follows the first bank or floor hit, ignoring the deck
+and its shoulders. Across a bank rim the grab runs down the vertical
+face to the floor, not back across the top. A plot too close to the rim
+is still refused. A deck drag stays on that deck's plane even past the
+edge; the usual site checks decide whether the drop can stand there.
+
+The same rule moves the house in `scenes/underpass-house.jsonl` from
+[7, 4] to [7.0890, 2.6256] with a drag from [868, 420] to [859, 399]
+at the initial view. Unlevelled sites still follow visible terrain.
+Run `cargo test --locked --lib drag_levelled_sites -- --ignored` to check
+three positions before release on both levels of both maps.
 
 ### Deliver from a house under the deck
 
@@ -3354,6 +3497,66 @@ Of 74 lit foot samples at dawn, 0 / 11 / 0 read shadowed. At dusk all
 foot samples are blocked. Allow two extra errors per eave or foot count
 for raster rounding, none at the door. The 28/304 dawn eave miss rate at settlement zoom is higher
 than on the midday arc. This is a regression bound, not visual approval.
+
+#### Compare night lamps
+
+At 22:00, compare `target/{queue,gate,crossing}-unlit.png` with the
+corresponding `-lit.png` side by side. Keep roofs on. Town’s west store
+entrance stands in for a gate; Ridge stands in for a river crossing.
+Neither is a new asset or evidence that a player can navigate at night.
+
+```sh
+cargo build --locked --release
+{
+  cat scenes/town.jsonl
+  echo '{"op":"step","ticks":900}'
+  echo '{"op":"set_time","minute":1320}'
+  echo '{"op":"capture","camera":{"target":[-58,-50],"target_y":1,"span":36,"yaw":-19,"tilt":45,"size":[1440,900]}}'
+  echo '{"op":"capture","camera":{"target":[-73,-56],"target_y":4,"span":21,"yaw":-25,"tilt":45,"size":[960,600]}}'
+  cat scenes/ridge.jsonl
+  echo '{"op":"step","ticks":360}'
+  echo '{"op":"set_time","minute":1320}'
+  echo '{"op":"capture","camera":{"size":[1440,900]}}'
+} > target/lamps.jsonl
+
+compare_lamps() {
+  label=$1
+  shift
+  target/release/strategy-engine "$@" < target/lamps.jsonl |
+    jq -r 'select(.result=="capture").png_base64' |
+    for view in queue gate crossing; do
+      read -r png && printf '%s' "$png" | base64 -d > "target/$view-$label.png"
+    done
+}
+compare_lamps unlit
+compare_lamps lit --emission-fixture scenes/emission.json
+```
+
+Look for a brighter rooftop tip and panes beside the doors, not a pool
+of light. In Ridge the underpass, stairs and overlying road stay dark.
+The [fixture](../scenes/emission.json) is session-wide for resident
+`capture` only. Both booleans are required; set either to false to isolate
+the other. At least one must be true. Unknown fields, duplicate keys and
+files over 256 bytes are errors. You cannot combine `--emission-fixture`
+with `--wear-fixture`, `--scenario` or `--support-fixture`. The library also
+rejects loading wear after emission or emission after wear. The first
+fixture stays active; use separate sessions to compare them. Nothing
+goes into the plan or fingerprint.
+
+At the current ambient night floor (18:00–06:00 inclusive) the shader
+adds a provisional linear `0.5 × (1, .6, .25)` only to those faces.
+No local lights, extra pass, shadow map or geometry. Town reuses 1,920
+finish bytes (8 corners × 16 caps and 224 panes at 112 entrances),
+already counted in the 5,706,688 site bytes on the first upload.
+The fixture retains one scene like the viewer. Repeating the capture
+or changing only time uploads zero static bytes. The dynamic cost is
+still `144 + 32 × submitted walkers` bytes.
+
+The [pixel test](../src/render/tests/emission.rs) projects the boxes
+on the CPU. At 36 m in Town, require unchanged pixels outside the masks
+and ≥50 display luma gain on at least 1,000 pane and 50 cap pixels
+(Metal at 22:00: 2,128 and 166). Check the same thresholds at 06:00 and
+18:00. At 06:01, noon and 17:59 require identical RGBA.
 
 #### Preserve the 10:00–14:00 arc
 
@@ -4684,6 +4887,27 @@ Of 16,378 timber loads, 250 are carried and the rest reserved; none has
 arrived. This is a resident test with a fixed night setting, not streaming,
 rain or a restart from a save. Each process replays from tick zero.
 
+#### Match the first bread credit at night
+
+Keep the same plan and 16,384 residents. Instead of setting the time at
+tick 360, start at 17:00 with [progression](#advance-time-with-a-trial), rate 91
+and remainder 2,200. Run the [offscreen comparison](../src/viewer/drive/night.rs):
+
+```sh
+for n in 1 4; do
+  STRATEGY_WORKERS=$n cargo test --locked --lib daylight_first_bread_at_night -- --ignored --test-threads=1
+done
+```
+
+At tick 5,474 the headless reply shows no bread delivered or in the store.
+At **5,475** both counts reach one. The minute changes on that tick:
+2,200 + 5,475 × 91 = 139 × 3,600 + 25, or **19:19** with remainder 25.
+The viewer replays through 5,465,
+selects bread and plays 5 frames at 30 Hz or 24 at 144 Hz. Both match the
+headless clock, light and nine fingerprint sections. Compare scene PNGs
+at both limits and the full viewer PNG with one worker; the sidebar shows
+how many workers actually ran, which can vary with a pool.
+
 ### Compare two deliveries
 
 Does stopping when the second grain arrives change the mill at tick 564?
@@ -5048,6 +5272,57 @@ other lanes. It does not rebuild access paths: avoiding `avenue1` on
 [avenues](../scenes/avenues.jsonl) fails, while removing it connects
 the first pair of doors to `avenue2`.
 
+### Preview a trip without changing a live delivery
+
+Could a new carrier reach the mill if the bridge disappeared? Send one
+`candidate_route` with `from`, `to`, speed (m/s), width and height (m).
+For `edit` use the exact `site` command to replace an existing site or
+`remove` to delete one authored road. For example:
+
+```json
+{"op":"candidate_route","edit":{"op":"remove","id":"bridge"},"from":"bakery","to":"mill","speed":2,"width":0.8,"height":1.8}
+```
+
+Try [five alternatives](../tests/traces/candidate-route.jsonl) at tick
+160, then step the original four carriers:
+
+```sh
+cargo build --locked --release
+{
+  head -1 scenes/diversion.jsonl
+  head -3 tests/traces/close-bridge.jsonl
+  cat tests/traces/candidate-route.jsonl
+  echo '{"op":"step","ticks":1}'
+} | target/release/strategy-engine | jq -c '
+  if .result=="candidate_route" then
+    [.status,.forecast.status,.forecast.tick,.forecast.hit.part,.error]
+  elif .tick==161 then [.tick,.lanes[0].forecast.distance]
+  else empty end'
+```
+
+Match on the reply's top-level `status`:
+
+- `routed` gives the new `route`'s `via` and the full motion `forecast`.
+  Without the bridge, expect `arrived` at 1,050. Moving the mill 2 m
+  instead gives 750. Closing its door still gives a route but the body
+  is `blocked` by the door at 659.
+- `route_error` gives `error` for a valid edit but no usable route or
+  forecast (here, `mill disconnected from roads`).
+- `invalid_edit` gives the live edit's `error` (here, `sites require 1.5 m
+  of clearance`). Bad arguments, inserting a site, removing a site or
+  another edit operation are ordinary command errors.
+
+These are independent future trips, not detours for the current crew.
+Expect `[161,23]` at the end. The query consumes no tick or journal
+order. It copies the layout once, not residents or custody. One route
+and one forecast share the candidate snapshot and road graph.
+
+One provisional release measurement on an Apple M5 Pro, one worker:
+on the [readiness map](#run-the-readiness-reference-replay) at tick 360
+with 16,384 residents, previewing the e-store move from z = 33 to 31
+for lodge → e-store took 2.27 ms including JSON and pipes. This is one
+sample on a shared machine, not a frame-time budget.
+
 ### Haul crates through a tight entrance
 
 Add `"cargo":"crate"` to a flow to give each walker one strapped chest.
@@ -5275,6 +5550,13 @@ geometry and pose preparation (`prepare_ns`), scene encoding and submission
 (`ui_ns`). With `STRATEGY_GPU_PROBES=1`, `ui_ns` also includes GPU probe
 polling and preparation. These are not GPU or display timings. Durations
 vary by machine and load and are not a pass criterion.
+
+`step_ns` is the caller time in accepted simulation step batches, in
+nanoseconds, including worker joins. It is a **subset of `update_ns`**;
+do not sum it with the five scopes above. A paint can run multiple UI
+passes: each batch counts once, not once per tick or per pass. In the
+example, expect zero on paints 3 and 4, then one two-tick batch each on
+paints 5 and 6. Every sample has `step_ns <= update_ns`.
 
 ### Match a GPU result to a recorded paint
 

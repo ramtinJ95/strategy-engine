@@ -143,18 +143,15 @@ fn main() -> io::Result<ExitCode> {
                     return e.to_string();
                 };
                 match tag.op.as_str() {
-                    "travel" | "step" | "traffic" | "step_census" => {}
+                    "traffic" | "step_census" => {}
                     "fingerprint" | "custody_trace" => return resident_query_error(line, e),
                     _ => return e.to_string(),
                 }
                 match serde_json::from_str(line) {
-                    Ok(
-                        Command::Travel { .. }
-                        | Command::Step { .. }
-                        | Command::Traffic { .. }
-                        | Command::StepCensus { .. },
-                    ) => "streamed sessions cannot start or step a trial; use a resident session"
-                        .into(),
+                    Ok(Command::Traffic { .. } | Command::StepCensus { .. }) => {
+                        "streamed sessions cannot start or step traffic; use a resident session"
+                            .into()
+                    }
                     _ => e.to_string(),
                 }
             })?;
@@ -348,6 +345,13 @@ fn main() -> io::Result<ExitCode> {
             .load_support_fixture_file(file.as_ref())
             .map_err(io::Error::other)?;
     } else if let [flag, file] = args.as_slice()
+        && flag == "--emission-fixture"
+        && !file.starts_with('-')
+    {
+        session
+            .load_emission_fixture_file(file.as_ref())
+            .map_err(io::Error::other)?;
+    } else if let [flag, file] = args.as_slice()
         && flag == "--wear-fixture"
         && !file.starts_with('-')
     {
@@ -367,6 +371,7 @@ fn main() -> io::Result<ExitCode> {
     } else if !args.is_empty() {
         eprintln!("usage: strategy-engine [--schema]  (reads JSON Lines from stdin)");
         eprintln!("       strategy-engine --support-fixture FILE.json");
+        eprintln!("       strategy-engine --emission-fixture FILE.json");
         eprintln!("       strategy-engine --wear-fixture FILE.json (start with map)");
         eprintln!("       strategy-engine --scenario DIR or --scenario --schema");
         eprintln!("       strategy-engine --journal [--schema]");
