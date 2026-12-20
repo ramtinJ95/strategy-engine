@@ -188,6 +188,53 @@ inside SQLite is fine. Changing even one terrain sample is not.
   19,460 sites and 4,096 regions. Failures leave the current session and
   files unchanged. Standalone `--regions` still accepts v1 and v2 saves.
 
+#### Format 2 bake digests
+
+The [independent reader](../tests/scenario_bake/digests.rs) checks the six
+required `manifest.bake` entries directly from SQLite. Each is the lowercase
+hex SHA-256 of the literal bytes `strategy-engine/fingerprint` followed by
+one NUL byte, `2` as u32, the framed section name and the payload below.
+The name for key `recipe` is `bake/recipe`, and likewise for the other keys.
+
+Use little-endian integers and IEEE float bits. A string or blob is a u64
+byte count then its UTF-8 or raw bytes. A list is a u64 element count then
+its elements; **even a pair starts with u64 2**. A record is its fields in
+order, without names or padding. A boolean is u8 0 or 1. `?` means u8 0
+for absent or null, otherwise u8 1 then the value. Read JSON columns as
+values, not their spelling. Tags are u8 indices starting at zero.
+
+- **`recipe`:** string `STRG/2/highlands`, i32 48 (region side), u64 12
+  (overview stride), i32 halo (4 for forest, otherwise 1), then the
+  `source.recipe` fields: seed u32, landscape tag 4 (Highlands), side u16
+  (default 96), homes u8, trees u8, forest bool (default false), roadside
+  u8 (default 0), rocks u8, hydrology?. Hydrology is spillway ID u32,
+  `at` as an i32 pair, release_lps u32 and runoff_mm_day u16.
+- **`routes`:** `routes.floor` and `ceiling` as one f64 pair, then `roads`
+  and `paths`, each a list of lines. A line is a list of f64 coordinate
+  pairs. Preserve JSON array order and SQLite REAL precision.
+- **`sites`:** u32 row count, then `sites` in binary ID order. Each row
+  is ID string, x i32, z i32 and the plan record below.
+- **`terrain` and `water`:** walk `terrain` in ascending `(x,z)` order
+  without a row count. For each row, both sections start with the key as
+  an i32 pair. Append the `samples` blob to `terrain`. Append to `water`
+  the **string** of 64 hex digits for a fresh `bake/region/water` digest
+  with the same prefix and version. Its payload is absent for SQL NULL,
+  a framed zero-length blob for an empty field, or the framed `water`
+  blob otherwise.
+- **`overview`:** the framed `overview.heights` blob for bake-only sides;
+  no payload, not even a length, for resident sides.
+
+The site plan is center and size (two f64 pairs), door?, disconnected bool,
+wall_height f32?, roof_rise f32?, door_angle f32?, landmark?, construction?,
+prop?, high_crown bool and asset_seed u32?. Omitted booleans are false.
+`level` is not part of this record. Door tags are north/east/south/west;
+landmark tags sails/twin_stacks/lantern; prop tags oak/fir/boulder.
+Construction fields are archetype (house/mill/store), roof (gable/hip),
+eave_lip f32?, crown_clearance (setback/model), front_bay and side_bay
+(window/slit/solid), plaster and tile (lime/ochre/sage/chalk/tile/clay/
+slate/timber/stone/oak/brass/plank/glass). Omitted archetype and
+crown_clearance take tag 0.
+
 ## Generate an editable village
 
 ```sh
@@ -2787,6 +2834,32 @@ house, set `stair_x` to −18 and add a ground road `[[-18,-9],[-13,-9]]`.
 The retry builds all 10 m to the stair, overlapping the spur for 5 m.
 An explicit road from `[-8,-9]` to `[-13,-9]` is legal and needs only 5 m.
 
+### Decimal terrace faces
+
+An exact binary match still wins. If the centre Z and length are both
+whole centimetres, the declared terrace edge may also match their exact
+centimetre difference (centre minus half the length). Only this attached
+face uses the declared edge. The free south bank still uses the binary
+sum, hence the long decimals for its road ends below.
+
+```sh
+{
+  head -1 scenes/terrace-rim.jsonl | jq -c '
+    .plan.terrace.edge_z = -7.9 |
+    .plan.spans.pass.center = [0,0.2] |
+    .plan.spans.pass.size = [16.2,12] |
+    .plan.roads.north_lane.points[1] = [1,-8.9] |
+    .plan.roads.deck.points = [[1,-6.9],[1,0],[1,7.299999999999999]] |
+    .plan.roads.south_lane.points[0] = [1,9.299999999999999]'
+  echo '{"op":"surface","at":[1,-7.9]}'
+  echo '{"op":"route","from":"north","to":"south"}'
+} | target/release/strategy-engine
+```
+
+Expect `applied`, then `surface` on `pass` at the line. The route crosses
+from `[1,-8.9]` on ground to `[1,-6.9]` on `pass`. Changing `0.2` to
+`0.204` rejects the map: a real 4 mm gap is not a rounding error.
+
 ## Capture a view
 
 Append these lines to a running market scene to compare two views of the
@@ -3884,6 +3957,22 @@ behind detours. Long legs group adjacent segments into at most 64 boxes;
 false positives only reduce parallelism. Within each group, collisions
 still use input priority. Resident and lane IDs never move.
 
+At setup, on a destination change or after a diversion, regroup the
+lanes. Up to four lanes compare directly. For more, sort lane envelopes
+along X or Z and stop at a strict gap. Touching envelopes still need the
+segment test. Districts retain minimum-lane order and input order within
+each district. Dense layouts can still require every pair.
+
+Run `cargo test --locked --lib measure_regroup -- --ignored --nocapture`.
+On 256 disjoint streets supplied out of spatial order, the old scan made
+32,640 corridor checks. The sweep made 2,458 endpoint comparisons
+(including the sort) and no corridor checks. This counts candidate search,
+not the shared final ordering. The regression test allows 8,192 checks
+to accommodate different sort implementations. With three lanes both
+paths made three checks. Provisional debug medians under load (seven
+batches, setup excluded) were 5.08 ms vs 0.153 ms per 256-lane regroup
+and 1.17 µs vs 1.13 µs for three lanes. Timings are not pass criteria.
+
 Traffic ticks must not allocate, even when a crew changes destination.
 The verification pass counts allocations on each step through departures,
 stair crossings, district changes, shortage and restock. Run just this
@@ -4286,7 +4375,8 @@ Run `cargo test --locked --test agents fingerprint` and
 `cargo test --locked --lib fingerprint`. On the avenues, expect equal
 fingerprints at tick 128 with worker limits 1 and 4. Both runs have 64
 districts. The library test runs the binary's `step_census` path through
-`Session::execute`. With one worker it checks that no join occurs. With four,
+`Session::execute`. With one worker it checks for join attempts across the
+isolated test process, including inside an installed pool. With four,
 the first tick must split all 64 districts, and the two halves must meet on
 separate workers. The test doesn't count how many stay busy afterwards.
 On the river,
@@ -4972,6 +5062,7 @@ or normal engine builds. The movement test uses the serial schedule.
 | Same town, no pinned roads, generate the network | 4,000,000 clips |
 | 96 entrances behind one 380 m wall | 400,000 clips |
 | Avenues ticks 481–504 | 8 bucket visits per final on-road walker per tick, averaged |
+| Regroup 256 disjoint lanes | 8,192 endpoint comparisons and corridor checks combined |
 | 384 m range initial static upload | 7 MiB |
 | Vary tree140 and restore it | 13,312 bytes (64 instances) per edit, one page, no routing or terrain upload |
 | Vary tree95 and restore it | 2,496 bytes (12 instances) per edit, one page, no routing or terrain upload |

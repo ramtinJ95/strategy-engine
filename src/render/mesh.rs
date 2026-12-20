@@ -962,20 +962,7 @@ mod tests {
                 })
                 .collect()
         }
-        let flat = crate::Span {
-            center: [0., 0.],
-            size: [16., 8.],
-            height: 3.5,
-            clear_height: 3.25,
-            opening_width: 3.,
-            stair_x: None,
-            west_bank: None,
-            east_bank: None,
-            north_bank: None,
-            south_bank: None,
-            north_terrace_x: None,
-            orientation: Default::default(),
-        };
+        let flat = crate::Span::new([0., 0.], [16., 8.], 3.5, 3.25, 3.);
         let stairs = crate::Span {
             stair_x: Some(-5.),
             ..flat
@@ -1074,20 +1061,8 @@ mod tests {
 
     #[test]
     fn ridge_casts_match_drawn_rock_faces() {
-        let shelf = crate::Span {
-            center: [7., -4.],
-            size: [32., 10.],
-            height: 5.,
-            clear_height: 3.25,
-            opening_width: 5.,
-            stair_x: Some(12.),
-            west_bank: None,
-            east_bank: None,
-            north_bank: None,
-            south_bank: None,
-            north_terrace_x: None,
-            orientation: Default::default(),
-        };
+        let mut shelf = crate::Span::new([7., -4.], [32., 10.], 5., 3.25, 5.);
+        shelf.stair_x = Some(12.);
         let world = World {
             spans: crate::terrain::Spans::new([("shelf".into(), shelf)].into(), None).unwrap(),
             ..World::default()
