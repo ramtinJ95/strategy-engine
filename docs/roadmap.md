@@ -226,7 +226,7 @@ not generated caves or streamed navigation.
 - [x] Keep authored and generated routes on their surfaces through shared vertices (#55)
 - [ ] Carry a road over water between sloping banks
 - [ ] Cross a generated cave and ridge at the same point without changing levels
-- [ ] Pin the resident route results that streamed crossings must match (in review: #59)
+- [x] Pin the resident route results that streamed crossings must match (#59)
 - [ ] Evict and reload a cross-region route without losing or adding connections
 - [ ] Join a road to a deck at grade without stairs (in review: #57)
 - [ ] Resolve site support and clearance per surface and draw graded approaches
