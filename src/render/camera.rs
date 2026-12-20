@@ -218,7 +218,7 @@ impl Camera {
     }
 }
 
-pub(super) const SUN: Vec3 = Vec3::new(-0.65, 1., 0.42);
+pub(super) const SUN: Vec3 = super::Light::NOON.direction;
 
 #[cfg(test)]
 mod tests {

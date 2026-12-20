@@ -8,7 +8,7 @@ mod tests;
 mod trees;
 mod visibility;
 
-use crate::{Part, World};
+use crate::{Part, World, environment::Light};
 pub use atlas::{AtlasStats, finish_code};
 use base64::{Engine, engine::general_purpose::STANDARD};
 #[cfg(any(feature = "viewer", test))]
@@ -28,15 +28,47 @@ const SAMPLES: u32 = 4;
 const SHADOW_SIDE: u32 = 2048;
 const WAIT: Duration = Duration::from_secs(10);
 
-// Mirrors Scene in settlement.wgsl with two column-major matrices.
+// Mirrored by Projection, clip() and lighting() in settlement.wgsl.
+// Orthographic W is always one. Its redundant row carries RGB and one
+// direction component without changing the 144-byte frame upload.
+// Revisit before using perspective or cascades. CPU culling stays unpacked.
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+#[repr(C)]
+struct Projection {
+    columns: [[f32; 4]; 4],
+}
+
+impl Projection {
+    fn pack(matrix: glam::Mat4, rgb: glam::Vec3, component: f32) -> Self {
+        debug_assert_eq!(matrix.row(3), glam::Vec4::W);
+        let mut columns = matrix.to_cols_array_2d();
+        for (column, value) in columns.iter_mut().zip(rgb.extend(component).to_array()) {
+            column[3] = value;
+        }
+        Self { columns }
+    }
+}
+
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
 struct SceneUniform {
-    view: [f32; 16],
-    light: [f32; 16],
+    view: Projection,
+    light: Projection,
     limb_scale: f32,
     sun_y: f32,
     origin: [f32; 2],
+}
+
+impl SceneUniform {
+    fn pack([view, light]: [glam::Mat4; 2], sun: Light, limb_scale: f32, origin: [f32; 2]) -> Self {
+        Self {
+            view: Projection::pack(view, sun.ambient, sun.direction.x),
+            light: Projection::pack(light, sun.direct, sun.direction.z),
+            limb_scale,
+            sun_y: sun.direction.y,
+            origin,
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -287,13 +319,7 @@ fn pipeline(
         fragment: (!shadow).then_some(gpu::FragmentState {
             module: shader,
             entry_point: Some("shade"),
-            compilation_options: gpu::PipelineCompilationOptions {
-                constants: &[
-                    ("SUN_X", camera::SUN.x as f64),
-                    ("SUN_Z", camera::SUN.z as f64),
-                ],
-                ..Default::default()
-            },
+            compilation_options: Default::default(),
             targets: &[Some(gpu::ColorTargetState {
                 format: COLOR,
                 blend: None,
@@ -570,15 +596,7 @@ impl Renderer {
         };
         let [view, light] = local.matrices(geometry.ceiling());
         let pixel = camera.span / target.output.width() as f32;
-        let data = SceneUniform {
-            view: view.to_cols_array(),
-            light: light.to_cols_array(),
-            limb_scale: trees::limb_scale(pixel),
-            // Keep normalization in shade() rather than constant-folding
-            // the entire direction with different rounding.
-            sun_y: camera::SUN.y,
-            origin,
-        };
+        let data = SceneUniform::pack([view, light], Light::NOON, trees::limb_scale(pixel), origin);
         // Visibility bounds are still in absolute world space.
         let shift = glam::Mat4::from_translation(glam::Vec3::new(-origin[0], 0., -origin[1]));
         let [view, light] = [view * shift, light * shift];
