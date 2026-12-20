@@ -222,6 +222,8 @@ fn seam_waypoints_would_change_the_arrival_tick() {
     // One leg needs no sum. Sequentially adding eight equal lengths loses
     // one ULP on leg seven. This speed deliberately puts tick 500 on that edge.
     let mut s = resident(range());
+    let pkg = Package::write(range(), regions::bake_with_navigation);
+    let mut stream = Stream::open_with_navigation(&pkg.0).unwrap();
     let rows = (0..=8)
         .map(|i| [1. - i as f64 / 4., -192. + 48. * i as f64])
         .collect();
@@ -232,6 +234,10 @@ fn seam_waypoints_would_change_the_arrival_tick() {
         let mut cmd = json!({"op":"forecast","route":{"points":points},
             "speed":46.08062499576149,"width":0.6,"height":1.8});
         let forecast = send(&mut s, cmd.clone());
+        let reply = stream
+            .execute(serde_json::from_value(cmd.clone()).unwrap())
+            .unwrap();
+        assert_eq!(json!(reply), forecast);
         cmd["op"] = json!("travel");
         send(&mut s, cmd);
         let stepped = send(&mut s, json!({"op":"step","ticks":600}));
@@ -445,10 +451,14 @@ fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
             regions::bake_with_navigation,
         );
         let mut orders = String::new();
+        let mut forecasts = String::new();
         let keys = ["plot1", "plot2", "plot3", "plot4", "pass", "missing"];
         for from in keys {
             for to in keys {
                 orders.push_str(&format!("{}\n", json!({"op":"route","from":from,"to":to})));
+                let cmd = json!({"op":"forecast","route":{"between":{"from":from,"to":to}},
+                    "speed":3.0,"width":0.3,"height":1.8});
+                forecasts.push_str(&format!("{cmd}\n"));
             }
         }
         let run = |input: &str, workers: &str, streamed: bool| {
@@ -479,6 +489,64 @@ fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
         for workers in ["1", "4"] {
             assert_eq!(run(&orders, workers, true), expected);
         }
+        let resident = run(&format!("{generate}\n{forecasts}"), "1", false);
+        let (_, expected) = resident.split_once('\n').unwrap();
+        assert_eq!(expected.lines().count(), 36);
+        assert_eq!(expected.matches(r#""result":"forecast""#).count(), 12);
+        for workers in ["1", "4"] {
+            assert_eq!(run(&forecasts, workers, true), expected);
+        }
+        // Decode refusals must not retry the route as a resident command,
+        // leak JSON cursor positions, or poison the next line.
+        let mut batch = String::new();
+        for route in [
+            json!({"points":vec![[1,1];4097]}),
+            json!({"via":vec![json!({"at":[1,1]});4097]}),
+            json!({"doorway":"x".repeat(65)}),
+            json!({"doorway":"plot1"}),
+        ] {
+            let cmd = json!({"op":"forecast","route":route,"speed":3.0,"width":0.3,"height":1.8});
+            batch.push_str(&format!("{cmd}\n"));
+        }
+        let output = run(&batch, "1", true);
+        let mut replies = output.lines();
+        for _ in 0..2 {
+            assert_eq!(
+                replies.next(),
+                Some(
+                    r#"{"result":"error","error":"travel requires 2..4096 points within +/-10000 m"}"#
+                )
+            );
+        }
+        assert_eq!(
+            replies.next(),
+            Some(r#"{"result":"error","error":"forecast id exceeds 64 bytes"}"#)
+        );
+        assert!(
+            replies
+                .next()
+                .unwrap()
+                .starts_with(r#"{"result":"forecast","#)
+        );
+        assert!(replies.next().is_none());
+        let refused = run(
+            concat!(
+                r#"{"op":"travel","route":{"doorway":"plot1"},"speed":3,"width":0.3,"height":1.8}"#,
+                "\n",
+                r#"{"op":"step","ticks":1}"#,
+                "\n",
+                r#"{"op":"traffic","flows":[]}"#,
+                "\n"
+            ),
+            "1",
+            true,
+        );
+        assert_eq!(
+            refused
+                .matches("streamed sessions cannot start or step a trial")
+                .count(),
+            3
+        );
     }
 }
 
@@ -956,6 +1024,7 @@ fn the_survey_accepts_route_but_not_resident_simulation_orders() {
 
     let mut allowed = BTreeSet::from([
         "focus", "pump", "settle", "inspect", "surface", "save", "capture", "route", "probe",
+        "forecast",
     ]);
     // The v2 writer adds the water probe even when the map itself is dry.
     let pkg = Package::bake(range());
@@ -991,4 +1060,15 @@ fn the_survey_accepts_route_but_not_resident_simulation_orders() {
             "{error}"
         );
     }
+}
+
+// A lone BLOB and a missing row have the same diagnostic. With one valid
+// TEXT plan and a BLOB twin, only the TEXT row may reach query_one. Then
+// the independent owner-cover check must still reject the duplicate site.
+corrupt_navigation! {
+    navigation_site_plan_filters_blob_before_lookup: "
+        ALTER TABLE sites RENAME TO original;
+        CREATE TABLE sites AS SELECT * FROM original;
+        INSERT INTO sites SELECT id,x,z,CAST(plan AS BLOB) FROM original WHERE id='plot1';"
+        => "invalid navigation owner cover";
 }

@@ -84,7 +84,9 @@ fn egui_walk_clock_respects_pause_focus_step_and_terminal_state() {
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
-            playback.controls(ui, &mut editor, &Probe::default(), &mut Recorder::default());
+            let mut recording = Recorder::default();
+            playback.begin_frame(ui, &mut editor, &mut recording);
+            playback.controls(ui, &mut editor, &Probe::default(), &mut recording);
         });
         out.textures_delta.clear();
         assert!(!editor.dirty, "a tick should not rebuild the scene");
@@ -132,7 +134,9 @@ fn walk_buttons_start_a_trial_then_clear_it_without_a_layout_edit() {
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
-            playback.controls(ui, &mut editor, &probe, &mut Recorder::default());
+            let mut recording = Recorder::default();
+            playback.begin_frame(ui, &mut editor, &mut recording);
+            playback.controls(ui, &mut editor, &probe, &mut recording);
         });
         out.textures_delta.clear();
         probe.refresh(&editor);

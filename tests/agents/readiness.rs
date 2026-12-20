@@ -441,3 +441,82 @@ fn food_arrives_while_the_timber_convoy_is_still_on_the_road() {
     assert_eq!(read("snapshot")["environment"]["minute"], 1320);
     assert!(lines.next().is_none());
 }
+
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "two 16,384-resident trials; run in release"
+)]
+fn fresh_journal_replay_keeps_active_tickets_after_the_ring_wraps() {
+    fn check(session: &mut Session) {
+        assert_eq!(session.world.environment.minute(), 1320);
+        let query = strategy_engine::Command::CustodyTrace {
+            since: None,
+            limit: Some(16),
+        };
+        let strategy_engine::Reply::CustodyTrace(trace) = session.execute(query).unwrap() else {
+            panic!("expected custody_trace");
+        };
+        assert_eq!(trace.tick, 360);
+        assert!(trace.truncated);
+        // Two grain + 16,378 timber reservations, then 12 pickups in a 4,096-row ring.
+        assert_eq!(trace.oldest, 12_296);
+        assert_eq!(trace.active.len(), 16_380);
+
+        // Pickup (tick, sequence) in active roster order: grain R0/R1, then
+        // timber R6..R15. The last pickup is on the survey stop itself.
+        let pickups = [
+            (0, 16380),
+            (30, 16382),
+            (0, 16381),
+            (30, 16383),
+            (60, 16384),
+            (90, 16385),
+            (120, 16386),
+            (156, 16387),
+            (207, 16388),
+            (258, 16389),
+            (309, 16390),
+            (360, 16391),
+        ];
+        for (i, row) in trace.active.iter().enumerate() {
+            let (resident, request, unit, good, from, source_bin, to, destination_bin) = if i < 2 {
+                (i, 0, i, "grain", "store", 0, "mill", 1)
+            } else {
+                (i + 4, 3, i - 2, "timber", "lodge", 6, "e-store", 7)
+            };
+            let (tick, sequence, stage, next) = match pickups.get(i) {
+                Some(&(tick, seq)) => (tick, Some(seq), "carried", "resident"),
+                // Untouched reservations were issued in active roster order.
+                None => (0, (i >= 12_296).then_some(i), "reserved", "source"),
+            };
+            assert_eq!(
+                json!(row),
+                json!({
+                    "resident":resident,"ticket":{"request":request,"unit":unit,"attempt":1},
+                    "good":good,"quantity":1,"source":from,"source_bin":source_bin,
+                    "destination":to,"destination_bin":destination_bin,
+                    "tick":tick,"sequence":sequence,"stage":stage,"previous":"source","next":next
+                }),
+                "active ticket {i}"
+            );
+        }
+    }
+
+    let mut live = Session::recording().unwrap();
+    live.execute(serde_json::from_str(PLAN).unwrap()).unwrap();
+    // Save the resolved map before the 22:00 order, not the world at the stop.
+    let plan = serde_json::from_value(json!(live.world)).unwrap();
+    for line in TRACE.lines().skip(1).take(3) {
+        // supply, step_census, set_time
+        live.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    check(&mut live);
+    let bytes = serde_json::to_vec(live.export_journal().unwrap()).unwrap();
+    drop(live);
+
+    let mut fresh = Session::recording().unwrap();
+    let journal = serde_json::from_slice(&bytes).unwrap();
+    fresh.prepare_restore(plan, journal).unwrap().publish();
+    check(&mut fresh);
+}

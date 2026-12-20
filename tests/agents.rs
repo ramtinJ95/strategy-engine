@@ -7,6 +7,8 @@ use std::process::{Child, Command, Stdio};
 const ENGINE: &str = env!("CARGO_BIN_EXE_strategy-engine");
 const SCENE: &str = include_str!("../scenes/terrace.jsonl");
 
+#[path = "agents/closure.rs"]
+mod closure;
 #[path = "agents/fingerprint_plan.rs"]
 mod fingerprint_plan;
 #[cfg(feature = "viewer")]
@@ -184,13 +186,12 @@ fn worker_replay(workers: &str, input: &str) -> String {
     bytes
 }
 
-#[test]
-fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
-    let mut input = include_str!("../scenes/avenues.jsonl").to_string();
+fn parallel_avenues(prefix: &str, environment: Value) -> (Value, Value) {
+    let mut input = format!("{prefix}{}", include_str!("../scenes/avenues.jsonl"));
     for _ in 0..8 {
         input.push_str("{\"op\":\"step_census\",\"ticks\":16}\n");
     }
-    input.push_str("{\"op\":\"fingerprint\"}\n{\"op\":\"pose\",\"id\":0}\n");
+    input.push_str("{\"op\":\"inspect\"}\n{\"op\":\"fingerprint\"}\n{\"op\":\"pose\",\"id\":0}\n");
     let sample = |limit: u64| {
         let child = Command::new(ENGINE)
             .env("STRATEGY_WORKERS", limit.to_string())
@@ -203,6 +204,7 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
         assert_eq!(pose["result"], "pose");
         let fp = replies.pop().unwrap();
         assert_eq!(fp["tick"], 128);
+        assert_eq!(replies.pop().unwrap()["environment"], environment);
         // One thread can drain every district. Require the configured pool
         // and partition, not a particular distribution of work among threads.
         for (i, census) in replies.last_chunk::<8>().unwrap().iter().enumerate() {
@@ -216,10 +218,24 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
     let serial = sample(1);
     let parallel = sample(4);
     assert_eq!(serial, parallel);
+    serial
+}
+
+#[test]
+fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
+    let serial = parallel_avenues("", Value::Null);
     // Non-supply trials encode the same absent custody table.
     assert_eq!(
         serial.0["sections"]["custody"],
         "a7420917070f82426acd20e583397dbd82bedbbd4e874b95234521f2162939ad"
+    );
+}
+
+#[test]
+fn progression_is_independent_of_the_avenue_worker_count() {
+    parallel_avenues(
+        "{\"op\":\"map\",\"plan\":{\"sites\":{},\"environment\":{\"progression\":{\"rate\":901}}}}\n",
+        json!({"minute":752,"progression":{"rate":901,"remainder":128}}),
     );
 }
 
@@ -281,6 +297,34 @@ fn forest_generation_replays_identically_across_worker_counts() {
     assert!(!serial.is_empty());
     assert!(serial == generate("1"));
     assert!(serial == generate("4"));
+}
+
+#[test]
+fn daylight_string_minutes_leave_a_running_trial_and_plan_intact() {
+    // The wire decoder rejects the string before Session::execute. Keep the
+    // same process alive and observe both the saved plan and the trial.
+    let scene = include_str!("../scenes/ridge.jsonl");
+    let read = r#"{"op":"inspect"}
+{"op":"fingerprint"}"#;
+    for edit in [
+        r#"{"op":"set_time","minute":"600"}"#,
+        r#"{"op":"map","plan":{"sites":{},"environment":{"minute":"600"}}}"#,
+    ] {
+        let input = format!(
+            r#"{scene}{{"op":"step","ticks":120}}
+{read}
+{edit}
+{read}
+{{"op":"step","ticks":1}}"#
+        );
+        let replies = run(engine(), &input, false);
+        let r = &replies[scene.lines().count()..];
+        assert_eq!(r[0]["status"], "running");
+        assert_eq!(r[2]["tick"], 120);
+        assert!(r[3]["error"].as_str().unwrap().contains("0..=1439"));
+        assert_eq!(r[1..3], r[4..6]);
+        assert_eq!(r[6]["tick"], 121);
+    }
 }
 
 #[test]
@@ -392,6 +436,26 @@ fn captures_show_daylight_without_changing_traffic_or_fingerprints() {
             assert!(fresh.ends_with(image), "{minute} at tick {tick}");
         }
     }
+}
+
+#[test]
+#[ignore = "resident progression replay; requires a wgpu adapter"]
+fn captures_show_progression_without_consuming_ticks() {
+    let start = include_str!("progression.jsonl");
+    let step = r#"{"op":"step","ticks":4}"#;
+    let read = "{\"op\":\"inspect\"}\n{\"op\":\"fingerprint\"}\n";
+    let capture = r#"{"op":"capture","camera":{"span":36,"size":[480,300]}}"#;
+    let before = format!("{start}{step}\n{read}");
+    let after = format!("{step}\n{read}");
+    let plain = transcript(&format!("{before}{after}"), 0);
+    let drawn = transcript(&format!("{before}{capture}\n{after}"), 0);
+    let (images, other): (Vec<_>, Vec<_>) = drawn
+        .split_inclusive('\n')
+        .partition(|line| line.starts_with(r#"{"result":"capture","#));
+    assert_eq!(images.len(), 1);
+    assert_eq!(plain, other.concat());
+    let fresh = transcript(&format!("{start}{step}\n{capture}"), 0);
+    assert!(fresh.ends_with(images[0]));
 }
 
 #[test]

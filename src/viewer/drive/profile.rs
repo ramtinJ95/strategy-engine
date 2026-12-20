@@ -56,6 +56,7 @@ fn profile_times_only_accepted_batches_across_ui_passes() {
         r.begin();
         let mut out = ctx.run_ui(input, |ui| {
             r.lap(|p| &mut p.ui_ns);
+            playback.begin_frame(ui, &mut editor, &mut r);
             playback.controls(ui, &mut editor, &Probe::default(), &mut r);
             r.lap(|p| &mut p.update_ns);
             if rerun && ui.ctx().current_pass_index() == 0 {
