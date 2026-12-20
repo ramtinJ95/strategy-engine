@@ -188,6 +188,53 @@ inside SQLite is fine. Changing even one terrain sample is not.
   19,460 sites and 4,096 regions. Failures leave the current session and
   files unchanged. Standalone `--regions` still accepts v1 and v2 saves.
 
+#### Format 2 bake digests
+
+The [independent reader](../tests/scenario_bake/digests.rs) checks the six
+required `manifest.bake` entries directly from SQLite. Each is the lowercase
+hex SHA-256 of the literal bytes `strategy-engine/fingerprint` followed by
+one NUL byte, `2` as u32, the framed section name and the payload below.
+The name for key `recipe` is `bake/recipe`, and likewise for the other keys.
+
+Use little-endian integers and IEEE float bits. A string or blob is a u64
+byte count then its UTF-8 or raw bytes. A list is a u64 element count then
+its elements; **even a pair starts with u64 2**. A record is its fields in
+order, without names or padding. A boolean is u8 0 or 1. `?` means u8 0
+for absent or null, otherwise u8 1 then the value. Read JSON columns as
+values, not their spelling. Tags are u8 indices starting at zero.
+
+- **`recipe`:** string `STRG/2/highlands`, i32 48 (region side), u64 12
+  (overview stride), i32 halo (4 for forest, otherwise 1), then the
+  `source.recipe` fields: seed u32, landscape tag 4 (Highlands), side u16
+  (default 96), homes u8, trees u8, forest bool (default false), roadside
+  u8 (default 0), rocks u8, hydrology?. Hydrology is spillway ID u32,
+  `at` as an i32 pair, release_lps u32 and runoff_mm_day u16.
+- **`routes`:** `routes.floor` and `ceiling` as one f64 pair, then `roads`
+  and `paths`, each a list of lines. A line is a list of f64 coordinate
+  pairs. Preserve JSON array order and SQLite REAL precision.
+- **`sites`:** u32 row count, then `sites` in binary ID order. Each row
+  is ID string, x i32, z i32 and the plan record below.
+- **`terrain` and `water`:** walk `terrain` in ascending `(x,z)` order
+  without a row count. For each row, both sections start with the key as
+  an i32 pair. Append the `samples` blob to `terrain`. Append to `water`
+  the **string** of 64 hex digits for a fresh `bake/region/water` digest
+  with the same prefix and version. Its payload is absent for SQL NULL,
+  a framed zero-length blob for an empty field, or the framed `water`
+  blob otherwise.
+- **`overview`:** the framed `overview.heights` blob for bake-only sides;
+  no payload, not even a length, for resident sides.
+
+The site plan is center and size (two f64 pairs), door?, disconnected bool,
+wall_height f32?, roof_rise f32?, door_angle f32?, landmark?, construction?,
+prop?, high_crown bool and asset_seed u32?. Omitted booleans are false.
+`level` is not part of this record. Door tags are north/east/south/west;
+landmark tags sails/twin_stacks/lantern; prop tags oak/fir/boulder.
+Construction fields are archetype (house/mill/store), roof (gable/hip),
+eave_lip f32?, crown_clearance (setback/model), front_bay and side_bay
+(window/slit/solid), plaster and tile (lime/ochre/sage/chalk/tile/clay/
+slate/timber/stone/oak/brass/plank/glass). Omitted archetype and
+crown_clearance take tag 0.
+
 ## Generate an editable village
 
 ```sh
@@ -2706,8 +2753,14 @@ End each road at its landing. A road may neither cross this face nor
 run along it. Within the face width, a vertex or parallel segment within
 `1e-8` m of a landing line counts as touching it, matching the network’s
 join tolerance. Only an endpoint at the exact landing is allowed; a road
-1e-6 m farther out can run parallel without joining. A skew road cannot
-join mid-segment either. Only the complete landing pair transfers a walker.
+1e-6 m farther out can run parallel without joining. `rim_conflict` calls
+a segment parallel only if its two Z values are exactly equal, without
+tolerance. A skew segment cannot join mid-segment, but it can end at
+the landing. For example, `[[-7,-9.000000000001],[1,-9]]` starts outside
+the face width and is legal. Start at `[-7,-9]` and the parallel segment
+is refused. Start at `[-5,-9.000000000001]` and the skew segment is also
+refused: inside the face width the starting vertex itself counts as contact.
+Only the complete landing pair transfers a walker.
 
 There is a narrow exception to the parallel-road rule; refusing it remains
 open on the [roadmap](roadmap.md#3-terrain-water-and-navigation).
@@ -2730,20 +2783,27 @@ bin=target/release/strategy-engine
 {
   cat scenes/terrace-rim.jsonl
   echo '{"op":"step","ticks":120}'
-  echo '{"op":"pick","camera":{"target":[1,-8.01],"target_y":3.6,"tilt":75,"span":12},"pixel":[480,300]}'
-  echo '{"op":"pick","camera":{"target":[1,-7.99],"target_y":3.6,"tilt":75,"span":12},"pixel":[480,300]}'
+  echo '{"op":"pick","camera":{"target":[1,-8.000001],"target_y":3.6,"yaw":90,"tilt":75,"span":16,"size":[64,64]},"pixel":[32,32]}'
+  echo '{"op":"pick","camera":{"target":[1,-8],"target_y":3.6,"yaw":90,"tilt":75,"span":16,"size":[64,64]},"pixel":[32,32]}'
+  echo '{"op":"pick","camera":{"target":[1,-7.9999995],"target_y":3.6,"yaw":90,"tilt":75,"span":16,"size":[64,64]},"pixel":[32,32]}'
   echo '{"op":"capture","camera":{"yaw":-38,"tilt":54,"span":46,"target_y":3,"size":[1104,800]}}'
   echo '{"op":"move_stairs","x":1}'
   echo '{"op":"step","ticks":600}'
 } | "$bin" > target/terrace-rim.jsonl
-jq -c 'if .agents then [.tick,.agents,.lanes[0].manifest] elif .result=="pick" then [.level,.terrain] else .error // empty end' target/terrace-rim.jsonl
+jq -c 'if .agents then [.tick,.agents,.lanes[0].manifest] elif .result=="pick" then [.level,.terrain,.ground,.elevation] else .error // empty end' target/terrace-rim.jsonl
 ```
 
 Expect a **nonzero** batch exit for the rejected stair move. At [tick
 120](../scenes/terrace-rim.jpg), the walker is on `pass` at `[1,-8]`.
-Picks 1 cm either side report `ground`/`terrace` then `pass`/`span`.
-Camera rounding can put a pick aimed at the line on either side. Use
-`surface` for exact ownership. The same trial delivers one crate at tick 720.
+The three picks look along the rim, so the slight rounding of `target_y`
+cannot shift the ray across it. Expect `ground`/`terrace` at `[1,-8.000001]`,
+then `pass`/`span` both on the edge at `[1,-8]` and at `[1,-7.9999995]`.
+All three report 3.6 m. Those are the nearest distinct camera targets on
+either side. A 1 cm box sweep overlaps both sides; it is not a point probe.
+At non-dyadic heights such as 3.6 m, the `f32` ground reply can round a
+hit 25–82 nm outside the rim onto it (observed near `[±6,-8]` and at yaw
+211°), so `surface` at the reported point can disagree with the pick’s owner.
+The same trial delivers one crate at tick 720.
 
 ### Retry a terrace landing
 
@@ -2773,6 +2833,32 @@ In the [authored spur test](../tests/terrain/turn.rs), remove the south
 house, set `stair_x` to −18 and add a ground road `[[-18,-9],[-13,-9]]`.
 The retry builds all 10 m to the stair, overlapping the spur for 5 m.
 An explicit road from `[-8,-9]` to `[-13,-9]` is legal and needs only 5 m.
+
+### Decimal terrace faces
+
+An exact binary match still wins. If the centre Z and length are both
+whole centimetres, the declared terrace edge may also match their exact
+centimetre difference (centre minus half the length). Only this attached
+face uses the declared edge. The free south bank still uses the binary
+sum, hence the long decimals for its road ends below.
+
+```sh
+{
+  head -1 scenes/terrace-rim.jsonl | jq -c '
+    .plan.terrace.edge_z = -7.9 |
+    .plan.spans.pass.center = [0,0.2] |
+    .plan.spans.pass.size = [16.2,12] |
+    .plan.roads.north_lane.points[1] = [1,-8.9] |
+    .plan.roads.deck.points = [[1,-6.9],[1,0],[1,7.299999999999999]] |
+    .plan.roads.south_lane.points[0] = [1,9.299999999999999]'
+  echo '{"op":"surface","at":[1,-7.9]}'
+  echo '{"op":"route","from":"north","to":"south"}'
+} | target/release/strategy-engine
+```
+
+Expect `applied`, then `surface` on `pass` at the line. The route crosses
+from `[1,-8.9]` on ground to `[1,-6.9]` on `pass`. Changing `0.2` to
+`0.204` rejects the map: a real 4 mm gap is not a rounding error.
 
 ## Capture a view
 
@@ -3498,6 +3584,10 @@ on each side fit a hearth; at 4.5 m they also fit a table and rug.
 Use the same camera as the capture. Pixel coordinates start at the top
 left of the scene image and exclude the editor sidebar. Use fractional
 coordinates for subpixel queries. The right and bottom bounds are exclusive.
+There is no implicit half-pixel shift. The CPU builds the ray in `f64`
+from the supplied `f32` camera and pixel, not the rounded rendering matrix.
+Reported coordinates are still `f32`. If two targets round to the same
+input, use `surface` with `f64` coordinates to distinguish them.
 
 ```jsonl
 {"op":"pick","camera":{"target":[-6,2],"size":[800,600]},"pixel":[400,300]}
@@ -3718,7 +3808,40 @@ each step, the swing lifts `0.07 × 4t(1−t)` metres above its own surface
 for fraction `t`. Waiting or blocking sets both feet down. Samples stop
 at the leg start, end or earlier collision. On stairs a 0.045 m half-boot
 gets 0.005 m margin at each riser. Horizontal measurements scale down
-below 0.6 m width. This read changes neither collision nor drawing.
+below 0.6 m width. The read itself neither advances nor draws the walker.
+
+### Draw the ridge footfalls
+
+Capture the same walker twice, with the camera fixed behind the stairs:
+
+```sh
+{
+  head -n 1 scenes/ridge.jsonl
+  echo '{"op":"travel","route":{"points":[[-7,21],[-7,5]]},"speed":2,"width":0.6,"height":1.8}'
+  for ticks in 72 3; do
+    echo "{\"op\":\"step\",\"ticks\":$ticks}"
+    echo '{"op":"pose","id":0}'
+    echo '{"op":"capture","camera":{"target":[-7,19],"target_y":1.15,"span":4,"yaw":15,"tilt":30,"size":[800,600]}}'
+  done
+} | target/release/strategy-engine > target/boots.jsonl
+jq -r 'select(.png_base64) | .png_base64' target/boots.jsonl |
+  for tick in 72 75; do
+    read -r png && printf '%s' "$png" | base64 -d > "target/boots-$tick.png"
+  done
+```
+
+Compare `target/boots-72.png` and `target/boots-75.png`. Both soles start
+on the second tread. The body rises 0.10 m; the left sole stays put and
+the right lifts about 0.068 m. The two `pose` replies in `target/boots.jsonl`
+give the unrounded contacts. The colour and sun passes share the same
+[32-byte instance](#read-frame-and-renderer-counters).
+
+Each foot uses one word, low bits first: signed 10-bit forward and lateral
+offsets in 1/1024 m, then signed 12-bit height from the box bottom in
+1/2560 m. Round to nearest (ties away from zero), clamping each horizontal
+axis to [−0.5, 0.4990234375] m and height to [−0.8, 0.799609375] m. Within
+range the maximum rounding errors are 0.00048828125 m per horizontal axis
+and 0.0001953125 m vertically, before heading and world-space float error.
 
 ### Queue a group
 
@@ -3783,6 +3906,22 @@ overlapping swept segments, including reverse legs and original routes
 behind detours. Long legs group adjacent segments into at most 64 boxes;
 false positives only reduce parallelism. Within each group, collisions
 still use input priority. Resident and lane IDs never move.
+
+At setup, on a destination change or after a diversion, regroup the
+lanes. Up to four lanes compare directly. For more, sort lane envelopes
+along X or Z and stop at a strict gap. Touching envelopes still need the
+segment test. Districts retain minimum-lane order and input order within
+each district. Dense layouts can still require every pair.
+
+Run `cargo test --locked --lib measure_regroup -- --ignored --nocapture`.
+On 256 disjoint streets supplied out of spatial order, the old scan made
+32,640 corridor checks. The sweep made 2,458 endpoint comparisons
+(including the sort) and no corridor checks. This counts candidate search,
+not the shared final ordering. The regression test allows 8,192 checks
+to accommodate different sort implementations. With three lanes both
+paths made three checks. Provisional debug medians under load (seven
+batches, setup excluded) were 5.08 ms vs 0.153 ms per 256-lane regroup
+and 1.17 µs vs 1.13 µs for three lanes. Timings are not pass criteria.
 
 Traffic ticks must not allocate, even when a crew changes destination.
 The verification pass counts allocations on each step through departures,
@@ -3864,6 +4003,11 @@ refuses totals over 64 bits. Reads do not advance or change the trial.
 Only tracked trials append `surface_distance.v1`, the directed cut tables
 and retired counts to the v2 `lanes` fingerprint section. Untracked
 fingerprints are unchanged. This measures movement, not visible wear.
+
+The editor skips `lane_distance` and `surface_distance` when loading a
+trace, even where a live session would refuse the read. Keep `track_distance`
+in the trace: it changes the trial, not the saved plan. A future journal
+or save of a running trial must preserve tracking or refuse the save.
 
 ### Follow individual work orders
 
@@ -4073,6 +4217,60 @@ during movement become available for the next tick. The full reply gives
 each station's `finished` batch count and absolute `due` tick (null if
 idle). Processes model elapsed time, not worker staffing or a labour cost.
 
+### Run the readiness reference replay
+
+Can the bakery supply the store while a second convoy is still leaving the
+lodge? The [saved plan](../scenes/readiness.jsonl) puts two generated towns
+beside a 384 m Highlands river. A 2.19 km tree-lined road reaches a dry
+underpass between them. The [test](../tests/agents/readiness.rs) rebuilds
+the plan from seeds 17, 18 and 26 and compares every byte, including the
+final newline. Keep the saved copy for direct session and viewer use.
+It uses 988 of the scenario loader’s 1,024 opening braces, leaving 36.
+
+```sh
+cargo test --locked --release --test agents readiness::
+```
+
+The long replay runs in release and is ignored in debug. To inspect the
+[same commands](../tests/dispatch/readiness.jsonl) yourself:
+
+```sh
+set -e -o pipefail
+bin=target/release/strategy-engine
+root=$(mktemp -d)
+mkdir "$root/gate"
+cp scenes/readiness.jsonl "$root/gate/plan.jsonl"
+echo '{"op":"describe_scenario","revision":"gate"}' | "$bin" --scenario "$root" |
+  jq -e .manifest > "$root/gate/manifest.json"
+for n in 1 4; do
+  STRATEGY_WORKERS=$n "$bin" --scenario "$root" < tests/dispatch/readiness.jsonl > "$root/$n"
+  jq -c 'select(.result=="census") | [.tick,.on_road,.queued,.supply.delivered]' "$root/$n"
+  jq -c 'select(.result=="fingerprint")' "$root/$n" > "$root/$n.fp"
+done
+cmp "$root/1.fp" "$root/4.fp"
+rm -r "$root"
+```
+
+| Tick | On road | Queued | Delivered units (cumulative) |
+|---:|---:|---:|---:|
+| 360 | 12 | 16,368 | 0 |
+| 1,360 | 31 | 16,349 | 2 |
+| 3,360 | 70 | 16,311 | 3 |
+| 5,860 | 119 | 16,264 | 7 |
+| 9,210 | 185 | 16,195 | 8 |
+| 12,610 | 250 | 16,128 | 10 |
+
+At tick 360 set the clock to 22:00. Residents 0 and 1 carry grain units
+0 and 1. Both fingerprints (360 and 12,610) must match across worker limits.
+Only `worker_limit`, `workers_last_tick` and `task_workers_last_tick` may
+differ in census replies. Four workers allowed does not mean four were busy.
+
+By 12,610 both machines have finished two batches. The ten deliveries are
+four grain, two flour and four bread. All four bread are in the store.
+Of 16,378 timber loads, 250 are carried and the rest reserved; none has
+arrived. This is a resident test with a fixed night setting, not streaming,
+rain or a restart from a save. Each process replays from tick zero.
+
 ### Compare two deliveries
 
 Does stopping when the second grain arrives change the mill at tick 564?
@@ -4107,13 +4305,138 @@ Run `cargo test --locked --test agents fingerprint` and
 `cargo test --locked --lib fingerprint`. On the avenues, expect equal
 fingerprints at tick 128 with worker limits 1 and 4. Both runs have 64
 districts. The library test runs the binary's `step_census` path through
-`Session::execute`. With one worker it checks that no join occurs. With four,
+`Session::execute`. With one worker it checks for join attempts across the
+isolated test process, including inside an installed pool. With four,
 the first tick must split all 64 districts, and the two halves must meet on
 separate workers. The test doesn't count how many stay busy afterwards.
 On the river,
 loading the wet map directly or adding the same `hydrology` to a fresh
 dry map gives identical fingerprints at tick 60. Reflecting the spillway
 from `[24,-16]` to `[-24,-16]` changes only `plan` and `combined`.
+
+#### Replay a recorded delivery without switching
+
+Can the grain crews finish after the fuel shortage, and can we check that
+without moving the live carriers? Run `cargo build --locked --release`,
+then use the same executable throughout:
+
+```sh
+set -e -o pipefail
+bin=target/release/strategy-engine
+root=$(mktemp -d)
+street() { cat scenes/street-verge.jsonl; tail -1 scenes/production.jsonl; }
+step() { printf '{"op":"step","ticks":%s}\n' "$1"; }
+{
+  street; step 360
+  echo '{"op":"convoy","lane":0,"action":"hold"}'
+  echo '{"op":"convoy","lane":0,"action":"release"}'
+  step 3600; step 3600; step 3600
+  echo '{"op":"restock","stock":{"site":"bakery","good":"fuel","units":1}}'
+  step 3600
+  echo '{"op":"export_journal"}'
+} | "$bin" --journal | jq -ce 'select(.result=="journal") |
+    {op:"replay_journal", trace}' > "$root/replay"
+
+{ street; step 29; cat "$root/replay"; step 0; } | "$bin" --journal |
+  jq -se '.[-2].result=="replayed" and .[-2].checked==9 and
+    .[-2].target=={epoch:1,tick:11889,last_applied_seq:3} and .[-1].tick==29'
+
+jq -c '.trace.checks[2].sections.custody = ("0" * 64)' "$root/replay" > "$root/bad"
+rc=0
+{ street; step 29; cat "$root/bad"; step 0; } | "$bin" --journal > "$root/out" || rc=$?
+test "$rc" = 1
+jq -se '.[-2].error | select(startswith("tick 360 seq 1 custody:"))' "$root/out"
+tail -1 "$root/out" | jq -e '.tick==29'
+rm -r "$root"
+```
+
+Expect `true`, a `tick 360 seq 1 custody: expected …, actual …` error,
+then `true`. The second session reaches completion at tick 11,889; both
+comparisons leave the live delivery at tick 29. This is a comparison, not
+a checkpoint, slot, restore or rewind.
+
+- `--journal` opts into recording (`Session::recording()` in Rust). Use
+  `--journal --schema` for the extra queries. Each accepted `traffic` or
+  `supply` starts a fresh epoch. Export before replacing a run. Keep the
+  authored plan separately. A replay requires its fingerprint and the exact
+  executable, not the original process, worker count or live trial.
+- `export_journal` returns the accepted initializer, then numbered `convoy`,
+  `reorder`, `restock`, `set_time` and `track_distance` orders.
+  Replay on the **initial** plan:
+  a daylight change updates later plan checks, not the starting identity.
+  The cursor is `(epoch, tick, last_applied_seq)`.
+  Movement at a tick finishes **before** its orders. At 360 the hold is
+  sequence 1 and the release is 2. At 9,840 the checks before and after
+  fuel differ even though the tick does not. Rejected orders and reads
+  consume no sequence. `step` and `step_census` record the actual clock
+  reached, not the requested duration.
+- The trace includes an explicit target even with no orders. Its head binds
+  the version, build, plan, compact typed inputs, order count and byte length,
+  checked cursors and combined fingerprints, and target. `replay_journal`
+  validates the history, then compares every section and the combined digest
+  on a candidate at start, every clock stop and after each order. The prior
+  check doubles as the next order’s before check. An error identifies the
+  first **checked** divergence, not necessarily the first bad tick. This
+  detects drift, not malicious authorship.
+- Limits per trial: 256 orders and 256 KiB of compact order JSON, a separate
+  256 KiB initializer, 256 advancing clock stops and 11,889 elapsed ticks
+  (the first completion above). An overrun refuses the command before applying
+  it and freezes the exportable prefix. Subsequent play is unrecorded until
+  the next accepted start. During that gap, `export_journal` returns the
+  `stopped` reason alongside the frozen trace (`journal_stop()` in Rust).
+  Editing the layout, starting a solo walk or clearing motion ends the
+  recording; `export_journal` then reports `"stopped":"recorded trial ended"`.
+  Journal-mode input is limited to 2 MiB per line.
+
+#### Switch to a verified delivery
+
+Save the **resolved map** with the trace. Here the first line of
+`production.jsonl` is already a map. Try a damaged restore over the working
+street, advance the street one tick, then switch to the intact delivery:
+
+```sh
+set -e -o pipefail
+bin=target/release/strategy-engine
+root=$(mktemp -d)
+{
+  cat scenes/production.jsonl
+  echo '{"op":"step","ticks":360}'
+  echo '{"op":"export_journal"}'
+} | "$bin" --journal | jq -ce --slurpfile source scenes/production.jsonl '
+    select(.result=="journal") |
+    {op:"restore_journal",plan:$source[0].plan,trace}' > "$root/switch"
+
+rc=0
+{
+  cat scenes/street-verge.jsonl; tail -1 scenes/production.jsonl
+  echo '{"op":"step","ticks":29}'
+  jq -c '.trace.checks[1].sections.custody = ("0" * 64)' "$root/switch"
+  echo '{"op":"step","ticks":1}'
+  cat "$root/switch"
+  echo '{"op":"step","ticks":0}'
+} | "$bin" --journal > "$root/out" || rc=$?
+test "$rc" = 1
+jq -se '.[-4].error | select(startswith("tick 360 seq 0 custody:"))' "$root/out"
+jq -se '.[-3].tick==30 and .[-2].result=="restored" and .[-2].paused and
+  .[-2].target=={epoch:1,tick:360,last_applied_seq:0} and .[-1].tick==360' "$root/out"
+rm -r "$root"
+```
+
+Expect `tick 360 seq 0 custody: expected …, actual …` then `true`. The
+failed switch leaves the old trial and recorder alone. The good one
+replaces the whole session, including the clock, with a freshly assembled
+map and verified trial. Recording continues from the supplied trace.
+**Paused** means no automatic time: only an explicit step advances play.
+The delivery's own status (running, shortage, etc.) is unchanged.
+
+`restore_journal` is one command. Rust's `prepare_restore(plan, trace)`
+holds exclusive access until `publish()` or cancellation by dropping the
+handle. Neither an edit nor a step can interleave. The executable identity
+and process worker pool are shared, not the old trial, renderer or jobs.
+The same input and replay limits apply as above (at most 513 checks);
+the resolved plan is also limited to 1,024 sites, roads and spans total
+and 4,096 road points. These bound work, not wall-clock seconds. No disk
+slot or checkpoint is involved.
 
 #### Follow a grain ticket
 
@@ -4244,20 +4567,29 @@ choosing **Release convoy**. **P** controls the clock independently.
 ```sh
 {
   cat scenes/diversion.jsonl
+  echo '{"op":"lane_distance"}'
   echo '{"op":"convoy","lane":0,"action":"hold"}'
   echo '{"op":"convoy","lane":0,"action":{"avoid":"bridge"}}'
   echo '{"op":"step","ticks":120}'
+  echo '{"op":"lane_distance"}'
   echo '{"op":"convoy","lane":0,"action":"release"}'
   echo '{"op":"step","ticks":360}'
   echo '{"op":"step","ticks":820}'
-} | target/release/strategy-engine | jq -c 'select(.result=="traffic") |
-  [.tick,.lanes[0].held,.lanes[0].forecast.distance,.lanes[0].manifest,.work.units_done]'
+  echo '{"op":"lane_distance"}'
+} | target/release/strategy-engine | jq -c '
+  if .result=="lane_distance" then [.tick,.total_um]
+  elif .result=="traffic" then
+    [.tick,.lanes[0].held,.lanes[0].forecast.distance,.lanes[0].manifest,.work.units_done]
+  else empty end'
 
 target/release/strategy-engine --drive scenes/diversion.jsonl < tests/traces/diversion.jsonl |
   jq -c 'select(.png_base64) | [.traffic.tick,.traffic.lanes[0].manifest,.editor_error]'
 ```
 
-The route grows from 23 m to 35 m. Nobody moves during the 120-tick hold.
+The route grows from 23 m to 35 m. Expect `[160,15333332]` before the
+diversion, `[280,15333332]` after the hold and `[1386,140000000]` at
+completion. Each of the four carriers walks 35 m, including the shared
+approach just once.
 At 640 all four crates are on the far side of the well. The last of eight
 work units finishes at 1,386, versus 840 if you simply play the original.
 
@@ -4699,6 +5031,7 @@ or normal engine builds. The movement test uses the serial schedule.
 | Same town, no pinned roads, generate the network | 4,000,000 clips |
 | 96 entrances behind one 380 m wall | 400,000 clips |
 | Avenues ticks 481–504 | 8 bucket visits per final on-road walker per tick, averaged |
+| Regroup 256 disjoint lanes | 8,192 endpoint comparisons and corridor checks combined |
 | 384 m range initial static upload | 7 MiB |
 | Vary tree140 and restore it | 13,312 bytes (64 instances) per edit, one page, no routing or terrain upload |
 | Vary tree95 and restore it | 2,496 bytes (12 instances) per edit, one page, no routing or terrain upload |

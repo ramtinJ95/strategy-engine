@@ -61,10 +61,9 @@ impl Scenario {
                 format!("expected scenario directory: {}", root.display()),
             ));
         }
-        let exe = File::open(std::env::current_exe()?)?;
         Ok(Self {
             root: root.into(),
-            build: Section::new("build").file(exe)?,
+            build: Section::build()?,
         })
     }
 
