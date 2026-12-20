@@ -3401,6 +3401,18 @@ Every page includes all active tickets in resident order, with `sequence`
 null if the last transition has fallen out of the ring. Per request,
 `unclaimed` + active quantity + `delivered` equals `units`. No reassignment yet.
 
+In a paused supply replay, click **Delivery requests** or press **F7**.
+The panel shows the same active tickets and newest 64 events, with
+tickets written as `request/unit/attempt`. Look for `R1 · 0/1/1`.
+Press **N** at tick 29 to see event #3 replace #1 in the active list.
+At 1,118 press **N** again: the active list empties and the history
+ends with #6 and #7. The following offscreen check opens the panel at
+both boundaries and compares its labels with the session replies:
+
+```sh
+cargo test --locked --lib delivery_panel_matches_session -- --ignored --test-threads=1
+```
+
 ### Share a single-file road
 
 [Two depots](../scenes/crossing.jsonl) need the same stair. Run once
