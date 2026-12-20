@@ -67,6 +67,60 @@ but exits nonzero at EOF if any command failed. Treat a missing reply or an
 unexpected exit as a failure. A client should bound waits and retain the failing
 input rather than retry silently.
 
+### Open a named scenario revision
+
+Use `--scenario DIR` for a **headless** resident session with two extra
+operations. Discover them with `--scenario --schema`. Unknown operations
+list the resident commands, just as in the default `--schema` protocol.
+Here the author saves the [working street](../scenes/street-verge.jsonl)
+after both tree edits, not just the generator seed. Only the shell writes
+files. Start with `cargo build --locked` and use the same executable throughout.
+
+```sh
+set -e -o pipefail
+bin=target/debug/strategy-engine
+root=$(mktemp -d)
+mkdir "$root/street"
+head -1 scenes/street-verge.jsonl | "$bin" |
+  jq -ce --slurpfile edits scenes/street-verge.jsonl '
+    reduce $edits[1:][] as $e ({op:"map",plan:.plan};
+      .plan.sites[$e.id] = ($e | del(.op,.id)))' > "$root/street/plan.jsonl"
+echo '{"op":"describe_scenario","revision":"street"}' | "$bin" --scenario "$root" |
+  jq -e '.manifest' > "$root/pending"
+mv "$root/pending" "$root/street/manifest.json"
+{
+  echo '{"op":"open_scenario","revision":"street"}'
+  echo '{"op":"inspect"}'
+  tail -1 scenes/production.jsonl
+  echo '{"op":"step","ticks":360}'
+  echo '{"op":"fingerprint"}'
+} | "$bin" --scenario "$root" | jq -se '
+  .[0].result == "opened" and .[1].sites.tree1.asset_seed == 7 and
+  .[1].sites.tree2.asset_seed == 8 and .[4].tick == 360 and
+  .[4].sections.plan == .[0].manifest.layout'
+```
+
+Expect `true`: both trees survived and the [traffic fingerprint](#compare-two-deliveries)
+at tick 360 names the same plan. A revision is an ordinary ID, not a path.
+Use a fresh `DIR/REVISION` for each edit and publish the manifest last.
+Use trusted, immutable directories and binaries; the checks detect mistakes
+and drift, not malicious replacements.
+
+- `describe_scenario` validates `plan.jsonl` (one UTF-8 `map` command) without
+  changing the session. Its `described` reply supplies the manifest. Format 1
+  binds the revision and fingerprint version, `build` (executable bytes),
+  `source` (including whitespace and final newline) and `layout` (the validated
+  fingerprint `plan` section). The first two digests use separate `build` and
+  `source` sections, each with a length-prefixed byte string.
+- `open_scenario` checks `manifest.json` and the candidate before replacing
+  the session, clearing the previous trial. `opened` returns the verified
+  manifest. A mismatch, even a different build or a missing final newline,
+  returns `error` and leaves the previous trial usable. No migration, region
+  bake, script dependency or play save is supported in this format.
+- Use regular files: 4 KiB maximum manifest, 1 MiB maximum plan. Before JSON
+  decoding the plan allows at most 1,024 `{`, 4,096 `[` and 32,768 `,` bytes
+  (including those inside strings).
+
 ## Generate an editable village
 
 ```sh
@@ -714,8 +768,13 @@ and 14:00. This is not a uniform saving across the day.
 
 For the room guard, the graphics selection of the verification pass checks
 four elevation/azimuth pairs (30°/0°, 15°/0°, 8°/45°, 3°/180°) at three
-stops in both scenes. It compares all 24 views but stops drawing the stale
-guard once both depth and colour have changed. The ignored release test
+stops in both scenes. It compares all 24 views. In **each** scene keep
+drawing the stale guard until it changes both depth and colour. In a
+separate east-facing house, an open door admits a 15° ray from the east.
+Expect the room guard to keep the table for that sun and skip its 120
+triangles for a west sun. At 36 and 84 m, lifting `mill-7` must change
+colour but preserve raw shadow depth and meet the lifted page draw bound.
+The ignored release test
 sweeps five elevations (60°, 30°,
 15°, 8°, 3°) and six azimuths (−57°, 0°, 45°, 90°, 115°, 180°) at the
 same stops. Before the [receiver fit](#fit-the-daylight-shadow-map),
@@ -2333,6 +2392,29 @@ Expect `[true,true]` and the same motion at tick 180. The command returns
 driven rain probes are unchanged. Invalid times are errors, never clamped;
 the previous plan and trial survive a rejected edit or map load.
 
+The session samples daylight once per prepared frame, before choosing
+which walkers can cast shadows into view. Does drawing change the trial?
+Replay Town at 10:00, with and without a capture after each step:
+
+```sh
+{
+  head -n 1 scenes/town.jsonl
+  echo '{"op":"set_time","minute":600}'
+  tail -n +2 scenes/town.jsonl
+  for tick in 60 120; do
+    echo '{"op":"step","ticks":60}'
+    echo '{"op":"capture"}'
+    echo '{"op":"fingerprint"}'
+  done
+} > target/town-draw.jsonl
+grep -v '"op":"capture"' target/town-draw.jsonl | target/debug/strategy-engine > target/no-draw.out
+target/debug/strategy-engine < target/town-draw.jsonl | grep -v '"result":"capture"' > target/draw.out
+cmp target/no-draw.out target/draw.out
+```
+
+Expect no output from `cmp`: all other replies, including fingerprints
+at ticks 60 and 120, match byte for byte. Repeat at 720 and 840.
+
 The saved plan contains `"environment":{"minute":600}` at 10:00. Missing
 `environment` or a missing saved `minute` means noon (720). Omit the
 default environment on save. The command still requires `minute` and
@@ -2445,10 +2527,13 @@ another supported clock interval.
 The graphics selection of the verification pass checks both endpoint
 directions independently of the shadow maps.
 Trace the two authored rays from the ground around offset buildings and
-count both false dark and false light against bare-ground pixels. On lit
-white south and west walls, check the rendered red channel against the
-authored ray's dot product with the wall normal, allowing one sRGB level
-for rounding. This catches a rotated shader light even if the shadows
+count both false dark and false light against bare-ground pixels. Derive
+the rays from azimuth (from +Z towards +X) and elevation: −30.256437° /
+41.979921° at 10:00 and −81.724107° / 41.975309° at 14:00. On plain
+south and west walls with an sRGB 216 swatch, check red against the
+normal's dot product with the ray, allowing one output level for rounding.
+West predicts 179.20 and 215.21: at least 34 levels apart after both
+allowances, well below clipping. This catches a rotated shader light even if the shadows
 are correct. Compare Town and Forest colour and raw depth with all clipping
 disabled, including off-camera tree casters. The [room controls](#building-visibility) also
 exercise lights outside the public clock range.
@@ -2489,6 +2574,24 @@ original square these were [99652,255048] and [99652,255644]. Fewer
 triangles can still take more draws: 13 → 23 and 9 → 16 for these
 shadow passes. The page limits remain unchanged.
 
+Check the image perimeter separately from the all-caster comparison,
+which otherwise uses the fitted box on **both** sides:
+
+```sh
+cargo test --locked --lib -- --include-ignored --test-threads=1 --nocapture daylight_edge_receivers daylight_traffic_reaches daylight_lit_walls building_visibility_east_sun
+```
+
+At 10:00 and 14:00 in Town (84 m, 960×600), draw every caster into the original
+square and compare against normal fitted submission. A test shader reports
+receiver coverage and visibility instead of shaded colour. All 3,116 outer
+pixels must be covered by both maps. Where the square is fully shadowed
+within three pixels in each direction, expect less than half light in the
+fit. On Metal, 108 perimeter pixels qualify at 10:00 (require ≥100) and
+204 at 14:00 (require ≥200). The afternoon case includes shadows from
+outside the camera view. A separate traffic check puts the floor at −9 m
+and tests both the 14:00 submission bound and a 15° shadow from an
+offscreen walker.
+
 Project the two visible rectangles at floor and ceiling into light space.
 Centre on their midpoint and pad each half-width by 0.4% + 10 cm. A
 caster on a receiver's ray shares its XY, not its depth, so keep the full
@@ -2524,7 +2627,18 @@ depth's four LessEqual taps. Eave misses by stop, original → fitted:
 | 15° / 0° | 232 | 0 → 0 | 0 → 0 | 232 → 0 |
 | 8° / 0° | 72 | 68 → 0 | 72 → 0 | 72 → 0 |
 
-The 8°/−57° targets are ≤10 at settlement and ≤20 at regional. Across
+The 8°/−57° targets remain ≤10 at settlement and ≤20 at regional.
+For each other eave cell and each foot cell, allow two more errors than
+the repeated Metal counts for raster rounding near half visibility. At
+azimuth 0° the foot rows at 36 / 84 / 204 m were:
+
+| Elevation | False light / blocked per stop | False dark / lit per stop |
+| --- | --- | --- |
+| 30° | 15, 27, 42 / 403 | 22, 104, 223 / 2,157 |
+| 15° | 19, 19, 0 / 57 | 0, 122, 263 / 2,503 |
+| 8° | No blocked samples | 0, 160, 320 / 2,560 |
+
+These are regression limits, not approval of the remaining errors. Across
 these elevations plus 60° and 3°, count false light on blocked ground
 7–37 cm from the east foot and on the interior floor by the door; count
 false dark on the lit roof. These are sample counts, not screen areas.
