@@ -61,6 +61,30 @@ impl World {
         points: &[DVec2],
         requested: Option<&str>,
     ) -> Result<&str, String> {
+        self.resolve_road(points, requested).map_err(|reason| {
+            // A ribbon through the link cannot be made legal by choosing
+            // either level. The span already supplies this part of the road.
+            for (id, span) in self.spans.iter() {
+                if requested.is_some_and(|level| level != GROUND && level != id) {
+                    continue;
+                }
+                for [g, d] in span.links().grades() {
+                    let strip =
+                        Bounds::segment(g - DVec2::Y * ROAD_RADIUS, d + DVec2::Y * ROAD_RADIUS);
+                    if points.windows(2).any(|p| strip.cuts(p[0], p[1])) {
+                        return format!(
+                            "grade link on span {id}: end one road at each landing \
+                             (ground [{},{}], {id} [{},{}])",
+                            g.x, g.y, d.x, d.y
+                        );
+                    }
+                }
+            }
+            reason
+        })
+    }
+
+    fn resolve_road(&self, points: &[DVec2], requested: Option<&str>) -> Result<&str, String> {
         let level = match requested {
             Some(id) => id,
             None if self.spans.is_empty() => GROUND,
@@ -76,11 +100,16 @@ impl World {
             }
         };
         if level == GROUND {
-            for (id, span) in &self.spans {
+            for (id, span) in self.spans.iter() {
                 if span
                     .ground_barriers(ROAD_RADIUS)
                     .any(|b| points.windows(2).any(|p| b.cuts(p[0], p[1])))
                 {
+                    if span.banks().next().is_some() {
+                        return Err(format!(
+                            "ground road intersects a shoulder, bank rim or stairs of span {id}"
+                        ));
+                    }
                     return Err(format!(
                         "ground road intersects a shoulder or stairs of span {id}"
                     ));
@@ -112,8 +141,16 @@ impl World {
             .map_or(GROUND, |(id, _)| id)
     }
 
-    fn road_levels(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(GROUND).chain(self.spans.keys().map(String::as_str))
+    // Generate approaches only where a door can use them. A through
+    // deck still participates in Network, but needs no visibility graph
+    // or grade landing targets of its own.
+    fn approach_levels(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(GROUND).chain(self.spans.iter().filter_map(|(id, span)| {
+            self.sites
+                .values()
+                .any(|s| s.door.is_some() && span.covers(s.center))
+                .then_some(id.as_str())
+        }))
     }
 }
 
@@ -150,6 +187,13 @@ impl Bounds {
             }
         }
         enter < exit
+    }
+
+    fn rim(self, clearance: f64) -> impl Iterator<Item = Bounds> {
+        let [a, b, c, d] = self.corners();
+        [(a, b), (b, c), (c, d), (d, a)]
+            .into_iter()
+            .map(move |(a, b)| Bounds::segment(a, b).expanded(clearance))
     }
 
     fn corners(&self) -> [DVec2; 4] {
@@ -296,20 +340,21 @@ impl crate::Span {
                 max: s.max.xz() + pad,
             })
             .chain(self.flight().map(|f| f.bounds(pad)))
+            .chain(self.bank_rims(pad))
     }
 
     // Plots and legacy roads must stay outside the opening and off the rim.
     fn blocked(self, clearance: f64) -> impl Iterator<Item = Bounds> {
-        self.rim(clearance)
+        self.bounds()
+            .rim(clearance)
+            .chain(self.bank_rims(clearance))
             .chain([self.opening().expanded(clearance)])
             .chain(self.flight().map(|f| f.bounds(clearance)))
     }
 
-    fn rim(self, clearance: f64) -> impl Iterator<Item = Bounds> {
-        let [a, b, c, d] = self.bounds().corners();
-        [(a, b), (b, c), (c, d), (d, a)]
-            .into_iter()
-            .map(move |(a, b)| Bounds::segment(a, b).expanded(clearance))
+    fn bank_rims(self, pad: f64) -> impl Iterator<Item = Bounds> {
+        self.banks()
+            .flat_map(move |bank| projection([bank.min, bank.max]).rim(pad))
     }
 
     pub(crate) fn conflicts(self, site: &Site) -> bool {
@@ -327,20 +372,21 @@ impl crate::Span {
 // the traversal network, never as projection targets for a new path.
 fn portals(world: &World, level: &str) -> Vec<[DVec2; 2]> {
     let mut ends = Vec::new();
-    if level == GROUND
-        && let Some(t) = world.terrace
-    {
-        ends.extend(t.landings());
-    }
-    for (id, span) in &world.spans {
-        let links = span.links();
-        if level == GROUND {
+    if level == GROUND {
+        if let Some(t) = world.terrace {
+            ends.extend(t.landings());
+        }
+        for span in world.spans.values() {
+            let links = span.links();
             ends.extend(links.ground);
             ends.extend(links.stairs.map(|[_, bottom]| bottom));
-        } else if level == id {
-            ends.extend(links.upper);
-            ends.extend(links.stairs.map(|[top, _]| top));
+            ends.extend(links.grades().map(|[bank, _]| bank));
         }
+    } else {
+        let links = world.spans[level].links();
+        ends.extend(links.upper);
+        ends.extend(links.stairs.map(|[top, _]| top));
+        ends.extend(links.grades().map(|[_, deck]| deck));
     }
     ends.into_iter().map(|p| [p, p]).collect()
 }
@@ -354,7 +400,7 @@ struct Link {
 
 pub(super) fn connect<'a>(world: &'a World, generated: &[Road]) -> BTreeMap<&'a str, Option<Road>> {
     let mut paths = BTreeMap::new();
-    for level in world.road_levels() {
+    for level in world.approach_levels() {
         let portals = portals(world, level);
         let roads: Vec<_> = world
             .roads
@@ -411,7 +457,7 @@ pub(super) fn generate(world: &World) -> Vec<Road> {
         return Vec::new();
     }
     world
-        .road_levels()
+        .approach_levels()
         .flat_map(|level| {
             generate_on(world, level)
                 .into_iter()
@@ -572,11 +618,11 @@ impl Visibility {
             let [_, _, right, left] = t.blocked(clearance + extra)[1].corners();
             corners.extend([left, right]);
         }
-        for (id, r) in &world.spans {
+        for (id, r) in world.spans.iter() {
             if level == GROUND {
                 bounds.extend(r.ground_barriers(clearance));
             } else if level == id {
-                bounds.extend(r.rim(clearance));
+                bounds.extend(r.bounds().rim(clearance));
             } else {
                 continue;
             }
@@ -584,7 +630,7 @@ impl Visibility {
                 let [_, _, right, left] = f.bounds(clearance + extra).corners();
                 corners.extend([left, right]);
             }
-            let b = r.bounds();
+            let b = r.extent();
             corners.extend(
                 Bounds {
                     min: b.min - clearance - extra,

@@ -438,7 +438,7 @@ impl Renderer {
             world.relief.as_ref().map(|f| f.plan),
             world.terrace,
             world.hydrology,
-            world.spans.clone(),
+            (*world.spans).clone(),
         );
         // In a one-page village the two species draws would otherwise
         // cost more than all the plots. Fold the small plane/terrace and

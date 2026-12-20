@@ -273,7 +273,7 @@ without losing an active trip. The setback test puts a road beside a
 neighbour's, turning left or right from all four door sides.
 
 The [assembly tests](../src/geometry/assembly.rs) sample 17 layouts by
-default. CI explicitly runs the ignored release sweeps. The full matrix
+default. The local pass runs the ignored release sweeps. The full matrix
 checks the emitted boxes and triangles on 4,968 valid layouts at 0°, 1°,
 10°, 15°, 45°, 75°, 87° and 90°. It crosses ten footprints (including
 just off square and the first furnished 4.5 m square), four entrances,
@@ -445,6 +445,18 @@ Paths, release times and clearance for the load are unchanged.
 Use the [planted street](../scenes/street-verge.jsonl) with the orders
 from [production](../scenes/production.jsonl). Keep the seven plots, trees
 and road fixed. Start with roofs on, no labels and no selection.
+
+Run the [headless replay](../tests/agents/working_street.rs) or regenerate
+the views in `target/working-street/`. In `contact.png` the rows are yaw
+0°, 90°, 180° and 270°; the columns are the street at 36, 84 and 204 m,
+then the forest town at `mill-7` (84 m).
+
+```sh
+cargo test --locked --test agents working_street
+cargo test --locked --release --test agents working_street::contact_sheet -- --ignored --nocapture
+```
+
+To inspect the same street replay command by command:
 
 ```sh
 cargo build --locked --no-default-features
@@ -654,7 +666,7 @@ geometry emits nothing. The one camera page with a lifted roof can split
 once more (eight draws, at most three extra). No per-frame heap storage:
 the linear walk keeps up to six gaps on the stack.
 
-**Draw stress.** CI counts both passes per page at the origin, target
+**Draw stress.** The tests count both passes per page at the origin, target
 height 3 m, nine spans × nine tilts × 24 yaws. Counts below are total
 draws: reference → unbounded → bounded.
 
@@ -668,7 +680,7 @@ On one 48-house page, rotate through all four door sides and depths 4.5,
 5.21, 5.23 and 6 m. At 24 m, 30°, 0° the unbounded page took 13 camera
 and seven shadow draws instead of one each. At 180 m the new sun pass
 retains six west-facing tables and skips 42 without an extra draw.
-CI compares colour and depth over three span/tilt pairs and 12 yaws,
+The tests compare colour and depth over three span/tilt pairs and 12 yaws,
 and across two streamed grids with a house over the seam. The steep
 streamed view saves 432 camera and 240 shadow triangles.
 
@@ -691,8 +703,8 @@ including near 10 km, paired leaves in 5° steps through 90° at fixed
 views on axis and ±2°, ±5° and ±15° off axis, a full orbit in 15° steps,
 tilt 30–80°, spans 4–512 m and 0.05° steps across both unmerged and final
 submission changes. These samples do not cover every seed or adapter.
-CI checks that removing furniture or the `home2-8` hearth changes a 30°
-doorway view. It checks a 10° opening at 15° off axis, a legacy single
+The tests check that removing furniture or the `home2-8` hearth changes a 30°
+doorway view. They check a 10° opening at 15° off axis, a legacy single
 leaf and an incomplete kit with the physical roof removed. Use the same
 `--drive` [zoom trace](#compare-static-geometry-at-different-zoom-levels)
 to inspect the result interactively or offscreen.
@@ -945,8 +957,8 @@ shape constants at pipeline creation. Keep the CPU's f32 operation order,
 including the rounded shoulder weight and its complement. Moving the
 addition of the base to the end would change pick geometry. The shader
 uses `rounded()` before subtracting the shared camera origin. This
-signed-zero barrier is verified by exact readback on Metal locally and
-Mesa lavapipe in CI, **not guaranteed**. WGSL has no precise qualifier,
+signed-zero barrier passed exact readback on Metal and Mesa lavapipe
+but is **not guaranteed**. WGSL has no precise qualifier,
 Naga emits no NoContraction and Metal fast math may erase the barrier.
 If a driver folds it away, expect up to about 1.4 mm of corner drift
 at 9,900 m; `tree_vertices_match_full_precision_picks` and
@@ -1545,8 +1557,8 @@ The [probes](../tests/traces/river-regions.jsonl) straddle the edge at
 1,150 litres/s increase in each channel sample. The bank at `[82,-74]`
 gets wetter. The [survey](../tests/traces/river-survey.jsonl) opens at
 the spillway, jumps to the edge and corner, then returns Home to the pass.
-The CI graphics test compares the four scene textures to the resident map
-pixel for pixel, including the clipped shoreline.
+The local verification pass compares the four scene textures to the
+resident map pixel for pixel, including the clipped shoreline.
 
 For a submerged seam, bake [the lake](../scenes/river-lake.jsonl).
 Focus at [96,96], settle, then query water at [95.75,90], [96,90] and
@@ -1947,7 +1959,7 @@ Here is the ridge plan fragment:
   The plan compares unpadded coordinates in `f64`; exactly 0.5 m fails.
   In the drawn mesh the gap can be smaller by the rounding of the two
   facing coordinates (at most half a local `f32` spacing per face).
-  Bases include the stairs and the bounding squares of the round road caps
+  Bases include any banks, stairs and bounding squares of the round road caps
   extending 2 m beyond each mouth and stair toe. Leave more than 4.5 m
   between facing mouths. A terrace **or** seeded relief can share the map.
   Keep the base out of ungraded relief bands, even on locally flat patches.
@@ -1956,7 +1968,7 @@ Here is the ridge plan fragment:
 - `inspect` shows `crossings.ridge.ground` and `.upper`. Paths can join
   their ends; crossing in projection does not make a junction. Optional
   `stair_x` fits a 2.5 m wide stair on the south edge of a solid shoulder.
-  Only the full `.stairs` link between `[-7,5]` and `[-7,21]` changes
+  On this ridge only the full `.stairs` link from `[-7,5]` to `[-7,21]` changes
   surfaces. The upper shelf owns the top edge; the lower tread owns
   each internal boundary. The toe itself (`[-7,20]`) is `ground` at 0 m.
   A walker changes to `ridge` when rising from the foot, not before.
@@ -2050,6 +2062,79 @@ that array as `route.via` to `forecast` or `travel`. Unlike `between`,
 this omits the half metre **inside** each building. It is an itinerary,
 not a clearance test: body width, contacts and the expanded 4,096-point
 profile limit are checked when forecasting or walking.
+
+### Deliver across a level rim
+
+Can the west house send a crate east without stairs or a wait for traffic
+below? The [grade scene](../scenes/grade.jsonl) puts a 16 m deck between
+two flat ground terraces. Here is the west end of `spans.pass`:
+
+```json
+{"west_bank":{"length":11,"height":5,"link_z":0}}
+```
+
+- `west_bank` and `east_bank` extend **ground**, not the named deck,
+  outward by `length` (2–256 m) for its full north–south depth. Each is
+  one solid, horizontal slab. Its height must match the deck within
+  0.000001 m inclusive; the engine uses the deck height on both sides.
+  The whole bank counts towards base clearance and must fit on flat land.
+  There is no link to a slope, hole, water or unsupported rim. These are
+  finite terraces, not extensions of the plan’s north shelf or relief.
+- `link_z` is a world coordinate at least 1 m inside both north and south
+  edges. Omit it to keep the bank but close that end. The full 2 m wide
+  strip and both landing caps must fit. Equal elevations alone never
+  open a rim. Omit the banks for the original span format.
+- In `inspect`, `crossings.pass.west` is `[[-9,0],[-7,0]]`: ground first,
+  then deck, 1 m back on either side. Use both points, in either order,
+  as one straight leg. The **deck owns the rim** at x = −8; likewise x = 8
+  on the east. `surface`, picks and motion use this same boundary.
+- Use the exact landing coordinates from `inspect`. To tolerate merged
+  network endpoints, a point less than 0.0000001 m from a landing also
+  matches. This does **not** move the crossing: the inserted rim point
+  stays at `link_z` so even a 2 m body fits the declared strip at the rim.
+  An offset approach can add a tick. For example, on the west link above,
+  `[[-9,0.00000005],[-7,0.00000005]]` goes through `[-8,0]` and takes
+  61 ticks at 2 m/s instead of 60. Forecast and travel use the same path.
+- Stop each road at its own landing. The span supplies the 2 m connecting
+  stroke, like a stair link but flat. Keeping one level per road lets
+  junctions, doorway paths and paint use the existing single-surface
+  rules. Only the matching ends can join; the link has no mid-strip exit.
+
+```sh
+bin=target/debug/strategy-engine
+{
+  cat scenes/grade.jsonl
+  echo '{"op":"route","from":"west","to":"east"}'
+  echo '{"op":"step","ticks":120}'
+  echo '{"op":"step","ticks":240}'
+  echo '{"op":"step","ticks":240}'
+  echo '{"op":"step","ticks":120}'
+} | "$bin" | jq -c 'if .via then .via elif .agents then [.tick,.agents,.lanes[0].manifest] else empty end'
+sed 's/: ridge/: pass/g' tests/traces/ridge.jsonl |
+  "$bin" --drive scenes/grade.jsonl > target/grade-drive.jsonl
+```
+
+The carrier stays at one height. Its centre is on `pass` for ticks
+120–600 inclusive and `ground` otherwise while walking. At 360 both
+walkers are at `[0,0]`, 5 m apart vertically. **Reveal tunnel: pass**
+lifts the cap and its paint, not the road at either rim. Both walkers
+arrive without waiting and the crate is delivered at 720. Replaying
+`via` from threshold to threshold takes 690 ticks. The [test](../tests/terrain/grade.rs)
+compares both directions with stepped `between` and traffic on every tick.
+CI also compares the reported level with `surface` at each sampled position
+on 16,392 seeded grade routes, including stops on the rim. Run the larger
+262,152-route sweep with
+`cargo test --release --test terrain sampled_levels -- --ignored --nocapture`.
+
+Close just the west end. Expect `no road connection from west to east`
+and a nonzero batch exit, even with both ground roads still present:
+
+```sh
+{
+  head -1 scenes/grade.jsonl | jq -c 'del(.plan.spans.pass.west_bank.link_z)'
+  echo '{"op":"route","from":"west","to":"east"}'
+} | "$bin"
+```
 
 ## Capture a view
 
@@ -2339,7 +2424,7 @@ wall times in ms for the full frame and its CPU simulation step. The waits
 are test-only. Includes the 916×740 scene and 1,160×740 composite, not
 window presentation, PNG readback or JSON encoding. This measures serialized
 latency, **not** display FPS or per-pass GPU time. Compare several release
-runs on the same hardware; don't gate CI on a machine-specific time.
+runs on the same hardware; don't require a machine-specific time to pass.
 
 The test asserts eight settlement draws for both runs and 176 vs 1,744
 dynamic bytes per frame. Both runs reuse the route swept at setup,
@@ -2496,8 +2581,8 @@ Choose one route:
 - `{"points":[[0,0],[1,0],[1,3]]}` visits 2–4,096 ground coordinates
   in order, within ±10,000 m, with no consecutive duplicates. On relief,
   the engine inserts waypoints at facet crossings to follow the surface.
-  The 4,096-point limit also applies after inserting relief facets and
-  stair steps, even on a terrace without spans. A wide box can hit a steep slope.
+  The 4,096-point limit also applies after inserting relief facets, grade
+  boundaries and stair steps. A wide box can hit a steep slope.
 - `{"on":{"level":"ridge","points":[[-4,0],[0,0],[4,0]]}}` names
   the support for every waypoint at a [layered crossing](#cross-above-a-tunnel).
 - `via` names the support per waypoint. Omit `level` only at an unambiguous
@@ -2509,7 +2594,8 @@ Choose one route:
 {"op":"travel","route":{"via":[{"at":[0,0],"level":"ground"},{"at":[0,7]},{"at":[-3.75,7]},{"at":[-3.75,21]},{"at":[-7,21]},{"at":[-7,5]},{"at":[-7,0]},{"at":[0,0],"level":"ridge"}]},"speed":2,"width":0.6,"height":1.8}
 ```
 
-Only a complete pair of stair landings changes surfaces. Otherwise,
+Only a complete pair of stair or [grade](#deliver-across-a-level-rim)
+landings changes surfaces. Otherwise,
 `travel` and `forecast` refuse a valid route for lack of support **if and
 only if** some part of the walker's square footprint lacks walkable ground
 on its level along the reachable path. The body sweep follows the actual
@@ -3097,26 +3183,30 @@ the original record. The viewer never writes back to the input file.
 
 ## What we verify now
 
-The [Engine workflow](../.github/workflows/engine.yml) runs on pull
-requests and pushes to main. It checks formatting, strict Clippy, both
-feature configurations and selected offscreen tests on Linux. A real
-PNG request must report Vulkan through Mesa's CPU driver (lavapipe).
+For every pull request, run this **local verification pass** on the
+developer's machine (currently macOS with Metal) and report the results
+in the PR. There is no longer a hosted Linux x86_64 run or a Vulkan
+check on Mesa's software renderer (lavapipe).
+
 The graphics suite compares culled and uncropped draws, incremental and
 fresh uploads, streamed and complete regions, shadows, walker motion,
 orbit, routing and editor replies.
 It doesn't benchmark a hardware GPU or replace the full graphics run.
 
-To reproduce the CI regression tests on a graphics host:
-
 ```sh
-cargo test --locked --lib work_budget -- --nocapture
+cargo fmt --check
+cargo clippy --locked --no-default-features --all-targets -- -D warnings
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --no-default-features
+cargo test --locked
+cargo test --locked --release --no-default-features --lib geometry::assembly -- --ignored --nocapture
 cargo test --locked --lib -- --ignored --test-threads=1 render::tests:: vary_one_tree_and_restore survey_holds_last_image zoom_changes_static_submission_without_reloading_or_advancing survey_river
 cargo test --locked --test agents -- --ignored --test-threads=1 captures_show cutaway_keeps capture_follows compact_viewer_frames
 cargo test --locked --test regions -- --ignored --test-threads=1
 ```
 
-The debug tests count work on fixed scenes rather than timing shared CI
-machines. Counters are local to the measuring thread, not part of release
+The debug tests count work on fixed scenes rather than timing them.
+Counters are local to the measuring thread, not part of release
 or normal engine builds. The movement test uses the serial schedule.
 
 | Probe | Ceiling |

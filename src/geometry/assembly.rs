@@ -789,7 +789,7 @@ fn assembly_sweep() {
 }
 
 #[test]
-#[ignore = "the same SAT on fractional plots, in release CI"]
+#[ignore = "the same SAT on fractional plots; run in release mode"]
 fn translated_assemblies() {
     matrix(placed_layouts(), false);
     for (wall, rise, steps) in RAISED {
@@ -1116,7 +1116,7 @@ fn weather(world: &crate::World, site: &Site, parts: &[Piece]) -> (usize, usize)
 }
 
 #[test]
-#[ignore = "full public shelter sweep; CI runs this in release"]
+#[ignore = "full public shelter sweep; run in release mode"]
 fn translated_openings_stop_rain_before_it_leaves_the_wall() {
     let (mut rays, mut leaks) = (0, 0);
     for (center, size) in translations().map(|pos| (pos, [4.; 2])).chain(placements()) {
@@ -1345,7 +1345,7 @@ fn opening_limits_fit() {
 }
 
 #[test]
-#[ignore = "all accepted opening limits at translated placements, in release CI"]
+#[ignore = "all accepted opening limits at translated placements; run in release mode"]
 fn translated_opening_limits_fit() {
     let mut cases = vec![];
     for (center, size) in placements() {

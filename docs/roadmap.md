@@ -50,8 +50,8 @@ with [shared trees](testing.md#compare-tree-detail). The same pan across
 [the river](../scenes/long-river.jsonl) peaked at 25 regions and 2,940,248
 bytes. Both returned to identical Home scene textures (not the changing
 survey counters or F4 overlay). Run this release-only test
-explicitly when changing streaming. CI checks the smaller survey, not the
-long crossing.
+explicitly when changing streaming. The local verification pass
+checks the smaller survey, not the long crossing.
 
 [Region storage](https://github.com/ramtinJ95/strategy-engine/pull/41),
 [the survey viewer](https://github.com/ramtinJ95/strategy-engine/pull/42)
@@ -98,7 +98,7 @@ with named surfaces. Generated strokes stand in for hand-painted art.
 - [ ] Revisit buried faces after choosing a reuse design
 - [ ] Decide whether to use painted facades (owner decision)
 - [x] Replay grain to bread on the planted street and capture four directions (#60)
-- [ ] Automate the working-street delivery and stock checks (in review: #61)
+- [x] Automate the working-street delivery and stock checks (#61)
 - [ ] Test the mill cap, oven yard and loading canopy one cue at a time
 - [ ] Find the mill, bakery and store and trace the delivery from four sides without labels (human check)
 - [ ] Compare the canopy and cupola and approve the store colour (human check)
@@ -116,7 +116,7 @@ with named surfaces. Generated strokes stand in for hand-painted art.
    independent landmarks and roll lists, roof coverage and a loaded
    0.8 m passage through the paired doors, including turns at the setback.
    The [assembled geometry tests](../src/geometry/assembly.rs) sample
-   17 layouts at eight door angles by default. CI runs all 4,968 layouts,
+   17 layouts at eight door angles by default. The local pass runs all 4,968 layouts,
    4,096 translated assemblies, 49,152 translated opening-limit cases and
    21,614,112 rain probes in release mode, including first contact at
    the glass joints. The [roof checks](../src/geometry/assembly/envelope.rs)
@@ -184,6 +184,8 @@ dark marks. Neither trial is enabled.
    Change one cue at a time. Can someone identify all three from four
    directions and trace the delivery without labels? Compare the canopy
    with the existing slate cupola before deciding on a store colour.
+   The [replay](../tests/agents/working_street.rs) pins delivery times and
+   stock; recognition still needs a person to judge the unlabelled views.
 2. Keep the working street as the fixed visual reference. Measure uploads
    for one door opening or one reroll. Compare [shared parts](engine-direction.md#3-asset-construction-and-the-painted-surface)
    with separate copies at the [three town stops](testing.md#separate-building-copies) (112 buildings).
@@ -220,7 +222,17 @@ to the upper road arrives via stairs; removing them disconnects the route.
 carry a surface through paths, junctions and returned itineraries. Even with
 an explicit shared vertex, [ore travels below and above it via the stairs](../tests/terrain/roads.rs)
 rather than switching floors there. These are authored ridge crossings,
-not generated caves or streamed navigation.
+not generated caves or streamed navigation. In the [stairless trial](testing.md#deliver-across-a-level-rim)
+a crate goes from one flat bank to the other over a lower road. Both
+walkers arrive at tick 720. [Closing either link](../tests/terrain/grade.rs)
+leaves the bank in place but disconnects the delivery.
+
+A grade link reaches **only a bank declared on that span**. There is no
+way off the bank except onto the deck; from there a walker can cross to
+another bank or descend the span’s own stairs, if present. A rim cannot
+yet meet an existing plan terrace or relief. Even a flush terrace at
+exactly the right height fails the rule requiring more than 0.5 m between
+bases.
 
 A [resident river](testing.md#follow-a-spillway-downstream) cuts
 below the hills. [Lake bays](../scenes/river-lake.jsonl) share the level
@@ -243,9 +255,9 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Keep authored and generated routes on their surfaces through shared vertices (#55)
 - [ ] Carry a road over water between sloping banks
 - [ ] Cross a generated cave and ridge at the same point without changing levels
-- [ ] Pin the resident route results that streamed crossings must match (in review: #59)
+- [x] Pin the resident route results that streamed crossings must match (#59)
 - [ ] Evict and reload a cross-region route without losing or adding connections
-- [ ] Join a road to a deck at grade without stairs (in review: #57)
+- [x] Join a road to a deck at grade without stairs (#57)
 - [ ] Resolve site support and clearance per surface and draw graded approaches
 - [x] Carve a riverbed and model flow and wetness on resident terrain (#48)
 - [x] Carry riverbeds, flow and wetness across region seams (#49)
@@ -268,7 +280,8 @@ by motion and forecasts, and traffic's physical reservations. The current
 code still assumes a ridge in these places:
 
 - `Span` needs flat ground at y = 0. Its `links()` derives a north–south
-  ground passage and an east–west upper road, with an optional south flight.
+  ground passage and an east–west upper road, with an optional south flight
+  and optional level links to solid west and east banks.
   `surface_at` recognises overlap only inside that span's `opening()`;
   `supports_leg` assumes each non-ground surface is a flat, axis-aligned
   `Span::bounds` rectangle. Bridges need other orientations and supports
@@ -278,9 +291,13 @@ code still assumes a ridge in these places:
   water. On a wet map with a span, a route that both crosses water and
   lacks a stair link reports water first. Check only the ground portions
   of the resolved surface profile when decks over water are allowed.
-- `Levels::profile` changes surfaces only at a flight's landing pair.
-  `Levels::at` keeps the foot of the ascending riser on ground. A bank
-  approach at deck grade needs a different link, not an artificial stair.
+- Land the rim on a terrace or graded relief at matching height. Decouple
+  grade-link support from `Span::extent()` and `bank_at()` rather than
+  adding terrain controls to the span. Check the general heightfield for
+  walkable, non-water support across the entire width. Then turn the
+  crossing and repeat the two-walker trial.
+- Extend the rim-ownership property generator to traffic agents waiting for a reservation at a rim, blocked contacts on off-centre links, edge `link_z` values on 2 m banks and widths below 0.6 m.
+- Extend the bank lifecycle test with live relief, `move_stairs` and road edits beside banks.
 - `routes::connect` and `routes::generate` target roads on the site's level,
   but they and `check_plot` still use 2D walls and setbacks. `site_level`
   uses the site centre. `World::assemble` and `entry_line` take the topmost
@@ -288,8 +305,10 @@ code still assumes a ridge in these places:
   level at its centre. Sites need explicit support and clearance per surface.
 - `Mesh::with_ribbons` draws each road or path at its first point's elevation
   plus a paint offset. Graded approaches need a height profile.
-  `inspect` exposes the fixed pair and stairs as `crossings.<id>`; the
-  viewer labels every span cutaway **Reveal tunnel: {id}**.
+  `inspect` exposes the fixed pair, stairs and grade links as
+  `crossings.<id>`; the viewer labels each span cutaway **Reveal tunnel: {id}**.
+- A bridge over water needs hydrology. Do not treat water as walkable
+  ground just because the heights match.
 
 **Required before the riverside landform:** river leaves through the map
 edge, or ends in a basin of stated minimum area and shape. A low
@@ -433,7 +452,7 @@ parts should fall, and affected routes must update or report a blockage.
 **Today:** [SQLite overrides](testing.md#stream-a-mountain-pass-and-revisit-a-save),
 [offscreen controls](testing.md#drive-the-viewer-without-a-window),
 [frame counters](testing.md#read-frame-and-renderer-counters) and
-[CI work limits](testing.md#what-we-verify-now) provide partial coverage.
+[work limits](testing.md#what-we-verify-now) provide partial coverage.
 
 Rebaking after an authored terrain change does not carry play overrides
 forward. Site IDs are stable only within one bake. Resolve identity across
@@ -452,7 +471,7 @@ package without invalidating genuinely dry regions.
 
 - [x] Save SQLite door and prop overrides separately from the baked map (#41)
 - [x] Drive the viewer offscreen and report frame and renderer counters (#11, #10)
-- [x] Enforce work limits and exercise offscreen graphics in CI (#40)
+- [x] Enforce work limits and exercise offscreen graphics in the local verification pass (#40; hosted CI removed in #65)
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
@@ -491,7 +510,7 @@ devices, resolution, quality, view distance, workload, upload, frame-time and hi
 limits, and what counts toward the [roughly 400 MiB PC VRAM target](engine-direction.md#1-engine-and-performance-envelope).
 Record cold and warm runs, p50/p99 frame times, CPU and GPU timings, peak
 memory and streaming stalls. Separate estimates from hardware measurements.
-Process memory, static geometry counts and software-renderer CI cannot
+Process memory, static geometry counts and software rendering cannot
 establish a VRAM pass. Missing target measurements leave this gate open.
 
 ## When the engine is ready
