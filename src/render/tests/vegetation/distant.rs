@@ -123,7 +123,7 @@ fn changing_only_the_page_index_list_changes_no_samples() {
             for (tree, n) in r.trees.iter_mut().zip(counts) {
                 tree.coarse = n;
             }
-            let stats = r.draw(&g, cam, &target, None, &Poses::default());
+            let stats = r.draw(&g, cam, &target, None, &Frame::default());
             (
                 stats,
                 r.readback(&target.output).unwrap(),
@@ -213,7 +213,7 @@ fn both_passes_follow_the_same_overrides_and_offscreen_casters() {
             }
             let cpu = r.upload_copies(&reference).unwrap();
             let mut capture = |g: &Geometry| {
-                let s = r.draw(g, cam, &target, None, &Poses::default());
+                let s = r.draw(g, cam, &target, None, &Frame::default());
                 (
                     s.last_static,
                     r.readback(&target.output).unwrap(),

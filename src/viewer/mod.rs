@@ -14,7 +14,7 @@ mod village;
 
 use crate::{
     Camera,
-    render::{Geometry, Poses, Renderer, Target},
+    render::{Frame, Geometry, Renderer, Target},
 };
 use editor::Editor;
 use eframe::egui::{self, Color32, Key, PointerButton, Pos2, Rect, RichText, Stroke, Ui};
@@ -111,6 +111,7 @@ struct Viewer {
     renderer: Renderer,
     registry: Registry,
     mode: Mode,
+    daylight_panel: bool,
     profiler: Profiler,
     stats: crate::DrawStats,
     surface: Option<(Target, egui::TextureId)>,
@@ -129,13 +130,63 @@ struct Workbench {
     playback: Playback,
     geometry: Option<Geometry>,
     rendered: Option<(Camera, Option<String>)>,
-    poses: Poses,
-    last_poses: Poses,
+    frame: Frame,
+    last_frame: Frame,
 }
 
 fn heading(ui: &mut Ui, title: &str) {
     ui.label(RichText::new(title).color(GOLD).size(11.).strong());
     ui.add_space(6.);
+}
+
+fn daylight_controls(ui: &mut Ui, mode: &mut Mode) {
+    use crate::{Command, Environment};
+
+    let Mode::Edit(w) = mode else {
+        ui.colored_label(GOLD, "Streamed views support noon only");
+        return;
+    };
+    let editor = &mut w.editor;
+    let current = editor.session.world.environment.minute();
+    let mut minute = current;
+    heading(
+        ui,
+        &format!("DAYLIGHT   {:02}:{:02}", current / 60, current % 60),
+    );
+    ui.add_enabled_ui(!editor.dragging(), |ui| {
+        ui.horizontal(|ui| {
+            for (label, time) in [
+                ("10:00", Environment::FIRST),
+                ("Noon", Environment::NOON),
+                ("14:00", Environment::LAST),
+            ] {
+                if ui.selectable_label(current == time, label).clicked() {
+                    minute = time;
+                }
+            }
+        });
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(current > Environment::FIRST, egui::Button::new("-1m"))
+                .clicked()
+            {
+                minute -= 1;
+            }
+            ui.add(
+                egui::Slider::new(&mut minute, Environment::FIRST..=Environment::LAST)
+                    .show_value(false),
+            );
+            if ui
+                .add_enabled(current < Environment::LAST, egui::Button::new("+1m"))
+                .clicked()
+            {
+                minute += 1;
+            }
+        });
+    });
+    if minute != current {
+        editor.edit(Command::SetTime { minute });
+    }
 }
 
 // With the other dimensions fixed the valid steps are contiguous: a
@@ -709,8 +760,8 @@ impl Viewer {
                 playback: Playback::default(),
                 geometry: None,
                 rendered: None,
-                poses: Poses::default(),
-                last_poses: Poses::default(),
+                frame: Frame::default(),
+                last_frame: Frame::default(),
             })),
             Source::Regions(path) => Mode::Survey(Box::new(Survey::new(&path, &renderer)?)),
         };
@@ -718,6 +769,7 @@ impl Viewer {
             renderer,
             registry,
             mode,
+            daylight_panel: false,
             profiler: Profiler::default(),
             stats: crate::DrawStats::default(),
             surface: None,
@@ -751,11 +803,18 @@ impl Viewer {
 
     fn show(&mut self, ui: &mut Ui) -> Result<Rect, String> {
         let start = self.profiler.begin(ui).then(Instant::now);
+        if ui.ctx().current_pass_index() == 0 && ui.input(|i| pressed_once(i, Key::F6)) {
+            self.daylight_panel = !self.daylight_panel;
+        }
         egui::Panel::left("tools")
             .exact_size(244.)
             .resizable(false)
             .frame(egui::Frame::NONE.fill(INK).inner_margin(18))
             .show(ui, |ui| {
+                if self.daylight_panel {
+                    daylight_controls(ui, &mut self.mode);
+                    ui.separator();
+                }
                 egui::ScrollArea::vertical().show(ui, |ui| match &mut self.mode {
                     Mode::Survey(s) => s.sidebar(ui),
                     Mode::Edit(w) => sidebar(
@@ -862,18 +921,20 @@ impl Workbench {
             self.editor.dirty = false;
         }
         let cutaway = self.editor.cutaway.as_deref();
-        crate::Trial::poses(self.editor.session.trial.as_ref(), &mut self.poses, camera);
+        let session = &self.editor.session;
+        self.frame
+            .prepare(&session.world, session.trial.as_ref(), camera);
         if self.rendered.as_ref().is_none_or(|(last, roof)| {
-            *last != camera || roof.as_deref() != cutaway || self.poses != self.last_poses
+            *last != camera || roof.as_deref() != cutaway || self.frame != self.last_frame
         }) {
             let stats = renderer.draw(
                 self.geometry.as_ref().unwrap(),
                 camera,
                 target,
                 cutaway,
-                &self.poses,
+                &self.frame,
             );
-            std::mem::swap(&mut self.poses, &mut self.last_poses);
+            std::mem::swap(&mut self.frame, &mut self.last_frame);
             self.rendered = Some((camera, self.editor.cutaway.clone()));
             Ok(stats)
         } else {

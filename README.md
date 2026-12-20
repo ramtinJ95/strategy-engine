@@ -213,6 +213,7 @@ onto the road is rejected rather than moving the road.
 | Pin or unpin a building-to-building trip | T |
 | Pause and advance one tick | N |
 | Show [frame and renderer counters](docs/testing.md#read-frame-and-renderer-counters) | F4 |
+| Show [resident daylight controls](docs/testing.md#set-resident-daylight) (10:00–14:00) | F6 |
 | Cancel a move | Esc |
 | Pan | WASD or right drag |
 | Orbit | Q / E or middle drag |
@@ -313,6 +314,10 @@ target/debug/strategy-engine --schema
 target/debug/strategy-engine < scenes/terrace.jsonl
 cargo test --locked
 ```
+
+For a fixed morning view, send `{"op":"set_time","minute":600}` before
+`capture`. The [saved time](docs/testing.md#set-resident-daylight) does not
+advance or restart the trial. Omit it for noon.
 
 For an experiment, move the fountain in the same session and ask for a
 second snapshot. The bakery path should straighten. The mill should not move.
