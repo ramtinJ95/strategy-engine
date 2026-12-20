@@ -4,10 +4,18 @@ use super::{
     Leg, MAX_AGENTS, MAX_FLOWS, State, Traffic, TrafficStatus, Work, World, control::Detour,
     supply::checkpoint::Freight,
 };
-use crate::journal::{Cursor, bounded};
+use crate::journal::{Cursor, bounded, bounded_named};
 use serde::{Deserialize, Serialize};
 
 const FORMAT: u32 = 3;
+
+// Compact JSON: 104 bytes of keys, punctuation, longest state and a row
+// separator; six 20-digit integers; three finite f64s (24 bytes each);
+// one unescaped ASCII level ID. The envelope includes three cursor integers.
+const ROW_BYTES: usize = 104 + 6 * 20 + 3 * 24 + crate::MAX_ID_LEN;
+const HEADER_BYTES: usize = 93 + 3 * 20 + r#","freight":null,"legs":[]"#.len();
+pub(crate) const MAX_CHECKPOINT: usize =
+    (HEADER_BYTES + MAX_AGENTS * ROW_BYTES).next_multiple_of(1 << 20);
 
 #[cfg(test)]
 mod tests;
@@ -21,7 +29,7 @@ pub(crate) struct Checkpoint {
     freight: Option<Freight>,
     #[serde(default, deserialize_with = "bounded::<_, _, MAX_FLOWS>")]
     legs: Vec<LegState>,
-    #[serde(deserialize_with = "bounded::<_, _, MAX_AGENTS>")]
+    #[serde(deserialize_with = "walkers")]
     walkers: Vec<Walker>,
 }
 
@@ -32,6 +40,10 @@ struct LegState {
     detour: Option<(String, [String; 2])>, // avoided road, original endpoints
     shuttle: Option<(u16, bool, u64)>,     // trip, returning, start
     ready_at: u64,
+}
+
+fn walkers<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Walker>, D::Error> {
+    bounded_named::<_, _, MAX_AGENTS>(d, "walkers")
 }
 
 // Vector index is the stable slot. Cross-check the lane and release against

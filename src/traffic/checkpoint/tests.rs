@@ -79,16 +79,49 @@ fn supply_checkpoint_reuses_routes_and_buffers_through_reassignment() {
 }
 
 #[test]
+fn checkpoint_budget_covers_the_widest_json_fields() {
+    // Maximize each field independently, even mutually exclusive ones.
+    let row = Walker {
+        lane: usize::MAX,
+        release: u64::MAX,
+        state: State::Waiting,
+        position: Some(glam::DVec3::splat(f64::MIN)),
+        next: usize::MAX,
+        elapsed: u64::MAX,
+        wait: u64::MAX,
+        arrived: Some(u64::MAX),
+        level: Some("r".repeat(crate::MAX_ID_LEN)),
+    };
+    let header = Checkpoint {
+        format: FORMAT,
+        cursor: Cursor {
+            epoch: u64::MAX,
+            tick: u64::MAX,
+            last_applied_seq: usize::MAX,
+        },
+        status: TrafficStatus::Complete,
+        freight: None,
+        legs: Vec::new(),
+        walkers: Vec::new(),
+    };
+    assert!(serde_json::to_vec(&row).unwrap().len() < ROW_BYTES);
+    assert!(serde_json::to_vec(&header).unwrap().len() <= HEADER_BYTES);
+    const { assert!(HEADER_BYTES + MAX_AGENTS * ROW_BYTES <= MAX_CHECKPOINT) };
+}
+
+#[test]
 fn checkpoint_decoder_rejects_an_extra_walker_before_decoding_it() {
     let row = r#"{"lane":0,"release":0,"state":"queued","position":null,"next":1,"elapsed":0,"wait":0,"arrived":null,"level":null},"#;
-    let mut input = r#"{"format":2,"cursor":{"epoch":1,"tick":1,"last_applied_seq":0},"status":"running","walkers":["#.to_owned();
+    let mut input = r#"{"format":3,"cursor":{"epoch":1,"tick":1,"last_applied_seq":0},"status":"running","walkers":["#.to_owned();
     input.push_str(&row.repeat(16_384));
     input.push_str("false]}");
     let Err(error) = serde_json::from_str::<Checkpoint>(&input) else {
         panic!("accepted extra walker");
     };
     assert!(
-        error.to_string().contains("invalid length 16385"),
+        error
+            .to_string()
+            .contains("invalid length 16385, expected at most 16384 walkers"),
         "{error}"
     );
 }

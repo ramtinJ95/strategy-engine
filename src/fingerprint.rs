@@ -72,11 +72,15 @@ impl Section {
     }
 
     /// A single byte string, streamed rather than loaded into memory.
-    pub fn file(mut self, file: std::fs::File) -> std::io::Result<String> {
-        use std::io::Read;
+    pub fn file(self, file: std::fs::File) -> std::io::Result<String> {
         let length = file.metadata()?.len();
+        self.stream(file, length)
+    }
+
+    fn stream(mut self, source: impl std::io::Read, length: u64) -> std::io::Result<String> {
+        use std::io::Read;
         length.feed(&mut self);
-        let mut reader = file.take(length + 1);
+        let mut reader = source.take(length + 1);
         let mut buf = [0; 16384];
         loop {
             let n = reader.read(&mut buf)?;
@@ -269,6 +273,7 @@ impl Canonical for Span {
             north_bank,
             south_bank,
             north_terrace_x,
+            resolved_north_z: _, // Derived from center, size and the plan terrace.
         } = self;
         center.feed(out);
         size.feed(out);

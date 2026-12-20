@@ -305,6 +305,109 @@ fn slot_identity_damage_and_unsafe_names_leave_the_next_turn_unchanged() {
 }
 
 #[test]
+fn closed_slot_cannot_be_replaced_by_either_creator() {
+    let root = fixture(STREET, false);
+    let mut live = Agent::new(&root);
+    live.ok(orders());
+    live.ok(json!({"op":"step","ticks":37}));
+    let fp = live.ok(json!({"op":"fingerprint"}));
+    let saved = live.ok(save("a", 0));
+    assert_eq!(saved["revision"], 1);
+    live.ok(convoy("hold"));
+    live.ok(save("b", 0));
+    let path = root.0.join("street/saves/a.sqlite");
+    let original = fs::read(&path).unwrap();
+    let mut other = Agent::new(&root);
+    other.ok(orders());
+    for writer in [&mut live, &mut other] {
+        writer.refusal(save("a", 0), "cannot create new slot:");
+        assert!(fs::read(&path).unwrap() == original);
+    }
+    let restored = live.ok(open("a"));
+    assert_eq!(restored["revision"], 1);
+    assert_eq!(restored["target"], saved["target"]);
+    assert_eq!(live.ok(json!({"op":"fingerprint"})), fp);
+}
+
+#[test]
+fn slot_restore_uses_the_scenario_not_the_edited_world() {
+    let root = fixture(STREET, false);
+    let mut live = Agent::new(&root);
+    let mut control = scene(STREET);
+    let inspect = json!({"op":"inspect"});
+    let fingerprint = json!({"op":"fingerprint"});
+    live.same(&mut control, orders());
+    live.same(&mut control, json!({"op":"step","ticks":83}));
+    let plan = live.send(&inspect);
+    let fp = live.same(&mut control, fingerprint.clone());
+    live.ok(save("grain", 0));
+
+    live.ok(json!({"op":"remove","id":"tree1"}));
+    live.ok(json!({"op":"set_time","minute":600}));
+    let edited = live.send(&inspect);
+    assert_ne!(edited, plan);
+    live.refusal(open("missing"), "cannot open slot:");
+    assert_eq!(live.send(&inspect), edited);
+    let loaded = live.ok(open("grain"));
+    assert_eq!(loaded["fingerprint"]["sections"], fp["sections"]);
+    assert_eq!(live.send(&inspect), plan);
+    live.same(&mut control, fingerprint.clone());
+    live.same(&mut control, json!({"op":"step","ticks":17}));
+    assert_eq!(live.ok(save("grain", 1))["revision"], 2);
+    drop(live);
+    let mut next = Agent::new(&root);
+    assert_eq!(next.ok(open("grain"))["revision"], 2);
+    next.same(&mut control, inspect);
+    next.same(&mut control, fingerprint);
+    next.same(&mut control, json!({"op":"step","ticks":1}));
+}
+
+#[test]
+fn first_save_requires_an_empty_unclaimed_database() {
+    let root = fixture(STREET, false);
+    let mut live = Agent::new(&root);
+    live.ok(orders());
+    let dir = root.0.join("street/saves");
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("a.sqlite");
+    let refused = |agent: &mut Agent| {
+        let before = fs::read(&path).unwrap();
+        agent.refusal(save("a", 0), "cannot create new slot:");
+        assert!(fs::read(&path).unwrap() == before);
+    };
+    for sql in [
+        "CREATE TABLE foreign_data(value)",
+        "PRAGMA application_id=42",
+        "PRAGMA user_version=1",
+    ] {
+        Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+        refused(&mut live);
+        fs::remove_file(&path).unwrap();
+    }
+    fs::write(&path, b"not a database").unwrap();
+    refused(&mut live);
+    fs::write(&path, []).unwrap();
+    #[cfg(unix)]
+    {
+        let alias = dir.join("alias.sqlite");
+        fs::hard_link(&path, &alias).unwrap();
+        refused(&mut live);
+        fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&path, &alias).unwrap();
+        live.refusal(save("alias", 0), "cannot create new slot:");
+        fs::remove_file(alias).unwrap();
+    }
+    let owner = Connection::open(&path).unwrap();
+    owner.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    assert!(dir.join("a.sqlite-journal").is_file());
+    live.refusal(save("a", 0), "unexpected slot sidecar");
+    drop(owner);
+    assert_eq!(live.ok(save("a", 0))["revision"], 1);
+    drop(live);
+    assert_eq!(Agent::new(&root).ok(open("a"))["revision"], 1);
+}
+
+#[test]
 fn slot_writers_are_exclusive_and_keep_conflicting_orders_isolated() {
     let root = fixture(STREET, false);
     let (mut a, mut b) = (Agent::new(&root), Agent::new(&root));
@@ -532,6 +635,47 @@ fn checkpoint_forks_preserve_detours_levels_and_work() {
 }
 
 #[test]
+fn supply_checkpoint_resumes_a_reorder_after_the_last_credit() {
+    let root = fixture(STREET, false);
+    let mut source = Agent::new(&root);
+    let mut control = scene(STREET);
+    let step = |ticks| json!({"op":"step","ticks":ticks});
+    let fp = json!({"op":"fingerprint"});
+    for (_, cmd) in delivery().into_iter().take(12) {
+        source.same(&mut control, cmd);
+    }
+    let before = source.same(&mut control, step(0));
+    let grain = &before["supply"]["requests"][0];
+    assert_eq!(before["tick"], 7560);
+    assert_eq!(grain["units"], 4);
+    assert_eq!(grain["delivered"], 4);
+    source.same(&mut control, json!({"op":"reorder","request":0,"units":1}));
+    source.same(
+        &mut control,
+        json!({"op":"restock","stock":{"site":"store","good":"grain","units":1}}),
+    );
+    let expected = source.same(&mut control, fp.clone());
+    source.ok(checkpoint(0));
+    drop(source);
+
+    let mut resumed = Agent::new(&root);
+    let loaded = resumed.ok(open("grain"));
+    assert_eq!(
+        loaded["checkpoint"],
+        json!({"epoch":1,"tick":7560,"last_applied_seq":2})
+    );
+    assert_eq!(loaded["fingerprint"]["sections"], expected["sections"]);
+    for (delta, unclaimed, delivered) in [(0, 1, 4), (1, 0, 4), (3599, 0, 5)] {
+        let reply = resumed.same(&mut control, step(delta));
+        let grain = &reply["supply"]["requests"][0];
+        assert_eq!(grain["units"], 5);
+        assert_eq!(grain["unclaimed"], unclaimed);
+        assert_eq!(grain["delivered"], delivered);
+        resumed.same(&mut control, fp.clone());
+    }
+}
+
+#[test]
 fn supply_checkpoint_rejects_bad_claims_and_wrong_trials() {
     let walking = saved_queue();
     let supply = fixture(STREET, false);
@@ -571,7 +715,26 @@ fn supply_checkpoint_rejects_bad_claims_and_wrong_trials() {
         };
         if cp["freight"].is_object() {
             reject(&cp.to_string().as_bytes()[..32], "EOF");
+            let mut active = cp["freight"]["custody"]["active"]
+                .as_array()
+                .unwrap()
+                .clone();
+            // At 3960 two grain units have arrived and two are carried:
+            // all four tickets have been issued, numbered 0 through 3.
+            assert_eq!(active[0]["ticket"]["request"], 0);
+            active.push(active[0].clone());
             for (field, value, reason) in [
+                (
+                    "/custody/active",
+                    json!(active),
+                    "duplicate checkpoint carrier",
+                ),
+                (
+                    "/custody/active/0/ticket/unit",
+                    json!(4),
+                    "invalid checkpoint custody ticket",
+                ),
+                ("/free", json!([]), "supply checkpoint count mismatch"),
                 ("/crews/0/credited", json!(1), "demand balance"),
                 ("/wake", json!(true), "tick 3960 seq 0 supply"),
                 ("/crews/0/route", json!(99), "crew claim"),
@@ -588,6 +751,37 @@ fn supply_checkpoint_rejects_bad_claims_and_wrong_trials() {
         }
         reject(wrong.to_string().as_bytes(), "trial kind mismatch");
     }
+
+    // A restock names its bin in the trace rather than the checkpoint.
+    // Keep the command length fixed. Use the reported journal digest for
+    // the edited order, then reseal so the bin check is actually reached.
+    let root = fixture(STREET, false);
+    let path = root.0.join("street/saves/grain.sqlite");
+    let mut source = Agent::new(&root);
+    source.ok(orders());
+    source.ok(json!({"op":"restock","stock":{"site":"bakery","good":"fuel","units":1}}));
+    source.ok(checkpoint(0));
+    drop(source);
+    let edit = |field: &str, value: &str| {
+        let db = Connection::open(&path).unwrap();
+        db.execute(
+            "UPDATE journal SET trace=CAST(json_set(CAST(trace AS TEXT),?1,?2) AS BLOB)",
+            [field, value],
+        )
+        .unwrap();
+        reseal(&db);
+    };
+    edit("$.events[0].command.stock.good", "sand");
+    let mut live = Agent::new(&root);
+    let mut control = scene(STREET);
+    live.same(&mut control, orders());
+    let mismatch = parse(&live.send(&open("grain")));
+    let error = mismatch["error"].as_str().unwrap();
+    assert!(error.contains("journal head mismatch"), "{error}");
+    edit("$.head", error.split_once(", actual ").unwrap().1);
+    let before = fs::read(&path).unwrap();
+    live.reject(&mut control, open("grain"), "unknown checkpoint bin");
+    assert!(fs::read(&path).unwrap() == before);
 }
 
 #[test]
@@ -595,7 +789,10 @@ fn slot_checkpoint_refuses_unsupported_trials_before_creating_a_slot() {
     let root = fixture(STREET, false);
     let mut live = Agent::new(&root);
     live.ok(json!({"op":"travel","route":{"between":{"from":"store","to":"mill"}},"speed":2,"width":0.6,"height":1.8}));
-    live.refusal(checkpoint(0), "does not support solo travel");
+    live.refusal(
+        checkpoint(0),
+        "cannot save slot: checkpoint does not support solo travel",
+    );
     live.ok(walkers());
     live.ok(json!({"op":"track_distance"}));
     live.refusal(checkpoint(0), "does not support track_distance");
@@ -707,6 +904,14 @@ fn slot_checkpoint_refuses_corruption_without_replay_or_publication() {
     for (expr, reason) in [
         ("NULL".into(), "missing or unexpected checkpoint"),
         ("substr(checkpoint,1,32)".into(), "EOF"),
+        (
+            format!("json_set({cp},'$.status','shortage')"),
+            "invalid walking checkpoint status",
+        ),
+        (
+            format!("json_set({cp},'$.walkers[0].position[0]',42.5)"),
+            "resident 0",
+        ),
         (
             format!("json_set({cp},'$.cursor.tick',11890)"),
             "checkpoint cursor",
@@ -832,6 +1037,20 @@ fn slot_checkpoint_refuses_corruption_without_replay_or_publication() {
         &mut control,
         open("grain"),
         "does not support track_distance",
+    );
+
+    fs::write(&path, &pristine).unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute(
+        "UPDATE journal SET trace=CAST(json_set(CAST(trace AS TEXT),'$.events',json(?)) AS BLOB), checkpoint=x'ff'",
+        [json!([{"tick":0,"seq":1,"command":{"op":"reorder","request":0,"units":1}}]).to_string()],
+    ).unwrap();
+    reseal(&db);
+    drop(db);
+    live.reject(
+        &mut control,
+        open("grain"),
+        "unsupported walking checkpoint order",
     );
 
     // Load the genuine checkpoint under a different, valid plan revision.
