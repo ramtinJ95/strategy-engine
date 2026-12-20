@@ -216,6 +216,9 @@ impl Map<'_> {
 }
 
 impl Setup for Map<'_> {
+    fn current(&self) -> bool {
+        true // immutable pinned index; each cold page is checked on read
+    }
     fn cost(&mut self) -> &mut Cost {
         &mut self.cost
     }

@@ -61,7 +61,11 @@ fn run(args: &[&str], input: &str, workers: &str) -> String {
         .write_all(input.as_bytes())
         .unwrap();
     let out = child.wait_with_output().unwrap();
-    assert!(out.status.success());
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
     String::from_utf8(out.stdout).unwrap()
 }
 
@@ -226,6 +230,10 @@ fn unsupported_plans_leave_no_file_or_sidecar() {
         "two points",
     );
     reject(&format!("{}{}", source(), REPLAY), "only road");
+    let points: Vec<_> = (0..27).map(|x| [x, 80]).collect();
+    let road = json!({"op":"road","id":"long","points":points});
+    reject(&format!("{}{road}", source()), "navigation exceeds");
+    reject(&" ".repeat(65537), "64 KiB");
 }
 
 fn reject(input: &str, reason: &str) {
@@ -253,7 +261,12 @@ fn revision_binds_source_bytes_and_cold_pages() {
     assert_eq!(fs::read(&file).unwrap(), original);
     let mut stream = CrossingStream::open(&file, &revision).unwrap();
     let mut changed = original;
-    *changed.last_mut().unwrap() ^= 1;
+    // Change the final owner page to a different *valid* prop seed.
+    let seed = changed
+        .windows(14)
+        .rposition(|w| w == br#""asset_seed":3"#)
+        .unwrap();
+    changed[seed + 13] = b'4';
     fs::write(&file, &changed).unwrap();
     let traffic = serde_json::from_str(REPLAY.lines().next().unwrap()).unwrap();
     assert_eq!(

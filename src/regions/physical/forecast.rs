@@ -136,11 +136,7 @@ impl Request {
             owners: Owners([0; 64]),
             cost: Cost::default(),
         };
-        let answer = if revision != map.sim.revision {
-            Err("stale physical read".into())
-        } else {
-            self.compile(&mut map)
-        };
+        let answer = self.compile(&mut map);
         map.sim.stats.forecast = map.cost;
         answer.map(|trial| Prepared {
             trial,
@@ -161,6 +157,9 @@ impl Request {
             }
             .into());
         }
+        if !map.current() {
+            return Err("stale physical read".into());
+        }
         match self {
             Self::Solo(f) => {
                 Motion::start_on(map, f.route, f.speed, f.width, f.height, None).map(Trial::Solo)
@@ -178,6 +177,7 @@ impl Request {
 }
 
 pub(super) trait Setup {
+    fn current(&self) -> bool;
     fn cost(&mut self) -> &mut Cost;
     fn building(&mut self, id: &str) -> Result<bool, String>;
 }
@@ -225,6 +225,9 @@ where
 }
 
 impl Setup for Map<'_> {
+    fn current(&self) -> bool {
+        self.revision == self.sim.revision
+    }
     fn cost(&mut self) -> &mut Cost {
         &mut self.cost
     }

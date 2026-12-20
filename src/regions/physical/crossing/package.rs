@@ -9,7 +9,6 @@ use crate::{
     regions::{Key, SIDE, check_point, owner, storage::Result},
 };
 use serde::{Deserialize, Serialize};
-
 use std::{
     collections::BTreeMap,
     fs::File,
@@ -80,11 +79,11 @@ fn validate(source: &[u8]) -> Result<World> {
     let Command::Map { plan } = serde_json::from_str(lines.next().ok_or("missing map")?)? else {
         return Err("expected an authored map".into());
     };
-    if plan.relief.is_some() {
-        return Err("relief is not supported".into());
-    }
     if plan.hydrology.is_some() {
         return Err("water (hydrology) is not supported".into());
+    }
+    if plan.relief.is_some() {
+        return Err("relief is not supported".into());
     }
     if plan.terrace.is_some() {
         return Err("terraces are not supported".into());
@@ -118,24 +117,15 @@ impl Header {
         span_check(id, *span)?;
         // Same conservative 2 KiB per ordered pair as Highlands. Include
         // both span axes and the flight. Paths aren't graph segments.
+        let paths = self.paths.values().filter_map(|p| p.road.as_ref());
         if self.pages.len() > SITES
             || self.paths.len() > SITES
             || self.roads.iter().map(|r| r.len()).sum::<usize>() + 6 > 32
-            || self
-                .paths
-                .values()
-                .filter_map(|p| p.road.as_ref())
-                .map(|r| r.len())
-                .sum::<usize>()
-                > 32
+            || paths.clone().map(|r| r.len()).sum::<usize>() > 32
         {
             return Err("crossing navigation exceeds 4 MiB budget".into());
         }
-        for r in self
-            .roads
-            .iter()
-            .chain(self.paths.values().filter_map(|p| p.road.as_ref()))
-        {
+        for r in self.roads.iter().chain(paths) {
             if r.len() < 2 || (r.level() != crate::terrain::GROUND && r.level() != id) {
                 return Err("invalid crossing road or level".into());
             }
