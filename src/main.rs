@@ -127,7 +127,31 @@ fn main() -> io::Result<ExitCode> {
             regions::Stream::open(file.as_ref(), render)
         }
         .map_err(io::Error::other)?;
-        return action_stream(|action, out| {
+        return lines(|line, out| {
+            let action = serde_json::from_str(line).map_err(|e| {
+                // Never retry a refused forecast as an unbounded resident Command.
+                if let Some(reason) = regions::Action::forecast_limit(&e) {
+                    return reason.into();
+                }
+                if line.trim_start().starts_with('[') {
+                    return resident_query_error(line, e);
+                }
+                let Ok(tag) = serde_json::from_str::<Operation>(line) else {
+                    return e.to_string();
+                };
+                match tag.op.as_str() {
+                    "traffic" | "step_census" => {}
+                    "fingerprint" | "custody_trace" => return resident_query_error(line, e),
+                    _ => return e.to_string(),
+                }
+                match serde_json::from_str(line) {
+                    Ok(Command::Traffic { .. } | Command::StepCensus { .. }) => {
+                        "streamed sessions cannot start or step traffic; use a resident session"
+                            .into()
+                    }
+                    _ => e.to_string(),
+                }
+            })?;
             world
                 .execute(action)
                 .map(|reply| serde_json::to_writer(out, &reply))
@@ -318,6 +342,13 @@ fn main() -> io::Result<ExitCode> {
             .load_support_fixture_file(file.as_ref())
             .map_err(io::Error::other)?;
     } else if let [flag, file] = args.as_slice()
+        && flag == "--emission-fixture"
+        && !file.starts_with('-')
+    {
+        session
+            .load_emission_fixture_file(file.as_ref())
+            .map_err(io::Error::other)?;
+    } else if let [flag, file] = args.as_slice()
         && flag == "--wear-fixture"
         && !file.starts_with('-')
     {
@@ -337,6 +368,7 @@ fn main() -> io::Result<ExitCode> {
     } else if !args.is_empty() {
         eprintln!("usage: strategy-engine [--schema]  (reads JSON Lines from stdin)");
         eprintln!("       strategy-engine --support-fixture FILE.json");
+        eprintln!("       strategy-engine --emission-fixture FILE.json");
         eprintln!("       strategy-engine --wear-fixture FILE.json (start with map)");
         eprintln!("       strategy-engine --scenario DIR or --scenario --schema");
         eprintln!("       strategy-engine --journal [--schema]");
@@ -365,9 +397,7 @@ fn main() -> io::Result<ExitCode> {
 
 // Only the survey and viewer lack resident queries. Identify the operation
 // even when its arguments are wrong, without changing resident diagnostics.
-fn action_stream<C: serde::de::DeserializeOwned>(
-    mut send: impl FnMut(C, &mut dyn Write) -> Result<serde_json::Result<()>, String>,
-) -> io::Result<ExitCode> {
+fn resident_query_error(line: &str, e: serde_json::Error) -> String {
     #[derive(Deserialize)]
     #[serde(tag = "op", rename_all = "snake_case")]
     enum ResidentQuery {
@@ -375,16 +405,23 @@ fn action_stream<C: serde::de::DeserializeOwned>(
         CustodyTrace(serde::de::IgnoredAny),
     }
 
+    match serde_json::from_str(line) {
+        Ok(ResidentQuery::Fingerprint(_)) => {
+            "fingerprint unsupported outside a resident session".into()
+        }
+        Ok(ResidentQuery::CustodyTrace(_)) => {
+            "custody trace unsupported outside a resident session".into()
+        }
+        Err(_) => e.to_string(),
+    }
+}
+
+#[cfg(feature = "viewer")]
+fn action_stream<C: serde::de::DeserializeOwned>(
+    mut send: impl FnMut(C, &mut dyn Write) -> Result<serde_json::Result<()>, String>,
+) -> io::Result<ExitCode> {
     lines(|line, out| {
-        let action = serde_json::from_str(line).map_err(|e| match serde_json::from_str(line) {
-            Ok(ResidentQuery::Fingerprint(_)) => {
-                "fingerprint unsupported outside a resident session".into()
-            }
-            Ok(ResidentQuery::CustodyTrace(_)) => {
-                "custody trace unsupported outside a resident session".into()
-            }
-            Err(_) => e.to_string(),
-        })?;
+        let action = serde_json::from_str(line).map_err(|e| resident_query_error(line, e))?;
         send(action, out)
     })
 }

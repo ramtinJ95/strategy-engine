@@ -2,7 +2,10 @@
 //! paused at its recorded tick. Losing focus never queues a burst of ticks.
 mod custody;
 
-use super::{Editor, GOLD, Probe, comparison::Comparison, drive::DisplayTime, pressed_once};
+use super::{
+    Editor, GOLD, Probe, comparison::Comparison, drive::DisplayTime, pressed_once,
+    recording::Recorder,
+};
 use crate::{Command, MotionStatus, Route, TICK_HZ, Trial, traffic::TrafficStatus};
 use eframe::egui::{self, Key, Ui};
 use std::time::{Duration, Instant};
@@ -49,7 +52,7 @@ impl Playback {
         self.started = None;
     }
 
-    fn advance(&mut self, editor: &mut Editor, now: Time) {
+    fn advance(&mut self, editor: &mut Editor, now: Time, recording: &mut Recorder) {
         let Some((origin, start)) = self.started else {
             return;
         };
@@ -62,16 +65,18 @@ impl Playback {
             // An OS sleep or a stalled renderer is a pause, not fast forward.
             self.pause();
         } else if ticks > 0 {
-            self.step(editor, tick, ticks as u32);
+            self.step(editor, tick, ticks as u32, recording);
         }
     }
 
-    fn step(&mut self, editor: &mut Editor, before: u64, ticks: u32) {
+    fn step(&mut self, editor: &mut Editor, before: u64, ticks: u32, recording: &mut Recorder) {
         let start = Instant::now();
-        editor
-            .session
-            .execute(Command::Step { ticks })
-            .expect("active trial and bounded step");
+        recording.step(|| {
+            editor
+                .session
+                .execute(Command::Step { ticks })
+                .expect("active trial and bounded step");
+        });
         self.step_time += start.elapsed();
         let (after, moving) = editor.session.trial.as_ref().unwrap().clock();
         if self.display_time.is_some() && after > before {
@@ -82,21 +87,29 @@ impl Playback {
         }
     }
 
-    pub fn controls(&mut self, ui: &mut Ui, editor: &mut Editor, probe: &Probe) {
+    fn now(&self, ui: &Ui) -> Time {
+        self.display_time
+            .map_or_else(|| Time::Native(ui.input(|i| i.time)), Time::Driven)
+    }
+
+    pub fn begin_frame(&mut self, ui: &Ui, editor: &mut Editor, recording: &mut Recorder) {
         self.step_time = Duration::ZERO;
-        let (now, focused, play, single) = ui.input(|i| {
-            (
-                self.display_time.map_or(Time::Native(i.time), Time::Driven),
-                i.focused,
-                pressed_once(i, Key::P),
-                pressed_once(i, Key::N),
-            )
-        });
-        let enabled = focused && !editor.dragging();
-        if !enabled {
+        if !ui.input(|i| i.focused) || editor.dragging() {
             self.pause();
         }
-        self.advance(editor, now);
+        self.advance(editor, self.now(ui), recording);
+    }
+
+    pub fn controls(
+        &mut self,
+        ui: &mut Ui,
+        editor: &mut Editor,
+        probe: &Probe,
+        recording: &mut Recorder,
+    ) {
+        let (focused, play, single) =
+            ui.input(|i| (i.focused, pressed_once(i, Key::P), pressed_once(i, Key::N)));
+        let enabled = focused && !editor.dragging();
         let building = editor.selection().filter(|(_, s)| s.door.is_some());
         if building.is_none() && editor.session.trial.is_none() && self.comparison.is_none() {
             return;
@@ -358,10 +371,10 @@ impl Playback {
                     editor.error = None;
                 } else if moving && enabled && (next || single) {
                     self.pause();
-                    self.step(editor, tick, 1);
+                    self.step(editor, tick, 1, recording);
                     ui.ctx().request_repaint();
                 } else if moving && enabled && (toggle || play) {
-                    self.started = self.started.is_none().then_some((now, tick));
+                    self.started = self.started.is_none().then(|| (self.now(ui), tick));
                 }
             });
         });
