@@ -280,7 +280,7 @@ impl Leg {
             world,
             a.position,
             trip.goal(a.elapsed).min(trip.distance),
-            a.state == State::Walking,
+            (a.state == State::Walking).then_some(a.elapsed),
             |d| self.point(d),
         )
     }
