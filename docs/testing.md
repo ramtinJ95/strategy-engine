@@ -188,6 +188,53 @@ inside SQLite is fine. Changing even one terrain sample is not.
   19,460 sites and 4,096 regions. Failures leave the current session and
   files unchanged. Standalone `--regions` still accepts v1 and v2 saves.
 
+#### Format 2 bake digests
+
+The [independent reader](../tests/scenario_bake/digests.rs) checks the six
+required `manifest.bake` entries directly from SQLite. Each is the lowercase
+hex SHA-256 of the literal bytes `strategy-engine/fingerprint` followed by
+one NUL byte, `2` as u32, the framed section name and the payload below.
+The name for key `recipe` is `bake/recipe`, and likewise for the other keys.
+
+Use little-endian integers and IEEE float bits. A string or blob is a u64
+byte count then its UTF-8 or raw bytes. A list is a u64 element count then
+its elements; **even a pair starts with u64 2**. A record is its fields in
+order, without names or padding. A boolean is u8 0 or 1. `?` means u8 0
+for absent or null, otherwise u8 1 then the value. Read JSON columns as
+values, not their spelling. Tags are u8 indices starting at zero.
+
+- **`recipe`:** string `STRG/2/highlands`, i32 48 (region side), u64 12
+  (overview stride), i32 halo (4 for forest, otherwise 1), then the
+  `source.recipe` fields: seed u32, landscape tag 4 (Highlands), side u16
+  (default 96), homes u8, trees u8, forest bool (default false), roadside
+  u8 (default 0), rocks u8, hydrology?. Hydrology is spillway ID u32,
+  `at` as an i32 pair, release_lps u32 and runoff_mm_day u16.
+- **`routes`:** `routes.floor` and `ceiling` as one f64 pair, then `roads`
+  and `paths`, each a list of lines. A line is a list of f64 coordinate
+  pairs. Preserve JSON array order and SQLite REAL precision.
+- **`sites`:** u32 row count, then `sites` in binary ID order. Each row
+  is ID string, x i32, z i32 and the plan record below.
+- **`terrain` and `water`:** walk `terrain` in ascending `(x,z)` order
+  without a row count. For each row, both sections start with the key as
+  an i32 pair. Append the `samples` blob to `terrain`. Append to `water`
+  the **string** of 64 hex digits for a fresh `bake/region/water` digest
+  with the same prefix and version. Its payload is absent for SQL NULL,
+  a framed zero-length blob for an empty field, or the framed `water`
+  blob otherwise.
+- **`overview`:** the framed `overview.heights` blob for bake-only sides;
+  no payload, not even a length, for resident sides.
+
+The site plan is center and size (two f64 pairs), door?, disconnected bool,
+wall_height f32?, roof_rise f32?, door_angle f32?, landmark?, construction?,
+prop?, high_crown bool and asset_seed u32?. Omitted booleans are false.
+`level` is not part of this record. Door tags are north/east/south/west;
+landmark tags sails/twin_stacks/lantern; prop tags oak/fir/boulder.
+Construction fields are archetype (house/mill/store), roof (gable/hip),
+eave_lip f32?, crown_clearance (setback/model), front_bay and side_bay
+(window/slit/solid), plaster and tile (lime/ochre/sage/chalk/tile/clay/
+slate/timber/stone/oak/brass/plank/glass). Omitted archetype and
+crown_clearance take tag 0.
+
 ## Generate an editable village
 
 ```sh
@@ -3834,6 +3881,22 @@ behind detours. Long legs group adjacent segments into at most 64 boxes;
 false positives only reduce parallelism. Within each group, collisions
 still use input priority. Resident and lane IDs never move.
 
+At setup, on a destination change or after a diversion, regroup the
+lanes. Up to four lanes compare directly. For more, sort lane envelopes
+along X or Z and stop at a strict gap. Touching envelopes still need the
+segment test. Districts retain minimum-lane order and input order within
+each district. Dense layouts can still require every pair.
+
+Run `cargo test --locked --lib measure_regroup -- --ignored --nocapture`.
+On 256 disjoint streets supplied out of spatial order, the old scan made
+32,640 corridor checks. The sweep made 2,458 endpoint comparisons
+(including the sort) and no corridor checks. This counts candidate search,
+not the shared final ordering. The regression test allows 8,192 checks
+to accommodate different sort implementations. With three lanes both
+paths made three checks. Provisional debug medians under load (seven
+batches, setup excluded) were 5.08 ms vs 0.153 ms per 256-lane regroup
+and 1.17 µs vs 1.13 µs for three lanes. Timings are not pass criteria.
+
 Traffic ticks must not allocate, even when a crew changes destination.
 The verification pass counts allocations on each step through departures,
 stair crossings, district changes, shortage and restock. Run just this
@@ -4128,6 +4191,60 @@ during movement become available for the next tick. The full reply gives
 each station's `finished` batch count and absolute `due` tick (null if
 idle). Processes model elapsed time, not worker staffing or a labour cost.
 
+### Run the readiness reference replay
+
+Can the bakery supply the store while a second convoy is still leaving the
+lodge? The [saved plan](../scenes/readiness.jsonl) puts two generated towns
+beside a 384 m Highlands river. A 2.19 km tree-lined road reaches a dry
+underpass between them. The [test](../tests/agents/readiness.rs) rebuilds
+the plan from seeds 17, 18 and 26 and compares every byte, including the
+final newline. Keep the saved copy for direct session and viewer use.
+It uses 988 of the scenario loader’s 1,024 opening braces, leaving 36.
+
+```sh
+cargo test --locked --release --test agents readiness::
+```
+
+The long replay runs in release and is ignored in debug. To inspect the
+[same commands](../tests/dispatch/readiness.jsonl) yourself:
+
+```sh
+set -e -o pipefail
+bin=target/release/strategy-engine
+root=$(mktemp -d)
+mkdir "$root/gate"
+cp scenes/readiness.jsonl "$root/gate/plan.jsonl"
+echo '{"op":"describe_scenario","revision":"gate"}' | "$bin" --scenario "$root" |
+  jq -e .manifest > "$root/gate/manifest.json"
+for n in 1 4; do
+  STRATEGY_WORKERS=$n "$bin" --scenario "$root" < tests/dispatch/readiness.jsonl > "$root/$n"
+  jq -c 'select(.result=="census") | [.tick,.on_road,.queued,.supply.delivered]' "$root/$n"
+  jq -c 'select(.result=="fingerprint")' "$root/$n" > "$root/$n.fp"
+done
+cmp "$root/1.fp" "$root/4.fp"
+rm -r "$root"
+```
+
+| Tick | On road | Queued | Delivered units (cumulative) |
+|---:|---:|---:|---:|
+| 360 | 12 | 16,368 | 0 |
+| 1,360 | 31 | 16,349 | 2 |
+| 3,360 | 70 | 16,311 | 3 |
+| 5,860 | 119 | 16,264 | 7 |
+| 9,210 | 185 | 16,195 | 8 |
+| 12,610 | 250 | 16,128 | 10 |
+
+At tick 360 set the clock to 22:00. Residents 0 and 1 carry grain units
+0 and 1. Both fingerprints (360 and 12,610) must match across worker limits.
+Only `worker_limit`, `workers_last_tick` and `task_workers_last_tick` may
+differ in census replies. Four workers allowed does not mean four were busy.
+
+By 12,610 both machines have finished two batches. The ten deliveries are
+four grain, two flour and four bread. All four bread are in the store.
+Of 16,378 timber loads, 250 are carried and the rest reserved; none has
+arrived. This is a resident test with a fixed night setting, not streaming,
+rain or a restart from a save. Each process replays from tick zero.
+
 ### Compare two deliveries
 
 Does stopping when the second grain arrives change the mill at tick 564?
@@ -4162,7 +4279,8 @@ Run `cargo test --locked --test agents fingerprint` and
 `cargo test --locked --lib fingerprint`. On the avenues, expect equal
 fingerprints at tick 128 with worker limits 1 and 4. Both runs have 64
 districts. The library test runs the binary's `step_census` path through
-`Session::execute`. With one worker it checks that no join occurs. With four,
+`Session::execute`. With one worker it checks for join attempts across the
+isolated test process, including inside an installed pool. With four,
 the first tick must split all 64 districts, and the two halves must meet on
 separate workers. The test doesn't count how many stay busy afterwards.
 On the river,
@@ -4243,6 +4361,56 @@ a checkpoint, slot, restore or rewind.
   Editing the layout, starting a solo walk or clearing motion ends the
   recording; `export_journal` then reports `"stopped":"recorded trial ended"`.
   Journal-mode input is limited to 2 MiB per line.
+
+#### Switch to a verified delivery
+
+Save the **resolved map** with the trace. Here the first line of
+`production.jsonl` is already a map. Try a damaged restore over the working
+street, advance the street one tick, then switch to the intact delivery:
+
+```sh
+set -e -o pipefail
+bin=target/release/strategy-engine
+root=$(mktemp -d)
+{
+  cat scenes/production.jsonl
+  echo '{"op":"step","ticks":360}'
+  echo '{"op":"export_journal"}'
+} | "$bin" --journal | jq -ce --slurpfile source scenes/production.jsonl '
+    select(.result=="journal") |
+    {op:"restore_journal",plan:$source[0].plan,trace}' > "$root/switch"
+
+rc=0
+{
+  cat scenes/street-verge.jsonl; tail -1 scenes/production.jsonl
+  echo '{"op":"step","ticks":29}'
+  jq -c '.trace.checks[1].sections.custody = ("0" * 64)' "$root/switch"
+  echo '{"op":"step","ticks":1}'
+  cat "$root/switch"
+  echo '{"op":"step","ticks":0}'
+} | "$bin" --journal > "$root/out" || rc=$?
+test "$rc" = 1
+jq -se '.[-4].error | select(startswith("tick 360 seq 0 custody:"))' "$root/out"
+jq -se '.[-3].tick==30 and .[-2].result=="restored" and .[-2].paused and
+  .[-2].target=={epoch:1,tick:360,last_applied_seq:0} and .[-1].tick==360' "$root/out"
+rm -r "$root"
+```
+
+Expect `tick 360 seq 0 custody: expected …, actual …` then `true`. The
+failed switch leaves the old trial and recorder alone. The good one
+replaces the whole session, including the clock, with a freshly assembled
+map and verified trial. Recording continues from the supplied trace.
+**Paused** means no automatic time: only an explicit step advances play.
+The delivery's own status (running, shortage, etc.) is unchanged.
+
+`restore_journal` is one command. Rust's `prepare_restore(plan, trace)`
+holds exclusive access until `publish()` or cancellation by dropping the
+handle. Neither an edit nor a step can interleave. The executable identity
+and process worker pool are shared, not the old trial, renderer or jobs.
+The same input and replay limits apply as above (at most 513 checks);
+the resolved plan is also limited to 1,024 sites, roads and spans total
+and 4,096 road points. These bound work, not wall-clock seconds. No disk
+slot or checkpoint is involved.
 
 #### Follow a grain ticket
 
@@ -4798,6 +4966,7 @@ or normal engine builds. The movement test uses the serial schedule.
 | Same town, no pinned roads, generate the network | 4,000,000 clips |
 | 96 entrances behind one 380 m wall | 400,000 clips |
 | Avenues ticks 481–504 | 8 bucket visits per final on-road walker per tick, averaged |
+| Regroup 256 disjoint lanes | 8,192 endpoint comparisons and corridor checks combined |
 | 384 m range initial static upload | 7 MiB |
 | Vary tree140 and restore it | 13,312 bytes (64 instances) per edit, one page, no routing or terrain upload |
 | Vary tree95 and restore it | 2,496 bytes (12 instances) per edit, one page, no routing or terrain upload |
