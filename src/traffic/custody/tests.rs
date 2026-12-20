@@ -287,6 +287,7 @@ fn holes_and_rollover_preserve_active_slots_without_allocation() {
         (Some(0), 1, vec![1]),
         (Some(1), 256, vec![1, 2]),
         (Some(2), 1, vec![2]),
+        (Some(3), 1, vec![]), // One past the newest retained event.
         (None, 1, vec![2]),
         (Some(u64::MAX), 1, vec![]),
     ] {
@@ -313,15 +314,26 @@ fn holes_and_rollover_preserve_active_slots_without_allocation() {
 fn trace_is_advertised_but_requires_supply() {
     let schema = json!(Command::schema());
     let reply = &schema["$defs"]["CustodyTrace"]["properties"];
+    assert_eq!(reply["result"]["type"], "string");
     assert_eq!(reply["result"]["const"], "custody_trace");
     assert_eq!(reply["events"]["items"], reply["active"]["items"]);
-    let mut s = Session::default();
     let read = || serde_json::from_value(json!({"op":"custody_trace"})).unwrap();
-    assert_eq!(s.execute(read()).unwrap_err(), "start a supply trial first");
-    for line in include_str!("../../../scenes/shift.jsonl").lines().take(2) {
-        s.execute(serde_json::from_str(line).unwrap()).unwrap();
+    let error = "start a supply trial first";
+    assert_eq!(Session::default().execute(read()).unwrap_err(), error);
+    for (scene, trips) in [
+        (include_str!("../../../scenes/walk.jsonl"), None),
+        (include_str!("../../../scenes/shift.jsonl"), Some(1)),
+        (include_str!("../../../scenes/shuttle.jsonl"), Some(3)),
+    ] {
+        let mut s = Session::default();
+        for line in scene.lines() {
+            s.execute(serde_json::from_str(line).unwrap()).unwrap();
+        }
+        assert_eq!(s.traffic().map(|t| t.lanes[0].flow.trips), trips);
+        let before = json!(s.trial.as_ref().unwrap().reply());
+        assert_eq!(s.execute(read()).unwrap_err(), error);
+        assert_eq!(json!(s.trial.as_ref().unwrap().reply()), before);
     }
-    assert_eq!(s.execute(read()).unwrap_err(), "start a supply trial first");
 }
 
 #[test]
@@ -429,13 +441,14 @@ fn simultaneous_pickups_match_on_one_and_four_workers() {
         .num_threads(4)
         .build()
         .unwrap();
-    let mut used = 0;
-    for _ in 0..60 {
-        one.run_ticks(1, false);
-        pool.install(|| four.run_ticks(1, true));
-        used = used.max(four.workers_last_tick);
-    }
-    assert!(used > 1);
+    crate::traffic::space::assert_split(Some(&pool), 2, || {
+        for _ in 0..60 {
+            one.run_ticks(1, false);
+            pool.install(|| four.run_ticks(1, true));
+            assert_eq!(one.workers_last_tick, 1);
+            assert!((1..=4).contains(&four.workers_last_tick));
+        }
+    });
     let log = one.custody.as_ref().unwrap().history();
     assert!(log.2.len() >= 68);
     assert_eq!(log, four.custody.as_ref().unwrap().history());

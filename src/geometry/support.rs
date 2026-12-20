@@ -125,7 +125,7 @@ impl Session {
         let mut world = World::default();
         world.sites.insert("rig".into(), rig);
         self.world = world;
-        self.trial = None;
+        self.end_trial();
         Ok(())
     }
 }

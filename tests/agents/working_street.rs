@@ -1,3 +1,5 @@
+#[path = "working_street/journal.rs"]
+mod journal;
 #[path = "working_street/scenario.rs"]
 mod scenario;
 
@@ -35,8 +37,8 @@ fn check_store_crew(s: &mut Session, tick: u64) {
         1119 | 2227 => [Arrived, Arrived],
         2228 => [Queued, Queued],
         // The follower's attempted step leaves X/Z gaps of 0.8563/0.5104 m
-        // at equal height. Both fall inside Leg::turn_space's same-lane
-        // crate clearance (0.8 + 2 × 2/60 = 0.8667 m), so it must wait.
+        // at equal height, inside crate clearance (0.8 + 2 × 2/60 = 0.8667 m).
+        // Leg::turn_space stops it first; Grid::occupied would also stop it.
         3960 => [Walking, Waiting],
         7560 | 9840 | 11889 => [Idle, Idle],
         _ => unreachable!(),
@@ -256,6 +258,7 @@ fn rejected_commands_leave_the_delivery_unchanged() {
             probes.push((tick, input.len()));
             input.extend(
                 [
+                    json!({"op":"fingerprint"}),
                     json!({"op":"step","ticks":0}),
                     json!({"op":"resident","id":0}),
                     json!({"op":"resident","id":1}),
@@ -277,7 +280,8 @@ fn rejected_commands_leave_the_delivery_unchanged() {
             if let Some(reason) = reason {
                 assert_eq!(refused["error"], reason, "tick {tick}: {cmd}");
             }
-            // Compare every reply, including the final stock bins at tick 11889.
+            // Compare wire bytes from the immediate fingerprint and next step
+            // through the final stock bins at tick 11889.
             for (i, expected) in clean.split_inclusive('\n').enumerate() {
                 assert!(
                     lines[i] == expected,
@@ -299,6 +303,10 @@ fn rejected_commands_leave_the_delivery_unchanged() {
         }
         if tick == 360 {
             // Both grain carriers are walking. A repeated hold is legal.
+            reject(
+                json!({"op":"convoy","lane":0,"action":{"avoid":"market"}}),
+                Some("hold the convoy before diverting it"),
+            );
             reject(
                 json!({"op":"convoy","lane":0,"action":"release"}),
                 Some("convoy is not held"),

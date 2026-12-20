@@ -640,6 +640,23 @@ impl Spans {
 }
 
 #[test]
+fn terrace_rim_grades_run_north_then_south() {
+    let scene = include_str!("../../scenes/terrace-rim.jsonl");
+    let crate::Command::Map { plan } = serde_json::from_str(scene.lines().next().unwrap()).unwrap()
+    else {
+        unreachable!()
+    };
+    let links = plan.spans["pass"].links();
+    assert_eq!(
+        links.grades().collect::<Vec<_>>(),
+        [
+            [DVec2::new(1., -9.), DVec2::new(1., -7.)],
+            [DVec2::new(1., 9.), DVec2::new(1., 7.)],
+        ]
+    );
+}
+
+#[test]
 fn half_metre_clearance_is_independent_of_span_ids() {
     let check = |axis: usize, left: f64, right: f64| {
         let span = |at| {

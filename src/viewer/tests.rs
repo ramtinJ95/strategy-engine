@@ -395,6 +395,35 @@ fn keyboard_rotation_updates_footprint_and_the_actual_route_start() {
 }
 
 #[test]
+fn replay_skips_distance_queries_but_keeps_tracking() {
+    // Both queries would fail before traffic starts. Tracking, unlike a
+    // query, changes the trial and must survive loading and reset.
+    let scene = format!(
+        r#"{{"op":"lane_distance"}}
+{{"op":"surface_distance"}}
+{}{{"op":"track_distance"}}
+{{"op":"step","ticks":30}}"#,
+        include_str!("../../scenes/ridge.jsonl")
+    );
+    let mut editor = Editor::load(&scene).unwrap();
+    for _ in 0..2 {
+        let crate::Reply::SurfaceDistance(d) = editor
+            .session
+            .execute(crate::Command::SurfaceDistance {})
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        assert_eq!((d.tick, d.total_um), (30, 2_000_000));
+        editor
+            .session
+            .execute(crate::Command::Step { ticks: 1 })
+            .unwrap();
+        editor.reset();
+    }
+}
+
+#[test]
 fn replay_reports_rejected_edits_and_resets_to_the_loaded_world() {
     let scene = r#"{"op":"site","id":"shed","size":[4,2],"door":"north","center":[2,1]}
 {"op":"inspect"}
