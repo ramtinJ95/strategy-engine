@@ -5505,6 +5505,13 @@ geometry and pose preparation (`prepare_ns`), scene encoding and submission
 polling and preparation. These are not GPU or display timings. Durations
 vary by machine and load and are not a pass criterion.
 
+`step_ns` is the caller time in accepted simulation step batches, in
+nanoseconds, including worker joins. It is a **subset of `update_ns`**;
+do not sum it with the five scopes above. A paint can run multiple UI
+passes: each batch counts once, not once per tick or per pass. In the
+example, expect zero on paints 3 and 4, then one two-tick batch each on
+paints 5 and 6. Every sample has `step_ns <= update_ns`.
+
 ### Match a GPU result to a recorded paint
 
 With `STRATEGY_GPU_PROBES=1`, read the same serial twice. The GPU clock

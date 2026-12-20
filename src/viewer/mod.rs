@@ -384,6 +384,7 @@ fn sidebar(
     nav: &mut Navigation,
     probe: &mut Probe,
     playback: &mut Playback,
+    recording: &mut recording::Recorder,
 ) {
     ui.spacing_mut().item_spacing = egui::vec2(8., 6.);
     heading(ui, "STRATEGY ENGINE");
@@ -418,7 +419,7 @@ fn sidebar(
             editor.cutaway = (!lifted).then(|| id.clone());
         }
     }
-    playback.controls(ui, editor, probe);
+    playback.controls(ui, editor, probe, recording);
     ui.add_space(10.);
     ui.separator();
     ui.add_space(6.);
@@ -850,7 +851,8 @@ impl Viewer {
         // A sizing pass must not reset the frame's accumulated step time.
         if ui.ctx().current_pass_index() == 0 {
             if let Mode::Edit(w) = &mut self.mode {
-                w.playback.begin_frame(ui, &mut w.editor);
+                w.playback
+                    .begin_frame(ui, &mut w.editor, &mut self.recording);
             }
             if ui.input(|i| pressed_once(i, Key::F6)) {
                 self.daylight_panel = !self.daylight_panel;
@@ -874,6 +876,7 @@ impl Viewer {
                         &mut w.navigation,
                         &mut w.probe,
                         &mut w.playback,
+                        &mut self.recording,
                     ),
                 });
                 if let (Some(refresh), Mode::Edit(w)) = (clock, &self.mode) {
@@ -883,6 +886,7 @@ impl Viewer {
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
         if !rect.is_positive() {
+            self.recording.lap(|p| &mut p.update_ns);
             return Ok(rect);
         }
         let size = viewport_size(rect, ui.ctx().pixels_per_point());
