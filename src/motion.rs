@@ -44,6 +44,8 @@ pub enum Route {
 struct Resolved<'a> {
     pos: DVec3,
     level: &'a str,
+    // Follow relief on the leg ending here.
+    follow: bool,
 }
 
 // Only preparation reads geometry. The resulting Motion owns its whole
@@ -52,12 +54,10 @@ pub(crate) trait Reads<'a> {
     fn layers(&self) -> Option<&'a World> {
         None
     }
-    fn native(&self) -> bool {
-        false
-    }
+
     fn entry(&mut self, id: &str, y: f64) -> Result<(DVec3, DVec3, &'a str), String>;
     fn path(&self, id: &str) -> Result<Vec<RoutePoint<'a>>, String>;
-    fn between(&self, from: &str, to: &str) -> Result<Vec<RoutePoint<'a>>, String>;
+    fn between(&self, from: &str, to: &str) -> Result<Vec<(RoutePoint<'a>, bool)>, String>;
     fn support(&mut self, p: DVec2, level: Option<&str>) -> Result<crate::Support<'a>, String>;
     fn road_height(&mut self, p: RoutePoint<'a>) -> Result<f64, String>;
     fn wet(&mut self, a: DVec2, b: DVec2, size: DVec2) -> Result<bool, String>;
@@ -67,14 +67,7 @@ pub(crate) trait Reads<'a> {
 
 impl<'a> Reads<'a> for &'a World {
     fn layers(&self) -> Option<&'a World> {
-        (!self.spans.is_empty() || self.terrace.is_some()).then_some(*self)
-    }
-    fn native(&self) -> bool {
-        self.relief.is_some()
-            && self
-                .roads
-                .values()
-                .any(|r| matches!(r, crate::Road::Native { .. }))
+        Some(*self)
     }
     fn entry(&mut self, id: &str, y: f64) -> Result<(DVec3, DVec3, &'a str), String> {
         let (from, to) = self.entry_line(id, y)?;
@@ -83,8 +76,9 @@ impl<'a> Reads<'a> for &'a World {
     fn path(&self, id: &str) -> Result<Vec<RoutePoint<'a>>, String> {
         Ok(self.snapshot().path(id)?.tagged(self).collect())
     }
-    fn between(&self, from: &str, to: &str) -> Result<Vec<RoutePoint<'a>>, String> {
-        self.snapshot().between(from, to)
+    fn between(&self, from: &str, to: &str) -> Result<Vec<(RoutePoint<'a>, bool)>, String> {
+        self.snapshot()
+            .between_with(from, to, |p, native| (p, native))
     }
     fn support(&mut self, p: DVec2, level: Option<&str>) -> Result<crate::Support<'a>, String> {
         self.surface_at(p, level)
@@ -110,11 +104,17 @@ impl<'a> Reads<'a> for &'a World {
 }
 
 impl<'a> RoutePoint<'a> {
-    fn lift(self, read: &mut impl Reads<'a>, lift: f64) -> Result<Resolved<'a>, String> {
+    fn lift(
+        self,
+        read: &mut impl Reads<'a>,
+        lift: f64,
+        follow: bool,
+    ) -> Result<Resolved<'a>, String> {
         let y = read.road_height(self)? + lift;
         Ok(Resolved {
             pos: DVec3::new(self.at.x, y, self.at.y),
             level: self.level,
+            follow,
         })
     }
 }
@@ -150,6 +150,7 @@ impl Route {
                 Ok(Resolved {
                     pos: DVec3::new(at[0], lift + support.elevation, at[1]),
                     level: support.level,
+                    follow: true,
                 })
             })
             .collect()
@@ -317,11 +318,16 @@ impl Levels {
         &mut self,
         read: &mut impl Reads<'a>,
         input: Vec<Resolved<'a>>,
-        follow: bool,
         lift: f64,
         size: DVec3,
     ) -> Result<(Vec<DVec3>, Option<Stop>), String> {
-        let Some(world) = read.layers() else {
+        // A mixed itinerary needs the per-leg walk below, even without spans.
+        let follow = input[1].follow;
+        let Some(world) = read.layers().filter(|world| {
+            !world.spans.is_empty()
+                || world.terrace.is_some()
+                || input[1..].iter().any(|p| p.follow != follow)
+        }) else {
             let input = input.into_iter().map(|p| p.pos).collect();
             let path = if follow {
                 read.profile(input, lift)?
@@ -393,9 +399,9 @@ impl Levels {
                     level: next.into(),
                     boundary: Boundary::Grade(bounds),
                 });
-            } else if follow
-                && owner == GROUND
+            } else if owner == GROUND
                 && let Some(field) = &world.relief
+                && leg[1].follow
                 && world.bank_at(a).is_none()
                 && world.bank_at(b).is_none()
             {
@@ -454,15 +460,17 @@ impl Motion {
             return Err("speed must be 0.1..120 m/s".into());
         }
         let (size, y) = geometry::body(width, height)?;
-        // Between routes (including traffic lanes) can now traverse relief
-        // even with two level endpoints. Keep cuts out of the XZ graph.
-        let follow = matches!(route, Route::Points(_) | Route::On { .. } | Route::Via(_))
-            || (matches!(route, Route::Between { .. }) && read.native());
         let mut between = None;
         let points: Vec<_> = match &route {
             Route::Doorway(id) => {
                 let (from, to, level) = read.entry(id, y)?;
-                vec![Resolved { pos: from, level }, Resolved { pos: to, level }]
+                [from, to]
+                    .map(|pos| Resolved {
+                        pos,
+                        level,
+                        follow: false,
+                    })
+                    .to_vec()
             }
             Route::Path(id) => {
                 let (_, inside, _) = read.entry(id, y)?;
@@ -470,31 +478,38 @@ impl Motion {
                 let level = path[0].level;
                 path.into_iter()
                     .rev()
-                    .map(|p| p.lift(&mut read, y))
-                    .chain([Ok(Resolved { pos: inside, level })])
+                    .map(|p| p.lift(&mut read, y, false))
+                    .chain([Ok(Resolved {
+                        pos: inside,
+                        level,
+                        follow: false,
+                    })])
                     .collect::<Result<_, _>>()?
             }
             Route::Between { from, to } => {
                 let (_, origin, _) = read.entry(from, y)?;
                 let (_, destination, _) = read.entry(to, y)?;
                 let route = match map {
-                    Some(snapshot) => snapshot.between(from, to)?,
+                    Some(snapshot) => snapshot.between_with(from, to, |p, native| (p, native))?,
                     None => read.between(from, to)?,
                 };
-                if follow && route.len() + 2 > *Route::POINT_COUNTS.end() {
-                    return Err("terrain profile exceeds 4096 points".into());
-                }
                 between = Some([from.clone(), to.clone()]);
                 let start = Resolved {
                     pos: origin,
-                    level: route[0].level,
+                    level: route[0].0.level,
+                    follow: false,
                 };
                 let end = Resolved {
                     pos: destination,
-                    level: route.last().unwrap().level,
+                    level: route.last().unwrap().0.level,
+                    follow: false,
                 };
                 std::iter::once(Ok(start))
-                    .chain(route.into_iter().map(|p| p.lift(&mut read, y)))
+                    .chain(
+                        route
+                            .into_iter()
+                            .map(|(p, native)| p.lift(&mut read, y, native)),
+                    )
                     .chain([Ok(end)])
                     .collect::<Result<_, _>>()?
             }
@@ -512,7 +527,7 @@ impl Motion {
             }
         }
         let mut levels = Levels::default();
-        let (points, stop) = levels.profile(&mut read, points, follow, y, size)?;
+        let (points, stop) = levels.profile(&mut read, points, y, size)?;
         let position = points[0];
         let mut trip = Self {
             tick: 0,

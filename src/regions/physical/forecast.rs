@@ -135,8 +135,8 @@ impl Reads<'static> for &mut Map<'_> {
             .map(|&at| RoutePoint { at, level: GROUND })
             .collect())
     }
-    fn between(&self, from: &str, to: &str) -> Result<Vec<RoutePoint<'static>>, String> {
-        self.nav.between(from, to)
+    fn between(&self, from: &str, to: &str) -> Result<Vec<(RoutePoint<'static>, bool)>, String> {
+        self.nav.between_with(from, to, |p, native| (p, native))
     }
     fn support(&mut self, p: DVec2, level: Option<&str>) -> Result<Support<'static>, String> {
         if let Some(id) = level
