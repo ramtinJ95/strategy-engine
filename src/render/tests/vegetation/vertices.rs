@@ -34,11 +34,16 @@ fn tree_vertices_match_full_precision_picks() {
     // Distinct exact projections catch a pass using the wrong matrix.
     let view = Mat4::from_scale(Vec3::new(0.5, 1., -1.));
     let light = Mat4::from_scale(Vec3::new(1., -1., 0.25));
-    for (scale, origin) in [
-        (FULL, [9899.75, 9900.5]),
-        (PARTIAL, [0.25, -0.75]),
-        (HIDDEN, [0.25, -0.75]),
-    ] {
+    // At twelve pixels the short crown list is selected but all limbs
+    // are still full size. Also exercise the long list on collapsed crowns.
+    for (scale, origin, coarse_width) in [
+        (FULL, [9899.75, 9900.5], None),
+        (PARTIAL, [0.25, -0.75], None),
+        (HIDDEN, [0.25, -0.75], None),
+    ]
+    .into_iter()
+    .chain([1., 3.25, 4., 18.].map(|w| (trees::limb_scale(w / 12.), [9899.75, 9900.5], Some(w))))
+    {
         let mut inputs = Vec::new();
         let mut expected = Vec::new();
         let mut cases = Vec::new();
@@ -48,16 +53,31 @@ fn tree_vertices_match_full_precision_picks() {
             .chain([(9900., 9900., 16., 3.), (-9900., -9900., 0., 0.)])
         {
             for prop in [Prop::Oak, Prop::Fir] {
-                let (vertices, mut indices, far) = trees::Template::topology(prop == Prop::Fir);
+                let trees::Topology {
+                    vertices,
+                    mut indices,
+                    near,
+                    limbs,
+                } = trees::Topology::new(prop == Prop::Fir);
+                if coarse_width.is_some() {
+                    indices.drain(..near as usize);
+                } else {
+                    indices.truncate(near as usize);
+                }
+                let far = indices.len() - limbs as usize;
                 // Undo the oak index split: CPU order is trunk, limbs, foliage.
-                indices[BLOCK..].rotate_left(far as usize - BLOCK);
+                indices[BLOCK..].rotate_left(far - BLOCK);
                 for (width, seed, high) in [
                     (1., 4, true),
                     (3.25, 17, true),
                     (4., 0, false),
                     (18., u32::MAX, false),
                 ] {
-                    if scale != FULL && !(x == 0. && width == 1. && prop == Prop::Oak) {
+                    if let Some(w) = coarse_width {
+                        if w != width {
+                            continue;
+                        }
+                    } else if scale != FULL && !(x == 0. && width == 1. && prop == Prop::Oak) {
                         continue;
                     }
                     let mut world = single(prop, x, width, high, seed, 0.);
@@ -70,25 +90,48 @@ fn tree_vertices_match_full_precision_picks() {
                         inputs.extend_from_slice(bytemuck::bytes_of(&vertices[i as usize]));
                         inputs.extend_from_slice(bytemuck::bytes_of(tree));
                     }
-                    let mesh = Mesh::sites(&mut [("tree", site)]);
+                    let expansion;
+                    let reference = if scale != FULL {
+                        expansion = distant::merged(
+                            site,
+                            trees::Detail {
+                                coarse: coarse_width.is_some(),
+                                hidden_limbs: false,
+                            },
+                        );
+                        &expansion
+                    } else {
+                        &*site
+                    };
+                    let mesh = Mesh::sites(&mut [("tree", reference)]);
                     assert_eq!(indices.len(), mesh.indices.len());
                     cases.push((
                         prop,
                         x,
                         z,
                         width,
+                        site.model.bounds,
                         expected.len()..expected.len() + indices.len(),
                     ));
                     let start = expected.len();
                     expected.extend(mesh.indices.iter().map(|&i| mesh.vertices[i as usize]));
-                    if scale != FULL {
+                    if scale != FULL && coarse_width.is_none() {
                         retract(&site.model, scale, &mut expected[start..]);
                     }
                 }
             }
         }
 
-        assert_eq!(cases.len(), if scale == FULL { 64 } else { 1 });
+        assert_eq!(
+            cases.len(),
+            if scale == FULL {
+                64
+            } else if coarse_width.is_some() {
+                16
+            } else {
+                1
+            }
+        );
         let uniform = SceneUniform {
             view: view.to_cols_array(),
             light: light.to_cols_array(),
@@ -98,7 +141,8 @@ fn tree_vertices_match_full_precision_picks() {
         };
         let actual = readback(&r, &pipeline, &uniform, &inputs, expected.len());
         let offset = Vec3::new(origin[0], 0., origin[1]);
-        for (prop, x, z, width, range) in cases {
+        for (prop, x, z, width, bounds, range) in cases {
+            let chunk = visibility::Chunk::new(0, 1, bounds);
             for i in range.clone() {
                 let a = actual[i];
                 let b = expected[i];
@@ -121,6 +165,19 @@ fn tree_vertices_match_full_precision_picks() {
                         a.world,
                         b.position,
                         "{}: check rounded(); driver contraction can move corners ~1.4 mm at 9,900 m and fail shared_tree_budget",
+                        msg()
+                    );
+                }
+                // The GPU culls timber too; analytical f64 block extents
+                // omit the f32 additions accounted for in the chunk.
+                let world = Vec3::from(a.world);
+                assert!(chunk.contains(world), "caster bounds {}", msg());
+                if b.paint != crate::geometry::TIMBER {
+                    let [lo, hi] = bounds;
+                    let p = world.as_dvec3();
+                    assert!(
+                        p.cmpge(lo).all() && p.cmple(hi).all(),
+                        "crown bounds {}",
                         msg()
                     );
                 }

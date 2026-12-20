@@ -1,5 +1,6 @@
 //! Compare the actual page draws, not two estimates from the recipe.
 mod coverage;
+mod distant;
 mod vertices;
 use super::*;
 
@@ -112,13 +113,29 @@ fn shared_tree_budget() {
         .map(|t| t.vertices.size() + t.indices.size())
         .sum::<u64>()
         + size_of_val(&*crate::geometry::nature::DIRECTIONS) as u64;
-    assert_eq!(overhead, 13_312);
+    assert_eq!(overhead, 13_000);
     assert_eq!(shared.upload.site_bytes, 240 * 208);
-    assert!((shared.upload.site_bytes + overhead) * 14 < copies.upload.site_bytes);
+    assert!((shared.upload.site_bytes + overhead) * 15 < copies.upload.site_bytes);
     shared.disable_culling = true;
     copies.disable_culling = true;
     let full = 2 + 147 * 200 + 93 * 68;
     let limbs = 147 * 48;
+    let crown_savings = 147 * 40 + 93 * 12;
+    let [coarse, bare] = [false, true].map(|hidden_limbs| {
+        let mut expanded = world.clone();
+        for site in expanded.sites.values_mut() {
+            *site = distant::merged(
+                site,
+                trees::Detail {
+                    coarse: true,
+                    hidden_limbs,
+                },
+            );
+        }
+        let mut g = renderer.upload_copies(&expanded).unwrap();
+        g.disable_culling = true;
+        g
+    });
     for (span, size, camera_saved, shadow_saved, limit) in [
         (24., [960, 600], 0, 0, 0.00001),
         (112., [960, 600], 0, 0, 0.00001),
@@ -134,15 +151,25 @@ fn shared_tree_budget() {
         let target = renderer.target(size);
         let mut frame = |g: &Geometry| {
             let stats = renderer.draw(g, cam, &target, None, &Poses::default());
+            // No culling: both passes must use the exact same pages,
+            // template slices and instance overrides.
+            assert_eq!(renderer.tree_draws[0], renderer.tree_draws[1]);
             (stats, renderer.readback(&target.output).unwrap())
         };
-        let (reference, a) = frame(&copies);
+        let savings = if span == 320. { crown_savings } else { 0 };
+        let (reference, a) = frame(if savings == 0 {
+            &copies
+        } else if camera_saved == 0 {
+            &coarse
+        } else {
+            &bare
+        });
         let (actual, b) = frame(&shared);
-        assert_eq!(reference.last_static.camera, full);
-        assert_eq!(reference.last_static.shadow, full);
+        assert_eq!(reference.last_static.camera, full - savings - camera_saved);
+        assert_eq!(reference.last_static.shadow, full - savings - shadow_saved);
         assert_eq!(actual.last_static.uploaded, full);
-        assert_eq!(actual.last_static.camera, full - camera_saved);
-        assert_eq!(actual.last_static.shadow, full - shadow_saved);
+        assert_eq!(actual.last_static.camera, full - savings - camera_saved);
+        assert_eq!(actual.last_static.shadow, full - savings - shadow_saved);
         assert_eq!(actual.dynamic_upload_bytes, 144);
         assert_eq!(actual.bind_group_sets, 4);
         assert_eq!(actual.scene_index_bytes, 24);
@@ -151,6 +178,19 @@ fn shared_tree_budget() {
         let error = mean_change(&a, &b);
         eprintln!("{size:?} span {span}: {error}");
         assert!(error < limit, "{span}: {error}");
+        if savings != 0 {
+            // Keep the original independent full-precision budget too.
+            let (original, a) = frame(&copies);
+            assert_eq!(original.last_static.camera, full);
+            assert_eq!(original.last_static.shadow, full);
+            let old = [false, true].map(|fir| trees::Template::original(&renderer.device, fir));
+            let live = std::mem::replace(&mut renderer.trees, old);
+            let stats = renderer.draw(&shared, cam, &target, None, &Poses::default());
+            assert_eq!(stats.last_static.camera, full - camera_saved);
+            assert_eq!(stats.last_static.shadow, full - shadow_saved);
+            assert!(mean_change(&a, &renderer.readback(&target.output).unwrap()) < limit);
+            renderer.trees = live;
+        }
     }
     // At low tilt the underside and exposed limbs show. Large coordinates
     // amplify fused shoulder and timber arithmetic into visible edges.
@@ -273,13 +313,13 @@ fn benchmark_tree_reuse() {
         for cam in stops {
             // Hold batching and visibility fixed. Count what the shared
             // pages would submit with both full index lists, outside timing.
-            let far = r.trees.each_ref().map(|tree| tree.far);
+            let coarse = r.trees.each_ref().map(|tree| tree.coarse);
             for tree in &mut r.trees {
-                tree.far = tree.near;
+                tree.coarse = 0;
             }
             let full = r.draw(&scenes[1], cam, &target, None, &poses).last_static;
-            for (tree, n) in r.trees.iter_mut().zip(far) {
-                tree.far = n;
+            for (tree, n) in r.trees.iter_mut().zip(coarse) {
+                tree.coarse = n;
             }
             let mut times = [Vec::new(), Vec::new()];
             let mut stats = [DrawStats::default(); 2];
@@ -334,6 +374,9 @@ fn tree_transition_frames() {
         .map_or_else(|| std::path::PathBuf::from("target"), Into::into)
         .join("evidence/tree-reuse");
     let mut r = Renderer::new().unwrap();
+    // Keep the original full-precision comparison and measure the
+    // shipping path against the same adjacent-frame budget separately.
+    let mut original = [false, true].map(|fir| trees::Template::original(&r.device, fir));
     let mut world = load("forest");
     // Preserve the original three replays. Add a 1 m oak on its own
     // ordinary page to cross both endpoints below the 512 m span limit
@@ -400,8 +443,8 @@ fn tree_transition_frames() {
             let dir = root.join(&name);
             std::fs::create_dir_all(&dir).unwrap();
             let target = r.target(stop.size);
-            let mut previous = [Vec::new(), Vec::new()];
-            let mut largest = [0f64; 2];
+            let mut previous = [Vec::new(), Vec::new(), Vec::new()];
+            let mut largest = [0f64; 3];
             let mut error = 0f64;
             for i in 0..17 {
                 let step = i as f32 - 8.;
@@ -411,23 +454,31 @@ fn tree_transition_frames() {
                 } else {
                     cam.span += step * 0.125;
                 }
-                for (k, g) in scenes.iter().enumerate() {
+                for (k, g) in [&scenes[0], &scenes[1], &scenes[1]].into_iter().enumerate() {
+                    if k == 1 {
+                        std::mem::swap(&mut r.trees, &mut original);
+                    }
                     r.draw(g, cam, &target, None, &Poses::default());
+                    if k == 1 {
+                        std::mem::swap(&mut r.trees, &mut original);
+                    }
                     let pixels = r.readback(&target.output).unwrap();
                     if i > 0 {
                         largest[k] = largest[k].max(mean_change(&previous[k], &pixels));
                     }
-                    let path = dir.join(format!("{}-{i:02}.png", ["full", "shared"][k]));
+                    let path =
+                        dir.join(format!("{}-{i:02}.png", ["full", "shared", "adaptive"][k]));
                     std::fs::write(path, Renderer::encode_png(cam.size, &pixels).unwrap()).unwrap();
                     previous[k] = pixels;
                 }
                 error = error.max(mean_change(&previous[0], &previous[1]));
             }
             eprintln!(
-                "{name} {:.4} peak mean RGB step {largest:?} (full, shared), worst difference {error:.7}",
+                "{name} {:.4} peak mean RGB step {largest:?} (full, shared, adaptive), worst full precision difference {error:.7}",
                 stop.span
             );
             assert!(largest[1] <= largest[0] * 1.05);
+            assert!(largest[2] <= largest[0] * 1.05);
             assert!(error < 0.0005);
         }
     }

@@ -24,6 +24,11 @@ impl Chunk {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn contains(&self, point: Vec3) -> bool {
+        (point - self.center).abs().cmple(self.half).all()
+    }
+
     fn outside(&self, m: Mat4) -> bool {
         // Orthographic: w=1. Project the box's three half-axes onto
         // each clip axis. WebGPU depth is [0,1], unlike x/y in [-1,1].

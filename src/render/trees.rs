@@ -11,6 +11,16 @@ use crate::{
 use std::ops::Range;
 use wgpu::util::DeviceExt;
 
+// Observe the actual buffers and draw operands, including first_instance.
+#[cfg(test)]
+#[derive(Debug, PartialEq)]
+pub(super) struct Submission {
+    pub page: gpu::Buffer,
+    pub fir: bool,
+    pub indices: Range<u32>,
+    pub instances: Range<u32>,
+}
+
 pub(super) struct Template {
     pub vertices: gpu::Buffer,
     pub indices: gpu::Buffer,

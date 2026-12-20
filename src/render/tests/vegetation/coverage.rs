@@ -50,7 +50,15 @@ fn tree_pixels_do_not_depend_on_page_neighbours() {
         } else {
             radius * trees::limb_scale(1.) / trees::HIDDEN_PIXELS
         };
-        for factor in [0.8, 0.99, 1.01, 1.2] {
+        for (crown, factor) in [false, true]
+            .into_iter()
+            .flat_map(|c| [0.8, 0.99, 1.01, 1.2].map(|f| (c, f)))
+        {
+            let cutoff = if crown {
+                width / trees::COARSE_PIXELS
+            } else {
+                cutoff
+            };
             let cam = Camera {
                 size,
                 target_y: width,
@@ -65,16 +73,28 @@ fn tree_pixels_do_not_depend_on_page_neighbours() {
             };
             let (n, a) = draw(&alone);
             let (m, b) = draw(&grouped);
-            let full = if prop == Prop::Fir { 68 } else { 200 };
-            assert_eq!(m, full);
-            assert_eq!(
-                n,
-                if prop == Prop::Oak && factor > 1. {
-                    152
-                } else {
-                    full
-                }
-            );
+            let (full, coarse) = if prop == Prop::Fir {
+                (68, 56)
+            } else {
+                (200, 160)
+            };
+            let (small, big) = if crown {
+                (if factor > 1. { coarse } else { full }, full)
+            } else if prop == Prop::Oak {
+                // Both crowns are small here. Only the isolated tree can
+                // skip the four collapsed limbs when crossing 0.3 pixels.
+                (
+                    if factor > 1. { coarse - 48 } else { coarse },
+                    if 4.25 / (cutoff * factor) <= trees::COARSE_PIXELS {
+                        coarse
+                    } else {
+                        full
+                    },
+                )
+            } else {
+                (full, full)
+            };
+            assert_eq!((n, m), (small, big), "{prop:?} {cam:?}");
             assert!(a.as_chunks::<4>().0.iter().any(|p| p[..3] != [0; 3]));
             assert!(a == b, "{prop:?} {cam:?}");
         }
@@ -125,8 +145,13 @@ fn check_constants(entry: &str) {
                 // scale codes (shift/mask), signed zero and finish bytes.
                 // No baked shape factors, point counts or thresholds.
                 Expression::Literal(
-                    Literal::F32(0. | 1.) | Literal::U32(0..=2 | 4 | 15 | 0x80000000),
+                    Literal::Bool(_)
+                    | Literal::F32(0. | 1.)
+                    | Literal::U32(0..=2 | 4 | 15 | 0x80000000),
                 ) => {}
+                // The midpoint of a collapsed edge, not a shape coefficient.
+                Expression::Literal(Literal::F32(0.5))
+                    if function.name.as_deref() == Some("tree_vertex") => {}
                 Expression::Literal(Literal::F32(255.))
                     if function.name.as_deref() == Some("tree_project") => {}
                 Expression::Literal(_) | Expression::Constant(_) => {
@@ -251,7 +276,19 @@ fn drawn_tree_coverage_matches_pick() {
             } else {
                 &[29., FORMER_SKIRT_PIXELS, 27.]
             };
-            for &px in pixels {
+            // Include the interval where paired spokes approach each
+            // other, and both sides of the actual index switch.
+            for px in pixels
+                .iter()
+                .copied()
+                .chain([17., 15., 13.125, 13.01, 12.99, 10.].map(|p| {
+                    if prop == Prop::Oak {
+                        p * radius * trees::limb_scale(1.) / width
+                    } else {
+                        p
+                    }
+                }))
+            {
                 let diameter = if prop == Prop::Oak {
                     radius * trees::limb_scale(1.)
                 } else {
