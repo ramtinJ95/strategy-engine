@@ -29,6 +29,9 @@ impl Session {
     }
 
     pub(super) fn load_emission_fixture(&mut self, source: &str) -> Result<(), String> {
+        if self.wear.is_some() {
+            return Err(super::MIXED_FIXTURES.into());
+        }
         // Serde also accepts positional arrays for structs. Require names.
         if !source.trim_start().starts_with('{') {
             return Err("emission fixture requires an object".into());

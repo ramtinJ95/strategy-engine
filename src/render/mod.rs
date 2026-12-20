@@ -360,6 +360,18 @@ fn pipeline(
     device.create_render_pipeline(&descriptor)
 }
 
+const MIXED_FIXTURES: &str = "cannot combine --emission-fixture and --wear-fixture";
+
+impl crate::Session {
+    fn reset_renderer(&mut self) {
+        // Keep the lamp selection, never the old device's vertex buffers.
+        if let Some(fixture) = &mut self.emission {
+            fixture.geometry = None;
+        }
+        self.renderer = None;
+    }
+}
+
 impl Renderer {
     pub fn new() -> Result<Self, String> {
         Self::offscreen(gpu::Features::empty())

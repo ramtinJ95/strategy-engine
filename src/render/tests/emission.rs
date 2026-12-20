@@ -9,6 +9,78 @@ const BOTH: &str = include_str!("../../../scenes/emission.json");
 const CAPS: &str = r#"{"lantern_caps":true,"door_glass":false}"#;
 const PANES: &str = r#"{"lantern_caps":false,"door_glass":true}"#;
 
+fn grade_map() -> Command {
+    let scene = include_str!("../../../scenes/grade.jsonl");
+    serde_json::from_str(scene.lines().next().unwrap()).unwrap()
+}
+
+#[test]
+fn emission_and_wear_refuse_each_other_without_replacing_the_first_fixture() {
+    let mut s = Session::default();
+    s.execute(grade_map()).unwrap();
+    let lamps = "scenes/emission.json".as_ref();
+    let wear = "scenes/wear.json".as_ref();
+    let conflict = "cannot combine --emission-fixture and --wear-fixture";
+    s.load_wear_fixture_file(wear).unwrap();
+    let mask = s.wear.clone().unwrap();
+    assert_eq!(s.load_emission_fixture_file(lamps).unwrap_err(), conflict);
+    assert!(s.emission.is_none() && s.wear.as_ref() == Some(&mask));
+
+    s.execute(grade_map()).unwrap();
+    s.load_emission_fixture_file(lamps).unwrap();
+    let selection = s.emission.as_ref().unwrap().lamps;
+    assert_eq!(s.load_wear_fixture_file(wear).unwrap_err(), conflict);
+    assert!(s.wear.is_none());
+    assert_eq!(s.emission.as_ref().unwrap().lamps, selection);
+}
+
+#[test]
+#[ignore = "fixture pages belong to one device; requires a wgpu adapter"]
+fn emission_capture_survives_refused_wear_and_renderer_reset() {
+    let mut s = Session::default();
+    s.execute(grade_map()).unwrap();
+    s.execute(Command::SetTime { minute: 1320 }).unwrap();
+    s.load_emission_fixture_file("scenes/emission.json".as_ref())
+        .unwrap();
+    let capture = |s: &mut Session| {
+        let crate::Reply::Capture(c) = s
+            .execute(Command::Capture {
+                camera: Camera {
+                    span: 36.,
+                    size: [512, 320],
+                    ..Camera::default()
+                },
+                cutaway: None,
+            })
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        c
+    };
+    let first = capture(&mut s);
+    assert!(first.stats.last_upload.site_bytes > 0);
+    assert!(
+        s.load_wear_fixture_file("scenes/wear.json".as_ref())
+            .is_err()
+    );
+    let retained = capture(&mut s);
+    assert_eq!(retained.stats.last_upload.site_bytes, 0);
+    assert!(retained.png_base64 == first.png_base64);
+
+    // Reset separately: the rejected load must not invalidate a good cache.
+    assert!(s.emission.as_ref().unwrap().geometry.is_some());
+    s.reset_renderer();
+    assert!(s.renderer.is_none());
+    assert!(s.emission.as_ref().unwrap().geometry.is_none());
+    let rebuilt = capture(&mut s);
+    assert_eq!(
+        rebuilt.stats.last_upload.site_bytes,
+        first.stats.last_upload.site_bytes
+    );
+    assert!(rebuilt.png_base64 == first.png_base64);
+}
+
 #[test]
 fn emission_fixture_rejects_partial_updates() {
     let mut s = Session::default();
