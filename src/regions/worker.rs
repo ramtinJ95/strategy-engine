@@ -1,7 +1,9 @@
-//! Only one read can be in flight, including completed but unpublished work.
-//! A save has its own reply channel so it cannot deadlock behind that result.
+//! One credit each for presentation and simulation, held until publication.
+//! Tagged requests share the exclusive storage owner. Each lane (and save)
+//! has its own reply slot so neither can block the other on a full result.
 use super::{
-    Change, Chunk, Key,
+    Change, Chunk, Key, Probe, Reading,
+    physical::{Simulation, Stats},
     storage::{Header, Store},
 };
 use crate::render::RegionMeshes;
@@ -16,6 +18,7 @@ type Loaded = Result<(Chunk, Option<RegionMeshes>), String>;
 enum Job {
     Stop,
     Load(Key),
+    Probe(i64, Probe),
     Save(Vec<Change>, SyncSender<Saved>),
 }
 
@@ -23,6 +26,10 @@ pub(super) struct Worker {
     thread: Option<thread::JoinHandle<()>>,
     jobs: SyncSender<Job>,
     ready: Receiver<Loaded>,
+    physical: Receiver<(Result<Reading, String>, Stats)>,
+    probing: Option<i64>,
+    #[cfg(test)]
+    pub stats: Stats,
     staged: Option<Loaded>,
     pub pending: Option<(Key, i64)>,
     pub navigation: Option<super::Navigation>,
@@ -35,14 +42,30 @@ impl Worker {
         let (start, opened) = mpsc::sync_channel(1);
         let (jobs, rx) = mpsc::sync_channel(2);
         let (send, ready) = mpsc::sync_channel(1);
+        let (answer, physical) = mpsc::sync_channel(1);
         let thread = thread::Builder::new()
             .name("regions".into())
             .spawn(move || {
+                let mut sim = Simulation::new(header.recipe.side.into(), header.revision);
                 let _ = start.send(store.navigation(&header).map_err(|e| e.to_string()));
-                while let Ok(job) = rx.recv() {
+                loop {
+                    // Between CPU pages service one pending load/save, then
+                    // advance the cast even under sustained camera movement.
+                    let job = if sim.busy() {
+                        rx.try_recv().ok()
+                    } else {
+                        rx.recv().ok()
+                    };
                     match job {
-                        Job::Stop => break,
-                        Job::Load(key) => {
+                        None if !sim.busy() => break,
+                        None => {}
+                        Some(Job::Stop) => break,
+                        Some(Job::Probe(revision, probe)) => {
+                            if let Err(e) = sim.start(&store, revision, probe) {
+                                let _ = answer.send((Err(e.to_string()), sim.stats));
+                            }
+                        }
+                        Some(Job::Load(key)) => {
                             let result = store
                                 .load(key)
                                 .map(|chunk| {
@@ -55,9 +78,16 @@ impl Worker {
                                 break;
                             }
                         }
-                        Job::Save(edits, reply) => {
-                            let _ = reply.send(store.save(edits).map_err(|e| e.to_string()));
+                        Some(Job::Save(edits, reply)) => {
+                            let saved = store.save(edits).map_err(|e| e.to_string());
+                            if let Ok((revision, _)) = &saved {
+                                sim.revision = *revision;
+                            }
+                            let _ = reply.send(saved);
                         }
+                    }
+                    if let Some(result) = sim.step(&store).transpose() {
+                        let _ = answer.send((result.map_err(|e| e.to_string()), sim.stats));
                     }
                 }
             })
@@ -66,6 +96,10 @@ impl Worker {
             thread: Some(thread),
             jobs,
             ready,
+            physical,
+            probing: None,
+            #[cfg(test)]
+            stats: Stats::default(),
             staged: None,
             pending: None,
             navigation: None,
@@ -126,6 +160,32 @@ impl Worker {
         };
         self.pending = None;
         Ok(Some((key, revision, result)))
+    }
+
+    pub fn submit(&mut self, revision: i64, probe: Probe) -> Result<(), String> {
+        if self.probing.is_some() {
+            return Err("physical read already pending".into());
+        }
+        self.jobs
+            .try_send(Job::Probe(revision, probe))
+            .map_err(|e| e.to_string())?;
+        self.probing = Some(revision);
+        Ok(())
+    }
+
+    // Headless tool barrier only. A complete answer may still have been
+    // overtaken by a save before publication.
+    pub fn finish(&mut self, revision: i64) -> Result<Reading, String> {
+        let issued = self.probing.take().ok_or("no physical read pending")?;
+        let (answer, _stats) = self.physical.recv().map_err(|e| e.to_string())?;
+        #[cfg(test)]
+        {
+            self.stats = _stats;
+        }
+        if revision != issued {
+            return Err("stale physical read".into());
+        }
+        answer
     }
 
     pub fn save(&self, changes: Vec<Change>) -> Saved {

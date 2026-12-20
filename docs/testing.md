@@ -584,7 +584,10 @@ grain goes from reserved to carried. The mill holds one grain at 1,118,
 two at 1,119 and none at 1,120 as milling starts. Both carriers are home
 at 2,227; the next two grain are reserved at 2,228. The test balances
 each bin and request and compares replies through completion after
-rejected orders and edits at 0, 360 and 1,119.
+rejected orders and edits at 0, 360 and 1,119. At tick 360, both grain
+carriers are walking. Send `{"op":"convoy","lane":0,"action":{"avoid":"market"}}`
+without a hold: expect `hold the convoy before diverting it`. The immediate
+fingerprint and subsequent steps match the untouched replay byte for byte.
 
 To inspect the same street replay command by command:
 
@@ -1477,8 +1480,40 @@ Expect a width refusal naming `climb`, then tick 751 on the original
 1.3 m road. The batch exits nonzero. A wet footprint fails first. For
 each facet touched by the swept square body, half the width times
 `|dh/dx| + |dh/dz|` must stay below the walking clearance (about
-0.22 m). No ground is cut or raised. The bounding window is limited
-to 2,048 cells, paint to 4,096 triangles and motion to 4,096 points.
+0.22 m). No ground is cut or raised.
+
+**Which trips follow the hill?** A door-to-door trip, including a traffic
+lane, follows the native road only on ground legs whose two graph endpoints
+lie on the stroke. Check those endpoints before merging nearby junctions
+in the route reply. A spur meeting the trip at just one point does not
+count. Custom `points`, `on` and `via` walks still follow ground relief
+without a road.
+
+Replay `cargo test --locked --test relief native_road_survives_chained`.
+Two joins 8 nm apart leave the eastbound waypoint 16 nm off the hill
+road. The carrier still climbs: at tick 500 its centre is 1.6247 m high
+eastbound and 1.6084 m westbound. Either direction takes 1,588 ticks.
+
+A relief profile fits **4,096 points**, including facet cuts and both
+indoor endpoints on a door-to-door trip. A flat trip without spans,
+stairs or a native leg needs no such profile. Replay
+`cargo test --locked --test relief unrelated_native_road`: 4,095 graph
+waypoints plus two indoor points arrive at tick **4,045**, unchanged
+after adding a remote hill road or a spur.
+
+**How far can one stroke reach?** The first paint budget counts the
+entire axis-aligned box, including empty corners. On each axis subtract
+`floor(min − width/2)` from `ceil(max + width/2)`. The product must not
+exceed **2,048** one-metre cells (4,096 terrain facets). The second
+budget limits actual clipped paint to **4,096 triangles**.
+
+For example, on dry flat ground outside the field, a 1.3 m road from
+[100.65, 100.65] to [144.35, 144.35] spans 61.8 m at 45° and fits
+45 × 45 cells. Adding 1 mm to both end coordinates needs 46 × 46 and
+fails the window check. Along X from 100.65, the paint budget instead
+allows 679 m at Z = 100 or 508 m at Z = 100.5, but not another whole
+metre. These depend on grid alignment, not just length. Replay
+`cargo test --locked --test relief native_road_window` for both limits.
 
 ### Compare the ridge and flat walks
 
@@ -1699,10 +1734,17 @@ the final 6 m receiving shelf. Reject a fit that cannot transport the
 flow within the [section tolerance](hydrology.md#release-and-speed)
 at <5 m/s. Actual flow drives current and wetness. Dry ground has a
 null surface, zero depth, current and discharge, but can retain wetness
-(0 to 1). On a span's bank slab, the bed is the walkable top even where
-the slab crosses the relief frame. A tunnel keeps its ground bed, not the
-deck above it. Run `cargo test --locked --test hydrology bank_bed` for a
-5 m bank at z=46, 48 and 50 on a 96 m map.
+(0 to 1). A span's bank slab is dry with **zero wetness**. Its top is
+the bed even where the slab crosses the relief frame. A tunnel keeps
+its ground bed, not the deck above it.
+
+At a shared rim, `surface` gives the deck priority for walking. `water`
+samples the ground, including the bank's closed edge. Run
+`cargo test --locked --test hydrology bank_bed` for a 5 m south bank
+from z=44 to 55 on a 96 m map. At [0,44], the walker is on `pass`
+and the bed is 5 m. One f64 step toward the deck the bed is 0 m;
+one step toward the bank the walker is on `ground` and the bed stays
+5 m, as it does at z=46, 48 and 50.
 
 Flood only through shared edges. A dry neighbour, diagonals included,
 must be at or above the adjacent stage to within 0.00001 m. At a dry
@@ -2127,6 +2169,49 @@ Three controls explain what the simulation must preserve:
   only the region under the box misses the tree. The ID is specific to
   seed 73 and the current scatter order; changing that order can rename it.
 
+### Probe physical terrain and obstacles without a camera
+
+Use the four-home `pass.sqlite` [baked above](#compare-resident-and-streamed-routes),
+before removing any props. The headless `--navigation` mode accepts a
+read-only `probe`. It needs neither `focus` nor `settle`.
+
+```sh
+"$bin" --regions --navigation "$dir/pass.sqlite" <<'EOF'
+{"op":"probe","query":{"kind":"sample","at":[96.01,30.77]}}
+{"op":"probe","query":{"kind":"sweep","from":[-96.5,32,-99],"to":[-96.5,0,-99],"size":[0.05,0.05,0.05]}}
+{"op":"inspect"}
+EOF
+cargo test --locked --lib regions::physical
+```
+
+At revision 0 expect ground elevation `0.09442711934447255`, relief and
+zero water depth. The sweep first hits `tree108` foliage owned by `[2,1]`,
+even though the box stays in `[1,1]`. Inspect still shows no focus, no
+resident regions, no pending load, zero publications and zero GPU bytes.
+
+Like resident `surface`, `sample` reads only relief, ignoring site footprints
+and tree crowns. It always reports `"level":"ground"`; resident `surface`
+omits `level` on maps without spans.
+
+`sample` uses the resident map origin for triangle weights, including on
+either side of a seam. The older `surface` survey keeps its local arithmetic.
+`sweep` reports the first impact per obstacle (all relief counts as one),
+ordered by fraction of the original segment, terrain before site IDs on
+ties. These are geometry queries, not a forecast or permission to travel.
+
+Simulation and presentation each have one outstanding read and a separate
+reply slot on the storage worker. Between CPU pages the worker services a
+waiting load or save. Only the headless command waits for the probe. If a
+save overtakes it, the entire read fails with `stale physical read`.
+
+The CPU cache holds two FIFO pages of at most 1 MiB each (308 sites per
+page). A probe visits at most 512 pages and collects at most 4,096 contacts
+before merging relief. Exceeding a limit fails the read, never truncates it.
+The 2 MiB work budget charges a 512 KiB decode reserve, the query, contact
+vector growth and ID capacity, excluding SQLite, thread and transport costs.
+The revisit test pins 12 loads, 63,894 cached bytes and 527,216 charged
+work bytes on the 64-bit test build.
+
 ## Cross a terrace
 
 The optional plan field `"terrace":{"edge_z":-3,"stair_x":2,"steps":16}`
@@ -2316,6 +2401,23 @@ spur above the door. A crate travels 27 m to **store** at 2 m/s, arrives
 at tick 810 and the empty carrier returns at 1,621. The second delivery
 finishes at 2,432. The walker overhead arrives at 960 with or without low.
 
+Check the selection brackets with the roofs on:
+
+```sh
+target/release/strategy-engine --drive scenes/underpass-house.jsonl <<'EOF' > target/underpass-selection.jsonl
+{"op":"drag","from":[762,319],"to":[762,319]}
+{"op":"capture"}
+{"op":"click","label":"Reveal tunnel: pass"}
+{"op":"drag","from":[865,350],"to":[865,350]}
+{"op":"capture"}
+EOF
+jq -r 'select(.png_base64) | .png_base64' target/underpass-selection.jsonl | tail -1 | base64 -d > target/low.png
+```
+
+The first capture marks the boulder on the deck. After revealing the
+tunnel, the gold corners frame the base of **low**, not the deck 7 m
+above it (93 pixels higher at this zoom).
+
 Use `"level":"ground"` for a house inside the opening. The plot, actual
 assembly (including the open leaf, eaves and chimney) and 1.5 m doorstep
 with a 0.5 m path radius must clear the opening walls. The roof must stay
@@ -2323,7 +2425,16 @@ strictly below the underside. `Span::validate` already clears a 3 m body
 above the 18 cm floor and 4 cm gap. The crate carrier in `traffic.rs` is
 0.8 m wide and 1.8 m tall. A south-facing door here lets a carrier in
 straight but catches the loaded turn west: `forecast` names low's door
-and dispatch refuses the blocked leg. Explicit deck doors remain unsupported.
+and dispatch refuses the blocked leg **only if at least one endpoint has
+an explicit level**. With both sites unlevelled, a connected but blocked
+trip starts and then stalls, even if the map has a span elsewhere.
+Explicit deck doors remain unsupported.
+
+Run `cargo test --locked --test terrain underpass` for the two dispatch
+cases and a blocked approach. A 1 m ground boulder at [1.75, 3.75] lies
+beyond the apron. Forecasting the original straight approach hits the
+rock; asking for a new route between the houses takes a 29 m detour
+(870 ticks). Removing the rock restores the 27 m delivery.
 
 ### Carry a crate up the span stairs
 
@@ -2598,6 +2709,22 @@ join tolerance. Only an endpoint at the exact landing is allowed; a road
 1e-6 m farther out can run parallel without joining. A skew road cannot
 join mid-segment either. Only the complete landing pair transfers a walker.
 
+There is a narrow exception to the parallel-road rule; refusing it remains
+open on the [roadmap](roadmap.md#3-terrain-water-and-navigation).
+Start outside the face width (x = −6 to 6) and end exactly at the landing.
+The engine tests parallelism by exact Z equality, not the join tolerance.
+Try these ground roads after the first line of `scenes/terrace-rim.jsonl`:
+
+```jsonl
+{"op":"road","id":"lane","level":"ground","points":[[-7,-9],[1,-9]]}
+{"op":"road","id":"lane","level":"ground","points":[[-7,-9.000000000001],[1,-9]]}
+{"op":"road","id":"lane","level":"ground","points":[[-7,-11],[1,-9]]}
+```
+
+The first fails with `end the road at the north terrace landing of span pass`.
+The second and third both return `applied`: a 1e-12 m offset counts as a
+skew approach just like the 2 m offset.
+
 ```sh
 bin=target/release/strategy-engine
 {
@@ -2640,6 +2767,12 @@ After a rim rejection, `auto_roads` tries the nearest landing it can reach
 directly on the same level without hitting an obstacle or violating a rim.
 The retry competes at its actual length, keeping the site's original tie
 order. If no such landing exists, the connector is omitted.
+
+The retry considers only portals, not shorter connections to existing roads.
+In the [authored spur test](../tests/terrain/turn.rs), remove the south
+house, set `stair_x` to −18 and add a ground road `[[-18,-9],[-13,-9]]`.
+The retry builds all 10 m to the stair, overlapping the spur for 5 m.
+An explicit road from `[-8,-9]` to `[-13,-9]` is legal and needs only 5 m.
 
 ## Capture a view
 
@@ -4317,7 +4450,8 @@ The closed-door test uses the hinge slider to block the same route.
 The optional startup file is a map, engine command trace or
 [SQLite survey](#survey-a-streaming-map-in-the-viewer), as for
 `--viewer`. With no file the driver opens the terrace. Send **viewer**
-actions on stdin, one JSON object per line. Each returns a flushed frame:
+actions on stdin, one JSON object per line. The following actions return a
+frame. [Recording actions](#record-cpu-work-per-paint) return diagnostics.
 
 | Action | Meaning |
 | --- | --- |
@@ -4371,6 +4505,35 @@ a door hit at tick 542 and finally an `error` when the mill opts out. Reconnecti
 and walking reproduces the predicted blockage. All comparisons are relative to
 the start of the trip, not the current tick. Unpinning, starting a new trial,
 clearing it or resetting the layout removes the comparison. Pins are not saved.
+
+### Record CPU work per paint
+
+These three actions return diagnostics instead of frames, even in compact
+mode. None repaints, advances virtual time or opens F4.
+
+```sh
+STRATEGY_DRIVE_HZ=30 target/release/strategy-engine --drive --compact scenes/shift.jsonl <<'EOF' | jq -c 'select(.result!="frame")'
+{"op":"profile_start"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":2}
+{"op":"profile_read","after":2}
+{"op":"profile_stop"}
+EOF
+```
+
+Start clears the history and returns the last paint serial (2 after layout).
+Expect paints 3–6: key press and release have `ticks:null`, then `[1,2]`
+and `[3,4]` give the inclusive ticks actually advanced. Stop returns serial
+6 and freezes the history. `profile_read` returns `samples` strictly after
+`after` (default 0), oldest first, without consuming them. The last 240
+paints fit; `overrun` counts evictions since start, regardless of cursor.
+
+Caller-thread nanoseconds cover waiting for earlier submissions (`throttle_ns`),
+controls and the tick batch including worker joins (`update_ns`), target,
+geometry and pose preparation (`prepare_ns`), scene encoding and submission
+(`scene_ns`, zero for a cached image), and remaining UI work through submission
+(`ui_ns`). These are not GPU or display timings. Durations vary by machine
+and load and are not a pass criterion.
 
 ### Check GPU probe health
 
