@@ -159,6 +159,10 @@ impl Worker {
         let result = if let Some(result) = self.staged.take() {
             result
         } else {
+            #[cfg(test)]
+            if super::STAGED_ONLY.get() {
+                return Ok(None);
+            }
             match self.ready.try_recv() {
                 Ok(data) => data,
                 Err(TryRecvError::Empty) => return Ok(None),

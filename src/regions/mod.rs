@@ -10,6 +10,12 @@ pub(crate) use storage::identity;
 pub(crate) mod view;
 mod worker;
 
+#[cfg(test)]
+thread_local! {
+    // Test drivers can choose exact delivery paints without changing the worker.
+    pub(crate) static STAGED_ONLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 use crate::{
     Camera, Capture, PlacedSite, Recipe, Site,
     render::{Frame, Page, Renderer, Scene, StaticUpload},
