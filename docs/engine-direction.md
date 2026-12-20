@@ -306,3 +306,17 @@ desktop focus. See [agent verification](testing.md).
 **Revisit with:** toggle the profiler and compare the same camera trace with
 and without it. Measure the observer cost. Which settings improve the player's
 ability to read a street or a breach enough to justify their memory and time?
+
+## 9. Gameplay scripting
+
+Once game development starts, change and test mechanics during play
+without recompiling the engine. Keep mechanisms in Rust and all gameplay
+rules in strict Luau controllers, with the same typed, versioned API for
+agents and the viewer.
+
+[Prove hot reload on a delivery](roadmap.md#7-gameplay-scripting) first.
+Run decisions, not movement steps, in a deterministic sandbox with
+per-tick instruction and memory limits. Check replacements against the
+API types at load and keep the running controller on failure. Switch at
+a tick boundary, journal the exact script version and save the state
+needed to replay and restore the change.
