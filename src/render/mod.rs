@@ -608,12 +608,13 @@ impl Renderer {
                 .sum(),
             ..Default::default()
         };
-        for (batches, depth_view, colors, matrix, skip, total) in [
+        for (batches, depth_view, colors, matrix, sight, skip, total) in [
             (
                 &self.sun,
                 &self.shadow,
                 &[][..],
                 light,
+                visibility::View::Sun,
                 None,
                 &mut submitted.shadow,
             ),
@@ -622,6 +623,7 @@ impl Renderer {
                 &target.depth,
                 &attachments[..],
                 view,
+                visibility::View::Eye(camera.direction()),
                 cutaway,
                 &mut submitted.camera,
             ),
@@ -641,6 +643,7 @@ impl Renderer {
             batches.scene.bind(&mut pass, &mut stats);
             for page in geometry.pages() {
                 let buffers::Kind::Indexed {
+                    buildings,
                     first_moving,
                     indices,
                     roofs,
@@ -651,13 +654,13 @@ impl Renderer {
                 let hidden = skip.and_then(|id| roofs.get(id));
                 let chunks = page.chunks.as_slice();
                 #[cfg(test)]
-                let chunks = if geometry.disable_culling() {
-                    &[]
+                let (chunks, buildings) = if geometry.disable_culling() {
+                    (&[][..], &visibility::Buildings::default())
                 } else {
-                    chunks
+                    (chunks, buildings)
                 };
                 let mut bound = false;
-                visibility::ranges(chunks, page.count, matrix, hidden, 1, |range| {
+                buildings.ranges(chunks, page.count, matrix, hidden, &sight, |range| {
                     if !bound {
                         pass.set_vertex_buffer(0, page.vertices.slice(..));
                         pass.set_index_buffer(indices.slice(..), gpu::IndexFormat::Uint32);

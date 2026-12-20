@@ -5,17 +5,6 @@ mod streamed;
 mod vertices;
 use super::*;
 
-fn load(name: &str) -> World {
-    let source = std::fs::read_to_string(format!("scenes/{name}.jsonl")).unwrap();
-    let mut session = crate::Session::default();
-    for line in source.lines() {
-        session
-            .execute(serde_json::from_str(line).unwrap())
-            .unwrap();
-    }
-    session.world
-}
-
 #[test]
 #[ignore = "small map page composition; requires a wgpu adapter"]
 fn tree_edits_leave_the_village_background_intact() {

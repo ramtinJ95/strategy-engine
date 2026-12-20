@@ -277,7 +277,7 @@ pub(super) struct Stand {
 impl Stand {
     pub fn prepare(sites: &mut [(&str, &PlacedSite)]) -> Self {
         let mut trees = Vec::with_capacity(sites.len());
-        let chunks = super::mesh::chunks(sites, 0, |_, site| {
+        let chunks = super::mesh::chunks(sites, 0, false, |_, site| {
             trees.push(*site.model.form.as_deref().unwrap());
             trees.len()
         });

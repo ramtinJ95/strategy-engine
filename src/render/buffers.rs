@@ -1,6 +1,10 @@
 //! Static buffers have independent lifetimes. Build a replacement before
 //! publishing it so a failed edit cannot corrupt the last good frame.
-use super::{Mesh, Part, Renderer, gpu, trees::Stand, visibility::Chunk};
+use super::{
+    Mesh, Part, Renderer, gpu,
+    trees::Stand,
+    visibility::{Buildings, Chunk},
+};
 use crate::{PlacedSite, Relief, Side, Terrace, World, geometry::Model};
 use glam::DVec2;
 use serde::Serialize;
@@ -25,6 +29,7 @@ pub(crate) struct Page {
 
 pub(super) enum Kind {
     Indexed {
+        buildings: Buildings,
         first_moving: u32,
         indices: gpu::Buffer,
         roofs: BTreeMap<String, Range<u32>>,
@@ -295,6 +300,13 @@ impl RegionMeshes {
         grid: &crate::terrain::Lattice,
         sites: &BTreeMap<String, PlacedSite>,
     ) -> Self {
+        Self::prepare_with::<false>(grid, sites)
+    }
+
+    pub(super) fn prepare_with<const REFERENCE: bool>(
+        grid: &crate::terrain::Lattice,
+        sites: &BTreeMap<String, PlacedSite>,
+    ) -> Self {
         let mut terrain = Mesh::default();
         terrain.add_terrain(grid);
         let mut members = Vec::new();
@@ -311,8 +323,9 @@ impl RegionMeshes {
             moving_vertices,
             indices,
             chunks,
+            buildings,
             ..
-        } = Mesh::sites(&mut members);
+        } = Mesh::default().with_sites::<REFERENCE>(&mut members);
         Self {
             terrain,
             stands: stands.map(|mut group| Stand::prepare(&mut group)),
@@ -321,6 +334,7 @@ impl RegionMeshes {
                 moving_vertices,
                 indices,
                 chunks,
+                buildings,
                 ..Default::default()
             },
         }
@@ -333,7 +347,12 @@ impl Renderer {
         world: &World,
         previous: Option<&Geometry>,
     ) -> Result<Geometry, String> {
-        self.upload_sites(world, previous, site_groups(world, previous))
+        self.upload_sites::<false>(world, previous, site_groups(world, previous))
+    }
+
+    #[cfg(test)]
+    pub(super) fn upload_reference(&self, world: &World) -> Result<Geometry, String> {
+        self.upload_sites::<true>(world, None, site_groups(world, None))
     }
 
     // The pre-instancing layout, for paired draws on
@@ -364,7 +383,7 @@ impl Renderer {
                 groups.insert((cell, i + 1), group);
             }
         }
-        self.upload_sites(world, None, groups)
+        self.upload_sites::<false>(world, None, groups)
     }
 
     fn surface(
@@ -407,7 +426,7 @@ impl Renderer {
         Ok(Surface::Separate { ground, roads })
     }
 
-    fn upload_sites(
+    fn upload_sites<const REFERENCE: bool>(
         &self,
         world: &World,
         previous: Option<&Geometry>,
@@ -470,7 +489,9 @@ impl Renderer {
                 let mut prefix_bytes = 0;
                 let page = match kind {
                     Batch::Solid => match &ribbons.surface {
-                        Surface::Separate { .. } => self.page(Mesh::sites(&mut group))?,
+                        Surface::Separate { .. } => {
+                            self.page(Mesh::default().with_sites::<REFERENCE>(&mut group))?
+                        }
                         Surface::Packed {
                             base,
                             terrain_bytes,
@@ -483,7 +504,7 @@ impl Renderer {
                                 indices: base.indices.clone(),
                                 ..Mesh::default()
                             };
-                            self.page(mesh.with_sites(&mut group))?
+                            self.page(mesh.with_sites::<REFERENCE>(&mut group))?
                         }
                     },
                     Batch::Stand { .. } => self.stand(Stand::prepare(&mut group))?,
@@ -601,6 +622,7 @@ impl Renderer {
             count: mesh.indices.len() as u32,
             chunks: mesh.chunks,
             kind: Kind::Indexed {
+                buildings: mesh.buildings,
                 first_moving: mesh.vertices.len() as u32 - mesh.moving_vertices,
                 indices,
                 roofs: mesh

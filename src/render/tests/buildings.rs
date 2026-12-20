@@ -1,0 +1,717 @@
+//! The reference keeps the original index order, 16 m cells, gap decisions
+//! and camera-only roof exclusion. Compare actual GPU results, not masks.
+use super::*;
+
+fn stops(size: [u32; 2]) -> [Camera; 5] {
+    [
+        ([25., -22.], 36., -19., 35.),
+        ([17., -17.], 84., -21., 49.),
+        ([0., 0.], 204., 0., 72.),
+        ([-59., -51.], 42., 13., 35.),
+        ([60., 48.], 42., -16., 37.),
+    ]
+    .map(|(target, span, yaw, tilt)| {
+        Camera {
+            target,
+            target_y: 3.,
+            span,
+            yaw,
+            tilt: Some(tilt),
+            size,
+        }
+        .resolve()
+        .unwrap()
+    })
+}
+
+fn compare<S: Scene>(
+    r: &mut Renderer,
+    pages: &[S; 2],
+    target: &Target,
+    camera: Camera,
+    cut: Option<&str>,
+) -> [DrawStats; 2] {
+    let mut frame = |g: &S| {
+        let stats = r.draw(g, camera, target, cut, &Poses::default());
+        let color = r.readback(&target.output).unwrap();
+        let depth = r.readback(r.shadow.texture()).unwrap();
+        (stats, color, depth)
+    };
+    let (a, color, depth) = frame(&pages[0]);
+    let (b, actual, shadow) = frame(&pages[1]);
+    for (name, old, new) in [("RGBA", color, actual), ("Depth32Float", depth, shadow)] {
+        if old != new {
+            let count = old
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(new.as_chunks::<4>().0)
+                .filter(|(x, y)| x != y)
+                .count();
+            panic!("{count} changed {name} samples: {camera:?}, {cut:?}");
+        }
+    }
+    assert_eq!(a.scene_vertex_bytes, b.scene_vertex_bytes);
+    assert_eq!(a.scene_index_bytes, b.scene_index_bytes);
+    assert_eq!(a.dynamic_upload_bytes, b.dynamic_upload_bytes);
+    assert_eq!(a.last_static.uploaded, b.last_static.uploaded);
+    [a, b]
+}
+
+fn pair(r: &Renderer, w: &World) -> [Geometry; 2] {
+    [r.upload_reference(w).unwrap(), r.upload(w, None).unwrap()]
+}
+
+// Exercise the actual range walk separately from wgpu and its allocations.
+fn indexed<const RAW: bool>(g: &Geometry, matrix: glam::Mat4, view: &visibility::View) -> u32 {
+    let mut count = 0;
+    for p in g.pages() {
+        if let buffers::Kind::Indexed { buildings, .. } = &p.kind {
+            let add = |r: std::ops::Range<u32>| count += r.len() as u32;
+            if RAW {
+                buildings.candidates(&p.chunks, p.count, matrix, None, view, add);
+            } else {
+                buildings.ranges(&p.chunks, p.count, matrix, None, view, add);
+            }
+        }
+    }
+    count / 3
+}
+
+fn door_camera(s: &crate::Site) -> Camera {
+    let (front, _) = s.jamb();
+    Camera {
+        target: s.entrance().unwrap().0.as_vec2().to_array(),
+        target_y: 1.3,
+        span: 5.,
+        yaw: front.x.atan2(front.z).to_degrees(),
+        tilt: Some(30.),
+        ..Camera::default()
+    }
+    .resolve()
+    .unwrap()
+}
+
+#[test]
+#[ignore = "building draw budgets, doorway colour and raw sun depth; requires a wgpu adapter"]
+fn building_visibility() {
+    let mut r = Renderer::new().unwrap();
+    let size = [320, 200];
+    let target = r.target(size);
+    // At 320 px both counts include the same coarse trees. Pin both the
+    // unmerged triangle decisions and the draws after filling short gaps.
+    for (name, budget) in [
+        (
+            "town",
+            [
+                ([32_910, 110_236], [11_198, 12_836], (33_750, 112_858, 31)),
+                ([94_358, 233_262], [15_278, 9_052], (96_576, 233_742, 32)),
+                ([237_262, 248_014], [0, 0], (237_262, 248_014, 22)),
+            ],
+        ),
+        (
+            "forest",
+            [
+                ([29_542, 105_312], [13_324, 14_962], (30_382, 109_844, 39)),
+                ([95_290, 247_514], [17_404, 9_052], (99_418, 247_994, 64)),
+                ([234_076, 252_358], [0, 0], (234_076, 252_358, 70)),
+            ],
+        ),
+    ] {
+        let w = load(name);
+        let pages = pair(&r, &w);
+        for (i, (raw, whole, submitted)) in budget.into_iter().enumerate() {
+            let cam = stops(size)[i];
+            let [a, b] = compare(&mut r, &pages, &target, cam, None);
+            let before = a.last_static;
+            let after = b.last_static;
+            let matrices = cam.matrices(pages[0].ceiling());
+            let unmerged = |n, m, view: &visibility::View| {
+                n - indexed::<false>(&pages[1], m, view) + indexed::<true>(&pages[1], m, view)
+            };
+            let unmerged = [
+                unmerged(
+                    after.camera,
+                    matrices[0],
+                    &visibility::View::Eye(cam.direction()),
+                ),
+                unmerged(after.shadow, matrices[1], &visibility::View::Sun),
+            ];
+            assert_eq!(unmerged, raw, "{name} {cam:?}");
+            let clipped = matrices.map(|m| {
+                indexed::<true>(&pages[0], m, &visibility::View::AllRooms)
+                    - indexed::<true>(&pages[1], m, &visibility::View::AllRooms)
+            });
+            assert_eq!(
+                clipped, whole,
+                "whole buildings and adjacent gaps: {name} {cam:?}"
+            );
+            assert_eq!(
+                (after.camera, after.shadow, b.draw_calls),
+                submitted,
+                "{name} {cam:?}"
+            );
+            if i == 2 {
+                assert_eq!(before.camera - after.camera, 22752);
+                assert_eq!(before.shadow - after.shadow, 12000);
+                assert_eq!(a.draw_calls, b.draw_calls);
+            }
+        }
+        let [a, b] = compare(&mut r, &pages, &target, stops(size)[2], Some("mill-7"));
+        assert_eq!(a.last_static.camera - b.last_static.camera, 22752 - 216);
+        assert_eq!(a.last_static.shadow - b.last_static.shadow, 12000);
+    }
+
+    // Negative controls: the hearth alone, and furniture through an open
+    // pair of doors. Removing that section must actually change this view.
+    let town = load("town");
+    for id in ["home2-8", "home2"] {
+        let mut w = World::default();
+        let site = town.sites[id].plan.clone();
+        let cam = door_camera(&site);
+        let target = r.target(cam.size);
+        w.place(id.into(), site).unwrap();
+        let pages = pair(&r, &w);
+        let [a, b] = compare(&mut r, &pages, &target, cam, None);
+        assert_eq!(a.last_static.camera, b.last_static.camera);
+        let full = r.readback(&target.output).unwrap();
+        drop(pages);
+        let site = w.sites.get_mut(id).unwrap();
+        let model = std::sync::Arc::get_mut(&mut site.model).unwrap();
+        let i = model
+            .sections
+            .iter()
+            .rposition(|s| s.part == Part::Interior)
+            .unwrap();
+        model.sections.remove(i);
+        let missing = r.upload_reference(&w).unwrap();
+        r.draw(&missing, cam, &target, None, &Poses::default());
+        assert!(full != r.readback(&target.output).unwrap(), "{id}");
+    }
+
+    // A ten-degree opening still admits a grazing view of furniture.
+    let mut w = World::default();
+    let mut site = town.sites["home2"].plan.clone();
+    site.door_angle = Some(10.);
+    let cam = Camera {
+        size,
+        span: 4.,
+        yaw: 15.,
+        ..door_camera(&site)
+    };
+    w.place("home2".into(), site).unwrap();
+    let pages = pair(&r, &w);
+    compare(&mut r, &pages, &target, cam, None);
+
+    // Removing the actual roof invalidates the envelope for BOTH passes,
+    // unlike a camera cutaway. Keep the whole furnishing range.
+    let mut w = World::default();
+    w.place("home2".into(), town.sites["home2"].plan.clone())
+        .unwrap();
+    let house = w.sites.get_mut("home2").unwrap();
+    std::sync::Arc::get_mut(&mut house.model)
+        .unwrap()
+        .sections
+        .retain(|s| s.part != Part::Roof);
+    let pair_for_room = pair(&r, &w);
+    let [a, b] = compare(&mut r, &pair_for_room, &target, stops(size)[2], None);
+    assert_eq!(a.last_static.camera, a.last_static.uploaded);
+    assert_eq!(a.triangles, b.triangles);
+
+    // The legacy single leaf doesn't seal the kit envelope.
+    let mut legacy = crate::Site::new([0.; 2], [6., 4.5], Some(crate::Side::South));
+    legacy.door_angle = Some(90.);
+    legacy.wall_height = Some(2.6);
+    legacy.roof_rise = Some(0.5);
+    let mut w = World::default();
+    w.place("legacy".into(), legacy).unwrap();
+    let cam = Camera {
+        size,
+        span: 5.,
+        tilt: Some(30.),
+        yaw: 150.,
+        target_y: 1.3,
+        ..Camera::default()
+    };
+    let pages = pair(&r, &w);
+    let [a, b] = compare(&mut r, &pages, &target, cam, None);
+    assert_eq!(a.triangles, b.triangles);
+}
+
+// Count the two pass walks per page. Match draw's camera-relative origin
+// and cross-check totals against the recorded GPU calls.
+fn check_bound(r: &Renderer, scenes: &[impl Scene; 2], cam: Camera) -> [[u32; 2]; 2] {
+    let [x, z] = cam.target.map(|c| (c / 4.).round() * 4.);
+    let local = Camera {
+        target: [cam.target[0] - x, cam.target[1] - z],
+        ..cam
+    };
+    let shift = glam::Mat4::from_translation(glam::Vec3::new(-x, 0., -z));
+    let [eye, sun] = local.matrices(scenes[0].ceiling()).map(|m| m * shift);
+    let mut totals = [[0; 2]; 2];
+    let mut reference = scenes[0].pages();
+    for page in scenes[1].pages() {
+        let original = reference.next().unwrap();
+        let passes = [
+            (eye, visibility::View::Eye(cam.direction())),
+            (sun, visibility::View::Sun),
+        ];
+        for (i, (matrix, view)) in passes.into_iter().enumerate() {
+            let [a, b] = [original, page].map(|p| {
+                let mut n = 0;
+                match &p.kind {
+                    buffers::Kind::Indexed { buildings, .. } => {
+                        buildings.ranges(&p.chunks, p.count, matrix, None, &view, |_| n += 1);
+                    }
+                    buffers::Kind::Trees { fir, .. } => visibility::ranges(
+                        &p.chunks,
+                        p.count,
+                        matrix,
+                        None,
+                        r.trees[usize::from(*fir)].near,
+                        |_| n += 1,
+                    ),
+                }
+                n
+            });
+            if matches!(&page.kind, buffers::Kind::Indexed { buildings, .. } if !buildings.shells.is_empty())
+            {
+                assert!(b <= 7 && b <= a + 2, "{cam:?} pass {i}: {a} -> {b}");
+            } else {
+                assert_eq!(a, b);
+            }
+            totals[0][i] += a;
+            totals[1][i] += b;
+        }
+    }
+    assert!(reference.next().is_none());
+    totals
+}
+
+fn mixed(house: &crate::Site, origin: glam::DVec2, rows: usize) -> World {
+    use crate::Side::*;
+    let mut w = World::default();
+    for row in 0..rows {
+        // Every orientation occurs on both sides of the west-facing
+        // furnishing exposure transition.
+        let depth = [5.21, 5.23, 4.5, 6.][row % 4];
+        for (col, side) in [North, East, South, West].into_iter().enumerate() {
+            let mut s = house.clone();
+            s.center = origin
+                + glam::DVec2::new(
+                    8. * col as f64 - 12.,
+                    8. * row as f64 - 4. * (rows - 1) as f64,
+                );
+            s.door = Some(side);
+            s.size = match side {
+                East | West => [depth, 5.],
+                North | South => [5., depth],
+            }
+            .into();
+            w.place(format!("house-{row}-{col}"), s).unwrap();
+        }
+    }
+    w
+}
+
+#[test]
+#[ignore = "four-sided page, bounded draws and identical colour/depth; requires a wgpu adapter"]
+fn building_visibility_mixed() {
+    let mut r = Renderer::new().unwrap();
+    let size = [192, 120];
+    let target = r.target(size);
+    let w = mixed(&load("town").sites["home2"], glam::DVec2::ZERO, 12);
+    let pages = pair(&r, &w);
+    assert!(pages[1].pages().any(
+        |p| matches!(&p.kind, buffers::Kind::Indexed { buildings, .. } if buildings.shells.len() == 48)
+    ));
+    for (span, tilt) in [(24., 30.), (72., 35.), (180., 65.)] {
+        for yaw in (0..360).step_by(30) {
+            let cam = Camera {
+                size,
+                span,
+                yaw: yaw as f32,
+                tilt: Some(tilt),
+                target_y: 3.,
+                ..Camera::default()
+            };
+            let counts = check_bound(&r, &pages, cam);
+            let frames = compare(&mut r, &pages, &target, cam, None);
+            assert_eq!(counts.map(|[c, s]| c + s), frames.map(|f| f.draw_calls));
+            if span == 180. {
+                let [a, b] = frames;
+                // 42 hidden tables; only the six shallower west rooms
+                // admit sun. Trimming a suffix costs no extra draw.
+                assert_eq!(a.last_static.shadow - b.last_static.shadow, 42 * 120);
+                assert_eq!(counts[0], counts[1]);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "pin draw peaks across a full orbit; requires a wgpu adapter"]
+fn building_visibility_peaks() {
+    let mut r = Renderer::new().unwrap();
+    let size = [320, 200];
+    let target = r.target(size);
+    // New peak, then per-pass budgets at the two former hot spots.
+    for (name, limit, wide, narrow) in [
+        ("town", 36, [[11, 11], [13, 11]], [[24, 11], [23, 11]]),
+        ("forest", 82, [[35, 37], [37, 37]], [[45, 37], [44, 37]]),
+    ] {
+        let pages = pair(&r, &load(name));
+        let mut peak = (0, Camera::default());
+        for span in [36., 60., 84., 100., 120., 140., 160., 180., 204.] {
+            for tilt in [30., 32., 35., 40., 45., 55., 65., 72., 80.] {
+                for yaw in (0..360).step_by(15) {
+                    let cam = Camera {
+                        size,
+                        span,
+                        yaw: yaw as f32,
+                        tilt: Some(tilt),
+                        target_y: 3.,
+                        ..Camera::default()
+                    };
+                    let [a, b] = check_bound(&r, &pages, cam);
+                    if span == 160. && tilt == 30. && yaw == 345 {
+                        assert_eq!([a, b], wide);
+                    }
+                    if span == 120. && tilt == 32. && yaw == 180 {
+                        assert_eq!([a, b], narrow);
+                    }
+                    if b[0] + b[1] > peak.0 {
+                        peak = (b[0] + b[1], cam);
+                    }
+                }
+            }
+        }
+        assert_eq!(peak.0, limit, "{name} {:?}", peak.1);
+        let [_, b] = compare(&mut r, &pages, &target, peak.1, None);
+        assert_eq!(peak.0, b.draw_calls);
+    }
+}
+
+#[derive(Default)]
+struct Stream {
+    pages: Vec<Page>,
+    top: f32,
+}
+
+impl Scene for Stream {
+    fn pages(&self) -> impl Iterator<Item = &Page> {
+        self.pages.iter()
+    }
+    fn ceiling(&self) -> f32 {
+        self.top
+    }
+    fn last_upload(&self) -> StaticUpload {
+        StaticUpload::default()
+    }
+}
+
+fn region(r: &Renderer, scenes: &mut [Stream; 2], origin: glam::DVec2, w: &World) {
+    let grid = crate::terrain::Lattice::new(origin, 48, 0, vec![0.; 49 * 49]);
+    let meshes = [
+        RegionMeshes::prepare_with::<true>(&grid, &w.sites),
+        RegionMeshes::prepare(&grid, &w.sites),
+    ];
+    for (scene, mesh) in scenes.iter_mut().zip(meshes) {
+        scene.pages.extend(r.region_pages(mesh).unwrap().0);
+        scene.top = scene.top.max(w.ceiling());
+    }
+}
+
+#[test]
+#[ignore = "kit house spanning two streamed grids; requires a wgpu adapter"]
+fn building_visibility_streamed() {
+    let mut r = Renderer::new().unwrap();
+    let size = [320, 200];
+    let target = r.target(size);
+    let house = load("town").sites["home2"].plan.clone();
+    let mut scenes = [Stream::default(), Stream::default()];
+    for (origin, x) in [(-48., -1.), (0., 8.)] {
+        let mut w = World::default();
+        let mut s = house.clone();
+        s.center = glam::DVec2::new(x, 0.);
+        w.place("house".into(), s).unwrap();
+        region(&r, &mut scenes, glam::DVec2::new(origin, -24.), &w);
+    }
+    for tilt in [30., 72.] {
+        let cam = Camera {
+            size,
+            span: 24.,
+            yaw: 0.,
+            tilt: Some(tilt),
+            target_y: 2.,
+            ..Camera::default()
+        };
+        let [a, b] = compare(&mut r, &scenes, &target, cam, None);
+        assert_eq!(
+            a.last_static.camera - b.last_static.camera,
+            if tilt == 30. { 0 } else { 432 }
+        );
+        assert_eq!(a.last_static.shadow - b.last_static.shadow, 240);
+        assert_eq!(a.draw_calls, b.draw_calls);
+    }
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+#[ignore = "25 streamed regions, 200 four-sided kit houses; requires a wgpu adapter"]
+fn building_visibility_regions() {
+    let mut r = Renderer::new().unwrap();
+    let house = load("town").sites["home2"].plan.clone();
+    let mut scenes = [Stream::default(), Stream::default()];
+    for z in -2..=2 {
+        for x in -2..=2 {
+            let center = glam::DVec2::new(x as f64, z as f64) * 48.;
+            let w = mixed(&house, center, 2);
+            region(&r, &mut scenes, center - glam::DVec2::splat(24.), &w);
+        }
+    }
+    let size = [960, 600];
+    let target = r.target(size);
+    for tilt in [35., 65.] {
+        let cam = Camera {
+            size,
+            span: 420.,
+            yaw: 0.,
+            tilt: Some(tilt),
+            target_y: 3.,
+            ..Camera::default()
+        };
+        let [a, b] = check_bound(&r, &scenes, cam);
+        let frames = compare(&mut r, &scenes, &target, cam, None);
+        assert_eq!([a, b], [[25, 25]; 2]);
+        assert_eq!(frames.map(|s| s.draw_calls), [50; 2]);
+    }
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+#[ignore = "all 112 cutaways at both capture sizes; requires a wgpu adapter"]
+fn building_visibility_captures() {
+    let mut r = Renderer::new().unwrap();
+    let mut n = 0;
+    for name in ["town", "forest"] {
+        let w = load(name);
+        let pages = pair(&r, &w);
+        for size in [[960, 600], [1440, 900]] {
+            let target = r.target(size);
+            for cam in stops(size) {
+                let [a, b] = compare(&mut r, &pages, &target, cam, None);
+                let calls = check_bound(&r, &pages, cam);
+                assert_eq!(calls.map(|[c, s]| c + s), [a.draw_calls, b.draw_calls]);
+                n += 1;
+                eprintln!(
+                    "{name} {size:?} {:?} {} {} {} -> {} {} {} {calls:?}",
+                    cam.target,
+                    a.last_static.camera,
+                    a.last_static.shadow,
+                    a.draw_calls,
+                    b.last_static.camera,
+                    b.last_static.shadow,
+                    b.draw_calls
+                );
+                for (id, site) in &w.sites {
+                    if site.door.is_some() {
+                        compare(&mut r, &pages, &target, cam, Some(id));
+                        n += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(n, 2260);
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+#[ignore = "moving paired leaves, orbits and guard crossings; requires a wgpu adapter"]
+fn building_visibility_sweep() {
+    let mut r = Renderer::new().unwrap();
+    let town = load("town");
+    let size = [320, 200];
+    let target = r.target(size);
+    let mut n = 0;
+    for (id, door) in [
+        ("home2-8", None),
+        ("home2", None),
+        ("bakery-7", None),
+        ("mill-7", None),
+        ("store-7", None),
+        ("home2", Some(crate::Side::East)),
+        ("home2", Some(crate::Side::West)),
+    ] {
+        let mut w = World::default();
+        let mut site = town.sites[id].plan.clone();
+        if let Some(side) = door {
+            site.door = Some(side);
+            site.center = glam::DVec2::new(9990., -9990.);
+        }
+        let cam = Camera {
+            size,
+            span: 4.,
+            ..door_camera(&site)
+        };
+        let mut previous = None;
+        for angle in (0..=90).step_by(5) {
+            site.door_angle = Some(angle as f32);
+            w.place(id.into(), site.clone()).unwrap();
+            let pages = [
+                r.upload_reference(&w).unwrap(),
+                r.upload(&w, previous.as_ref()).unwrap(),
+            ];
+            for delta in [0., -2., 2., -5., 5., -15., 15.] {
+                compare(
+                    &mut r,
+                    &pages,
+                    &target,
+                    Camera {
+                        yaw: cam.yaw + delta,
+                        ..cam
+                    }
+                    .resolve()
+                    .unwrap(),
+                    None,
+                );
+                n += 1;
+            }
+            let [_, current] = pages;
+            previous = Some(current);
+        }
+        let pages = pair(&r, &w);
+        for (i, tilt) in (30..=80).step_by(5).enumerate() {
+            for j in 0..24 {
+                let span = [4., 5., 12., 36., 84., 204., 512.][(i + j) % 7];
+                let c = Camera {
+                    yaw: cam.yaw + 15. * j as f32,
+                    tilt: Some(tilt as f32),
+                    span,
+                    ..cam
+                }
+                .resolve()
+                .unwrap();
+                compare(&mut r, &pages, &target, c, None);
+                n += 1;
+            }
+        }
+        // Keep probing both sides of the original visibility transitions,
+        // even where filling a short gap now hides one in the draw totals.
+        let mut last: Option<(u32, u32)> = None;
+        let mut crossed = false;
+        for tilt in 30..=80 {
+            let c = Camera {
+                tilt: Some(tilt as f32),
+                ..cam
+            };
+            let [_, b] = compare(&mut r, &pages, &target, c, None);
+            n += 1;
+            let raw = indexed::<true>(
+                &pages[1],
+                c.matrices(pages[1].ceiling())[0],
+                &visibility::View::Eye(c.direction()),
+            );
+            let count = (b.last_static.camera, raw);
+            if let Some(prev) = last
+                && prev != count
+            {
+                for step in -22..=2 {
+                    let c = Camera {
+                        tilt: Some(tilt as f32 + step as f32 * 0.05),
+                        ..cam
+                    };
+                    compare(&mut r, &pages, &target, c, None);
+                    n += 1;
+                }
+                crossed |= prev.0 != count.0;
+            }
+            last = Some(count);
+        }
+        assert!(crossed, "{id}");
+        eprintln!("{id} {n} cumulative colour + depth pairs");
+    }
+}
+
+// No driver, GPU work, readback or allocation inside timed loops. Pair
+// complete two-pass indexed-page walks and alternate who goes first.
+#[cfg(not(debug_assertions))]
+#[test]
+#[ignore = "release CPU range timing; upload requires a wgpu adapter"]
+fn benchmark_building_ranges() {
+    use std::{hint::black_box, time::Instant};
+    let r = Renderer::new().unwrap();
+    for scene in ["town", "forest"] {
+        let pages = pair(&r, &load(scene));
+        for cam in stops([960, 600]).into_iter().take(3) {
+            let [eye, light] = cam.matrices(pages[0].ceiling());
+            let mut times = [[0; 200]; 2];
+            for step in 0..220 {
+                for i in [step % 2, 1 - step % 2] {
+                    let start = Instant::now();
+                    for _ in 0..100 {
+                        let g = black_box(&pages[i]);
+                        black_box(indexed::<false>(g, light, &visibility::View::Sun));
+                        black_box(indexed::<false>(
+                            g,
+                            eye,
+                            &visibility::View::Eye(black_box(cam).direction()),
+                        ));
+                    }
+                    let ns = start.elapsed().as_nanos() / 100;
+                    if step >= 20 {
+                        times[i][step - 20] = ns;
+                    }
+                }
+            }
+            for t in &mut times {
+                t.sort_unstable();
+            }
+            eprintln!(
+                "{scene} {} m indexed ns/frame p50,p95: {},{} -> {},{}",
+                cam.span, times[0][99], times[0][189], times[1][99], times[1][189]
+            );
+        }
+    }
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+#[ignore = "release paired completed frames; requires a wgpu adapter"]
+fn benchmark_building_frames() {
+    use std::time::Instant;
+
+    let mut r = Renderer::new().unwrap();
+    let size = [960, 600];
+    let target = r.target(size);
+    let poses = Poses::default();
+    for scene in ["town", "forest"] {
+        let pages = pair(&r, &load(scene));
+        for cam in stops(size).into_iter().take(3) {
+            let mut times = [[0; 120]; 2];
+            for step in 0..150 {
+                for i in [step % 2, 1 - step % 2] {
+                    let start = Instant::now();
+                    r.draw(&pages[i], cam, &target, None, &poses);
+                    r.device
+                        .poll(gpu::PollType::Wait {
+                            submission_index: None,
+                            timeout: Some(WAIT),
+                        })
+                        .unwrap();
+                    if step >= 30 {
+                        times[i][step - 30] = start.elapsed().as_micros();
+                    }
+                }
+            }
+            for t in &mut times {
+                t.sort_unstable();
+            }
+            eprintln!(
+                "{scene} {} m completed us/frame p50,p95: {},{} -> {},{}",
+                cam.span, times[0][59], times[0][113], times[1][59], times[1][113]
+            );
+        }
+    }
+}
