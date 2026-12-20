@@ -13,13 +13,39 @@ use std::f32::consts::TAU;
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct Vertex {
-    position: [f32; 3],
-    paint: [u8; 4],
+    pub(super) position: [f32; 3],
+    pub(super) paint: [u8; 4],
 }
 
 const GRASS: Paint = [126, 151, 92, finish::GRASS];
 const ROAD: Paint = [186, 139, 88, finish::DIRT];
 const PATH: Paint = [225, 185, 124, finish::DIRT];
+
+// Each corner names three offsets from the centre, in evaluation
+// order, in [x, y, z, -x, -y, -z]. The tree template carries those
+// same three indices, not another implementation of the face layout.
+pub(super) const BLOCK_FACES: [[[usize; 3]; 4]; 6] = {
+    const fn face(axis: usize, u: usize, v: usize) -> [[usize; 3]; 4] {
+        [
+            [axis, u + 3, v + 3],
+            [axis, u, v + 3],
+            [axis, u, v],
+            [axis, u + 3, v],
+        ]
+    }
+    [
+        face(2, 0, 1),
+        face(5, 0, 1),
+        face(0, 2, 1),
+        face(3, 2, 1),
+        face(1, 0, 2),
+        face(4, 0, 2),
+    ]
+};
+
+pub(super) fn quad_indices([a, b, c, d]: [u32; 4]) -> [u32; 6] {
+    [a, b, c, a, c, d]
+}
 
 // Each moving body streams two vec4s. The body, optional pack and stride
 // weights are immutable and shared between both passes and all walkers.
@@ -142,6 +168,29 @@ pub(super) struct Section<'a> {
     pub range: std::ops::Range<usize>,
 }
 
+// Identical clipping cells for index spans and tree instance spans.
+pub(super) fn chunks<'a>(
+    sites: &mut [(&'a str, &crate::PlacedSite)],
+    mut end: usize,
+    mut emit: impl FnMut(&'a str, &crate::PlacedSite) -> usize,
+) -> Vec<Chunk> {
+    let key = |p: DVec2| ((p.y / 16.).floor() as i32, (p.x / 16.).floor() as i32);
+    sites.sort_by_key(|(_, s)| key(s.center));
+    sites
+        .chunk_by(|a, b| key(a.1.center) == key(b.1.center))
+        .map(|group| {
+            let start = end;
+            let [mut lo, mut hi] = group[0].1.model.bounds;
+            for &(id, site) in group {
+                end = emit(id, site);
+                lo = lo.min(site.model.bounds[0]);
+                hi = hi.max(site.model.bounds[1]);
+            }
+            Chunk::new(start, end, [lo, hi])
+        })
+        .collect()
+}
+
 #[derive(Default)]
 pub(super) struct Mesh<'a> {
     pub vertices: Vec<Vertex>,
@@ -187,45 +236,43 @@ impl<'a> Mesh<'a> {
         }
     }
 
-    pub fn ribbons(scene: &Snapshot<'_>) -> Self {
-        Self::ribbons_at(scene.roads(), scene.paths.values().flatten(), |p| {
+    pub fn bytes(&self) -> u64 {
+        (self.vertices.len() * size_of::<Vertex>() + self.indices.len() * size_of::<u32>()) as u64
+    }
+
+    pub fn with_ribbons(self, scene: &Snapshot<'_>) -> Self {
+        self.ribbons_at(scene.roads(), scene.paths.values().flatten(), |p| {
             scene.world.surface(p).0 as f32
         })
     }
 
     pub fn ribbons_at<'r>(
+        mut self,
         roads: impl Iterator<Item = &'r Vec<DVec2>>,
         paths: impl Iterator<Item = &'r Vec<DVec2>>,
         elevation: impl Fn(DVec2) -> f32,
     ) -> Self {
-        let mut mesh = Self::default();
         for road in roads {
-            mesh.ribbon(road, ROAD_RADIUS as f32, elevation(road[0]) + 0.02, ROAD);
+            self.ribbon(road, ROAD_RADIUS as f32, elevation(road[0]) + 0.02, ROAD);
         }
         for path in paths {
-            mesh.ribbon(path, PATH_RADIUS as f32, elevation(path[0]) + 0.012, PATH);
+            self.ribbon(path, PATH_RADIUS as f32, elevation(path[0]) + 0.012, PATH);
         }
-        mesh
+        self
     }
 
     pub fn sites(sites: &mut [(&'a str, &crate::PlacedSite)]) -> Self {
-        let mut mesh = Self::default();
+        Self::default().with_sites(sites)
+    }
+
+    pub fn with_sites(mut self, sites: &mut [(&'a str, &crate::PlacedSite)]) -> Self {
+        debug_assert!(self.chunks.is_empty());
+        let mesh = &mut self;
         let mut moving = Self::default();
-        // Bake nearby assemblies together, retaining ID order within each
-        // cell. Bounds include overhangs, not just the nominal 16 m cell.
-        let key = |p: DVec2| ((p.y / 16.).floor() as i32, (p.x / 16.).floor() as i32);
-        sites.sort_by_key(|(_, site)| key(site.center));
-        for group in sites.chunk_by(|a, b| key(a.1.center) == key(b.1.center)) {
-            let start = mesh.indices.len();
-            let [mut lo, mut hi] = group[0].1.model.bounds;
-            for &(id, site) in group {
-                mesh.site(id, &site.model, Some(&mut moving));
-                lo = lo.min(site.model.bounds[0]);
-                hi = hi.max(site.model.bounds[1]);
-            }
-            mesh.chunks
-                .push(Chunk::new(start, mesh.indices.len(), [lo, hi]));
-        }
+        mesh.chunks = chunks(sites, mesh.indices.len(), |id, site| {
+            mesh.site(id, &site.model, Some(&mut moving));
+            mesh.indices.len()
+        });
         // Moving quads occupy a contiguous tail of the same vertex buffer.
         // Only rebase their indices: section and culling ranges stay intact.
         let first = mesh.vertices.len() as u32;
@@ -238,7 +285,7 @@ impl<'a> Mesh<'a> {
             }
         }
         mesh.vertices.extend(moving.vertices);
-        mesh
+        self
     }
 
     fn terrace(&mut self, t: crate::Terrace) {
@@ -281,10 +328,10 @@ impl<'a> Mesh<'a> {
         // match requires identical position and material. Raised crowns
         // retain all their corners to bound the upload size of a page.
         let mut recent = [u32::MAX; 128];
-        for section in &model.sections {
+        for (part, pieces) in model.parts() {
             let start = self.indices.len();
-            for &(shape, paint) in &model.pieces[section.range.clone()] {
-                if section.part == Part::Door
+            for (shape, paint) in pieces {
+                if part == Part::Door
                     && let Some(leaf) = moving.as_deref_mut()
                 {
                     let Shape::Block {
@@ -313,7 +360,7 @@ impl<'a> Mesh<'a> {
             }
             self.sections.push(Section {
                 id,
-                part: section.part,
+                part,
                 range: start..self.indices.len(),
             });
         }
@@ -416,8 +463,8 @@ impl<'a> Mesh<'a> {
         index
     }
 
-    fn face(&mut self, [a, b, c, d]: [u32; 4]) {
-        self.indices.extend([a, b, c, a, c, d]);
+    fn face(&mut self, corners: [u32; 4]) {
+        self.indices.extend(quad_indices(corners));
     }
 
     fn quad(&mut self, points: [Vec3; 4], paint: Paint) {
@@ -438,15 +485,12 @@ impl<'a> Mesh<'a> {
                 }
             }
             // Bits 0,1,2 select the positive X,Y,Z side respectively.
-            for face in [
-                [4, 5, 7, 6],
-                [0, 1, 3, 2],
-                [1, 5, 7, 3],
-                [0, 4, 6, 2],
-                [2, 3, 7, 6],
-                [0, 1, 5, 4],
-            ] {
-                self.face(face.map(|index| base + index));
+            static FACES: std::sync::LazyLock<[[u32; 4]; 6]> = std::sync::LazyLock::new(|| {
+                BLOCK_FACES
+                    .map(|face| face.map(|axes| axes.map(|i| [1, 2, 4, 0, 0, 0][i]).iter().sum()))
+            });
+            for face in *FACES {
+                self.face(face.map(|i| base + i));
             }
             return;
         }
@@ -454,18 +498,12 @@ impl<'a> Mesh<'a> {
     }
 
     fn block_faces(&mut self, center: Vec3, x: Vec3, y: Vec3, z: Vec3, paint: Paint) {
-        for (u, v, axis) in [(x, y, z), (z, y, x), (x, z, y)] {
-            for origin in [center + axis, center - axis] {
-                self.quad(
-                    [
-                        origin - u - v,
-                        origin + u - v,
-                        origin + u + v,
-                        origin - u + v,
-                    ],
-                    paint,
-                );
-            }
+        let axes = [x, y, z, -x, -y, -z];
+        for face in BLOCK_FACES {
+            self.quad(
+                face.map(|[a, b, c]| center + axes[a] + axes[b] + axes[c]),
+                paint,
+            );
         }
     }
 
@@ -526,17 +564,16 @@ mod tests {
             // in that order: a kit site has two distinct Door ranges.
             let mut sources = sites.iter().flat_map(|(id, site)| {
                 site.model
-                    .sections
-                    .iter()
-                    .map(move |s| (*id, &site.model, s))
+                    .parts()
+                    .map(move |(part, pieces)| (*id, part, pieces))
             });
             for section in &mesh.sections {
-                let (id, model, source) = sources.next().unwrap();
-                assert_eq!((id, source.part), (section.id, section.part));
+                let (id, part, source) = sources.next().unwrap();
+                assert_eq!((id, part), (section.id, section.part));
                 let mut corners = mesh.indices[section.range.clone()]
                     .iter()
                     .map(|&i| mesh.vertices[i as usize]);
-                for &(shape, paint) in &model.pieces[source.range.clone()] {
+                for (shape, paint) in source {
                     let mut check = |p: Vec3| {
                         let actual = corners.next().unwrap();
                         assert_eq!(actual.paint, paint);

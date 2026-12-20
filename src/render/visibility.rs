@@ -43,6 +43,9 @@ pub(super) fn ranges(
     count: u32,
     matrix: Mat4,
     hidden: Option<&Range<u32>>,
+    // The span is in index units for static mesh pages, in instance
+    // units for stands. Split both at the same triangle work threshold.
+    indices_per_unit: u32,
     mut emit: impl FnMut(Range<u32>),
 ) {
     let mut draw = |range: Range<u32>| {
@@ -76,7 +79,7 @@ pub(super) fn ranges(
         // don't bind a small page just to draw an entirely hidden group.
         if chunk.range.start == first
             || end == count
-            || end - chunk.range.start >= 3 * MIN_GAP_TRIANGLES
+            || (end - chunk.range.start).saturating_mul(indices_per_unit) >= 3 * MIN_GAP_TRIANGLES
         {
             draw(first..chunk.range.start);
             first = end;

@@ -2,7 +2,8 @@
 
 **Current: Phase 2 — procedural asset construction.** One street now uses
 shared building parts. A wall edit now saves the same plan by slider and
-by command. Next, measure geometry reuse at town scale.
+by command. Trees share geometry; distant detail remains open for both
+trees and buildings.
 Can you recognise the mill and follow its road once the kit reaches the town?
 
 **Game development: not ready.** The editable town supports crowd trials,
@@ -36,7 +37,8 @@ regions and less than 4 MiB of resident static geometry. Return Home and
 match the original scene pixel for pixel.
 
 **Evidence:** the release replay travelled 3,168 m across a 3,072 m square
-and peaked at 25 of 4,096 regions and 2,775,312 bytes. Run this release-only
+and peaked at 25 of 4,096 regions and 2,392,620 bytes of region data
+with [shared trees](testing.md#compare-tree-detail). Run this release-only
 test explicitly when changing streaming. CI checks the smaller survey,
 not the long crossing.
 
@@ -80,8 +82,11 @@ with named surfaces. Generated strokes stand in for hand-painted art.
    On the [planted street](../scenes/street-verge.jsonl), the
    [forest tests](../src/generate/forest.rs) check crown clearance and
    7 m sight lines at all seven entrances after rerolls.
-2. **Next: extend the kit to the town.** Reuse geometry and materials
+2. **Next: distant trees and the town kit.** Reuse geometry and materials
    across instances and simplify distant detail at the [same surface scale](engine-direction.md#3-asset-construction-and-the-painted-surface).
+   - For trees, choose a coarser template per species and page by projected
+     crown size. Use the same instance record. Show fewer triangles in
+     both camera and shadow passes without a visible change at page seams.
    - Retire the temporary `Street` opt-in and the `fitted` branches in
      `house.rs` and `landmark.rs` once the kit covers the town.
    - Choose height steps alongside instancing. At 1 cm intervals the
@@ -91,9 +96,19 @@ with named surfaces. Generated strokes stand in for hand-painted art.
 
 At the [forest edge](testing.md#walk-under-a-roadside-tree), crowns overlap
 one another and hang over paths. Trunks leave the routes clear. The region
-baker uses the same bounds across seams. Each tree still has its own mesh.
+baker uses the same bounds across seams. Resident and streamed trees use
+[two shared shapes](testing.md#compare-tree-detail). The 240-tree stand
+uses **63,232 bytes instead of 958,176** including fixed costs. Varying
+and resetting one tree each upload one bounded page (1,664 bytes here).
 
-**Next check:** repeat the planted street walk across the forest town
+**Reuse verified; distant tree detail still owed.** At 960 × 600 the
+smallest generated oak (2.25 m, or 3.25 m with a high crown) reaches
+the 0.3 pixel limb cutoff at 712.8 m or 1,029.5 m, beyond the 512 m
+camera limit. Keep fir undersides so grouping cannot change rim pixels.
+Detail saves **zero triangles in either pass** at all nine fixed stops.
+
+**Next check:** repeat those stops with coarser trees. For buildings,
+repeat the planted street walk across the forest town
 with the kit in every ward. Keep roads and trees fixed. Repeat the joint
 and clearance checks on the reused geometry and ask a player to trace the
 approach before showing any labels.

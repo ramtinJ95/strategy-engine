@@ -1,7 +1,8 @@
 struct Scene {
     view: mat4x4f,
     light: mat4x4f,
-    sun_xz: vec2f,
+    limb_scale: f32,
+    sun_y: f32,
     origin: vec2f,
 }
 @group(0) @binding(0) var<uniform> scene: Scene;
@@ -9,6 +10,8 @@ struct Scene {
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
 @group(0) @binding(3) var atlas: texture_2d_array<f32>;
 @group(0) @binding(4) var brush: sampler;
+override SUN_X: f32;
+override SUN_Z: f32;
 
 const PLAIN = 0u;
 const GRASS = 1u;
@@ -19,6 +22,107 @@ const SCREE = 10u;
 struct Vertex {
     @location(0) world: vec3f,
     @location(1) paint: vec4f,
+}
+
+// Only trees have an instance-rate stream. The ordinary project entry
+// keeps its first_moving convention, including in pages adjacent to trees.
+@group(0) @binding(5) var<uniform> directions: array<vec4f,350>;
+override MIN_SCALE: f32;
+override SCALE_STEP: f32;
+override RIM_HEIGHT: f32;
+override SHOULDER: f32;
+override SHOULDER_RISE: f32;
+override SPOKES: u32;
+override FULL_PIXELS: f32;
+override HIDDEN_PIXELS: f32;
+struct Tree {
+    @location(0) corner: vec4u,
+    @location(1) root: vec4f,
+    @location(2) branch: vec4f,
+    @location(3) normal: vec4f,
+    @location(4) base0: vec4f, @location(5) form0: vec4u,
+    @location(6) base1: vec4f, @location(7) form1: vec4u,
+    @location(8) base2: vec4f, @location(9) form2: vec4u,
+    @location(10) base3: vec4f, @location(11) form3: vec4u,
+    @location(12) base4: vec4f, @location(13) form4: vec4u,
+}
+
+// Signed-zero canonicalization makes the assembly's intermediate f32
+// rounding observable on Metal and lavapipe (exact readback; lavapipe in CI).
+// Not guaranteed: WGSL has no precise, Naga emits no NoContraction and fast
+// math can erase this. Expect up to ~1.4 mm drift at 9,900 m in that case;
+// tree_vertices_match_full_precision_picks and shared_tree_budget catch it.
+fn rounded(v: vec3f) -> vec3f {
+    let bits = bitcast<vec3u>(v);
+    return bitcast<vec3f>(select(bits, vec3u(0), bits == vec3u(0x80000000u)));
+}
+
+fn timber(t: Tree) -> vec3f {
+    let k = t.corner;
+    var c = t.root.xyz;
+    var x = vec3f(t.root.w,0.,0.);
+    var y = vec3f(0.,t.branch.x,0.);
+    var z = vec3f(0.,0.,t.root.w);
+    if k.y != 0u {
+        let d = vec3f(unpack4xI8(k.y).xyz);
+        let up = vec3f(0,1,0);
+        c = rounded(vec3f(c.x,t.branch.y,c.z) + d*t.branch.z);
+        x = d*t.branch.z + up*t.branch.w;
+        y = cross(d,up)*t.normal.z;
+        z = d*t.normal.x + up*t.normal.y;
+        let retain = smoothstep(HIDDEN_PIXELS,FULL_PIXELS,t.normal.z*scene.limb_scale);
+        c = rounded(c - x*(1.-retain));
+        x *= retain;
+        y *= retain;
+        z *= retain;
+    }
+    let axes = array(x,y,z,-x,-y,-z);
+    let i = unpack4xU8(k.z);
+    let o = rounded(c + axes[i.x]);
+    return rounded(rounded(o + axes[i.y]) + axes[i.z]);
+}
+
+fn tree_vertex(t: Tree) -> Vertex {
+    let k = t.corner;
+    if k.x == 0u {
+        return Vertex(timber(t),unpack4x8unorm(k.w));
+    }
+    let fir = k.x==2u;
+    let b = array(t.base0,t.base1,t.base2,t.base3,t.base4)[k.y];
+    let f = array(t.form0,t.form1,t.form2,t.form3,t.form4)[k.y];
+    let h = bitcast<f32>(f.x);
+    var p = b.xyz;
+    if k.z==1u {
+        p.y += h;
+    } else if k.z>=2u {
+        let i = (k.z-2u)%SPOKES;
+        let rot = SPOKES*f.y+i;
+        let pair = directions[rot/2u];
+        let d = select(pair.xy,pair.zw,rot%2u==1u);
+        let roll = f32((f.z>>(4u*i))&15u);
+        let scale = rounded(vec3f(MIN_SCALE) + rounded(vec3f(roll*SCALE_STEP))).x;
+        let spoke = rounded(vec3f(b.w*d.x,0.,b.w*d.y));
+        let offset = vec3f(spoke.x*scale, select(h*RIM_HEIGHT,0.,fir), spoke.z*scale);
+        p = rounded(p + rounded(offset));
+        if k.z>=2u+SPOKES {
+            let shoulder = rounded(b.xyz*(1.-SHOULDER)) + rounded(p*SHOULDER);
+            p = rounded(shoulder) + rounded(vec3f(0.,h*SHOULDER_RISE,0.));
+        }
+    }
+    p = rounded(p);
+    p.y += t.normal.w;
+    return Vertex(rounded(p),unpack4x8unorm(select(f.w,t.form0.w,k.w!=0u)));
+}
+
+@vertex fn tree_shadow(t: Tree) -> @builtin(position) vec4f {
+    return scene.light * vec4f(relative(tree_vertex(t).world),1.);
+}
+
+@vertex fn tree_project(t: Tree) -> Surface {
+    let v = tree_vertex(t);
+    let p = relative(v.world);
+    let finish = u32(round(v.paint.a*255.));
+    return Surface(scene.view * vec4f(p,1.),p,v.paint.rgb,vec2f(0.),finish);
 }
 
 fn relative(p: vec3f) -> vec3f {
@@ -208,7 +312,7 @@ fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
     }
     // Decode the sRGB swatch before lighting. The sRGB attachment encodes once.
     let color = select(pow((rgb + 0.055) / 1.055, vec3f(2.4)), rgb / 12.92, rgb <= vec3f(0.04045));
-    let sun_dir = normalize(vec3f(scene.sun_xz.x, 1., scene.sun_xz.y));
+    let sun_dir = normalize(vec3f(SUN_X, scene.sun_y, SUN_Z));
     let direct = max(0., dot(normal, sun_dir)) * visibility * sun;
     let sky = vec3f(0.44, 0.49, 0.60) * (0.84 + 0.16 * normal.y);
     return vec4f(color * cavity * (sky + direct * vec3f(0.93, 0.79, 0.54)), 1.);

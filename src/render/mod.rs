@@ -5,6 +5,7 @@ mod camera;
 mod mesh;
 #[cfg(test)]
 mod tests;
+mod trees;
 mod visibility;
 
 use crate::{Part, World};
@@ -33,7 +34,8 @@ const WAIT: Duration = Duration::from_secs(10);
 struct SceneUniform {
     view: [f32; 16],
     light: [f32; 16],
-    sun_xz: [f32; 2],
+    limb_scale: f32,
+    sun_y: f32,
     origin: [f32; 2],
 }
 
@@ -133,8 +135,16 @@ impl Batch {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Input {
+    Static,
+    Trees,
+    Walkers,
+}
+
 struct Pass {
     scene: Batch,
+    trees: Batch,
     walkers: Batch,
 }
 
@@ -150,6 +160,7 @@ pub(crate) struct Renderer {
     shadow: gpu::TextureView,
     uniform: gpu::Buffer,
     template: gpu::Buffer,
+    trees: [trees::Template; 2],
     instances: gpu::Buffer,
 }
 
@@ -203,14 +214,17 @@ fn pipeline(
     device: &gpu::Device,
     shader: &gpu::ShaderModule,
     shadow: bool,
-    walkers: bool,
+    input: Input,
 ) -> gpu::RenderPipeline {
-    let entry = match (shadow, walkers) {
-        (true, false) => "shadow",
-        (false, false) => "project",
-        (true, true) => "body_shadow",
-        (false, true) => "body_project",
+    let entry = match (shadow, input) {
+        (true, Input::Static) => "shadow",
+        (false, Input::Static) => "project",
+        (true, Input::Walkers) => "body_shadow",
+        (false, Input::Walkers) => "body_project",
+        (true, Input::Trees) => "tree_shadow",
+        (false, Input::Trees) => "tree_project",
     };
+    let tree_layout = trees::layouts();
     let scene_layout = [Some(gpu::VertexBufferLayout {
         array_stride: size_of::<Vertex>() as u64,
         step_mode: gpu::VertexStepMode::Vertex,
@@ -234,8 +248,19 @@ fn pipeline(
         vertex: gpu::VertexState {
             module: shader,
             entry_point: Some(entry),
-            compilation_options: Default::default(),
-            buffers: if walkers { &body_layout } else { &scene_layout },
+            compilation_options: gpu::PipelineCompilationOptions {
+                constants: if matches!(input, Input::Trees) {
+                    trees::CONSTANTS
+                } else {
+                    &[]
+                },
+                ..Default::default()
+            },
+            buffers: match input {
+                Input::Static => &scene_layout,
+                Input::Trees => &tree_layout,
+                Input::Walkers => &body_layout,
+            },
         },
         primitive: Default::default(),
         depth_stencil: Some(gpu::DepthStencilState {
@@ -260,7 +285,13 @@ fn pipeline(
         fragment: (!shadow).then_some(gpu::FragmentState {
             module: shader,
             entry_point: Some("shade"),
-            compilation_options: Default::default(),
+            compilation_options: gpu::PipelineCompilationOptions {
+                constants: &[
+                    ("SUN_X", camera::SUN.x as f64),
+                    ("SUN_Z", camera::SUN.z as f64),
+                ],
+                ..Default::default()
+            },
             targets: &[Some(gpu::ColorTargetState {
                 format: COLOR,
                 blend: None,
@@ -358,19 +389,36 @@ impl Renderer {
                 resource: gpu::BindingResource::Sampler(&brush),
             },
         ];
+        let directions = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+            label: Some("crown rotations"),
+            contents: bytemuck::cast_slice(crate::geometry::nature::DIRECTIONS.as_slice()),
+            usage: gpu::BufferUsages::UNIFORM,
+        });
         let make_pass = |light: bool| {
-            let batch = |walkers| {
-                let pipeline = pipeline(&device, &shader, light, walkers);
+            let batch = |input| {
+                let pipeline = pipeline(&device, &shader, light, input);
+                let mut bindings = if light {
+                    entries[..1].to_vec()
+                } else {
+                    entries.to_vec()
+                };
+                if matches!(input, Input::Trees) {
+                    bindings.push(gpu::BindGroupEntry {
+                        binding: 5,
+                        resource: directions.as_entire_binding(),
+                    });
+                }
                 let group = device.create_bind_group(&gpu::BindGroupDescriptor {
                     label: Some(if light { "light view" } else { "camera view" }),
                     layout: &pipeline.get_bind_group_layout(0),
-                    entries: if light { &entries[..1] } else { &entries },
+                    entries: &bindings,
                 });
                 Batch { pipeline, group }
             };
             Pass {
-                scene: batch(false),
-                walkers: batch(true),
+                scene: batch(Input::Static),
+                trees: batch(Input::Trees),
+                walkers: batch(Input::Walkers),
             }
         };
         let sun = make_pass(true);
@@ -380,6 +428,7 @@ impl Renderer {
             contents: bytemuck::cast_slice(&Walker::template()),
             usage: gpu::BufferUsages::VERTEX,
         });
+        let trees = [false, true].map(|fir| trees::Template::new(&device, fir));
         let instances = Self::pose_buffer(&device, INITIAL_WALKERS);
         if let Some(err) = pollster::block_on(scope.pop()) {
             return Err(err.to_string());
@@ -392,6 +441,7 @@ impl Renderer {
             #[cfg(test)]
             paint,
             template,
+            trees,
             instances,
             sun,
             color,
@@ -465,6 +515,12 @@ impl Renderer {
                 + scene_index_bytes
                 + self.uniform.size()
                 + self.template.size()
+                + size_of_val(&*crate::geometry::nature::DIRECTIONS) as u64
+                + self
+                    .trees
+                    .iter()
+                    .map(|t| t.vertices.size() + t.indices.size())
+                    .sum::<u64>()
                 + self.instances.size(),
             ..DrawStats::default()
         }
@@ -496,10 +552,14 @@ impl Renderer {
             ..camera
         };
         let [view, light] = local.matrices(geometry.ceiling());
+        let pixel = camera.span / target.output.width() as f32;
         let data = SceneUniform {
             view: view.to_cols_array(),
             light: light.to_cols_array(),
-            sun_xz: [camera::SUN.x / camera::SUN.y, camera::SUN.z / camera::SUN.y],
+            limb_scale: trees::limb_scale(pixel),
+            // Keep normalization in shade() rather than constant-folding
+            // the entire direction with different rounding.
+            sun_y: camera::SUN.y,
             origin,
         };
         // Visibility bounds are still in absolute world space.
@@ -520,7 +580,15 @@ impl Renderer {
         // Off-camera objects can still cast shadows. Clip against the
         // light's matrix independently, and hide roofs only for the eye.
         let mut submitted = StaticTriangles {
-            uploaded: (stats.scene_index_bytes / 12) as u32,
+            uploaded: geometry
+                .pages()
+                .map(|p| match p.kind {
+                    buffers::Kind::Indexed { .. } => p.count / 3,
+                    buffers::Kind::Trees { fir, .. } => {
+                        p.count * self.trees[usize::from(fir)].near / 3
+                    }
+                })
+                .sum(),
             ..Default::default()
         };
         for (batches, depth_view, colors, matrix, skip, total) in [
@@ -555,7 +623,15 @@ impl Renderer {
             });
             batches.scene.bind(&mut pass, &mut stats);
             for page in geometry.pages() {
-                let hidden = skip.and_then(|id| page.roofs.get(id));
+                let buffers::Kind::Indexed {
+                    first_moving,
+                    indices,
+                    roofs,
+                } = &page.kind
+                else {
+                    continue;
+                };
+                let hidden = skip.and_then(|id| roofs.get(id));
                 let chunks = page.chunks.as_slice();
                 #[cfg(test)]
                 let chunks = if geometry.disable_culling() {
@@ -564,19 +640,62 @@ impl Renderer {
                     chunks
                 };
                 let mut bound = false;
-                visibility::ranges(chunks, page.count, matrix, hidden, |range| {
+                visibility::ranges(chunks, page.count, matrix, hidden, 1, |range| {
                     if !bound {
                         pass.set_vertex_buffer(0, page.vertices.slice(..));
-                        pass.set_index_buffer(page.indices.slice(..), gpu::IndexFormat::Uint32);
+                        pass.set_index_buffer(indices.slice(..), gpu::IndexFormat::Uint32);
                         bound = true;
                     }
                     *total += range.len() as u32 / 3;
                     stats.record(range.len(), 1);
                     // Single-instance pages use first_instance to tell the
                     // vertex shader where locally mapped quad corners begin.
-                    let first = page.first_moving;
+                    let first = *first_moving;
                     pass.draw_indexed(range, 0, first..first + 1);
                 });
+            }
+            let mut active = None;
+            for page in geometry.pages() {
+                let buffers::Kind::Trees { fir, max_radius } = page.kind else {
+                    continue;
+                };
+                let template = &self.trees[usize::from(fir)];
+                let chunks = page.chunks.as_slice();
+                #[cfg(test)]
+                let chunks = if geometry.disable_culling() {
+                    &[]
+                } else {
+                    chunks
+                };
+                // A grouped oak can still submit collapsed limbs. Never
+                // omit a face that could contribute a sample on its own.
+                let far = !fir && max_radius * data.limb_scale <= trees::HIDDEN_PIXELS;
+                let range = template.range(far);
+                visibility::ranges(
+                    chunks,
+                    page.count,
+                    matrix,
+                    None,
+                    template.near,
+                    |instances| {
+                        if active.is_none() {
+                            batches.trees.bind(&mut pass, &mut stats);
+                        }
+                        if active != Some(fir) {
+                            active = Some(fir);
+                            pass.set_vertex_buffer(0, template.vertices.slice(..));
+                            pass.set_index_buffer(
+                                template.indices.slice(..),
+                                gpu::IndexFormat::Uint32,
+                            );
+                        }
+                        pass.set_vertex_buffer(1, page.vertices.slice(..));
+                        let count = instances.len() as u32;
+                        *total += range.len() as u32 / 3 * count;
+                        stats.record(range.len(), count);
+                        pass.draw_indexed(range.clone(), 0, instances);
+                    },
+                );
             }
             if !poses.walkers.is_empty() {
                 batches.walkers.bind(&mut pass, &mut stats);
@@ -630,16 +749,20 @@ impl Renderer {
 
     pub(crate) fn png_base64(&self, output: &gpu::Texture) -> Result<String, String> {
         let rgba = self.readback(output)?;
+        Ok(STANDARD.encode(Self::encode_png([output.width(), output.height()], &rgba)?))
+    }
+
+    fn encode_png([width, height]: [u32; 2], rgba: &[u8]) -> Result<Vec<u8>, String> {
         let mut png = Vec::new();
         {
-            let mut encoder = png::Encoder::new(&mut png, output.width(), output.height());
+            let mut encoder = png::Encoder::new(&mut png, width, height);
             encoder.set_color(png::ColorType::Rgba);
             encoder.set_source_srgb(png::SrgbRenderingIntent::Perceptual);
             let mut writer = encoder.write_header().map_err(|e| e.to_string())?;
-            writer.write_image_data(&rgba).map_err(|e| e.to_string())?;
+            writer.write_image_data(rgba).map_err(|e| e.to_string())?;
             writer.finish().map_err(|e| e.to_string())?;
         }
-        Ok(STANDARD.encode(png))
+        Ok(png)
     }
 
     fn readback(&self, output: &gpu::Texture) -> Result<Vec<u8>, String> {

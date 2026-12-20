@@ -162,13 +162,13 @@ impl World {
             if !casts.iter().any(|cast| cast.reaches(site.model.bounds)) {
                 continue;
             }
-            for section in &site.model.sections {
-                for &(shape, _) in &site.model.pieces[section.range.clone()] {
+            for (part, pieces) in site.model.parts() {
+                for (shape, _) in pieces {
                     for (cast, best) in casts.iter().zip(&mut nearest) {
                         if let Some(t) = cast.contact(shape)
                             && best.is_none_or(|(old, _, _)| t < old)
                         {
-                            *best = Some((t, id.as_str(), section.part));
+                            *best = Some((t, id.as_str(), part));
                         }
                     }
                 }

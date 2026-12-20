@@ -236,13 +236,20 @@ fn slopes_keep_cargo_clear_after_refitting_the_terrain() {
                 let at = |q: DVec2| [q.x, world.surface(q).0 + 1.72, q.y];
                 uphill += usize::from(world.surface(p).0 > root + 0.2);
                 let delta = d.perp() * 0.25;
-                let hit = world
-                    .sweep(at(p - delta), at(p + delta), [0.6, 3., 0.6])
-                    .unwrap();
-                assert!(
-                    !matches!(hit, Some(ref h) if h.part == Part::Foliage),
-                    "{id}: {hit:?}"
-                );
+                // Start the inner side of the cargo 1 mm off the actual
+                // trunk face. Sweep radially under the whole limb, including
+                // the low inner end and the shortest (3.25 m plot) oaks.
+                let trunk = site.trunk();
+                let radius = (trunk.max - trunk.min).x * 0.5;
+                let start = (trunk.min + trunk.max) * 0.5 + d * (radius + 0.301);
+                for (from, to) in [(start, p), (p - delta, p + delta)] {
+                    let hit = world.sweep(at(from), at(to), [0.6, 3., 0.6]).unwrap();
+                    assert!(
+                        !matches!(hit, Some(ref h) if h.part == Part::Foliage
+                            || (h.part == Part::Trunk && h.site == *id)),
+                        "{id}: {hit:?}"
+                    );
+                }
             }
         }
         assert!(uphill > 20);

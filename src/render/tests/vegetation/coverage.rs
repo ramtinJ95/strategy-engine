@@ -1,0 +1,270 @@
+//! Coverage uses the real MSAA colour and sun passes, not a second
+//! projection of the CPU mesh. Remove the ground draw so a black pixel
+//! unambiguously means that no tree sample survived.
+use super::*;
+use crate::{Prop, render::pick};
+use glam::Vec2;
+
+struct Silhouette(Geometry);
+
+impl Scene for Silhouette {
+    fn pages(&self) -> impl Iterator<Item = &Page> {
+        self.0
+            .pages()
+            .filter(|p| matches!(p.kind, buffers::Kind::Trees { .. }))
+    }
+
+    fn ceiling(&self) -> f32 {
+        self.0.ceiling()
+    }
+    fn last_upload(&self) -> StaticUpload {
+        self.0.last_upload()
+    }
+}
+
+#[test]
+#[ignore = "same pixels across tree page boundaries; requires a wgpu adapter"]
+fn tree_pixels_do_not_depend_on_page_neighbours() {
+    let mut r = Renderer::new().unwrap();
+    let size = [128, 128];
+    let target = r.target(size);
+    for (prop, width) in [(Prop::Fir, 2.25), (Prop::Oak, 1.)] {
+        let mut world = single(prop, 0., width, false, 17, 0.);
+        let mut alone = Silhouette(r.upload(&world, None).unwrap());
+        let mut large = crate::Site::new([96., 0.], [4.25; 2], None);
+        large.prop = Some(prop);
+        world.place("large".into(), large).unwrap();
+        let grouped = Silhouette(r.upload(&world, None).unwrap());
+        // Hold the matrices fixed. The neighbour shares the page, but
+        // its separate culling chunk is well outside the frame.
+        alone.0.ceiling = grouped.ceiling();
+        assert_eq!(grouped.pages().map(|p| p.count).collect::<Vec<_>>(), [2]);
+        let radius = world.sites["tree"]
+            .model
+            .form
+            .as_ref()
+            .unwrap()
+            .detail_radius();
+        let cutoff = if prop == Prop::Fir {
+            2. * radius / FORMER_SKIRT_PIXELS
+        } else {
+            radius * trees::limb_scale(1.) / trees::HIDDEN_PIXELS
+        };
+        for factor in [0.8, 0.99, 1.01, 1.2] {
+            let cam = Camera {
+                size,
+                target_y: width,
+                ..camera([0.; 2], cutoff * size[0] as f32 * factor, 15., 30.)
+            };
+            let mut draw = |g| {
+                let stats = r.draw(g, cam, &target, None, &Poses::default());
+                (
+                    stats.last_static.camera,
+                    r.readback(&target.output).unwrap(),
+                )
+            };
+            let (n, a) = draw(&alone);
+            let (m, b) = draw(&grouped);
+            let full = if prop == Prop::Fir { 68 } else { 200 };
+            assert_eq!(m, full);
+            assert_eq!(
+                n,
+                if prop == Prop::Oak && factor > 1. {
+                    152
+                } else {
+                    full
+                }
+            );
+            assert!(a.as_chunks::<4>().0.iter().any(|p| p[..3] != [0; 3]));
+            assert!(a == b, "{prop:?} {cam:?}");
+        }
+    }
+}
+
+#[test]
+fn tree_shader_uses_the_assembly_constants() {
+    use gpu::naga::{self, Expression, Literal};
+    let mut shader = naga::front::wgsl::parse_str(include_str!("../../settlement.wgsl")).unwrap();
+    // Have Naga trace calls (including void calls in nested control flow)
+    // from just the two tree entry points, removing unrelated helpers.
+    shader
+        .entry_points
+        .retain(|e| matches!(e.name.as_str(), "tree_project" | "tree_shadow"));
+    assert_eq!(shader.entry_points.len(), 2);
+    naga::compact::compact(&mut shader, naga::compact::KeepUnused::No);
+    let mut used = std::collections::BTreeSet::new();
+    let mut template_inputs = [false; 3];
+    let entries = shader.entry_points.iter().map(|e| &e.function);
+    for function in entries.chain(shader.functions.iter().map(|(_, f)| f)) {
+        for (_, expr) in function.expressions.iter() {
+            match *expr {
+                Expression::Math {
+                    fun: naga::MathFunction::Unpack4xI8,
+                    ..
+                } => template_inputs[0] = true,
+                Expression::Math {
+                    fun: naga::MathFunction::Unpack4xU8,
+                    ..
+                } => template_inputs[1] = true,
+                Expression::GlobalVariable(id)
+                    if shader.global_variables[id].name.as_deref() == Some("directions") =>
+                {
+                    template_inputs[2] = true
+                }
+                Expression::Override(id) => {
+                    let parameter = &shader.overrides[id];
+                    assert!(parameter.init.is_none());
+                    used.insert(parameter.name.as_deref().unwrap());
+                }
+                // Unit axes, tags 0/1/2, two packed directions, four-bit
+                // scale codes (shift/mask), signed zero and finish bytes.
+                // No baked shape factors, point counts or thresholds.
+                Expression::Literal(
+                    Literal::F32(0. | 1.) | Literal::U32(0..=2 | 4 | 15 | 0x80000000),
+                ) => {}
+                Expression::Literal(Literal::F32(255.))
+                    if function.name.as_deref() == Some("tree_project") => {}
+                Expression::Literal(_) | Expression::Constant(_) => {
+                    panic!("{:?}: {expr:?}", function.name)
+                }
+                _ => {}
+            }
+        }
+    }
+    assert!(
+        template_inputs.into_iter().all(|v| v),
+        "use the packed limb directions, face offsets and uploaded rim table"
+    );
+    assert_eq!(
+        used,
+        trees::CONSTANTS.iter().map(|&(name, _)| name).collect()
+    );
+}
+
+fn check(r: &mut Renderer, world: &World, g: &Silhouette, cam: Camera) {
+    let target = r.target(cam.size);
+    r.draw(g, cam, &target, None, &Poses::default());
+    let rgba = r.readback(&target.output).unwrap();
+    let [w, h] = cam.size.map(|v| v as usize);
+    let drawn: Vec<_> = rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| p[..3] != [0; 3])
+        .collect();
+    let at = |x: usize, y: usize| Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+    let hit = |p| pick(world, cam, p, None, 1.).is_some();
+    let picked: Vec<_> = (0..w * h).map(|i| hit(at(i % w, i / w))).collect();
+    let site = &world.sites["tree"].plan;
+    assert!(
+        picked.contains(&true) && drawn.contains(&true),
+        "{site:?} {cam:?}"
+    );
+    // A pick at a pixel centre must have a drawn sample in this pixel
+    // or an immediate neighbour. Check the reverse too. A thin tip can
+    // hit an MSAA subsample but miss every centre: query inside its pixel.
+    for i in 0..w * h {
+        if drawn[i] == picked[i] {
+            continue;
+        }
+        let (x, y) = (i % w, i / w);
+        let other = if drawn[i] { &picked } else { &drawn };
+        if (y.saturating_sub(1)..=(y + 1).min(h - 1))
+            .any(|v| (x.saturating_sub(1)..=(x + 1).min(w - 1)).any(|u| other[v * w + u]))
+        {
+            continue;
+        }
+        if drawn[i]
+            && [[-1., -3.], [3., -1.], [-3., 1.], [1., 3.]]
+                .iter()
+                .any(|&p| hit(at(x, y) + Vec2::from(p) / 8.))
+        {
+            continue;
+        }
+        panic!(
+            "({x},{y}) drawn={} picked={} {site:?} {cam:?}",
+            drawn[i], picked[i]
+        );
+    }
+}
+
+#[test]
+#[ignore = "shipped tree passes against pixel picks; requires a wgpu adapter"]
+fn drawn_tree_coverage_matches_pick() {
+    let mut r = Renderer::new().unwrap();
+    for (x, width, seed, rise) in [
+        (0., 4., 17, 0.),
+        (1500., 3.25, 4, 1.25),
+        (-1500., 6., 0, 0.),
+        (9900., 1.75, 43, 0.75),
+        (-9900., 18., u32::MAX, 0.),
+    ] {
+        for prop in [Prop::Oak, Prop::Fir] {
+            for high in [false, true] {
+                let world = single(prop, x, width, high, seed, if high { rise } else { 0. });
+                let g = Silhouette(r.upload(&world, None).unwrap());
+                let y = (world.sites["tree"].model.bounds[1].y as f32 * 0.5).min(16.);
+                for (yaw, tilt) in [(15., 30.), (124., 50.), (272., 80.)] {
+                    let cam = Camera {
+                        size: [80, 128],
+                        target_y: y,
+                        ..camera([x, -x], (1.35 * width).max(4.), yaw, tilt)
+                    };
+                    check(&mut r, &world, &g, cam);
+                }
+            }
+        }
+    }
+    // Sweep through both oak endpoints and the former fir cap cutoff.
+    for (x, width, high) in [
+        (0., 4., true),
+        (1500., 3.25, false),
+        (-1500., 4., true),
+        (9900., 3.75, false),
+        (-9900., 6., true),
+    ] {
+        for prop in [Prop::Oak, Prop::Fir] {
+            let world = single(prop, x, width, high, 17, 0.5);
+            let g = Silhouette(r.upload(&world, None).unwrap());
+            let radius = world.sites["tree"]
+                .model
+                .form
+                .as_ref()
+                .unwrap()
+                .detail_radius();
+            let pixels: &[f32] = if prop == Prop::Oak {
+                &[
+                    1.1,
+                    trees::FULL_PIXELS,
+                    0.9,
+                    0.7,
+                    0.5,
+                    0.31,
+                    trees::HIDDEN_PIXELS,
+                    0.29,
+                ]
+            } else {
+                &[29., FORMER_SKIRT_PIXELS, 27.]
+            };
+            for &px in pixels {
+                let diameter = if prop == Prop::Oak {
+                    radius * trees::limb_scale(1.)
+                } else {
+                    2. * radius
+                };
+                for (yaw, tilt) in [(0., 30.), (40., 50.), (75., 80.)] {
+                    check(
+                        &mut r,
+                        &world,
+                        &g,
+                        Camera {
+                            size: [64, 64],
+                            target_y: 3.,
+                            ..camera([x, -x], diameter * 64. / px, yaw, tilt)
+                        },
+                    );
+                }
+            }
+        }
+    }
+}

@@ -469,7 +469,7 @@ fn benchmark_avenues() {
         // The close view skips distant site pages. Both views keep
         // one walker draw per pass.
         let (view, range, draws) = if wide {
-            ("all", 8192..=8192, 34)
+            ("all", 8192..=8192, 26)
         } else {
             ("local", 1..=1024, 8)
         };
@@ -492,6 +492,7 @@ fn zoom_changes_static_submission_without_reloading_or_advancing() {
         }
     }
     let [home, wide, street]: [_; 3] = counts.try_into().unwrap();
+    assert_eq!(wide.uploaded, 273_672);
     assert_eq!(wide.camera, wide.uploaded);
     assert_eq!(wide.shadow, wide.uploaded);
     for clipped in [home, street] {
@@ -506,6 +507,7 @@ fn zoom_changes_static_submission_without_reloading_or_advancing() {
 fn vary_one_tree_and_restore_the_forest() {
     let mut driver = Driver::new(Some(Path::new("scenes/forest.jsonl"))).unwrap();
     let mut original = None;
+    let mut before = None;
     for (i, line) in include_str!("../../tests/traces/forest.jsonl")
         .lines()
         .enumerate()
@@ -530,11 +532,28 @@ fn vary_one_tree_and_restore_the_forest() {
                 assert_eq!(world.sites["tree95"].asset_seed, Some(expected));
                 let upload = frame.view.stats.last_upload;
                 assert!(!upload.rerouted && upload.site_pages == 1);
-                assert!((1..=64 * 1024).contains(&upload.site_bytes));
+                assert!((1..=12 * 208).contains(&upload.site_bytes));
+                assert_eq!((upload.terrain_bytes, upload.ribbon_bytes), (0, 0));
             }
             _ => {}
         }
+        // Compare the rendered scene beneath the changing selection
+        // and button highlights, not the composite with those overlays.
+        if matches!(i, 2 | 5 | 7) {
+            assert!(frame.view.png_base64.is_some());
+            let viewer = &driver.viewer;
+            let pixels = viewer
+                .renderer
+                .png_base64(&viewer.surface.as_ref().unwrap().0.output)
+                .unwrap();
+            if i == 2 {
+                before = Some(pixels);
+            } else {
+                assert_eq!(before.as_ref() == Some(&pixels), i == 7);
+            }
+        }
     }
+    assert!(before.is_some());
 }
 
 #[test]
@@ -560,7 +579,7 @@ fn vary_one_tree_and_restore_without_rebuilding_the_range() {
         } else {
             assert_eq!(seed == original.unwrap(), i >= 3);
             assert_eq!(upload.site_pages, 1);
-            assert!((1..=64 * 1024).contains(&upload.site_bytes));
+            assert!((1..=64 * 208).contains(&upload.site_bytes));
             assert!(!upload.rerouted);
             assert_eq!((upload.terrain_bytes, upload.ribbon_bytes), (0, 0));
         }
@@ -601,7 +620,9 @@ fn frame_zoom_replace_and_restore_a_range() {
         match i {
             4 | 16 => {
                 assert!((f.view.camera.unwrap().span - 424.).abs() < 0.1);
+                assert_eq!(counts.uploaded, 306_055);
                 assert_eq!(counts.camera, counts.uploaded);
+                assert_eq!(counts.shadow, counts.uploaded);
                 assert_eq!(*wide.get_or_insert(counts.uploaded), counts.uploaded);
             }
             7 => {
