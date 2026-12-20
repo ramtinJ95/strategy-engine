@@ -84,6 +84,20 @@ pub enum Reply<'a> {
     Frame(Frame<'a>),
 }
 
+impl<'a> Reply<'a> {
+    pub(crate) fn profile_read(
+        recording: &'a super::recording::Recorder,
+        probes: &'a Probes,
+        after: u64,
+    ) -> Self {
+        Self::ProfileRead {
+            overrun: recording.overrun,
+            samples: recording.read(after),
+            gpu: (!matches!(probes, Probes::Disabled)).then_some(probes),
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct Frame<'a> {
     #[serde(flatten)]
@@ -293,11 +307,11 @@ impl Driver {
                 return Ok(Reply::ProfileStart { serial });
             }
             Action::ProfileRead { after } => {
-                return Ok(Reply::ProfileRead {
-                    overrun: self.viewer.recording.overrun,
-                    samples: self.viewer.recording.read(after),
-                    gpu: (!matches!(self.probes, Probes::Disabled)).then_some(&self.probes),
-                });
+                return Ok(Reply::profile_read(
+                    &self.viewer.recording,
+                    &self.probes,
+                    after,
+                ));
             }
             Action::ProfileStop {} => {
                 self.viewer.recording.stop();

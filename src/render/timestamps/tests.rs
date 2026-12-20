@@ -1,5 +1,35 @@
 use super::*;
 use crate::traffic::allocations::ALLOCATIONS;
+use crate::viewer::{Recorder, drive::Reply};
+use serde_json::json;
+
+#[test]
+fn profile_read_omits_gpu_only_when_disabled() {
+    let recording = Recorder::default();
+    let read = |probes: &Probes| json!(Reply::profile_read(&recording, probes, 0));
+    assert_eq!(
+        read(&Probes::Disabled),
+        json!({"result":"profile_read","overrun":0,"samples":[]})
+    );
+    assert_eq!(
+        read(&Probes::Unsupported)["gpu"],
+        json!({"status":"unsupported"})
+    );
+
+    // Construct real handles without opening a hardware adapter.
+    let (device, _) = wgpu::Device::noop(&wgpu::DeviceDescriptor {
+        required_features: FEATURE,
+        ..Default::default()
+    });
+    let enabled = Probes::Enabled(Box::new(Sampler {
+        period: 1.,
+        buffers: std::array::from_fn(|_| Buffers::new(&device)),
+        ring: Ring::default(),
+    }));
+    let page = read(&enabled);
+    assert_eq!(page["gpu"]["status"], "enabled");
+    assert_eq!(page["gpu"], json!(enabled));
+}
 
 #[test]
 fn probes_require_explicit_opt_in() {
@@ -24,6 +54,9 @@ fn only_nonzero_increasing_pairs_are_valid() {
     }
     let large = [u64::MAX - 3, u64::MAX];
     assert_eq!(ui_ns(bytemuck::bytes_of(&large), 2.5), Some(7.5));
+    for period in [0., -1., f64::INFINITY, f64::NAN] {
+        assert_eq!(ui_ns(bytemuck::bytes_of(&large), period), None);
+    }
 }
 
 #[test]
@@ -150,6 +183,7 @@ fn writes_and_maps_retire_out_of_order_without_allocating() {
         ),
         (0, 1, 1, 1, 1)
     );
+    assert_eq!(ring.late_dropped, 0); // No recording at submission.
     for next in [0, 1, 3] {
         // Slot 2 retired on failure.
         assert_eq!((0..8).find_map(|_| no_progress(&mut ring)).unwrap().0, next);
@@ -158,9 +192,42 @@ fn writes_and_maps_retire_out_of_order_without_allocating() {
 }
 
 #[test]
+fn one_poll_joins_both_the_oldest_and_a_newer_sample() {
+    let mut r = Recorder::default();
+    let mut ring = Ring::default();
+    r.start(std::time::Instant::now);
+    for n in 1..=248 {
+        r.begin();
+        let both = (n == 248).then(|| [ring.slots[0].clone(), ring.slots[1].clone()]);
+        let (state, _) = ring.paint(
+            r.active_serial(),
+            |id, result| r.join(id, result),
+            |mode| {
+                if let Some(signals) = both {
+                    for signal in signals {
+                        signal.mapped(true);
+                    }
+                }
+                nonblocking(mode)
+            },
+            |_, _| unreachable!(),
+            |slot| Ok(Some([12., 35.][slot])),
+        );
+        if n == 248 {
+            // Before finish evicts serial 8, the 240 retained paints are 8..=247.
+            let samples = json!(r.read(0));
+            assert_eq!(samples[0]["serial"], 8);
+            assert_eq!(samples[0]["gpu"], json!({"status":"ready","ui_ns":12.}));
+            assert_eq!(samples[8]["serial"], 16);
+            assert_eq!(samples[8]["gpu"], json!({"status":"ready","ui_ns":35.}));
+            assert_eq!((ring.completed, ring.late_dropped), (2, 0));
+        }
+        r.finish(None, Some(state));
+    }
+}
+
+#[test]
 fn scripted_profile_joins_only_retained_paints_without_allocating() {
-    use crate::viewer::Recorder;
-    use serde_json::json;
     use std::{
         cell::Cell,
         time::{Duration, Instant},
@@ -206,11 +273,16 @@ fn scripted_profile_joins_only_retained_paints_without_allocating() {
             _ => {}
         }
         paint(&mut r, &mut ring);
-        if n == 24 {
-            let before = json!(r.read(115));
-            for i in [0, 8] {
-                assert_eq!(before[i]["gpu"], json!({"status":"pending"}));
+        match n {
+            24 => {
+                let before = json!(r.read(115));
+                for i in [0, 8] {
+                    assert_eq!(before[i]["gpu"], json!({"status":"pending"}));
+                }
             }
+            25 => assert!(ring.serials[2].is_none()), // Successful read.
+            41 => assert!(ring.serials[1].is_none()), // Failed map.
+            _ => {}
         }
     }
     let samples = json!(r.read(0));
@@ -236,6 +308,7 @@ fn scripted_profile_joins_only_retained_paints_without_allocating() {
         paint(&mut r, &mut ring);
     }
     assert_eq!(r.overrun, 8);
+    assert_eq!(json!(r.read(0))[0]["serial"], 109);
     ring.slots[0].clone().mapped(true); // Serial 108 was evicted; 348 is not its replacement.
     paint(&mut r, &mut ring);
     assert_eq!((ring.completed, ring.late_dropped), (3, 1));
