@@ -1984,6 +1984,24 @@ Expect one point on `pass`, none on `ground`. Raw nodes / directed arcs
 are 10 / 26 on highlands, 26 / 86 on town, 128 / 128 on avenues and
 24 / 84 on the layered ridge. Coincident endpoints count separately.
 
+Bake keyed Highlands navigation and require it on open:
+
+```sh
+cargo build --locked --release
+bin=target/release/strategy-engine
+dir=$(mktemp -d)
+jq -c '.recipe.homes=4' scenes/range.jsonl > "$dir/pass.jsonl"
+"$bin" --bake-regions --navigation "$dir/pass.jsonl" "$dir/pass.sqlite"
+"$bin" --regions --navigation "$dir/pass.sqlite" </dev/null
+sqlite3 -readonly "$dir/pass.sqlite" 'SELECT count(*),sum(vertices),sum(length(points)) FROM nav_lines;'
+cargo test --locked --lib regions::navigation
+```
+
+Expect 64 regions, a silent open and `5|18|288` (lines, points, bytes).
+The tests compare every ordered endpoint pair with the resident graph.
+Ordinary bakes omit navigation. Requiring it then fails with `package has
+no navigation section`. No survey command uses the graph yet.
+
 Three controls explain what the simulation must preserve:
 
 - The straight walk from [1, −192] to [−1, 192] must keep exactly two

@@ -273,6 +273,13 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Explain or relax the last-bit pins in `tests/terrain/crest.rs`: the unsplit walk's `z = 2.22e-16` at tick 120 (a lerp rounding at the grid cut, not geometry), `x = 22.000000000000004` at tick 121 and the two-ULP nudge in the start `z`
 - [x] Pin the resident route results that streamed crossings must match (#59)
 - [x] Build the exact route graph from [owned, ordered roads and links](testing.md#compare-resident-and-streamed-routes) (#70)
+- [x] Bake and reopen [keyed Highlands navigation](testing.md#compare-resident-and-streamed-routes) (#81)
+- [ ] Distinguish a missing site from a wrong-type `sites.plan`, or otherwise pin the guard: both now return `missing navigation site`, so tests also pass with the old `length(CAST(plan AS BLOB))` check
+- [ ] Compare `navigation.recipe` with `source.recipe` under `COLLATE BINARY`
+- [ ] Bound type and byte length of every package column before reading it when a package is opened, beyond the navigation section
+- [ ] Reject a second `navigation` header row with a plain package error instead of `QueryReturnedMoreThanOneRow`
+- [ ] Make the reopened graph comparison use the actual roads, stairs, crossings and site opt-outs so it distinguishes “disconnected from roads” from “no connected path”
+- [ ] Compare a disconnected or unreachable endpoint pair through the reopened graph; all tested four-home Highlands layouts are connected
 - [x] Pin span ID order with three spans whose IDs do not follow their positions, and pin the duplicate-point route as literal waypoints (#90)
 - [ ] Evict and reload a cross-region route without losing or adding connections
 - [x] Join a road to a deck at grade without stairs (#57)
@@ -392,9 +399,9 @@ a synthetic grid with 4,096 junctions. Let the simulation, not the camera,
 load terrain and collision data. A seam must not add a waypoint or junction,
 change level or alter the arithmetic used to sample the whole map.
 The [resident reference](testing.md#compare-resident-and-streamed-routes)
-now checks that the graph builds after dropping the world. Next, bake
-keyed routes and check road array order at the first multi-road bake.
-Compare itineraries, forecasts, walkers and cargo before adding authored
+now checks every endpoint pair against the optional baked graph and pins
+road order with two synthetic roads. Next, compare streamed and resident
+itineraries, forecasts, walkers and cargo before adding authored
 crossings, views and edits.
 
 **Exit checks:** route two walkers through the same horizontal position,
