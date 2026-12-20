@@ -74,6 +74,9 @@ impl Editor {
                 Command::Inspect {}
                     | Command::Route { .. }
                     | Command::SupplyPlan {}
+                    | Command::CustodyTrace { .. }
+                    | Command::LaneDistance {}
+                    | Command::SurfaceDistance {}
                     | Command::Census {}
                     | Command::Fingerprint {}
                     | Command::Resident { .. }

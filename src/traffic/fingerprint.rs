@@ -53,6 +53,7 @@ impl Traffic {
             lanes,
             supply,
             custody,
+            distance,
             work,
             districts: _,
             pool: _,
@@ -97,6 +98,12 @@ impl Traffic {
 
         let mut admission = Section::new("lanes");
         lanes.feed(&mut admission);
+        // Optional, versioned suffix: untracked trials keep v2 byte for byte.
+        // Retired traversals cannot be derived after a turn or reassignment.
+        if let Some(ledger) = distance {
+            "surface_distance.v1".feed(&mut admission);
+            ledger.feed(&mut admission);
+        }
         let mut initializer = Section::new("initializer");
         let mut stock = Section::new("supply");
         let mut production = Section::new("production");
@@ -107,8 +114,17 @@ impl Traffic {
         for lane in lanes {
             if supply.is_some() {
                 // Crews can change destination, never home or roster size.
-                lane.flow.from.feed(&mut initializer);
-                lane.flow.count.feed(&mut initializer);
+                let Flow {
+                    from,
+                    count,
+                    to: _,
+                    interval_ticks: _,
+                    trips: _,
+                    cargo: _,
+                    orders: _,
+                } = &lane.flow;
+                from.feed(&mut initializer);
+                count.feed(&mut initializer);
             } else {
                 lane.flow.feed(&mut initializer);
             }

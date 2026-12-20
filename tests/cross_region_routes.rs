@@ -1,5 +1,5 @@
 //! A future streamed simulation must match these resident journeys.
-//! Today the survey can evict and restore the inputs, but cannot run the orders.
+//! Opt-in surveys return itineraries, not permission to travel.
 use glam::DVec3;
 use rusqlite::{Connection, OpenFlags, types::Value as SqlValue};
 use serde_json::{Value, json};
@@ -303,6 +303,190 @@ fn rows(db: &Connection, table: &str) -> Vec<Vec<SqlValue>> {
         .unwrap()
 }
 
+fn route(from: &str, to: &str) -> Action {
+    Action::Route {
+        from: from.into(),
+        to: to.into(),
+    }
+}
+
+#[test]
+fn streamed_route_rejects_malformed_ids_at_decode_before_lookup() {
+    let mut resident = resident(four_homes());
+    let pkg = Package::write(four_homes(), regions::bake_with_navigation);
+    let mut stream = Stream::open_with_navigation(&pkg.0).unwrap();
+    // Distinguish a decode refusal from the separate guard in Stream::execute.
+    let mut streamed = |line: &str| {
+        let action = serde_json::from_str(line).map_err(|e| ("decode", e.to_string()))?;
+        let reply = stream.execute(action).map_err(|e| ("execute", e))?;
+        Ok::<_, (&str, String)>(serde_json::to_vec(&reply).unwrap())
+    };
+    let valid = r#"{"op":"route","from":"plot1","to":"plot2"}"#;
+    let before = streamed(valid).unwrap();
+    let long = "x".repeat(65);
+    for (from, to, reason) in [
+        ("", "plot2", "no connected path for "),
+        (
+            long.as_str(),
+            "plot2",
+            "no connected path for xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        ),
+        ("a/b", "plot2", "no connected path for a/b"),
+        ("a\u{7}b", "plot2", "no connected path for a\u{7}b"),
+        ("a\nb", "plot2", "no connected path for a\nb"),
+        ("", "", "choose two different buildings"),
+    ] {
+        let line = json!({"op":"route","from":from,"to":to}).to_string();
+        let cmd = serde_json::from_str(&line).unwrap();
+        assert_eq!(resident.execute(cmd).unwrap_err(), reason);
+        assert_eq!(
+            streamed(&line).unwrap_err(),
+            (
+                "decode",
+                "id must be 1..64 ASCII letters, digits, underscores or hyphens".into()
+            )
+        );
+        assert_eq!(streamed(valid).unwrap(), before);
+    }
+}
+
+#[test]
+fn streamed_route_requires_both_opt_ins() {
+    let legacy = Package::bake(four_homes());
+    let ask = |mut s: Stream| s.execute(route("plot1", "plot2")).unwrap_err();
+    assert_eq!(ask(legacy.open()), "package has no navigation section");
+    assert_eq!(
+        Stream::open_with_navigation(&legacy.0).err().unwrap(),
+        "package has no navigation section"
+    );
+    let pkg = Package::write(four_homes(), regions::bake_with_navigation);
+    assert_eq!(ask(pkg.open()), "route requires --regions --navigation");
+    let mut stream = Stream::open_with_navigation(&pkg.0).unwrap();
+    for (from, to, reason) in [
+        ("plot1", "plot1", "choose two different buildings"),
+        ("gone", "plot1", "no connected path for gone"),
+        ("plot01", "plot2", "no connected path for plot01"),
+        ("plot1", "pass", "no connected path for pass"),
+    ] {
+        assert_eq!(stream.execute(route(from, to)).unwrap_err(), reason);
+    }
+    let long = "x".repeat(65);
+    assert!(
+        serde_json::from_value::<Action>(json!({"op":"route","from":long,"to":"plot2"})).is_err()
+    );
+    assert!(
+        stream
+            .execute(route("plot1", &long))
+            .unwrap_err()
+            .contains("1..64")
+    );
+}
+
+#[test]
+fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    for source in [
+        include_str!("../scenes/highlands.jsonl"),
+        include_str!("../scenes/range.jsonl"),
+    ] {
+        let mut generate: Value = serde_json::from_str(source).unwrap();
+        generate["recipe"]["homes"] = json!(4);
+        let pkg = Package::write(
+            serde_json::from_value(generate["recipe"].clone()).unwrap(),
+            regions::bake_with_navigation,
+        );
+        let mut orders = String::new();
+        let keys = ["plot1", "plot2", "plot3", "plot4", "pass", "missing"];
+        for from in keys {
+            for to in keys {
+                orders.push_str(&format!("{}\n", json!({"op":"route","from":from,"to":to})));
+            }
+        }
+        let run = |input: &str, workers: &str, streamed: bool| {
+            let mut cmd = Command::new(env!("CARGO_BIN_EXE_strategy-engine"));
+            if streamed {
+                cmd.args(["--regions", "--navigation"]).arg(&pkg.0);
+            }
+            let mut child = cmd
+                .env("STRATEGY_WORKERS", workers)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(input.as_bytes())
+                .unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert_eq!(out.status.code(), Some(1)); // self and missing pairs
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let resident = run(&format!("{generate}\n{orders}"), "1", false);
+        let (_, expected) = resident.split_once('\n').unwrap();
+        assert_eq!(expected.lines().count(), 36);
+        assert_eq!(expected.matches(r#""result":"route""#).count(), 12);
+        for workers in ["1", "4"] {
+            assert_eq!(run(&orders, workers, true), expected);
+        }
+    }
+}
+
+#[test]
+fn route_is_invisible_to_focus_eviction_reload_and_save() {
+    let replay = |query: bool| {
+        let pkg = Package::write(four_homes(), regions::bake_with_navigation);
+        let mut stream = Stream::open_with_navigation(&pkg.0).unwrap();
+        let mut replies = Vec::new();
+        let mut first = None;
+        let mut step = |action| {
+            if query {
+                let reply = stream.execute(route("plot1", "plot2")).unwrap();
+                let bytes = serde_json::to_vec(&reply).unwrap();
+                assert_eq!(first.get_or_insert_with(|| bytes.clone()), &bytes);
+            }
+            let reply = stream.execute(action).unwrap();
+            replies.push(serde_json::to_vec(&reply).unwrap());
+            reply
+        };
+        step(Action::Inspect {});
+        for at in [[0., 0.], [180., 180.], [0., 0.]] {
+            step(Action::Focus { at, pins: vec![] });
+            step(Action::Settle {});
+            let inspect = serde_json::to_value(step(Action::Inspect {})).unwrap();
+            assert_eq!(inspect["sites"].get("plot1").is_some(), at[0] == 0.);
+        }
+        let save = json!({"op":"save","changes":[
+            {"kind":"door","id":"plot1","angle":0},
+            {"kind":"prop","id":"tree108","removed":true}
+        ]});
+        step(serde_json::from_value(save).unwrap());
+        step(Action::Inspect {});
+        replies
+    };
+    assert_eq!(replay(true), replay(false));
+}
+
+#[test]
+fn long_range_route_keeps_the_six_threshold_waypoints() {
+    let strategy_engine::Command::Generate { recipe } =
+        serde_json::from_str(include_str!("../scenes/long-range.jsonl")).unwrap()
+    else {
+        unreachable!()
+    };
+    let pkg = Package::write(recipe, regions::bake_with_navigation);
+    let mut s = Stream::open_with_navigation(&pkg.0).unwrap();
+    let answer = s.execute(route("plot1", "plot2")).unwrap();
+    assert_eq!(
+        serde_json::to_string(&answer).unwrap(),
+        r#"{"result":"route","via":[{"at":[2.5,-6.0],"level":"ground"},{"at":[1.75,-6.0],"level":"ground"},{"at":[0.0,-6.0],"level":"ground"},{"at":[0.0,6.0],"level":"ground"},{"at":[-1.75,6.0],"level":"ground"},{"at":[-2.5,6.0],"level":"ground"}]}"#
+    );
+}
+
 #[test]
 fn navigation_rejects_flags_as_package_names() {
     for flag in ["--schema", "--bogus"] {
@@ -418,7 +602,7 @@ fn navigation_opt_out_is_not_an_unreachable_or_missing_path() {
         UPDATE routes SET paths=json_remove(paths,'$[1]','$[0]');
         UPDATE nav_lines SET vertices=0,points=x'',opted_out=(id='plot1') WHERE id IN ('plot1','plot2');
         UPDATE sites SET plan=json_set(plan,'$.disconnected',json('true')) WHERE id='plot1';").unwrap();
-    let stream = pkg.open();
+    let mut stream = Stream::open_with_navigation(&pkg.0).unwrap();
     let find = |key| {
         stream
             .navigation()
@@ -430,6 +614,14 @@ fn navigation_opt_out_is_not_an_unreachable_or_missing_path() {
     assert_eq!(find("plot1"), Some((true, None)));
     assert_eq!(find("plot2"), Some((false, None)));
     assert_eq!(find("missing"), None);
+    assert_eq!(
+        stream.execute(route("plot2", "plot1")).unwrap_err(),
+        "plot1 disconnected from roads"
+    );
+    assert_eq!(
+        stream.execute(route("plot2", "plot3")).unwrap_err(),
+        "no connected path for plot2"
+    );
 }
 
 macro_rules! corrupt_navigation {
@@ -692,7 +884,7 @@ fn a_prop_can_hit_a_body_in_the_neighbouring_unloaded_cell() {
 }
 
 #[test]
-fn the_survey_does_not_yet_accept_resident_orders() {
+fn the_survey_accepts_route_but_not_resident_simulation_orders() {
     fn ops<T: serde::de::DeserializeOwned + std::fmt::Debug>(schema: &Value) -> BTreeSet<&str> {
         let declared: BTreeSet<_> = schema["oneOf"]
             .as_array()
@@ -717,7 +909,7 @@ fn the_survey_does_not_yet_accept_resident_orders() {
     }
 
     let mut allowed = BTreeSet::from([
-        "focus", "pump", "settle", "inspect", "surface", "save", "capture",
+        "focus", "pump", "settle", "inspect", "surface", "save", "capture", "route", "probe",
     ]);
     // The v2 writer adds the water probe even when the map itself is dry.
     let pkg = Package::bake(range());
@@ -728,7 +920,14 @@ fn the_survey_does_not_yet_accept_resident_orders() {
     if version == 2 {
         allowed.insert("water");
     }
-    let survey = json!(schemars::schema_for!(Action));
+    let survey = json!(Action::schema());
+    let reply = &survey["$defs"]["NavigationReply"]["oneOf"][0]["properties"];
+    assert_eq!(reply["result"]["const"], "route");
+    assert_eq!(reply["via"]["items"]["$ref"], "#/$defs/RoutePoint");
+    assert_eq!(
+        survey["$defs"]["RoutePoint"]["required"],
+        json!(["at", "level"])
+    );
     assert_eq!(
         ops::<Action>(&survey),
         allowed,

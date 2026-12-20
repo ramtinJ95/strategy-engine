@@ -67,7 +67,7 @@ fn compare(world: &World, avoid: Option<&str>) {
 pub(crate) fn compare_with(
     world: &World,
     avoid: Option<&str>,
-    package: Option<crate::regions::Navigation>,
+    mut package: Option<crate::regions::Navigation>,
 ) {
     let mut reference = world.snapshot();
     let mut actual = world.snapshot();
@@ -86,7 +86,7 @@ pub(crate) fn compare_with(
             *path = nav.paths[*id].2.clone();
         }
         assert_eq!(actual.paths, reference.paths);
-        &nav._graph
+        &nav.graph
     } else {
         input = Inputs::from(&actual);
         graph = Network::build(&input, |id| id).unwrap();
@@ -107,12 +107,24 @@ pub(crate) fn compare_with(
         }
     }
     reference.network.set(Ok(old)).unwrap();
-    let baked = package.is_some();
-    let empty = World::default();
-    if let Some(nav) = package {
-        // No resident pass to rebuild if the injected graph is bypassed.
-        actual.world = &empty;
-        actual.network.set(Ok(nav._graph)).unwrap();
+    if let Some(nav) = &mut package {
+        // The pass ends are not buildings. Bind test-only, zero-length
+        // approaches to the original and reopened road ends respectively.
+        let pass = &world.roads["pass"];
+        let road = nav.roads().find(|(id, _)| *id == "pass").unwrap().1;
+        let last = pass.len() - 1;
+        let ends = [
+            ("pass_start", pass[0], road[0]),
+            ("pass_end", pass[last], road[last]),
+        ];
+        for (id, original, stored) in ends {
+            reference
+                .paths
+                .insert(id, Some(Road::Plain(vec![original])));
+            let path = Some(Road::Plain(vec![stored]));
+            nav.paths
+                .insert(id.into(), (crate::Side::West, false, path));
+        }
     }
     let mut session = Session {
         world: world.clone(),
@@ -122,7 +134,14 @@ pub(crate) fn compare_with(
     for &from in &ids {
         for &to in &ids {
             let expected = reference.between(from, to);
-            let got = if baked || avoid.is_some() {
+            let got = if let Some(nav) = &package {
+                let route = nav.route(from, to);
+                assert_eq!(
+                    serde_json::to_vec(&expected).unwrap(),
+                    serde_json::to_vec(&route).unwrap()
+                );
+                route
+            } else if avoid.is_some() {
                 actual.between(from, to)
             } else {
                 session
@@ -142,6 +161,54 @@ pub(crate) fn compare_with(
             );
         }
     }
+}
+
+#[test]
+fn north_grade_precedes_south() {
+    let world = scene(include_str!("../../scenes/terrace-rim.jsonl"));
+    let links = world.spans.links("pass");
+    assert!(
+        links
+            .grades()
+            .eq([links.north.unwrap(), links.south.unwrap()])
+    );
+}
+
+#[test]
+fn skew_road_joins_the_north_grade_only_at_its_end() {
+    let mut s = Session {
+        world: scene(include_str!("../../scenes/terrace-rim.jsonl")),
+        ..Session::default()
+    };
+    let road = |z: f64| {
+        serde_json::from_value(json!({"op":"road","id":"north_lane",
+        "level":"ground","points":[[-7,z],[1,-9]]}))
+        .unwrap()
+    };
+    assert!(
+        s.execute(road(-9.))
+            .unwrap_err()
+            .contains("north terrace landing")
+    );
+    s.execute(road(-9. - 1e-12)).unwrap();
+    let input = Inputs::from(&s.world.snapshot());
+    let graph = Network::build(&input, |id| id).unwrap();
+    let landing = DVec2::new(1., -9.);
+    let lane = graph.segments.iter().find(|p| p.b == landing).unwrap();
+    let grade = graph.segments.iter().find(|p| p.a == landing).unwrap();
+    assert_eq!(grade.levels, [GROUND, "pass"]);
+    assert_eq!(lane.a, DVec2::new(-7., -9. - 1e-12));
+    let cuts = |s: &Segment| {
+        s.cuts
+            .iter()
+            .map(|&i| graph.nodes[i].at)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(cuts(lane), [lane.a, landing, landing]);
+    // Both the skew lane and the existing deck road share their endpoints.
+    let deck = DVec2::new(1., -7.);
+    assert_eq!(cuts(grade), [landing, landing, deck, deck]);
+    assert!(lane.cuts.iter().any(|i| grade.cuts.contains(i)));
 }
 
 #[test]

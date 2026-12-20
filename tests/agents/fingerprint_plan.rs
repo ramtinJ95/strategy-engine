@@ -12,10 +12,15 @@ fn layout() -> Value {
     })
 }
 
-fn read(plan: &Value) -> Fingerprint {
+fn map(plan: &Value) -> Session {
     let mut s = Session::default();
+    let cmd = json!({"op":"map","plan":plan});
+    s.execute(serde_json::from_value(cmd).unwrap()).unwrap();
+    s
+}
+
+fn read(s: &mut Session) -> Fingerprint {
     for cmd in [
-        json!({"op":"map","plan":plan}),
         json!({"op":"traffic","flows":[{"from":"from","to":"to","count":1,"interval_ticks":24}]}),
         json!({"op":"step","ticks":60}),
     ] {
@@ -28,7 +33,7 @@ fn read(plan: &Value) -> Fingerprint {
 }
 
 fn compare(a: &Value, b: &Value, field: &str) {
-    let (mut before, mut after) = (read(a), read(b));
+    let (mut before, mut after) = (read(&mut map(a)), read(&mut map(b)));
     assert_ne!(
         before.sections.remove("plan"),
         after.sections.remove("plan"),
@@ -36,6 +41,30 @@ fn compare(a: &Value, b: &Value, field: &str) {
     );
     assert_ne!(before.combined, after.combined, "{field}");
     assert_eq!(before.sections, after.sections, "{field}");
+}
+
+#[test]
+fn fingerprint_tracks_boulder_level_off_the_delivery_route() {
+    let mut plan = layout();
+    plan["spans"]["pass"] = json!({"center":[40,40],"size":[36,12],"height":5,
+        "clear_height":3.25,"opening_width":10});
+    plan["sites"]["boulder"] =
+        json!({"center":[43,42.5],"size":[3,3],"prop":"boulder","level":"ground"});
+    let mut raised = plan.clone();
+    raised["sites"]["boulder"]["level"] = json!("pass");
+    compare(&plan, &raised, "site level");
+
+    // Both plots are outside the span. Swap explicit and implicit ground:
+    // the suffix still contains exactly one "ground", but on a different ID.
+    plan["sites"]["boulder"]["center"] = json!([65, 40]);
+    plan["sites"]["other"] = json!({"center":[75,40],"size":[3,3],"prop":"boulder"});
+    let mut swapped = plan.clone();
+    swapped["sites"]["boulder"]
+        .as_object_mut()
+        .unwrap()
+        .remove("level");
+    swapped["sites"]["other"]["level"] = json!("ground");
+    compare(&plan, &swapped, "site level owner");
 }
 
 #[test]
@@ -85,8 +114,8 @@ fn fingerprint_tracks_turned_bank_fields_off_the_delivery_route() {
 
 // Keep the delivery in the flat pass. Only the saved river controls differ,
 // never the roads, buildings or traffic state.
-fn compare_river(field: &str, value: Value) {
-    let plan = json!({
+fn river_plan() -> Value {
+    json!({
         "roads":{"path":[[-2,0],[2,0]]},
         "sites":{
             "from":{"center":[-6,0],"size":[4,4],"door":"east","door_angle":90},
@@ -94,7 +123,22 @@ fn compare_river(field: &str, value: Value) {
         },
         "relief":{"seed":3,"side":96,"peak":14,"half_pass":10},
         "hydrology":{"spillway":{"id":1,"at":[24,-16],"release_lps":1450},"runoff_mm_day":20}
-    });
+    })
+}
+
+#[test]
+fn fingerprint_matches_wet_map_and_independent_hydrology_edit() {
+    let mut plan = river_plan();
+    let mut wet = map(&plan);
+    let water = plan["hydrology"].take();
+    let mut dry = map(&plan);
+    let edit = json!({"op":"hydrology","plan":water});
+    dry.execute(serde_json::from_value(edit).unwrap()).unwrap();
+    assert_eq!(read(&mut wet), read(&mut dry));
+}
+
+fn compare_river(field: &str, value: Value) {
+    let plan = river_plan();
     let mut edited = plan.clone();
     *edited.pointer_mut(field).unwrap() = value;
     compare(&plan, &edited, field);
@@ -115,6 +159,7 @@ river_fields! {
     fingerprint_spillway: "/hydrology/spillway" => json!({"id":2,"at":[28,-16],"release_lps":1450}),
     fingerprint_spillway_id: "/hydrology/spillway/id" => json!(2),
     fingerprint_spillway_at: "/hydrology/spillway/at" => json!([28,-16]),
+    fingerprint_spillway_sign: "/hydrology/spillway/at/0" => json!(-24),
     fingerprint_spillway_release: "/hydrology/spillway/release_lps" => json!(1500),
 }
 

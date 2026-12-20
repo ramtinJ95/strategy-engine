@@ -7,10 +7,11 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 
 pub(crate) const EPS: f64 = 1e-8;
 
-/// An already resolved network waypoint. Its ID is borrowed from the
-/// world, so a route can outlive the snapshot's temporary projections.
-#[derive(Clone, Copy, Debug, serde::Serialize)]
+// Borrow the level from the world, not the snapshot's temporary projections.
+/// A route waypoint: position [x, z] in metres and the level to follow there.
+#[derive(Clone, Copy, Debug, serde::Serialize, schemars::JsonSchema)]
 pub struct RoutePoint<'a> {
+    #[schemars(with = "[f64; 2]")]
     pub at: DVec2,
     pub level: &'a str,
 }
@@ -39,7 +40,10 @@ impl Road {
         &self,
         world: &'a World,
     ) -> impl DoubleEndedIterator<Item = RoutePoint<'a>> {
-        let level = self.owner(world);
+        self.on_level(self.owner(world))
+    }
+
+    fn on_level<'a>(&self, level: &'a str) -> impl DoubleEndedIterator<Item = RoutePoint<'a>> {
         self.iter().map(move |&at| RoutePoint { at, level })
     }
 }
@@ -110,38 +114,95 @@ impl<'a> Segment<'a> {
     }
 }
 
-impl<'a> Snapshot<'a> {
-    pub(crate) fn path(&self, id: &str) -> Result<&Road, String> {
-        self.paths
-            .get(id)
-            .and_then(|p| p.as_ref())
+impl<'a> Routing<'a> for Snapshot<'a> {
+    fn disconnected(&self, id: &str) -> bool {
+        self.world.sites.get(id).is_some_and(|s| s.disconnected)
+    }
+
+    fn connection(&self, id: &str) -> Option<&Road> {
+        self.paths.get(id).and_then(Option::as_ref)
+    }
+
+    fn level(&self, path: &Road) -> &'a str {
+        path.owner(self.world)
+    }
+
+    fn graph(&self) -> Result<&Network<'a>, String> {
+        self.network
+            .get_or_init(|| Network::build(&Inputs::from(self), |id| self.world.level_id(id)))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    fn has_grades(&self) -> bool {
+        self.crossings.values().any(|c| c.grades().next().is_some())
+    }
+
+    fn native_road(&self) -> Option<&Road> {
+        self.world
+            .relief
+            .as_ref()
+            .and_then(|_| self.roads().find(|r| matches!(r, Road::Native { .. })))
+    }
+}
+
+/// Door access, level identity and the graph must belong to one revision.
+pub(crate) trait Routing<'a> {
+    fn disconnected(&self, id: &str) -> bool;
+    fn connection(&self, id: &str) -> Option<&Road>;
+    fn level(&self, path: &Road) -> &'a str;
+    fn graph(&self) -> Result<&Network<'a>, String>;
+    fn has_grades(&self) -> bool;
+    fn native_road(&self) -> Option<&Road>;
+
+    fn path(&self, id: &str) -> Result<&Road, String> {
+        self.connection(id)
             .ok_or_else(|| format!("no connected path for {id}"))
     }
 
-    pub(crate) fn between(&self, from: &str, to: &str) -> Result<Vec<RoutePoint<'a>>, String> {
+    fn route(&self, from: &str, to: &str) -> Result<Vec<RoutePoint<'a>>, String> {
+        let via = self.between(from, to)?;
+        if !crate::Route::POINT_COUNTS.contains(&via.len())
+            || !via.iter().all(|p| crate::in_bounds(p.at))
+        {
+            return Err(crate::Route::LIMIT.into());
+        }
+        Ok(via)
+    }
+
+    fn between(&self, from: &str, to: &str) -> Result<Vec<RoutePoint<'a>>, String> {
+        self.between_with(from, to, |point, _| point)
+    }
+
+    // The flag belongs to the incoming graph leg, never a door approach.
+    fn between_with<T>(
+        &self,
+        from: &str,
+        to: &str,
+        mut resolve: impl FnMut(RoutePoint<'a>, bool) -> T,
+    ) -> Result<Vec<T>, String> {
         if from == to {
             return Err("choose two different buildings".into());
         }
         // Opting out the destination can also leave the origin with no
         // generated road. Name the edit that broke the pair first.
         for id in [from, to] {
-            if self.world.sites.get(id).is_some_and(|s| s.disconnected) {
+            if self.disconnected(id) {
                 return Err(format!("{id} disconnected from roads"));
             }
         }
         let start = self.path(from)?;
         let end = self.path(to)?;
-        let graph = self
-            .network
-            .get_or_init(|| Network::build(&Inputs::from(self), |id| self.world.level_id(id)))
-            .as_ref()
-            .map_err(Clone::clone)?;
-        let endpoint = |path: &Road| path.tagged(self.world).next_back().expect("connected path");
+        let graph = self.graph()?;
+        let endpoint = |path: &Road| RoutePoint {
+            at: *path.last().expect("connected path"),
+            level: self.level(path),
+        };
         let (a, b) = (endpoint(start), endpoint(end));
         let road = graph.shortest(a, b).ok_or_else(|| {
             let mut reason = format!("no road connection from {from} to {to}");
             if a.level != b.level {
-                let links = if self.crossings.values().any(|c| c.grades().next().is_some()) {
+                let links = if self.has_grades() {
                     "stairs or grade links"
                 } else {
                     "stairs"
@@ -153,11 +214,30 @@ impl<'a> Snapshot<'a> {
             }
             reason
         })?;
+        // Classify each original pair before coalescing junctions. A chain
+        // of EPS joins can leave the retained point off the next stroke.
+        // The first graph point is already the end of the start path.
+        let native = self.native_road();
+        let legs = road.windows(2).map(|p| {
+            let follows = p[0].level == GROUND
+                && p[1].level == GROUND
+                && native.is_some_and(|r| r.native_leg(p[0].at, p[1].at));
+            (p[1], follows)
+        });
         let mut route = Vec::with_capacity(start.len() + road.len() + end.len());
-        route.extend(start.tagged(self.world));
-        route.extend(road);
-        route.extend(end.tagged(self.world).rev());
-        route.dedup_by(|a, b| a.level == b.level && a.at.distance(b.at) <= EPS);
+        let mut last: Option<RoutePoint<'a>> = None;
+        for (p, follows) in start
+            .on_level(a.level)
+            .map(|p| (p, false))
+            .chain(legs)
+            .chain(end.on_level(b.level).rev().map(|p| (p, false)))
+        {
+            if last.is_some_and(|q| p.level == q.level && p.at.distance(q.at) <= EPS) {
+                continue;
+            }
+            route.push(resolve(p, follows));
+            last = Some(p);
+        }
         Ok(route)
     }
 }

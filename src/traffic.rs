@@ -2,10 +2,12 @@
 //! against static geometry once. Walkers then share that route, not a
 //! copy of its waypoints or a scan of every building on every tick.
 #[cfg(test)]
-mod allocations;
+pub(crate) mod allocations;
 mod control;
 pub use control::Control;
 pub mod custody;
+mod distance;
+pub use distance::{CellDistance, SurfaceDistance};
 mod fingerprint;
 mod priority;
 mod space;
@@ -173,7 +175,12 @@ impl Lane {
 
     // One single-file road cannot safely reverse while the tail is still
     // outbound. Only this flow waits for its last worker, not the town.
-    fn turn(&mut self, agents: &mut [Agent], tick: u64) {
+    fn turn(&mut self, agents: &mut [Agent], tick: u64, distance: &mut Option<distance::Ledger>) {
+        // Supply may already have cleared active. Arrived still belongs to
+        // the route we actually walked, including any diversion.
+        if let Some(ledger) = distance {
+            ledger.retire(agents[0].lane, self);
+        }
         if let Some(detour) = self.detour.take() {
             self.leg = detour.original;
         }
@@ -235,6 +242,18 @@ impl Leg {
             to: to.into(),
         };
         let forecast = Motion::forecast_on(map.world, route, SPEED, width, HEIGHT, Some(map))?;
+        // A tight turn at a tunnel door can catch an open leaf even on
+        // a connected path. Refuse dispatch before publishing a stuck crew.
+        if let MotionStatus::Blocked { hit } = &forecast.status
+            && [from, to]
+                .iter()
+                .any(|id| map.world.sites[*id].level.is_some())
+        {
+            return Err(format!(
+                "route from {from} to {to} blocked by {} / {:?}",
+                hit.site, hit.part
+            ));
+        }
         let mut offsets = vec![0.];
         let start = forecast.points[0];
         let mut bounds = (start, start);
@@ -249,6 +268,17 @@ impl Leg {
             offsets,
             bounds,
         }))
+    }
+
+    fn pose(&self, world: &World, a: &Agent) -> crate::Pose {
+        let trip = &self.forecast;
+        trip.foot_pose(
+            world,
+            a.position,
+            trip.goal(a.elapsed).min(trip.distance),
+            a.state == State::Walking,
+            |d| self.point(d),
+        )
     }
 
     fn sample(&self, elapsed: u64) -> (DVec3, usize, State) {
@@ -346,7 +376,7 @@ pub enum TrafficStatus {
 
 /// Cumulative route distance in integer micrometres, indexed by lane.
 #[derive(Debug, Serialize, JsonSchema)]
-#[schemars(extend("allOf" = [{"required":["result"], "properties":{"result":{"const":"lane_distance"}}}]))]
+#[schemars(extend("allOf" = [{"required":["result"], "properties":{"result":{"type":"string","const":"lane_distance"}}}]))]
 pub struct LaneDistance {
     pub tick: u64,
     #[schemars(length(min = 1, max = 256))]
@@ -386,6 +416,8 @@ pub struct Traffic {
     pub supply: Option<Box<Supply>>,
     #[serde(skip)]
     custody: Option<Box<custody::Custody>>,
+    #[serde(skip)]
+    distance: Option<distance::Ledger>,
     pub status: TrafficStatus,
     pub arrived: usize,
     pub agents: Vec<Agent>,
@@ -410,6 +442,7 @@ impl Clone for Traffic {
             tick: self.tick,
             supply: self.supply.clone(),
             custody: self.custody.clone(),
+            distance: self.distance.clone(),
             status: self.status,
             arrived: self.arrived,
             agents: self.agents.clone(),
@@ -495,6 +528,7 @@ impl Traffic {
             custody: supply
                 .as_ref()
                 .map(|board| Box::new(custody::Custody::new(agents.len(), board.requests.len()))),
+            distance: None,
             supply,
             status: TrafficStatus::Running,
             arrived: 0,
@@ -556,37 +590,43 @@ impl Traffic {
         } else {
             &lane.leg
         };
-        let trip = &leg.forecast;
-        let distance = trip.goal(a.elapsed).min(trip.distance);
-        Ok(trip.foot_pose(
-            world,
-            a.position,
-            distance,
-            a.state == State::Walking,
-            |d| leg.point(d),
-        ))
+        Ok(leg.pose(world, a))
     }
 
     pub(crate) fn lane_distance(&self) -> Result<LaneDistance, String> {
-        // A turn discards elapsed prefixes and can restore a different route.
-        if self.supply.is_some() || self.lanes.iter().any(|lane| lane.flow.trips != 1) {
+        if self.distance.is_none()
+            && (self.supply.is_some() || self.lanes.iter().any(|lane| lane.flow.trips != 1))
+        {
             return Err(
-                "lane_distance requires single-trip traffic; returns discard travel history".into(),
+                "lane_distance requires single-trip traffic or track_distance at tick zero".into(),
             );
         }
-        // Traffic::start bounds lanes and residents before building the trial.
-        // Even 16,384 routes of 4,095 segments of 30 km fit in u64 µm.
-        let mut lanes_um = vec![0; self.lanes.len()];
+        // Up to 2^14 residents contribute one u64 prefix each (sum < 2^78).
+        // Flat building routes bypass the 4,096-point terrain profile cap,
+        // so check even the live sum against the compact reply's u64 limit.
+        let overflow = "lane_distance exceeds u64; read surface_distance instead";
+        let mut lanes_um = vec![0u64; self.lanes.len()];
         for a in &self.agents {
             // Only accepted moves advance elapsed. Arrival keeps it even
             // after position disappears; clamp the last step to the stop.
-            let f = &self.lanes[a.lane].leg.forecast;
-            let metres = f.goal(a.elapsed).min(f.distance);
-            lanes_um[a.lane] += (metres * 1_000_000.).round() as u64;
+            lanes_um[a.lane] = lanes_um[a.lane]
+                .checked_add(self.lanes[a.lane].leg.prefix_um(a.elapsed))
+                .ok_or(overflow)?;
+        }
+        if let Some(ledger) = &self.distance {
+            for (id, value) in lanes_um.iter_mut().enumerate() {
+                *value = (u128::from(*value) + ledger.retired_um(id))
+                    .try_into()
+                    .map_err(|_| overflow)?;
+            }
         }
         Ok(LaneDistance {
             tick: self.tick,
-            total_um: lanes_um.iter().sum(),
+            total_um: lanes_um
+                .iter()
+                .copied()
+                .try_fold(0u64, u64::checked_add)
+                .ok_or(overflow)?,
             lanes_um,
         })
     }
@@ -665,6 +705,7 @@ impl Traffic {
             tick,
             supply,
             custody,
+            distance,
             status,
             arrived,
             agents,
@@ -681,6 +722,7 @@ impl Traffic {
         assert_eq!(*work, other.work);
         assert_eq!(supply, &other.supply);
         assert_eq!(custody, &other.custody);
+        assert_eq!(distance, &other.distance);
         assert_eq!(lanes, &other.lanes);
         assert_eq!(agents.len(), other.agents.len());
         for (i, (a, b)) in agents.iter().zip(&other.agents).enumerate() {
@@ -745,7 +787,11 @@ impl Traffic {
         for lane in &mut self.lanes {
             let n = usize::from(lane.flow.count);
             if lane.needs_turn() && lane.arrived == lane.flow.count && self.tick > lane.ready_at {
-                lane.turn(&mut self.agents[offset..offset + n], self.tick);
+                lane.turn(
+                    &mut self.agents[offset..offset + n],
+                    self.tick,
+                    &mut self.distance,
+                );
                 self.arrived -= n;
             }
             offset += n;
@@ -761,7 +807,13 @@ impl Traffic {
             })
     }
 
-    pub(crate) fn poses(&self, output: &mut Frame, camera: crate::Camera, floor: f32) {
+    pub(crate) fn poses(
+        &self,
+        world: &World,
+        output: &mut Frame,
+        camera: crate::Camera,
+        floor: f32,
+    ) {
         let visible = camera.traffic_view(floor, output.light.direction);
         for a in &self.agents {
             let Some(p) = a.position.filter(|p| visible(*p)) else {
@@ -773,8 +825,7 @@ impl Traffic {
                 p,
                 DVec3::new(WIDTH, HEIGHT, WIDTH),
                 trip.heading_at(a.next),
-                trip.goal(a.elapsed),
-                a.state == State::Walking,
+                lane.leg.pose(world, a),
             );
             output.push(pose, !lane.returning && lane.flow.cargo.is_some());
         }
@@ -881,19 +932,69 @@ fn move_agents(
 }
 
 #[cfg(test)]
+#[path = "../tests/agents/off_camera/avenues.rs"]
+mod avenues;
+
+#[cfg(test)]
 mod scale {
     use super::*;
     use crate::Session;
 
-    fn avenues() -> Traffic {
+    fn avenues_session(scene: &str) -> Session {
         let mut s = Session::default();
-        for line in include_str!("../scenes/avenues.jsonl").lines() {
+        for line in scene.lines() {
             s.execute(serde_json::from_str(line).unwrap()).unwrap();
         }
         let t = s.traffic().unwrap();
         assert_eq!(t.census().total, 8192);
         assert_eq!(t.census().districts, 64);
-        t.clone()
+        s
+    }
+
+    fn avenues() -> Traffic {
+        avenues_session(avenues::SCENE).traffic().unwrap().clone()
+    }
+
+    #[test]
+    fn fingerprint_avenues_hands_all_districts_to_the_pool() {
+        // workers::pool is process-wide. Give each limit a fresh OnceLock
+        // without changing the environment or the pool of any other test.
+        const CHILD: &str = "AVENUES_SPLIT_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            for limit in ["1", "4"] {
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "traffic::scale::fingerprint_avenues_hands_all_districts_to_the_pool",
+                    ])
+                    .env(CHILD, "1")
+                    .env("STRATEGY_WORKERS", limit)
+                    .output()
+                    .unwrap();
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                assert!(
+                    output.status.success() && stdout.contains("1 passed"),
+                    "{limit} workers: {stdout}{}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            return;
+        }
+
+        let limit: usize = std::env::var("STRATEGY_WORKERS").unwrap().parse().unwrap();
+        for (scene, command) in [
+            (avenues::SCENE, crate::Command::StepCensus { ticks: 1 }),
+            // Playback advances the off-camera trial with Step.
+            (&avenues::loaded(), crate::Command::Step { ticks: 1 }),
+        ] {
+            let mut s = avenues_session(scene);
+            assert_eq!(s.traffic().unwrap().census().worker_limit, limit);
+            let pool = crate::workers::pool().unwrap();
+            space::assert_split(pool, if limit == 4 { 64 } else { 0 }, || {
+                s.execute(command).unwrap();
+            });
+            assert_eq!(s.traffic().unwrap().tick, 1);
+        }
     }
 
     #[cfg(debug_assertions)]

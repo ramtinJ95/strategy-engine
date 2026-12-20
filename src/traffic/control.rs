@@ -4,7 +4,7 @@ use super::{Leg, MotionStatus, State, Traffic, World};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Control {
     Hold,
@@ -129,6 +129,9 @@ impl Traffic {
                 let reserve = self.supply.as_ref().is_some_and(|s| s.right_of_way);
                 if reserve {
                     super::priority::check_detour(&self.lanes, index, &next)?;
+                }
+                if let Some(ledger) = &mut self.distance {
+                    ledger.divert(index, lane, &next, &road, walked)?;
                 }
                 // No mutations until all checks pass. Preserve even the
                 // exact stored positions. Collinear cuts may have changed.

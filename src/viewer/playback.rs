@@ -1,5 +1,7 @@
 //! The viewer supplies time, never a variable physics delta. A trace opens
 //! paused at its recorded tick. Losing focus never queues a burst of ticks.
+mod custody;
+
 use super::{Editor, GOLD, Probe, comparison::Comparison, drive::DisplayTime, pressed_once};
 use crate::{Command, MotionStatus, Route, TICK_HZ, Trial, traffic::TrafficStatus};
 use eframe::egui::{self, Key, Ui};
@@ -32,6 +34,7 @@ pub(super) struct Playback {
     started: Option<(Time, u64)>,
     pub(super) display_time: Option<DisplayTime>,
     pub step_time: Duration,
+    pub advanced: Option<[u64; 2]>,
     pub comparison: Option<Comparison>,
     pub lane: usize,
     request: usize,
@@ -59,18 +62,22 @@ impl Playback {
             // An OS sleep or a stalled renderer is a pause, not fast forward.
             self.pause();
         } else if ticks > 0 {
-            self.step(editor, ticks as u32);
+            self.step(editor, tick, ticks as u32);
         }
     }
 
-    fn step(&mut self, editor: &mut Editor, ticks: u32) {
+    fn step(&mut self, editor: &mut Editor, before: u64, ticks: u32) {
         let start = Instant::now();
         editor
             .session
             .execute(Command::Step { ticks })
             .expect("active trial and bounded step");
         self.step_time += start.elapsed();
-        if !editor.session.trial.as_ref().unwrap().clock().1 {
+        let (after, moving) = editor.session.trial.as_ref().unwrap().clock();
+        if self.display_time.is_some() && after > before {
+            self.advanced.get_or_insert([before + 1, after])[1] = after;
+        }
+        if !moving {
             self.pause();
         }
     }
@@ -351,7 +358,7 @@ impl Playback {
                     editor.error = None;
                 } else if moving && enabled && (next || single) {
                     self.pause();
-                    self.step(editor, 1);
+                    self.step(editor, tick, 1);
                     ui.ctx().request_repaint();
                 } else if moving && enabled && (toggle || play) {
                     self.started = self.started.is_none().then_some((now, tick));
@@ -375,7 +382,7 @@ impl Playback {
         self.request = self.request.min(board.requests.len() - 1);
         let mut command = None;
         ui.add_enabled_ui(enabled, |ui| {
-            ui.colored_label(GOLD, "Delivery requests");
+            custody::heading(ui, t);
             let label = |i: usize| {
                 let r = &board.requests[i];
                 format!(

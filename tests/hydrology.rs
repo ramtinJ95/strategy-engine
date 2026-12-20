@@ -1,3 +1,5 @@
+mod common;
+
 use serde_json::{Value, json};
 use strategy_engine::{Command, Session};
 
@@ -19,13 +21,62 @@ fn river() -> Session {
     s
 }
 
+fn outlet_map() -> Value {
+    json!({"op":"map","plan":{
+        "sites":{},"relief":{"seed":12,"side":96,"peak":14,"half_pass":10},
+        "hydrology":{"spillway":{"id":1,"at":[24,-16],"release_lps":1450},"runoff_mm_day":20}
+    }})
+}
+
+#[test]
+fn bank_bed_is_the_same_ground_on_both_sides_of_the_relief_frame() {
+    let mut s = Session::default();
+    let mut map = outlet_map();
+    send(&mut s, map.clone());
+    // Channel, dry hillside and the future tunnel floor.
+    let controls = [[44, 0], [-30, -6], [0, 36]].map(|at| json!({"op":"water","at":at}));
+    let before = controls.each_ref().map(|q| send(&mut s, q.clone()));
+    assert!(before[0]["depth"].as_f64().unwrap() > 0.);
+    assert!(before[1]["bed_elevation"].as_f64().unwrap() > 0.);
+    assert_eq!(before[1]["depth"], 0.);
+    assert_eq!(before[2]["bed_elevation"], 0.);
+
+    // One south bank covers z=36+8 through 36+8+11. The relief ends at 96/2.
+    map["plan"]["spans"] = json!({"pass":{
+        "center":[0,36],"size":[16,12],"height":5,"clear_height":3.25,
+        "opening_width":5,"orientation":"north_south",
+        "south_bank":{"length":11,"height":5,"link_x":0}
+    }});
+    send(&mut s, map);
+    // The deck owns the walking rim. The bank includes its edge for
+    // water, which samples the bed below the deck, never the deck itself.
+    for (z, level, part, bed) in [
+        (44_f64.next_down(), "pass", "span", 0.),
+        (44., "pass", "span", 5.),
+        (44_f64.next_up(), "ground", "terrace", 5.),
+        (46., "ground", "terrace", 5.),
+        (48., "ground", "terrace", 5.),
+        (50., "ground", "terrace", 5.),
+    ] {
+        let surface = send(&mut s, json!({"op":"surface","at":[0,z]}));
+        assert_eq!(surface["level"], level, "z={z}");
+        assert_eq!(surface["part"], part, "z={z}");
+        assert_eq!(surface["elevation"], 5.);
+        let water = send(&mut s, json!({"op":"water","at":[0,z]}));
+        assert_eq!(water["bed_elevation"], bed, "z={z}");
+        assert_eq!(water["depth"], 0.);
+        assert_eq!(water.get("surface_elevation"), Some(&Value::Null));
+        assert_eq!(water["wetness"], 0., "z={z}");
+        assert_eq!(water["current"], json!([0., 0.]), "z={z}");
+        assert_eq!(water["discharge_lps"], 0., "z={z}");
+    }
+    assert_eq!(controls.map(|q| send(&mut s, q)), before);
+}
+
 #[test]
 fn outlet_four_metres_from_the_frame_keeps_its_basin() {
     let mut s = Session::default();
-    let mut map = json!({"op":"map","plan":{
-        "sites":{},"relief":{"seed":12,"side":96,"peak":14,"half_pass":10},
-        "hydrology":{"spillway":{"id":1,"at":[24,-16],"release_lps":1450},"runoff_mm_day":20}
-    }});
+    let mut map = outlet_map();
     send(&mut s, map.clone());
     let probe = json!({"op":"water","at":[44,0]});
     let basin = send(&mut s, probe.clone());
@@ -325,7 +376,8 @@ fn walker_follows_dry_bank_below_zero() {
 
 #[test]
 fn baker_rejects_invalid_spillways_before_creating_a_file_and_writes_valid_water_in_v2() {
-    let dest = std::env::temp_dir().join(format!("cli-river-{}.sqlite", std::process::id()));
+    let temp = common::TempDir::new("cli-river");
+    let dest = temp.0.join("river.sqlite");
     let bake = |scene: &std::path::Path| {
         std::process::Command::new(env!("CARGO_BIN_EXE_strategy-engine"))
             .arg("--bake-regions")
@@ -339,7 +391,6 @@ fn baker_rejects_invalid_spillways_before_creating_a_file_and_writes_valid_water
     scene["recipe"]["hydrology"]["spillway"]["at"] = json!([0, 0]);
     std::fs::write(&invalid, scene.to_string()).unwrap();
     let output = bake(&invalid);
-    std::fs::remove_file(invalid).unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("spillway"));
     assert!(!dest.exists());
@@ -362,8 +413,6 @@ fn baker_rejects_invalid_spillways_before_creating_a_file_and_writes_valid_water
         )
         .unwrap();
     assert!(wet > 1);
-    drop(db);
-    std::fs::remove_file(dest).unwrap();
 }
 
 #[test]

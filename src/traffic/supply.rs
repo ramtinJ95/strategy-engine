@@ -182,6 +182,12 @@ pub struct Supply {
 crate::fingerprint::record!(Delivery: request, credited);
 
 impl Supply {
+    pub(super) fn routes(&self, crew: usize) -> impl Iterator<Item = &Lane> {
+        self.choices[crew]
+            .iter()
+            .map(|&id| &self.requests[id].route)
+    }
+
     pub(super) fn fingerprint(
         &self,
         initializer: &mut crate::fingerprint::Section,
@@ -218,9 +224,15 @@ impl Supply {
             route,
         } in requests
         {
-            demand.from.feed(initializer);
-            demand.to.feed(initializer);
-            demand.good.feed(initializer);
+            let Demand {
+                from,
+                to,
+                good,
+                units: _, // Reorders change live demand, not the initial quantity.
+            } = demand;
+            from.feed(initializer);
+            to.feed(initializer);
+            good.feed(initializer);
             initial_units.feed(initializer);
 
             demand.feed(ledger);
@@ -490,12 +502,12 @@ impl Traffic {
                 changed = true;
                 self.arrived -= usize::from(lane.arrived);
                 if !lane.returning {
-                    lane.turn(people, self.tick);
+                    lane.turn(people, self.tick, &mut self.distance);
                     continue;
                 }
                 // The tail is home. Only now is this crew available again.
                 lane.active = 0;
-                lane.turn(people, self.tick);
+                lane.turn(people, self.tick, &mut self.distance);
                 lane.manifest = None;
                 lane.delivery = None;
             }

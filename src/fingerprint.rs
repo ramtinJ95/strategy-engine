@@ -40,7 +40,19 @@ impl Section {
     pub fn plan(world: &World) -> Self {
         let mut section = Self::new("plan");
         world.feed(&mut section);
+        // Keep v1 bytes unchanged for old plans. Length-framed pairs in
+        // site ID order run to the end of this section.
+        for (id, site) in &world.sites {
+            if let Some(level) = &site.level {
+                id.feed(&mut section);
+                level.feed(&mut section);
+            }
+        }
         section
+    }
+
+    pub fn build() -> std::io::Result<String> {
+        Self::new("build").file(std::fs::File::open(std::env::current_exe()?)?)
     }
 
     pub fn blob(&mut self, bytes: &[u8]) {
@@ -49,11 +61,15 @@ impl Section {
     }
 
     /// A single byte string, streamed rather than loaded into memory.
-    pub fn file(mut self, file: std::fs::File) -> std::io::Result<String> {
-        use std::io::Read;
+    pub fn file(self, file: std::fs::File) -> std::io::Result<String> {
         let length = file.metadata()?.len();
+        self.stream(file, length)
+    }
+
+    fn stream(mut self, source: impl std::io::Read, length: u64) -> std::io::Result<String> {
+        use std::io::Read;
         length.feed(&mut self);
-        let mut reader = file.take(length + 1);
+        let mut reader = source.take(length + 1);
         let mut buf = [0; 16384];
         loop {
             let n = reader.read(&mut buf)?;
@@ -266,9 +282,10 @@ impl Canonical for Span {
 }
 record!(Bank: length, height, link_z);
 record!(NorthSouthBank: length, height, link_x);
-record!(PlacedSite: plan; skip model);
+record!(PlacedSite: plan; skip model, support);
+// Explicit levels are a sparse suffix of the plan section (see Section::plan).
 record!(Site: center, size, door, disconnected, wall_height, roof_rise, door_angle, landmark,
-    construction, prop, high_crown, asset_seed);
+    construction, prop, high_crown, asset_seed; skip level);
 record!(Construction: archetype, roof, eave_lip, crown_clearance, front_bay, side_bay, plaster,
     tile);
 record!(Bounds: min, max);
