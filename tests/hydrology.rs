@@ -79,6 +79,31 @@ fn release_reaches_the_other_bank_and_leaves_other_catchments_alone() {
 }
 
 #[test]
+fn wet_footprint_precedes_missing_stair_only_on_wet_maps() {
+    let mut map = json!({"op":"map","plan":{
+        "sites":{},
+        "spans":{"ridge":{"center":[0,0],"size":[16,8],"height":5,"clear_height":3.25,"opening_width":4}},
+        "relief":{"seed":73,"side":384,"peak":14,"half_pass":10}
+    }});
+    let route = json!({"op":"forecast","route":{"via":[
+        {"level":"ridge","at":[0,0]}, {"level":"ground","at":[96,-76]}
+    ]},"speed":2,"width":0.5,"height":1.8});
+    let mut s = Session::default();
+    send(&mut s, map.clone());
+    assert_eq!(
+        reject(&mut s, route.clone()),
+        "no connection between ridge and ground on this leg; use both stair landings"
+    );
+    map["plan"]["hydrology"] =
+        serde_json::from_str::<Value>(RIVER).unwrap()["recipe"]["hydrology"].clone();
+    send(&mut s, map);
+    assert_eq!(
+        reject(&mut s, route),
+        "walking footprint crosses water; no bridge or ford"
+    );
+}
+
+#[test]
 fn rejected_changes_keep_world_and_trial() {
     let mut s = river();
     let before = send(&mut s, json!({"op":"inspect"}));
@@ -285,30 +310,59 @@ fn signed_bed_matches_surface_pick_and_sweep_and_water_is_not_solid() {
     }
 }
 
-#[test]
-#[ignore = "set STRATEGY_DRY_BASELINE to a pre-hydrology executable on this graphics host"]
-fn dry_plans_bytes_and_captures_match_baseline() {
+fn replay(bin: &str, input: &str) -> String {
     use std::{
         io::Write,
         process::{Command as Process, Stdio},
     };
+    let mut child = Process::new(bin)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // A whole lattice of replies exceeds pipe capacity. Drain while writing.
+    let mut stdin = child.stdin.take().unwrap();
+    let output = std::thread::scope(|scope| {
+        scope.spawn(move || stdin.write_all(input.as_bytes()).unwrap());
+        child.wait_with_output().unwrap()
+    });
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+#[ignore = "set STRATEGY_WET_BASELINE to the release executable from 3d728fa"]
+fn long_flank_water_replies_match_before_total_limits() {
+    use std::fmt::Write;
+    let reference = std::env::var("STRATEGY_WET_BASELINE").unwrap();
+    let mut probes = String::new();
+    for z in -192..=192 {
+        for x in -192..=192 {
+            writeln!(probes, r#"{{"op":"water","at":[{x},{z}]}}"#).unwrap();
+        }
+    }
+    for q in [50, 1450, 8000] {
+        for runoff in [20, 100] {
+            let map = json!({"op":"map","plan":{"sites":{},
+                "relief":{"seed":1083,"side":384,"peak":12,"half_pass":4},
+                "hydrology":{"spillway":{"id":1,"at":[148,-128],"release_lps":q},"runoff_mm_day":runoff}
+            }});
+            let input = format!("{map}\n{probes}");
+            let old = replay(&reference, &input);
+            let new = replay(env!("CARGO_BIN_EXE_strategy-engine"), &input);
+            assert_eq!(old.matches(r#""result":"applied""#).count(), 1);
+            assert_eq!(old.matches(r#""result":"water""#).count(), 385 * 385);
+            assert!(new == old, "reply changed for {q} L/s, runoff {runoff}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "set STRATEGY_DRY_BASELINE to a pre-hydrology executable on this graphics host"]
+fn dry_plans_bytes_and_captures_match_baseline() {
     let reference = std::env::var("STRATEGY_DRY_BASELINE").unwrap();
     let compare = |bin: &str, input: &str| {
-        let mut process = Process::new(bin)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        process
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(input.as_bytes())
-            .unwrap();
-        let reply = process.wait_with_output().unwrap();
-        assert!(reply.status.success());
-        String::from_utf8(reply.stdout)
-            .unwrap()
+        replay(bin, input)
             .lines()
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
             .collect::<Vec<_>>()
