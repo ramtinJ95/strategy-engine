@@ -116,6 +116,31 @@ fn journal_rejects_bad_history_without_replacing_live_or_its_recording() {
         same(&mut live, &mut control, &cmd);
     }
     let valid = trace(&mut live);
+    // After hold and release at 360, the unrecorded street is the oracle
+    // for the actual digest. Corrupt just the section, not the combined head.
+    let strategy_engine::Reply::Fingerprint(fp) = control.execute(Command::Fingerprint {}).unwrap()
+    else {
+        unreachable!()
+    };
+    for name in [
+        "plan",
+        "initializer",
+        "clock",
+        "residents",
+        "lanes",
+        "production",
+        "work",
+    ] {
+        let mut bad = valid.clone();
+        bad["checks"][3]["sections"][name] = json!("wrong");
+        assert_eq!(
+            replay(&live, &bad).unwrap_err(),
+            format!(
+                "tick 360 seq 2 {name}: expected wrong, actual {}",
+                fp.sections[name]
+            )
+        );
+    }
     let oversized = json!({"op":"traffic","flows":[{"from":"a".repeat(256<<10),"to":"mill","count":1,"interval_ticks":1}]});
     assert!(
         execute(&mut live, &oversized)
@@ -301,6 +326,9 @@ fn journal_refuses_order_and_byte_overflow_without_losing_the_prefix() {
     assert_eq!(trace(&mut live), saved);
     same(&mut live, &mut control, &convoy("release"));
     same(&mut live, &mut control, &json!({"op":"step","ticks":1}));
+    assert_eq!(trace(&mut live), saved);
+    same(&mut live, &mut control, &json!({"op":"clear_motion"}));
+    assert_eq!(live.journal_stop(), Some("256 KiB of orders"));
     assert_eq!(trace(&mut live), saved);
 }
 
@@ -725,18 +753,24 @@ fn journal_keeps_running_after_refused_starts_and_observations() {
     let step = json!({"op":"step","ticks":1});
     same(&mut live, &mut control, &orders());
     same(&mut live, &mut control, &step);
-    for cmd in [
-        json!({"op":"travel","route":{"between":{"from":"store","to":"missing"}},"speed":2,"width":0.6,"height":1.8}),
-        json!({"op":"generate","recipe":{"seed":25,"landscape":"street","homes":5,"trees":0,"rocks":0}}),
-        json!({"op":"fingerprint"}),
+    for (cmd, error) in [
+        (
+            json!({"op":"travel","route":{"between":{"from":"store","to":"missing"}},"speed":2,"width":0.6,"height":1.8}),
+            Some("doorway requires a building: missing"),
+        ),
+        (
+            json!({"op":"generate","recipe":{"seed":25,"landscape":"street","homes":5,"trees":0,"rocks":0}}),
+            Some("recipe supports 0..4 homes per ward, 0..28 trees and 0..10 rocks"),
+        ),
+        (json!({"op":"fingerprint"}), None),
     ] {
         let before = serde_json::to_vec(live.export_journal().unwrap()).unwrap();
-        if cmd["op"] == "fingerprint" {
+        if let Some(error) = error {
+            assert_eq!(execute(&mut live, &cmd).unwrap_err(), error, "{cmd}");
+        } else {
             let reply: Value = serde_json::from_slice(&execute(&mut live, &cmd).unwrap()).unwrap();
             assert_eq!(reply["result"], "fingerprint");
             assert_eq!(reply["tick"], 3);
-        } else {
-            assert!(execute(&mut live, &cmd).is_err(), "{cmd}");
         }
         assert_eq!(live.journal_stop(), None, "{cmd}");
         assert_eq!(
@@ -747,6 +781,41 @@ fn journal_keeps_running_after_refused_starts_and_observations() {
         let next = same(&mut live, &mut control, &step);
         assert_eq!(next["tick"], trace(&mut live)["target"]["tick"]);
     }
+}
+
+#[test]
+fn journal_support_read_preserves_the_delivery_but_replacing_the_rig_ends_it() {
+    let rig = include_str!("../../../scenes/support.json");
+    let mut live = Session::recording().unwrap();
+    live.load_support_fixture(rig).unwrap();
+    // Only the rig has support groups. Run a delivery beside its 16 m plot.
+    for cmd in [
+        json!({"op":"site","id":"store","center":[14,0],"size":[4,4],"door":"east","door_angle":90}),
+        json!({"op":"site","id":"mill","center":[30,0],"size":[4,4],"door":"west","door_angle":90}),
+        json!({"op":"road","id":"lane","points":[[18,0],[26,0]]}),
+        json!({"op":"supply","plan":{
+            "crews":[{"home":"store","count":1}],
+            "stock":[{"site":"store","good":"grain","units":1}],
+            "requests":[{"from":"store","to":"mill","good":"grain","units":1}]
+        }}),
+        json!({"op":"step","ticks":1}),
+    ] {
+        execute(&mut live, &cmd).unwrap();
+    }
+    let before = trace(&mut live);
+    let probe = json!({"op":"support","site":"rig","without":"post"});
+    let reply: Value = serde_json::from_slice(&execute(&mut live, &probe).unwrap()).unwrap();
+    assert_eq!(reply["unsupported"], json!(["beam"]));
+    assert_eq!(trace(&mut live), before);
+    let hold = convoy("hold");
+    execute(&mut live, &hold).unwrap();
+    let saved = trace(&mut live);
+    assert_eq!(saved["events"], json!([{"tick":1,"seq":1,"command":hold}]));
+
+    live.load_support_fixture(rig).unwrap();
+    assert!(live.traffic().is_none());
+    assert_eq!(live.journal_stop(), Some("recorded trial ended"));
+    assert_eq!(trace(&mut live), saved);
 }
 
 #[test]
