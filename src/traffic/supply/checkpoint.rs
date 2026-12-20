@@ -31,6 +31,33 @@ struct Trip {
 }
 
 impl Freight {
+    // 89 bytes outside custody and the four arrays' contents. Count a
+    // comma per bin, request, job and crew, then remove the four final ones.
+    pub(in crate::traffic) const MAX_BYTES: usize =
+        89 + custody::Snapshot::MAX_BYTES + MAX_BINS * 11 + MAX_FLOWS * (24 + 34 + 144) - 4;
+
+    #[cfg(test)]
+    pub(in crate::traffic) fn widest() -> Self {
+        Self {
+            free: vec![u32::MAX; MAX_BINS],
+            requests: vec![(u32::MAX, u32::MAX); MAX_FLOWS],
+            jobs: vec![(u32::MAX, Some(u64::MAX)); MAX_FLOWS],
+            crews: (0..MAX_FLOWS)
+                .map(|_| Trip {
+                    route: usize::MAX,
+                    active: u16::MAX,
+                    credited: u16::MAX,
+                    returning: false,
+                    started: u64::MAX,
+                    yield_to: Some(usize::MAX),
+                })
+                .collect(),
+            total: u32::MAX,
+            wake: false,
+            custody: custody::Snapshot::widest(),
+        }
+    }
+
     pub(in crate::traffic) fn capture(t: &Traffic, b: &Supply) -> Self {
         let route = |i: usize, l: &Lane| match &l.delivery {
             Some(d) => d.request,

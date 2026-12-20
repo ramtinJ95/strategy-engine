@@ -301,11 +301,11 @@ The second process exits 1 because it received errors.
   The loaded delivery is paused at `target` until an explicit step. No time
   passes while closed. No migration or automatic saves.
 - Each slot is SQLite `STPL` version 2. One rollback-journal transaction
-  writes the trace (up to 2 MiB), optional checkpoint (up to 6 MiB)
+  writes the trace (up to 2 MiB), optional checkpoint (up to 10 MiB)
   and generation, with `synchronous=EXTRA` and `fullfsync=ON`. The two
-  blobs share a record capped at 8,392,704 bytes (8 MiB + 4 KiB).
-  The database limit is 18 MiB to fit both the old and replacement
-  payloads during an update. The rollback journal limit is 36 MiB.
+  blobs share a record capped at 12,587,008 bytes (12 MiB + 4 KiB).
+  The database limit is 26 MiB to fit both the old and replacement
+  payloads during an update. The rollback journal limit is 52 MiB.
   Wait for `saved` after commit. If the reply is lost,
   reopen and check the revision; do not retry blindly. Keep SQLite sidecars
   with the database for recovery. The interruption test forces dirty pages
@@ -376,10 +376,20 @@ waypoint and level against the route and elapsed movement time, rebuilds
 districts and spare name buffers, and compares all nine
 fingerprint sections before switching. `loaded.checkpoint` names that cursor.
 A missing or invalid checkpoint is an error, never a request to try replay.
-The checkpoint budget covers 16,384 walkers with 64-byte level names:
-360 bytes per row including its separator, plus a 178-byte envelope,
-rounded up to a whole MiB. Oversized blobs are refused before decoding.
-The journal limits still apply; this does not compact history.
+
+The 10 MiB checkpoint limit rounds two compact JSON budgets up separately:
+
+- Traffic (6 MiB): 16,384 walkers with 64-byte level names, 360 bytes
+  per row including a separator, plus a 178-byte envelope. With an empty
+  leg list and no trailing comma this totals 5,898,417 bytes.
+- Freight (4 MiB): 2,816 free bins, 256 each of requests, jobs and crews,
+  plus 16,384 active tickets and 4,096 history events. Replacing `null`
+  adds at most 3,523,462 bytes.
+
+`checkpoint_budget_covers_the_widest_json_fields` serializes all fields
+at their widest with an empty leg list (9,421,879 bytes on 64-bit
+targets). Oversized blobs are refused before decoding. The journal limits
+still apply; this does not compact history.
 
 For the full 8,192-walker private-state comparison, run the slower test
 explicitly. It compares both tick 3,200 and tick 6,760 restarts with
@@ -2053,6 +2063,10 @@ and the bed is 5 m. One f64 step toward the deck the bed is 0 m;
 one step toward the bank the walker is on `ground` and the bed stays
 5 m, as it does at z=46, 48 and 50.
 
+Valid banks sit on dry cells. Run `cargo test --locked --lib bank_replaces`
+for a synthetic slab over flowing water at [44,0]. The bed becomes 5 m;
+depth, wetness, current and discharge all drop to zero.
+
 Flood only through shared edges. A dry neighbour, diagonals included,
 must be at or above the adjacent stage to within 0.00001 m. At a dry
 corner store the highest incident stage minus bed, never positive. Each
@@ -2149,6 +2163,14 @@ gets wetter. The [survey](../tests/traces/river-survey.jsonl) opens at
 the spillway, jumps to the edge and corner, then returns Home to the pass.
 The local verification pass compares the four scene textures to the
 resident map pixel for pixel, including the clipped shoreline.
+
+Run `cargo test --locked --test regions both_releases_match` to compare
+the two bakes with a live resident edit. At x=95.75, 96 and 96.25 along
+z=−76, channel wetness rises from about 0.867 to 0.940. After opening
+the spillway, move `tree125` two metres west from [96,−97.25]. The
+pinned pass stays put and all 14 water replies still match the 2,600 L/s
+bake after removing the region owner. The packages are read-only here;
+the spillway and tree edits run in the resident session.
 
 For a submerged seam, bake [the lake](../scenes/river-lake.jsonl).
 Focus at [96,96], settle, then query water at [95.75,90], [96,90] and
@@ -2946,6 +2968,20 @@ on the rim. Run the larger
 262,152-route sweep with
 `cargo test --release --test terrain sampled_levels -- --ignored --nocapture`.
 
+Try these commands after the first line of `scenes/grade.jsonl`:
+
+```jsonl
+{"op":"surface","at":[-9,0]}
+{"op":"surface","at":[-8,0]}
+{"op":"forecast","route":{"via":[{"at":[-9,0]},{"at":[-7,0]}]},"width":0.6,"height":1.8,"speed":2}
+{"op":"forecast","route":{"via":[{"at":[-9,0]},{"at":[-8,0]}]},"width":0.6,"height":1.8,"speed":2}
+```
+
+Both points are 5 m high, but the first belongs to `ground` and the rim
+to `pass`. The complete crossing arrives on `pass` at tick 60. Stopping
+at the rim instead of the deck landing fails with `no connection`
+(nonzero batch exit).
+
 Close just the west end. Expect `no road connection from west to east`
 and a nonzero batch exit, even with both ground roads still present:
 
@@ -3013,19 +3049,15 @@ End each road at its landing. A road may neither cross this face nor
 run along it. Within the face width, a vertex or parallel segment within
 `1e-8` m of a landing line counts as touching it, matching the network’s
 join tolerance. Only an endpoint at the exact landing is allowed; a road
-1e-6 m farther out can run parallel without joining. `rim_conflict` calls
-a segment parallel only if its two Z values are exactly equal, without
-tolerance. A skew segment cannot join mid-segment, but it can end at
-the landing. For example, `[[-7,-9.000000000001],[1,-9]]` starts outside
-the face width and is legal. Start at `[-7,-9]` and the parallel segment
-is refused. Start at `[-5,-9.000000000001]` and the skew segment is also
-refused: inside the face width the starting vertex itself counts as contact.
+1e-6 m farther out can run parallel without joining. A skew segment cannot
+join mid-segment. Starting at `[-5,-9.000000000001]` is also refused:
+inside the face width the starting vertex itself counts as contact.
 Only the complete landing pair transfers a walker.
 
-There is a narrow exception to the parallel-road rule; refusing it remains
-open on the [roadmap](roadmap.md#3-terrain-water-and-navigation).
-Start outside the face width (x = −6 to 6) and end exactly at the landing.
-The engine tests parallelism by exact Z equality, not the join tolerance.
+For a straight approach to the landing, measure the largest gap from the
+landing line **inside the face width** (x = −6 to 6). A road that stays
+within `1e-8` m over that whole stretch runs along the rim, even if its
+far endpoint is outside the tolerance.
 Try these ground roads after the first line of `scenes/terrace-rim.jsonl`:
 
 ```jsonl
@@ -3034,9 +3066,10 @@ Try these ground roads after the first line of `scenes/terrace-rim.jsonl`:
 {"op":"road","id":"lane","level":"ground","points":[[-7,-11],[1,-9]]}
 ```
 
-The first fails with `end the road at the north terrace landing of span pass`.
-The second and third both return `applied`: a 1e-12 m offset counts as a
-skew approach just like the 2 m offset.
+The first two fail with `end the road at the north terrace landing of span pass`.
+The third returns `applied`. Moving the start to `[-100,-9.00000002]`
+instead fails: only the last 7 of 101 horizontal metres lie inside the
+face, so the gap there is at most `2e-8 × 7/101` m (about `1.39e-9` m).
 
 ```sh
 bin=target/release/strategy-engine
@@ -4070,6 +4103,27 @@ at the leg start, end or earlier collision. On stairs a 0.045 m half-boot
 gets 0.005 m margin at each riser. Horizontal measurements scale down
 below 0.6 m width. The read itself neither advances nor draws the walker.
 
+On flat ground, check a transfer of support that rounds just past step
+15 if computed by dividing the accepted distance by 0.24:
+
+```jsonl
+{"op":"travel","route":{"points":[[0,0],[8,0]]},"speed":2,"width":0.6,"height":1.8}
+{"op":"step","ticks":107}
+{"op":"pose","id":0}
+{"op":"step","ticks":1}
+{"op":"pose","id":0}
+{"op":"step","ticks":1}
+{"op":"pose","id":0}
+```
+
+At tick 107 the right foot is about 0.03349 m up. At 108 both report
+`planted: true` and exactly zero height. At 109 the left is about
+0.03349 m up. When speed and the capped width round-trip in micrometres,
+the boundary check uses integer products and accepted ticks, not time
+spent waiting. Finer inputs keep their original fractional phase rather
+than rounding into contact. Horizontal samples always use the committed
+distance.
+
 ### Draw the ridge footfalls
 
 Capture the same walker twice, with the camera fixed behind the stairs:
@@ -4205,6 +4259,41 @@ to 1–64 before launch. The census includes timing-dependent worker usage;
 traffic replay state does not. This deliberately favourable layout tests
 throughput, not a town where everyone competes for the same bridge.
 
+### Compare fixed wear grades
+
+Is the west approach busier than the east one? This is a fixed colour
+test, not a traffic counter. Give the resident session a `map` first.
+
+```sh
+{
+  head -1 scenes/grade.jsonl
+  echo '{"op":"capture","camera":{"size":[832,832],"yaw":0,"tilt":60,"span":26,"target_y":5.015625}}'
+  echo '{"op":"capture","camera":{"size":[832,832],"yaw":0,"tilt":60,"span":26,"target_y":5.015625},"cutaway":"pass"}'
+} | target/release/strategy-engine --wear-fixture scenes/wear.json > target/wear.jsonl
+jq -sr '.[1].png_base64' target/wear.jsonl | base64 -d > target/deck.png
+jq -sr '.[2].png_base64' target/wear.jsonl | base64 -d > target/tunnel.png
+```
+
+The west bank at `[-9,0]` darkens more than the east at `[8,0]`.
+The dark square on `pass` at `[0,0]` lifts with the cap. Compare with
+the same replay without the flag and file: the road directly below is
+unchanged. Also check the north door path and the grass at `[3,3]`.
+The pixel test requires the drop in mean RGB on the west bank to exceed
+the east by more than 15 byte values. Colour and strength are provisional.
+
+The [fixture](../scenes/wear.json) names a level (`ground` or a span ID),
+the lower `[x,z]` corner of a half-open metre cell and a grade from 1 to 3.
+Use 1–64 unique cells, at most 16 KiB and four tile layers. Cells must
+fit the relief square, or ±10,000 m without relief. A bad fixture stops
+startup. A successful `map`, `relief`, `generate` or `reset` clears both
+the fixture and its cached renderer. Nothing is saved.
+
+`stats.last_upload.wear_bytes` counts 256 bytes of deck bounds plus
+16 bytes of addressing and 48 × 48 single-byte grades per tile and level.
+The two layers cost 4,896 bytes once (9,536 maximum), then zero. This
+buffer is included in `estimated_renderer_bytes`; no texture row padding,
+extra vertices, draws or walker bytes. Ordinary captures omit the field.
+
 ### Measure distance travelled
 
 Which road stays busy when a convoy stops? The `lane_distance` reply
@@ -4263,6 +4352,17 @@ refuses totals over 64 bits. Reads do not advance or change the trial.
 Only tracked trials append `surface_distance.v1`, the directed cut tables
 and retired counts to the v2 `lanes` fingerprint section. Untracked
 fingerprints are unchanged. This measures movement, not visible wear.
+
+Run `cargo test --locked --test surface_distance tracking_is_explicit`
+to fill the 4,096 routes, then refuse a bypass. The held carrier moves
+zero metres in 30 ticks. Release it and step 225 ticks: it reaches
+`[-4,0]` on the original shortcut, with 7,500,000 µm outbound and no
+credit on the bypass at `[-3,1]`.
+
+`cargo test --locked --lib traffic::distance` also checks that a refused
+level change preserves seven retired 23 m trips. At a closed mill door
+the lead walker’s travel clock stops at tick 2,582 even as the follower
+keeps walking through tick 2,612.
 
 The editor skips `lane_distance` and `surface_distance` when loading a
 trace, even where a live session would refuse the read. Keep `track_distance`
@@ -4419,6 +4519,14 @@ Neither refusal publishes the batch, stock changes, turns or tickets.
 The traffic reply, custody log and fingerprint match a run stopped just
 before dispatch. The live rule is still compiled Rust; the test retries
 explicitly, never by automatic fallback.
+
+Replay the session boundary with `cargo test --locked --lib traffic::supply::retry`.
+The tests inject a refusal, not a new JSON command. A four-tick `step`
+stops at tick 1 when crew 1 refuses tick 2. A `step_census` refusal leaves
+it there again, with six planks pending. Remove the refusal and the next
+`step` finishes three planks at tick 2 and reserves two. The second batch
+finishes at tick 4. Stock, custody and every fingerprint section match an
+uninterrupted run through tick 6.
 
 - Give each crew a home and a positive headcount. Each home needs at least
   one outgoing request. Use 1–256 crews and requests, at most 16,384 people

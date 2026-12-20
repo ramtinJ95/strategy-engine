@@ -75,6 +75,32 @@ pub(super) struct Snapshot {
     active: Vec<Event>,
 }
 
+impl Snapshot {
+    // Compact JSON: 55 bytes with empty arrays and the widest oldest cursor.
+    // Each event (including ticket, "at_destination" and comma) is at most
+    // 168 bytes. Neither array has a trailing comma.
+    pub(super) const MAX_BYTES: usize = 55 + (HISTORY + super::MAX_AGENTS) * 168 - 2;
+
+    #[cfg(test)]
+    pub(super) fn widest() -> Self {
+        let event = Event {
+            tick: u64::MAX,
+            resident: usize::MAX,
+            ticket: Ticket {
+                request: usize::MAX,
+                unit: u32::MAX,
+                attempt: u32::MAX,
+            },
+            stage: Stage::AtDestination,
+        };
+        Self {
+            oldest: u64::MAX,
+            events: vec![event; HISTORY],
+            active: vec![event; super::MAX_AGENTS],
+        }
+    }
+}
+
 impl Custody {
     pub(super) fn snapshot(&self) -> Snapshot {
         Snapshot {

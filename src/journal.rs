@@ -266,7 +266,7 @@ impl Recorder {
                     // A request past the bound may finish *at* it. Probe
                     // only this crossing, without partially advancing live.
                     let mut probe = t.clone();
-                    probe.advance((MAX_TICK - t.tick) as u32);
+                    probe.advance((MAX_TICK - t.tick) as u32)?;
                     if !probe.moving() {
                         return Ok(Some(Pending::Clock));
                     }

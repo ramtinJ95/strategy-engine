@@ -408,6 +408,56 @@ fn first_save_requires_an_empty_unclaimed_database() {
 }
 
 #[test]
+fn first_checkpoint_save_requires_an_empty_unclaimed_database() {
+    let root = fixture(STREET, false);
+    let walking = || {
+        let mut agent = Agent::new(&root);
+        agent.ok(walkers());
+        agent.ok(json!({"op":"step","ticks":1}));
+        agent
+    };
+    let mut live = walking();
+    let dir = root.0.join("street/saves");
+    let path = dir.join("grain.sqlite");
+    let mut refused = |case: &str| {
+        let before = fs::read(&path).unwrap();
+        let reply = parse(&live.send(&checkpoint(0)));
+        assert_eq!(
+            reply["error"], "cannot save slot: cannot create new slot: File exists (os error 17)",
+            "{case}: {reply}"
+        );
+        live.2 = true;
+        assert!(fs::read(&path).unwrap() == before, "{case}: file changed");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "{case}: sidecar");
+        fs::remove_file(&path).unwrap();
+    };
+
+    // Close the creator first: a writer lock would mask the emptiness check.
+    for (case, cmd) in [("plain", save("grain", 0)), ("checkpoint", checkpoint(0))] {
+        walking().ok(cmd);
+        refused(case);
+    }
+    fs::write(&path, b"not a database").unwrap();
+    refused("non-database");
+    for sql in [
+        "CREATE TABLE foreign_data(value)",
+        "PRAGMA application_id=42",
+        "PRAGMA user_version=1",
+    ] {
+        Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+        refused(sql);
+    }
+
+    fs::write(&path, []).unwrap();
+    let saved = live.ok(checkpoint(0));
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(saved["target"]["tick"], 1);
+    drop(live);
+    let loaded = Agent::new(&root).ok(open("grain"));
+    assert_eq!(loaded["checkpoint"], saved["target"]);
+}
+
+#[test]
 fn slot_writers_are_exclusive_and_keep_conflicting_orders_isolated() {
     let root = fixture(STREET, false);
     let (mut a, mut b) = (Agent::new(&root), Agent::new(&root));
