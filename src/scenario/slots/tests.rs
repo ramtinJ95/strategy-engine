@@ -76,18 +76,29 @@ fn failed_commit_is_not_acknowledged() {
     assert!(checkpoint.is_none());
 }
 
-fn update(scenario: &Scenario) {
+fn update(scenario: &Scenario, walking: bool) {
     let mut play = scenario.play("mill").unwrap();
     assert_eq!(play.open_slot("grain").unwrap().0, 1);
-    step(&mut play, r#"{"op":"convoy","lane":0,"action":"release"}"#);
+    if !walking {
+        step(&mut play, r#"{"op":"convoy","lane":0,"action":"release"}"#);
+    }
     step(&mut play, r#"{"op":"step","ticks":43}"#);
     assert_eq!(play.save_slot("grain", 1).unwrap().0, 2);
 }
 
 #[test]
 fn interrupted_save_recovers_one_whole_generation() {
+    interrupted_update(false);
+}
+
+#[test]
+fn interrupted_checkpoint_stays_with_its_journal_and_revision() {
+    interrupted_update(true);
+}
+
+fn interrupted_update(walking: bool) {
     if let Some(root) = env::var_os("TEST_SLOT_ROOT") {
-        update(&Scenario::new(Path::new(&root)).unwrap());
+        update(&Scenario::new(Path::new(&root)).unwrap(), walking);
         panic!("child missed requested exit");
     }
     let temp = scenario_dir::ScenarioDir::new();
@@ -105,17 +116,30 @@ fn interrupted_save_recovers_one_whole_generation() {
     )
     .unwrap();
     let mut play = scenario.play("mill").unwrap();
-    step(&mut play, lines.next().unwrap());
-    step(&mut play, r#"{"op":"convoy","lane":0,"action":"hold"}"#);
+    if walking {
+        step(
+            &mut play,
+            r#"{"op":"traffic","flows":[{"from":"store","to":"mill","count":8,"interval_ticks":24}]}"#,
+        );
+        step(&mut play, r#"{"op":"step","ticks":10}"#);
+    } else {
+        step(&mut play, lines.next().unwrap());
+        step(&mut play, r#"{"op":"convoy","lane":0,"action":"hold"}"#);
+    }
     assert_eq!(play.save_slot("grain", 0).unwrap().0, 1);
     drop(play);
     let initial = fs::read(&path).unwrap();
     let old = tuple(&path);
-    update(&scenario);
+    update(&scenario, walking);
     let new = tuple(&path);
     assert_eq!((old.1, new.1), (1, 2));
     assert_ne!(old.3, new.3);
     assert_ne!(old.4, new.4);
+    assert_eq!(old.5.is_some(), walking);
+    assert_eq!(new.5.is_some(), walking);
+    if walking {
+        assert_ne!(old.5, new.5);
+    }
 
     for point in ["journal", "generation", "before-commit", "after-commit"] {
         fs::write(&path, &initial).unwrap();
@@ -130,7 +154,12 @@ fn interrupted_save_recovers_one_whole_generation() {
         let mut next = scenario.play("mill").unwrap();
         let (revision, report) = next.open_slot("grain").unwrap();
         assert_eq!(revision, expected.1 as u64, "{point}");
-        assert_eq!(report.target.tick, if revision == 1 { 0 } else { 43 });
+        let start = if walking { 10 } else { 0 };
+        assert_eq!(
+            report.target.tick,
+            start + if revision == 1 { 0 } else { 43 }
+        );
+        assert_eq!(report.checkpoint.is_some(), walking);
         drop(next);
         assert!(tuple(&path) == *expected, "mixed generation after {point}");
         eprintln!("{point}: revision {revision}, exact tuple, integrity ok");

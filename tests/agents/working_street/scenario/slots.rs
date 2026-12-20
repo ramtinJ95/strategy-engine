@@ -263,6 +263,7 @@ fn slot_identity_damage_and_unsafe_names_leave_the_next_turn_unchanged() {
             "slot generation mismatch",
         ),
         ("PRAGMA application_id=0", "slot application id"),
+        ("PRAGMA user_version=1", "slot schema version"),
         ("PRAGMA user_version=9", "slot schema version"),
         ("CREATE TABLE extra(value)", "unexpected slot schema"),
         (
@@ -413,7 +414,9 @@ fn slot_never_writes_the_verified_revision_files() {
     drop(player);
     assert!(dir.join("saves/regions.sqlite").is_file());
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
-    Agent::new(&root).ok(open("regions"));
+    let loaded = Agent::new(&root).ok(open("regions"));
+    assert_eq!(loaded["checked"], 1);
+    assert!(loaded.get("checkpoint").is_none());
     assert!(snapshot() == before);
 }
 
@@ -454,6 +457,19 @@ fn slot_checkpoint_restarts_a_queue_then_switches_back_to_order_replay() {
     assert!(loaded.get("checkpoint").is_none());
     assert_eq!(loaded["checked"], 4);
     live.same(&mut control, json!({"op":"step","ticks":1}));
+    for (field, value) in [
+        ("trips", json!(2)),
+        ("cargo", json!("crate")),
+        ("orders", json!([{"job":"pack","units":2,"unit_ticks":10}])),
+    ] {
+        let mut start = walkers();
+        start["flows"][0][field] = value;
+        live.same(&mut control, start);
+        live.same(&mut control, json!({"op":"step","ticks":120}));
+        live.ok(save(field, 0));
+        assert!(live.ok(open(field)).get("checkpoint").is_none());
+        live.same(&mut control, json!({"op":"step","ticks":1}));
+    }
 }
 
 fn saved_queue() -> ScenarioDir {
@@ -481,6 +497,14 @@ fn slot_checkpoint_refuses_corruption_without_replay_or_publication() {
         (format!("json_set({cp},'$.format',2)"), "format or cursor"),
         (
             format!("json_set({cp},'$.cursor.tick',19)"),
+            "format or cursor",
+        ),
+        (
+            format!("json_set({cp},'$.cursor.epoch',2)"),
+            "format or cursor",
+        ),
+        (
+            format!("json_set({cp},'$.cursor.last_applied_seq',1)"),
             "format or cursor",
         ),
         (
