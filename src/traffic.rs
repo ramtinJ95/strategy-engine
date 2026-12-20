@@ -5,7 +5,7 @@
 mod allocations;
 mod control;
 pub use control::Control;
-mod custody;
+pub mod custody;
 mod fingerprint;
 mod priority;
 mod space;
@@ -344,6 +344,16 @@ pub enum TrafficStatus {
     Stalled,
 }
 
+/// Cumulative route distance in integer micrometres, indexed by lane.
+#[derive(Debug, Serialize, JsonSchema)]
+#[schemars(extend("allOf" = [{"required":["result"], "properties":{"result":{"const":"lane_distance"}}}]))]
+pub struct LaneDistance {
+    pub tick: u64,
+    #[schemars(length(min = 1, max = 256))]
+    pub lanes_um: Vec<u64>,
+    pub total_um: u64,
+}
+
 /// Execution telemetry is deliberately excluded from replay state.
 #[derive(Clone, Debug, Serialize)]
 pub struct Census {
@@ -533,6 +543,30 @@ impl Traffic {
         } else {
             None
         }
+    }
+
+    pub(crate) fn lane_distance(&self) -> Result<LaneDistance, String> {
+        // A turn discards elapsed prefixes and can restore a different route.
+        if self.supply.is_some() || self.lanes.iter().any(|lane| lane.flow.trips != 1) {
+            return Err(
+                "lane_distance requires single-trip traffic; returns discard travel history".into(),
+            );
+        }
+        // Traffic::start bounds lanes and residents before building the trial.
+        // Even 16,384 routes of 4,095 segments of 30 km fit in u64 µm.
+        let mut lanes_um = vec![0; self.lanes.len()];
+        for a in &self.agents {
+            // Only accepted moves advance elapsed. Arrival keeps it even
+            // after position disappears; clamp the last step to the stop.
+            let f = &self.lanes[a.lane].leg.forecast;
+            let metres = f.goal(a.elapsed).min(f.distance);
+            lanes_um[a.lane] += (metres * 1_000_000.).round() as u64;
+        }
+        Ok(LaneDistance {
+            tick: self.tick,
+            total_um: lanes_um.iter().sum(),
+            lanes_um,
+        })
     }
 
     pub fn census(&self) -> Census {
