@@ -2455,7 +2455,8 @@ omits `level` on maps without spans.
 either side of a seam. The older `surface` survey keeps its local arithmetic.
 `sweep` reports the first impact per obstacle (all relief counts as one),
 ordered by fraction of the original segment, terrain before site IDs on
-ties. These are geometry queries, not a forecast or permission to travel.
+ties. Streamed sweep hits omit `level` because baked region packages have no
+spans. These are geometry queries, not a forecast or permission to travel.
 
 Simulation and presentation each have one outstanding read and a separate
 reply slot on the storage worker. Between CPU pages the worker services a
@@ -2469,6 +2470,32 @@ The 2 MiB work budget charges a 512 KiB decode reserve, the query, contact
 vector growth and ID capacity, excluding SQLite, thread and transport costs.
 The revisit test pins 12 loads, 63,894 cached bytes and 527,216 charged
 work bytes on the 64-bit test build.
+
+### Forecast a crossing without loading the view
+
+Use the same unedited four-home `pass.sqlite`. Compare a full crossing
+with a walk past the tree from the probe:
+
+```sh
+"$bin" --regions --navigation "$dir/pass.sqlite" <<'EOF'
+{"op":"forecast","route":{"points":[[1,-192],[-1,192]]},"speed":46.08062499576149,"width":0.6,"height":1.8}
+{"op":"forecast","route":{"points":[[-96.5,-102],[-96.5,-99]]},"speed":3,"width":0.3,"height":3}
+{"op":"inspect"}
+EOF
+```
+
+Expect `arrived` at tick 501 with two points, then `blocked` at tick 45
+by `tree108` foliage after `2.2079152112785554` m. Inspect still shows no
+focus or resident regions. These are predicted ticks: no trial starts.
+`travel`, `step` and `traffic` require a resident session.
+
+The command runs on the storage worker at one save revision. Like `probe`,
+it rejects points outside the package. Across the entire forecast it allows
+16,384 page visits (including cached height reads), 4,096 contacts and
+4 MiB of work: 2 MiB for the probe, 1 MiB for profiles and cuts, and up to
+1 MiB for decoded route storage. These limits exclude the two cached pages,
+the reopened graph, SQLite and transport. Exceeding a limit returns an
+error, not a shortened trip.
 
 ## Cross a terrace
 
@@ -5040,6 +5067,36 @@ of static obstacles and follow the entire path already walked. Try holding
 at tick 225 instead: the leader can still turn. At 226 the order fails
 without changing the held convoy. The road remains available to other
 flows and on later legs. This is not a map edit or automatic hazard detection.
+
+### What an edit does to a live delivery
+
+This describes today's behaviour, not a promise that edits will always
+end a trial. Can the four grain carriers still reach the mill if the
+bridge disappears? Run the [session checks](../tests/agents/closure.rs)
+or replay the [removal](../tests/traces/close-bridge.jsonl) directly:
+
+```sh
+cargo test --locked --test agents closure::
+rc=0
+{ head -1 scenes/diversion.jsonl; cat tests/traces/close-bridge.jsonl; } |
+  target/debug/strategy-engine > target/close-bridge.out || rc=$?
+test "$rc" = 1
+jq -c '[.result,.tick,.distance,.error]' target/close-bridge.out
+```
+
+At tick 160 all four tickets are carried. Removing the bridge returns
+`applied`, then census, custody and fingerprint each return an error
+(hence exit 1). The route and 35 m / 1,050 tick forecast via the ridge
+describe a **new trip**. No carriers were transferred. Even resubmitting
+the identical mill or cutting the only connection ends the trial. A
+rejected layout instead leaves the next tick's replies byte-for-byte
+identical to an untouched session.
+
+To keep the delivery running, [divert a held convoy](#divert-a-loaded-convoy)
+before it passes the fork. This excludes one road for one leg, not for
+other lanes. It does not rebuild access paths: avoiding `avenue1` on
+[avenues](../scenes/avenues.jsonl) fails, while removing it connects
+the first pair of doors to `avenue2`.
 
 ### Haul crates through a tight entrance
 

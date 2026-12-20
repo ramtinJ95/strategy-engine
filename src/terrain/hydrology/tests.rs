@@ -934,6 +934,9 @@ fn bank_replaces_even_a_flowing_grid_cell() {
     let channel = world.water(p);
     assert!(channel.depth > 0. && channel.wetness > 0.);
     assert!(channel.current.x > 0. && channel.discharge_lps > 0.);
+    // Both must differ from the dry, 5 m bank installed below.
+    assert!(channel.surface_elevation.is_some());
+    assert_ne!(channel.bed_elevation, 5.);
 
     // Valid maps keep banks on dry ground. Install only the span index
     // over the wet field so copying even one grid field is observable.
