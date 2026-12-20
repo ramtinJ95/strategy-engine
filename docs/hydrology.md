@@ -342,10 +342,16 @@ speed or width check failed.
 For side S metres allow eight profiles plus one diagnostic or release
 refit. Enforce **2,048 × S visits and 768 × S FIFO relaxations per
 profile**, including failed profiles. The initial route is charged to
-the first one. Across the entire solve, including rejected attempts,
-stop at **4,096 × S visits or 1,024 × S relaxations**. These leave
-about 22% and 23% above the observed maxima below, not nine full
-profile budgets. A new profile resets neither total.
+the first one. Nine such budgets alone would bound a solve at **18,432 × S
+visits and 6,912 × S relaxations**.
+
+Stop the entire solve at **6,912 × S visits or 1,408 × S relaxations**.
+A new profile resets neither total. This is an empirical latency guard,
+not proof that every valid river or useful rejection will fit. Take the
+largest total per metre for each counter, including rejected solves,
+add 25% and round up to a multiple of 64. That leaves 25.35% and 27.29%
+above the observed maxima respectively.
+
 Count linear passes, bank and support floods, connectivity, each
 transect probe (eight slices × at most 288 probes per span), and flux
 queue pops. Count popped bank stencils including rollbacks. Each
@@ -357,10 +363,27 @@ on exhaustion. No frame-thread solve.
 | 3,072 references | 436,195 | 75,046 | 1,292,141 | 259,626 | 646,185 |
 | Release matrix | 455,952 | 61,432 | 1,102,005 | 319,453 | 633,781 |
 | 1,620 stress cases | 300,116 | 37,829 | 703,263 | 213,608 | 424,381 |
+| 26,829 long-course cases | 725,343 | 82,308 | 2,117,470 | 424,762 | 1,244,796 |
 
-Maxima are independent, including rejections. Over all three sets the
-largest charges per metre of side were 1,187.38 / 195.44 for one
-profile and 3,364.96 / 831.91 for an entire solve (rounded up).
+Maxima are independent, including rejections. Over all four sets the
+largest charges per metre of side were 1,888.92 / 214.35 for one
+profile and 5,514.25 / 1,106.16 for an entire solve (rounded up).
+Both total maxima came at 384 m, 8,000 L/s and 100 mm/day. Visits peaked
+on a valid river (seed 1083, peak 12, half-pass 4, [148,−128]); 1,126,860
+were transect probes. Relaxations peaked on a rejection for unconnected
+sections (2490, 12, 6, [132,−100]). A smaller guard can hide the real
+diagnosis: 4,096 × S visits cut off the flux error at [−152.50,48.50]
+on 384/1017, peak 12, half-pass 4, source [−144,40], 1,450 L/s, 20 mm/day.
+
+`long_course_work` ranks receiver paths by length on each flank after
+the first-metre ascent check. Cross every integer peak 1–16 and half-pass
+4–18 on sides 96, 192 and 384 (seeds 2000–2239), then search 768 more
+384 m maps (2400–3167, peaks 8–16, half-passes 4–7). Add five fixed
+regressions. At each of the 2,981 sources cross 50/1,450/8,000 L/s with
+0/20/100 mm/day. Before total guards (`3d728fa`) and with these guards:
+9,849 accepted, 16,980 rejected, zero work limits. Every diagnosis and
+counter matched.
+
 `stress_spills` crosses seeds 200–259 on all three sides with releases
 50/1,450/8,000 and runoff 0/20/100. Vary peak 1–16 and half-pass 4–18.
 861 fit and 759 rejected, none for work. Worst cold drainage plus

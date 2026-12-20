@@ -1405,13 +1405,15 @@ one was found. Other profiles can fail for different reasons.
 |---|---|
 | Requires Highlands / relief | Generate Highlands or define relief before editing water. |
 | ID, release, runoff or grid | Use the ranges above and an interior multiple of 4 m on both axes. |
+| Spillway id does not match the current control | Keep the current ID when editing an existing spillway. |
 | Excluded band, no outlet or fewer than three reaches | Move farther from the pass and frame, with room downstream. |
 | Descending channel at the spring | Move one grid point up to an open, downhill start. |
 | Cut exceeds 4.5 m (including “without ponding”) | Choose a lower saddle or a source above the obstructing rim. |
 | Water would escape, uncontained spillway or uncontained section after bank restoration | Water leaves the corridor sideways, often on an interior side slope. Move into the valley bottom or choose a route with higher banks on both sides. At 384 m, seed 4, [−136,76], inspect [−143,82]. |
 | Bank too steep at the edge / for corridor taper | Leave room for the bank to taper within 3 m of the frame / farther inside the map. At 96 m, seed 0, [−28,8], the edge failure is at [−46,−3]. |
 | No low terminal basin | Choose a tributary that reaches a lower foothill, or use a wider map. A thin lip near the border cannot hold the river. |
-| Overlapping or unconnected sections, cross-channel fall, disconnected or tilted water | Choose a wider divide between the lake and the next bend. |
+| Overlapping or unconnected sections, cross-channel fall, water disconnected from its section | Choose a wider divide between the lake and the next bend. |
+| Wet pocket disconnected from the controlling sill | Move the source to a basin with an uninterrupted wet path to its outlet. This can also appear with “release does not fit the reference course”. |
 | Cannot carry release at 5 m/s / wider section required / release needs a wider section | Choose a wider course or reduce the release. The last message concerns the stored speed after rounding. |
 | Opposed section | Choose a less folded course; the section has no net downstream transport area. |
 | No free section | Move the spring upstream so the channel has a measurable section before the receiving shelf. |
@@ -1429,7 +1431,13 @@ See the [paired measurements](hydrology.md). Run
 for whole-map adjacency, clipped shores and spillway acceptance. Use
 `SECTION_STATS=1` for current angles, speeds and stage steps. Add
 `release_matrix` for direct-versus-edit comparisons on every accepted
-site or `stress_spills` for cold solves on varied landforms. Run
+site or `stress_spills` for cold solves on varied landforms. Run the
+[longest-course work census](hydrology.md#checks-and-cost) alone with
+`STRATEGY_WORKERS=1 cargo test --locked --release --lib long_course_work -- --ignored --nocapture`.
+To compare all water replies on 384/1083 at three releases and two runoff
+rates, set `STRATEGY_WET_BASELINE` to the release executable from `3d728fa`
+and run `cargo test --locked --release --test hydrology long_flank -- --ignored`.
+Run
 `cargo test --locked --lib carve_support_fades` for the boundary over 64 seeds.
 
 `surface`, terrain picks and `sweep` test the bed, not the water. A
