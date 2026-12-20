@@ -91,6 +91,18 @@ fn journal_checks_the_uninterrupted_street_including_both_shortage_cursors() {
     replay(&live, &saved).unwrap();
 }
 
+fn compare_next_turn(live: &mut Session, control: &mut Session) {
+    for cmd in [
+        json!({"op":"inspect"}),
+        json!({"op":"step","ticks":0}),
+        json!({"op":"fingerprint"}),
+        json!({"op":"reorder","request":0,"units":1}),
+        json!({"op":"step","ticks":1}),
+    ] {
+        same(live, control, &cmd);
+    }
+}
+
 #[test]
 fn journal_rejects_bad_history_without_replacing_live_or_its_recording() {
     let mut live = recording();
@@ -127,15 +139,7 @@ fn journal_rejects_bad_history_without_replacing_live_or_its_recording() {
         let error = replay(&live, &bad).unwrap_err();
         assert!(error.contains(reason), "{reason}: {error}");
         assert_eq!(trace(&mut live), before);
-        for cmd in [
-            json!({"op":"inspect"}),
-            json!({"op":"step","ticks":0}),
-            json!({"op":"fingerprint"}),
-            json!({"op":"reorder","request":0,"units":1}),
-            json!({"op":"step","ticks":1}),
-        ] {
-            same(&mut live, &mut control, &cmd);
-        }
+        compare_next_turn(&mut live, &mut control);
     };
     reject(
         |v| v["events"].as_array_mut().unwrap().reverse(),
@@ -349,6 +353,145 @@ fn journal_refuses_elapsed_and_clock_stop_overflow_before_advancing() {
     same(&mut live, &mut control, &step);
 }
 
+const OTHER: &str = include_str!("../../../scenes/production.jsonl");
+
+fn other_trip() -> Session {
+    let mut live = Session::recording().unwrap();
+    for line in OTHER.lines() {
+        live.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    live.execute(Command::Step { ticks: 17 }).unwrap();
+    live
+}
+
+fn restore(live: &mut Session, plan: &Value, saved: &Value) -> Result<Value, String> {
+    let ready = live.prepare_restore(
+        serde_json::from_value(plan.clone()).unwrap(),
+        serde_json::from_value(saved.clone()).unwrap(),
+    )?;
+    Ok(serde_json::to_value(ready.publish()).unwrap())
+}
+
+#[test]
+fn restores_over_another_trip_and_continues_through_both_fuel_cursors() {
+    let mut control = scene(STREET);
+    let plan = json!(control.world);
+    let mut live = recording();
+    execute(&mut live, &orders()).unwrap(); // delivery starts epoch 2
+    let mut fuel = 0;
+    for (tick, cmd) in delivery() {
+        fuel += u32::from(cmd["op"] == "restock");
+        let state = same(&mut live, &mut control, &cmd);
+        assert_eq!(state["tick"], tick);
+        let fp = same(&mut live, &mut control, &json!({"op":"fingerprint"}));
+        assert_eq!(fp["sections"].as_object().unwrap().len(), 9);
+        if matches!(tick, 360 | 9840) {
+            // Each successive restore takes the longer journal from the last.
+            let saved = trace(&mut live);
+            live = other_trip();
+            assert_ne!(saved["plan"], trace(&mut live)["plan"]);
+            let report = restore(&mut live, &plan, &saved).unwrap();
+            assert_eq!(
+                report["target"],
+                json!({"epoch":2,"tick":tick,"last_applied_seq":fuel})
+            );
+            assert_eq!(report["fingerprint"]["sections"], fp["sections"]);
+            assert_eq!(trace(&mut live), saved);
+            same(&mut live, &mut control, &json!({"op":"inspect"}));
+            same(&mut live, &mut control, &json!({"op":"fingerprint"}));
+            assert_eq!(
+                same(&mut live, &mut control, &json!({"op":"step","ticks":0})),
+                state
+            );
+        }
+        check_balance(&mut live, &state, tick, fuel);
+        super::check_store_crew(&mut live, tick);
+    }
+    assert_eq!(trace(&mut live)["target"]["tick"], 11889);
+}
+
+#[test]
+fn restore_refuses_damage_without_touching_live_play_or_recording() {
+    let mut source = recording();
+    let plan = json!(source.world);
+    for cmd in [
+        orders(),
+        json!({"op":"step","ticks":360}),
+        convoy("hold"),
+        json!({"op":"step","ticks":1}),
+    ] {
+        execute(&mut source, &cmd).unwrap();
+    }
+    let valid = trace(&mut source);
+    let mut live = other_trip();
+    let mut control = other_trip();
+    let mut reject = |edit: fn(&mut Value, &mut Value), reason: &str| {
+        let (mut map, mut bad) = (plan.clone(), valid.clone());
+        edit(&mut map, &mut bad);
+        let error = restore(&mut live, &map, &bad).unwrap_err();
+        assert!(error.contains(reason), "{reason}: {error}");
+        assert_eq!(trace(&mut live), trace(&mut control));
+        compare_next_turn(&mut live, &mut control);
+        assert_eq!(trace(&mut live), trace(&mut control));
+        assert_eq!(trace(&mut source), valid);
+        for (path, expected) in [("street-verge", STREET), ("production", OTHER)] {
+            assert_eq!(
+                std::fs::read_to_string(format!("scenes/{path}.jsonl")).unwrap(),
+                expected
+            );
+        }
+    };
+    reject(|_, v| v["format"] = json!(0), "version");
+    reject(|_, v| v["build"] = json!("foreign"), "build mismatch");
+    reject(|_, v| v["plan"] = json!("foreign"), "plan mismatch");
+    // Identity must fail before even attempting to build the invalid road.
+    reject(|p, _| p["roads"]["x"] = json!([]), "plan mismatch");
+    reject(
+        |p, _| p["sites"]["tree1"]["asset_seed"] = json!(8),
+        "plan mismatch",
+    );
+    reject(
+        |p, _| p["roads"]["x"] = json!(vec![[0, 0]; 4097]),
+        "collection limits",
+    );
+    reject(
+        |p, _| {
+            let sites = p["sites"].as_object_mut().unwrap();
+            let tree = sites["tree1"].clone();
+            for i in sites.len()..1025 {
+                sites.insert(i.to_string(), tree.clone());
+            }
+        },
+        "collection limits",
+    );
+    reject(|_, v| v["count"] = json!(257), "event count");
+    reject(
+        |_, v| v["checks"][3]["cursor"]["tick"] = json!(11890),
+        "invalid journal clock",
+    );
+    reject(
+        |_, v| {
+            v["checks"].as_array_mut().unwrap().pop();
+        },
+        "target mismatch",
+    );
+    reject(
+        |_, v| {
+            v["checks"].as_array_mut().unwrap().pop();
+            v["target"]["tick"] = json!(360);
+        },
+        "head mismatch",
+    );
+    let actual = &valid["checks"][3]["sections"]["custody"];
+    reject(
+        |_, v| v["checks"][3]["sections"]["custody"] = json!("wrong"),
+        &format!(
+            "tick 361 seq 1 custody: expected wrong, actual {}",
+            actual.as_str().unwrap()
+        ),
+    );
+}
+
 #[test]
 fn journal_wire_replays_one_worker_recording_on_four() {
     use std::process::{Command, Stdio};
@@ -408,4 +551,25 @@ fn journal_wire_replays_one_worker_recording_on_four() {
         lines.next().unwrap()["error"],
         "journal input exceeds 2 MiB"
     );
+
+    let restore = json!({"op":"restore_journal","trace":saved,"plan":scene(source).world});
+    let census = json!({"op":"census"});
+    let input = format!(
+        "{OTHER}{}\n{restore}\n{census}\n{}\n",
+        json!({"op":"step","ticks":17}),
+        json!({"op":"fingerprint"})
+    );
+    let out = run("4", &input, 0);
+    let mut lines = out
+        .lines()
+        .rev()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
+    assert_eq!(lines.next().unwrap(), fp);
+    let current = lines.next().unwrap();
+    assert_eq!(current["worker_limit"], 4);
+    assert_eq!(current["tick"], 128);
+    let reply = lines.next().unwrap();
+    assert_eq!(reply["result"], "restored");
+    assert_eq!(reply["paused"], true);
+    assert_eq!(reply["target"], saved["target"]);
 }

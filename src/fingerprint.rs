@@ -37,9 +37,9 @@ impl Section {
         section
     }
 
-    pub fn plan(world: &World) -> Self {
+    pub fn plan(plan: &impl Canonical) -> Self {
         let mut section = Self::new("plan");
-        world.feed(&mut section);
+        plan.feed(&mut section);
         section
     }
 
@@ -227,6 +227,9 @@ impl Canonical for DVec3 {
     }
 }
 
+// A resolved input hashes like its assembled world: the wrappers for spans,
+// relief and placed sites feed only their authored fields.
+record!(crate::Plan: environment, spans, relief, hydrology, terrace, auto_roads, roads, sites);
 record!(World: environment, spans, relief, hydrology, terrace, auto_roads, roads, sites);
 record!(Relief: seed, peak, half_pass, side);
 record!(Hydrology: spillway, runoff_mm_day);
