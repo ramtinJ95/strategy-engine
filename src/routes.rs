@@ -120,16 +120,26 @@ impl World {
                     && (!(i == 0 || i + 1 == points.len()) || !pair.contains(&p))
             });
             let side = points.windows(2).any(|p| {
-                // A slightly skew road may also join mid-segment, even
-                // when both of its endpoints lie beyond the face.
-                if p[0].y != p[1].y {
-                    return pair.iter().any(|&q| {
-                        !p.contains(&q) && project(q, p).distance <= crate::network::EPS
-                    });
+                if p[0].y == p[1].y {
+                    return tangent(p[0])
+                        && p[0].x.max(p[1].x) >= face.min.x
+                        && p[0].x.min(p[1].x) <= face.max.x;
                 }
-                tangent(p[0])
-                    && p[0].x.max(p[1].x) >= face.min.x
-                    && p[0].x.min(p[1].x) <= face.max.x
+                pair.iter().any(|&q| {
+                    let Some(i) = p.iter().position(|&v| v == q) else {
+                        // A skew road can join mid-segment even with both ends outside.
+                        return project(q, p).distance <= crate::network::EPS;
+                    };
+                    let other = p[1 - i];
+                    if other.x == q.x {
+                        return false; // Perpendicular approach.
+                    }
+                    // From the landing the gap grows linearly. Measure its
+                    // maximum inside the face, not at a distant endpoint.
+                    let edge = other.x.clamp(face.min.x, face.max.x);
+                    let fraction = (edge - q.x) / (other.x - q.x);
+                    (other.y - q.y).abs() * fraction <= crate::network::EPS
+                })
             });
             (cap || side).then_some(id.as_str())
         })

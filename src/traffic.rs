@@ -111,6 +111,10 @@ struct Lane {
 }
 
 impl Lane {
+    fn carrying(&self, agent: &Agent) -> bool {
+        self.flow.cargo.is_some() && !self.returning && agent.position.is_some()
+    }
+
     fn new(map: &crate::Snapshot<'_>, flow: Flow) -> Result<Self, String> {
         let width = if flow.cargo.is_some() { 0.8 } else { WIDTH };
         let leg = Leg::between(map, &flow.from, &flow.to, width)?;
@@ -276,7 +280,7 @@ impl Leg {
             world,
             a.position,
             trip.goal(a.elapsed).min(trip.distance),
-            a.state == State::Walking,
+            (a.state == State::Walking).then_some(a.elapsed),
             |d| self.point(d),
         )
     }
@@ -564,7 +568,7 @@ impl Traffic {
             returning: !idle && lane.returning,
             held: !idle && lane.held,
             yield_to: if idle { None } else { lane.yield_to },
-            carrying: flow.cargo.is_some() && !lane.returning && agent.position.is_some(),
+            carrying: lane.carrying(agent),
             agent,
             order: agent.task.as_ref().map(|t| &flow.orders[t.order]),
         })
@@ -833,7 +837,7 @@ impl Traffic {
                 trip.heading_at(a.next),
                 lane.leg.pose(world, a),
             );
-            output.push(pose, !lane.returning && lane.flow.cargo.is_some());
+            output.push(pose, lane.carrying(a));
         }
     }
 }

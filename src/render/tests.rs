@@ -4,6 +4,7 @@ mod native;
 mod night;
 mod vegetation;
 mod walkers;
+mod wear;
 use super::*;
 use crate::{Landscape, Recipe};
 
@@ -619,23 +620,9 @@ fn distant_spans_cull_without_losing_visible_landings_or_cutaway_shadows() {
     let mut spans = std::collections::BTreeMap::new();
     for i in 0..16 {
         let x = f64::from(i) * 48.;
-        spans.insert(
-            format!("s{i:02}"),
-            crate::Span {
-                center: [x, 0.],
-                size: [16., 8.],
-                height: 8.,
-                clear_height: 3.25,
-                opening_width: 3.,
-                stair_x: Some(x - 5.),
-                west_bank: None,
-                east_bank: None,
-                north_bank: None,
-                south_bank: None,
-                north_terrace_x: None,
-                orientation: Default::default(),
-            },
-        );
+        let mut span = crate::Span::new([x, 0.], [16., 8.], 8., 3.25, 3.);
+        span.stair_x = Some(x - 5.);
+        spans.insert(format!("s{i:02}"), span);
     }
     let world = crate::World {
         spans: crate::terrain::Spans::new(spans, None).unwrap(),

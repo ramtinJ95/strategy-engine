@@ -164,6 +164,39 @@ pub(crate) fn compare_with(
 }
 
 #[test]
+fn detached_landings_still_connect_only_the_declared_owners() {
+    let ridge = include_str!("../../scenes/ridge.jsonl");
+    let grade = include_str!("../../scenes/grade.jsonl");
+    let turned = include_str!("../../scenes/turned-grade.jsonl");
+    let rim = include_str!("../../scenes/terrace-rim.jsonl");
+    for (scene_text, id, foot, top) in [
+        (ridge, "ridge", [-7., 21.], [-7., 5.]),
+        (grade, "pass", [-9., 0.], [-7., 0.]),
+        (turned, "pass", [0., -9.], [0., -7.]),
+        (rim, "pass", [1., -9.], [1., -7.]),
+    ] {
+        let world = scene(scene_text);
+        let input = Inputs::from(&world.snapshot());
+        drop(world);
+        let graph = Network::build(&input, |id| id).unwrap();
+        let [a, b] = [(foot, GROUND), (top, id)].map(|(p, level)| RoutePoint {
+            at: p.into(),
+            level,
+        });
+        for (start, end) in [(a, b), (b, a)] {
+            let mut path = graph.shortest(start, end).unwrap();
+            path.dedup_by(|p, q| p.at == q.at && p.level == q.level);
+            assert_eq!(bits(&path), bits(&[start, end]));
+            let wrong = RoutePoint {
+                level: start.level,
+                ..end
+            };
+            assert!(graph.shortest(start, wrong).is_none());
+        }
+    }
+}
+
+#[test]
 fn north_grade_precedes_south() {
     let world = scene(include_str!("../../scenes/terrace-rim.jsonl"));
     let links = world.spans.links("pass");
@@ -190,14 +223,19 @@ fn skew_road_joins_the_north_grade_only_at_its_end() {
             .unwrap_err()
             .contains("north terrace landing")
     );
-    s.execute(road(-9. - 1e-12)).unwrap();
+    assert!(
+        s.execute(road(-9. - 1e-12))
+            .unwrap_err()
+            .contains("north terrace landing")
+    );
+    s.execute(road(-9. - 1e-6)).unwrap();
     let input = Inputs::from(&s.world.snapshot());
     let graph = Network::build(&input, |id| id).unwrap();
     let landing = DVec2::new(1., -9.);
     let lane = graph.segments.iter().find(|p| p.b == landing).unwrap();
     let grade = graph.segments.iter().find(|p| p.a == landing).unwrap();
     assert_eq!(grade.levels, [GROUND, "pass"]);
-    assert_eq!(lane.a, DVec2::new(-7., -9. - 1e-12));
+    assert_eq!(lane.a, DVec2::new(-7., -9. - 1e-6));
     let cuts = |s: &Segment| {
         s.cuts
             .iter()
