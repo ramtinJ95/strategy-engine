@@ -543,6 +543,13 @@ but cannot keep a population working across streamed regions.
 - [ ] Test lane distance through an `avoid` diversion, on a physically blocked lane, with mixed trip counts and after a refusal
 - [ ] State the real bound behind the lane distance overflow comment: flat maps do not cap a road at 4,096 points
 - [ ] Give the `result` constant of reply definitions in the schema an explicit string type
+- [ ] Assert `$defs["LaneDistance"]` in the schema test
+- [x] Measure [distance by surface through diversions and return trips](testing.md#follow-a-diverted-crew) (#97)
+- [ ] Pin the directed-route limit at 4,096 accepted and 4,097 refused; jumping to 4,608 misses a counter one too high with unchanged refusal text
+- [ ] No reachable detour differs only in level, so the ledger prefix check’s `a.level != b.level` has no direct test. Remove it with a proof or explain why to keep it
+- [ ] Assert `$defs["SurfaceDistance"]` and `$defs["CellDistance"]` in the schema test
+- [ ] Skip `surface_distance` and `lane_distance` in `Editor::load` like the other read-only queries
+- [ ] Record or refuse `track_distance` in any journal or save of a running trial (it changes the `lanes` fingerprint, not the plan)
 - [ ] Compare visible wear on busy and quiet approaches and a stationary queue (human check)
 - [x] Match [off-camera identities, work and cargo](testing.md#check-deliveries-off-camera) across worker counts and display rates (#99)
 - [ ] Replace `assert_eq!(large, parallel)` in `tests/agents/off_camera.rs` with a deterministic sign of parallel dispatch independent of OS scheduling

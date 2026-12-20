@@ -134,6 +134,30 @@ fn distance_replay(workers: &str, extra: &str) -> String {
     let step = r#"{"op":"step","ticks":128}"#;
     let fp = r#"{"op":"fingerprint"}"#;
     let input = format!("{scene}{step}\n{fp}\n{extra}{fp}\n{step}\n{fp}\n");
+    worker_replay(workers, &input)
+}
+
+#[test]
+fn surface_distance_matches_across_workers() {
+    let scene = include_str!("../scenes/avenues.jsonl");
+    let input = format!(
+        r#"{scene}{{"op":"track_distance"}}
+{{"op":"step","ticks":128}}
+{{"op":"fingerprint"}}
+{{"op":"surface_distance"}}
+{{"op":"fingerprint"}}
+"#
+    );
+    let serial = worker_replay("1", &input);
+    assert!(serial == worker_replay("4", &input));
+    let mut lines = serial.lines().rev();
+    let after = lines.next().unwrap();
+    let d: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    assert_eq!(d["total_um"], 870_400_128);
+    assert_eq!(after, lines.next().unwrap());
+}
+
+fn worker_replay(workers: &str, input: &str) -> String {
     let mut child = Command::new(ENGINE)
         .env("STRATEGY_WORKERS", workers)
         .stdin(Stdio::piped())

@@ -51,7 +51,9 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `supply_plan` | Export stock, crew sizes and remaining requests once everyone is home. |
 | `convoy` | Hold, divert or release one zero-based traffic `lane`. Returns the full traffic state. |
 | `census` | Read population, road occupancy, queues, arrivals and CPU worker usage without the agent list. |
-| `lane_distance` | Read [cumulative distance by lane](#measure-distance-travelled) for single-trip resident traffic. |
+| `lane_distance` | Read [cumulative distance by lane](#measure-distance-travelled) for single-trip or tracked traffic. |
+| `track_distance` | Enable [surface totals](#follow-a-diverted-crew) once at tick zero; return the first reading. |
+| `surface_distance` | Read tracked totals by lane, direction and one-metre surface cell. |
 | `step_census` | Advance traffic by 0–3,600 ticks and return only the census, including work totals. |
 | `resident` | Look up one traffic agent and their order by zero-based integer `id`. |
 | `pose` | [Inspect foot contacts](#inspect-foot-contacts) for walker `id` without stepping. |
@@ -3633,9 +3635,41 @@ queueing and drawing add nothing. This measures travel, not surface wear.
 Expect `[3200,[7150933376,7150933376],457659736064]` and
 `[3464,[7150933376,8277333376],528622936064]`. Lane 0 stays still;
 each other lane adds 128 × 264/30 metres. Start a new trial to reset.
-Supply and multiple trips are refused: turning home discards the previous
-leg's progress and can discard a detour. The query requires a resident
-`traffic` trial, not solo travel or a streamed survey.
+Supply and shuttles require `track_distance` before the first step or
+diversion. Otherwise `lane_distance` refuses with
+`lane_distance requires single-trip traffic or track_distance at tick zero`.
+No tracking is available for solo travel or streamed surveys.
+
+### Follow a diverted crew
+
+Which road did the carriers actually use? On the ridge, divert the first
+two outbound carriers but leave the last order and all returns alone:
+
+```sh
+{
+  head -1 scenes/ridge.jsonl
+  cat tests/terrain/{layered-roads,stair-delivery,distance-detour}.jsonl
+} | target/release/strategy-engine | jq -c 'select(.result=="surface_distance") | [.tick,.lanes_um,.total_um]'
+```
+
+The two readings at tick 160 both give 9,666,666 µm. The detour shares
+the walked prefix. At completion expect `[[285000000,255000000]]`: two
+100 m trips and one 85 m trip out, three 85 m trips home. The 540 m
+total includes six metres on `ground` and six on `ridge` at `xz:[0,0]`.
+`cells` lists only positive distances, ordered by level then X and Z.
+Cells own `[x,x+1) × [z,z+1)` in world metres, even at a region edge.
+The split follows the 3D route and its level changes, including risers.
+It subtracts rounded cumulative endpoints, not separately rounded steps.
+
+Tracking reserves at most 4,096 directed routes across lanes, including
+possible reassignments, and 65,536 surface intervals. Activation or a
+new detour over budget fails without changing the trial. Each turn stores
+the completed count against the actual route before restoring or swapping
+it. `surface_distance` uses 128-bit integer µm; the compact `lane_distance`
+refuses totals over 64 bits. Reads do not advance or change the trial.
+Only tracked trials append `surface_distance.v1`, the directed cut tables
+and retired counts to the v2 `lanes` fingerprint section. Untracked
+fingerprints are unchanged. This measures movement, not visible wear.
 
 ### Follow individual work orders
 
