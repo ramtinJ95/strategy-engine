@@ -122,8 +122,10 @@ pub(crate) fn compare_with(
                 .paths
                 .insert(id, Some(Road::Plain(vec![original])));
             let path = Some(Road::Plain(vec![stored]));
-            nav.paths
-                .insert(id.into(), (crate::Side::West, false, path));
+            nav.paths.insert(
+                id.into(),
+                (crate::Side::West, false, path, (stored, stored)),
+            );
         }
     }
     let mut session = Session {
@@ -164,6 +166,39 @@ pub(crate) fn compare_with(
 }
 
 #[test]
+fn detached_landings_still_connect_only_the_declared_owners() {
+    let ridge = include_str!("../../scenes/ridge.jsonl");
+    let grade = include_str!("../../scenes/grade.jsonl");
+    let turned = include_str!("../../scenes/turned-grade.jsonl");
+    let rim = include_str!("../../scenes/terrace-rim.jsonl");
+    for (scene_text, id, foot, top) in [
+        (ridge, "ridge", [-7., 21.], [-7., 5.]),
+        (grade, "pass", [-9., 0.], [-7., 0.]),
+        (turned, "pass", [0., -9.], [0., -7.]),
+        (rim, "pass", [1., -9.], [1., -7.]),
+    ] {
+        let world = scene(scene_text);
+        let input = Inputs::from(&world.snapshot());
+        drop(world);
+        let graph = Network::build(&input, |id| id).unwrap();
+        let [a, b] = [(foot, GROUND), (top, id)].map(|(p, level)| RoutePoint {
+            at: p.into(),
+            level,
+        });
+        for (start, end) in [(a, b), (b, a)] {
+            let mut path = graph.shortest(start, end).unwrap();
+            path.dedup_by(|p, q| p.at == q.at && p.level == q.level);
+            assert_eq!(bits(&path), bits(&[start, end]));
+            let wrong = RoutePoint {
+                level: start.level,
+                ..end
+            };
+            assert!(graph.shortest(start, wrong).is_none());
+        }
+    }
+}
+
+#[test]
 fn north_grade_precedes_south() {
     let world = scene(include_str!("../../scenes/terrace-rim.jsonl"));
     let links = world.spans.links("pass");
@@ -190,14 +225,19 @@ fn skew_road_joins_the_north_grade_only_at_its_end() {
             .unwrap_err()
             .contains("north terrace landing")
     );
-    s.execute(road(-9. - 1e-12)).unwrap();
+    assert!(
+        s.execute(road(-9. - 1e-12))
+            .unwrap_err()
+            .contains("north terrace landing")
+    );
+    s.execute(road(-9. - 1e-6)).unwrap();
     let input = Inputs::from(&s.world.snapshot());
     let graph = Network::build(&input, |id| id).unwrap();
     let landing = DVec2::new(1., -9.);
     let lane = graph.segments.iter().find(|p| p.b == landing).unwrap();
     let grade = graph.segments.iter().find(|p| p.a == landing).unwrap();
     assert_eq!(grade.levels, [GROUND, "pass"]);
-    assert_eq!(lane.a, DVec2::new(-7., -9. - 1e-12));
+    assert_eq!(lane.a, DVec2::new(-7., -9. - 1e-6));
     let cuts = |s: &Segment| {
         s.cuts
             .iter()
@@ -246,6 +286,62 @@ fn pinned_generated_terrace_then_span() {
     let world = scene(&json!({"op":"map","plan":plan}).to_string());
     assert!(!world.snapshot().generated_roads.is_empty());
     compare(&world, None);
+}
+
+#[test]
+fn start_path_keeps_its_own_level_before_the_stairs() {
+    let world = layered();
+    let snapshot = world.snapshot();
+    // Both doors are 13.5 - 2 m from the centre. Leave by 0.75 m,
+    // then join the authored deck or tunnel at its 9.25 m endpoint.
+    for (from, to, level, points) in [
+        (
+            "east",
+            "north",
+            "ridge",
+            [[11.5, 0.], [10.75, 0.], [9.25, 0.]],
+        ),
+        (
+            "north",
+            "east",
+            "ground",
+            [[0., -11.5], [0., -10.75], [0., -9.25]],
+        ),
+    ] {
+        let via = snapshot.between(from, to).unwrap();
+        for (p, at) in via[..3].iter().zip(points) {
+            assert_eq!((p.at.to_array(), p.level), (at, level));
+        }
+    }
+}
+
+#[test]
+fn route_merges_cuts_exactly_ten_nanometres_apart() {
+    // Both vertical roads cross at their midpoints. With the first cut at
+    // x=0 the distance to the second is exactly its X coordinate.
+    let gap = 1e-8_f64;
+    for dx in [gap, gap.next_up()] {
+        let world = scene(
+            &json!({"op":"map","plan":{"sites":{
+                "a":{"center":[-8,0],"size":[4,4],"door":"east","door_angle":90},
+                "b":{"center":[8,0],"size":[4,4],"door":"west","door_angle":90}
+            },"roads":{
+                "main":[[-4,0],[4,0]],"s1":[[0,-1],[0,1]],"s2":[[dx,-2],[dx,2]]
+            }}})
+            .to_string(),
+        );
+        let snapshot = world.snapshot();
+        let via = snapshot.between("a", "b").unwrap();
+        let xs: Vec<_> = via.iter().map(|p| p.at.x).collect();
+        if dx == gap {
+            assert_eq!(xs, [-6., -5.25, -4., 0., 4., 5.25, 6.]);
+        } else {
+            assert_eq!(
+                xs,
+                [-6., -5.25, -4., 0., 1.0000000000000002e-8, 4., 5.25, 6.]
+            );
+        }
+    }
 }
 
 #[test]

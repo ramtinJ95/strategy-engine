@@ -32,6 +32,8 @@ enum ScenarioCommand {
     SaveSlot {
         slot: String,
         expected_revision: u64,
+        #[serde(default)]
+        checkpoint: bool,
     },
     OpenSlot {
         slot: String,
@@ -176,8 +178,35 @@ fn main() -> io::Result<ExitCode> {
         }
         .map_err(io::Error::other)?;
         return lines(|line, out| {
+            let action = serde_json::from_str(line).map_err(|e| {
+                // Never retry a refused forecast as an unbounded resident Command.
+                if let Some(reason) = regions::Action::forecast_limit(&e) {
+                    return reason.into();
+                }
+                if line.trim_start().starts_with('[') {
+                    return resident_query_error(line, e);
+                }
+                let Ok(tag) = serde_json::from_str::<Operation>(line) else {
+                    return e.to_string();
+                };
+                match tag.op.as_str() {
+                    "travel" | "step" | "traffic" | "step_census" => {}
+                    "fingerprint" | "custody_trace" => return resident_query_error(line, e),
+                    _ => return e.to_string(),
+                }
+                match serde_json::from_str(line) {
+                    Ok(
+                        Command::Travel { .. }
+                        | Command::Step { .. }
+                        | Command::Traffic { .. }
+                        | Command::StepCensus { .. },
+                    ) => "streamed sessions cannot start or step a trial; use a resident session"
+                        .into(),
+                    _ => e.to_string(),
+                }
+            })?;
             world
-                .execute(parse_action(line)?)
+                .execute(action)
                 .map(|reply| serde_json::to_writer(out, &reply))
         });
     }
@@ -191,7 +220,7 @@ fn main() -> io::Result<ExitCode> {
         let path = match rest {
             [] => None,
             [flag] if !compact && flag == "--schema" => {
-                serde_json::to_writer(io::stdout().lock(), &schemars::schema_for!(Action))?;
+                serde_json::to_writer(io::stdout().lock(), &Action::schema())?;
                 println!();
                 return Ok(ExitCode::SUCCESS);
             }
@@ -205,9 +234,10 @@ fn main() -> io::Result<ExitCode> {
         };
         let mut driver = Driver::new(path).map_err(io::Error::other)?;
         return lines(|line, out| {
-            let action = match parse_action(line) {
+            let action = match serde_json::from_str(line) {
                 Ok(action) => action,
                 Err(error) => {
+                    let error = resident_query_error(line, error);
                     let (at, raining) = rain_query(line, rain, error)?;
                     return Ok(serde_json::to_writer(
                         out,
@@ -322,11 +352,16 @@ fn main() -> io::Result<ExitCode> {
                 SaveSlot {
                     slot,
                     expected_revision,
+                    checkpoint,
                 } => {
                     let Candidate::Playing(play) = &mut active else {
                         return Err("open a resident scenario with record:true first".into());
                     };
-                    let (revision, target) = play.save_slot(&slot, expected_revision)?;
+                    let (revision, target) = if checkpoint {
+                        play.save_checkpoint(&slot, expected_revision)?
+                    } else {
+                        play.save_slot(&slot, expected_revision)?
+                    };
                     return Ok(serde_json::to_writer(
                         out,
                         &serde_json::json!({"result":"saved","slot":slot,"revision":revision,"target":target}),
@@ -337,10 +372,14 @@ fn main() -> io::Result<ExitCode> {
                         return Err("open a resident scenario with record:true first".into());
                     };
                     let (revision, report) = play.open_slot(&slot)?;
-                    return Ok(serde_json::to_writer(
-                        out,
-                        &serde_json::json!({"result":"loaded","slot":slot,"revision":revision,"paused":true,"target":report.target,"checked":report.checked,"fingerprint":report.fingerprint}),
-                    ));
+                    let mut reply = serde_json::json!({
+                        "result":"loaded","slot":slot,"revision":revision,"paused":true,
+                        "target":report.target,"checked":report.checked,"fingerprint":report.fingerprint
+                    });
+                    if let Some(cursor) = report.checkpoint {
+                        reply["checkpoint"] = serde_json::json!(cursor);
+                    }
+                    return Ok(serde_json::to_writer(out, &reply));
                 }
                 Region { action } => {
                     let Candidate::Survey(stream) = &mut active else {
@@ -367,6 +406,13 @@ fn main() -> io::Result<ExitCode> {
             .load_support_fixture_file(file.as_ref())
             .map_err(io::Error::other)?;
     } else if let [flag, file] = args.as_slice()
+        && flag == "--emission-fixture"
+        && !file.starts_with('-')
+    {
+        session
+            .load_emission_fixture_file(file.as_ref())
+            .map_err(io::Error::other)?;
+    } else if let [flag, file] = args.as_slice()
         && flag == "--wear-fixture"
         && !file.starts_with('-')
     {
@@ -387,6 +433,7 @@ fn main() -> io::Result<ExitCode> {
         eprintln!("usage: strategy-engine [--schema]  (reads JSON Lines from stdin)");
         eprintln!("       strategy-engine --support-fixture FILE.json");
         eprintln!("       strategy-engine --rain-fixture 0|1");
+        eprintln!("       strategy-engine --emission-fixture FILE.json");
         eprintln!("       strategy-engine --wear-fixture FILE.json (start with map)");
         eprintln!("       strategy-engine --scenario DIR or --scenario --schema");
         eprintln!("       strategy-engine --journal [--schema]");
@@ -424,7 +471,7 @@ fn main() -> io::Result<ExitCode> {
 
 // Only the survey and viewer lack resident queries. Identify the operation
 // even when its arguments are wrong, without changing resident diagnostics.
-fn parse_action<C: serde::de::DeserializeOwned>(line: &str) -> Result<C, String> {
+fn resident_query_error(line: &str, e: serde_json::Error) -> String {
     #[derive(Deserialize)]
     #[serde(tag = "op", rename_all = "snake_case")]
     enum ResidentQuery {
@@ -432,7 +479,7 @@ fn parse_action<C: serde::de::DeserializeOwned>(line: &str) -> Result<C, String>
         CustodyTrace(serde::de::IgnoredAny),
     }
 
-    serde_json::from_str(line).map_err(|e| match serde_json::from_str(line) {
+    match serde_json::from_str(line) {
         Ok(ResidentQuery::Fingerprint(_)) => {
             "fingerprint unsupported outside a resident session".into()
         }
@@ -440,7 +487,7 @@ fn parse_action<C: serde::de::DeserializeOwned>(line: &str) -> Result<C, String>
             "custody trace unsupported outside a resident session".into()
         }
         Err(_) => e.to_string(),
-    })
+    }
 }
 
 fn journal() -> io::Result<ExitCode> {

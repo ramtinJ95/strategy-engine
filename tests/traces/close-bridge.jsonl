@@ -1,0 +1,9 @@
+{"op":"supply","plan":{"crews":[{"home":"bakery","count":4}],"stock":[{"site":"bakery","good":"grain","units":4}],"requests":[{"from":"bakery","to":"mill","good":"grain","units":4}]}}
+{"op":"step","ticks":160}
+{"op":"custody_trace","limit":16}
+{"op":"remove","id":"bridge"}
+{"op":"census"}
+{"op":"custody_trace","limit":16}
+{"op":"fingerprint"}
+{"op":"route","from":"bakery","to":"mill"}
+{"op":"forecast","route":{"between":{"from":"bakery","to":"mill"}},"speed":2,"width":0.8,"height":1.8}
