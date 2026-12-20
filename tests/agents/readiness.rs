@@ -147,8 +147,7 @@ fn compose([west, east, river]: &[Value; 3]) -> Value {
     map
 }
 
-fn check_plan(map: &Value) {
-    let rebuilt = format!("{map}\n");
+fn check_plan(rebuilt: &str) {
     let matched = rebuilt
         .bytes()
         .zip(PLAN.bytes())
@@ -164,7 +163,7 @@ fn check_plan(map: &Value) {
 fn three_seeds_reproduce_the_saved_plan_and_pin_siting_limits() {
     let towns = generated(1);
     let mut map = compose(&towns);
-    check_plan(&map);
+    check_plan(&format!("{map}\n"));
 
     let mut s = Session::default();
     let mut refuse = |input| {
@@ -222,11 +221,11 @@ fn scenario(dir: &TempDir, workers: u32) -> std::process::Child {
         .unwrap()
 }
 
-fn revision() -> TempDir {
+fn revision(plan: &str) -> TempDir {
     let dir = TempDir::new("readiness");
     let gate = dir.0.join("gate");
     fs::create_dir(&gate).unwrap();
-    fs::write(gate.join("plan.jsonl"), PLAN).unwrap();
+    fs::write(gate.join("plan.jsonl"), plan).unwrap();
     let describe = r#"{"op":"describe_scenario","revision":"gate"}"#;
     let reply = run(scenario(&dir, 1), describe, true);
     fs::write(gate.join("manifest.json"), reply[0]["manifest"].to_string()).unwrap();
@@ -235,7 +234,7 @@ fn revision() -> TempDir {
 
 #[test]
 fn a_refused_start_cannot_restore_a_trial_after_reopen_or_edit() {
-    let dir = revision();
+    let dir = revision(PLAN);
     let mut trace = TRACE.lines();
     let open = trace.next().unwrap();
     let mut too_many = parse(trace.next().unwrap());
@@ -365,18 +364,19 @@ fn census(mut value: Value, workers: u32) -> Value {
     ignore = "two full 16,384-resident replays; run in release"
 )]
 fn food_arrives_while_the_timber_convoy_is_still_on_the_road() {
-    let replay = |workers| {
-        let dir = revision();
+    let replay = |workers, plan: &str| {
+        let dir = revision(plan);
         transcript_from(scenario(&dir, workers), TRACE, 0)
     };
-    // Independent revision directories and process-wide worker limits.
+    // Replay the rebuilt bytes, not a second copy of PLAN. The opened
+    // manifest then compares their source identity with the saved control.
     let (serial, fresh) = std::thread::scope(|scope| {
         let fresh = scope.spawn(|| {
-            // The three-seed siting test already checks the one-worker plan.
-            check_plan(&compose(&generated(4)));
-            replay(4)
+            let plan = format!("{}\n", compose(&generated(4)));
+            check_plan(&plan);
+            replay(4, &plan)
         });
-        (replay(1), fresh.join().unwrap())
+        (replay(1, PLAN), fresh.join().unwrap())
     });
     let mut lines = serial
         .split_inclusive('\n')
