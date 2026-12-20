@@ -160,7 +160,11 @@ fn tree_vertex(t: Tree) -> Vertex {
         if diameter <= MERGED_PIXELS {
             p = middle;
         } else {
-            p = mix(middle,p,smoothstep(MERGED_PIXELS,OPEN_PIXELS,diameter));
+            // Interpolate the local displacement. A weighted sum of two
+            // large world positions can push even an unchanged axis out
+            // of the physical crown bounds on lavapipe.
+            let weight = smoothstep(MERGED_PIXELS,OPEN_PIXELS,diameter);
+            p = rounded(middle + rounded((p-middle)*weight));
         }
     }
     return Vertex(p,unpack4x8unorm(select(f.w,t.form0.w,(k.w & 1u)!=0u)));
