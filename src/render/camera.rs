@@ -109,7 +109,7 @@ impl PickCamera {
 
     // The camera is resolved before projection or picking. Pixel coordinates
     // start at the top left of the scene texture, excluding any editor panels.
-    pub(super) fn ray(self, pixel: DVec2, [floor, top]: [f32; 2]) -> Cast {
+    fn ray(self, pixel: DVec2, [floor, top]: [f32; 2]) -> (Cast, DVec3) {
         // Keep cardinal views parallel to edges, even one ULP from a rim.
         let (sin, cos) = match self.yaw {
             0. | 360. => (0., 1.),
@@ -137,12 +137,13 @@ impl PickCamera {
         // the far plane. Aiming at a corner now gives t=1 on both slabs:
         // each clip divides (point - start) by that very same difference.
         let start = point + eye * (depth - 0.1);
-        Cast {
+        let ray = Cast {
             start,
             delta: point - start,
             half: DVec3::ZERO,
             limit: (2. * depth - 0.1) / (depth - 0.1),
-        }
+        };
+        (ray, point)
     }
 
     pub(crate) fn terrain<'w>(
@@ -151,17 +152,25 @@ impl PickCamera {
         pixel: DVec2,
         cutaway: Option<&str>,
     ) -> (DVec3, Cast, Option<crate::Part>, &'w str) {
-        let ray = self.ray(pixel, world.height_bounds());
-        Self::terrain_point(ray, world.visible_land_hit(ray, cutaway))
+        let (ray, aim) = self.ray(pixel, world.height_bounds());
+        Self::terrain_point(ray, aim, world.visible_land_hit(ray, cutaway))
     }
 
     fn terrain_point(
         mut ray: Cast,
+        aim: DVec3,
         hit: Option<(f64, crate::Part, &str)>,
     ) -> (DVec3, Cast, Option<crate::Part>, &str) {
         if let Some((depth, part, level)) = hit {
             ray.limit = depth;
-            return (ray.start + ray.delta * depth, ray, Some(part), level);
+            // At t = 1 we already know the exact pixel aim. Rebuilding
+            // it from the distant start can put it across a closed rim.
+            let point = if depth == 1. {
+                aim
+            } else {
+                ray.start + ray.delta * depth
+            };
+            return (point, ray, Some(part), level);
         }
         let depth = -ray.start.y / ray.delta.y;
         let p = ray.start + ray.delta * depth;
@@ -186,7 +195,7 @@ impl Camera {
 
     #[cfg(test)]
     pub(super) fn ray(self, pixel: DVec2, bounds: [f32; 2]) -> Cast {
-        PickCamera::from(self).ray(pixel, bounds)
+        PickCamera::from(self).ray(pixel, bounds).0
     }
 
     #[cfg(any(feature = "viewer", test))]
@@ -205,8 +214,8 @@ impl Camera {
     pub(crate) fn ground_drag(self, world: &crate::World, pixel: Vec2) -> Vec3 {
         // Explicit levels require dry spans without relief or a terrace.
         // On ground only a bank can intercept the ray before the floor.
-        let ray = PickCamera::from(self).ray(pixel.as_dvec2(), world.height_bounds());
-        PickCamera::terrain_point(ray, world.bank_hit(ray))
+        let (ray, aim) = PickCamera::from(self).ray(pixel.as_dvec2(), world.height_bounds());
+        PickCamera::terrain_point(ray, aim, world.bank_hit(ray))
             .0
             .as_vec3()
     }
