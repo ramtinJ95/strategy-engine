@@ -35,6 +35,21 @@ impl Gate {
     }
 }
 
+// A transect can leave the water and re-enter between two wet
+// midpoints. A clipped facet is convex: any intervening patch of
+// dry ground must cross a triangle edge. Each step is shorter than
+// the spacing of the x, z and x-z grid lines.
+fn dry_between(grid: &super::super::Lattice, a: DVec2, b: DVec2) -> bool {
+    [(a.x, b.x), (a.y, b.y), (a.x - a.y, b.x - b.y)]
+        .into_iter()
+        .any(|(u, v)| {
+            let line = u.min(v).ceil();
+            line > u.min(v)
+                && line < u.max(v)
+                && grid.water_at(a.lerp(b, (line - u) / (v - u))).depth <= 0.
+        })
+}
+
 impl River {
     pub(super) fn transport(&mut self, half: i32, work: &mut Work) -> Result<(), String> {
         let mut ids = HashMap::new();
@@ -82,13 +97,15 @@ impl River {
                 // Each sample contributes depth times its barycentric
                 // current weights. Never continue across a dry spit.
                 for side in [-1., 1.] {
+                    let mut previous = s.at;
                     for j in 0..9 * SAMPLES {
                         let p = s.at
                             + normal.perp() * (side * (f64::from(j) + 0.5) / f64::from(SAMPLES));
                         let depth = grid.water_at(p).depth;
-                        if depth <= 0. {
+                        if depth <= 0. || dry_between(grid, previous, p) {
                             break;
                         }
+                        previous = p;
                         let (indices, bary) = grid.facet(p);
                         for (k, b) in indices.into_iter().zip(bary) {
                             let tangent = water[k].current;

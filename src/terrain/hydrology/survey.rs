@@ -185,7 +185,7 @@ fn level_bays_and_low_outfalls_or_a_specific_rejection() {
     }
 }
 
-// Independent quadrature: query the published lattice every 2 cm,
+// Independent quadrature: query the published lattice every 1 cm,
 // from one clipped bank to the other, including any still lake water.
 // Do not use the solver's weights, fitted areas, or speed estimates.
 fn check_flux(r: &River, land: &crate::terrain::Field) -> (usize, usize, f64) {
@@ -213,13 +213,13 @@ fn check_flux(r: &River, land: &crate::terrain::Field) -> (usize, usize, f64) {
             let tangent = axis(i).lerp(axis(i + 1), t).normalize();
             let mut flux = 0.;
             for sign in [-1., 1.] {
-                for k in 0..450 {
-                    let p = s.at + tangent.perp() * (sign * (f64::from(k) + 0.5) * 0.02);
+                for k in 0..900 {
+                    let p = s.at + tangent.perp() * (sign * (f64::from(k) + 0.5) * 0.01);
                     let w = grid.water_at(p);
                     if w.depth <= 0. {
                         break;
                     }
-                    flux += w.depth * w.current.dot(tangent) * 0.02;
+                    flux += w.depth * w.current.dot(tangent) * 0.01;
                 }
             }
             let error = (1000. * flux / s.q - 1.).abs();
@@ -617,7 +617,7 @@ fn river_lengths() {
                                     data[release.to_string()] = serde_json::json!(error);
                                 }
                             }
-                            if test == 0 && j == 0 && seed % 8 == 0 {
+                            if test == 0 {
                                 data["flux"] = serde_json::json!(check_flux(&r, &land));
                             }
                             data["course"] = serde_json::json!(
