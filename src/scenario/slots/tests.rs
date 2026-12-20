@@ -12,14 +12,16 @@ pub(super) fn interrupt(point: &str, db: &Connection) {
     }
 }
 
-fn tuple(path: &Path) -> (String, i64, String, String, Vec<u8>) {
+type Generation = (String, i64, String, String, Vec<u8>, Option<Vec<u8>>);
+
+fn tuple(path: &Path) -> Generation {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
     let integrity: String = db
         .query_one("PRAGMA integrity_check", [], |row| row.get(0))
         .unwrap();
     assert_eq!(integrity, "ok");
     db.query_one(
-        "SELECT slot, revision, manifest, seal, trace FROM generation CROSS JOIN journal",
+        "SELECT slot, revision, manifest, seal, trace, checkpoint FROM generation CROSS JOIN journal",
         [],
         |row| {
             Ok((
@@ -28,6 +30,7 @@ fn tuple(path: &Path) -> (String, i64, String, String, Vec<u8>) {
                 row.get(2)?,
                 row.get(3)?,
                 row.get(4)?,
+                row.get(5)?,
             ))
         },
     )
@@ -49,7 +52,8 @@ fn failed_commit_is_not_acknowledged() {
         .query_one("PRAGMA synchronous", [], |r| r.get(0))
         .unwrap();
     assert_eq!(sync, 3); // EXTRA
-    slot.write(0, Some(&path), "one", "first", b"old").unwrap();
+    slot.write(0, Some(&path), "one", "first", b"old", None)
+        .unwrap();
     // Let both writes succeed; only COMMIT can fail the deferred check.
     slot.db
         .execute_batch(
@@ -61,38 +65,26 @@ fn failed_commit_is_not_acknowledged() {
          END;",
         )
         .unwrap();
-    let error = slot.write(1, None, "two", "second", b"new").unwrap_err();
+    let error = slot
+        .write(1, None, "two", "second", b"new", Some(b"checkpoint"))
+        .unwrap_err();
     assert!(error.to_string().contains("FOREIGN KEY"), "{error}");
     drop(slot);
-    let (_, revision, manifest, _, trace) = tuple(&path);
+    let (_, revision, manifest, _, trace, checkpoint) = tuple(&path);
     assert_eq!(revision, 1);
     assert_eq!(manifest, "one");
     assert_eq!(trace, b"old");
+    assert!(checkpoint.is_none());
 }
 
-fn update(scenario: &Scenario) {
+fn update(scenario: &Scenario, walking: bool) {
     let mut play = scenario.play("mill").unwrap();
     assert_eq!(play.open_slot("grain").unwrap().0, 1);
-    step(&mut play, r#"{"op":"convoy","lane":0,"action":"release"}"#);
+    if !walking {
+        step(&mut play, r#"{"op":"convoy","lane":0,"action":"release"}"#);
+    }
     step(&mut play, r#"{"op":"step","ticks":43}"#);
-    assert_eq!(play.save_slot("grain", 1).unwrap().0, 2);
-}
-
-fn fixture() -> (common::TempDir, Scenario) {
-    let temp = common::TempDir::new("scenario");
-    let root = &temp.0;
-    let dir = root.join("mill");
-    fs::create_dir(&dir).unwrap();
-    let mut lines = include_str!("../../../scenes/production.jsonl").lines();
-    fs::write(dir.join("plan.jsonl"), lines.next().unwrap()).unwrap();
-    let scenario = Scenario::new(root).unwrap();
-    let manifest = scenario.describe("mill").unwrap();
-    fs::write(
-        dir.join("manifest.json"),
-        serde_json::to_vec(&manifest).unwrap(),
-    )
-    .unwrap();
-    (temp, scenario)
+    assert_eq!(play.save("grain", 1, walking).unwrap().0, 2);
 }
 
 fn starting(scenario: &Scenario) -> Play {
@@ -131,7 +123,8 @@ fn interrupted_first_save_reclaims_only_an_uncommitted_name() {
         }
         return;
     }
-    let (temp, scenario) = fixture();
+    let mut lines = include_str!("../../../scenes/production.jsonl").lines();
+    let (temp, scenario) = fixture(lines.next().unwrap());
     let path = temp.0.join("mill/saves/grain.sqlite");
     fs::create_dir(path.parent().unwrap()).unwrap();
     for point in [
@@ -173,23 +166,48 @@ fn interrupted_first_save_reclaims_only_an_uncommitted_name() {
 
 #[test]
 fn interrupted_save_recovers_one_whole_generation() {
+    interrupted_update(false);
+}
+
+#[test]
+fn interrupted_checkpoint_stays_with_its_journal_and_revision() {
+    interrupted_update(true);
+}
+
+fn interrupted_update(walking: bool) {
     if let Some(root) = env::var_os("TEST_SLOT_ROOT") {
-        update(&Scenario::new(Path::new(&root)).unwrap());
+        update(&Scenario::new(Path::new(&root)).unwrap(), walking);
         panic!("child missed requested exit");
     }
-    let (temp, scenario) = fixture();
+    let mut lines = include_str!("../../../scenes/production.jsonl").lines();
+    let (temp, scenario) = fixture(lines.next().unwrap());
     let root = &temp.0;
     let path = root.join("mill/saves/grain.sqlite");
-    let mut play = starting(&scenario);
-    assert_eq!(play.save_slot("grain", 0).unwrap().0, 1);
+    let mut play = scenario.play("mill").unwrap();
+    if walking {
+        step(
+            &mut play,
+            r#"{"op":"traffic","flows":[{"from":"store","to":"mill","count":8,"interval_ticks":24}]}"#,
+        );
+        step(&mut play, r#"{"op":"step","ticks":10}"#);
+    } else {
+        step(&mut play, lines.next().unwrap());
+        step(&mut play, r#"{"op":"convoy","lane":0,"action":"hold"}"#);
+    }
+    assert_eq!(play.save("grain", 0, walking).unwrap().0, 1);
     drop(play);
     let initial = fs::read(&path).unwrap();
     let old = tuple(&path);
-    update(&scenario);
+    update(&scenario, walking);
     let new = tuple(&path);
     assert_eq!((old.1, new.1), (1, 2));
     assert_ne!(old.3, new.3);
     assert_ne!(old.4, new.4);
+    assert_eq!(old.5.is_some(), walking);
+    assert_eq!(new.5.is_some(), walking);
+    if walking {
+        assert_ne!(old.5, new.5);
+    }
 
     for point in ["journal", "generation", "before-commit", "after-commit"] {
         fs::write(&path, &initial).unwrap();
@@ -198,9 +216,110 @@ fn interrupted_save_recovers_one_whole_generation() {
         let mut next = scenario.play("mill").unwrap();
         let (revision, report) = next.open_slot("grain").unwrap();
         assert_eq!(revision, expected.1 as u64, "{point}");
-        assert_eq!(report.target.tick, if revision == 1 { 0 } else { 43 });
+        let start = if walking { 10 } else { 0 };
+        assert_eq!(
+            report.target.tick,
+            start + if revision == 1 { 0 } else { 43 }
+        );
+        assert_eq!(report.checkpoint.is_some(), walking);
         drop(next);
         assert!(tuple(&path) == *expected, "mixed generation after {point}");
         eprintln!("{point}: revision {revision}, exact tuple, integrity ok");
     }
+}
+
+fn fixture(plan: &str) -> (common::TempDir, Scenario) {
+    let temp = common::TempDir::new("scenario");
+    let dir = temp.0.join("mill");
+    fs::create_dir(&dir).unwrap();
+    fs::write(dir.join("plan.jsonl"), plan).unwrap();
+    let scenario = Scenario::new(&temp.0).unwrap();
+    let manifest = scenario.describe("mill").unwrap();
+    fs::write(
+        dir.join("manifest.json"),
+        serde_json::to_vec(&manifest).unwrap(),
+    )
+    .unwrap();
+    (temp, scenario)
+}
+
+#[test]
+fn checkpoint_full_crowd_and_both_blob_limits_round_trip() {
+    let level = "r".repeat(64);
+    let plan = include_str!("../../../scenes/ridge.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    let (temp, scenario) = fixture(&plan.replace("ridge", &level));
+    let path = temp
+        .0
+        .canonicalize()
+        .unwrap()
+        .join("mill/saves/grain.sqlite");
+    let mut play = scenario.play("mill").unwrap();
+    let flow = serde_json::json!({"from":"west","to":"east","count":2048,"interval_ticks":1});
+    step(
+        &mut play,
+        &serde_json::json!({"op":"traffic","flows":vec![flow;8]}).to_string(),
+    );
+
+    // Synthetic density, real route and clocks: put every released walker
+    // at the same entrance, then let one normal step record the waiting line.
+    let Some(crate::Trial::Traffic(t)) = &mut play.session.trial else {
+        unreachable!()
+    };
+    let first = t.agents[0].clone();
+    assert_eq!(first.level.as_ref(), Some(&level));
+    t.tick = 2047;
+    for a in &mut t.agents {
+        let (lane, release) = (a.lane, a.release);
+        a.clone_from(&first);
+        (a.lane, a.release) = (lane, release);
+    }
+    step(&mut play, r#"{"op":"step","ticks":1}"#);
+    let (_, target) = play.save_checkpoint("grain", 0).unwrap();
+    drop(play);
+    let mut next = scenario.play("mill").unwrap();
+    assert_eq!(next.open_slot("grain").unwrap().1.checkpoint, Some(target));
+    let t = next.session.traffic().unwrap();
+    assert_eq!(t.census().on_road, 16_384);
+    assert!(t.agents.iter().all(|a| a.level.as_ref() == Some(&level)));
+    drop(next);
+
+    // JSON trailing whitespace exercises both exact caps simultaneously.
+    let (_, _, manifest, _, mut trace, checkpoint) = tuple(&path);
+    let mut bytes = checkpoint.unwrap();
+    assert!(bytes.len() > 3 << 20);
+    eprintln!("16,384 walkers: {} checkpoint bytes", bytes.len());
+    let head = serde_json::from_slice::<Trace>(&trace).unwrap().head;
+    trace.resize(MAX_TRACE, b' ');
+    bytes.resize(MAX_CHECKPOINT, b' ');
+    let mut slot = Slot::connect(&path, "grain").unwrap();
+    for revision in 1..=2 {
+        slot.write(revision, None, &manifest, &head, &trace, Some(&bytes))
+            .unwrap();
+        eprintln!(
+            "after replacing revision {revision}: {} database bytes",
+            fs::metadata(&path).unwrap().len()
+        );
+    }
+    drop(slot);
+    let mut next = scenario.play("mill").unwrap();
+    let (revision, report) = next.open_slot("grain").unwrap();
+    assert_eq!(revision, 3);
+    assert_eq!(report.checkpoint, Some(target));
+    drop(next);
+
+    // Invalid JSON and seal: the byte guard must fire before either.
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "UPDATE journal SET checkpoint=zeroblob(?)",
+            [10_485_761_i64],
+        )
+        .unwrap();
+    let Err(error) = scenario.play("mill").unwrap().open_slot("grain") else {
+        panic!("opened oversized checkpoint")
+    };
+    assert_eq!(error, "cannot open slot: checkpoint exceeds 10485760 bytes");
 }
