@@ -305,6 +305,109 @@ fn slot_identity_damage_and_unsafe_names_leave_the_next_turn_unchanged() {
 }
 
 #[test]
+fn closed_slot_cannot_be_replaced_by_either_creator() {
+    let root = fixture(STREET, false);
+    let mut live = Agent::new(&root);
+    live.ok(orders());
+    live.ok(json!({"op":"step","ticks":37}));
+    let fp = live.ok(json!({"op":"fingerprint"}));
+    let saved = live.ok(save("a", 0));
+    assert_eq!(saved["revision"], 1);
+    live.ok(convoy("hold"));
+    live.ok(save("b", 0));
+    let path = root.0.join("street/saves/a.sqlite");
+    let original = fs::read(&path).unwrap();
+    let mut other = Agent::new(&root);
+    other.ok(orders());
+    for writer in [&mut live, &mut other] {
+        writer.refusal(save("a", 0), "cannot create new slot:");
+        assert!(fs::read(&path).unwrap() == original);
+    }
+    let restored = live.ok(open("a"));
+    assert_eq!(restored["revision"], 1);
+    assert_eq!(restored["target"], saved["target"]);
+    assert_eq!(live.ok(json!({"op":"fingerprint"})), fp);
+}
+
+#[test]
+fn slot_restore_uses_the_scenario_not_the_edited_world() {
+    let root = fixture(STREET, false);
+    let mut live = Agent::new(&root);
+    let mut control = scene(STREET);
+    let inspect = json!({"op":"inspect"});
+    let fingerprint = json!({"op":"fingerprint"});
+    live.same(&mut control, orders());
+    live.same(&mut control, json!({"op":"step","ticks":83}));
+    let plan = live.send(&inspect);
+    let fp = live.same(&mut control, fingerprint.clone());
+    live.ok(save("grain", 0));
+
+    live.ok(json!({"op":"remove","id":"tree1"}));
+    live.ok(json!({"op":"set_time","minute":600}));
+    let edited = live.send(&inspect);
+    assert_ne!(edited, plan);
+    live.refusal(open("missing"), "cannot open slot:");
+    assert_eq!(live.send(&inspect), edited);
+    let loaded = live.ok(open("grain"));
+    assert_eq!(loaded["fingerprint"]["sections"], fp["sections"]);
+    assert_eq!(live.send(&inspect), plan);
+    live.same(&mut control, fingerprint.clone());
+    live.same(&mut control, json!({"op":"step","ticks":17}));
+    assert_eq!(live.ok(save("grain", 1))["revision"], 2);
+    drop(live);
+    let mut next = Agent::new(&root);
+    assert_eq!(next.ok(open("grain"))["revision"], 2);
+    next.same(&mut control, inspect);
+    next.same(&mut control, fingerprint);
+    next.same(&mut control, json!({"op":"step","ticks":1}));
+}
+
+#[test]
+fn first_save_requires_an_empty_unclaimed_database() {
+    let root = fixture(STREET, false);
+    let mut live = Agent::new(&root);
+    live.ok(orders());
+    let dir = root.0.join("street/saves");
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("a.sqlite");
+    let refused = |agent: &mut Agent| {
+        let before = fs::read(&path).unwrap();
+        agent.refusal(save("a", 0), "cannot create new slot:");
+        assert!(fs::read(&path).unwrap() == before);
+    };
+    for sql in [
+        "CREATE TABLE foreign_data(value)",
+        "PRAGMA application_id=42",
+        "PRAGMA user_version=1",
+    ] {
+        Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+        refused(&mut live);
+        fs::remove_file(&path).unwrap();
+    }
+    fs::write(&path, b"not a database").unwrap();
+    refused(&mut live);
+    fs::write(&path, []).unwrap();
+    #[cfg(unix)]
+    {
+        let alias = dir.join("alias.sqlite");
+        fs::hard_link(&path, &alias).unwrap();
+        refused(&mut live);
+        fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&path, &alias).unwrap();
+        live.refusal(save("alias", 0), "cannot create new slot:");
+        fs::remove_file(alias).unwrap();
+    }
+    let owner = Connection::open(&path).unwrap();
+    owner.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    assert!(dir.join("a.sqlite-journal").is_file());
+    live.refusal(save("a", 0), "unexpected slot sidecar");
+    drop(owner);
+    assert_eq!(live.ok(save("a", 0))["revision"], 1);
+    drop(live);
+    assert_eq!(Agent::new(&root).ok(open("a"))["revision"], 1);
+}
+
+#[test]
 fn slot_writers_are_exclusive_and_keep_conflicting_orders_isolated() {
     let root = fixture(STREET, false);
     let (mut a, mut b) = (Agent::new(&root), Agent::new(&root));
@@ -754,6 +857,14 @@ fn slot_checkpoint_refuses_corruption_without_replay_or_publication() {
         ("NULL".into(), "missing or unexpected checkpoint"),
         ("substr(checkpoint,1,32)".into(), "EOF"),
         (
+            format!("json_set({cp},'$.status','shortage')"),
+            "invalid walking checkpoint status",
+        ),
+        (
+            format!("json_set({cp},'$.walkers[0].position[0]',42.5)"),
+            "resident 0",
+        ),
+        (
             format!("json_set({cp},'$.cursor.tick',11890)"),
             "checkpoint cursor",
         ),
@@ -853,6 +964,20 @@ fn slot_checkpoint_refuses_corruption_without_replay_or_publication() {
     reseal(&db);
     drop(db);
     live.reject(&mut control, open("grain"), "does not support shuttle");
+
+    fs::write(&path, &pristine).unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute(
+        "UPDATE journal SET trace=CAST(json_set(CAST(trace AS TEXT),'$.events',json(?)) AS BLOB), checkpoint=x'ff'",
+        [json!([{"tick":0,"seq":1,"command":{"op":"reorder","request":0,"units":1}}]).to_string()],
+    ).unwrap();
+    reseal(&db);
+    drop(db);
+    live.reject(
+        &mut control,
+        open("grain"),
+        "unsupported walking checkpoint order",
+    );
 
     // Load the genuine checkpoint under a different, valid plan revision.
     let other_source = STREET.replace("\"asset_seed\":7", "\"asset_seed\":9");

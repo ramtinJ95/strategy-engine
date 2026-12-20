@@ -4,6 +4,16 @@
 use super::{Agent, Lane, gap};
 use glam::DVec3;
 
+#[cfg(test)]
+pub(super) mod regroup;
+
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+// Compare the work of finding candidate pairs, including the sweep sort.
+#[cfg(test)]
+thread_local! { static REGROUP_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 // Inline short steps rather than dispatching a few dozen agents.
 pub(super) fn pool(
     agents: usize,
@@ -65,6 +75,8 @@ impl Corridor {
     }
 
     fn overlaps(&self, other: &Self) -> bool {
+        #[cfg(test)]
+        REGROUP_CHECKS.update(|n| n + 1);
         let intersects =
             |(a, b): (DVec3, DVec3), (c, d): (DVec3, DVec3)| a.cmple(d).all() && b.cmpge(c).all();
         intersects(self.bounds, other.bounds)
@@ -81,6 +93,7 @@ pub(super) struct Districts {
     storage: Storage,
 }
 
+#[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug)]
 struct Part {
     lanes: usize,
@@ -90,6 +103,59 @@ struct Part {
 pub(super) struct Group<'a> {
     pub lane: &'a mut Lane,
     pub agents: &'a mut [Agent],
+}
+
+// Sweep the horizontal axis with the widest spread of lower bounds. Each lane
+// must cover every possible leg, including a detour's original route.
+fn sweep(lanes: &[Lane], labels: &mut [usize]) {
+    let mut spans = arrayvec::ArrayVec::<_, { super::MAX_FLOWS }>::new();
+    let mut first = DVec3::INFINITY;
+    let mut last = DVec3::NEG_INFINITY;
+    for (i, lane) in lanes.iter().enumerate() {
+        let (lo, hi) = lane
+            .corridors()
+            .map(|c| c.bounds)
+            .reduce(|(a, b), (c, d)| (a.min(c), b.max(d)))
+            .unwrap();
+        first = first.min(lo);
+        last = last.max(lo);
+        spans.push((lo, hi, i));
+    }
+    let spread = last - first;
+    let axis = if spread.x > spread.z { 0 } else { 2 };
+    spans.sort_unstable_by(|a, b| {
+        #[cfg(test)]
+        REGROUP_CHECKS.update(|n| n + 1);
+        a.0[axis].total_cmp(&b.0[axis])
+    });
+    for (rank, &(_, end, i)) in spans.iter().enumerate() {
+        for &(start, _, j) in &spans[rank + 1..] {
+            #[cfg(test)]
+            REGROUP_CHECKS.update(|n| n + 1);
+            // Contact counts: only a strict gap excludes this and later starts.
+            if start[axis] > end[axis] {
+                break;
+            }
+            connect(lanes, labels, i, j);
+        }
+    }
+}
+
+fn connect(lanes: &[Lane], labels: &mut [usize], i: usize, j: usize) {
+    if labels[i] != labels[j]
+        && lanes[i]
+            .corridors()
+            .any(|a| lanes[j].corridors().any(|b| a.overlaps(b)))
+    {
+        // Keep the minimum input ID, independent of sweep order.
+        let lo = labels[i].min(labels[j]);
+        let hi = labels[i].max(labels[j]);
+        for id in labels {
+            if *id == hi {
+                *id = lo;
+            }
+        }
+    }
 }
 
 impl Districts {
@@ -121,20 +187,16 @@ impl Districts {
     pub fn partition(&mut self, lanes: &[Lane]) {
         debug_assert_eq!(self.ids.len(), lanes.len());
         let mut labels: arrayvec::ArrayVec<_, { super::MAX_FLOWS }> = (0..lanes.len()).collect();
-        for (i, a) in lanes.iter().enumerate() {
-            for (j, b) in lanes[..i].iter().enumerate() {
-                if labels[i] != labels[j]
-                    && a.corridors().any(|x| b.corridors().any(|y| x.overlaps(y)))
-                {
-                    let lo = labels[i].min(labels[j]);
-                    let hi = labels[i].max(labels[j]);
-                    for id in &mut labels[..=i] {
-                        if *id == hi {
-                            *id = lo;
-                        }
-                    }
+        // At most six pairs: skip building and sorting the sweep table.
+        if lanes.len() <= 4 {
+            for i in 1..lanes.len() {
+                let prefix = &mut labels[..=i];
+                for j in 0..i {
+                    connect(lanes, prefix, i, j);
                 }
             }
+        } else {
+            sweep(lanes, &mut labels);
         }
         // Same order as grouping by minimum lane ID, then by input order.
         self.ids.sort_unstable_by_key(|&i| (labels[i], i));
@@ -211,12 +273,110 @@ impl Districts {
         let l = || Self::run(left, x, a, tick, parallel);
         let r = || Self::run(right, y, b, tick, parallel);
         let ((n, p, x), (m, q, y)) = if parallel && total >= 512 {
+            #[cfg(test)]
+            let (l, r) = probe_join(districts.len(), tick, l, r);
             rayon::join(l, r)
         } else {
             (l(), r())
         };
         (n + m, p || q, x | y)
     }
+}
+
+// The one-worker assertion runs in its own test process. Count attempts
+// there even if step installs a private pool before trying to join.
+#[cfg(test)]
+static JOIN_ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(test)]
+thread_local! {
+    static JOINED_DISTRICTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static RENDEZVOUS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+// Only the first tick's root join in a private, armed pool must overlap.
+#[cfg(test)]
+fn probe_join<T>(
+    n: usize,
+    tick: u64,
+    l: impl FnOnce() -> T,
+    r: impl FnOnce() -> T,
+) -> (impl FnOnce() -> T, impl FnOnce() -> T) {
+    use std::sync::mpsc::{Receiver, Sender, channel};
+    type Gate = (Sender<()>, Receiver<()>);
+
+    fn enter<T>(gate: Option<Gate>, n: usize, run: impl FnOnce() -> T) -> T {
+        if let Some((send, recv)) = gate {
+            // Signal before waiting; a serial join fails rather than hanging.
+            send.send(()).unwrap();
+            recv.recv_timeout(std::time::Duration::from_secs(5))
+                .expect("district halves must run on separate workers");
+        }
+        JOINED_DISTRICTS.update(|max| max.max(n));
+        run()
+    }
+
+    JOIN_ATTEMPTS.fetch_add(1, Relaxed);
+    let gates = if tick == 1 && RENDEZVOUS.get() == n {
+        let (tx, rx) = channel();
+        let (ty, ry) = channel();
+        Some(((tx, ry), (ty, rx)))
+    } else {
+        None
+    };
+    let (a, b) = gates.unzip();
+    let observed = if tick == 1 { n } else { 0 };
+    (move || enter(a, observed, l), move || enter(b, observed, r))
+}
+
+#[cfg(test)]
+pub(super) fn assert_split(
+    pool: Option<&rayon::ThreadPool>,
+    districts: usize,
+    step: impl FnOnce(),
+) {
+    if let Some(pool) = pool {
+        struct Disarm<'a>(&'a rayon::ThreadPool);
+        impl Drop for Disarm<'_> {
+            fn drop(&mut self) {
+                self.0.broadcast(|_| RENDEZVOUS.set(0));
+            }
+        }
+        assert_eq!(pool.current_num_threads(), 4);
+        let _disarm = Disarm(pool);
+        pool.broadcast(|_| {
+            JOINED_DISTRICTS.set(0);
+            RENDEZVOUS.set(districts);
+        });
+        step();
+        let mut splits = pool.broadcast(|_| JOINED_DISTRICTS.take());
+        splits.sort_unstable();
+        assert_eq!(splits[2..], [districts; 2]);
+    } else {
+        assert_eq!(districts, 0);
+        JOIN_ATTEMPTS.store(0, Relaxed);
+        step();
+        assert_eq!(JOIN_ATTEMPTS.load(Relaxed), 0, "unexpected district join");
+    }
+}
+
+#[test]
+fn panicking_step_disarms_the_pool_for_reuse() {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        assert_split(Some(&pool), 64, || panic!("step interrupted"));
+    }));
+    assert!(result.is_err());
+    assert_eq!(pool.broadcast(|_| RENDEZVOUS.get()), [0; 4]);
+    assert_split(Some(&pool), 2, || {
+        pool.install(|| {
+            let (l, r) = probe_join(2, 1, || (), || ());
+            rayon::join(l, r);
+        });
+    });
 }
 
 const EMPTY: usize = usize::MAX;

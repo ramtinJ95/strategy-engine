@@ -1,10 +1,17 @@
+mod common;
+#[path = "scenario_bake/digests.rs"]
+mod digests;
+
+use common::TempDir;
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{BufRead, BufReader, Write},
     path::PathBuf,
     process::{Child, ChildStdout, Command, Stdio},
+    time::{Duration, SystemTime},
 };
 use strategy_engine::{Recipe, Session, regions};
 
@@ -19,17 +26,23 @@ fn parse(line: &str) -> Value {
     serde_json::from_str(line).unwrap()
 }
 
+#[derive(PartialEq)]
+struct Snapshot {
+    directory: SystemTime,
+    files: BTreeMap<PathBuf, (SystemTime, Vec<u8>)>,
+}
+
 struct Trial {
     dir: PathBuf,
     child: Child,
     out: BufReader<ChildStdout>,
+    _root: TempDir,
 }
 
 impl Trial {
-    fn new(name: &str, scene: &str) -> Self {
-        let root = std::env::temp_dir().join(format!("scenario-{name}-{}", std::process::id()));
-        fs::create_dir(&root).unwrap();
-        let dir = root.join("r");
+    fn new(scene: &str) -> Self {
+        let root = TempDir::new("scenario-bake");
+        let dir = root.0.join("r");
         fs::create_dir(&dir).unwrap();
         let recipe: Recipe = serde_json::from_value(parse(scene)["recipe"].take()).unwrap();
         regions::bake(recipe, &dir.join("regions.sqlite")).unwrap();
@@ -44,13 +57,18 @@ impl Trial {
         fs::write(dir.join("plan.jsonl"), source).unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_strategy-engine"))
             .arg("--scenario")
-            .arg(root)
+            .arg(&root.0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
         let out = BufReader::new(child.stdout.take().unwrap());
-        Self { dir, child, out }
+        Self {
+            dir,
+            child,
+            out,
+            _root: root,
+        }
     }
 
     fn send(&mut self, command: &str) -> String {
@@ -64,6 +82,7 @@ impl Trial {
         let reply = parse(&self.send(DESCRIBE));
         assert_eq!(reply["result"], "described", "{reply}");
         let m = &reply["manifest"];
+        digests::check(&self.db(), &m["bake"]).unwrap();
         fs::write(self.dir.join("manifest.json"), m.to_string()).unwrap();
         m.clone()
     }
@@ -78,9 +97,27 @@ impl Trial {
             .map(|name| fs::read(self.dir.join(name)).unwrap())
     }
 
+    // Backdate only the directory. Even a create/unlink pair within one
+    // filesystem clock tick must move its timestamp away from the sentinel.
+    fn before_open(&self) -> Snapshot {
+        let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // FILE_WRITE_ATTRIBUTES and FILE_FLAG_BACKUP_SEMANTICS for a directory.
+            options.access_mode(0x100).custom_flags(0x02000000);
+        }
+        options.open(&self.dir).unwrap().set_modified(old).unwrap();
+        let before = self.snapshot();
+        assert_eq!(before.directory, old);
+        before
+    }
+
     // Include any pre-existing sidecar, even an empty one.
-    fn snapshot(&self) -> std::collections::BTreeMap<PathBuf, (std::time::SystemTime, Vec<u8>)> {
-        fs::read_dir(&self.dir)
+    fn snapshot(&self) -> Snapshot {
+        let files = fs::read_dir(&self.dir)
             .unwrap()
             .map(|entry| {
                 let path = entry.unwrap().path();
@@ -88,7 +125,11 @@ impl Trial {
                 let bytes = fs::read(&path).unwrap();
                 (path, (modified, bytes))
             })
-            .collect()
+            .collect();
+        Snapshot {
+            directory: self.dir.metadata().unwrap().modified().unwrap(),
+            files,
+        }
     }
 
     fn reject(&mut self, reason: &str) {
@@ -103,7 +144,7 @@ impl Trial {
                 .unwrap();
             assert_ne!(parse(&self.send(line))["result"], "error");
         }
-        let files = self.snapshot();
+        let files = self.before_open();
         let error = parse(&self.send(OPEN));
         assert!(
             error["error"].as_str().is_some_and(|e| e.contains(reason)),
@@ -125,7 +166,6 @@ impl Drop for Trial {
     fn drop(&mut self) {
         drop(self.child.stdin.take());
         let status = self.child.wait().unwrap();
-        fs::remove_dir_all(self.dir.parent().unwrap()).unwrap();
         if !std::thread::panicking() {
             // Every test exercises a refusal.
             assert_eq!(status.code(), Some(1));
@@ -136,7 +176,7 @@ impl Drop for Trial {
 #[test]
 fn scenario_verifies_keyed_navigation_before_activating_a_resident_map() {
     let source = r#"{"op":"generate","recipe":{"seed":73,"landscape":"highlands","side":96,"homes":4,"trees":4,"rocks":3}}"#;
-    let mut t = Trial::new("navigation", source);
+    let mut t = Trial::new(source);
     let plain = t.author();
     assert!(plain["bake"].get("navigation").is_none());
     let path = t.dir.join("regions.sqlite");
@@ -171,7 +211,7 @@ fn scenario_verifies_keyed_navigation_before_activating_a_resident_map() {
 #[test]
 fn logical_bake_matches_plan_after_repacking_and_rejects_bad_rows() {
     let source = r#"{"op":"generate","recipe":{"seed":73,"landscape":"highlands","side":96,"homes":4,"trees":4,"rocks":3}}"#;
-    let mut t = Trial::new("dry", source);
+    let mut t = Trial::new(source);
     let manifest = t.author();
     let path = t.dir.join("regions.sqlite");
     let pristine = fs::read(&path).unwrap();
@@ -367,7 +407,7 @@ fn standing_without_negative_bed(db: &Connection) -> (usize, usize, usize, [i32;
 
 #[test]
 fn water_checksum_distinguishes_dry_from_dropped() {
-    let mut t = Trial::new("river", include_str!("../scenes/river.jsonl"));
+    let mut t = Trial::new(include_str!("../scenes/river.jsonl"));
     let (dry, wet, vulnerable, key) = standing_without_negative_bed(&t.db());
     assert_eq!((dry, wet, vulnerable), (55, 8, 3));
     t.author();
@@ -403,8 +443,9 @@ fn water_checksum_distinguishes_dry_from_dropped() {
 #[test]
 fn bake_only_survey_checks_overview_and_rejects_writes_and_resident_commands() {
     let source = r#"{"op":"generate","recipe":{"seed":73,"landscape":"highlands","side":768,"homes":0,"trees":1,"rocks":0}}"#;
-    let mut t = Trial::new("survey", source);
+    let mut t = Trial::new(source);
     let manifest = t.author();
+    assert_eq!(manifest["format"], 2);
     let path = t.dir.join("regions.sqlite");
     let clean = fs::read(&path).unwrap();
     // Corrupt before opening: an active survey pins its read transaction.
@@ -413,7 +454,7 @@ fn bake_only_survey_checks_overview_and_rejects_writes_and_resident_commands() {
         .unwrap();
     t.reject("bake overview mismatch");
     fs::write(&path, clean).unwrap();
-    let before = t.snapshot();
+    let before = t.before_open();
     assert_eq!(parse(&t.send(OPEN))["manifest"], manifest);
     let inspect = r#"{"op":"region","action":{"op":"inspect"}}"#;
     let survey = t.send(inspect);
@@ -431,7 +472,7 @@ fn bake_only_survey_checks_overview_and_rejects_writes_and_resident_commands() {
 #[test]
 #[ignore = "release: preflight the complete 4096-region long river"]
 fn long_river_checks_standing_water_and_overview_before_survey() {
-    let mut t = Trial::new("long", include_str!("../scenes/long-river.jsonl"));
+    let mut t = Trial::new(include_str!("../scenes/long-river.jsonl"));
     let (dry, wet, vulnerable, key) = standing_without_negative_bed(&t.db());
     assert_eq!((dry, wet, vulnerable), (3958, 123, 76));
     t.author();
