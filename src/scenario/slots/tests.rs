@@ -83,7 +83,7 @@ fn update(scenario: &Scenario, walking: bool) {
         step(&mut play, r#"{"op":"convoy","lane":0,"action":"release"}"#);
     }
     step(&mut play, r#"{"op":"step","ticks":43}"#);
-    assert_eq!(play.save_slot("grain", 1).unwrap().0, 2);
+    assert_eq!(play.save("grain", 1, walking).unwrap().0, 2);
 }
 
 #[test]
@@ -126,7 +126,7 @@ fn interrupted_update(walking: bool) {
         step(&mut play, lines.next().unwrap());
         step(&mut play, r#"{"op":"convoy","lane":0,"action":"hold"}"#);
     }
-    assert_eq!(play.save_slot("grain", 0).unwrap().0, 1);
+    assert_eq!(play.save("grain", 0, walking).unwrap().0, 1);
     drop(play);
     let initial = fs::read(&path).unwrap();
     let old = tuple(&path);

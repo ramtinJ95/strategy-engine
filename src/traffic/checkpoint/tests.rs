@@ -35,7 +35,7 @@ fn stairs() -> String {
 
 #[test]
 fn checkpoint_decoder_rejects_an_extra_walker_before_decoding_it() {
-    let row = r#"{"state":"queued","elapsed":0,"wait":0,"arrived":null,"level":null},"#;
+    let row = r#"{"lane":0,"release":0,"state":"queued","position":null,"next":1,"elapsed":0,"wait":0,"arrived":null,"level":null},"#;
     let mut input = r#"{"format":1,"cursor":{"epoch":1,"tick":1,"last_applied_seq":0},"status":"running","walkers":["#.to_owned();
     input.push_str(&row.repeat(16_384));
     input.push_str("false]}");
@@ -46,6 +46,21 @@ fn checkpoint_decoder_rejects_an_extra_walker_before_decoding_it() {
         error.to_string().contains("invalid length 16385"),
         "{error}"
     );
+}
+
+#[test]
+fn checkpoint_repartitions_without_relying_on_saved_districts() {
+    let mut t = initialized(include_str!("../../../scenes/avenues.jsonl"));
+    let cursor = Cursor {
+        epoch: 1,
+        tick: 1,
+        last_applied_seq: 0,
+    };
+    t.advance(1);
+    let checkpoint = Checkpoint::capture(&t, cursor);
+    t.districts = crate::traffic::Districts::single(t.lanes.len(), t.agents.len());
+    checkpoint.apply(&mut t, cursor).unwrap();
+    assert_eq!(t.census().districts, 64);
 }
 
 #[test]
@@ -118,7 +133,7 @@ fn walking_checkpoint_matches_private_avenues_state_and_suffix() {
     let start = initialized(include_str!("../../../scenes/avenues.jsonl"));
     assert_eq!(start.agents.len(), 8192);
     let mut live = start.clone();
-    let mut resumed = None::<Traffic>;
+    let mut resumed = Vec::<Traffic>::new();
     for (delta, tick, arrived) in [
         (3200, 3200, 0),
         (3560, 6760, 5568),
@@ -127,14 +142,14 @@ fn walking_checkpoint_matches_private_avenues_state_and_suffix() {
     ] {
         live.advance(delta);
         assert_eq!((live.tick, live.arrived), (tick, arrived));
-        if let Some(copy) = &mut resumed {
+        for copy in &mut resumed {
             copy.advance(delta);
             live.assert_same_state(copy);
             assert!(serde_json::to_vec(copy).unwrap() == serde_json::to_vec(&live).unwrap());
         }
         let restored = restore(&start, &live);
         if tick <= 6760 {
-            resumed = Some(restored);
+            resumed.push(restored);
         }
         eprintln!(
             "workers {}: tick {tick}, {arrived} arrived",

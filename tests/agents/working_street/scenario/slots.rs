@@ -424,18 +424,62 @@ fn walkers() -> Value {
     json!({"op":"traffic","flows":[{"from":"store","to":"mill","count":8,"interval_ticks":24}]})
 }
 
+fn checkpoint(revision: u64) -> Value {
+    let mut cmd = save("grain", revision);
+    cmd["checkpoint"] = json!(true);
+    cmd
+}
+
+#[test]
+fn slot_checkpoint_refuses_unsupported_trials_before_creating_a_slot() {
+    let root = fixture(STREET, false);
+    let mut live = Agent::new(&root);
+    live.ok(orders());
+    live.ok(json!({"op":"step","ticks":1}));
+    live.refusal(checkpoint(0), "does not support supply");
+    live.ok(json!({"op":"travel","route":{"between":{"from":"store","to":"mill"}},"speed":2,"width":0.6,"height":1.8}));
+    live.refusal(checkpoint(0), "does not support solo travel");
+    live.ok(walkers());
+    live.refusal(checkpoint(0), "past tick zero");
+    live.ok(json!({"op":"track_distance"}));
+    live.refusal(checkpoint(0), "does not support track_distance");
+    live.ok(walkers());
+    live.ok(json!({"op":"set_time","minute":600}));
+    live.refusal(checkpoint(0), "does not support set_time");
+    for (source, reason) in [
+        (include_str!("../../../../scenes/shift.jsonl"), "shift"),
+        (include_str!("../../../../scenes/shuttle.jsonl"), "shuttle"),
+    ] {
+        for cmd in source.lines() {
+            live.ok(parse(cmd));
+        }
+        live.refusal(checkpoint(0), reason);
+    }
+    for cmd in include_str!("../../../../scenes/diversion.jsonl").lines() {
+        live.ok(parse(cmd));
+    }
+    live.ok(convoy("hold"));
+    live.ok(json!({"op":"convoy","lane":0,"action":{"avoid":"bridge"}}));
+    live.refusal(checkpoint(0), "does not support diversion");
+    assert!(!root.0.join("street/saves").exists());
+}
+
 #[test]
 fn slot_checkpoint_restarts_a_queue_then_switches_back_to_order_replay() {
     let root = fixture(STREET, false);
     let mut control = scene(STREET);
     let mut live = Agent::new(&root);
     live.same(&mut control, walkers());
+    live.same(&mut control, json!({"op":"step","ticks":1}));
+    live.ok(save("ordinary", 0));
+    assert!(live.ok(open("ordinary")).get("checkpoint").is_none());
+    live.same(&mut control, walkers());
     for (revision, ticks) in [(1, 10), (2, 120), (3, 1800)] {
         for _ in 0..2 {
             live.same(&mut control, json!({"op":"step","ticks":ticks}));
         }
         let fp = live.same(&mut control, json!({"op":"fingerprint"}));
-        let saved = live.ok(save("grain", revision - 1));
+        let saved = live.ok(checkpoint(revision - 1));
         assert_eq!(saved["target"]["tick"], fp["tick"]);
         drop(live);
         live = Agent::new(&root);
@@ -450,6 +494,7 @@ fn slot_checkpoint_restarts_a_queue_then_switches_back_to_order_replay() {
     live.same(&mut control, json!({"op":"step","ticks":1}));
     live.same(&mut control, convoy("hold"));
     live.same(&mut control, convoy("release"));
+    live.refusal(checkpoint(3), "diversion or hold");
     live.ok(save("grain", 3));
     drop(live);
     let mut live = Agent::new(&root);
@@ -457,15 +502,20 @@ fn slot_checkpoint_restarts_a_queue_then_switches_back_to_order_replay() {
     assert!(loaded.get("checkpoint").is_none());
     assert_eq!(loaded["checked"], 4);
     live.same(&mut control, json!({"op":"step","ticks":1}));
-    for (field, value) in [
-        ("trips", json!(2)),
-        ("cargo", json!("crate")),
-        ("orders", json!([{"job":"pack","units":2,"unit_ticks":10}])),
+    for (field, value, reason) in [
+        ("trips", json!(2), "shuttle"),
+        ("cargo", json!("crate"), "cargo"),
+        (
+            "orders",
+            json!([{"job":"pack","units":2,"unit_ticks":10}]),
+            "shift",
+        ),
     ] {
         let mut start = walkers();
         start["flows"][0][field] = value;
         live.same(&mut control, start);
         live.same(&mut control, json!({"op":"step","ticks":120}));
+        live.refusal(checkpoint(4), reason);
         live.ok(save(field, 0));
         assert!(live.ok(open(field)).get("checkpoint").is_none());
         live.same(&mut control, json!({"op":"step","ticks":1}));
@@ -479,7 +529,7 @@ fn saved_queue() -> TempDir {
     for _ in 0..2 {
         source.ok(json!({"op":"step","ticks":10}));
     }
-    source.ok(save("grain", 0));
+    source.ok(checkpoint(0));
     root
 }
 
@@ -492,8 +542,42 @@ fn slot_checkpoint_refuses_corruption_without_replay_or_publication() {
     let mut control = scene(STREET);
     live.same(&mut control, orders());
     let cp = "CAST(checkpoint AS TEXT)";
+    let mut reference = scene(STREET);
+    reference
+        .execute(serde_json::from_value(walkers()).unwrap())
+        .unwrap();
+    let earlier = serde_json::to_value(
+        reference
+            .execute(strategy_engine::Command::Step { ticks: 19 })
+            .unwrap(),
+    )
+    .unwrap();
+    let point = &earlier["agents"][0]["position"];
     for (expr, reason) in [
         ("NULL".into(), "missing or unexpected walking checkpoint"),
+        ("substr(checkpoint,1,32)".into(), "EOF"),
+        (
+            format!("json_set({cp},'$.cursor.tick',11890)"),
+            "format or cursor",
+        ),
+        (
+            format!("json_set({cp},'$.walkers[0].lane',256)"),
+            "resident 0",
+        ),
+        (
+            format!("json_set({cp},'$.walkers[0].release',1)"),
+            "resident 0",
+        ),
+        (
+            format!("json_set({cp},'$.walkers[0].next',999)"),
+            "resident 0",
+        ),
+        (
+            format!(
+                r#"replace(json_set({cp},'$.walkers[0].position[0]','overflow'),'"overflow"','1e999')"#
+            ),
+            "number out of range",
+        ),
         (format!("json_set({cp},'$.format',2)"), "format or cursor"),
         (
             format!("json_set({cp},'$.cursor.tick',19)"),
@@ -522,7 +606,13 @@ fn slot_checkpoint_refuses_corruption_without_replay_or_publication() {
         // Legal motion arithmetic, wrong walked prefix. Only the original
         // fingerprint can reject this particular alternative history.
         (
-            format!("json_set({cp},'$.walkers[0].elapsed',19,'$.walkers[0].wait',1)"),
+            format!(
+                "json_set({cp},'$.walkers[0].elapsed',19,'$.walkers[0].wait',1,'$.walkers[0].position',json('{point}'))"
+            ),
+            "tick 20 seq 0 residents",
+        ),
+        (
+            format!("json_set({cp},'$.walkers[0].state','waiting')"),
             "tick 20 seq 0 residents",
         ),
     ] {
@@ -534,7 +624,9 @@ fn slot_checkpoint_refuses_corruption_without_replay_or_publication() {
         .unwrap();
         reseal(&db);
         drop(db);
+        let before = fs::read(&path).unwrap();
         live.reject(&mut control, open("grain"), reason);
+        assert!(fs::read(&path).unwrap() == before);
     }
     // The head includes the combined digest. A changed individual section
     // with an otherwise valid seal must still fail at the initializer.
@@ -544,6 +636,31 @@ fn slot_checkpoint_refuses_corruption_without_replay_or_publication() {
     reseal(&db);
     drop(db);
     live.reject(&mut control, open("grain"), "tick 0 seq 0 clock");
+
+    // Eligibility is checked before decoding even a malformed checkpoint.
+    fs::write(&path, &pristine).unwrap();
+    let db = Connection::open(&path).unwrap();
+    db.execute(
+        "UPDATE journal SET trace=CAST(json_set(CAST(trace AS TEXT),'$.initializer',json(?)) AS BLOB), checkpoint=x'ff'",
+        [orders().to_string()],
+    ).unwrap();
+    reseal(&db);
+    drop(db);
+    live.reject(&mut control, open("grain"), "does not support supply");
+
+    // Load the genuine checkpoint under a different, valid plan revision.
+    let other_source = STREET.replace("\"asset_seed\":7", "\"asset_seed\":9");
+    let other = fixture(&other_source, false);
+    let mut player = Agent::new(&other);
+    fs::create_dir(other.0.join("street/saves")).unwrap();
+    fs::write(other.0.join("street/saves/grain.sqlite"), &pristine).unwrap();
+    let mut comparison = scene(&other_source);
+    player.same(&mut comparison, orders());
+    player.reject(
+        &mut comparison,
+        open("grain"),
+        "slot scenario source, layout or bake mismatch",
+    );
 }
 
 #[test]
