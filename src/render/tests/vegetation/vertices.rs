@@ -46,8 +46,13 @@ fn tree_vertices_match_full_precision_picks() {
             Some((w, 12.)),
         )
     }))
-    .chain([16.5, 18., 19.5].map(|d| (trees::limb_scale(4. / d), [0.25, -0.75], Some((4., d)))))
-    {
+    .chain(
+        [(4., [0.25, -0.75]), (3.25, [9899.75, 9900.5])]
+            .into_iter()
+            .flat_map(|(w, origin)| {
+                [16.5, 18., 19.5].map(|d| (trees::limb_scale(w / d), origin, Some((w, d))))
+            }),
+    ) {
         // The retracted-beam fixtures use a one-metre plot.
         let diameter = projection.map_or(scale / (2. * std::f32::consts::SQRT_2), |(_, d)| d);
         if scale == HIDDEN {
@@ -60,6 +65,7 @@ fn tree_vertices_match_full_precision_picks() {
         let morph = diameter > 16.125 && diameter < 20.;
         let mut inputs = Vec::new();
         let mut expected = Vec::new();
+        let mut original = Vec::new();
         let mut cases = Vec::new();
         for (x, z, elevation, rise) in [0., 1500., -1500., 9900., -9900., 9999.75]
             .map(|x| (x, -x, 2.875, 0.8125))
@@ -103,6 +109,15 @@ fn tree_vertices_match_full_precision_picks() {
                     for &i in &indices {
                         inputs.extend_from_slice(bytemuck::bytes_of(&vertices[i as usize]));
                         inputs.extend_from_slice(bytemuck::bytes_of(tree));
+                    }
+                    if morph {
+                        let full = Mesh::sites(&mut [("tree", &*site)]);
+                        assert_eq!(indices.len(), full.indices.len());
+                        original.extend(
+                            full.indices
+                                .iter()
+                                .map(|&i| full.vertices[i as usize].position),
+                        );
                     }
                     let expansion;
                     let reference = if scale != FULL {
@@ -164,9 +179,19 @@ fn tree_vertices_match_full_precision_picks() {
                     )
                 };
                 if morph && b.paint != crate::geometry::TIMBER {
-                    // Only the new interpolated foliage. At most one f32
-                    // step at a translated coordinate, or 2 µm near zero.
-                    for (got, want) in a.world.into_iter().zip(b.position) {
+                    // Decide movement per axis from the two CPU meshes,
+                    // not the shader's partner tags. Fixed axes (including
+                    // folded oak rim X/Z) must retain their exact bits.
+                    for (axis, (got, want)) in a.world.into_iter().zip(b.position).enumerate() {
+                        if original[i][axis] == want {
+                            assert_eq!(
+                                got.to_bits(),
+                                want.to_bits(),
+                                "{} at {diameter} px: fixed axis {axis}",
+                                msg()
+                            );
+                            continue;
+                        }
                         let ulp = want.abs().next_up() - want.abs();
                         assert!(
                             (got - want).abs() <= ulp.max(0.000002),
