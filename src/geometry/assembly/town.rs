@@ -63,7 +63,7 @@ fn building(id: &str, placed: &crate::PlacedSite, seed: u32) {
 }
 
 #[test]
-#[ignore = "all poses, both loads and every joint in 100 forest towns; release CI"]
+#[ignore = "all poses, both loads and every joint in 100 forest towns; run in release mode"]
 fn planted_wards() {
     let Command::Generate { recipe } =
         serde_json::from_str(include_str!("../../../scenes/forest.jsonl")).unwrap()

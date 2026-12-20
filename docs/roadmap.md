@@ -47,8 +47,8 @@ match the original scene pixel for pixel.
 **Evidence:** the release replay travelled 3,168 m across a 3,072 m square
 and peaked at 25 of 4,096 regions and 2,392,620 bytes of region data
 with [shared trees](testing.md#compare-tree-detail). Run this release-only
-test explicitly when changing streaming. CI checks the smaller survey,
-not the long crossing.
+test explicitly when changing streaming. The local verification pass
+checks the smaller survey, not the long crossing.
 
 [Region storage](https://github.com/ramtinJ95/strategy-engine/pull/41),
 [the survey viewer](https://github.com/ramtinJ95/strategy-engine/pull/42)
@@ -113,7 +113,7 @@ with named surfaces. Generated strokes stand in for hand-painted art.
    independent landmarks and roll lists, roof coverage and a loaded
    0.8 m passage through the paired doors, including turns at the setback.
    The [assembled geometry tests](../src/geometry/assembly.rs) sample
-   17 layouts at eight door angles by default. CI runs all 4,968 layouts,
+   17 layouts at eight door angles by default. The local pass runs all 4,968 layouts,
    4,096 translated assemblies, 49,152 translated opening-limit cases and
    21,614,112 rain probes in release mode, including first contact at
    the glass joints. The [roof checks](../src/geometry/assembly/envelope.rs)
@@ -377,13 +377,13 @@ parts should fall, and affected routes must update or report a blockage.
 **Today:** [SQLite overrides](testing.md#stream-a-mountain-pass-and-revisit-a-save),
 [offscreen controls](testing.md#drive-the-viewer-without-a-window),
 [frame counters](testing.md#read-frame-and-renderer-counters) and
-[CI work limits](testing.md#what-we-verify-now) provide partial coverage.
+[work limits](testing.md#what-we-verify-now) provide partial coverage.
 
 **Progress**
 
 - [x] Save SQLite door and prop overrides separately from the baked map (#41)
 - [x] Drive the viewer offscreen and report frame and renderer counters (#11, #10)
-- [x] Enforce work limits and exercise offscreen graphics in CI (#40)
+- [x] Enforce work limits and exercise offscreen graphics in the local verification pass (#40)
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
@@ -422,7 +422,7 @@ devices, resolution, quality, view distance, workload, upload, frame-time and hi
 limits, and what counts toward the [roughly 400 MiB PC VRAM target](engine-direction.md#1-engine-and-performance-envelope).
 Record cold and warm runs, p50/p99 frame times, CPU and GPU timings, peak
 memory and streaming stalls. Separate estimates from hardware measurements.
-Process memory, static geometry counts and software-renderer CI cannot
+Process memory, static geometry counts and software rendering cannot
 establish a VRAM pass. Missing target measurements leave this gate open.
 
 ## When the engine is ready
