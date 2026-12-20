@@ -141,6 +141,34 @@ fn the_same_road_vertex_is_not_a_junction_between_floors() {
 }
 
 #[test]
+fn a_door_path_can_join_a_road_inside_the_overlap() {
+    // The off-centre stub ends just inside the mouth. It is closer to
+    // this door than the built-in landing at [0,7].
+    let mut s = ridge();
+    let mut plan = serde_json::to_value(&s.world).unwrap();
+    plan["auto_roads"] = json!(false);
+    plan["sites"] = json!({"hut":{"center":[1.49,10],"size":[4,4],"door":"north","door_angle":90}});
+    plan["roads"] = json!({"stub":{"level":"ground","points":[[1.49,0],[1.49,5.99]]}});
+    send(&mut s, json!({"op":"map","plan":plan}));
+    let map = send(&mut s, json!({"op":"inspect"}));
+    assert_eq!(
+        map["paths"]["hut"],
+        json!({
+            "level":"ground","points":[[1.49,8.],[1.49,7.25],[1.49,5.99]]
+        })
+    );
+    reject(
+        &mut s,
+        json!({"op":"surface","at":[1.49,5.99]}),
+        "ambiguous",
+    );
+    let end = stepped_forecast(&mut s, trip(json!({"path":"hut"}), 0.6), 100);
+    assert_eq!(end["level"], "ground");
+    assert_eq!(end["status"], "arrived");
+    assert_eq!(end["tick"], 76);
+}
+
+#[test]
 fn tagged_routes_keep_the_point_limit_including_door_approaches() {
     let mut s = Session::default();
     send(
