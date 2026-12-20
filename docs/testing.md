@@ -4912,8 +4912,8 @@ done
 
 Compare the displayed time, frame light, carrier and delivery against the
 headless replay at ticks 896/898/900 (17:59–18:01) and 1,016/1,018/1,020
-(18:59–19:01). At 18:00 and 19:00 the light is ambient only. Lift the
-mill roof with L at each of those stops: the scene changes, but `shelter`
+(18:59–19:01). The light is ambient only from 18:00 through 19:00. Lift
+the mill roof with L at both endpoints: the scene changes, but `shelter`
 at [232.25, 2.5, 35] still hits the same roof. At 19:01 direct moonlight
 begins and the mill receives its first grain.
 
