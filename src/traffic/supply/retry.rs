@@ -112,9 +112,15 @@ fn refused_due_tick_retries_once_on_one_and_four_workers() {
         let mut replay = fixture(2046);
         trial(&mut replay).pool = workers;
         control.execute(Command::Step { ticks: 1 }).unwrap();
-        crate::traffic::space::assert_split(workers, if workers.is_some() { 2 } else { 0 }, || {
+        let mut step = || {
             replay.execute(Command::Step { ticks: 1 }).unwrap();
-        });
+        };
+        if workers.is_some() {
+            crate::traffic::space::assert_split(workers, 2, step);
+        } else {
+            // The avenues test checks for one-worker pool escapes in its own process.
+            step();
+        }
         trial(&mut replay).supply.as_mut().unwrap().refuse_crew = Some(1);
         refused(&mut replay, Command::Step { ticks: 1 }, 1);
         same(&mut control, &mut replay);
