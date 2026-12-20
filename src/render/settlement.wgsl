@@ -36,6 +36,15 @@ struct Tree {
     @location(12) base4: vec4f, @location(13) form4: vec4u,
 }
 
+// Match the assembly's individual f32 operations. In particular a fused
+// multiply-add in the shoulder lerp moves a corner by a millimetre near
+// the map limit. Canonicalizing signed zero through the integer bits makes
+// the rounded intermediate observable, without quantizing the coordinate.
+fn rounded(v: vec3f) -> vec3f {
+    let bits = bitcast<vec3u>(v);
+    return bitcast<vec3f>(select(bits, vec3u(0), bits == vec3u(0x80000000u)));
+}
+
 fn timber(t: Tree) -> vec3f {
     let k = t.corner;
     var c = t.root.xyz;
@@ -45,7 +54,7 @@ fn timber(t: Tree) -> vec3f {
     if k.x > 0u {
         let d = array(vec3f(1,0,0),vec3f(-1,0,0),vec3f(0,0,1),vec3f(0,0,-1))[k.x-1u];
         let up = vec3f(0,1,0);
-        c = vec3f(c.x,t.branch.y,c.z) + d*t.branch.z;
+        c = rounded(vec3f(c.x,t.branch.y,c.z) + d*t.branch.z);
         x = d*t.branch.z + up*t.branch.w;
         y = cross(d,up)*t.normal.z;
         z = d*t.normal.x + up*t.normal.y;
@@ -54,7 +63,7 @@ fn timber(t: Tree) -> vec3f {
         let m = scene.view;
         let span = 2./length(vec3f(m[0].x,m[1].x,m[2].x));
         let retain = 1.-smoothstep(112.,168.,span);
-        c -= x*(1.-retain);
+        c = rounded(c - x*(1.-retain));
         x *= retain;
         y *= retain;
         z *= retain;
@@ -62,8 +71,8 @@ fn timber(t: Tree) -> vec3f {
     let u = select(x,z,k.y/2u==1u);
     let v = select(y,z,k.y/2u==2u);
     let axis = array(z,x,y)[k.y/2u];
-    let o = c + select(axis,-axis,k.y%2u==1u);
-    return o + select(-u,u,k.z==1u || k.z==2u) + select(-v,v,k.z>=2u);
+    let o = rounded(c + select(axis,-axis,k.y%2u==1u));
+    return rounded(rounded(o + select(-u,u,k.z==1u || k.z==2u)) + select(-v,v,k.z>=2u));
 }
 
 fn tree_vertex(t: Tree) -> Vertex {
@@ -83,14 +92,15 @@ fn tree_vertex(t: Tree) -> Vertex {
         let rot = 7u*f.y+i;
         let pair = directions[rot/2u];
         let d = select(pair.xy,pair.zw,rot%2u==1u);
-        let scale = 0.76 + f32((f.z>>(4u*i))&15u)*0.02;
-        p += vec3f(b.w*d.x*scale,select(h*0.34,0.,fir),b.w*d.y*scale);
+        let scale = 0.76 + rounded(vec3f(f32((f.z>>(4u*i))&15u)*0.02)).x;
+        p = rounded(p + rounded(vec3f(b.w*d.x*scale,select(h*0.34,0.,fir),b.w*d.y*scale)));
         if k.z>=9u {
-            p = b.xyz*(1.-0.72) + p*0.72 + vec3f(0.,h*0.57,0.);
+            let weight = 0.72f;
+            p = rounded(rounded(b.xyz*(1.-weight)) + rounded(p*weight)) + rounded(vec3f(0.,h*0.57,0.));
         }
     }
     p.y += t.normal.w;
-    return Vertex(p,unpack4x8unorm(select(f.w,t.form0.w,k.w!=0u)));
+    return Vertex(rounded(p),unpack4x8unorm(select(f.w,t.form0.w,k.w!=0u)));
 }
 
 @vertex fn tree_shadow(t: Tree) -> @builtin(position) vec4f {
