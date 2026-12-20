@@ -343,19 +343,30 @@ fn daylight_culling_matches_all_casters() {
 // third draw keeps the true light matrix and shader but lies to the room
 // guard, reproducing the old fixed-sun failure as a negative control.
 #[test]
-#[ignore = "180 all-room comparisons and stale-sun controls; requires a wgpu adapter"]
+#[ignore = "all-room comparisons and stale-sun controls; requires a wgpu adapter"]
 fn building_visibility_sun_sweep() {
     let mut r = Renderer::new().unwrap();
     let size = [320, 200];
     let target = r.target(size);
+    let mut stale_depth = 0;
+    let mut stale_color = 0;
     for name in ["town", "forest"] {
         let pages = pair(&r, &load(name));
-        let mut stale_depth = 0;
-        let mut stale_color = 0;
+        let before = stale_depth;
         for cam in stops(size).into_iter().take(3) {
             for elevation in [60_f32, 30., 15., 8., 3.] {
                 let (y, horizontal) = elevation.to_radians().sin_cos();
                 for azimuth in [-57_f32, 0., 45., 90., 115., 180.] {
+                    // Keep the grazing rays and the two views that expose
+                    // stale color in CI. Release sweeps the entire grid.
+                    if cfg!(debug_assertions)
+                        && !matches!(
+                            (elevation, azimuth),
+                            (30. | 15., 0.) | (8., 45.) | (3., 180.)
+                        )
+                    {
+                        continue;
+                    }
                     let (x, z) = azimuth.to_radians().sin_cos();
                     let mut frame = Frame::default();
                     frame.light.direction = glam::Vec3::new(x * horizontal, y, z * horizontal);
@@ -369,6 +380,9 @@ fn building_visibility_sun_sweep() {
                     let reference = render(&pages[0], &frame);
                     let live = render(&pages[1], &frame);
                     assert!(reference == live, "{name} {cam:?} {elevation}°/{azimuth}°");
+                    if cfg!(debug_assertions) && stale_depth > 0 && stale_color > 0 {
+                        continue;
+                    }
                     frame.stale_room_sun = true;
                     let stale = render(&pages[1], &frame);
                     stale_depth += usize::from(reference.0 != stale.0);
@@ -376,9 +390,12 @@ fn building_visibility_sun_sweep() {
                 }
             }
         }
-        eprintln!("{name}: stale depth {stale_depth}/90, color {stale_color}/90");
-        assert!(stale_depth > 0);
+        if !cfg!(debug_assertions) {
+            assert!(stale_depth > before, "{name}");
+        }
     }
+    eprintln!("stale depth {stale_depth}, color {stale_color}");
+    assert!(stale_depth > 0 && stale_color > 0);
 }
 
 // Count the two pass walks per page. Match draw's camera-relative origin
@@ -489,7 +506,9 @@ fn building_visibility_mixed() {
     for minute in [600, 720, 840] {
         let light = crate::Environment::new(minute).unwrap().light();
         for (span, tilt) in [(24., 30.), (72., 35.), (180., 65.)] {
-            for yaw in (0..360).step_by(30) {
+            // CI faces each side; release also checks the oblique views.
+            let step = if cfg!(debug_assertions) { 90 } else { 30 };
+            for yaw in (0..360).step_by(step) {
                 let cam = Camera {
                     size,
                     span,
