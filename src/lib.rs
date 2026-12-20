@@ -779,9 +779,12 @@ impl Session {
             Command::Reset {} => *world = World::default(),
             Command::Inspect {} => return Ok(Reply::Snapshot(world.snapshot())),
             Command::Route { from, to } => {
-                return Ok(Reply::Route {
-                    via: world.snapshot().between(&from, &to)?,
-                });
+                let via = world.snapshot().between(&from, &to)?;
+                if !Route::POINT_COUNTS.contains(&via.len()) || !via.iter().all(|p| in_bounds(p.at))
+                {
+                    return Err(Route::LIMIT.into());
+                }
+                return Ok(Reply::Route { via });
             }
             Command::Surface { at, level } => {
                 if !in_bounds(at.into()) {

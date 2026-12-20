@@ -141,6 +141,46 @@ fn the_same_road_vertex_is_not_a_junction_between_floors() {
 }
 
 #[test]
+fn tagged_routes_keep_the_point_limit_including_door_approaches() {
+    let mut s = Session::default();
+    send(
+        &mut s,
+        json!({"op":"map","plan":{
+            "sites":{
+                "a":{"center":[-50,2],"size":[4,4],"door":"east","door_angle":90},
+                "b":{"center":[50,2],"size":[4,4],"door":"west","door_angle":90}
+            },
+            "spans":{"high":{"center":[0,0],"size":[120,16],"height":4,"clear_height":3.25,"opening_width":5}}
+        }}),
+    );
+    // Offset from the built-in upper link: every cut in the road is used.
+    let route = json!({"op":"route","from":"a","to":"b"});
+    let cmd = trip(json!({"between":{"from":"a","to":"b"}}), 0.6);
+    for n in [4090, 4091, 4093] {
+        let points: Vec<_> = (0..n)
+            .map(|i| [-46. + 92. * f64::from(i) / f64::from(n - 1), 2.])
+            .collect();
+        send(
+            &mut s,
+            json!({"op":"road","id":"lane","level":"high","points":points}),
+        );
+        // Threshold and setback at each end. Between adds two inside points.
+        if n == 4093 {
+            reject(&mut s, route.clone(), "4096");
+        } else {
+            let path = send(&mut s, route.clone());
+            assert_eq!(path["via"].as_array().unwrap().len(), n as usize + 4);
+        }
+        if n == 4090 {
+            let start = send(&mut s, cmd.clone());
+            assert_eq!(start["points"].as_array().unwrap().len(), 4096);
+        } else {
+            reject(&mut s, cmd.clone(), "4096");
+        }
+    }
+}
+
+#[test]
 fn ore_passes_the_same_vertex_below_and_above_via_the_stairs() {
     let mut s = crossing();
     let path = send(&mut s, json!({"op":"route","from":"north","to":"east"}));

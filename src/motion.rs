@@ -59,21 +59,23 @@ impl Route {
         }
     }
 
+    pub(crate) const POINT_COUNTS: std::ops::RangeInclusive<usize> = 2..=4096;
+    pub(crate) const LIMIT: &str = "travel requires 2..4096 points within +/-10000 m";
+
     fn custom_points<'a>(
         &self,
         world: &'a World,
         lift: f64,
         points: impl ExactSizeIterator<Item = [f64; 2]>,
     ) -> Result<Vec<Resolved<'a>>, String> {
-        const LIMIT: &str = "travel requires 2..4096 points within +/-10000 m";
-        if !(2..=4096).contains(&points.len()) {
-            return Err(LIMIT.into());
+        if !Self::POINT_COUNTS.contains(&points.len()) {
+            return Err(Self::LIMIT.into());
         }
         points
             .enumerate()
             .map(|(i, at)| {
                 if !in_bounds(at.into()) {
-                    return Err(LIMIT.into());
+                    return Err(Self::LIMIT.into());
                 }
                 let support = world.surface_at(at.into(), self.requested(i))?;
                 Ok(Resolved {
@@ -237,7 +239,7 @@ impl Levels {
                 path.extend_from_slice(&leg[1..leg.len() - 1]);
             }
             path.push(pair[1]);
-            if path.len() > 4096 {
+            if path.len() > *Route::POINT_COUNTS.end() {
                 return Err("terrain profile exceeds 4096 points".into());
             }
             // A layout edit ends the trial. Sweep this fixed profile up to
