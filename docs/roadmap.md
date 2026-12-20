@@ -492,6 +492,7 @@ Colour approval and the night navigation test remain open.
 - [ ] Reverse wind across smoke, cloth, branches and waves without reversing river flow
 - [ ] Keep rain out under a cutaway but let it through a physically missing roof
 - [ ] Hear shelter change the rain sound and track the river as the camera moves (human check)
+- [ ] Compare [opt-in emissive panes and caps](testing.md#compare-night-lamps) with unlit resident captures (in review: #124)
 - [ ] Compare lamps with unlit views and find the gate, queue and crossing at night (human check)
 - [ ] Read the approach beyond the last lamp (human check)
 
