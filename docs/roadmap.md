@@ -86,7 +86,12 @@ with named surfaces. Generated strokes stand in for hand-painted art.
 2. **Town fitted; reuse next.** The [forest walk](testing.md#walk-the-kit-town)
    checks 11,200 buildings and 22,400 arrivals over 100 seeds. The
    [ward tests](../src/geometry/assembly/town.rs) repeat the joint, seal,
-   crown, sight line and roof checks with the original roads and planting.
+   crown, sight line and roof checks on the new planting. The
+   [two-pass forest refit is retired](testing.md#one-pass-forest-planting).
+   On seed 17, building assemblies fell from 224 to 112 and plot-pair
+   checks from 255,648 to 208,148. Median generation fell from 2.052 to
+   1.589 ms (218.9 to 176.8 ms for 100 seeds, provisional on a busy Mac).
+   Regeneration moves ten trees on seed 17; saved maps keep their planting.
    Reuse geometry and materials across instances and simplify distant
    detail at the [same surface scale](engine-direction.md#3-asset-construction-and-the-painted-surface).
    - For trees, choose a coarser template per species and page by projected
@@ -94,10 +99,9 @@ with named surfaces. Generated strokes stand in for hand-painted art.
      both camera and shadow passes without a visible change at page seams.
    - Retire the temporary `Street` opt-in and the `fitted` branches in
      `house.rs` and `landmark.rs` once other recipes and saved plans no
-     longer need the single-door geometry or its planting footprint.
-     Retire the [two-pass forest refit](../src/generate.rs) with them:
-     preserving the exact planting currently costs 112 extra building
-     assemblies and 43,344 extra plot-pair checks on forest seed 17.
+     longer need the single-door geometry. This awaits an owner decision
+     on saved-plan compatibility. Compare village roof colours and the
+     [loaded mill approach](testing.md#haul-crates-through-a-tight-entrance).
    - Choose height steps alongside instancing. At 1 cm intervals the
      house rolls alone allow 26,136 wall/rise pairs per footprint.
      Measure the moving quads separately: they need ordered face corners

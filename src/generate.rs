@@ -205,9 +205,8 @@ impl Recipe {
     pub(crate) fn build(self) -> Result<World, String> {
         self.validate()?;
         let mut session = Session::default();
-        let mut refit = Vec::new();
         match self.landscape {
-            Landscape::Town => refit = self.town(&mut session)?,
+            Landscape::Town => self.town(&mut session)?,
             Landscape::Highlands => {
                 if Self::bake_only(self.side) {
                     return Err("large highlands require --bake-regions; open the resulting .sqlite package".into());
@@ -218,9 +217,6 @@ impl Recipe {
             _ => self.village(&mut session)?,
         }
         self.scatter(&mut session.world)?;
-        for (id, site) in refit {
-            session.world.place(id, site)?;
-        }
         Ok(session.world)
     }
 
@@ -264,8 +260,7 @@ impl Recipe {
     // Four connected market streets. Pin the through roads and leave
     // individual door approaches to the ordinary path solver. A ward owns
     // its plots, not a separate coordinate system or private road network.
-    fn town(self, session: &mut Session) -> Result<Vec<(String, Site)>, String> {
-        let mut refit = Vec::new();
+    fn town(self, session: &mut Session) -> Result<(), String> {
         let mut layout = Stream::new(self.seed, 0);
         let streets = [-51., -17., 17., 51.].map(|z| z + layout.offset(10));
         for (row, z) in streets.into_iter().enumerate() {
@@ -310,25 +305,11 @@ impl Recipe {
                 let mut site = Site::new([x, z], size, Some(side));
                 site.door_angle = Some(90.);
                 site.landmark = kit;
-                let seed = plot.next();
-                // Raised crowns pick their slots against the original
-                // silhouette, including open doors and mill axle. Even
-                // one changed rejection can move later trees and rocks.
-                // Retiring fitted must also replace this two-pass refit:
-                // 112 extra assemblies and 43,344 plot pairs in forest.jsonl.
-                if self.roadside > 0 || (self.forest && self.trees > 0) {
-                    let mut original = site.clone();
-                    original.vary_building(seed)?;
-                    session.world.place(id.clone(), original)?;
-                    self.roll_plot(&mut site, slot, seed)?;
-                    refit.push((id, site));
-                } else {
-                    self.roll_plot(&mut site, slot, seed)?;
-                    session.world.place(id, site)?;
-                }
+                self.roll_plot(&mut site, slot, plot.next())?;
+                session.world.place(id, site)?;
             }
         }
-        Ok(refit)
+        Ok(())
     }
 
     fn plot(self, slot: u8) -> (String, Option<Landmark>, bool, u8, u8) {
@@ -528,43 +509,3 @@ thread_local! { static ATTEMPTS: std::cell::Cell<usize> = const { std::cell::Cel
 
 #[cfg(test)]
 mod forest;
-
-#[cfg(test)]
-#[test]
-fn town_refit_preserves_the_planting_plan() {
-    let Command::Generate { recipe } =
-        serde_json::from_str(include_str!("../scenes/forest.jsonl")).unwrap()
-    else {
-        unreachable!()
-    };
-    for homes in 0..=4 {
-        let recipe = Recipe { homes, ..recipe };
-        let mut original = Session::default();
-        let pending = recipe.town(&mut original).unwrap();
-        assert_eq!(pending.len(), 16 * usize::from(homes + 3));
-        recipe.scatter(&mut original.world).unwrap();
-
-        let fitted = recipe.build().unwrap();
-        let before = serde_json::to_value(original.world.snapshot()).unwrap();
-        let mut after = serde_json::to_value(fitted.snapshot()).unwrap();
-        for (id, _) in pending {
-            let old = &original.world.sites[&id];
-            let new = &fitted.sites[&id];
-            assert!(old.construction.is_none() && new.construction.is_some());
-            let bounds = crate::routes::projection(old.model.bounds);
-            let roof = crate::routes::projection(new.model.bounds);
-            assert!(
-                bounds.min.cmple(roof.min).all() && bounds.max.cmpge(roof.max).all(),
-                "{id}"
-            );
-            assert_eq!(old.entrance(), new.entrance());
-            // Only these three fields are allowed to change.
-            let plan = after["sites"][&id].as_object_mut().unwrap();
-            plan.remove("construction").unwrap();
-            for key in ["wall_height", "roof_rise"] {
-                plan.insert(key.into(), before["sites"][&id][key].clone());
-            }
-        }
-        assert!(before == after);
-    }
-}

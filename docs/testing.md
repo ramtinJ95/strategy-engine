@@ -363,24 +363,22 @@ and **Crowns** with `inspect`. A town plan retains two independent
   default, `"setback"`). A later sails or wider-roof edit can therefore
   be rejected by an existing crown. The edit never shifts a tree.
 
-Planting tests raised crowns against the actual assemblies. Rolling the
-ordinary street kit first moved 27 scenery slots on forest seed 17.
-Instead, [town generation](../src/generate.rs) places the original plots
-for that scatter, then fits and validates each kit building against the
-existing trees. This costs 112 extra assemblies and 43,344 extra pair
-checks on forest seed 17. Reloading neither scatters props nor rolls buildings.
-Without raised crowns, place the kit directly. Across 100 seeds each for town,
-forest and varying home/verge counts, `generate` and `inspect` match
-with one and four workers. Against `bf0241b` the only plan or snapshot
-differences are `wall_height`, `roof_rise` and `construction`.
+[Town generation](../src/generate.rs) places each kit building once.
+Raised crowns must clear that building, including its open doors and
+attachments. Previously the scatter tested a temporary single-door
+building, then replaced it with the kit. A newly accepted position can
+change which positions are free for later trees and rocks.
 
-Against that shared-tree build, only **town, forest, street and
-street-verge** change generated plans, inspected snapshots and captures.
-On the streets only `construction` changes. The other 17 scene replays
-and control captures match byte for byte, including a fresh long-range
-bake. Reloading the original town and forest plans or an all-hip street
-gives the original images. Previously saved street gables retain the
-corner and peak repairs from `f68b33b`.
+**Regenerate a recipe to get the new planting. Load a plan to keep the
+old one.** Against `9b4bf2b`, only [forest](../scenes/forest.jsonl)
+changes among the checked-in recipes. The other 21 resident scenes,
+including [ridge](../scenes/ridge.jsonl) and [spans](../scenes/spans.jsonl),
+matched byte for byte in replies, capture statistics and PNGs at five
+stops. Fresh Highlands, range and long-range packages also matched.
+All 100 previously generated forest maps (seeds 0–99) reloaded with
+identical `inspect` replies and [regional captures](#separate-building-copies).
+The [regression test](../src/generate/forest.rs) reconstructs those
+plantings and compares both generations' plans, paths and reloaded models.
 
 Start with roofs on, no selection. Ask someone to find a mill and trace
 the approach **before** showing labels. Then forecast both loads to all
@@ -465,7 +463,13 @@ done
 | Town, `bf0241b` | 21,320 | 273,672 | 2,923,952 | 2,932,368 | 25 / 27 / 22 |
 | Town, kit | 24,324 | 269,240 | 3,019,328 | 2,879,184 | 25 / 27 / 22 |
 | Forest, `bf0241b` | 21,320 | 280,088 | 2,932,544 | 2,932,368 | 32 / 59 / 68 |
-| Forest, kit | 24,324 | 275,656 | 3,027,920 | 2,879,184 | 33 / 60 / 68 |
+| Forest, kit (`9b4bf2b`) | 24,324 | 275,656 | 3,027,920 | 2,879,184 | 33 / 60 / 68 |
+| Forest, kit (one pass) | 24,324 | 275,656 | 3,027,920 | 2,879,184 | 33 / 60 / 70 |
+
+Regenerating forest seed 17 moves ten trees (four roadside) and no
+rocks. The three stops change 25,840 / 10,758 / 9,318 RGB pixels against
+`9b4bf2b`. The fir beside the mill at the first stop came from the western
+crossroads. The tree pages change, not the amount of resident geometry.
 
 More open bays add 1,680 pieces and 20,160 triangles to either town
 versus `f68b33b`. Relative to `bf0241b`, each town still uploads 4,432
@@ -561,8 +565,15 @@ including the door. If the market street fills up, try the cross streets.
 
 The [viewer trace](../tests/traces/forest.jsonl) picks `tree95`, varies
 it and restores the original. Expect one page per edit, no rerouting.
-It then turns off Forest, drags Roadside to zero, replaces the map and
-resets it. Watch the raised tree count go from 240 to zero and back.
+The same ten trees move on regeneration (no rocks); `tree95` stays at
+[−8, −72.25]. Against `9b4bf2b`, each of the three composited captures
+changes 4,877 pixels on Metal. The scene under the UI returns pixel for
+pixel to its starting image. Replay just the first eight lines on a
+previously saved forest map: all three captures match the old build.
+
+The remaining controls require the recipe. Turn off Forest, drag Roadside
+to zero, replace the map and reset it. Watch the raised tree count go from
+240 to zero and back. Both resets restore `tree2` at [37.5, −19.75].
 On the street below `tree1`, check for rain cover, sweep along the verge,
 then turn into the trunk. Expect foliage, a clear sweep and a trunk hit.
 
@@ -592,6 +603,15 @@ cargo test --locked --test regions high_crowns
 cargo test --locked --lib vary_one_tree -- --ignored --test-threads=1 --nocapture
 ```
 
+To compare saved planting, point `old` at a release build of `9b4bf2b`.
+On the same graphics host, expect identical replies including all three PNGs:
+
+```sh
+"$old" < scenes/forest.jsonl | jq '.plan' > target/forest-map.json
+head -8 tests/traces/forest.jsonl | "$old" --drive target/forest-map.json > target/forest-before.jsonl
+head -8 tests/traces/forest.jsonl | "$bin" --drive target/forest-map.json | cmp target/forest-before.jsonl -
+```
+
 The tests probe all 112 doors and forecast walks from the bakery with a
 0.6 × 1.8 m walker for seeds 0–199. The ignored sweep adds 200–1,999.
 The wider 0.8 × 3 m box follows every pinned road segment, down the
@@ -602,15 +622,37 @@ both oak and fir. The paths should stay put.
 With 240 trees and 36 rocks, count trunks in the same 72 × 26 m patch
 (x −36 to 36, z −86 to −60). Seed 17 goes from 11 to 173 trees, or
 59 to 924 per hectare. This compares two planting patterns, not the
-maximum possible density. The forest recipe with 48 roadside trees
-tries 1,295 prop positions and checks 255,648 pairs of plots including
-the refit (43,344 extra pairs), down from 2,752 and 339,310 without
-raised crowns. Assemble each prop only after accepting its position.
-Before the kit, for 500 towns without either setting
-(seeds 0–499, 240 trees, 64 rocks), headless release generation and
-JSON output took 1.51 s versus 1.49 s before the feature and 2.82 s
-when assembling every attempt. These are provisional wall times,
-the median of three runs per build on a shared Mac.
+maximum possible density. The 150-tree regression floor is unchanged.
+
+#### One-pass forest planting
+
+The [forest recipe](../scenes/forest.jsonl) reserves 48 roadside slots.
+On seed 17, removing the second placement saves 43,344 plot-pair
+checks directly (112 buildings × 387 neighbours). Different scatter
+rejections save a further 4,156. Each prop is assembled only after
+placement succeeds.
+
+| Work | Seed 17, `9b4bf2b` → one pass | Seeds 0–99, `9b4bf2b` → one pass |
+|---|---:|---:|
+| Building assemblies | 224 → 112 | 22,400 → 11,200 |
+| Prop attempts | 1,295 → 1,220 | 138,085 → 135,149 |
+| Plot-pair checks | 255,648 → 208,148 | 26,573,947 → 22,116,768 |
+| Median generation time | 2.052 → 1.589 ms | 218.9 → 176.8 ms |
+
+Provisional release timings on a busy Mac, with no other benchmark
+running here. Time just `Session::execute(Command::Generate)` in a fresh
+session with one worker, without JSON, rendering or test counters.
+Alternate build order per seed, discard two warm-ups, then take 120
+samples of seed 17 (p95 2.227 → 1.695 ms) and seven whole sweeps.
+
+Across those 100 seeds, 706 of 24,000 trees moved (620 roadside) and
+25 of 3,600 rocks moved. With only Forest, 239 trees and two rocks
+moved; with only Roadside, 1,061 trees and 198 rocks moved. None were
+lost. The buildings, entrances, roads and paths matched throughout.
+For each setting, `generate` and `inspect` replayed byte for byte with
+one and four workers. With both off the results also matched `9b4bf2b`.
+
+#### Forest camera stops
 
 The 388 sites, ground and ribbons use 3,027,920 vertex bytes with both
 settings on and 3,027,536 with both off. Each uses 2,879,184 index bytes
@@ -618,13 +660,17 @@ for 275,656 full-detail static triangles in release on Metal. Smaller spatial
 [upload pages](#measure-the-static-mesh) still cost draws. Compare the
 same five stops above, with the same tree count throughout:
 
-| Target and span | Both settings off | Forest and roadside |
-|---|---:|---:|
-| Overview [0, −41], 174 m | 21 | 70 |
-| Market [0, −51], 44 m | 20 | 48 |
-| Approach [0, −46], 24 m | 19 | 35 |
-| Stand [0, −73], 24 m | 13 | 46 |
-| Street [−12, −51], 28 m | 20 | 47 |
+| Target and span | Draws, both off | Forest draws, `9b4bf2b` → one pass | Changed forest pixels |
+|---|---:|---:|---:|
+| Overview [0, −41], 174 m | 21 | 70 → 71 | 11,254 |
+| Market [0, −51], 44 m | 20 | 48 → 48 | 16,169 |
+| Approach [0, −46], 24 m | 19 | 35 → 34 | 24,874 |
+| Stand [0, −73], 24 m | 13 | 46 → 47 | 29,534 |
+| Street [−12, −51], 28 m | 20 | 47 → 47 | 61,825 |
+
+Look east of the north–south road in the approach and street views.
+The oak (`tree20`) moved from [1.6484375, −39] to the southern market
+at [28, 47]. Its shadow goes with it. The road and entrances stay put.
 
 ### Compare tree detail
 
