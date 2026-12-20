@@ -1,8 +1,8 @@
 # Engine roadmap
 
 **Current: Phase 2 — procedural asset construction.** Every ward now
-uses the building kit. Trees share geometry; distant detail remains open
-for trees and buildings. Next, measure building reuse and distant detail
+uses the building kit. Trees share full and coarse templates;
+visual checks remain open. Next, measure building reuse and distant detail
 against [separate copies](testing.md#separate-building-copies).
 Can you recognise a mill and follow its road without labels?
 
@@ -83,7 +83,17 @@ with named surfaces. Generated strokes stand in for hand-painted art.
    On the [planted street](../scenes/street-verge.jsonl), the
    [forest tests](../src/generate/forest.rs) check crown clearance and
    7 m sight lines at all seven entrances after rerolls.
-2. **Town fitted; reuse next.** The [forest walk](testing.md#walk-the-kit-town)
+2. **Tree reuse and distant detail measured; visual check open.** At the
+   [forest edge](testing.md#walk-under-a-roadside-tree), crowns overlap
+   above clear paths. Resident and streamed oak and fir pages use
+   [full and coarse templates](testing.md#compare-tree-detail) with the
+   same bounds. The 240 trees take **62,920 bytes instead of 958,176**,
+   including fixed costs. Vary and reset one tree: each uploads 1,664 bytes.
+   At 320 m and 960 × 600, the trees alone fall from 35,724 to **28,728
+   triangles per pass**. With the same crown positions, dropping redundant
+   faces changes neither colour nor shadow depth in the
+   [page switch test](../src/render/tests/vegetation/distant.rs).
+3. **Town fitted; reuse next.** The [forest walk](testing.md#walk-the-kit-town)
    checks 11,200 buildings and 22,400 arrivals over 100 seeds. The
    [ward tests](../src/geometry/assembly/town.rs) repeat the joint, seal,
    crown, sight line and roof checks on the new planting. The
@@ -94,9 +104,6 @@ with named surfaces. Generated strokes stand in for hand-painted art.
    Regeneration moves ten trees on seed 17; saved maps keep their planting.
    Reuse geometry and materials across instances and simplify distant
    detail at the [same surface scale](engine-direction.md#3-asset-construction-and-the-painted-surface).
-   - For trees, choose a coarser template per species and page by projected
-     crown size. Use the same instance record. Show fewer triangles in
-     both camera and shadow passes without a visible change at page seams.
    - Retire the temporary `Street` opt-in and the `fitted` branches in
      `house.rs` and `landmark.rs` once other recipes and saved plans no
      longer need the single-door geometry. This awaits an owner decision
@@ -107,20 +114,8 @@ with named surfaces. Generated strokes stand in for hand-painted art.
      Measure the moving quads separately: they need ordered face corners
      for local texture coordinates, even when closed.
 
-At the [forest edge](testing.md#walk-under-a-roadside-tree), crowns overlap
-one another and hang over paths. Trunks leave the routes clear. The region
-baker uses the same bounds across seams. Resident and streamed trees use
-[two shared shapes](testing.md#compare-tree-detail). The 240-tree stand
-uses **63,232 bytes instead of 958,176** including fixed costs. Varying
-and resetting one tree each upload one bounded page (1,664 bytes here).
-
-**Reuse verified; distant tree detail still owed.** At 960 × 600 the
-smallest generated oak (2.25 m, or 3.25 m with a high crown) reaches
-the 0.3 pixel limb cutoff at 712.8 m or 1,029.5 m, beyond the 512 m
-camera limit. Keep fir undersides so grouping cannot change rim pixels.
-Detail saves **zero triangles in either pass** at all nine fixed stops.
-
-**Next check:** repeat those stops with coarser trees. For buildings,
+**Next check:** judge crown shape, shadows and road readability in motion
+at the [forest transition](testing.md#compare-tree-detail). For buildings,
 ask a player to find a mill and trace its approach on
 the unlabelled forest town. Can they also distinguish stores by the
 slate cupola and matching roof at regional zoom, or do stores need
