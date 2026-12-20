@@ -90,8 +90,9 @@ with named surfaces. Generated strokes stand in for hand-painted art.
    same bounds. The 240 trees take **62,740 bytes instead of 958,176**,
    including fixed costs. Vary and reset one tree: each uploads 1,664 bytes.
    At 320 m and 960 × 600, the trees alone fall from 35,724 to **24,426
-   triangles per pass**. With the same crown positions, dropping redundant
-   faces changes neither colour nor shadow depth in the
+   triangles per pass**. The last pages switch at 255 m, saving 10,302 of
+   those 11,298 triangles. With the same crown positions, dropping
+   redundant faces changes neither colour nor shadow depth in the
    [page switch test](../src/render/tests/vegetation/distant.rs).
 3. **Town fitted; reuse next.** The [forest walk](testing.md#walk-the-kit-town)
    checks 11,200 buildings and 22,400 arrivals over 100 seeds. The
