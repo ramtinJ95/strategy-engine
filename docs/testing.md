@@ -2137,6 +2137,10 @@ jq -r '.png_base64 // empty' target/stacked.jsonl | base64 -d > target/stacked.p
 Each through-road reserves the same 1 m setback as an authored road
 on its level. Moving low to [0, 0] blocks the ground crossing; moving
 high there blocks the deck crossing. Both edits are refused.
+An authored road can run under a deck rock or over a ground rock in
+either placement order. Roads stay on one surface: shoulders belong to
+the deck, banks to ground, and only separate stair or grade links change
+levels. Plots without a level keep their 2D setbacks.
 The same pixel picks high, then low with the cap lifted.
 The ground walk stops at low, the deck walk at high. The last sweep hits
 high even though it starts outside the span. The capture shows both.

@@ -376,6 +376,12 @@ impl PlacedSite {
     fn owner(&self) -> &str {
         self.support.as_ref().map_or(terrain::GROUND, |s| &s.level)
     }
+
+    // Legacy plots keep their 2D reservation. Explicit rocks can overlap
+    // a different walk surface only at a clear, validated opening.
+    fn obstacle_on(&self, level: &str) -> bool {
+        self.level.is_none() || self.owner() == level
+    }
 }
 
 impl std::ops::Deref for PlacedSite {
@@ -642,7 +648,11 @@ impl World {
         {
             return Err("road would enter an ungraded relief band".into());
         }
-        if self.sites.values().any(|s| s.blocks(&points)) {
+        if self
+            .sites
+            .values()
+            .any(|s| s.obstacle_on(level) && s.blocks(&points))
+        {
             return Err("road would intersect a site or its setback".into());
         }
         let road = match native_width {
@@ -698,15 +708,13 @@ impl World {
         let placed = if self.spans.is_empty() {
             self.assemble(id, site)
         } else {
-            let support = self
-                .surface_at(site.center, site.level.as_deref())
-                .map_err(|e| {
-                    if site.level.is_some() {
-                        e
-                    } else {
-                        "site too close to a span edge, crossing or stairs".into()
-                    }
-                })?;
+            let support = self.surface_at(site.center, site.level.as_deref());
+            if support.is_err() && site.level.is_none() {
+                // Ambiguous legacy centre: report plot conflicts (including
+                // roads) before the span opening, as on any other plot.
+                self.check_plot(id, &site)?;
+            }
+            let support = support?;
             let mut placed = PlacedSite::assemble(
                 id,
                 site,
@@ -724,7 +732,7 @@ impl World {
             }
             placed
         };
-        self.check_plot_with_model(id, &placed, Some(&placed.model))?;
+        self.check_plot_with_model(id, &placed, Some(&placed))?;
         if placed.door.is_some() {
             let building = routes::projection(placed.model.bounds);
             if self.sites.iter().any(|(key, tree)| {
@@ -744,7 +752,7 @@ impl World {
         &self,
         id: &str,
         site: &Site,
-        model: Option<&geometry::Model>,
+        placed: Option<&PlacedSite>,
     ) -> Result<(), &'static str> {
         let setback = site.setback();
         let crown = site.high_crown.then(|| site.crown_envelope());
@@ -756,7 +764,7 @@ impl World {
                 if site.level.is_some()
                     && other.level.is_some()
                     && site.level != other.level
-                    && let Some(m) = model
+                    && let Some(m) = placed.map(|p| &p.model)
                     && (m.bounds[1].y < other.model.bounds[0].y
                         || other.model.bounds[1].y < m.bounds[0].y)
                 {
@@ -785,7 +793,11 @@ impl World {
                 return Err("tree would intersect a building or its attachments");
             }
         }
-        if self.roads.values().any(|road| site.blocks(road)) {
+        if self
+            .roads
+            .values()
+            .any(|road| placed.is_none_or(|s| s.obstacle_on(road.level())) && site.blocks(road))
+        {
             return Err("site would overlap a road or its setback");
         }
         if self.terrace.is_some_and(|t| t.conflicts(site)) {

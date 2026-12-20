@@ -57,3 +57,113 @@ fn through_roads_reserve_only_their_own_level() {
     assert_eq!(end["agents"][0]["state"], "arrived");
     assert_eq!(end["agents"][1]["state"], "arrived");
 }
+
+fn walk(s: &mut Session, route: Value) {
+    send(
+        s,
+        json!({"op":"travel","route":route,"width":0.6,"height":1.8,"speed":2}),
+    )
+    .unwrap();
+    let end = send(s, json!({"op":"step","ticks":600})).unwrap();
+    assert_eq!(end["status"], "arrived", "{end}");
+}
+
+#[test]
+fn road_and_rock_share_a_setback_only_on_the_same_surface_in_either_order() {
+    for (level, other, points) in [
+        ("ground", "pass", json!([[3, -8], [3, 8]])),
+        ("pass", "ground", json!([[-7, 2.5], [7, 2.5]])),
+    ] {
+        let road = json!({"op":"road","id":"lane","level":level,"points":points});
+        let same = rock("rock", level, 3., 2.5);
+        let opposite = rock("rock", other, 3., 2.5);
+        for road_first in [true, false] {
+            let mut s = Session::default();
+            send(&mut s, crossing()).unwrap();
+            if road_first {
+                send(&mut s, road.clone()).unwrap();
+                assert_eq!(
+                    send(&mut s, same.clone()).unwrap_err(),
+                    "site rock: site would overlap a road or its setback"
+                );
+                send(&mut s, opposite.clone()).unwrap();
+            } else {
+                send(&mut s, same.clone()).unwrap();
+                assert_eq!(
+                    send(&mut s, road.clone()).unwrap_err(),
+                    "road would intersect a site or its setback"
+                );
+                send(&mut s, opposite.clone()).unwrap();
+                send(&mut s, road.clone()).unwrap();
+            }
+            let map = send(&mut s, json!({"op":"inspect"})).unwrap();
+            assert_eq!(map["site_supports"]["rock"]["level"], other);
+            walk(&mut s, json!({"on":map["roads"]["lane"]}));
+        }
+    }
+}
+
+#[test]
+fn deck_door_approach_passes_directly_above_a_ground_rock() {
+    let mut map = crossing();
+    map["plan"]["auto_roads"] = json!(false);
+    map["plan"]["spans"]["pass"]["size"] = json!([36, 24]);
+    map["plan"]["sites"] =
+        json!({"west":{"center":[-10,8],"size":[4,4],"door":"east","door_angle":90}});
+    map["plan"]["roads"]["dock"] = json!({"level":"pass","points":[[0,7],[0,9]]});
+    let mut s = Session::default();
+    send(&mut s, map).unwrap();
+    send(&mut s, rock("low", "ground", -3., 8.)).unwrap();
+    let paths = send(&mut s, json!({"op":"inspect"})).unwrap();
+    assert_eq!(
+        paths["paths"]["west"],
+        json!({
+            "level":"pass","points":[[-8.,8.],[-7.25,8.],[0.,8.]]
+        })
+    );
+    walk(&mut s, json!({"path":"west"}));
+}
+
+#[test]
+fn a_bank_at_deck_height_still_owns_ground_roads() {
+    let mut map = crossing();
+    map["plan"]["spans"]["pass"]["west_bank"] = json!({"length":14,"height":5,"link_z":0});
+    let mut s = Session::default();
+    send(&mut s, map).unwrap();
+    send(&mut s, rock("bank", "ground", -25., 0.)).unwrap();
+    let view = send(&mut s, json!({"op":"inspect"})).unwrap();
+    assert_eq!(
+        view["site_supports"]["bank"],
+        json!({"level":"ground","elevation":5.})
+    );
+    let lane = json!({"op":"road","id":"lane","level":"ground","points":[[-30,0],[-20,0]]});
+    assert_eq!(
+        send(&mut s, lane).unwrap_err(),
+        "road would intersect a site or its setback"
+    );
+}
+
+#[test]
+fn legacy_plot_errors_precede_the_opening_reservation() {
+    let mut s = Session::default();
+    send(&mut s, crossing()).unwrap();
+    send(
+        &mut s,
+        json!({"op":"road","id":"lane","level":"ground","points":[[0,-8],[0,8]]}),
+    )
+    .unwrap();
+    let mut legacy = json!({"op":"site","id":"old","center":[0,0],"size":[3,3],"prop":"boulder"});
+    assert_eq!(
+        send(&mut s, legacy.clone()).unwrap_err(),
+        "site would overlap a road or its setback"
+    );
+
+    // The implicit shoulder plot is 0.6 m from low. The old 1.5 m
+    // reservation takes priority even though their heights differ.
+    send(&mut s, rock("low", "ground", 3.4, 0.)).unwrap();
+    legacy["center"] = json!([7, 0]);
+    assert_eq!(
+        send(&mut s, legacy).unwrap_err(),
+        "sites require 1.5 m of clearance"
+    );
+}

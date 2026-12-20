@@ -595,7 +595,7 @@ fn generate_on(world: &World, level: &str) -> Vec<Vec<DVec2>> {
         }
         let a = pending.remove(best.1);
         if a.cost >= 0.01 {
-            let road = round_bends(world, a.path.unwrap());
+            let road = round_bends(world, level, a.path.unwrap());
             for other in &mut pending {
                 let distance = nearest(other.start, &[&road]).unwrap().distance;
                 if distance <= other.cost {
@@ -611,7 +611,7 @@ fn generate_on(world: &World, level: &str) -> Vec<Vec<DVec2>> {
 
 // Sample the same quadratic for the mesh, preview and traversal.
 // Retain the safe angular route if rounding would violate a setback.
-fn round_bends(world: &World, points: Vec<DVec2>) -> Vec<DVec2> {
+fn round_bends(world: &World, level: &str, points: Vec<DVec2>) -> Vec<DVec2> {
     if points.len() <= 2 {
         return points;
     }
@@ -626,7 +626,10 @@ fn round_bends(world: &World, points: Vec<DVec2>) -> Vec<DVec2> {
         }
     }
     rounded.push(*points.last().unwrap());
-    if world.sites.values().any(|s| s.blocks(&rounded))
+    if world
+        .sites
+        .values()
+        .any(|s| s.obstacle_on(level) && s.blocks(&rounded))
         || world.terrace.is_some_and(|t| t.blocks_road(&rounded))
         || world.spans.values().any(|s| s.blocks_road(&rounded))
         || world
@@ -650,21 +653,7 @@ struct Visibility {
 
 impl Visibility {
     fn new(world: &World, clearance: f64, extra: f64, level: &str) -> Self {
-        // A projected overlap still obstructs a different level if the
-        // occupied height reaches its walking envelope.
-        let obstacles = world.sites.values().filter(|s| {
-            if s.level.is_none() || s.owner() == level {
-                return true;
-            }
-            let y = if level == GROUND {
-                0.
-            } else {
-                world.spans[level].height
-            };
-            let [lo, hi] = s.model.bounds;
-            hi.y >= y
-                && lo.y <= y + crate::geometry::BODY_CLEARANCE + crate::geometry::MAX_BODY_HEIGHT
-        });
+        let obstacles = world.sites.values().filter(|s| s.obstacle_on(level));
         let mut bounds: Vec<_> = obstacles.clone().map(|s| s.padded(clearance)).collect();
         let mut corners: Vec<_> = obstacles
             .flat_map(|s| s.padded(clearance + extra).corners())
