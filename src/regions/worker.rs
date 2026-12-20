@@ -1,6 +1,9 @@
 //! Only one read can be in flight, including completed but unpublished work.
 //! A save has its own reply channel so it cannot deadlock behind that result.
-use super::{Change, Chunk, Key, storage::Store};
+use super::{
+    Change, Chunk, Key,
+    storage::{Header, Store},
+};
 use crate::render::RegionMeshes;
 use std::{
     collections::BTreeSet,
@@ -26,14 +29,14 @@ pub(super) struct Worker {
 }
 
 impl Worker {
-    pub fn spawn(mut store: Store, render: bool, homes: u8) -> Result<Self, String> {
+    pub fn spawn(mut store: Store, render: bool, header: Header) -> Result<Self, String> {
         let (start, opened) = mpsc::sync_channel(1);
         let (jobs, rx) = mpsc::sync_channel(2);
         let (send, ready) = mpsc::sync_channel(1);
         let thread = thread::Builder::new()
             .name("regions".into())
             .spawn(move || {
-                let _ = start.send(store.navigation(homes).map_err(|e| e.to_string()));
+                let _ = start.send(store.navigation(header).map_err(|e| e.to_string()));
                 while let Ok(job) = rx.recv() {
                     match job {
                         Job::Stop => break,

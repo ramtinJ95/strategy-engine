@@ -126,7 +126,22 @@ pub(super) fn cover(db: &Connection, side: i32, id: &str, site: &PlacedSite) -> 
     Ok(())
 }
 
-pub(super) fn read(db: &Connection, side: i32, homes: u8) -> Result<Option<Navigation>> {
+// Compare the keyed lines to the exact geometry used by the survey.
+// The unkeyed arrays are a check only, never a source of identities.
+fn same_lines<'a>(mut keyed: impl Iterator<Item = &'a Road>, baked: &[Vec<DVec2>]) -> bool {
+    let bits = |p: &DVec2| p.to_array().map(f64::to_bits);
+    baked.iter().all(|points| {
+        keyed
+            .next()
+            .is_some_and(|line| line.iter().map(bits).eq(points.iter().map(bits)))
+    }) && keyed.next().is_none()
+}
+
+pub(super) fn read(
+    db: &Connection,
+    baked: &super::storage::Header,
+    pinned: &[&str],
+) -> Result<Option<Navigation>> {
     if !db.table_exists(None, "navigation")? {
         if db.table_exists(None, "nav_lines")? || db.table_exists(None, "nav_cover")? {
             return Err("missing navigation header".into());
@@ -155,6 +170,7 @@ pub(super) fn read(db: &Connection, side: i32, homes: u8) -> Result<Option<Navig
     }
     let sites = db.query_one("SELECT count(*) FROM sites", [], |r| r.get(0))?;
     budget(roads, paths, points, sites)?;
+    let side = i32::from(baked.recipe.side);
 
     let mut inputs = Inputs {
         roads: vec![],
@@ -267,11 +283,20 @@ pub(super) fn read(db: &Connection, side: i32, homes: u8) -> Result<Option<Navig
         rank += 1;
     }
     if rank != roads + paths
-        || paths != i64::from(homes)
+        || paths != i64::from(baked.recipe.homes)
         || remaining != 0
-        || !road_ids.iter().any(|id| id == "pass")
+        || pinned
+            .iter()
+            .any(|key| !road_ids.iter().any(|id| id == key))
     {
         return Err("missing navigation key or points".into());
+    }
+    if road_ids != pinned || !same_lines(inputs.roads.iter(), &baked.roads) {
+        return Err("navigation roads differ from baked routes".into());
+    }
+    let connected = entrances.values().filter_map(|(_, _, road)| road.as_ref());
+    if !same_lines(connected, &baked.paths) {
+        return Err("navigation paths differ from baked routes".into());
     }
     let count: i64 = db.query_one("SELECT count(*) FROM nav_cover", [], |r| r.get(0))?;
     // Equal row counts and that many distinct valid matches prove both

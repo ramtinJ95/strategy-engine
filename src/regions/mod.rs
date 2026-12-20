@@ -228,7 +228,6 @@ impl Cache {
             overview: store.overview().map_err(|e| e.to_string())?,
             #[cfg(feature = "viewer")]
             spillway: header.recipe.hydrology.map(|h| h.spillway.at),
-            worker: Worker::spawn(store, renderer.is_some(), header.recipe.homes)?,
             window: Window {
                 residents: BTreeMap::new(),
                 fixed,
@@ -237,6 +236,7 @@ impl Cache {
             },
             side: header.recipe.side.into(),
             revision: header.revision,
+            worker: Worker::spawn(store, renderer.is_some(), header)?,
             focus: None,
             pins: Vec::new(),
             wanted: Vec::new(),

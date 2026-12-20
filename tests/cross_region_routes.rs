@@ -415,6 +415,7 @@ fn navigation_opt_out_is_not_an_unreachable_or_missing_path() {
     let pkg = Package::write(four_homes(), regions::bake_with_navigation);
     Connection::open(&pkg.0).unwrap().execute_batch("
         UPDATE navigation SET points=12;
+        UPDATE routes SET paths=json_remove(paths,'$[1]','$[0]');
         UPDATE nav_lines SET vertices=0,points=x'',opted_out=(id='plot1') WHERE id IN ('plot1','plot2');
         UPDATE sites SET plan=json_set(plan,'$.disconnected',json('true')) WHERE id='plot1';").unwrap();
     let stream = pkg.open();
@@ -486,6 +487,17 @@ corrupt_navigation! {
     navigation_descending_roads: "UPDATE navigation SET roads=2,points=24;
         UPDATE nav_lines SET rank=rank+10; UPDATE nav_lines SET rank=rank-9;
         INSERT INTO nav_lines SELECT 0,0,'west',level,NULL,0,vertices,points FROM nav_lines WHERE id='pass'" => "invalid pinned navigation order";
+}
+
+corrupt_navigation! {
+    navigation_extra_road: "UPDATE navigation SET roads=2,points=24;
+        UPDATE nav_lines SET rank=rank+10 WHERE rank>0; UPDATE nav_lines SET rank=rank-9 WHERE rank>0;
+        INSERT INTO nav_lines SELECT 1,0,'west',level,NULL,0,vertices,points FROM nav_lines WHERE id='pass'" => "navigation roads differ from baked routes";
+    navigation_replaced_road: "UPDATE navigation SET points=14; UPDATE nav_lines SET vertices=2,
+        points=x'0000000000002440000000000000244000000000000034400000000000003440' WHERE id='pass'" => "navigation roads differ from baked routes";
+    navigation_signed_zero: "UPDATE nav_lines SET points=CAST(substr(points,1,32)||x'0000000000000080'||substr(points,41) AS BLOB) WHERE id='pass'" => "navigation roads differ from baked routes";
+    navigation_other_door: "UPDATE nav_lines SET points=(SELECT points FROM nav_lines WHERE id='plot3') WHERE id='plot1'" => "invalid navigation entrance";
+    navigation_spliced_path: "UPDATE nav_lines SET points=CAST(substr(points,1,16)||(SELECT substr(points,17) FROM nav_lines WHERE id='plot3') AS BLOB) WHERE id='plot1'" => "navigation paths differ from baked routes";
 }
 
 #[test]

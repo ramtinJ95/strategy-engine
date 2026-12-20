@@ -56,9 +56,21 @@ fn two_pinned_roads_keep_ids_order_and_f64_bits() {
     )
     .unwrap();
     world.place("farm".into(), farm).unwrap();
-    write(&db, &world.snapshot()).unwrap();
+    let map = world.snapshot();
+    write(&db, &map).unwrap();
     cover(&db, 96, "farm", &world.sites["farm"]).unwrap();
-    let nav = read(&db, 96, 1).unwrap().unwrap();
+    let header = super::super::storage::Header {
+        recipe: crate::Recipe {
+            homes: 1,
+            side: 96,
+            ..Default::default()
+        },
+        roads: map.roads().map(|r| r.to_vec()).collect(),
+        paths: map.paths.values().flatten().map(|r| r.to_vec()).collect(),
+        bounds: [0., 0.],
+        revision: 0,
+    };
+    let nav = read(&db, &header, &["pass", "west"]).unwrap().unwrap();
     assert_eq!(nav.paths().next().unwrap().0, "farm");
     assert_eq!(
         nav.roads()
