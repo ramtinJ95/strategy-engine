@@ -899,6 +899,12 @@ Separate passing benchmarks are not a substitute.
 - [ ] Stop `replay(1)` repeating `generated(1)` and `check_plan`
 - [ ] Approach the riverside settlement through kilometres of forest
 - [ ] Follow thousands of inhabitants and check rerouting after a move and a closure
+  - [ ] [Pin what an edit and a held diversion do to a live delivery](testing.md#what-an-edit-does-to-a-live-delivery) (in review: #152)
+  - [ ] Preview a new trip after a site move or road removal without changing the live delivery
+  - [ ] Show which lanes and cargo a candidate edit would strand and who has passed the fork
+  - [ ] Check candidate routes and their impact in the saved settlement and on crowded avenues
+  - [ ] Choose the scope of a crossing closure and what happens to access paths (owner decision)
+  - [ ] Decide how to commit a move or closure while carriers are en route (owner decision)
 - [ ] Follow grain to bread at night in rain; match carrier, cargo and stock after a mid-delivery restart
 - [ ] Hot reload the Luau delivery controller and reproduce the change on replay and restore
 - [ ] Replay in isolated sessions and compare named ticks and camera stops
