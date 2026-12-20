@@ -1747,18 +1747,31 @@ Choose one route:
 {"op":"travel","route":{"via":[{"at":[0,0],"level":"ground"},{"at":[0,7]},{"at":[-3.75,7]},{"at":[-3.75,21]},{"at":[-7,21]},{"at":[-7,5]},{"at":[-7,0]},{"at":[0,0],"level":"ridge"}]},"speed":2,"width":0.6,"height":1.8}
 ```
 
-Every leg needs support for the full body width. A tread edge cannot
-extend a shelf. Only a complete stair link can change surfaces.
-On lower ground a shoulder hitting the cliff or a tall stair side stops
-the walker with `blocked`. A centre entering the flight, or a box hanging
-over a low tread beneath its clearance, is refused before travel starts.
+Only a complete pair of stair landings changes surfaces. Otherwise,
+`travel` and `forecast` refuse a valid route for lack of support **if and
+only if** some part of the walker's square footprint lacks walkable ground
+on its level along the reachable path. The body sweep follows the actual
+elevation, including each relief facet. Its first hit ends the check:
+neither the rest of that leg nor later legs need support. All waypoints
+and level changes must still be valid.
+
+The [support check](../src/terrain.rs) covers the entire swept
+footprint, not just the centre or a few samples. A `surface` error, solid
+rock, a stair flight or an overhang beyond a shelf or span edge means no
+support. The toe itself belongs to ground. Touching a cliff or tall stair
+side at the stop is not an overhang: the walker starts and reports
+`blocked`. If the body clears a tread but the footprint crosses it, even
+from raised ground beside the flight, the route is refused before it starts.
+The [regression tests](../tests/terrain/support.rs) compare both outcomes
+against independent surface queries up to the raw sweep stop.
 
 Speed is 0.1–120 m/s. Width (0.1–2 m) sets both horizontal dimensions;
 height is 0.5–3 m. The box stays at the same raised height as the doorway
 probe. Each tick sweeps every traversed segment, including partial ones.
 The motion reply gives 3D centre positions, total distance and status.
 `blocked` includes the first `hit` with distance from the **route start**.
-Initial overlap blocks at tick zero. Both terminal states freeze the clock.
+An initial collision on supported ground blocks at tick zero. Both terminal
+states freeze the clock.
 
 There is no random input or wall clock. Replaying a command prefix in a
 fresh process on the same build restores the trial. A rejected command or
