@@ -1,0 +1,411 @@
+use super::{STREET, check_balance, delivery, orders, scene};
+use serde_json::{Value, json};
+use std::io::Write;
+use strategy_engine::{Command, Session};
+
+fn execute(s: &mut Session, input: &Value) -> Result<Vec<u8>, String> {
+    let cmd: Command = serde_json::from_value(input.clone()).unwrap();
+    Ok(serde_json::to_vec(&s.execute(cmd)?).unwrap())
+}
+
+fn same(live: &mut Session, control: &mut Session, cmd: &Value) -> Value {
+    let bytes = execute(live, cmd).unwrap();
+    assert!(bytes == execute(control, cmd).unwrap(), "{cmd}");
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+fn recording() -> Session {
+    let mut s = Session::recording().unwrap();
+    for line in STREET.lines() {
+        s.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    s
+}
+
+fn trace(s: &mut Session) -> Value {
+    serde_json::to_value(s.export_journal().unwrap()).unwrap()
+}
+
+fn replay(live: &Session, value: &Value) -> Result<Value, String> {
+    let journal = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+    Ok(serde_json::to_value(live.replay_journal(journal)?).unwrap())
+}
+
+fn convoy(action: &str) -> Value {
+    json!({"op":"convoy","lane":0,"action":action})
+}
+
+#[test]
+fn journal_checks_the_uninterrupted_street_including_both_shortage_cursors() {
+    let mut live = recording();
+    let mut control = scene(STREET);
+    let mut seq = 0;
+    let mut restocked = 0;
+    let mut checks = vec![];
+    let mut inputs = vec![];
+    for (tick, cmd) in delivery() {
+        let mut batch = vec![cmd];
+        if tick == 360 {
+            batch.extend([convoy("hold"), convoy("release")]);
+        }
+        for cmd in batch {
+            if cmd["op"] == "restock" {
+                restocked += 1;
+            }
+            if matches!(cmd["op"].as_str(), Some("restock" | "convoy")) {
+                seq += 1;
+                inputs.push(json!({"tick":tick,"seq":seq,"command":cmd}));
+            }
+            let state = same(&mut live, &mut control, &cmd);
+            assert_eq!(state["tick"], tick);
+            check_balance(&mut live, &state, tick, restocked);
+            let fp = same(&mut live, &mut control, &json!({"op":"fingerprint"}));
+            assert_eq!(fp["sections"].as_object().unwrap().len(), 9);
+            assert!(fp["sections"]["custody"].is_string());
+            let cursor = json!({"epoch":1,"tick":tick,"last_applied_seq":seq});
+            checks
+                .push(json!({"cursor":cursor,"sections":fp["sections"],"combined":fp["combined"]}));
+            let saved = trace(&mut live);
+            assert_eq!(saved["target"], cursor);
+            assert_eq!(saved["count"], seq);
+            assert_eq!(saved["events"], json!(inputs));
+            assert_eq!(saved["checks"], json!(checks));
+            let report = replay(&live, &saved).unwrap();
+            assert_eq!(report["target"], cursor);
+            assert_eq!(report["checked"], checks.len());
+            assert_eq!(report["fingerprint"]["sections"], fp["sections"]);
+            assert_eq!(report["fingerprint"]["combined"], fp["combined"]);
+        }
+    }
+    assert_eq!(checks.len(), 17);
+    assert!(control.export_journal().is_err());
+    // More demand wakes a completed trial without moving the clock.
+    same(
+        &mut live,
+        &mut control,
+        &json!({"op":"reorder","request":0,"units":1}),
+    );
+    let saved = trace(&mut live);
+    assert_eq!(saved["target"]["last_applied_seq"], 4);
+    assert_eq!(saved["target"]["tick"], 11889);
+    replay(&live, &saved).unwrap();
+}
+
+#[test]
+fn journal_rejects_bad_history_without_replacing_live_or_its_recording() {
+    let mut live = recording();
+    let mut control = scene(STREET);
+    for cmd in [
+        orders(),
+        json!({"op":"step","ticks":360}),
+        convoy("hold"),
+        convoy("release"),
+    ] {
+        same(&mut live, &mut control, &cmd);
+    }
+    let valid = trace(&mut live);
+    let oversized = json!({"op":"traffic","flows":[{"from":"a".repeat(256<<10),"to":"mill","count":1,"interval_ticks":1}]});
+    assert!(
+        execute(&mut live, &oversized)
+            .unwrap_err()
+            .contains("initializer exceeds")
+    );
+    assert_eq!(trace(&mut live), valid);
+    for bad in [
+        convoy("release"),
+        json!({"op":"reorder","request":0,"units":0}),
+        json!({"op":"traffic","flows":[]}),
+        json!({"op":"step","ticks":3601}),
+    ] {
+        assert!(execute(&mut live, &bad).is_err());
+        assert_eq!(trace(&mut live), valid);
+    }
+    let mut reject = |edit: fn(&mut Value), reason: &str| {
+        let mut bad = valid.clone();
+        edit(&mut bad);
+        let before = trace(&mut live);
+        let error = replay(&live, &bad).unwrap_err();
+        assert!(error.contains(reason), "{reason}: {error}");
+        assert_eq!(trace(&mut live), before);
+        for cmd in [
+            json!({"op":"inspect"}),
+            json!({"op":"step","ticks":0}),
+            json!({"op":"fingerprint"}),
+            json!({"op":"reorder","request":0,"units":1}),
+            json!({"op":"step","ticks":1}),
+        ] {
+            same(&mut live, &mut control, &cmd);
+        }
+    };
+    reject(
+        |v| v["events"].as_array_mut().unwrap().reverse(),
+        "sequence: expected 1, actual 2",
+    );
+    reject(
+        |v| v["events"][1] = v["events"][0].clone(),
+        "sequence: expected 2, actual 1",
+    );
+    reject(
+        |v| {
+            v["events"].as_array_mut().unwrap().remove(0);
+        },
+        "sequence: expected 1, actual 2",
+    );
+    reject(
+        |v| {
+            v["events"].as_array_mut().unwrap().pop();
+        },
+        "event count",
+    );
+    reject(
+        |v| {
+            v["checks"].as_array_mut().unwrap().pop();
+        },
+        "unconsumed",
+    );
+    reject(|v| v["target"]["tick"] = json!(361), "target mismatch");
+    reject(
+        |v| v["target"]["last_applied_seq"] = json!(1),
+        "target mismatch",
+    );
+    reject(
+        |v| v["checks"][2]["cursor"]["epoch"] = json!(99),
+        "invalid journal check cursor",
+    );
+    reject(
+        |v| v["checks"][2]["cursor"]["last_applied_seq"] = json!(2),
+        "invalid journal check cursor",
+    );
+    reject(|v| v["events"][0]["tick"] = json!(359), "mistimed");
+    reject(
+        |v| v["events"][0]["command"] = json!({"op":"inspect"}),
+        "unsupported journal order",
+    );
+    reject(
+        |v| v["events"][0]["command"]["op"] = json!("lost"),
+        "unknown variant",
+    );
+    reject(
+        |v| v["events"][0]["command"]["lane"] = json!(1),
+        "head mismatch",
+    );
+    reject(
+        |v| v["checks"][1]["cursor"]["tick"] = json!(u64::MAX),
+        "invalid journal clock",
+    );
+    reject(
+        |v| v["checks"][3]["cursor"]["tick"] = json!(3961),
+        "invalid journal clock",
+    );
+    reject(|v| v["count"] = json!(3), "event count");
+    reject(
+        |v| v["initializer"] = json!({"op":"inspect"}),
+        "initializer",
+    );
+    reject(|v| v["command_bytes"] = json!(0), "command length");
+    reject(|v| v["build"] = json!("other"), "build mismatch");
+    reject(|v| v["plan"] = json!("other"), "plan mismatch");
+    reject(
+        |v| v["fingerprint_version"] = json!(0),
+        "fingerprint version",
+    );
+    reject(|v| v["format"] = json!(0), "journal or fingerprint version");
+    reject(
+        |v| v["checks"][2]["combined"] = json!("wrong"),
+        "head mismatch",
+    );
+    reject(
+        |v| {
+            let hash = v["checks"][2]["sections"]["supply"].as_str().unwrap();
+            let last = if hash.ends_with('0') { '1' } else { '0' };
+            v["checks"][2]["sections"]["supply"] = json!(format!("{}{last}", &hash[..63]));
+        },
+        "tick 360 seq 1 supply: expected ",
+    );
+    reject(
+        |v| {
+            v["checks"][2]["sections"]["custody"] = json!("wrong");
+            v["checks"][3]["sections"]["lanes"] = json!("later");
+        },
+        "tick 360 seq 1 custody: expected wrong, actual ",
+    );
+    // Replaying the earlier, valid trace also must not rewind the newer trial.
+    assert_eq!(replay(&live, &valid).unwrap()["target"]["tick"], 360);
+    same(&mut live, &mut control, &json!({"op":"step","ticks":1}));
+}
+
+#[test]
+fn journal_refuses_order_and_byte_overflow_without_losing_the_prefix() {
+    let mut live = recording();
+    let mut control = scene(STREET);
+    same(&mut live, &mut control, &orders());
+    for _ in 0..256 {
+        same(&mut live, &mut control, &convoy("hold"));
+    }
+    let saved = trace(&mut live);
+    assert_eq!(saved["count"], 256);
+    assert_eq!(
+        saved["command_bytes"],
+        256 * convoy("hold").to_string().len()
+    );
+    assert!(
+        execute(&mut live, &convoy("release"))
+            .unwrap_err()
+            .contains("256 orders")
+    );
+    assert_eq!(trace(&mut live), saved);
+    assert_eq!(replay(&live, &saved).unwrap()["checked"], 257);
+    // Drop a no-op hold and repair both counts and the cursor. Every
+    // remaining check still matches; only the original head pins this tail.
+    let mut clipped = saved.clone();
+    clipped["events"].as_array_mut().unwrap().pop();
+    clipped["checks"].as_array_mut().unwrap().pop();
+    clipped["count"] = json!(255);
+    clipped["command_bytes"] = json!(255 * convoy("hold").to_string().len());
+    clipped["target"]["last_applied_seq"] = json!(255);
+    assert!(
+        replay(&live, &clipped)
+            .unwrap_err()
+            .contains("head mismatch")
+    );
+    same(&mut live, &mut control, &json!({"op":"fingerprint"}));
+    same(&mut live, &mut control, &convoy("release"));
+    same(&mut live, &mut control, &json!({"op":"step","ticks":1}));
+    assert_eq!(trace(&mut live), saved);
+    let mut huge = saved;
+    huge["events"].as_array_mut().unwrap().push(Value::Null);
+    assert!(replay(&live, &huge).unwrap_err().contains("at most 256"));
+
+    // Normal IDs are at most 64 bytes: the count binds before the byte
+    // budget. Exercise its exact independent boundary with a typed avoid.
+    same(&mut live, &mut control, &orders());
+    same(&mut live, &mut control, &convoy("hold"));
+    let saved = trace(&mut live);
+    assert_eq!(saved["target"]["epoch"], 2);
+    let avoid = |n| json!({"op":"convoy","lane":0,"action":{"avoid":"a".repeat(n)}});
+    let available = (256 << 10) - convoy("hold").to_string().len() - avoid(0).to_string().len();
+    assert!(
+        execute(&mut live, &avoid(available))
+            .unwrap_err()
+            .contains("unknown authored road")
+    );
+    assert!(
+        execute(&mut live, &avoid(available + 1))
+            .unwrap_err()
+            .contains("256 KiB of orders")
+    );
+    assert_eq!(trace(&mut live), saved);
+    same(&mut live, &mut control, &convoy("release"));
+    same(&mut live, &mut control, &json!({"op":"step","ticks":1}));
+    assert_eq!(trace(&mut live), saved);
+}
+
+#[test]
+fn journal_refuses_elapsed_and_clock_stop_overflow_before_advancing() {
+    let mut live = recording();
+    let mut control = scene(STREET);
+    let long = json!({"op":"traffic","flows":[{"from":"store","to":"mill","count":8,"interval_ticks":3600}]});
+    same(&mut live, &mut control, &long);
+    for ticks in [3600, 3600, 3600, 1089] {
+        same(
+            &mut live,
+            &mut control,
+            &json!({"op":"step_census","ticks":ticks}),
+        );
+    }
+    let saved = trace(&mut live);
+    assert_eq!(saved["target"]["tick"], 11889);
+    let mut past = saved.clone();
+    past["checks"][4]["cursor"]["tick"] = json!(11890);
+    past["target"]["tick"] = json!(11890);
+    assert!(
+        replay(&live, &past)
+            .unwrap_err()
+            .contains("invalid journal clock")
+    );
+    let step = json!({"op":"step","ticks":1});
+    assert!(
+        execute(&mut live, &step)
+            .unwrap_err()
+            .contains("11889 ticks")
+    );
+    assert_eq!(trace(&mut live), saved);
+    replay(&live, &saved).unwrap();
+    same(&mut live, &mut control, &json!({"op":"fingerprint"}));
+    same(&mut live, &mut control, &step);
+
+    same(&mut live, &mut control, &long);
+    for _ in 0..256 {
+        same(&mut live, &mut control, &step);
+    }
+    let saved = trace(&mut live);
+    assert!(
+        execute(&mut live, &step)
+            .unwrap_err()
+            .contains("256 clock stops")
+    );
+    assert_eq!(trace(&mut live), saved);
+    same(&mut live, &mut control, &json!({"op":"fingerprint"}));
+    same(&mut live, &mut control, &step);
+}
+
+#[test]
+fn journal_wire_replays_one_worker_recording_on_four() {
+    use std::process::{Command, Stdio};
+    let run = |workers: &str, input: &str, code: i32| {
+        let mut child = Command::new(crate::ENGINE)
+            .arg("--journal")
+            .env("STRATEGY_WORKERS", workers)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let output = std::thread::scope(|scope| {
+            scope.spawn(move || stdin.write_all(input.as_bytes()).unwrap());
+            child.wait_with_output().unwrap()
+        });
+        assert_eq!(output.status.code(), Some(code));
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(text.lines().count(), input.lines().count());
+        text
+    };
+    let source = include_str!("../../../scenes/avenues.jsonl");
+    let script = format!(
+        "{source}{}\n{}\n{}\n",
+        json!({"op":"step_census","ticks":128}),
+        json!({"op":"fingerprint"}),
+        json!({"op":"export_journal"})
+    );
+    let out = run("1", &script, 0);
+    let mut replies = out
+        .lines()
+        .rev()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let saved = replies.next().unwrap()["trace"].take();
+    let fp = replies.next().unwrap();
+    assert_eq!(saved["events"], json!([]));
+    let replay = json!({"op":"replay_journal","trace":saved});
+    let input = format!(
+        "{source}{}\n{replay}\n{}\n",
+        "x".repeat(2 << 20) + "é",
+        json!({"op":"census"})
+    );
+    let output = run("4", &input, 1);
+    let mut lines = output
+        .lines()
+        .rev()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let current = lines.next().unwrap();
+    assert_eq!(current["tick"], 0);
+    assert_eq!(current["worker_limit"], 4);
+    let result = lines.next().unwrap();
+    assert_eq!(result["result"], "replayed", "{result}");
+    assert_eq!(result["checked"], 2);
+    assert_eq!(result["target"]["tick"], 128);
+    assert_eq!(result["fingerprint"]["sections"], fp["sections"]);
+    assert_eq!(
+        lines.next().unwrap()["error"],
+        "journal input exceeds 2 MiB"
+    );
+}
