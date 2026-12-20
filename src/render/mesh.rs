@@ -50,45 +50,47 @@ pub(super) fn quad_indices([a, b, c, d]: [u32; 4]) -> [u32; 6] {
     [a, b, c, a, c, d]
 }
 
-// Each moving body streams two vec4s. The body, optional pack and stride
-// weights are immutable and shared between both passes and all walkers.
+// One 32-byte instance, shared by the colour and sun passes.
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
 pub(crate) struct Walker {
     center: [f32; 3],
     width: f32,
-    forward: [f32; 2],
+    forward: [i16; 2],
     height: f32,
-    stride: f32,
+    feet: [u32; 2],
 }
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct BodyVertex {
     vertex: Vertex,
-    swing: f32,
-    sole: f32,
+    ankle: f32,
+    arm: f32,
+}
+
+// Signed 10:10:12, low bits first. Round to nearest (ties away from
+// zero), saturate each axis independently. Y is relative to box bottom.
+fn pack_foot(forward: f64, lateral: f64, y: f64) -> u32 {
+    let horizontal = |v: f64| (v * 1024.).round().clamp(-512., 511.) as i32 as u32 & 1023;
+    let vertical = (y * 2560.).round().clamp(-2048., 2047.) as i32 as u32;
+    horizontal(forward) | horizontal(lateral) << 10 | vertical << 20
 }
 
 impl Walker {
-    pub(crate) fn pose(
-        position: DVec3,
-        size: DVec3,
-        heading: DVec3,
-        distance: f64,
-        moving: bool,
-    ) -> Self {
-        let heading = heading.as_vec3();
+    pub(crate) fn pose(position: DVec3, size: DVec3, heading: DVec3, pose: crate::Pose) -> Self {
+        let side = DVec3::new(-heading.z, 0., heading.x);
         Self {
             center: position.as_vec3().to_array(),
             width: size.x as f32,
-            forward: [heading.x, heading.z],
+            forward: [heading.x, heading.z].map(|v| (v * 32767.).round() as i16),
             height: size.y as f32,
-            stride: if moving {
-                (distance * std::f64::consts::TAU / 1.4).sin() as f32
-            } else {
-                0.
-            },
+            // At a turn an anchor can already be on the next segment.
+            // A loaded walk also has wider foot spacing, not a wider body.
+            feet: [pose.left, pose.right].map(|foot| {
+                let d = foot.position - position;
+                pack_foot(d.dot(heading), d.dot(side), d.y + size.y * 0.5)
+            }),
         }
     }
 
@@ -98,7 +100,7 @@ impl Walker {
     pub(super) fn template() -> Vec<BodyVertex> {
         let mut mesh = Mesh::default();
         let mut vertices = Vec::with_capacity(Self::PACKED_VERTICES);
-        let mut block = |offset: [f32; 3], size: [f32; 3], paint, swing| {
+        let mut block = |offset: [f32; 3], size: [f32; 3], paint, [leg, arm]: [f32; 2]| {
             let [x, y, z] = size;
             mesh.oriented_block(
                 Vec3::from(offset) - Vec3::Y * 0.5,
@@ -108,18 +110,17 @@ impl Walker {
                 paint,
             );
             vertices.extend(mesh.indices.drain(..).map(|index| {
-                let vertex = mesh.vertices[index as usize];
-                BodyVertex {
-                    vertex,
-                    swing,
-                    // Boots extend below the clearance box by a fixed number
-                    // of metres, not a fraction of the body's height.
-                    sole: if vertex.position[1] <= -0.499 {
-                        crate::geometry::BODY_CLEARANCE as f32
-                    } else {
-                        0.
-                    },
-                }
+                let mut vertex = mesh.vertices[index as usize];
+                // Only the bottom four corners move. Keep the hip attached.
+                let ankle = if leg != 0. && vertex.position[1] < offset[1] - 0.5 {
+                    vertex.position[0] -= offset[0];
+                    vertex.position[2] =
+                        vertex.position[2].signum() * crate::motion::BOOT_HALF as f32;
+                    leg
+                } else {
+                    0.
+                };
+                BodyVertex { vertex, ankle, arm }
             }));
             mesh.vertices.clear();
         };
@@ -131,35 +132,35 @@ impl Walker {
                 [side * 0.16, 0.18, 0.],
                 [0.23, 0.36, 0.31],
                 leather,
-                side * 0.14,
+                [side, 0.],
             );
             block(
                 [side * 0.34, 0.54, 0.],
                 [0.15, 0.30, 0.22],
                 blue,
-                -side * 0.10,
+                [0., side],
             );
         }
-        block([0., 0.51, 0.], [0.62, 0.42, 0.44], blue, 0.);
-        block([0., 0.45, 0.], [0.65, 0.045, 0.47], leather, 0.);
-        block([0., 0.73, 0.], [0.73, 0.09, 0.55], ochre, 0.);
-        block([0., 0.86, 0.], [0.54, 0.28, 0.58], ochre, 0.);
+        let mut block = |offset, size, paint| block(offset, size, paint, [0.; 2]);
+        block([0., 0.51, 0.], [0.62, 0.42, 0.44], blue);
+        block([0., 0.45, 0.], [0.65, 0.045, 0.47], leather);
+        block([0., 0.73, 0.], [0.73, 0.09, 0.55], ochre);
+        block([0., 0.86, 0.], [0.54, 0.28, 0.58], ochre);
         block(
             [0., 0.84, 0.28],
             [0.38, 0.13, 0.12],
             [230, 160, 113, finish::PLAIN],
-            0.,
         );
         // A strapped delivery chest. The whole rotating load fits within
         // the carrier's 0.4 m horizontal clearance radius, including trim.
         let red = [193, 46, 31, finish::PLAIN];
         let canvas = [255, 232, 161, finish::PLAIN];
-        block([0., 0.60, -0.35], [0.79, 0.32, 0.25], red, 0.);
-        block([0., 0.765, -0.35], [0.81, 0.035, 0.27], red, 0.);
+        block([0., 0.60, -0.35], [0.79, 0.32, 0.25], red);
+        block([0., 0.765, -0.35], [0.81, 0.035, 0.27], red);
         for side in [-1., 1.] {
-            block([side * 0.245, 0.61, -0.35], [0.088, 0.36, 0.29], canvas, 0.);
+            block([side * 0.245, 0.61, -0.35], [0.088, 0.36, 0.29], canvas);
         }
-        block([0., 0.62, -0.49], [0.78, 0.032, 0.035], leather, 0.);
+        block([0., 0.62, -0.49], [0.78, 0.032, 0.035], leather);
         assert_eq!(vertices.len(), Self::PACKED_VERTICES);
         vertices
     }
@@ -866,6 +867,25 @@ mod tests {
     use super::*;
     use crate::{Landscape, Recipe};
     use std::sync::Arc;
+
+    #[test]
+    fn foot_words_round_then_saturate_each_axis() {
+        assert_eq!(size_of::<Walker>(), 32);
+        for (shift, bits, scale) in [(0, 10, 1024.), (10, 10, 1024.), (20, 12, 2560.)] {
+            let limit = 1 << (bits - 1);
+            for i in -limit - 1..=limit {
+                for fraction in [-0.5, 0., 0.5] {
+                    let v = (f64::from(i) + fraction) / scale;
+                    let word = pack_foot(v, v, v);
+                    let value = ((word << (32 - shift - bits)) as i32 >> (32 - bits)) as f64;
+                    let clamped = v.clamp(f64::from(-limit) / scale, f64::from(limit - 1) / scale);
+                    assert!((value / scale - clamped).abs() <= 0.5 / scale + 1e-15);
+                }
+            }
+        }
+        assert_eq!(pack_foot(-0.5, 511. / 1024., -0.8), 0x8007_fe00);
+        assert_eq!(pack_foot(1., -1., 1.), 0x7ff8_01ff);
+    }
 
     #[test]
     #[should_panic(expected = "invalid mesh finish byte 255")]

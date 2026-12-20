@@ -124,7 +124,7 @@ fn main() -> io::Result<ExitCode> {
     }
     #[cfg(feature = "viewer")]
     if args.first().is_some_and(|s| s == "--drive") {
-        use strategy_engine::viewer::drive::{Action, Driver};
+        use strategy_engine::viewer::drive::{Action, Driver, Reply};
         let (compact, rest) = match &args[1..] {
             [flag, rest @ ..] if flag == "--compact" => (true, rest),
             rest => (false, rest),
@@ -148,8 +148,8 @@ fn main() -> io::Result<ExitCode> {
         return stream(|action, out| {
             let summary = compact && !matches!(action, Action::Inspect {});
             let reply = driver.execute(action)?;
-            Ok(if summary {
-                serde_json::to_writer(out, &reply.compact())
+            Ok(if summary && let Reply::Frame(frame) = &reply {
+                serde_json::to_writer(out, &frame.compact())
             } else {
                 serde_json::to_writer(out, &reply)
             })
