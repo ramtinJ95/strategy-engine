@@ -15,7 +15,7 @@ use crate::{
 };
 use glam::DVec2;
 pub use navigation::Navigation;
-pub use physical::{Impact, Probe, Reading};
+pub use physical::{Forecast, Impact, Probe, Reading};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -107,6 +107,8 @@ pub enum Action {
         changes: Vec<Change>,
     },
     Capture {},
+    /// One terminal motion, without starting a trial. Requires --navigation.
+    Forecast(Forecast),
     /// Headless physical read barrier. Requires --navigation.
     Probe {
         query: Probe,
@@ -180,6 +182,7 @@ pub enum Reply {
         revision: i64,
         reading: Reading,
     },
+    Forecast(Box<crate::Motion>),
     Capture(Box<Capture>),
     #[serde(untagged)]
     Navigation(NavigationReply),
@@ -415,6 +418,16 @@ impl Cache {
                 }
             }
             Action::Inspect {} => {}
+            Action::Forecast(request) => {
+                if !self.navigation_enabled {
+                    return Err("forecast requires --regions --navigation".into());
+                }
+                return self
+                    .worker
+                    .forecast(self.revision, request)
+                    .map(Box::new)
+                    .map(Reply::Forecast);
+            }
             Action::Probe { query } => {
                 if !self.navigation_enabled {
                     return Err("probe requires --regions --navigation".into());

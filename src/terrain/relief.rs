@@ -710,13 +710,21 @@ impl Field {
         Ok(())
     }
 
+    pub(crate) fn profile(&self, points: Vec<DVec3>, lift: f64) -> Result<Vec<DVec3>, String> {
+        Self::profile_with(points, lift, self.plan.half(), |p| Ok(self.height(p)))
+    }
+
     // Along a straight segment the height is linear until we cross a cell
     // edge (integer x or z) or the fixed diagonal (integer x-z). Split
     // there, not at an arbitrary sampling interval that can miss a crest.
-    pub(crate) fn profile(&self, points: Vec<DVec3>, lift: f64) -> Result<Vec<DVec3>, String> {
+    pub(crate) fn profile_with(
+        points: Vec<DVec3>,
+        lift: f64,
+        half: i32,
+        mut height: impl FnMut(DVec2) -> Result<f64, String>,
+    ) -> Result<Vec<DVec3>, String> {
         let mut path = vec![points[0]];
         let mut cuts = Vec::new();
-        let half = self.plan.half();
         let range = f64::from(half);
         for pair in points.windows(2) {
             let [a, b] = [pair[0], pair[1]].map(|p| DVec2::new(p.x, p.z));
@@ -746,7 +754,7 @@ impl Field {
                     pair[1]
                 } else {
                     let at = a.lerp(b, t);
-                    DVec3::new(at.x, lift + self.height(at), at.y)
+                    DVec3::new(at.x, lift + height(at)?, at.y)
                 };
                 // Skip redundant cuts in the pass and outside the hills.
                 if p.y == lift && path.last().unwrap().y == lift && t != 1. {

@@ -48,6 +48,182 @@ impl Drop for Package {
     }
 }
 
+fn order(route: serde_json::Value) -> serde_json::Value {
+    json!({"op":"forecast","route":route,"speed":3.,"width":0.3,"height":3.})
+}
+
+fn predict(
+    s: &mut Stream,
+    resident: &mut Session,
+    input: serde_json::Value,
+) -> Result<Box<crate::Motion>, String> {
+    let want = resident.execute(serde_json::from_value(input.clone()).unwrap());
+    let got = s.execute(serde_json::from_value(input).unwrap());
+    assert_eq!(
+        got.as_ref().map(|m| serde_json::to_string(m).unwrap()),
+        want.as_ref().map(|m| serde_json::to_string(m).unwrap())
+    );
+    let Reply::Forecast(actual) = got? else {
+        unreachable!()
+    };
+    let crate::Reply::Forecast(expected) = want? else {
+        unreachable!()
+    };
+    assert_eq!(actual, expected); // Include skipped levels, stop and cursor.
+    Ok(actual)
+}
+
+#[test]
+fn forecast_crosses_seams_and_revisits_cold_pages() {
+    let pkg = Package::new(RANGE);
+    let mut r = pkg.resident();
+    let mut s = pkg.stream();
+    let trip = order(json!({"points":[[1,-150],[1,150],[1,-150]]}));
+    let m = predict(&mut s, &mut r, trip).unwrap();
+    assert_eq!(m.distance, 600.);
+    dbg!(s.cache.worker.stats);
+    for route in [
+        json!({"points":[[0,0],[1,48]]}),
+        json!({"on":{"points":[[1,48],[0,0]],"level":"ground"}}),
+        json!({"via":[{"at":[96.01,30.77],"level":"ground"},{"at":[96,31]}]}),
+        json!({"points":[[22,0.001],[22,-0.001]]}),
+        json!({"doorway":"plot1"}),
+        json!({"path":"plot1"}),
+    ] {
+        predict(&mut s, &mut r, order(route)).unwrap();
+    }
+    assert_eq!(s.cache.worker.requests, 0);
+    assert!(s.cache.focus.is_none());
+}
+
+#[test]
+fn forecast_ties_at_seam_and_corner_use_site_order() {
+    let pkg = Package::new(RANGE);
+    let mut r = pkg.resident();
+    // Two matching south walls. West page (rock2) visits first.
+    let db = rusqlite::Connection::open(&pkg.0).unwrap();
+    for (id, x) in [("rock1", 2.75), ("rock2", -2.75)] {
+        let mut plan = r.world.sites["plot1"].plan.clone();
+        plan.center = DVec2::new(x, 51.);
+        let [i, j] = owner(384, plan.center);
+        db.execute(
+            "UPDATE sites SET x=?,z=?,plan=? WHERE id=?",
+            rusqlite::params![i, j, serde_json::to_string(&plan).unwrap(), id],
+        )
+        .unwrap();
+        db.execute("UPDATE nav_cover SET x0=3,x1=4,z0=4,z1=5 WHERE id=?", [id])
+            .unwrap();
+        r.world.sites.insert(id.into(), r.world.assemble(id, plan));
+    }
+    drop(db);
+    let mut s = pkg.stream();
+    for x in [0., 1.] {
+        let mut cmd = order(json!({"points":[[x,46],[x,50]]}));
+        cmd["width"] = json!(0.8);
+        let m = predict(&mut s, &mut r, cmd).unwrap();
+        dbg!(&m.status, &s.cache.worker.stats);
+        let crate::MotionStatus::Blocked { hit } = &m.status else {
+            panic!()
+        };
+        assert_eq!(hit.site, "rock1");
+        assert_eq!(s.cache.worker.stats.forecast.owner, Some([4, 5]));
+    }
+}
+
+#[test]
+fn forecast_finds_cold_overhang_and_observes_save_revision() {
+    let pkg = Package::new(RANGE);
+    let mut r = pkg.resident();
+    let mut s = pkg.stream();
+    // Entire footprint west of -96. The foliage belongs to the east.
+    let cmd = order(json!({"points":[[-96.5,-102],[-96.5,-99]]}));
+    let before = predict(&mut s, &mut r, cmd.clone()).unwrap();
+    let crate::MotionStatus::Blocked { hit } = &before.status else {
+        panic!()
+    };
+    assert_eq!(hit.site, "tree108");
+    assert_eq!(s.cache.worker.stats.forecast.owner, Some([2, 1]));
+    s.execute(Action::Save {
+        changes: vec![Change::Prop {
+            id: hit.site.clone(),
+            removed: true,
+        }],
+    })
+    .unwrap();
+    r.execute(Command::Remove {
+        id: hit.site.clone(),
+    })
+    .unwrap();
+    let Action::Forecast(old) = serde_json::from_value(cmd.clone()).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(
+        s.cache.worker.forecast(0, old).unwrap_err(),
+        "stale physical read"
+    );
+    let after = predict(&mut s, &mut r, cmd).unwrap();
+    assert!(matches!(after.status, crate::MotionStatus::Arrived));
+    assert_eq!(s.cache.worker.stats.forecast.owner, None);
+}
+
+#[test]
+fn forecast_checks_water_and_resident_limits_before_sweeping() {
+    let pkg = Package::new(RIVER);
+    let mut r = pkg.resident();
+    let mut s = pkg.stream();
+    let wet = order(json!({"points":[[82,-74],[82,-78]]}));
+    assert_eq!(
+        predict(&mut s, &mut r, wet).unwrap_err(),
+        "walking footprint crosses water; no bridge or ford"
+    );
+    for route in [
+        json!({"points":vec![[1,1];4097]}),
+        json!({"points":[[1,1],[1,1]]}),
+        json!({"on":{"points":[[1,1],[1,2]],"level":"ridge"}}),
+    ] {
+        predict(&mut s, &mut r, order(route)).unwrap_err();
+    }
+    let mut cmd = order(json!({"points":[[1,1],[1,2]]}));
+    cmd["speed"] = json!(0);
+    predict(&mut s, &mut r, cmd.clone()).unwrap_err();
+    cmd["speed"] = json!(1);
+    cmd["width"] = json!(3);
+    predict(&mut s, &mut r, cmd).unwrap_err();
+}
+
+#[test]
+fn forecast_limits_refuse_instead_of_truncating() {
+    let pkg = Package::new(RANGE);
+    let mut s = pkg.stream();
+    let mut r = pkg.resident();
+    let long = (0..20)
+        .map(|i| [100, if i % 2 == 0 { 180 } else { -180 }])
+        .collect::<Vec<_>>();
+    assert_eq!(
+        predict(&mut s, &mut r, order(json!({"points":long}))).unwrap_err(),
+        "terrain profile exceeds 4096 points"
+    );
+    let mut run = |route| {
+        s.execute(serde_json::from_value(order(route)).unwrap())
+            .unwrap_err()
+    };
+    assert_eq!(
+        run(json!({"points":[[1,1],[192.001,0]]})),
+        "point outside baked terrain"
+    );
+    assert_eq!(
+        run(json!({"path":"a".repeat(1_048_577)})),
+        "forecast exceeds work budget"
+    );
+    let pass = (0..50)
+        .map(|i| [1, if i % 2 == 0 { 190 } else { -190 }])
+        .collect::<Vec<_>>();
+    assert_eq!(run(json!({"points":pass})), "forecast exceeds page budget");
+    assert_eq!(s.cache.worker.stats.forecast.visits, 16_384);
+    assert_eq!(MAX_HITS, 4096);
+    assert_eq!(s.cache.worker.requests, 0);
+}
+
 fn probe(s: &mut Stream, query: serde_json::Value) -> Reading {
     let action = serde_json::from_value(json!({"op":"probe","query":query})).unwrap();
     let Reply::Probe { revision, reading } = s.execute(action).unwrap() else {
@@ -312,6 +488,8 @@ fn simulation_never_changes_the_presentation_lane() {
         let mut step = |action| {
             let reply = s.execute(action).unwrap();
             if interleave {
+                s.execute(serde_json::from_value(order(json!({"points":[[0,0],[1,48]]}))).unwrap())
+                    .unwrap();
                 probe(&mut s, json!({"kind":"sample","at":[96.01,30.77]}));
                 probe(
                     &mut s,

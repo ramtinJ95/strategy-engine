@@ -2,23 +2,26 @@
 //! Tagged requests share the exclusive storage owner. Each lane (and save)
 //! has its own reply slot so neither can block the other on a full result.
 use super::{
-    Change, Chunk, Key, Probe, Reading,
+    Change, Chunk, Forecast, Key, Probe, Reading,
     physical::{Simulation, Stats},
     storage::{Header, Store},
 };
 use crate::render::RegionMeshes;
 use std::{
     collections::BTreeSet,
+    sync::Arc,
     sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
     thread,
 };
 
 type Saved = Result<(i64, BTreeSet<Key>), String>;
 type Loaded = Result<(Chunk, Option<RegionMeshes>), String>;
+type Predicted = (Result<crate::Motion, String>, Stats);
 enum Job {
     Stop,
     Load(Key),
     Probe(i64, Probe),
+    Forecast(i64, Forecast, Arc<super::Navigation>, SyncSender<Predicted>),
     Save(Vec<Change>, SyncSender<Saved>),
 }
 
@@ -32,7 +35,7 @@ pub(super) struct Worker {
     pub stats: Stats,
     staged: Option<Loaded>,
     pub pending: Option<(Key, i64)>,
-    pub navigation: Option<super::Navigation>,
+    pub navigation: Option<Arc<super::Navigation>>,
     #[cfg(test)]
     pub requests: u64,
 }
@@ -64,6 +67,10 @@ impl Worker {
                             if let Err(e) = sim.start(&store, revision, probe) {
                                 let _ = answer.send((Err(e.to_string()), sim.stats));
                             }
+                        }
+                        Some(Job::Forecast(revision, request, nav, reply)) => {
+                            let result = request.run(&mut sim, &store, &nav, revision);
+                            let _ = reply.send((result, sim.stats));
                         }
                         Some(Job::Load(key)) => {
                             let result = store
@@ -107,13 +114,13 @@ impl Worker {
             requests: 0,
         };
         // Opening is a barrier. On rejection Drop joins the storage owner.
-        worker.navigation = opened.recv().map_err(|e| e.to_string())??;
+        worker.navigation = opened.recv().map_err(|e| e.to_string())??.map(Arc::new);
         Ok(worker)
     }
 
     pub fn navigation(&self) -> Result<&super::Navigation, String> {
         self.navigation
-            .as_ref()
+            .as_deref()
             .ok_or_else(|| "package has no navigation section".into())
     }
 
@@ -186,6 +193,28 @@ impl Worker {
             return Err("stale physical read".into());
         }
         answer
+    }
+
+    // Tool barrier. The worker holds the only connection and this borrow
+    // excludes publication of a new save revision until the answer returns.
+    pub fn forecast(&mut self, revision: i64, request: Forecast) -> Result<crate::Motion, String> {
+        if self.probing.is_some() {
+            return Err("physical read already pending".into());
+        }
+        let nav = self
+            .navigation
+            .clone()
+            .ok_or("package has no navigation section")?;
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.jobs
+            .try_send(Job::Forecast(revision, request, nav, tx))
+            .map_err(|e| e.to_string())?;
+        let (result, _stats) = rx.recv().map_err(|e| e.to_string())?;
+        #[cfg(test)]
+        {
+            self.stats = _stats;
+        }
+        result
     }
 
     pub fn save(&self, changes: Vec<Change>) -> Saved {

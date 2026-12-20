@@ -312,10 +312,18 @@ impl World {
             .get(id)
             .and_then(|s| s.entrance())
             .ok_or_else(|| format!("doorway requires a building: {id}"))?;
+        Ok(Self::door_line(
+            door,
+            outside,
+            center_y + self.surface(door).0,
+        ))
+    }
+
+    pub(crate) fn door_line(door: glam::DVec2, outside: glam::DVec2, y: f64) -> (DVec3, DVec3) {
         let n = (outside - door).normalize();
         let outward = DVec3::new(n.x, 0., n.y);
-        let center = DVec3::new(door.x, center_y + self.surface(door).0, door.y);
-        Ok((center + outward * 1.5, center - outward * 0.5))
+        let center = DVec3::new(door.x, y, door.y);
+        (center + outward * 1.5, center - outward * 0.5)
     }
 
     pub fn doorway(&self, id: &str, width: f64, height: f64) -> Result<Doorway, String> {

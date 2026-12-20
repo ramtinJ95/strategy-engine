@@ -66,7 +66,18 @@ fn main() -> io::Result<ExitCode> {
             regions::Stream::open(file.as_ref(), render)
         }
         .map_err(io::Error::other)?;
-        return stream(|action, out| {
+        return lines(|line, out| {
+            let action =
+                serde_json::from_str(line).map_err(|e| match serde_json::from_str(line) {
+                    Ok(
+                        Command::Travel { .. }
+                        | Command::Step { .. }
+                        | Command::Traffic { .. }
+                        | Command::StepCensus { .. },
+                    ) => "streamed sessions cannot start or step a trial; use a resident session"
+                        .into(),
+                    other => decode_error(other, e),
+                })?;
             world
                 .execute(action)
                 .map(|reply| serde_json::to_writer(out, &reply))
@@ -202,17 +213,17 @@ fn stream<C: serde::de::DeserializeOwned>(
 ) -> io::Result<ExitCode> {
     lines(|line, out| {
         serde_json::from_str::<C>(line)
-            .map_err(|e| {
-                // Survey and viewer protocols do not accept resident queries.
-                // Keep their action schemas closed and explain this mismatch.
-                if matches!(serde_json::from_str(line), Ok(Command::Fingerprint {})) {
-                    "fingerprint unsupported outside a resident session".into()
-                } else {
-                    e.to_string()
-                }
-            })
+            .map_err(|e| decode_error(serde_json::from_str(line), e))
             .and_then(|cmd| send(cmd, out))
     })
+}
+
+fn decode_error(command: serde_json::Result<Command>, e: serde_json::Error) -> String {
+    if matches!(command, Ok(Command::Fingerprint {})) {
+        "fingerprint unsupported outside a resident session".into()
+    } else {
+        e.to_string()
+    }
 }
 
 fn lines(

@@ -122,8 +122,10 @@ pub(crate) fn compare_with(
                 .paths
                 .insert(id, Some(Road::Plain(vec![original])));
             let path = Some(Road::Plain(vec![stored]));
-            nav.paths
-                .insert(id.into(), (crate::Side::West, false, path));
+            nav.paths.insert(
+                id.into(),
+                (crate::Side::West, false, path, (stored, stored)),
+            );
         }
     }
     let mut session = Session {
