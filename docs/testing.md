@@ -40,6 +40,7 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `hydrology` | Apply a spillway and runoff `plan` to an existing relief. |
 | `sweep` | Move a test box along a straight segment and return the first contact. |
 | `shelter` | Trace upstream from a point to the nearest surface blocking rain. |
+| `support` | [Read the test rig](#check-support-without-removing-a-part) and optionally omit a slot in a dry run. |
 | `doorway` | Check straight entry and two rain directions at a building's entrance. |
 | `travel` | Start or replace the session's trial with one walker, at tick zero. |
 | `traffic` | Replace the trial with up to 16,384 walkers sharing the route network and clock. |
@@ -2909,6 +2910,34 @@ pixel grid at six headings in a dense town and on the highlands. It
 includes terrain and site intersections, not generation, JSON, rendering
 or input latency. The picker still scans site bounds; only intersecting
 assemblies need their triangles built and tested.
+
+## Check support without removing a part
+
+Which beam depends on the post? Load the [test rig](../scenes/support.json)
+instead of a map. The fixture file is the replay source; `inspect` describes
+only its parcel. Ordinary sites have no authored support groups.
+
+```sh
+target/release/strategy-engine --support-fixture scenes/support.json <<'EOF'
+{"op":"support","site":"rig"}
+{"op":"support","site":"rig","without":"post"}
+{"op":"support","site":"rig","without":"left"}
+{"op":"support","site":"rig","without":"right"}
+{"op":"support","site":"rig","without":"neighbour"}
+{"op":"shelter","at":[0,1,-2]}
+EOF
+```
+
+Each `groups` entry names a slot within the site. Edges run from each
+`parents` ID to that slot. A root or a group with **any** attached parent
+stays attached. Among groups whose parents have been visited, the smallest
+ID goes first. The rig allows 32 groups, four parents and four children per
+group. Each block is at least 0.1 m per side within x,z ±8 and y 0–8 m.
+
+`unsupported` lists only newly unsupported slots, never the omitted one.
+Expect `[]`, `["beam"]`, `[]`, `[]`, `[]`. The neighbour touches the beam
+but does not carry it. The control beam has two independent supports.
+Nothing moves: the shelter probe still hits the beam at y = 2.5 m.
 
 ## Test passage and rain cover
 
