@@ -519,7 +519,12 @@ but cannot keep a population working across streamed regions.
 - [ ] State the real bound behind the lane distance overflow comment: flat maps do not cap a road at 4,096 points
 - [ ] Give the `result` constant of reply definitions in the schema an explicit string type
 - [ ] Compare visible wear on busy and quiet approaches and a stationary queue (human check)
-- [ ] Match off-camera identities, work and cargo across worker counts and display rates
+- [x] Match [off-camera identities, work and cargo](testing.md#check-deliveries-off-camera) across worker counts and display rates (#99)
+- [ ] Replace `assert_eq!(large, parallel)` in `tests/agents/off_camera.rs` with a deterministic sign of parallel dispatch independent of OS scheduling
+- [ ] Give each off-camera test a unique scene file and let the `Scene` drop guard tolerate a missing file
+- [ ] Test that `replay_state` never repaints, even if a paint is inserted in `Action::ReplayState`
+- [ ] Require at least one redraw on moving on-camera ticks to catch a weakened dirty check in `Workbench::draw`
+- [ ] Assert that `replay_state` appears in `--drive --schema`
 - [x] Inspect [foot contacts](testing.md#inspect-foot-contacts) on stairs and relief without advancing a walker (#82)
 - [ ] Drop the separate `height` argument of `Mesh::stairs` now that `Flight` carries it
 - [ ] Take riser 0's bottom vertex in `Flight::append` from the next tread's top instead of `edge - rise` (up to 2 ULP apart on the 51 heights where `rise * steps != height`)
