@@ -4847,6 +4847,21 @@ target/release/strategy-engine --drive scenes/village.jsonl < tests/traces/haul.
   jq -c 'select(.traffic) | [.traffic.tick,.traffic.status,.traffic.lanes[0].manifest]'
 ```
 
+Check the two attachment points without the buildings hiding them:
+
+```sh
+cargo test --locked --lib attachments -- --include-ignored --test-threads=1
+```
+
+The graphics test uses the same haul, with a test bar on the right hand
+in place of the pack for a second measurement. It projects the torso,
+crate, hand and bar separately in colour and shadow. It checks the change of
+heading from ticks 82 to 83, the stairs at 432 and the landing at 705.
+The lead carrier hits the door at 1,041 and still carries the crate at
+1,313. On the [shuttle](../scenes/shuttle.jsonl), the loaded count goes
+from four at 640 to zero on the return at 2,020 and back to four at
+2,940. The bar is a test fixture, not extra cargo or a clearance rule.
+
 ### Compare two door-to-door routes
 
 For an immediate result, use `forecast` with the same arguments as
