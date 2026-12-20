@@ -246,7 +246,10 @@ bases.
 - [x] Pin the resident route results that streamed crossings must match (#59)
 - [ ] Evict and reload a cross-region route without losing or adding connections
 - [x] Join a road to a deck at grade without stairs (#57)
-- [ ] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (in review: #68)
+- [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
+- [ ] Pick a turned ridge’s shoulder with the cap lifted and sample slanted rain there
+- [ ] Compare culled and unculled frames for north–south spans in the graphics suite
+- [ ] Repeat the reservation wait at the west mouth and with a wide carrier
 - [ ] Resolve site support and clearance per surface and draw graded approaches
 - [ ] Carve a riverbed and model flow and wetness on resident terrain (in review: #48)
 - [ ] Carry riverbeds, flow and wetness across region seams (in review: #49)
