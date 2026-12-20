@@ -264,7 +264,7 @@ impl Drainage {
         // Settle an entire profile or reject it. Try shallow outlets
         // first over deep hollows, then vary bend smoothing, vertical
         // fit and sill depth. Never move an endpoint or drop a receiver.
-        let deep = path.iter().any(|s| s.head - height(s.at) > 1.85);
+        let deep = path.iter().any(|s| s.head - height(s.at) > 2.3);
         let path_end_high =
             path.last().unwrap().at.abs().max_element() == f64::from(self.half - STEP);
         let mut candidate = path.clone();
@@ -294,6 +294,9 @@ impl Drainage {
                 .and_then(|()| river.check_profile(&height, self.half))
             {
                 Ok(()) => return Ok(river),
+                // Prefer a diagnosed conflict between two reaches
+                // over a generic failure on a previous profile.
+                Err(e) if e.contains("section") || e.contains("cross-channel") => reason = Some(e),
                 Err(e) => {
                     reason.get_or_insert(e);
                 }

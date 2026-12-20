@@ -96,6 +96,95 @@ fn release_change_cannot_drain_a_lake() {
 }
 
 #[test]
+fn level_bays_and_low_outfalls_or_a_specific_rejection() {
+    for (side, seed, at, rejection) in [
+        (384, 44, [132, 4], ""),
+        (384, 44, [160, 44], ""),
+        (384, 44, [88, 88], ""),
+        (96, 10, [28, -8], "disconnected from its section"),
+        (192, 7, [68, 48], "overlapping channel sections"),
+        (192, 131, [-40, 36], "cross-channel fall"),
+        (384, 33, [64, -20], "cross-channel fall"),
+        (384, 123, [-80, 60], ""),
+        (384, 128, [64, -48], ""),
+        (384, 145, [76, -56], ""),
+        (96, 117, [-24, 4], "no low terminal basin"),
+        (384, 2, [-172, -172], ""),
+        (384, 27, [164, 12], ""),
+        (192, 136, [-64, 44], ""),
+    ] {
+        let relief = crate::Relief {
+            side,
+            seed,
+            half_pass: 10,
+            peak: 14.,
+        };
+        let land = relief.bake().unwrap();
+        let graph = relief.drainage(|p| land.height(p) as f32);
+        let result = graph.river(plan(at, 1450, 20), seed, |p| land.height(p));
+        if !rejection.is_empty() {
+            let error = result.err().expect("unsafe course accepted");
+            assert!(error.contains(rejection), "{error}");
+            continue;
+        }
+        let river = result.unwrap();
+        super::tests::Coverage::default().check(&river, &land);
+        if seed == 44 {
+            for z in 134..=142 {
+                let (bed, w) = river.corridor[&(z, 155)];
+                assert!(w.depth > 0.);
+                assert!((f64::from(bed) + f64::from(w.depth) - 0.911).abs() < TOLERANCE);
+            }
+        }
+    }
+}
+
+#[test]
+fn discharge_sizes_channels_not_lake_levels() {
+    for (seed, at) in [(101, [108, 112]), (63, [28, 132])] {
+        let relief = crate::Relief {
+            side: 384,
+            seed,
+            half_pass: 10,
+            peak: 14.,
+        };
+        let land = relief.bake().unwrap();
+        let graph = relief.drainage(|p| land.height(p) as f32);
+        let runs = [50, 1450, 8000].map(|release| {
+            let river = graph
+                .river(plan(at, release, 20), seed, |p| land.height(p))
+                .unwrap();
+            super::tests::Coverage::default().check(&river, &land);
+            let pools = lakes(&river, &land);
+            assert!(!pools.is_empty());
+            let mut wet = 0;
+            let mut current = 0f32;
+            for (_, w) in river.corridor.values() {
+                if w.depth > 0. {
+                    wet += 1;
+                    current = current.max(w.current.length());
+                }
+            }
+            println!("{seed} {release}: {wet} wet, peak {current} m/s, {pools:?}");
+            (river, wet)
+        });
+        for pair in runs.windows(2) {
+            let [(a, n), (b, m)] = pair else {
+                unreachable!()
+            };
+            assert!(m > n);
+            assert_eq!(a.path.len(), b.path.len());
+            assert!(a.path.iter().zip(&b.path).all(|(p, q)| p.head == q.head));
+            assert!(a.path.iter().zip(&a.lakes).any(|(s, lake)| {
+                let p = s.at.round().as_ivec2();
+                let key = (p.y, p.x);
+                !lake && b.corridor[&key].0 < a.corridor[&key].0 - 0.01
+            }));
+        }
+    }
+}
+
+#[test]
 fn nearby_springs_feed_the_same_basin() {
     for (side, seed, at) in [(192, 19, [-72, -52]), (384, 32, [-72, -56])] {
         let relief = crate::Relief {
@@ -218,7 +307,7 @@ fn benchmark_spills() {
 fn river_lengths() {
     let moves = std::env::var_os("MOVES").is_some();
     for side in [96, 192, 384] {
-        for seed in 0..64 {
+        for seed in (0..64).chain(100..164) {
             let relief = crate::Relief {
                 side,
                 seed,

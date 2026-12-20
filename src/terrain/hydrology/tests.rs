@@ -227,7 +227,7 @@ fn spillway_survey() {
     let mut coverage = Coverage::default();
     for side in [96, 192, 384] {
         let mut results = BTreeMap::new();
-        for seed in 0..64 {
+        for seed in (0..64).chain(100..164) {
             let relief = crate::Relief {
                 side,
                 seed,
@@ -434,7 +434,50 @@ fn carve_support_fades_on_varied_shores() {
     assert!(accepted >= 20, "only {accepted} accepted seeds");
 }
 
+// Independent oracle: start at vertices under a level thread and
+// walk the finished water, not the solver's native-ground queue.
+// A nearer, unrelated reach cannot own a connected level bay.
+fn level_components(river: &River) -> HashMap<IVec2, f64> {
+    let mut levels = HashMap::new();
+    let mut stack = vec![];
+    for pair in river.path.windows(2) {
+        let [a, b] = [pair[0], pair[1]];
+        if a.head != b.head {
+            continue;
+        }
+        let lo = a.at.min(b.at).floor().as_ivec2();
+        let hi = a.at.max(b.at).ceil().as_ivec2();
+        for z in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                let p = IVec2::new(x, z);
+                let delta = b.at - a.at;
+                let t = ((p.as_dvec2() - a.at).dot(delta) / delta.length_squared()).clamp(0., 1.);
+                if p.as_dvec2().distance(a.at.lerp(b.at, t)) <= bank::CORE {
+                    stack.push((p, a.head));
+                }
+            }
+        }
+    }
+    while let Some((p, head)) = stack.pop() {
+        if levels.contains_key(&p) {
+            continue;
+        }
+        if let Some(&(bed, s)) = river.corridor.get(&(p.y, p.x))
+            && s.depth > 0.
+            && (f64::from(bed) + f64::from(s.depth) - head).abs() <= TOLERANCE
+        {
+            levels.insert(p, head);
+            stack.extend(neighbours(p).map(|q| (q, head)));
+        }
+    }
+    levels
+}
+
 fn check_footprint(river: &River, land: &crate::terrain::Field) {
+    let lakes = level_components(river);
+    let mut reaches = HashMap::new();
+    let outlet = river.path.last().unwrap().head;
+    assert!(outlet <= 0.);
     use std::collections::HashSet;
     let source = river.path[0];
     let mut wet = HashSet::new();
@@ -456,6 +499,7 @@ fn check_footprint(river: &River, land: &crate::terrain::Field) {
         }
         assert!(p.abs().max_element() < land.plan.half());
         if sample.depth <= 0. {
+            assert!(f64::from(bed) + TOLERANCE >= outlet);
             // A neighbour outside support is uncut. For each axial
             // step the last metre of the envelope cuts at most 11 cm.
             for q in neighbours(p) {
@@ -472,23 +516,35 @@ fn check_footprint(river: &River, land: &crate::terrain::Field) {
         }
         wet.insert(p);
         let surface = f64::from(bed) + f64::from(sample.depth);
-        // Independently project onto the closest section. Elevation
-        // depends only on distance along the reach, not lateral offset.
-        let (_, head, upstream) = river
+        assert!(sample.current.length() <= 5.00001);
+        // Except for a proven level bay outside the channel, the
+        // closest section must match exactly as on an unimpounded reach.
+        let (distance, head, upstream, segment) = river
             .path
             .windows(2)
-            .map(|w| {
+            .enumerate()
+            .map(|(i, w)| {
                 let delta = w[1].at - w[0].at;
                 let t =
                     ((p.as_dvec2() - w[0].at).dot(delta) / delta.length_squared()).clamp(0., 1.);
                 let s = w[0].between(w[1], t);
-                (s.at.distance(p.as_dvec2()), s.head, w[0].head)
+                (s.at.distance(p.as_dvec2()), s.head, w[0].head, i)
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .unwrap();
+        reaches.insert(p, (surface, segment));
+        let (head, upstream) = if distance > 3.
+            && let Some(&level) = lakes.get(&p)
+        {
+            (level, level)
+        } else {
+            (head, upstream)
+        };
         assert!(
             (surface - head).abs() <= TOLERANCE,
-            "tilted section at {p:?}"
+            "tilted section at {p:?}, {surface} vs {head}, {:?}, q {}",
+            land.plan,
+            source.q
         );
         assert!(surface <= upstream + TOLERANCE && surface <= source.head + TOLERANCE);
         for q in neighbours(p) {
@@ -496,6 +552,28 @@ fn check_footprint(river: &River, land: &crate::terrain::Field) {
             assert!(
                 s.depth > 0. || f64::from(y) + TOLERANCE >= surface,
                 "open bank at {p:?} -> {q:?}"
+            );
+        }
+    }
+    // Check the published f32 samples independently of the bank stencil.
+    for (&p, &(y, i)) in &reaches {
+        for q in neighbours(p) {
+            let Some(&(other, j)) = reaches.get(&q) else {
+                continue;
+            };
+            if y - other <= TOLERANCE {
+                continue;
+            }
+            let grade = river.path[i.min(j)..=i.max(j) + 1]
+                .windows(2)
+                .map(|w| (w[0].head - w[1].head) / w[0].at.distance(w[1].at))
+                .fold(0., f64::max);
+            assert!(
+                y - other
+                    <= (2. * grade).clamp(0.03, 1.8) * p.as_dvec2().distance(q.as_dvec2())
+                        + 2. * TOLERANCE,
+                "{p:?} -> {q:?} on {:?}: {y} -> {other}, grade {grade}",
+                land.plan
             );
         }
     }

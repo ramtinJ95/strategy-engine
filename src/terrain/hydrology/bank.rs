@@ -33,6 +33,9 @@ struct Bank {
     native: f64,
     slope: f64,
     stage: f64,
+    along: f64,
+    segment: usize,
+    flat: bool,
     edge: f64,
     margin: f64,
     distance: f64,
@@ -122,7 +125,7 @@ impl Bank {
                 return Err(p.error("cut exceeds 4.5 m"));
             }
             if p.wet && p.margin < 2. {
-                return Err(p.error("water would escape over the bank"));
+                return Err(p.error("water would escape over the bank beyond the fitted corridor"));
             }
             let cut = p.cut;
             let slope = p.slope;
@@ -179,6 +182,68 @@ impl Bank {
         Ok(())
     }
 
+    // Projection onto the path proposes a section; it cannot establish
+    // hydraulic connectivity. Start at the thread and walk outwards
+    // through wet neighbours on that section. Only a level lake can
+    // wrap around a headland or span remote parts of the course.
+    fn verify_sections(points: &[Self], path: &[super::Station]) -> Result<(), String> {
+        let mut reached = vec![false; points.len()];
+        let mut queue = VecDeque::new();
+        for (i, p) in points.iter().enumerate() {
+            if !p.wet {
+                continue;
+            }
+            if p.distance <= CORE {
+                queue.push_back(i);
+                reached[i] = true;
+            }
+            for (j, r) in p.neighbours() {
+                let n = &points[j];
+                let step = p.stage - n.stage;
+                if !n.wet || step <= TOLERANCE {
+                    continue;
+                }
+                let span = (p.along - n.along).abs();
+                // On an inside bend a metre across two facets can span
+                // more than a metre along the thread. Do not join remote
+                // turns or let a lateral fall exceed the local rapids.
+                if span > 2. * r + p.distance.min(3.) + n.distance.min(3.) {
+                    return Err(p.error("overlapping channel sections"));
+                }
+                let a = p.segment.min(n.segment);
+                let b = p.segment.max(n.segment) + 1;
+                let grade = path[a..=b]
+                    .windows(2)
+                    .map(|w| (w[0].head - w[1].head) / w[0].at.distance(w[1].at))
+                    .fold(0., f64::max);
+                if step > (2. * grade).clamp(0.03, 1.8) * r + TOLERANCE {
+                    return Err(p.error("excessive cross-channel fall"));
+                }
+            }
+        }
+        while let Some(i) = queue.pop_front() {
+            let p = &points[i];
+            for (j, r) in p.neighbours() {
+                let n = &points[j];
+                if !n.wet || reached[j] {
+                    continue;
+                }
+                let flat = (n.stage - p.stage).abs() <= TOLERANCE;
+                if flat
+                    || (!n.flat && n.distance >= p.distance && (n.along - p.along).abs() <= 1.5 * r)
+                {
+                    reached[j] = true;
+                    queue.push_back(j);
+                }
+            }
+        }
+        for (p, ok) in points.iter().zip(reached) {
+            if p.wet && !ok {
+                return Err(p.error("water disconnected from its section"));
+            }
+        }
+        Ok(())
+    }
     // Fit the sculpted channel between the minimum cut and the highest
     // neighbouring stage. A second relaxation (cones in the other
     // direction) takes the greatest grade-limited cut below this target.
@@ -269,9 +334,10 @@ pub(super) fn edge_limit(edge: f64) -> f64 {
 }
 
 impl River {
-    // Expand only flat reaches. The radius of a stream is not a limit
-    // on how far a connected depression can flood. Cache candidate reaches
-    // for each 8 m tile outside the regular corridor.
+    // Grow a flat from its submerged thread, carrying the sill's head
+    // out into its bays. Beyond the carve, a closer but disconnected
+    // reach has no claim on the water. Retain the section's flow but
+    // not its excavation or current on these distant shores.
     fn lake_sections(
         &self,
         height: &impl Fn(DVec2) -> f64,
@@ -279,80 +345,55 @@ impl River {
         pass: i32,
     ) -> Result<HashMap<IVec2, (f64, usize, f64)>, String> {
         let mut sections = self.sections();
-        let mut stack = vec![];
-        for (&at, &(d, i, _)) in &sections {
-            if d < 7.
-                && self.path[i].head == self.path[i + 1].head
-                && height(at.as_dvec2()) < self.path[i].head
-            {
-                stack.push(at);
-            }
-        }
-        let mut tiles = HashMap::<IVec2, Vec<usize>>::new();
-        let mut project = |at: IVec2| {
-            let p = at.as_dvec2();
-            let tile = at.div_euclid(IVec2::splat(8));
-            let candidates = tiles.entry(tile).or_insert_with(|| {
-                let center = (tile * 8).as_dvec2() + 3.5;
-                let near = self
-                    .path
-                    .iter()
-                    .map(|s| s.at.distance_squared(center))
-                    .fold(f64::INFINITY, f64::min)
-                    .sqrt();
-                // 2 * centre-to-corner plus the longest fitted segment.
-                self.path
-                    .windows(2)
-                    .enumerate()
-                    .filter_map(|(i, w)| {
-                        (w[0].at.distance_squared(center) <= (near + 16.).powi(2)).then_some(i)
-                    })
-                    .collect()
-            });
-            candidates
-                .iter()
-                .map(|&i| {
-                    let a = self.path[i].at;
-                    let b = self.path[i + 1].at;
-                    let v = b - a;
-                    let t = ((p - a).dot(v) / v.length_squared()).clamp(0., 1.);
-                    (p.distance_squared(a.lerp(b, t)), i, t)
-                })
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-                .map(|(d, i, t)| (d.sqrt(), i, t))
-                .unwrap()
-        };
-        let mut added = vec![];
+
+        let mut seeds: Vec<_> = sections
+            .iter()
+            .filter_map(|(&at, &(d, i, t))| {
+                (d < 2.
+                    && self.path[i].head == self.path[i + 1].head
+                    && height(at.as_dvec2()) < self.path[i].head)
+                    .then_some((at, i, t))
+            })
+            .collect();
+        seeds.sort_unstable_by_key(|(at, i, _)| (*i, at.y, at.x));
+        let mut queue = VecDeque::from(seeds);
+        let mut added = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        while let Some(at) = stack.pop() {
-            if !seen.insert(at) || at.x.abs() <= pass + 3 || at.abs().max_element() >= half - 3 {
+        while let Some((at, i, t)) = queue.pop_front() {
+            if at.x.abs() <= pass + 3 || at.abs().max_element() >= half - 3 || !seen.insert(at) {
                 continue;
             }
-            let (d, i, _) = *sections.entry(at).or_insert_with(|| project(at));
-            if self.path[i].head != self.path[i + 1].head
-                || height(at.as_dvec2()) >= self.path[i].head
-            {
+            let head = self.path[i].head;
+            if height(at.as_dvec2()) >= head {
                 continue;
             }
-            if d > MARGIN - 2. {
-                added.push(at);
+            let section = sections.entry(at).or_insert((MARGIN, i, t));
+            let (d, j, u) = *section;
+            if self.path[j].between(self.path[j + 1], u).head != head {
+                if d <= 3. {
+                    continue;
+                }
+                *section = (MARGIN, i, t);
             }
-            if added.len() > 8192 * (half as usize / 192).max(1) {
-                return Err(
-                    "spillway cannot sustain a descending channel: lake footprint too large".into(),
-                );
+            if section.0 > MARGIN - 2. {
+                added.push((at, section.1, section.2));
+                if added.len() > 8192 * (half as usize / 192).max(1) {
+                    return Err(
+                        "spillway cannot sustain a descending channel: lake footprint too large"
+                            .into(),
+                    );
+                }
             }
-            stack.extend(neighbours(at));
+            queue.extend(neighbours(at).map(|p| (p, i, t)));
         }
-        // Surround the flooded cells with a four-metre moisture halo.
         seen.clear();
         for _ in 0..4 {
             let mut halo = Vec::new();
-            for at in added {
+            for (at, i, t) in added {
                 for p in neighbours(at) {
                     if p.x.abs() > pass && p.abs().max_element() < half && seen.insert(p) {
-                        sections.entry(p).or_insert_with(|| project(p));
-                        halo.push(p);
+                        sections.entry(p).or_insert((MARGIN, i, t));
+                        halo.push((p, i, t));
                     }
                 }
             }
@@ -427,6 +468,10 @@ impl River {
             .map(|(i, (at, _))| (*at, i))
             .collect();
         let source = index[&self.path[0].at.as_ivec2()];
+        let mut arc = vec![0.];
+        for pair in self.path.windows(2) {
+            arc.push(arc.last().unwrap() + pair[0].at.distance(pair[1].at));
+        }
         let mut points: Vec<_> = sections
             .into_iter()
             .enumerate()
@@ -445,6 +490,9 @@ impl River {
                     native,
                     slope: 0.,
                     stage: self.path[i].between(self.path[i + 1], t).head,
+                    along: arc[i] + (arc[i + 1] - arc[i]) * t,
+                    segment: i,
+                    flat: (self.lakes[i] || d > 3.) && self.path[i].head == self.path[i + 1].head,
 
                     distance: d,
                     edge,
@@ -495,6 +543,7 @@ impl River {
             Bank::constrain(&mut points, source)?;
             Bank::finish(&mut points, terminal)?;
         }
+        Bank::verify_sections(&points, &self.path)?;
         for p in &points {
             let mut sample = p.sample;
             let bed = (p.native - p.cut) as f32;
