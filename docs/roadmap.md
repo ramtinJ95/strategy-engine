@@ -263,6 +263,7 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Generate resident slopes, cross terrace stairs and connect roads automatically (#29, #13, #4)
 - [x] Cross above a tunnel without switching levels and deliver via stairs (#50)
 - [x] Keep authored and generated routes on their surfaces through shared vertices (#55)
+- [ ] [Walk a saved road across gentle dry relief](testing.md#walk-a-hill-road) and reject an unsafe width (in review: #76)
 - [ ] Carry a road over water between sloping banks
 - [ ] Cross a generated cave and ridge at the same point without changing levels
 - [x] Pin the resident route results that streamed crossings must match (#59)
@@ -320,8 +321,9 @@ code still assumes a ridge in these places:
   uses the site centre. `World::assemble` and `entry_line` take the topmost
   support at the centre and door respectively. `trace` infers a hit site's
   level at its centre. Sites need explicit support and clearance per surface.
-- `Mesh::with_ribbons` draws each road or path at its first point's elevation
-  plus a paint offset. Graded approaches need a height profile.
+- Only the opt-in straight hill road clips its paint to native facets.
+  Other roads and paths still draw at the first point's elevation plus
+  an offset. A level landing and tapered fill still need terrain support.
   `inspect` exposes the fixed pair, stairs and grade links as
   `crossings.<id>`; the viewer labels each span cutaway **Reveal tunnel: {id}**.
 - A bridge over water needs hydrology. Do not treat water as walkable

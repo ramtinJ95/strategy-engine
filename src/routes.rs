@@ -12,7 +12,7 @@ const SETBACK: f64 = PATH_RADIUS + 0.25;
 
 /// A single-surface road or doorway connection. Plain arrays are the
 /// original wire format. On layered maps they must avoid crossings and
-/// are resolved at load; every saved road there uses { level, points }.
+/// are resolved at load to { level, points }. Native always means ground.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum Road {

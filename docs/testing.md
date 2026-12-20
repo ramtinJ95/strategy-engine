@@ -27,6 +27,7 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `relief` | Rebake the [hills](#inspect-a-generated-pass) from `plan` and reseat props without rescattering them. |
 | `move_stairs` | Shift the flight to `x` on an existing terrace. Reconnect the roads on both levels. |
 | `road` | Set a 2 m wide road through two or more points. Segments must be ≥1 cm. Name the `level` at a [crossing](#put-two-roads-through-the-same-vertex). |
+| `native_road` | Set one straight [hill road](#walk-a-hill-road) on dry ground, with `native_width` in metres. |
 | `site` | Set center, size and optional midpoint door (north/east/south/west). Omit the door for an obstacle. |
 | `remove` | Remove a known ID. |
 | `reset` | Clear this world. |
@@ -1318,6 +1319,40 @@ Door paths then target the combined network. A lone site without a road
 or landing has no connection. This is a greedy solver for small layouts, not
 a guarantee of optimal routes or a way to join separate pinned networks.
 Tight spaces can leave an approach without enough room for a road.
+
+### Walk a hill road
+
+The [hill road](../scenes/hill-road.jsonl) goes from one flat doorstep
+to another across a ridge. The plan saves only the two endpoints and
+`native_width` (0.1–2 m). This opts one straight ground road into
+following the resident relief. The usual 1 m site and span setbacks
+still apply. Ordinary roads, paths and automatic connectors still need
+level ground outside the bands.
+
+```sh
+target/release/strategy-engine < scenes/hill-road.jsonl |
+  jq -c 'select(.position) | [.result,.tick,.level,.position,.status]'
+```
+
+The six ground waypoints in `route` have no extra junctions on the hill.
+The graph compares horizontal lengths. The forecast and walker cover
+50.169247 m in 3D at 2 m/s, reaching the east house on tick **1506**.
+On ticks 375, 750 and 1125 the centre heights are about 1.4252, 1.8679
+and 1.4949 m. To see the walker on the slope, replay the first six
+lines and append:
+
+```jsonl
+{"op":"capture","camera":{"target":[28,10.25],"span":64,"yaw":0,"tilt":32,"size":[1080,540]}}
+{"op":"native_road","id":"climb","native_width":2,"points":[[7,10.25],[50,10.25]]}
+{"op":"step","ticks":1}
+```
+
+Expect a width refusal naming `climb`, then tick 751 on the original
+1.3 m road. The batch exits nonzero. A wet footprint fails first. For
+each facet touched by the swept square body, half the width times
+`|dh/dx| + |dh/dz|` must stay below the walking clearance (about
+0.22 m). No ground is cut or raised. The bounding window is limited
+to 2,048 cells, paint to 4,096 triangles and motion to 4,096 points.
 
 ## Inspect a generated pass
 
