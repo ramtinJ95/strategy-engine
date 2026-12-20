@@ -463,6 +463,7 @@ but cannot keep a population working across streamed regions.
 - [x] Test loaded clearance at a tight entrance (#20)
 - [x] Keep [traffic ticks](testing.md#measure-thousands-of-walkers) allocation-free through crew and route changes (#64)
 - [ ] Reduce the cost of regrouping 256 disjoint lanes without changing which crews share a district
+- [ ] Replay two seconds at [30, 60 and 120 virtual Hz](testing.md#compare-virtual-display-rates) and match tick 120 (in review: #79)
 - [ ] Load regions for actors and keep simulation at 60 Hz independent of presentation
 - [ ] Inspect terrain-aware movement in weather and changing light at strategy zoom (human check)
 - [ ] Trace one carrier and load through reassignment before pickup, in transit and after hand-off
