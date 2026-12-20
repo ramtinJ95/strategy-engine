@@ -55,10 +55,18 @@ fn road_and_map_reject_bad_surface_edits_atomically() {
     let mut s = ridge();
     let plan = serde_json::to_value(&s.world).unwrap();
     let before = send(&mut s, json!({"op":"step","ticks":10}));
+    let mut missing = plan.clone();
+    missing["roads"]["ascent"] = json!([[-5, 0], [5, 0]]);
+    reject(
+        &mut s,
+        json!({"op":"map","plan":missing}),
+        "specify a level",
+    );
     for (level, points, reason) in [
         ("other", [[-5, 0], [-4, 0]], "unknown road level"),
         ("ground", [[-5, 0], [-4, 0]], "shoulder"),
         ("ground", [[5, -8], [5, 8]], "shoulder"),
+        ("ground", [[-7, 9], [-7, 16]], "stairs"),
         ("ridge", [[-6, 0], [-6, 8]], "leave the deck"),
         ("ridge", [[-6, 0], [-6, 6]], "leave the deck"),
     ] {
@@ -87,6 +95,12 @@ fn crossing() -> Session {
 fn the_same_road_vertex_is_not_a_junction_between_floors() {
     let mut s = crossing();
     let map = round_trip(&mut s);
+    let preview = send(&mut s, json!({"op":"preview"}));
+    let svg = preview["svg"].as_str().unwrap();
+    let tunnel = svg.find("0,-9.25 0,0 0,9.25").unwrap();
+    let dashed = svg.find("stroke-dasharray").unwrap();
+    let deck = svg.find("-9.25,0 0,0 9.25,0").unwrap();
+    assert!(tunnel < dashed && dashed < deck);
     for (from, to, id, level) in [
         ("west", "east", "deck", "ridge"),
         ("north", "south", "tunnel", "ground"),

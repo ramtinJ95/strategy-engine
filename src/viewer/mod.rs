@@ -277,6 +277,14 @@ fn dimensions(ui: &mut Ui, world: &crate::World, id: &str, site: &mut crate::Sit
     changed
 }
 
+fn road_label(world: &crate::World, id: &str) -> String {
+    if world.spans.is_empty() {
+        id.to_owned()
+    } else {
+        format!("{id} · {}", world.roads[id].level())
+    }
+}
+
 fn sidebar(
     ui: &mut Ui,
     editor: &mut Editor,
@@ -469,6 +477,13 @@ fn sidebar(
         && ui.button(format!("Lower roof: {id}")).clicked()
     {
         editor.cutaway = None;
+    }
+    let world = &editor.session.world;
+    if !world.spans.is_empty() && !world.roads.is_empty() {
+        heading(ui, "ROADS · LEVEL");
+        for id in world.roads.keys() {
+            ui.label(road_label(world, id));
+        }
     }
     if ui.button("Copy map JSON").clicked() {
         let plan = serde_json::to_string_pretty(&editor.session.world).expect("serializable world");

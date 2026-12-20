@@ -380,8 +380,13 @@ impl Renderer {
             let terrain_bytes = ground.bytes();
             let base = ground.with_ribbons(&snapshot);
             if base.bytes() <= 64 * 1024 {
+                debug_assert!(base.sections.is_empty() && base.chunks.is_empty());
                 return Ok(Surface::Packed {
-                    base,
+                    base: Mesh {
+                        vertices: base.vertices,
+                        indices: base.indices,
+                        ..Mesh::default()
+                    },
                     terrain_bytes,
                 });
             }

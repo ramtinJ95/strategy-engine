@@ -118,7 +118,7 @@ impl World {
 }
 
 impl Bounds {
-    fn expanded(self, margin: f64) -> Self {
+    pub(crate) fn expanded(self, margin: f64) -> Self {
         Self {
             min: self.min - margin,
             max: self.max + margin,

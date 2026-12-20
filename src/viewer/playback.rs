@@ -527,7 +527,8 @@ impl Playback {
                 order = Some(Control::Release);
             }
             if let Some((avoid, old)) = route.detour {
-                ui.colored_label(GOLD, format!("Avoiding {avoid}"));
+                let label = super::road_label(&editor.session.world, avoid);
+                ui.colored_label(GOLD, format!("Avoiding {label}"));
                 ui.label(format!(
                     "{:.1} m to {:.1} m",
                     old.distance, route.current.distance
@@ -536,7 +537,8 @@ impl Playback {
                 let roads = &editor.session.world.roads;
                 let mut options = |ui: &mut Ui| {
                     for id in roads.keys() {
-                        if ui.button(format!("Avoid {id}")).clicked() {
+                        let label = super::road_label(&editor.session.world, id);
+                        if ui.button(format!("Avoid {label}")).clicked() {
                             order = Some(Control::Avoid(id.clone()));
                             if roads.len() > 5 {
                                 ui.close();

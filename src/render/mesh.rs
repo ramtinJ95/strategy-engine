@@ -256,14 +256,66 @@ impl<'a> Mesh<'a> {
         (self.vertices.len() * size_of::<Vertex>() + self.indices.len() * size_of::<u32>()) as u64
     }
 
-    pub fn with_ribbons(mut self, scene: &Snapshot<'_>) -> Self {
-        for road in scene.roads() {
-            let y = scene.world.road_height(road[0], road.level()) as f32;
-            self.ribbon(road, ROAD_RADIUS as f32, y + 0.02, ROAD);
+    pub fn with_ribbons(mut self, scene: &Snapshot<'a>) -> Self {
+        // Like the built-in upper link, paint over a removable cap must
+        // disappear with it. Keep one contiguous exclusion per span.
+        let mut lifted = std::collections::BTreeMap::<_, Vec<_>>::new();
+        let roads = scene.roads().map(|r| (r, ROAD_RADIUS, 0.02, ROAD));
+        let paths = scene
+            .paths
+            .values()
+            .flatten()
+            .map(|r| (r, PATH_RADIUS, 0.012, PATH));
+        for (road, radius, offset, paint) in roads.chain(paths) {
+            let level = road.owner(scene.world);
+            let y = scene.world.road_height(road[0], level) as f32 + offset;
+            let Some(span) = scene.world.spans.get(level) else {
+                self.ribbon(road, radius as f32, y, paint);
+                continue;
+            };
+            // The gap runs the full depth of this deck. Split crossing
+            // strokes one radius back so the remaining round ends rest
+            // on rock, even when both endpoints are far from the gap.
+            let gap = span.opening().expanded(radius);
+            if !road.windows(2).any(|p| gap.cuts(p[0], p[1])) {
+                self.ribbon(road, radius as f32, y, paint);
+                continue;
+            }
+            for edge in road.windows(2) {
+                let (mut a, mut b) = (edge[0], edge[1]);
+                if a.x > b.x {
+                    std::mem::swap(&mut a, &mut b);
+                }
+                if b.x <= gap.min.x || a.x >= gap.max.x {
+                    self.ribbon(&[a, b], radius as f32, y, paint);
+                    continue;
+                }
+                if a.x < gap.min.x {
+                    let end = a.lerp(b, (gap.min.x - a.x) / (b.x - a.x));
+                    self.ribbon(&[a, end], radius as f32, y, paint);
+                    a = end;
+                }
+                if b.x > gap.max.x {
+                    let start = a.lerp(b, (gap.max.x - a.x) / (b.x - a.x));
+                    self.ribbon(&[start, b], radius as f32, y, paint);
+                    b = start;
+                }
+                lifted
+                    .entry(level)
+                    .or_default()
+                    .push(([a, b], radius, y, paint));
+            }
         }
-        for path in scene.paths.values().flatten() {
-            let y = scene.world.road_height(path[0], path.level()) as f32;
-            self.ribbon(path, PATH_RADIUS as f32, y + 0.012, PATH);
+        for (id, lines) in lifted {
+            let start = self.indices.len();
+            for (edge, radius, y, paint) in lines {
+                self.ribbon(&edge, radius as f32, y, paint);
+            }
+            self.sections.push(Section {
+                id,
+                part: Part::Roof,
+                range: start..self.indices.len(),
+            });
         }
         self
     }
@@ -636,6 +688,38 @@ mod tests {
     #[should_panic(expected = "invalid mesh finish byte 255")]
     fn invalid_finish_cannot_enter_vertex_buffer() {
         Mesh::default().vertex(Vec3::ZERO, [128, 128, 128, 255]);
+    }
+
+    #[test]
+    fn only_deck_paint_over_the_opening_lifts_with_the_cap() {
+        let mut session = crate::Session::default();
+        for line in include_str!("../../scenes/ridge.jsonl")
+            .lines()
+            .take(1)
+            .chain(include_str!("../../tests/terrain/layered-roads.jsonl").lines())
+        {
+            session
+                .execute(serde_json::from_str(line).unwrap())
+                .unwrap();
+        }
+        let mesh = Mesh::default().with_ribbons(&session.world.snapshot());
+        let [cap] = &mesh.sections[..] else {
+            panic!("expected one lifted strip")
+        };
+        assert_eq!((cap.id, cap.part), ("ridge", Part::Roof));
+        let mut visible = Vec::new();
+        for (i, &v) in mesh.indices.iter().enumerate() {
+            let [x, y, z] = mesh.vertices[v as usize].position;
+            if cap.range.contains(&i) {
+                assert_eq!(y, 5.02);
+            } else {
+                assert!(y < 1. || x.abs() >= 2.5);
+                visible.push([x, y, z]);
+            }
+        }
+        for point in [[0., 0.02, 0.], [-9.25, 5.02, 0.], [9.25, 5.02, 0.]] {
+            assert!(visible.contains(&point), "missing {point:?}");
+        }
     }
 
     #[test]

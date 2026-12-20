@@ -704,6 +704,36 @@ mod drive {
     }
 
     #[test]
+    #[ignore = "offscreen road controls; requires a wgpu adapter"]
+    fn captures_show_road_levels_without_changing_the_id_sent_to_avoid() {
+        let frames = run(
+            drive("scenes/ridge.jsonl"),
+            r#"{"op":"observe"}
+{"op":"click","label":"Hold convoy"}
+{"op":"click","label":"Avoid ascent · ridge"}
+"#,
+            true,
+        );
+        let roads = &frames[0]["world"]["roads"];
+        for (id, level) in [("approach", "ground"), ("ascent", "ridge")] {
+            assert_eq!(roads[id]["level"], level);
+            let name = format!("{id} · {level}");
+            assert!(
+                frames[0]["labels"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|l| l[0] == name)
+            );
+        }
+        assert_eq!(
+            frames[2]["editor_error"],
+            "no road connection from west to east"
+        );
+        assert_eq!(frames[2]["world"]["roads"], *roads);
+    }
+
+    #[test]
     #[ignore = "offscreen ridge cutaway; requires a wgpu adapter"]
     fn captures_show_both_walkers_when_only_the_tunnel_cap_is_lifted() {
         let frames = run(
