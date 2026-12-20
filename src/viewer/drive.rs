@@ -1,6 +1,7 @@
 //! A private, offscreen host for the real viewer. Input enters through egui;
 //! the driver never calls editor actions or issues simulation commands.
-use super::{Mode, Renderer, Source, Viewer, WINDOW_SIZE, open};
+use super::{Mode, Source, Viewer, WINDOW_SIZE, open};
+use crate::render::timestamps::Probes;
 use crate::{Camera, DrawStats, Motion, TICK_HZ, World, render};
 use eframe::{
     egui::{self, Event, Key, Modifiers, PointerButton, Pos2, Rect},
@@ -13,10 +14,21 @@ use std::path::Path;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    /// Begin a fresh CPU recording without repainting.
+    ProfileStart {},
+    /// Read retained paints with a serial greater than after (default zero).
+    ProfileRead {
+        #[serde(default)]
+        after: u64,
+    },
+    /// Freeze the current recording for later reads.
+    ProfileStop {},
     /// Read the last frame without advancing time.
     Observe {},
     /// Full inspection, even under --compact. Never repaints or advances.
     Inspect {},
+    /// Read GPU probe support, pressure and errors without painting or waiting.
+    GpuStatus {},
     /// Compare resident work and the walkers in the displayed scene without repainting.
     ReplayState {},
     /// Primary click at the centre of one exact, visible text label.
@@ -39,6 +51,24 @@ pub enum Action {
     Settle {},
     /// Read back the entire composited UI as a base64 PNG.
     Capture {},
+}
+
+#[derive(Serialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+#[expect(clippy::large_enum_variant, reason = "do not box every ordinary frame")]
+pub enum Reply<'a> {
+    ProfileStart {
+        serial: u64,
+    },
+    ProfileRead {
+        overrun: u64,
+        samples: super::recording::Samples<'a>,
+    },
+    ProfileStop {
+        serial: u64,
+    },
+    #[serde(untagged)]
+    Frame(Frame<'a>),
 }
 
 #[derive(Serialize)]
@@ -78,6 +108,8 @@ struct View<'a> {
     recipe: Option<crate::Recipe>,
     labels: &'a [(String, [f32; 2])],
     stats: DrawStats,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gpu: Option<&'a Probes>,
     #[serde(skip_serializing_if = "Option::is_none")]
     replay_state: Option<ReplayState<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -164,6 +196,7 @@ pub struct Driver {
     ctx: egui::Context,
     output: wgpu::Texture,
     in_flight: arrayvec::ArrayVec<wgpu::SubmissionIndex, 3>,
+    probes: Probes,
     clock: DisplayTime,
     viewport: Rect,
     labels: Vec<(String, [f32; 2])>,
@@ -188,11 +221,12 @@ impl Driver {
         if !(4..=1000).contains(&hz) {
             return Err(RATE_ERROR.into());
         }
-        Self::from_source(open(scene)?, hz)
+        let probes = Probes::requested()?;
+        Self::from_source(open(scene)?, hz, probes)
     }
 
-    fn from_source(source: Source, hz: u32) -> Result<Self, String> {
-        let renderer = Renderer::new()?;
+    fn from_source(source: Source, hz: u32, probe_gpu: bool) -> Result<Self, String> {
+        let (renderer, probes) = Probes::open(probe_gpu)?;
         let registry = egui_wgpu::Renderer::new(&renderer.device, FORMAT, Default::default());
         let output = render::texture(
             &renderer.device,
@@ -213,6 +247,7 @@ impl Driver {
             ctx,
             output,
             in_flight: Default::default(),
+            probes,
             clock: DisplayTime { frame: 0, hz },
             viewport: Rect::NOTHING,
             labels: Vec::new(),
@@ -226,11 +261,36 @@ impl Driver {
         Ok(driver)
     }
 
-    pub fn execute(&mut self, action: Action) -> Result<Frame<'_>, String> {
+    #[cfg(test)]
+    fn frame(&mut self, action: Action) -> Result<Frame<'_>, String> {
+        let Reply::Frame(frame) = self.execute(action)? else {
+            panic!("expected frame")
+        };
+        Ok(frame)
+    }
+
+    pub fn execute(&mut self, action: Action) -> Result<Reply<'_>, String> {
         let mut png_base64 = None;
+        let mut gpu = None;
         let mut replay_state = None;
+        let serial = self.viewer.recording.serial;
         match action {
+            Action::ProfileStart {} => {
+                self.viewer.recording.start(std::time::Instant::now);
+                return Ok(Reply::ProfileStart { serial });
+            }
+            Action::ProfileRead { after } => {
+                return Ok(Reply::ProfileRead {
+                    overrun: self.viewer.recording.overrun,
+                    samples: self.viewer.recording.read(after),
+                });
+            }
+            Action::ProfileStop {} => {
+                self.viewer.recording.stop();
+                return Ok(Reply::ProfileStop { serial });
+            }
             Action::Observe {} | Action::Inspect {} => {}
+            Action::GpuStatus {} => gpu = Some(&self.probes),
             Action::ReplayState {} => {
                 let Mode::Edit(w) = &self.viewer.mode else {
                     return Err("replay_state requires resident traffic or supply".into());
@@ -321,7 +381,7 @@ impl Driver {
             Mode::Edit(w) => (Some(w), Some(w.navigation.camera()), None),
             Mode::Survey(s) => (None, s.displayed, s.status.as_ref()),
         };
-        Ok(Frame {
+        Ok(Reply::Frame(Frame {
             motion: edit.and_then(|w| w.editor.session.motion()),
             traffic: edit.and_then(|w| w.editor.session.traffic()),
             comparison: edit.and_then(|w| w.playback.comparison.as_ref()),
@@ -342,10 +402,11 @@ impl Driver {
                 recipe: edit.and_then(|w| w.editor.recipe),
                 labels: &self.labels,
                 stats: v.stats,
+                gpu,
                 replay_state,
                 png_base64,
             },
-        })
+        }))
     }
 
     fn advance(&mut self, frames: u32) -> Result<(), String> {
@@ -374,6 +435,7 @@ impl Driver {
     }
 
     fn paint(&mut self, events: Vec<Event>) -> Result<(), String> {
+        self.viewer.recording.begin();
         // Offscreen there is no swapchain to throttle a long replay.
         // Bound outstanding frames, including evicted pages still in use.
         if self.in_flight.is_full() {
@@ -387,7 +449,9 @@ impl Driver {
                 .map_err(|e| format!("waiting for offscreen frame: {e}"))?;
             self.in_flight.remove(0);
         }
+        self.viewer.recording.lap(|p| &mut p.throttle_ns);
         if let Mode::Edit(w) = &mut self.viewer.mode {
+            w.playback.advanced = None;
             w.playback.display_time = Some(self.clock);
         }
         let input = egui::RawInput {
@@ -440,9 +504,11 @@ impl Driver {
             &screen,
         );
         let view = self.output.create_view(&Default::default());
+        let timestamp_writes = self.probes.prepare(&renderer.device, &mut encoder);
         {
             let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("offscreen viewer"),
+                timestamp_writes,
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
                     resolve_target: None,
@@ -463,6 +529,10 @@ impl Driver {
         for id in delta.free.drain() {
             registry.free_texture(&id);
         }
+        self.viewer.recording.finish(match &self.viewer.mode {
+            Mode::Edit(w) => w.playback.advanced,
+            Mode::Survey(_) => None,
+        });
         self.viewport = result?;
         Ok(())
     }
@@ -482,7 +552,35 @@ fn pixel(p: [f32; 2]) -> Result<Pos2, String> {
 #[cfg(test)]
 mod custody;
 #[cfg(test)]
+mod profile;
+#[cfg(test)]
 mod survey;
+
+#[test]
+#[ignore = "offscreen allocation probe; requires a wgpu adapter"]
+fn gpu_probe_paint_allocations() {
+    use crate::traffic::allocations::ALLOCATIONS;
+    for unsupported in [false, true] {
+        let mut driver = Driver::new(Some(Path::new("scenes/town.jsonl"))).unwrap();
+        if unsupported {
+            driver.probes = Probes::Unsupported;
+        }
+        driver.advance(94).unwrap(); // Together with two layout paints, align to probe cadence.
+        let mut counts = [0; 256];
+        for count in &mut counts {
+            let before = ALLOCATIONS.get();
+            driver.advance(1).unwrap();
+            *count = ALLOCATIONS.get() - before;
+        }
+        println!(
+            "{} paint allocations: {counts:?}",
+            serde_json::to_string(&driver.probes).unwrap()
+        );
+        if !matches!(driver.probes, Probes::Disabled) {
+            break;
+        }
+    }
+}
 
 #[test]
 fn display_time_keeps_fractional_ticks_over_a_long_run() {
@@ -521,7 +619,7 @@ fn display_time_pauses_only_beyond_fifteen_due_ticks() {
         // Simulate missing paints, not an ordinary multi-frame advance.
         d.clock.frame += gap;
         d.paint(vec![]).unwrap();
-        let f = d.execute(Action::Observe {}).unwrap();
+        let f = d.frame(Action::Observe {}).unwrap();
         assert_eq!(f.motion.unwrap().tick, tick);
         assert_eq!(f.view.playing, playing);
     }
@@ -597,7 +695,7 @@ fn daylight_changes_the_paused_image_once() {
             w.last_frame.light,
             crate::Environment::new(minute).unwrap().sample().light
         );
-        let f = driver.execute(Action::Advance { frames: 1 }).unwrap();
+        let f = driver.frame(Action::Advance { frames: 1 }).unwrap();
         assert_eq!(f.world.unwrap().environment.minute(), minute);
         assert_eq!(f.motion.unwrap().tick, 180);
         assert!(!f.view.playing);
@@ -611,18 +709,22 @@ fn daylight_changes_the_paused_image_once() {
     driver.execute(click("Copy map JSON")).unwrap();
     let copied = super::Editor::map(driver.copied.as_deref().unwrap()).unwrap();
     assert_eq!(copied.session.world.environment.minute(), 1320);
-    let f = driver.execute(click("Reset layout")).unwrap();
+    let f = driver.frame(click("Reset layout")).unwrap();
     assert_eq!(f.world.unwrap().environment.minute(), 720);
     assert_eq!(f.motion.unwrap().tick, 180);
-    let mut reopened =
-        Driver::from_source(Source::Editor(Box::new(copied)), driver.clock.hz).unwrap();
+    let mut reopened = Driver::from_source(
+        Source::Editor(Box::new(copied)),
+        driver.clock.hz,
+        Probes::requested().unwrap(),
+    )
+    .unwrap();
     reopened
         .execute(Action::Key {
             key: "F6".into(),
             hold: 0,
         })
         .unwrap();
-    let noon = reopened.execute(click("Noon")).unwrap();
+    let noon = reopened.frame(click("Noon")).unwrap();
     assert_eq!(noon.world.unwrap().environment.minute(), 720);
     // A standalone map opens with the first doorway selected. Scroll
     // past its inspector to the layout controls.
@@ -633,7 +735,7 @@ fn daylight_changes_the_paused_image_once() {
         })
         .unwrap();
     reopened.advance(36).unwrap();
-    let reset = reopened.execute(click("Reset layout")).unwrap();
+    let reset = reopened.frame(click("Reset layout")).unwrap();
     assert_eq!(reset.world.unwrap().environment.minute(), 1320);
 }
 
@@ -696,6 +798,7 @@ fn benchmark_avenues() {
         let mut driver = Driver::from_source(
             Source::Editor(Box::new(super::Editor::load(source).unwrap())),
             TICK_HZ,
+            Probes::requested().unwrap(),
         )
         .unwrap();
         if wide {
@@ -722,7 +825,7 @@ fn zoom_changes_static_submission_without_reloading_or_advancing() {
     let mut driver = Driver::new(Some(Path::new("scenes/town.jsonl"))).unwrap();
     let mut counts = Vec::new();
     for line in include_str!("../../tests/traces/visibility.jsonl").lines() {
-        let f = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert_eq!(f.view.editor_error, None);
         assert!(f.view.profiler);
         assert_eq!(f.traffic.unwrap().tick, 0);
@@ -753,7 +856,7 @@ fn vary_one_tree_and_restore_the_forest() {
         .lines()
         .enumerate()
     {
-        let frame = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
+        let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert_eq!(frame.view.editor_error, None);
         let world = frame.world.unwrap();
         let recipe = frame.view.recipe.unwrap();
@@ -806,7 +909,7 @@ fn vary_one_tree_and_restore_without_rebuilding_the_range() {
         .lines()
         .enumerate()
     {
-        let frame = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
+        let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert_eq!(frame.view.editor_error, None);
         let upload = frame.view.stats.last_upload;
         let seed = frame.world.unwrap().sites["tree140"].asset_seed.unwrap();
@@ -833,7 +936,7 @@ fn resident_river_opens_at_the_spillway_and_frames_the_patch() {
     let mut driver = Driver::new(Some(Path::new("scenes/river.jsonl"))).unwrap();
     let mut cameras = Vec::new();
     for line in include_str!("../../tests/traces/river-view.jsonl").lines() {
-        let f = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert_eq!(f.view.editor_error, None);
         if f.view.png_base64.is_some() {
             cameras.push(f.view.camera.unwrap());
@@ -854,7 +957,7 @@ fn frame_zoom_replace_and_restore_a_range() {
         .lines()
         .enumerate()
     {
-        let f = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert_eq!(f.view.editor_error, None);
         assert_eq!(
             f.view.recipe.unwrap().side,
@@ -907,7 +1010,7 @@ fn replace_and_restore_a_town_shift() {
         .lines()
         .enumerate()
     {
-        let f = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert_eq!(f.view.editor_error, None);
         match i {
             2 => {
@@ -942,6 +1045,7 @@ fn benchmark_town_frames() {
     let mut driver = Driver::from_source(
         Source::Editor(Box::new(super::Editor::load(source).unwrap())),
         TICK_HZ,
+        Probes::requested().unwrap(),
     )
     .unwrap();
     driver
