@@ -385,7 +385,7 @@ fn reassignment_retires_partial_crews_without_allocating_and_hashes_counts() {
     let mut t = s.traffic().unwrap().clone();
     assert_eq!(t.census().worker_limit, 1);
     ALLOCATIONS.set(0);
-    t.advance(12000);
+    t.advance(12000).unwrap();
     assert_eq!(ALLOCATIONS.get(), 0);
     assert_eq!(t.status, TrafficStatus::Shortage);
     let before = t.fingerprint(&s.world);

@@ -1204,7 +1204,7 @@ impl Session {
                     Trial::Solo(_) if compact => return Err("start a traffic trial first".into()),
                     Trial::Solo(m) => m.advance(ticks),
                     Trial::Traffic(t) => {
-                        t.advance(ticks);
+                        t.advance(ticks)?;
                         if compact {
                             return Ok(Reply::Census(t.census()));
                         }

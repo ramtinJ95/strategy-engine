@@ -40,7 +40,7 @@ fn replay_clone(lines: &str, expected: TrafficStatus) -> Traffic {
     assert!(copy.moving());
     while copy.moving() && copy.tick < 6000 {
         ALLOCATIONS.set(0);
-        copy.advance(1);
+        copy.advance(1).unwrap();
         assert_eq!(
             ALLOCATIONS.get(),
             0,
