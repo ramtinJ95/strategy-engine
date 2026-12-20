@@ -2,6 +2,7 @@
 //! save/settle are barriers; focus and pump never wait for the storage worker.
 mod large;
 mod storage;
+pub(crate) use storage::identity;
 #[cfg(feature = "viewer")]
 pub(crate) mod view;
 mod worker;
@@ -192,6 +193,14 @@ impl Stream {
 impl Cache {
     pub(crate) fn open(path: &Path, renderer: Option<&Renderer>) -> Result<Self, String> {
         let (store, header) = storage::Store::open(path).map_err(|e| e.to_string())?;
+        Self::from_store(store, header, renderer)
+    }
+
+    fn from_store(
+        store: storage::Store,
+        header: storage::Header,
+        renderer: Option<&Renderer>,
+    ) -> Result<Self, String> {
         let mut upload = StaticUpload::default();
         let fixed = if let Some(r) = renderer {
             let wet_side = header.recipe.hydrology.map(|_| header.recipe.side);

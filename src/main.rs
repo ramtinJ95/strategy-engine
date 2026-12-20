@@ -1,13 +1,21 @@
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
-use strategy_engine::{Command, Session, regions, scenario::Scenario};
+use strategy_engine::{
+    Command, Session, regions,
+    scenario::{Candidate, Scenario},
+};
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum ScenarioCommand {
     DescribeScenario {
         revision: String,
+        #[serde(default)]
+        bake: bool,
+    },
+    Region {
+        action: regions::Action,
     },
     OpenScenario {
         revision: String,
@@ -123,13 +131,31 @@ fn main() -> io::Result<ExitCode> {
         && !dir.starts_with('-')
     {
         let scenario = Scenario::new(dir.as_ref())?;
-        let mut session = Session::default();
+        let mut active = Candidate::Resident(Box::default());
         return stream(|cmd, out| {
             use ScenarioCommand::*;
             let (result, manifest) = match cmd {
-                DescribeScenario { revision } => ("described", scenario.describe(&revision)?),
-                OpenScenario { revision } => ("opened", scenario.open(&revision, &mut session)?),
+                DescribeScenario { revision, bake } => {
+                    ("described", scenario.describe_with_bake(&revision, bake)?)
+                }
+                OpenScenario { revision } => {
+                    let (candidate, manifest) = scenario.candidate(&revision)?;
+                    active = candidate;
+                    ("opened", manifest)
+                }
+                Region { action } => {
+                    let Candidate::Survey(stream) = &mut active else {
+                        return Err("region actions require a bake-only scenario".into());
+                    };
+                    if matches!(action, regions::Action::Save { .. }) {
+                        return Err("scenario bake is read-only".into());
+                    }
+                    return Ok(serde_json::to_writer(out, &stream.execute(action)?));
+                }
                 Resident(command) => {
+                    let Candidate::Resident(session) = &mut active else {
+                        return Err("bake-only scenario requires a region action".into());
+                    };
                     return Ok(serde_json::to_writer(out, &session.execute(command)?));
                 }
             };

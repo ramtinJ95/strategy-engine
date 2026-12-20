@@ -1,7 +1,11 @@
 //! Headless, read-only scenario revisions. Files live under a trusted, immutable root.
 use crate::{
-    Command, Session,
+    Command, Recipe, Session,
     fingerprint::{Canonical, Section, VERSION},
+    regions::{
+        Stream,
+        identity::{self, Bake},
+    },
     validate_id,
 };
 use serde::{Deserialize, Serialize};
@@ -12,14 +16,19 @@ use std::{
 };
 
 const FORMAT: u32 = 1;
+const BAKED: u32 = 2;
+
+pub enum Candidate {
+    Resident(Box<Session>),
+    Survey(Box<Stream>),
+}
 
 pub struct Scenario {
     root: PathBuf,
     build: String,
 }
 
-// Reserve bake and scripts (module content + API identity) for later formats.
-// Reject rather than ignore those dependencies in a resident-only revision.
+// Reserve scripts (module content + API identity) for a later format.
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
@@ -29,6 +38,18 @@ pub struct Manifest {
     fingerprint_version: u32,
     source: String,
     layout: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_bake"
+    )]
+    bake: Option<Bake>,
+}
+
+fn present_bake<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Bake>, D::Error> {
+    Bake::deserialize(d)
+        .map(Some)
+        .map_err(|e| serde::de::Error::custom(format!("invalid bake identity: {e}")))
 }
 
 impl Scenario {
@@ -52,23 +73,30 @@ impl Scenario {
 
     /// Authoring only. The caller publishes this manifest last, under a fresh revision.
     pub fn describe(&self, revision: &str) -> Result<Manifest, String> {
-        let dir = self.directory(revision)?;
-        let (candidate, source) = load(&dir, None)?;
-        Ok(Manifest {
-            format: FORMAT,
-            revision: revision.into(),
-            build: self.build.clone(),
-            fingerprint_version: VERSION,
-            source,
-            layout: Section::plan(&candidate.world).finish(),
-        })
+        self.describe_with_bake(revision, false)
+    }
+
+    pub fn describe_with_bake(&self, revision: &str, bake: bool) -> Result<Manifest, String> {
+        let (_, manifest) = self.prepare(revision, &self.directory(revision)?, bake, None)?;
+        Ok(manifest)
     }
 
     pub fn open(&self, revision: &str, live: &mut Session) -> Result<Manifest, String> {
+        let (Candidate::Resident(candidate), manifest) = self.candidate(revision)? else {
+            return Err("bake-only scenario requires a survey".into());
+        };
+        *live = *candidate;
+        Ok(manifest)
+    }
+
+    pub fn candidate(&self, revision: &str) -> Result<(Candidate, Manifest), String> {
         let dir = self.directory(revision)?;
         let manifest: Manifest = serde_json::from_str(&read(&dir, "manifest.json", 4096)?)
             .map_err(|e| format!("invalid manifest: {e}"))?;
-        if manifest.format != FORMAT || manifest.fingerprint_version != VERSION {
+        let baked = manifest.bake.is_some();
+        if manifest.format != (if baked { BAKED } else { FORMAT })
+            || manifest.fingerprint_version != VERSION
+        {
             return Err("unsupported scenario or fingerprint version".into());
         }
         if manifest.revision != revision {
@@ -77,12 +105,67 @@ impl Scenario {
         if manifest.build != self.build {
             return Err("scenario build mismatch".into());
         }
-        let (candidate, _) = load(&dir, Some(&manifest.source))?;
-        if Section::plan(&candidate.world).finish() != manifest.layout {
-            return Err("plan layout mismatch".into());
-        }
-        *live = candidate;
-        Ok(manifest)
+        self.prepare(revision, &dir, baked, Some(&manifest))
+    }
+
+    fn prepare(
+        &self,
+        revision: &str,
+        dir: &Path,
+        baked: bool,
+        expected: Option<&Manifest>,
+    ) -> Result<(Candidate, Manifest), String> {
+        let (command, source) = load(dir, expected.map(|m| m.source.as_str()))?;
+        // Isolate even an engine assertion during terrain assembly. No live state
+        // crosses this unwind boundary; the panic hook still reports the fault.
+        std::panic::catch_unwind(move || {
+            let (session, layout) = match command {
+                Command::Map { .. } => {
+                    let mut session = Box::<Session>::default();
+                    session.execute(command)?;
+                    let layout = Section::plan(&session.world).finish();
+                    (Some(session), layout)
+                }
+                Command::Generate { recipe } if baked && Recipe::bake_only(recipe.side) => {
+                    (None, identity::recipe_id(recipe))
+                }
+                _ if baked => {
+                    return Err("scenario requires one map command or a bake-only recipe".into());
+                }
+                _ => return Err("scenario requires one map command".into()),
+            };
+            if expected.is_some_and(|m| m.layout != layout) {
+                return Err("plan layout mismatch".into());
+            }
+            let (candidate, bake) = if baked {
+                let (id, verified) =
+                    identity::verify(dir, &layout, expected.and_then(|m| m.bake.as_ref()))
+                        .map_err(|e| format!("invalid scenario bake: {e}"))?;
+                let target = match session {
+                    Some(session) => Candidate::Resident(session),
+                    None => Candidate::Survey(Box::new(verified.survey()?)),
+                };
+                (target, Some(id))
+            } else {
+                (
+                    Candidate::Resident(session.ok_or("missing scenario bake")?),
+                    None,
+                )
+            };
+            Ok((
+                candidate,
+                Manifest {
+                    format: if baked { BAKED } else { FORMAT },
+                    revision: revision.into(),
+                    build: self.build.clone(),
+                    fingerprint_version: VERSION,
+                    source,
+                    layout,
+                    bake,
+                },
+            ))
+        })
+        .map_err(|_| "engine panicked validating plan")?
     }
 }
 
@@ -105,7 +188,7 @@ fn read(dir: &Path, name: &str, limit: u64) -> Result<String, String> {
     Ok(text)
 }
 
-fn load(dir: &Path, expected: Option<&str>) -> Result<(Session, String), String> {
+fn load(dir: &Path, expected: Option<&str>) -> Result<(Command, String), String> {
     let text = read(dir, "plan.jsonl", 1 << 20)?;
     let mut source = Section::new("source");
     text.feed(&mut source);
@@ -120,16 +203,5 @@ fn load(dir: &Path, expected: Option<&str>) -> Result<(Session, String), String>
         return Err("plan exceeds collection limits".into());
     }
     let command = serde_json::from_str(&text).map_err(|e| format!("invalid plan: {e}"))?;
-    if !matches!(command, Command::Map { .. }) {
-        return Err("scenario requires one map command".into());
-    }
-    // Isolate even an engine assertion during terrain assembly. No live state
-    // crosses this unwind boundary; the panic hook still reports the fault.
-    let candidate = std::panic::catch_unwind(move || {
-        let mut candidate = Session::default();
-        candidate.execute(command)?;
-        Ok::<_, String>(candidate)
-    })
-    .map_err(|_| "engine panicked validating plan")??;
-    Ok((candidate, source))
+    Ok((command, source))
 }
