@@ -251,6 +251,17 @@ impl Leg {
         }))
     }
 
+    fn pose(&self, world: &World, a: &Agent) -> crate::Pose {
+        let trip = &self.forecast;
+        trip.foot_pose(
+            world,
+            a.position,
+            trip.goal(a.elapsed).min(trip.distance),
+            a.state == State::Walking,
+            |d| self.point(d),
+        )
+    }
+
     fn sample(&self, elapsed: u64) -> (DVec3, usize, State) {
         let distance = self.forecast.goal(elapsed).min(self.forecast.distance);
         let (point, end) = self.point(distance);
@@ -556,15 +567,7 @@ impl Traffic {
         } else {
             &lane.leg
         };
-        let trip = &leg.forecast;
-        let distance = trip.goal(a.elapsed).min(trip.distance);
-        Ok(trip.foot_pose(
-            world,
-            a.position,
-            distance,
-            a.state == State::Walking,
-            |d| leg.point(d),
-        ))
+        Ok(leg.pose(world, a))
     }
 
     pub(crate) fn lane_distance(&self) -> Result<LaneDistance, String> {
@@ -761,7 +764,13 @@ impl Traffic {
             })
     }
 
-    pub(crate) fn poses(&self, output: &mut Frame, camera: crate::Camera, floor: f32) {
+    pub(crate) fn poses(
+        &self,
+        world: &World,
+        output: &mut Frame,
+        camera: crate::Camera,
+        floor: f32,
+    ) {
         let visible = camera.traffic_view(floor, output.light.direction);
         for a in &self.agents {
             let Some(p) = a.position.filter(|p| visible(*p)) else {
@@ -773,8 +782,7 @@ impl Traffic {
                 p,
                 DVec3::new(WIDTH, HEIGHT, WIDTH),
                 trip.heading_at(a.next),
-                trip.goal(a.elapsed),
-                a.state == State::Walking,
+                lane.leg.pose(world, a),
             );
             output.push(pose, !lane.returning && lane.flow.cargo.is_some());
         }

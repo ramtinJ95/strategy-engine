@@ -775,12 +775,7 @@ impl World {
 
 impl Session {
     fn prepare_frame(&self, frame: &mut render::Frame, camera: Camera, floor: f32) {
-        frame.prepare(
-            self.world.environment.sample(),
-            self.trial.as_ref(),
-            camera,
-            floor,
-        );
+        frame.prepare(&self.world, self.trial.as_ref(), camera, floor);
     }
 
     pub fn motion(&self) -> Option<&Motion> {
