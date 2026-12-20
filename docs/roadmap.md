@@ -579,20 +579,22 @@ but cannot keep a population working across streamed regions.
 - [x] Track [supply tickets by resident](testing.md#follow-a-grain-ticket) with a bounded custody log before reassignment (#77)
 - [x] Read [active tickets and ordered custody events](testing.md#follow-a-grain-ticket) without advancing supply (#89)
 - [x] Show the same [active tickets and custody events](testing.md#follow-a-grain-ticket) in the delivery panel (#103)
-- [ ] Keep the delivery panel open on clicks inside it with `PopupCloseBehavior::CloseOnClickOutside` (in review: #135)
-- [ ] Format `Holder` in the panel with an exhaustive match instead of `{:?}` so a variant rename cannot make labels drift from protocol names (in review: #135)
-- [ ] Test a wrapped custody ring in the panel: show the banner only when `truncated` and show `#—` when an active ticket’s event was evicted (`null` sequence in the trace) (in review: #135)
-- [ ] Test that `Editor::load` skips `custody_trace` lines like other read-only queries, including an invalid one (in review: #135)
+- [x] Keep the delivery panel open on clicks inside it with `PopupCloseBehavior::CloseOnClickOutside` (#135)
+- [x] Format `Holder` in the panel with an exhaustive match instead of `{:?}` so a variant rename cannot make labels drift from protocol names (#135)
+- [x] Test a wrapped custody ring in the panel: show the banner only when `truncated` and show `#—` when an active ticket’s event was evicted (`null` sequence in the trace) (#135)
+- [x] Test that `Editor::load` skips `custody_trace` lines like other read-only queries, including an invalid one (#135)
 - [ ] Let `custody_trace` omit or page `active`: each page repeats up to 16,384 rows (3.9 MiB measured, about 6.8 MiB with 64-byte IDs)
 - [ ] When paging `active`, avoid rebuilding the trace every frame the panel stays open at the same tick (about 1 ms in debug at 16,384 residents)
 - [x] Test `since == last + 1` on a wrapped ring and `custody_trace` refusals for solo travel, a shuttle and `--drive` (#114)
-- [ ] Compare the fingerprint before and after a refused `custody_trace`: `trial.reply()` omits `Traffic.custody` and other `serde(skip)` state (in review: #135)
+- [x] Compare the fingerprint before and after a refused `custody_trace`: `trial.reply()` omits `Traffic.custody` and other `serde(skip)` state (#135)
 - [x] Report “unsupported outside a resident session” rather than “unknown variant” for malformed `custody_trace` and `fingerprint` lines in `--regions` and `--drive` (#121)
 - [x] Say “1 to 256” instead of `1..256` in limit errors or adopt one inclusive notation across refusals (#121)
-- [ ] Pin one literal resident argument error in `malformed_resident_queries_keep_their_argument_errors`; it computes expected messages with the same decoder (in review: #135)
-- [ ] Try a malformed array such as `["custody_trace","bad"]` in `tests/traces/resident-queries.jsonl`; line 7 is valid on the resident engine and misses the fallback decoder (in review: #135)
+- [x] Pin one literal resident argument error in `malformed_resident_queries_keep_their_argument_errors`; it computes expected messages with the same decoder (#135)
+- [x] Try a malformed array such as `["custody_trace","bad"]` in `tests/traces/resident-queries.jsonl`; line 7 is valid on the resident engine and misses the fallback decoder (#135)
 - [ ] Adopt one inclusive notation across range refusals; only `custody trace limit must be 1 to 256` does not use `..`
-- [ ] Rename `survey_explicitly_rejects_resident_fingerprint` to reflect all ten lines in the resident query trace (in review: #135)
+- [x] Rename `survey_explicitly_rejects_resident_fingerprint` to reflect all ten lines in the resident query trace (#135)
+- [ ] Click a scroll row and the `Delivery requests` label while the custody panel is open in `delivery_panel_matches_session_across_pickup_and_credit`
+- [ ] Pin `replies[3]` and `replies[5]` of the resident query trace as literals too
 - [ ] When release or cancellation first returns tickets, bound `reusable` by its preallocated capacity, avoid linear removal and count allocations on the live return path
 - [ ] Trace one carrier and load through reassignment before pickup, in transit and after hand-off
 - [x] Measure [distance travelled per lane](testing.md#measure-distance-travelled) in single-trip resident traffic (#87)
