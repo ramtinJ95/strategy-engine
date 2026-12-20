@@ -604,7 +604,10 @@ fn layouts(full: bool, legacy: bool) -> Vec<Site> {
             .enumerate()
             {
                 for (r, roof) in [Roof::Gable, Roof::Hip].into_iter().enumerate() {
-                    for (a, kind) in [Archetype::House, Archetype::Mill].into_iter().enumerate() {
+                    for (a, kind) in [Archetype::House, Archetype::Mill, Archetype::Store]
+                        .into_iter()
+                        .enumerate()
+                    {
                         if legacy && (r != 0 || a != 0) {
                             continue;
                         }
@@ -1365,7 +1368,9 @@ fn opening_limits(cases: &[OpeningCase]) {
                 let mut data: serde_json::Value =
                     serde_json::from_str(include_str!("../../assets/buildings.json")).unwrap();
                 // Allow the tallest head under the steepest generated hip.
-                data["house"]["wall_cm"][0] = 300.into();
+                for name in ["house", "store"] {
+                    data[name]["wall_cm"][0] = 300.into();
+                }
                 data["door"]["width"] = width.into();
                 data["door"]["head"] = head.into();
                 for name in ["window", "slit"] {

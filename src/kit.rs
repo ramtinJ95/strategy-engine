@@ -45,6 +45,7 @@ pub enum Archetype {
     #[default]
     House,
     Mill,
+    Store,
 }
 
 /// Space reserved above the plot for trees and future attachments.
@@ -107,7 +108,8 @@ pub(crate) struct Hip {
     pub ridge_fraction: f32,
 }
 
-/// Inclusive height intervals in centimetres. Other lists are uniform choices.
+/// Inclusive height intervals in centimetres. Each list entry has one
+/// ticket in the draw; repeat an entry to increase its weight.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Building {
@@ -137,6 +139,7 @@ pub(crate) struct BuildingKit {
     pub town_eave_lip: f32,
     house: Building,
     mill: Building,
+    store: Building,
 }
 
 static KIT: LazyLock<Result<BuildingKit, String>> =
@@ -204,7 +207,11 @@ impl BuildingKit {
         if !(0.2..=0.8).contains(&kit.hip.ridge_fraction) {
             return Err("hip ridge_fraction must be 0.2..0.8".into());
         }
-        for (name, b) in [("house", &kit.house), ("mill", &kit.mill)] {
+        for (name, b) in [
+            ("house", &kit.house),
+            ("mill", &kit.mill),
+            ("store", &kit.store),
+        ] {
             for (field, [min, max], lo, hi) in [
                 ("wall_cm", b.wall_cm, 260, 600),
                 ("rise_cm", b.rise_cm, 50, 400),
@@ -254,6 +261,7 @@ impl BuildingKit {
         let b = match archetype {
             Archetype::House => &self.house,
             Archetype::Mill => &self.mill,
+            Archetype::Store => &self.store,
         };
         let roll = &mut Stream::new(seed, 0);
         site.asset_seed = Some(seed);

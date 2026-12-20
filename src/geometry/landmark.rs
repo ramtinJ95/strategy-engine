@@ -23,7 +23,7 @@ impl RoofFrame {
 }
 
 impl Model {
-    pub(super) fn landmark(&mut self, kit: Landmark, roof: &RoofFrame) {
+    pub(super) fn landmark(&mut self, kit: Landmark, roof: &RoofFrame, cap: Paint) {
         let RoofFrame {
             eaves,
             axis,
@@ -58,7 +58,7 @@ impl Model {
                     );
                 }
             }
-            Landmark::Lantern => self.lantern(ridge, roof),
+            Landmark::Lantern => self.lantern(ridge, roof, cap),
         }
     }
 
@@ -89,13 +89,13 @@ impl Model {
         }
     }
 
-    fn lantern(&mut self, ridge: Vec3, roof: &RoofFrame) {
+    fn lantern(&mut self, ridge: Vec3, roof: &RoofFrame, cap: Paint) {
         self.tower(
             ridge - UP * roof.rise,
             roof.rise + 1.18,
             1.21,
             1.72,
-            painted("tile", [81, 148, 127]),
+            cap,
             roof,
         );
         for n in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {

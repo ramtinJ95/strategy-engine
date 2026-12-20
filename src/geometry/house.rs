@@ -197,7 +197,7 @@ impl Model {
                 m.shell_end = m.pieces.len();
             }
             if let Some(landmark) = site.landmark {
-                m.landmark(landmark, &frame);
+                m.landmark(landmark, &frame, super::lantern_tile(site, tile));
             }
             if let Some(back) = hearth
                 && site.landmark.is_none()

@@ -9,6 +9,22 @@ fn building(id: &str, placed: &crate::PlacedSite, seed: u32) {
     let mill = id.split('-').next() == Some("mill");
     assert_eq!(c.archetype == Archetype::Mill, mill);
     assert_eq!(placed.landmark == Some(Landmark::Sails), mill);
+    let store = id.split('-').next() == Some("store");
+    assert_eq!(c.archetype == Archetype::Store, store);
+    assert_eq!(placed.landmark == Some(Landmark::Lantern), store);
+    if store {
+        assert_eq!(
+            (c.plaster, c.tile),
+            (crate::Finish::Sage, crate::Finish::Slate)
+        );
+        assert_ne!(c.side_bay, Bay::Solid);
+        let cap = &placed.model.pieces[placed.model.shell_end..];
+        let faces: Vec<_> = cap
+            .iter()
+            .filter_map(|(shape, paint)| matches!(shape, Shape::Triangle(_)).then_some(*paint))
+            .collect();
+        assert_eq!(faces, [c.tile.paint(); 4]);
+    }
     assert_eq!(c.eave_lip, Some(kit().unwrap().town_eave_lip));
     assert_eq!(c.crown_clearance, crate::CrownClearance::Model);
     assert_eq!(placed.door_angle, Some(90.));
@@ -55,6 +71,7 @@ fn planted_wards() {
         unreachable!()
     };
     let mut count = 0;
+    let mut bays = [[0; 3]; 4];
     for seed in 0..100 {
         let world = Recipe { seed, ..recipe }.build().unwrap();
         let map = world.snapshot();
@@ -65,6 +82,18 @@ fn planted_wards() {
             let path = path.as_ref().unwrap();
             let site = &world.sites[id];
             building(id, site, seed);
+            let role = match id.split('-').next().unwrap() {
+                "bakery" => 1,
+                "store" => 2,
+                "mill" => 3,
+                _ => 0,
+            };
+            let bay = match site.construction.unwrap().side_bay {
+                Bay::Window => 0,
+                Bay::Slit => 1,
+                Bay::Solid => 2,
+            };
+            bays[role][bay] += 1;
             let bounds = projection(site.model.bounds);
             for tree in &trees {
                 assert!(
@@ -99,4 +128,9 @@ fn planted_wards() {
         count * 2
     );
     assert_eq!(count, 100 * 112);
+    eprintln!("window/slit/solid by home, bakery, store, mill: {bays:?}");
+    for row in &bays[..2] {
+        let fraction = row[2] as f64 / row.iter().sum::<usize>() as f64;
+        assert!((0.10..0.15).contains(&fraction));
+    }
 }

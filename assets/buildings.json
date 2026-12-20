@@ -13,9 +13,17 @@
     "wall_cm": [290, 410], "rise_cm": [105, 320],
     "roofs": ["gable", "hip"],
     "front_bays": ["window", "slit"],
-    "side_bays": ["window", "slit", "solid"],
+    "side_bays": ["window", "window", "window", "window", "slit", "slit", "slit", "solid"],
     "plaster": ["lime", "ochre", "sage", "chalk"],
     "tiles": ["tile", "clay", "slate"]
+  },
+  "store": {
+    "wall_cm": [290, 410], "rise_cm": [105, 320],
+    "roofs": ["gable", "hip"],
+    "front_bays": ["window", "slit"],
+    "side_bays": ["window", "slit"],
+    "plaster": ["sage"],
+    "tiles": ["slate"]
   },
   "mill": {
     "wall_cm": [405, 535], "rise_cm": [150, 265],

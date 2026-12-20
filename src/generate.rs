@@ -345,11 +345,11 @@ impl Recipe {
 
     fn roll_plot(self, site: &mut Site, slot: u8, seed: u32) -> Result<(), String> {
         if matches!(self.landscape, Landscape::Street | Landscape::Town) {
-            // The mill belongs to plot slot 1, even if its sails are removed later.
-            let archetype = if slot == 1 {
-                Archetype::Mill
-            } else {
-                Archetype::House
+            // Removing sails or lantern later doesn't change the slot's rolls.
+            let archetype = match slot {
+                1 => Archetype::Mill,
+                2 => Archetype::Store,
+                _ => Archetype::House,
             };
             let kit = crate::kit::kit()?;
             kit.roll(site, archetype, seed);

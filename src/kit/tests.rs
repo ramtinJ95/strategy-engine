@@ -146,6 +146,7 @@ fn invalid_parts_and_edits_have_named_errors() {
         ("/house/rise_cm", json!([105, 400]), "eaves"),
         ("/house/wall_cm", json!([490, 300]), "wall_cm"),
         ("/mill/tiles", json!([]), "mill.tiles"),
+        ("/store/side_bays", json!([]), "store.side_bays"),
         ("/mill/front_bays", json!(["absent"]), "absent"),
         ("/frame", json!("unknown"), "unknown"),
     ] {
@@ -261,7 +262,11 @@ fn roll_filters_are_not_save_constraints() {
 #[test]
 fn landmarks_never_select_an_archetype() {
     let mut s = street(recipe().seed);
-    for (id, kind) in [("mill", Archetype::Mill), ("home1", Archetype::House)] {
+    for (id, kind) in [
+        ("mill", Archetype::Mill),
+        ("home1", Archetype::House),
+        ("store", Archetype::Store),
+    ] {
         let mut original = s.world.sites[id].plan.clone();
         assert_eq!(original.construction.unwrap().archetype, kind);
         let mut reroll = original.clone();
