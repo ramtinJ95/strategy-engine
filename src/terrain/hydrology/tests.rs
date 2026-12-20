@@ -379,7 +379,9 @@ fn wet_footprint_is_connected_level_and_contained_to_the_last_bank() {
             peak: 14.,
         };
         let land = relief.bake().unwrap();
-        let graph = relief.drainage(|p| land.height(p) as f32);
+        // Field::height returns zero outside the frame. Exercise the
+        // lattice itself so an invalid fit sample cannot masquerade as dry.
+        let graph = relief.drainage(|p| land.grid.height(p) as f32);
         for (release_lps, runoff_mm_day) in [(50, 0), (50, 100), (8000, 0), (8000, 100), (1450, 20)]
         {
             let plan = Hydrology {
@@ -391,7 +393,7 @@ fn wet_footprint_is_connected_level_and_contained_to_the_last_bank() {
                 runoff_mm_day,
             };
             let river = graph
-                .river(plan, seed, |p| land.height(p))
+                .river(plan, seed, |p| land.grid.height(p))
                 .unwrap_or_else(|e| panic!("{relief:?}, {plan:?}: {e}"));
             check_footprint(&river, &land);
             let cut = |x, z| {
