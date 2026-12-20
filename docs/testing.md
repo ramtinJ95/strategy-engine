@@ -1916,6 +1916,45 @@ Three controls explain what the simulation must preserve:
   only the region under the box misses the tree. The ID is specific to
   seed 73 and the current scatter order; changing that order can rename it.
 
+### Probe physical terrain and obstacles without a camera
+
+Use the four-home `pass.sqlite` [baked above](#compare-resident-and-streamed-routes),
+before removing any props. The headless `--navigation` mode accepts a
+read-only `probe`. It needs neither `focus` nor `settle`.
+
+```sh
+"$bin" --regions --navigation "$dir/pass.sqlite" <<'EOF'
+{"op":"probe","query":{"kind":"sample","at":[96.01,30.77]}}
+{"op":"probe","query":{"kind":"sweep","from":[-96.5,32,-99],"to":[-96.5,0,-99],"size":[0.05,0.05,0.05]}}
+{"op":"inspect"}
+EOF
+cargo test --locked --lib regions::physical
+```
+
+At revision 0 expect ground elevation `0.09442711934447255`, relief and
+zero water depth. The sweep first hits `tree108` foliage owned by `[2,1]`,
+even though the box stays in `[1,1]`. Inspect still shows no focus, no
+resident regions, no pending load, zero publications and zero GPU bytes.
+
+`sample` uses the resident map origin for triangle weights, including on
+either side of a seam. The older `surface` survey keeps its local arithmetic.
+`sweep` reports the first impact per obstacle (all relief counts as one),
+ordered by fraction of the original segment, terrain before site IDs on
+ties. These are geometry queries, not a forecast or permission to travel.
+
+Simulation and presentation each have one outstanding read and a separate
+reply slot on the storage worker. Between CPU pages the worker services a
+waiting load or save. Only the headless command waits for the probe. If a
+save overtakes it, the entire read fails with `stale physical read`.
+
+The CPU cache holds two FIFO pages of at most 1 MiB each (308 sites per
+page). A probe visits at most 512 pages and collects at most 4,096 contacts
+before merging relief. Exceeding a limit fails the read, never truncates it.
+The 2 MiB work budget charges a 512 KiB decode reserve, the query, contact
+vector growth and ID capacity, excluding SQLite, thread and transport costs.
+The revisit test pins 12 loads, 63,414 cached bytes and 527,216 charged
+work bytes on the 64-bit test build.
+
 ## Cross a terrace
 
 The optional plan field `"terrace":{"edge_z":-3,"stair_x":2,"steps":16}`
