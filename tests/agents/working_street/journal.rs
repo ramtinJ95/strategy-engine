@@ -384,6 +384,38 @@ fn restore(live: &mut Session, plan: &Value, saved: &Value) -> Result<Value, Str
 }
 
 #[test]
+fn journal_restore_keeps_daylight_and_continues_from_its_order() {
+    let mut source = recording();
+    let plan = json!(source.world);
+    let mut control = scene(STREET);
+    for cmd in [
+        orders(),
+        json!({"op":"step","ticks":10}),
+        json!({"op":"set_time","minute":600}),
+        json!({"op":"step","ticks":10}),
+    ] {
+        same(&mut source, &mut control, &cmd);
+    }
+    let mut live = other_trip();
+    let saved = trace(&mut source);
+    restore(&mut live, &plan, &saved).unwrap();
+    assert_eq!(trace(&mut live), saved);
+    assert_eq!(live.world.environment.minute(), 600);
+    same(
+        &mut live,
+        &mut control,
+        &json!({"op":"set_time","minute":840}),
+    );
+    compare_next_turn(&mut live, &mut control);
+    let longer = trace(&mut live);
+    assert_eq!(longer["plan"], saved["plan"]);
+    assert_eq!(longer["target"]["last_applied_seq"], 3);
+    restore(&mut live, &plan, &longer).unwrap();
+    assert_eq!(live.world.environment.minute(), 840);
+    same(&mut live, &mut control, &json!({"op":"fingerprint"}));
+}
+
+#[test]
 fn restores_over_another_trip_and_continues_through_both_fuel_cursors() {
     let mut control = scene(STREET);
     let plan = json!(control.world);
