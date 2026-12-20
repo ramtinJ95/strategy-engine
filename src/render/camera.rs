@@ -392,13 +392,19 @@ mod tests {
             let along = Vec3::new(s, 0., c);
             let across = Vec3::new(c, 0., -s);
             let tilt = tilt.to_radians();
+            // The renderer projects all 1,440 keys: the moon replaces the
+            // sun at night and the map still runs in the ambient-only turns.
             for minute in crate::Environment::FIRST..=crate::Environment::LAST {
-                let sun = crate::Environment::new(minute)
+                let direction = crate::Environment::new(minute)
                     .unwrap()
                     .sample()
                     .light
                     .direction;
-                let m = camera.matrices(heights, sun)[1];
+                let m = camera.matrices(heights, direction)[1];
+                // Exercise non-unit Y even for keys authored with Y = 1.
+                // Doubling a direction is exact and must not change its map.
+                let sun = direction * 2.;
+                assert_eq!(m, camera.matrices(heights, sun)[1], "{span} m {minute}");
                 // Project the eight corners in metres, relative to the
                 // camera target. No use of the renderer's box calculation.
                 let right = Vec3::Y.cross(sun).normalize();
@@ -414,7 +420,10 @@ mod tests {
                         }
                     }
                 }
-                let fit = ((sun - SUN).length() / 0.18).min(1.);
+                // Fit and caster travel depend on displacement per metre
+                // of rise, not the magnitude of the authored direction.
+                let per_rise = sun / sun.y;
+                let fit = ((per_rise - SUN).length() / 0.18).min(1.);
                 let side = minimum.max(radius * (1.002 + 0.002 * fit) + 0.1);
                 let half = [0, 1].map(|i| m.row(i).truncate().length().recip());
                 for (i, width) in half.into_iter().enumerate() {
@@ -425,7 +434,8 @@ mod tests {
                 let depth = (m.row(2).truncate().length().recip() + 0.1) / 2.;
                 let rise = (target_y - heights[0]).max(heights[1] - target_y);
                 let expected =
-                    (rise * sun.length() + side * sun.x.hypot(sun.z) + 1.).max(minimum * 2.);
+                    (rise * per_rise.length() + side * per_rise.x.hypot(per_rise.z) + 1.)
+                        .max(minimum * 2.);
                 assert!(
                     (depth - expected).abs() < 1e-4,
                     "{span} m {minute}: {depth} vs {expected}"
