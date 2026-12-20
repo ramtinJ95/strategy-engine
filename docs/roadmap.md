@@ -318,7 +318,11 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Pin today's portal-only retry: a shelf house beside a shorter authored spur still gets the 10 m stair connection (#125)
 - [ ] Assert that `generated_roads` is empty after the authored `short` road is added in `terrace_rim_retry_skips_a_shorter_connection_to_an_authored_road`
 - [ ] Reuse the router across rim rejections while the roads are unchanged, or bound the work: each later road can trigger another solve of a retried anchor, giving O(N²) loop passes
-- [ ] Normalise decimal flush faces like heights: `center: [0,0.2]`, `size: [16.2,12]` and `edge_z: -7.9` currently miss by a rounding step
+- [x] [Normalise decimal flush faces](testing.md#decimal-terrace-faces) like heights: `center: [0,0.2]`, `size: [16.2,12]` and `edge_z: -7.9` (#108)
+- [ ] Draw the SVG preview’s south edge from the span bounds; the rectangle starts at the resolved north face but takes its height from `world_size`
+- [ ] Test an unattached east–west span beside a terrace when its north face matches `edge_z` in whole-centimetre arithmetic
+- [ ] Check the 4 m shoulders at a resolved rim: `opening_width <= size[0] - 8` uses the authored length, not the resolved length
+- [ ] Pin the limits of decimal face resolution: only the north face attached to a terrace uses the declared edge; free faces still use the binary size
 - [x] Pin north before south in `Crossing::grades` and the position of `north_terrace_x` in the `Span` fingerprint encoding (#100, #125)
 - [x] Assert the pick's ground point and elevation beside the terrace rim (about `[1, z]` and 3.6) so a side-face hit cannot pass (#100)
 - [x] Document and pin the nearly parallel approach to the north terrace landing: `[[-7, -9 - 1e-12], [1, -9]]` is accepted while the exactly parallel road is refused (#125)
@@ -348,18 +352,20 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Fit or refuse a river near the map edge without sampling beyond the terrain (#74)
 - [x] Pin the frame-inclusive bound of the 5 m outlet probe in the edge tests and sample the lattice directly in the wet-footprint test (#90)
 - [x] Sample the lattice directly in the remaining hydrology unit tests (varied shores, conservation, fitted profile, the ignored sweeps and the survey closures) and assert the frame bound there in release builds, where the lattice only debug-asserts (#98)
-- [ ] Check each axis separately in `lattice_height` so a single-axis NaN probe fails, and fix the `turn_followups` comment (the shoulder top and the cap are both at 5 m)
+- [x] Check each axis separately in `lattice_height` so a single-axis NaN probe fails, and fix the `turn_followups` comment (the shoulder top and the cap are both at 5 m) (#131)
 - [x] Assert that river stations stay 4 m inside the frame where the rim check reads its 4 m stencil (#90)
 - [x] Make `water` report the same `bed_elevation` on a bank slab inside and outside the relief extent (#105)
 - [x] State who owns the shared deck–bank rim for `water` or align it with `surface`: at the south bank rim (z = 44), `surface` names the span but `water` reports the bank bed; one ULP toward the deck `water` reports 0 (#122)
 - [x] Assert zero `wetness`, `current` and `discharge_lps` at bank points in `bank_bed_is_the_same_ground_on_both_sides_of_the_relief_frame` and document bank slab wetness 0 in `docs/testing.md` (#122)
-- [ ] Unit-test `World::water` on a bank over wet grid cells: wetness, current and discharge must be zero. Valid banks sit on dry cells, so copying grid wetness passes the session test
+- [x] Unit-test `World::water` on a bank over wet grid cells: wetness, current and discharge must be zero. Valid banks sit on dry cells, so copying grid wetness passes the session test (#131)
+- [ ] Assert `surface_elevation.is_some()` and `bed_elevation != 5.` on the flowing cell before installing the bank in `bank_replaces_even_a_flowing_grid_cell`
 - [ ] When streamed regions gain spans or banks, apply the same bank rule to `Action::Water` and `Action::Surface` in `src/regions/mod.rs` (both read the grid directly)
 - [x] Carry riverbeds, flow and wetness across region seams (#49)
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
 - [ ] Follow a walker on the deck, sample flow below and check bank planting across the seam
 - [ ] Close and reopen the bridge; report a detour or blockage and restore access
-- [ ] Change a spillway across a seam and move a tree without changing drainage or pinned roads
+- [x] Change a spillway across a seam and move a tree without changing drainage or pinned roads (#131)
+- [ ] Compare all of `active["sites"]` with the expected sites in `check_edited_river`, not only `tree125`, so a move that disturbs another site fails
 - [ ] Preview a gate and store, test loaded access and cancel without changing the live map
 
 **Next check:** fit the approaches to graded relief before carrying a road
@@ -593,6 +599,10 @@ but cannot keep a population working across streamed regions.
 - [ ] Assert the ledger is unchanged after the level-only `divert` refusal in `diversion_cannot_reassign_a_walked_prefix`
 - [ ] Catch `elapsed` advancing on a blocked walker: `lane_distance_stops_at_the_closed_door` cannot see it past the `prefix_um` clamp
 - [ ] Record or refuse `track_distance` in any journal or save of a running trial (it changes the `lanes` fingerprint, not the plan)
+- [x] Compare [fixed wear grades](testing.md#compare-fixed-wear-grades) on two approaches and a deck without staining the road below (#113)
+- [ ] Exercise the `wear.wgsl` finish decode for kinds 4 (span tread) and 7 (relief); the mesh test checks the input tags, not the shader
+- [ ] Assert `map`, `relief` and `generate` clear `wear` in the default suite. Only the ignored adapter test catches those omissions today; checking renderer cleanup still needs an adapter
+- [ ] Before wear enters the viewer, call `clear_wear()` in `Editor::reset` in `src/viewer/editor.rs` or document why the viewer can never hold a wear mask
 - [ ] Compare visible wear on busy and quiet approaches and a stationary queue (human check)
 - [x] Match [off-camera identities, work and cargo](testing.md#check-deliveries-off-camera) across worker counts and display rates (#99)
 - [x] Replace `assert_eq!(large, parallel)` in `tests/agents/off_camera.rs` with a deterministic sign of parallel dispatch independent of OS scheduling (#123)
@@ -605,12 +615,19 @@ but cannot keep a population working across streamed regions.
 - [x] Inspect [foot contacts](testing.md#inspect-foot-contacts) on stairs and relief without advancing a walker (#82)
 - [ ] Drop the separate `height` argument of `Mesh::stairs` now that `Flight` carries it
 - [ ] Take riser 0's bottom vertex in `Flight::append` from the next tread's top instead of `edge - rise` (up to 2 ULP apart on the 51 heights where `rise * steps != height`)
-- [ ] Pin double stance when rounding leaves the step fraction near zero instead of exactly zero
+- [x] Pin double stance when rounding leaves the step fraction near zero instead of exactly zero (#142)
+- [ ] Test a 0.8 m wide crate carrier mid-swing and at a step boundary: dropping `.min(0.6)` from `step_boundary` survives the pose tests
+- [ ] Assert the swinging foot’s `position.x` at 1.2 m/s on tick 12 in `pose_distinguishes_a_rounded_boundary_from_a_real_swing`: using `swing` instead of `reach` for the horizontal sample survives
+- [ ] Reject non-finite or non-positive speed and width inside `step_boundary`: only callers validate them today, `exact(INFINITY)` yields `u128::MAX` and `NaN.min(0.6)` yields 0.6
 - [x] Draw both [walker soles](testing.md#draw-the-ridge-footfalls) from the same contacts in colour and shadow (#111)
 - [ ] Measure `Frame::prepare` with 8,192 visible walkers in the performance pass: per-agent `Leg::pose` raised it from about 0.14 ms to about 0.69 ms (provisional, loaded machine)
 - [ ] Pin heading rounding in `Walker::pose` with a diagonal heading: truncation instead of `round` survives
 - [ ] Share the 0.6 m width-scaling threshold between `src/motion/pose.rs` and `settlement.wgsl` as `BOOT_HALF` is shared with the mesh
 - [ ] Decode a packed foot word with the WGSL `foot` layout in a default-suite test: only the ignored Metal test catches swapped axes or a wrong 2,560 divisor
+- [x] Check the [crate and hand attachments](testing.md#haul-crates-through-a-tight-entrance) through a turn, a blocked door and the empty return (#134)
+- [ ] Pin `Walker::template()` vertex bits in a default-suite test: rounding each socket term before summing moves two Y values by one ULP
+- [ ] Check a queued resident in the walker attachment tests: dropping `agent.position.is_some()` from `Lane::carrying` fails only in `tests/crossing.rs`
+- [ ] Project `Hand(-1.)` and the four crate trim and strap blocks in `haul_attachments_follow_the_turn_and_blocked_door`
 - [ ] Check footfalls and moving attachments on stairs (human check)
 - [x] [Predict which parts would lose support](testing.md#check-support-without-removing-a-part) on an opt-in rig (#86)
 - [ ] Probe `shelter` at a point the replaced block would not cover (for example `[0, 0.2, 0]`) in `block_limits_include_the_boundary_not_the_next_sliver`, so the `[0, 0.499999, 0]` case also proves the rig was kept
@@ -706,11 +723,23 @@ package without invalidating genuinely dry regions.
 - [ ] Match the expected error text for the refused `travel` and `generate` in `journal_keeps_running_after_refused_starts_and_observations`
 - [ ] Bound section value length in `sections()` and keep oversized values out of `Check::compare` errors
 - [ ] Record and replay a night `set_time` mid-trial, not only at tick zero
-- [ ] [Switch to a verified delivery paused at its journal cursor or keep playing the old world](testing.md#switch-to-a-verified-delivery) (in review: #133)
+- [x] [Switch to a verified delivery paused at its journal cursor or keep playing the old world](testing.md#switch-to-a-verified-delivery) (#133)
 - [ ] Clarify the restore example: a `map` plan with unresolved road forms must be passed in its resolved shape
 - [ ] Provide a bare `Plan` read after layout edits; agents now have to extract the eight plan keys from `inspect`
 - [ ] Bound `JournalQuery.plan` while decoding, before allocating more than 1,024 objects or 4,096 road points within the 2 MiB line
 - [ ] Compare `journal_restore_checks_explicit_site_levels_before_assembly` with an independent control session, not the pre-reset live trace
+- [x] [Save a short delivery to a private slot and reopen it paused in a new process](testing.md#save-and-reopen-a-short-delivery) (#140)
+- [ ] Report writer contention instead of `unexpected slot sidecar` when saving revision 0 over an open slot
+- [ ] Handle `casea` and `caseA` on case-insensitive filesystems without self-contention or raw `File exists` errors
+- [ ] Use `symlink_metadata()` instead of `metadata()` in `Slot::check`
+- [ ] Pin intentional hot-journal rollback on disk even when a slot open is refused
+- [ ] Decide whether to bind raw replay bytes: the slot seal binds the journal head, allowing cosmetic JSON changes (slice 6 binds raw bytes with a checkpoint)
+- [ ] Replace `TryFromIntError` wording for slot revisions -1 and `i64::MAX`
+- [ ] Decide how the protocol should delete or overwrite a closed slot; neither is supported today
+- [ ] Retry or report `slot busy: another writer` when two first saves contend on a lock upgrade; both can fail with `database is locked` and leave a reclaimable empty file (about one race in four)
+- [ ] Test `-wal`, `-shm`, an orphan `-journal` and a non-regular `-journal` on first save; accepting any sidecar there survives the tests
+- [ ] Report the underlying first-save error (for example permission denied on a read-only empty file) instead of always `cannot create new slot: File exists`
+- [ ] Document that first save reclaims an empty foreign SQLite file placed by hand in `saves/`, or require a marker
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions

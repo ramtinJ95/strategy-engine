@@ -66,6 +66,54 @@ pub(super) struct BodyVertex {
     arm: f32,
 }
 
+// Bake local attachments into the shared mesh, not per-resident matrices.
+// The parent's arm weight selects the same committed swing in both passes.
+#[derive(Clone, Copy)]
+pub(super) enum Socket {
+    Torso,
+    Hand(f32),
+    Leg(f32),
+}
+
+impl Socket {
+    pub(super) fn block(
+        self,
+        mesh: &mut Mesh,
+        vertices: &mut Vec<BodyVertex>,
+        local: [f64; 3],
+        [x, y, z]: [f32; 3],
+        paint: Paint,
+    ) {
+        let (origin, leg, arm) = match self {
+            Self::Torso => ([0., 0.51, 0.], 0., 0.),
+            Self::Hand(side) => ([0.34 * f64::from(side), 0.39, 0.], 0., side),
+            Self::Leg(side) => ([0.16 * f64::from(side), 0.18, 0.], side, 0.),
+        };
+        // Round only the final rest position, as for the original rigid mesh.
+        let offset = (DVec3::from(origin) + DVec3::from(local)).as_vec3();
+        mesh.oriented_block(
+            offset - Vec3::Y * 0.5,
+            Vec3::X * (x * 0.5),
+            Vec3::Y * (y * 0.5),
+            Vec3::Z * (z * 0.5),
+            paint,
+        );
+        vertices.extend(mesh.indices.drain(..).map(|index| {
+            let mut vertex = mesh.vertices[index as usize];
+            // Only the bottom four corners move. Keep the hip attached.
+            let ankle = if leg != 0. && vertex.position[1] < offset.y - 0.5 {
+                vertex.position[0] -= offset.x;
+                vertex.position[2] = vertex.position[2].signum() * crate::motion::BOOT_HALF as f32;
+                leg
+            } else {
+                0.
+            };
+            BodyVertex { vertex, ankle, arm }
+        }));
+        mesh.vertices.clear();
+    }
+}
+
 // Signed 10:10:12, low bits first. Round to nearest (ties away from
 // zero), saturate each axis independently. Y is relative to box bottom.
 fn pack_foot(forward: f64, lateral: f64, y: f64) -> u32 {
@@ -97,54 +145,23 @@ impl Walker {
     pub(super) fn template() -> Vec<BodyVertex> {
         let mut mesh = Mesh::default();
         let mut vertices = Vec::with_capacity(Self::PACKED_VERTICES);
-        let mut block = |offset: [f32; 3], size: [f32; 3], paint, [leg, arm]: [f32; 2]| {
-            let [x, y, z] = size;
-            mesh.oriented_block(
-                Vec3::from(offset) - Vec3::Y * 0.5,
-                Vec3::X * (x * 0.5),
-                Vec3::Y * (y * 0.5),
-                Vec3::Z * (z * 0.5),
-                paint,
-            );
-            vertices.extend(mesh.indices.drain(..).map(|index| {
-                let mut vertex = mesh.vertices[index as usize];
-                // Only the bottom four corners move. Keep the hip attached.
-                let ankle = if leg != 0. && vertex.position[1] < offset[1] - 0.5 {
-                    vertex.position[0] -= offset[0];
-                    vertex.position[2] =
-                        vertex.position[2].signum() * crate::motion::BOOT_HALF as f32;
-                    leg
-                } else {
-                    0.
-                };
-                BodyVertex { vertex, ankle, arm }
-            }));
-            mesh.vertices.clear();
+        let mut block = |socket: Socket, local, size, paint| {
+            socket.block(&mut mesh, &mut vertices, local, size, paint);
         };
         let blue = [31, 123, 184, finish::PLAIN];
         let leather = [65, 43, 41, finish::PLAIN];
         let ochre = [255, 178, 49, finish::PLAIN];
         for side in [-1., 1.] {
-            block(
-                [side * 0.16, 0.18, 0.],
-                [0.23, 0.36, 0.31],
-                leather,
-                [side, 0.],
-            );
-            block(
-                [side * 0.34, 0.54, 0.],
-                [0.15, 0.30, 0.22],
-                blue,
-                [0., side],
-            );
+            block(Socket::Leg(side), [0.; 3], [0.23, 0.36, 0.31], leather);
+            block(Socket::Hand(side), [0., 0.15, 0.], [0.15, 0.30, 0.22], blue);
         }
-        let mut block = |offset, size, paint| block(offset, size, paint, [0.; 2]);
-        block([0., 0.51, 0.], [0.62, 0.42, 0.44], blue);
-        block([0., 0.45, 0.], [0.65, 0.045, 0.47], leather);
-        block([0., 0.73, 0.], [0.73, 0.09, 0.55], ochre);
-        block([0., 0.86, 0.], [0.54, 0.28, 0.58], ochre);
+        let mut block = |local, size, paint| block(Socket::Torso, local, size, paint);
+        block([0.; 3], [0.62, 0.42, 0.44], blue);
+        block([0., -0.06, 0.], [0.65, 0.045, 0.47], leather);
+        block([0., 0.22, 0.], [0.73, 0.09, 0.55], ochre);
+        block([0., 0.35, 0.], [0.54, 0.28, 0.58], ochre);
         block(
-            [0., 0.84, 0.28],
+            [0., 0.33, 0.28],
             [0.38, 0.13, 0.12],
             [230, 160, 113, finish::PLAIN],
         );
@@ -152,12 +169,12 @@ impl Walker {
         // the carrier's 0.4 m horizontal clearance radius, including trim.
         let red = [193, 46, 31, finish::PLAIN];
         let canvas = [255, 232, 161, finish::PLAIN];
-        block([0., 0.60, -0.35], [0.79, 0.32, 0.25], red);
-        block([0., 0.765, -0.35], [0.81, 0.035, 0.27], red);
+        block([0., 0.09, -0.35], [0.79, 0.32, 0.25], red);
+        block([0., 0.255, -0.35], [0.81, 0.035, 0.27], red);
         for side in [-1., 1.] {
-            block([side * 0.245, 0.61, -0.35], [0.088, 0.36, 0.29], canvas);
+            block([side * 0.245, 0.10, -0.35], [0.088, 0.36, 0.29], canvas);
         }
-        block([0., 0.62, -0.49], [0.78, 0.032, 0.035], leather);
+        block([0., 0.11, -0.49], [0.78, 0.032, 0.035], leather);
         assert_eq!(vertices.len(), Self::PACKED_VERTICES);
         vertices
     }
@@ -203,6 +220,7 @@ pub(super) fn chunks<'a>(
 
 #[derive(Default)]
 pub(super) struct Mesh<'a> {
+    pub wear: Option<u8>,
     pub vertices: Vec<Vertex>,
     pub moving_vertices: u32,
     // Both section and visibility ranges address this index stream.
@@ -251,9 +269,16 @@ impl<'a> Mesh<'a> {
         mesh
     }
 
-    pub fn ground(world: &'a World) -> Self {
+    pub fn ground(world: &'a World, wear: bool) -> Self {
         let mut mesh = Self::base_ground(world);
-        for (id, span) in world.spans.iter() {
+        if wear {
+            for v in &mut mesh.vertices {
+                v.paint[3] = Self::tag(0, v.paint[3]);
+            }
+            mesh.wear = Some(0);
+        }
+        for (i, (id, span)) in world.spans.iter().enumerate() {
+            mesh.wear = wear.then_some(1 + i as u8);
             let start = mesh.indices.len();
             mesh.span(id, *span, world.spans.links(id));
             // Include the painted landing ribbons and their round caps.
@@ -345,6 +370,10 @@ impl<'a> Mesh<'a> {
             .flatten()
             .map(|r| (r, PATH_RADIUS, 0.012, PATH));
         for (road, radius, offset, paint) in roads.chain(paths) {
+            let level = road.owner(scene.world);
+            self.wear = self
+                .wear
+                .map(|_| super::wear::level(scene.world, level).unwrap());
             if let crate::Road::Native { native_width, .. } = road {
                 let field = scene.world.relief.as_ref().expect("native road on relief");
                 field
@@ -356,7 +385,6 @@ impl<'a> Mesh<'a> {
                     .expect("validated native road");
                 continue;
             }
-            let level = road.owner(scene.world);
             let y = scene.world.road_height(road[0], level) as f32 + offset;
             let Some(span) = scene.world.spans.get(level) else {
                 self.ribbon(road, radius as f32, y, paint);
@@ -398,6 +426,9 @@ impl<'a> Mesh<'a> {
             }
         }
         for (id, lines) in lifted {
+            self.wear = self
+                .wear
+                .map(|_| super::wear::level(scene.world, id).unwrap());
             let start = self.indices.len();
             for (edge, radius, y, paint) in lines {
                 self.ribbon(&edge, radius as f32, y, paint);
@@ -541,7 +572,10 @@ impl<'a> Mesh<'a> {
         if let Some(f) = span.flight() {
             self.stairs(f, span.height, finish::STONE);
         }
+        let deck = self.wear;
+        self.wear = deck.map(|_| 0);
         self.crossing(links.ground, 0.02);
+        self.wear = deck;
         for grade in links.grades() {
             self.crossing(grade, span.top() as f32 + 0.02);
         }
@@ -622,6 +656,13 @@ impl<'a> Mesh<'a> {
                 [193, 175, 139, tread]
             };
             self.quad(top, surface);
+            // Treads and vertical faces are both stone. Only the top
+            // belongs to the walking surface beyond the closed rim.
+            if let Some(level @ 1..) = self.wear {
+                for v in self.vertices.last_chunk_mut::<4>().unwrap() {
+                    v.paint[3] = 128 + (level - 1) * 8 + finish::STONE;
+                }
+            }
             self.quad([a - h, b - h, b, a], stone);
             for (south, north) in [(a, nw), (b, ne)] {
                 self.quad([south - h, north - h, north, south], stone);
@@ -766,8 +807,24 @@ impl<'a> Mesh<'a> {
         recent[i]
     }
 
-    fn vertex(&mut self, point: Vec3, paint: Paint) -> u32 {
+    // The atlas reserves bit 7. Only tag walk surfaces during their own
+    // emission, never sites, water or vertical faces. See worn_surface.
+    fn tag(level: u8, code: u8) -> u8 {
+        match (level, code) {
+            (0, finish::PLAIN) => 128,
+            (0, finish::GRASS) => 133,
+            (0, finish::DIRT) => 134,
+            (0, finish::SCREE) => 135,
+            (1.., finish::GRASS | finish::DIRT) => 128 + (level - 1) * 8 + code,
+            _ => code,
+        }
+    }
+
+    fn vertex(&mut self, point: Vec3, mut paint: Paint) -> u32 {
         super::atlas::check_code(paint[3]);
+        if let Some(level) = self.wear {
+            paint[3] = Self::tag(level, paint[3]);
+        }
         let index = self.vertices.len() as u32;
         self.vertices.push(Vertex {
             position: point.to_array(),
@@ -912,7 +969,7 @@ mod tests {
             })
             .unwrap();
         check_lifted_paint(&session.world, |[x, y, z]| [z, y, x]);
-        let ground = Mesh::ground(&session.world);
+        let ground = Mesh::ground(&session.world, false);
         let base = Mesh::base_ground(&session.world);
         for v in &ground.vertices[base.vertices.len()..] {
             assert!(
@@ -962,20 +1019,7 @@ mod tests {
                 })
                 .collect()
         }
-        let flat = crate::Span {
-            center: [0., 0.],
-            size: [16., 8.],
-            height: 3.5,
-            clear_height: 3.25,
-            opening_width: 3.,
-            stair_x: None,
-            west_bank: None,
-            east_bank: None,
-            north_bank: None,
-            south_bank: None,
-            north_terrace_x: None,
-            orientation: Default::default(),
-        };
+        let flat = crate::Span::new([0., 0.], [16., 8.], 3.5, 3.25, 3.);
         let stairs = crate::Span {
             stair_x: Some(-5.),
             ..flat
@@ -1074,25 +1118,13 @@ mod tests {
 
     #[test]
     fn ridge_casts_match_drawn_rock_faces() {
-        let shelf = crate::Span {
-            center: [7., -4.],
-            size: [32., 10.],
-            height: 5.,
-            clear_height: 3.25,
-            opening_width: 5.,
-            stair_x: Some(12.),
-            west_bank: None,
-            east_bank: None,
-            north_bank: None,
-            south_bank: None,
-            north_terrace_x: None,
-            orientation: Default::default(),
-        };
+        let mut shelf = crate::Span::new([7., -4.], [32., 10.], 5., 3.25, 5.);
+        shelf.stair_x = Some(12.);
         let world = World {
             spans: crate::terrain::Spans::new([("shelf".into(), shelf)].into(), None).unwrap(),
             ..World::default()
         };
-        let mesh = Mesh::ground(&world);
+        let mesh = Mesh::ground(&world, false);
         assert_eq!(mesh.moving_vertices, 0);
         for paint in [
             [148, 135, 118, finish::ROCK],
@@ -1214,7 +1246,7 @@ mod tests {
         }
         .build()
         .unwrap();
-        let mesh = Mesh::ground(&world);
+        let mesh = Mesh::ground(&world, false);
         let field = world.relief.as_ref().unwrap();
         let mut seen = std::collections::BTreeMap::new();
         // The base plane occupies the first two triangles.
