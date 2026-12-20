@@ -448,7 +448,8 @@ impl Bank {
             if p.cut > cap + TOLERANCE {
                 let reason = if !p.wet && p.native - p.cut + TOLERANCE < terminal {
                     "terminal basin above nearby ground"
-                } else if p.margin <= 3. {
+                } else if p.at.abs().max_element() >= work.side as i32 / 2 - 3 {
+                    // margin measures missing corridor rows, not the map frame.
                     "bank too steep at the edge"
                 } else {
                     "bank too steep for corridor taper"

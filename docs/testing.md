@@ -1405,7 +1405,7 @@ one was found. Other profiles can fail for different reasons.
 | Descending channel at the spring | Move one grid point up to an open, downhill start. |
 | Cut exceeds 4.5 m (including “without ponding”) | Choose a lower saddle or a source above the obstructing rim. |
 | Water would escape or uncontained spillway | Water leaves the corridor sideways, often on an interior side slope. Move into the valley bottom or choose a route with higher banks on both sides. At 384 m, seed 4, [−136,76], inspect [−143,82]. |
-| Bank too steep at the edge / for corridor taper | Leave room for the bank to taper at the boundary / inside the map. |
+| Bank too steep at the edge / for corridor taper | Leave room for the bank to taper within 3 m of the frame / farther inside the map. |
 | No low terminal basin or terminal basin above nearby ground | Choose a tributary that reaches a lower foothill, or use a wider map. A thin lip near the border cannot hold the river. |
 | Overlapping or unconnected sections, cross-channel fall, disconnected or tilted water, quiescent step | Choose a wider divide between the lake and the next bend. |
 | Cannot carry release, release incompatible with 5 m/s or cap too fast | Try a wider channel or smaller release. The finished section failed the flux or speed check. |

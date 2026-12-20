@@ -109,6 +109,13 @@ fn level_bays_and_low_outfalls_or_a_specific_rejection() {
         (384, 128, [64, -48], ""),
         (384, 145, [76, -56], ""),
         (96, 117, [-24, 4], "no low terminal basin"),
+        (96, 0, [-28, 8], "bank too steep at the edge near [-46,-3]"),
+        (
+            96,
+            138,
+            [-24, -16],
+            "bank too steep for corridor taper near [-34,-17]",
+        ),
         (384, 2, [-172, -172], ""),
         (384, 27, [164, 12], ""),
         (192, 136, [-64, 44], ""),
