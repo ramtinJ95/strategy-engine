@@ -352,18 +352,20 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Fit or refuse a river near the map edge without sampling beyond the terrain (#74)
 - [x] Pin the frame-inclusive bound of the 5 m outlet probe in the edge tests and sample the lattice directly in the wet-footprint test (#90)
 - [x] Sample the lattice directly in the remaining hydrology unit tests (varied shores, conservation, fitted profile, the ignored sweeps and the survey closures) and assert the frame bound there in release builds, where the lattice only debug-asserts (#98)
-- [ ] Check each axis separately in `lattice_height` so a single-axis NaN probe fails, and fix the `turn_followups` comment (the shoulder top and the cap are both at 5 m) (in review: #131)
+- [x] Check each axis separately in `lattice_height` so a single-axis NaN probe fails, and fix the `turn_followups` comment (the shoulder top and the cap are both at 5 m) (#131)
 - [x] Assert that river stations stay 4 m inside the frame where the rim check reads its 4 m stencil (#90)
 - [x] Make `water` report the same `bed_elevation` on a bank slab inside and outside the relief extent (#105)
 - [x] State who owns the shared deck–bank rim for `water` or align it with `surface`: at the south bank rim (z = 44), `surface` names the span but `water` reports the bank bed; one ULP toward the deck `water` reports 0 (#122)
 - [x] Assert zero `wetness`, `current` and `discharge_lps` at bank points in `bank_bed_is_the_same_ground_on_both_sides_of_the_relief_frame` and document bank slab wetness 0 in `docs/testing.md` (#122)
-- [ ] Unit-test `World::water` on a bank over wet grid cells: wetness, current and discharge must be zero. Valid banks sit on dry cells, so copying grid wetness passes the session test (in review: #131)
+- [x] Unit-test `World::water` on a bank over wet grid cells: wetness, current and discharge must be zero. Valid banks sit on dry cells, so copying grid wetness passes the session test (#131)
+- [ ] Assert `surface_elevation.is_some()` and `bed_elevation != 5.` on the flowing cell before installing the bank in `bank_replaces_even_a_flowing_grid_cell`
 - [ ] When streamed regions gain spans or banks, apply the same bank rule to `Action::Water` and `Action::Surface` in `src/regions/mod.rs` (both read the grid directly)
 - [x] Carry riverbeds, flow and wetness across region seams (#49)
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
 - [ ] Follow a walker on the deck, sample flow below and check bank planting across the seam
 - [ ] Close and reopen the bridge; report a detour or blockage and restore access
-- [ ] Change a spillway across a seam and move a tree without changing drainage or pinned roads (in review: #131)
+- [x] Change a spillway across a seam and move a tree without changing drainage or pinned roads (#131)
+- [ ] Compare all of `active["sites"]` with the expected sites in `check_edited_river`, not only `tree125`, so a move that disturbs another site fails
 - [ ] Preview a gate and store, test loaded access and cancel without changing the live map
 
 **Next check:** fit the approaches to graded relief before carrying a road
