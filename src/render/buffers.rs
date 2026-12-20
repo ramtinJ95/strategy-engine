@@ -376,7 +376,7 @@ impl Renderer {
     ) -> Result<Surface, String> {
         let snapshot = world.snapshot();
         if can_pack {
-            let ground = Mesh::ground(world);
+            let ground = Mesh::base_ground(world);
             let terrain_bytes = ground.bytes();
             let base = ground.with_ribbons(&snapshot);
             if base.bytes() <= 64 * 1024 {
@@ -416,8 +416,10 @@ impl Renderer {
         );
         // In a one-page village the two species draws would otherwise
         // cost more than all the plots. Fold the small plane/terrace and
-        // paths into the plot draw. Never copy a relief field for an edit.
+        // paths into the plot draw. Keep relief patches and named spans
+        // on a separate page with their culling and cutaway ranges.
         let can_pack = world.relief.is_none()
+            && world.spans.is_empty()
             && groups.len() > 1
             && groups
                 .keys()

@@ -202,7 +202,7 @@ pub(super) struct Mesh<'a> {
 }
 
 impl<'a> Mesh<'a> {
-    pub fn ground(world: &'a World) -> Self {
+    pub fn base_ground(world: &World) -> Self {
         let mut mesh = Self::default();
         // Cover the allowed camera targets plus the widest orthographic view.
         // The entire vertex buffer can then be reused while the camera moves.
@@ -215,6 +215,11 @@ impl<'a> Mesh<'a> {
         if let Some(t) = world.terrace {
             mesh.terrace(t);
         }
+        mesh
+    }
+
+    pub fn ground(world: &'a World) -> Self {
+        let mut mesh = Self::base_ground(world);
         for (id, span) in &world.spans {
             let start = mesh.indices.len();
             mesh.span(id, *span);
