@@ -2706,8 +2706,14 @@ End each road at its landing. A road may neither cross this face nor
 run along it. Within the face width, a vertex or parallel segment within
 `1e-8` m of a landing line counts as touching it, matching the network’s
 join tolerance. Only an endpoint at the exact landing is allowed; a road
-1e-6 m farther out can run parallel without joining. A skew road cannot
-join mid-segment either. Only the complete landing pair transfers a walker.
+1e-6 m farther out can run parallel without joining. `rim_conflict` calls
+a segment parallel only if its two Z values are exactly equal, without
+tolerance. A skew segment cannot join mid-segment, but it can end at
+the landing. For example, `[[-7,-9.000000000001],[1,-9]]` starts outside
+the face width and is legal. Start at `[-7,-9]` and the parallel segment
+is refused. Start at `[-5,-9.000000000001]` and the skew segment is also
+refused: inside the face width the starting vertex itself counts as contact.
+Only the complete landing pair transfers a walker.
 
 There is a narrow exception to the parallel-road rule; refusing it remains
 open on the [roadmap](roadmap.md#3-terrain-water-and-navigation).
@@ -2730,20 +2736,27 @@ bin=target/release/strategy-engine
 {
   cat scenes/terrace-rim.jsonl
   echo '{"op":"step","ticks":120}'
-  echo '{"op":"pick","camera":{"target":[1,-8.01],"target_y":3.6,"tilt":75,"span":12},"pixel":[480,300]}'
-  echo '{"op":"pick","camera":{"target":[1,-7.99],"target_y":3.6,"tilt":75,"span":12},"pixel":[480,300]}'
+  echo '{"op":"pick","camera":{"target":[1,-8.000001],"target_y":3.6,"yaw":90,"tilt":75,"span":16,"size":[64,64]},"pixel":[32,32]}'
+  echo '{"op":"pick","camera":{"target":[1,-8],"target_y":3.6,"yaw":90,"tilt":75,"span":16,"size":[64,64]},"pixel":[32,32]}'
+  echo '{"op":"pick","camera":{"target":[1,-7.9999995],"target_y":3.6,"yaw":90,"tilt":75,"span":16,"size":[64,64]},"pixel":[32,32]}'
   echo '{"op":"capture","camera":{"yaw":-38,"tilt":54,"span":46,"target_y":3,"size":[1104,800]}}'
   echo '{"op":"move_stairs","x":1}'
   echo '{"op":"step","ticks":600}'
 } | "$bin" > target/terrace-rim.jsonl
-jq -c 'if .agents then [.tick,.agents,.lanes[0].manifest] elif .result=="pick" then [.level,.terrain] else .error // empty end' target/terrace-rim.jsonl
+jq -c 'if .agents then [.tick,.agents,.lanes[0].manifest] elif .result=="pick" then [.level,.terrain,.ground,.elevation] else .error // empty end' target/terrace-rim.jsonl
 ```
 
 Expect a **nonzero** batch exit for the rejected stair move. At [tick
 120](../scenes/terrace-rim.jpg), the walker is on `pass` at `[1,-8]`.
-Picks 1 cm either side report `ground`/`terrace` then `pass`/`span`.
-Camera rounding can put a pick aimed at the line on either side. Use
-`surface` for exact ownership. The same trial delivers one crate at tick 720.
+The three picks look along the rim, so the slight rounding of `target_y`
+cannot shift the ray across it. Expect `ground`/`terrace` at `[1,-8.000001]`,
+then `pass`/`span` both on the edge at `[1,-8]` and at `[1,-7.9999995]`.
+All three report 3.6 m. Those are the nearest distinct camera targets on
+either side. A 1 cm box sweep overlaps both sides; it is not a point probe.
+At non-dyadic heights such as 3.6 m, the `f32` ground reply can round a
+hit 25–82 nm outside the rim onto it (observed near `[±6,-8]` and at yaw
+211°), so `surface` at the reported point can disagree with the pick’s owner.
+The same trial delivers one crate at tick 720.
 
 ### Retry a terrace landing
 
@@ -3498,6 +3511,10 @@ on each side fit a hearth; at 4.5 m they also fit a table and rug.
 Use the same camera as the capture. Pixel coordinates start at the top
 left of the scene image and exclude the editor sidebar. Use fractional
 coordinates for subpixel queries. The right and bottom bounds are exclusive.
+There is no implicit half-pixel shift. The CPU builds the ray in `f64`
+from the supplied `f32` camera and pixel, not the rounded rendering matrix.
+Reported coordinates are still `f32`. If two targets round to the same
+input, use `surface` with `f64` coordinates to distinguish them.
 
 ```jsonl
 {"op":"pick","camera":{"target":[-6,2],"size":[800,600]},"pixel":[400,300]}
