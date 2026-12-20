@@ -64,13 +64,12 @@ fn run(mut child: Child, input: &str, success: bool) -> Vec<Value> {
     replies
 }
 
-#[test]
-fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
-    let mut input = include_str!("../scenes/avenues.jsonl").to_string();
+fn parallel_avenues(prefix: &str, environment: Value) -> Value {
+    let mut input = format!("{prefix}{}", include_str!("../scenes/avenues.jsonl"));
     for _ in 0..8 {
         input.push_str("{\"op\":\"step_census\",\"ticks\":16}\n");
     }
-    input.push_str("{\"op\":\"fingerprint\"}\n");
+    input.push_str("{\"op\":\"inspect\"}\n{\"op\":\"fingerprint\"}\n");
     let sample = |workers: &str| {
         let child = Command::new(ENGINE)
             .env("STRATEGY_WORKERS", workers)
@@ -81,6 +80,7 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
         let mut replies = run(child, &input, true);
         let fp = replies.pop().unwrap();
         assert_eq!(fp["tick"], 128);
+        assert_eq!(replies.pop().unwrap()["environment"], environment);
         let used = replies
             .iter()
             .filter_map(|r| r["workers_last_tick"].as_u64())
@@ -93,10 +93,24 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
     assert_eq!(one, 1);
     assert!(many > 1);
     assert_eq!(serial, parallel);
+    serial
+}
+
+#[test]
+fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
+    let serial = parallel_avenues("", Value::Null);
     // Non-supply trials encode the same absent custody table.
     assert_eq!(
         serial["sections"]["custody"],
         "a7420917070f82426acd20e583397dbd82bedbbd4e874b95234521f2162939ad"
+    );
+}
+
+#[test]
+fn progression_is_independent_of_the_avenue_worker_count() {
+    parallel_avenues(
+        "{\"op\":\"map\",\"plan\":{\"sites\":{},\"environment\":{\"progression\":{\"rate\":901}}}}\n",
+        json!({"minute":752,"progression":{"rate":901,"remainder":128}}),
     );
 }
 
@@ -248,6 +262,26 @@ fn captures_show_daylight_without_changing_traffic_or_fingerprints() {
             assert!(fresh.ends_with(image), "{minute} at tick {tick}");
         }
     }
+}
+
+#[test]
+#[ignore = "resident progression replay; requires a wgpu adapter"]
+fn captures_show_progression_without_consuming_ticks() {
+    let start = include_str!("progression.jsonl");
+    let step = r#"{"op":"step","ticks":4}"#;
+    let read = "{\"op\":\"inspect\"}\n{\"op\":\"fingerprint\"}\n";
+    let capture = r#"{"op":"capture","camera":{"span":36,"size":[480,300]}}"#;
+    let before = format!("{start}{step}\n{read}");
+    let after = format!("{step}\n{read}");
+    let plain = transcript(&format!("{before}{after}"), 0);
+    let drawn = transcript(&format!("{before}{capture}\n{after}"), 0);
+    let (images, other): (Vec<_>, Vec<_>) = drawn
+        .split_inclusive('\n')
+        .partition(|line| line.starts_with(r#"{"result":"capture","#));
+    assert_eq!(images.len(), 1);
+    assert_eq!(plain, other.concat());
+    let fresh = transcript(&format!("{start}{step}\n{capture}"), 0);
+    assert!(fresh.ends_with(images[0]));
 }
 
 #[test]

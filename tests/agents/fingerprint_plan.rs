@@ -116,6 +116,20 @@ fn fingerprint_distinguishes_adjacent_optional_site_heights() {
 }
 
 #[test]
+fn progression_rate_and_remainder_are_plan_state() {
+    let fixed = layout();
+    let mut running = fixed.clone();
+    running["environment"] = json!({"progression":{"rate":7,"remainder":60}});
+    compare(&fixed, &running, "opt-in at noon");
+    let mut edited = running.clone();
+    edited["environment"]["progression"]["remainder"] = json!(61);
+    compare(&running, &edited, "one sixtieth of a second");
+    // Both reach 480 at tick 60. Only the rate distinguishes them.
+    edited["environment"]["progression"] = json!({"rate":8});
+    compare(&running, &edited, "rate");
+}
+
+#[test]
 fn fingerprint_tracks_authored_fields_off_the_delivery_route() {
     // All changes go through map validation, not a private World edit.
     let check = |base: &Value, at: &str, field: &str, value: Value| {

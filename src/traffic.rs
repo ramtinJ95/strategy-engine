@@ -586,18 +586,18 @@ impl Traffic {
             .filter_map(|l| Some((&l.flow, l.manifest.as_ref()?)))
     }
 
-    pub(crate) fn advance(&mut self, ticks: u32) {
+    pub(crate) fn advance(&mut self, ticks: u32) -> u32 {
         if ticks == 0 || !self.moving() {
-            return;
+            return 0;
         }
         // A long queue is not thousands of independent decisions. Don't
         // wake a pool for one contested lane with mostly idle residents.
         let busy =
             self.districts.len() > 1 || self.work.is_some_and(|w| w.preparing + w.working >= 2048);
         if let Some(pool) = self.pool.filter(|_| busy) {
-            pool.install(|| self.run_ticks(ticks, true));
+            pool.install(|| self.run_ticks(ticks, true))
         } else {
-            self.run_ticks(ticks, false);
+            self.run_ticks(ticks, false)
         }
     }
 
@@ -632,14 +632,15 @@ impl Traffic {
         }
     }
 
-    fn run_ticks(&mut self, ticks: u32, parallel: bool) {
-        for _ in 0..ticks {
+    fn run_ticks(&mut self, ticks: u32, parallel: bool) -> u32 {
+        for accepted in 0..ticks {
             if !self.moving() {
-                break;
+                return accepted;
             }
             self.tick += 1;
             self.update(parallel);
         }
+        ticks
     }
 
     fn update(&mut self, parallel: bool) {
