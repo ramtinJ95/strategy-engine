@@ -734,12 +734,17 @@ fn move_agents(
                     lane.arrive(a, tick);
                     a.arrived_at = Some(tick);
                     a.position = None;
+                    a.level = None;
                 } else {
+                    // A single-surface leg keeps its departure tag. Only
+                    // mixed itineraries need the level history in flight.
+                    if a.position.is_none() || lane.leg.forecast.changes_level() {
+                        let id = lane.leg.forecast.level_at(next, point);
+                        if a.level.as_deref() != id {
+                            a.level = id.map(str::to_owned);
+                        }
+                    }
                     a.position = Some(point);
-                }
-                let id = a.position.and_then(|p| lane.leg.forecast.level_at(next, p));
-                if a.level.as_deref() != id {
-                    a.level = id.map(str::to_owned);
                 }
             }
             a.wait_ticks = tick - a.release - a.elapsed;

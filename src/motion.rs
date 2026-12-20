@@ -351,6 +351,10 @@ impl Motion {
         matches!(self.status, MotionStatus::Moving)
     }
 
+    pub(crate) fn changes_level(&self) -> bool {
+        self.levels.0.len() > 1
+    }
+
     pub(crate) fn level_at(&self, next: usize, position: DVec3) -> Option<&str> {
         self.levels.at(next, &self.points, position)
     }
