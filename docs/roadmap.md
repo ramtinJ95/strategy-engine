@@ -237,12 +237,10 @@ a crate goes from one flat bank to the other over a lower road. Both
 walkers arrive at tick 720. [Closing either link](../tests/terrain/grade.rs)
 leaves the bank in place but disconnects the delivery.
 
-A grade link reaches **only a bank declared on that span**. There is no
-way off the bank except onto the deck; from there a walker can cross to
-another bank or descend the span’s own stairs, if present. A rim cannot
-yet meet an existing plan terrace or relief. Even a flush terrace at
-exactly the right height fails the rule requiring more than 0.5 m between
-bases.
+A grade link can also reach the [plan terrace](testing.md#walk-from-a-terrace-onto-a-deck)
+at a declared flush north face. The deck owns the shared edge. Moving the
+stairs into the landing fails without stopping the delivery. Other bases
+still need more than 0.5 m of separation. A rim cannot yet meet relief.
 
 A [resident river](testing.md#follow-a-spillway-downstream) cuts
 below the hills. [Lake bays](../scenes/river-lake.jsonl) share the level
@@ -270,6 +268,7 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
 - [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)
+- [ ] [Walk from a terrace onto a deck](testing.md#walk-from-a-terrace-onto-a-deck) through a declared north rim (in review: #80)
 - [ ] Refuse `south_bank` on an east-west span in its own test and pin the "on the west or east ends" wording for turned spans
 - [ ] Pick a turned ridge’s shoulder with the cap lifted and sample slanted rain there
 - [ ] Compare culled and unculled frames for north–south spans in the graphics suite
@@ -287,7 +286,8 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Change a spillway across a seam and move a tree without changing drainage or pinned roads
 - [ ] Preview a gate and store, test loaded access and cancel without changing the live map
 
-**Next check:** carry a road over water between sloping banks. Then generate a
+**Next check:** fit the approaches to graded relief before carrying a road
+over water between sloping banks. Then generate a
 cave beneath a walkable ridge and repeat the two-walker trial on real overlapping
 terrain. Take a crossing across a region boundary. Evict and reload it without
 losing a connection or adding a junction. Phase 4 owns smoother
@@ -310,9 +310,7 @@ code still assumes a ridge in these places:
   water. On a wet map with a span, a route that both crosses water and
   lacks a stair or grade link reports water first. Check only the ground
   portions of the resolved surface profile when decks over water are allowed.
-- Land the rim on a terrace or graded relief at matching height. Decouple
-  grade-link support from `Span::extent()` and `bank_at()` rather than
-  adding terrain controls to the span. Check the general heightfield for
+- Extend the resolved landing pair to graded relief. Check the heightfield for
   walkable, non-water support across the entire width. Then turn the
   crossing and repeat the two-walker trial.
 - Extend the random rim-ownership generator to the [fixed cases](../tests/terrain/turn.rs)
