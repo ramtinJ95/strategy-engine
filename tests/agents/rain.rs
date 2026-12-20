@@ -29,9 +29,22 @@ fn rain_requires_an_explicit_fixture_and_vertical_probes() {
         &["--rain-fixture", "01"],
         &["--drive", "--rain-fixture", "2", "missing.json"],
         &["--drive", "--rain-fixture", "1", "missing.sqlite"],
+        &["--drive", "missing.json", "--rain-fixture", "1"],
+        &["--regions", "missing.sqlite", "--rain-fixture", "1"],
+        &["--viewer", "--rain-fixture", "1", "missing.json"],
+        &[
+            "--bake-regions",
+            "missing.jsonl",
+            "new.sqlite",
+            "--rain-fixture",
+            "1",
+        ],
+        &["--rain-fixture", "1", "--schema"],
+        &["--rain-fixture", "1", "--rain-fixture", "0"],
         &["--rain-fixture", "0", "--journal"],
         &["--scenario", "missing", "--rain-fixture", "1"],
         &["--wear-fixture", "missing", "--rain-fixture", "1"],
+        &["--emission-fixture", "missing", "--rain-fixture", "1"],
         &["--rain-fixture", "1", "--support-fixture", "missing"],
     ] {
         let out = Command::new(ENGINE).args(args).output().unwrap();
@@ -44,6 +57,20 @@ fn rain_requires_an_explicit_fixture_and_vertical_probes() {
     let replies = run(fixture("0", "1"), bad, false);
     assert!(replies[0]["error"].as_str().unwrap().contains("drift"));
     assert!(replies[1]["error"].as_str().unwrap().contains("20000"));
+}
+
+#[test]
+fn rain_fixture_preserves_shelter_replies() {
+    let input = format!(
+        r#"{}
+{{"op":"shelter","at":[-11,1,1],"drift":[0,0]}}
+{{"op":"shelter","at":[-11,1,1],"drift":[0.1,0]}}"#,
+        courtyard()
+    );
+    assert_eq!(
+        transcript_from(fixture("1", "1"), &input, 0),
+        transcript(&input, 0)
+    );
 }
 
 #[test]
@@ -63,12 +90,18 @@ fn rain_follows_the_sloping_roof_until_physical_removal() {
     for (flag, raining) in [("1", true), ("0", false)] {
         let r = run(fixture(flag, "1"), &input, true);
         // Gable along X: ridge 3.4 + 2.2, eave 3.4 - 0.15 at
-        // |z| = 5/2 + 0.25. At z=1: 5.6 - 2.35/2.75 = 4.7454545...
-        for i in [1, 3] {
+        // |z| = 5/2 + 0.25. At z=1: 5.6 - 2.35/2.75 = 261/55.
+        // With f32 vertices R=5.600000381469727, E=3.25, m=(R-E)/2.75.
+        // The 1e-9 normal tolerance lowers contact to R-m-1e-9*hypot(1,m).
+        // Subtract the ray's starting height (1 or 4.7) for vertical distance.
+        for (i, distance) in [(1, 3.7454547868926187), (3, 0.045454786892619)] {
             let hit = &r[i]["cover"];
             assert_eq!(hit["site"], "bakery");
             assert_eq!(hit["part"], "roof");
-            assert!((hit["position"][1].as_f64().unwrap() - 4.7454545).abs() < 1e-6);
+            assert_eq!(hit["position"][0], -11.);
+            assert!((hit["position"][1].as_f64().unwrap() - 4.745454786892619).abs() < 1e-12);
+            assert_eq!(hit["position"][2], 1.);
+            assert!((hit["distance"].as_f64().unwrap() - distance).abs() < 1e-12);
             assert_eq!(r[i]["wet"], false);
             assert_eq!(r[i]["raining"], raining);
         }
@@ -120,6 +153,8 @@ fn rain_is_neither_recorded_nor_restored() {
     let trace = serde_json::to_vec(s.export_journal().unwrap()).unwrap();
     let exposed = [0., 6., 0.];
     assert!(s.rain_sample(exposed, true).unwrap().wet);
+    assert!(!s.rain_sample(exposed, false).unwrap().wet);
+    assert!(s.rain_sample(exposed, true).unwrap().wet);
     assert_eq!(
         serde_json::to_vec(s.export_journal().unwrap()).unwrap(),
         trace
@@ -142,7 +177,7 @@ fn rain_is_neither_recorded_nor_restored() {
 #[cfg(feature = "viewer")]
 #[test]
 #[ignore = "offscreen bakery cutaway and orbit; requires a wgpu adapter"]
-fn captures_show_rain_samples_ignore_cutaway_camera_and_display_rate() {
+fn rain_samples_ignore_cutaway_camera_and_display_rate() {
     let pair = format!("{ROOF}\n{STREET}\n");
     let input = format!(
         r#"{{"op":"key","key":"F6"}}
