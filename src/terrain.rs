@@ -195,12 +195,22 @@ pub struct Support<'a> {
     pub part: Option<Part>,
 }
 
+impl Support<'static> {
+    pub(crate) fn relief(elevation: f64) -> Self {
+        Self {
+            elevation,
+            level: GROUND,
+            part: (elevation != 0.).then_some(Part::Relief),
+        }
+    }
+}
+
 impl World {
     pub fn water(&self, p: DVec2) -> Water {
         if let Some(f) = &self.relief
             && p.abs().max_element() <= f64::from(f.plan.half())
         {
-            f.grid.water_at(p)
+            f.grid.map_water(i32::from(f.plan.side), p)
         } else {
             Water::dry(p, self.base_surface(p).0)
         }
@@ -385,8 +395,8 @@ impl World {
             return (bank.max.y, Some(bank.part()));
         }
         if let Some(field) = &self.relief {
-            let y = field.height(p);
-            return (y, (y != 0.).then_some(Part::Relief));
+            let support = Support::relief(field.height(p));
+            return (support.elevation, support.part);
         }
         if let Some(t) = self.terrace {
             for s in t.slabs() {
@@ -411,8 +421,8 @@ impl World {
         let base = self
             .relief
             .as_ref()
-            .and_then(|field| field.hit(cast))
-            .map(|(t, part)| (t, part, GROUND));
+            .and_then(|field| field.grid.hit(cast))
+            .map(|(t, part, _)| (t, part, GROUND));
         let slabs = self
             .terrace
             .into_iter()
