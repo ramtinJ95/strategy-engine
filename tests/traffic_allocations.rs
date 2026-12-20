@@ -64,6 +64,12 @@ fn deliveries_do_not_allocate_on_tick_or_leg_changes() {
     // All fixtures run inline. Include the first step, every admission and
     // both sides of each restock, but not command parsing or serialization.
     let mut s = Session::default();
+    send(&mut s, include_str!("../scenes/hill-road.jsonl"));
+    send(
+        &mut s,
+        r#"{"op":"traffic","flows":[{"from":"west","to":"east","count":1,"interval_ticks":24}]}"#,
+    );
+    run(&mut s, TrafficStatus::Complete);
     send(&mut s, include_str!("../scenes/street-verge.jsonl"));
     send(
         &mut s,
