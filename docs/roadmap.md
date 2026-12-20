@@ -318,8 +318,8 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] List `route` in the unknown-field hint for `forecast`
 - [ ] Report `unexpected route outside forecast` before checking the shape of `route` on other operations
 - [ ] Give `route: {}` the error `expected a route object with a single key`
-- [ ] Skip array and object query lines in `resident_query_error` without buffering them (a 2 MB `["custody_trace", ...]` line costs tens of MiB through the tagged enum; same on main since #121) and cap the line length in `lines()` like the journal’s 2 MiB limit
-- [ ] Test that malformed `travel` and `step` lines keep their decode error on the streamed forecast path
+- [x] [Skip resident query payloads](../src/main.rs) without buffering them and [limit command lines to 2 MiB](testing.md#run-a-session)
+- [x] [Test that malformed `travel` and `step` lines keep their decode error](../tests/cross_region_routes.rs) on the streamed forecast path
 - [ ] Make adding an `Action` variant without updating the streamed `Operation` decoder a compile-time error
 - [ ] State the 64-byte ID and 2..4,096 point limits for `forecast.route` in `--regions --schema`
 - [ ] Test or remove the early revision check in `Forecast::run`: `Simulation::page` cannot catch a stale forecast rejected before the first page read

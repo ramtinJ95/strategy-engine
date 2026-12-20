@@ -547,6 +547,21 @@ fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
                 .count(),
             3
         );
+        // Only well-formed resident commands get the trial refusal above.
+        let malformed = concat!(
+            r#"{"op":"travel","route":{"points":"bad"},"speed":3,"width":0.3,"height":1.8}"#,
+            "\n",
+            r#"{"op":"step","ticks":"bad"}"#,
+            "\n",
+        );
+        let output = run(malformed, "1", true);
+        let mut replies = output.lines();
+        for line in malformed.lines() {
+            let error = serde_json::from_str::<Action>(line).unwrap_err();
+            let reply: Value = serde_json::from_str(replies.next().unwrap()).unwrap();
+            assert_eq!(reply, json!({"result":"error","error":error.to_string()}));
+        }
+        assert!(replies.next().is_none());
     }
 }
 

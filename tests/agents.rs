@@ -224,6 +224,22 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
 }
 
 #[test]
+fn overlong_input_is_one_error_then_the_session_continues() {
+    const LIMIT: usize = 2 << 20;
+    let reset = r#"{"op":"reset"}"#;
+    let exact = format!("{reset}{}", " ".repeat(LIMIT - reset.len()));
+    // All four lines would decode. Never execute a valid prefix of an
+    // overlong command, or treat the discarded tail as a fresh command.
+    let input = format!("{exact}\r\n{exact} \n{exact}{}\n{reset}", " ".repeat(LIMIT));
+    let applied = "{\"result\":\"applied\"}\n";
+    let refused = "{\"result\":\"error\",\"error\":\"input line exceeds 2 MiB\"}\n";
+    assert_eq!(
+        transcript(&input, 1),
+        format!("{applied}{refused}{refused}{applied}")
+    );
+}
+
+#[test]
 fn malformed_resident_queries_keep_their_argument_errors() {
     let input = include_str!("traces/resident-queries.jsonl");
     let replies = run(engine(), input, false);

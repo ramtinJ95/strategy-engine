@@ -11,6 +11,11 @@ experiment, replay the same prefix in two processes, then send different edits.
 
 Send one JSON object per line on stdin. Each line produces one flushed JSON
 reply in order, so an agent can read the reply before choosing its next action.
+For resident, `--scenario`, `--regions` and `--drive` sessions, the limit is
+2 MiB per command, excluding LF or CRLF. A longer line is discarded without
+execution and returns `{"result":"error","error":"input line exceeds 2 MiB"}`
+once. The next line is still processed; the session exits with status 1.
+
 Use `--schema` for the command shapes. Coordinates are metres on the ground
 plane `[x,z]`, east and south positive. IDs use 1–64 ASCII letters, numbers,
 underscores or hyphens. Edits replace an object of the same kind and ID in full.

@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod test_alloc;
+
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
@@ -9,8 +12,8 @@ use strategy_engine::{
 };
 
 #[derive(Deserialize)]
-struct Operation {
-    op: String,
+struct Operation<T = String> {
+    op: T,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -382,21 +385,47 @@ fn main() -> io::Result<ExitCode> {
 // Only the survey and viewer lack resident queries. Identify the operation
 // even when its arguments are wrong, without changing resident diagnostics.
 fn resident_query_error(line: &str, e: serde_json::Error) -> String {
+    use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor, value::MapAccessDeserializer};
+
     #[derive(Deserialize)]
-    #[serde(tag = "op", rename_all = "snake_case")]
-    enum ResidentQuery {
-        Fingerprint(serde::de::IgnoredAny),
-        CustodyTrace(serde::de::IgnoredAny),
+    #[serde(field_identifier, rename_all = "snake_case")]
+    enum Query {
+        Fingerprint,
+        CustodyTrace,
+        #[serde(other)]
+        Other,
     }
 
-    match serde_json::from_str(line) {
-        Ok(ResidentQuery::Fingerprint(_)) => {
-            "fingerprint unsupported outside a resident session".into()
+    struct Tag;
+    impl<'de> Visitor<'de> for Tag {
+        type Value = Option<Query>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a query object or array")
         }
-        Ok(ResidentQuery::CustodyTrace(_)) => {
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let op = seq.next_element()?;
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(op)
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+            // The struct decoder skips unknown values and rejects duplicate op keys.
+            let tag = Operation::<Query>::deserialize(MapAccessDeserializer::new(map))?;
+            Ok(Some(tag.op))
+        }
+    }
+
+    let mut input = serde_json::Deserializer::from_str(line);
+    let query = serde::Deserializer::deserialize_any(&mut input, Tag)
+        .and_then(|op| input.end().map(|()| op));
+    match query {
+        Ok(Some(Query::Fingerprint)) => "fingerprint unsupported outside a resident session".into(),
+        Ok(Some(Query::CustodyTrace)) => {
             "custody trace unsupported outside a resident session".into()
         }
-        Err(_) => e.to_string(),
+        _ => e.to_string(),
     }
 }
 
@@ -410,29 +439,34 @@ fn action_stream<C: serde::de::DeserializeOwned>(
     })
 }
 
-fn journal() -> io::Result<ExitCode> {
+const LINE_LIMIT: usize = 2 << 20;
+
+// Allow room for CRLF. On overflow retain only the bounded prefix and
+// drain the rest, so one physical line still produces exactly one reply.
+fn records(mut input: impl BufRead) -> impl Iterator<Item = io::Result<Vec<u8>>> {
     use std::io::Read;
-    const LIMIT: usize = 2 << 20;
-    let mut session = Session::recording()?;
-    let mut input = io::stdin().lock();
-    let records = std::iter::from_fn(|| {
+    std::iter::from_fn(move || {
         let mut line = Vec::new();
         match input
             .by_ref()
-            .take(LIMIT as u64 + 1)
+            .take(LINE_LIMIT as u64 + 2)
             .read_until(b'\n', &mut line)
         {
             Ok(0) => None,
-            Ok(n) if n > LIMIT && !line.ends_with(b"\n") => {
+            Ok(n) if n > LINE_LIMIT && !line.ends_with(b"\n") => {
                 Some(input.skip_until(b'\n').map(|_| line))
             }
             Ok(_) => Some(Ok(line)),
             Err(error) => Some(Err(error)),
         }
-    });
-    responses(records, |line, out| {
+    })
+}
+
+fn journal() -> io::Result<ExitCode> {
+    let mut session = Session::recording()?;
+    responses(records(io::stdin().lock()), |line, out| {
         let line = line.strip_suffix(b"\n").unwrap_or(&line);
-        if line.len() > LIMIT {
+        if line.len() > LINE_LIMIT {
             return Err("journal input exceeds 2 MiB".into());
         }
         let line = std::str::from_utf8(line).map_err(|e| e.to_string())?;
@@ -472,7 +506,28 @@ fn journal() -> io::Result<ExitCode> {
 fn lines(
     mut send: impl FnMut(&str, &mut dyn Write) -> Result<serde_json::Result<()>, String>,
 ) -> io::Result<ExitCode> {
-    responses(io::stdin().lock().lines(), |line, out| send(&line, out))
+    let lines = records(io::stdin().lock()).map(|record| {
+        let mut line = record?;
+        if line.ends_with(b"\n") {
+            line.pop();
+            if line.ends_with(b"\r") {
+                line.pop();
+            }
+        }
+        if line.len() > LINE_LIMIT {
+            return Ok(None);
+        }
+        String::from_utf8(line).map(Some).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "stream did not contain valid UTF-8",
+            )
+        })
+    });
+    responses(lines, |line, out| match line {
+        Some(line) => send(&line, out),
+        None => Err("input line exceeds 2 MiB".into()),
+    })
 }
 
 fn responses<T>(
@@ -499,4 +554,67 @@ fn responses<T>(
         output.flush()?;
     }
     Ok(status)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use test_alloc::{LIVE, PEAK};
+
+    #[test]
+    fn oversized_record_does_not_buffer_the_tail() {
+        let input = format!("{}\nnext", " ".repeat(8 * LINE_LIMIT));
+        let mut lines = records(input.as_bytes());
+        LIVE.set(0);
+        PEAK.set(0);
+        let first = lines.next().unwrap().unwrap();
+        assert!(first.len() > LINE_LIMIT);
+        assert!(PEAK.get() < 2 * LINE_LIMIT);
+        assert_eq!(lines.next().unwrap().unwrap(), b"next");
+        assert!(lines.next().is_none());
+    }
+
+    fn check_peak(start: &str, end: &str) {
+        let line = format!("{start}{}1{end}", "1,".repeat(1_000_000));
+        // Measure the fallback alone, not input storage or the original decoder.
+        let error = serde_json::from_str::<regions::Action>("null").unwrap_err();
+        LIVE.set(0);
+        PEAK.set(0);
+        let reply = resident_query_error(&line, error);
+        let bytes = PEAK.get();
+        eprintln!(
+            "{start}…: {} input bytes, {bytes} peak additional bytes",
+            line.len()
+        );
+        assert_eq!(
+            reply,
+            "custody trace unsupported outside a resident session"
+        );
+        assert!(bytes < 4096, "query classification used {bytes} bytes");
+    }
+
+    #[test]
+    fn resident_query_peak_array() {
+        check_peak(r#"["custody_trace","#, "]");
+    }
+
+    #[test]
+    fn resident_query_peak_object_tag_last() {
+        check_peak(r#"{"extra":["#, r#"],"op":"custody_trace"}"#);
+    }
+
+    #[test]
+    fn ambiguous_or_incomplete_queries_keep_the_decode_error() {
+        for line in [
+            r#"{"op":"fingerprint","op":"custody_trace"}"#,
+            r#"["custody_trace",1,]"#,
+            r#"{"op":"fingerprint","extra":[}"#,
+            r#"["custody_trace"] false"#,
+            r#"[1]"#,
+        ] {
+            let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
+            let expected = error.to_string();
+            assert_eq!(resident_query_error(line, error), expected, "{line}");
+        }
+    }
 }
