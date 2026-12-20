@@ -100,7 +100,7 @@ impl Snapshot<'_> {
             }
         };
         if !self.world.spans.is_empty() {
-            for bank in self.world.spans.values().flat_map(|s| s.banks()) {
+            for bank in &self.world.banks {
                 let size = bank.max - bank.min;
                 write!(svg, r##"<rect x="{}" y="{}" width="{}" height="{}" fill="#829761" stroke="#675f52" stroke-width=".28"/>"##, bank.min.x, bank.min.z, size.x, size.z).unwrap();
             }

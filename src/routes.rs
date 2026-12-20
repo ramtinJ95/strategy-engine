@@ -141,8 +141,16 @@ impl World {
             .map_or(GROUND, |(id, _)| id)
     }
 
-    fn road_levels(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(GROUND).chain(self.spans.keys().map(String::as_str))
+    // Generate approaches only where a door can use them. A through
+    // deck still participates in Network, but needs no visibility graph
+    // or grade landing targets of its own.
+    fn approach_levels(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(GROUND).chain(self.spans.iter().filter_map(|(id, span)| {
+            self.sites
+                .values()
+                .any(|s| s.door.is_some() && span.covers(s.center))
+                .then_some(id.as_str())
+        }))
     }
 }
 
@@ -364,22 +372,21 @@ impl crate::Span {
 // the traversal network, never as projection targets for a new path.
 fn portals(world: &World, level: &str) -> Vec<[DVec2; 2]> {
     let mut ends = Vec::new();
-    if level == GROUND
-        && let Some(t) = world.terrace
-    {
-        ends.extend(t.landings());
-    }
-    for (id, span) in &world.spans {
-        let links = span.links();
-        if level == GROUND {
+    if level == GROUND {
+        if let Some(t) = world.terrace {
+            ends.extend(t.landings());
+        }
+        for span in world.spans.values() {
+            let links = span.links();
             ends.extend(links.ground);
             ends.extend(links.stairs.map(|[_, bottom]| bottom));
             ends.extend(links.grades().map(|[bank, _]| bank));
-        } else if level == id {
-            ends.extend(links.upper);
-            ends.extend(links.stairs.map(|[top, _]| top));
-            ends.extend(links.grades().map(|[_, deck]| deck));
         }
+    } else {
+        let links = world.spans[level].links();
+        ends.extend(links.upper);
+        ends.extend(links.stairs.map(|[top, _]| top));
+        ends.extend(links.grades().map(|[_, deck]| deck));
     }
     ends.into_iter().map(|p| [p, p]).collect()
 }
@@ -393,7 +400,7 @@ struct Link {
 
 pub(super) fn connect<'a>(world: &'a World, generated: &[Road]) -> BTreeMap<&'a str, Option<Road>> {
     let mut paths = BTreeMap::new();
-    for level in world.road_levels() {
+    for level in world.approach_levels() {
         let portals = portals(world, level);
         let roads: Vec<_> = world
             .roads
@@ -450,7 +457,7 @@ pub(super) fn generate(world: &World) -> Vec<Road> {
         return Vec::new();
     }
     world
-        .road_levels()
+        .approach_levels()
         .flat_map(|level| {
             generate_on(world, level)
                 .into_iter()

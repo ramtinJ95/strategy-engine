@@ -334,6 +334,10 @@ impl std::ops::Deref for PlacedSite {
 pub struct World {
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     spans: BTreeMap<String, Span>,
+    // Derived once when the immutable span layout is installed. No span
+    // search (or allocation) for ground probes on maps without banks.
+    #[serde(skip)]
+    banks: Vec<terrain::Slab>,
     #[serde(skip_serializing_if = "Option::is_none")]
     relief: Option<terrain::Field>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -716,6 +720,7 @@ impl Session {
                 }
                 next.world.spans = plan.spans;
                 next.world.check_spans(plan.terrace)?;
+                next.world.banks = next.world.spans.values().flat_map(|s| s.banks()).collect();
                 next.world.auto_roads = plan.auto_roads;
                 if let Some(relief) = plan.relief {
                     next.world.set_relief(relief)?;

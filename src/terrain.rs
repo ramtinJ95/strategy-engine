@@ -22,7 +22,7 @@ pub struct Terrace {
     pub steps: u32,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Role {
     Shelf,
     Tread,
@@ -30,6 +30,7 @@ enum Role {
     Cap,
 }
 
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Slab {
     pub min: DVec3,
     pub max: DVec3,
@@ -251,9 +252,8 @@ impl World {
             span.slabs()
                 .into_iter()
                 .any(|s| s.role == Role::Shoulder && overlaps(Obstacle::Solid(s)))
-                || span.banks().any(|s| overlaps(Obstacle::Solid(s)))
                 || span.flight().is_some_and(|f| overlaps(Obstacle::Stairs(f)))
-        })
+        }) && !self.banks.iter().any(|&s| overlaps(Obstacle::Solid(s)))
     }
 
     fn span_solids(
@@ -339,11 +339,8 @@ impl World {
         }
     }
 
-    pub(crate) fn bank_at(&self, p: DVec2) -> Option<Slab> {
-        self.spans
-            .values()
-            .flat_map(|span| span.banks())
-            .find(|s| s.contains(p))
+    pub(crate) fn bank_at(&self, p: DVec2) -> Option<&Slab> {
+        self.banks.iter().find(|s| s.contains(p))
     }
 
     fn base_surface(&self, p: DVec2) -> (f64, Option<Part>) {
@@ -387,16 +384,16 @@ impl World {
             .chain(
                 self.span_solids(|_, span| cast.reaches(span.envelope()))
                     .filter(|(id, s)| cutaway != Some(*id) || s.role != Role::Cap),
-            )
-            // Deck owns a shared rim on exact ties, in either direction.
-            .chain(
-                self.spans
-                    .values()
-                    .flat_map(|span| span.banks())
-                    .map(|s| (GROUND, s)),
             );
         slabs
             .filter_map(|(id, s)| cast.entry([s.min, s.max]).map(|t| (t, s.part(), id)))
+            // A bank fills its own box: one exact envelope clip is also
+            // the hit test. Deck first so it owns ties at the shared rim.
+            .chain(
+                self.banks
+                    .iter()
+                    .filter_map(|s| cast.entry([s.min, s.max]).map(|t| (t, s.part(), GROUND))),
+            )
             .chain(base)
             .min_by(|a, b| a.0.total_cmp(&b.0))
     }

@@ -74,7 +74,7 @@ pub struct Crossing {
 }
 
 impl Crossing {
-    pub(crate) fn grades(self) -> impl Iterator<Item = [DVec2; 2]> {
+    pub(crate) fn grades(&self) -> impl Iterator<Item = [DVec2; 2]> {
         self.west.into_iter().chain(self.east)
     }
 }
@@ -135,7 +135,7 @@ impl Span {
         })
     }
 
-    pub(crate) fn links(self) -> Crossing {
+    pub(crate) fn links(&self) -> Crossing {
         let b = self.opening();
         let [x, z] = self.center;
         let deck = self.bounds();

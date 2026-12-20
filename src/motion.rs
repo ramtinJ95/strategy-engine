@@ -267,15 +267,6 @@ impl Levels {
                     level: next.into(),
                     after: !entering,
                 });
-            } else if pair[0].y != pair[1].y
-                && (owner != crate::terrain::GROUND
-                    || world.terrace.is_some()
-                    || world.bank_at(a).is_some()
-                    || world.bank_at(b).is_some())
-            {
-                // A waypoint partway up a flight is not a landing. Never
-                // turn a stair or a cliff into a sloping approach.
-                return Err(unsupported(owner));
             } else if explicit
                 && owner == crate::terrain::GROUND
                 && let Some(field) = &world.relief
@@ -284,6 +275,10 @@ impl Levels {
             {
                 let leg = field.profile(pair.to_vec(), lift)?;
                 path.extend_from_slice(&leg[1..leg.len() - 1]);
+            } else if pair[0].y != pair[1].y {
+                // Only a flight or a relief profile may change height.
+                // Never turn a stair or a cliff into a sloping approach.
+                return Err(unsupported(owner));
             }
             owner = next;
             path.push(pair[1]);
