@@ -53,9 +53,9 @@ fn checkpoint_detour_allocates_nothing_after_release() {
     }
     let mut resumed = restore_on(start, &live, &scene.world);
     ALLOCATIONS.set(0);
-    resumed.advance(360);
+    resumed.advance(360).unwrap();
     assert_eq!(ALLOCATIONS.get(), 0);
-    live.advance(360);
+    live.advance(360).unwrap();
     live.assert_same_state(&resumed);
 }
 
