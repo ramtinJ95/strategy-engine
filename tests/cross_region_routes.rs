@@ -535,6 +535,36 @@ corrupt_navigation! {
     navigation_cover_z1_type: "UPDATE nav_cover SET z1=7.5 WHERE id='plot1'" => "invalid navigation owner cover";
 }
 
+corrupt_navigation! {
+    navigation_cover_nocase: "ALTER TABLE nav_cover RENAME TO old;
+        CREATE TABLE nav_cover(id TEXT COLLATE NOCASE,revision,x0,z0,x1,z1);
+        INSERT INTO nav_cover SELECT * FROM old;
+        UPDATE nav_cover SET id='PLOT1' WHERE id='plot1'" => "invalid navigation owner cover";
+    navigation_cover_rtrim: "ALTER TABLE nav_cover RENAME TO old;
+        CREATE TABLE nav_cover(id TEXT COLLATE RTRIM,revision,x0,z0,x1,z1);
+        INSERT INTO nav_cover SELECT * FROM old;
+        UPDATE nav_cover SET id='plot1   ' WHERE id='plot1'" => "invalid navigation owner cover";
+}
+
+#[test]
+fn navigation_cover_counts_case_distinct_owners() {
+    // The binary join finds both. DISTINCT must not fold them together.
+    let pkg = Package::write(four_homes(), regions::bake_with_navigation);
+    Connection::open(&pkg.0)
+        .unwrap()
+        .execute_batch(
+            "
+        PRAGMA foreign_keys=OFF;
+        ALTER TABLE nav_cover RENAME TO old;
+        CREATE TABLE nav_cover(id TEXT COLLATE NOCASE,revision,x0,z0,x1,z1);
+        INSERT INTO nav_cover SELECT * FROM old;
+        UPDATE nav_cover SET id='TREE108' WHERE id='tree109';
+        UPDATE sites SET id='TREE108' WHERE id='tree109';",
+        )
+        .unwrap();
+    pkg.open().navigation().unwrap();
+}
+
 #[test]
 fn eviction_and_reopen_preserve_the_baked_route_inputs() {
     let recipe = four_homes();

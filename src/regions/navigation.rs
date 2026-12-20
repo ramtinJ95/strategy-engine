@@ -337,7 +337,8 @@ pub(super) fn read(
     if count != sites
         || valid != sites
         || db.query_one(
-            "SELECT count(DISTINCT c.id) FROM nav_cover c JOIN sites s USING(id)
+            "SELECT count(DISTINCT c.id COLLATE BINARY) FROM nav_cover c
+         JOIN sites s ON c.id COLLATE BINARY=s.id
          WHERE c.revision IS 0 AND 0<=x0 AND x0<=x AND x<=x1 AND x1<?1
            AND 0<=z0 AND z0<=z AND z<=z1 AND z1<?1",
             [side / SIDE],
