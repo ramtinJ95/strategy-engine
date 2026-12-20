@@ -584,7 +584,10 @@ grain goes from reserved to carried. The mill holds one grain at 1,118,
 two at 1,119 and none at 1,120 as milling starts. Both carriers are home
 at 2,227; the next two grain are reserved at 2,228. The test balances
 each bin and request and compares replies through completion after
-rejected orders and edits at 0, 360 and 1,119.
+rejected orders and edits at 0, 360 and 1,119. At tick 360, both grain
+carriers are walking. Send `{"op":"convoy","lane":0,"action":{"avoid":"market"}}`
+without a hold: expect `hold the convoy before diverting it`. The immediate
+fingerprint and subsequent steps match the untouched replay byte for byte.
 
 To inspect the same street replay command by command:
 
@@ -2598,6 +2601,21 @@ join tolerance. Only an endpoint at the exact landing is allowed; a road
 1e-6 m farther out can run parallel without joining. A skew road cannot
 join mid-segment either. Only the complete landing pair transfers a walker.
 
+There is a narrow exception to the parallel-road rule. Start outside the
+face width (x = −6 to 6) and end exactly at the landing. The engine tests
+parallelism by exact Z equality, not the join tolerance. Try these ground
+roads after the first line of `scenes/terrace-rim.jsonl`:
+
+```jsonl
+{"op":"road","id":"lane","level":"ground","points":[[-7,-9],[1,-9]]}
+{"op":"road","id":"lane","level":"ground","points":[[-7,-9.000000000001],[1,-9]]}
+{"op":"road","id":"lane","level":"ground","points":[[-7,-11],[1,-9]]}
+```
+
+The first fails with `end the road at the north terrace landing of span pass`.
+The second and third both return `applied`: a 1e-12 m offset counts as a
+skew approach just like the 2 m offset.
+
 ```sh
 bin=target/release/strategy-engine
 {
@@ -2640,6 +2658,12 @@ After a rim rejection, `auto_roads` tries the nearest landing it can reach
 directly on the same level without hitting an obstacle or violating a rim.
 The retry competes at its actual length, keeping the site's original tie
 order. If no such landing exists, the connector is omitted.
+
+The retry considers only portals, not shorter connections to existing roads.
+In the [authored spur test](../tests/terrain/turn.rs), remove the south
+house, set `stair_x` to −18 and add a ground road `[[-18,-9],[-13,-9]]`.
+The retry builds all 10 m to the stair, overlapping the spur for 5 m.
+An explicit road from `[-8,-9]` to `[-13,-9]` is legal and needs only 5 m.
 
 ## Capture a view
 
