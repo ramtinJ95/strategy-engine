@@ -176,7 +176,8 @@ leaf (`door`, about 0.37 m), not the other jamb or a distant wall.
 {"op":"capture","cutaway":"b","camera":{"target":[0,8193.6994],"target_y":1.4,"yaw":199,"tilt":47,"span":5.2,"size":[1152,720]}}
 ```
 
-The kit assembles in one local frame and translates the finished model.
+The kit assembles in one local frame, translates the finished model to
+the plot centre and then lifts it by the terrain elevation.
 Its origin, entrance line and hinge offsets use the largest f32 spacing
 on the plot including trim (at most 1/1,024 m). This grid applies to
 geometry, not to the saved parcel, entrance or paths. The two boards and
@@ -208,11 +209,16 @@ or square hips the ridge runs parallel to the entrance wall and the wheel
 sits on a side wall. Width and depth drags on hips commit on release,
 so crossing square repeatedly during one drag won't spin the roof.
 The tiles start 9 cm above the wall at the eaves and meet at the original
-ridge height. Their edges turn down 5 cm into the beams. The overhang
-folds back under the tiles instead of pushing timber through them. Check
-the last courses with a 4 m square slate roof at wall/rise 3.2/4 m and
+ridge height. Their edges turn down 5 cm into the beams. At the outer
+edge an 8 cm fascia turns back under the tiles as a soffit. On a gable
+it returns up both rakes as bargeboards, with the soffits meeting along
+the corner diagonals. Two timber cheeks meet the king post at the peak.
+Check the last courses with a 4 m square slate roof at wall/rise 3.2/4 m and
 2.6/0.5 m, both gable and hip. Aim at `[0.6,1.8]`, 20 cm above wall
 height, with yaw 24°, span 5.8 m and tilt 40° (steep) or 32° (shallow).
+For the gable corners, target `[2,2]`, yaw 105°, tilt 30°, span 4 m,
+800 × 600, `target_y` 3 or 2.55 m respectively. Look for an unbroken
+timber edge, not a hanging fin or a notch at the foot of the rake.
 
 Both roof forms allow 15–32 cm of overhang past the 3 cm plate. The sail hub sits
 17 cm beyond the roof edge, keeping the cap within the 75 cm setback.
@@ -259,8 +265,10 @@ checks the emitted boxes and triangles on 3,312 valid layouts at 0°, 1°,
 just off square and the first furnished 4.5 m square), four entrances,
 both archetypes and roofs, all landmarks and six wall/rise pairs.
 Only combinations rejected for eave clearance are skipped. Repeat all
-six checks on 1,024 more assemblies at 32 placements, including fractional
-footprints, mixed-axis offsets and both sides of exponent changes.
+six checks on 4,096 translated assemblies at 32 placements, including
+fractional footprints, mixed-axis offsets and both sides of exponent
+changes. Keep the flat cases and add wall/rise pairs 2.6/0.5, 3.2/4
+and 6/4 m at 0.36, 2.34 and 4.32 m elevation respectively, both roofs.
 
 - Allow 2 cm of overlap at panel returns, panes and the sill stop.
   At a moving joint, overlap **in projection**, not by pushing one
@@ -269,23 +277,28 @@ footprints, mixed-axis offsets and both sides of exponent changes.
   every interval between heights. Require a connected chain through the
   solid depths from end to end, with 1 cm of fixed lap after rounding.
   Check both the closed centre seam and stop plane exactly on all sides.
-- Trace horizontal and rising rays. Separately, fire 1,322,592 public
+- Trace horizontal and rising rays. Separately, fire 14,141,088 public
   `shelter` probes through ±9,999.8 m. Include jambs, glass edges and
   their midpoint, corners, the wall-to-roof join, vertical rain and
   grazing shots beside the door up to and including parallel to the
-  wall. A zero-distance hit or escaping to a distant surface fails.
+  wall. For window and slit jambs, add tangential/normal ratios ±1,
+  ±4 and ±10 starting 2 mm behind the reveal. Keep the flat case at
+  the map limit where the stair landing won't fit. A zero-distance
+  hit or escaping to a distant surface fails.
 - Require contact from below or at the side, connected back to ground.
   Require every upright corner inside the footprint and seated in the
   shell or on its base. Each moving board must touch its own jamb along
   the full hinge edge, not just at a point or via its hardware.
 - Allow 10 µm for contact and penetration at every distance.
   Test each leaf against the other and every fixed piece. Also assemble
-  192 opening-limit cases at the origin and 6,144 at the 32 placements,
+  192 opening-limit cases at the origin and 49,152 at the 32 placements,
   including 1.02 and 1.04 m doors at 85° and 89°.
 - [Clip each face against the tile triangles](../src/geometry/assembly/envelope.rs)
   on 320 roofs spanning pitch and overhang limits. Check the returned
   edges share vertices around every corner, land inside the beams and
-  meet the gable infill. Check both rakes contact each gable.
+  meet the gable infill. Check both rakes contact each gable and join
+  at the ridge. Each outboard edge must belong to two triangles, with
+  a matching soffit triangle below each overhanging tile triangle.
 - Reject same-facing overlaps of different paint above 1 cm² **or**
   above 10 µm mean width, excluding buried ground faces. Reject wall plaster
   touching sloping tiles, even along an edge.
@@ -308,12 +321,117 @@ for the whole capture, including ground and roads:
 | Layout | Pieces | Uploaded triangles | Camera + shadow | Vertex bytes | Index bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Meadow | 1,330 | 15,432 | 30,864 | 183,968 | 185,184 |
-| Street | 1,461 | 15,332 | 30,664 | 195,920 | 183,984 |
+| Street | 1,525 | 15,220 | 30,440 | 190,576 | 182,640 |
 
 Both views took six draw calls and two bind group sets on Metal. The eave
 returns and moving quads of both leaves cost more vertices despite the
 lower triangle count. These are not savings from reuse or distance
 simplification.
+
+### Walk the kit town
+
+Every ward uses the [same kit](#reroll-one-street). Slot 1 rolls a mill
+even if you later remove its sails; the other plots roll houses. A town
+plan saves `construction.close_eaves: true` and retains it on `vary`.
+The lip stops at 25 cm from the wall, inside the original fascia (26 cm
+at the ends, 32.5 cm on the sides). The closed and open paired leaves
+are inside the wall or room. The step and mill axle also fit inside the
+original top-down bounds. A new attachment that would hit a crown
+is rejected rather than shifting a tree.
+
+Planting tests raised crowns against the actual assemblies. Rolling the
+ordinary street kit first moved 27 scenery slots on forest seed 17.
+Instead, [town generation](../src/generate.rs) places the original plots
+for that scatter, then fits and validates each kit building against the
+existing trees. Reloading neither scatters props nor rolls buildings.
+Without raised crowns, place the kit directly. Across 100 seeds each for town,
+forest and varying home/verge counts, `generate` and `inspect` match
+with one and four workers. Against `92e5e57` the only plan or snapshot
+differences are `wall_height`, `roof_rise` and `construction`.
+
+Start with roofs on, no selection. Ask someone to find a mill and trace
+the approach **before** showing labels. Then forecast both loads to all
+112 entrances, including the return to the bakery. Expect `true`.
+
+```sh
+cargo build --locked --release
+bin=target/release/strategy-engine
+{
+  cat scenes/forest.jsonl
+  "$bin" < scenes/forest.jsonl | jq -c '
+    .plan.sites | to_entries[] | select(.value.door) | .key as $id |
+    (0.6,0.8) as $w | {op:"forecast",speed:2,width:$w,height:1.8,
+    route:{between:{from:(if $id=="bakery" then "mill" else "bakery" end),to:$id}}}'
+} | "$bin" | jq -se '[.[] | select(.result=="forecast")] |
+  length==224 and all(.status=="arrived")'
+cargo test --locked --release --no-default-features --lib planted_wards -- --ignored --nocapture
+```
+
+The [release sweep](../src/geometry/assembly/town.rs) repeats this for
+seeds 0–99: 22,400 arrivals, 11,200 buildings at eight door poses each.
+It checks every trunk against a 7 m corridor on each entrance path and
+every crown envelope against the whole building, including landmarks.
+Check joints and seals with the attachments in place. Clip the shell
+against its own tile skin excluding only the flue or landmark,
+which may pierce it. These are geometry checks, not a human readability result.
+
+Both town fixtures are level. To put the same ward house 2.34 m above ground
+on a 13-step terrace, replay its resolved site. Expect no hit and roof
+cover, then inspect the stair landing and the open doors.
+
+```sh
+{
+  "$bin" < scenes/forest.jsonl | jq -c '{op:"map",plan:{
+    terrace:{edge_z:-19.5,stair_x:15.25,steps:13},sites:{"home2-7":.plan.sites["home2-7"]}}}'
+  echo '{"op":"doorway","id":"home2-7","width":0.8,"height":1.8}'
+  echo '{"op":"capture","camera":{"target":[15.25,-22.75],"target_y":4.35,"span":19,"yaw":-25,"tilt":30,"size":[1440,900]}}'
+} | "$bin" > target/raised-house.jsonl
+jq -c 'select(.result=="doorway") | [.hit,.vertical.part]' target/raised-house.jsonl
+jq -r 'select(.result=="capture").png_base64' target/raised-house.jsonl | base64 -d > target/raised-house.png
+```
+
+On either seed-17 town, replay the [shuttle](../scenes/shuttle.jsonl),
+[supply](#dispatch-from-finite-stock) and [production](#run-a-production-chain)
+orders by replacing their first line with the town's `generate`. Use
+`step_census` in batches of 3,600 until `complete` or `shortage`; on
+shortage, restock one timber at the mill or one fuel at the bakery and
+continue. Both builds finish 12 shuttle crates at tick 6,493, or 12
+one-way crates (24-tick departures) at 1,547. Supply stops at 6,219
+and finishes at 8,262; production stops at 8,898 and finishes at 10,103.
+Paths, release times and clearance for the load are unchanged.
+
+#### Separate building copies
+
+Use these three fixed stops at tick zero for the next reuse comparison.
+The [building count](../src/kit/tests.rs) excludes props. Triangle and
+byte counts include **all** uploaded static geometry, including trees,
+ground and ribbons. All three views keep that geometry resident. Draws
+are per capture on Metal, not a sum across the stops.
+
+```sh
+bin=target/release/strategy-engine
+cargo test --locked --release --lib separate_building_copies -- --nocapture
+for scene in town forest; do
+  {
+    cat "scenes/$scene.jsonl"
+    echo '{"op":"capture","camera":{"target":[25,-22],"target_y":3,"span":36,"yaw":-19,"tilt":35,"size":[1440,900]}}'
+    echo '{"op":"capture","camera":{"target":[17,-17],"target_y":3,"span":84,"yaw":-21,"tilt":49,"size":[1440,900]}}'
+    echo '{"op":"capture","camera":{"target":[0,0],"target_y":3,"span":204,"yaw":0,"tilt":72,"size":[1440,900]}}'
+  } | "$bin" | jq -c 'select(.result=="capture") | .stats |
+    [.last_static,.scene_vertex_bytes,.scene_index_bytes,.draw_calls]'
+done
+```
+
+| Seed 17, 112 buildings | Pieces | Uploaded triangles | Vertex bytes | Index bytes | Draws: street / settlement / regional |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Town, `92e5e57` | 21,320 | 273,672 | 3,337,200 | 3,284,064 | 21 / 24 / 22 |
+| Town, kit | 22,644 | 249,080 | 3,217,504 | 2,988,960 | 21 / 23 / 22 |
+| Forest, `92e5e57` | 21,320 | 280,088 | 3,412,112 | 3,361,056 | 35 / 67 / 79 |
+| Forest, kit | 22,644 | 255,496 | 3,292,416 | 3,065,952 | 35 / 66 / 79 |
+
+More pieces need not mean more triangles: a sheet counts as triangles
+rather than a solid beam, and some bays roll solid walls. Each building
+still has its own geometry at every zoom. The difference is not reuse.
 
 ### Compare local and shared mills
 
@@ -446,9 +564,10 @@ With 240 trees and 36 rocks, count trunks in the same 72 × 26 m patch
 (x −36 to 36, z −86 to −60). Seed 17 goes from 11 to 173 trees, or
 59 to 924 per hectare. This compares two planting patterns, not the
 maximum possible density. The forest recipe with 48 roadside trees
-tries 1,295 prop positions and checks 212,304 pairs of plots including
-the buildings, down from 2,752 and 339,310. Assemble each prop only
-after accepting its position. For 500 towns without either setting
+tries 1,295 prop positions and checks 255,648 pairs of plots including
+the refit (43,344 extra pairs), down from 2,752 and 339,310 without
+raised crowns. Assemble each prop only after accepting its position.
+Before the kit, for 500 towns without either setting
 (seeds 0–499, 240 trees, 64 rocks), headless release generation and
 JSON output took 1.51 s versus 1.49 s before the feature and 2.82 s
 when assembling every attempt. These are provisional wall times,
@@ -673,9 +792,10 @@ reserves the crown as well as the trunk. Set `high_crown: true` on an
 oak or fir to lift the limbs and foliage above traffic. Only the trunk
 reserves ground clearance. Crowns may overlap one another but must
 stay outside the top-down bounds of the whole building, including the
-roof, open door and attachments. For kit buildings keep the entire
-75 cm setback clear of crowns so a future reroll or new set of sails
-still fits. Reserve half the tree width in each
+roof, open door and attachments. Standard kit plots also keep the full
+75 cm setback clear of crowns for a future set of sails. On [close-eaved
+plots](#walk-the-kit-town) only the actual assembly must clear crowns;
+check each change against the trees. Reserve half the tree width in each
 direction for every crown variation, regardless of species or seed.
 The plan preview shows the solid trunk through the translucent crown.
 

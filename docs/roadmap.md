@@ -1,10 +1,10 @@
 # Engine roadmap
 
-**Current: Phase 2 — procedural asset construction.** One street now uses
-shared building parts. A wall edit now saves the same plan by slider and
-by command. Trees share geometry; distant detail remains open for both
-trees and buildings.
-Can you recognise the mill and follow its road once the kit reaches the town?
+**Current: Phase 2 — procedural asset construction.** Every ward now
+uses the building kit. Trees share geometry; distant detail remains open
+for trees and buildings. Next, measure building reuse and distant detail
+against [separate copies](testing.md#separate-building-copies).
+Can you recognise a mill and follow its road without labels?
 
 **Game development: not ready.** The editable town supports crowd trials,
 but the streamed landscape does not. We start building the game when the
@@ -56,14 +56,14 @@ and Phase 6 must restore them after a restart.
 
 ## 2. Procedural asset construction
 
-**Today:** on [one street](testing.md#reroll-one-street), houses and the
-mill share wall bays, doors, roof sections and finishes from a
+**Today:** on [one street](testing.md#reroll-one-street) and in the
+[112-building town](testing.md#walk-the-kit-town), houses and mills
+share wall bays, doors, roof sections and finishes from a
 [JSON kit](../assets/buildings.json). Reroll a building and reload its
 plan without moving the entrance or changing the roads or paths. The
-same parts supply picking, collision, shadows and shelter. The
-[112-building town](testing.md#compare-local-and-shared-mills) still
-uses the original variations. Both share the [painted atlas at 16 pixels
-per metre](testing.md#inspect-painted-surfaces). The kit pairs pigments
+same parts supply picking, collision, shadows and shelter. Both share the
+[painted atlas at 16 pixels per metre](testing.md#inspect-painted-surfaces).
+The kit pairs pigments
 with named surfaces. Generated strokes stand in for hand-painted art.
 
 **Steps, in order:**
@@ -75,20 +75,25 @@ with named surfaces. Generated strokes stand in for hand-painted art.
    0.8 m passage through the paired doors, including turns at the setback.
    The [assembled geometry tests](../src/geometry/assembly.rs) sample
    17 layouts at eight door angles by default. CI runs all 3,312 layouts,
-   1,024 translated assemblies, 6,144 translated opening-limit cases and
-   1,322,592 rain probes in release mode. The [roof checks](../src/geometry/assembly/envelope.rs)
+   4,096 translated assemblies, 49,152 translated opening-limit cases and
+   14,141,088 rain probes in release mode. The [roof checks](../src/geometry/assembly/envelope.rs)
    clip the wall and trim against the tile slopes and verify the corners
    and gable seams on 320 assemblies.
    On the [planted street](../scenes/street-verge.jsonl), the
    [forest tests](../src/generate/forest.rs) check crown clearance and
    7 m sight lines at all seven entrances after rerolls.
-2. **Next: distant trees and the town kit.** Reuse geometry and materials
-   across instances and simplify distant detail at the [same surface scale](engine-direction.md#3-asset-construction-and-the-painted-surface).
+2. **Town fitted; reuse next.** The [forest walk](testing.md#walk-the-kit-town)
+   checks 11,200 buildings and 22,400 arrivals over 100 seeds. The
+   [ward tests](../src/geometry/assembly/town.rs) repeat the joint, seal,
+   crown, sight line and roof checks with the original roads and planting.
+   Reuse geometry and materials across instances and simplify distant
+   detail at the [same surface scale](engine-direction.md#3-asset-construction-and-the-painted-surface).
    - For trees, choose a coarser template per species and page by projected
      crown size. Use the same instance record. Show fewer triangles in
      both camera and shadow passes without a visible change at page seams.
    - Retire the temporary `Street` opt-in and the `fitted` branches in
-     `house.rs` and `landmark.rs` once the kit covers the town.
+     `house.rs` and `landmark.rs` once other recipes and saved plans no
+     longer need the single-door geometry or its planting footprint.
    - Choose height steps alongside instancing. At 1 cm intervals the
      house rolls alone allow 26,136 wall/rise pairs per footprint.
      Measure the moving quads separately: they need ordered face corners
@@ -108,10 +113,10 @@ camera limit. Keep fir undersides so grouping cannot change rim pixels.
 Detail saves **zero triangles in either pass** at all nine fixed stops.
 
 **Next check:** repeat those stops with coarser trees. For buildings,
-repeat the planted street walk across the forest town
-with the kit in every ward. Keep roads and trees fixed. Repeat the joint
-and clearance checks on the reused geometry and ask a player to trace the
-approach before showing any labels.
+ask a player to find a mill and trace its approach on
+the unlabelled forest town. At the [three fixed stops](testing.md#separate-building-copies),
+compare uploads, draws and submitted triangles after reuse. Keep roads
+and trees fixed and repeat the joint and clearance checks.
 
 **Exit checks:**
 
