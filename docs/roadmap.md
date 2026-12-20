@@ -291,7 +291,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Align refusal order for malformed route IDs: JSON Lines checks IDs before `route requires --regions --navigation` or `package has no navigation section`, unlike `Stream::execute`
 - [ ] Remove the unused `actual.paths` copy in `compare_with` or query it
 - [ ] Make `--lib network` catch a start path tagged with the wrong level; only the terrain tests catch that mutation today
-- [ ] Match [resident surface, water and sweep results off camera](testing.md#probe-physical-terrain-and-obstacles-without-a-camera) with a bounded simulation cache
+- [ ] Match [resident surface, water and sweep results off camera](testing.md#probe-physical-terrain-and-obstacles-without-a-camera) with a bounded simulation cache (in review: #120)
 - [ ] Include `Reading` and `Impact` reply definitions in `--regions --schema`
 - [ ] Preserve the cached page when a replacement exceeds its budget, or document why a failed load evicts it
 - [ ] Check the cell index bounds with `debug_assert!` in `mark`
