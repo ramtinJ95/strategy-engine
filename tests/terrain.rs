@@ -384,7 +384,7 @@ fn authored_opening_passes_the_largest_body_and_rejects_bad_geometry() {
 fn ground_approaches_cannot_touch_or_look_joined_without_a_road() {
     let mut s = Session::default();
     for stairs in [false, true] {
-        for gap in [2.000000001, 2.01, 4., 4.01] {
+        for gap in [2.000000001, 2.01, 4., 4.01, 4.5, 4.500001] {
             let mut map = one_span();
             let spans = &mut map["plan"]["spans"];
             spans["south"] = spans["high"].clone();
@@ -396,7 +396,7 @@ fn ground_approaches_cannot_touch_or_look_joined_without_a_road() {
                 (0., 0.)
             };
             spans["south"]["center"] = json!([x, 8. + toe + gap]);
-            if gap <= 4. {
+            if gap <= 4.5 {
                 reject(&mut s, map, "overlaps another span");
             } else {
                 send(&mut s, map);

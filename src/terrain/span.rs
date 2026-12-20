@@ -8,6 +8,18 @@ use serde::{Deserialize, Serialize};
 
 pub const GROUND: &str = "ground";
 
+// Keep disconnected bases visibly separate even after rounding to f32:
+// half a metre spans about ten pixels in the default 44 m view.
+const BASE_GAP: f64 = 0.5;
+
+fn landing(p: DVec2) -> Bounds {
+    let r = crate::routes::ROAD_RADIUS;
+    Bounds {
+        min: p - r,
+        max: p + r,
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Span {
@@ -109,16 +121,12 @@ impl Span {
     // The ground ribbons and their round end caps also require flat land.
     fn base(self) -> impl Iterator<Item = Bounds> {
         let links = self.links();
-        let r = crate::routes::ROAD_RADIUS;
         self.footprint().chain(
             links
                 .ground
                 .into_iter()
                 .chain(links.stairs.map(|[_, toe]| toe))
-                .map(move |p| Bounds {
-                    min: p - r,
-                    max: p + r,
-                }),
+                .map(landing),
         )
     }
 
@@ -184,25 +192,26 @@ impl World {
                 return Err("ground is reserved for the base surface".into());
             }
             span.validate().map_err(|e| format!("span {id}: {e}"))?;
-            // Both sides reserve their approaches, including the road caps.
+            // Pad just the incoming base. Touching the buffer counts as
+            // overlap for every face, corner, flight and landing.
             for b in span.base() {
-                if occupied.iter().any(|&a| b.overlaps(a)) {
+                let keepout = Bounds {
+                    min: b.min - BASE_GAP,
+                    max: b.max + BASE_GAP,
+                };
+                if occupied.iter().any(|&a| keepout.overlaps(a)) {
                     return Err(format!(
-                        "span {id} overlaps another span, stairs or landing"
+                        "span {id} overlaps another span's base or its {BASE_GAP} m clearance"
                     ));
                 }
-            }
-            if let Some(t) = terrace {
-                let toe = t.landings()[1];
-                let r = crate::routes::ROAD_RADIUS;
-                let landing = Bounds {
-                    min: toe - r,
-                    max: toe + r,
-                };
-                if span.base().any(|b| {
-                    b.min.y <= t.edge_z || b.overlaps(t.flight().bounds(0.)) || b.crowds(landing)
+                if terrace.is_some_and(|t| {
+                    keepout.min.y <= t.edge_z
+                        || keepout.overlaps(t.flight().bounds(0.))
+                        || keepout.overlaps(landing(t.landings()[1]))
                 }) {
-                    return Err(format!("span {id} overlaps raised terrace or stairs"));
+                    return Err(format!(
+                        "span {id} overlaps raised terrace, stairs, landing or their {BASE_GAP} m clearance"
+                    ));
                 }
             }
             occupied.extend(span.base());

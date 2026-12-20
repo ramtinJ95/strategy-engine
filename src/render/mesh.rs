@@ -606,6 +606,98 @@ mod tests {
     }
 
     #[test]
+    fn disconnected_bases_keep_daylight_between_drawn_triangles() {
+        // Project the actual f32 mesh, including the round road caps. Even
+        // triangle bounding boxes from different bases must stay separated.
+        fn boxes(mesh: &Mesh<'_>) -> Vec<(Vec2, Vec2)> {
+            mesh.indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .map(|tri| {
+                    let [a, b, c] = tri.map(|i| {
+                        let [x, _, z] = mesh.vertices[i as usize].position;
+                        Vec2::new(x, z)
+                    });
+                    (a.min(b).min(c), a.max(b).max(c))
+                })
+                .collect()
+        }
+        let flat = crate::Span {
+            center: [0., 0.],
+            size: [16., 8.],
+            height: 3.5,
+            clear_height: 3.25,
+            opening_width: 3.,
+            stair_x: None,
+        };
+        let stairs = crate::Span {
+            stair_x: Some(-5.),
+            ..flat
+        };
+        let terrace = crate::Terrace {
+            edge_z: -10.,
+            stair_x: 0.,
+            steps: 10,
+        };
+        for g in [0., 1e-9, 0.499999, 0.5, 0.500001] {
+            for (first, center) in [
+                // Rock faces and corners; facing mouth caps in X, Z and diagonally.
+                (Some(flat), [16. + g, 0.]),
+                (Some(flat), [10., 8. + g]),
+                (Some(flat), [16. + g, 8. + g]),
+                (Some(flat), [2. + g, 11.]),
+                (Some(flat), [0., 12. + g]),
+                (Some(flat), [2. + g, 12. + g]),
+                (
+                    Some(crate::Span {
+                        center: [9970., 0.],
+                        ..flat
+                    }),
+                    [9986. + g, 0.],
+                ),
+                // Span flight ends at (-5,14); landing extends to z=16.
+                (Some(stairs), [4.25 + g, 11.]),
+                (Some(stairs), [4.25 + g, 18. + g]),
+                (Some(stairs), [-3. + g, 21.]),
+                (Some(stairs), [-5., 22. + g]),
+                (Some(stairs), [-3. + g, 22. + g]),
+                // Terrace flight ends at (0,-5); landing extends to z=-3.
+                (None, [9.25 + g, -3.]),
+                (None, [9.25 + g, -1. + g]),
+                (None, [2. + g, 2.]),
+                (None, [0., 3. + g]),
+                (None, [2. + g, 3. + g]),
+                (None, [20., -4. + g]),
+            ] {
+                let mut world = World::default();
+                let mut left = Mesh::default();
+                if let Some(span) = first {
+                    world.spans.insert("a".into(), span);
+                    left.span("a", span);
+                } else {
+                    world.terrace = Some(terrace);
+                    left.terrace(terrace);
+                }
+                let second = crate::Span { center, ..flat };
+                world.spans.insert("b".into(), second);
+                let valid = world.check_spans(world.terrace).is_ok();
+                assert_eq!(valid, g > 0.5, "{first:?} to {center:?}");
+                if valid {
+                    let mut right = Mesh::default();
+                    right.span("b", second);
+                    let right = boxes(&right);
+                    for (lo, hi) in boxes(&left) {
+                        for &(min, max) in &right {
+                            assert!((min - hi).max(lo - max).max_element() >= 0.5);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn ridge_casts_match_drawn_rock_faces() {
         let world = World {
             spans: [(
