@@ -1,0 +1,262 @@
+//! Optional Highlands topology. Version 1 has one permanent level and one
+//! entrance per site. The navigation revision is the immutable bake (0),
+//! not the changing save clock. Identity is local to this package.
+use super::{SIDE, owner, storage::Result};
+use crate::{
+    PlacedSite, Road, Side, Site, Snapshot,
+    network::{Inputs, Network},
+    terrain::GROUND,
+};
+use glam::DVec2;
+use rusqlite::{Connection, params};
+use std::collections::BTreeMap;
+
+#[cfg(test)]
+mod tests;
+
+const VERSION: i64 = 1;
+const BUDGET: usize = 4 << 20;
+const MAX_SITES: i64 = 64 * (240 + 64) + 4; // 8×8 scenery sectors plus pass homes
+
+// The pass has six points and at most four three-point paths. Bound
+// quadratic graph growth too, not just serialized bytes. At most one
+// crossing, four endpoint contacts and twelve extra arcs per pair.
+// Reserve 2 KiB per ordered pair including cuts, adjacency and capacity
+// slack, 1 KiB per line, and 128 B per site for ID and owner cover.
+fn budget(roads: i64, paths: i64, points: i64, sites: i64) -> Result<()> {
+    if !(1..=16).contains(&roads)
+        || !(0..=4).contains(&paths)
+        || !(2..=32).contains(&points)
+        || !(0..=MAX_SITES).contains(&sites)
+        || sites as usize * 128
+            + (roads + paths) as usize * 1024
+            + (points * points) as usize * 2048
+            > BUDGET
+    {
+        return Err("navigation counts exceed 4 MiB budget".into());
+    }
+    Ok(())
+}
+
+pub struct Navigation {
+    // Kept with the immutable source for the next slice's route queries.
+    pub(crate) _graph: Network<'static>,
+    pub(crate) inputs: Inputs,
+    road_ids: Vec<String>,
+    pub(crate) paths: BTreeMap<String, (Side, bool, Option<Road>)>,
+}
+
+impl Navigation {
+    pub fn roads(&self) -> impl Iterator<Item = (&str, &Road)> {
+        self.road_ids
+            .iter()
+            .map(String::as_str)
+            .zip(&self.inputs.roads)
+    }
+
+    /// Site, entrance, explicit opt-out, and connection (None if unreachable or opted out).
+    pub fn paths(&self) -> impl Iterator<Item = (&str, Side, bool, Option<&Road>)> {
+        self.paths
+            .iter()
+            .map(|(id, (door, out, road))| (id.as_str(), *door, *out, road.as_ref()))
+    }
+}
+
+pub(super) fn write(db: &Connection, map: &Snapshot) -> Result<()> {
+    // Highlands pins "pass". Never manufacture a generated connector key
+    // from its position: a future generator must supply anchor and role.
+    if !map.generated_roads.is_empty() || map.stair_link.is_some() || !map.crossings.is_empty() {
+        return Err("navigation v1 requires pinned Highlands roads".into());
+    }
+    db.execute_batch("
+        CREATE TABLE navigation(version INTEGER, recipe TEXT, roads INTEGER, paths INTEGER, points INTEGER);
+        CREATE TABLE nav_lines(rank INTEGER PRIMARY KEY, revision INTEGER, id TEXT, level TEXT,
+            entrance TEXT, opted_out INTEGER, vertices INTEGER, points BLOB);
+        CREATE TABLE nav_cover(id TEXT PRIMARY KEY REFERENCES sites(id), revision INTEGER,
+            x0 INTEGER, z0 INTEGER, x1 INTEGER, z1 INTEGER);")?;
+    let roads = &map.world.roads;
+    let points = map
+        .roads()
+        .chain(map.paths.values().flatten())
+        .map(|r| r.len())
+        .sum::<usize>();
+    let (nr, np) = (roads.len() as i64, map.paths.len() as i64);
+    budget(nr, np, points as i64, MAX_SITES)?;
+    db.execute(
+        "INSERT INTO navigation SELECT ?,recipe,?,?,? FROM source",
+        params![VERSION, nr, np, points as i64],
+    )?;
+    let mut insert = db.prepare("INSERT INTO nav_lines VALUES(?,0,?,?,?,?,?,?)")?;
+    let pinned = roads
+        .iter()
+        .map(|(id, r)| (id.as_str(), None, false, Some(r)));
+    let paths = map.paths.iter().map(|(&id, r)| {
+        let site = &map.world.sites[id];
+        (id, site.door, site.disconnected, r.as_ref())
+    });
+    for (rank, (id, door, out, road)) in pinned.chain(paths).enumerate() {
+        let entrance = door.map(|side| serde_json::to_string(&side)).transpose()?;
+        let vertices = road.map_or(&[][..], |r| &r[..]);
+        let bytes: Vec<_> = vertices
+            .iter()
+            .flat_map(|p| p.to_array())
+            .flat_map(f64::to_le_bytes)
+            .collect();
+        insert.execute(params![
+            rank as i64,
+            id,
+            road.map_or(GROUND, Road::level),
+            entrance,
+            out,
+            vertices.len() as i64,
+            bytes
+        ])?;
+    }
+    Ok(())
+}
+
+// Keep the full projected model, not just its centre or trunk. This also
+// runs in the strip baker before it drops each assembled prop.
+pub(super) fn cover(db: &Connection, side: i32, id: &str, site: &PlacedSite) -> Result<()> {
+    let b = crate::routes::projection(site.model.bounds);
+    let [x, z] = owner(side, b.min - DVec2::splat(1e-8));
+    let [u, v] = owner(side, b.max + DVec2::splat(1e-8));
+    db.prepare_cached("INSERT INTO nav_cover VALUES(?,0,?,?,?,?)")?
+        .execute(params![id, x, z, u, v])?;
+    Ok(())
+}
+
+pub(super) fn read(db: &Connection, side: i32, homes: u8) -> Result<Option<Navigation>> {
+    if !db.table_exists(None, "navigation")? {
+        if db.table_exists(None, "nav_lines")? || db.table_exists(None, "nav_cover")? {
+            return Err("missing navigation header".into());
+        }
+        return Ok(None);
+    }
+    let (version, same, roads, paths, points): (i64, bool, i64, i64, i64) = db.query_one(
+        "SELECT version, recipe=(SELECT recipe FROM source),roads,paths,points FROM navigation",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+    )?;
+    if version != VERSION {
+        return Err("unknown navigation version".into());
+    }
+    if !same {
+        return Err("navigation recipe mismatch".into());
+    }
+    let sites = db.query_one("SELECT count(*) FROM sites", [], |r| r.get(0))?;
+    budget(roads, paths, points, sites)?;
+
+    let mut inputs = Inputs {
+        roads: vec![],
+        terrace: None,
+        spans: vec![],
+    };
+    let mut road_ids: Vec<String> = vec![];
+    let mut entrances = BTreeMap::new();
+    // Check the blob length in SQLite before materializing its contents.
+    let mut lines = db.prepare(
+        "SELECT rank,revision,id,level,entrance,opted_out,vertices,
+        CASE WHEN vertices BETWEEN 0 AND 32 AND length(points)=16*vertices THEN points END
+        FROM nav_lines ORDER BY rank",
+    )?;
+    let mut rows = lines.query([])?;
+    let mut remaining = points;
+    let mut rank = 0;
+    while let Some(row) = rows.next()? {
+        if row.get::<_, i64>(1)? != 0 {
+            return Err("mixed navigation revision".into());
+        }
+        let id = row.get_ref(2)?.as_str()?;
+        if crate::validate_id(id).is_err() {
+            return Err("missing or invalid navigation key".into());
+        }
+        if entrances.contains_key(id) || road_ids.iter().any(|k| k == id) {
+            return Err("duplicate navigation key".into());
+        }
+        if rank >= roads + paths || row.get::<_, i64>(0)? != rank {
+            return Err("invalid navigation rank".into());
+        }
+        if row.get_ref(3)?.as_str()? != GROUND {
+            return Err("missing navigation level".into());
+        }
+        let n = row.get::<_, i64>(6)?;
+        if !(0..=remaining).contains(&n) || n == 1 {
+            return Err("invalid navigation point count".into());
+        }
+        let data = row
+            .get_ref(7)?
+            .as_blob()
+            .map_err(|_| "wrong navigation blob length")?;
+        let mut line = Vec::with_capacity(n as usize);
+        for pair in data.as_chunks::<16>().0 {
+            let xy = pair.as_chunks::<8>().0;
+            let at = DVec2::new(f64::from_le_bytes(xy[0]), f64::from_le_bytes(xy[1]));
+            if !crate::in_bounds(at) {
+                return Err("invalid navigation coordinate".into());
+            }
+            line.push(at);
+        }
+        let out: bool = row.get(5)?;
+        if rank < roads {
+            if n == 0
+                || out
+                || row.get_ref(4)? != rusqlite::types::ValueRef::Null
+                || road_ids.last().is_some_and(|s| s.as_str() >= id)
+            {
+                return Err("invalid pinned navigation order".into());
+            }
+            road_ids.push(id.into());
+            inputs.roads.push(Road::Plain(line));
+        } else {
+            let key = row.get_ref(4)?.as_str()?;
+            if key.len() > 7 {
+                return Err("invalid navigation entrance".into());
+            }
+            let door: Side = serde_json::from_str(key)?;
+            let plan: String = db
+                .query_one(
+                    "SELECT plan FROM sites WHERE id=? AND length(CAST(plan AS BLOB))<=4096",
+                    [id],
+                    |r| r.get(0),
+                )
+                .map_err(|_| "missing navigation site")?;
+            let site: Site = serde_json::from_str(&plan)?;
+            if site.door != Some(door)
+                || site.disconnected != out
+                || (out && n != 0)
+                || (n > 0 && site.entrance().map(|p| p.0) != Some(line[0]))
+            {
+                return Err("invalid navigation entrance".into());
+            }
+            entrances.insert(
+                id.into(),
+                (door, out, (n != 0).then_some(Road::Plain(line))),
+            );
+        }
+        remaining -= n;
+        rank += 1;
+    }
+    if rank != roads + paths
+        || paths != i64::from(homes)
+        || remaining != 0
+        || !road_ids.iter().any(|id| id == "pass")
+    {
+        return Err("missing navigation key or points".into());
+    }
+    let count: i64 = db.query_one("SELECT count(*) FROM nav_cover", [], |r| r.get(0))?;
+    if count != sites || db.prepare("SELECT 1 FROM nav_cover c LEFT JOIN sites s USING(id)
+        WHERE s.id IS NULL OR c.revision IS NOT 0 OR
+          (0<=x0 AND x0<=x AND x<=x1 AND x1<?1 AND 0<=z0 AND z0<=z AND z<=z1 AND z1<?1) IS NOT TRUE")?
+        .exists([side/SIDE])? {
+        return Err("invalid navigation owner cover".into());
+    }
+    // Every level was validated above; ground needs no borrowed registry.
+    let graph = Network::build(&inputs, |_| GROUND)?;
+    Ok(Some(Navigation {
+        inputs,
+        road_ids,
+        paths: entrances,
+        _graph: graph,
+    }))
+}

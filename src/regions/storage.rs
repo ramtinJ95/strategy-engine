@@ -111,7 +111,7 @@ fn read_water(bytes: &[u8], stride: usize) -> Result<Vec<Sample>> {
         .collect()
 }
 
-pub(super) fn bake(recipe: Recipe, path: &Path) -> Result<usize> {
+pub(super) fn bake(recipe: Recipe, path: &Path, navigation: bool) -> Result<usize> {
     if recipe.landscape != Landscape::Highlands {
         return Err("only highlands recipes support region baking".into());
     }
@@ -152,8 +152,11 @@ pub(super) fn bake(recipe: Recipe, path: &Path) -> Result<usize> {
             "INSERT INTO source VALUES(?)",
             [serde_json::to_string(&recipe)?],
         )?;
+        if navigation {
+            super::navigation::write(&tx, &map)?;
+        }
         let [floor, ceiling] = if let Some(land) = wide {
-            super::large::write(&tx, recipe, land, &world, &paths)?
+            super::large::write(&tx, recipe, land, &world, &paths, navigation)?
         } else {
             let field = world.relief.as_ref().unwrap();
             for z in 0..count {
@@ -178,6 +181,9 @@ pub(super) fn bake(recipe: Recipe, path: &Path) -> Result<usize> {
                 "INSERT INTO sites VALUES(?,?,?,?)",
                 params![id, x, z, serde_json::to_string(site)?],
             )?;
+            if navigation {
+                super::navigation::cover(&tx, side, id, site)?;
+            }
         }
         tx.commit()?;
         Ok(())
@@ -300,6 +306,10 @@ impl Store {
             [],
             |row| row.get(0),
         )?))
+    }
+
+    pub fn navigation(&self, homes: u8) -> Result<Option<super::Navigation>> {
+        super::navigation::read(&self.db, self.side, homes)
     }
 
     pub fn load(&self, coord: Key) -> Result<Chunk> {

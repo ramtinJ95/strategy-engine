@@ -22,15 +22,18 @@ pub(super) struct Worker {
     ready: Receiver<Loaded>,
     staged: Option<Loaded>,
     pub pending: Option<(Key, i64)>,
+    pub navigation: Option<super::Navigation>,
 }
 
 impl Worker {
-    pub fn spawn(mut store: Store, render: bool) -> Result<Self, String> {
+    pub fn spawn(mut store: Store, render: bool, homes: u8) -> Result<Self, String> {
+        let (start, opened) = mpsc::sync_channel(1);
         let (jobs, rx) = mpsc::sync_channel(2);
         let (send, ready) = mpsc::sync_channel(1);
         let thread = thread::Builder::new()
             .name("regions".into())
             .spawn(move || {
+                let _ = start.send(store.navigation(homes).map_err(|e| e.to_string()));
                 while let Ok(job) = rx.recv() {
                     match job {
                         Job::Stop => break,
@@ -54,13 +57,17 @@ impl Worker {
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Self {
+        let mut worker = Self {
             thread: Some(thread),
             jobs,
             ready,
             staged: None,
             pending: None,
-        })
+            navigation: None,
+        };
+        // Opening is a barrier. On rejection Drop joins the storage owner.
+        worker.navigation = opened.recv().map_err(|e| e.to_string())??;
+        Ok(worker)
     }
 
     pub fn request(&mut self, key: Key, revision: i64) -> Result<(), String> {
