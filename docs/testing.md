@@ -279,7 +279,7 @@ walk() {
 next() { echo '{"op":"step","ticks":1}'; echo '{"op":"fingerprint"}'; }
 {
   play; walk
-  echo '{"op":"save_slot","slot":"walk","expected_revision":0}'
+  echo '{"op":"save_slot","slot":"walk","expected_revision":0,"checkpoint":true}'
   next
 } | "$bin" --scenario "$root" > "$root/live"
 {
@@ -291,26 +291,40 @@ jq -se '.[1].paused and .[1].checked==2 and .[1].checkpoint==.[1].target
   and .[1].target.tick==60 and .[3].tick==61' "$root/resumed"
 tail -2 "$root/live" > "$root/expected"
 tail -2 "$root/resumed" | cmp "$root/expected" -
+rc=0
+{
+  play; walk
+  echo '{"op":"convoy","lane":0,"action":"hold"}'
+  echo '{"op":"save_slot","slot":"held","expected_revision":0,"checkpoint":true}'
+} | "$bin" --scenario "$root" > "$root/rejected" || rc=$?
+test "$rc" = 1
+test ! -e "$root/pass/saves/held.sqlite"
+tail -1 "$root/rejected" | jq -er '.error | select(. ==
+  "cannot save slot: walking checkpoint does not support diversion or hold")'
 rm -r "$root"
 ```
 
-Expect `true` and a silent `cmp`. The two checks on open are the initialized
+Expect `true`, a silent `cmp`, then the hold diagnostic above with no new
+slot. The two checks on open are the initialized
 trial and the checkpoint, not a resimulation of tick 20. The generation
 seal covers the whole trace and checkpoint, including skipped checks.
 
-After tick zero, a `traffic` trial with single-trip walkers, no cargo,
-no work and no recorded orders saves a version 1 walking checkpoint in
-the same journal row. The ordered flows identify the routes to rebuild.
-The engine restores each resident by slot, derives position and waypoint
-from accepted movement time, checks the level, and compares all nine
+`save_slot` defaults to journal replay. Set `checkpoint:true` to require a
+version 1 walking checkpoint in the same journal row. This requires a
+`traffic` trial past tick zero with single-trip walkers, no cargo, no
+work and no recorded orders. Supply, solo travel, shuttles, shifts,
+diversions, holds, daylight and distance orders are refused, not silently
+saved as replay. The ordered flows identify the routes to rebuild.
+The engine restores each resident by slot, checks lane, release, position,
+waypoint and level against the route and elapsed movement time, rebuilds
+districts and spare name buffers, and compares all nine
 fingerprint sections before switching. `loaded.checkpoint` names that cursor.
 A missing or invalid checkpoint is an error, never a request to try replay.
-Other trials use the existing full journal replay and omit `checkpoint`.
 The journal limits still apply; this does not compact history.
 
 For the full 8,192-walker private-state comparison, run the slower test
-explicitly. It compares all four stops through tick 7,728, including the
-uninterrupted suffix after restoring tick 6,760:
+explicitly. It compares both tick 3,200 and tick 6,760 restarts with
+uninterrupted movement through ticks 7,000 and 7,728:
 
 ```sh
 for workers in 1 4; do
