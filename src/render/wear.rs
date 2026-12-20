@@ -7,7 +7,7 @@ use crate::{Session, World, terrain::GROUND};
 struct Cell {
     level: String,
     xz: [i32; 2],
-    grade: u8,
+    grade: i32,
 }
 
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -37,20 +37,15 @@ impl Session {
         self.load_wear_fixture(&crate::scenario::read_regular(path, "wear fixture", 16384)?)
     }
 
-    pub(super) fn load_wear_fixture(&mut self, source: &str) -> Result<(), String> {
+    fn load_wear_fixture(&mut self, source: &str) -> Result<(), String> {
         let cells: Vec<Cell> = serde_json::from_str(source).map_err(|e| e.to_string())?;
         if !(1..=64).contains(&cells.len()) {
             return Err("wear fixture requires 1 to 64 cells".into());
         }
-        let mut decks = [[0f32; 4]; 16];
+        let mut decks = [[[0f32; 2]; 2]; 16];
         for (deck, span) in decks.iter_mut().zip(self.world.spans.values()) {
             let b = span.bounds();
-            *deck = [
-                b.min.x as f32,
-                b.min.y as f32,
-                b.max.x as f32,
-                b.max.y as f32,
-            ];
+            *deck = [b.min, b.max].map(|p| p.as_vec2().to_array());
         }
         let mut tiles = Vec::<Tile>::new();
         let half = self
@@ -58,17 +53,13 @@ impl Session {
             .relief
             .as_ref()
             .map_or(10000, |f| i32::from(f.plan.side / 2));
-        for Cell {
-            level: name,
-            xz,
-            grade,
-        } in cells
-        {
-            let level = u32::from(level(&self.world, &name).ok_or("unknown wear level")?);
+        for cell in cells {
+            let level = u32::from(level(&self.world, &cell.level).ok_or("unknown wear level")?);
+            let xz = cell.xz;
             if !xz.iter().all(|n| (-half..half).contains(n)) {
                 return Err("wear cell outside map".into());
             }
-            if !(1..=3).contains(&grade) {
+            if !(1..=3).contains(&cell.grade) {
                 return Err("wear grade must be 1 to 3".into());
             }
             let origin = xz.map(|n| (n + half).div_euclid(48) * 48 - half);
@@ -89,7 +80,7 @@ impl Session {
             if tile.grades[index] != 0 {
                 return Err("duplicate wear cell".into());
             }
-            tile.grades[index] = grade;
+            tile.grades[index] = cell.grade as u8;
         }
         self.wear = Some([bytemuck::bytes_of(&decks), bytemuck::cast_slice(&tiles)].concat());
         self.renderer = None;

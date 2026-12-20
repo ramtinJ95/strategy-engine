@@ -41,9 +41,17 @@ fn captures_show_wear_only_on_the_named_surface() {
     let camera = json!({"size":[832,832],"yaw":0,"tilt":60,"span":26,"target_y":5.015625});
     let full = json!({"op":"capture","camera":camera});
     let cut = json!({"op":"capture","camera":camera,"cutaway":"pass"});
-    let input = format!("{map}\n{full}\n{full}\n{cut}\n");
+    // At the east grade the centre pixel is exactly on x=8. The
+    // closed rim belongs to pass; only the next pixel is on the bank.
+    let rim = json!({"op":"capture","camera":{"size":[129,129],"yaw":0,"tilt":60,
+        "span":4.03125,"target":[8,0.5],"target_y":5.02}});
+    let input = format!("{map}\n{full}\n{full}\n{cut}\n{rim}\n");
     let clean = run(engine(), &input, true);
     let worn = run(worn(), &input, true);
+    let [a, b] = [&clean, &worn].map(|r| decode_png(&r[4], [129, 129]));
+    let centre = (129 * 64 + 64) * 4;
+    assert_eq!(a[centre..centre + 4], b[centre..centre + 4]);
+    assert_ne!(a[centre + 4..centre + 8], b[centre + 4..centre + 8]);
     assert!(worn[1]["png_base64"] == worn[2]["png_base64"]);
     for i in 1..=3 {
         let stats = &worn[i]["stats"];
@@ -83,20 +91,24 @@ fn captures_show_wear_only_on_the_named_surface() {
                 (left..left + 32.).contains(&x)
                     && (top + row * v..top + row * (v + 1.)).contains(&y)
             });
-            match mask {
-                Some(m @ 0..=4) if m != 2 || i == 1 => {
-                    sums[m].0 += (0..3)
-                        .map(|c| i64::from(p[c]) - i64::from(q[c]))
-                        .sum::<i64>();
-                    sums[m].1 += 3;
-                }
-                _ => assert_eq!(p, q, "frame {i} pixel {x},{y}, mask {mask:?}"),
+            if let Some(m) = mask {
+                sums[m].0 += (0..3)
+                    .map(|c| i64::from(p[c]) - i64::from(q[c]))
+                    .sum::<i64>();
+                sums[m].1 += 3;
+            }
+            if mask.is_none() || mask == Some(5) || (i == 3 && mask == Some(2)) {
+                assert_eq!(p, q, "frame {i} pixel {x},{y}, mask {mask:?}");
             }
         }
-        let delta = sums.map(|(sum, n)| sum as f64 / n.max(1) as f64);
+        let delta = sums.map(|(sum, n)| {
+            assert!(n > 2500);
+            sum as f64 / n as f64
+        });
         eprintln!("frame {i} mean RGB drops {delta:?}");
         assert!(delta[0] > delta[1] + 15. && delta[1] > 4.);
         assert!(i == 3 || delta[2] > 15.);
-        assert!(delta[3] > 8. && delta[4] > 8.);
+        assert!(delta[3] > 8. && delta[4] > 35.);
+        assert_eq!(delta[5], 0.);
     }
 }

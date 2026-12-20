@@ -355,9 +355,10 @@ impl<'a> Mesh<'a> {
             .flatten()
             .map(|r| (r, PATH_RADIUS, 0.012, PATH));
         for (road, radius, offset, paint) in roads.chain(paths) {
+            let level = road.owner(scene.world);
             self.wear = self
                 .wear
-                .map(|_| super::wear::level(scene.world, road.owner(scene.world)).unwrap());
+                .map(|_| super::wear::level(scene.world, level).unwrap());
             if let crate::Road::Native { native_width, .. } = road {
                 let field = scene.world.relief.as_ref().expect("native road on relief");
                 field
@@ -369,7 +370,6 @@ impl<'a> Mesh<'a> {
                     .expect("validated native road");
                 continue;
             }
-            let level = road.owner(scene.world);
             let y = scene.world.road_height(road[0], level) as f32 + offset;
             let Some(span) = scene.world.spans.get(level) else {
                 self.ribbon(road, radius as f32, y, paint);
@@ -641,6 +641,8 @@ impl<'a> Mesh<'a> {
                 [193, 175, 139, tread]
             };
             self.quad(top, surface);
+            // Treads and vertical faces are both stone. Only the top
+            // belongs to the walking surface beyond the closed rim.
             if let Some(level @ 1..) = self.wear {
                 for v in self.vertices.last_chunk_mut::<4>().unwrap() {
                     v.paint[3] = 128 + (level - 1) * 8 + finish::STONE;
