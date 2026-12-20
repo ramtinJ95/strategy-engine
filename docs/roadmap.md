@@ -510,6 +510,7 @@ but cannot keep a population working across streamed regions.
 - [ ] Test lane distance through an `avoid` diversion, on a physically blocked lane, with mixed trip counts and after a refusal
 - [ ] State the real bound behind the lane distance overflow comment: flat maps do not cap a road at 4,096 points
 - [ ] Give the `result` constant of reply definitions in the schema an explicit string type
+- [ ] Assert `$defs["LaneDistance"]` in the schema test
 - [ ] Measure [distance by surface through diversions and return trips](testing.md#follow-a-diverted-crew) (in review: #97)
 - [ ] Compare visible wear on busy and quiet approaches and a stationary queue (human check)
 - [ ] Match off-camera identities, work and cargo across worker counts and display rates
