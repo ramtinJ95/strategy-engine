@@ -7,8 +7,8 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 
 pub(crate) const EPS: f64 = 1e-8;
 
-/// An already resolved network waypoint. Its ID is borrowed from the
-/// world, so a route can outlive the snapshot's temporary projections.
+// Borrow the level from the world, not the snapshot's temporary projections.
+/// A route waypoint: position [x, z] in metres and the level to follow there.
 #[derive(Clone, Copy, Debug, serde::Serialize, schemars::JsonSchema)]
 pub struct RoutePoint<'a> {
     #[schemars(with = "[f64; 2]")]
