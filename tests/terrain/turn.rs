@@ -802,7 +802,6 @@ fn terrace_rim_delivery_survives_rejected_edits() {
         .unwrap()
         .unwrap();
     assert_eq!(hit.level.as_deref(), Some("pass"));
-    // The projected f32 ray can land on either side of an exact edge.
     for yaw in [-22, 0, 90, 180, 270] {
         for (z, level, part) in [(-8.01, "ground", "terrace"), (-7.99, "pass", "span")] {
             let pick = send(
@@ -812,6 +811,18 @@ fn terrace_rim_delivery_survives_rejected_edits() {
             );
             assert_eq!(pick["level"], level, "{pick}");
             assert_eq!(pick["terrain"], part, "{pick}");
+            assert!(
+                (pick["ground"][0].as_f64().unwrap() - 1.).abs() < 1e-6,
+                "{pick}"
+            );
+            assert!(
+                (pick["ground"][1].as_f64().unwrap() - z).abs() < 1e-6,
+                "{pick}"
+            );
+            assert!(
+                (pick["elevation"].as_f64().unwrap() - 3.6).abs() < 1e-6,
+                "{pick}"
+            );
         }
     }
     let state =
