@@ -62,6 +62,60 @@ fn traffic_retains_an_invisible_walker_whose_shadow_enters_the_image() {
     assert!(b == draw(&empty));
 }
 
+// Independent of the uniform and the sun projection. Both checks use
+// these same authored vectors, not the sampled frame direction.
+const RAYS: [(u16, DVec3); 2] = [
+    (600, DVec3::new(-0.56, 1., 0.96)),
+    (840, DVec3::new(-1.10, 1., 0.16)),
+];
+
+#[test]
+#[ignore = "read back direct light on two wall normals; requires a wgpu adapter"]
+fn daylight_lit_walls_follow_the_authored_rays() {
+    // White, untextured plaster makes the output just sRGB(illumination).
+    // Stay below the windows, away from trim and the overhang shadow.
+    let mut world = World::default();
+    let hall = crate::Site::new([0.; 2], [6.; 2], Some(crate::Side::North));
+    world.place("hall".into(), hall).unwrap();
+    let model = std::sync::Arc::get_mut(&mut world.sites.get_mut("hall").unwrap().model).unwrap();
+    for (_, paint) in &mut model.pieces {
+        *paint = [255, 255, 255, crate::geometry::finish::PLAIN];
+    }
+    let cam = Camera {
+        size: [320, 200],
+        span: 11.,
+        tilt: Some(30.),
+        yaw: -45.,
+        target_y: 1.5,
+        ..Camera::default()
+    }
+    .resolve()
+    .unwrap();
+    let mut r = Renderer::new().unwrap();
+    let target = r.target(cam.size);
+    let g = r.upload(&world, None).unwrap();
+    for (minute, ray) in RAYS {
+        world.environment = crate::Environment::new(minute).unwrap();
+        let mut frame = Frame::default();
+        frame.prepare(&world, None, cam);
+        r.draw(&g, cam, &target, None, &frame);
+        let pixels = r.readback(&target.output).unwrap();
+        for n in [Vec3::Z, Vec3::NEG_X] {
+            let p = cam.project(n * 3. + Vec3::Y * 0.65);
+            let red = pixels[(p.y as usize * cam.size[0] as usize + p.x as usize) * 4];
+            let cosine = n.dot(ray.as_vec3().normalize());
+            let linear = frame.light.ambient.x * 0.84 + frame.light.direct.x * cosine;
+            let expected = 255. * (1.055 * linear.powf(1. / 2.4) - 0.055);
+            eprintln!("{minute} {n}: {red} vs {expected}");
+            // Allow one output level for sRGB conversion and quantization.
+            assert!(
+                (f32::from(red) - expected).abs() <= 1.,
+                "{minute} {n}: {red} vs {expected}"
+            );
+        }
+    }
+}
+
 // The oracle knows the two authored source directions, not the renderer's
 // light or projection. Look at actual ground pixels, not the shader's own
 // shadow UVs. A second, offset building breaks the hall's symmetry.
@@ -91,10 +145,7 @@ fn daylight_ground_shadows_follow_the_authored_rays() {
     let target = r.target(cam.size);
     let bare = r.upload(&World::default(), None).unwrap();
     let buildings = r.upload(&world, None).unwrap();
-    for (minute, ray) in [
-        (600, DVec3::new(-0.56, 1., 0.96)),
-        (840, DVec3::new(-1.10, 1., 0.16)),
-    ] {
+    for (minute, ray) in RAYS {
         world.environment = crate::Environment::new(minute).unwrap();
         let mut frame = Frame::default();
         frame.prepare(&world, None, cam);
