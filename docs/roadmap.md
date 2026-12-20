@@ -674,7 +674,7 @@ package without invalidating genuinely dry regions.
 - [x] Report [GPU timestamp support, pressure and errors](testing.md#check-gpu-probe-health) with bounded offscreen probes (#107)
 - [x] Say in the testing guide that `ui_ns` includes GPU probe polling and preparation when `STRATEGY_GPU_PROBES=1`
 - [x] Test `STRATEGY_GPU_PROBES=1` with `profile_start`, `profile_read` and `gpu_status` in one driver session
-- [ ] Match [delayed offscreen UI composite times](testing.md#match-a-gpu-result-to-a-recorded-paint) to the submitting paint without waiting
+- [ ] Match [delayed offscreen UI composite times](testing.md#match-a-gpu-result-to-a-recorded-paint) to the submitting paint without waiting (in review: #136)
 - [ ] Measure scene-pass GPU time separately; the UI probe does not cover scene passes
 - [ ] Cover the opt-in from `Probes::requested()` to `Probes::open` in the default suite: forcing `true` in `Driver::at_rate` fails only the ignored GPU test
 - [ ] Test an exhausted ring: eight retired slots keep `pending` at zero and increment `dropped` every eighth paint
