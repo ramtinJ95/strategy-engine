@@ -655,6 +655,7 @@ package without invalidating genuinely dry regions.
 - [ ] [Save a short delivery to a private slot and reopen it paused in a new process](testing.md#save-and-reopen-a-short-delivery)
 - [ ] [Resume fixed walking flows from a verified checkpoint without simulating the prefix](testing.md#resume-a-walking-crowd-without-replaying-the-prefix)
 - [ ] [Resume a half-credited supply delivery without replaying the prefix](testing.md#resume-a-half-credited-supply-delivery)
+- [ ] [Resume a held detour, shift or shuttle at its checkpoint](testing.md#resume-a-held-detour-and-personal-work)
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions
