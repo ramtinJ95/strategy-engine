@@ -1,7 +1,8 @@
 mod fields;
 
 use super::*;
-use crate::{Command, Fingerprint, Session, Trial};
+use crate::{Command, Fingerprint, Session, Trial, traffic::Districts};
+use std::sync::Arc;
 
 fn session(input: &str) -> Session {
     let mut s = Session::default();
@@ -96,7 +97,7 @@ fn fingerprint_excludes_scratch_and_spare_capacity() {
     let mut split = s.traffic().unwrap().clone();
     assert_eq!(split.districts.len(), 2);
     let mut single = split.clone();
-    single.districts = vec![District::single(single.lanes.len(), single.agents.len())];
+    single.districts = Districts::single(single.lanes.len(), single.agents.len());
     single.agents.reserve(128);
     single.lanes[0].flow.to.reserve(128);
     split.advance(360);
@@ -107,6 +108,41 @@ fn fingerprint_excludes_scratch_and_spare_capacity() {
     single.task_workers_last_tick = 2;
     split.assert_same_state(&single);
     assert_eq!(split.fingerprint(&s.world), single.fingerprint(&s.world));
+}
+
+#[test]
+fn fingerprint_tracks_daylight_without_changing_later_deliveries() {
+    let scene = include_str!("../../../scenes/production.jsonl");
+    let (mut s, mut control) = (session(scene), session(scene));
+    assert!(step(&mut s, 360) == step(&mut control, 360));
+    let before = s.traffic().unwrap().fingerprint(&s.world);
+    s.execute(Command::SetTime { minute: 600 }).unwrap();
+    only_changed(&before, &s.traffic().unwrap().fingerprint(&s.world), "plan");
+    for ticks in [1, 202, 1, 300, 3600] {
+        assert!(step(&mut s, ticks) == step(&mut control, ticks));
+    }
+}
+
+#[test]
+fn fingerprint_ignores_leg_ownership_and_recycled_level_names() {
+    let s = session(include_str!("../../../scenes/ridge.jsonl"));
+    let original = s.traffic().unwrap();
+    let expected = original.fingerprint(&s.world);
+    let mut copy = original.clone();
+    let leg = &original.lanes[0].leg;
+    assert!(Arc::ptr_eq(leg, &copy.lanes[0].leg));
+    assert_eq!(copy.fingerprint(&s.world), expected);
+
+    Arc::make_mut(&mut copy.lanes[0].leg);
+    assert!(!Arc::ptr_eq(leg, &copy.lanes[0].leg));
+    original.assert_same_state(&copy);
+    assert_eq!(copy.fingerprint(&s.world), expected);
+
+    let name = &mut copy.lanes[0].level_names[0];
+    name.reserve(128);
+    assert_ne!(name.capacity(), original.lanes[0].level_names[0].capacity());
+    name.push_str("stale");
+    assert_eq!(copy.fingerprint(&s.world), expected);
 }
 
 #[test]

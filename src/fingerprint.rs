@@ -6,12 +6,13 @@ pub(crate) mod tests;
 
 use crate::{
     Archetype, Bank, Bay, Construction, CrownClearance, Finish, Hit, Landmark, Part, PlacedSite,
-    Prop, Relief, Road, Roof, Side, Site, Span, Terrace, World, spatial::Bounds, terrain::Field,
+    Prop, Relief, Road, Roof, Side, Site, Span, SpanOrientation, Terrace, World, spatial::Bounds,
+    terrain::Field,
 };
 use glam::{DVec2, DVec3};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 const VERSION: u32 = 1;
 
@@ -154,6 +155,12 @@ impl<T: Canonical> Canonical for Box<T> {
     }
 }
 
+impl<T: Canonical> Canonical for Arc<T> {
+    fn feed(&self, out: &mut Section) {
+        (**self).feed(out);
+    }
+}
+
 impl<T: Canonical> Canonical for [T] {
     fn feed(&self, out: &mut Section) {
         self.len().feed(out);
@@ -185,11 +192,12 @@ impl Canonical for DVec3 {
     }
 }
 
-record!(World: spans, relief, terrace, auto_roads, roads, sites);
+record!(World: environment, spans, relief, terrace, auto_roads, roads, sites);
 record!(Field: plan; skip grid);
 record!(Relief: seed, peak, half_pass, side);
 record!(Terrace: edge_z, stair_x, steps);
-record!(Span: center, size, height, clear_height, opening_width, stair_x, west_bank, east_bank);
+record!(Span: center, size, height, clear_height, opening_width, stair_x, west_bank, east_bank,
+    orientation);
 record!(Bank: length, height, link_z);
 record!(PlacedSite: plan; skip model);
 record!(Site: center, size, door, disconnected, wall_height, roof_rise, door_angle, landmark,
@@ -199,6 +207,7 @@ record!(Construction: archetype, roof, eave_lip, crown_clearance, front_bay, sid
 record!(Bounds: min, max);
 record!(Hit: site, part, level, position, distance);
 
+tags!(SpanOrientation { EastWest = 0, NorthSouth = 1 });
 tags!(Side { North = 0, East = 1, South = 2, West = 3 });
 tags!(Landmark { Sails = 0, TwinStacks = 1, Lantern = 2 });
 tags!(Prop { Oak = 0, Fir = 1, Boulder = 2 });

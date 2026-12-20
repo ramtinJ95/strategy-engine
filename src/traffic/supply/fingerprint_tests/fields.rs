@@ -7,6 +7,7 @@ use crate::{
         TrafficStatus, Work, control::Detour, supply::*,
     },
 };
+use std::sync::Arc;
 
 // One clone per row. Change locally plausible values without repairing dependent
 // counters or advancing the clone: the walk must read the stored state, not infer it.
@@ -49,8 +50,9 @@ fn fingerprint_tracks_each_delivery_field() {
         |t| &mut t.lanes[0],
         fields!(Lane(v) {
             flow ["lanes"] => v.to = "bakery".into(),
-            leg ["lanes"] => v.forecast.points[1].x += 0.01,
-            reverse ["lanes"] => v.as_mut().unwrap().forecast.size.x += 0.01,
+            leg ["lanes"] => Arc::make_mut(v).forecast.points[1].x += 0.01,
+            reverse ["lanes"] => Arc::make_mut(v.as_mut().unwrap()).forecast.size.x += 0.01,
+            level_names [] => v.push("stale".into()),
             active ["lanes"] => *v -= 1,
             delivery ["lanes"] => *v = None,
             yield_to ["lanes"] => *v = Some(1),
@@ -65,15 +67,20 @@ fn fingerprint_tracks_each_delivery_field() {
         }),
     );
     p.check(
-        |t| &mut t.lanes[0].leg,
+        |t| Arc::make_mut(&mut t.lanes[0].leg),
         fields!(Leg(v) {
             forecast ["lanes"] => v.size.x += 0.01,
             bounds ["lanes"] => v.0.x -= 0.01,
+            corridor [] => {
+                let other = diverted().traffic().unwrap().lanes[0].leg.corridor.clone();
+                assert_ne!(*v, other);
+                *v = other;
+            },
             offsets ["lanes"] => v[1] += 0.01,
         }),
     );
     p.check(
-        |t| &mut t.lanes[0].leg.bounds.1,
+        |t| &mut Arc::make_mut(&mut t.lanes[0].leg).bounds.1,
         &[Case {
             field: "Leg.bounds.1",
             sections: &["lanes"],
@@ -104,7 +111,9 @@ fn fingerprint_tracks_each_delivery_field() {
             ; skip to, interval_ticks, trips, cargo, orders
         }),
     );
-    crate::motion::fingerprint_tests::check(p, |t| &mut t.lanes[0].leg.forecast);
+    crate::motion::fingerprint_tests::check(p, |t| {
+        &mut Arc::make_mut(&mut t.lanes[0].leg).forecast
+    });
 }
 
 fn board(t: &mut Traffic) -> &mut Supply {
@@ -156,7 +165,7 @@ fn fingerprint_tracks_each_supply_field() {
             initial_units ["initializer"] => *v += 1,
             source ["supply"] => *v = 2,
             target ["supply"] => *v = 3,
-            route ["supply"] => v.leg.forecast.points[1].z += 0.01,
+            route ["supply"] => Arc::make_mut(&mut v.leg).forecast.points[1].z += 0.01,
         }),
     );
     p.check(
@@ -237,7 +246,7 @@ fn fingerprint_tracks_each_flow_order_and_work_field() {
         |t| t.lanes[0].detour.as_deref_mut().unwrap(),
         fields!(Detour(v) {
             avoid ["lanes"] => *v = "ridge".into(),
-            original ["lanes"] => v.forecast.points[1].x += 0.01,
+            original ["lanes"] => Arc::make_mut(v).forecast.points[1].x += 0.01,
         }),
     );
 }

@@ -175,7 +175,7 @@ fn fingerprint_matches_fresh_replay_and_leaves_future_steps_unchanged() {
     );
     assert_eq!(
         expected[0]["combined"],
-        "c6d8033cd0e20b1cb7b193cf8665de876f569c8d6310331b533029cbfd352a5f"
+        "30182d9727108eff4a1cdbddae4a0d52961ad84beb0121c18102854f1b6484a1"
     );
     let (before, after) = (&expected[5], &expected[6]);
     assert_eq!(

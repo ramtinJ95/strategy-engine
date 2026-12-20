@@ -24,14 +24,16 @@ record!(Amount: good, units);
 record!(Process: site, inputs, output, batches, ticks);
 record!(Manifest: at_source, carried, delivered);
 record!(Detour: avoid, original);
+// level_names is scratch capacity; Agent.level holds the current name.
 record!(Lane: flow, leg, reverse, active, delivery, yield_to, held, detour, manifest, trip,
-    returning, started_at, arrived, ready_at);
+    returning, started_at, arrived, ready_at; skip level_names);
 
 impl Canonical for Leg {
     fn feed(&self, out: &mut Section) {
         let Self {
             forecast,
             bounds: (lo, hi),
+            corridor: _, // District broad phase derived from forecast and bounds.
             offsets,
         } = self;
         forecast.feed(out);

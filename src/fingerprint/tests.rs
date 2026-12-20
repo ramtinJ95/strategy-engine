@@ -77,16 +77,17 @@ pub(crate) struct Case<T> {
 
 // Exhaustiveness is independent of record!: adding a field requires a row
 // here as well as a decision in the walk. Each row can edit only its field.
+// An empty section list checks that changing scratch does not change any digest.
 macro_rules! fields {
     ($ty:ident($v:ident) {
-        $($field:ident [$($section:literal),+] => $change:expr,)+
+        $($field:ident [$($section:literal),*] => $change:expr,)+
         $(; skip $($skip:ident),+)?
     }) => {{
         use $crate::fingerprint::tests::Case;
         let _: fn(&$ty) = |$ty { $($field: _,)+ $($($skip: _,)+)? }| {};
         &[$(Case {
             field: concat!(stringify!($ty), ".", stringify!($field)),
-            sections: &[$($section),+],
+            sections: &[$($section),*],
             change: |row: &mut $ty| {
                 let $v = &mut row.$field;
                 $change;
@@ -117,7 +118,11 @@ impl<'a> Probe<'a> {
                 .filter(|key| before.sections[key] != after.sections[key])
                 .collect();
             assert_eq!(changed, case.sections, "{}", case.field);
-            assert_ne!(before.combined, after.combined, "{}", case.field);
+            if case.sections.is_empty() {
+                assert_eq!(before.combined, after.combined, "{}", case.field);
+            } else {
+                assert_ne!(before.combined, after.combined, "{}", case.field);
+            }
         }
     }
 }

@@ -55,6 +55,8 @@ fn fingerprint_tracks_authored_fields_off_the_delivery_route() {
         compare(base, &edited, field);
     };
     let mut plan = layout();
+    plan["environment"] = json!({"minute":720});
+    check(&plan, "/environment", "minute", json!(600));
     let site = "/sites/extra";
     for (field, value) in [
         ("door", Value::Null),
@@ -85,8 +87,9 @@ fn fingerprint_tracks_authored_fields_off_the_delivery_route() {
 
     let mut plan = layout();
     plan["spans"]["pass"] = json!({"center":[0,-40],"size":[16,12],"height":5,
-        "clear_height":3.25,"opening_width":5});
+        "clear_height":3.25,"opening_width":5,"orientation":"east_west"});
     let span = "/spans/pass";
+    check(&plan, span, "orientation", json!("north_south"));
     check(&plan, span, "stair_x", json!(5));
     let bank = json!({"length":11,"height":5});
     check(&plan, span, "west_bank", bank.clone());
