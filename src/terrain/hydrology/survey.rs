@@ -103,7 +103,7 @@ fn level_bays_and_low_outfalls_or_a_specific_rejection() {
         (384, 44, [88, 88], ""),
         (96, 10, [28, -8], "overlapping channel sections"),
         (192, 7, [68, 48], "overlapping channel sections"),
-        (192, 131, [-40, 36], "overlapping channel sections"),
+        (192, 131, [-40, 36], ""),
         (384, 33, [64, -20], "overlapping channel sections"),
         (384, 123, [-80, 60], ""),
         (384, 128, [64, -48], ""),
@@ -129,6 +129,52 @@ fn level_bays_and_low_outfalls_or_a_specific_rejection() {
         }
         let river = result.unwrap();
         super::tests::Coverage::default().check(&river, &land);
+        if seed == 131 {
+            // Replay every formerly rejected channel in isolation.
+            let route = graph
+                .course(plan(at, 1450, 20), &|p| land.height(p))
+                .unwrap();
+            for (bend, cap, d, wander) in [
+                (0., 1.8, 2.5, true),
+                (0., 1.8, 2., true),
+                (0.35, 1.8, 1.8, false),
+                (0.65, 1.3, 2.3, false),
+                (0., 1.75, 3.1, false),
+                (0., 2.4, 2.5, false),
+            ] {
+                let mut raw = route.clone();
+                for j in 1..route.len() - 1 {
+                    raw[j].at = route[j]
+                        .at
+                        .lerp((route[j - 1].at + route[j + 1].at) / 2., bend);
+                }
+                let mut work = Work::new(graph.half);
+                let mut river = River::fit(
+                    raw,
+                    seed,
+                    |p| land.height(p),
+                    cap,
+                    wander,
+                    Outlet::Channel(d),
+                    &mut work,
+                )
+                .unwrap();
+                let error = river
+                    .complete(
+                        &|p| land.height(p),
+                        graph.half,
+                        graph.pass,
+                        false,
+                        &mut work,
+                    )
+                    .unwrap_err();
+                assert!(error.contains("overlapping channel sections"), "{error}");
+            }
+            // The previously overlapping drainage-only candidate must
+            // not win. The shallow sill now passes all section checks.
+            let pools = lakes(&river, &land);
+            assert!(pools.iter().any(|&(n, _, _)| n >= 400));
+        }
         if seed == 44 {
             for z in 134..=142 {
                 let (bed, w) = river.corridor[&(z, 155)];
@@ -137,6 +183,81 @@ fn level_bays_and_low_outfalls_or_a_specific_rejection() {
             }
         }
     }
+}
+
+// Independent quadrature: query the published lattice every 2 cm,
+// from one clipped bank to the other, including any still lake water.
+// Do not use the solver's weights, fitted areas, or speed estimates.
+fn check_flux(r: &River, land: &crate::terrain::Field) -> (usize, usize, f64) {
+    let side = usize::from(land.plan.side);
+    let stride = side + 1;
+    let origin = DVec2::splat(-f64::from(land.plan.half()));
+    let mut bed = (0..stride * stride)
+        .map(|i| land.grid.vertex(i).y)
+        .collect::<Vec<_>>();
+    let water = r.carve(origin, stride, &mut bed);
+    let grid = crate::terrain::Lattice::with_water(origin, side, 0, bed, Some(water));
+    let axis = |k: usize| {
+        (r.path[(k + 1).min(r.path.len() - 1)].at - r.path[k.saturating_sub(1)].at).normalize()
+    };
+    let mut n = 0;
+    let mut lake = 0;
+    let mut worst: f64 = 0.;
+    for (i, pair) in r.path.windows(2).enumerate() {
+        for j in 0..8 {
+            let t = f64::from(j) / 8.;
+            let s = pair[0].between(pair[1], t);
+            if s.at.distance(r.path.last().unwrap().at) < 6. {
+                continue;
+            }
+            let tangent = axis(i).lerp(axis(i + 1), t).normalize();
+            let mut flux = 0.;
+            for sign in [-1., 1.] {
+                for k in 0..450 {
+                    let p = s.at + tangent.perp() * (sign * (f64::from(k) + 0.5) * 0.02);
+                    let w = grid.water_at(p);
+                    if w.depth <= 0. {
+                        break;
+                    }
+                    flux += w.depth * w.current.dot(tangent) * 0.02;
+                }
+            }
+            let error = (1000. * flux / s.q - 1.).abs();
+            assert!(
+                error <= 0.10,
+                "{:?} at {:?}: flux {flux}, q {} L/s, error {error}",
+                land.plan,
+                s.at,
+                s.q
+            );
+            n += 1;
+            lake += usize::from(r.lakes[i] && pair[0].head == pair[1].head);
+            worst = worst.max(error);
+        }
+    }
+    (n, lake, worst)
+}
+
+fn measured_lake(r: &River, land: &crate::terrain::Field) -> BTreeMap<(i32, i32), u64> {
+    let mut points = BTreeMap::new();
+    for (p, stage) in level_components(r) {
+        if land.height(p.as_dvec2()) < stage {
+            points.insert((p.y, p.x), stage.to_bits());
+        }
+    }
+    let declared: BTreeMap<_, _> = r.footprint(&|p| land.height(p)).into_iter().collect();
+    assert_eq!(points, declared, "{:?} {:?}", land.plan, r.path[0].at);
+    let levels: HashSet<_> = points.values().copied().collect();
+    for (s, &pool) in r.path.iter().zip(&r.lakes) {
+        assert_eq!(
+            pool,
+            levels.contains(&s.head.to_bits()),
+            "{:?} at {:?}",
+            land.plan,
+            s.at
+        );
+    }
+    points
 }
 
 #[test]
@@ -157,6 +278,9 @@ fn discharge_sizes_channels_not_lake_levels() {
             super::tests::Coverage::default().check(&river, &land);
             let pools = lakes(&river, &land);
             assert!(!pools.is_empty());
+            let (n, lake, worst) = check_flux(&river, &land);
+            assert!(lake > 0 && n > lake);
+            println!("{seed} {release}: {n} sections ({lake} lake), max relative error {worst:.5}");
             let mut wet = 0;
             let mut current = 0f32;
             for (_, w) in river.corridor.values() {
@@ -214,31 +338,58 @@ fn nearby_springs_feed_the_same_basin() {
 // Count one square metre per submerged native lattice point on a
 // level reach. Do not count the excavated channel as a natural basin.
 
-fn lakes(r: &River, land: &crate::terrain::Field) -> Vec<(u32, f32, f32)> {
-    let mut pools = BTreeMap::<i32, (u32, f32, f32)>::new();
-    for (s, &pool) in r.path.iter().zip(&r.lakes) {
-        if pool {
-            pools.entry((s.head * 1000.).round() as i32).or_default();
-        }
-    }
-    for (&(z, x), &(bed, w)) in &r.corridor {
-        if w.depth <= 0. {
+// Independent of the native-ground flood and the profile's lake bits.
+// Seed every level reach at the closest published wet vertices. A
+// shoal can separate bodies: only shared edges on the same water
+// plane carry a level away from the thread.
+pub(super) fn level_components(r: &River) -> HashMap<IVec2, f64> {
+    let mut levels = HashMap::new();
+    let mut queue = VecDeque::new();
+    for pair in r.path.windows(2) {
+        let [a, b] = [pair[0], pair[1]];
+        if a.head != b.head {
             continue;
         }
-        let stage = f64::from(bed) + f64::from(w.depth);
-        if let Some((area, depth, natural)) = pools.get_mut(&((stage * 1000.).round() as i32)) {
-            let delta = stage - land.height(DVec2::new(x.into(), z.into()));
-            if delta > 0. {
-                *area += 1;
-                *depth = depth.max(w.depth);
-                *natural = natural.max(delta as f32);
+        let lo = a.at.min(b.at).floor().as_ivec2();
+        let hi = a.at.max(b.at).ceil().as_ivec2();
+        for z in lo.y..=hi.y {
+            for x in lo.x..=hi.x {
+                let p = IVec2::new(x, z);
+                let d = b.at - a.at;
+                let t = ((p.as_dvec2() - a.at).dot(d) / d.length_squared()).clamp(0., 1.);
+                if p.as_dvec2().distance(a.at + t * d) <= bank::CORE {
+                    queue.push_back((p, a.head));
+                }
             }
         }
     }
-    pools
-        .into_values()
-        .filter(|(area, _, _)| *area > 0)
-        .collect()
+    while let Some((p, head)) = queue.pop_front() {
+        if !levels.contains_key(&p)
+            && let Some(&(bed, w)) = r.corridor.get(&(p.y, p.x))
+            && w.depth > 0.
+            && (f64::from(bed) + f64::from(w.depth) - head).abs() <= TOLERANCE
+        {
+            levels.insert(p, head);
+            for d in [IVec2::X, IVec2::Y, IVec2::NEG_X, IVec2::NEG_Y] {
+                queue.push_back((p + d, head));
+            }
+        }
+    }
+    levels
+}
+
+fn lakes(r: &River, land: &crate::terrain::Field) -> Vec<(u32, f32, f32)> {
+    let mut pools = BTreeMap::<u64, (u32, f32, f32)>::new();
+    for (p, stage) in level_components(r) {
+        let delta = stage - land.height(p.as_dvec2());
+        if delta > 0. {
+            let (area, depth, natural) = pools.entry(stage.to_bits()).or_default();
+            *area += 1;
+            *depth = depth.max(r.corridor[&(p.y, p.x)].1.depth);
+            *natural = natural.max(delta as f32);
+        }
+    }
+    pools.into_values().collect()
 }
 
 // Shared-edge wet geodesic from source; crossing a lake may bypass
@@ -295,7 +446,7 @@ fn bound_work_over_all_attempts_including_rejected_spills() {
             .course(plan(at, 1450, 20), &|p| land.height(p))
             .unwrap();
         let mut work = Work::new(graph.half);
-        let result = graph.fit_course(route, seed, |p| land.height(p), &mut work);
+        let result = graph.fit_course(route, 1450, seed, |p| land.height(p), &mut work);
         println!("{seed} {at:?} {work:?}");
         assert_ne!(result.err().as_deref(), Some(EXHAUSTED));
         assert!(work.attempts <= 9 && work.attempts > 0);
@@ -424,7 +575,13 @@ fn river_lengths() {
                     let time = std::time::Instant::now();
                     let mut work = Work::new(graph.half);
                     let result = graph.course(h, &|p| land.height(p)).and_then(|path| {
-                        graph.fit_course(path, seed, |p| land.height(p), &mut work)
+                        graph.fit_course(
+                            path,
+                            h.spillway.release_lps,
+                            seed,
+                            |p| land.height(p),
+                            &mut work,
+                        )
                     });
                     let micros = time.elapsed().as_micros();
                     let mut data = serde_json::json!({"key":[side,seed,j,test],"at":at.to_array(),"path":path,"us":micros});
@@ -434,6 +591,35 @@ fn river_lengths() {
                         Err(e) => data["error"] = e.into(),
                         Ok(r) => {
                             data["lakes"] = serde_json::json!(lakes(&r, &land));
+                            let footprint = measured_lake(&r, &land);
+                            if test == 0 && !footprint.is_empty() {
+                                for release in [50, 8000] {
+                                    let edit = plan(at.to_array(), release, 20);
+                                    let result = graph.river(edit, seed, |p| land.height(p));
+                                    let error = match result {
+                                        Ok(edited) => {
+                                            assert_eq!(
+                                                footprint,
+                                                measured_lake(&edited, &land),
+                                                "{relief:?}, {edit:?}"
+                                            );
+                                            None
+                                        }
+                                        Err(e) => {
+                                            assert!(
+                                                e.contains("release")
+                                                    || e.contains("fit work limit"),
+                                                "{e}"
+                                            );
+                                            Some(e)
+                                        }
+                                    };
+                                    data[release.to_string()] = serde_json::json!(error);
+                                }
+                            }
+                            if test == 0 && j == 0 && seed % 8 == 0 {
+                                data["flux"] = serde_json::json!(check_flux(&r, &land));
+                            }
                             data["course"] = serde_json::json!(
                                 r.path
                                     .windows(2)
