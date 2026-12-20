@@ -1,6 +1,7 @@
 //! Compare the actual page draws, not two estimates from the recipe.
 mod coverage;
 mod distant;
+mod streamed;
 mod vertices;
 use super::*;
 
@@ -327,6 +328,29 @@ fn benchmark_tree_reuse() {
             r.upload_copies(&world).unwrap(),
             r.upload(&world, None).unwrap(),
         ];
+        // Measured page maxima, not the recipe's permitted range. Bracket
+        // each projected switch using the same scale as both render passes.
+        for page in scenes[1].pages() {
+            if let buffers::Kind::Trees { fir, max_radius } = page.kind {
+                let width = if fir {
+                    2. * max_radius
+                } else {
+                    max_radius / crate::geometry::nature::BEAM_RADIUS
+                };
+                let spans = [960., 1440., 1832.].map(|pixels| {
+                    let span = width * pixels / 16.;
+                    for d in [-0.01, 0.01] {
+                        let scale = trees::limb_scale((span + d) / pixels);
+                        assert_eq!(
+                            trees::Detail::for_page(fir, max_radius, scale).coarse,
+                            d > 0.
+                        );
+                    }
+                    span
+                });
+                eprintln!("{name} fir={fir} n={} switch {spans:?}", page.count);
+            }
+        }
         for cam in stops {
             // Hold batching and visibility fixed. Count what the shared
             // pages would submit with both full index lists, outside timing.

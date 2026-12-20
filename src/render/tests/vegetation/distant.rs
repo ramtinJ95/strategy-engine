@@ -7,16 +7,9 @@ use crate::{
 };
 use glam::Vec3;
 
-pub(super) fn merged(site: &PlacedSite, detail: trees::Detail) -> PlacedSite {
-    expanded(site, detail, 0.)
-}
-
 pub(super) fn expanded(site: &PlacedSite, detail: trees::Detail, diameter: f32) -> PlacedSite {
     let fir = site.prop == Some(Prop::Fir);
-    let mut model = Model {
-        bounds: site.model.bounds,
-        ..Default::default()
-    };
+    let mut model = Model::default();
     let mut parts = site.model.parts();
     let (wood, pieces) = parts.next().unwrap();
     model
@@ -87,6 +80,7 @@ pub(super) fn expanded(site: &PlacedSite, detail: trees::Detail, diameter: f32) 
         part: leaves,
         range: start..model.pieces.len(),
     });
+    model.bounds = site.model.bounds;
     PlacedSite {
         plan: site.plan.clone(),
         model: model.into(),
@@ -180,19 +174,20 @@ fn both_passes_follow_the_same_overrides_and_offscreen_casters() {
                 _ => {}
             }
             let g = r.upload(&world, previous.as_ref()).unwrap();
-            let mut expanded = world.clone();
+            let mut reference = world.clone();
             if coarse {
-                for site in expanded.sites.values_mut() {
-                    *site = merged(
+                for site in reference.sites.values_mut() {
+                    *site = expanded(
                         site,
                         trees::Detail {
                             coarse: true,
                             hidden_limbs: false,
                         },
+                        0.,
                     );
                 }
             }
-            let cpu = r.upload_copies(&expanded).unwrap();
+            let cpu = r.upload_copies(&reference).unwrap();
             let mut capture = |g: &Geometry| {
                 let s = r.draw(g, cam, &target, None, &Poses::default());
                 (
