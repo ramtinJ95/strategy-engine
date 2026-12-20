@@ -496,6 +496,7 @@ the preview must leave live routes, sight lines and pinned roads unchanged.
 
 **Today:** resident plans save [any fixed minute of the day](testing.md#set-resident-time).
 The viewer and captures use one shadow map for either sun or moon.
+They skip the shadow pass [when only ambient light remains](testing.md#check-the-queue-at-night).
 Noon remains the default. Dusk and night colours are provisional.
 The [room guard](testing.md#building-visibility)
 uses the current light without moving geometry. Streamed views stay at noon.
@@ -516,14 +517,20 @@ Colour approval and the night navigation test remain open.
 - [x] Save and replay a full day and night on resident maps (#83)
 - [x] Pin the saved and command schemas' `minute` bounds to 0–1439 (#110)
 - [x] Include a string minute in the refusal table for both `map` and `set_time` (#110)
-- [ ] Send a string minute through the command path to `Session::execute` during a running trial and check that the plan and trial survive rejection, as for 1440
-- [ ] Check whether ambient-only hours can skip the shadow pass and off-camera walkers without changing pixels (88,916 vs 69,680 shadow triangles)
+- [x] Send a string minute through the command path to `Session::execute` during a running trial and check that the plan and trial survive rejection, as for 1440 (#116)
+- [x] Skip the shadow pass and caster-only walkers under ambient light without changing pixels (Town queue at 18:00: 68,702 → 0 shadow triangles, 45 → 25 walkers) (#116)
+- [ ] Check ambient traffic culling at the right, top and bottom image edges as well as the left edge
+- [ ] Probe ambient traffic culling just outside the 2 m guard (for example 6.25 m at a 4 m half-span): at 7 m a guard widened to 2.8 m survives the CPU night tests
+- [ ] Give the ridge traffic walker its own camera height in `daylight_ambient_only_culls_offscreen_traffic_but_keeps_solo` so the 4.25 m case isolates the left edge
+- [ ] Pin the narrow 1.34–1.4 range of minimum traffic shadow reach at noon
+- [ ] Pin literal draw counts with and without the ambient shadow pass, not just their ordering
+- [ ] Check pixel output with a tiny non-zero direct light term at the ambient boundary
 - [x] Use the named dirt finish instead of material code 2 in the night contrast mask (#110)
 - [ ] Review the 0.00189 ambient step limit (5.5% headroom versus under 2.5% for the other limits)
 - [x] Compare one full-scene stop at the image edge against the unfitted shadow box, since the all-caster check renders both sides into the same fitted map (#78)
 - [x] Use one padding factor for the fitted and unfitted shadow boxes so the fitted box is never the wider one (#93)
 - [x] Check containment against the actual unfitted square so XY alone catches a full padding revert, compare noon matrices bit for bit when padded bounds exceed the camera extent, and pin partial and midnight fits with literal values (#110)
-- [ ] Bound the tall-slab noon fit with independent geometry instead of repeating the f32 radius calculation in `shadow_projection`
+- [x] Bound the tall-slab noon fit with independent geometry instead of repeating the f32 radius calculation in `shadow_projection` (#116)
 - [x] Gate the 30° and 15° eave rows and the azimuth 0° foot rows in the low-sun contact test, not only 8° at -57° (#78)
 - [x] Test `Camera::traffic_view` with a floor below zero together with a non-noon sun (#78)
 - [x] Derive both wall-light test rays from stated azimuths and elevations and move the 14:00 west-wall sample away from saturation (254/255) (#78)
