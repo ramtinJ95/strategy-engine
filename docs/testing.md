@@ -4048,6 +4048,60 @@ during movement become available for the next tick. The full reply gives
 each station's `finished` batch count and absolute `due` tick (null if
 idle). Processes model elapsed time, not worker staffing or a labour cost.
 
+### Run the readiness reference replay
+
+Can the bakery supply the store while a second convoy is still leaving the
+lodge? The [saved plan](../scenes/readiness.jsonl) puts two generated towns
+beside a 384 m Highlands river. A 2.19 km tree-lined road reaches a dry
+underpass between them. The [test](../tests/agents/readiness.rs) rebuilds
+the plan from seeds 17, 18 and 26 and compares every byte, including the
+final newline. Keep the saved copy for direct session and viewer use.
+It uses 988 of the scenario loader’s 1,024 opening braces, leaving 36.
+
+```sh
+cargo test --locked --release --test agents readiness::
+```
+
+The long replay runs in release and is ignored in debug. To inspect the
+[same commands](../tests/dispatch/readiness.jsonl) yourself:
+
+```sh
+set -e -o pipefail
+bin=target/release/strategy-engine
+root=$(mktemp -d)
+mkdir "$root/gate"
+cp scenes/readiness.jsonl "$root/gate/plan.jsonl"
+echo '{"op":"describe_scenario","revision":"gate"}' | "$bin" --scenario "$root" |
+  jq -e .manifest > "$root/gate/manifest.json"
+for n in 1 4; do
+  STRATEGY_WORKERS=$n "$bin" --scenario "$root" < tests/dispatch/readiness.jsonl > "$root/$n"
+  jq -c 'select(.result=="census") | [.tick,.on_road,.queued,.supply.delivered]' "$root/$n"
+  jq -c 'select(.result=="fingerprint")' "$root/$n" > "$root/$n.fp"
+done
+cmp "$root/1.fp" "$root/4.fp"
+rm -r "$root"
+```
+
+| Tick | On road | Queued | Delivered units (cumulative) |
+|---:|---:|---:|---:|
+| 360 | 12 | 16,368 | 0 |
+| 1,360 | 31 | 16,349 | 2 |
+| 3,360 | 70 | 16,311 | 3 |
+| 5,860 | 119 | 16,264 | 7 |
+| 9,210 | 185 | 16,195 | 8 |
+| 12,610 | 250 | 16,128 | 10 |
+
+At tick 360 set the clock to 22:00. Residents 0 and 1 carry grain units
+0 and 1. Both fingerprints (360 and 12,610) must match across worker limits.
+Only `worker_limit`, `workers_last_tick` and `task_workers_last_tick` may
+differ in census replies. Four workers allowed does not mean four were busy.
+
+By 12,610 both machines have finished two batches. The ten deliveries are
+four grain, two flour and four bread. All four bread are in the store.
+Of 16,378 timber loads, 250 are carried and the rest reserved; none has
+arrived. This is a resident test with a fixed night setting, not streaming,
+rain or a restart from a save. Each process replays from tick zero.
+
 ### Compare two deliveries
 
 Does stopping when the second grain arrives change the mill at tick 564?
