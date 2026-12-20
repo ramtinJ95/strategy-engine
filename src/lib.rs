@@ -3,6 +3,7 @@ mod environment;
 mod fingerprint;
 mod generate;
 mod geometry;
+pub mod journal;
 mod kit;
 mod motion;
 mod network;
@@ -39,7 +40,7 @@ pub use terrain::{
 };
 use traffic::{Flow, Traffic};
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
     /// Replace the scene with a seeded, editable settlement. Returns a map plan.
@@ -346,7 +347,7 @@ impl Site {
 }
 
 /// Unvalidated input. Never contains the generated network or walking paths.
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plan {
     #[serde(default)]
@@ -462,6 +463,7 @@ pub struct Session {
     trial: Option<Trial>,
     renderer: Option<render::Renderer>,
     emission: Option<Box<render::Emission>>,
+    recorder: Option<Box<journal::Recorder>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -898,12 +900,7 @@ impl World {
 
 impl Session {
     fn prepare_frame(&self, frame: &mut render::Frame, camera: Camera, floor: f32) {
-        frame.prepare(
-            self.world.environment.sample(),
-            self.trial.as_ref(),
-            camera,
-            floor,
-        );
+        frame.prepare(&self.world, self.trial.as_ref(), camera, floor);
     }
 
     pub fn motion(&self) -> Option<&Motion> {
@@ -922,13 +919,20 @@ impl Session {
 
     /// Validate the complete edit before replacing any existing geometry.
     pub fn execute(&mut self, command: Command) -> Result<Reply<'_>, String> {
+        if self.recorder.is_some() {
+            return self.execute_recorded(command);
+        }
+        self.apply(command)
+    }
+
+    fn apply(&mut self, command: Command) -> Result<Reply<'_>, String> {
         // Borrow returned data from self.world directly so this mutable
         // borrow need not span the session's read-only frame preparation.
         let world = &mut self.world;
         match command {
             Command::Generate { recipe } => {
                 *world = recipe.build()?;
-                self.trial = None;
+                self.end_trial();
                 return Ok(Reply::Generated { plan: &self.world });
             }
             Command::Map { plan } => {
@@ -1094,6 +1098,7 @@ impl Session {
                 height,
             } => {
                 let motion = Motion::start(world, route, speed, width, height)?;
+                self.end_trial();
                 return Ok(self.trial.insert(Trial::Solo(motion)).reply());
             }
             Command::Traffic { flows } => {
@@ -1230,10 +1235,9 @@ impl Session {
                     return Err("pixel is outside the camera image".into());
                 }
                 let pixel = pixel.into();
-                let (ground, depth, terrain, level) =
+                let (ground, ray, terrain, level) =
                     camera.terrain(world, pixel, cutaway.as_deref());
-                let (site, part) =
-                    render::pick(world, camera, pixel, cutaway.as_deref(), depth).unzip();
+                let (site, part) = render::pick(world, ray, cutaway.as_deref()).unzip();
                 let level = site
                     .as_ref()
                     .map(|id| &world.sites[id])
@@ -1270,7 +1274,7 @@ impl Session {
         }
         // Only committed layout edits and clear_motion reach here. A trial
         // cannot outlive the geometry and derived paths it was built against.
-        self.trial = None;
+        self.end_trial();
         Ok(Reply::Applied)
     }
 }

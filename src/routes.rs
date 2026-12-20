@@ -49,6 +49,15 @@ impl Road {
             Self::On { level, .. } => level,
         }
     }
+
+    // A native road is one straight segment. Both endpoints of a ground
+    // leg must lie on it, including projections and cuts at junctions.
+    pub(crate) fn native_leg(&self, a: DVec2, b: DVec2) -> bool {
+        matches!(self, Self::Native { .. })
+            && [a, b]
+                .into_iter()
+                .all(|p| project(p, self).distance <= crate::network::EPS)
+    }
 }
 
 impl World {
@@ -696,6 +705,27 @@ fn generate_on(world: &World, level: &str) -> Vec<Vec<DVec2>> {
         if a.cost >= 0.01 {
             let road = round_bends(world, level, a.path.unwrap());
             if world.rim_conflict(&road).is_some() {
+                // The nearest landing may require running along a shared
+                // face. Try the nearest visible legal portal instead. Put
+                // it back at its original tie-break position: a longer
+                // connector may no longer be the next road to build.
+                let alternative = portals
+                    .iter()
+                    .map(|&[end, _]| [a.start, end])
+                    .filter(|&[start, end]| {
+                        !graph.blocked(start, end) && world.rim_conflict(&[start, end]).is_none()
+                    })
+                    .min_by(|p, q| a.start.distance(p[1]).total_cmp(&a.start.distance(q[1])));
+                if let Some([start, end]) = alternative {
+                    pending.insert(
+                        best.1,
+                        Anchor {
+                            start,
+                            cost: start.distance(end),
+                            path: Some(vec![start, end]),
+                        },
+                    );
+                }
                 continue;
             }
             for other in &mut pending {
@@ -964,6 +994,38 @@ thread_local! { static CLIPS: Cell<usize> = const { Cell::new(0) }; }
 
 #[cfg(test)]
 thread_local! { pub(crate) static PAIRS: Cell<usize> = const { Cell::new(0) }; }
+
+#[test]
+fn round_bends_filters_the_same_projection_by_owner() {
+    let mut s = crate::Session::default();
+    s.execute(
+        serde_json::from_str(
+            r#"{"op":"map","plan":{"sites":{},"spans":{
+        "pass":{"center":[0,0],"size":[64,32],"height":5,"clear_height":4.5,"opening_width":10}
+    }}}"#,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    // Test the setback filter alone, not whether a ground road can be
+    // installed on a shoulder. The opening and rim are far from this bend.
+    let bend = vec![
+        DVec2::new(-20., 8.),
+        DVec2::new(-14., 8.),
+        DVec2::new(-14., 2.),
+    ];
+    let mut rock = Site::new([-17.25, 4.75], [4., 4.], None);
+    rock.prop = Some(crate::Prop::Boulder);
+    rock.level = Some("pass".into());
+    s.world.place("rock".into(), rock.clone()).unwrap();
+    assert_eq!(round_bends(&s.world, "pass", bend.clone()), bend);
+    let rounded = round_bends(&s.world, GROUND, bend.clone());
+    assert_eq!(rounded.get(4), Some(&DVec2::new(-14.375, 7.625)));
+
+    rock.level = None;
+    s.world.place("rock".into(), rock).unwrap();
+    assert_eq!(round_bends(&s.world, GROUND, bend.clone()), bend);
+}
 
 #[cfg(all(test, debug_assertions))]
 #[test]

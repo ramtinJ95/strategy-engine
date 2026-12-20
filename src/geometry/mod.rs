@@ -11,7 +11,7 @@ mod probe;
 mod support;
 use crate::{Finish, Landmark, Part, Site};
 use glam::{DVec2, DVec3, Vec3};
-pub(crate) use probe::Cast;
+pub(crate) use probe::{Cast, contact_order};
 pub use probe::{Doorway, Hit};
 use std::ops::Range;
 pub use support::SupportGroup;
@@ -139,6 +139,13 @@ pub(crate) struct TreeBounds {
 }
 
 impl Model {
+    pub(crate) fn retained_bytes(&self) -> usize {
+        size_of::<Self>() + 2 * size_of::<usize>() // Arc counters
+            + self.pieces.capacity() * size_of::<(Shape,Paint)>()
+            + self.sections.capacity() * size_of::<Section>()
+            + self.form.as_deref().map_or(0, size_of_val)
+    }
+
     pub fn build(id: &str, site: &Site, elevation: f32, crown_rise: f32) -> Self {
         let mut model = Self::default();
         if site.door.is_some() {
