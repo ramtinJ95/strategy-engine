@@ -2,6 +2,20 @@ use super::*;
 use crate::{Command, Recipe, World};
 use std::collections::HashSet;
 
+// Field::height returns zero beyond the frame. Solver probes must stay
+// on the baked lattice, even without Lattice's debug assertions.
+pub(super) fn lattice_height(land: &crate::terrain::Field) -> impl Fn(DVec2) -> f64 + Copy + '_ {
+    let half = f64::from(land.plan.half());
+    move |p| {
+        assert!(
+            p.abs().max_element() <= half,
+            "{:?}: outside lattice at {p}",
+            land.plan
+        );
+        land.grid.height(p)
+    }
+}
+
 fn recipe() -> Recipe {
     let Command::Generate { recipe } =
         serde_json::from_str(include_str!("../../../scenes/river.jsonl")).unwrap()
@@ -28,6 +42,7 @@ pub(super) struct Coverage {
 
 impl Coverage {
     pub(super) fn check(&mut self, river: &River, land: &crate::terrain::Field) {
+        let height = lattice_height(land);
         let stats = check_footprint(river, land);
         self.boundary += stats.boundary;
         self.receded += stats.receded;
@@ -97,7 +112,7 @@ impl Coverage {
         let grid = crate::terrain::Lattice::with_water(origin, side, 0, bed, Some(water));
         // Independently query the published bed, not the proposed cuts.
         let mut low = f64::INFINITY;
-        let mut last = land.height(river.path[0].at);
+        let mut last = height(river.path[0].at);
         for (i, s) in river.path.iter().enumerate() {
             let w = grid.water_at(s.at);
             let surface = w.surface_elevation.unwrap();
@@ -209,7 +224,8 @@ fn bank_survey() {
                 peak,
             };
             let land = relief.bake().unwrap();
-            let graph = relief.drainage(|p| land.height(p) as f32);
+            let height = lattice_height(&land);
+            let graph = relief.drainage(|p| height(p) as f32);
             let mut plan = recipe().hydrology.unwrap();
             let x = (i32::from(half_pass) + 15) / 4 * 4;
             plan.spillway.at = [
@@ -219,7 +235,7 @@ fn bank_survey() {
             for (release, runoff) in [(50, 0), (50, 100), (1450, 20), (8000, 0), (8000, 100)] {
                 plan.spillway.release_lps = release;
                 plan.runoff_mm_day = runoff;
-                if let Ok(river) = graph.river(plan, seed, |p| land.height(p)) {
+                if let Ok(river) = graph.river(plan, seed, height) {
                     coverage.check(&river, &land);
                 }
             }
@@ -243,13 +259,14 @@ fn spillway_survey() {
                 peak: 14.,
             };
             let land = relief.bake().unwrap();
-            let graph = relief.drainage(|p| land.height(p) as f32);
+            let height = lattice_height(&land);
+            let graph = relief.drainage(|p| height(p) as f32);
             let candidates: Vec<_> = (0..graph.nodes.len())
                 .map(|i| graph.point(i as u32))
                 .filter(|p| {
                     p.abs().max_element() <= f64::from(relief.half() - 20)
                         && p.x.abs() >= 24.
-                        && land.height(*p) >= 4.
+                        && height(*p) >= 4.
                 })
                 .collect();
             let n = 8.min(candidates.len());
@@ -257,7 +274,7 @@ fn spillway_survey() {
                 let p = candidates[(i * candidates.len() + seed as usize % candidates.len()) / n];
                 let mut plan = recipe().hydrology.unwrap();
                 plan.spillway.at = p.as_ivec2().to_array();
-                let reason = match graph.river(plan, seed, |p| land.height(p)) {
+                let reason = match graph.river(plan, seed, height) {
                     Ok(river) => {
                         coverage.check(&river, &land);
                         "accepted".to_string()
@@ -277,7 +294,8 @@ fn spillway_survey() {
 fn no_cycles_and_each_confluence_and_outlet_conserves_runoff() {
     let relief = recipe().highland_relief();
     let dry = relief.bake().unwrap();
-    let graph = relief.drainage(|p| dry.height(p) as f32);
+    let height = lattice_height(&dry);
+    let graph = relief.drainage(|p| height(p) as f32);
     let mut incoming = vec![0u32; graph.nodes.len()];
     let mut total = 0;
     let mut outflow = 0;
@@ -317,13 +335,12 @@ fn fitted_profile_conserves_release_and_water_stays_above_the_cut() {
     let relief = recipe.highland_relief();
     let h = recipe.hydrology.unwrap();
     let dry = relief.bake().unwrap();
-    let graph = relief.drainage(|p| dry.height(p) as f32);
-    let river = graph.river(h, recipe.seed, |p| dry.height(p)).unwrap();
+    let height = lattice_height(&dry);
+    let graph = relief.drainage(|p| height(p) as f32);
+    let river = graph.river(h, recipe.seed, height).unwrap();
     let mut changed = h;
     changed.spillway.release_lps += 1000;
-    let high = graph
-        .river(changed, recipe.seed, |p| dry.height(p))
-        .unwrap();
+    let high = graph.river(changed, recipe.seed, height).unwrap();
     assert!(river.path.len() > 100);
     for pair in river.path.windows(2) {
         assert!(pair[0].head >= pair[1].head);
@@ -379,7 +396,8 @@ fn wet_footprint_is_connected_level_and_contained_to_the_last_bank() {
             peak: 14.,
         };
         let land = relief.bake().unwrap();
-        let graph = relief.drainage(|p| land.height(p) as f32);
+        let height = lattice_height(&land);
+        let graph = relief.drainage(|p| height(p) as f32);
         for (release_lps, runoff_mm_day) in [(50, 0), (50, 100), (8000, 0), (8000, 100), (1450, 20)]
         {
             let plan = Hydrology {
@@ -391,12 +409,11 @@ fn wet_footprint_is_connected_level_and_contained_to_the_last_bank() {
                 runoff_mm_day,
             };
             let river = graph
-                .river(plan, seed, |p| land.height(p))
+                .river(plan, seed, height)
                 .unwrap_or_else(|e| panic!("{relief:?}, {plan:?}: {e}"));
             check_footprint(&river, &land);
-            let cut = |x, z| {
-                land.height(IVec2::new(x, z).as_dvec2()) - f64::from(river.corridor[&(z, x)].0)
-            };
+            let cut =
+                |x, z| height(IVec2::new(x, z).as_dvec2()) - f64::from(river.corridor[&(z, x)].0);
             if side == 96 && seed == 1 && release_lps == 50 && runoff_mm_day == 0 {
                 assert!((cut(35, 40) - cut(35, 41)).abs() < 0.5);
             }
@@ -427,10 +444,11 @@ fn carve_support_fades_on_varied_shores() {
             peak: 14.,
         };
         let land = relief.bake().unwrap();
+        let height = lattice_height(&land);
         let mut plan = recipe().hydrology.unwrap();
         plan.spillway.at = [24, -16];
-        let graph = relief.drainage(|p| land.height(p) as f32);
-        match graph.river(plan, seed, |p| land.height(p)) {
+        let graph = relief.drainage(|p| height(p) as f32);
+        match graph.river(plan, seed, height) {
             Ok(river) => {
                 check_footprint(&river, &land);
                 accepted += 1;
@@ -686,6 +704,7 @@ fn check_sections(river: &River, reaches: &HashMap<IVec2, Projected>, stats: &mu
 }
 
 fn check_footprint(river: &River, land: &crate::terrain::Field) -> Steps {
+    let height = lattice_height(land);
     let lakes = super::survey::level_components(river);
     let mut stats = Steps::default();
     let mut reaches = HashMap::new();
@@ -702,7 +721,7 @@ fn check_footprint(river: &River, land: &crate::terrain::Field) -> Steps {
     let end = river.path.last().unwrap();
     let pools: HashSet<_> = lakes
         .iter()
-        .filter(|(p, y)| land.height(p.as_dvec2()) < **y)
+        .filter(|(p, y)| height(p.as_dvec2()) < **y)
         .map(|(_, y)| y.to_bits())
         .collect();
     let project = |p: IVec2, stage: Option<f64>| {
@@ -752,12 +771,12 @@ fn check_footprint(river: &River, land: &crate::terrain::Field) -> Steps {
     let mut wet = HashSet::new();
     for (&(z, x), &(bed, sample)) in &river.corridor {
         let p = IVec2::new(x, z);
-        let cut = land.height(p.as_dvec2()) - f64::from(bed);
+        let cut = height(p.as_dvec2()) - f64::from(bed);
         assert!(cut >= 0.);
         assert!(cut <= 4.5 + TOLERANCE);
         for q in neighbours(p) {
             let (other, damp) = river.corridor.get(&(q.y, q.x)).map_or((0., 0.), |(y, s)| {
-                (land.height(q.as_dvec2()) - f64::from(*y), s.wetness)
+                (height(q.as_dvec2()) - f64::from(*y), s.wetness)
             });
             let distance = (p - q).as_dvec2().length();
             assert!(
@@ -838,7 +857,7 @@ fn check_footprint(river: &River, land: &crate::terrain::Field) -> Steps {
                 current.as_dvec2().angle_to(direction).abs() < 1e-6,
                 "{p}: {current}, course {direction}"
             );
-        } else if land.height(p.as_dvec2()) + TOLERANCE < surface {
+        } else if height(p.as_dvec2()) + TOLERANCE < surface {
             assert!(
                 river
                     .path
@@ -903,11 +922,12 @@ fn local_grit_does_not_disqualify_a_descending_spillway() {
         peak: 14.,
     };
     let land = relief.bake().unwrap();
-    let graph = relief.drainage(|p| land.height(p) as f32);
+    let height = lattice_height(&land);
+    let graph = relief.drainage(|p| height(p) as f32);
     let mut h = recipe().hydrology.unwrap();
     h.spillway.at = [24, -16];
-    let river = graph.river(h, 51, |p| land.height(p)).unwrap();
-    assert!(land.height(river.path[1].at) > land.height(river.path[0].at));
+    let river = graph.river(h, 51, height).unwrap();
+    assert!(height(river.path[1].at) > height(river.path[0].at));
     check_footprint(&river, &land);
 }
 
@@ -964,11 +984,12 @@ fn benchmark_hydrology() {
     for run in 0..25 {
         let now = Instant::now();
         let base = relief.bake().unwrap();
+        let height = lattice_height(&base);
         let built = now.elapsed();
-        let graph = relief.drainage(|p| base.height(p) as f32);
+        let graph = relief.drainage(|p| height(p) as f32);
         let solved = now.elapsed();
         let river = graph
-            .river(recipe.hydrology.unwrap(), recipe.seed, |p| base.height(p))
+            .river(recipe.hydrology.unwrap(), recipe.seed, height)
             .unwrap();
         let mut heights: Vec<_> = (0..base.grid.sample_count())
             .map(|i| base.grid.vertex(i).y)

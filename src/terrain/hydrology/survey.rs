@@ -1,4 +1,5 @@
 //! Keep the selection paired across solver revisions.
+use super::tests::lattice_height;
 use super::*;
 use std::collections::{HashSet, VecDeque};
 
@@ -11,6 +12,83 @@ fn plan(at: [i32; 2], release_lps: u32, runoff_mm_day: u16) -> Hydrology {
         },
         runoff_mm_day,
     }
+}
+
+#[test]
+fn outlet_disk_includes_the_frame_and_stops_at_five_metres() {
+    let relief = crate::Relief {
+        side: 96,
+        seed: 12,
+        half_pass: 10,
+        peak: 14.,
+    };
+    let land = relief.bake().unwrap();
+    let height = lattice_height(&land);
+    // A straight final reach ending at (44,0). At the frame x=48,
+    // 4² + 3² = 5²: the disk includes exactly z=-3..3, not +/-4.
+    let course = [32., 36., 40., 44.].map(|x| Station {
+        at: DVec2::new(x, 0.),
+        head: 0.,
+        q: 1450.,
+    });
+    let frame = std::cell::RefCell::new(HashSet::new());
+    let probe = |p: DVec2| {
+        if p.x == 48. {
+            frame.borrow_mut().insert(p.y as i32);
+        }
+        height(p)
+    };
+    River::fit(
+        course.to_vec(),
+        12,
+        probe,
+        1.8,
+        false,
+        Outlet::Channel(2.5),
+        &mut Work::new(48),
+    )
+    .unwrap();
+    assert_eq!(frame.into_inner(), HashSet::from([-3, -2, -1, 0, 1, 2, 3]));
+}
+
+#[test]
+fn outer_stations_leave_room_for_the_entire_rim_stencil() {
+    let relief = crate::Relief {
+        side: 96,
+        seed: 12,
+        half_pass: 10,
+        peak: 14.,
+    };
+    let land = relief.bake().unwrap();
+    let height = lattice_height(&land);
+    let graph = relief.drainage(|p| height(p) as f32);
+    let spring = plan([24, -16], 1450, 20);
+    let course = graph.course(spring, &height).unwrap();
+    assert_eq!(course.last().unwrap().at, DVec2::new(44., 0.));
+    let mut river = graph.river(spring, 12, height).unwrap();
+    // The rim search reads the square, not the outlet disk. Force it
+    // even when a successful profile doesn't need to move the stations.
+    let mut corners = HashSet::new();
+    for station in &river.path {
+        let p = station.at.round();
+        assert!(
+            p.abs().max_element() <= 48. - 4.,
+            "station at {}",
+            station.at
+        );
+        for dx in [-4, 4] {
+            for dz in [-4, 4] {
+                corners.insert(p.as_ivec2() + IVec2::new(dx, dz));
+            }
+        }
+    }
+    assert!(corners.contains(&IVec2::new(48, 4)));
+    let missing = std::cell::RefCell::new(corners);
+    River::avoid_rims(&mut river.path, &|p| {
+        missing.borrow_mut().remove(&p.as_ivec2());
+        height(p)
+    });
+    assert!(missing.borrow().is_empty(), "{missing:?}");
 }
 
 #[test]
@@ -36,16 +114,17 @@ fn outer_flank_fits_only_sample_the_dry_lattice() {
                 peak: 14.,
             };
             let land = relief.bake().unwrap();
-            let height = |p: DVec2| {
-                assert!(
-                    p.abs().max_element() <= f64::from(side) / 2.,
-                    "{relief:?}: {p}"
-                );
-                land.grid.height(p)
-            };
+            let height = lattice_height(&land);
             let graph = relief.drainage(|p| height(p) as f32);
             match graph.river(plan(at, 1450, 20), seed, height) {
                 Ok(river) => {
+                    for station in &river.path {
+                        assert!(
+                            station.at.round().abs().max_element() <= f64::from(side) / 2. - 4.,
+                            "{relief:?}: rim stencil at {}",
+                            station.at
+                        );
+                    }
                     assert_eq!(
                         river.path.last().unwrap().at.abs().max_element(),
                         f64::from(side) / 2. - 4.
@@ -82,11 +161,12 @@ fn complete_reaches_and_actual_basin_floors() {
             peak,
         };
         let land = relief.bake().unwrap();
-        let graph = relief.drainage(|p| land.height(p) as f32);
+        let height = lattice_height(&land);
+        let graph = relief.drainage(|p| height(p) as f32);
         let h = plan(at, release, runoff);
-        let route = graph.course(h, &|p| land.height(p)).unwrap();
+        let route = graph.course(h, &height).unwrap();
         let r = graph
-            .river(h, seed, |p| land.height(p))
+            .river(h, seed, height)
             .unwrap_or_else(|e| panic!("{relief:?}: {e}"));
         let end = r.path.last().unwrap();
         assert_eq!(end.at, route.last().unwrap().at);
@@ -128,10 +208,11 @@ fn release_change_cannot_drain_a_lake() {
         peak: 14.,
     };
     let land = relief.bake().unwrap();
-    let graph = relief.drainage(|p| land.height(p) as f32);
+    let height = lattice_height(&land);
+    let graph = relief.drainage(|p| height(p) as f32);
     let pair = [1450, 1500].map(|release| {
         let r = graph
-            .river(plan([28, 132], release, 20), 63, |p| land.height(p))
+            .river(plan([28, 132], release, 20), 63, height)
             .unwrap();
         assert!(lakes(&r, &land).iter().any(|&(area, _, _)| area > 1000));
         let sample = r.corridor[&(132, 28)].1;
@@ -175,8 +256,9 @@ fn level_bays_and_low_outfalls_or_a_specific_rejection() {
             peak: 14.,
         };
         let land = relief.bake().unwrap();
-        let graph = relief.drainage(|p| land.height(p) as f32);
-        let result = graph.river(plan(at, 1450, 20), seed, |p| land.height(p));
+        let height = lattice_height(&land);
+        let graph = relief.drainage(|p| height(p) as f32);
+        let result = graph.river(plan(at, 1450, 20), seed, height);
         if !rejection.is_empty() {
             let error = result.err().expect("unsafe course accepted");
             assert!(error.contains(rejection), "{error}");
@@ -186,9 +268,7 @@ fn level_bays_and_low_outfalls_or_a_specific_rejection() {
         super::tests::Coverage::default().check(&river, &land);
         if seed == 131 {
             // Replay every formerly rejected channel in isolation.
-            let route = graph
-                .course(plan(at, 1450, 20), &|p| land.height(p))
-                .unwrap();
+            let route = graph.course(plan(at, 1450, 20), &height).unwrap();
             for (bend, cap, d, wander) in [
                 (0., 1.8, 2.5, true),
                 (0., 1.8, 2., true),
@@ -207,7 +287,7 @@ fn level_bays_and_low_outfalls_or_a_specific_rejection() {
                 let mut river = River::fit(
                     raw,
                     seed,
-                    |p| land.height(p),
+                    height,
                     cap,
                     wander,
                     Outlet::Channel(d),
@@ -215,13 +295,7 @@ fn level_bays_and_low_outfalls_or_a_specific_rejection() {
                 )
                 .unwrap();
                 let error = river
-                    .complete(
-                        &|p| land.height(p),
-                        graph.half,
-                        graph.pass,
-                        false,
-                        &mut work,
-                    )
+                    .complete(&height, graph.half, graph.pass, false, &mut work)
                     .unwrap_err();
                 assert!(error.contains("overlapping channel sections"), "{error}");
             }
@@ -330,13 +404,14 @@ fn check_flux(r: &River, land: &crate::terrain::Field) -> (usize, usize, f64) {
 }
 
 fn measured_lake(r: &River, land: &crate::terrain::Field) -> BTreeMap<(i32, i32), u64> {
+    let height = lattice_height(land);
     let mut points = BTreeMap::new();
     for (p, stage) in level_components(r) {
-        if land.height(p.as_dvec2()) < stage {
+        if height(p.as_dvec2()) < stage {
             points.insert((p.y, p.x), stage.to_bits());
         }
     }
-    let declared: BTreeMap<_, _> = r.footprint(&|p| land.height(p)).into_iter().collect();
+    let declared: BTreeMap<_, _> = r.footprint(&height).into_iter().collect();
     assert_eq!(points, declared, "{:?} {:?}", land.plan, r.path[0].at);
     let levels: HashSet<_> = points.values().copied().collect();
     for (s, &pool) in r.path.iter().zip(&r.lakes) {
@@ -361,11 +436,10 @@ fn discharge_sizes_channels_not_lake_levels() {
             peak: 14.,
         };
         let land = relief.bake().unwrap();
-        let graph = relief.drainage(|p| land.height(p) as f32);
+        let height = lattice_height(&land);
+        let graph = relief.drainage(|p| height(p) as f32);
         let runs = [50, 1450, 8000].map(|release| {
-            let river = graph
-                .river(plan(at, release, 20), seed, |p| land.height(p))
-                .unwrap();
+            let river = graph.river(plan(at, release, 20), seed, height).unwrap();
             super::tests::Coverage::default().check(&river, &land);
             let pools = lakes(&river, &land);
             assert!(!pools.is_empty());
@@ -409,11 +483,10 @@ fn nearby_springs_feed_the_same_basin() {
             peak: 14.,
         };
         let land = relief.bake().unwrap();
-        let graph = relief.drainage(|p| land.height(p) as f32);
+        let height = lattice_height(&land);
+        let graph = relief.drainage(|p| height(p) as f32);
         let pair = [at, [at[0] + 4, at[1]]].map(|p| {
-            let r = graph
-                .river(plan(p, 1450, 20), seed, |p| land.height(p))
-                .unwrap();
+            let r = graph.river(plan(p, 1450, 20), seed, height).unwrap();
             let pools = lakes(&r, &land);
             assert!(
                 pools.iter().any(|p| p.0 > 1000),
@@ -482,9 +555,10 @@ pub(super) fn level_components(r: &River) -> HashMap<IVec2, f64> {
 }
 
 fn lakes(r: &River, land: &crate::terrain::Field) -> Vec<(u32, f32, f32)> {
+    let height = lattice_height(land);
     let mut pools = BTreeMap::<u64, (u32, f32, f32)>::new();
     for (p, stage) in level_components(r) {
-        let delta = stage - land.height(p.as_dvec2());
+        let delta = stage - height(p.as_dvec2());
         if delta > 0. {
             let (area, depth, natural) = pools.entry(stage.to_bits()).or_default();
             *area += 1;
@@ -554,12 +628,11 @@ fn bound_profile_peaks_and_whole_solve_including_rejected_spills() {
             half_pass: 10,
         };
         let land = relief.bake().unwrap();
-        let graph = relief.drainage(|p| land.height(p) as f32);
-        let route = graph
-            .course(plan(at, 1450, 20), &|p| land.height(p))
-            .unwrap();
+        let height = lattice_height(&land);
+        let graph = relief.drainage(|p| height(p) as f32);
+        let route = graph.course(plan(at, 1450, 20), &height).unwrap();
         let mut work = Work::new(graph.half);
-        let result = graph.fit_course(route, 1450, seed, |p| land.height(p), &mut work);
+        let result = graph.fit_course(route, 1450, seed, height, &mut work);
         println!("{seed} {at:?} {work:?}");
         assert_ne!(result.err().as_deref(), Some(EXHAUSTED));
         assert!(work.attempts > 0);
@@ -600,12 +673,11 @@ fn long_flank_profiles_keep_their_water_or_diagnosis() {
             half_pass,
         };
         let land = relief.bake().unwrap();
-        let graph = relief.drainage(|p| land.height(p) as f32);
-        let route = graph
-            .course(plan(at, q, runoff), &|p| land.height(p))
-            .unwrap();
+        let height = lattice_height(&land);
+        let graph = relief.drainage(|p| height(p) as f32);
+        let route = graph.course(plan(at, q, runoff), &height).unwrap();
         let mut work = Work::new(graph.half);
-        let fit = graph.fit_course(route, q, seed, |p| land.height(p), &mut work);
+        let fit = graph.fit_course(route, q, seed, height, &mut work);
         if let Some(reason) = reason {
             assert_eq!(
                 fit.err().unwrap(),
@@ -682,14 +754,15 @@ fn benchmark_spills() {
             peak: 14.,
         };
         let land = relief.bake().unwrap();
+        let height = lattice_height(&land);
         let now = std::time::Instant::now();
-        let graph = relief.drainage(|p| land.height(p) as f32);
+        let graph = relief.drainage(|p| height(p) as f32);
         let solve = now.elapsed();
         let mut times = Vec::new();
         let mut accepted = false;
         for _ in 0..21 {
             let begin = std::time::Instant::now();
-            let r = std::hint::black_box(graph.river(plan(at, 1450, 20), seed, |p| land.height(p)));
+            let r = std::hint::black_box(graph.river(plan(at, 1450, 20), seed, height));
             times.push(begin.elapsed());
             accepted = r.is_ok();
         }
@@ -703,12 +776,13 @@ fn benchmark_spills() {
 }
 
 fn sites(graph: &Drainage, land: &crate::terrain::Field) -> impl Iterator<Item = IVec2> + use<> {
+    let height = lattice_height(land);
     let candidates: Vec<_> = (0..graph.nodes.len())
         .map(|i| graph.point(i as u32))
         .filter(|p| {
             p.abs().max_element() <= f64::from(land.plan.half() - 20)
                 && p.x.abs() >= 24.
-                && land.height(*p) >= 4.
+                && height(*p) >= 4.
         })
         .collect();
     let n = candidates.len().min(8);
@@ -741,7 +815,8 @@ fn river_lengths() {
                 peak: 14.,
             };
             let land = relief.bake().unwrap();
-            let graph = relief.drainage(|p| land.height(p) as f32);
+            let height = lattice_height(&land);
+            let graph = relief.drainage(|p| height(p) as f32);
             for (j, p) in sites(&graph, &land).enumerate() {
                 for (test, delta) in [
                     IVec2::ZERO,
@@ -768,7 +843,7 @@ fn river_lengths() {
                         if test == 2 { 21 } else { 20 },
                     );
                     let path: Vec<_> = graph
-                        .course(h, &|p| land.height(p))
+                        .course(h, &height)
                         .into_iter()
                         .flatten()
                         .map(|s| {
@@ -778,14 +853,8 @@ fn river_lengths() {
                         .collect();
                     let time = std::time::Instant::now();
                     let mut work = Work::new(graph.half);
-                    let result = graph.course(h, &|p| land.height(p)).and_then(|path| {
-                        graph.fit_course(
-                            path,
-                            h.spillway.release_lps,
-                            seed,
-                            |p| land.height(p),
-                            &mut work,
-                        )
+                    let result = graph.course(h, &height).and_then(|path| {
+                        graph.fit_course(path, h.spillway.release_lps, seed, height, &mut work)
                     });
                     let micros = time.elapsed().as_micros();
                     let mut data = serde_json::json!({"key":[side,seed,j,test],"at":at.to_array(),"path":path,"us":micros});
@@ -799,7 +868,7 @@ fn river_lengths() {
                             if test == 0 && !footprint.is_empty() {
                                 for release in [50, 8000] {
                                     let edit = plan(at.to_array(), release, 20);
-                                    let result = graph.river(edit, seed, |p| land.height(p));
+                                    let result = graph.river(edit, seed, height);
                                     let error = match result {
                                         Ok(edited) => {
                                             assert_eq!(
@@ -855,22 +924,21 @@ fn release_matrix() {
                 peak: 14.,
             };
             let land = relief.bake().unwrap();
-            let graph = relief.drainage(|p| land.height(p) as f32);
+            let height = lattice_height(&land);
+            let graph = relief.drainage(|p| height(p) as f32);
             for (j, p) in sites(&graph, &land).enumerate() {
                 let at = p.to_array();
                 let mut world = crate::World::default();
                 if world.set_terrain(relief, Some(plan(at, 1450, 20))).is_err() {
                     continue;
                 }
-                let base = graph
-                    .river(plan(at, 1450, 20), seed, |p| land.height(p))
-                    .unwrap();
+                let base = graph.river(plan(at, 1450, 20), seed, height).unwrap();
                 let native = measured_lake(&base, &land);
                 for q in [50, 200, 800, 8000] {
                     let h = plan(at, q, 20);
                     let mut work = Work::new(graph.half);
-                    let path = graph.course(h, &|p| land.height(p)).unwrap();
-                    let fit = graph.fit_course(path, q, seed, |p| land.height(p), &mut work);
+                    let path = graph.course(h, &height).unwrap();
+                    let fit = graph.fit_course(path, q, seed, height, &mut work);
                     let mut edit = world.clone();
                     let edited = edit.set_terrain(relief, Some(h));
                     let mut direct = crate::World::default();
@@ -920,16 +988,16 @@ fn highlands(side: u16, seed: u32) -> crate::terrain::Field {
 #[test]
 fn keep_the_chute_not_the_tilted_hollow() {
     let land = highlands(96, 59);
-    let g = land.plan.drainage(|p| land.height(p) as f32);
-    let Err(e) = g.river(plan([-28, 4], 1450, 20), 59, |p| land.height(p)) else {
+    let height = lattice_height(&land);
+    let g = land.plan.drainage(|p| height(p) as f32);
+    let Err(e) = g.river(plan([-28, 4], 1450, 20), 59, height) else {
         panic!("uncontrolled native hollow at [-24,0]")
     };
     assert!(e.contains("uncontained section"), "{e}");
     let land = highlands(96, 120);
-    let g = land.plan.drainage(|p| land.height(p) as f32);
-    let r = g
-        .river(plan([28, -24], 1450, 20), 120, |p| land.height(p))
-        .unwrap();
+    let height = lattice_height(&land);
+    let g = land.plan.drainage(|p| height(p) as f32);
+    let r = g.river(plan([28, -24], 1450, 20), 120, height).unwrap();
     for key in [(-30, 29), (-31, 30)] {
         assert!(r.corridor[&key].1.current.length() > 0.);
     }
@@ -944,10 +1012,9 @@ fn passing_a_bend_never_reverses_or_clamps_the_current() {
         (96, 133, [24, -12]),
     ] {
         let land = highlands(side, seed);
-        let g = land.plan.drainage(|p| land.height(p) as f32);
-        let r = g
-            .river(plan(at, 1450, 20), seed, |p| land.height(p))
-            .unwrap();
+        let height = lattice_height(&land);
+        let g = land.plan.drainage(|p| height(p) as f32);
+        let r = g.river(plan(at, 1450, 20), seed, height).unwrap();
         super::tests::Coverage::default().check(&r, &land);
         check_flux(&r, &land);
     }
@@ -961,8 +1028,9 @@ fn lower_releases_can_reuse_a_proven_section() {
         (384, 1, [-104, -24]),
     ] {
         let land = highlands(side, seed);
-        let g = land.plan.drainage(|p| land.height(p) as f32);
-        let solve = |q| g.river(plan(at, q, 20), seed, |p| land.height(p)).unwrap();
+        let height = lattice_height(&land);
+        let g = land.plan.drainage(|p| height(p) as f32);
+        let solve = |q| g.river(plan(at, q, 20), seed, height).unwrap();
         let base = measured_lake(&solve(1450), &land);
         assert!(!base.is_empty());
         for q in [50, 100, 200, 400, 800, 1100, 1300] {
@@ -976,8 +1044,9 @@ fn lower_releases_can_reuse_a_proven_section() {
 #[test]
 fn an_endpoint_pool_is_not_a_free_release_edit() {
     let land = highlands(96, 19);
-    let g = land.plan.drainage(|p| land.height(p) as f32);
-    let solve = |q| g.river(plan([28, -28], q, 20), 19, |p| land.height(p));
+    let height = lattice_height(&land);
+    let g = land.plan.drainage(|p| height(p) as f32);
+    let solve = |q| g.river(plan([28, -28], q, 20), 19, height);
     let native = measured_lake(&solve(1450).unwrap(), &land);
     assert_eq!(native.len(), 5);
     match solve(8000) {
@@ -998,9 +1067,10 @@ fn widening_a_short_spring_reports_capacity_not_work_exhaustion() {
         (384, 4, [68, 24]),
     ] {
         let land = highlands(side, seed);
-        let g = land.plan.drainage(|p| land.height(p) as f32);
+        let height = lattice_height(&land);
+        let g = land.plan.drainage(|p| height(p) as f32);
         for q in [7500, 8000] {
-            match g.river(plan(at, q, 20), seed, |p| land.height(p)) {
+            match g.river(plan(at, q, 20), seed, height) {
                 Ok(r) => {
                     check_flux(&r, &land);
                 }
@@ -1021,7 +1091,7 @@ fn longest_on_each_flank(
     land: &crate::terrain::Field,
 ) -> impl Iterator<Item = [i32; 2]> {
     let mut best = [None; 2];
-    let height = |p| land.height(p);
+    let height = lattice_height(land);
     for i in 0..graph.nodes.len() {
         let start = graph.point(i as u32);
         let at = start.as_ivec2().to_array();
@@ -1057,7 +1127,8 @@ fn survey_flank(relief: crate::Relief, fixed: Option<[i32; 2]>) {
         half_pass,
     } = relief;
     let land = relief.bake().unwrap();
-    let g = relief.drainage(|p| land.height(p) as f32);
+    let height = lattice_height(&land);
+    let g = relief.drainage(|p| height(p) as f32);
     let points = match fixed {
         Some(at) => vec![at],
         None => longest_on_each_flank(&g, &land).collect(),
@@ -1066,8 +1137,8 @@ fn survey_flank(relief: crate::Relief, fixed: Option<[i32; 2]>) {
         for q in [50, 1450, 8000] {
             for runoff in [0, 20, 100] {
                 let mut work = Work::new(g.half);
-                let route = g.course(plan(at, q, runoff), &|p| land.height(p)).unwrap();
-                let fit = g.fit_course(route, q, seed, |p| land.height(p), &mut work);
+                let route = g.course(plan(at, q, runoff), &height).unwrap();
+                let fit = g.fit_course(route, q, seed, height, &mut work);
                 let error = fit.err();
                 println!(
                     "WIDE {}",
@@ -1145,6 +1216,7 @@ fn stress_spills() {
                 peak,
             };
             let land = relief.bake().unwrap();
+            let height = lattice_height(&land);
             let x = (i32::from(half_pass) + 15) / 4 * 4;
             let at = [
                 if seed % 3 == 0 { -x } else { x },
@@ -1154,11 +1226,11 @@ fn stress_spills() {
                 for runoff in [0, 20, 100] {
                     let h = plan(at, q, runoff);
                     let begin = std::time::Instant::now();
-                    let graph = relief.drainage(|p| land.height(p) as f32);
+                    let graph = relief.drainage(|p| height(p) as f32);
                     let mut work = Work::new(graph.half);
-                    let result = graph.course(h, &|p| land.height(p)).and_then(|path| {
-                        graph.fit_course(path, q, seed, |p| land.height(p), &mut work)
-                    });
+                    let result = graph
+                        .course(h, &height)
+                        .and_then(|path| graph.fit_course(path, q, seed, height, &mut work));
                     let us = begin.elapsed().as_micros();
                     let reason = result.err();
                     println!(

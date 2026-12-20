@@ -8,11 +8,13 @@ mod house;
 mod landmark;
 pub(crate) mod nature;
 mod probe;
+mod support;
 use crate::{Finish, Landmark, Part, Site};
 use glam::{DVec2, DVec3, Vec3};
 pub(crate) use probe::Cast;
 pub use probe::{Doorway, Hit};
 use std::ops::Range;
+pub use support::SupportGroup;
 
 // sRGB pigments; fourth byte selects the surface pattern in settlement.wgsl.
 pub(crate) type Paint = [u8; 4];
@@ -116,6 +118,8 @@ pub(crate) struct Section {
 
 #[derive(Default, Debug, PartialEq)]
 pub(crate) struct Model {
+    // Immutable fixture data, not fingerprinted. Hash support state when it becomes mutable.
+    groups: Box<[SupportGroup]>,
     pub pieces: Vec<(Shape, Paint)>,
     pub sections: Vec<Section>,
     pub bounds: [DVec3; 2],

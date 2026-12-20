@@ -81,6 +81,7 @@ impl Terrace {
             edge_z: self.edge_z,
             stair_x: self.stair_x,
             steps: self.steps,
+            height: self.rise(),
             rise: RISE,
         }
     }
@@ -115,12 +116,18 @@ pub(crate) struct Flight {
     pub edge_z: f64,
     pub stair_x: f64,
     pub steps: u32,
+    height: f64,
     rise: f64,
 }
 
 impl Flight {
+    // Both neighbours must compute a riser's coordinate in the same order.
+    fn edge(self, i: u32) -> f64 {
+        self.edge_z + RUN * f64::from(i)
+    }
+
     pub(crate) fn toe(self) -> f64 {
-        self.edge_z + RUN * f64::from(self.steps)
+        self.edge(self.steps)
     }
 
     pub(crate) fn landings(self) -> [DVec2; 2] {
@@ -129,17 +136,45 @@ impl Flight {
 
     pub(crate) fn treads(self) -> impl DoubleEndedIterator<Item = Slab> {
         (0..self.steps).map(move |i| {
-            let z = self.edge_z + RUN * f64::from(i);
+            // Dividing the deck height into rises and multiplying back can lose an ULP.
+            let y = if i == 0 {
+                self.height
+            } else {
+                self.rise * f64::from(self.steps - i)
+            };
             Slab {
-                min: DVec3::new(self.stair_x - HALF_WIDTH, 0., z),
-                max: DVec3::new(
-                    self.stair_x + HALF_WIDTH,
-                    self.rise * f64::from(self.steps - i),
-                    z + RUN,
-                ),
+                min: DVec3::new(self.stair_x - HALF_WIDTH, 0., self.edge(i)),
+                max: DVec3::new(self.stair_x + HALF_WIDTH, y, self.edge(i + 1)),
                 role: Role::Tread,
             }
         })
+    }
+
+    // Use the walk surface's slab order and edge ownership, not the
+    // body's Y or a rounded tread index. Only inset at real risers.
+    pub(crate) fn seat_foot(self, p: &mut DVec3, inset: f64) -> bool {
+        if !(self.stair_x - HALF_WIDTH..=self.stair_x + HALF_WIDTH).contains(&p.x)
+            || !(self.edge_z..=self.toe() + 1.).contains(&p.z)
+        {
+            return false;
+        }
+        if p.z >= self.toe() {
+            p.z = p.z.max(self.toe() + inset);
+            p.y = 0.;
+        } else {
+            let slab = self
+                .treads()
+                .find(|s| s.contains(p.xz()))
+                .expect("contiguous treads cover [edge_z, toe) across the full stair width");
+            let top = if slab.min.z == self.edge_z {
+                self.edge_z // Flush with the deck or shelf.
+            } else {
+                slab.min.z + inset
+            };
+            p.z = p.z.clamp(top, slab.max.z - inset);
+            p.y = slab.max.y;
+        }
+        true
     }
 
     // Only the full landing-to-landing link changes level. Walk to each
@@ -165,6 +200,37 @@ impl Flight {
         }
         if up {
             path[first..].reverse();
+        }
+    }
+}
+
+#[test]
+fn stair_treads_partition_every_flight_up_to_the_toe() {
+    let edges = [0.001, 0.1, 0.3, 0.7, -0.3, 123.4, -9999., 9976.];
+    for edge_z in edges
+        .into_iter()
+        .chain((-100..=100).map(|k| 1e-3 * f64::from(k)))
+    {
+        // Terrace: 2..=24. Span: ceil(height / 0.18), up to 45.
+        for steps in 2..=45 {
+            let flight = Flight {
+                edge_z,
+                stair_x: -0.3,
+                steps,
+                rise: RISE,
+                height: RISE * f64::from(steps),
+            };
+            let mut edge = edge_z;
+            for slab in flight.treads() {
+                assert_eq!(edge.to_bits(), slab.min.z.to_bits(), "{edge_z} / {steps}");
+                assert!(slab.min.z < slab.max.z);
+                for x in [flight.stair_x - HALF_WIDTH, flight.stair_x + HALF_WIDTH] {
+                    assert!(slab.contains(DVec2::new(x, edge)));
+                    assert!(!slab.contains(DVec2::new(x, slab.max.z)));
+                }
+                edge = slab.max.z;
+            }
+            assert_eq!(edge.to_bits(), flight.toe().to_bits(), "{edge_z} / {steps}");
         }
     }
 }
@@ -372,7 +438,7 @@ impl World {
         if level == GROUND {
             self.base_surface(p).0
         } else {
-            self.spans[level].height
+            self.spans[level].top()
         }
     }
 
@@ -433,6 +499,16 @@ impl World {
                     .filter_map(|s| cast.entry([s.min, s.max]).map(|t| (t, s.part(), GROUND))),
             )
             .chain(base)
-            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .min_by(|a, b| {
+                a.0.total_cmp(&b.0).then_with(|| {
+                    // Preserve the old order except at a declared shelf contact.
+                    let flush = |id: &str| {
+                        self.spans
+                            .get(id)
+                            .is_some_and(|s| s.north_terrace_x.is_some())
+                    };
+                    flush(b.2).cmp(&flush(a.2))
+                })
+            })
     }
 }
