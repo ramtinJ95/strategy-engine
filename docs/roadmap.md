@@ -284,6 +284,7 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Repeat the reservation wait at the west mouth and with a wide carrier (#72)
 - [ ] Resolve site support and clearance per surface and draw graded approaches
 - [ ] [Place boulders under and on a dry span](../scenes/stacked-props.jsonl) (in review: #88)
+- [ ] Keep an under-deck boulder on its own plane while dragging with the cutaway off: `camera.terrain` can jump between deck and ground, though candidates still validate atomically
 - [x] Carve a riverbed and model flow and wetness on resident terrain (#48)
 - [x] Fit or refuse a river near the map edge without sampling beyond the terrain (#74)
 - [ ] Pin the frame-inclusive bound of the 5 m outlet probe in the edge tests and sample the lattice directly in the hydrology unit tests

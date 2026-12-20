@@ -48,6 +48,18 @@ fn fingerprint_tracks_boulder_level_off_the_delivery_route() {
     let mut raised = plan.clone();
     raised["sites"]["boulder"]["level"] = json!("pass");
     compare(&plan, &raised, "site level");
+
+    // Both plots are outside the span. Swap explicit and implicit ground:
+    // the suffix still contains exactly one "ground", but on a different ID.
+    plan["sites"]["boulder"]["center"] = json!([65, 40]);
+    plan["sites"]["other"] = json!({"center":[75,40],"size":[3,3],"prop":"boulder"});
+    let mut swapped = plan.clone();
+    swapped["sites"]["boulder"]
+        .as_object_mut()
+        .unwrap()
+        .remove("level");
+    swapped["sites"]["other"]["level"] = json!("ground");
+    compare(&plan, &swapped, "site level owner");
 }
 
 #[test]

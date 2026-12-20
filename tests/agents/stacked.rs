@@ -167,3 +167,24 @@ fn legacy_plot_errors_precede_the_opening_reservation() {
         "sites require 1.5 m of clearance"
     );
 }
+
+#[test]
+fn rounded_rock_rim_must_clear_the_opening_even_when_the_plot_fits() {
+    let mut map = crossing();
+    map["plan"]["spans"]["pass"]["center"] = json!([9000, 0]);
+    map["plan"]["sites"] = json!({});
+    let mut s = Session::default();
+    send(&mut s, map).unwrap();
+    // Seed 74 has a full-radius east spoke. Both plots end short of
+    // x=9005, but 9003.4998 rounds to 9003.5 in the f32 assembly.
+    let at = |x| {
+        let mut edit = rock("rim", "ground", x, 0.);
+        edit["asset_seed"] = json!(74);
+        edit
+    };
+    send(&mut s, at(9003.499)).unwrap();
+    assert_eq!(
+        send(&mut s, at(9003.4998)).unwrap_err(),
+        "site rim: boulder must clear opening walls of pass"
+    );
+}

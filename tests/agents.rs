@@ -453,6 +453,10 @@ fn stacked_boulders_pick_walk_restore_and_reject_atomically() {
             "walls",
         ),
         (
+            json!({"op":"site","id":"low","center":[0,0],"size":[3,3],"prop":"boulder","level":"ground"}),
+            "ground crossing",
+        ),
+        (
             json!({"op":"site","id":"low","center":[2.75,2.75],"size":[3,3],"prop":"boulder","level":"pass"}),
             "clearance",
         ),
@@ -468,8 +472,16 @@ fn stacked_boulders_pick_walk_restore_and_reject_atomically() {
         let err = send(&edit).unwrap_err();
         assert!(err.contains("site ") && err.contains(reason), "{err}");
     }
-    assert_eq!(send(inspect).unwrap(), original);
-    assert_eq!(send(&json!({"op":"step","ticks":1})).unwrap()["tick"], 1);
+    let step = json!({"op":"step","ticks":1});
+    let control = run(
+        engine(),
+        &format!("{map}\n{travel}\n{inspect}\n{step}"),
+        true,
+    );
+    assert_eq!(control[2], original);
+    assert_eq!(send(inspect).unwrap(), control[2]);
+    assert_eq!(control[3]["tick"], 1);
+    assert_eq!(send(&step).unwrap(), control[3]);
 }
 
 #[test]
