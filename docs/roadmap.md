@@ -428,7 +428,7 @@ test remain open.
 - [ ] Check the lifted-roof draw bound at street and settlement zoom in the debug graphics selection
 - [ ] Reword the three remaining CI comments in `src/render/tests/buildings.rs` and `src/render/tests/daylight.rs` to describe local verification
 - [ ] Approve the lighting colours (human check)
-- [ ] Sample [resident daylight](testing.md#set-resident-daylight) in the session before preparing viewer and capture frames (in review: #81)
+- [ ] Sample [resident daylight](testing.md#set-resident-daylight) in the session before preparing viewer and capture frames (in review: #84)
 - [ ] Light the settlement through day and night and add rain
 - [ ] Inspect roof edges, shadows and foliage in motion at noon, dusk and night, dry and wet (human check)
 - [ ] Reverse wind across smoke, cloth, branches and waves without reversing river flow
