@@ -15,6 +15,106 @@ fn overlap([lo, hi]: [DVec3; 2], [a, b]: [DVec3; 2]) -> bool {
     hi.cmpge(a).all() && b.cmpge(lo).all()
 }
 
+// Reconstruct the old saves without storing 100 full maps. Only the scatter
+// saw single-door buildings in 9b4bf2b; the exported sites were already kit.
+fn previous_plan(recipe: Recipe) -> World {
+    let mut session = Session::default();
+    recipe.town(&mut session).unwrap();
+    let mut world = session.world;
+    let plots = std::mem::take(&mut world.sites);
+    for (id, kit) in &plots {
+        assert!(kit.construction.is_some());
+        let mut original = Site::new(kit.center.to_array(), kit.size.to_array(), kit.door);
+        original.door_angle = Some(90.);
+        original.landmark = kit.landmark;
+        original.vary_building(kit.asset_seed.unwrap()).unwrap();
+        world.place(id.clone(), original).unwrap();
+        let old = &world.sites[id];
+        // The fit may change only these three building fields.
+        let mut expected = old.plan.clone();
+        expected.construction = kit.construction;
+        expected.wall_height = kit.wall_height;
+        expected.roof_rise = kit.roof_rise;
+        assert_eq!(
+            serde_json::to_value(expected).unwrap(),
+            serde_json::to_value(&kit.plan).unwrap(),
+            "{id}"
+        );
+        assert_eq!(old.entrance(), kit.entrance());
+        let bounds = crate::routes::projection(old.model.bounds);
+        let roof = crate::routes::projection(kit.model.bounds);
+        assert!(
+            bounds.min.cmple(roof.min).all() && bounds.max.cmpge(roof.max).all(),
+            "{id}"
+        );
+    }
+    recipe.scatter(&mut world).unwrap();
+    world.sites.extend(plots);
+    world
+}
+
+fn reload_plan(world: &World) -> Session {
+    let bytes = serde_json::to_vec(world).unwrap();
+    let mut reload = Session::default();
+    reload
+        .execute(Command::Map {
+            plan: serde_json::from_slice(&bytes).unwrap(),
+        })
+        .unwrap();
+    assert!(
+        serde_json::to_vec(&world.snapshot()).unwrap()
+            == serde_json::to_vec(&reload.world.snapshot()).unwrap()
+    );
+    for (id, site) in &world.sites {
+        assert_eq!(site.model, reload.world.sites[id].model, "{id}");
+    }
+    reload
+}
+
+#[test]
+fn planting_changes_only_prop_positions_and_never_rescatters_a_save() {
+    let base = forest();
+    let cases = (0..100)
+        .map(|seed| Recipe { seed, ..base })
+        .chain((0..base.homes).map(|homes| Recipe { homes, ..base }));
+    for recipe in cases {
+        let previous = previous_plan(recipe);
+        let world = recipe.build().unwrap();
+        let map = world.snapshot();
+        let entrances = 16 * usize::from(recipe.homes + 3);
+        assert_eq!(map.paths.len(), entrances);
+        assert_eq!(world.sites.len(), entrances + 240 + 36);
+        assert_eq!(world.sites.values().filter(|s| s.high_crown).count(), 240);
+        assert_eq!(
+            world
+                .sites
+                .values()
+                .filter(|s| s.prop == Some(Prop::Boulder))
+                .count(),
+            36
+        );
+        let mut before = serde_json::to_value(previous.snapshot()).unwrap();
+        for (id, site) in &world.sites {
+            if site.prop.is_some() {
+                before["sites"][id]["center"] = serde_json::to_value(site.center).unwrap();
+            }
+        }
+        // Includes authored and generated roads, all paths and every building field.
+        assert!(before == serde_json::to_value(&map).unwrap(), "{recipe:?}");
+        for (&id, path) in &map.paths {
+            let path = path.as_ref().unwrap();
+            assert!(path.len() >= 2, "{recipe:?} {id}");
+            let bounds = crate::routes::projection(world.sites[id].model.bounds);
+            for tree in world.sites.values().filter(|s| s.high_crown) {
+                assert!(!tree.obstructs(path, 3.5), "{recipe:?} {id}");
+                assert!(!tree.crown_envelope().overlaps(bounds), "{recipe:?} {id}");
+            }
+        }
+        reload_plan(&previous);
+        reload_plan(&world);
+    }
+}
+
 fn check(seed: u32) {
     let recipe = Recipe { seed, ..forest() };
     let world = recipe
@@ -327,16 +427,7 @@ fn plans_replay_without_scatter_and_adding_trees_preserves_slots() {
     let world = recipe.build().unwrap();
     let bytes = serde_json::to_vec(&world).unwrap();
     assert!(bytes == serde_json::to_vec(&recipe.build().unwrap()).unwrap());
-    let mut session = Session::default();
-    session
-        .execute(Command::Map {
-            plan: serde_json::from_slice(&bytes).unwrap(),
-        })
-        .unwrap();
-    assert!(
-        serde_json::to_vec(&world.snapshot()).unwrap()
-            == serde_json::to_vec(&session.world.snapshot()).unwrap()
-    );
+    let mut session = reload_plan(&world);
 
     let sparse = Recipe {
         trees: 100,

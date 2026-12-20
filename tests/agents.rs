@@ -44,6 +44,23 @@ fn run(mut child: Child, input: &str, success: bool) -> Vec<Value> {
 }
 
 #[test]
+fn forest_generation_replays_identically_across_worker_counts() {
+    let generate = |workers: &str| {
+        let out = Command::new(ENGINE)
+            .env("STRATEGY_WORKERS", workers)
+            .stdin(std::fs::File::open("scenes/forest.jsonl").unwrap())
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        out.stdout
+    };
+    let serial = generate("1");
+    assert!(!serial.is_empty());
+    assert!(serial == generate("1"));
+    assert!(serial == generate("4"));
+}
+
+#[test]
 fn parallel_sessions_have_no_shared_world_and_replay_exactly() {
     // All four sessions are alive and have the same object IDs at once.
     let mut sessions: Vec<_> = (0..4).map(|_| engine()).collect();
