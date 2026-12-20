@@ -271,6 +271,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Raise or restate the 2,048-cell paint window before larger maps: a 1.3 m wide native road fits about 61.8 m at 45° versus 508–679 m along an axis
 - [ ] Carry a road over water between sloping banks
 - [ ] Cross a generated cave and ridge at the same point without changing levels
+- [ ] [Synchronize the dry crest and flat walks](testing.md#compare-the-ridge-and-flat-walks) in separate worlds (in review: #94)
 - [x] Pin the resident route results that streamed crossings must match (#59)
 - [x] Build the exact route graph from [owned, ordered roads and links](testing.md#compare-resident-and-streamed-routes) (#70)
 - [ ] Pin span ID order with three spans whose IDs do not follow their positions, and pin the duplicate-point route as literal waypoints
