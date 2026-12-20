@@ -172,9 +172,13 @@ to the upper road arrives via stairs; removing them disconnects the route.
 carry a surface through paths, junctions and returned itineraries. Even with
 an explicit shared vertex, [ore travels below and above it via the stairs](../tests/terrain/roads.rs)
 rather than switching floors there. These are authored ridge crossings,
-not generated caves or streamed navigation.
+not generated caves or streamed navigation. In the [stairless trial](testing.md#deliver-across-a-level-rim)
+a crate goes from one flat bank to the other over a lower road. Both
+walkers arrive at tick 720. [Closing either link](../tests/terrain/grade.rs)
+leaves the bank in place but disconnects the delivery.
 
-**Next check:** carry a road over water between sloping banks. Then generate a
+**Next check:** turn the stairless crossing and repeat the two-walker
+trial. Then carry a road over water between sloping banks. Generate a
 cave beneath a walkable ridge and repeat the two-walker trial on real overlapping
 terrain. Take a crossing across a region boundary. Evict and reload it without
 losing a connection or adding a junction.
@@ -185,14 +189,12 @@ by motion and forecasts, and traffic's physical reservations. The current
 code still assumes a ridge in these places:
 
 - `Span` needs flat ground at y = 0. Its `links()` derives a north–south
-  ground passage and an east–west upper road, with an optional south flight.
+  ground passage and an east–west upper road, with an optional south flight
+  and optional level links to solid west and east banks.
   `surface_at` recognises overlap only inside that span's `opening()`;
   `supports_leg` assumes each non-ground surface is a flat, axis-aligned
   `Span::bounds` rectangle. Bridges need other orientations and supports
   on sloping banks.
-- `Levels::profile` changes surfaces only at a flight's landing pair.
-  `Levels::at` keeps the foot of the ascending riser on ground. A bank
-  approach at deck grade needs a different link, not an artificial stair.
 - `routes::connect` and `routes::generate` target roads on the site's level,
   but they and `check_plot` still use 2D walls and setbacks. `site_level`
   uses the site centre. `World::assemble` and `entry_line` take the topmost
@@ -200,8 +202,10 @@ code still assumes a ridge in these places:
   level at its centre. Sites need explicit support and clearance per surface.
 - `Mesh::with_ribbons` draws each road or path at its first point's elevation
   plus a paint offset. Graded approaches need a height profile.
-  `inspect` exposes the fixed pair and stairs as `crossings.<id>`; the
-  viewer labels every span cutaway **Reveal tunnel: {id}**.
+  `inspect` exposes the fixed pair, stairs and grade links as
+  `crossings.<id>`; the viewer labels each span cutaway **Reveal tunnel: {id}**.
+- A bridge over water needs hydrology. Do not treat water as walkable
+  ground just because the heights match.
 
 **Build:** use Phase 1 boundaries and Phase 2 footprints. Generate drainage,
 riverbeds, cliffs and overlapping walkable surfaces first. Fit foundations,

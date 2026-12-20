@@ -1564,7 +1564,7 @@ Here is the ridge plan fragment:
   The plan compares unpadded coordinates in `f64`; exactly 0.5 m fails.
   In the drawn mesh the gap can be smaller by the rounding of the two
   facing coordinates (at most half a local `f32` spacing per face).
-  Bases include the stairs and the bounding squares of the round road caps
+  Bases include any banks, stairs and bounding squares of the round road caps
   extending 2 m beyond each mouth and stair toe. Leave more than 4.5 m
   between facing mouths. A terrace **or** seeded relief can share the map.
   Keep the base out of ungraded relief bands, even on locally flat patches.
@@ -1573,7 +1573,7 @@ Here is the ridge plan fragment:
 - `inspect` shows `crossings.ridge.ground` and `.upper`. Paths can join
   their ends; crossing in projection does not make a junction. Optional
   `stair_x` fits a 2.5 m wide stair on the south edge of a solid shoulder.
-  Only the full `.stairs` link between `[-7,5]` and `[-7,21]` changes
+  On this ridge only the full `.stairs` link from `[-7,5]` to `[-7,21]` changes
   surfaces. The upper shelf owns the top edge; the lower tread owns
   each internal boundary. The toe itself (`[-7,20]`) is `ground` at 0 m.
   A walker changes to `ridge` when rising from the foot, not before.
@@ -1667,6 +1667,68 @@ that array as `route.via` to `forecast` or `travel`. Unlike `between`,
 this omits the half metre **inside** each building. It is an itinerary,
 not a clearance test: body width, contacts and the expanded 4,096-point
 profile limit are checked when forecasting or walking.
+
+### Deliver across a level rim
+
+Can the west house send a crate east without stairs or a wait for traffic
+below? The [grade scene](../scenes/grade.jsonl) puts a 16 m deck between
+two flat ground terraces. Here is the west end of `spans.pass`:
+
+```json
+{"west_bank":{"length":11,"height":5,"link_z":0}}
+```
+
+- `west_bank` and `east_bank` extend **ground**, not the named deck,
+  outward by `length` (2–256 m) for its full north–south depth. Each is
+  one solid, horizontal slab. Its height must match the deck within
+  0.000001 m inclusive; the engine uses the deck height on both sides.
+  The whole bank counts towards base clearance and must fit on flat land.
+  There is no link to a slope, hole, water or unsupported rim. These are
+  finite terraces, not extensions of the plan’s north shelf or relief.
+- `link_z` is a world coordinate at least 1 m inside both north and south
+  edges. Omit it to keep the bank but close that end. The full 2 m wide
+  strip and both landing caps must fit. Equal elevations alone never
+  open a rim. Omit the banks for the original span format.
+- In `inspect`, `crossings.pass.west` is `[[-9,0],[-7,0]]`: ground first,
+  then deck, 1 m back on either side. Use both points, in either order,
+  as one straight leg. The **deck owns the rim** at x = −8; likewise x = 8
+  on the east. `surface`, picks and motion use this same boundary.
+- Stop each road at its own landing. The span supplies the 2 m connecting
+  stroke, like a stair link but flat. Keeping one level per road lets
+  junctions, doorway paths and paint use the existing single-surface
+  rules. Only the matching ends can join; the link has no mid-strip exit.
+
+```sh
+bin=target/debug/strategy-engine
+{
+  cat scenes/grade.jsonl
+  echo '{"op":"route","from":"west","to":"east"}'
+  echo '{"op":"step","ticks":120}'
+  echo '{"op":"step","ticks":240}'
+  echo '{"op":"step","ticks":240}'
+  echo '{"op":"step","ticks":120}'
+} | "$bin" | jq -c 'if .via then .via elif .agents then [.tick,.agents,.lanes[0].manifest] else empty end'
+sed 's/: ridge/: pass/g' tests/traces/ridge.jsonl |
+  "$bin" --drive scenes/grade.jsonl > target/grade-drive.jsonl
+```
+
+The carrier stays at one height. Its centre is on `pass` for ticks
+120–600 inclusive and `ground` otherwise while walking. At 360 both
+walkers are at `[0,0]`, 5 m apart vertically. **Reveal tunnel: pass**
+lifts the cap and its paint, not the road at either rim. Both walkers
+arrive without waiting and the crate is delivered at 720. Replaying
+`via` from threshold to threshold takes 690 ticks. The [test](../tests/terrain/grade.rs)
+compares both directions with stepped `between` and traffic on every tick.
+
+Close just the west end. Expect `no road connection from west to east`
+and a nonzero batch exit, even with both ground roads still present:
+
+```sh
+{
+  head -1 scenes/grade.jsonl | jq -c 'del(.plan.spans.pass.west_bank.link_z)'
+  echo '{"op":"route","from":"west","to":"east"}'
+} | "$bin"
+```
 
 ## Capture a view
 
@@ -2113,8 +2175,8 @@ Choose one route:
 - `{"points":[[0,0],[1,0],[1,3]]}` visits 2–4,096 ground coordinates
   in order, within ±10,000 m, with no consecutive duplicates. On relief,
   the engine inserts waypoints at facet crossings to follow the surface.
-  The 4,096-point limit also applies after inserting relief facets and
-  stair steps, even on a terrace without spans. A wide box can hit a steep slope.
+  The 4,096-point limit also applies after inserting relief facets, grade
+  boundaries and stair steps. A wide box can hit a steep slope.
 - `{"on":{"level":"ridge","points":[[-4,0],[0,0],[4,0]]}}` names
   the support for every waypoint at a [layered crossing](#cross-above-a-tunnel).
 - `via` names the support per waypoint. Omit `level` only at an unambiguous
@@ -2126,7 +2188,8 @@ Choose one route:
 {"op":"travel","route":{"via":[{"at":[0,0],"level":"ground"},{"at":[0,7]},{"at":[-3.75,7]},{"at":[-3.75,21]},{"at":[-7,21]},{"at":[-7,5]},{"at":[-7,0]},{"at":[0,0],"level":"ridge"}]},"speed":2,"width":0.6,"height":1.8}
 ```
 
-Only a complete pair of stair landings changes surfaces. Otherwise,
+Only a complete pair of stair or [grade](#deliver-across-a-level-rim)
+landings changes surfaces. Otherwise,
 `travel` and `forecast` refuse a valid route for lack of support **if and
 only if** some part of the walker's square footprint lacks walkable ground
 on its level along the reachable path. The body sweep follows the actual
