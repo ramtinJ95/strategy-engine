@@ -330,7 +330,11 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Exercise contact-budget refusal through `Forecast::run`, not only `Query::visit`
 - [ ] Name a test in `tests/cross_region_routes.rs` so the `forecast` filter runs the streamed comparison
 - [ ] Include the `Motion` reply definition in `--regions --schema`
-- [ ] [Step one walker across unloaded regions](testing.md#step-a-walker-across-unloaded-regions) on the same ticks as the resident walk and refuse conflicting saves (in review: #167)
+- [x] [Step one walker across unloaded regions](testing.md#step-a-walker-across-unloaded-regions) on the same ticks as the resident walk and refuse conflicting saves (#167)
+- [ ] Test that a failed save after arrival keeps the finished walk and a later successful save clears it; mutation X4 cleared the walk before the save succeeded and still passed
+- [ ] Test that `step` refuses a `route` field (mutation X9 accepted it and still passed) and decide whether `unexpected route outside forecast` should also name `travel`
+- [ ] Unit-test the page-budget, work-budget and stale-revision refusals of `travel` without replacing a live walk. Stdin reaches the profile limit before the budgets and cannot supply a stale revision
+- [ ] Show that every generated building’s outward-swinging doors stay inside its baked navigation cover throughout opening
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
 - [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)

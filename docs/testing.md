@@ -2583,11 +2583,20 @@ tick 150 and `arrived` at tick 300, exactly as forecast. Inspect shows no
 focus, no resident regions and zero uploads. Traffic and supply still
 require a resident session.
 
+Without `--navigation`, the refusals are `travel requires --regions --navigation`
+and `step requires --regions --navigation`. For any unknown streamed `op`,
+the `unknown variant ..., expected one of ...` error now lists `travel` and
+`step` too.
+
 `travel` prepares the full profile and first stop under the forecast limits.
 The storage worker fetches cold pages before the command succeeds. A missing
-or invalid page leaves any previous walk untouched. `step` accepts 0–3,600
-ticks. Each tick checks at most 4,095 legs in a profile of at most 98,304
-bytes (4,096 positions). It reads no pages and allocates no heap memory.
+or invalid page leaves any previous walk untouched. For a missing page,
+`probe`, `forecast` and `travel` report `missing terrain region [x, z]`.
+A camera `settle` still reports `region [x, z]: Query returned no rows`.
+
+`step` accepts 0–3,600 ticks. Each tick checks at most 4,095 legs in a
+profile of at most 98,304 bytes (4,096 positions). It reads no pages
+and allocates no heap memory.
 Command decoding and reply serialization are outside that loop.
 
 A 512-byte mask records the regions read, including neighbouring owners

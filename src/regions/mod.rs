@@ -507,8 +507,9 @@ impl Cache {
                     .filter(|w| w.motion.moving())
                     .map(|w| w.owners.clone());
                 let (revision, touched) = self.worker.save(changes, active)?;
-                // Disjoint edits leave a moving walk valid. Clear terminal
-                // results only after a successful edit, as in a resident trial.
+                // Any layout edit ends a resident trial. Here the worker refuses
+                // saves that overlap pages read by an active walk; disjoint saves
+                // let it continue. Only a successful save clears a finished walk.
                 self.walk.take_if(|w| !w.motion.moving());
                 self.revision = revision;
                 self.retain(|key| !touched.contains(key));
