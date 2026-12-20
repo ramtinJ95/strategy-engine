@@ -10,7 +10,8 @@ Use that street to compare part reuse, then check the forest transition.
 
 **Game development: not ready.** Crowd trials and a two-level crossing
 work on resident maps, not the streamed landscape. We can compare two
-resident deliveries at the same tick, but cannot yet save and resume one.
+resident deliveries at the same tick and [save and resume a short
+delivery](testing.md#save-and-reopen-a-short-delivery) in a private slot.
 We start building the game when the systems pass
 [one riverside settlement test](#when-the-engine-is-ready).
 That includes [replacing a gameplay controller](#7-gameplay-scripting)
@@ -26,9 +27,9 @@ The [game design](design.md) explains why these capabilities matter.
 | 1 | [World architecture and streaming](#1-world-architecture-and-streaming) | Passed (camera travel) | A large map with a bounded working set |
 | 2 | [Procedural asset construction](#2-procedural-asset-construction) | In progress | Reusable parts, footprints and entrances for world generation |
 | 3 | [Terrain, water and navigation](#3-terrain-water-and-navigation) | Foundations only (resident crossing) | A connected riverside settlement |
-| 4 | [Rendering and environment](#4-rendering-and-environment) | Foundations only (fixed resident time) | Readable streets in motion, weather and darkness |
+| 4 | [Rendering and environment](#4-rendering-and-environment) | Foundations only (resident time) | Readable streets in motion, weather and darkness |
 | 5 | [Physics, animation and population](#5-physics-animation-and-population) | Foundations only | A living settlement independent of the camera |
-| 6 | [Persistence, tooling and performance](#6-persistence-tooling-and-performance) | Foundations only (traffic fingerprints, no trial saves) | A reproducible test of the whole engine |
+| 6 | [Persistence, tooling and performance](#6-persistence-tooling-and-performance) | Foundations only (private slots for short resident delivery journals) | A reproducible test of the whole engine |
 | 7 | [Gameplay scripting](#7-gameplay-scripting) | Planned | Change game mechanics during play without recompiling the engine |
 
 **Planned** means no implementation exists yet.
@@ -493,16 +494,18 @@ the preview must leave live routes, sight lines and pinned roads unchanged.
 
 ## 4. Rendering and environment
 
-**Today:** resident plans save [any fixed minute of the day](testing.md#set-resident-time).
+**Today:** resident plans save [any minute of the day](testing.md#set-resident-time).
+Time stays fixed unless the plan [advances it with simulation ticks](testing.md#advance-time-with-a-trial).
 The viewer and captures use one shadow map for either sun or moon.
+They skip the shadow pass [when only ambient light remains](testing.md#check-the-queue-at-night).
 Noon remains the default. Dusk and night colours are provisional.
 The [room guard](testing.md#building-visibility)
 uses the current light without moving geometry. Streamed views stay at noon.
 Camera cutaways keep the physical roof and [rain cover](testing.md#test-passage-and-rain-cover).
 A cover query does not simulate weather.
 
-**Next check:** inspect foliage and roof edges in motion at noon, dusk
-and night. [Queue contrast](testing.md#check-the-queue-at-night) measures
+**Next check:** follow a carrier through dusk as time advances. Inspect
+foliage and roof edges in motion. [Queue contrast](testing.md#check-the-queue-at-night) measures
 still images, not whether a person can follow a carrier through town.
 Colour approval and the night navigation test remain open.
 
@@ -515,14 +518,26 @@ Colour approval and the night navigation test remain open.
 - [x] Save and replay a full day and night on resident maps (#83)
 - [x] Pin the saved and command schemas' `minute` bounds to 0–1439 (#110)
 - [x] Include a string minute in the refusal table for both `map` and `set_time` (#110)
-- [ ] Send a string minute through the command path to `Session::execute` during a running trial and check that the plan and trial survive rejection, as for 1440
-- [ ] Check whether ambient-only hours can skip the shadow pass and off-camera walkers without changing pixels (88,916 vs 69,680 shadow triangles)
+- [x] Send a string minute through the command path to `Session::execute` during a running trial and check that the plan and trial survive rejection, as for 1440 (#116)
+- [x] Skip the shadow pass and caster-only walkers under ambient light without changing pixels (Town queue at 18:00: 68,702 → 0 shadow triangles, 45 → 25 walkers) (#116)
+- [ ] Check ambient traffic culling at the right, top and bottom image edges as well as the left edge
+- [ ] Probe ambient traffic culling just outside the 2 m guard (for example 6.25 m at a 4 m half-span): at 7 m a guard widened to 2.8 m survives the CPU night tests
+- [ ] Give the ridge traffic walker its own camera height in `daylight_ambient_only_culls_offscreen_traffic_but_keeps_solo` so the 4.25 m case isolates the left edge
+- [ ] Pin the narrow 1.34–1.4 range of minimum traffic shadow reach at noon
+- [ ] Pin literal draw counts with and without the ambient shadow pass, not just their ordering
+- [ ] Check pixel output with a tiny non-zero direct light term at the ambient boundary
 - [x] Use the named dirt finish instead of material code 2 in the night contrast mask (#110)
 - [ ] Review the 0.00189 ambient step limit (5.5% headroom versus under 2.5% for the other limits)
+- [x] Advance resident time on accepted simulation ticks only when a plan opts in (#109)
+- [ ] Commit a clock check to the journal when a refused `step` or `step_census` accepted a nonzero prefix: exporting right after such a refusal leaves the live session ahead of its trace (reachable today only through the test-only `refuse_crew`; same on main before #109)
+- [ ] Wrap the four-worker step of `progression_counts_the_accepted_prefix_and_due_retry_once` in `space::assert_split` and compare the progression remainder and fingerprint, as its sibling retry test does
+- [ ] Pin `$defs.Progression` bounds in the schema test (`rate` 1 to 65,535, `remainder` 0 to 3,599)
+- [ ] Guard `Viewer::show`'s `begin_frame` call on egui pass 0 or test that later passes do not zero the first pass's F4 `step_time`
+- [ ] Refresh the F6 time label on the same paint when a single `+1 N` step crosses a minute
 - [x] Compare one full-scene stop at the image edge against the unfitted shadow box, since the all-caster check renders both sides into the same fitted map (#78)
 - [x] Use one padding factor for the fitted and unfitted shadow boxes so the fitted box is never the wider one (#93)
 - [x] Check containment against the actual unfitted square so XY alone catches a full padding revert, compare noon matrices bit for bit when padded bounds exceed the camera extent, and pin partial and midnight fits with literal values (#110)
-- [ ] Bound the tall-slab noon fit with independent geometry instead of repeating the f32 radius calculation in `shadow_projection`
+- [x] Bound the tall-slab noon fit with independent geometry instead of repeating the f32 radius calculation in `shadow_projection` (#116)
 - [x] Gate the 30° and 15° eave rows and the azimuth 0° foot rows in the low-sun contact test, not only 8° at -57° (#78)
 - [x] Test `Camera::traffic_view` with a floor below zero together with a non-noon sun (#78)
 - [x] Derive both wall-light test rays from stated azimuths and elevations and move the 14:00 west-wall sample away from saturation (254/255) (#78)
@@ -680,7 +695,10 @@ parts should fall, and affected routes must update or report a blockage.
 
 **Today:** a [read-only fingerprint](testing.md#compare-two-deliveries)
 compares resident traffic and supply by section without advancing the trial.
-It cannot save or restore a delivery.
+[Private slots](testing.md#save-and-reopen-a-short-delivery) replay short
+resident delivery journals and reopen paused on the same build and plan
+revision. [Fixed walking flows](testing.md#resume-a-walking-crowd-without-replaying-the-prefix)
+can also resume from a checkpoint without replaying earlier ticks.
 [SQLite overrides](testing.md#stream-a-mountain-pass-and-revisit-a-save),
 [offscreen controls](testing.md#drive-the-viewer-without-a-window),
 [frame counters](testing.md#read-frame-and-renderer-counters) and
@@ -724,12 +742,15 @@ package without invalidating genuinely dry regions.
 - [ ] Avoid walking the whole bake and starting a survey worker when resident-only `Scenario::open` or `describe` cannot accept a bake-only revision
 - [x] Reuse the working-street scenario test’s atomic temporary directory guard in `tests/scenario_bake.rs` instead of naming directories by process ID alone (#126)
 - [x] Independently recompute all six bake section digests from raw SQLite rows in the scenario tests (#126)
-- [ ] Exercise halo 4 and `high_crown` in the bake digest test with a Highlands fixture using `"forest": true`
-- [ ] Test a synthetic `sites` row for north and south doors, `disconnected`, `landmark`, `construction` and a null `asset_seed`; swapping north and south currently passes
-- [ ] Check the `overview` digest by side (768, 1536 or 3072), not by whether the table exists
-- [ ] Name `hydrology.spillway.{id,at,release_lps}` in the testing guide’s bake digest format
-- [ ] Recompute `bake.navigation` independently so omitting `nav_lines.points` from its digest fails a test
-- [ ] Repack `nav_lines` and `nav_cover` in a different physical order and require the same digest, including lines in rank order
+- [x] Exercise halo 4 and `high_crown` in the bake digest test with a Highlands fixture using `"forest": true` (#141)
+- [x] Test a synthetic `sites` row for north and south doors, `disconnected`, `landmark`, `construction` and a null `asset_seed` (#141)
+- [x] Check the `overview` digest by side (768, 1536 or 3072), not by whether the table exists (#141)
+- [x] Name `hydrology.spillway.{id,at,release_lps}` in the testing guide’s bake digest format (#141)
+- [x] Recompute `bake.navigation` independently so omitting `nav_lines.points` from its digest fails a test (#141)
+- [x] Repack `nav_lines` and `nav_cover` in a different physical order and require the same digest, including lines in rank order (#141)
+- [ ] Print the reply's `error` when `OPEN` fails in the scenario bake tests instead of comparing `manifest` with `Null`
+- [ ] Add a synthetic site with default or null `construction` sub-fields (`archetype`, `crown_clearance`, `eave_lip`) to the bake digest test
+- [ ] Write `entrance?` in the testing guide's navigation digest format like the other optional fields
 - [ ] Exercise a keyed 768 m bake-only scenario and read navigation once rather than twice when opening it
 - [ ] Define the format/version change and prefix `nav_cover` rows with their count in the digest, as for `sites`
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
@@ -760,6 +781,21 @@ package without invalidating genuinely dry regions.
 - [ ] Test `-wal`, `-shm`, an orphan `-journal` and a non-regular `-journal` on first save; accepting any sidecar there survives the tests
 - [ ] Report the underlying first-save error (for example permission denied on a read-only empty file) instead of always `cannot create new slot: File exists`
 - [ ] Document that first save reclaims an empty foreign SQLite file placed by hand in `saves/`, or require a marker
+- [x] [Resume fixed walking flows from a verified checkpoint without simulating the prefix](testing.md#resume-a-walking-crowd-without-replaying-the-prefix) (#144)
+- [ ] Check a blocked walker's wait against motion time minus elapsed movement, not just the target tick
+- [ ] Interrupt a first save with `checkpoint:true` at every point in `interrupted_first_save_reclaims_only_an_uncommitted_name` (review probe: never torn at six points)
+- [ ] Terminate a child at the `empty` interrupt hook itself: the test reuses that name only as the blocked creator's tag
+- [ ] Cover empty SQLite databases with non-default page sizes and unlocked `-journal` sidecars for a first checkpoint save
+- [ ] Pin the size test of the empty-database check (`page_size * page_count == file length`) with a trailing-bytes empty SQLite file: skipping it survives both first-save tests
+- [ ] The `non-database` case of the first-save tests is refused in `Slot::connect` and never reaches the emptiness check: say so in the test or add a case that does
+- [ ] Match the first-save refusal without the Unix-only `(os error 17)` text
+- [ ] Test mixed checkpoint/replay transitions in `interrupted_update` and include `direct` in the generation tuple
+- [ ] Pin when corrupted intermediate checks surface: direct resume compares only the first and last checks; full replay checks every stop
+- [ ] Clarify why `workers_last_tick` telemetry can differ before the first step after resume
+- [ ] Bound checkpoint error replies instead of echoing a hostile 6 MiB string
+- [ ] Validate `Walker.level` before allocating the decoded string
+- [ ] Use consistent units in the journal and checkpoint limit errors (MiB versus bytes)
+- [ ] Reseal a walking checkpoint as `Complete` with residents still en route and assert the status refusal
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions
@@ -908,6 +944,10 @@ Separate passing benchmarks are not a substitute.
 **Progress**
 
 - [x] [Replay the resident readiness reference](testing.md#run-the-readiness-reference-replay): deliver four bread by tick 12,610 while the timber convoy is still on the road (#130)
+- [x] Match all 16,380 active tickets after a fresh journal replay at tick 360 of the [readiness reference](testing.md#run-the-readiness-reference-replay), even after the custody ring wraps (#143)
+- [ ] Assert `trace.events` (sequences 16,376..=16,391) and `trace.requests` in the fresh readiness replay check at tick 360; `check()` requests `limit: 16` and reads neither
+- [ ] Unit-test `custody_trace` `active` order where a lower-numbered resident holds a higher-numbered request or a retried unit: at tick 360 of the readiness reference, ticket order equals roster order, so sorting by ticket survives
+- [ ] Assert the `Comparison` returned by `publish()` (`target`, `checked`) in the fresh readiness replay test
 - [x] List the release-only readiness replay (`cargo test --locked --release --test agents readiness::`) under 'What we verify now' (#149)
 - [x] Say in the testing guide that the east town lies 209 m beyond the 384 m relief and that 2.19 km is the straight leg of the approach (2,201 m with the spur) (#149)
 - [x] Fix the readiness test comment: the parsed 4.1 MB `custody_trace` is held beside one traffic reply at tick 360 (#149)

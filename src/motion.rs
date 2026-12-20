@@ -549,14 +549,15 @@ impl Motion {
         a + (self.points[next] - a) * ((distance - start) / (end - start))
     }
 
-    pub(crate) fn advance(&mut self, ticks: u32) {
-        for _ in 0..ticks {
+    pub(crate) fn advance(&mut self, ticks: u32) -> u32 {
+        for accepted in 0..ticks {
             if !self.moving() {
-                break;
+                return accepted;
             }
             self.tick += 1;
             self.advance_to(self.goal(self.tick));
         }
+        ticks
     }
 
     fn advance_to(&mut self, goal: f64) {
