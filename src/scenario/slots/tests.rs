@@ -12,14 +12,16 @@ pub(super) fn interrupt(point: &str, db: &Connection) {
     }
 }
 
-fn tuple(path: &Path) -> (String, i64, String, String, Vec<u8>) {
+type Generation = (String, i64, String, String, Vec<u8>, Option<Vec<u8>>);
+
+fn tuple(path: &Path) -> Generation {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE).unwrap();
     let integrity: String = db
         .query_one("PRAGMA integrity_check", [], |row| row.get(0))
         .unwrap();
     assert_eq!(integrity, "ok");
     db.query_one(
-        "SELECT slot, revision, manifest, seal, trace FROM generation CROSS JOIN journal",
+        "SELECT slot, revision, manifest, seal, trace, checkpoint FROM generation CROSS JOIN journal",
         [],
         |row| {
             Ok((
@@ -28,6 +30,7 @@ fn tuple(path: &Path) -> (String, i64, String, String, Vec<u8>) {
                 row.get(2)?,
                 row.get(3)?,
                 row.get(4)?,
+                row.get(5)?,
             ))
         },
     )
@@ -49,7 +52,7 @@ fn failed_commit_is_not_acknowledged() {
         .query_one("PRAGMA synchronous", [], |r| r.get(0))
         .unwrap();
     assert_eq!(sync, 3); // EXTRA
-    slot.write(0, true, "one", "first", b"old").unwrap();
+    slot.write(0, true, "one", "first", b"old", None).unwrap();
     // Let both writes succeed; only COMMIT can fail the deferred check.
     slot.db
         .execute_batch(
@@ -61,13 +64,16 @@ fn failed_commit_is_not_acknowledged() {
          END;",
         )
         .unwrap();
-    let error = slot.write(1, false, "two", "second", b"new").unwrap_err();
+    let error = slot
+        .write(1, false, "two", "second", b"new", Some(b"checkpoint"))
+        .unwrap_err();
     assert!(error.to_string().contains("FOREIGN KEY"), "{error}");
     drop(slot);
-    let (_, revision, manifest, _, trace) = tuple(&path);
+    let (_, revision, manifest, _, trace, checkpoint) = tuple(&path);
     assert_eq!(revision, 1);
     assert_eq!(manifest, "one");
     assert_eq!(trace, b"old");
+    assert!(checkpoint.is_none());
 }
 
 fn update(scenario: &Scenario) {

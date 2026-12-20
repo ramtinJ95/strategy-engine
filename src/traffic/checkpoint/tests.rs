@@ -1,0 +1,144 @@
+use super::*;
+use crate::{Session, traffic::allocations::ALLOCATIONS};
+
+fn initialized(source: &str) -> Traffic {
+    let mut s = Session::default();
+    for line in source.lines() {
+        s.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    s.traffic().unwrap().clone()
+}
+
+fn restore(start: &Traffic, live: &Traffic) -> Traffic {
+    let cursor = Cursor {
+        epoch: 1,
+        tick: live.tick,
+        last_applied_seq: 0,
+    };
+    let bytes = serde_json::to_vec(&Checkpoint::capture(live, cursor)).unwrap();
+    let decoded: Checkpoint = serde_json::from_slice(&bytes).unwrap();
+    let mut restored = start.clone();
+    decoded.apply(&mut restored, cursor).unwrap();
+    live.assert_same_state(&restored);
+    restored
+}
+
+fn stairs() -> String {
+    let plan = include_str!("../../../scenes/ridge.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    let walk =
+        r#"{"op":"traffic","flows":[{"from":"north","to":"west","count":4,"interval_ticks":1}]}"#;
+    format!("{plan}\n{walk}").replace("ridge", &"r".repeat(crate::MAX_ID_LEN))
+}
+
+#[test]
+fn checkpoint_decoder_rejects_an_extra_walker_before_decoding_it() {
+    let row = r#"{"state":"queued","elapsed":0,"wait":0,"arrived":null,"level":null},"#;
+    let mut input = r#"{"format":1,"cursor":{"epoch":1,"tick":1,"last_applied_seq":0},"status":"running","walkers":["#.to_owned();
+    input.push_str(&row.repeat(16_384));
+    input.push_str("false]}");
+    let Err(error) = serde_json::from_str::<Checkpoint>(&input) else {
+        panic!("accepted extra walker");
+    };
+    assert!(
+        error.to_string().contains("invalid length 16385"),
+        "{error}"
+    );
+}
+
+#[test]
+fn restored_walk_keeps_the_queue_and_allocates_nothing_through_stairs() {
+    let start = initialized(&stairs());
+    let mut live = start.clone();
+    live.advance(10);
+    assert!(live.agents.iter().any(|a| a.wait_ticks > 0));
+    let mut restored = restore(&start, &live);
+    let mut crossed = false;
+    for _ in 0..3600 {
+        if !live.moving() {
+            break;
+        }
+        live.advance(1);
+        ALLOCATIONS.set(0);
+        restored.advance(1);
+        assert_eq!(ALLOCATIONS.get(), 0, "resumed tick {}", restored.tick);
+        if !crossed
+            && live.agents[0]
+                .level
+                .as_ref()
+                .is_some_and(|s| s.len() == crate::MAX_ID_LEN)
+        {
+            live.assert_same_state(&restored);
+            restored = restore(&start, &live);
+            crossed = true;
+        }
+    }
+    assert!(crossed);
+    assert_eq!(live.status, TrafficStatus::Complete);
+    live.assert_same_state(&restored);
+    restore(&start, &live);
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn direct_resume_does_only_the_initializers_movement_work() {
+    use crate::{Command, traffic::space::CANDIDATES};
+    let mut s = Session::recording().unwrap();
+    CANDIDATES.set(0);
+    for line in stairs().lines() {
+        s.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    let initial = CANDIDATES.get();
+    for _ in 0..3 {
+        s.execute(Command::Step { ticks: 64 }).unwrap();
+    }
+    assert!(CANDIDATES.get() > initial);
+    let plan = serde_json::from_value(serde_json::to_value(&s.world).unwrap()).unwrap();
+    let trace =
+        serde_json::from_value(serde_json::to_value(s.export_journal().unwrap()).unwrap()).unwrap();
+    let cursor = s.export_journal().unwrap().target;
+    let original = s.traffic().unwrap().clone();
+    let checkpoint = Checkpoint::capture(&original, cursor);
+    CANDIDATES.set(0);
+    let report = s
+        .prepare_delivery(plan, trace, Some(checkpoint))
+        .unwrap()
+        .publish();
+    assert_eq!(CANDIDATES.get(), initial);
+    assert_eq!(report.checkpoint, Some(cursor));
+    assert_eq!(report.checked, 2);
+    original.assert_same_state(s.traffic().unwrap());
+}
+
+#[test]
+#[ignore = "8,192 walkers through 7,728 ticks; run with STRATEGY_WORKERS=1 and 4"]
+fn walking_checkpoint_matches_private_avenues_state_and_suffix() {
+    let start = initialized(include_str!("../../../scenes/avenues.jsonl"));
+    assert_eq!(start.agents.len(), 8192);
+    let mut live = start.clone();
+    let mut resumed = None::<Traffic>;
+    for (delta, tick, arrived) in [
+        (3200, 3200, 0),
+        (3560, 6760, 5568),
+        (240, 7000, 6208),
+        (728, 7728, 8192),
+    ] {
+        live.advance(delta);
+        assert_eq!((live.tick, live.arrived), (tick, arrived));
+        if let Some(copy) = &mut resumed {
+            copy.advance(delta);
+            live.assert_same_state(copy);
+            assert!(serde_json::to_vec(copy).unwrap() == serde_json::to_vec(&live).unwrap());
+        }
+        let restored = restore(&start, &live);
+        if tick <= 6760 {
+            resumed = Some(restored);
+        }
+        eprintln!(
+            "workers {}: tick {tick}, {arrived} arrived",
+            live.census().worker_limit
+        );
+    }
+}

@@ -275,10 +275,14 @@ fn main() -> io::Result<ExitCode> {
                         return Err("open a resident scenario with record:true first".into());
                     };
                     let (revision, report) = play.open_slot(&slot)?;
-                    return Ok(serde_json::to_writer(
-                        out,
-                        &serde_json::json!({"result":"loaded","slot":slot,"revision":revision,"paused":true,"target":report.target,"checked":report.checked,"fingerprint":report.fingerprint}),
-                    ));
+                    let mut reply = serde_json::json!({
+                        "result":"loaded","slot":slot,"revision":revision,"paused":true,
+                        "target":report.target,"checked":report.checked,"fingerprint":report.fingerprint
+                    });
+                    if let Some(cursor) = report.checkpoint {
+                        reply["checkpoint"] = serde_json::json!(cursor);
+                    }
+                    return Ok(serde_json::to_writer(out, &reply));
                 }
                 Region { action } => {
                     let Candidate::Survey(stream) = &mut active else {

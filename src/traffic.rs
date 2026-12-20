@@ -3,6 +3,7 @@
 //! copy of its waypoints or a scan of every building on every tick.
 #[cfg(test)]
 mod allocations;
+pub(crate) mod checkpoint;
 mod control;
 pub use control::Control;
 pub mod custody;
@@ -305,7 +306,7 @@ impl Leg {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum State {
     Idle,
@@ -335,7 +336,7 @@ pub struct Agent {
     next: usize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TrafficStatus {
     Running,
