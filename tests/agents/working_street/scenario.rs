@@ -77,6 +77,20 @@ fn scenario_preserves_resident_errors_and_names_its_own_fields() {
 }
 
 #[test]
+fn scenario_requires_a_directory_at_startup() {
+    for path in ["scenes/missing-scenario-root", "scenes/street-verge.jsonl"] {
+        let out = Command::new(crate::ENGINE)
+            .args(["--scenario", path])
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        let error = String::from_utf8(out.stderr).unwrap();
+        assert!(error.contains("usage:") && error.contains(path), "{error}");
+    }
+}
+
+#[test]
 fn scenario_schema_lists_both_revision_commands() {
     let out = Command::new(crate::ENGINE)
         .args(["--scenario", "--schema"])
@@ -167,6 +181,34 @@ fn scenario_opens_only_the_named_validated_street() {
     let prefix = format!("{LIVE}{{\"op\":\"step\",\"ticks\":360}}\n");
     let mut attempts = format!("{prefix}{}\n{OBSERVE}", OPEN.replace("street", "../street"));
     let mut reasons = vec!["1..64 ASCII"];
+    #[cfg(unix)]
+    for (revision, part, reason) in [
+        ("linked_dir", None, "revision directory"),
+        (
+            "linked_manifest",
+            Some("manifest.json"),
+            "manifest.json: expected regular file",
+        ),
+        (
+            "linked_plan",
+            Some("plan.jsonl"),
+            "plan.jsonl: expected regular file",
+        ),
+    ] {
+        // Each revision would open if the reader followed the link.
+        let d = root.join(revision);
+        fs::create_dir(&d).unwrap();
+        let mut header = manifest.clone();
+        header["revision"] = json!(revision);
+        fs::write(d.join("manifest.json"), header.to_string()).unwrap();
+        fs::write(d.join("plan.jsonl"), &text).unwrap();
+        let link = part.map_or_else(|| d.clone(), |name| d.join(name));
+        let target = root.join(format!("{revision}_target"));
+        fs::rename(&link, &target).unwrap();
+        std::os::unix::fs::symlink(target, link).unwrap();
+        attempts.push_str(&format!("{}\n{OBSERVE}", OPEN.replace("street", revision)));
+        reasons.push(reason);
+    }
     let mut files = vec![(dir, text.clone(), manifest.to_string())];
     let mut reject = |plan: &str, header: &str, reason| {
         let revision = format!("bad{}", reasons.len());

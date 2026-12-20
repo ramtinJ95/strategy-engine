@@ -126,7 +126,14 @@ fn main() -> io::Result<ExitCode> {
         && flag == "--scenario"
         && !dir.starts_with('-')
     {
-        let scenario = Scenario::new(dir.as_ref())?;
+        let scenario = match Scenario::new(dir.as_ref()) {
+            Ok(scenario) => scenario,
+            Err(e) if e.kind() == io::ErrorKind::InvalidInput => {
+                eprintln!("{e}\nusage: strategy-engine --scenario DIR");
+                return Ok(ExitCode::from(2));
+            }
+            Err(e) => return Err(e),
+        };
         let mut session = Session::default();
         return lines(|line, out| {
             use ScenarioCommand::*;

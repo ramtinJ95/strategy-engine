@@ -34,6 +34,12 @@ pub struct Manifest {
 impl Scenario {
     /// Pin the exact executable, including compiled rules, once per headless stream.
     pub fn new(root: &Path) -> io::Result<Self> {
+        if !root.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("expected scenario directory: {}", root.display()),
+            ));
+        }
         let exe = File::open(std::env::current_exe()?)?;
         Ok(Self {
             root: root.into(),
