@@ -1,0 +1,167 @@
+//! Coverage uses the real MSAA colour and sun passes, not a second
+//! projection of the CPU mesh. Remove the ground draw so a black pixel
+//! unambiguously means that no tree sample survived.
+use super::*;
+use crate::{Prop, render::pick};
+use glam::Vec2;
+
+struct Silhouette(Geometry);
+
+impl Scene for Silhouette {
+    fn pages(&self) -> impl Iterator<Item = &Page> {
+        self.0
+            .pages()
+            .filter(|p| matches!(p.kind, buffers::Kind::Trees { .. }))
+    }
+
+    fn ceiling(&self) -> f32 {
+        self.0.ceiling()
+    }
+    fn last_upload(&self) -> StaticUpload {
+        self.0.last_upload()
+    }
+}
+
+#[test]
+fn tree_shader_uses_the_assembly_constants() {
+    use gpu::naga::{self, Expression, Literal};
+    let shader = naga::front::wgsl::parse_str(include_str!("../../settlement.wgsl")).unwrap();
+    let mut used = std::collections::BTreeSet::new();
+    for (_, function) in shader.functions.iter() {
+        if !matches!(function.name.as_deref(), Some("tree_vertex" | "timber")) {
+            continue;
+        }
+        for (_, expr) in function.expressions.iter() {
+            match *expr {
+                Expression::Override(id) => {
+                    let parameter = &shader.overrides[id];
+                    assert!(parameter.init.is_none());
+                    used.insert(parameter.name.as_deref().unwrap());
+                }
+                // Unit axes and sign choices are fine. No shape factors,
+                // radii or retirement thresholds hard-coded on the GPU.
+                Expression::Literal(Literal::F32(v)) => assert!(v == 0. || v == 1., "{expr:?}"),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(
+        used,
+        trees::CONSTANTS.iter().map(|&(name, _)| name).collect()
+    );
+}
+
+fn check(r: &mut Renderer, world: &World, g: &Silhouette, cam: Camera) {
+    let target = r.target(cam.size);
+    r.draw(g, cam, &target, None, &Poses::default());
+    let rgba = r.readback(&target.output).unwrap();
+    let [w, h] = cam.size.map(|v| v as usize);
+    let drawn: Vec<_> = rgba.chunks_exact(4).map(|p| p[..3] != [0; 3]).collect();
+    let at = |x: usize, y: usize| Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
+    let hit = |p| pick(world, cam, p, None, 1.).is_some();
+    let picked: Vec<_> = (0..w * h).map(|i| hit(at(i % w, i / w))).collect();
+    let site = &world.sites["tree"].plan;
+    assert!(
+        picked.contains(&true) && drawn.contains(&true),
+        "{site:?} {cam:?}"
+    );
+    // A pick at a pixel centre must have a drawn sample in this pixel
+    // or an immediate neighbour. Check the reverse too. A thin tip can
+    // hit an MSAA subsample but miss every centre: query inside its pixel.
+    for i in 0..w * h {
+        if drawn[i] == picked[i] {
+            continue;
+        }
+        let (x, y) = (i % w, i / w);
+        let other = if drawn[i] { &picked } else { &drawn };
+        if (y.saturating_sub(1)..=(y + 1).min(h - 1))
+            .any(|v| (x.saturating_sub(1)..=(x + 1).min(w - 1)).any(|u| other[v * w + u]))
+        {
+            continue;
+        }
+        if drawn[i]
+            && [[-1., -3.], [3., -1.], [-3., 1.], [1., 3.]]
+                .iter()
+                .any(|&p| hit(at(x, y) + Vec2::from(p) / 8.))
+        {
+            continue;
+        }
+        panic!(
+            "({x},{y}) drawn={} picked={} {site:?} {cam:?}",
+            drawn[i], picked[i]
+        );
+    }
+}
+
+#[test]
+#[ignore = "shipped tree passes against pixel picks; requires a wgpu adapter"]
+fn drawn_tree_coverage_matches_pick() {
+    let mut r = Renderer::new().unwrap();
+    for (x, width, seed, rise) in [
+        (0., 4., 17, 0.),
+        (1500., 3.25, 4, 1.25),
+        (-1500., 6., 0, 0.),
+        (9900., 1.75, 43, 0.75),
+        (-9900., 18., u32::MAX, 0.),
+    ] {
+        for prop in [Prop::Oak, Prop::Fir] {
+            for high in [false, true] {
+                let world = single(prop, x, width, high, seed, if high { rise } else { 0. });
+                let g = Silhouette(r.upload(&world, None).unwrap());
+                let y = (world.sites["tree"].model.bounds[1].y as f32 * 0.5).min(16.);
+                for (yaw, tilt) in [(15., 30.), (124., 50.), (272., 80.)] {
+                    let cam = Camera {
+                        size: [80, 128],
+                        target_y: y,
+                        ..camera([x, -x], (1.35 * width).max(4.), yaw, tilt)
+                    };
+                    check(&mut r, &world, &g, cam);
+                }
+            }
+        }
+    }
+    // Sweep through both oak endpoints and the fir cap cutoff.
+    for prop in [Prop::Oak, Prop::Fir] {
+        let world = single(prop, 0., 4., true, 17, 0.5);
+        let g = Silhouette(r.upload(&world, None).unwrap());
+        let radius = world.sites["tree"]
+            .model
+            .form
+            .as_ref()
+            .unwrap()
+            .detail_radius();
+        let pixels: &[f32] = if prop == Prop::Oak {
+            &[
+                1.1,
+                trees::FULL_PIXELS,
+                0.9,
+                0.7,
+                0.5,
+                0.31,
+                trees::HIDDEN_PIXELS,
+                0.29,
+            ]
+        } else {
+            &[29., trees::SKIRT_PIXELS, 27.]
+        };
+        for &px in pixels {
+            let diameter = if prop == Prop::Oak {
+                radius * trees::limb_scale(1.)
+            } else {
+                2. * radius
+            };
+            for (yaw, tilt) in [(0., 30.), (40., 50.), (75., 80.)] {
+                check(
+                    &mut r,
+                    &world,
+                    &g,
+                    Camera {
+                        size: [64, 64],
+                        target_y: 3.,
+                        ..camera([0., 0.], diameter * 64. / px, yaw, tilt)
+                    },
+                );
+            }
+        }
+    }
+}

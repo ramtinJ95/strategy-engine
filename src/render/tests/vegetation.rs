@@ -1,4 +1,5 @@
 //! Compare the actual page draws, not two estimates from the recipe.
+mod coverage;
 use super::*;
 
 fn load(name: &str) -> World {
@@ -184,6 +185,32 @@ fn shared_tree_budget() {
     let (_, bytes) = renderer.region_pages(meshes).unwrap();
     assert_eq!(bytes.site_bytes, 164 * 208);
     assert_eq!(bytes.site_pages, 2);
+}
+
+#[test]
+#[ignore = "large visible limbs at regional spans; requires a wgpu adapter"]
+fn large_oaks_retain_their_limbs_at_low_tilt() {
+    let mut r = Renderer::new().unwrap();
+    let size = [1440, 900];
+    let target = r.target(size);
+    for (width, span) in [(6., 140.), (6., 200.), (18., 168.)] {
+        let world = single(crate::Prop::Oak, 0., width, false, 17, 0.);
+        let cam = Camera {
+            size,
+            target_y: width * 0.75,
+            ..camera([0.; 2], span, 0., 30.)
+        };
+        let shared = r.upload(&world, None).unwrap();
+        let copies = r.upload_copies(&world).unwrap();
+        let mut frame = |g| {
+            let stats = r.draw(g, cam, &target, None, &Poses::default());
+            assert_eq!(stats.last_static.camera, 202);
+            assert_eq!(stats.last_static.shadow, 202);
+            r.readback(&target.output).unwrap()
+        };
+        let error = mean_change(&frame(&copies), &frame(&shared));
+        assert!(error < 0.00005, "{width} m oak at span {span}: {error}");
+    }
 }
 
 fn mean_change(a: &[u8], b: &[u8]) -> f64 {
