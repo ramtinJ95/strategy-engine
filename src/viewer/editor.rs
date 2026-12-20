@@ -203,22 +203,18 @@ impl Editor {
                 let terrace_step = terrain == Some(Part::Stairs)
                     && level.is_none_or(|id| id == crate::terrain::GROUND);
                 self.selected = site;
-                let grab = if let Some(id) = &self.selected {
-                    let site = &self.session.world.sites[id];
-                    // The terrain hit can switch faces as the pointer crosses
-                    // a deck edge. Anchor both ends of an explicit drag to
-                    // the original support, even when the cap is visible.
-                    let plane_y = site.level.as_ref().map(|_| {
-                        site.support
-                            .as_ref()
-                            .expect("levelled site has support")
-                            .elevation as f32
-                    });
+                let grab = if let Some((id, site)) = self.selection() {
+                    // Only an authored level locks the drag to the original
+                    // support. An unlevelled site can also have deck support.
+                    let plane_y = site
+                        .level
+                        .as_ref()
+                        .map(|_| super::site_elevation(&self.session.world, id, site.center));
                     let anchor =
                         plane_y.map_or_else(|| Vec2::from(ground), |y| camera.plane(pixel, y));
                     Grab::Site {
-                        id: id.clone(),
-                        original: site.plan.clone(),
+                        id: id.to_owned(),
+                        original: site.clone(),
                         plane_y,
                         offset: site.center.as_vec2() - anchor,
                         last: site.center.as_vec2(),
