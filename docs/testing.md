@@ -5003,15 +5003,55 @@ Caller-thread nanoseconds cover waiting for earlier submissions (`throttle_ns`),
 controls and the tick batch including worker joins (`update_ns`), target,
 geometry and pose preparation (`prepare_ns`), scene encoding and submission
 (`scene_ns`, zero for a cached image), and remaining UI work through submission
-(`ui_ns`). These are not GPU or display timings. Durations vary by machine
-and load and are not a pass criterion.
+(`ui_ns`). With `STRATEGY_GPU_PROBES=1`, `ui_ns` also includes GPU probe
+polling and preparation. These are not GPU or display timings. Durations
+vary by machine and load and are not a pass criterion.
+
+### Match a GPU result to a recorded paint
+
+With `STRATEGY_GPU_PROBES=1`, read the same serial twice. The GPU clock
+covers only the **offscreen UI composite**: the single pass the probe
+brackets. It does not measure scene passes, presentation or a whole frame.
+
+```sh
+STRATEGY_GPU_PROBES=1 target/release/strategy-engine --drive --compact scenes/shift.jsonl <<'EOF' | jq -c 'select(.gpu) | [.samples[0].serial,.samples[0].gpu,.gpu]'
+{"op":"profile_start"}
+{"op":"advance","frames":6}
+{"op":"profile_read","after":7}
+{"op":"advance","frames":6}
+{"op":"profile_read","after":7}
+{"op":"gpu_status"}
+EOF
+```
+
+On a timestamp-capable adapter, the first read shows paint 8 as `pending`.
+Later paints poll without waiting. When the result arrives, only paint 8
+changes to `ready` with `gpu.ui_ns` in nanoseconds (end minus start,
+scaled by the queue’s timestamp period). Paints 9–14 are `not_sampled`.
+If still pending, advance again and reread with the **same** `after`: the
+cursor filters paint serials, not completion order. Neither read polls.
+
+Each probe slot remembers the serial at submission if recording. A busy
+pool gives `dropped`; a bad timestamp pair gives `invalid`; an unreadable
+mapping gives `map_error`. Only `ready` has a duration. Without timestamp
+support, every recorded paint reports `unsupported`. With probes off,
+`gpu_status` reports `disabled` and both `gpu` fields in `profile_read`
+are omitted. With probes enabled, `gpu_status.gpu` gains the same
+`late_dropped` counter as `profile_read.gpu`. See `ProfileReply` in
+the `$defs` of `--drive --schema`.
+
+The final two summaries match: `profile_read.gpu` and `gpu_status.gpu`
+are live session counters, not counts for one page. Stop freezes samples,
+including pending states. Results for paints evicted, stopped or cleared by
+a restart still count toward probe health but cannot update any sample.
+`late_dropped` counts those missed joins separately from `dropped`.
 
 ### Check GPU probe health
 
 Can the offscreen viewer sample the GPU while the street stays on screen?
 Set `STRATEGY_GPU_PROBES=1` at startup. Unset or `0` means off; any other
-value is rejected before opening the scene. Only `gpu_status` adds a `gpu`
-field, in full or compact mode. Reading it does not paint, poll, wait or
+value is rejected before opening the scene. Only `gpu_status` adds `gpu`
+to ordinary frames, full or compact. Reading it does not paint, poll, wait or
 advance a tick. Right after `advance`, the counts can lag GPU completion
 until a later paint polls the device.
 
@@ -5029,12 +5069,16 @@ and eight probe attempts. A healthy Metal run had `submitted: 8`,
 `completed: 7`, `pending: 1` and all error and drop counts zero.
 
 Every eighth UI paint tries one of eight preallocated slots. A full pool
-increments `dropped` instead of waiting. A later paint resolves the pair
-only after submission completes; resolving immediately can read stale
-timestamps on Metal. A successful map must be read and unmapped before
-reuse. `invalid` counts zero or non-increasing pairs and `poll_errors`
-counts failed nonblocking polls. Each failed map or unreadable range
-retires its slot for the session. At `map_errors: 8` the pool is exhausted:
+increments `dropped` instead of waiting. Separately, `late_dropped` counts
+results that can no longer join a recorded paint after eviction, stop or
+restart. Probes submitted outside a recording do not count as late.
+
+A later paint resolves the pair only after submission completes; resolving
+immediately can read stale timestamps on Metal. A successful map must be
+read and unmapped before reuse. `invalid` counts zero or non-increasing pairs
+and non-finite or non-positive scaled durations. `poll_errors` counts failed
+nonblocking polls. Each failed map or unreadable range retires its slot
+for the session. At `map_errors: 8` the pool is exhausted:
 `pending` stays at zero and `dropped` rises on every attempt. No extra
 render passes or submissions. Pending work may remain at exit. This checks
 query health, not pass durations, native present or profiler overhead.
