@@ -1,0 +1,398 @@
+//! A future streamed simulation must match these resident journeys.
+//! Today the survey can evict and restore the inputs, but cannot run the orders.
+use glam::DVec3;
+use rusqlite::{Connection, OpenFlags, types::Value as SqlValue};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use strategy_engine::{
+    Command, MotionStatus, Recipe, Reply, Route, Session,
+    regions::{self, Action, Stream},
+};
+
+fn range() -> Recipe {
+    let Command::Generate { recipe } =
+        serde_json::from_str(include_str!("../scenes/range.jsonl")).unwrap()
+    else {
+        unreachable!()
+    };
+    recipe
+}
+
+fn four_homes() -> Recipe {
+    Recipe {
+        homes: 4,
+        ..range()
+    }
+}
+
+fn resident(recipe: Recipe) -> Session {
+    let mut s = Session::default();
+    s.execute(Command::Generate { recipe }).unwrap();
+    s
+}
+
+fn send(s: &mut Session, input: Value) -> Value {
+    serde_json::to_value(s.execute(serde_json::from_value(input).unwrap()).unwrap()).unwrap()
+}
+
+// Forecast exposes a terminal state and its full polyline, not a tick iterator.
+fn along(points: &[DVec3], mut distance: f64) -> DVec3 {
+    for pair in points.windows(2) {
+        let length = pair[0].distance(pair[1]);
+        if distance <= length {
+            return pair[0].lerp(pair[1], distance / length);
+        }
+        distance -= length;
+    }
+    panic!("past the forecast by {distance} m");
+}
+
+#[test]
+fn the_pass_connects_both_doors_across_the_four_region_corner() {
+    let mut s = resident(four_homes());
+    let mut thresholds = [
+        [2.5, -6.],
+        [1.75, -6.],
+        [0., -6.],
+        [0., 6.],
+        [-1.75, 6.],
+        [-2.5, 6.],
+    ];
+    for (from, to) in [("plot1", "plot2"), ("plot2", "plot1")] {
+        let path = send(&mut s, json!({"op":"route","from":from,"to":to}));
+        assert_eq!(
+            path["via"],
+            json!(thresholds.map(|at| json!({"at":at,"level":"ground"})))
+        );
+        let route = Route::Between {
+            from: from.into(),
+            to: to.into(),
+        };
+        let Reply::Forecast(end) = s
+            .execute(Command::Forecast {
+                route: route.clone(),
+                speed: 2.,
+                width: 0.6,
+                height: 1.8,
+            })
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        assert!(matches!(end.status, MotionStatus::Arrived));
+        assert_eq!((end.tick, end.distance), (540, 18.));
+        assert_eq!(end.points.len(), thresholds.len() + 2);
+        for (p, at) in end.points[1..].iter().zip(thresholds) {
+            assert_eq!([p.x, p.z], at);
+        }
+
+        s.execute(Command::Travel {
+            route,
+            speed: 2.,
+            width: 0.6,
+            height: 1.8,
+        })
+        .unwrap();
+        for tick in 0..=end.tick {
+            if tick > 0 {
+                s.execute(Command::Step { ticks: 1 }).unwrap();
+            }
+            let m = s.motion().unwrap();
+            let distance = tick as f64 / 30.;
+            assert_eq!(m.moving(), tick < end.tick);
+            assert_eq!((m.tick, m.distance), (tick, distance));
+            assert_eq!(
+                m.position,
+                along(&end.points, distance),
+                "{from} at tick {tick}"
+            );
+            if tick == 270 {
+                assert_eq!(m.position.to_array(), [0., 1.1200000071525573, 0.]);
+            }
+        }
+        assert_eq!(json!(s.motion().unwrap()), json!(end));
+        thresholds.reverse();
+    }
+}
+
+#[test]
+fn both_crates_are_in_transit_at_the_corner_then_delivered() {
+    let mut s = resident(four_homes());
+    for (from, to) in [("plot1", "plot2"), ("plot2", "plot1")] {
+        send(
+            &mut s,
+            json!({"op":"traffic","flows":[{
+                "from":from,"to":to,"count":2,"cargo":"crate","interval_ticks":24
+            }]}),
+        );
+        let mid = send(&mut s, json!({"op":"step","ticks":270}));
+        assert_eq!(mid["tick"], 270);
+        assert_eq!(
+            mid["lanes"][0]["manifest"],
+            json!({"at_source":0,"carried":2,"delivered":0})
+        );
+        let end = send(&mut s, json!({"op":"step","ticks":600}));
+        assert_eq!(end["tick"], 591);
+        assert_eq!(end["arrived"], 2);
+        assert_eq!(
+            end["lanes"][0]["manifest"],
+            json!({"at_source":0,"carried":0,"delivered":2})
+        );
+    }
+}
+
+#[test]
+fn a_shared_corner_on_two_levels_is_not_a_transfer() {
+    // Same plan, road edits and flows as the layered crossing replay.
+    let mut s = Session::default();
+    let mut scene = include_str!("../scenes/ridge.jsonl").lines();
+    s.execute(serde_json::from_str(scene.next().unwrap()).unwrap())
+        .unwrap();
+    for line in include_str!("terrain/layered-roads.jsonl")
+        .lines()
+        .chain(scene)
+    {
+        s.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    let mid = send(&mut s, json!({"op":"step","ticks":360}));
+    assert_eq!(mid["tick"], 360);
+    for (i, level) in ["ridge", "ground"].into_iter().enumerate() {
+        let a = &mid["agents"][i];
+        assert_eq!(a["level"], level);
+        assert_eq!(a["position"][0], 0.);
+        assert_eq!(a["position"][2], 0.);
+    }
+    let end = send(&mut s, json!({"op":"step","ticks":360}));
+    assert_eq!(end["arrived"], 2);
+    for a in end["agents"].as_array().unwrap() {
+        assert_eq!(a["arrived_at"], 720);
+        assert_eq!(a["wait_ticks"], 0);
+    }
+    let [top, bottom] = s.world.snapshot().crossings["ridge"].stairs.unwrap();
+    let path = send(&mut s, json!({"op":"route","from":"north","to":"east"}));
+    let switches: Vec<_> = path["via"]
+        .as_array()
+        .unwrap()
+        .windows(2)
+        .filter(|p| p[0]["level"] != p[1]["level"])
+        .map(|p| [&p[0]["at"], &p[1]["at"]])
+        .collect();
+    assert_eq!(json!(switches), json!([[bottom, top]]));
+    let climb = send(
+        &mut s,
+        json!({"op":"forecast","route":{"between":{"from":"north","to":"east"}},
+            "speed":2,"width":0.8,"height":1.8}),
+    );
+    assert_eq!(climb["status"], "arrived");
+    assert_eq!(climb["tick"], 2551);
+}
+
+#[test]
+fn seam_waypoints_would_change_the_arrival_tick() {
+    // Exactly collinear, but adding lengths in a different order changes the clock.
+    // Region boundaries must never add waypoints to the original movement profile.
+    let mut s = resident(range());
+    let rows = (0..=8)
+        .map(|i| [1. - i as f64 / 4., -192. + 48. * i as f64])
+        .collect();
+    for (points, distance, tick) in [
+        (vec![[1., -192.], [-1., 192.]], 384.0052082980125, 501),
+        (rows, 384.00520829801246, 500),
+    ] {
+        let mut cmd = json!({"op":"forecast","route":{"points":points},
+            "speed":46.08062499576149,"width":0.6,"height":1.8});
+        let forecast = send(&mut s, cmd.clone());
+        cmd["op"] = json!("travel");
+        send(&mut s, cmd);
+        let stepped = send(&mut s, json!({"op":"step","ticks":600}));
+        for m in [forecast, stepped] {
+            assert_eq!(m["status"], "arrived");
+            assert_eq!(m["tick"], tick);
+            assert_eq!(m["distance"], distance);
+        }
+    }
+}
+
+struct Package(PathBuf);
+
+impl Package {
+    fn bake(recipe: Recipe) -> Self {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "route-contract-{}-{}.sqlite",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        regions::bake(recipe, &path).unwrap();
+        Self(path)
+    }
+
+    fn open(&self) -> Stream {
+        Stream::open(&self.0, false).unwrap()
+    }
+
+    fn read(&self) -> Connection {
+        Connection::open_with_flags(&self.0, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
+    }
+}
+
+impl Drop for Package {
+    fn drop(&mut self) {
+        std::fs::remove_file(&self.0).unwrap();
+    }
+}
+
+fn inspect(stream: &mut Stream, at: [f64; 2], pins: Vec<[f64; 2]>) -> Value {
+    stream.execute(Action::Focus { at, pins }).unwrap();
+    stream.execute(Action::Settle {}).unwrap();
+    serde_json::to_value(stream.execute(Action::Inspect {}).unwrap()).unwrap()
+}
+
+// Compare all columns within a bake, including optional water data, without
+// freezing the SQLite file layout or requiring a particular writer version.
+fn rows(db: &Connection, table: &str) -> Vec<Vec<SqlValue>> {
+    let mut q = db
+        .prepare(&format!("SELECT * FROM {table} ORDER BY rowid"))
+        .unwrap();
+    let columns = q.column_count();
+    q.query_map([], |row| (0..columns).map(|i| row.get(i)).collect())
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn eviction_and_reopen_preserve_the_baked_route_inputs() {
+    let recipe = four_homes();
+    let mut s = resident(recipe);
+    let source = serde_json::to_vec(&s.world).unwrap();
+    let map = send(&mut s, json!({"op":"inspect"}));
+    let pkg = Package::bake(recipe);
+    let tables = ["terrain", "source", "routes", "sites"];
+    let before = {
+        let db = pkg.read();
+        let stored: String = db
+            .query_one("SELECT recipe FROM source", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(stored, serde_json::to_string(&recipe).unwrap());
+        for column in ["roads", "paths"] {
+            let baked: String = db
+                .query_one(&format!("SELECT {column} FROM routes"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            let ordered: Vec<_> = map[column].as_object().unwrap().values().collect();
+            assert_eq!(ordered.len(), if column == "roads" { 1 } else { 4 });
+            assert!(
+                ordered
+                    .iter()
+                    .all(|line| line.as_array().unwrap().len() >= 2)
+            );
+            assert_eq!(baked, serde_json::to_string(&ordered).unwrap());
+        }
+        tables.map(|table| rows(&db, table))
+    };
+    assert_eq!(before[0].len(), 64);
+    let check = |state: &Value, present: bool| {
+        for (id, key) in [("plot1", [4, 3]), ("plot2", [3, 4])] {
+            assert_eq!(
+                state["resident"].as_array().unwrap().contains(&json!(key)),
+                present
+            );
+            let plan = state["sites"].get(id);
+            if present {
+                assert_eq!(plan.unwrap(), &map["sites"][id]);
+            } else {
+                assert!(plan.is_none());
+            }
+        }
+    };
+    {
+        let mut stream = pkg.open();
+        check(&inspect(&mut stream, [0., 0.], vec![]), true);
+        let far = inspect(&mut stream, [180., 180.], vec![]);
+        assert!(far["evicted"].as_u64().unwrap() >= 2);
+        check(&far, false);
+        check(&inspect(&mut stream, [0., 0.], vec![]), true);
+    }
+    check(&inspect(&mut pkg.open(), [0., 0.], vec![]), true);
+    let db = pkg.read();
+    for (table, original) in tables.into_iter().zip(before) {
+        assert!(rows(&db, table) == original, "{table} changed");
+    }
+    assert_eq!(serde_json::to_vec(&s.world).unwrap(), source);
+}
+
+#[test]
+fn survey_height_is_not_a_bit_exact_simulation_sample() {
+    // Keep the survey's arithmetic. Simulation must use the resident global
+    // origin for interpolation, even when fetching vertices from a local grid.
+    let mut s = resident(range());
+    let pkg = Package::bake(range());
+    let mut stream = pkg.open();
+    inspect(&mut stream, [96., 30.], vec![]);
+    for x in [96.01, 96.02, 96.03] {
+        let at = [x, 30.77];
+        let global = send(&mut s, json!({"op":"surface","at":at}))["elevation"]
+            .as_f64()
+            .unwrap();
+        let regions::Reply::Surface { elevation, .. } =
+            stream.execute(Action::Surface { at }).unwrap()
+        else {
+            unreachable!()
+        };
+        let delta = (global - elevation).abs();
+        assert!(delta > 0. && delta < 1e-10, "{at:?}: {delta}");
+    }
+}
+
+#[test]
+fn a_prop_can_hit_a_body_in_the_neighbouring_unloaded_cell() {
+    let recipe = four_homes();
+    let pkg = Package::bake(recipe);
+    let mut stream = pkg.open();
+    let state = inspect(&mut stream, [180., 180.], vec![[-96., -99.]]);
+    let cells = state["resident"].as_array().unwrap();
+    assert!(cells.contains(&json!([2, 1])));
+    assert!(!cells.contains(&json!([1, 1])));
+    assert_eq!(state["sites"]["tree108"]["center"], json!([-96., -99.]));
+
+    // The entire 5 cm cast lies west of the boundary, in [1,1].
+    let mut s = resident(recipe);
+    let hit = send(
+        &mut s,
+        json!({"op":"sweep","from":[-96.5,32.,-99.],"to":[-96.5,0.,-99.],"size":[0.05,0.05,0.05]}),
+    );
+    assert_eq!(hit["hit"]["site"], "tree108");
+    assert_eq!(hit["hit"]["part"], "foliage");
+    let x = hit["hit"]["position"][0].as_f64().unwrap();
+    assert!(x + 0.025 < -96.);
+    // Load only the hit cell instead. Its local site list misses that tree.
+    let other = inspect(&mut stream, [180., 180.], vec![[x, -99.]]);
+    assert!(
+        other["resident"]
+            .as_array()
+            .unwrap()
+            .contains(&json!([1, 1]))
+    );
+    assert!(other["sites"].get("tree108").is_none());
+}
+
+#[test]
+fn the_survey_does_not_yet_accept_resident_orders() {
+    // Action is the public --regions decoder: require an unknown operation,
+    // not a recognised command that merely lacks arguments.
+    for op in [
+        "route", "forecast", "travel", "traffic", "road", "pick", "sweep", "doorway", "shelter",
+        "supply", "step",
+    ] {
+        let error = serde_json::from_value::<Action>(json!({"op":op})).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .starts_with(&format!("unknown variant `{op}`")),
+            "{error}"
+        );
+    }
+}
