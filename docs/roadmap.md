@@ -520,6 +520,9 @@ but cannot keep a population working across streamed regions.
 - [ ] Give the `result` constant of reply definitions in the schema an explicit string type
 - [ ] Assert `$defs["LaneDistance"]` in the schema test
 - [ ] Measure [distance by surface through diversions and return trips](testing.md#follow-a-diverted-crew) (in review: #97)
+- [ ] Assert `$defs["SurfaceDistance"]` and `$defs["CellDistance"]` in the schema test
+- [ ] Skip `surface_distance` and `lane_distance` in `Editor::load` like the other read-only queries
+- [ ] Record or refuse `track_distance` in any journal or save of a running trial (it changes the `lanes` fingerprint, not the plan)
 - [ ] Compare visible wear on busy and quiet approaches and a stationary queue (human check)
 - [x] Match [off-camera identities, work and cargo](testing.md#check-deliveries-off-camera) across worker counts and display rates (#99)
 - [ ] Replace `assert_eq!(large, parallel)` in `tests/agents/off_camera.rs` with a deterministic sign of parallel dispatch independent of OS scheduling

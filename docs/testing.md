@@ -3585,7 +3585,9 @@ Expect `[3200,[7150933376,7150933376],457659736064]` and
 `[3464,[7150933376,8277333376],528622936064]`. Lane 0 stays still;
 each other lane adds 128 × 264/30 metres. Start a new trial to reset.
 Supply and shuttles require `track_distance` before the first step or
-diversion. No tracking is available for solo travel or streamed surveys.
+diversion. Otherwise `lane_distance` refuses with
+`lane_distance requires single-trip traffic or track_distance at tick zero`.
+No tracking is available for solo travel or streamed surveys.
 
 ### Follow a diverted crew
 
