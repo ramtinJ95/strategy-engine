@@ -125,6 +125,10 @@ fn rejected_graph_keeps_the_rig() {
             "id must be 1..64 ASCII letters, digits, underscores or hyphens",
         ),
         (vec![a, a], "duplicate support id"),
+        (
+            vec![a, on("B"), on("C"), on("D"), on("E"), on("B")],
+            "duplicate support id",
+        ),
         (vec![a, ("B", false, &["Z"])], "dangling support edge"),
         (vec![("A", false, &[])], "support graph needs a root"),
         (
@@ -146,4 +150,129 @@ fn rejected_graph_keeps_the_rig() {
         assert_eq!(s.load_support_fixture(&graph(&rows)).unwrap_err(), why);
         assert_eq!(read(&mut s, "post"), before);
     }
+}
+
+#[test]
+fn support_fixture_is_bounded_before_parsing() {
+    use std::{fs, path::Path, process::Command};
+
+    let run = |path: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_strategy-engine"))
+            .arg("--support-fixture")
+            .arg(path)
+            .output()
+            .unwrap()
+    };
+    let dir = std::env::temp_dir().join(format!("support-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let path = dir.join("rig.json");
+    let refusal = "support fixture: expected regular file up to 32768 bytes";
+    let check_file = |path: &Path| {
+        let out = run(path);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8(out.stderr).unwrap().contains(refusal));
+    };
+    check_file(&dir);
+
+    let mut s = Session::default();
+    let mut text = format!("{RIG:<32768}");
+    fs::write(&path, &text).unwrap();
+    assert!(run(&path).status.success());
+    s.load_support_fixture(&text).unwrap();
+
+    // Invalid at exactly the limit: still a JSON error, not a size error.
+    text.replace_range(..1, "!");
+    fs::write(&path, &text).unwrap();
+    let parse = s.load_support_fixture(&text).unwrap_err();
+    assert!(parse.contains("line 1 column 1"), "{parse}");
+    let out = run(&path);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(String::from_utf8(out.stderr).unwrap().contains(&parse));
+
+    text.push(' ');
+    fs::write(&path, &text).unwrap();
+    check_file(&path);
+    assert_eq!(
+        s.load_support_fixture(&text).unwrap_err(),
+        "support fixture exceeds 32768 bytes"
+    );
+    assert_eq!(read(&mut s, "post")["unsupported"], json!(["beam"]));
+    fs::remove_file(path).unwrap();
+    fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn support_fixture_requires_a_filename_not_a_flag() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_strategy-engine"))
+        .args(["--support-fixture", "--schema"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8(out.stderr).unwrap().contains("usage:"));
+}
+
+#[test]
+fn block_limits_include_the_boundary_not_the_next_sliver() {
+    let mut s = Session::default();
+    let block = |center, size| {
+        json!([{
+            "group":{"id":"a","root":true,"parents":[]}, "center":center, "size":size
+        }])
+        .to_string()
+    };
+    for center in [[7.5, 0.5, -7.5], [-7.5, 7.5, 7.5]] {
+        s.load_support_fixture(&block(center, [1.; 3])).unwrap();
+    }
+    s.load_support_fixture(&block([0., 0.05, 0.], [0.1; 3]))
+        .unwrap();
+    let before = reply(&mut s, json!({"op":"shelter","at":[0,0.01,0]}));
+    for (center, size) in [
+        ([0., 1., 0.], [1., 0.09, 1.]),
+        ([0., 1., 0.], [-1., 1., 1.]),
+        ([7.500001, 1., 0.], [1.; 3]),
+        ([-7.500001, 1., 0.], [1.; 3]),
+        ([0., 1., 7.500001], [1.; 3]),
+        ([0., 1., -7.500001], [1.; 3]),
+        ([0., 7.500001, 0.], [1.; 3]),
+        ([0., 0.499999, 0.], [1.; 3]),
+    ] {
+        assert_eq!(
+            s.load_support_fixture(&block(center, size)).unwrap_err(),
+            "support fixture block outside test rig or too small",
+            "{center:?} {size:?}"
+        );
+        assert_eq!(
+            reply(&mut s, json!({"op":"shelter","at":[0,0.01,0]})),
+            before
+        );
+    }
+}
+
+#[test]
+fn only_an_accepted_fixture_replaces_the_map_and_clears_the_trial() {
+    let (mut control, mut s) = (Session::default(), Session::default());
+    for session in [&mut control, &mut s] {
+        reply(
+            session,
+            json!({"op":"road","id":"lane","points":[[-4,0],[4,0]]}),
+        );
+        reply(
+            session,
+            json!({"op":"travel","route":{"points":[[-4,0],[4,0]]},"width":0.6,"height":1.8,"speed":2}),
+        );
+        reply(session, json!({"op":"step","ticks":30}));
+    }
+    assert_eq!(
+        s.load_support_fixture("[]").unwrap_err(),
+        "support graph needs a root"
+    );
+    for cmd in [json!({"op":"inspect"}), json!({"op":"step","ticks":1})] {
+        assert_eq!(reply(&mut s, cmd.clone()), reply(&mut control, cmd));
+    }
+    s.load_support_fixture(RIG).unwrap();
+    assert_eq!(
+        s.execute(strategy_engine::Command::Step { ticks: 1 })
+            .unwrap_err(),
+        "start a travel or traffic trial first"
+    );
 }

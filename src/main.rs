@@ -158,9 +158,10 @@ fn main() -> io::Result<ExitCode> {
     let mut session = Session::default();
     if let [flag, file] = args.as_slice()
         && flag == "--support-fixture"
+        && !file.starts_with('-')
     {
         session
-            .load_support_fixture(&std::fs::read_to_string(file)?)
+            .load_support_fixture_file(file.as_ref())
             .map_err(io::Error::other)?;
     } else if !args.is_empty() {
         eprintln!("usage: strategy-engine [--schema]  (reads JSON Lines from stdin)");

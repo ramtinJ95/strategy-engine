@@ -8,6 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 const MAX_GROUPS: usize = 32;
 const FAN: usize = 4;
+// Per block: five 64-byte IDs, six numbers at 32 bytes each, and 512
+// bytes for keys, punctuation and whitespace. Total: 32 × 1 KiB.
+const MAX_BYTES: usize = MAX_GROUPS * ((1 + FAN) * crate::MAX_ID_LEN + 6 * 32 + 512);
 
 #[derive(Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -36,6 +39,9 @@ impl Model {
         for mut block in blocks {
             let g = &mut block.group;
             crate::validate_id(&g.id)?;
+            if pending.contains_key(&g.id) {
+                return Err("duplicate support id".into());
+            }
             if g.parents.len() > FAN {
                 return Err(format!("support fan-in exceeds {FAN}"));
             }
@@ -56,9 +62,7 @@ impl Model {
                     return Err(format!("support fan-out exceeds {FAN}"));
                 }
             }
-            if pending.insert(g.id.clone(), block).is_some() {
-                return Err("duplicate support id".into());
-            }
+            pending.insert(g.id.clone(), block);
         }
         if children.keys().any(|id| !pending.contains_key(id)) {
             return Err("dangling support edge".into());
@@ -101,9 +105,17 @@ impl Model {
 }
 
 impl Session {
+    pub fn load_support_fixture_file(&mut self, path: &std::path::Path) -> Result<(), String> {
+        let source = crate::scenario::read_regular(path, "support fixture", MAX_BYTES as u64)?;
+        self.load_support_fixture(&source)
+    }
+
     /// Replace the session with an isolated test rig. The fixture file,
     /// not the parcel in inspect, is the source for replay.
     pub fn load_support_fixture(&mut self, source: &str) -> Result<(), String> {
+        if source.len() > MAX_BYTES {
+            return Err(format!("support fixture exceeds {MAX_BYTES} bytes"));
+        }
         let blocks = serde_json::from_str(source).map_err(|e| e.to_string())?;
         let rig = PlacedSite {
             plan: Site::new([0.; 2], [16.; 2], None),
