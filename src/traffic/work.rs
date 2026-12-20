@@ -224,8 +224,8 @@ mod tests {
             .build()
             .unwrap();
         for ticks in [30, 30, 10] {
-            serial.run_ticks(ticks, false);
-            pool.install(|| t.run_ticks(ticks, true));
+            serial.run_ticks(ticks, false).unwrap();
+            pool.install(|| t.run_ticks(ticks, true)).unwrap();
             serial.assert_same_state(&t);
         }
         assert_eq!(t.census().districts, 1);
@@ -255,11 +255,11 @@ mod tests {
         }
         for (mut t, warm) in [(s.traffic().unwrap().clone(), 6000), (crossing(8192), 1800)] {
             let mut serial = t.clone();
-            t.advance(warm);
+            t.advance(warm).unwrap();
             let mut samples = Vec::with_capacity(480);
             for _ in 0..480 {
                 let start = Instant::now();
-                t.advance(1);
+                t.advance(1).unwrap();
                 samples.push(start.elapsed());
             }
             samples.sort_unstable();
@@ -276,7 +276,7 @@ mod tests {
             } else {
                 assert!(c.work.unwrap().working > 2000 && c.on_road > 2000);
             }
-            serial.run_ticks(warm + 480, false);
+            serial.run_ticks(warm + 480, false).unwrap();
             serial.assert_same_state(&t);
         }
     }

@@ -1,5 +1,5 @@
 //! Read-only contacts at the last committed distance. No tick or gait history.
-use super::{Boundary, DVec3, GROUND, Motion, Serialize, Vec3Swizzles, World};
+use super::{Boundary, DVec3, GROUND, Motion, Serialize, TICK_HZ, Vec3Swizzles, World};
 
 // Provisional metres. Scale horizontal distances down below 0.6 m width.
 const STEP: f64 = 0.24;
@@ -17,6 +17,21 @@ pub struct Pose {
     pub position: Option<DVec3>,
     pub left: Foot,
     pub right: Foot,
+}
+
+// A step is 2/5 of the walker's width, capped at 0.6 m wide. Use the
+// distance ledger's micrometres only if both inputs round-trip exactly:
+// never round a slightly different speed into a contact. The largest
+// product is at most u64::MAX ticks × 120,000,000 µm/s × 5.
+fn step_boundary(ticks: u64, speed: f64, width: f64) -> bool {
+    let exact = |metres: f64| {
+        let um = (metres * 1_000_000.).round();
+        (um / 1_000_000. == metres).then_some(um as u128)
+    };
+    let (Some(rate), Some(span)) = (exact(speed), exact(width.min(0.6))) else {
+        return false;
+    };
+    (u128::from(ticks) * rate * 5).is_multiple_of(u128::from(TICK_HZ) * span * 2)
 }
 
 impl Motion {
@@ -46,7 +61,7 @@ impl Motion {
             world,
             Some(self.position),
             self.distance,
-            self.moving(),
+            self.moving().then_some(self.tick),
             point,
         )
     }
@@ -56,21 +71,27 @@ impl Motion {
         world: &World,
         position: Option<DVec3>,
         distance: f64,
-        walking: bool,
+        walking_ticks: Option<u64>,
         point: impl Fn(f64) -> (DVec3, usize),
     ) -> Pose {
         let scale = (self.size.x / 0.6).min(1.);
         let step = STEP * scale;
         let phase = distance / step;
         let k = phase.floor();
-        let t = phase - k;
+        // Keep the accepted horizontal sample bit-for-bit, even when the
+        // quotient rounds to just before or after a transfer of support.
+        let reach = phase - k;
+        let swing = match walking_ticks {
+            Some(ticks) if !step_boundary(ticks, self.speed, self.size.x) => reach,
+            _ => 0.,
+        };
         let foot = |side: f64, stance: bool| {
             // Derive both the sample and its heading from the anchor, not
             // the moving centre. A stance can straddle a facet or a turn.
             let d = if stance {
                 (k + 0.5) * step
             } else {
-                (k - 0.5 + 2. * t) * step
+                (k - 0.5 + 2. * reach) * step
             };
             // A terminal forecast ends at the exact sweep stop, which
             // can be short of its final waypoint.
@@ -82,9 +103,9 @@ impl Motion {
             let h = self.heading_at(next);
             p += DVec3::new(-h.z, 0., h.x) * (side * 0.16 * self.size.x);
             self.seat(world, next, &mut p, (BOOT_HALF + 0.005) * scale);
-            let planted = stance || !walking || t == 0.;
+            let planted = stance || swing == 0.;
             if !planted {
-                p.y += LIFT * 4. * t * (1. - t);
+                p.y += LIFT * 4. * swing * (1. - swing);
             }
             Foot {
                 position: p,

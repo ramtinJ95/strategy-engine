@@ -183,11 +183,29 @@ fn unlevelled_rock_vetoes_roads_and_diverts_doors_on_ground_and_deck() {
         send(&mut s, map).unwrap();
         let old = json!({"op":"site","id":"old","center":[-13,8],"size":[3,3],"prop":"boulder"});
         send(&mut s, old.clone()).unwrap();
+        // Reflection about z=8 preserves the path length. Bounds::corners
+        // visits north first, and an equally short south path cannot replace it.
         let view = send(&mut s, json!({"op":"inspect"})).unwrap();
         assert_eq!(
             view["paths"]["west"],
             json!({
                 "level":level,"points":[[-18.,8.],[-16.5,8.],[-15.25,5.75],[-10.75,5.75],[-10.,7.]]
+            })
+        );
+
+        // Extend the dock south by 0.25 m. Only the last leg shortens:
+        // its Z gap from the south corners at 8 + 2.25 m drops to 1 m.
+        send(
+            &mut s,
+            json!({"op":"road","id":"dock","level":level,
+            "points":[[-10,7],[-10,9.25]]}),
+        )
+        .unwrap();
+        let view = send(&mut s, json!({"op":"inspect"})).unwrap();
+        assert_eq!(
+            view["paths"]["west"],
+            json!({
+                "level":level,"points":[[-18.,8.],[-16.5,8.],[-15.25,10.25],[-10.75,10.25],[-10.,9.25]]
             })
         );
 
