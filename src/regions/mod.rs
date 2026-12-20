@@ -98,6 +98,39 @@ pub enum Action {
         changes: Vec<Change>,
     },
     Capture {},
+    /// Door-to-door itinerary only; no physical clearance check. Requires --navigation.
+    Route {
+        #[serde(deserialize_with = "route_id")]
+        #[schemars(with = "String", length(min = 1, max = 64))]
+        from: String,
+        #[serde(deserialize_with = "route_id")]
+        #[schemars(with = "String", length(min = 1, max = 64))]
+        to: String,
+    },
+}
+
+fn route_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    #[derive(Deserialize)]
+    struct Id<'a>(#[serde(borrow)] std::borrow::Cow<'a, str>);
+    let Id(id) = Id::deserialize(d)?;
+    crate::validate_id(&id).map_err(serde::de::Error::custom)?;
+    Ok(id.into_owned())
+}
+
+impl Action {
+    pub fn schema() -> schemars::Schema {
+        let mut generator = schemars::SchemaGenerator::default();
+        generator.subschema_for::<NavigationReply>();
+        generator.root_schema_for::<Self>()
+    }
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(tag = "result", rename_all = "snake_case")]
+pub enum NavigationReply {
+    Route {
+        via: Vec<crate::RoutePoint<'static>>,
+    },
 }
 
 #[derive(Debug, Serialize)]
@@ -131,6 +164,8 @@ pub enum Reply {
         sample: crate::terrain::Water,
     },
     Capture(Box<Capture>),
+    #[serde(untagged)]
+    Navigation(NavigationReply),
 }
 
 struct Chunk {
@@ -168,6 +203,7 @@ pub struct Stream {
 
 pub(crate) struct Cache {
     worker: Worker,
+    routes_enabled: bool,
     #[cfg(feature = "viewer")]
     overview: Option<Vec<u8>>,
     #[cfg(feature = "viewer")]
@@ -191,11 +227,14 @@ impl Stream {
     }
 
     pub fn navigation(&self) -> Result<&Navigation, String> {
-        self.cache
-            .worker
-            .navigation
-            .as_ref()
-            .ok_or_else(|| "package has no navigation section".into())
+        self.cache.worker.navigation()
+    }
+
+    pub fn open_with_navigation(path: &Path) -> Result<Self, String> {
+        let mut stream = Self::open(path, false)?;
+        stream.navigation()?;
+        stream.cache.routes_enabled = true;
+        Ok(stream)
     }
 
     pub fn execute(&mut self, action: Action) -> Result<Reply, String> {
@@ -222,6 +261,7 @@ impl Cache {
             #[cfg(feature = "viewer")]
             spillway: header.recipe.hydrology.map(|h| h.spillway.at),
             worker: Worker::spawn(store, renderer.is_some(), header.recipe.homes)?,
+            routes_enabled: false,
             window: Window {
                 residents: BTreeMap::new(),
                 fixed,
@@ -360,6 +400,17 @@ impl Cache {
                 }
             }
             Action::Inspect {} => {}
+            Action::Route { from, to } => {
+                use crate::network::Routing;
+                let nav = self.worker.navigation()?;
+                if !self.routes_enabled {
+                    return Err("route requires --regions --navigation".into());
+                }
+                crate::validate_id(&from)?;
+                crate::validate_id(&to)?;
+                let via = nav.route(&from, &to)?;
+                return Ok(Reply::Navigation(NavigationReply::Route { via }));
+            }
             Action::Water { at } => {
                 let at = at.into();
                 let (owner, grid) = self.grid(at)?;

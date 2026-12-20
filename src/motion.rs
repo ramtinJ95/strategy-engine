@@ -2,6 +2,7 @@
 #[cfg(test)]
 pub(crate) mod fingerprint_tests;
 
+use crate::network::Routing;
 use crate::{Hit, RoutePoint, World, geometry, in_bounds, spatial::Bounds, terrain::GROUND};
 use glam::{DVec3, Vec3Swizzles};
 use schemars::JsonSchema;

@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     Command,
-    regions::{Stream, bake_with_navigation},
+    regions::{Action, Stream, bake_with_navigation},
 };
 
 #[test]
@@ -20,7 +20,35 @@ fn reopened_graph_matches_resident_endpoint_pairs() {
             recipe.side
         ));
         bake_with_navigation(recipe, &path).unwrap();
-        let mut stream = Stream::open(&path, false).unwrap();
+        let mut stream = Stream::open_with_navigation(&path).unwrap();
+        let counters = |s: &Stream| {
+            (
+                s.cache.worker.requests,
+                s.cache.worker.pending,
+                serde_json::to_vec(&s.cache.window.upload).unwrap(),
+            )
+        };
+        for at in [None, Some([0., 0.]), Some([180., 180.]), Some([0., 0.])] {
+            if let Some(at) = at {
+                if recipe.side == 96 {
+                    break;
+                }
+                stream.execute(Action::Focus { at, pins: vec![] }).unwrap();
+                stream.execute(Action::Settle {}).unwrap();
+            }
+            let before = counters(&stream);
+            stream
+                .execute(Action::Route {
+                    from: "plot1".into(),
+                    to: "plot2".into(),
+                })
+                .unwrap();
+            assert_eq!(before, counters(&stream));
+        }
+        assert_eq!(
+            stream.cache.worker.requests,
+            if recipe.side == 96 { 0 } else { 9 + 4 + 8 } // one home chunk retained
+        );
         let nav = stream
             .cache
             .worker
