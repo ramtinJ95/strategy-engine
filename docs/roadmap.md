@@ -534,7 +534,10 @@ Colour approval and the night navigation test remain open.
 - [ ] Reverse wind across smoke, cloth, branches and waves without reversing river flow
 - [ ] Keep rain out under a cutaway but let it through a physically missing roof
 - [ ] Hear shelter change the rain sound and track the river as the camera moves (human check)
-- [ ] Compare [opt-in emissive panes and caps](testing.md#compare-night-lamps) with unlit resident captures (in review: #124)
+- [x] Compare [opt-in emissive panes and caps](testing.md#compare-night-lamps) with unlit resident captures (#124)
+- [ ] Give an emissive vertex a high `finish_flags` bit in a test: comparing the whole word to `EMISSIVE_PLAIN` instead of the low byte survives today
+- [ ] Use a non-glass paint with `finish::PLAIN` in `emission_requires_glass_not_just_a_pane_sized_wall`, so a predicate that checks only the finish byte fails
+- [ ] Key `Sites::matches` on `Lamps` or assert in a test that `load_emission_fixture` clears the cached geometry when the lamps change
 - [ ] Check emission on east- and west-facing doors and at coordinates from 5,000 to 9,990 m
 - [ ] Distinguish lantern caps from equal-sized unfitted sails hub caps in the emission pixel mask
 - [ ] After #113 and #124 land, verify the wear shader excludes finish 131 from wear kinds and decide whether the two fixtures may be combined
