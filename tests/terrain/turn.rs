@@ -602,8 +602,9 @@ fn terrace_rim_counts_the_tolerance_at_the_face_edge_from_the_landing() {
     send(&mut s, map);
 
     // The east edge (x=6) is halfway from the landing to x=11 in either
-    // direction. The approach from x=-5 lies entirely inside the face:
-    // its full offset counts, not the offset extrapolated to x=-6.
+    // direction. The skew approach from x=-5 pins the end-to-end 1e-8
+    // boundary with the far endpoint inside the face. Both `cap` and `side`
+    // refuse it at the limit, so `side`'s clamp alone isn't observable here.
     for (x, from_landing, limit) in [
         (11., true, 2e-8_f64),
         (11., false, 2e-8),
