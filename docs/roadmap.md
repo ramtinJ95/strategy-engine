@@ -550,7 +550,10 @@ but cannot keep a population working across streamed regions.
 - [x] Put 8,192 walkers on resident roads at once and compare serial replay (#21)
 - [x] Test loaded clearance at a tight entrance (#20)
 - [x] Keep [traffic ticks](testing.md#measure-thousands-of-walkers) allocation-free through crew and route changes (#64)
-- [ ] Reduce the cost of regrouping 256 disjoint lanes without changing which crews share a district
+- [x] Reduce the cost of regrouping 256 disjoint lanes without changing which crews share a district (#128)
+- [ ] Revisit choosing the sweep axis by lower-bound spread: on 256 parallel streets staggered in X it can double the checks (65,535 against 32,640)
+- [ ] Gate the direct-path check count for four lanes or fewer and cover an X-spread layout and shared districts on the sweep path
+- [ ] Drop the unused `y` coordinates from the sweep’s `spans` array (about 14 KB of stack in total)
 - [x] Replay two seconds at [30, 59, 60, 120 and 144 virtual Hz](testing.md#compare-virtual-display-rates) and match tick 120 (#79)
 - [ ] Report the virtual display rate in driver replies so a trace records its own cadence
 - [x] Compare captures at matching ticks inside the cross-rate replay test (#123)
@@ -666,8 +669,9 @@ package without invalidating genuinely dry regions.
 - [x] Enforce work limits and exercise offscreen graphics in the local verification pass (#40; hosted CI removed in #65)
 - [x] [Compare resident traffic and supply by simulation section](testing.md#compare-two-deliveries) (#67)
 - [x] Make `fingerprint_matches_across_worker_counts_on_parallel_avenues` independent of machine load while still requiring more than one worker in the parallel run (#96)
-- [ ] Reset `RENDEZVOUS` with a drop guard so a panic inside `assert_split` cannot leave it armed for a later test in the same process
-- [ ] Count join attempts process-wide or assert that the one-worker path builds no pool: thread-local `JOIN_ATTEMPTS` misses joins from a pool installed inside `step()`
+- [x] Reset `RENDEZVOUS` with a drop guard so a panic inside `assert_split` cannot leave it armed for a later test in the same process (#128)
+- [x] Count join attempts process-wide or assert that the one-worker path builds no pool: thread-local `JOIN_ATTEMPTS` misses joins from a pool installed inside `step()` (#128)
+- [ ] Remove or strengthen the second `assert_split` in `panicking_step_disarms_the_pool_for_reuse`: it re-arms the pool, so it proves nothing about cleanup
 - [x] Match fingerprints for a wet `map` and an independent dry `map` followed by the same `hydrology` edit, regardless of terrain allocation (#96)
 - [x] Change only the sign of a spillway coordinate in the fingerprint field tests (#96)
 - [x] Revisit direct `Flow` and `Demand` field reads in `initializer`; only the lane and supply walks destructure them exhaustively (#96)

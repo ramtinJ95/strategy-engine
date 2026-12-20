@@ -3834,6 +3834,22 @@ behind detours. Long legs group adjacent segments into at most 64 boxes;
 false positives only reduce parallelism. Within each group, collisions
 still use input priority. Resident and lane IDs never move.
 
+At setup, on a destination change or after a diversion, regroup the
+lanes. Up to four lanes compare directly. For more, sort lane envelopes
+along X or Z and stop at a strict gap. Touching envelopes still need the
+segment test. Districts retain minimum-lane order and input order within
+each district. Dense layouts can still require every pair.
+
+Run `cargo test --locked --lib measure_regroup -- --ignored --nocapture`.
+On 256 disjoint streets supplied out of spatial order, the old scan made
+32,640 corridor checks. The sweep made 2,458 endpoint comparisons
+(including the sort) and no corridor checks. This counts candidate search,
+not the shared final ordering. The regression test allows 8,192 checks
+to accommodate different sort implementations. With three lanes both
+paths made three checks. Provisional debug medians under load (seven
+batches, setup excluded) were 5.08 ms vs 0.153 ms per 256-lane regroup
+and 1.17 µs vs 1.13 µs for three lanes. Timings are not pass criteria.
+
 Traffic ticks must not allocate, even when a crew changes destination.
 The verification pass counts allocations on each step through departures,
 stair crossings, district changes, shortage and restock. Run just this
@@ -4216,7 +4232,8 @@ Run `cargo test --locked --test agents fingerprint` and
 `cargo test --locked --lib fingerprint`. On the avenues, expect equal
 fingerprints at tick 128 with worker limits 1 and 4. Both runs have 64
 districts. The library test runs the binary's `step_census` path through
-`Session::execute`. With one worker it checks that no join occurs. With four,
+`Session::execute`. With one worker it checks for join attempts across the
+isolated test process, including inside an installed pool. With four,
 the first tick must split all 64 districts, and the two halves must meet on
 separate workers. The test doesn't count how many stay busy afterwards.
 On the river,
@@ -4902,6 +4919,7 @@ or normal engine builds. The movement test uses the serial schedule.
 | Same town, no pinned roads, generate the network | 4,000,000 clips |
 | 96 entrances behind one 380 m wall | 400,000 clips |
 | Avenues ticks 481–504 | 8 bucket visits per final on-road walker per tick, averaged |
+| Regroup 256 disjoint lanes | 8,192 endpoint comparisons and corridor checks combined |
 | 384 m range initial static upload | 7 MiB |
 | Vary tree140 and restore it | 13,312 bytes (64 instances) per edit, one page, no routing or terrain upload |
 | Vary tree95 and restore it | 2,496 bytes (12 instances) per edit, one page, no routing or terrain upload |
