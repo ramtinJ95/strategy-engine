@@ -443,14 +443,14 @@ Colour approval and the night navigation test remain open.
 - [x] Save and replay fixed resident daylight from 10:00 to 14:00 (#58)
 - [x] Fit the shadow map to visible receivers away from noon (#73)
 - [x] Save and replay a full day and night on resident maps (#83)
-- [ ] Pin the saved and command schemas' `minute` bounds to 0–1439
-- [ ] Include a string minute in the refusal table for both `map` and `set_time`
+- [ ] Pin the saved and command schemas' `minute` bounds to 0–1439 (in review: #110)
+- [ ] Include a string minute in the refusal table for both `map` and `set_time` (in review: #110)
 - [ ] Check whether ambient-only hours can skip the shadow pass and off-camera walkers without changing pixels (88,916 vs 69,680 shadow triangles)
-- [ ] Use the named dirt finish instead of material code 2 in the night contrast mask
+- [ ] Use the named dirt finish instead of material code 2 in the night contrast mask (in review: #110)
 - [ ] Review the 0.00189 ambient step limit (5.5% headroom versus under 2.5% for the other limits)
 - [x] Compare one full-scene stop at the image edge against the unfitted shadow box, since the all-caster check renders both sides into the same fitted map (#78)
 - [x] Use one padding factor for the fitted and unfitted shadow boxes so the fitted box is never the wider one (#93)
-- [ ] Check containment against the actual unfitted square so XY alone catches a full padding revert, compare noon matrices bit for bit when padded bounds exceed the camera extent, and pin a partial fit with literal values
+- [ ] Check containment against the actual unfitted square so XY alone catches a full padding revert, compare noon matrices bit for bit when padded bounds exceed the camera extent, and pin partial and midnight fits with literal values (in review: #110)
 - [x] Gate the 30° and 15° eave rows and the azimuth 0° foot rows in the low-sun contact test, not only 8° at -57° (#78)
 - [x] Test `Camera::traffic_view` with a floor below zero together with a non-noon sun (#78)
 - [x] Derive both wall-light test rays from stated azimuths and elevations and move the 14:00 west-wall sample away from saturation (254/255) (#78)
@@ -461,8 +461,8 @@ Colour approval and the night navigation test remain open.
 - [ ] Re-measure the 14:00 perimeter gate on a second graphics backend before relying on it there: 200 required against 204 measured leaves a four-pixel margin
 - [ ] Approve the lighting colours (human check)
 - [x] Sample [resident daylight](testing.md#set-resident-time) in the session before preparing viewer and capture frames (#84)
-- [ ] Pin the 11:00 midpoint bits as literals in `daylight_snapshot_matches_authored_keys_and_midpoint`; `(morning + noon) / 2` matches bit for bit only with the current interpolation
-- [ ] Restrict crate-wide access to `Environment::light` to tests; `sample` is the only production entry point
+- [ ] Pin the 11:00 midpoint bits as literals in `daylight_snapshot_matches_authored_keys_and_midpoint`; `(morning + noon) / 2` matches bit for bit only with the current interpolation (in review: #110)
+- [ ] Restrict crate-wide access to `Environment::light` to tests; `sample` is the only production entry point (in review: #110)
 - [ ] Light the settlement through day and night and add rain
 - [ ] Inspect roof edges, shadows and foliage in motion at noon, dusk and night, dry and wet (human check)
 - [ ] Reverse wind across smoke, cloth, branches and waves without reversing river flow
