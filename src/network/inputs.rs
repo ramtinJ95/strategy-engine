@@ -173,6 +173,115 @@ fn equal_forks_overlap_opt_out_and_avoidance() {
     compare(&world, Some("overlap"));
 }
 
+fn check_tie(plan: serde_json::Value, [from, to]: [&str; 2], level: &str, expected: &[[f64; 2]]) {
+    let mut session = Session {
+        world: scene(&json!({"op":"map","plan":plan}).to_string()),
+        ..Session::default()
+    };
+    let crate::Reply::Route { via } = session
+        .execute(Command::Route {
+            from: from.into(),
+            to: to.into(),
+        })
+        .unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        via.iter().map(|p| p.at.to_array()).collect::<Vec<_>>(),
+        expected
+    );
+    assert!(via.iter().all(|p| p.level == level));
+    compare(&session.world, None);
+}
+
+#[test]
+fn grades_before_stairs_break_a_deck_tie() {
+    let deck = |points: [[i32; 2]; 2]| json!({"level":"pass","points":points});
+    let plan = json!({
+        "spans":{"pass":{"center":[0,0],"size":[50,30],"height":5,"clear_height":3.25,
+            "opening_width":4,"stair_x":-10,"west_bank":{"length":3,"height":5,"link_z":0}}},
+        "sites":{
+            "start":{"center":[-17,7],"size":[2,2],"door":"west","door_angle":90},
+            "dest":{"center":[-6,-5],"size":[2,2],"door":"south","door_angle":90}
+        },
+        "roads":{
+            "r1":deck([[-24,-14],[-24,14]]), "r2":deck([[-24,14],[-4,14]]),
+            "r3":deck([[-24,0],[-4,0]]), "r4":deck([[-10,14],[-10,-14]]),
+            "spur":deck([[-24,14],[-20,10]])
+        }
+    });
+    // Both sides of the square cost 28 m. Visit the grade landing at
+    // [-24,0] rather than the stair landing at [-10,14].
+    check_tie(
+        plan,
+        ["start", "dest"],
+        "pass",
+        &[
+            [-18., 7.],
+            [-19.5, 7.],
+            [-20., 10.],
+            [-24., 14.],
+            [-24., 0.],
+            [-10., 0.],
+            [-6., 0.],
+            [-6., -3.25],
+            [-6., -4.],
+        ],
+    );
+}
+
+#[test]
+fn span_id_order_breaks_a_tie_between_tunnels() {
+    let span = |x: i32| json!({"center":[x,0],"size":[16,8],"height":4,"clear_height":3.4,"opening_width":3});
+    let plan = json!({
+        "spans":{"a":span(-10),"b":span(10)},
+        "roads":{"north_road":[[-12,-5],[12,-5]],"south_road":[[-12,5],[12,5]]},
+        "sites":{
+            "north":{"center":[0,-10],"size":[4,4],"door":"south","door_angle":90},
+            "south":{"center":[0,10],"size":[4,4],"door":"north","door_angle":90}
+        }
+    });
+    // Both passages cost 30 m between projections. Take a, not b.
+    check_tie(
+        plan,
+        ["north", "south"],
+        GROUND,
+        &[
+            [0., -8.],
+            [0., -7.25],
+            [0., -5.],
+            [-10., -5.],
+            [-10., 5.],
+            [0., 5.],
+            [0., 7.25],
+            [0., 8.],
+        ],
+    );
+}
+
+#[test]
+fn duplicate_consecutive_point_adds_no_segment() {
+    let input = |points| Inputs {
+        roads: vec![Road::Plain(points)],
+        terrace: None,
+        spans: vec![],
+    };
+    let [a, b, c] = [DVec2::ZERO, DVec2::X, DVec2::ONE];
+    let clean = input(vec![a, b, c]);
+    let repeated = input(vec![a, b, b, c]);
+    let original = Network::build(&clean, |id| id).unwrap();
+    let graph = Network::build(&repeated, |id| id).unwrap();
+    let counts = |g: &Network| (g.nodes.len(), g.edges.iter().map(Vec::len).sum::<usize>());
+    assert_eq!(counts(&original), (4, 8));
+    assert_eq!(counts(&graph), counts(&original));
+    let [start, end] = [a.midpoint(b), b.midpoint(c)].map(|at| RoutePoint { at, level: GROUND });
+    assert_eq!(
+        bits(&graph.shortest(start, end).unwrap()),
+        bits(&original.shortest(start, end).unwrap())
+    );
+}
+
 #[test]
 fn dense_input_still_rejects_a_million_and_one_overlaps() {
     // 1415 * 1414 / 2 = 1,000,405 candidate pairs.
