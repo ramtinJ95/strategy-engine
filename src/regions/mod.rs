@@ -1,6 +1,7 @@
 //! A bounded working set over existing Highlands recipes. Baking and explicit
 //! save/settle are barriers; focus and pump never wait for the storage worker.
 mod large;
+mod navigation;
 mod storage;
 #[cfg(feature = "viewer")]
 pub(crate) mod view;
@@ -12,6 +13,7 @@ use crate::{
     terrain::Lattice,
 };
 use glam::DVec2;
+pub use navigation::Navigation;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -37,8 +39,19 @@ fn owner(side: i32, at: DVec2) -> Key {
         .map(|n| ((n.floor() as i32 + side / 2) / SIDE).clamp(0, side / SIDE - 1))
 }
 
+fn check_point(side: i32, p: DVec2) -> Result<(), &'static str> {
+    if !p.is_finite() || p.abs().max_element() > f64::from(side / 2) {
+        return Err("point outside baked terrain");
+    }
+    Ok(())
+}
+
 pub fn bake(recipe: Recipe, path: &Path) -> Result<usize, String> {
-    storage::bake(recipe, path).map_err(|e| e.to_string())
+    storage::bake(recipe, path, false).map_err(|e| e.to_string())
+}
+
+pub fn bake_with_navigation(recipe: Recipe, path: &Path) -> Result<usize, String> {
+    storage::bake(recipe, path, true).map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Deserialize, JsonSchema, Serialize)]
@@ -184,6 +197,14 @@ impl Stream {
         Ok(Self { cache, renderer })
     }
 
+    pub fn navigation(&self) -> Result<&Navigation, String> {
+        self.cache
+            .worker
+            .navigation
+            .as_ref()
+            .ok_or_else(|| "package has no navigation section".into())
+    }
+
     pub fn execute(&mut self, action: Action) -> Result<Reply, String> {
         self.cache.execute(action, self.renderer.as_mut())
     }
@@ -207,7 +228,6 @@ impl Cache {
             overview: store.overview().map_err(|e| e.to_string())?,
             #[cfg(feature = "viewer")]
             spillway: header.recipe.hydrology.map(|h| h.spillway.at),
-            worker: Worker::spawn(store, renderer.is_some())?,
             window: Window {
                 residents: BTreeMap::new(),
                 fixed,
@@ -216,6 +236,7 @@ impl Cache {
             },
             side: header.recipe.side.into(),
             revision: header.revision,
+            worker: Worker::spawn(store, renderer.is_some(), header)?,
             focus: None,
             pins: Vec::new(),
             wanted: Vec::new(),
@@ -226,9 +247,7 @@ impl Cache {
     }
 
     fn key(&self, p: DVec2) -> Result<Key, String> {
-        if !p.is_finite() || p.abs().max_element() > f64::from(self.side / 2) {
-            return Err("point outside baked terrain".into());
-        }
+        check_point(self.side, p)?;
         Ok(owner(self.side, p))
     }
 

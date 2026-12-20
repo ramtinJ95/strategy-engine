@@ -14,7 +14,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Arc};
 
-const VERSION: u32 = 2;
+pub(crate) const VERSION: u32 = 2;
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct Fingerprint {
@@ -37,7 +37,33 @@ impl Section {
         section
     }
 
-    fn finish(self) -> String {
+    pub fn plan(world: &World) -> Self {
+        let mut section = Self::new("plan");
+        world.feed(&mut section);
+        section
+    }
+
+    /// A single byte string, streamed rather than loaded into memory.
+    pub fn file(mut self, file: std::fs::File) -> std::io::Result<String> {
+        use std::io::Read;
+        let length = file.metadata()?.len();
+        length.feed(&mut self);
+        let mut reader = file.take(length + 1);
+        let mut buf = [0; 16384];
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            self.1.update(&buf[..n]);
+        }
+        if reader.limit() != 1 {
+            return Err(std::io::Error::other("file length changed while hashing"));
+        }
+        Ok(self.finish())
+    }
+
+    pub fn finish(self) -> String {
         use std::fmt::Write;
         let mut out = String::with_capacity(64);
         for byte in self.1.finalize() {
@@ -197,8 +223,41 @@ record!(Relief: seed, peak, half_pass, side);
 record!(Hydrology: spillway, runoff_mm_day);
 record!(Spillway: id, at, release_lps);
 record!(Terrace: edge_z, stair_x, steps);
-record!(Span: center, size, height, clear_height, opening_width, stair_x, west_bank, east_bank,
-    orientation, north_bank, south_bank);
+impl Canonical for Span {
+    fn feed(&self, out: &mut Section) {
+        let Self {
+            center,
+            size,
+            height,
+            clear_height,
+            opening_width,
+            stair_x,
+            west_bank,
+            east_bank,
+            orientation,
+            north_bank,
+            south_bank,
+            north_terrace_x,
+        } = self;
+        center.feed(out);
+        size.feed(out);
+        height.feed(out);
+        clear_height.feed(out);
+        opening_width.feed(out);
+        stair_x.feed(out);
+        west_bank.feed(out);
+        east_bank.feed(out);
+        // 0 and 1 already begin the two plain orientations. Prefix the
+        // attached variant only, preserving every legacy v1 plan byte.
+        if let Some(x) = north_terrace_x {
+            2u8.feed(out);
+            x.feed(out);
+        }
+        orientation.feed(out);
+        north_bank.feed(out);
+        south_bank.feed(out);
+    }
+}
 record!(Bank: length, height, link_z);
 record!(NorthSouthBank: length, height, link_x);
 record!(PlacedSite: plan; skip model);
@@ -232,6 +291,14 @@ impl Canonical for Road {
             Self::On { level, points } => {
                 1u8.feed(out);
                 level.feed(out);
+                points.feed(out);
+            }
+            Self::Native {
+                native_width,
+                points,
+            } => {
+                2u8.feed(out);
+                native_width.feed(out);
                 points.feed(out);
             }
         }

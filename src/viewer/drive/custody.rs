@@ -89,7 +89,8 @@ fn delivery_panel_matches_session_across_pickup_and_credit() {
                 .unwrap();
         }
         let editor = Editor::load(&source).unwrap();
-        let mut driver = Driver::from_source(Source::Editor(Box::new(editor))).unwrap();
+        let mut driver =
+            Driver::from_source(Source::Editor(Box::new(editor)), crate::TICK_HZ).unwrap();
         check(
             driver.execute(Action::Observe {}).unwrap(),
             &mut session,

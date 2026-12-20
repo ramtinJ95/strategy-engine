@@ -10,6 +10,7 @@ mod preview;
 pub mod regions;
 mod render;
 mod routes;
+pub mod scenario;
 mod spatial;
 mod terrain;
 pub mod traffic;
@@ -78,6 +79,12 @@ pub enum Command {
         /// "ground" or a span ID. Omit only on an unambiguous road outside crossings.
         level: Option<String>,
         points: Vec<[f64; 2]>,
+    },
+    /// Fit a straight ground road to relief. Width in metres.
+    NativeRoad {
+        id: String,
+        native_width: f64,
+        points: [[f64; 2]; 2],
     },
     /// Add or replace a rectangular footprint. Omit door for an obstacle.
     Site {
@@ -168,6 +175,8 @@ pub enum Command {
     },
     /// Read population and worker counts without serializing every person.
     Census {},
+    /// Read cumulative micrometres by lane and in total for single-trip traffic.
+    LaneDistance {},
     /// Step traffic by 0..3600 ticks and return only the census.
     StepCensus {
         ticks: u32,
@@ -476,6 +485,7 @@ pub enum Reply<'a> {
         plan: traffic::SupplyPlan,
     },
     Census(traffic::Census),
+    LaneDistance(traffic::LaneDistance),
     Resident(traffic::Resident<'a>),
     Forecast(Box<Motion>),
     Capture(Capture),
@@ -491,10 +501,11 @@ pub enum Reply<'a> {
 }
 
 impl Command {
-    /// Include the embedded asset format and custody reply in $defs, not as commands.
+    /// Include the embedded asset format and distance and custody replies in $defs, not as commands.
     pub fn schema() -> schemars::Schema {
         let mut generator = schemars::SchemaGenerator::default();
         generator.subschema_for::<kit::BuildingKit>();
+        generator.subschema_for::<traffic::LaneDistance>();
         generator.subschema_for::<traffic::custody::Trace>();
         generator.root_schema_for::<Self>()
     }
@@ -580,6 +591,7 @@ impl World {
         id: String,
         level: Option<String>,
         points: Vec<DVec2>,
+        native_width: Option<f64>,
     ) -> Result<(), String> {
         validate_id(&id)?;
         if self.spans.contains_key(&id) {
@@ -598,7 +610,20 @@ impl World {
             return Err("road would cross the terrace edge or stairs".into());
         }
         let level = self.road_level(&points, level.as_deref())?;
-        if self
+        if let Some(width) = native_width {
+            if self
+                .roads
+                .iter()
+                .any(|(name, r)| name != &id && matches!(r, Road::Native { .. }))
+            {
+                return Err("only one native road is supported".into());
+            }
+            let field = self.relief.as_ref().ok_or("native road requires relief")?;
+            field.native_ribbon(&points, width, |_| {})?;
+            if self.bank_at(points[0]).is_some() {
+                return Err("native road cannot lie on a span bank".into());
+            }
+        } else if self
             .relief
             .as_ref()
             .is_some_and(|f| f.plan.blocks_road(&points))
@@ -608,7 +633,13 @@ impl World {
         if self.sites.values().any(|s| s.blocks(&points)) {
             return Err("road would intersect a site or its setback".into());
         }
-        let road = self.polyline(level, points);
+        let road = match native_width {
+            Some(native_width) => Road::Native {
+                points,
+                native_width,
+            },
+            None => self.polyline(level, points),
+        };
         self.roads.insert(id, road);
         Ok(())
     }
@@ -716,8 +747,8 @@ impl World {
             stair_link: self.terrace.map(Terrace::landings),
             crossings: self
                 .spans
-                .iter()
-                .map(|(id, s)| (id.as_str(), s.links()))
+                .keys()
+                .map(|id| (id.as_str(), self.spans.links(id)))
                 .collect(),
             generated_roads,
             paths,
@@ -726,6 +757,15 @@ impl World {
 }
 
 impl Session {
+    fn prepare_frame(&self, frame: &mut render::Frame, camera: Camera, floor: f32) {
+        frame.prepare(
+            self.world.environment.sample(),
+            self.trial.as_ref(),
+            camera,
+            floor,
+        );
+    }
+
     pub fn motion(&self) -> Option<&Motion> {
         match self.trial.as_ref()? {
             Trial::Solo(m) => Some(m),
@@ -742,12 +782,14 @@ impl Session {
 
     /// Validate the complete edit before replacing any existing geometry.
     pub fn execute(&mut self, command: Command) -> Result<Reply<'_>, String> {
+        // Borrow returned data from self.world directly so this mutable
+        // borrow need not span the session's read-only frame preparation.
         let world = &mut self.world;
         match command {
             Command::Generate { recipe } => {
                 *world = recipe.build()?;
                 self.trial = None;
-                return Ok(Reply::Generated { plan: world });
+                return Ok(Reply::Generated { plan: &self.world });
             }
             Command::Map { plan } => {
                 let mut next = Session::default();
@@ -764,12 +806,16 @@ impl Session {
                     return Err("hydrology requires relief".into());
                 }
                 for (id, road) in plan.roads {
-                    let (level, points) = match road {
-                        Road::Plain(points) => (None, points),
-                        Road::On { level, points } => (Some(level), points),
+                    let (level, points, width) = match road {
+                        Road::Plain(points) => (None, points, None),
+                        Road::On { level, points } => (Some(level), points, None),
+                        Road::Native {
+                            native_width,
+                            points,
+                        } => (Some(terrain::GROUND.into()), points, Some(native_width)),
                     };
                     next.world
-                        .place_road(id.clone(), level, points)
+                        .place_road(id.clone(), level, points, width)
                         .map_err(|e| format!("road {id}: {e}"))?;
                 }
                 for (id, site) in plan.sites {
@@ -820,7 +866,26 @@ impl Session {
                 world.terrace = Some(next);
             }
             Command::Road { id, level, points } => {
-                world.place_road(id, level, points.into_iter().map(DVec2::from).collect())?;
+                world.place_road(
+                    id,
+                    level,
+                    points.into_iter().map(DVec2::from).collect(),
+                    None,
+                )?;
+            }
+            Command::NativeRoad {
+                id,
+                native_width,
+                points,
+            } => {
+                world
+                    .place_road(
+                        id.clone(),
+                        Some(terrain::GROUND.into()),
+                        points.map(DVec2::from).to_vec(),
+                        Some(native_width),
+                    )
+                    .map_err(|e| format!("road {id}: {e}"))?;
             }
             Command::Site { id, site } => world.place(id, site)?,
             Command::Vary { id, seed } => {
@@ -838,9 +903,9 @@ impl Session {
                 }
             }
             Command::Reset {} => *world = World::default(),
-            Command::Inspect {} => return Ok(Reply::Snapshot(world.snapshot())),
+            Command::Inspect {} => return Ok(Reply::Snapshot(self.world.snapshot())),
             Command::Route { from, to } => {
-                let via = world.snapshot().between(&from, &to)?;
+                let via = self.world.snapshot().between(&from, &to)?;
                 if !Route::POINT_COUNTS.contains(&via.len()) || !via.iter().all(|p| in_bounds(p.at))
                 {
                     return Err(Route::LIMIT.into());
@@ -855,11 +920,11 @@ impl Session {
                     elevation,
                     part,
                     level,
-                } = world.surface_at(at.into(), level.as_deref())?;
+                } = self.world.surface_at(at.into(), level.as_deref())?;
                 return Ok(Reply::Surface {
                     elevation,
                     part,
-                    level: (!world.spans.is_empty()).then_some(level),
+                    level: (!self.world.spans.is_empty()).then_some(level),
                 });
             }
             Command::Preview {} => {
@@ -950,6 +1015,12 @@ impl Session {
                 };
                 return Ok(Reply::Fingerprint(t.fingerprint(world)));
             }
+            Command::LaneDistance {} => {
+                let Some(Trial::Traffic(t)) = &self.trial else {
+                    return Err("lane_distance requires a resident traffic trial".into());
+                };
+                return t.lane_distance().map(Reply::LaneDistance);
+            }
             Command::Census {} => {
                 let Some(Trial::Traffic(t)) = &self.trial else {
                     return Err("start a traffic trial first".into());
@@ -993,6 +1064,7 @@ impl Session {
                 pixel,
                 cutaway,
             } => {
+                let world = &self.world;
                 let camera = camera.resolve()?;
                 world.validate_cutaway(cutaway.as_deref())?;
                 if !pixel
@@ -1017,10 +1089,11 @@ impl Session {
                 });
             }
             Command::Capture { camera, cutaway } => {
+                let world = &self.world;
                 let camera = camera.resolve()?;
                 world.validate_cutaway(cutaway.as_deref())?;
                 let mut frame = render::Frame::default();
-                frame.prepare(world, self.trial.as_ref(), camera, world.height_bounds()[0]);
+                self.prepare_frame(&mut frame, camera, world.height_bounds()[0]);
                 let renderer = match &mut self.renderer {
                     Some(renderer) => renderer,
                     None => self.renderer.insert(render::Renderer::new()?),

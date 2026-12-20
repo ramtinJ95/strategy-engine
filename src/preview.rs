@@ -93,7 +93,11 @@ impl Snapshot<'_> {
                 (!self.world.spans.is_empty() && r.level() == crate::terrain::GROUND) == below
             };
             for road in self.roads().filter(lower) {
-                stroke(svg, road, ROAD_RADIUS, "#b08a5f");
+                let radius = match road {
+                    crate::Road::Native { native_width, .. } => native_width * 0.5,
+                    _ => ROAD_RADIUS,
+                };
+                stroke(svg, road, radius, "#b08a5f");
             }
             for path in self.paths.values().flatten().filter(lower) {
                 stroke(svg, path, PATH_RADIUS, "#ffe1a3");
@@ -106,11 +110,11 @@ impl Snapshot<'_> {
             }
             paint_roads(&mut svg, true);
         }
-        for r in self.world.spans.values() {
+        for (id, r) in self.world.spans.iter() {
             let b = r.bounds();
             let [w, h] = r.world_size();
             write!(svg, r##"<rect x="{}" y="{}" width="{w}" height="{h}" fill="#829761" stroke="#675f52" stroke-width=".28"/>"##, b.min.x, b.min.y).unwrap();
-            let links = r.links();
+            let links = self.crossings[id.as_str()];
             svg.push_str(
                 r#"<g stroke-linecap="butt" stroke-dasharray=".9 .35"><title>Tunnel</title>"#,
             );
