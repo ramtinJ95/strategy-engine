@@ -80,6 +80,15 @@ fn planting_changes_only_prop_positions_and_never_rescatters_a_save() {
     for recipe in cases {
         let previous = previous_plan(recipe);
         let world = recipe.build().unwrap();
+        if recipe.seed == base.seed && recipe.homes == base.homes {
+            // The oak east of the northern approach moved to the south market.
+            // A reintroduced refit would otherwise pass the unchanged-route checks.
+            assert_eq!(
+                previous.sites["tree20"].center.to_array(),
+                [1.6484375, -39.]
+            );
+            assert_eq!(world.sites["tree20"].center.to_array(), [28., 47.]);
+        }
         let map = world.snapshot();
         let entrances = 16 * usize::from(recipe.homes + 3);
         assert_eq!(map.paths.len(), entrances);
