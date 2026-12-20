@@ -217,6 +217,17 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
 }
 
 #[test]
+fn malformed_resident_queries_keep_their_argument_errors() {
+    let input = include_str!("traces/resident-queries.jsonl");
+    let replies = run(engine(), input, false);
+    for (line, reply) in input.lines().zip(&replies).skip(3).take(3) {
+        let error = serde_json::from_str::<strategy_engine::Command>(line).unwrap_err();
+        assert_eq!(reply["error"], error.to_string());
+    }
+    assert_eq!(replies[0], replies[8]);
+}
+
+#[test]
 fn fingerprint_is_unsupported_without_resident_traffic() {
     let replies = run(
         engine(),
@@ -913,6 +924,7 @@ mod drive {
         expected.as_object_mut().unwrap().remove("result");
 
         // 144 and 59 Hz also leave a remainder after a tick fires.
+        let mut reference: Option<[Vec<u8>; 2]> = None;
         for hz in [30, 60, 120, 144, 59] {
             let child = viewer_command(&["--compact", "scenes/shift.jsonl"])
                 .env("STRATEGY_DRIVE_HZ", hz.to_string())
@@ -923,8 +935,16 @@ mod drive {
             input.push_str(
                 r#"{"op":"inspect"}
 {"op":"key","key":"P"}
-{"op":"advance","frames":3}"#,
+{"op":"advance","frames":3}
+{"op":"capture"}
+{"op":"key","key":"P"}
+"#,
             );
+            // At 120 the first walker is still under the bakery roof.
+            // Resume for a second so the next capture shows the departure.
+            input.push_str(&format!(
+                "{{\"op\":\"advance\",\"frames\":{hz}}}\n{{\"op\":\"capture\"}}"
+            ));
             let replies = run(child, &input, true);
             for (frame, f) in replies[..=2 * hz].iter().enumerate() {
                 assert_eq!(f["frame"], frame);
@@ -934,10 +954,31 @@ mod drive {
                     "{hz} Hz, frame {frame}"
                 );
             }
-            assert_eq!(replies[2 * hz + 1]["traffic"], expected);
-            let paused = replies.last().unwrap();
+            let [inspect, _, paused, first, _, _, last] = &replies[2 * hz + 1..] else {
+                panic!("unexpected shift reply count");
+            };
+            assert_eq!(inspect["traffic"], expected);
             assert_eq!(paused["playing"], false);
             assert_eq!(paused["census"]["tick"], 120);
+            let scenes = [(120, first), (180, last)].map(|(tick, capture)| {
+                assert_eq!(capture["census"]["tick"], tick);
+                // Compare the rendered viewport, not sidebar text or animations.
+                decode_png(capture, [1160, 740])
+                    .as_chunks::<{ 1160 * 4 }>()
+                    .0
+                    .iter()
+                    .flat_map(|row| &row[244 * 4..])
+                    .copied()
+                    .collect::<Vec<_>>()
+            });
+            assert!(scenes[0] != scenes[1], "{hz} Hz: frozen viewport");
+            if let Some(baseline) = &reference {
+                for (i, tick) in [120, 180].into_iter().enumerate() {
+                    assert!(scenes[i] == baseline[i], "{hz} Hz: viewport at tick {tick}");
+                }
+            } else {
+                reference = Some(scenes);
+            }
         }
     }
 
@@ -1030,13 +1071,13 @@ mod drive {
             .unwrap();
         assert!(out.status.success());
         let schema: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert!(
-            schema["oneOf"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|a| a["properties"]["op"]["const"] == "click")
-        );
+        let actions = schema["oneOf"].as_array().unwrap();
+        for op in ["click", "replay_state"] {
+            assert!(
+                actions.iter().any(|a| a["properties"]["op"]["const"] == op),
+                "missing {op} in --drive --schema"
+            );
+        }
     }
 
     #[test]

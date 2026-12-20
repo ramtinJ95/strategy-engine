@@ -20,7 +20,7 @@ fn daylight_survey_is_noon_only() {
     let (mut driver, _, path) = survey_fixture("noon", RANGE);
     driver.execute(Action::Settle {}).unwrap();
     let f = driver
-        .execute(Action::Key {
+        .frame(Action::Key {
             key: "F6".into(),
             hold: 0,
         })
@@ -51,7 +51,7 @@ fn survey_holds_last_image_until_the_new_camera_is_covered() {
     let mut captures = 0;
     let mut home = None;
     for line in include_str!("../../../tests/traces/survey.jsonl").lines() {
-        let frame = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
+        let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         let s = frame.view.regions.unwrap();
         assert!(frame.world.is_none() && s.resident.len() <= 25);
         assert!(s.gpu_bytes < 3 * 1024 * 1024);
@@ -123,7 +123,7 @@ fn survey_holds_last_image_until_the_new_camera_is_covered() {
         })
         .unwrap();
     let zoomed = driver
-        .execute(Action::Settle {})
+        .frame(Action::Settle {})
         .unwrap()
         .view
         .camera
@@ -131,7 +131,7 @@ fn survey_holds_last_image_until_the_new_camera_is_covered() {
     assert!(zoomed.span < 17.);
     assert_eq!(
         driver
-            .execute(Action::Advance { frames: 3 })
+            .frame(Action::Advance { frames: 3 })
             .unwrap()
             .view
             .camera,
@@ -150,7 +150,7 @@ fn survey_river_matches_resident_at_spring_seam_corner_and_pass() {
     let world = recipe.build().unwrap();
     let mut stops = vec![];
     for line in include_str!("../../../tests/traces/river-survey.jsonl").lines() {
-        let frame = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
+        let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         if frame.view.png_base64.is_none() {
             continue;
         }
@@ -241,7 +241,7 @@ fn cross_range(name: &str, scene: &str) {
     let (mut driver, recipe, path) = survey_fixture(name, scene);
     println!("{name}");
     if let Some(h) = recipe.hydrology {
-        let start = driver.execute(Action::Settle {}).unwrap();
+        let start = driver.frame(Action::Settle {}).unwrap();
         assert_eq!(
             start.view.camera.unwrap().target,
             h.spillway.at.map(|v| v as f32)
@@ -256,7 +256,7 @@ fn cross_range(name: &str, scene: &str) {
     let mut stops = Vec::new();
     let mut home = None;
     for line in include_str!("../../../tests/traces/long-range.jsonl").lines() {
-        let f = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         let s = f.view.regions.unwrap();
         assert_eq!(s.cells, 64);
         assert!(s.peak_resident <= 25);

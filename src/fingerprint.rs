@@ -51,6 +51,10 @@ impl Section {
         section
     }
 
+    pub fn build() -> std::io::Result<String> {
+        Self::new("build").file(std::fs::File::open(std::env::current_exe()?)?)
+    }
+
     pub fn blob(&mut self, bytes: &[u8]) {
         bytes.len().feed(self);
         self.1.update(bytes);

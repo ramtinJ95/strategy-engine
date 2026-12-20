@@ -13,7 +13,7 @@ const MAX_ROUTES: usize = 4096;
 const MAX_CUTS: usize = 65536;
 
 #[derive(Debug, Serialize, JsonSchema)]
-#[schemars(extend("allOf" = [{"required":["result"], "properties":{"result":{"const":"surface_distance"}}}]))]
+#[schemars(extend("allOf" = [{"required":["result"], "properties":{"result":{"type":"string","const":"surface_distance"}}}]))]
 pub struct SurfaceDistance {
     pub tick: u64,
     /// [outbound, returning] for each lane in input order.
@@ -187,8 +187,8 @@ impl Ledger {
         walked: u64,
     ) -> Result<(), String> {
         let routes = &mut self.lanes[id];
-        // Control proves a shared geometric prefix. Also require identical
-        // quantised ownership: a near-coincident seam must not move credit.
+        // Control compares positions, not level IDs. Keep the full cell key
+        // here: even coincident cuts must not transfer credit between levels.
         let verify = |cuts: &[Cut]| -> Result<(), String> {
             let prefix = lane.leg.prefix_um(walked);
             if prefix == 0 {
@@ -333,6 +333,31 @@ impl Traffic {
 }
 
 #[test]
+fn lane_distance_refuses_overflow_within_one_live_lane() {
+    let mut s = crate::Session::default();
+    for line in include_str!("../../scenes/diversion.jsonl").lines().take(2) {
+        s.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    // Synthesize the live prefixes instead of simulating 36 billion ticks.
+    // At 2 m/s, 16,384 × 1.2e15 µm exceeds u64; half that fits.
+    let mut t = s.traffic().unwrap().clone();
+    std::sync::Arc::make_mut(&mut t.lanes[0].leg)
+        .forecast
+        .distance = 1_200_000_000.;
+    t.agents[0].elapsed = 36_000_000_000;
+    t.agents = vec![t.agents[0].clone(); 16_384];
+    assert_eq!(
+        t.lane_distance().unwrap_err(),
+        "lane_distance exceeds u64; read surface_distance instead"
+    );
+    t.agents.truncate(8192);
+    assert_eq!(
+        t.lane_distance().unwrap().total_um,
+        9_830_400_000_000_000_000
+    );
+}
+
+#[test]
 fn diversion_cannot_reassign_a_walked_prefix() {
     let mut s = crate::Session::default();
     for line in include_str!("../../scenes/diversion.jsonl").lines().take(2) {
@@ -360,6 +385,14 @@ fn diversion_cannot_reassign_a_walked_prefix() {
     assert_eq!(ledger, before);
     ledger.divert(0, lane, &detour, "bridge", 160).unwrap();
     assert_eq!(ledger.lanes[0].len(), 2);
+
+    // No authored detour differs only in level. Change just the cached
+    // owner to exercise this check independently of endpoints and XZ.
+    ledger.lanes[0][1].cuts[0].level = "deck".into();
+    assert_eq!(
+        ledger.divert(0, lane, &detour, "bridge", 160).unwrap_err(),
+        "detour changes an already travelled surface"
+    );
 
     // A detour registered before departure is legal even with a
     // different first cell. Reusing its stored cuts later is not.

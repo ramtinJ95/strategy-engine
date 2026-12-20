@@ -32,6 +32,31 @@ fn cell(d: &SurfaceDistance, level: &str, xz: [i32; 2]) -> u128 {
 }
 
 #[test]
+fn distance_schema_describes_compact_and_directed_replies() {
+    let schema = serde_json::json!(Command::schema());
+    let defs = &schema["$defs"];
+    for (name, tag, format) in [
+        ("LaneDistance", "lane_distance", "uint64"),
+        ("SurfaceDistance", "surface_distance", "uint128"),
+    ] {
+        let reply = &defs[name];
+        let discriminator = &reply["allOf"][0];
+        assert_eq!(discriminator["required"], serde_json::json!(["result"]));
+        assert_eq!(discriminator["properties"]["result"]["type"], "string");
+        assert_eq!(discriminator["properties"]["result"]["const"], tag);
+        assert_eq!(reply["properties"]["total_um"]["format"], format);
+        assert_eq!(reply["properties"]["lanes_um"]["maxItems"], 256);
+    }
+    let surface = &defs["SurfaceDistance"]["properties"];
+    assert_eq!(surface["lanes_um"]["items"]["minItems"], 2);
+    assert_eq!(surface["lanes_um"]["items"]["maxItems"], 2);
+    assert_eq!(surface["cells"]["items"]["$ref"], "#/$defs/CellDistance");
+    let cell = &defs["CellDistance"];
+    assert_eq!(cell["required"], serde_json::json!(["level", "xz", "um"]));
+    assert_eq!(cell["properties"]["um"]["format"], "uint128");
+}
+
+#[test]
 fn seam_and_layer_owners_are_exclusive() {
     let mut s = Session::default();
     send(&mut s, include_str!("../scenes/ridge.jsonl"));
@@ -187,9 +212,9 @@ fn tracking_is_explicit_bounded_and_atomic() {
     );
     assert_eq!(fingerprint(&mut s), before);
 
-    // Two rows of five doors along one short road. 256 crews × 8
-    // destinations × both directions fill the route budget, not the
-    // interval budget. The ninth destination must refuse the whole board.
+    // 256 crews × 8 destinations × both directions fill the route
+    // budget, not the interval budget. Diverting crew 0 adds exactly
+    // one directed route; a ninth destination must refuse the whole board.
     use serde_json::json;
     let mut sites = json!({});
     for i in 0..10 {
@@ -197,10 +222,15 @@ fn tracking_is_explicit_bounded_and_atomic() {
         sites[format!("s{i}")] =
             json!({"center":[4*(i%5-2), z],"size":[2,2],"door":door,"door_angle":90});
     }
+    let roads = json!({
+        "west":[[-9,0],[-7,0]], "shortcut":[[-7,0],[-1,0]], "east":[[-1,0],[9,0]],
+        "bypass":[[-7,0],[-7,1],[-1,1],[-1,0]]
+    });
     send(
         &mut s,
-        &json!({"op":"map","plan":{"sites":sites,"roads":{"lane":[[-9,0],[9,0]]}}}).to_string(),
+        &json!({"op":"map","plan":{"sites":sites,"roads":roads}}).to_string(),
     );
+    let stock = json!([{"site":"s2","good":"ore","units":1}]);
     for n in [8, 9] {
         let requests: Vec<_> = (0..10)
             .filter(|&i| i != 2)
@@ -210,13 +240,25 @@ fn tracking_is_explicit_bounded_and_atomic() {
         let crews = vec![json!({"home":"s2","count":1}); 256];
         send(
             &mut s,
-            &json!({"op":"supply","plan":{"crews":crews,"requests":requests,"stock":[]}})
+            &json!({"op":"supply","plan":{"crews":crews,"requests":requests,"stock":stock}})
                 .to_string(),
         );
         let before = fingerprint(&mut s);
         let result = s.execute(Command::TrackDistance {});
         if n == 8 {
             result.unwrap();
+            send(&mut s, r#"{"op":"convoy","lane":0,"action":"hold"}"#);
+            let before = fingerprint(&mut s);
+            assert_eq!(
+                s.execute(Command::Convoy {
+                    lane: 0,
+                    action: strategy_engine::traffic::Control::Avoid("shortcut".into()),
+                })
+                .err()
+                .as_deref(),
+                Some("distance tracking exceeds 4096 directed routes")
+            );
+            assert_eq!(fingerprint(&mut s), before);
         } else {
             assert_eq!(
                 result.unwrap_err(),
