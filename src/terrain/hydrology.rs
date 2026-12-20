@@ -1,6 +1,7 @@
 //! Drain once at 4 m. Fit and contain the 1 m corridor before slicing
 //! windows; no regional solve or read from a neighbouring mesh.
 mod bank;
+mod current;
 use super::relief::{noise, smooth};
 use bank::neighbours;
 use glam::{DVec2, IVec2, Vec2};
@@ -95,6 +96,16 @@ impl Work {
 
     fn attempt(&mut self) -> Result<(), String> {
         Self::charge(&mut self.attempts, 9)
+    }
+
+    // Charge complete linear walks before starting them. Constant-sized
+    // stencils and bounded search windows count as one visit per centre.
+    fn walk(&mut self, n: usize) -> Result<(), String> {
+        if n > 2048 * self.side - self.floods {
+            return Err(EXHAUSTED.into());
+        }
+        self.floods += n;
+        Ok(())
     }
 
     fn flood(&mut self) -> Result<(), String> {
@@ -201,7 +212,7 @@ impl Drainage {
             return Err("spillway must lie inside the terrain on a 4 m grid point".into());
         }
         let path = self.course(plan, &height)?;
-        self.fit_course(path, seed, height, &mut Work::new(self.half))
+        self.fit_course(path, release_lps, seed, height, &mut Work::new(self.half))
     }
 
     fn course(
@@ -296,11 +307,20 @@ impl Drainage {
 
     fn fit_course(
         &self,
-        path: Vec<Station>,
+        mut path: Vec<Station>,
+        release: u32,
         seed: u32,
         height: impl Fn(DVec2) -> f64,
         work: &mut Work,
     ) -> Result<River, String> {
+        // The fit is stateless: every edit must choose the same
+        // control profile as a bake of this spring at 1,450 L/s.
+        let change = f64::from(release) - 1450.;
+        let outlet_flow = path.last().unwrap().q;
+        work.walk(path.len())?;
+        for s in &mut path {
+            s.q -= change;
+        }
         let source = path[0].at;
         // Probe the first metre, not the sign of the very first facet.
         // Small surface grit fits under a shallow cut. The finished
@@ -309,42 +329,77 @@ impl Drainage {
         if height(first) > height(source) + 0.14 {
             return Err("spillway cannot sustain a descending channel at the spring".into());
         }
-        // Settle an entire profile or reject it. Try shallow outlets
-        // first over deep hollows, then vary bend smoothing, vertical
+        // Try both lake profiles before any drainage cut. Only the
+        // last-resort sill depth depends on the original hollow.
+        // Then vary bend smoothing, vertical
         // fit and sill depth. Never move an endpoint or drop a receiver.
         let deep = path.iter().any(|s| s.head - height(s.at) > 2.3);
         let path_end_high =
             path.last().unwrap().at.abs().max_element() == f64::from(self.half - STEP);
         let mut candidate = path.clone();
         let mut reason = None;
+        // When the reference is lake-free only, a failed release
+        // can try the remaining cuts, but cannot create a new lake.
+        let mut retry = false;
         use Outlet::{Channel, Lake};
         for (bend, cap, outlet, wander) in [
             (0.65, 1.8, Lake(1.4), false),
             (0.65, 1.8, Lake(1.85), false),
             (0., 1.8, Channel(2.5), true),
             (0., 1.8, Channel(2.), true),
-            (0.35, 1.8, Channel(1.8), false),
+            (0.7, 2.8, Channel(1.8), false),
             (0.65, 1.3, Channel(2.3), false),
             (0., 1.75, Channel(3.1), false),
             // Last resort in a deep hollow: lower the sill instead
             // of allowing a perched flood to engulf the side valley.
             (0., 2.4, Channel(if deep { 3.5 } else { 2.5 }), false),
         ] {
-            if matches!(outlet, Lake(_)) && !deep {
-                continue;
-            }
             work.attempt()?;
+            work.walk(path.len())?;
             for j in 1..path.len() - 1 {
                 candidate[j].at = path[j]
                     .at
                     .lerp((path[j - 1].at + path[j + 1].at) / 2., bend);
             }
-            let mut river = River::fit(candidate.clone(), seed, &height, cap, wander, outlet);
-            match river
-                .contain(&height, self.half, self.pass, work)
-                .and_then(|()| river.check_profile(&height, self.half))
-            {
-                Ok(()) => return Ok(river),
+            let mut river =
+                River::fit(candidate.clone(), seed, &height, cap, wander, outlet, work)?;
+            if retry {
+                river.apply_release(change, outlet_flow);
+            }
+            match river.complete(
+                &height,
+                self.half,
+                self.pass,
+                matches!(outlet, Lake(_)),
+                work,
+            ) {
+                Ok(false) => continue,
+                Ok(true) if retry && river.lakes.contains(&true) => continue,
+                Ok(true) if retry || change == 0. => return Ok(river),
+                Ok(true) => {
+                    // Select the control profile at a fixed release. Never
+                    // let an edit fall through to a different sill.
+                    work.attempt()?;
+                    let footprint = river.footprint(&height);
+                    river.apply_release(change, outlet_flow);
+                    river.recess_spring(change);
+                    river.corridor.clear();
+                    if let Err(e) = river.complete(&height, self.half, self.pass, false, work) {
+                        if e == EXHAUSTED {
+                            return Err(e);
+                        }
+                        if !footprint.is_empty() {
+                            return Err(format!("{e}; release does not fit the reference course"));
+                        }
+                        retry = true;
+                        reason = Some(e);
+                        continue;
+                    }
+                    if river.footprint(&height) != footprint {
+                        return Err("spillway cannot sustain a descending channel: release would change the lake footprint".into());
+                    }
+                    return Ok(river);
+                }
                 Err(e) if e == EXHAUSTED => return Err(e),
                 // Prefer a diagnosed conflict between two reaches
                 // over a generic failure on a previous profile.
@@ -356,10 +411,10 @@ impl Drainage {
         }
         let mut reason = reason.expect("always try the channel profiles");
         // Diagnose a blocked crest separately from a leaking lake.
-        if !reason.contains("cut exceeds") {
+        if !retry && !reason.contains("cut exceeds") {
             work.attempt()?;
-            let drained = River::fit(path, seed, &height, 1.8, true, Channel(f64::INFINITY));
-            if drained.sections().into_iter().any(|(at, (d, j, t))| {
+            let drained = River::fit(path, seed, &height, 1.8, true, Channel(f64::INFINITY), work)?;
+            if drained.sections(work)?.into_iter().any(|(at, (d, j, t))| {
                 d <= bank::CORE
                     && height(at.as_dvec2()) - drained.path[j].between(drained.path[j + 1], t).head
                         > bank::MAX_CUT
@@ -408,12 +463,90 @@ pub(crate) struct River {
 }
 
 impl River {
+    fn apply_release(&mut self, change: f64, outlet: f64) {
+        for s in &mut self.path {
+            s.q += change;
+        }
+        // Preserve the exact daily accumulation at the last receiver.
+        self.path.last_mut().unwrap().q = outlet;
+    }
+
+    // Recess a steep high-volume spring into the hill instead of
+    // spilling a wide lip down the hillside. Never move a lake.
+    fn recess_spring(&mut self, change: f64) {
+        let first = self.path[0];
+        let lip = self.path[3];
+        let inset = 0.8 * smooth((change - 3000.) / 3550.);
+        if inset == 0.
+            || first.head - lip.head <= 0.8 * first.at.distance(lip.at)
+            || self
+                .path
+                .iter()
+                .zip(&self.lakes)
+                .any(|(s, lake)| *lake && s.at.distance(first.at) < 6.)
+        {
+            return;
+        }
+        let mut floor = f64::NEG_INFINITY;
+        for s in self.path.iter_mut().rev() {
+            s.head = (s.head - inset * (1. - smooth(s.at.distance(first.at) / 6.))).max(floor);
+            floor = s.head;
+        }
+    }
+
+    fn complete(
+        &mut self,
+        height: &impl Fn(DVec2) -> f64,
+        half: i32,
+        pass: i32,
+        lake: bool,
+        work: &mut Work,
+    ) -> Result<bool, String> {
+        if !self.contain(height, half, pass, lake, work)? {
+            return Ok(false);
+        }
+        self.check_profile(height, half, work)?;
+        self.transport(half, work)?;
+        Ok(true)
+    }
+
+    // The impoundment is submerged native ground, not the
+    // excavated thread. Keep the actual coordinates and controls:
+    // comparing only area could silently swap two bays.
+    fn footprint(&self, height: &impl Fn(DVec2) -> f64) -> Vec<((i32, i32), u64)> {
+        let levels: Vec<_> = self
+            .path
+            .iter()
+            .zip(&self.lakes)
+            .filter_map(|(s, lake)| lake.then_some(s.head))
+            .collect();
+        self.corridor
+            .iter()
+            .filter_map(|(&(z, x), &(bed, w))| {
+                if w.depth <= 0. {
+                    return None;
+                }
+                let y = f64::from(bed) + f64::from(w.depth);
+                let j = levels.partition_point(|&level| level > y + TOLERANCE);
+                let &level = levels.get(j)?;
+                ((level - y).abs() <= TOLERANCE && height(DVec2::new(x.into(), z.into())) < level)
+                    .then_some(((z, x), level.to_bits()))
+            })
+            .collect()
+    }
+
     // A shallow source can encounter a local rise after projection onto
     // the 1 m facets, even though its 4 m receiver chain descends. Check
     // the actual rasterized stations with a single tile of scratch space,
     // also when baking out of core. Never publish a broken channel.
 
-    fn check_profile(&self, height: impl Fn(DVec2) -> f64, half: i32) -> Result<(), String> {
+    fn check_profile(
+        &self,
+        height: impl Fn(DVec2) -> f64,
+        half: i32,
+        work: &mut Work,
+    ) -> Result<(), String> {
+        work.walk(self.path.len() + self.corridor.len())?;
         // Check the final bed, including diagonal neighbours and clipped
         // banks. A centreline-only check misses water perched on a cliff.
         for (&(z, x), &(bed, sample)) in &self.corridor {
@@ -517,7 +650,9 @@ impl River {
         cap: f64,
         wander: bool,
         outlet: Outlet,
-    ) -> Self {
+        work: &mut Work,
+    ) -> Result<Self, String> {
+        work.walk(4 * path.len())?;
         // Break up straight runs on gentle ground, then cut corners
         // twice (quadratic B-spline, roughly one sample per metre).
         let mut curve = path.clone();
@@ -651,19 +786,15 @@ impl River {
             path[i].head = path[i].head.min(basin + (d - 0.25).max(0.) * drop);
         }
         if path[0].head >= ceiling - 0.03 {
+            work.walk(5 * path.len())?;
             Self::avoid_rims(&mut path, &height);
         }
-        let mut lakes = Vec::with_capacity(path.len());
-        for run in path.chunk_by(|a, b| a.head == b.head) {
-            let pool = run.len() > 1 && run.iter().any(|s| height(s.at) < s.head);
-            lakes.extend(std::iter::repeat_n(pool, run.len()));
-        }
-        Self {
+        Ok(Self {
+            lakes: vec![false; path.len()],
             path,
-            lakes,
             corridor: BTreeMap::new(),
             seed,
-        }
+        })
     }
 
     // In a source-limited lake we cannot lift the stage any farther.
@@ -734,7 +865,9 @@ impl River {
         let flow = if self.lakes[reach] && a.head == b.head {
             1.45_f64.sqrt()
         } else {
-            (s.q * 0.001).sqrt()
+            // A smaller stream still needs a resolvable bed; a
+            // trickle uses less of that section's transport capacity.
+            (s.q * 0.001).max(1.10).sqrt()
         };
         let broad = noise(self.seed ^ 0x1ba5, at, 6.);
         let grit = noise(self.seed ^ 0xcd49, at, 2.);
@@ -749,9 +882,6 @@ impl River {
             .clamp(1.05, 4.5);
         let depth =
             (0.38 + flow * 0.19 - rapids * 0.05) * (1. - spring) + spring * (0.26 + hollow * 0.03);
-        // Allow up to 5 m/s in the steepest rapids. Deepen the
-        // section if it cannot otherwise transport its through-flow.
-        let depth = depth.max(s.q * 0.001 / (4. / 3. * radius * 5.));
         let r = d / (radius * softness).max(1.3);
         // A broad fold into the original slope, then a rounded
         // thalweg. The shoreline is the intersection with the fitted
@@ -781,17 +911,16 @@ impl River {
         *land = (native - cut) as f32;
         let submergence = s.head - f64::from(*land);
 
-        let speed = s.q * 0.001 / (4. / 3. * radius * depth.max(submergence))
-            * (1. - smooth((d - radius) / radius));
         Sample {
             depth: submergence as f32,
-            current: (delta.normalize() * speed * smooth(to / 6.)).as_vec2(),
+            current: Vec2::ZERO,
             wetness: 0.,
             discharge_lps: s.q as f32,
         }
     }
 
-    fn sections(&self) -> HashMap<IVec2, (f64, usize, f64)> {
+    fn sections(&self, work: &mut Work) -> Result<HashMap<IVec2, (f64, usize, f64)>, String> {
+        work.walk(self.path.len())?;
         // Visit reaches in flow order; exact ties belong to the upstream
         // reach. Only the support of the path needs 1 m scratch space.
         let mut nearest = HashMap::new();
@@ -814,7 +943,7 @@ impl River {
                 }
             }
         }
-        nearest
+        Ok(nearest)
     }
 
     pub(crate) fn carve(&self, origin: DVec2, stride: usize, heights: &mut [f32]) -> Vec<Sample> {

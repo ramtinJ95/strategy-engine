@@ -447,7 +447,7 @@ impl Lattice {
             })
     }
 
-    fn facet(&self, p: DVec2) -> ([usize; 3], [f64; 3]) {
+    pub(super) fn facet(&self, p: DVec2) -> ([usize; 3], [f64; 3]) {
         let stride = self.stride;
         let local = p - self.origin;
         debug_assert!(local.min_element() >= 0. && local.max_element() <= (stride - 1) as f64);

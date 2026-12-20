@@ -27,6 +27,7 @@ const DIRECTIONS: [IVec2; 8] = [
 
 // One sparse, temporary stencil per metre of the corridor. The first
 // four links share an edge. A missing neighbour is the uncut exterior.
+#[derive(Clone, Copy)]
 struct Bank {
     at: IVec2,
     links: [usize; 8],
@@ -109,6 +110,18 @@ impl Bank {
         Ok(())
     }
 
+    // The same constraint applies to minimum cuts and optional
+    // widening. Return whether this dry point became part of the bed.
+    fn spread(&mut self, cut: f64, slope: f64, r: f64, stage: f64) -> bool {
+        self.cut = self.cut.max(cut - grade(slope, self.slope, r));
+        self.bank = self.bank.max(stage);
+        if !self.wet && self.native - self.cut < self.bank - 1e-10 {
+            self.fill();
+            return true;
+        }
+        false
+    }
+
     // Least cut needed to keep every wet point submerged. Spread that
     // minimum outwards in cones. If it would put a bank below adjacent
     // water, include that vertex at its own section stage and repeat.
@@ -136,11 +149,8 @@ impl Bank {
             for (j, r) in p.neighbours() {
                 let n = &mut points[j];
                 let old = n.cut;
-                n.cut = n.cut.max(cut - grade(slope, n.slope, r));
-                n.bank = n.bank.max(stage);
-                if !n.wet && n.native - n.cut < n.bank - 1e-10 {
+                if n.spread(cut, slope, r, stage) {
                     work.flood()?;
-                    n.fill();
                     // If the flood just crossed a diagonal saddle, wet
                     // the lower of its two edge-sharing intermediates.
                     if r > 1.
@@ -170,6 +180,11 @@ impl Bank {
                 }
             }
         }
+        Self::connected(points, source, work)
+    }
+
+    fn connected(points: &[Self], source: usize, work: &mut Work) -> Result<(), String> {
+        let mut queue = VecDeque::new();
         // Diagonal containment must not introduce corner-only islands.
         let mut seen = vec![false; points.len()];
         queue.push_back(source);
@@ -188,6 +203,109 @@ impl Bank {
         Ok(())
     }
 
+    // A broad nominal section can be almost dry after shoulder
+    // relaxation. Reserve depth *before* that relaxation, in order
+    // from the thread outwards. A target is optional: if its cone
+    // leaves the supported corridor, undo just this cone and try a
+    // smaller increment. No particular shape proves capacity; the
+    // integral on the published facets is the final arbiter.
+    fn capacity(
+        points: &mut [Self],
+        length: f64,
+        terminal: f64,
+        work: &mut Work,
+    ) -> Result<(), String> {
+        let mut order: Vec<_> = (0..points.len())
+            .filter(|&i| points[i].distance < 2.85)
+            .collect();
+        order.sort_by(|&a, &b| points[a].distance.total_cmp(&points[b].distance));
+        let mut queue = VecDeque::new();
+        let mut undo = Vec::new();
+        for start in order {
+            let p = &points[start];
+            let rate = (f64::from(p.sample.discharge_lps) * 0.001).max(1.35);
+            let radius = 2.2 + 0.7 * (1. - smooth(p.along / 13.));
+            if !p.wet && rate < 3. && p.distance > 1.4 && p.along < 12. && length > 30. {
+                continue;
+            }
+            if p.distance > radius
+                || p.along > 12. && !p.wet && p.distance > (0.87 + 0.16 * rate).min(2.15)
+            {
+                continue;
+            }
+            // Empirical metre targets, not velocity estimates. Keep
+            // some depth on a one-metre grid even at low discharges;
+            // both ends usually lose more of their design width.
+            let floor = 0.05 + 0.075 * (1. - smooth((rate - 2.) / 3.));
+            let outlet = 1. - smooth((length - p.along - 10.) / 6.);
+            let spring = 1. - smooth(p.along / 14.);
+            let peak = floor + (0.132 + 0.028 * outlet) * rate + 0.11 * rate * spring;
+            let target =
+                (p.native - p.stage + peak * (1. - smooth(p.distance / radius))).min(MAX_CUT);
+            if p.cut >= target || p.stage == terminal {
+                continue;
+            }
+            // Bounded backoff; finer near a shallow hillside.
+            for frac in [
+                1., 0.83, 0.68, 0.54, 0.42, 0.31, 0.23, 0.16, 0.09, 0.045, 0.015,
+            ] {
+                let p = &points[start];
+                let aim = p.cut + (target - p.cut) * frac;
+                if !p.wet && aim < p.native - p.stage + 0.025 {
+                    continue;
+                }
+                undo.push((start, points[start]));
+                points[start].cut = aim;
+                points[start].fill();
+                queue.push_back(start);
+                let mut ok = true;
+                while let Some(i) = queue.pop_front() {
+                    work.relax()?;
+                    let p = points[i];
+                    let cap = MAX_CUT.min(if p.edge == 3. && p.margin == 3. {
+                        edge_limit(2.) + 0.9
+                    } else {
+                        edge_limit(p.edge)
+                    });
+                    if undo.len() > 512
+                        || p.cut > cap
+                        || p.wet && p.margin < 2.
+                        || !p.wet && p.native - p.cut < terminal
+                        || p.wet && p.distance > 4. && p.stage > 0. && p.along > 10.
+                    {
+                        ok = false;
+                        break;
+                    }
+                    for (j, r) in p.neighbours() {
+                        let n = &mut points[j];
+                        let old = *n;
+                        let stage = if p.wet { p.stage } else { f64::NEG_INFINITY };
+                        let filled = n.spread(p.cut, p.slope, r, stage);
+                        if n.cut == old.cut && n.bank == old.bank {
+                            continue;
+                        }
+                        undo.push((j, old));
+                        if filled {
+                            work.flood()?;
+                        } else if n.cut == old.cut {
+                            continue;
+                        }
+                        queue.push_back(j);
+                    }
+                }
+                if ok {
+                    undo.clear();
+                    break;
+                }
+                for (i, p) in undo.drain(..).rev() {
+                    points[i] = p;
+                }
+                queue.clear();
+            }
+        }
+        Ok(())
+    }
+
     // Projection onto the path proposes a section; it cannot establish
     // hydraulic connectivity. Start at the thread and walk outwards
     // through wet neighbours on that section. Only a level lake can
@@ -197,6 +315,7 @@ impl Bank {
         path: &[super::Station],
         work: &mut Work,
     ) -> Result<(), String> {
+        work.walk(points.len())?;
         let mut reached = vec![false; points.len()];
         let mut queue = VecDeque::new();
         for (i, p) in points.iter().enumerate() {
@@ -231,6 +350,23 @@ impl Bank {
                     .windows(2)
                     .map(|w| (w[0].head - w[1].head) / w[0].at.distance(w[1].at))
                     .fold(0., f64::max);
+                let course = path[b].at - path[a].at;
+                let travel = (n.at - p.at).as_dvec2().dot(course.normalize_or_zero());
+                // The distance along a bend is the intervening arc, not
+                // the chord. A shelf on the inside cannot borrow a far
+                // reach's fall. Limit compression more at the outer bank.
+                let bend = if p.distance.max(n.distance) > 2.5 {
+                    1.75
+                } else {
+                    2.5
+                };
+                if step > 0.03
+                    && (travel <= 0.05 * r
+                        || span > bend * r && step > grade * r + 0.03
+                        || step > grade * span + TOLERANCE)
+                {
+                    return Err(p.error("unconnected channel sections"));
+                }
                 if step > (2. * grade).clamp(0.03, 1.8) * r + TOLERANCE {
                     return Err(p.error("excessive cross-channel fall"));
                 }
@@ -245,7 +381,7 @@ impl Bank {
                     continue;
                 }
                 let flat = (n.stage - p.stage).abs() <= TOLERANCE;
-                if flat
+                if flat && (r == 1. || !n.flat)
                     || (!n.flat && n.distance >= p.distance && (n.along - p.along).abs() <= 1.5 * r)
                 {
                     reached[j] = true;
@@ -310,7 +446,14 @@ impl Bank {
                 edge_limit(support)
             });
             if p.cut > cap + TOLERANCE {
-                return Err(p.error("bank too steep at the edge"));
+                let reason = if !p.wet && p.native - p.cut + TOLERANCE < terminal {
+                    "terminal basin above nearby ground"
+                } else if p.margin <= 3. {
+                    "bank too steep at the edge"
+                } else {
+                    "bank too steep for corridor taper"
+                };
+                return Err(p.error(reason));
             }
             p.cut = target.max(p.cut).min(cap).max(0.);
         }
@@ -356,13 +499,17 @@ impl River {
     // reach has no claim on the water. Retain the section's flow but
     // not its excavation or current on these distant shores.
     fn lake_sections(
-        &self,
+        &mut self,
         height: &impl Fn(DVec2) -> f64,
         half: i32,
         pass: i32,
         work: &mut Work,
     ) -> Result<HashMap<IVec2, (f64, usize, f64)>, String> {
-        let mut sections = self.sections();
+        let mut sections = self.sections(work)?;
+        // One classification before any discharge-dependent cut.
+        // A submerged lattice seed can be off the mathematical
+        // centreline; either is evidence for the entire flat run.
+        self.lakes.fill(false);
 
         let mut seeds: Vec<_> = sections
             .iter()
@@ -373,6 +520,19 @@ impl River {
                     .then_some((at, i, t))
             })
             .collect();
+        for &(_, i, _) in &seeds {
+            self.lakes[i] = true;
+        }
+        let mut start = 0;
+        for run in self.path.chunk_by(|a, b| a.head == b.head) {
+            let group = &mut self.lakes[start..start + run.len()];
+            if group.iter().any(|b| *b)
+                || run.len() > 1 && run.iter().any(|s| height(s.at) < s.head)
+            {
+                group.fill(true);
+            }
+            start += run.len();
+        }
         seeds.sort_unstable_by_key(|(at, i, _)| (*i, at.y, at.x));
         let mut queue = VecDeque::from(seeds);
         let mut added = Vec::new();
@@ -475,13 +635,17 @@ impl River {
         height: impl Fn(DVec2) -> f64,
         half: i32,
         pass: i32,
+        require_lake: bool,
         work: &mut Work,
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let mut sections: Vec<_> = self
             .lake_sections(&height, half, pass, work)?
             .into_iter()
             .filter(|(p, _)| p.abs().max_element() < half && p.x.abs() > pass)
             .collect();
+        if require_lake && !self.lakes.contains(&true) {
+            return Ok(false);
+        }
         sections.sort_unstable_by_key(|(p, _)| (p.y, p.x));
         let index: HashMap<_, _> = sections
             .iter()
@@ -555,6 +719,8 @@ impl River {
 
         Bank::constrain(&mut points, source, work)?;
         let terminal = self.path.last().unwrap().head;
+        Bank::capacity(&mut points, *arc.last().unwrap(), terminal, work)?;
+        Bank::connected(&points, source, work)?;
         Bank::finish(&mut points, terminal, work)?;
         // Two bounded passes tighten station constraints. check_profile
         // verifies the actual result even if the projections conflict.
@@ -566,8 +732,36 @@ impl River {
             Bank::finish(&mut points, terminal, work)?;
         }
         Bank::verify_sections(&points, &self.path, work)?;
+        // A flat may also reach a new pocket during widening. Do
+        // not silently promote it to a lake after sizing the bed.
+        let mut controls = std::collections::BTreeMap::new();
+        for (i, pair) in self.path.windows(2).enumerate() {
+            if pair[0].head == pair[1].head {
+                controls.insert(pair[0].head.to_bits(), (self.lakes[i], false));
+            }
+        }
+        for p in &points {
+            if p.wet
+                && p.native < p.stage
+                && let Some(control) = controls.get_mut(&p.stage.to_bits())
+            {
+                control.1 = true;
+            }
+        }
+        if controls.values().any(|&(lake, filled)| lake != filled) {
+            return Err("spillway cannot sustain a descending channel: wet pocket disconnected from the controlling sill".into());
+        }
         for p in &points {
             let mut sample = p.sample;
+            // Until the clipped sections are integrated this is the
+            // downstream basis, not a velocity. Never give a borrowed
+            // bay the direction of the bend behind its headland.
+            if p.distance <= 8. && (!p.flat || p.distance <= 4. || p.segment + 2 == self.path.len())
+            {
+                sample.current = (self.path[p.segment + 1].at - self.path[p.segment].at)
+                    .normalize()
+                    .as_vec2();
+            }
             let bed = (p.native - p.cut) as f32;
             // Store the nearest waterline below the dry bed. Exact
             // intersections use the incident wet endpoint on each edge.
@@ -592,6 +786,6 @@ impl River {
             }
             self.corridor.insert((p.at.y, p.at.x), (bed, sample));
         }
-        Ok(())
+        Ok(true)
     }
 }
