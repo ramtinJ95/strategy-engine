@@ -818,7 +818,7 @@ fn edited_pages_match_fresh_pixels_after_moves_deletion_and_reset() {
     world.place("other".into(), hut(50.)).unwrap();
     world.roads.insert(
         "main".into(),
-        vec![glam::DVec2::new(-65., 8.), glam::DVec2::new(65., 8.)],
+        crate::Road::Plain(vec![glam::DVec2::new(-65., 8.), glam::DVec2::new(65., 8.)]),
     );
     let initial = world.clone();
     let mut geometry = renderer.upload(&world, None).unwrap();

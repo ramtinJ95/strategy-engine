@@ -33,7 +33,7 @@ impl Snapshot<'_> {
         }
         for &p in self
             .roads()
-            .flatten()
+            .flat_map(|road| road.iter())
             .chain(self.stair_link.iter().flatten())
             .chain(
                 self.crossings
@@ -85,6 +85,23 @@ impl Snapshot<'_> {
             }
             svg.push_str(r#""/>"#);
         }
+        // Paint ground approaches below the span rectangle. Otherwise a
+        // road through the tunnel can overpaint the dashed passage and
+        // upper link, making the two levels look like a junction.
+        let paint_roads = |svg: &mut String, below: bool| {
+            let lower = |r: &&crate::Road| {
+                (!self.world.spans.is_empty() && r.level() == crate::terrain::GROUND) == below
+            };
+            for road in self.roads().filter(lower) {
+                stroke(svg, road, ROAD_RADIUS, "#b08a5f");
+            }
+            for path in self.paths.values().flatten().filter(lower) {
+                stroke(svg, path, PATH_RADIUS, "#ffe1a3");
+            }
+        };
+        if !self.world.spans.is_empty() {
+            paint_roads(&mut svg, true);
+        }
         for r in self.world.spans.values() {
             let b = r.bounds();
             let [w, h] = r.size;
@@ -126,12 +143,7 @@ impl Snapshot<'_> {
                 );
             }
         }
-        for road in self.roads() {
-            stroke(&mut svg, road, ROAD_RADIUS, "#b08a5f");
-        }
-        for path in self.paths.values().flatten() {
-            stroke(&mut svg, path, PATH_RADIUS, "#ffe1a3");
-        }
+        paint_roads(&mut svg, false);
         for (id, site) in &self.world.sites {
             if let Some(tree) = &site.model.tree {
                 let crown = crate::routes::projection(tree.crown);

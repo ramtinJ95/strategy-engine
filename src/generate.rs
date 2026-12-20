@@ -233,6 +233,7 @@ impl Recipe {
         let half = f64::from(self.side) / 2.;
         session.execute(Command::Road {
             id: "pass".into(),
+            level: None,
             points: vec![
                 [1., -half],
                 [-1., -29.],
@@ -266,6 +267,7 @@ impl Recipe {
         for (row, z) in streets.into_iter().enumerate() {
             session.execute(Command::Road {
                 id: format!("market-{}", row + 1),
+                level: None,
                 points: vec![[-79., z], [79., z]],
             })?;
         }
@@ -274,6 +276,7 @@ impl Recipe {
         for (i, x) in [-40., 0., 40.].into_iter().enumerate() {
             session.execute(Command::Road {
                 id: format!("link-{}", i + 1),
+                level: None,
                 points: streets.map(|z| [x + layout.offset(4), z]).to_vec(),
             })?;
         }
@@ -408,6 +411,7 @@ impl Recipe {
             session
                 .execute(Command::Road {
                     id: name.into(),
+                    level: None,
                     points: vec![[-radius, z], [radius, z]],
                 })
                 .map(|_| ())

@@ -1,6 +1,6 @@
 //! One replayable, fixed-step movement trial. No wall clock, RNG or renderer.
-use crate::{Hit, World, geometry, in_bounds};
-use glam::{DVec2, DVec3, Vec3Swizzles};
+use crate::{Hit, RoutePoint, World, geometry, in_bounds};
+use glam::{DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +34,22 @@ pub enum Route {
     Via(Vec<Waypoint>),
 }
 
+#[derive(Clone, Copy)]
+struct Resolved<'a> {
+    pos: DVec3,
+    level: &'a str,
+}
+
+impl<'a> RoutePoint<'a> {
+    fn lift(self, world: &World, lift: f64) -> Resolved<'a> {
+        let y = world.road_height(self.at, self.level) + lift;
+        Resolved {
+            pos: DVec3::new(self.at.x, y, self.at.y),
+            level: self.level,
+        }
+    }
+}
+
 impl Route {
     fn requested(&self, index: usize) -> Option<&str> {
         match self {
@@ -43,24 +59,29 @@ impl Route {
         }
     }
 
-    fn custom_points(
+    pub(crate) const POINT_COUNTS: std::ops::RangeInclusive<usize> = 2..=4096;
+    pub(crate) const LIMIT: &str = "travel requires 2..4096 points within +/-10000 m";
+
+    fn custom_points<'a>(
         &self,
-        world: &World,
+        world: &'a World,
         lift: f64,
         points: impl ExactSizeIterator<Item = [f64; 2]>,
-    ) -> Result<Vec<DVec3>, String> {
-        const LIMIT: &str = "travel requires 2..4096 points within +/-10000 m";
-        if !(2..=4096).contains(&points.len()) {
-            return Err(LIMIT.into());
+    ) -> Result<Vec<Resolved<'a>>, String> {
+        if !Self::POINT_COUNTS.contains(&points.len()) {
+            return Err(Self::LIMIT.into());
         }
         points
             .enumerate()
             .map(|(i, at)| {
                 if !in_bounds(at.into()) {
-                    return Err(LIMIT.into());
+                    return Err(Self::LIMIT.into());
                 }
-                let h = world.surface_at(at.into(), self.requested(i))?.elevation;
-                Ok(DVec3::new(at[0], lift + h, at[1]))
+                let support = world.surface_at(at.into(), self.requested(i))?;
+                Ok(Resolved {
+                    pos: DVec3::new(at[0], lift + support.elevation, at[1]),
+                    level: support.level,
+                })
             })
             .collect()
     }
@@ -156,13 +177,14 @@ impl Levels {
     fn profile(
         &mut self,
         world: &World,
-        input: Vec<DVec3>,
+        input: Vec<Resolved<'_>>,
         route: &Route,
         lift: f64,
         size: DVec3,
     ) -> Result<(Vec<DVec3>, Option<Stop>), String> {
         let explicit = matches!(route, Route::Points(_) | Route::On { .. } | Route::Via(_));
         if world.spans.is_empty() && world.terrace.is_none() {
+            let input = input.into_iter().map(|p| p.pos).collect();
             let path = if explicit && let Some(field) = &world.relief {
                 field.profile(input, lift)?
             } else {
@@ -171,8 +193,8 @@ impl Levels {
             let stop = sweep_legs(world, &path, 1, size, None)?;
             return Ok((path, stop));
         }
-        let mut path = vec![input[0]];
-        let mut owner = world.surface_at(input[0].xz(), route.requested(0))?.level;
+        let mut path = vec![input[0].pos];
+        let mut owner = input[0].level;
         if !world.spans.is_empty() {
             self.0.push((0, owner.into()));
         }
@@ -184,9 +206,10 @@ impl Levels {
                 .chain(world.spans.values().filter_map(|s| s.flight()))
         };
         let mut stop = None;
-        for (i, pair) in input.windows(2).enumerate() {
+        for leg in input.windows(2) {
+            let pair = [leg[0].pos, leg[1].pos];
             let (a, b) = (pair[0].xz(), pair[1].xz());
-            let next = world.surface_at(b, route.requested(i + 1))?.level;
+            let next = leg[1].level;
             let first = path.len();
             let link = flights().find_map(|f| f.direction(a, b).map(|up| (f, up)));
             if let Some((flight, up)) = link {
@@ -216,7 +239,7 @@ impl Levels {
                 path.extend_from_slice(&leg[1..leg.len() - 1]);
             }
             path.push(pair[1]);
-            if path.len() > 4096 {
+            if path.len() > *Route::POINT_COUNTS.end() {
                 return Err("terrain profile exceeds 4096 points".into());
             }
             // A layout edit ends the trial. Sweep this fixed profile up to
@@ -254,25 +277,24 @@ impl Motion {
         }
         let (size, y) = geometry::body(width, height)?;
         let mut between = None;
-        let lift = |p: DVec2| {
-            let height = world.surface_at(p, None)?.elevation;
-            Ok::<_, String>(DVec3::new(p.x, y + height, p.y))
-        };
         let points: Vec<_> = match &route {
             Route::Doorway(id) => {
                 let (from, to) = world.entry_line(id, y)?;
-                vec![from, to]
+                let level = world.site_level(&world.sites[id]);
+                vec![Resolved { pos: from, level }, Resolved { pos: to, level }]
             }
             Route::Path(id) => {
                 let (_, inside) = world.entry_line(id, y)?;
                 let snapshot = world.snapshot();
                 let path = snapshot.path(id)?;
-                path.iter()
+                path.tagged(world)
                     .rev()
-                    .copied()
-                    .map(lift)
-                    .chain([Ok(inside)])
-                    .collect::<Result<_, _>>()?
+                    .map(|p| p.lift(world, y))
+                    .chain([Resolved {
+                        pos: inside,
+                        level: path.owner(world),
+                    }])
+                    .collect()
             }
             Route::Between { from, to } => {
                 let (_, origin) = world.entry_line(from, y)?;
@@ -282,17 +304,25 @@ impl Motion {
                     None => world.snapshot().between(from, to)?,
                 };
                 between = Some([from.clone(), to.clone()]);
-                std::iter::once(Ok(origin))
-                    .chain(route.into_iter().map(lift))
-                    .chain([Ok(destination)])
-                    .collect::<Result<_, _>>()?
+                let start = Resolved {
+                    pos: origin,
+                    level: route[0].level,
+                };
+                let end = Resolved {
+                    pos: destination,
+                    level: route.last().unwrap().level,
+                };
+                std::iter::once(start)
+                    .chain(route.into_iter().map(|p| p.lift(world, y)))
+                    .chain([end])
+                    .collect()
             }
             Route::Points(points) | Route::On { points, .. } => {
                 route.custom_points(world, y, points.iter().copied())?
             }
             Route::Via(points) => route.custom_points(world, y, points.iter().map(|p| p.at))?,
         };
-        if points.windows(2).any(|p| p[0] == p[1]) {
+        if points.windows(2).any(|p| p[0].pos == p[1].pos) {
             return Err("travel legs must have nonzero length".into());
         }
         let mut levels = Levels::default();
@@ -319,6 +349,10 @@ impl Motion {
 
     pub fn moving(&self) -> bool {
         matches!(self.status, MotionStatus::Moving)
+    }
+
+    pub(crate) fn changes_level(&self) -> bool {
+        self.levels.0.len() > 1
     }
 
     pub(crate) fn level_at(&self, next: usize, position: DVec3) -> Option<&str> {

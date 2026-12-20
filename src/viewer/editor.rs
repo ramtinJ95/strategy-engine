@@ -72,6 +72,7 @@ impl Editor {
             if matches!(
                 cmd,
                 Command::Inspect {}
+                    | Command::Route { .. }
                     | Command::SupplyPlan {}
                     | Command::Census {}
                     | Command::Resident { .. }

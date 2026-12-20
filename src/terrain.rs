@@ -194,7 +194,15 @@ impl World {
             limit: stop.unwrap_or(cast.limit),
             ..cast
         };
-        let overlaps = |bounds: Bounds, flight: Option<Flight>| {
+        enum Obstacle {
+            Solid(Slab),
+            Stairs(Flight),
+        }
+        let overlaps = |obstacle: Obstacle| {
+            let bounds = match &obstacle {
+                Obstacle::Solid(s) => s.footprint(),
+                Obstacle::Stairs(f) => f.bounds(0.),
+            };
             let lo = DVec3::new(bounds.min.x, f64::NEG_INFINITY, bounds.min.y);
             let hi = DVec3::new(bounds.max.x, f64::INFINITY, bounds.max.y);
             let Some((enter, exit)) = cast.interval([lo, hi]) else {
@@ -202,7 +210,7 @@ impl World {
             };
             // The toe itself is ground (Slab::contains). Exclude a
             // parallel touch or an isolated contact on that south edge.
-            if flight.is_some() {
+            if matches!(obstacle, Obstacle::Stairs(_)) {
                 let south = bounds.max.y + half;
                 if (cast.delta.z == 0. && a.y == south)
                     || (cast.delta.z != 0.
@@ -213,29 +221,32 @@ impl World {
                 }
             }
             // Only tangency at the stop is legal, never an initial
-            // penetration. Each touching flight must itself block the
+            // penetration. Each touching obstacle must itself block the
             // body, regardless of which simultaneous hit was reported.
             let starts_inside =
                 a.cmpgt(bounds.min - half).all() && a.cmplt(bounds.max + half).all();
             if Some(enter) != stop || starts_inside {
                 return true;
             }
-            flight.is_some_and(|f| !f.treads().any(|s| cast.touches_at([s.min, s.max], enter)))
+            let blocks = |s: Slab| cast.touches_at([s.min, s.max], enter);
+            match obstacle {
+                Obstacle::Solid(s) => !blocks(s),
+                Obstacle::Stairs(f) => !f.treads().any(blocks),
+            }
         };
-        let overlaps_flight = |f: Flight| overlaps(f.bounds(0.), Some(f));
         if let Some(t) = self.terrace {
             if a.y <= t.edge_z {
                 return a.y.max(b.y) + half <= t.edge_z;
             }
-            if overlaps(t.shelf().footprint(), None) || overlaps_flight(t.flight()) {
+            if overlaps(Obstacle::Solid(t.shelf())) || overlaps(Obstacle::Stairs(t.flight())) {
                 return false;
             }
         }
         !self.spans.values().any(|span| {
             span.slabs()
                 .into_iter()
-                .any(|s| s.role == Role::Shoulder && overlaps(s.footprint(), None))
-                || span.flight().is_some_and(overlaps_flight)
+                .any(|s| s.role == Role::Shoulder && overlaps(Obstacle::Solid(s)))
+                || span.flight().is_some_and(|f| overlaps(Obstacle::Stairs(f)))
         })
     }
 
@@ -310,6 +321,16 @@ impl World {
     pub fn surface(&self, p: DVec2) -> (f64, Option<Part>) {
         self.upper_at(p, None)
             .map_or_else(|| self.base_surface(p), |s| (s.elevation, s.part))
+    }
+
+    // Network points already have a validated owner. In particular a
+    // tunnel vertex must not be lifted onto the deck above it.
+    pub(crate) fn road_height(&self, p: DVec2, level: &str) -> f64 {
+        if level == GROUND {
+            self.base_surface(p).0
+        } else {
+            self.spans[level].height
+        }
     }
 
     fn base_surface(&self, p: DVec2) -> (f64, Option<Part>) {

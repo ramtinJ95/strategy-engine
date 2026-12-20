@@ -445,6 +445,7 @@ fn loaded_entrances_fit_all_roofs_and_landmarks() {
                     let road = normal.perp() * 5.;
                     s.execute(Command::Road {
                         id: "lane".into(),
+                        level: None,
                         points: vec![(-road).into(), road.into()],
                     })
                     .unwrap();
@@ -498,6 +499,7 @@ fn shared_setback_turns_clear_both_open_leaves() {
             let road = t * 3.05;
             s.execute(Command::Road {
                 id: "lane".into(),
+                level: None,
                 points: vec![(road - n * 5.).into(), (road + n * 5.).into()],
             })
             .unwrap();
@@ -517,10 +519,17 @@ fn shared_setback_turns_clear_both_open_leaves() {
                 .unwrap();
             }
             let paths = s.world.snapshot().paths;
-            assert_eq!(paths["a"], Some(vec![n * 2., turn, turn + road]));
+            assert_eq!(
+                paths["a"],
+                Some(crate::Road::Plain(vec![n * 2., turn, turn + road]))
+            );
             assert_eq!(
                 paths["b"],
-                Some(vec![turn - t * 3.5, turn - t * 2.75, turn + road])
+                Some(crate::Road::Plain(vec![
+                    turn - t * 3.5,
+                    turn - t * 2.75,
+                    turn + road
+                ]))
             );
             for width in [0.6, 0.8] {
                 for id in ["a", "b"] {

@@ -16,7 +16,7 @@ pub(super) fn write(
     tx: &Transaction<'_>,
     recipe: Recipe,
     pass: &World,
-    paths: &[&Vec<DVec2>],
+    paths: &[&crate::Road],
 ) -> super::storage::Result<f32> {
     let terrain = recipe.highland_relief();
     let halo = super::storage::halo(recipe);
