@@ -424,15 +424,16 @@ test remain open.
 - [x] Probe rain cover without changing shelter for a cutaway (#6, #47)
 - [x] Save and replay fixed resident daylight from 10:00 to 14:00 (#58)
 - [x] Fit the shadow map to visible receivers away from noon (#73)
-- [ ] Compare one full-scene stop at the image edge against the unfitted shadow box, since the all-caster check renders both sides into the same fitted map
+- [x] Compare one full-scene stop at the image edge against the unfitted shadow box, since the all-caster check renders both sides into the same fitted map (#78)
 - [ ] Use one padding factor for the fitted and unfitted shadow boxes so the fitted box is never the wider one
-- [ ] Gate the 30° and 15° eave rows and the azimuth 0° foot rows in the low-sun contact test, not only 8° at -57°
-- [ ] Test `Camera::traffic_view` with a floor below zero together with a non-noon sun
-- [ ] Derive both wall-light test rays from stated azimuths and elevations and move the 14:00 west-wall sample away from saturation (254/255)
-- [ ] Run the stale room-guard control in both Forest and Town in the debug graphics selection
-- [ ] Exercise an east-facing door in a sun-pass visibility test
-- [ ] Check the lifted-roof draw bound at street and settlement zoom in the debug graphics selection
-- [ ] Reword the three remaining CI comments in `src/render/tests/buildings.rs` and `src/render/tests/daylight.rs` to describe local verification
+- [x] Gate the 30° and 15° eave rows and the azimuth 0° foot rows in the low-sun contact test, not only 8° at -57° (#78)
+- [x] Test `Camera::traffic_view` with a floor below zero together with a non-noon sun (#78)
+- [x] Derive both wall-light test rays from stated azimuths and elevations and move the 14:00 west-wall sample away from saturation (254/255) (#78)
+- [x] Run the stale room-guard control in both Forest and Town in the debug graphics selection (#78)
+- [x] Exercise an east-facing door in a sun-pass visibility test (#78)
+- [x] Check the lifted-roof draw bound at street and settlement zoom in the debug graphics selection (#78)
+- [x] Reword the three remaining CI comments in `src/render/tests/buildings.rs` and `src/render/tests/daylight.rs` to describe local verification (#78)
+- [ ] Re-measure the 14:00 perimeter gate on a second graphics backend before relying on it there: 200 required against 204 measured leaves a four-pixel margin
 - [ ] Approve the lighting colours (human check)
 - [ ] Light the settlement through day and night and add rain
 - [ ] Inspect roof edges, shadows and foliage in motion at noon, dusk and night, dry and wet (human check)
@@ -533,6 +534,10 @@ package without invalidating genuinely dry regions.
 - [ ] Match fingerprints for a wet `map` and an independent dry `map` followed by the same `hydrology` edit, regardless of terrain allocation
 - [ ] Change only the sign of a spillway coordinate in the fingerprint field tests
 - [ ] Revisit direct `Flow` and `Demand` field reads in `initializer`; only the lane and supply walks destructure them exhaustively
+- [x] [Open a named resident scenario revision and verify its authored plan](testing.md#open-a-named-scenario-revision) (#75)
+- [ ] Give the scenario test a unique temporary directory and a cleanup guard instead of relying on the process ID and successful completion
+- [ ] Report JSON syntax errors in malformed scenario commands instead of falling through to the resident decoder and reporting an unknown operation
+- [ ] Test that fingerprinting rejects files longer than their length prefix on non-Unix targets without relying on `/dev/zero`
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart

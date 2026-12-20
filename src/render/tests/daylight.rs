@@ -23,6 +23,34 @@ pub(super) fn low_suns() -> impl Iterator<Item = (i32, i32, Light)> {
 }
 
 #[test]
+fn daylight_traffic_reaches_a_receiver_below_zero() {
+    let c = Camera {
+        span: 8.,
+        yaw: 0.,
+        tilt: Some(60.),
+        target_y: -8.,
+        ..Camera::default()
+    }
+    .resolve()
+    .unwrap();
+    let sun = Vec3::new(-1., 15_f32.to_radians().tan(), 0.);
+    let body = DVec3::new(-11., -7.88, 0.);
+    // The head is 2.02 m above the floor. Its shadow moves 7.54 m
+    // east into the image (x = -3.46), well beyond the noon guard.
+    assert!(c.traffic_view(-9., sun)(body));
+    assert!(!c.traffic_view(-9., camera::SUN)(body));
+    assert!(!c.traffic_view(-8., sun)(body));
+    assert!(!c.traffic_view(-9., sun)(body - DVec3::X * 6.));
+
+    // Also straddle the conservative submission bound at an authored
+    // time: half-span + 2 m + 2.12 m times 1.495 (14:00) or 1.4 (noon).
+    let near = DVec3::new(-9.06, -7.88, 0.);
+    let afternoon = crate::Environment::new(840).unwrap().light();
+    assert!(c.traffic_view(-9., afternoon.direction)(near));
+    assert!(!c.traffic_view(-9., camera::SUN)(near));
+}
+
+#[test]
 #[ignore = "offscreen traffic caster; requires a wgpu adapter"]
 fn traffic_retains_an_invisible_walker_whose_shadow_enters_the_image() {
     let c = Camera {
@@ -95,24 +123,32 @@ fn traffic_retains_an_invisible_walker_whose_shadow_enters_the_image() {
     assert!(depth == r.readback(r.shadow.texture()).unwrap());
 }
 
-// Independent of the uniform and the sun projection. Both checks use
-// these same authored vectors, not the sampled frame direction.
-const RAYS: [(u16, DVec3); 2] = [
-    (600, DVec3::new(-0.56, 1., 0.96)),
-    (840, DVec3::new(-1.10, 1., 0.16)),
-];
+// Azimuth from +Z towards +X, elevation above horizontal, in degrees.
+// Scale to one metre of rise for the ground casts. Neither oracle reads
+// a direction from the renderer or the sampled daylight keys.
+fn wall_rays() -> [(u16, DVec3); 2] {
+    [
+        (600, -30.256437_f64, 41.979921_f64),
+        (840, -81.724107, 41.975309),
+    ]
+    .map(|(minute, az, el)| {
+        let (x, z) = az.to_radians().sin_cos();
+        let run = el.to_radians().tan().recip();
+        (minute, DVec3::new(x * run, 1., z * run))
+    })
+}
 
 #[test]
 #[ignore = "read back direct light on two wall normals; requires a wgpu adapter"]
 fn daylight_lit_walls_follow_the_authored_rays() {
-    // White, untextured plaster makes the output just sRGB(illumination).
+    // Neutral untextured plaster leaves headroom on the west wall.
     // Stay below the windows, away from trim and the overhang shadow.
     let mut world = World::default();
     let hall = crate::Site::new([0.; 2], [6.; 2], Some(crate::Side::North));
     world.place("hall".into(), hall).unwrap();
     let model = std::sync::Arc::get_mut(&mut world.sites.get_mut("hall").unwrap().model).unwrap();
     for (_, paint) in &mut model.pieces {
-        *paint = [255, 255, 255, crate::geometry::finish::PLAIN];
+        *paint = [216, 216, 216, crate::geometry::finish::PLAIN];
     }
     let cam = Camera {
         size: [320, 200],
@@ -127,18 +163,24 @@ fn daylight_lit_walls_follow_the_authored_rays() {
     let mut r = Renderer::new().unwrap();
     let target = r.target(cam.size);
     let g = r.upload(&world, None).unwrap();
-    for (minute, ray) in RAYS {
+    let mut west = [0; 2];
+    for (i, (minute, ray)) in wall_rays().into_iter().enumerate() {
         world.environment = crate::Environment::new(minute).unwrap();
         let mut frame = Frame::default();
         frame.prepare(&world, None, cam, world.height_bounds()[0]);
         r.draw(&g, cam, &target, None, &frame);
         let pixels = r.readback(&target.output).unwrap();
-        for n in [Vec3::Z, Vec3::NEG_X] {
+        for n in [Vec3::NEG_X, Vec3::Z] {
             let p = cam.project(n * 3. + Vec3::Y * 0.65);
             let red = pixels[(p.y as usize * cam.size[0] as usize + p.x as usize) * 4];
             let cosine = n.dot(ray.as_vec3().normalize());
-            let linear = frame.light.ambient.x * 0.84 + frame.light.direct.x * cosine;
+            let (fill, key) = [(0.40, 0.86), (0.41, 0.88)][i];
+            let pigment = ((216_f32 / 255. + 0.055) / 1.055).powf(2.4);
+            let linear = pigment * (fill * 0.84 + key * cosine);
             let expected = 255. * (1.055 * linear.powf(1. / 2.4) - 0.055);
+            if n == Vec3::NEG_X {
+                west[i] = red;
+            }
             eprintln!("{minute} {n}: {red} vs {expected}");
             // Allow one output level for sRGB conversion and quantization.
             assert!(
@@ -147,6 +189,11 @@ fn daylight_lit_walls_follow_the_authored_rays() {
             );
         }
     }
+    // 179.20 vs 215.21 from the two west cosines, less one level at each end.
+    assert!(
+        west[1].saturating_sub(west[0]) >= 34 && west[1] <= 217,
+        "{west:?}"
+    );
 }
 
 // The oracle knows the two authored source directions, not the renderer's
@@ -178,7 +225,7 @@ fn daylight_ground_shadows_follow_the_authored_rays() {
     let target = r.target(cam.size);
     let bare = r.upload(&World::default(), None).unwrap();
     let buildings = r.upload(&world, None).unwrap();
-    for (minute, ray) in RAYS {
+    for (minute, ray) in wall_rays() {
         world.environment = crate::Environment::new(minute).unwrap();
         let mut frame = Frame::default();
         frame.prepare(&world, None, cam, world.height_bounds()[0]);
@@ -298,7 +345,7 @@ fn daylight_contacts_match_the_finer_map_at_the_fixed_stops() {
     for name in ["town", "forest"] {
         let mut world = load(name);
         let geometry = r.upload(&world, None).unwrap();
-        // One absolute budget per zoom, including noon. CI also checks
+        // One absolute budget per zoom, including noon. Local checks include
         // interior peaks; the release probe checks every supported minute.
         for (camera, (limit, peak, fitted_peak)) in stops().into_iter().zip([
             ((2.5, 0.125), 665, 703),
@@ -354,6 +401,97 @@ fn daylight_contacts_match_the_finer_map_at_the_fixed_stops() {
     }
 }
 
+#[test]
+#[ignore = "image edge against an unfitted all-caster shadow map; requires a wgpu adapter"]
+fn daylight_edge_receivers_keep_the_unfitted_shadows() {
+    let r = Renderer::new().unwrap();
+    let town = load("town");
+    // The afternoon perimeter includes solid shadows of offscreen casters.
+    for (minute, direction, minimum) in
+        [(600, "-0.56, 1., 0.96", 100), (840, "-1.10, 1., 0.16", 200)]
+    {
+        let shadows = edge_shadows(&r, &town, minute, direction);
+        eprintln!("{minute}: {shadows} edge shadows");
+        assert!(shadows >= minimum, "{minute}: {shadows}");
+    }
+}
+
+fn edge_shadows(r: &Renderer, town: &World, minute: u16, direction: &str) -> usize {
+    let c = super::buildings::stops([960, 600])[1];
+    let target = r.target(c.size);
+    let frame = Frame {
+        light: crate::Environment::new(minute).unwrap().light(),
+        ..Default::default()
+    };
+    // Keep the actual eye projection, shadow comparison and MSAA resolve.
+    // Red reports visibility and green reports receiver coverage.
+    let shader = include_str!("../settlement.wgsl");
+    let output = "return vec4f(color * cavity * (sky + direct * key.direct), 1.);";
+    assert_eq!(shader.matches(output).count(), 1);
+    let probe = shader.replace(
+        output,
+        "return vec4f(visibility, select(0., 1., inside), color.x, 1.);",
+    );
+    // Independent legacy square for this 84 m stop: half-span 42,
+    // twice the half-height 52.5, 8 m guard, depth twice the half-side.
+    // Replace both rasterization and sampling, including tree casters.
+    assert_eq!(probe.matches("clip(scene.light, ").count(), 4);
+    let caster = probe.replace("clip(scene.light, ", "square(");
+    let square = format!(
+        r#"{caster}
+fn square(p: vec3f) -> vec4f {{
+    let l = normalize(vec3f({direction}));
+    let x = normalize(cross(vec3f(0., 1., 0.), l));
+    let d = p + vec3f(scene.origin.x, 0., scene.origin.y) - vec3f(17., 3., -17.);
+    let half_side = length(vec2f(42., 52.5)) + 8.;
+    return vec4f(dot(x, d) / half_side, dot(cross(l, x), d) / half_side,
+                 (2. * half_side - dot(l, d) - 0.1) / (4. * half_side - 0.1), 1.);
+}}
+"#,
+    );
+    let mut g = r.upload(town, None).unwrap();
+    let mut draw = |source: String, all| {
+        let mut renderer = Renderer::with_shader(
+            r.device.clone(),
+            r.queue.clone(),
+            r.backend.clone(),
+            gpu::ShaderModuleDescriptor {
+                label: Some("edge visibility"),
+                source: gpu::ShaderSource::Wgsl(source.into()),
+            },
+            SHADOW_SIDE,
+        )
+        .unwrap();
+        g.disable_culling = all;
+        renderer.draw(&g, c, &target, None, &frame);
+        renderer.readback(&target.output).unwrap()
+    };
+    let reference = draw(square, true);
+    let fitted = draw(probe, false);
+    let [w, h] = c.size.map(|n| n as usize);
+    let mut shadows = 0;
+    for (x, y) in (0..w)
+        .flat_map(|x| [(x, 0), (x, h - 1)])
+        .chain((1..h - 1).flat_map(|y| [(0, y), (w - 1, y)]))
+    {
+        let i = (y * w + x) * 4;
+        assert_eq!([reference[i + 1], fitted[i + 1]], [255; 2], "{x},{y}");
+        // Avoid comparing different texel grids at the shadow terminator.
+        // Require a solid reference shadow across the surrounding patch.
+        let patch = |p: usize, n: usize| p.saturating_sub(3)..=(p + 3).min(n - 1);
+        if patch(y, h).all(|v| patch(x, w).all(|u| reference[(v * w + u) * 4] == 0)) {
+            shadows += 1;
+            // Half visibility encodes to sRGB level 188.
+            assert!(
+                fitted[i] < 188,
+                "{minute}: lost shadow at {x},{y}: {}",
+                fitted[i]
+            );
+        }
+    }
+    shadows
+}
+
 fn visibility(depth: &[u8], q: Vec3) -> f32 {
     // Reconstruct the 2x2 LessEqual footprint in the actual depth buffer.
     let side = SHADOW_SIDE as usize;
@@ -389,6 +527,7 @@ fn daylight_low_sun_contacts() {
     for (el, az, light) in low_suns() {
         let sun = light.direction;
         let mut blocked: [Vec<Vec3>; 3] = Default::default();
+        let mut lit_foot = Vec::new();
         for i in 0..80 {
             for j in 0..32 {
                 let u = (i as f32 + 0.5) / 80. - 0.5;
@@ -406,17 +545,31 @@ fn daylight_low_sun_contacts() {
                         && (k != 0 || hit.part == Part::Roof)
                     {
                         blocked[k].push(p);
+                    } else if k == 1 {
+                        lit_foot.push(p);
                     }
                 }
             }
         }
         let counts = blocked.each_ref().map(Vec::len);
-        assert_eq!(counts[2], 2560);
+        // Two identical Metal runs. Allow two samples per new row for
+        // sub-texel raster rounding at the 0.5 comparison boundary.
+        let limits = |measured: [usize; 3]| measured.map(|n| n + 2);
+        let (roof_count, roof_limit, foot_count, foot, dark) = match (el, az) {
+            (30, -57) => (1158, limits([15, 27, 45]), 2551, [2, 0, 17], [0, 2, 0]),
+            (15, -57) => (436, limits([0, 0, 7]), 2551, [2, 0, 17], [0, 2, 0]),
+            (8, -57) => (214, [10, 10, 20], 2551, [2, 0, 17], [0, 2, 0]),
+            (30, 0) => (624, limits([0, 0, 68]), 403, [15, 27, 42], [22, 104, 223]),
+            (15, 0) => (232, limits([0, 0, 0]), 57, [19, 19, 0], [0, 122, 263]),
+            (8, 0) => (72, limits([0, 0, 0]), 0, [0, 0, 0], [0, 160, 320]),
+            _ => unreachable!(),
+        };
+        assert_eq!(counts, [roof_count, foot_count, 2560]);
         let frame = Frame {
             light,
             ..Default::default()
         };
-        for (mut c, limit) in stops().into_iter().zip([10, 10, 20]) {
+        for (i, mut c) in stops().into_iter().enumerate() {
             c.target = [0.; 2];
             r.draw(&g, c, &target, None, &frame);
             let depth = r.readback(r.shadow.texture()).unwrap();
@@ -433,13 +586,16 @@ fn daylight_low_sun_contacts() {
             );
             assert_eq!(misses[2], 0);
             if az == -57 {
-                assert_eq!(counts[1], 2551);
                 assert!(misses[1] <= 20);
-                if el == 8 {
-                    assert_eq!(counts[0], 214);
-                    assert!(misses[0] <= limit);
-                }
             }
+            assert!(misses[0] <= roof_limit[i]);
+            let false_dark = lit_foot
+                .iter()
+                .filter(|p| visibility(&depth, matrix.transform_point3(**p)) < 0.5)
+                .count();
+            eprintln!("foot false dark {false_dark}/{}", lit_foot.len());
+            assert!(misses[1] <= foot[i] + 2);
+            assert!(false_dark <= dark[i] + 2);
         }
     }
 }
@@ -449,7 +605,7 @@ fn daylight_low_sun_contacts() {
 fn daylight_eave_contacts_agree_with_the_physical_roof() {
     let mut r = Renderer::new().unwrap();
     let south = crate::Site::new([0.; 2], [7., 6.], Some(crate::Side::West));
-    // CI keeps noon, the endpoints and worst eave fractions.
+    // Local debug verification keeps noon, the endpoints and worst eave fractions.
     let minutes = (600..=840)
         .filter(|m| !cfg!(debug_assertions) || [600, 601, 631, 676, 720, 840].contains(m));
     check_eave(&mut r, south, Vec3::Z, minutes);
