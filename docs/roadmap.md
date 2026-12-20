@@ -254,7 +254,8 @@ at both releases. A reopened lake also matches on both sides of a seam.
 The survey is read-only. Walkers cannot cross the channel.
 An opt-in Highlands package can return an itinerary before the camera
 loads either endpoint. The itinerary alone does not check clearance.
-A solo walk checks the route once and can finish with the camera elsewhere.
+Solo walks and traffic lanes check the route once. A held shuttle and
+opposing walkers can finish with the camera elsewhere.
 
 At a region edge, walk on the deck and query flow beneath it at the same
 point. The pass still assumes dry, level ground at zero.
@@ -291,6 +292,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Match [resident surface, water and sweep results off camera](testing.md#probe-physical-terrain-and-obstacles-without-a-camera) with a bounded simulation cache
 - [ ] [Forecast one body across streamed regions](testing.md#forecast-a-crossing-without-loading-the-view) without starting a trial or loading the view
 - [ ] [Step one walker across unloaded regions](testing.md#step-a-walker-across-unloaded-regions) on the same ticks as the resident walk and refuse conflicting saves
+- [ ] Match [opposing traffic and a held shuttle](testing.md#run-opposing-traffic-off-camera) to resident waits and arrival ticks across unloaded region boundaries
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
 - [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)
@@ -323,8 +325,8 @@ point. The pass still assumes dry, level ground at zero.
 **Next check:** fit the approaches to graded relief before carrying a road
 over water between sloping banks. Then generate a
 cave beneath a walkable ridge and repeat the two-walker trial on real overlapping
-terrain. For streamed routes, compare opposing walkers and their waits
-with the resident map while both endpoints are off camera. Then take a layered
+terrain. For streamed routes, compare stock and deliveries with the resident
+map while both endpoints are off camera. Then take a layered
 crossing across a region boundary without adding a junction. Phase 4 owns smoother
 wet banks (interpolate the pigment, not the finish ID) and streaks that
 follow the current instead of the world axes.
