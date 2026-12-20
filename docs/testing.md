@@ -3564,6 +3564,27 @@ at the leg start, end or earlier collision. On stairs a 0.045 m half-boot
 gets 0.005 m margin at each riser. Horizontal measurements scale down
 below 0.6 m width. The read itself neither advances nor draws the walker.
 
+On flat ground, check a transfer of support that rounds just past step
+15 if computed by dividing the accepted distance by 0.24:
+
+```jsonl
+{"op":"travel","route":{"points":[[0,0],[8,0]]},"speed":2,"width":0.6,"height":1.8}
+{"op":"step","ticks":107}
+{"op":"pose","id":0}
+{"op":"step","ticks":1}
+{"op":"pose","id":0}
+{"op":"step","ticks":1}
+{"op":"pose","id":0}
+```
+
+At tick 107 the right foot is about 0.03349 m up. At 108 both report
+`planted: true` and exactly zero height. At 109 the left is about
+0.03349 m up. When speed and the capped width round-trip in micrometres,
+the boundary check uses integer products and accepted ticks, not time
+spent waiting. Finer inputs keep their original fractional phase rather
+than rounding into contact. Horizontal samples always use the committed
+distance.
+
 ### Draw the ridge footfalls
 
 Capture the same walker twice, with the camera fixed behind the stairs:

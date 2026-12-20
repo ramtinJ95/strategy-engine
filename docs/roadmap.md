@@ -566,6 +566,7 @@ but cannot keep a population working across streamed regions.
 - [ ] Drop the separate `height` argument of `Mesh::stairs` now that `Flight` carries it
 - [ ] Take riser 0's bottom vertex in `Flight::append` from the next tread's top instead of `edge - rise` (up to 2 ULP apart on the 51 heights where `rise * steps != height`)
 - [ ] Pin double stance when rounding leaves the step fraction near zero instead of exactly zero
+- [ ] Plant both feet at [exact step boundaries](testing.md#inspect-foot-contacts) using accepted ticks, including after a hold
 - [ ] Draw both [walker soles](testing.md#draw-the-ridge-footfalls) from the same contacts in colour and shadow (in review: #111)
 - [ ] Check the [crate and hand attachments](testing.md#haul-crates-through-a-tight-entrance) through a turn, a blocked door and the empty return
 - [ ] Check footfalls and moving attachments on stairs (human check)
