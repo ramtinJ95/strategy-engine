@@ -51,7 +51,9 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `supply_plan` | Export stock, crew sizes and remaining requests once everyone is home. |
 | `convoy` | Hold, divert or release one zero-based traffic `lane`. Returns the full traffic state. |
 | `census` | Read population, road occupancy, queues, arrivals and CPU worker usage without the agent list. |
-| `lane_distance` | Read [cumulative distance by lane](#measure-distance-travelled) for single-trip resident traffic. |
+| `lane_distance` | Read [cumulative distance by lane](#measure-distance-travelled) for single-trip or tracked traffic. |
+| `track_distance` | Enable [surface totals](#follow-a-diverted-crew) once at tick zero; return the first reading. |
+| `surface_distance` | Read tracked totals by lane, direction and one-metre surface cell. |
 | `step_census` | Advance traffic by 0–3,600 ticks and return only the census, including work totals. |
 | `resident` | Look up one traffic agent and their order by zero-based integer `id`. |
 | `pose` | [Inspect foot contacts](#inspect-foot-contacts) for walker `id` without stepping. |
@@ -1729,7 +1731,10 @@ the final 6 m receiving shelf. Reject a fit that cannot transport the
 flow within the [section tolerance](hydrology.md#release-and-speed)
 at <5 m/s. Actual flow drives current and wetness. Dry ground has a
 null surface, zero depth, current and discharge, but can retain wetness
-(0 to 1).
+(0 to 1). On a span's bank slab, the bed is the walkable top even where
+the slab crosses the relief frame. A tunnel keeps its ground bed, not the
+deck above it. Run `cargo test --locked --test hydrology bank_bed` for a
+5 m bank at z=46, 48 and 50 on a 96 m map.
 
 Flood only through shared edges. A dry neighbour, diagonals included,
 must be at or above the adjacent stage to within 0.00001 m. At a dry
@@ -2114,7 +2119,26 @@ cargo test --locked --lib regions::navigation
 Expect 64 regions, a silent open and `5|18|288` (lines, points, bytes).
 The tests compare every ordered endpoint pair with the resident graph.
 Ordinary bakes omit navigation. Requiring it then fails with `package has
-no navigation section`. No survey command uses the graph yet.
+no navigation section`. With the section, ask before focusing any region:
+
+```sh
+echo '{"op":"route","from":"plot1","to":"plot2"}' |
+  "$bin" --regions --navigation "$dir/pass.sqlite"
+```
+
+Expect `result: "route"` and six `via` entries, all on `level: "ground"`.
+Their `at` pairs are `[2.5,-6]`, `[1.75,-6]`, `[0,-6]`, `[0,6]`,
+`[-1.75,6]`, `[-2.5,6]`. Without `--navigation` this command fails.
+Eviction, saved door angles and removed props leave the itinerary unchanged.
+It checks neither body clearance nor permission to travel.
+`--regions --navigation` and `--regions --render` cannot be combined,
+so `route` and `capture` cannot both succeed in one session.
+
+The streamed `route` action checks both IDs when it decodes the JSON line
+and refuses malformed ones with
+`id must be 1..64 ASCII letters, digits, underscores or hyphens`.
+The resident command instead reports `no connected path for <id>`, or
+`choose two different buildings` when the IDs are identical.
 
 Three controls explain what the simulation must preserve:
 
@@ -2299,10 +2323,41 @@ levels. Plots without a level keep their 2D setbacks.
 The same pixel picks high, then low with the cap lifted.
 The ground walk stops at low, the deck walk at high. The last sweep hits
 high even though it starts outside the span. The capture shows both.
-Only boulders on dry span maps without relief or a terrace accept
-`site.level`. The parcel and rock must fit their support; touching the
+Explicit levels require dry spans without relief or a terrace. A boulder's
+parcel and rock must fit their support; touching the
 underside is allowed, protruding through it is not. Lifting the cap hides
 rocks overlapping it from the eye, not from light, rain or walkers.
+
+### Deliver from a house under the deck
+
+Run the [underpass replay](../scenes/underpass-house.jsonl). To see the
+street and the open door, lift the span cap but leave the roof on:
+
+```sh
+target/debug/strategy-engine < scenes/underpass-house.jsonl |
+  jq -c '.paths.low // .lanes[0].manifest // .agent // .site // .terrain // empty'
+{
+  head -1 scenes/underpass-house.jsonl
+  echo '{"op":"capture","cutaway":"pass","camera":{"size":[960,640],"target":[4,3],"target_y":1.5,"span":24,"yaw":-35,"tilt":55}}'
+} | target/debug/strategy-engine | jq -r '.png_base64 // empty' | base64 -d > target/underpass.png
+```
+
+The same pixel picks the 7 m deck, then **low** on the ground. Its west
+door at [4.5, 4] connects to the ground street at [0, 4], not to the deck
+spur above the door. A crate travels 27 m to **store** at 2 m/s, arrives
+at tick 810 and the empty carrier returns at 1,621. The second delivery
+finishes at 2,432. The walker overhead arrives at 960 with or without low.
+
+Use `"level":"ground"` for a house inside the opening. The plot, actual
+assembly (including the open leaf, eaves and chimney) and 1.5 m doorstep
+with a 0.5 m path radius must clear the opening walls. The roof must stay
+strictly below the underside. `Span::validate` already clears a 3 m body
+above the 18 cm floor and 4 cm gap. The crate carrier in `traffic.rs` is
+0.8 m wide and 1.8 m tall. A south-facing door here lets a carrier in
+straight but catches the loaded turn west: `forecast` names low's door
+and dispatch refuses the blocked leg. Explicit deck doors remain unsupported.
+
+### Carry a crate up the span stairs
 
 Can the north house send a crate to the west house? Run with and without
 the stairs, keeping both approach roads:
@@ -3643,9 +3698,41 @@ queueing and drawing add nothing. This measures travel, not surface wear.
 Expect `[3200,[7150933376,7150933376],457659736064]` and
 `[3464,[7150933376,8277333376],528622936064]`. Lane 0 stays still;
 each other lane adds 128 × 264/30 metres. Start a new trial to reset.
-Supply and multiple trips are refused: turning home discards the previous
-leg's progress and can discard a detour. The query requires a resident
-`traffic` trial, not solo travel or a streamed survey.
+Supply and shuttles require `track_distance` before the first step or
+diversion. Otherwise `lane_distance` refuses with
+`lane_distance requires single-trip traffic or track_distance at tick zero`.
+No tracking is available for solo travel or streamed surveys.
+
+### Follow a diverted crew
+
+Which road did the carriers actually use? On the ridge, divert the first
+two outbound carriers but leave the last order and all returns alone:
+
+```sh
+{
+  head -1 scenes/ridge.jsonl
+  cat tests/terrain/{layered-roads,stair-delivery,distance-detour}.jsonl
+} | target/release/strategy-engine | jq -c 'select(.result=="surface_distance") | [.tick,.lanes_um,.total_um]'
+```
+
+The two readings at tick 160 both give 9,666,666 µm. The detour shares
+the walked prefix. At completion expect `[[285000000,255000000]]`: two
+100 m trips and one 85 m trip out, three 85 m trips home. The 540 m
+total includes six metres on `ground` and six on `ridge` at `xz:[0,0]`.
+`cells` lists only positive distances, ordered by level then X and Z.
+Cells own `[x,x+1) × [z,z+1)` in world metres, even at a region edge.
+The split follows the 3D route and its level changes, including risers.
+It subtracts rounded cumulative endpoints, not separately rounded steps.
+
+Tracking reserves at most 4,096 directed routes across lanes, including
+possible reassignments, and 65,536 surface intervals. Activation or a
+new detour over budget fails without changing the trial. Each turn stores
+the completed count against the actual route before restoring or swapping
+it. `surface_distance` uses 128-bit integer µm; the compact `lane_distance`
+refuses totals over 64 bits. Reads do not advance or change the trial.
+Only tracked trials append `surface_distance.v1`, the directed cut tables
+and retired counts to the v2 `lanes` fingerprint section. Untracked
+fingerprints are unchanged. This measures movement, not visible wear.
 
 ### Follow individual work orders
 
@@ -3940,6 +4027,18 @@ sequence order. Set `since` to the first sequence wanted, inclusive. If
 Every page includes all active tickets in resident order, with `sequence`
 null if the last transition has fallen out of the ring. Per request,
 `unclaimed` + active quantity + `delivered` equals `units`. No reassignment yet.
+
+In a paused supply replay, click **Delivery requests** or press **F7**.
+The panel shows the same active tickets and newest 64 events, with
+tickets written as `request/unit/attempt`. Look for `R1 · 0/1/1`.
+Press **N** at tick 29 to see event #3 replace #1 in the active list.
+At 1,118 press **N** again: the active list empties and the history
+ends with #6 and #7. The following offscreen check opens the panel at
+both boundaries and compares its labels with the session replies:
+
+```sh
+cargo test --locked --lib delivery_panel_matches_session -- --ignored --test-threads=1
+```
 
 ### Share a single-file road
 

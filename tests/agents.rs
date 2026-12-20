@@ -1,3 +1,5 @@
+mod common;
+
 use serde_json::{Value, json};
 use std::io::Write;
 use std::process::{Child, Command, Stdio};
@@ -132,6 +134,30 @@ fn distance_replay(workers: &str, extra: &str) -> String {
     let step = r#"{"op":"step","ticks":128}"#;
     let fp = r#"{"op":"fingerprint"}"#;
     let input = format!("{scene}{step}\n{fp}\n{extra}{fp}\n{step}\n{fp}\n");
+    worker_replay(workers, &input)
+}
+
+#[test]
+fn surface_distance_matches_across_workers() {
+    let scene = include_str!("../scenes/avenues.jsonl");
+    let input = format!(
+        r#"{scene}{{"op":"track_distance"}}
+{{"op":"step","ticks":128}}
+{{"op":"fingerprint"}}
+{{"op":"surface_distance"}}
+{{"op":"fingerprint"}}
+"#
+    );
+    let serial = worker_replay("1", &input);
+    assert!(serial == worker_replay("4", &input));
+    let mut lines = serial.lines().rev();
+    let after = lines.next().unwrap();
+    let d: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    assert_eq!(d["total_um"], 870_400_128);
+    assert_eq!(after, lines.next().unwrap());
+}
+
+fn worker_replay(workers: &str, input: &str) -> String {
     let mut child = Command::new(ENGINE)
         .env("STRATEGY_WORKERS", workers)
         .stdin(Stdio::piped())
@@ -553,6 +579,10 @@ fn stacked_boulders_pick_walk_restore_and_reject_atomically() {
             json!({"op":"map","plan":{"spans":original["spans"],"sites":{
                 "low":{"center":[0,0],"size":[3,3],"door":"east","level":"ground","wall_height":2.6,"roof_rise":0.5}
             }}}),
+            "ground crossing",
+        ),
+        (
+            json!({"op":"site","id":"low","center":[2.75,2.75],"size":[3,3],"door":"east","level":"pass"}),
             "not supported yet",
         ),
         (

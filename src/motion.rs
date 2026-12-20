@@ -4,6 +4,7 @@ pub(crate) mod fingerprint_tests;
 mod pose;
 pub use pose::{Foot, Pose};
 
+use crate::network::Routing;
 use crate::{Hit, RoutePoint, World, geometry, in_bounds, spatial::Bounds, terrain::GROUND};
 use glam::{DVec3, Vec3Swizzles};
 use schemars::JsonSchema;
