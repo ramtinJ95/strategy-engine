@@ -348,27 +348,66 @@ impl Lattice {
         })
     }
 
-    /// Clip to positive depth. Always intersect from the wet endpoint so
-    /// the two triangles sharing an edge produce the very same vertex.
+    // A dry corner can border two different stages. Its physical signed
+    // depth belongs to an edge, not to the vertex. Split a shoreline quad
+    // from the higher wet corner A to the lower corner B's intersection.
+    fn shoreline(&self, face: [usize; 3], samples: &[Sample]) -> [usize; 3] {
+        let mut order = [0, 1, 2];
+        order.sort_by(|&a, &b| {
+            let stage = |i: usize| {
+                if samples[i].depth > 0. {
+                    f64::from(self.heights[i]) + f64::from(samples[i].depth)
+                } else {
+                    f64::NEG_INFINITY
+                }
+            };
+            stage(face[b]).total_cmp(&stage(face[a]))
+        });
+        order
+    }
+
     pub(crate) fn water_faces(&self, face: [usize; 3]) -> arrayvec::ArrayVec<[Vec3; 3], 2> {
         let mut out = arrayvec::ArrayVec::new();
         let Some(w) = &self.water else { return out };
-        if !face.iter().any(|&i| w[i].depth > 0.) {
+        let wet = face.map(|i| w[i].depth > 0.);
+        let point = |i: usize| self.vertex(i) + Vec3::Y * w[i].depth;
+        if !wet.contains(&true) {
             return out;
         }
-        let point = |i: usize| self.vertex(i) + Vec3::Y * w[i].depth;
-        let mut polygon = arrayvec::ArrayVec::<Vec3, 4>::new();
-        for (i, j) in [(face[0], face[1]), (face[1], face[2]), (face[2], face[0])] {
-            if w[i].depth > 0. {
-                polygon.push(point(i));
-            }
-            if (w[i].depth > 0.) != (w[j].depth > 0.) {
-                let (a, b) = if w[i].depth > 0. { (i, j) } else { (j, i) };
-                polygon.push(point(a).lerp(point(b), w[a].depth / (w[a].depth - w[b].depth)));
-            }
+        if !wet.contains(&false) {
+            out.push(face.map(point));
+            return out;
         }
-        for j in 2..polygon.len() {
-            out.push([polygon[0], polygon[j - 1], polygon[j]]);
+        let order = self.shoreline(face, w);
+        let [a, b, c] = order.map(|k| face[k]);
+        let cut = |i: usize, j: usize| {
+            let level = f64::from(self.heights[i]) + f64::from(w[i].depth);
+            let above = (f64::from(self.heights[j]) - level).max(0.);
+            let t = f64::from(w[i].depth) / (f64::from(w[i].depth) + above);
+            let a = self.vertex(i).as_dvec3();
+            let b = self.vertex(j).as_dvec3();
+            // Round a diagonal's parameter once, on its coarser axis.
+            // Independent f32 X and Z rounding can move it off the edge.
+            let x = (a.x - b.x).abs() * a.x.abs().max(b.x.abs());
+            let z = (a.z - b.z).abs() * a.z.abs().max(b.z.abs());
+            let (lo, hi) = if x > z { (a.x, b.x) } else { (a.z, b.z) };
+            let t = (f64::from((lo + (hi - lo) * t) as f32) - lo) / (hi - lo);
+            a.lerp(b, t).as_vec3().with_y(level as f32)
+        };
+        let mut emit = |mut tri: [Vec3; 3]| {
+            if (order[0] + 1) % 3 != order[1] {
+                tri.swap(1, 2);
+            }
+            if tri[1].with_y(0.) != tri[2].with_y(0.) {
+                out.push(tri);
+            }
+        };
+        if w[b].depth > 0. {
+            let q = cut(b, c);
+            emit([point(a), point(b), q]);
+            emit([point(a), q, cut(a, c)]);
+        } else {
+            emit([point(a), cut(a, b), cut(a, c)]);
         }
         out
     }
@@ -450,7 +489,31 @@ impl Lattice {
             a * weights[0] + b * weights[1] + c * weights[2]
         };
         reply.wetness = mix(|s| s.wetness);
-        let depth = mix(|s| s.depth);
+        let depth = match corners.map(|s| s.depth > 0.) {
+            [false, false, false] => return reply,
+            [true, true, true] => mix(|s| s.depth),
+            _ => {
+                // Use the very same rounded XZ intersections as the
+                // renderer. A thin shore triangle on a steep slope can
+                // otherwise amplify a subpixel coordinate difference.
+                let Some(y) = self.water_faces(indices).iter().find_map(|tri| {
+                    let [a, b, c] = tri.map(|v| DVec2::new(v.x.into(), v.z.into()));
+                    let area = (b - a).perp_dot(c - a);
+                    if area == 0. {
+                        return None;
+                    }
+                    let u = (p - a).perp_dot(c - a) / area;
+                    let v = (b - a).perp_dot(p - a) / area;
+                    (u >= -1e-10 && v >= -1e-10 && u + v <= 1. + 1e-10).then(|| {
+                        let [x, y, z] = tri.map(|w| f64::from(w.y));
+                        x + (y - x) * u + (z - x) * v
+                    })
+                }) else {
+                    return reply;
+                };
+                y - reply.bed_elevation
+            }
+        };
         if depth > 0. {
             reply.depth = depth;
             reply.surface_elevation = Some(reply.bed_elevation + depth);

@@ -106,13 +106,44 @@ fn check_water_faces(grid: &crate::terrain::Lattice) -> usize {
             };
             let clipped = grid.water_faces(face);
             assert!(!clipped.is_empty());
+            for i in face.into_iter().filter(|&i| samples[i].depth > 0.) {
+                let a = grid.vertex(i).as_dvec3();
+                let stage = a.y + f64::from(samples[i].depth);
+                for j in face.into_iter().filter(|&j| samples[j].depth <= 0.) {
+                    let b = grid.vertex(j).as_dvec3();
+                    let t = f64::from(samples[i].depth) / (b.y - a.y);
+                    let shore = a.lerp(b, t.min(1.));
+                    assert!(
+                        clipped.iter().flatten().any(|v| {
+                            let error = v.as_dvec3() - shore;
+                            error.with_y(0.).length() <= 0.00003
+                                && (f64::from(v.y) - stage).abs() <= TOLERANCE
+                        }),
+                        "{a:?} -> {b:?} at {shore:?}: {clipped:?}"
+                    );
+                    let p = a.lerp(shore, 0.9);
+                    let actual = grid
+                        .water_at(DVec2::new(p.x, p.z))
+                        .surface_elevation
+                        .unwrap();
+                    assert!(
+                        (actual - stage).abs() <= TOLERANCE,
+                        "{a:?} -> {b:?}: {actual} vs {stage}"
+                    );
+                }
+            }
             for tri in clipped {
                 // Affine interpolation cannot exceed the largest corner.
                 assert!(tri.iter().all(|v| f64::from(v.y) <= top + TOLERANCE));
                 let [a, b, c] = tri.map(|v| v.as_dvec3());
                 let p = (a + b + c) / 3.;
                 let reply = grid.water_at(DVec2::new(p.x, p.z));
-                let y = reply.surface_elevation.unwrap();
+                let y = reply.surface_elevation.unwrap_or_else(|| {
+                    panic!(
+                        "{p:?} {tri:?} {face:?} {:?}",
+                        face.map(|i| (grid.vertex(i), samples[i].depth))
+                    )
+                });
                 assert!(y <= top + TOLERANCE);
                 // GPU mesh positions have f32 world coordinates.
                 assert!((y - p.y).abs() < 0.0002, "{p:?}: {y}");

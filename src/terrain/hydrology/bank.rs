@@ -259,21 +259,18 @@ impl River {
         for p in &points {
             let mut sample = p.sample;
             let bed = (p.native - p.cut) as f32;
-            // A dry corner can touch several wet triangles. Extend the
-            // lowest incident stage into the bank as a *negative* depth.
-            // Thus both clipping and barycentric queries are convex
-            // combinations bounded above by each face's wet stages.
+            // Store the nearest waterline below the dry bed. Exact
+            // intersections use the incident wet endpoint on each edge.
             let stage = if p.wet {
                 p.stage
             } else {
-                p.links
-                    .iter()
-                    .map(|&j| &points[j])
-                    .filter(|n| n.wet)
-                    .map(|n| n.stage)
-                    .fold(p.stage, f64::min)
+                p.bank.min(f64::from(bed))
             };
-            sample.depth = (stage - f64::from(bed)) as f32;
+            sample.depth = if stage.is_finite() {
+                (stage - f64::from(bed)) as f32
+            } else {
+                0.
+            };
             if p.wet {
                 let surface = f64::from(bed) + f64::from(sample.depth);
                 if sample.depth <= 0.
@@ -281,13 +278,6 @@ impl River {
                     || surface > self.path[0].head + TOLERANCE
                 {
                     return Err(p.error("invalid spillway stage"));
-                }
-            } else {
-                if p.bank.is_finite() && p.distance > DIAGONAL {
-                    let axial = p.links[..4].iter().filter(|&&i| points[i].wet).count();
-                    sample.depth = sample.depth.min(-(0.16 * (3. - axial as f32)).max(0.025));
-                } else {
-                    sample.depth = sample.depth.min(0.);
                 }
             }
             self.corridor.insert((p.at.y, p.at.x), (bed, sample));
