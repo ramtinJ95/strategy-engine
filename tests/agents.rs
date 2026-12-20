@@ -7,6 +7,9 @@ const SCENE: &str = include_str!("../scenes/terrace.jsonl");
 
 #[path = "agents/fingerprint_plan.rs"]
 mod fingerprint_plan;
+#[cfg(feature = "viewer")]
+#[path = "agents/off_camera.rs"]
+mod off_camera;
 #[path = "agents/working_street.rs"]
 mod working_street;
 
@@ -647,7 +650,7 @@ mod drive {
         viewer(&[map])
     }
 
-    fn viewer_command(args: &[&str]) -> Command {
+    pub(super) fn viewer_command(args: &[&str]) -> Command {
         let mut cmd = Command::new(ENGINE);
         cmd.arg("--drive")
             .args(args)
