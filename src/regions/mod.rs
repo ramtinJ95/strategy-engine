@@ -2,6 +2,7 @@
 //! save/settle are barriers; focus and pump never wait for the storage worker.
 mod large;
 mod navigation;
+mod physical;
 mod storage;
 #[cfg(feature = "viewer")]
 pub(crate) mod view;
@@ -14,6 +15,7 @@ use crate::{
 };
 use glam::DVec2;
 pub use navigation::Navigation;
+pub use physical::{Impact, Probe, Reading};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -105,6 +107,10 @@ pub enum Action {
         changes: Vec<Change>,
     },
     Capture {},
+    /// Headless physical read barrier. Requires --navigation.
+    Probe {
+        query: Probe,
+    },
     /// Door-to-door itinerary only; no physical clearance check. Requires --navigation.
     Route {
         #[serde(deserialize_with = "route_id")]
@@ -170,6 +176,10 @@ pub enum Reply {
         #[serde(flatten)]
         sample: crate::terrain::Water,
     },
+    Probe {
+        revision: i64,
+        reading: Reading,
+    },
     Capture(Box<Capture>),
     #[serde(untagged)]
     Navigation(NavigationReply),
@@ -210,7 +220,7 @@ pub struct Stream {
 
 pub(crate) struct Cache {
     worker: Worker,
-    routes_enabled: bool,
+    navigation_enabled: bool,
     #[cfg(feature = "viewer")]
     overview: Option<Vec<u8>>,
     #[cfg(feature = "viewer")]
@@ -240,7 +250,7 @@ impl Stream {
     pub fn open_with_navigation(path: &Path) -> Result<Self, String> {
         let mut stream = Self::open(path, false)?;
         stream.navigation()?;
-        stream.cache.routes_enabled = true;
+        stream.cache.navigation_enabled = true;
         Ok(stream)
     }
 
@@ -267,7 +277,7 @@ impl Cache {
             overview: store.overview().map_err(|e| e.to_string())?,
             #[cfg(feature = "viewer")]
             spillway: header.recipe.hydrology.map(|h| h.spillway.at),
-            routes_enabled: false,
+            navigation_enabled: false,
             window: Window {
                 residents: BTreeMap::new(),
                 fixed,
@@ -405,10 +415,20 @@ impl Cache {
                 }
             }
             Action::Inspect {} => {}
+            Action::Probe { query } => {
+                if !self.navigation_enabled {
+                    return Err("probe requires --regions --navigation".into());
+                }
+                self.worker.submit(self.revision, query)?;
+                return Ok(Reply::Probe {
+                    revision: self.revision,
+                    reading: self.worker.finish(self.revision)?,
+                });
+            }
             Action::Route { from, to } => {
                 use crate::network::Routing;
                 let nav = self.worker.navigation()?;
-                if !self.routes_enabled {
+                if !self.navigation_enabled {
                     return Err("route requires --regions --navigation".into());
                 }
                 crate::validate_id(&from)?;

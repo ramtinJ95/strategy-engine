@@ -804,7 +804,7 @@ fn the_survey_accepts_route_but_not_resident_simulation_orders() {
     }
 
     let mut allowed = BTreeSet::from([
-        "focus", "pump", "settle", "inspect", "surface", "save", "capture", "route",
+        "focus", "pump", "settle", "inspect", "surface", "save", "capture", "route", "probe",
     ]);
     // The v2 writer adds the water probe even when the map itself is dry.
     let pkg = Package::bake(range());

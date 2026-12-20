@@ -314,6 +314,67 @@ impl Store {
     }
 
     pub fn load(&self, coord: Key) -> Result<Chunk> {
+        let grid = self.grid(coord)?;
+        let mut sites = BTreeMap::new();
+        self.visit_sites(coord, |id, plan| {
+            let y = if plan.center.abs().max_element() >= f64::from(self.side / 2) {
+                0.
+            } else {
+                grid.height(plan.center) as f32
+            };
+            let placed = PlacedSite::assemble(&id, plan, y, Some(&grid));
+            sites.insert(id, placed);
+            Ok(())
+        })?;
+        Ok(Chunk { grid, sites })
+    }
+
+    // At most one sector's scenery plus the four pass homes. Bound input
+    // payloads before fetching blobs, parsing plans or allocating a page.
+    pub fn physical_count(&self, coord: Key) -> Result<usize> {
+        let (count, valid): (i64, bool) = self.db.query_one(
+            "SELECT count(*), coalesce(min(octet_length(id)<=64 AND octet_length(plan)<=4096
+              AND (change IS NULL OR octet_length(change)<=512)),1)
+             FROM sites LEFT JOIN saves USING(id) WHERE x=? AND z=?",
+            coord,
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if !valid || count > 308 {
+            return Err("physical region exceeds site budget".into());
+        }
+        let stride = SIDE + 1 + 2 * self.halo;
+        let sql = if self.legacy {
+            "SELECT octet_length(samples)<=4*?3 FROM terrain WHERE x=?1 AND z=?2"
+        } else {
+            "SELECT octet_length(samples)<=4*?3 AND (water IS NULL OR octet_length(water)<=20*?3)
+             FROM terrain WHERE x=?1 AND z=?2"
+        };
+        if !self
+            .db
+            .query_one(sql, [coord[0], coord[1], stride * stride], |r| {
+                r.get::<_, bool>(0)
+            })?
+        {
+            return Err("physical region exceeds sample budget".into());
+        }
+        Ok(count as usize)
+    }
+
+    // The single storage owner visits the validated side owners in place.
+    pub fn side_owners(&self, mut visit: impl FnMut(Key, Key, Key)) -> Result<()> {
+        let mut sql = self.db.prepare_cached(
+            "SELECT x,z,x0,z0,x1,z1 FROM nav_cover JOIN sites USING(id)
+             WHERE x0!=x1 OR z0!=z1",
+        )?;
+        let mut rows = sql.query([])?;
+        while let Some(row) = rows.next()? {
+            let key = |i: usize| -> rusqlite::Result<Key> { Ok([row.get(i)?, row.get(i + 1)?]) };
+            visit(key(0)?, key(2)?, key(4)?);
+        }
+        Ok(())
+    }
+
+    pub fn grid(&self, coord: Key) -> Result<Lattice> {
         let sql = if self.legacy {
             "SELECT samples, NULL FROM terrain WHERE x=? AND z=?"
         } else {
@@ -347,14 +408,20 @@ impl Store {
             .as_deref()
             .map(|bytes| read_water(bytes, stride))
             .transpose()?;
-        let grid = Lattice::with_water(
+        Ok(Lattice::with_water(
             start(self.side, coord),
             SIDE as usize,
             self.halo as usize,
             samples,
             water,
-        );
-        let mut sites = BTreeMap::new();
+        ))
+    }
+
+    pub fn visit_sites(
+        &self,
+        coord: Key,
+        mut visit: impl FnMut(String, Site) -> Result<()>,
+    ) -> Result<()> {
         let mut query = self.db.prepare_cached(
             "SELECT id, plan, change FROM sites LEFT JOIN saves USING(id)
              WHERE x=? AND z=? ORDER BY id",
@@ -381,15 +448,9 @@ impl Store {
                     continue;
                 }
             }
-            let y = if plan.center.abs().max_element() >= f64::from(self.side / 2) {
-                0.
-            } else {
-                grid.height(plan.center) as f32
-            };
-            let placed = PlacedSite::assemble(&id, plan, y, Some(&grid));
-            sites.insert(id, placed);
+            visit(id, plan)?;
         }
-        Ok(Chunk { grid, sites })
+        Ok(())
     }
 
     pub fn save(&mut self, changes: Vec<Change>) -> Result<(i64, BTreeSet<Key>)> {
