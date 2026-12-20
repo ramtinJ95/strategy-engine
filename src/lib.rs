@@ -255,7 +255,7 @@ pub enum Prop {
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Site {
-    /// Explicit boulder support on a dry span map: ground or a span ID.
+    /// Dry span support: ground or a span ID for boulders; ground for a house inside an opening.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub level: Option<String>,
     #[schemars(with = "[f64; 2]")]
@@ -377,7 +377,7 @@ impl PlacedSite {
         self.support.as_ref().map_or(terrain::GROUND, |s| &s.level)
     }
 
-    // Legacy plots keep their 2D reservation. Explicit rocks can overlap
+    // Legacy plots keep their 2D reservation. Explicit plots can overlap
     // a different walk surface only at a clear, validated opening.
     fn obstacle_on(&self, level: &str) -> bool {
         self.level.is_none() || self.owner() == level
@@ -691,11 +691,11 @@ impl World {
         if self.roads.contains_key(id) {
             return Err("id already used by a road".into());
         }
-        if site.level.is_some() {
-            if site.door.is_some() {
+        if let Some(level) = site.level.as_deref() {
+            if site.door.is_some() && level != terrain::GROUND {
                 return Err("doors on explicit site levels are not supported yet".into());
             }
-            if site.prop != Some(Prop::Boulder) {
+            if site.door.is_none() && site.prop != Some(Prop::Boulder) {
                 return Err("explicit site levels support only boulders".into());
             }
             if self.spans.is_empty() || self.terrace.is_some() || self.relief.is_some() {
@@ -732,6 +732,9 @@ impl World {
             }
             placed
         };
+        if placed.level.is_some() && placed.owner() == terrain::GROUND {
+            self.check_door_aprons(id, &placed)?;
+        }
         self.check_plot_with_model(id, &placed, Some(&placed))?;
         if placed.door.is_some() {
             let building = routes::projection(placed.model.bounds);

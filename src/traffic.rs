@@ -235,6 +235,18 @@ impl Leg {
             to: to.into(),
         };
         let forecast = Motion::forecast_on(map.world, route, SPEED, width, HEIGHT, Some(map))?;
+        // A tight turn at a tunnel door can catch an open leaf even on
+        // a connected path. Refuse dispatch before publishing a stuck crew.
+        if let MotionStatus::Blocked { hit } = &forecast.status
+            && [from, to]
+                .iter()
+                .any(|id| map.world.sites[*id].level.is_some())
+        {
+            return Err(format!(
+                "route from {from} to {to} blocked by {} / {:?}",
+                hit.site, hit.part
+            ));
+        }
         let mut offsets = vec![0.];
         let start = forecast.points[0];
         let mut bounds = (start, start);

@@ -8,6 +8,7 @@ use std::{
 
 pub(crate) const ROAD_RADIUS: f64 = 1.0;
 pub(crate) const PATH_RADIUS: f64 = 0.5;
+pub(crate) const DOOR_LANDING: f64 = 1.5;
 const SETBACK: f64 = PATH_RADIUS + 0.25;
 
 /// A single-surface road or doorway connection. Plain arrays are the
@@ -151,9 +152,34 @@ impl World {
             return Ok(None);
         }
         let plot = site.parcel(0.);
-        let rock = projection(site.model.bounds);
-        let min = plot.min.min(rock.min);
-        let max = plot.max.max(rock.max);
+        let outline = projection(site.model.bounds);
+        let min = plot.min.min(outline.min);
+        let max = plot.max.max(outline.max);
+        if let Some(apron) = site.door_apron() {
+            let (id, span) = self
+                .spans
+                .iter()
+                .find(|(_, span)| span.opening().overlaps(plot))
+                .ok_or("a ground door requires a dry span opening")?;
+            let gap = span.opening();
+            let fits = |b: Bounds| b.min.cmpgt(gap.min).all() && b.max.cmplt(gap.max).all();
+            // The assembled bounds include the swinging leaf, eaves, ridge
+            // and chimney. Unlike a rock, a house needs air above its roof.
+            if !fits(Bounds { min, max }) {
+                return Err(format!("house and door must clear opening walls of {id}"));
+            }
+            if site.model.bounds[1].y >= span.clear_height {
+                return Err(format!("house must clear underside of {id}"));
+            }
+            // Span::validate already clears the maximum walking height.
+            if !fits(apron) {
+                return Err(format!("door apron must fit inside opening of {id}"));
+            }
+            if site.blocks(&span.links().ground) {
+                return Err(format!("site would block the ground crossing of {id}"));
+            }
+            return Ok(None);
+        }
         for (slot, (id, span)) in self.spans.iter().enumerate() {
             // Network::build always adds these two through-roads. Reserve
             // their normal road setback, but only on the owning surface.
@@ -164,7 +190,7 @@ impl World {
                 if site.blocks(&span.links().upper) {
                     return Err(format!("site would block the deck crossing of {id}"));
                 }
-                return Ok(span.opening().overlaps(rock).then_some(slot));
+                return Ok(span.opening().overlaps(outline).then_some(slot));
             }
             if level == GROUND && span.bounds().overlaps(Bounds { min, max }) {
                 let gap = span.opening();
@@ -181,6 +207,31 @@ impl World {
             }
         }
         Ok(None)
+    }
+
+    // Reserve the entire doorstep, including its round end. Check both
+    // placement orders before committing the new site or replacing a trial.
+    pub(super) fn check_door_aprons(
+        &self,
+        id: &str,
+        site: &crate::PlacedSite,
+    ) -> Result<(), String> {
+        let apron = site.door_apron();
+        for (key, other) in &self.sites {
+            if key == id || other.level.is_none() || other.owner() != GROUND {
+                continue;
+            }
+            if apron.is_some_and(|a| a.overlaps(projection(other.model.bounds))) {
+                return Err(format!("door apron obstructed by {key}"));
+            }
+            if other
+                .door_apron()
+                .is_some_and(|a| a.overlaps(projection(site.model.bounds)))
+            {
+                return Err(format!("would obstruct door apron of {key}"));
+            }
+        }
+        Ok(())
     }
 
     // Generate approaches only where a door can use them. A through
@@ -293,6 +344,12 @@ impl Site {
     // The first short segment leaves the door perpendicular to the wall.
     pub(super) fn entrance(&self) -> Option<(DVec2, DVec2)> {
         Some((self.approach(0.)?, self.approach(SETBACK)?))
+    }
+
+    fn door_apron(&self) -> Option<Bounds> {
+        let (door, start) = self.entrance()?;
+        let end = door + (start - door).normalize() * DOOR_LANDING;
+        Some(Bounds::segment(door, end).expanded(PATH_RADIUS))
     }
 
     fn approach(&self, margin: f64) -> Option<DVec2> {
@@ -472,7 +529,7 @@ pub(super) fn connect<'a>(world: &'a World, generated: &[Road]) -> BTreeMap<&'a 
                             // past a closer road. The plan stays put as the leaf moves.
                             if let Some(&next) = points.get(1) {
                                 let forward = (start - door).normalize();
-                                let landing = door + forward * 1.5;
+                                let landing = door + forward * DOOR_LANDING;
                                 if forward.perp_dot(next - start).abs() > 1e-8
                                     && forward.dot(next - landing) >= 0.
                                     && !graph.blocked(start, landing)
