@@ -92,15 +92,26 @@ impl World {
             span.north_terrace_x?;
             let face = span.bounds();
             let pair = self.spans.links(id).north.unwrap();
-            let tangent = |p: DVec2| p.y == pair[0].y || p.y == pair[1].y;
+            // Network joins near-coincident points. Count them as contact,
+            // but still require the road to end at the exact landing.
+            let tangent = |p: DVec2| {
+                pair.iter()
+                    .any(|q| (p.y - q.y).abs() <= crate::network::EPS)
+            };
             let cap = points.iter().enumerate().any(|(i, &p)| {
                 tangent(p)
                     && (face.min.x..=face.max.x).contains(&p.x)
                     && (!(i == 0 || i + 1 == points.len()) || !pair.contains(&p))
             });
             let side = points.windows(2).any(|p| {
+                // A slightly skew road may also join mid-segment, even
+                // when both of its endpoints lie beyond the face.
+                if p[0].y != p[1].y {
+                    return pair.iter().any(|&q| {
+                        !p.contains(&q) && project(q, p).distance <= crate::network::EPS
+                    });
+                }
                 tangent(p[0])
-                    && p[0].y == p[1].y
                     && p[0].x.max(p[1].x) >= face.min.x
                     && p[0].x.min(p[1].x) <= face.max.x
             });

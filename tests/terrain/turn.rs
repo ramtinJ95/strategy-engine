@@ -547,6 +547,26 @@ fn terrace_rim_requires_a_declared_flush_end() {
 }
 
 #[test]
+fn terrace_rim_rejects_roads_within_network_tolerance() {
+    let mut s = Session::default();
+    send(
+        &mut s,
+        serde_json::from_str(SHELF.lines().next().unwrap()).unwrap(),
+    );
+    for (level, z, sign) in [("ground", -9., -1.), ("pass", -7., 1.)] {
+        let road = |gap: f64| {
+            let at = z + sign * gap;
+            json!({"op":"road","id":"lane","level":level,"points":[[-4,at],[4,at]]})
+        };
+        reject(&mut s, road(1e-12), "north terrace landing");
+        send(&mut s, road(1e-6));
+    }
+    let skew = json!({"op":"road","id":"lane","level":"ground",
+        "points":[[-7,-9.000000000001],[7,-9.000000000002]]});
+    reject(&mut s, skew, "north terrace landing");
+}
+
+#[test]
 fn terrace_rim_delivery_survives_rejected_edits() {
     let mut s = Session::default();
     for line in SHELF.lines() {
