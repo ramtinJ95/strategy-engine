@@ -840,6 +840,25 @@ mod scale {
         t.clone()
     }
 
+    #[test]
+    fn fingerprint_avenues_hands_all_districts_to_the_pool() {
+        // The CLI census proves pool size, but not that advance used it.
+        // Observe the actual split, even if a single worker finishes both halves.
+        static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+        let pool = POOL.get_or_init(|| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(4)
+                .build()
+                .unwrap()
+        });
+        let mut t = avenues();
+        t.pool = Some(pool);
+        t.advance(1);
+        let splits = pool.broadcast(|_| space::JOINED_DISTRICTS.get());
+        assert_eq!(splits.len(), 4);
+        assert_eq!(splits.into_iter().max(), Some(64));
+    }
+
     #[cfg(debug_assertions)]
     #[test]
     fn movement_work_budget_on_busy_avenues() {

@@ -71,9 +71,9 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
         input.push_str("{\"op\":\"step_census\",\"ticks\":16}\n");
     }
     input.push_str("{\"op\":\"fingerprint\"}\n");
-    let sample = |workers: &str| {
+    let sample = |limit: u64| {
         let child = Command::new(ENGINE)
-            .env("STRATEGY_WORKERS", workers)
+            .env("STRATEGY_WORKERS", limit.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -81,17 +81,18 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
         let mut replies = run(child, &input, true);
         let fp = replies.pop().unwrap();
         assert_eq!(fp["tick"], 128);
-        let used = replies
-            .iter()
-            .filter_map(|r| r["workers_last_tick"].as_u64())
-            .max()
-            .unwrap();
-        (fp, used)
+        // One thread can drain every district. Require the configured pool
+        // and partition, not a particular distribution of work among threads.
+        for (i, census) in replies.last_chunk::<8>().unwrap().iter().enumerate() {
+            assert_eq!(census["tick"], 16 * (i + 1));
+            assert_eq!(census["districts"], 64);
+            assert_eq!(census["worker_limit"], limit);
+            assert!((1..=limit).contains(&census["workers_last_tick"].as_u64().unwrap()));
+        }
+        fp
     };
-    let (serial, one) = sample("1");
-    let (parallel, many) = sample("4");
-    assert_eq!(one, 1);
-    assert!(many > 1);
+    let serial = sample(1);
+    let parallel = sample(4);
     assert_eq!(serial, parallel);
     // Non-supply trials encode the same absent custody table.
     assert_eq!(

@@ -211,6 +211,8 @@ impl Districts {
         let l = || Self::run(left, x, a, tick, parallel);
         let r = || Self::run(right, y, b, tick, parallel);
         let ((n, p, x), (m, q, y)) = if parallel && total >= 512 {
+            #[cfg(test)]
+            JOINED_DISTRICTS.update(|n| n.max(districts.len()));
             rayon::join(l, r)
         } else {
             (l(), r())
@@ -218,6 +220,10 @@ impl Districts {
         (n + m, p || q, x | y)
     }
 }
+
+// Per worker so a test can inspect its own pool without observing other trials.
+#[cfg(test)]
+thread_local! { pub(super) static JOINED_DISTRICTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 const EMPTY: usize = usize::MAX;
 
