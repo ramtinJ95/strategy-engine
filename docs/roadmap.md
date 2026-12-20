@@ -299,6 +299,13 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Compare culled and unculled frames for north–south spans in the graphics suite (#90)
 - [x] Repeat the reservation wait at the west mouth and with a wide carrier (#72)
 - [ ] Resolve site support and clearance per surface and draw graded approaches
+- [x] [Place boulders under and on a dry span](../scenes/stacked-props.jsonl) (#88)
+- [ ] Keep an under-deck boulder on its own plane while dragging with the cutaway off: `camera.terrain` can jump between deck and ground, though candidates still validate atomically
+- [ ] Reconcile the road setback with the contact pad on authored roads, span through-links, stairs and grade links so a 2.0 m body clears a site at the minimum setback
+- [ ] Pin the `surface_at` error before plot errors for an unsupported levelled boulder centre, test unlevelled road and door approach vetoes on every level in `stacked`, and isolate `obstacle_on` in `round_bends` from `span.blocks_road`
+- [ ] Test `auto_roads` with `north_terrace_x` so removing the `rim_conflict` skip from `generate_on` fails (no fixture with a terrace landing generates roads today)
+- [ ] Generate a bent deck road beside a deck-level boulder on a shoulder so `round_bends(world, GROUND, ..)` in `generate_on` fails a test
+- [ ] Read the cached `self.spans.links(id)` in `check_support` like `road_level` and `rim_conflict`, and expand the reservation as `Site::parcel(ROAD_RADIUS)` does (one ULP apart for non-dyadic sizes)
 - [x] Carve a riverbed and model flow and wetness on resident terrain (#48)
 - [x] Fit or refuse a river near the map edge without sampling beyond the terrain (#74)
 - [x] Pin the frame-inclusive bound of the 5 m outlet probe in the edge tests and sample the lattice directly in the wet-footprint test (#90)

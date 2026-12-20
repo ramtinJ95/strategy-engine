@@ -403,7 +403,7 @@ impl Motion {
         let points: Vec<_> = match &route {
             Route::Doorway(id) => {
                 let (from, to) = world.entry_line(id, y)?;
-                let level = world.site_level(&world.sites[id]);
+                let level = world.sites[id].owner();
                 vec![Resolved { pos: from, level }, Resolved { pos: to, level }]
             }
             Route::Path(id) => {
