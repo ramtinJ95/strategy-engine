@@ -7,6 +7,14 @@ use crate::{
 };
 use glam::Vec3;
 
+// The beam's projected diagonal is twice its radius times √2. Shrink
+// about its inner face from one pixel to 0.3, independently of page LOD.
+pub(super) fn retention(diameter: f32) -> f32 {
+    let pixels = diameter * nature::BEAM_RADIUS * 2. * std::f32::consts::SQRT_2;
+    let t = ((pixels - 0.3) / (1. - 0.3)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
 pub(super) fn expanded(site: &PlacedSite, detail: trees::Detail, diameter: f32) -> PlacedSite {
     let fir = site.prop == Some(Prop::Fir);
     let mut model = Model::default();
@@ -15,6 +23,19 @@ pub(super) fn expanded(site: &PlacedSite, detail: trees::Detail, diameter: f32) 
     model
         .pieces
         .extend(pieces.take(if detail.hidden_limbs { 1 } else { 5 }));
+    let retain = retention(diameter);
+    if retain < 1. {
+        for (beam, _) in &mut model.pieces[1..] {
+            let Shape::Block { center, axes } = beam else {
+                panic!()
+            };
+            let root = *center - axes[0];
+            for axis in axes.iter_mut() {
+                *axis *= retain;
+            }
+            *center = root + axes[0];
+        }
+    }
     let start = model.pieces.len();
     model.sections.push(Section {
         part: wood,
@@ -183,7 +204,7 @@ fn both_passes_follow_the_same_overrides_and_offscreen_casters() {
                             coarse: true,
                             hidden_limbs: false,
                         },
-                        0.,
+                        site.size.x as f32 * size[0] as f32 / span,
                     );
                 }
             }
@@ -241,7 +262,7 @@ fn projected_crown_size_alone_selects_the_page_template() {
                 .unwrap()
                 .detail_radius();
             for pixels in [
-                13.01, 12.99, 16.01, 15.99, 16.01, 15.99, 17., 10., 4., 3., 1.,
+                13.01, 12.99, 16.01, 15.99, 16.125, 20., 17., 10., 4., 3., 1.,
             ] {
                 let detail =
                     trees::Detail::for_page(fir, radius, trees::limb_scale(width / pixels));

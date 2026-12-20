@@ -2,10 +2,7 @@
 //! production deformation function before projection and compare every
 //! full-detail triangle, including hidden faces, to the actual pick mesh.
 use super::*;
-use crate::{
-    Prop,
-    geometry::{Shape, nature::DIRECTIONS},
-};
+use crate::{Prop, geometry::nature::DIRECTIONS};
 use glam::{Mat4, Vec3};
 
 #[repr(C)]
@@ -51,7 +48,14 @@ fn tree_vertices_match_full_precision_picks() {
     }))
     .chain([16.5, 18., 19.5].map(|d| (trees::limb_scale(4. / d), [0.25, -0.75], Some((4., d)))))
     {
-        let diameter = projection.map_or(0., |(_, d)| d);
+        // The retracted-beam fixtures use a one-metre plot.
+        let diameter = projection.map_or(scale / (2. * std::f32::consts::SQRT_2), |(_, d)| d);
+        if scale == HIDDEN {
+            assert_eq!(distant::retention(diameter), 0.);
+        } else if scale == PARTIAL {
+            let retain = distant::retention(diameter);
+            assert!(retain > 0. && retain < 1.);
+        }
         let coarse = projection.is_some() && diameter <= 16.;
         let morph = diameter > 16.125 && diameter < 20.;
         let mut inputs = Vec::new();
@@ -124,11 +128,7 @@ fn tree_vertices_match_full_precision_picks() {
                         site.model.bounds,
                         expected.len()..expected.len() + indices.len(),
                     ));
-                    let start = expected.len();
                     expected.extend(mesh.indices.iter().map(|&i| mesh.vertices[i as usize]));
-                    if scale != FULL && projection.is_none() {
-                        retract(&site.model, scale, &mut expected[start..]);
-                    }
                 }
             }
         }
@@ -223,32 +223,6 @@ fn tree_vertices_match_full_precision_picks() {
             }
         }
     }
-}
-
-// A beam scales about the centre of its inner face. Check both additional
-// draws against the full precision 1 m oak, including the collapsed faces.
-fn retract(model: &crate::geometry::Model, scale: f32, corners: &mut [Vertex]) {
-    let radius = model.form.as_ref().unwrap().detail_radius();
-    let t = ((scale * radius - trees::HIDDEN_PIXELS) / (trees::FULL_PIXELS - trees::HIDDEN_PIXELS))
-        .clamp(0., 1.);
-    let retain = t * t * (3. - 2. * t);
-    if scale == HIDDEN {
-        assert_eq!(retain, 0.);
-    } else {
-        assert!(retain > 0. && retain < 1.);
-    }
-    let (_, mut wood) = model.parts().next().unwrap();
-    wood.next().unwrap(); // trunk
-    for beam in corners[BLOCK..5 * BLOCK].as_chunks_mut::<BLOCK>().0 {
-        let (Shape::Block { center, axes }, _) = wood.next().unwrap() else {
-            panic!()
-        };
-        let root = center - axes[0];
-        for v in beam {
-            v.position = root.lerp(v.position.into(), retain).to_array();
-        }
-    }
-    assert!(wood.next().is_none());
 }
 
 fn corner_pipeline(r: &Renderer) -> gpu::ComputePipeline {
