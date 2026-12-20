@@ -40,7 +40,8 @@ fn overlap(origin: DVec3, unit: DVec3, length: f64, start: DVec3, end: DVec3) ->
 // tick they first requested passage, then by crew ID. A later departure
 // cannot keep joining a stream and starve an older opposing request.
 pub(super) fn admit(lanes: &mut [Lane], started_now: Option<u64>) {
-    let mut order: Vec<_> = (0..lanes.len())
+    // At most one entry per validated flow (one per crew in supply).
+    let mut order: arrayvec::ArrayVec<_, { super::MAX_FLOWS }> = (0..lanes.len())
         .filter(|&i| lanes[i].active > lanes[i].arrived)
         .collect();
     let pending = |l: &Lane| l.yield_to.is_some() || Some(l.started_at) == started_now;
