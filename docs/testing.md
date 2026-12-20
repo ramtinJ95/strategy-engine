@@ -342,9 +342,11 @@ for the whole capture, including ground and roads:
 | Layout | Pieces | Uploaded triangles | Camera + shadow | Vertex bytes | Index bytes |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Meadow | 1,330 | 15,432 | 30,864 | 183,968 | 185,184 |
-| Street | 1,605 | 16,180 | 32,360 | 200,752 | 194,160 |
+| Street | 1,605 | 16,180 | 31,520 | 200,752 | 194,160 |
 
-Both views took six draw calls and two bind group sets on Metal.
+Both layouts took six draws and two bind group sets on Metal in each view.
+Street submits 16,060 camera and 15,460 shadow triangles. Its west-facing
+table admits sun; the camera submits some hidden detail to avoid a split.
 More openings, the eave returns and two moving leaves add geometry.
 There is no reuse or distance simplification here.
 
@@ -489,40 +491,59 @@ and `[60,48],42,-16,37`, again at `target_y:3`. The
 ```sh
 cargo test --locked --lib building_visibility -- --ignored --test-threads=1
 cargo test --locked --release --lib building_visibility -- --ignored --test-threads=1 --nocapture
-cargo test --locked --release --lib benchmark_building_ranges -- --ignored --nocapture
+cargo test --locked --release --lib benchmark_building -- --ignored --nocapture --test-threads=1
 ```
 
-**Roofs on, seed 17, tick zero.** Static triangles per pass and total
-draws at both 960 × 600 and 1440 × 900. Before = `bca2f19`, with one-pass
-planting. The two versions upload the same bytes and triangles (above).
+**Roofs on, seed 17, tick zero.** Static triangles per pass and draws
+at 960 × 600. Before = `01764e9`, including distant trees. Resident bytes
+and triangles do not change. The last column is the extra camera + sun
+work relative to splitting at every omission, with tree detail held fixed.
 
-| Scene and span | Camera before → after | Sun before → after | Draws before → after |
-|---|---:|---:|---:|
-| Town street 36 | 45,644 → 32,910 | 127,752 → 110,236 | 25 → 37 |
-| Town settlement 84 | 118,688 → 97,434 | 262,694 → 242,242 | 27 → 41 |
-| Town regional 204 | 269,240 → 246,488 | 269,240 → 257,240 | 22 → 22 |
-| Town ward 1 | 44,290 → 37,136 | 79,410 → 69,612 | 16 → 27 |
-| Town ward 16 | 41,352 → 31,400 | 75,690 → 70,804 | 20 → 26 |
-| Forest street 36 | 44,402 → 29,542 | 124,954 → 105,312 | 33 → 46 |
-| Forest settlement 84 | 119,326 → 95,946 | 268,826 → 248,374 | 60 → 74 |
-| Forest regional 204 | 264,620 → 241,868 | 275,656 → 263,656 | 70 → 70 |
-| Forest ward 1 | 38,954 → 31,800 | 82,590 → 72,792 | 28 → 39 |
-| Forest ward 16 | 35,252 → 25,300 | 63,330 → 58,444 | 17 → 23 |
+| Scene and span | Camera | Sun | Draws (camera + sun) | Triangles restored |
+|---|---:|---:|---:|---:|
+| Town street 36 | 45,644 → 33,750 | 127,752 → 112,858 | 13+12 → 14+17 = 31 | 840 + 2,622 |
+| Town settlement 84 | 118,688 → 99,652 | 262,694 → 242,722 | 15+12 → 17+15 = 32 | 2,218 + 480 |
+| Town regional 204 | 268,106 → 245,354 | 268,106 → 256,106 | 11+11 → 11+11 = 22 | 0 + 0 |
+| Town ward 1 | 44,290 → 40,454 | 79,410 → 73,856 | 7+9 → 9+11 = 20 | 3,318 + 4,244 |
+| Town ward 16 | 41,352 → 33,190 | 75,690 → 72,820 | 9+11 → 10+12 = 22 | 1,790 + 2,016 |
+| Forest street 36 | 44,402 → 30,382 | 124,954 → 109,844 | 13+20 → 14+25 = 39 | 840 + 4,532 |
+| Forest settlement 84 | 119,326 → 100,074 | 268,826 → 248,854 | 24+36 → 25+39 = 64 | 4,128 + 480 |
+| Forest regional 204 | 264,552 → 241,800 | 275,588 → 263,588 | 33+37 → 33+37 = 70 | 0 + 0 |
+| Forest ward 1 | 38,954 → 35,118 | 82,590 → 77,036 | 8+20 → 10+22 = 32 | 3,318 + 4,244 |
+| Forest ward 16 | 35,252 → 27,090 | 63,330 → 60,460 | 7+10 → 8+11 = 19 | 1,790 + 2,016 |
+
+At **1440 × 900** only the two regional rows differ. Both passes keep
+the full tree lists. Town: 269,240 → 246,488 camera and 269,240 → 257,240
+sun. Forest: 264,620 → 241,868 camera and 275,656 → 263,656 sun. Draws
+and building savings match at both widths. At 960 px the coarse lists
+save another 1,134 triangles per pass in town and 68 in forest.
+
+Across one frame at each stop the draw cap keeps 244,498 of the original
+283,374 triangle savings (86%) and reduces draws from 405 to 351
+(main: 318). Both regional views keep the full saving. Street and
+settlement still cost extra draws. **No consistent frame-time gain**:
+the benefits are the regional reduction and a layout reusable by either
+geometry design.
 
 **What gets submitted.** [At upload](../src/render/mesh.rs), keep each
-building shell contiguous and put the fitted hearths, then the furnishings,
-at the end of the page index buffer in shell order. Furnishings include
-tables, legs, contents, rugs and trim. Floorboards, foundations, doors,
-hardware and roof attachments stay with the shell. No duplicate indices,
-new GPU buffers, per-frame uploads or changes to CPU query geometry.
+building shell contiguous and put fitted hearths, then furnishings,
+at the end of the page index buffer. Keep shells and hearths in spatial
+order: the sun needs every in-volume hearth. Put sun-exposed furnishings
+first so they touch the hearths, then the rest. Within each class sort by
+door side and distance to the jamb. Still test each group independently.
+Furnishings include tables, legs, contents, rugs and trim. Floorboards,
+foundations, doors, hardware and roof attachments stay with the shell.
+No duplicate indices, new GPU buffers, per-frame uploads or changes to
+CPU query geometry. A shared box-record index stream can keep this order
+directly; instanced boxes can use the same contiguous groups in instance
+units, keeping non-box pieces, moving quads and removable caps separate.
 
 - [Clip](../src/render/visibility.rs) the full assembly box, padded by 2 cm,
-  separately against the camera and sun. Skip all its ranges if outside.
-  Merge adjacent survivors. A rejected building already splits a draw, so
-  drop its contiguous rejected neighbours too. With rooms forced on, this
-  saves 11,198 / 12,836 (camera / sun) on the street and 15,278 / 9,052 at
-  settlement in town; 13,324 / 14,962 and 17,404 / 9,052 in forest. This
-  includes 28 triangles of adjacent props in both settlement camera counts.
+  separately against the camera and sun. Before merging ranges, whole
+  buildings and their adjacent rejected props alone account for 11,198 /
+  12,836 (camera / sun) on the street and 15,278 / 9,052 at settlement in
+  town; 13,324 / 14,962 and 17,404 / 9,052 in forest. This includes 28
+  triangles of adjacent props in both settlement camera counts.
 - A camera cutaway restores the whole room. Otherwise test each group
   against the single doorway. Both leaves share this opening. Treat the
   **entire opening as clear**, even at 0°. From the nearest point of the
@@ -540,42 +561,92 @@ new GPU buffers, per-frame uploads or changes to CPU query geometry.
   assemblies in full; revisit before adding transparency or another opening.
   Streamed pages use the same path; current Highlands plots are legacy.
 - The sun always sees the physical roof. Test furnishings along the sun
-  ray. Keep the hearth: removing it changed **226 raw shadow texels** at
-  regional in the original forest even when no colour changed. At regional
-  no building is clipped: the rooms alone save 22,752 camera and 12,000
-  shadow triangles without another draw.
+  ray. Keep the hearth: removing it changed **226 raw shadow texels**
+  in each regional view (town and forest) even when no colour changed.
+  No building is clipped there and no table admits sun. A west-facing
+  room can admit sun: its table must stay, but it need not add a draw.
+
+**Bound per building page, per pass.** Trim invisible prefixes and
+suffixes for free. Keep the largest internal gaps across shells and both
+tails together. Require 1,024 triangles before a surviving shell or prop,
+2,048 before a room. On the lifted page smaller room gaps may compete
+for the same slots. Fill the other gaps by drawing extra geometry, never
+by dropping a survivor. Subtract the lifted roof last.
+
+Count only internal rejected **cell** gaps of at least 2,048 triangles
+between nonempty runs before individual building tests. Call that count
+`k`. Restoring detached rooms to their cells can only lengthen those
+gaps, so the reference paid for at least `k + 1` draws on a nonempty
+page. Keep at most `min(6, k + 2)` gaps: **at most seven draws, at most
+two more than the reference**. A page with no surviving cells or fixed
+geometry emits nothing. The one camera page with a lifted roof can split
+once more (eight draws, at most three extra). No per-frame heap storage:
+the linear walk keeps up to six gaps on the stack.
+
+**Draw stress.** CI counts both passes per page at the origin, target
+height 3 m, nine spans × nine tilts × 24 yaws. Counts below are total
+draws: reference → unbounded → bounded.
+
+| Span, tilt, yaw | Town | Forest |
+|---|---:|---:|
+| 160, 30°, 345° | 22 → 55 → 24 | 72 → 105 → 74 |
+| 120, 32°, 180° | 35 → 64 → 34 | 82 → 111 → 81 |
+
+New peaks: 36 in town (36 m, 30°, 45°), 82 in forest (120 m, 30°, 0°).
+On one 48-house page, rotate through all four door sides and depths 4.5,
+5.21, 5.23 and 6 m. At 24 m, 30°, 0° the unbounded page took 13 camera
+and seven shadow draws instead of one each. At 180 m the new sun pass
+retains six west-facing tables and skips 42 without an extra draw.
+CI compares colour and depth over three span/tilt pairs and 12 yaws,
+and across two streamed grids with a house over the seam. The steep
+streamed view saves 432 camera and 240 shadow triangles.
+
+A separate release fixture builds 25 flat 48 m streamed grids of eight
+houses each, with no terrain or prop draws. At 420 m, yaw 0°, tilt 35°
+and 65°, it takes 25 camera + 25 sun draws, unchanged from the reference;
+the unbounded version took 75 + 50 and 25 + 50 respectively.
 
 **Checks.** The reference keeps original index order, cell clipping and
 roof cuts. Compare resolved RGBA and every bit of the 2048² Depth32Float
-sun texture, not two neighbouring frames. Release Metal: zero changes over
+sun texture, not two neighbouring frames. Separate Metal builds of
+`01764e9` and this renderer matched byte for byte at the five fixed stops
+and both draw-stress views at 320, 960 and 1440 px in both scenes (42
+pairs). The in-process reference also had zero changes over
 2,260 pairs (five views × two widths × two scenes × roofs on or each of
 112 cutaways). The same check passed on the saved `9b4bf2b` planting;
 regenerating the forest instead would compare different trees. Another
-2,904 pairs cover houses, bakery, mill and store, all four door directions
+3,436 pairs cover houses, bakery, mill and store, all four door directions
 including near 10 km, paired leaves in 5° steps through 90° at fixed
-views on and ±2° off axis, a full orbit in 15° steps, tilt 30–80°, spans
-4–512 m and 0.05° steps across submission changes. These are sampled
-checks, not a proof for every seed or graphics adapter. CI also checks
-that actually removing furniture or the `home2-8` hearth changes a 30°
-doorway view. Use the same `--drive` [zoom trace](#compare-static-geometry-at-different-zoom-levels)
+views on axis and ±2°, ±5° and ±15° off axis, a full orbit in 15° steps,
+tilt 30–80°, spans 4–512 m and 0.05° steps across both unmerged and final
+submission changes. These samples do not cover every seed or adapter.
+CI checks that removing furniture or the `home2-8` hearth changes a 30°
+doorway view. It checks a 10° opening at 15° off axis, a legacy single
+leaf and an incomplete kit with the physical roof removed. Use the same
+`--drive` [zoom trace](#compare-static-geometry-at-different-zoom-levels)
 to inspect the result interactively or offscreen.
 
-**CPU cost.** Median / p95 nanoseconds per frame, original → guarded,
-for both passes over indexed pages. The [release probe](../src/render/tests/buildings.rs)
-warms 20 pairs, alternates first position for 200 measured pairs and
-averages 100 walks per sample. No other test in this run. Provisional
-on a busy M5 Pro (one-minute load 14.94). This isolates range selection,
-not driver submission, GPU time or a completed frame.
+**Cost on Metal.** Release M5 Pro, three runs, reference → bounded.
+The [range probe](../src/render/tests/buildings.rs) times two passes over
+indexed pages, 20 warm-up pairs then 200 measured pairs of 100 walks.
+The table gives the median of the three runs’ p50/p95 values. The frame
+probe alternates first position, warms 30 pairs and measures 120 pairs
+at 960 × 600, including submission and a wait for completion without
+readback, UI or presentation. The last column gives each run’s change
+in median frame time (positive means slower).
 
-| Scene | Street | Settlement | Regional |
-|---|---:|---:|---:|
-| Town | 415/625 → 1,281/2,761 | 430/505 → 1,650/1,981 | 411/427 → 2,053/2,145 |
-| Forest | 482/484 → 1,343/1,368 | 488/494 → 1,678/1,705 | 454/470 → 2,025/2,128 |
+| Scene, span | Range selection (ns/frame) | Completed frame Δ (µs) |
+|---|---:|---:|
+| Town 36 | 910/1,044 → 3,035/3,630 | −5, +37, −26 |
+| Town 84 | 921/1,340 → 4,152/6,780 | +4, +29, +8 |
+| Town 204 | 883/1,257 → 4,611/7,175 | −19, +36, +17 |
+| Forest 36 | 1,047/1,653 → 3,206/9,909 | +3, −18, +17 |
+| Forest 84 | 1,057/1,126 → 4,283/7,106 | +4, −7, −7 |
+| Forest 204 | 1,015/1,088 → 4,771/8,260 | −24, +11, −97 |
 
-The walk advances through sorted cells, shells and at most two interior
-ranges per fitted building per pass. It keeps a single pending draw and
-iterators on the stack. All vectors are built at page staging, never in
-the frame loop. No per-frame allocations by the guard.
+Range selection adds about 2–4 µs at the median. Frame timings were
+noisy even with no other test running here: the forest regional reference
+median ranged from 869 to 1,962 µs. No consistent frame-time gain.
 
 ### Compare local and shared mills
 
@@ -765,11 +836,11 @@ same five stops above, with the same tree count throughout:
 
 | Target and span | Draws, both off: one pass → visibility | Forest draws, `9b4bf2b` → one pass → visibility | Changed forest pixels from planting |
 |---|---:|---:|---:|
-| Overview [0, −41], 174 m | 21 → 29 | 70 → 71 → 79 | 11,254 |
-| Market [0, −51], 44 m | 20 → 34 | 48 → 48 → 62 | 16,169 |
-| Approach [0, −46], 24 m | 19 → 33 | 35 → 34 → 46 | 24,874 |
-| Stand [0, −73], 24 m | 13 → 19 | 46 → 47 → 53 | 29,534 |
-| Street [−12, −51], 28 m | 20 → 33 | 47 → 47 → 59 | 61,825 |
+| Overview [0, −41], 174 m | 21 → 24 | 70 → 71 → 74 | 11,254 |
+| Market [0, −51], 44 m | 20 → 26 | 48 → 48 → 54 | 16,169 |
+| Approach [0, −46], 24 m | 19 → 25 | 35 → 34 → 39 | 24,874 |
+| Stand [0, −73], 24 m | 13 → 18 | 46 → 47 → 52 | 29,534 |
+| Street [−12, −51], 28 m | 20 → 28 | 47 → 47 → 53 | 61,825 |
 
 Look east of the north–south road in the approach and street views.
 The oak (`tree20`) moved from [1.6484375, −39] to the southern market
@@ -913,9 +984,10 @@ on 3.25 m plots have 0.9652 px beams and retain 99.28% of their length.
 `shared_tree_budget` checks raster error, which can miss a small displacement.
 
 **Fixed stops with the [town kit](#separate-building-copies).**
-Separate release builds of `bca2f19` → distant detail, both with one-pass
-planting. C/S = camera/shadow; one number means equal in both passes.
-No arrow means unchanged.
+Separate release builds of `bca2f19` → `01764e9` (distant detail), both with
+one-pass planting and before [building visibility](#building-visibility).
+C/S = camera/shadow; one number means equal in both passes. No arrow
+means unchanged.
 Count distinct tree vertex indices per submitted instance, not GPU
 invocations. The benchmark measures baseline vertices by forcing the
 full lists on the same pages outside timing (`uncut`); triangle counts
@@ -1789,15 +1861,16 @@ not the number of indices stored. It stays constant at 269,240. At the
 916 px wide stop, both fir pages switch (81 firs × 14 fewer triangles),
 leaving 268,106 triangles per pass. The [building guard](#building-visibility)
 then skips 22,752 camera and 12,000 shadow triangles, so the two passes
-submit 245,354 and 256,106. Both
-fall again on the street. These counts exclude walkers and survive
-cached frames, when current draws and uploads are zero.
+submit 245,354 and 256,106. Both fall again on the street. These counts
+exclude walkers and survive cached frames, when current draws and uploads
+are zero.
 
 The renderer groups sites by 16 m cells with bounds expanded to the actual
 assemblies. It tests these groups and 8 m terrain tiles against each pass
 separately. Ground and road ribbons stay in the draw. Gaps of less than
-2,048 rejected triangles stay batched unless a [building](#building-visibility)
-already forces a split. This saves vertex work, not resident memory.
+2,048 rejected triangles stay batched on ordinary pages. On [building
+pages](#building-visibility) shells and rooms share a capped split budget.
+This saves vertex work, not resident memory.
 
 The release benchmark compares the same uploaded mesh with and without
 clipping. It alternates order at each angle, warms up for 30 pairs and

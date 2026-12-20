@@ -124,8 +124,8 @@ account for 169,152 (**72.7%** of buildings). With the same roofs,
 now saves **22,752 camera and 12,000 shadow triangles** at regional with
 no extra draws or changed colour or shadow samples in the checked views.
 Street and settlement still cost extra draws, now bounded at two extra
-per building page per pass with roofs on. Neither resident geometry bytes
-nor measured frame time have fallen. Keep the contiguous room ranges
+per building page per pass with roofs on. Resident bytes are unchanged;
+timings show no consistent gain. Keep the contiguous room ranges
 when comparing the two reuse designs.
 
 Defer buried faces until the reuse design is chosen: an index stream can
