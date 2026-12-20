@@ -113,13 +113,17 @@ fn read_water(bytes: &[u8], stride: usize) -> Result<Vec<Sample>> {
         .collect()
 }
 
-pub(super) fn bake(recipe: Recipe, path: &Path) -> Result<usize> {
-    write_package(recipe, Some(path))?;
+pub(super) fn bake(recipe: Recipe, path: &Path, navigation: bool) -> Result<usize> {
+    write_package(recipe, Some(path), navigation)?;
     Ok((usize::from(recipe.side) / SIDE as usize).pow(2))
 }
 
 // Scenario authors compare with the same baker in memory, never a second file.
-fn write_package(recipe: Recipe, path: Option<&Path>) -> Result<(Connection, crate::World)> {
+fn write_package(
+    recipe: Recipe,
+    path: Option<&Path>,
+    navigation: bool,
+) -> Result<(Connection, crate::World)> {
     if recipe.landscape != Landscape::Highlands {
         return Err("only highlands recipes support region baking".into());
     }
@@ -165,8 +169,11 @@ fn write_package(recipe: Recipe, path: Option<&Path>) -> Result<(Connection, cra
             "INSERT INTO source VALUES(?)",
             [serde_json::to_string(&recipe)?],
         )?;
+        if navigation {
+            super::navigation::write(&tx, &map)?;
+        }
         let [floor, ceiling] = if let Some(land) = wide {
-            super::large::write(&tx, recipe, land, &world, &paths)?
+            super::large::write(&tx, recipe, land, &world, &paths, navigation)?
         } else {
             let field = world.relief.as_ref().unwrap();
             for z in 0..count {
@@ -191,6 +198,9 @@ fn write_package(recipe: Recipe, path: Option<&Path>) -> Result<(Connection, cra
                 "INSERT INTO sites VALUES(?,?,?,?)",
                 params![id, x, z, serde_json::to_string(site)?],
             )?;
+            if navigation {
+                super::navigation::cover(&tx, side, id, site)?;
+            }
         }
         tx.commit()?;
         Ok(db)
@@ -320,6 +330,11 @@ impl Store {
             [],
             |row| row.get(0),
         )?))
+    }
+
+    pub fn navigation(&self, header: Header) -> Result<Option<super::Navigation>> {
+        // Generated Highlands has exactly one authored road key.
+        super::navigation::read(&self.db, &header, &["pass"])
     }
 
     pub fn load(&self, coord: Key) -> Result<Chunk> {

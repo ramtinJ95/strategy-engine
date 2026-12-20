@@ -208,7 +208,7 @@ pub(crate) fn verify(
     } else {
         // Never bless arbitrary rows at authoring time. Rebuild once with
         // this executable, in memory, and compare the logical sections.
-        let (db, world) = write_package(recipe, None)?;
+        let (db, world) = write_package(recipe, None, store.db.table_exists(None, "navigation")?)?;
         let (reference, source) = Store::read(db)?;
         actual.check(&Bake::walk(&reference, &source)?)?;
         Some(world)
