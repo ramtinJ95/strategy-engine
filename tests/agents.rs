@@ -507,7 +507,7 @@ mod drive {
 
     #[test]
     fn invalid_drive_rate_is_rejected_before_opening_a_scene() {
-        for rate in ["0", "3", "1001", "60.5", "no"] {
+        for rate in ["", "-1", "0", "3", "1001", "60.5", "no"] {
             let out = viewer_command(&["missing.jsonl"])
                 .env("STRATEGY_DRIVE_HZ", rate)
                 .output()
@@ -529,7 +529,8 @@ mod drive {
         assert_eq!(expected["tick"], 120);
         expected.as_object_mut().unwrap().remove("result");
 
-        for hz in [30, 60, 120] {
+        // 144 and 59 Hz also leave a remainder after a tick fires.
+        for hz in [30, 60, 120, 144, 59] {
             let child = viewer_command(&["--compact", "scenes/shift.jsonl"])
                 .env("STRATEGY_DRIVE_HZ", hz.to_string())
                 .spawn()
