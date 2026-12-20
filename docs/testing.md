@@ -23,7 +23,7 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `generate` | Replace the map from a seeded `recipe`. Returns `generated` with an editable `plan`. |
 | `vary` | Reroll one building or prop using `id` and `seed`, preserving its parcel. |
 | `map` | Replace the entire layout with a validated `plan`. Any failure rejects the whole edit. |
-| `set_time` | Set [resident daylight](#set-resident-daylight) by `minute` (600–840), without advancing or clearing a trial. |
+| `set_time` | Set [resident time](#set-resident-time) by `minute` (0–1439), without advancing or clearing a trial. |
 | `relief` | Rebake the [hills](#inspect-a-generated-pass) from `plan` and reseat props without rescattering them. |
 | `move_stairs` | Shift the flight to `x` on an existing terrace. Reconnect the roads on both levels. |
 | `road` | Set a 2 m wide road through two or more points. Segments must be ≥1 cm. Name the `level` at a [crossing](#put-two-roads-through-the-same-vertex). |
@@ -41,6 +41,7 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `hydrology` | Apply a spillway and runoff `plan` to an existing relief. |
 | `sweep` | Move a test box along a straight segment and return the first contact. |
 | `shelter` | Trace upstream from a point to the nearest surface blocking rain. |
+| `support` | [Read the test rig](#check-support-without-removing-a-part) and optionally omit a slot in a dry run. |
 | `doorway` | Check straight entry and two rain directions at a building's entrance. |
 | `travel` | Start or replace the session's trial with one walker, at tick zero. |
 | `traffic` | Replace the trial with up to 16,384 walkers sharing the route network and clock. |
@@ -53,6 +54,7 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `lane_distance` | Read [cumulative distance by lane](#measure-distance-travelled) for single-trip resident traffic. |
 | `step_census` | Advance traffic by 0–3,600 ticks and return only the census, including work totals. |
 | `resident` | Look up one traffic agent and their order by zero-based integer `id`. |
+| `pose` | [Inspect foot contacts](#inspect-foot-contacts) for walker `id` without stepping. |
 | `forecast` | Predict arrival or first contact on the current layout without changing the trial. |
 | `step` | Advance up to 3,600 ticks at 60 Hz. Zero reads the current trial. |
 | `fingerprint` | [Compare resident traffic or supply](#compare-two-deliveries) without advancing the trial. |
@@ -1372,7 +1374,7 @@ Open [courtyard.json](../scenes/courtyard.json) with
 required `sites` object keyed by ID, optional `roads` mapping IDs to point
 lists or [single-level roads](#put-two-roads-through-the-same-vertex),
 an optional `auto_roads` boolean (default false) and optional
-[daylight](#set-resident-daylight) in `environment`. Each site holds
+[time of day](#set-resident-time) in `environment`. Each site holds
 the fields of a `site` command without `op` or `id`. For sites with doors:
 
 - `wall_height` is 2.6–6 m (default 3). `roof_rise` is 0.5–4 m above
@@ -1541,6 +1543,25 @@ Roads and paths avoid both entire side bands, even their flat areas.
 Rigid plots require 2 m extra clearance. An incompatible road, plot or
 existing terrace rejects the edit without changing the map or trial.
 There is no grading. The viewer keeps the full terrain in memory.
+
+### Find a dry crest
+
+This private test searches the east ridge at z = 0 without changing the map:
+
+```sh
+cargo test --locked --lib terrain::relief::crest::
+```
+
+On dry Highlands seed 73 (96 m), expect x = 22 and uninterrupted cover
+from x = 16 through 30. All five vertices across z = −2…2 must reach
+4 m in each column, with four covered metres on each side of the centre.
+The test checks both facets in every cell around a 0.6 m walk from z = −4
+to 4, including the end caps. This is stricter than checking only the
+facets a road touches. The lowest qualifying integer x wins.
+
+Leave 6 m at each end of the strip between the pass and the east edge.
+Refuse hydrology, more than 27 possible centres or no match. The search
+does not check sites, lay a road or carve a tunnel.
 
 ### Zoom from a region to a single ridge
 
@@ -2561,28 +2582,30 @@ Only capture opens a graphics device. An unavailable adapter is an error,
 not an empty picture. In Rust, use `Session::execute` for commands and
 `session.world.snapshot()` for a GPU-independent layout.
 
-### Set resident daylight
+### Set resident time
 
 Keep the roofs on. Can you follow the same road and find the mill as the
 shadows shift? `set_time` takes an **integer civil minute since
-midnight, 600 through 840 inclusive** (10:00–14:00). The clock stays fixed:
+midnight, 0 through 1439 inclusive** (00:00–23:59). The clock stays fixed:
 even stepping the trial does not change it. For example, start at walk tick
-180 and compare the same view at noon, 10:00 and noon again:
+180 and compare the same view at noon, dusk, night and noon again:
 
 ```sh
 {
   cat scenes/walk.jsonl
   echo '{"op":"capture"}'
-  echo '{"op":"set_time","minute":600}'
+  echo '{"op":"set_time","minute":1020}'
+  echo '{"op":"capture"}'
+  echo '{"op":"set_time","minute":1320}'
   echo '{"op":"capture"}'
   echo '{"op":"step","ticks":0}'
   echo '{"op":"set_time","minute":720}'
   echo '{"op":"capture"}'
 } | target/debug/strategy-engine > target/daylight.jsonl
-jq -s '[.[] | select(.result=="capture")] | [.[0]==.[2], .[0].png_base64!=.[1].png_base64]' target/daylight.jsonl
+jq -s '[.[] | select(.result=="capture")] | [.[0]==.[3], (map(.png_base64) | unique | length)]' target/daylight.jsonl
 ```
 
-Expect `[true,true]` and the same motion at tick 180. The command returns
+Expect `[true,3]` and the same motion at tick 180. The command returns
 `applied` and changes illumination only. Routes, the live trial, shelter and
 driven rain probes are unchanged. Invalid times are errors, never clamped;
 the previous plan and trial survive a rejected edit or map load.
@@ -2620,7 +2643,7 @@ the commands for that. `reset` and a new `generate` start at noon;
 SQLite surveys and `--regions` remain noon-only: neither protocol accepts
 `set_time` or `map`. The streamed caster coverage proof is still for noon.
 
-**F6** opens or hides the daylight controls. Use the presets, slider or
+**F6** opens or hides the time controls. Use the presets, slider or
 one-minute buttons. The [viewer replay](../tests/traces/daylight.jsonl)
 uses the same controls as the window:
 
@@ -2629,17 +2652,74 @@ target/debug/strategy-engine --drive scenes/walk.jsonl \
   < tests/traces/daylight.jsonl | jq -c 'select(.png_base64) | [(.world.environment.minute // 720), .motion.tick]'
 ```
 
-Expect minutes 720, 600, 840, 720, all at tick 180. In a paused viewer
+Expect minutes 720, 600, 840, 1020, 1320, 720, all at tick 180. In a paused viewer
 the release frame redraws once without a static upload. The following
 layout returned by `click` is already cached (zero draws). A standalone
 `capture` still builds its own geometry. The lighting key uses the same
-frame snapshot for traffic, culling, shadows and shading. Direct and
-ambient RGB are **provisional** linear values in [the three authored keys](../src/environment.rs),
-not a calendar or an approved colour grade.
+frame snapshot for traffic, culling, shadows and shading.
 
-#### Why stop at 10:00 and 14:00?
+#### Check the queue at night
 
-The authored arc stays between **41.975°** and 52.265° elevation. At the
+The [schedule](../src/environment.rs) is **provisional**, not an approved
+look or a calendar. Interpolate linear RGB and horizontal metres per metre
+of rise. Keep 10:00–14:00 unchanged. Fade the sun from 14:00 to 18:00,
+holding its elevation at 15° from 17:00 (Dusk). Only while the direct
+key is zero, 18:00–19:00, turn the same shadow map to the moon. Fade it
+in by 20:00. Night (22:00) uses option B: ambient floor (.085,.108,.150),
+moon (.16,.19,.23), elevation 53°, azimuth 46° from +Z towards +X.
+Reverse the sequence from 04:00, with the morning azimuth and Dawn at
+07:00. Check all 1,440 minute transitions, including midnight: ≤.00384
+direct and ≤.00189 ambient per channel, ≤.38° turn when lit, ≤3.6° when
+both keys are zero. No second pass, map or local light.
+
+```sh
+{
+  cat scenes/town.jsonl
+  echo '{"op":"step","ticks":900}'
+  for m in 720 1020 1320; do
+    printf '{"op":"set_time","minute":%s}\n' "$m"
+    echo '{"op":"capture","camera":{"target":[-58,-50],"target_y":1,"span":36,"yaw":-19,"tilt":45,"size":[1440,900]}}'
+  done
+} | target/release/strategy-engine > target/queue.jsonl
+cargo test --locked --lib -- --ignored --test-threads=1 --nocapture daylight_moon_contrast daylight_low_sun_contacts
+```
+
+For Ridge use `scenes/ridge.jsonl`, 360 ticks and only `size` in the
+camera. The [test](../src/render/tests/night.rs) uses a separate shader
+to mark fully covered walkers, grass and paths. Read median display luma
+(.2126 R + .7152 G + .0722 B, 0–255) from the **normal** image. Nearby
+ground is grass or path half a projected metre up, down, left or right
+of a walker pixel. Compare lit and shadowed grass over the whole view
+using the two visibility endpoints. Metal, 22:00, roofs on:
+
+| Scene | Walker (pixels) | Nearby (pixels) | Lit grass | Shadowed grass |
+| --- | ---: | ---: | ---: | ---: |
+| Town queue | 44.39 (13,905) | 71.89 (29,746) | 76.10 | 47.51 |
+| Ridge crossing | 57.65 (502) | 71.03 (1,344) | 75.86 | 47.79 |
+
+Require ≥400 pixels per group, nearby minus walker ≥10 and lit minus
+shadowed grass ≥25. These checks measure contrast, not whether a person
+can find the crossing. Compare RGBA and depth against all casters at
+Dawn, Dusk and Night. At 36 m in Town, the 320×200 night check also pins
+83,686 shadow triangles and 30 total draws, including the camera pass.
+
+At the two brightest 15° presets, repeat the [physical workshop
+check](#fit-the-daylight-shadow-map). Missed shadows on Metal at
+36 / 84 / 204 m, with blocked samples per stop in parentheses:
+
+| Minute | Eave | Foot | Closed floor |
+| --- | ---: | ---: | ---: |
+| 420 | 20 / 28 / 34 (304) | 6 / 0 / 27 (2,486) | 0 / 0 / 0 (2,560) |
+| 1020 | 3 / 6 / 12 (1,196) | 0 / 0 / 0 (2,560) | 0 / 0 / 0 (2,560) |
+
+Of 74 lit foot samples at dawn, 0 / 11 / 0 read shadowed. At dusk all
+foot samples are blocked. Allow two extra errors per eave or foot count
+for raster rounding, none at the door. The 28/304 dawn eave miss rate at settlement zoom is higher
+than on the midday arc. This is a regression bound, not visual approval.
+
+#### Preserve the 10:00–14:00 arc
+
+The original arc stays between **41.975°** and 52.265° elevation. At the
 [three stops](#separate-building-copies), the original 2048² map sampled
 ground every 5.4 / 11.0 / 25.0 cm along the lowest rays. In a release
 Metal sweep of all 241 minutes, we traced an 80×32 grid along the upper
@@ -2703,7 +2783,7 @@ across minutes; the two peaks need not coincide.
 | 204 m cast edge | 2.89 / 14.81% | 2.12 / 10.21% | 0.98 / 4.79% | 2.96 / 15.22% |
 | 204 m wall base | 2.07 / 9.48% | 1.19 / 4.90% | 1.58 / 6.54% | 2.49 / 13.07% |
 
-Apply the **same limits at every minute, including noon**, to each band
+Apply the **same limits at every minute of this arc, including noon**, to each band
 and scene separately. Mean / fraction above 8: 2.5 / 12.5% at 36 m,
 4 / 20% at 84 m, 5 / 25% at 204 m. Larger texels affect more of a strip;
 even at regional zoom at least three quarters of its pixels must stay
@@ -2715,9 +2795,8 @@ endpoints and interior peaks before (665, 741, 829) and after fitting
 (703, 729, 726). The release command below checks all 241 minutes for
 both the image and south-wall eave tests.
 
-**Keep 10:00–14:00.** The fitted 30° regional probe now passes at −57°,
-but misses 68/624 at azimuth 0°. These isolated rays do not establish
-another supported clock interval.
+The fitted 30° regional probe passes at −57°, but misses 68/624 at
+azimuth 0°. Do not extrapolate the midday gates to other directions.
 
 The graphics selection of the verification pass checks both endpoint
 directions independently of the shadow maps.
@@ -2731,7 +2810,7 @@ West predicts 179.20 and 215.21: at least 34 levels apart after both
 allowances, well below clipping. This catches a rotated shader light even if the shadows
 are correct. Compare Town and Forest colour and raw depth with all clipping
 disabled, including off-camera tree casters. The [room controls](#building-visibility) also
-exercise lights outside the public clock range.
+exercise lights outside the authored schedule.
 
 Keep one 16 MiB Depth32Float map and `144 + 32 × submitted poses` bytes per
 draw update. Orthographic clip W is always one, so the two redundant matrix
@@ -2797,7 +2876,9 @@ axis has no slack. Preserve the padded square's depth for upstream
 casters and use the same matrix for submission and sampling.
 
 Run `cargo test --locked --lib shadow_fit` to check the 36 m, 84 m and
-survey lenses through all 241 daylight minutes. With the 36 m target
+survey lenses through all 1,440 minutes, including moonlight and both
+ambient-only turns: the renderer still projects the map then. Doubling
+the light direction must preserve the matrix exactly. With the 36 m target
 centred between −16 and 22 m, both X half-widths at 14:00 are 50.099 m;
 the old 0.2% square was 49.999 m. Noon stays on the original path.
 
@@ -2881,7 +2962,7 @@ Both include real movement. Mean counts per frame:
 | 8° / −57° | 314.47 → 256.07 | 2.16 → 4.86 |
 
 The fit increased reversals in the afternoon and at 8°. Check with
-a person before extending the hours. These diagnostic lights, larger
+a person before approving the look in motion. These diagnostic lights, larger
 references and timestamp probes are not runtime options.
 
 ### Inspect painted surfaces
@@ -3224,6 +3305,36 @@ includes terrain and site intersections, not generation, JSON, rendering
 or input latency. The picker still scans site bounds; only intersecting
 assemblies need their triangles built and tested.
 
+## Check support without removing a part
+
+Which beam depends on the post? Load the [test rig](../scenes/support.json)
+instead of a map. Replay from the fixture, a regular file of at most
+32 KiB. `preview` and `inspect` show only its 16 × 16 m parcel. A
+fingerprint taken in a rig session does not cover the blocks or support
+groups. Ordinary sites have no authored support groups.
+
+```sh
+target/release/strategy-engine --support-fixture scenes/support.json <<'EOF'
+{"op":"support","site":"rig"}
+{"op":"support","site":"rig","without":"post"}
+{"op":"support","site":"rig","without":"left"}
+{"op":"support","site":"rig","without":"right"}
+{"op":"support","site":"rig","without":"neighbour"}
+{"op":"shelter","at":[0,1,-2]}
+EOF
+```
+
+Each `groups` entry names a slot within the site. Edges run from each
+`parents` ID to that slot. A root or a group with **any** attached parent
+stays attached. Among groups whose parents have been visited, the smallest
+ID goes first. The rig allows 32 groups, four parents and four children per
+group. Each block is at least 0.1 m per side within x,z ±8 and y 0–8 m.
+
+`unsupported` lists only newly unsupported slots, never the omitted one.
+Expect `[]`, `["beam"]`, `[]`, `[]`, `[]`. The neighbour touches the beam
+but does not carry it. The control beam has two independent supports.
+Nothing moves: the shelter probe still hits the beam at y = 2.5 m.
+
 ## Test passage and rain cover
 
 The renderer, picker and physical queries share one assembly per placed
@@ -3349,6 +3460,37 @@ There is no random input or wall clock. Replaying a command prefix in a
 fresh process on the same build restores the trial. A rejected command or
 query leaves it intact. Committing a layout edit clears it; `step` then
 requires a new `travel` or `traffic`. Map exports contain no runtime state.
+
+### Inspect foot contacts
+
+In a session, use `pose` with `id: 0` for solo travel or the resident
+index for traffic and supply. Read ticks 68–83 climbing the ridge:
+
+```sh
+{
+  head -n 1 scenes/ridge.jsonl
+  echo '{"op":"travel","route":{"points":[[-7,21],[-7,5]]},"speed":2,"width":0.6,"height":1.8}'
+  echo '{"op":"step","ticks":67}'
+  for tick in $(seq 68 83); do
+    echo '{"op":"step","ticks":1}'
+    echo '{"op":"pose","id":0}'
+  done
+} | target/release/strategy-engine |
+  jq -c 'select(.result=="pose") | [.left.planted,.right.planted,.left.position,.right.position]'
+```
+
+The right foot starts planted. At tick 72 both touch down; the left
+stays at `[-7.096, 10/28, 19.05]` through tick 79. At 80 the right
+is planted again. Positions are world `[x,y,z]` metres. The body’s
+`position` stays `null` for queued, idle and arrived residents; their
+feet are reported at rest on the route, not added to the road.
+
+Provisional contacts alternate every 0.24 m of accepted travel. Through
+each step, the swing lifts `0.07 × 4t(1−t)` metres above its own surface
+for fraction `t`. Waiting or blocking sets both feet down. Samples stop
+at the leg start, end or earlier collision. On stairs a 0.045 m half-boot
+gets 0.005 m margin at each riser. Horizontal measurements scale down
+below 0.6 m width. This read changes neither collision nor drawing.
 
 ### Queue a group
 
@@ -3980,6 +4122,7 @@ actions on stdin, one JSON object per line. Each returns a flushed frame:
 | --- | --- |
 | `{"op":"observe"}` | Read the last frame and visible text centres in `labels`. |
 | `{"op":"inspect"}` | Read one full frame even in compact mode. No repaint or clock advance. |
+| `{"op":"replay_state"}` | Read a resident trial's [fingerprint, stock and walker count](#check-deliveries-off-camera) in `replay_state`. No repaint or clock advance. |
 | `{"op":"click","label":"To mill"}` | Press and release at a unique exact text centre. Missing or ambiguous labels are errors. Text can be non-interactive; check the resulting state. |
 | `{"op":"key","key":"E","hold":70}` | Tap an egui key or hold for 0–1,200 virtual frames. Omit `hold` for a tap. |
 | `{"op":"drag","from":[702,370],"to":[655,280]}` | Left drag in full-frame pixels. This moves the courtyard fountain clear. Use equal points for a coordinate click. |
@@ -4057,6 +4200,51 @@ paints eight times, so it runs all 16 ticks without a stall.
 F4's virtual clock label stays at the 60 Hz simulation rate. This is
 **not** an FPS benchmark. CPU timings, text and pixels can vary. The driver
 cannot verify native presentation, window focus, hardware gestures or feel.
+
+### Check deliveries off camera
+
+Does the grain still move when the street is out of view? Start at tick
+3,100 with roofs on. Pause while panning, resume for a second out of sight,
+then bring the street back while the simulation keeps running.
+
+```sh
+cargo build --locked --release
+{
+  head -4 tests/dispatch/working-street.jsonl
+  echo '{"op":"step_census","ticks":3100}'
+} > target/off-camera.jsonl
+{
+  echo '{"op":"key","key":"P"}'
+  echo '{"op":"advance","frames":60}'
+  echo '{"op":"replay_state"}'
+  echo '{"op":"key","key":"P"}'
+  echo '{"op":"key","key":"D","hold":120}'
+  echo '{"op":"advance","frames":6}'
+  echo '{"op":"key","key":"P"}'
+  echo '{"op":"advance","frames":60}'
+  echo '{"op":"replay_state"}'
+  echo '{"op":"key","key":"Home"}'
+  echo '{"op":"advance","frames":60}'
+  echo '{"op":"replay_state"}'
+} | STRATEGY_DRIVE_HZ=60 target/release/strategy-engine --drive --compact target/off-camera.jsonl |
+  jq -c 'select(.replay_state) | [.census.tick,.replay_state.walkers,
+    .census.supply.carried,.census.supply.delivered,.replay_state.fingerprint.combined]'
+```
+
+Expect `[3160,1,1,2,…]`, `[3220,0,2,3,…]`, `[3280,2,2,3,…]`: tick,
+walkers in the displayed scene, loads carried, deliveries and fingerprint.
+Flour reaches the bakery at 3,181. Baking starts and a carrier picks up
+grain at 3,182; a second grain pickup follows at 3,208. No walker was
+submitted during that second. A cached paint uploads nothing even if a
+walker is still on screen, so `walkers` counts the last drawn scene.
+
+Run `cargo test --locked --test agents -- --ignored --test-threads=1 off_camera`
+to compare every [fingerprint section](#compare-two-deliveries), stock bin
+and census field except worker telemetry against both an unrendered replay
+and a camera that stays put. The test checks each away paint at 30, 60 and
+144 Hz, with worker limits 1 and 4. The street runs serially; a second case
+uses 8,192 loaded residents on 64 independent avenues and checks completed
+packing work at ticks 4,660, 4,720 and 4,780. Both maps stay resident.
 
 ## Replay a layout in the viewer
 
