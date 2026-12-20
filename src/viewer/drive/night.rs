@@ -87,10 +87,10 @@ fn daylight_first_bread_at_night() {
             })
             .unwrap();
         }
-        let start = d.execute(key("P")).unwrap();
+        let start = d.frame(key("P")).unwrap();
         assert_eq!(start.traffic.unwrap().tick, u64::from(T - 10));
         d.execute(Action::Advance { frames: hz / 6 }).unwrap();
-        let stop = d.execute(Action::ReplayState {}).unwrap();
+        let stop = d.frame(Action::ReplayState {}).unwrap();
         assert_eq!(stop.world.unwrap().environment, env);
         assert_eq!(stop.view.replay_state.unwrap().fingerprint, expected);
         for label in ["TIME   19:19", "3 · bread to store · 1/4"] {
@@ -105,7 +105,7 @@ fn daylight_first_bread_at_night() {
         assert_eq!(w.last_frame.light, light);
         let target = &d.viewer.surface.as_ref().unwrap().0.output;
         let image = d.viewer.renderer.png_base64(target).unwrap();
-        let capture = d.execute(Action::Capture {}).unwrap();
+        let capture = d.frame(Action::Capture {}).unwrap();
         (image, capture.view.png_base64.unwrap())
     };
     let (a, ui_a) = drive(30);
