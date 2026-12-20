@@ -162,6 +162,34 @@ fn check_edited_river(session: &mut Session, expected: &Value, baked: &[Value]) 
 }
 
 #[test]
+fn final_throat_matches_the_baked_channel_across_the_reopened_seam() {
+    let mut recipe = river();
+    recipe.side = 192;
+    recipe.seed = 102;
+    recipe.hydrology.as_mut().unwrap().spillway.at = [-72, 20];
+    let pkg = Package::new(recipe);
+    let mut resident = Session::default();
+    resident.execute(Command::Generate { recipe }).unwrap();
+    // Approach the z=48 seam from each owner, closing between visits.
+    for z in [47., 49.] {
+        let mut stream = pkg.open();
+        focus(&mut stream, [-88., z]);
+        for (z, row) in [(47.75, 2), (48., 3), (48.25, 3)] {
+            let at = [-88., z];
+            let mut wet = send(&mut stream, json!({"op":"water","at":at}));
+            assert_eq!(
+                wet.as_object_mut().unwrap().remove("owner"),
+                Some(json!([0, row]))
+            );
+            assert!(wet["depth"].as_f64().unwrap() > 0.);
+            assert!(wet["discharge_lps"].as_f64().unwrap() > 1450.);
+            let source = resident.execute(Command::Water { at }).unwrap();
+            assert_eq!(wet, serde_json::to_value(source).unwrap());
+        }
+    }
+}
+
+#[test]
 fn legacy_packages_stay_dry_and_keep_their_saves_without_migration() {
     let pkg = Package::new(Recipe {
         homes: 4,

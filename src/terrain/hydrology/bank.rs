@@ -1,5 +1,5 @@
 //! Reconcile the proposed bed with the fitted water stages on the 1 m lattice.
-use super::{MARGIN, River, Sample, TOLERANCE, Work, smooth};
+use super::{Bed, MARGIN, River, Sample, TOLERANCE, Work, smooth};
 use glam::{DVec2, IVec2};
 use std::collections::{HashMap, VecDeque};
 
@@ -218,6 +218,7 @@ impl Bank {
         points: &mut [Self],
         length: f64,
         terminal: f64,
+        bed: Bed,
         work: &mut Work,
     ) -> Result<(), String> {
         let mut order: Vec<_> = (0..points.len())
@@ -244,7 +245,10 @@ impl Bank {
             let floor = 0.05 + 0.075 * (1. - smooth((rate - 2.) / 3.));
             let outlet = 1. - smooth((length - p.along - 10.) / 6.);
             let spring = 1. - smooth(p.along / 14.);
-            let peak = floor + (0.132 + 0.028 * outlet) * rate + 0.11 * rate * spring;
+            let mut peak = floor + (0.132 + 0.028 * outlet) * rate + 0.11 * rate * spring;
+            if let Bed::Deepen(at) = bed {
+                peak += 0.20 * (1. - smooth(p.at.as_dvec2().distance(at) / 4.));
+            }
             let target =
                 (p.native - p.stage + peak * (1. - smooth(p.distance / radius))).min(MAX_CUT);
             if p.cut >= target || p.stage == terminal {
@@ -794,7 +798,7 @@ impl River {
         height: impl Fn(DVec2) -> f64,
         half: i32,
         pass: i32,
-        require_lake: bool,
+        bed: Bed,
         work: &mut Work,
     ) -> Result<Option<Vec<super::current::Flow>>, String> {
         let mut sections: Vec<_> = self
@@ -802,7 +806,7 @@ impl River {
             .into_iter()
             .filter(|(p, _)| p.abs().max_element() < half && p.x.abs() > pass)
             .collect();
-        if require_lake && !self.lakes.contains(&true) {
+        if matches!(bed, Bed::Lake) && !self.lakes.contains(&true) {
             return Ok(None);
         }
         sections.sort_unstable_by_key(|(p, _)| (p.y, p.x));
@@ -879,7 +883,7 @@ impl River {
 
         Bank::constrain(&mut points, source, work)?;
         let terminal = self.path.last().unwrap().head;
-        Bank::capacity(&mut points, *arc.last().unwrap(), terminal, work)?;
+        Bank::capacity(&mut points, *arc.last().unwrap(), terminal, bed, work)?;
         Bank::connected(&points, source, work)?;
         Bank::finish(&mut points, terminal, work)?;
         // Two bounded passes tighten station constraints. check_profile

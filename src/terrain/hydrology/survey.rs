@@ -141,6 +141,177 @@ fn outer_flank_fits_only_sample_the_dry_lattice() {
 }
 
 #[test]
+fn final_throat_refits_share_one_profile_and_leave_room_for_the_edit() {
+    // The eighth profile hits the positive-capacity bound on 102 and
+    // the starting-speed bound on 38. Both keep every receiver.
+    for (seed, at, expected) in [
+        (102, [-72, 20], [8, 32383, 3917, 77733, 12820, 24398]),
+        (38, [72, 40], [8, 42470, 6434, 98236, 17094, 44854]),
+    ] {
+        let land = highlands(192, seed);
+        let height = lattice_height(&land);
+        let graph = land.plan.drainage(|p| height(p) as f32);
+        let course = graph.course(plan(at, 1450, 20), &height).unwrap();
+        let end = course.last().unwrap().at;
+        let mut work = Work::new(graph.half);
+        let river = graph
+            .fit_course(course.clone(), 1450, seed, height, &mut work)
+            .unwrap();
+        assert_eq!(charges(&work), expected);
+        assert_eq!(river.path.last().unwrap().at, end);
+        assert!(measured_lake(&river, &land).is_empty());
+        super::tests::Coverage::default().check(&river, &land);
+        assert!(check_flux(&river, &land).0 > 200);
+
+        // One visit short inside the refit: don't hide exhaustion behind
+        // the first throat refusal or grant a fresh profile allowance.
+        let mut short = Work::new(graph.half);
+        short.total_visits = 6912 * 192 - expected[3] + 1;
+        assert_eq!(
+            graph
+                .fit_course(course, 1450, seed, height, &mut short)
+                .err()
+                .as_deref(),
+            Some(EXHAUSTED)
+        );
+        assert_eq!(short.attempts, 8);
+        if seed == 38 {
+            let high = graph.river(plan(at, 8000, 20), seed, height).unwrap();
+            assert!(measured_lake(&high, &land).is_empty());
+            super::tests::Coverage::default().check(&high, &land);
+            assert_eq!(check_flux(&high, &land).0, 253);
+        }
+    }
+}
+
+#[test]
+fn final_throat_low_flow_uses_the_width_of_the_actual_bed() {
+    for (side, seed, at, reuse, sections) in [
+        (192, 20, [68, -4], true, 797),
+        (384, 124, [-52, 28], true, 1533),
+        (384, 43, [64, 20], false, 1053),
+    ] {
+        let land = highlands(side, seed);
+        let height = lattice_height(&land);
+        let graph = land.plan.drainage(|p| height(p) as f32);
+        let reference = graph.river(plan(at, 1450, 20), seed, height).unwrap();
+        let low = graph.river(plan(at, 50, 20), seed, height).unwrap();
+        let mut coverage = super::tests::Coverage::default();
+        coverage.check(&reference, &land);
+        assert_eq!(check_flux(&reference, &land).0, sections);
+        assert!((50.0..51.).contains(&low.path[0].q));
+        assert_eq!(check_flux(&low, &land).0, sections);
+        let same_bed = reference.corridor.len() == low.corridor.len()
+            && reference.corridor.iter().all(|(k, &(bed, w))| {
+                low.corridor
+                    .get(k)
+                    .is_some_and(|&(y, v)| (y, v.depth) == (bed, w.depth))
+            });
+        assert_eq!(same_bed, reuse);
+        if reuse {
+            // Coverage independently reconstructed the reference support.
+            // Repricing changes magnitudes, not that mask or its directions.
+            for (key, (_, w)) in &reference.corridor {
+                let v = low.corridor[key].1.current;
+                assert_eq!(v == Vec2::ZERO, w.current == Vec2::ZERO, "{key:?}");
+                assert!(v.length() < 5.);
+                if v != Vec2::ZERO {
+                    assert!(v.as_dvec2().angle_to(w.current.as_dvec2()).abs() < 1e-6);
+                }
+            }
+        } else {
+            coverage.check(&low, &land);
+        }
+    }
+}
+
+#[test]
+fn final_throat_does_not_replace_an_earlier_success_or_retry_an_edit() {
+    // At 8,000 the later release-only cuts hit the speed bound on
+    // attempt eight, but the unmodified ninth attempt already works.
+    let land = highlands(96, 1);
+    let height = lattice_height(&land);
+    let graph = land.plan.drainage(|p| height(p) as f32);
+    let course = graph.course(plan([-24, -20], 8000, 20), &height).unwrap();
+    let mut work = Work::new(graph.half);
+    let high = graph
+        .fit_course(course, 8000, 1, height, &mut work)
+        .unwrap();
+    assert_eq!(charges(&work), [9, 15247, 5549, 41714, 14497, 14424]);
+    check_flux(&high, &land);
+
+    // Keep an accepted near-limit solution, not a post-solve speed cap.
+    let land = highlands(192, 150);
+    let height = lattice_height(&land);
+    let graph = land.plan.drainage(|p| height(p) as f32);
+    let river = graph.river(plan([-52, 56], 1450, 20), 150, height).unwrap();
+    let peak = river
+        .corridor
+        .values()
+        .map(|(_, w)| w.current.length())
+        .fold(0., f32::max);
+    assert!((4.99999..5.).contains(&peak), "{peak}");
+    check_flux(&river, &land);
+
+    // 44 has tight earlier sections but no eligible final throat.
+    let land = highlands(192, 44);
+    let height = lattice_height(&land);
+    let graph = land.plan.drainage(|p| height(p) as f32);
+    assert_eq!(
+        graph
+            .river(plan([-40, -36], 1450, 20), 44, height)
+            .err()
+            .as_deref(),
+        Some(
+            "spillway cannot sustain a descending channel: uncontained section after bank restoration near [-41,-31]"
+        )
+    );
+}
+
+#[test]
+fn near_limit_flanks_keep_their_full_work_and_diagnosis() {
+    for (seed, peak, half_pass, at, runoff, expected, reason) in [
+        (
+            5271,
+            8.,
+            7,
+            [-148, 172],
+            100,
+            [9, 333272, 39423, 2296409, 215492, 1524539],
+            "release flux did not converge at [-147.50,171.50]",
+        ),
+        (
+            7022,
+            6.,
+            11,
+            [56, -124],
+            20,
+            [9, 318714, 66262, 1200877, 488480, 214532],
+            "invalid spillway stage near [52,-124]",
+        ),
+    ] {
+        let land = crate::Relief {
+            side: 384,
+            seed,
+            peak,
+            half_pass,
+        }
+        .bake()
+        .unwrap();
+        let height = lattice_height(&land);
+        let graph = land.plan.drainage(|p| height(p) as f32);
+        let route = graph.course(plan(at, 8000, runoff), &height).unwrap();
+        let mut work = Work::new(graph.half);
+        let result = graph.fit_course(route, 8000, seed, height, &mut work);
+        assert_eq!(
+            result.err().unwrap(),
+            format!("spillway cannot sustain a descending channel: {reason}")
+        );
+        assert_eq!(charges(&work), expected);
+    }
+}
+
+#[test]
 fn complete_reaches_and_actual_basin_floors() {
     for (side, seed, at, half_pass, peak, release, runoff) in [
         (384, 101, [108, 112], 10, 14., 1450, 20),
@@ -295,8 +466,9 @@ fn level_bays_and_low_outfalls_or_a_specific_rejection() {
                 )
                 .unwrap();
                 let error = river
-                    .complete(&height, graph.half, graph.pass, false, &mut work)
-                    .unwrap_err();
+                    .complete(&height, graph.half, graph.pass, Bed::Channel, &mut work)
+                    .unwrap_err()
+                    .reason;
                 assert!(error.contains("overlapping channel sections"), "{error}");
             }
             // The previously overlapping drainage-only candidate must
@@ -775,7 +947,10 @@ fn benchmark_spills() {
     }
 }
 
-fn sites(graph: &Drainage, land: &crate::terrain::Field) -> impl Iterator<Item = IVec2> + use<> {
+pub(super) fn sites(
+    graph: &Drainage,
+    land: &crate::terrain::Field,
+) -> impl Iterator<Item = IVec2> + use<> {
     let height = lattice_height(land);
     let candidates: Vec<_> = (0..graph.nodes.len())
         .map(|i| graph.point(i as u32))
