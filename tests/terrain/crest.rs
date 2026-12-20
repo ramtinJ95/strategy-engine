@@ -85,15 +85,20 @@ fn follow_the_crest_but_stop_on_the_steeper_flank() {
 
 #[test]
 fn crest_and_flat_control_meet_only_with_the_explicit_waypoint() {
-    // At tick 120 both have travelled 4 m. From z=-3 to 0 the crest takes
-    // 3.0062466392676916 m; back up the remaining distance on the first facet.
+    // Tick 120 is 4 m. Subtract the three hypotenuses from z=-3 to 0:
+    // -3 - (4 - 3.0062466392676916) / 1.0067218116455583 = -3.987118138533174.
+    // Back up two f64 steps (2 * 2^-51) so the forward sum lands on 4
+    // exactly with or without the waypoint. One step only synchronizes
+    // the split walk: the unsplit grid cuts round differently.
     let z = -3.987118138533175;
     for (points, offsets) in [
         (
             json!([[22, z], [22, 0], [22, 4]]),
             [-0.03330777722671974, 0., 0.033247205280867144],
         ),
-        // The unsplit leg interpolates through the seam, not a waypoint on it.
+        // The unsplit cut uses t = -z/(4-z) = 0.49919358514276396.
+        // z*(1-t) + 4*t rounds to 2^-52. Keep this replay bit: inserting
+        // a waypoint would silently turn the unsplit case into the first.
         (
             json!([[22, z], [22, 4]]),
             [
@@ -108,6 +113,8 @@ fn crest_and_flat_control_meet_only_with_the_explicit_waypoint() {
         for (tick, ticks, position) in [
             (119, 119, [22., 13.508275551051694, offsets[0]]),
             (120, 1, [22., 13.506970527172088, offsets[1]]),
+            // u = (121/30 - 4) / 1.0025905351062887 on the next facet.
+            // Even constant x rounds up one ULP in 22*(1-u) + 22*u.
             (121, 1, [22.000000000000004, 13.504575855561411, offsets[2]]),
         ] {
             let at = send(&mut s, json!({"op":"step","ticks":ticks}));

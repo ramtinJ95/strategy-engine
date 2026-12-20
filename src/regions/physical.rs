@@ -1,0 +1,319 @@
+//! One original cast, visited one CPU page at a time by the storage owner.
+//! No window, renderer, or reference into an evictable presentation page.
+use super::{
+    Key, SIDE, check_point, owner, start,
+    storage::{Result, Store},
+};
+use crate::{
+    Hit, PlacedSite, Support, Water,
+    geometry::{Cast, contact_order},
+    terrain::Lattice,
+};
+use glam::{DVec2, DVec3, Vec3Swizzles};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Probe {
+    Sample {
+        at: [f64; 2],
+    },
+    Sweep {
+        from: [f64; 3],
+        to: [f64; 3],
+        size: [f64; 3],
+    },
+}
+
+#[derive(Debug, Serialize)]
+pub struct Impact {
+    pub time: f64,
+    pub owner: Key,
+    pub hit: Hit,
+    #[serde(skip)]
+    tile_rank: [i32; 2],
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Reading {
+    Sample {
+        elevation: f64,
+        level: &'static str,
+        part: Option<crate::Part>,
+        water: Water,
+    },
+    /// First contact per obstacle, in resident precedence order.
+    Sweep { impacts: Vec<Impact> },
+}
+
+// One 64x64 bitset covers the largest supported map. Two pages of at
+// most 1 MiB each, evict before decoding. Reserve 512 KiB for decode
+// scratch (57² samples x 24 bytes, one plan/model and vector growth).
+const ENTRIES: usize = 2;
+const PAGE_BYTES: usize = 1 << 20;
+const DECODE: usize = 512 << 10;
+const MAX_PAGES: u32 = 512;
+const MAX_HITS: usize = 4096;
+const WORK_BYTES: usize = 2 << 20;
+
+struct Page {
+    revision: i64,
+    key: Key,
+    grid: Lattice,
+    sites: Vec<(String, PlacedSite)>,
+    bytes: usize,
+}
+
+impl Page {
+    fn load(store: &Store, side: i32, revision: i64, key: Key) -> Result<Self> {
+        let n = store.physical_count(key)?;
+        let grid = store.grid(key)?;
+        let mut sites = Vec::with_capacity(n);
+        let mut bytes =
+            size_of::<Self>() + grid.heap_bytes() + n * size_of::<(String, PlacedSite)>();
+        store.visit_sites(key, |id, plan| {
+            let y = grid.map_height(side, plan.center) as f32;
+            let site = PlacedSite::assemble(&id, plan, y, Some(&grid));
+            bytes += id.capacity() + site.model.retained_bytes();
+            if bytes > PAGE_BYTES {
+                return Err("physical region exceeds 1 MiB".into());
+            }
+            sites.push((id, site));
+            Ok(())
+        })?;
+        Ok(Self {
+            revision,
+            key,
+            grid,
+            sites,
+            bytes,
+        })
+    }
+}
+
+enum Question {
+    Sample(DVec2),
+    Sweep(Cast, Vec<Impact>),
+}
+
+struct Query {
+    revision: i64,
+    cells: [u64; 64],
+    question: Question,
+}
+
+impl Query {
+    fn new(store: &Store, side: i32, revision: i64, probe: Probe) -> Result<Self> {
+        let mut cells = [0u64; 64];
+        let mut mark = |[x, z]: Key| cells[z as usize] |= 1u64 << x;
+        let question = match probe {
+            Probe::Sample { at } => {
+                let p = DVec2::from(at);
+                check_point(side, p)?;
+                mark(owner(side, p));
+                Question::Sample(p)
+            }
+            Probe::Sweep { from, to, size } => {
+                let cast = Cast::checked(from, to, size)?;
+                for point in [from, to] {
+                    check_point(side, DVec3::from(point).xz())?;
+                }
+                let touches = |lo, hi| {
+                    let a = start(side, lo);
+                    let b = start(side, hi) + DVec2::splat(SIDE.into());
+                    cast.reaches([
+                        DVec3::new(a.x, f64::NEG_INFINITY, a.y),
+                        DVec3::new(b.x, f64::INFINITY, b.y),
+                    ])
+                };
+                for z in 0..side / SIDE {
+                    for x in 0..side / SIDE {
+                        if touches([x, z], [x, z]) {
+                            mark([x, z]);
+                        }
+                    }
+                }
+                // Reach into neighbouring owners, including just-touching
+                // foliage and roof overhangs. Each owner is processed once.
+                store.side_owners(|key, lo, hi| {
+                    if touches(lo, hi) {
+                        mark(key)
+                    }
+                })?;
+                if cells.iter().map(|r| r.count_ones()).sum::<u32>() > MAX_PAGES {
+                    return Err("physical sweep exceeds region budget".into());
+                }
+                Question::Sweep(cast, Vec::new())
+            }
+        };
+        Ok(Self {
+            revision,
+            cells,
+            question,
+        })
+    }
+
+    fn next(&mut self) -> Option<Key> {
+        let z = self.cells.iter().position(|&bits| bits != 0)?;
+        let x = self.cells[z].trailing_zeros();
+        self.cells[z] &= self.cells[z] - 1;
+        Some([x as i32, z as i32])
+    }
+
+    const fn work_bytes(capacity: usize) -> usize {
+        // Include both vectors during growth and the bounded site IDs.
+        size_of::<Self>() + DECODE + capacity * (2 * size_of::<Impact>() + crate::MAX_ID_LEN)
+    }
+
+    fn visit(&mut self, side: i32, page: &Page) -> Result<Option<Reading>> {
+        match &mut self.question {
+            Question::Sample(p) => {
+                let Support {
+                    elevation,
+                    part,
+                    level,
+                } = Support::relief(page.grid.map_height(side, *p));
+                Ok(Some(Reading::Sample {
+                    elevation,
+                    part,
+                    level,
+                    water: page.grid.map_water(side, *p),
+                }))
+            }
+            Question::Sweep(cast, hits) => {
+                let mut overflow = false;
+                cast.sweep_region(
+                    &page.grid,
+                    page.sites.iter().map(|(id, s)| (id, s)),
+                    |time, hit, tile_rank| {
+                        if hits.len() == MAX_HITS {
+                            overflow = true;
+                        } else {
+                            if hits.len() == hits.capacity() {
+                                // Explicit growth so even the last doubling stays in budget.
+                                hits.reserve_exact(hits.len().max(4));
+                            }
+                            hits.push(Impact {
+                                time,
+                                owner: page.key,
+                                tile_rank,
+                                hit,
+                            });
+                        }
+                    },
+                );
+                if overflow {
+                    return Err("physical sweep exceeds contact budget".into());
+                }
+                if self.cells.iter().any(|&r| r != 0) {
+                    return Ok(None);
+                }
+                hits.sort_unstable_by(|a, b| {
+                    contact_order((a.time, &a.hit.site), (b.time, &b.hit.site))
+                        .then_with(|| a.tile_rank.cmp(&b.tile_rank))
+                });
+                // All relief tiles are one obstacle in the resident world.
+                let mut terrain = false;
+                hits.retain(|i| i.hit.site != "$terrain" || !std::mem::replace(&mut terrain, true));
+                Ok(Some(Reading::Sweep {
+                    impacts: std::mem::take(hits),
+                }))
+            }
+        }
+    }
+}
+
+const _: () = assert!(MAX_HITS.is_power_of_two() && Query::work_bytes(MAX_HITS) <= WORK_BYTES);
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Stats {
+    pub loads: u64,
+    pub peak_pages: usize,
+    pub peak_bytes: usize,
+    pub peak_work: usize,
+}
+
+pub(super) struct Simulation {
+    side: i32,
+    pub revision: i64,
+    pages: VecDeque<Page>,
+    active: Option<Query>,
+    pub stats: Stats,
+}
+
+impl Simulation {
+    pub fn new(side: i32, revision: i64) -> Self {
+        Self {
+            side,
+            revision,
+            pages: VecDeque::with_capacity(ENTRIES),
+            active: None,
+            stats: Stats::default(),
+        }
+    }
+
+    pub fn busy(&self) -> bool {
+        self.active.is_some()
+    }
+
+    pub fn start(&mut self, store: &Store, revision: i64, probe: Probe) -> Result<()> {
+        self.active = Some(Query::new(store, self.side, revision, probe)?);
+        Ok(())
+    }
+
+    fn load_page(&mut self, store: &Store, key: Key) -> Result<Page> {
+        // Count the incoming page while decoding, not just after publication.
+        self.stats.peak_pages = self.stats.peak_pages.max(self.pages.len() + 1);
+        Page::load(store, self.side, self.revision, key)
+    }
+
+    // One storage turn per page. A save can invalidate the next turn;
+    // never publish the prefix of a cast.
+    pub fn step(&mut self, store: &Store) -> Result<Option<Reading>> {
+        let Some(mut q) = self.active.take() else {
+            return Ok(None);
+        };
+        if q.revision != self.revision {
+            return Err("stale physical read".into());
+        }
+        let key = q.next().ok_or("physical read has no owner")?;
+        let i = self
+            .pages
+            .iter()
+            .position(|p| p.key == key && p.revision == q.revision);
+        let page = if let Some(i) = i {
+            &self.pages[i]
+        } else {
+            if self.pages.len() == ENTRIES {
+                self.pages.pop_front();
+            }
+            let page = self.load_page(store, key)?;
+            self.pages.push_back(page);
+            self.stats.loads += 1;
+            self.stats.peak_bytes = self
+                .stats
+                .peak_bytes
+                .max(self.pages.iter().map(|p| p.bytes).sum());
+            self.pages.back().unwrap()
+        };
+        let result = q.visit(self.side, page)?;
+        let capacity = match (&result, &q.question) {
+            (Some(Reading::Sweep { impacts }), _) | (None, Question::Sweep(_, impacts)) => {
+                impacts.capacity()
+            }
+            _ => 0,
+        };
+        let work = Query::work_bytes(capacity);
+        self.stats.peak_work = self.stats.peak_work.max(work);
+        if result.is_none() {
+            self.active = Some(q);
+        }
+        Ok(result)
+    }
+}

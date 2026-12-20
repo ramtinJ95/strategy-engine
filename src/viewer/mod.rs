@@ -6,6 +6,7 @@ mod navigation;
 mod playback;
 mod probe;
 mod profiler;
+mod recording;
 mod survey;
 use survey::Survey;
 #[cfg(test)]
@@ -113,6 +114,7 @@ struct Viewer {
     mode: Mode,
     daylight_panel: bool,
     profiler: Profiler,
+    recording: recording::Recorder,
     stats: crate::DrawStats,
     surface: Option<(Target, egui::TextureId)>,
     screenshot: Option<mpsc::Sender<Result<Arc<egui::ColorImage>, String>>>,
@@ -786,6 +788,7 @@ impl Viewer {
             mode,
             daylight_panel: false,
             profiler: Profiler::default(),
+            recording: recording::Recorder::default(),
             stats: crate::DrawStats::default(),
             surface: None,
             screenshot: None,
@@ -817,6 +820,7 @@ impl Viewer {
     }
 
     fn show(&mut self, ui: &mut Ui) -> Result<Rect, String> {
+        self.recording.lap(|p| &mut p.ui_ns);
         let start = self.profiler.begin(ui).then(Instant::now);
         // Consume due simulation ticks before the time panel reads the
         // minute, so its label and the light describe the same frame.
@@ -864,6 +868,7 @@ impl Viewer {
             }
             Mode::Survey(s) => s.prepare(&self.renderer, &response, size)?,
         };
+        self.recording.lap(|p| &mut p.update_ns);
         let render_start = start.map(|_| Instant::now());
         let mut sample = Sample::default();
         if let Some(camera) = camera {
@@ -873,10 +878,22 @@ impl Viewer {
                 Mode::Edit(w) => {
                     sample.step = w.playback.step_time;
                     sample.rebuilt = w.editor.dirty;
-                    self.stats = w.draw(&mut self.renderer, camera, target, self.stats)?;
+                    self.stats = w.draw(
+                        &mut self.renderer,
+                        camera,
+                        target,
+                        self.stats,
+                        &mut self.recording,
+                    )?;
                 }
                 Mode::Survey(s) => {
-                    self.stats = s.draw(&mut self.renderer, camera, target, self.stats);
+                    self.stats = s.draw(
+                        &mut self.renderer,
+                        camera,
+                        target,
+                        self.stats,
+                        &mut self.recording,
+                    );
                 }
             }
         } else if let Mode::Survey(s) = &self.mode
@@ -898,6 +915,7 @@ impl Viewer {
                 Color32::WHITE,
             );
         }
+        self.recording.lap(|p| &mut p.prepare_ns);
         let render = render_start.map(|t| t.elapsed());
         match &self.mode {
             Mode::Edit(w) => overlay(
@@ -933,6 +951,7 @@ impl Workbench {
         camera: Camera,
         target: &Target,
         previous: crate::DrawStats,
+        recording: &mut recording::Recorder,
     ) -> Result<crate::DrawStats, String> {
         if self.editor.dirty {
             self.rendered = None;
@@ -948,7 +967,8 @@ impl Workbench {
         if self.rendered.as_ref().is_none_or(|(last, roof)| {
             *last != camera || roof.as_deref() != cutaway || self.frame != self.last_frame
         }) {
-            let stats = renderer.draw(geometry, camera, target, cutaway, &self.frame);
+            let stats =
+                recording.scene(|| renderer.draw(geometry, camera, target, cutaway, &self.frame));
             std::mem::swap(&mut self.frame, &mut self.last_frame);
             self.rendered = Some((camera, self.editor.cutaway.clone()));
             Ok(stats)
