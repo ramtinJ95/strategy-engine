@@ -13,6 +13,15 @@ use std::path::Path;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    /// Begin a fresh CPU recording without repainting.
+    ProfileStart {},
+    /// Read retained paints with a serial greater than after (default zero).
+    ProfileRead {
+        #[serde(default)]
+        after: u64,
+    },
+    /// Freeze the current recording for later reads.
+    ProfileStop {},
     /// Read the last frame without advancing time.
     Observe {},
     /// Full inspection, even under --compact. Never repaints or advances.
@@ -37,6 +46,24 @@ pub enum Action {
     Settle {},
     /// Read back the entire composited UI as a base64 PNG.
     Capture {},
+}
+
+#[derive(Serialize)]
+#[serde(tag = "result", rename_all = "snake_case")]
+#[expect(clippy::large_enum_variant, reason = "do not box every ordinary frame")]
+pub enum Reply<'a> {
+    ProfileStart {
+        serial: u64,
+    },
+    ProfileRead {
+        overrun: u64,
+        samples: super::recording::Samples<'a>,
+    },
+    ProfileStop {
+        serial: u64,
+    },
+    #[serde(untagged)]
+    Frame(Frame<'a>),
 }
 
 #[derive(Serialize)]
@@ -211,9 +238,32 @@ impl Driver {
         Ok(driver)
     }
 
-    pub fn execute(&mut self, action: Action) -> Result<Frame<'_>, String> {
+    #[cfg(test)]
+    fn frame(&mut self, action: Action) -> Result<Frame<'_>, String> {
+        let Reply::Frame(frame) = self.execute(action)? else {
+            panic!("expected frame")
+        };
+        Ok(frame)
+    }
+
+    pub fn execute(&mut self, action: Action) -> Result<Reply<'_>, String> {
         let mut png_base64 = None;
+        let serial = self.viewer.recording.serial;
         match action {
+            Action::ProfileStart {} => {
+                self.viewer.recording.start(std::time::Instant::now);
+                return Ok(Reply::ProfileStart { serial });
+            }
+            Action::ProfileRead { after } => {
+                return Ok(Reply::ProfileRead {
+                    overrun: self.viewer.recording.overrun,
+                    samples: self.viewer.recording.read(after),
+                });
+            }
+            Action::ProfileStop {} => {
+                self.viewer.recording.stop();
+                return Ok(Reply::ProfileStop { serial });
+            }
             Action::Observe {} | Action::Inspect {} => {}
             Action::Settle {} => {
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -290,7 +340,7 @@ impl Driver {
             Mode::Edit(w) => (Some(w), Some(w.navigation.camera()), None),
             Mode::Survey(s) => (None, s.displayed, s.status.as_ref()),
         };
-        Ok(Frame {
+        Ok(Reply::Frame(Frame {
             motion: edit.and_then(|w| w.editor.session.motion()),
             traffic: edit.and_then(|w| w.editor.session.traffic()),
             comparison: edit.and_then(|w| w.playback.comparison.as_ref()),
@@ -313,7 +363,7 @@ impl Driver {
                 stats: v.stats,
                 png_base64,
             },
-        })
+        }))
     }
 
     fn advance(&mut self, frames: u32) -> Result<(), String> {
@@ -342,6 +392,7 @@ impl Driver {
     }
 
     fn paint(&mut self, events: Vec<Event>) -> Result<(), String> {
+        self.viewer.recording.begin();
         // Offscreen there is no swapchain to throttle a long replay.
         // Bound outstanding frames, including evicted pages still in use.
         if self.in_flight.is_full() {
@@ -355,7 +406,9 @@ impl Driver {
                 .map_err(|e| format!("waiting for offscreen frame: {e}"))?;
             self.in_flight.remove(0);
         }
+        self.viewer.recording.lap(|p| &mut p.throttle_ns);
         if let Mode::Edit(w) = &mut self.viewer.mode {
+            w.playback.advanced = None;
             w.playback.display_time = Some(self.clock);
         }
         let input = egui::RawInput {
@@ -425,6 +478,10 @@ impl Driver {
         for id in delta.free.drain() {
             registry.free_texture(&id);
         }
+        self.viewer.recording.finish(match &self.viewer.mode {
+            Mode::Edit(w) => w.playback.advanced,
+            Mode::Survey(_) => None,
+        });
         self.viewport = result?;
         Ok(())
     }
@@ -441,6 +498,8 @@ fn pixel(p: [f32; 2]) -> Result<Pos2, String> {
     Ok(p.into())
 }
 
+#[cfg(test)]
+mod profile;
 #[cfg(test)]
 mod survey;
 
@@ -481,7 +540,7 @@ fn display_time_pauses_only_beyond_fifteen_due_ticks() {
         // Simulate missing paints, not an ordinary multi-frame advance.
         d.clock.frame += gap;
         d.paint(vec![]).unwrap();
-        let f = d.execute(Action::Observe {}).unwrap();
+        let f = d.frame(Action::Observe {}).unwrap();
         assert_eq!(f.motion.unwrap().tick, tick);
         assert_eq!(f.view.playing, playing);
     }
@@ -553,7 +612,7 @@ fn daylight_changes_the_paused_image_once() {
             w.last_frame.light,
             crate::Environment::new(minute).unwrap().sample().light
         );
-        let f = driver.execute(Action::Advance { frames: 1 }).unwrap();
+        let f = driver.frame(Action::Advance { frames: 1 }).unwrap();
         assert_eq!(f.world.unwrap().environment.minute(), minute);
         assert_eq!(f.motion.unwrap().tick, 180);
         assert!(!f.view.playing);
@@ -647,7 +706,7 @@ fn zoom_changes_static_submission_without_reloading_or_advancing() {
     let mut driver = Driver::new(Some(Path::new("scenes/town.jsonl"))).unwrap();
     let mut counts = Vec::new();
     for line in include_str!("../../tests/traces/visibility.jsonl").lines() {
-        let f = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert_eq!(f.view.editor_error, None);
         assert!(f.view.profiler);
         assert_eq!(f.traffic.unwrap().tick, 0);
@@ -678,7 +737,7 @@ fn vary_one_tree_and_restore_the_forest() {
         .lines()
         .enumerate()
     {
-        let frame = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
+        let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert_eq!(frame.view.editor_error, None);
         let world = frame.world.unwrap();
         let recipe = frame.view.recipe.unwrap();
@@ -731,7 +790,7 @@ fn vary_one_tree_and_restore_without_rebuilding_the_range() {
         .lines()
         .enumerate()
     {
-        let frame = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
+        let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert_eq!(frame.view.editor_error, None);
         let upload = frame.view.stats.last_upload;
         let seed = frame.world.unwrap().sites["tree140"].asset_seed.unwrap();
@@ -758,7 +817,7 @@ fn resident_river_opens_at_the_spillway_and_frames_the_patch() {
     let mut driver = Driver::new(Some(Path::new("scenes/river.jsonl"))).unwrap();
     let mut cameras = Vec::new();
     for line in include_str!("../../tests/traces/river-view.jsonl").lines() {
-        let f = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert_eq!(f.view.editor_error, None);
         if f.view.png_base64.is_some() {
             cameras.push(f.view.camera.unwrap());
@@ -779,7 +838,7 @@ fn frame_zoom_replace_and_restore_a_range() {
         .lines()
         .enumerate()
     {
-        let f = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert_eq!(f.view.editor_error, None);
         assert_eq!(
             f.view.recipe.unwrap().side,
@@ -832,7 +891,7 @@ fn replace_and_restore_a_town_shift() {
         .lines()
         .enumerate()
     {
-        let f = driver.execute(serde_json::from_str(line).unwrap()).unwrap();
+        let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert_eq!(f.view.editor_error, None);
         match i {
             2 => {

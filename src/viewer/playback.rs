@@ -32,6 +32,7 @@ pub(super) struct Playback {
     started: Option<(Time, u64)>,
     pub(super) display_time: Option<DisplayTime>,
     pub step_time: Duration,
+    pub advanced: Option<[u64; 2]>,
     pub comparison: Option<Comparison>,
     pub lane: usize,
     request: usize,
@@ -64,13 +65,18 @@ impl Playback {
     }
 
     fn step(&mut self, editor: &mut Editor, ticks: u32) {
+        let before = editor.session.trial.as_ref().unwrap().clock().0;
         let start = Instant::now();
         editor
             .session
             .execute(Command::Step { ticks })
             .expect("active trial and bounded step");
         self.step_time += start.elapsed();
-        if !editor.session.trial.as_ref().unwrap().clock().1 {
+        let (after, moving) = editor.session.trial.as_ref().unwrap().clock();
+        if after > before {
+            self.advanced.get_or_insert([before + 1, after])[1] = after;
+        }
+        if !moving {
             self.pause();
         }
     }

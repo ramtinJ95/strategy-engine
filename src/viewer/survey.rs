@@ -95,6 +95,7 @@ impl Survey {
         camera: Camera,
         target: &Target,
         previous: DrawStats,
+        recording: &mut super::recording::Recorder,
     ) -> DrawStats {
         // The package is immutable here. New pages outside a previously
         // covered lens cannot change its image, only its residency counters.
@@ -102,7 +103,8 @@ impl Survey {
             return self.held(renderer, Some(target), previous);
         }
         self.displayed = Some(camera);
-        renderer.draw(self.cache.scene(), camera, target, None, &Frame::default())
+        recording
+            .scene(|| renderer.draw(self.cache.scene(), camera, target, None, &Frame::default()))
     }
 
     pub fn sidebar(&mut self, ui: &mut Ui) {
