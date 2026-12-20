@@ -477,6 +477,9 @@ but cannot keep a population working across streamed regions.
 - [x] Test loaded clearance at a tight entrance (#20)
 - [x] Keep [traffic ticks](testing.md#measure-thousands-of-walkers) allocation-free through crew and route changes (#64)
 - [ ] Reduce the cost of regrouping 256 disjoint lanes without changing which crews share a district
+- [x] Replay two seconds at [30, 59, 60, 120 and 144 virtual Hz](testing.md#compare-virtual-display-rates) and match tick 120 (#79)
+- [ ] Report the virtual display rate in driver replies so a trace records its own cadence
+- [ ] Compare captures at matching ticks inside the cross-rate replay test
 - [ ] Load regions for actors and keep simulation at 60 Hz independent of presentation
 - [ ] Inspect terrain-aware movement in weather and changing light at strategy zoom (human check)
 - [x] Track [supply tickets by resident](testing.md#follow-a-grain-ticket) with a bounded custody log before reassignment (#77)

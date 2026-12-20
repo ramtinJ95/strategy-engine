@@ -3795,9 +3795,36 @@ and walking reproduces the predicted blockage. All comparisons are relative to
 the start of the trip, not the current tick. Unpinning, starting a new trial,
 clearing it or resetting the layout removes the comparison. Pins are not saved.
 
-The 60 Hz clock is synthetic. F4 labels it as such: this is **not** an FPS
-benchmark. CPU timings, text and pixels can vary. The driver cannot verify
-native presentation, window focus, hardware gestures or perceived feel.
+### Compare virtual display rates
+
+The offscreen display defaults to 60 Hz. Set `STRATEGY_DRIVE_HZ` before
+launch (integer 4–1,000, checked before opening the scene) or use
+`Driver::at_rate` in Rust. This changes the duration of a display frame
+for both `advance` and held keys, not the 60 Hz simulation. Try two
+seconds of the same shift:
+
+```sh
+for hz in 30 60 120; do
+  printf '{"op":"key","key":"P"}\n{"op":"advance","frames":%d}\n' "$((2 * hz))" |
+    STRATEGY_DRIVE_HZ=$hz target/release/strategy-engine --drive --compact scenes/shift.jsonl |
+    jq -c 'select(.frame > 0) | [.frame,.census.tick]'
+done
+```
+
+Expect `[60,120]`, `[120,120]`, `[240,120]`. From play or resume,
+each frame targets `floor(elapsed_frames × 60 / hz)` additional ticks.
+At 120 Hz a tick can span two frames; there is no interpolation.
+Repainting at the same time or advancing while paused adds no ticks.
+
+Up to 15 due ticks run in one paint; 16 or more pause without catching
+up. At 30 Hz a gap of seven frame periods means 14 ticks, eight means
+16 and pauses. Exactly 15 would take 7½ periods, not a whole frame gap
+at 30 Hz; at 4 Hz it takes one frame. A normal eight-frame `advance`
+paints eight times, so it runs all 16 ticks without a stall.
+
+F4's virtual clock label stays at the 60 Hz simulation rate. This is
+**not** an FPS benchmark. CPU timings, text and pixels can vary. The driver
+cannot verify native presentation, window focus, hardware gestures or feel.
 
 ## Replay a layout in the viewer
 
