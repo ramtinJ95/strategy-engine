@@ -35,6 +35,9 @@ struct Drag {
     grab: Grab,
     applied: bool,
     trial: Option<Trial>,
+    /// The world before the first applied step. Cancel restores it
+    /// exactly, including which trees and rocks are generated cover.
+    before: Option<Box<crate::World>>,
 }
 
 enum Grab {
@@ -435,6 +438,7 @@ impl Editor {
                     grab,
                     applied: false,
                     trial: None,
+                    before: None,
                 });
             }
             Err(err) => self.error = Some(err),
@@ -524,6 +528,7 @@ impl Editor {
         // into the gesture instead of copying thousands of agents on press.
         // A rejected first preview leaves that same live trial in place.
         let live = self.session.trial.take();
+        let before = (!drag.applied).then(|| Box::new(self.session.world.clone()));
         self.error = self.session.execute(command).err();
         if self.error.is_some() {
             self.session.trial = live;
@@ -532,6 +537,7 @@ impl Editor {
         if !drag.applied {
             drag.trial = live;
             drag.applied = true;
+            drag.before = before;
         }
         self.dirty = true;
     }
@@ -554,16 +560,13 @@ impl Editor {
                 }
                 return;
             }
-            let reason = self.error.take();
-            self.edit(match drag.grab {
-                Grab::Site { id, original, .. } => Command::Site { id, site: original },
-                Grab::Stairs { original, .. } => Command::MoveStairs { x: original },
-            });
-            if self.error.is_none() {
-                self.session.trial = drag.trial;
-                if !cancel {
-                    self.error = reason;
-                }
+            // Restore the exact world from before the gesture: the layout,
+            // its paths and which trees and rocks are generated cover.
+            self.session.world = *drag.before.expect("an applied drag records its start");
+            self.session.trial = drag.trial;
+            self.dirty = true;
+            if cancel {
+                self.error = None;
             }
         }
     }

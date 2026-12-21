@@ -178,7 +178,9 @@ pub(super) fn relief(
             }
             if ui
                 .button("Reroll ridges")
-                .on_hover_text("Change terrain only; keep prop positions and asset seeds")
+                .on_hover_text(
+                    "New land under the same sites and roads; generated trees and rocks replant",
+                )
                 .clicked()
             {
                 plan.seed = plan.seed.wrapping_add(1);

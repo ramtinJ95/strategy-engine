@@ -1711,6 +1711,7 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
     }
     let mut driver = Driver::new(Some(Path::new("scenes/river.jsonl"))).unwrap();
     let (mut scenes, mut shown, mut current) = (Vec::new(), Vec::new(), Vec::new());
+    let mut sites = Vec::new();
     for (i, line) in include_str!("../../tests/traces/valley-preview.jsonl")
         .lines()
         .enumerate()
@@ -1720,8 +1721,17 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
         current.push(frame.view.surface_current_mps);
         let world = frame.world.unwrap();
         let release = world.hydrology.unwrap().spillway.release_lps;
+        if [0, 15, 21, 24].contains(&i) {
+            sites.push(serde_json::to_string(&world.sites).unwrap());
+        }
         match i {
-            4 | 13 => assert_eq!(world.relief.as_ref().unwrap().plan.seed, 73),
+            4 | 13 => {
+                assert_eq!(world.relief.as_ref().unwrap().plan.seed, 73);
+                // The preview replants generated cover on the new land.
+                let valley = serde_json::to_value(frame.view.valley).unwrap();
+                assert_eq!(valley["cover"]["generated"], 240 + 64);
+                assert!(valley["cover"]["moved"].as_u64().unwrap() > 0);
+            }
             15 => {
                 let plan = super::Editor::map(frame.view.copied_text.unwrap()).unwrap();
                 let reopened = &plan.session.world;
@@ -1729,6 +1739,7 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
                 assert_eq!((relief.seed, relief.peak), (111, 13.));
                 assert_eq!(reopened.hydrology.unwrap().runoff_mm_day, 25);
                 assert_eq!(reopened.hydrology, world.hydrology);
+                assert_eq!(reopened.cover_ids().count(), 240 + 64);
                 assert_eq!(release, 1600);
             }
             19 => assert_eq!(release, 1900),
@@ -1750,6 +1761,8 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
     // Compare the scene, not the sidebar or the preview badge.
     assert!(scenes[0] != scenes[1] && scenes[0] == scenes[2]);
     assert!(scenes[0] != scenes[3] && scenes[0] == scenes[4]);
+    // Cover is a function of the land: undo and reset return it exactly.
+    assert!(sites[0] != sites[1] && sites[1] == sites[2] && sites[0] == sites[3]);
     // The rendered surface follows the solved release: raising it to
     // 1900 L/s runs faster than the 1600 L/s undo; reset restores 1450.
     assert!(current[0] > 0. && current[19] > current[21], "{current:?}");

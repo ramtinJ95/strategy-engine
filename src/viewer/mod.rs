@@ -467,9 +467,12 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
             return;
         }
     }
-    ui.add_enabled_ui(workbench.editor.road_draft.is_none(), |ui| {
-        workbench.valley_controls(ui);
-    });
+    // Scenes without a resident river get no space for valley controls.
+    if workbench.editor.valley.is_some() {
+        ui.add_enabled_ui(workbench.editor.road_draft.is_none(), |ui| {
+            workbench.valley_controls(ui);
+        });
+    }
     if workbench.editor.valley_busy() {
         return;
     }
