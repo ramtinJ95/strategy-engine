@@ -167,7 +167,8 @@ fn native_road_compares_close_cuts_to_the_last_retained_waypoint() {
     send(&mut s, map);
 
     // Drop the 7.45 nm cut but keep x = 8 + 2^-26, 14.90 nm from x=8.
-    let route = send(&mut s, commands.next().unwrap());
+    let route_query = commands.next().unwrap();
+    let route = send(&mut s, route_query.clone());
     let third = 8.000000014901161;
     let via = [4., 4.75, 7., 8., third, 50., 52.25, 53.]
         .map(|x| json!({"at":[x,10.25],"level":"ground"}));
@@ -181,6 +182,14 @@ fn native_road_compares_close_cuts_to_the_last_retained_waypoint() {
     assert_eq!(end["points"][5][0], third);
     assert_eq!(end["status"], "arrived");
     assert_eq!(end["tick"], 1506);
+
+    // Without s3 the next cut after s2 is far away (x=50). That must
+    // not rescue s2: it is still only 2^-27 m from the retained s1.
+    send(&mut s, json!({"op":"remove","id":"s3"}));
+    let pair = send(&mut s, route_query);
+    let expected =
+        [4., 4.75, 7., 8., 50., 52.25, 53.].map(|x| json!({"at":[x,10.25],"level":"ground"}));
+    assert_eq!(pair["via"], json!(expected));
 }
 
 #[test]
@@ -418,6 +427,18 @@ fn native_road_window_counts_only_the_swept_rows_before_paint() {
         window
     );
 
+    // Even the longer thin diagonal fits in the same 3 × 683 box as wide.
+    // Clip its centre to each row padded by 1/8 m, then expand X by
+    // 1/8 m: 249 + 311 + 249 cells (the shorter has 312 in the middle).
+    for x in [781.875, 782.875] {
+        s.execute(Command::NativeRoad {
+            id: "lane".into(),
+            native_width: 0.25,
+            points: [[100.125, 100.125], [x, 102.875]],
+        })
+        .unwrap();
+    }
+
     // X = Z + 0.5 at width 0.25 touches only columns z and z+1
     // in 1,024 rows. Extending by 0.25 adds one cell in row 1,124.
     for (b, reason) in [([1124.25, 1123.75], paint), ([1124.5, 1124.], window)] {
@@ -428,6 +449,29 @@ fn native_road_window_counts_only_the_swept_rows_before_paint() {
             reason
         );
     }
+}
+
+#[test]
+fn native_road_paints_exactly_4096_triangles_but_not_4097() {
+    let mut s = field();
+    let road = |x| Command::NativeRoad {
+        id: "lane".into(),
+        native_width: 0.75,
+        points: [[100.5, 100.6875], [x, 100.6875]],
+    };
+    // Both rims cross 680 verticals (101..=780), z=101 and 680
+    // diagonals (x-z=0..=679) twice each. No rim vertex is on a grid
+    // line in the first case: B = 18 + 2*(680+1+680) = 2740.
+    // Inside are I = 679 grid points (101..=779 at z=101); (780,101)
+    // is sqrt(41)/16 from the east centre, outside the 6/16 cap.
+    // Euler: 2I + B - 2 = 4096. Extending the rail adds (780,101)
+    // inside, but its end (780.0625,101.0625) now lies on x-z=679,
+    // merging one boundary crossing with a corner: 4096 + 2 - 1 = 4097.
+    s.execute(road(779.75)).unwrap();
+    assert_eq!(
+        s.execute(road(780.0625)).unwrap_err(),
+        "road lane: native road exceeds 4096 paint triangles"
+    );
 }
 
 #[test]
