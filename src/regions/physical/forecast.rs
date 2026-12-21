@@ -17,6 +17,9 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use std::{collections::BTreeMap, sync::Arc};
 
+#[cfg(feature = "viewer")]
+pub(in crate::regions) mod live;
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Forecast {

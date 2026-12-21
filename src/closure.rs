@@ -56,14 +56,48 @@ impl Session {
         id: String,
         action: ClosureAction,
     ) -> Result<RoadClosure, String> {
-        if matches!(self.trial, Some(Trial::Solo(_))) {
+        RoadClosure::apply(
+            self.trial.as_mut(),
+            &mut self.closed_road,
+            self.world.roads.contains_key(&id),
+            id,
+            action,
+            |staged, next, reply| {
+                let map = self.world.snapshot_with(next);
+                staged.migrate(next, reply, |leg, avoid| {
+                    if let Some(id) = avoid {
+                        // Keep the shared base graph intact between independently diverted lanes.
+                        let mut avoided = self.world.snapshot_with(next);
+                        avoided.avoid_road = Some(id);
+                        leg.replan(&avoided)
+                    } else {
+                        leg.replan(&map)
+                    }
+                });
+            },
+        )
+    }
+}
+
+impl RoadClosure {
+    // Both map owners stage the entire change against one tick. Only the
+    // source of directed profiles differs: resident snapshot or baked pages.
+    pub(crate) fn apply(
+        trial: Option<&mut Trial>,
+        closed: &mut Option<String>,
+        known: bool,
+        id: String,
+        action: ClosureAction,
+        migrate: impl FnOnce(&mut crate::traffic::Traffic, Option<&str>, &mut Self),
+    ) -> Result<Self, String> {
+        if matches!(trial, Some(Trial::Solo(_))) {
             return Err("cannot change road closure while a trial is present".into());
         }
         validate_id(&id)?;
-        if !self.world.roads.contains_key(&id) {
+        if !known {
             return Err(format!("unknown authored road {id}"));
         }
-        match (action, self.closed_road.as_deref()) {
+        match (action, closed.as_deref()) {
             (ClosureAction::Close, Some(current)) => {
                 return Err(format!("road {current} is already closed"));
             }
@@ -80,18 +114,18 @@ impl Session {
             past_fork: Vec::new(),
             stranded: Vec::new(),
         };
-        if let Some(Trial::Traffic(live)) = &mut self.trial {
+        if let Some(Trial::Traffic(live)) = trial {
             let mut staged = live.clone();
-            staged.migrate(self.world.snapshot_with(next.as_deref()), &mut reply);
+            migrate(&mut staged, next.as_deref(), &mut reply);
             if !reply.stranded.is_empty() {
-                reply.closed = self.closed_road.is_some();
+                reply.closed = closed.is_some();
                 reply.rerouted.clear();
                 reply.past_fork.clear();
                 return Ok(reply);
             }
             *live = staged;
         }
-        self.closed_road = next;
+        *closed = next;
         Ok(reply)
     }
 }

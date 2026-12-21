@@ -16,12 +16,22 @@ use std::{
 
 type Saved = Result<(i64, BTreeSet<Key>), String>;
 type Loaded = Result<(Chunk, Option<RegionMeshes>), String>;
-pub(super) type Setup = (Result<Prepared, String>, Stats);
+#[cfg(feature = "viewer")]
+pub(super) type Delivery = Result<super::physical::Dispatch, String>;
+type Setup = (Result<Prepared, String>, Stats);
 enum Job {
     Stop,
     Load(Key),
     Probe(i64, Probe),
     Prepare(i64, Request, Arc<super::Navigation>, SyncSender<Setup>),
+    #[cfg(feature = "viewer")]
+    Dispatch(
+        i64,
+        crate::traffic::SupplyPlan,
+        Arc<super::Navigation>,
+        bool,
+        SyncSender<Delivery>,
+    ),
     Save(Vec<Change>, Option<Arc<Owners>>, SyncSender<Saved>),
 }
 
@@ -71,6 +81,12 @@ impl Worker {
                         Some(Job::Prepare(revision, request, nav, reply)) => {
                             let result = request.run(&mut sim, &store, &nav, revision);
                             let _ = reply.send((result, sim.stats));
+                        }
+                        #[cfg(feature = "viewer")]
+                        Some(Job::Dispatch(revision, plan, nav, closed, reply)) => {
+                            let _ = reply.send(super::physical::dispatch(
+                                plan, &mut sim, &store, &nav, revision, closed,
+                            ));
                         }
                         Some(Job::Load(key)) => {
                             let result = store
@@ -204,7 +220,7 @@ impl Worker {
     // Tool barrier. The worker holds the only connection and this borrow
     // excludes publication of a new save revision until the answer returns.
     pub fn prepare(&mut self, revision: i64, request: Request) -> Result<Prepared, String> {
-        let rx = self.request_setup(revision, request)?;
+        let rx = self.request_setup(|nav, tx| Job::Prepare(revision, request, nav, tx))?;
         let (result, _stats) = rx.recv().map_err(|e| e.to_string())?;
         #[cfg(test)]
         {
@@ -213,11 +229,20 @@ impl Worker {
         result
     }
 
-    pub fn request_setup(
+    #[cfg(feature = "viewer")]
+    pub fn dispatch(
         &self,
         revision: i64,
-        request: Request,
-    ) -> Result<Receiver<Setup>, String> {
+        plan: crate::traffic::SupplyPlan,
+        closed: bool,
+    ) -> Result<Receiver<Delivery>, String> {
+        self.request_setup(|nav, tx| Job::Dispatch(revision, plan, nav, closed, tx))
+    }
+
+    fn request_setup<T>(
+        &self,
+        job: impl FnOnce(Arc<super::Navigation>, SyncSender<T>) -> Job,
+    ) -> Result<Receiver<T>, String> {
         if self.probing.is_some() {
             return Err("physical read already pending".into());
         }
@@ -227,7 +252,7 @@ impl Worker {
             .ok_or("package has no navigation section")?;
         let (tx, rx) = mpsc::sync_channel(1);
         self.jobs
-            .try_send(Job::Prepare(revision, request, nav, tx))
+            .try_send(job(nav, tx))
             .map_err(|e| e.to_string())?;
         Ok(rx)
     }

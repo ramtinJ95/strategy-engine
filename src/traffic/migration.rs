@@ -32,6 +32,20 @@ impl Agent {
     }
 }
 
+impl Leg {
+    pub(crate) fn endpoints(&self) -> (&str, &str, f64) {
+        let [from, to] = self.forecast.between.as_ref().expect("building route");
+        (from, to, self.forecast.size.x)
+    }
+
+    pub(crate) fn replan(&self, map: &Snapshot<'_>) -> Result<Arc<Self>, String> {
+        let (from, to, width) = self.endpoints();
+        Self::between(map, from, to, width)
+    }
+}
+
+type Resolve<'a> = dyn FnMut(&Leg, Option<&str>) -> Result<Arc<Leg>, String> + 'a;
+
 impl Lane {
     pub(super) fn has_current_group(&self) -> bool {
         self.active - self.arrived > self.tails.iter().map(|t| t.remaining).sum::<u16>()
@@ -60,26 +74,21 @@ impl Lane {
 
     // Always replace the next trip too. A diversion lasts only until turn;
     // its original is the new base route, not the pre-closure road.
-    fn replan(&mut self, map: &Snapshot<'_>) -> Result<Arc<Leg>, (bool, String)> {
-        let solve = |leg: &Leg, map: &Snapshot<'_>, returning| {
-            let [from, to] = leg.forecast.between.as_ref().expect("building route");
-            let next = Leg::between(map, from, to, leg.forecast.size.x)
-                .map_err(|error| (returning, error))?;
+    fn replan(&mut self, resolve: &mut Resolve<'_>) -> Result<Arc<Leg>, (bool, String)> {
+        let mut solve = |leg: &Leg, avoid: Option<&str>, returning| {
+            let next = resolve(leg, avoid).map_err(|error| (returning, error))?;
             if matches!(next.forecast.status, MotionStatus::Blocked { .. }) {
                 return Err((returning, "road closure route is blocked".to_owned()));
             }
             Ok(next)
         };
-        let mut next = solve(&self.leg, map, self.returning)?;
+        let mut next = solve(&self.leg, None, self.returning)?;
         if let Some(reverse) = &mut self.reverse {
-            *reverse = solve(reverse, map, !self.returning)?;
+            *reverse = solve(reverse, None, !self.returning)?;
         }
         if let Some(detour) = &mut self.detour {
             detour.original = next;
-            // Keep the shared base graph intact between independently diverted lanes.
-            let mut avoided = map.world.snapshot_with(map.closed_road);
-            avoided.avoid_road = Some(&detour.avoid);
-            next = solve(&self.leg, &avoided, self.returning)?;
+            next = solve(&self.leg, Some(&detour.avoid), self.returning)?;
         }
         Ok(std::mem::replace(&mut self.leg, next))
     }
@@ -144,7 +153,20 @@ impl Lane {
 }
 
 impl Traffic {
-    pub(crate) fn migrate(&mut self, map: Snapshot<'_>, reply: &mut RoadClosure) {
+    #[cfg(feature = "viewer")]
+    pub(crate) fn supply_legs(&self) -> impl Iterator<Item = &Arc<Leg>> {
+        self.supply
+            .iter()
+            .flat_map(|b| &b.requests)
+            .flat_map(|r| std::iter::once(&r.route.leg).chain(&r.route.reverse))
+    }
+
+    pub(crate) fn migrate(
+        &mut self,
+        closed: Option<&str>,
+        reply: &mut RoadClosure,
+        mut resolve: impl FnMut(&Leg, Option<&str>) -> Result<Arc<Leg>, String>,
+    ) {
         let before = self
             .distance
             .as_ref()
@@ -160,7 +182,7 @@ impl Traffic {
                     "cannot migrate a physically blocked crew".into(),
                 ))
             } else {
-                lane.replan(&map)
+                lane.replan(&mut resolve)
             };
             match result {
                 Ok(old) => lane.migrate_group(old, people, first, traversal, reply),
@@ -182,7 +204,7 @@ impl Traffic {
         }
         if let Some(board) = &mut self.supply {
             for (id, request) in board.requests.iter_mut().enumerate() {
-                if let Err((returning, error)) = request.route.replan(&map) {
+                if let Err((returning, error)) = request.route.replan(&mut resolve) {
                     reply.stranded.push(Stranded {
                         lane: None,
                         request: Some(id),
@@ -225,7 +247,7 @@ impl Traffic {
         }
         if let Some(before) = before {
             // Register every future directed trip before the first tick.
-            let check = self.register_routes(map.closed_road).and_then(|()| {
+            let check = self.register_routes(closed).and_then(|()| {
                 if self.surface_distance()? != before {
                     return Err("road closure changes an already travelled surface".to_owned());
                 }

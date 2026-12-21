@@ -5,10 +5,10 @@ use super::{
     heading, playback::PlaybackTarget, recording::Recorder,
 };
 use crate::{
-    DrawStats, Trial,
+    ClosureAction, DrawStats, Trial,
     regions::{
         Action, Cache,
-        view::{Live, Status},
+        view::{Live, RoadEdit, Status},
     },
     traffic::{Crew, Demand, Stock, SupplyPlan},
 };
@@ -91,6 +91,7 @@ pub(super) struct Survey {
     bakery: usize,
     frame: Frame,
     last_frame: Frame,
+    road_dirty: bool,
     navigation: Navigation,
     pub status: Option<Status>,
     pub displayed: Option<Camera>,
@@ -119,6 +120,7 @@ impl Survey {
             bakery: 2,
             frame: Frame::default(),
             last_frame: Frame::default(),
+            road_dirty: false,
             navigation,
             status: None,
             displayed: None,
@@ -150,7 +152,7 @@ impl Survey {
         renderer: &Renderer,
         response: &egui::Response,
         [w, h]: [u32; 2],
-        region_bytes: Option<&mut u64>,
+        mut region_bytes: Option<&mut u64>,
     ) -> Result<Option<Camera>, String> {
         // Never repeat input or uploads during a layout rerun. If the final
         // viewport changed, schedule a fresh frame before taking a screenshot.
@@ -170,6 +172,9 @@ impl Survey {
         self.moving = self
             .navigation
             .survey_input(response, self.live.cache.side());
+        self.road_dirty |= self
+            .live
+            .upload_road(renderer, region_bytes.as_deref_mut())?;
         let (mut status, camera) = self.live.cache.follow(
             renderer,
             self.navigation.camera(),
@@ -207,9 +212,10 @@ impl Survey {
         // Off-camera jobs keep ticking without forcing an unchanged scene
         // to redraw. Compare poses too: the camera may be stationary.
         self.live.cache.prepare_frame(&mut self.frame, camera);
-        if self.displayed == Some(camera) && self.frame == self.last_frame {
+        if !self.road_dirty && self.displayed == Some(camera) && self.frame == self.last_frame {
             return self.held(renderer, Some(target), previous);
         }
+        self.road_dirty = false;
         self.displayed = Some(camera);
         std::mem::swap(&mut self.frame, &mut self.last_frame);
         recording.scene(|| {
@@ -292,18 +298,33 @@ impl Survey {
         }
         ui.allocate_space(egui::vec2(OVERVIEW_WIDTH, 60.));
         self.panel = Some((ui.painter().clone(), map));
-        if ui.button("Return to pass").clicked() && first {
-            self.navigation = Navigation::survey(playable);
-        }
+        let active = self.live.cache.delivery().is_some();
+        ui.horizontal(|ui| {
+            if ui.button("Return to pass").clicked() && first {
+                self.navigation = Navigation::survey(playable);
+            }
+            if active {
+                ui.menu_button("Camera", Self::camera_help);
+            }
+        });
         if playable {
-            if !producing {
+            if active || (self.live.roads.bypass.is_some() && !self.live.preparing()) {
+                self.road_controls(ui);
+            }
+            if !active {
                 ui.add_space(10.);
                 heading(ui, "SUPPLY");
             }
             self.delivery_controls(ui, recording);
         }
-        ui.add_space(10.);
-        heading(ui, "CAMERA");
+        if !active {
+            ui.add_space(10.);
+            heading(ui, "CAMERA");
+            Self::camera_help(ui);
+        }
+    }
+
+    fn camera_help(ui: &mut Ui) {
         for line in [
             "WASD or right drag  ·  Pan",
             "Q / E or middle drag  ·  Orbit",
@@ -312,6 +333,37 @@ impl Survey {
         ] {
             ui.colored_label(MUTED, line);
         }
+    }
+
+    fn road_controls(&mut self, ui: &mut Ui) {
+        let closed = self.live.roads.closed_road.is_some();
+        let (label, action) = if closed {
+            ("Reopen pass", ClosureAction::Open)
+        } else {
+            ("Close pass", ClosureAction::Close)
+        };
+        ui.horizontal(|ui| {
+            if ui
+                .button(label)
+                .on_hover_text("Change admission for new trips and carriers before the fork")
+                .clicked()
+            {
+                self.live.error = self.live.edit(RoadEdit::Pass(action)).err();
+                ui.ctx().request_repaint();
+            }
+            if self.live.roads.bypass.is_none() {
+                if ui
+                    .button("Build bypass")
+                    .on_hover_text("Connect the two landings west of the pass")
+                    .clicked()
+                {
+                    self.live.error = self.live.edit(RoadEdit::BuildBypass).err();
+                    ui.ctx().request_repaint();
+                }
+            } else {
+                ui.colored_label(LOADED, "Bypass built");
+            }
+        });
     }
 
     fn delivery_controls(&mut self, ui: &mut Ui, recording: &mut Recorder) {
@@ -406,7 +458,9 @@ impl Survey {
                 }
             }
         }
-        if let Some(error) = &self.live.error {
+        if self.live.cache.delivery().is_none()
+            && let Some(error) = &self.live.error
+        {
             ui.colored_label(GOLD, error);
         }
     }
@@ -534,6 +588,59 @@ impl Survey {
             INK,
         );
         p.galley(at, label, Color32::WHITE);
+
+        let roads = &self.live.roads;
+        if roads.closed_road.is_some()
+            && let Some(camera) = self.displayed
+        {
+            for z in [-2., 2.] {
+                let center =
+                    rect.min + egui::Vec2::from(camera.project(glam::vec3(0., 0.02, z)).to_array());
+                p.circle_filled(center, 8., INK);
+                for d in [egui::vec2(4., 4.), egui::vec2(4., -4.)] {
+                    p.line_segment([center - d, center + d], egui::Stroke::new(2., GOLD));
+                }
+            }
+        }
+        // Show the decision briefly, then only current admission. A past
+        // refusal or fork count doesn't describe the next convoy.
+        let delivery = self.live.cache.delivery();
+        let note = if let Some(error) = self.live.error.as_ref().filter(|_| delivery.is_some()) {
+            error.clone()
+        } else if let Some(reply) = &roads.last_closure
+            && let Some((at, t)) = roads.closure_tick.zip(delivery)
+            && t.tick < at + 5 * u64::from(crate::TICK_HZ)
+        {
+            if let Some(no) = reply.stranded.first() {
+                format!("Pass unchanged  ·  {}", no.error)
+            } else {
+                let moved: usize = reply.rerouted.iter().map(|g| g.ids.len()).sum();
+                let past: usize = reply.past_fork.iter().map(|g| g.ids.len()).sum();
+                format!(
+                    "Pass {}  ·  {moved} rerouted  ·  {past} past fork",
+                    if reply.closed { "closed" } else { "open" }
+                )
+            }
+        } else if roads.closed_road.is_some() {
+            "Pass closed  ·  Bypass in use".into()
+        } else if roads.bypass.is_some() {
+            "Pass open  ·  Bypass ready".into()
+        } else {
+            return;
+        };
+        let label = p.layout(
+            note,
+            egui::FontId::proportional(14.),
+            GOLD,
+            rect.width() - 40.,
+        );
+        let at = rect.left_bottom() + egui::vec2(20., -20. - label.size().y);
+        p.rect_filled(
+            Rect::from_min_size(at, label.size()).expand2(egui::vec2(10., 6.)),
+            5.,
+            INK,
+        );
+        p.galley(at, label, GOLD);
     }
 }
 
