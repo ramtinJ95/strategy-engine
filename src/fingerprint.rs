@@ -277,9 +277,10 @@ impl Canonical for DVec3 {
 }
 
 // A resolved input hashes like its assembled world: the wrappers for spans,
-// relief and placed sites feed only their authored fields.
-record!(crate::Plan: environment, spans, relief, fills, hydrology, terrace, auto_roads, roads, sites; skip bench);
-record!(World: environment, spans, relief, hydrology, terrace, auto_roads, roads, sites; skip graded);
+// relief and placed sites feed only their authored fields. Cover ownership
+// steers later editor rebuilds; the placed sites already hash every prop.
+record!(crate::Plan: environment, spans, relief, fills, hydrology, terrace, auto_roads, roads, sites; skip bench, cover);
+record!(World: environment, spans, relief, hydrology, terrace, auto_roads, roads, sites; skip cover, graded);
 record!(Relief: seed, peak, half_pass, side);
 record!(crate::Fill: toe, end, top);
 impl Canonical for Vec<crate::Fill> {
