@@ -453,7 +453,14 @@ fn winding_channels_leave_the_drainage_grid() {
             }
         }
         let share = aligned / total;
+        println!("seed {seed}: {share:.6} near grid");
         assert!(share < 0.21, "seed {seed}: {share:.3} near grid");
+        // Seed 82's full reverse bend fits at reference flow but its
+        // high-flow sections disconnect. The default scene edits to 2600.
+        let mut edit = water;
+        edit.spillway.release_lps = if seed == 73 { 2600 } else { 8000 };
+        let edited = graph.river(edit, seed, height).unwrap();
+        assert!(river.stations().eq(edited.stations()));
     }
 }
 

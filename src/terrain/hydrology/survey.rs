@@ -272,9 +272,11 @@ fn winding_cannot_cost_a_proven_lake_its_high_release() {
             .river(plan([-24, 112], q, 20), relief.seed, height)
             .unwrap()
     };
-    let lake = measured_lake(&solve(1450), &land);
+    let reference = solve(1450);
+    let lake = measured_lake(&reference, &land);
     assert!(!lake.is_empty());
     let high = solve(8000);
+    assert!(reference.stations().eq(high.stations()));
     assert_eq!(measured_lake(&high, &land), lake);
     check_flux(&high, &land);
 }
@@ -1414,7 +1416,7 @@ fn survey_flank(relief: crate::Relief, fixed: Option<[i32; 2]>) {
                     "WIDE {}",
                     serde_json::json!({
                         "key": [side,seed,peak as u8,half_pass,at[0],at[1],q,runoff],
-                        "work": charges(&work), "error": error
+                        "work": charges(&work), "error": error, "bent": work.bent
                     })
                 );
                 assert_ne!(
@@ -1505,7 +1507,7 @@ fn stress_spills() {
                     let reason = result.err();
                     println!(
                         "STRESS {}",
-                        serde_json::json!({"key":[side,seed,q,runoff],"at":at,"us":us,"work":charges(&work),"error":reason})
+                        serde_json::json!({"key":[side,seed,q,runoff],"at":at,"us":us,"work":charges(&work),"error":reason,"bent":work.bent})
                     );
                     assert_ne!(reason.as_deref(), Some(EXHAUSTED), "{relief:?}, {h:?}");
                 }
