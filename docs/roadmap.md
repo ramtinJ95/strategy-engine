@@ -981,7 +981,7 @@ package without invalidating genuinely dry regions.
 - [ ] Pin that `Recorder::step` reads no clock when recording is off, including no fallback to the wall clock
 - [ ] Check without a GPU that only `profile_read.samples[]` carries the recorded `step_ns`, not `View`; only the ignored adapter test guards that omission today
 - [ ] Pin the exact set of `View` keys in a driver test
-- [ ] [Distinguish a held survey image from prefetch](testing.md#distinguish-a-held-survey-image-from-prefetch) and count reloads per paint
+- [x] [Distinguish a held survey image from prefetch](testing.md#distinguish-a-held-survey-image-from-prefetch) and count reloads per paint (#224)
 - [ ] Reset `Recorder.current` and undo the `Recorder.serial` increment from a failed throttle poll when restarting a profile
 - [x] [Count upload bytes per paint](testing.md#count-upload-bytes-per-paint), including streamed pages while the previous image is held (#182)
 - [ ] Stage a survey page before the opening paint and assert `initial_geometry_bytes` counts only the fixed base
