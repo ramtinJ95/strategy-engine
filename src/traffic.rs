@@ -33,6 +33,7 @@ pub const MAX_AGENTS: usize = 16_384;
 pub const MAX_FLOWS: usize = 256;
 const SPEED: f64 = 2.;
 const WIDTH: f64 = 0.6;
+const LOADED_WIDTH: f64 = 0.8;
 const HEIGHT: f64 = 1.8;
 // Keep one tick of travel per body in reserve, including at a corner.
 // Neither body can cross that margin between consecutive samples.
@@ -117,6 +118,24 @@ struct Lane {
     ready_at: u64,
 }
 
+pub(crate) fn check_loaded_approach<'a>(
+    read: impl crate::motion::Reads<'a>,
+    id: &str,
+) -> Result<(), String> {
+    let path = Motion::forecast_on(
+        read,
+        Route::Path(id.into()),
+        SPEED,
+        LOADED_WIDTH,
+        HEIGHT,
+        crate::motion::Between::Read,
+    )?;
+    if let MotionStatus::Blocked { hit } = path.status {
+        return Err(format!("loaded approach to {id} blocked by {}", hit.site));
+    }
+    Ok(())
+}
+
 impl Lane {
     fn carrying(&self, agent: &Agent) -> bool {
         self.flow.cargo.is_some() && !self.returning && agent.position.is_some()
@@ -126,7 +145,11 @@ impl Lane {
         flow: Flow,
         mut between: impl FnMut(&str, &str, f64) -> Result<Arc<Leg>, String>,
     ) -> Result<Self, String> {
-        let width = if flow.cargo.is_some() { 0.8 } else { WIDTH };
+        let width = if flow.cargo.is_some() {
+            LOADED_WIDTH
+        } else {
+            WIDTH
+        };
         let leg = between(&flow.from, &flow.to, width)?;
         let reverse = (flow.trips > 1)
             .then(|| between(&flow.to, &flow.from, WIDTH))
@@ -737,6 +760,20 @@ impl Traffic {
 
     pub fn moving(&self) -> bool {
         self.status == TrafficStatus::Running
+    }
+
+    pub(crate) fn site_in_use(&self, id: &str) -> bool {
+        self.lanes.iter().any(|lane| {
+            (lane.flow.from == id || lane.flow.to == id)
+                && (lane.active > lane.arrived
+                    || lane.delivery.is_some()
+                    || lane.needs_turn() && lane.active != 0)
+        }) || self.supply.as_ref().is_some_and(|board| {
+            board
+                .production
+                .iter()
+                .any(|job| job.process.site == id && job.due.is_some())
+        })
     }
 
     pub(super) fn destination_occupied(&self, id: &str) -> bool {

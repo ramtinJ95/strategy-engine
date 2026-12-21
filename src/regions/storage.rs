@@ -222,6 +222,7 @@ fn write_package(
 
 pub(super) struct Store {
     db: Connection,
+    pub(super) moved: BTreeMap<String, Site>,
     side: i32,
     halo: i32,
     legacy: bool,
@@ -312,6 +313,7 @@ impl Store {
         Ok((
             Self {
                 db,
+                moved: BTreeMap::new(),
                 side: recipe.side.into(),
                 halo: halo(recipe),
                 legacy,
@@ -483,6 +485,9 @@ impl Store {
                     continue;
                 }
             }
+            if let Some(site) = self.moved.get(&id) {
+                plan.center = site.center;
+            }
             visit(id, plan)?;
         }
         Ok(())
@@ -525,6 +530,14 @@ impl Store {
                         .any(|path| site.obstructs(path, crate::routes::PATH_RADIUS)))
             {
                 return Err(format!("cannot restore {id} over a road or approach").into());
+            }
+            if matches!(change, Change::Prop { removed: false, .. })
+                && self.moved.values().any(|plan| {
+                    plan.setback().crowds(site.setback())
+                        || (site.high_crown && plan.setback().overlaps(site.crown_envelope()))
+                })
+            {
+                return Err(format!("cannot restore {id} over a moved building").into());
             }
             tx.execute(
                 "INSERT INTO saves VALUES(?,?) ON CONFLICT(id) DO UPDATE SET change=excluded.change",
