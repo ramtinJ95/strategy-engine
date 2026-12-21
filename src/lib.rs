@@ -887,8 +887,16 @@ impl World {
     // Validate the complete candidate, never the transient order of sites
     // in a map or the individual panels of a wall.
     fn commit_sites(&mut self, next: Self) -> Result<(), String> {
-        if next.defended() || self.defended() {
-            self.check_wall_access(&next)?;
+        self.check_wall_access(&next)?;
+        *self = next;
+        Ok(())
+    }
+
+    fn replace_layout(&mut self, next: Self) -> Result<(), String> {
+        // A fresh plain map does not inherit the previous map's walls,
+        // even when a recipe reuses names such as "bakery".
+        if next.defended() {
+            return self.commit_sites(next);
         }
         *self = next;
         Ok(())
@@ -1207,7 +1215,7 @@ impl Session {
         let world = &mut self.world;
         match command {
             Command::Generate { recipe } => {
-                world.commit_sites(recipe.build()?)?;
+                world.replace_layout(recipe.build()?)?;
                 self.closed_road = None;
                 self.clear_wear();
                 self.end_trial();
@@ -1250,7 +1258,7 @@ impl Session {
                         .map_err(|e| format!("site {id}: {e}"))?;
                     next.world.sites.insert(id, placed);
                 }
-                world.commit_sites(next.world)?;
+                world.replace_layout(next.world)?;
                 self.closed_road = None;
             }
             Command::SetTime { minute } => {
