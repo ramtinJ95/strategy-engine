@@ -200,6 +200,24 @@ impl Frame<'_> {
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const RATE_ERROR: &str = "STRATEGY_DRIVE_HZ must be an integer in 4..=1000";
+const SIZE_ERROR: &str =
+    "STRATEGY_DRIVE_SIZE must be WxH with width 790..=2560 and height 590..=1440";
+
+fn drive_size(value: &str) -> Result<[u32; 2], &'static str> {
+    let (w, h) = value.split_once('x').ok_or(SIZE_ERROR)?;
+    let dimension = |s: &str| {
+        if s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(SIZE_ERROR);
+        }
+        s.parse::<u32>().map_err(|_| SIZE_ERROR)
+    };
+    let (w, h) = (dimension(w)?, dimension(h)?);
+    let [min_w, min_h] = super::MIN_WINDOW_SIZE;
+    if !(min_w..=2560).contains(&w) || !(min_h..=1440).contains(&h) {
+        return Err(SIZE_ERROR);
+    }
+    Ok([w, h])
+}
 
 // Only the driver advances time. egui needs seconds; playback uses the
 // original frame fraction, including when play starts between ticks.
@@ -239,7 +257,7 @@ pub struct Driver {
 }
 
 impl Driver {
-    /// Use the default 60 Hz display or the process's STRATEGY_DRIVE_HZ override.
+    /// STRATEGY_DRIVE_HZ and STRATEGY_DRIVE_SIZE override the virtual display.
     pub fn new(scene: Option<&Path>) -> Result<Self, String> {
         let hz = match std::env::var("STRATEGY_DRIVE_HZ") {
             Ok(value) => value.parse().map_err(|_| RATE_ERROR)?,
@@ -249,19 +267,29 @@ impl Driver {
         Self::at_rate(scene, hz)
     }
 
-    /// Set the virtual display rate for this driver, independent of the environment.
+    /// Override the virtual rate, still respecting the requested size and probes.
     pub fn at_rate(scene: Option<&Path>, hz: u32) -> Result<Self, String> {
         // Below 4 Hz a single frame could trigger the >15-tick stall pause.
         if !(4..=1000).contains(&hz) {
             return Err(RATE_ERROR.into());
         }
+        let size = match std::env::var("STRATEGY_DRIVE_SIZE") {
+            Ok(value) => drive_size(&value)?,
+            Err(std::env::VarError::NotPresent) => WINDOW_SIZE,
+            Err(_) => return Err(SIZE_ERROR.into()),
+        };
         let probes = Probes::requested()?;
-        Self::from_source(open(scene)?, hz, probes)
+        Self::with_size(open(scene)?, hz, probes, size)
     }
 
+    #[cfg(test)]
     fn from_source(source: Source, hz: u32, probe_gpu: bool) -> Result<Self, String> {
+        Self::with_size(source, hz, probe_gpu, WINDOW_SIZE)
+    }
+
+    fn with_size(source: Source, hz: u32, probe_gpu: bool, size: [u32; 2]) -> Result<Self, String> {
         let (renderer, probes) = Probes::open(probe_gpu)?;
-        Self::with_renderer(source, hz, renderer, probes)
+        Self::with_renderer(source, hz, renderer, probes, size)
     }
 
     fn with_renderer(
@@ -269,12 +297,13 @@ impl Driver {
         hz: u32,
         renderer: render::Renderer,
         probes: Probes,
+        size: [u32; 2],
     ) -> Result<Self, String> {
         let registry = egui_wgpu::Renderer::new(&renderer.device, FORMAT, Default::default());
         let output = render::texture(
             &renderer.device,
             "offscreen viewer",
-            WINDOW_SIZE,
+            size,
             FORMAT,
             1,
             wgpu::TextureUsages::COPY_SRC,
@@ -286,6 +315,7 @@ impl Driver {
                 source,
                 renderer,
                 std::sync::Arc::new(egui::epaint::mutex::RwLock::new(registry)),
+                size[0].max(size[1]),
             )?,
             ctx,
             output,
@@ -319,6 +349,10 @@ impl Driver {
         Ok(frame)
     }
 
+    fn size(&self) -> [u32; 2] {
+        [self.output.width(), self.output.height()]
+    }
+
     /// Observe the resident world, not the last image or the camera cutaway.
     pub fn rain_sample(&self, at: [f64; 3], raining: bool) -> Result<crate::RainSample, String> {
         let Mode::Edit(w) = &self.viewer.mode else {
@@ -328,6 +362,7 @@ impl Driver {
     }
 
     pub fn execute(&mut self, action: Action) -> Result<Reply<'_>, String> {
+        let size = self.size();
         let mut png_base64 = None;
         let mut gpu = None;
         let mut replay_state = None;
@@ -360,7 +395,8 @@ impl Driver {
                     .traffic()
                     .ok_or("replay_state requires resident traffic or supply")?;
                 replay_state = Some(ReplayState {
-                    fingerprint: traffic.fingerprint(&session.world),
+                    fingerprint: traffic
+                        .fingerprint_with_closure(&session.world, session.closed_road.as_deref()),
                     stock: traffic.supply.as_ref().map(|s| s.stock.as_slice()),
                     // A cached repaint uploads nothing but keeps these walkers on screen.
                     walkers: w.last_frame.len(),
@@ -395,13 +431,13 @@ impl Driver {
                 }
                 self.drag((*point).into(), (*point).into())?;
             }
-            Action::Drag { from, to } => self.drag(pixel(from)?, pixel(to)?)?,
+            Action::Drag { from, to } => self.drag(pixel(from, size)?, pixel(to, size)?)?,
             Action::Scroll { at, delta } => {
                 if !(-2000.0..=2000.0).contains(&delta) {
                     return Err("scroll delta must be within +/-2000 points".into());
                 }
                 self.paint(vec![
-                    Event::PointerMoved(pixel(at)?),
+                    Event::PointerMoved(pixel(at, size)?),
                     Event::MouseWheel {
                         unit: egui::MouseWheelUnit::Point,
                         delta: egui::vec2(0., delta),
@@ -449,7 +485,7 @@ impl Driver {
             view: View {
                 result: "frame",
                 backend: &v.renderer.backend,
-                size: WINDOW_SIZE,
+                size,
                 frame: self.clock.frame,
                 viewport: [self.viewport.min.into(), self.viewport.max.into()],
                 camera,
@@ -514,10 +550,11 @@ impl Driver {
             w.playback.advanced = None;
             w.playback.display_time = Some(self.clock);
         }
+        let size = self.size();
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 Pos2::ZERO,
-                WINDOW_SIZE.map(|n| n as f32).into(),
+                size.map(|n| n as f32).into(),
             )),
             time: Some(self.clock.seconds()),
             focused: true,
@@ -562,7 +599,7 @@ impl Driver {
             }
         }
         let screen = egui_wgpu::ScreenDescriptor {
-            size_in_pixels: WINDOW_SIZE,
+            size_in_pixels: size,
             pixels_per_point: out.pixels_per_point,
         };
         let jobs = self.ctx.tessellate(out.shapes, out.pixels_per_point);
@@ -620,10 +657,10 @@ impl Driver {
     }
 }
 
-fn pixel(p: [f32; 2]) -> Result<Pos2, String> {
+fn pixel(p: [f32; 2], size: [u32; 2]) -> Result<Pos2, String> {
     if !p
         .iter()
-        .zip(WINDOW_SIZE)
+        .zip(size)
         .all(|(&x, n)| (0.0..n as f32).contains(&x))
     {
         return Err("pixel outside the viewer".into());
@@ -1551,7 +1588,7 @@ fn measure(
     eprintln!(
         "{scene} {} {:?}, {}, ms [p50,p95,p99,max] frame {:.4?} simulation {:.4?}, {:?}",
         driver.viewer.renderer.backend,
-        WINDOW_SIZE,
+        driver.size(),
         label,
         report(total),
         report(simulation),

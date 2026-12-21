@@ -66,6 +66,13 @@ impl Default for Camera {
     }
 }
 
+fn validate_size(size: [u32; 2]) -> Result<(), &'static str> {
+    if !size.iter().all(|n| (64..=2048).contains(n)) {
+        return Err("camera size must be 64..2048 pixels per side");
+    }
+    Ok(())
+}
+
 impl Default for PickCamera {
     fn default() -> Self {
         Camera::default().into()
@@ -86,10 +93,12 @@ impl From<Camera> for PickCamera {
 }
 
 impl PickCamera {
-    pub(crate) fn resolve(mut self) -> Result<Self, &'static str> {
-        if !self.size.iter().all(|n| (64..=2048).contains(n)) {
-            return Err("camera size must be 64..2048 pixels per side");
-        }
+    pub(crate) fn resolve(self) -> Result<Self, &'static str> {
+        validate_size(self.size)?;
+        self.resolve_view()
+    }
+
+    fn resolve_view(mut self) -> Result<Self, &'static str> {
         if !self.target.iter().all(|v| v.abs() <= 10_000.) || !self.yaw.is_finite() {
             return Err("camera requires a finite yaw and a target within +/-10000 m");
         }
@@ -187,7 +196,14 @@ impl PickCamera {
 
 impl Camera {
     pub(crate) fn resolve(self) -> Result<Self, &'static str> {
-        let view = PickCamera::from(self).resolve()?;
+        validate_size(self.size)?;
+        self.resolve_view()
+    }
+
+    // The viewer host bounds its viewport. Navigation resolves it here
+    // for both drawing and selection; public pick and capture validate size first.
+    pub(crate) fn resolve_view(self) -> Result<Self, &'static str> {
+        let view = PickCamera::from(self).resolve_view()?;
         Ok(Self {
             yaw: view.yaw,
             tilt: view.tilt,

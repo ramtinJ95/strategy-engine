@@ -226,7 +226,7 @@ impl Playback {
                             self.comparison = if self.comparison.is_some() {
                                 None
                             } else {
-                                Some(Comparison::pin(&editor.session.world, m))
+                                Some(Comparison::pin(&editor.session, m))
                             };
                         }
                         for (label, hint, count, cargo) in [

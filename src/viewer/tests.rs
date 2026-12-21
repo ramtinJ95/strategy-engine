@@ -23,7 +23,7 @@ impl Input {
         let mut output = self.ctx.run_ui(input, |ui| {
             let (rect, response) =
                 ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
-            self.nav.resize(viewport_size(rect, 2.));
+            self.nav.resize(viewport_size(rect, 2., 2048));
             interact(&response, editor, &mut self.nav);
         });
         output.textures_delta.clear(); // No painter in the input harness.
@@ -172,6 +172,21 @@ fn walk_buttons_start_a_trial_then_clear_it_without_a_layout_edit() {
     let points = &editor.session.motion().unwrap().points;
     assert_eq!(points[0].x, -9.5);
     assert_eq!(points.last().unwrap().x, 9.5);
+}
+
+#[test]
+fn road_closure_reset_restores_the_overlay_with_the_original_trial() {
+    let scene = include_str!("../../scenes/diversion.jsonl").replacen(
+        '\n',
+        "\n{\"op\":\"road_closure\",\"id\":\"bridge\",\"action\":\"close\"}\n",
+        1,
+    );
+    let mut editor = Editor::load(&scene).unwrap();
+    editor.edit(crate::Command::Reset {});
+    assert!(editor.session.closed_road.is_none());
+    editor.reset();
+    assert_eq!(editor.session.closed_road.as_deref(), Some("bridge"));
+    assert_eq!(editor.session.traffic().unwrap().tick, 160);
 }
 
 #[test]

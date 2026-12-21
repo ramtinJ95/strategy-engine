@@ -30,7 +30,7 @@ The [game design](design.md) explains why these capabilities matter.
 | 4 | [Rendering and environment](#4-rendering-and-environment) | Foundations only (resident time) | Readable streets in motion, weather and darkness |
 | 5 | [Physics, animation and population](#5-physics-animation-and-population) | Foundations only | A living settlement independent of the camera |
 | 6 | [Persistence, tooling and performance](#6-persistence-tooling-and-performance) | Foundations only (private slots for short resident delivery journals) | A reproducible test of the whole engine |
-| 7 | [Gameplay scripting](#7-gameplay-scripting) | Planned | Change game mechanics during play without recompiling the engine |
+| 7 | [Gameplay scripting](#7-gameplay-scripting) | Foundations only (binding tests) | Change game mechanics during play without recompiling the engine |
 
 **Planned** means no implementation exists yet.
 **Foundations only** means individual capabilities work in isolation.
@@ -357,10 +357,10 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Add `Traffic`, `Census` and `Resident` reply definitions to `--regions --schema`
 - [ ] Say `--navigation` in the no-navigation replies of `convoy`, `census`, `resident` and `lane_distance`; name `step_census` rather than `step` in its refusal
 - [x] Match [supply grants, stock and custody across an unloaded pass](testing.md#deliver-stock-across-an-unloaded-pass) to the resident trial (#191)
-- [ ] Test `restock` and `reorder` with no trial and during a solo walk (Z7 survives)
+- [x] Test `restock` and `reorder` with no trial and during a solo walk (#201)
 - [ ] Check goods IDs, matching crews and station input counts before earlier requests trigger page reads; only the plan-size checks run up front
 - [ ] Extend the streamed allocation test past the 4,096-event custody ring and count dispatch after `restock` and `reorder`
-- [ ] Pin the streamed unknown-field refusal for `{"op":"supply_plan","x":1}`
+- [x] Pin the streamed unknown-field refusal for `{"op":"supply_plan","x":1}` (#201)
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
 - [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)
@@ -440,7 +440,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] (owner decision) Define the minimum terminal-basin area and shape criteria for a crossing. The calm-reach limit for the settlement reach is confirmed at 0.15 m/m
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
 - [ ] Follow a walker on the deck, sample flow below and check bank planting across the seam
-- [ ] Close and reopen the bridge; report a detour or blockage and restore access
+- [x] [Close and reopen one authored road for new trips](testing.md#close-a-road-to-new-trips); keep the access paths and report a detour or blockage (#197)
 - [x] Change a spillway across a seam and move a tree without changing drainage or pinned roads (#131)
 - [x] Compare all of `active["sites"]` with the expected sites in `check_edited_river`, not only `tree125`, so a move that disturbs another site fails (#153)
 - [ ] Preview a gate and store, test loaded access and cancel without changing the live map
@@ -639,7 +639,7 @@ Colour approval and the night navigation test remain open.
 - [x] [Replace a saved wind and rain preset](testing.md#set-a-resident-weather-preset) during a delivery and replay it without moving the clock (#194)
 - [ ] Feed wind into the existing slanted shelter ray from the environment snapshot
 - [ ] Show rain on the street but not under cover in matched night captures
-- [ ] Repeat the [open hall comparison](testing.md#load-an-open-hall) in the offscreen viewer: the CLI keeps rain out under a cutaway but lets it through a physically missing roof (#148, #190)
+- [x] Repeat the [open hall comparison](testing.md#load-an-open-hall) in the offscreen viewer: the CLI keeps rain out under a cutaway but lets it through a physically missing roof (#148, #190, #206)
 - [ ] Hear shelter change the rain sound and track the river as the camera moves (human check)
 - [x] Compare [opt-in emissive panes and caps](testing.md#compare-night-lamps) with unlit resident captures (#124)
 - [x] Preview a warmer 17:00 key with and without night lamps on the same queue (#181)
@@ -869,7 +869,9 @@ package without invalidating genuinely dry regions.
 - [ ] Before baking, define page ownership for route nodes outside the vertex check: span crossing links with landing pads 1 m beyond the deck, door landings with no path and terrace stair links if terraces become supported
 - [ ] Before baking, define how to cut road and native-ribbon surfaces within half a width of the extent edge: a centre line on the edge leaves half the surface outside
 - [x] [Bind the exact plan, resolved layout and extent](testing.md#read-an-authored-settlement-extent) without baking or publishing a manifest (#205)
-- [ ] [Describe and verify an authored revision](testing.md#read-an-authored-settlement-extent) in a separate read-only stream without changing resident or baked revisions (in review)
+- [x] [Describe and verify an authored revision](testing.md#read-an-authored-settlement-extent) in a separate read-only stream without changing resident or baked revisions (#207)
+- [ ] Share `authored_records(input)` between `authored::run` and the allocation test. No committed test catches `LIMIT + 1` or the 2 MiB `records` reader at the call site: replies stay identical even when the retained prefix grows from 4 KiB to 2 MiB
+- [ ] Assert that the delivery progresses in `authored_checks_do_not_replace_the_active_delivery`. Its fingerprint comparison cannot catch replacement because the authored calls never receive the live session
 - [ ] Include `--authored DIR` and `--authored --schema` in the general usage text
 - [ ] Make invalid revision diagnostics consistent: `"revision":"{"` reaches the ID check, but `"revision":"{{"` gives `invalid authored command`
 - [ ] Define portable file refusal messages for authored revisions instead of passing through OS error text
@@ -882,12 +884,12 @@ package without invalidating genuinely dry regions.
 - [x] Call `load_support_fixture` on a recording session in a test (reverting its `end_trial` to `trial = None` survives) (#151)
 - [x] Match the expected error text for the refused `travel` and `generate` in `journal_keeps_running_after_refused_starts_and_observations` (#151)
 - [ ] Bound section value length in `sections()` and keep oversized values out of `Check::compare` errors
-- [ ] Record and replay a night `set_time` mid-trial, not only at tick zero (in review: #202)
+- [x] Record and replay a night `set_time` mid-trial, not only at tick zero (#202)
 - [x] [Switch to a verified delivery paused at its journal cursor or keep playing the old world](testing.md#switch-to-a-verified-delivery) (#133)
 - [ ] Clarify the restore example: a `map` plan with unresolved road forms must be passed in its resolved shape
 - [ ] Provide a bare `Plan` read after layout edits; agents now have to extract the eight plan keys from `inspect`
 - [ ] Bound `JournalQuery.plan` while decoding, before allocating more than 1,024 objects or 4,096 road points within the 2 MiB line
-- [ ] Compare `journal_restore_checks_explicit_site_levels_before_assembly` with an independent control session, not the pre-reset live trace (in review: #202)
+- [x] Compare `journal_restore_checks_explicit_site_levels_before_assembly` with an independent control session, not the pre-reset live trace (#202)
 - [x] [Save a short delivery to a private slot and reopen it paused in a new process](testing.md#save-and-reopen-a-short-delivery) (#140)
 - [ ] Report writer contention instead of `unexpected slot sidecar` when saving revision 0 over an open slot
 - [ ] Handle `casea` and `caseA` on case-insensitive filesystems without self-contention or raw `File exists` errors
@@ -931,11 +933,18 @@ package without invalidating genuinely dry regions.
 - [x] Compare a held supply detour with uninterrupted play and resume a diverted shuttle on its return leg (#198)
 - [x] Reject hostile `legs` lengths 0 and 257 and out-of-bounds shuttle trip numbers and start ticks in slot tests (#198)
 - [ ] Bound escaped detour IDs before the decoder copies the whole string into its scratch buffer; today only the 10 MiB checkpoint cap limits that copy before ID validation
+- [x] [Save and resume a delivery after its full journal has been retired](testing.md#save-after-the-full-journal-fills) (#189)
+- [ ] Carry the environment phase in compact checkpoints so plans with `progression` can resume
+- [ ] Owner: after a journal has filled, `set_time` and `track_distance` are refused so the delivery stays saveable; carrying the clock in the checkpoint would remove the refusal. `set_weather` also needs the edited preset.
+- [ ] Diagnose a nested list in a compact journal instead of reporting `slot journal reordered exceeds 0 entries`
+- [ ] Owner: keep or remove the legacy slot readers that the exact-build CLI cannot reach?
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions
 - [ ] Match viewer and agent reports for the same save and camera stops
 - [x] Record bounded per-paint CPU samples from the viewer driver without changing replies (#102)
+- [x] [Choose the offscreen viewer size](testing.md#drive-the-viewer-without-a-window) and check a 2560 × 1440 capture (#184)
+- [ ] Repeat the 2560 × 1440 timing run on an idle reference Mac
 - [x] Record [caller time in accepted step batches](testing.md#record-cpu-work-per-paint) as a subset of each paint’s update time (#160)
 - [ ] In `profile_preserves_frames_captures_and_fingerprints`, check every real `Viewer::show` paint: `0 < step_ns <= update_ns` with ticks, `step_ns == 0` without. Resetting `step_ns` inside `show` or passing a throwaway recorder to `begin_frame` survives today.
 - [ ] Pin that `Recorder::step` reads no clock when recording is off, including no fallback to the wall clock
@@ -971,8 +980,8 @@ at `[−1536,−2304]` with a flat, dry exterior. Preflight places the lodge
 on page `[39,3]` and rejects a centred square without changing the plan.
 Binding distinguishes a change to the plan file alone from a change
 to the resolved layout or extent.
-In review: `--authored` describes and verifies these pins without publishing
-a manifest or replacing a session. Next check: keep the verified identity
+`--authored` describes and verifies these pins without publishing a
+manifest or replacing a session. Next check: keep the verified identity
 separate from any future region bake and play slot.
 
 **Build:** integrate the preceding phases into one versioned scenario.
@@ -1016,7 +1025,7 @@ establish a VRAM pass. Missing target measurements leave this gate open.
 
 ## 7. Gameplay scripting
 
-**Today:** there is no scripting runtime or chosen binding. [JSONL session
+**Today:** no gameplay rule runs in a VM. [JSONL session
 commands](../src/lib.rs) supply plans, orders and recipes. Compiled Rust
 decides [which load to dispatch](../src/traffic/supply.rs),
 [when to start a batch](../src/traffic/supply/production.rs),
@@ -1026,10 +1035,27 @@ decides [which load to dispatch](../src/traffic/supply.rs),
 [right of way](../src/traffic/priority.rs). Phase 5 has yet to test
 reassignment policy.
 
+**Owner decisions (2026-12-21):** move the delivery dispatcher first.
+Its working-street replies must match the compiled rule byte for byte.
+Engine mechanisms stay in Rust. The script chooses the dispatch and
+nothing else. A refused dispatch rolls back and reports the error.
+Never retry it with the compiled rule.
+
+Authors edit trusted local scripts beside the scenario. Published
+revisions keep immutable copies. Controllers are stateless. Load edits
+only on explicit **Apply**, not through a file watcher. Show rejected
+scripts and the reason for refusal; keep the running controller.
+
+**Binding choice (#180):** use optional `mlua-sys` with the C++
+VM bundled by Cargo. Run strict analysis in a separate
+`luck_type_checker` executable at load. The [dependency checks](testing.md#check-the-luau-dependencies)
+use only in-memory fixtures. Next, define the typed dispatch API and
+limits before connecting any script to a delivery.
+
 **Progress**
 
 - [x] Isolate the native crew load decision and [pin dispatch replies](testing.md#dispatch-from-finite-stock) before scripting (#71)
-- [x] Stage the whole dispatch and roll it back (or fall back to the compiled rule) when a rule refuses a later crew, before any fallible rule runs live (#92)
+- [x] Stage the whole dispatch and roll it back when a rule refuses a later crew, before any fallible rule runs live (#92)
 - [x] Refuse a load for a second crew with production running and tell the refusal reasons apart in the test (#92)
 - [x] [Retry a refused production tick](testing.md#dispatch-from-finite-stock) on the next step before advancing; publish each due batch exactly once (#129)
 - [ ] Before any live rule can refuse, pause and show the error in `Playback::step` (`src/viewer/playback.rs`) instead of calling `.expect("active trial and bounded step")`
@@ -1039,12 +1065,16 @@ reassignment policy.
 - [ ] Document or align the recorded step across the 11,889-tick bound, which commits nothing on a refusal, with the unrecorded step, which commits the accepted prefix
 - [ ] Guard `space::assert_split(None, ..)` so only the avenues child process can call it: a future shared-process test would reintroduce the `JOIN_ATTEMPTS` race
 - [ ] Assert `workers_last_tick == 1` after the one-worker step in `refused_due_tick_retries_once_on_one_and_four_workers`
-- [ ] Decide whether a refused dispatch may ever retry with the compiled rule instead of returning the refusal (owner decision)
-- [ ] Decide which rules move first and which operations stay engine mechanisms (owner decision)
-- [ ] Choose a Rust binding after comparing dependencies, including whether to vendor the C++ Luau VM and how to run Luau's strict type checker at load
+- [x] Return the refusal without retrying the compiled rule (owner decision, 2026-12-21)
+- [x] Move dispatch first and keep engine mechanisms in Rust (owner decision, 2026-12-21)
+- [x] Choose the optional Rust binding, bundled C++ VM and separate strict checker after [comparing dependencies](testing.md#check-the-luau-dependencies) (#180)
+- [ ] Add fault probes for removing the GC stop (U9) and the `dispatch_load` exception boundary (U10); neither mutation failed the smoke tests
+- [ ] Preserve checker stderr in the probe, exercise actual delays and signal crashes (currently zero deadline and nonzero exit), and bound the reader’s lifetime when a descendant holds stdout open
+- [ ] Resolve non-portable arithmetic before exposing it: `%` can contract to FMA on arm64 and `^` uses platform `pow`
+- [ ] Verify the Linux link and x86_64 NaN sign
 - [ ] Define the typed, versioned API, sandbox and per-tick budgets
 - [ ] Match the compiled dispatcher's working-street replies byte for byte in strict Luau
-- [ ] Hot reload during play without recompiling; keep the old controller on type, load, migration or budget failure
+- [ ] Hot reload during play without recompiling; keep the old controller on type, load or budget failure
 - [ ] Replay and restore a delivery across a reload and match uninterrupted play
 - [ ] Meet tick-time, memory and allocation budgets with scripted controllers and 8,192 walkers
 
@@ -1065,12 +1095,10 @@ tick time and allocations against the Rust baseline, including collection
 pauses.
 
 At load, run Luau's analyzer in strict mode on every script against the
-API type definitions. Stage the replacement separately. Migrate state through
-a declared hook or restart from engine state. Reject a type error, failed
-load or migration, or budget overrun without changing the running
+API type definitions. Stage a fresh controller using only engine state.
+Reject a type error, failed load or budget overrun without changing the running
 controller or world. Switch only at a tick boundary. Journal the tick and
-script identity, retain the exact version for replay and save all script
-state that can affect later ticks.
+script identity and retain the exact version for replay.
 
 **Exit checks:**
 
@@ -1079,7 +1107,7 @@ state that can affect later ticks.
   dispatch script to send one carrier at a time. Switch at the next tick
   boundary without restarting. Both loads must arrive, then just one
   carrier must leave on the next grain trip.
-- Try a type error, a load error, a failed migration and a forbidden
+- Try a type error, a load error and a forbidden
   sandbox call, then exceed each budget separately. Report each refusal
   and match a run with no edit.
 - Replay the journal and restore from checkpoints before and after the
@@ -1127,8 +1155,10 @@ Separate passing benchmarks are not a substitute.
   - [ ] Test a fork at 0 m: moving the origin door must not report every resident on the road as past (I11 survives)
   - [ ] Group active lanes by avoid filter in `candidate_impact` so the scratch graph is built once per filter, not up to once per lane
   - [ ] Check candidate routes and their impact in the saved settlement and on crowded avenues
-  - [ ] Choose the scope of a crossing closure and what happens to access paths (owner decision)
-  - [ ] Decide how to commit a move or closure while carriers are en route (owner decision)
+  - [x] [Keep a temporary road closure across new trips and returns](testing.md#close-a-road-to-new-trips) without changing the saved plan (#197)
+  - [ ] Give library clients a closure-aware route and forecast: `World::snapshot()` and `Motion::forecast(&World)` ignore the private session policy; protocol queries already use it
+  - [ ] Apply the closure to a live delivery: reroute carriers up to the fork, finish the old leg past it, report stranded cargo and refuse occupied destination moves until crews are home
+  - [ ] Agree how to persist closures before admitting them in recorded sessions, slots or checkpoints
 - [ ] Follow grain to bread at night in rain; match carrier, cargo and stock after a mid-delivery restart
   - [x] Match the [first bread credit](testing.md#match-the-first-bread-credit-at-night) at tick 5,475 at 19:19 between the headless replay and the viewer at 30 and 144 Hz, on one and four workers (#158)
   - [x] Follow [grain through dusk](testing.md#follow-grain-through-dusk) at 30 and 144 Hz and check that lifting the mill roof preserves shelter (#166)
