@@ -254,7 +254,9 @@ fn emission_requires_glass_not_just_a_pane_sized_wall() {
 
 #[test]
 fn emission_follows_east_and_west_entrances_near_the_map_limit() {
-    let lamps = serde_json::from_str(PANES).unwrap();
+    let mut s = Session::default();
+    s.load_emission_fixture(PANES).unwrap();
+    let lamps = s.emission.unwrap().lamps;
     for x in [-9990., -5000., 5000., 9990.] {
         for (door, sign) in [(Side::East, 1.), (Side::West, -1.)] {
             let mut world = World::default();
