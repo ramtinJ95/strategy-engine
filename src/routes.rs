@@ -572,6 +572,14 @@ struct Link {
 }
 
 pub(super) fn connect<'a>(world: &'a World, generated: &[Road]) -> BTreeMap<&'a str, Option<Road>> {
+    connect_where(world, generated, |_| true)
+}
+
+pub(super) fn connect_where<'a>(
+    world: &'a World,
+    generated: &[Road],
+    affected: impl Fn(&str) -> bool,
+) -> BTreeMap<&'a str, Option<Road>> {
     let mut paths = BTreeMap::new();
     for level in world.approach_levels() {
         let portals = portals(world, level);
@@ -592,6 +600,9 @@ pub(super) fn connect<'a>(world: &'a World, generated: &[Road]) -> BTreeMap<&'a 
                 .filter(|(_, site)| site.owner() == level)
                 .filter_map(|(id, site)| {
                     let (door, start) = site.entrance()?;
+                    if !affected(id) {
+                        return None;
+                    }
                     let path = if site.disconnected {
                         None
                     } else {
@@ -1258,6 +1269,12 @@ fn projections(from: DVec2, roads: &[&[DVec2]]) -> impl Iterator<Item = Link> {
         .iter()
         .flat_map(|r| r.windows(2))
         .map(move |pair| project(from, pair))
+}
+
+pub(crate) fn closest(from: DVec2, road: &[DVec2]) -> DVec2 {
+    nearest(from, &[road])
+        .expect("validated road has at least one segment")
+        .next
 }
 
 fn project(from: DVec2, pair: &[DVec2]) -> Link {

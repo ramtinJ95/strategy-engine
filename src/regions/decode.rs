@@ -142,6 +142,15 @@ enum Operation {
     Step {
         ticks: u32,
     },
+    Road {
+        id: String,
+        level: Option<String>,
+        points: Vec<[f64; 2]>,
+    },
+    RoadClosure {
+        id: String,
+        action: crate::ClosureAction,
+    },
     Traffic {
         flows: Vec<traffic::Flow>,
     },
@@ -223,6 +232,8 @@ impl<'de> Deserialize<'de> for Action {
                 }
             }
             Operation::Step { ticks } => Self::Step { ticks },
+            Operation::Road { id, level, points } => Self::Road { id, level, points },
+            Operation::RoadClosure { id, action } => Self::RoadClosure { id, action },
             Operation::Traffic { flows } => Self::Traffic { flows },
             Operation::Convoy { lane, action } => Self::Convoy { lane, action },
             Operation::Census {} => Self::Census {},
