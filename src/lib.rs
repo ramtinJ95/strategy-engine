@@ -15,6 +15,8 @@ mod routes;
 pub mod scenario;
 mod spatial;
 mod terrain;
+#[cfg(test)]
+mod test_alloc;
 pub mod traffic;
 #[cfg(feature = "viewer")]
 pub mod viewer;
@@ -458,6 +460,18 @@ pub struct World {
 enum Trial {
     Solo(Motion),
     Traffic(Traffic),
+}
+
+fn check_step_ticks(ticks: u32) -> Result<(), String> {
+    if ticks > 3600 {
+        return Err("step requires 0..3600 ticks".into());
+    }
+    Ok(())
+}
+
+fn step_trial<T>(trial: Option<&mut T>, ticks: u32) -> Result<&mut T, String> {
+    check_step_ticks(ticks)?;
+    trial.ok_or_else(|| "start a travel or traffic trial first".into())
 }
 
 impl Trial {
@@ -1276,9 +1290,7 @@ impl Session {
                     .map(Reply::Forecast);
             }
             Command::Step { ticks } | Command::StepCensus { ticks } => {
-                if ticks > 3600 {
-                    return Err("step requires 0..3600 ticks".into());
-                }
+                check_step_ticks(ticks)?;
                 return self.step(ticks, matches!(command, Command::StepCensus { .. }));
             }
             Command::ClearMotion {} => {}

@@ -645,6 +645,128 @@ fn display_time_keeps_whole_ticks_at_large_frame_numbers() {
 }
 
 #[test]
+#[ignore = "offscreen site drags; requires a wgpu adapter"]
+fn drag_levelled_sites_across_the_visible_deck_outline() {
+    fn stroke(d: &mut Driver, id: &str, from: [f32; 2], step: [f32; 2], centres: [[f64; 2]; 3]) {
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let check = |frame: Frame<'_>, expected: [f64; 2]| {
+            assert_eq!(frame.view.selected, Some(id));
+            assert_eq!(frame.view.cutaway, None);
+            assert_eq!(frame.view.editor_error, None);
+            let at = frame.world.unwrap().sites[id].center;
+            // Allow f32 projection noise, well below the 1 mm drag threshold.
+            assert!(
+                at.abs_diff_eq(expected.into(), 0.00005),
+                "{id}: {at} vs {expected:?}"
+            );
+        };
+        let mut p: Pos2 = from.into();
+        d.paint(vec![Event::PointerMoved(p), button(p, true)])
+            .unwrap();
+        for centre in centres {
+            p += egui::Vec2::from(step);
+            d.paint(vec![Event::PointerMoved(p)]).unwrap();
+            check(d.frame(Action::Observe {}).unwrap(), centre);
+        }
+        d.paint(vec![button(p, false)]).unwrap();
+        assert!(matches!(&d.viewer.mode, Mode::Edit(w) if !w.editor.dragging()));
+        check(d.frame(Action::Inspect {}).unwrap(), centres[2]);
+    }
+
+    // For pixel step (u,v), rotate (u, v/sin(tilt)) by +22 degrees
+    // in XZ and scale by span/916. Each low stroke passes from the
+    // opening to the front face and then onto the cap in screen space.
+    let mut d = Driver::at_rate(Some(Path::new("scenes/underpass-house.jsonl")), 60).unwrap();
+    // span 44 m, tilt 50.48 degrees, starts [7,4] and [1.5,4].
+    stroke(
+        &mut d,
+        "low",
+        [868., 420.],
+        [-3., -7.],
+        [
+            [7.029675, 3.541870],
+            [7.059349, 3.083739],
+            [7.089024, 2.625609],
+        ],
+    );
+    stroke(
+        &mut d,
+        "high",
+        [762., 320.],
+        [-3., -7.],
+        [
+            [1.529675, 3.541870],
+            [1.559349, 3.083739],
+            [1.589024, 2.625609],
+        ],
+    );
+
+    let mut d = Driver::at_rate(Some(Path::new("scenes/stacked-props.jsonl")), 60).unwrap();
+    // Zoom until the lower rock is visible below the lip. Both start
+    // at [2.75,2.75]; span 20.16986 m, tilt 40.47134 degrees.
+    d.frame(Action::Scroll {
+        at: [776., 380.],
+        delta: 260.,
+    })
+    .unwrap();
+    let before = serde_json::to_value(
+        d.frame(Action::Advance { frames: 100 })
+            .unwrap()
+            .world
+            .unwrap(),
+    )
+    .unwrap();
+    let refused = d
+        .frame(Action::Drag {
+            from: [776., 447.],
+            to: [754., 447.],
+        })
+        .unwrap();
+    assert_eq!(
+        refused.view.editor_error,
+        Some("site low: site would block the ground crossing of pass")
+    );
+    assert_eq!(
+        serde_json::to_value(refused.world.unwrap()).unwrap(),
+        before
+    );
+    stroke(
+        &mut d,
+        "low",
+        [776., 447.],
+        [-4., -8.],
+        [
+            [2.770003, 2.465369],
+            [2.790006, 2.180738],
+            [2.810010, 1.896107],
+        ],
+    );
+    // Start the upper rock 8 px right and 20 down to leave room for
+    // the same three steps without entering the deck road's setback.
+    d.frame(Action::Drag {
+        from: [776., 260.],
+        to: [784., 280.],
+    })
+    .unwrap();
+    stroke(
+        &mut d,
+        "high",
+        [784., 280.],
+        [-4., -8.],
+        [
+            [2.679163, 3.160449],
+            [2.699166, 2.875818],
+            [2.719169, 2.591187],
+        ],
+    );
+}
+
+#[test]
 #[ignore = "offscreen playback stalls; requires a wgpu adapter"]
 fn display_time_pauses_only_beyond_fifteen_due_ticks() {
     for (hz, gap, tick, playing) in [(4, 1, 195, true), (30, 7, 194, true), (30, 8, 180, false)] {
