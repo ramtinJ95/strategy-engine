@@ -120,8 +120,8 @@ fn traffic_retains_an_invisible_walker_whose_shadow_enters_the_image() {
         light: low.light,
         ..Default::default()
     };
-    full.push(pose, Load::Crate);
-    low.counts = full.counts;
+    full.push(pose, Load::UNKNOWN);
+    low.counts = full.counts.clone();
     let loaded = draw(&low);
     assert!(loaded != b);
     let depth = r.readback(r.shadow.texture()).unwrap();
