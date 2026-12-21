@@ -954,9 +954,15 @@ package without invalidating genuinely dry regions.
 - [ ] Bound escaped detour IDs before the decoder copies the whole string into its scratch buffer; today only the 10 MiB checkpoint cap limits that copy before ID validation
 - [x] [Save and resume a delivery after its full journal has been retired](testing.md#save-after-the-full-journal-fills) (#189)
 - [ ] Carry the environment phase in compact checkpoints so plans with `progression` can resume
-- [ ] Owner: after a journal has filled, `set_time` and `track_distance` are refused so the delivery stays saveable; carrying the clock in the checkpoint would remove the refusal. `set_weather` also needs the edited preset.
+- [ ] Owner: after a journal has filled, `set_time`, `set_weather` and `track_distance` are refused so the delivery stays saveable. Should checkpoints carry the clock and the edited weather preset to allow these orders?
 - [ ] Diagnose a nested list in a compact journal instead of reporting `slot journal reordered exceeds 0 entries`
 - [ ] Owner: keep or remove the legacy slot readers that the exact-build CLI cannot reach?
+- [ ] [Compare a paused resident delivery in the viewer and agent at two camera stops](testing.md#compare-a-resumed-delivery-in-the-viewer-and-agent)
+- [ ] Decide how `--slot` should open existing revision and slot IDs starting with `-` without treating options as IDs.
+- [ ] Strengthen the detached-view recording check: only `recorder.is_none()` detects recording after checkpoint history retires; ticks 541–1,420 have no orders
+- [ ] Check whether returning early on Reload resets sidebar scroll (inferred from egui, not observed)
+- [ ] Decide when to clear a reload error that stays in the banner through play, steps and camera moves
+- [ ] Measure and address Reload blocking the UI thread (0.8 s in debug for a 9,000-tick journal)
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions
