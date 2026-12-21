@@ -12,8 +12,9 @@ experiment, replay the same prefix in two processes, then send different edits.
 Send one JSON object per line on stdin. Each line produces one flushed JSON
 reply in order, so an agent can read the reply before choosing its next action.
 The line limit is 2 MiB, excluding LF or CRLF. It applies to resident
-sessions, `--support-fixture`, `--wear-fixture` after its first line,
-`--scenario`, `--regions` (plain, `--render` or `--navigation`) and `--drive`.
+sessions, `--support-fixture`, `--emission-fixture`, `--wear-fixture` after
+its first line, `--scenario`, `--regions` (plain, `--render` or `--navigation`)
+and `--drive`.
 This is the effective size limit for a resident `map` command. As before,
 `--wear-fixture` reads its initial map line without this cap.
 
