@@ -7812,18 +7812,15 @@ workers. Only the [first bread replay](#match-the-first-bread-credit-at-night)
 explicitly runs with `STRATEGY_WORKERS=1` to compare the whole viewer PNG:
 the sidebar's worker count can vary with a pool. Both modes compare the scene.
 
+Standard verification for a PR:
+
 ```sh
 cargo fmt --check
-cargo clippy --locked --no-default-features --all-targets -- -D warnings
 cargo clippy --locked --all-targets -- -D warnings
-cargo test --locked --no-default-features
 cargo test --locked
-cargo test --locked --release --no-default-features --lib geometry::assembly -- --ignored --nocapture
-cargo test --locked --release --test agents readiness::
-cargo test --locked --lib -- --ignored --test-threads=1 render::tests:: daylight vary_one_tree_and_restore survey_holds_last_image zoom_changes_static_submission_without_reloading_or_advancing survey_river
-cargo test --locked --test agents -- --ignored --test-threads=1 captures_show cutaway_keeps capture_follows compact_viewer_frames rain_samples_ignore
-cargo test --locked --test regions -- --ignored --test-threads=1
 ```
+
+When a PR changes rendering, lighting, or viewer controls, also run the relevant targeted ignored capture test (e.g. `cargo test --locked --test agents -- --ignored --test-threads=1 <filter>`) and inspect the capture. Run `--no-default-features`, release geometry sweeps, or full region/readiness stress passes only when changing those specific subsystems.
 
 The debug tests count work on fixed scenes rather than timing them.
 Counters are local to the measuring thread, not part of release
@@ -7899,16 +7896,11 @@ cargo test --locked --release --test maps benchmark_blocked_town -- --ignored --
 
 ## Requirements for later features
 
-Every new player or editor action needs a typed engine command, an observable
-result and a replayable example. The UI and agent driver should call the
-same handlers. A direct command tests the rule; a separate raw-input test must
-cover picking, focus and mapping to that command. No hidden agent-only rule
-changes. A shared-world test would need one ordered command stream with
-explicit conflict handling; isolated trials do not require multiplayer netcode.
+Keep verification lean and aligned with [AGENTS.md](../AGENTS.md): add 1–3 high-signal tests per feature in existing test targets covering core behavior, key invariants, and the primary failure path. Do not add fuzzing/adversarial CLI-parser tests, exact error-wording pins, mutation-test pins, or standalone `test/*` follow-up PRs.
 
 | Area | First experiment and evidence |
 | --- | --- |
-| Simulation and liveness | Add explicit seeds before introducing randomness. Check arrival within a bound or a reported obstruction, not just absence of crashes. Fuzz edits and save minimal failing traces. |
+| Simulation and liveness | Add explicit seeds before introducing randomness. Check arrival within a bound or a reported obstruction, not just absence of crashes. |
 | Game feel and responsiveness | Drag a road through a tight gap. Show a responsive preview, explain invalid placement and preserve player intent. Measure input-to-preview delay. Compare camera damping and acceleration on identical pans and zooms. |
 | Interface and accessibility | Place a building with the mouse, then rotate it by keyboard. Verify focus, remapping, text at settlement zoom, non-colour error cues and reduced motion. Check longer translated labels. |
 | Geometry, nature and materials | Move and rotate a house next to stairs. Check doorway alignment, slope limits, seams, ground blending, repeated textures and vegetation obstructing paths. Verify that a walker uses the visible surface. |
