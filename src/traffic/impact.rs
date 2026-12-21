@@ -1,0 +1,245 @@
+//! Compare each live leg with the same trip on a scratch layout. This is
+//! geometry and custody information, not permission to change anyone's leg.
+use super::{Lane, Leg, Motion, MotionStatus, Route, State, Traffic};
+use crate::{CandidateEdit, Hit, Snapshot, World, network::EPS};
+use serde::Serialize;
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum CandidateImpact {
+    Evaluated { tick: u64, lanes: Vec<LaneImpact> },
+    InvalidEdit { error: String },
+}
+
+#[derive(Debug, Serialize)]
+pub struct LaneImpact {
+    pub lane: usize,
+    pub affected: bool,
+    pub carried: usize,
+    pub queued_units: usize,
+    #[serde(flatten)]
+    pub route: Comparison,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "route", rename_all = "snake_case")]
+pub enum Comparison {
+    Unchanged,
+    Alternative {
+        extra_m: f64,
+        #[serde(flatten)]
+        groups: Groups,
+    },
+    Blocked {
+        hit: Hit,
+        on_road: Residents,
+    },
+    NoConnection {
+        error: String,
+        on_road: Residents,
+    },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum Groups {
+    Fork {
+        fork_m: f64,
+        before_or_at: Residents,
+        past: Residents,
+    },
+    Unsplit {
+        on_road: Residents,
+    },
+}
+
+#[derive(Debug, Default, Serialize)]
+pub struct Residents {
+    pub count: usize,
+    pub ids: Vec<usize>,
+}
+
+impl Residents {
+    fn add(&mut self, id: usize) {
+        self.count += 1;
+        if self.ids.len() < 256 {
+            self.ids.push(id);
+        }
+    }
+}
+
+impl Traffic {
+    pub(crate) fn candidate_impact(
+        &self,
+        world: &World,
+        edit: CandidateEdit,
+    ) -> Result<CandidateImpact, String> {
+        world.with_candidate(
+            edit,
+            |error| CandidateImpact::InvalidEdit { error },
+            |scratch| self.impact(scratch.snapshot()),
+        )
+    }
+
+    fn impact<'a>(&'a self, mut map: Snapshot<'a>) -> CandidateImpact {
+        let mut lanes = Vec::new();
+        let mut offset = 0;
+        for (index, lane) in self.lanes.iter().enumerate() {
+            let first = offset;
+            offset += usize::from(lane.flow.count);
+            if lane.arrived == lane.active {
+                continue;
+            }
+
+            // Compare like for like: don't cancel an existing avoid just
+            // because the edit was elsewhere. The graph depends on this filter.
+            let avoid = lane.detour.as_ref().map(|d| d.avoid.as_str());
+            if map.avoid_road != avoid {
+                map.network.take();
+                map.avoid_road = avoid;
+            }
+            let route = lane.compare(&map);
+            let mut row = LaneImpact {
+                lane: index,
+                affected: !matches!(route, Comparison::Unchanged),
+                carried: 0,
+                queued_units: 0,
+                route,
+            };
+            for id in first..offset {
+                let agent = &self.agents[id];
+                // Manifest.at_source can include future shuttle trips.
+                if agent.state == State::Queued && !lane.returning && lane.flow.cargo.is_some() {
+                    row.queued_units += 1;
+                }
+                if agent.position.is_some() {
+                    row.carried += usize::from(lane.carrying(agent));
+                    let current = &lane.leg.forecast;
+                    let walked = current.goal(agent.elapsed).min(current.distance);
+                    row.route.on_road(id, walked);
+                }
+            }
+            lanes.push(row);
+        }
+        CandidateImpact::Evaluated {
+            tick: self.tick,
+            lanes,
+        }
+    }
+}
+
+impl Comparison {
+    fn on_road(&mut self, id: usize, walked: f64) {
+        match self {
+            Self::Unchanged => {}
+            Self::Alternative {
+                groups:
+                    Groups::Fork {
+                        fork_m,
+                        before_or_at,
+                        past,
+                    },
+                ..
+            } => {
+                if walked <= *fork_m {
+                    before_or_at.add(id);
+                } else {
+                    past.add(id);
+                }
+            }
+            Self::Alternative {
+                groups: Groups::Unsplit { on_road },
+                ..
+            }
+            | Self::Blocked { on_road, .. }
+            | Self::NoConnection { on_road, .. } => on_road.add(id),
+        }
+    }
+}
+
+impl Lane {
+    fn compare(&self, map: &Snapshot<'_>) -> Comparison {
+        let current = &self.leg.forecast;
+        let [from, to] = current.between.clone().expect("building route");
+        let route = Route::Between { from, to };
+        let next = match Motion::forecast_on(
+            map.world,
+            route,
+            current.speed,
+            current.size.x,
+            current.size.y,
+            crate::motion::Between::Map(map),
+        ) {
+            Ok(next) => next,
+            Err(error) => {
+                return Comparison::NoConnection {
+                    error,
+                    on_road: Residents::default(),
+                };
+            }
+        };
+        let fork = self.leg.divergence(&next);
+        let extra_m = next.distance - current.distance;
+        let same_end = match (&current.status, &next.status) {
+            (MotionStatus::Arrived, MotionStatus::Arrived) => true,
+            (MotionStatus::Blocked { hit: a }, MotionStatus::Blocked { hit: b }) => {
+                a.site == b.site && a.part == b.part && a.level == b.level
+            }
+            _ => false,
+        };
+        if same_end && fork.is_none() && extra_m.abs() <= EPS {
+            return Comparison::Unchanged;
+        }
+        if let MotionStatus::Blocked { hit } = next.status {
+            return Comparison::Blocked {
+                hit,
+                on_road: Residents::default(),
+            };
+        }
+        let groups = match fork {
+            Some(fork_m) if fork_m > 0. => Groups::Fork {
+                fork_m,
+                before_or_at: Residents::default(),
+                past: Residents::default(),
+            },
+            _ => Groups::Unsplit {
+                on_road: Residents::default(),
+            },
+        };
+        Comparison::Alternative { extra_m, groups }
+    }
+}
+
+impl Leg {
+    // As in shares_prefix, compare at both sets of breakpoints in 3D arc
+    // length. Merge them once per leg; a collinear cut is not a turn.
+    // None means one path follows the other all the way to its endpoint.
+    fn divergence(&self, next: &Motion) -> Option<f64> {
+        if self.forecast.points[0].distance(next.points[0]) > EPS {
+            return Some(0.);
+        }
+        let limit = self.forecast.distance.min(next.distance);
+        let mut old = 1;
+        let mut previous = 0.;
+        let mut start = 0.;
+        for (i, pair) in next.points.windows(2).enumerate() {
+            let end = start + pair[0].distance(pair[1]);
+            while previous < end.min(limit) {
+                let d = self.offsets[old].min(end).min(limit);
+                let a = self
+                    .forecast
+                    .sample_leg(old, d, self.offsets[old - 1], self.offsets[old]);
+                let b = next.sample_leg(i + 1, d, start, end);
+                if a.distance(b) > EPS {
+                    return Some(previous);
+                }
+                previous = d;
+                if d == self.offsets[old] {
+                    old += 1;
+                }
+            }
+            start = end;
+        }
+        None
+    }
+}

@@ -390,6 +390,10 @@ impl World {
         .find(|(_, _, s)| s.contains(p))
     }
 
+    fn outside_span(id: &str) -> String {
+        format!("point outside span {id} or unknown level")
+    }
+
     /// Resolve a walking surface, rejecting an unspecified ID at an overlap.
     pub fn surface_at(&self, p: DVec2, requested: Option<&str>) -> Result<Support<'_>, String> {
         let named = requested.filter(|&level| level != GROUND);
@@ -415,7 +419,7 @@ impl World {
                 }
             }
         } else if let Some(id) = named {
-            return Err(format!("point outside span {id} or unknown level"));
+            return Err(Self::outside_span(id));
         }
         let (elevation, part) = self.base_surface(p);
         Ok(Support {
@@ -479,6 +483,47 @@ impl World {
             .min_by(|a, b| a.0.total_cmp(&b.0))
     }
 
+    fn visible_slabs(
+        &self,
+        cast: Cast,
+        cutaway: Option<&str>,
+    ) -> impl Iterator<Item = (&str, Slab)> {
+        self.terrace
+            .into_iter()
+            .flat_map(Terrace::slabs)
+            .map(|s| (GROUND, s))
+            .chain(
+                self.span_solids(move |_, span| cast.reaches(span.envelope()))
+                    .map(|(id, _, slab)| (id, slab))
+                    .filter(move |(id, s)| cutaway != Some(*id) || s.role != Role::Cap),
+            )
+    }
+
+    // Subtracting a distant ray origin can give adjacent faces the same
+    // entry time. Only at t=1 do we know the pixel's point independently.
+    pub(crate) fn slab_at_aim(
+        &self,
+        cast: Cast,
+        aim: DVec3,
+        cutaway: Option<&str>,
+    ) -> Option<(DVec3, Part, &str)> {
+        let (id, slab) = self
+            .visible_slabs(cast, cutaway)
+            .chain(self.spans.banks().iter().map(|&s| (GROUND, s)))
+            .filter(|(_, s)| cast.entry([s.min, s.max]) == Some(1.))
+            // Prefer a containing footprint. Deck first at a shared rim
+            // restates surface_at's order: span validation keeps BASE_GAP
+            // between different spans, including their stairs and banks.
+            .min_by_key(|(id, s)| (!s.contains(aim.xz()), *id == GROUND))?;
+        // At a lone edge even the only hit may exclude the rounded aim.
+        // Keep it on that face, never on a hidden slab below or above it.
+        let mut point = aim.clamp(slab.min, slab.max);
+        if slab.max.y - cast.start.y == cast.delta.y {
+            point.y = slab.max.y;
+        }
+        Some((point, slab.part(), id))
+    }
+
     // Carry the owner through the cast; a part kind cannot identify a span.
     pub(crate) fn visible_land_hit(
         &self,
@@ -490,17 +535,7 @@ impl World {
             .as_ref()
             .and_then(|field| field.grid.hit(cast))
             .map(|(t, part, _)| (t, part, GROUND));
-        let slabs = self
-            .terrace
-            .into_iter()
-            .flat_map(Terrace::slabs)
-            .map(|s| (GROUND, s))
-            .chain(
-                self.span_solids(|_, span| cast.reaches(span.envelope()))
-                    .map(|(id, _, slab)| (id, slab))
-                    .filter(|(id, s)| cutaway != Some(*id) || s.role != Role::Cap),
-            );
-        slabs
+        self.visible_slabs(cast, cutaway)
             .filter_map(|(id, s)| cast.entry([s.min, s.max]).map(|t| (t, s.part(), id)))
             // Deck first so it owns ties at the shared rim.
             .chain(self.bank_hit(cast))

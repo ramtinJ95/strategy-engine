@@ -12,7 +12,7 @@ enum Grab {
         id: String,
         offset: Vec2,
         original: Site,
-        last: Vec2,
+        last: Option<Vec2>,
     },
     Stairs {
         start: Vec2,
@@ -78,6 +78,7 @@ impl Editor {
         #[serde(tag = "op", rename_all = "snake_case")]
         enum SkippedQuery {
             CandidateRoute(serde::de::IgnoredAny),
+            CandidateImpact(serde::de::IgnoredAny),
         }
         let mut session = Session::default();
         let mut recipe = None;
@@ -95,6 +96,7 @@ impl Editor {
                 Command::Inspect {}
                     | Command::Route { .. }
                     | Command::CandidateRoute { .. }
+                    | Command::CandidateImpact { .. }
                     | Command::SupplyPlan {}
                     | Command::CustodyTrace { .. }
                     | Command::LaneDistance {}
@@ -201,17 +203,22 @@ impl Editor {
     }
 
     pub fn toggle_roof(&mut self) {
-        self.cutaway = self
+        let next = self
             .selection()
             .filter(|(id, site)| site.door.is_some() && self.cutaway.as_deref() != Some(id))
-            .map(|(id, _)| id.to_owned());
+            .map(|(id, _)| id);
+        if let Err(error) = self.session.world.validate_cutaway(next) {
+            self.error = Some(error);
+            return;
+        }
+        self.cutaway = next.map(str::to_owned);
     }
 
     pub fn select(&mut self, camera: Camera, pixel: Vec2) {
         self.error = None;
         let reply = self.session.execute(Command::Pick {
-            camera,
-            pixel: pixel.into(),
+            camera: camera.into(),
+            pixel: pixel.as_dvec2().into(),
             cutaway: self.cutaway.clone(),
         });
         match reply {
@@ -227,12 +234,12 @@ impl Editor {
                 self.selected = site;
                 let grab = if let Some((id, site)) = self.selection() {
                     let anchor = drag_point(&self.session.world, site, camera, pixel)
-                        .map_or_else(|| Vec2::from(ground), |p| p.xz());
+                        .map_or_else(|| glam::DVec2::from(ground).as_vec2(), |p| p.xz());
                     Grab::Site {
                         id: id.to_owned(),
                         original: site.clone(),
                         offset: site.center.as_vec2() - anchor,
-                        last: site.center.as_vec2(),
+                        last: Some(site.center.as_vec2()),
                     }
                 } else if terrace_step {
                     // Resolve pointer motion along the projected wall. A
@@ -287,10 +294,29 @@ impl Editor {
                             .0
                     });
                 let candidate = point.xz() + *offset;
-                if candidate.distance(*last) < 0.001 {
+                if original.level.as_deref() == Some(crate::terrain::GROUND) {
+                    // A stationary grab on a silhouette can have rock behind it.
+                    let start = original.center.as_vec2();
+                    if !drag.applied && candidate.distance(start) < 0.001 {
+                        *last = Some(start);
+                        self.error = None;
+                        return;
+                    }
+                    // Check the pointer, not the offset site centre. Crossing the
+                    // lip can change visibility within the 1 mm preview threshold.
+                    // Span stairs belong to the span; its banks belong to ground.
+                    let (_, _, part, level) =
+                        camera.terrain(&self.session.world, pixel, self.cutaway.as_deref());
+                    if part.is_some() && level != crate::terrain::GROUND {
+                        *last = None;
+                        self.error = Some(format!("Ground hidden by span {level}"));
+                        return;
+                    }
+                }
+                if last.is_some_and(|p| candidate.distance(p) < 0.001) {
                     return;
                 }
-                *last = candidate;
+                *last = Some(candidate);
                 let mut site = original.clone();
                 site.center = candidate.as_dvec2();
                 Command::Site {
@@ -375,16 +401,44 @@ impl Editor {
 }
 
 #[test]
-fn drag_plane_is_the_explicit_support_not_the_visible_surface() {
-    // Orthographic translations alone cannot distinguish two parallel
-    // planes: the grab offset cancels a constant height error.
-    let mut editor = Editor::load(include_str!("../../scenes/underpass-house.jsonl")).unwrap();
+fn open_hall_refuses_a_lift_without_changing_the_cutaway() {
+    let scene = concat!(
+        include_str!("../../scenes/open-hall.jsonl"),
+        r#"{"op":"site","id":"shop","center":[12,0],"size":[5,4],"door":"south"}"#
+    );
+    for previous in [None, Some("shop")] {
+        let mut editor = Editor::load(scene).unwrap();
+        if let Some(id) = previous {
+            editor.selected = Some(id.into());
+            editor.toggle_roof();
+        }
+        assert_eq!(editor.cutaway.as_deref(), previous);
+        assert!(editor.error.is_none());
+
+        editor.selected = Some("hall".into());
+        editor.toggle_roof();
+        assert_eq!(editor.error.as_deref(), Some("no roof to lift: hall"));
+        assert_eq!(editor.cutaway.as_deref(), previous);
+    }
+}
+
+#[cfg(test)]
+fn underpass_house() -> (Editor, Camera) {
+    let editor = Editor::load(include_str!("../../scenes/underpass-house.jsonl")).unwrap();
     let camera = Camera {
         size: [916, 740],
         ..Camera::default()
     }
     .resolve()
     .unwrap();
+    (editor, camera)
+}
+
+#[test]
+fn drag_plane_is_the_explicit_support_not_the_visible_surface() {
+    // Orthographic translations alone cannot distinguish two parallel
+    // planes: the grab offset cancels a constant height error.
+    let (mut editor, camera) = underpass_house();
     for (id, pixel, expected) in [
         ("low", [624., 420.], Some(0.)),
         ("high", [518., 320.], Some(7.)),
@@ -490,6 +544,44 @@ fn check_ground_rock(editor: &Editor, centre: [f64; 2], elevation: f32) {
 }
 
 #[test]
+fn deck_and_unlevelled_sites_can_drag_across_a_visible_span() {
+    // The same 9 px left, 21 px up stroke on the deck. Only high
+    // names its level; west follows the visible surface.
+    for (id, from, expected) in [
+        ("high", [518., 320.], [1.589024, 2.625609]),
+        ("west", [111., 346.], [-17.910976, -1.374391]),
+    ] {
+        let (mut editor, camera) = underpass_house();
+        editor.select(camera, from.into());
+        assert_eq!(editor.selected.as_deref(), Some(id));
+        let to = Vec2::from(from) - Vec2::new(9., 21.);
+        let (_, _, part, owner) = camera.terrain(&editor.session.world, to, None);
+        assert_eq!((part, owner), (Some(Part::Span), "pass"));
+        editor.preview(camera, to);
+        editor.finish(false);
+        assert_eq!(editor.error, None, "{id}");
+        let at = editor.session.world.sites[id].center;
+        assert!(at.abs_diff_eq(expected.into(), 0.00005), "{id}: {at}");
+    }
+}
+
+#[test]
+fn refused_ground_release_restores_the_underpass_trial() {
+    let (mut editor, camera) = underpass_house();
+    let fingerprint = |s: &Session| s.traffic().unwrap().fingerprint(&s.world);
+    let before = fingerprint(&editor.session);
+    editor.select(camera, Vec2::new(624., 420.));
+    assert_eq!(editor.selected.as_deref(), Some("low"));
+    editor.preview(camera, Vec2::new(621., 413.));
+    assert_eq!(editor.error, None);
+    assert!(editor.session.traffic().is_none());
+    editor.preview(camera, Vec2::new(615., 399.));
+    editor.finish(false);
+    assert_eq!(editor.error.as_deref(), Some("Ground hidden by span pass"));
+    assert_eq!(fingerprint(&editor.session), before);
+}
+
+#[test]
 fn ground_drag_follows_the_bank_face_to_the_floor() {
     let (mut editor, camera) = grab_ground_rock();
     // At X=18 and Z=8 the south face projects to row
@@ -498,12 +590,15 @@ fn ground_drag_follows_the_bank_face_to_the_floor() {
     // against that edge: a refusal must not teleport it onto the bank.
     for (row, y) in [(266.46927, 5.), (318.4308, 2.5), (370.3923, 0.)] {
         let pixel = Vec2::new(840., row);
+        let (_, _, part, owner) = camera.terrain(&editor.session.world, pixel, None);
+        assert_eq!((part, owner), (Some(Part::Terrace), "ground"));
         let hit = camera.ground_drag(&editor.session.world, pixel);
         assert!(hit.abs_diff_eq(Vec3::new(18., y, 8.), 0.00005), "{hit}");
         editor.preview(camera, pixel);
         let Grab::Site { last, .. } = editor.drag.as_ref().unwrap().grab else {
             panic!("expected a site drag");
         };
+        let last = last.unwrap();
         assert!(
             last.abs_diff_eq(Vec2::new(18., 8.866025), 0.00005),
             "{last}"
@@ -521,19 +616,90 @@ fn ground_drag_follows_the_bank_face_to_the_floor() {
 }
 
 #[test]
-fn ground_drag_ignores_the_banked_spans_shoulder() {
-    let (mut editor, camera) = grab_ground_rock();
-    // Through the shoulder at [8,5,-6], then another 5 cot 30° north
-    // to the floor. Add the grab offset of 0.5 cot 30° south.
-    let pixel = Vec2::new(600., 98.46925);
-    let hit = camera.ground_drag(&editor.session.world, pixel);
-    assert!(
-        hit.abs_diff_eq(Vec3::new(8., 0., -14.660254), 0.00005),
-        "{hit}"
+fn ground_drag_refuses_hidden_floor_under_cap_and_behind_shoulder() {
+    // At 24 px/m the first ray hits [3,5,4], the second [8,5,-6].
+    // Ignoring the span puts the floor 5 cot 30° farther north;
+    // the grab adds 0.5 cot 30° south. Only the cap can be lifted.
+    for (pixel, floor, lifted) in [
+        ([480., 218.46925], [3., 0., -4.660254], false),
+        ([600., 98.46925], [8., 0., -14.660254], false),
+        ([600., 98.46925], [8., 0., -14.660254], true),
+        ([480., 218.46925], [3., 0., -4.660254], true),
+    ] {
+        let (mut editor, camera) = grab_ground_rock();
+        editor.cutaway = lifted.then(|| "pass".into());
+        let hit = camera.ground_drag(&editor.session.world, pixel.into());
+        assert!(hit.abs_diff_eq(floor.into(), 0.00005), "{hit}");
+        editor.preview(camera, pixel.into());
+        editor.finish(false);
+        if lifted && pixel[0] == 480. {
+            check_ground_rock(&editor, [3., -3.794229], 0.);
+        } else {
+            assert_eq!(editor.error.as_deref(), Some("Ground hidden by span pass"));
+            assert_eq!(
+                editor.session.world.sites["low"].center.to_array(),
+                [3., 3.]
+            );
+        }
+    }
+}
+
+#[test]
+fn ground_drag_refuses_the_floor_behind_span_stairs() {
+    let (mut editor, camera) = grab_rock_at(
+        r#"{
+        "spans":{"pass":{"center":[0,0],"size":[20,6],"height":8,
+            "clear_height":7.5,"opening_width":12,"stair_x":8}},
+        "sites":{"low":{"center":[-3,8],"size":[3,3],"prop":"boulder","level":"ground"}}
+    }"#,
+        [-3., 8.],
     );
+    // The ray hits the top tread at [8,8,3.25]. Following it through
+    // the shoulder to the floor would move low beyond the far wall.
+    let pixel = Vec2::new(744., 87.115);
+    let (_, _, part, owner) = camera.terrain(&editor.session.world, pixel, None);
+    assert_eq!((part, owner), (Some(Part::Stairs), "pass"));
     editor.preview(camera, pixel);
     editor.finish(false);
-    check_ground_rock(&editor, [8., -13.794229], 0.);
+    assert_eq!(editor.error.as_deref(), Some("Ground hidden by span pass"));
+    assert_eq!(
+        editor.session.world.sites["low"].center.to_array(),
+        [-3., 8.]
+    );
+}
+
+#[test]
+fn hidden_floor_keeps_the_last_good_preview_until_release() {
+    let (mut editor, camera) = grab_ground_rock();
+    editor.preview(camera, Vec2::new(480., 276.866));
+    check_ground_rock(&editor, [3., 1.072167], 0.);
+    let good = editor.session.world.sites["low"].center;
+    editor.preview(camera, Vec2::new(480., 276.858));
+    assert_eq!(editor.error.as_deref(), Some("Ground hidden by span pass"));
+    assert_eq!(editor.session.world.sites["low"].center, good);
+    editor.finish(false);
+    assert_eq!(editor.error.as_deref(), Some("Ground hidden by span pass"));
+    assert_eq!(
+        editor.session.world.sites["low"].center.to_array(),
+        [3., 3.]
+    );
+}
+
+#[test]
+fn ground_drag_rechecks_visibility_within_a_millimetre_of_the_lip() {
+    let (mut editor, camera) = grab_ground_rock();
+    // The lower edge [3,4.5,8] projects to row 300 + 24(2.5 - 4 cos 30°).
+    // Straddle it by 0.008 px (0.67 mm on the floor). Returning to the
+    // same valid position must not leave the refusal latched.
+    let clear = Vec2::new(480., 276.866);
+    let at = [3., 1.072167];
+    editor.preview(camera, clear);
+    check_ground_rock(&editor, at, 0.);
+    editor.preview(camera, Vec2::new(480., 276.858));
+    assert_eq!(editor.error.as_deref(), Some("Ground hidden by span pass"));
+    editor.preview(camera, clear);
+    editor.finish(false);
+    check_ground_rock(&editor, at, 0.);
 }
 
 #[test]
@@ -558,6 +724,22 @@ fn ground_drag_uses_the_nearer_of_two_bank_tops() {
     editor.preview(camera, pixel);
     editor.finish(false);
     check_ground_rock(&editor, [18., 8.866025], 8.);
+}
+
+#[test]
+fn ground_drag_on_the_bank_top_uses_the_pixel_aim_at_unit_depth() {
+    let (editor, camera) = grab_ground_rock();
+    let camera = Camera {
+        target: [18., 0.],
+        target_y: 5.,
+        ..camera
+    };
+    // Centre and one metre east both hit the bank at t=1. Only
+    // the second distinguishes the pixel aim from the camera target.
+    for (column, x) in [(480., 18.), (504., 19.)] {
+        let hit = camera.ground_drag(&editor.session.world, Vec2::new(column, 300.));
+        assert_eq!(hit, Vec3::new(x, 5., 0.));
+    }
 }
 
 #[test]

@@ -22,6 +22,12 @@ pub struct StaticUpload {
     pub rerouted: bool,
 }
 
+impl StaticUpload {
+    pub(crate) fn geometry_bytes(self) -> u64 {
+        self.terrain_bytes + self.ribbon_bytes + self.site_bytes
+    }
+}
+
 pub(crate) struct Page {
     pub(super) vertices: gpu::Buffer,
     pub(super) count: u32,
@@ -375,6 +381,104 @@ impl RegionMeshes {
     }
 }
 
+#[test]
+fn emission_cache_survives_refusal_but_not_new_lamps_or_a_renderer_reset() {
+    // A packed prefix with no site pages makes the cache observable
+    // without creating a device. Nothing in this test renders the marker.
+    let cached = || Geometry {
+        heights: [0.; 2],
+        terrain: Default::default(),
+        ribbons: Arc::new(Ribbons {
+            auto: false,
+            roads: BTreeMap::new(),
+            plots: Vec::new(),
+            can_pack: true,
+            surface: Surface::Packed {
+                base: Mesh::default(),
+                terrain_bytes: 0,
+            },
+        }),
+        sites: BTreeMap::new(),
+        upload: StaticUpload::default(),
+        disable_culling: false,
+    };
+    let mut s = crate::Session {
+        world: super::tests::load("grade"),
+        ..Default::default()
+    };
+    let both = include_str!("../../scenes/emission.json");
+    s.load_emission_fixture(both).unwrap();
+    s.emission.as_mut().unwrap().geometry = Some(cached());
+    assert_eq!(
+        s.load_wear_fixture_file("scenes/wear.json".as_ref())
+            .unwrap_err(),
+        super::MIXED_FIXTURES
+    );
+    assert!(
+        s.emission.as_ref().unwrap().geometry.is_some(),
+        "refused wear"
+    );
+    s.load_emission_fixture(both).unwrap();
+    assert!(
+        s.emission.as_ref().unwrap().geometry.is_some(),
+        "same lamps"
+    );
+    // Change one selection bit at a time, keeping the very same sites.
+    for next in [
+        r#"{"lantern_caps":true,"door_glass":false}"#,
+        both,
+        r#"{"lantern_caps":false,"door_glass":true}"#,
+    ] {
+        s.load_emission_fixture(next).unwrap();
+        let fixture = s.emission.as_mut().unwrap();
+        assert!(fixture.geometry.is_none(), "new lamps: {next}");
+        fixture.geometry = Some(cached());
+    }
+    s.reset_renderer();
+    assert!(
+        s.emission.as_ref().unwrap().geometry.is_none(),
+        "renderer reset"
+    );
+}
+
+#[test]
+#[ignore = "exercise the moving bit in the real vertex shader; requires a wgpu adapter"]
+fn daylight_emission_uses_the_low_byte_on_a_moving_quad() {
+    let mut r = Renderer::new().unwrap();
+    let mut g = r.upload(&World::default(), None).unwrap();
+    let c = crate::Camera {
+        size: [64; 2],
+        ..Default::default()
+    }
+    .resolve()
+    .unwrap();
+    let target = r.target(c.size);
+    let frame = super::Frame {
+        light: crate::Environment::new(1320).unwrap().light(),
+        ..Default::default()
+    };
+    // One black quad. Moving all four vertices sets first_moving to zero
+    // so project() adds bit 8 to the finish, without changing its pigment.
+    let mut draw = |finish, moving| {
+        let mut mesh = Mesh::datum(None);
+        for v in &mut mesh.vertices {
+            v.paint = [0, 0, 0, finish];
+        }
+        mesh.moving_vertices = moving;
+        Arc::get_mut(&mut g.ribbons).unwrap().surface = Surface::Separate {
+            ground: Arc::new(r.page(mesh).unwrap()),
+            roads: None,
+        };
+        r.draw(&g, c, &target, None, &frame);
+        r.readback(&target.output).unwrap()
+    };
+    let red = (32 * 64 + 32) * 4;
+    let lit = draw(131, 0);
+    assert!(lit[red] > 180);
+    assert!(lit == draw(131, 4), "moving bit suppressed emission");
+    assert_eq!(draw(0, 4)[red], 0, "moving bit alone emitted");
+}
+
 impl super::Emission {
     // The tags occupy existing site vertices. Keep one set of pages for this
     // fixture only, reusing exactly the viewer's edit and upload accounting.
@@ -647,6 +751,8 @@ impl Renderer {
         }
         let fir = stand.trees[0].fir();
         debug_assert!(stand.trees.iter().all(|t| t.fir() == fir));
+        #[cfg(test)]
+        super::submitted_bytes(contents.len());
         Ok(Page {
             vertices: self
                 .device
@@ -676,6 +782,8 @@ impl Renderer {
         {
             return Err("scene exceeds the device vertex or index buffer limit".into());
         }
+        #[cfg(test)]
+        super::submitted_bytes(bytes.len() + index_bytes.len());
         let vertices = self
             .device
             .create_buffer_init(&gpu::util::BufferInitDescriptor {

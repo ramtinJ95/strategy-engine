@@ -1,3 +1,4 @@
+mod traffic;
 mod walk;
 
 use super::*;
@@ -172,7 +173,7 @@ fn forecast_finds_cold_overhang_and_observes_save_revision() {
         unreachable!()
     };
     assert_eq!(
-        s.cache.worker.prepare(0, old).unwrap_err(),
+        s.cache.worker.prepare(0, Request::Solo(old)).unwrap_err(),
         "stale physical read"
     );
     let after = predict(&mut s, &mut r, cmd).unwrap();
@@ -699,6 +700,41 @@ fn revisits_pin_cache_and_work() {
         // #88: level and support add 32 bytes per site; 63574 + 32 × 10 = 63894.
         (12, 63_894, 527_216)
     );
+}
+
+#[test]
+fn replacing_an_evicted_page_charges_the_whole_payload_again() {
+    use crate::{
+        regions::Cache,
+        render::{Renderer, SUBMITTED_BYTES, Scene},
+    };
+    let pkg = Package::new(RANGE);
+    let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let renderer = Renderer::with_device(device, queue, "noop".into()).unwrap();
+    let mut cache = Cache::open(&pkg.0, Some(&renderer)).unwrap();
+    // Request just one cell so each pump consumes one known result.
+    cache.wanted.push([6, 1]);
+    let publish = |cache: &mut Cache| {
+        cache.schedule().unwrap();
+        cache
+            .worker
+            .stage(Some(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+            ))
+            .unwrap();
+        SUBMITTED_BYTES.set(0);
+        let mut bytes = 0;
+        cache.pump(Some(&renderer), Some(&mut bytes)).unwrap();
+        assert_eq!(bytes, SUBMITTED_BYTES.get());
+        bytes
+    };
+    let first = publish(&mut cache);
+    assert!(first > 0);
+    let before = cache.window.sizes();
+    cache.retain(|_| false);
+    assert_eq!(cache.evicted, 1);
+    assert_eq!(publish(&mut cache), first);
+    assert_eq!(cache.window.sizes(), before);
 }
 
 #[test]

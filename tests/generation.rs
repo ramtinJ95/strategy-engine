@@ -37,11 +37,11 @@ fn benchmark_picking() {
             };
             for y in 0..15 {
                 for x in 0..24 {
-                    let pixel = [20. + 40. * x as f32, 20. + 40. * y as f32];
+                    let pixel = [20. + 40. * f64::from(x), 20. + 40. * f64::from(y)];
                     let start = Instant::now();
                     let reply = std::hint::black_box(
                         s.execute(Command::Pick {
-                            camera,
+                            camera: camera.into(),
                             pixel,
                             cutaway: None,
                         })

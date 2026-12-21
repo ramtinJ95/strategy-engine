@@ -208,6 +208,13 @@ fn plan_limits_and_command_precede_the_descriptor() {
 }
 
 const OUTSIDE: &str = "authored geometry outside extent";
+const TERRACE: &str = "authored source cannot contain a terrace";
+
+fn terraced(stair_x: i32) -> serde_json::Value {
+    serde_json::json!({"op":"map","plan":{
+        "sites":{}, "terrace":{"edge_z":0,"stair_x":stair_x,"steps":4}
+    }})
+}
 
 fn checker() -> impl Fn(&str, [i32; 2], [u32; 2]) -> Result<AuthoredBounds, String> {
     // Hash this executable once per test, not once per descriptor variant.
@@ -237,9 +244,31 @@ fn preflight_keeps_the_lodge_only_in_the_offset_square() {
 }
 
 #[test]
+fn preflight_refuses_the_whole_terrace_even_when_the_stairs_fit() {
+    let preflight = checker();
+    for x in [5000, 0] {
+        assert_eq!(
+            preflight(&terraced(x).to_string(), [-48; 2], [2; 2]).unwrap_err(),
+            TERRACE
+        );
+    }
+}
+
+#[test]
 fn preflight_orders_extent_checks_before_scratch_map_errors() {
     let preflight = checker();
     let bad = r#"{"op":"map","plan":{"sites":{"bad":{"center":[0,0],"size":[0,1]}}}}"#;
+    let terrace = terraced(0).to_string();
+    let (dir, scenario) = fixture(&terrace);
+    fs::write(
+        dir.0.join("v1/extent.json"),
+        EXTENT.replace("flat-dry-v1", "other"),
+    )
+    .unwrap();
+    assert_eq!(
+        scenario.read_authored("v1").unwrap_err(),
+        "unsupported exterior generator"
+    );
     for origin in [[-49, 0], [0, 1], [i32::MIN, i32::MAX]] {
         assert_eq!(
             preflight(bad, origin, [0; 2]).unwrap_err(),
@@ -257,6 +286,19 @@ fn preflight_orders_extent_checks_before_scratch_map_errors() {
         assert_eq!(
             preflight(bad, origin, [1; 2]).unwrap_err(),
             "region extent overflow"
+        );
+    }
+    assert_eq!(
+        preflight(&terrace, [LAST; 2], [1; 2]).unwrap_err(),
+        "region extent overflow"
+    );
+    // A bad site would fail map execution; a distant one would fail containment.
+    for size in [[0, 1], [4, 4]] {
+        let mut plan = terraced(0);
+        plan["plan"]["sites"]["h"] = serde_json::json!({"center":[200,200],"size":size});
+        assert_eq!(
+            preflight(&plan.to_string(), [-48; 2], [2; 2]).unwrap_err(),
+            TERRACE
         );
     }
     assert_eq!(
