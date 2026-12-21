@@ -305,6 +305,8 @@ mod tests {
             let rect = footprint(p);
             for site in world.sites.values() {
                 assert!(site.door_apron().is_none_or(|a| !a.overlaps(rect)));
+                // Buildings, the wall line and its tower alike.
+                assert!(!site.padded(0.).overlaps(rect));
             }
             for (line, radius) in &ribbons {
                 for pair in line.windows(2) {
