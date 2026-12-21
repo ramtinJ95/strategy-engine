@@ -1038,6 +1038,8 @@ fn cross_range(name: &str, scene: &str) {
     println!("{name}");
     if let Some(h) = recipe.hydrology {
         let start = driver.frame(Action::Settle {}).unwrap();
+        // No editable land here, so no valley panel whose edits must fail.
+        assert!(start.view.valley.is_none());
         assert_eq!(
             start.view.camera.unwrap().target,
             h.spillway.at.map(|v| v as f32)

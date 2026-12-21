@@ -33,7 +33,7 @@ pub(super) struct Valley {
 
 impl Valley {
     pub fn new(live: &Live) -> Option<Self> {
-        let original = Inputs::of(live.cache.land?);
+        let original = Inputs::of(live.cache.editable_land()?);
         Some(Self {
             original,
             draft: original,

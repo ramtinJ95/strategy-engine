@@ -667,7 +667,12 @@ impl Cache {
             #[cfg(feature = "viewer")]
             reserved_ids: store.viewer_ids().map_err(|e| e.to_string())?,
             #[cfg(feature = "viewer")]
-            spillway: header.land.map(|(_, h)| h.spillway.at),
+            // Bake-only packages keep no editable land but still open on
+            // their recipe's spillway.
+            spillway: header
+                .land
+                .map_or(header.recipe.hydrology, |(_, h)| Some(h))
+                .map(|h| h.spillway.at),
             navigation_enabled: false,
             prepared: None,
             environment: crate::Environment::default(),
@@ -939,6 +944,12 @@ impl Cache {
             |cache, edit| cache.execute(edit, None).map(drop),
         )?;
         Ok(())
+    }
+
+    /// The land a terrain edit can replace: a river package's relief and
+    /// water, when this session routes on it.
+    pub(crate) fn editable_land(&self) -> Option<(crate::Relief, crate::Hydrology)> {
+        self.land.filter(|_| self.navigation_enabled)
     }
 
     /// The bake of new land under this package's source, for any thread.
