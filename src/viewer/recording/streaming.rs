@@ -37,6 +37,11 @@ pub(super) struct Tracker {
     published: u64,
     discarded: u64,
     evicted: u64,
+    /// The cache the counts above belong to.
+    cache: u64,
+    /// The other cache's id and counts: the session a preview holds, or
+    /// the preview the held session replaced.
+    other: Option<(u64, [u64; 3])>,
 }
 
 impl Tracker {
@@ -51,6 +56,8 @@ impl Tracker {
             published: status.published,
             discarded: status.discarded,
             evicted: status.evicted,
+            cache: status.cache,
+            other: None,
         };
         tracker.mark(&status.resident);
         tracker
@@ -90,6 +97,17 @@ impl Tracker {
             self.held_paints + 1
         };
 
+        if status.cache != self.cache {
+            // New land replaced the cache. A new cache counts from zero; a
+            // held one resumes the counts it had when it was put aside.
+            let left = (self.cache, [self.published, self.discarded, self.evicted]);
+            [self.published, self.discarded, self.evicted] = match self.other {
+                Some((id, counts)) if id == status.cache => counts,
+                _ => [0; 3],
+            };
+            self.other = Some(left);
+            self.cache = status.cache;
+        }
         // Focus evicts before pump, so every publication is still resident
         // here. Count first appearances rather than net residency growth.
         let published = status.published - self.published;
@@ -131,6 +149,7 @@ mod tests {
     #[test]
     fn streams_across_ring_wrap_without_allocating_and_restarts_cold() {
         let mut status = Status {
+            cache: 0,
             side: 3072,
             cells: 64,
             revision: 1,
@@ -202,6 +221,15 @@ mod tests {
         status.ready = true;
         paint(&mut r, &status);
         assert_eq!(last(&r).reloaded, 1);
+
+        // New land: its cache counts from zero, and the held one resumes.
+        let held = (status.published, status.evicted);
+        (status.cache, status.published, status.evicted) = (1, 2, 0);
+        paint(&mut r, &status);
+        assert_eq!((last(&r).published, last(&r).evicted), (2, 0));
+        (status.cache, status.published, status.evicted) = (0, held.0, held.1);
+        paint(&mut r, &status);
+        assert_eq!((last(&r).published, last(&r).evicted), (0, 0));
 
         status.resident.clear();
         status.evicted += 3;

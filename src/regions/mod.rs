@@ -122,11 +122,12 @@ pub fn bake_with_navigation(recipe: Recipe, path: &Path) -> Result<usize, String
     storage::bake(recipe, &[], path, true).map_err(|e| e.to_string())
 }
 
-/// Bake a scene: one highlands generate line, then road lines of any kind
-/// (plain or native) laid on the generated world before it is baked.
+/// Bake a scene: one highlands generate line, an optional terrain line for
+/// a river recipe, then road lines of any kind (plain or native). Each line
+/// is a layer laid on the generated world exactly as a resident edit.
 pub fn bake_scene(scene: &str, path: &Path, navigation: bool) -> Result<usize, String> {
-    let (recipe, roads) = scene_source(scene)?;
-    storage::bake(recipe, &roads, path, navigation).map_err(|e| e.to_string())
+    let (recipe, layers) = scene_source(scene)?;
+    storage::bake(recipe, &layers, path, navigation).map_err(|e| e.to_string())
 }
 
 pub(crate) fn scene_source(scene: &str) -> Result<(Recipe, Vec<crate::Command>), String> {
@@ -137,16 +138,16 @@ pub(crate) fn scene_source(scene: &str) -> Result<(Recipe, Vec<crate::Command>),
     let Ok(crate::Command::Generate { recipe }) = serde_json::from_str(first) else {
         return Err("expected one highlands generate command".into());
     };
-    let roads = lines
+    let layers = lines
         .map(|line| match serde_json::from_str(line) {
-            Ok(road @ crate::Command::Road { .. }) => Ok(road),
-            _ => Err("a bake scene adds only road lines after generate".to_owned()),
+            Ok(layer @ (crate::Command::Road { .. } | crate::Command::Terrain { .. })) => Ok(layer),
+            _ => Err("a bake scene adds only terrain and road lines after generate".to_owned()),
         })
         .collect::<Result<_, _>>()?;
-    Ok((recipe, roads))
+    Ok((recipe, layers))
 }
 
-#[derive(Debug, Deserialize, JsonSchema, Serialize)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Change {
     Door { id: String, angle: f32 },
@@ -336,6 +337,14 @@ pub enum Action {
         ticks: u32,
     },
     ClearMotion {},
+    /// Lay new land and river under the package, as the resident terrain
+    /// command does: bake the edited source, replay this session's edits on
+    /// it and switch only if every one still fits. Ends the trial.
+    /// Requires --navigation.
+    Terrain {
+        relief: crate::Relief,
+        hydrology: crate::Hydrology,
+    },
     /// Change the session clock without touching pages or the trial.
     SetTime {
         #[schemars(range(min = 0, max = 1439))]
@@ -368,6 +377,40 @@ fn route_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> 
 }
 
 impl Action {
+    /// A copy of a session edit that new land must take again.
+    fn replay(&self) -> Option<Self> {
+        Some(match self {
+            Self::PlaceSite { id, role, center } => Self::PlaceSite {
+                id: id.clone(),
+                role: *role,
+                center: *center,
+            },
+            Self::VacateSite { id } => Self::VacateSite { id: id.clone() },
+            Self::RefitSite(edit) => Self::RefitSite(edit.clone()),
+            Self::MoveSite { id, center } => Self::MoveSite {
+                id: id.clone(),
+                center: *center,
+            },
+            Self::Road { id, level, points } => Self::Road {
+                id: id.clone(),
+                level: level.clone(),
+                points: points.clone(),
+            },
+            Self::RoadClosure { id, action } => Self::RoadClosure {
+                id: id.clone(),
+                action: *action,
+            },
+            Self::GateClosure { id, action } => Self::GateClosure {
+                id: id.clone(),
+                action: *action,
+            },
+            Self::Save { changes } => Self::Save {
+                changes: changes.clone(),
+            },
+            _ => return None,
+        })
+    }
+
     pub fn schema() -> schemars::Schema {
         let mut generator = schemars::SchemaGenerator::default();
         generator.subschema_for::<NavigationReply>();
@@ -528,6 +571,9 @@ pub struct Stream {
     renderer: Option<Renderer>,
 }
 
+/// A package baked on new land, owned until a session takes it.
+pub(crate) struct Land(storage::Temporary);
+
 pub(crate) struct Cache {
     worker: Worker,
     navigation_enabled: bool,
@@ -550,6 +596,22 @@ pub(crate) struct Cache {
     evicted: u64,
     discarded: u64,
     layout: u64,
+    /// Unique per opened cache; a replacement's counters start at zero.
+    #[cfg(feature = "viewer")]
+    id: u64,
+    /// The package source: its recipe and the layers laid on it.
+    source: (Recipe, Vec<crate::Command>),
+    /// The relief and river under the package, when it has a river.
+    pub(crate) land: Option<(crate::Relief, crate::Hydrology)>,
+    /// Committed session edits in order, taken again by new land.
+    edits: Vec<Action>,
+    /// The edit a live request will commit if the worker accepts it.
+    requested: Option<Action>,
+    /// Overrides saved in the opened package file. New land takes them
+    /// again before this session's edits.
+    persisted: Vec<Change>,
+    // Last: an edited package's directory outlives the worker reading it.
+    scratch: Option<storage::Temporary>,
 }
 
 impl Stream {
@@ -572,6 +634,12 @@ impl Stream {
 
     pub fn execute(&mut self, action: Action) -> Result<Reply<'_>, String> {
         self.cache.execute(action, self.renderer.as_mut())
+    }
+}
+
+impl AsMut<Cache> for Cache {
+    fn as_mut(&mut self) -> &mut Cache {
+        self
     }
 }
 
@@ -602,7 +670,12 @@ impl Cache {
             #[cfg(feature = "viewer")]
             reserved_ids: store.viewer_ids().map_err(|e| e.to_string())?,
             #[cfg(feature = "viewer")]
-            spillway: header.recipe.hydrology.map(|h| h.spillway.at),
+            // Bake-only packages keep no editable land but still open on
+            // their recipe's spillway.
+            spillway: header
+                .land
+                .map_or(header.recipe.hydrology, |(_, h)| Some(h))
+                .map(|h| h.spillway.at),
             navigation_enabled: false,
             prepared: None,
             environment: crate::Environment::default(),
@@ -615,6 +688,12 @@ impl Cache {
             },
             side: header.recipe.side.into(),
             revision: header.revision,
+            source: (header.recipe, header.scene.clone()),
+            land: header.land,
+            edits: Vec::new(),
+            requested: None,
+            persisted: store.saved().map_err(|e| e.to_string())?,
+            scratch: None,
             worker: Worker::spawn(store, renderer.is_some(), header)?,
             focus: None,
             pins: Vec::new(),
@@ -623,6 +702,11 @@ impl Cache {
             evicted: 0,
             discarded: 0,
             layout: 0,
+            #[cfg(feature = "viewer")]
+            id: {
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            },
         })
     }
 
@@ -759,18 +843,23 @@ impl Cache {
     }
 
     fn request_live(
-        &self,
+        &mut self,
         action: Action,
     ) -> Result<std::sync::mpsc::Receiver<worker::LiveResult>, String> {
         if !self.navigation_enabled {
             return Err("live edits require --regions --navigation".into());
         }
-        self.worker
-            .live(self.revision, action, self.prepared.as_ref())
+        let edit = action.replay();
+        let pending = self
+            .worker
+            .live(self.revision, action, self.prepared.as_ref())?;
+        self.requested = edit;
+        Ok(pending)
     }
 
     // Both the CLI barrier and viewer poll publish a complete snapshot.
     fn apply_live(&mut self, update: physical::Update) -> Reply<'_> {
+        let edit = self.requested.take();
         match update {
             physical::Update::Delivery(p) => Reply::trial(&self.prepared.insert(p).trial),
             physical::Update::Preview(p) => Reply::SitePreview(p),
@@ -815,6 +904,7 @@ impl Cache {
                 self.prepared = prepared;
                 self.retain(|k| *k != key);
                 self.layout += 1;
+                self.edits.extend(edit);
                 reply
             }
             physical::Update::Edit {
@@ -826,6 +916,7 @@ impl Cache {
             } => {
                 let gate = navigation.gates.contains_key(&report.id);
                 if report.stranded.is_empty() {
+                    self.edits.extend(edit);
                     self.worker.navigation = Some(navigation);
                     self.prepared = prepared;
                     if let Some(key) = gate_owner {
@@ -842,6 +933,107 @@ impl Cache {
                 }
             }
         }
+    }
+
+    /// New land under the package as one session edit. The edited source is
+    /// baked and this session's edits replayed on it before anything here
+    /// changes, so a refusal leaves the session exactly as it was.
+    fn terrain(
+        &mut self,
+        relief: crate::Relief,
+        hydrology: crate::Hydrology,
+        renderer: Option<&Renderer>,
+    ) -> Result<(), String> {
+        let land = self.bake_land(relief, hydrology)?()?;
+        *self = self.on_land(
+            land,
+            renderer,
+            |cache| cache,
+            |cache, edit| cache.execute(edit, None).map(drop),
+        )?;
+        Ok(())
+    }
+
+    /// The land a terrain edit can replace: a river package's relief and
+    /// water, when this session routes on it.
+    #[cfg(feature = "viewer")]
+    pub(crate) fn editable_land(&self) -> Option<(crate::Relief, crate::Hydrology)> {
+        self.land.filter(|_| self.navigation_enabled)
+    }
+
+    /// The bake of new land under this package's source, for any thread.
+    pub(crate) fn bake_land(
+        &self,
+        relief: crate::Relief,
+        hydrology: crate::Hydrology,
+    ) -> Result<impl FnOnce() -> Result<Land, String> + Send + 'static, String> {
+        if !self.navigation_enabled {
+            return Err("terrain requires --regions --navigation".into());
+        }
+        if self.land.is_none() {
+            return Err("terrain requires a river package with resident relief".into());
+        }
+        let (recipe, mut scene) = self.source.clone();
+        scene.retain(|layer| !matches!(layer, crate::Command::Terrain { .. }));
+        scene.insert(0, crate::Command::Terrain { relief, hydrology });
+        Ok(move || {
+            let scratch = storage::Temporary::new().map_err(|e| e.to_string())?;
+            let path = scratch.0.join("regions.sqlite");
+            storage::bake(recipe, &scene, &path, true).map_err(|e| e.to_string())?;
+            // Read every region now: new land never replaces the live
+            // package and then fails when a far region loads.
+            let (store, _) = storage::Store::open(&path).map_err(|e| e.to_string())?;
+            let count = i32::from(recipe.side) / SIDE;
+            for z in 0..count {
+                for x in 0..count {
+                    store.load([x, z]).map_err(|e| e.to_string())?;
+                }
+            }
+            Ok(Land(scratch))
+        })
+    }
+
+    /// This session on baked land: its view and clock kept, its trial
+    /// ended, and its edits taken again in order by `take`, the way the
+    /// session finishes any edit. Fails if any edit no longer fits.
+    pub(crate) fn on_land<S: AsMut<Self>>(
+        &self,
+        land: Land,
+        renderer: Option<&Renderer>,
+        session: impl FnOnce(Self) -> S,
+        mut take: impl FnMut(&mut S, Action) -> Result<(), String>,
+    ) -> Result<S, String> {
+        let mut next = Self::open(&land.0.0.join("regions.sqlite"), renderer)?;
+        next.navigation_enabled = true;
+        if let Some(at) = self.focus {
+            let pins = self.pins.iter().copied().collect();
+            next.focus(at, pins, Area::around(at, [DVec2::ZERO; 2]))?;
+        }
+        next.environment = self.environment;
+        // What the package file saved, then what this session did.
+        next.persisted = self.persisted.clone();
+        for changes in self.persisted.chunks(308) {
+            let (revision, _) = next
+                .worker
+                .save(changes.to_vec(), None)
+                .map_err(|e| format!("a saved change no longer fits: {e}"))?;
+            next.revision = revision;
+        }
+        let mut next = session(next);
+        for (n, edit) in self.edits.iter().enumerate() {
+            let edit = edit.replay().expect("only replayable edits are kept");
+            take(&mut next, edit)
+                .and_then(|()| {
+                    // A route check that strands a building keeps no edit.
+                    (next.as_mut().edits.len() == n + 1)
+                        .then_some(())
+                        .ok_or_else(|| "it would leave a building without a road".to_owned())
+                })
+                .map_err(|e| format!("session edit {} no longer fits: {e}", n + 1))?;
+        }
+        // From here saves would go to a temporary package, not the file.
+        next.as_mut().scratch = Some(land.0);
+        Ok(next)
     }
 
     fn start_trial(&mut self, request: physical::Request) -> Result<Reply<'_>, String> {
@@ -994,6 +1186,10 @@ impl Cache {
                 self.environment.set_minute(minute)?;
                 return Ok(Reply::Applied);
             }
+            Action::Terrain { relief, hydrology } => {
+                self.terrain(relief, hydrology, renderer.as_deref())?;
+                return Ok(Reply::Applied);
+            }
             Action::ClearMotion {} => {
                 if !self.navigation_enabled {
                     return Err("clear_motion requires --regions --navigation".into());
@@ -1045,6 +1241,15 @@ impl Cache {
                 });
             }
             Action::Save { changes } => {
+                if self.scratch.is_some() {
+                    return Err(
+                        "save writes the opened package, and this session's land is not in it"
+                            .into(),
+                    );
+                }
+                let edit = Action::Save {
+                    changes: changes.clone(),
+                };
                 let active = self
                     .prepared
                     .as_ref()
@@ -1056,6 +1261,7 @@ impl Cache {
                 // let it continue. Only a successful save clears a finished trial.
                 self.prepared.take_if(|p| !p.trial.clock().1);
                 self.revision = revision;
+                self.edits.push(edit);
                 self.retain(|key| !touched.contains(key));
                 self.schedule()?;
             }
