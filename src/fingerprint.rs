@@ -42,17 +42,24 @@ impl Section {
             world,
             world.sites.iter().map(|(id, site)| (id, &site.plan)),
             world.environment.weather,
+            world.relief.as_ref().and_then(|field| field.bench),
         )
     }
 
     pub fn resolved_plan(plan: &crate::Plan) -> Self {
-        Self::plan_with_sites(plan, plan.sites.iter(), plan.environment.weather)
+        Self::plan_with_sites(
+            plan,
+            plan.sites.iter(),
+            plan.environment.weather,
+            plan.bench,
+        )
     }
 
     fn plan_with_sites<'a>(
         plan: &impl Canonical,
         sites: impl Iterator<Item = (&'a String, &'a Site)>,
         weather: Option<crate::Weather>,
+        bench: Option<crate::Bench>,
     ) -> Self {
         let mut section = Self::new("plan");
         plan.feed(&mut section);
@@ -67,6 +74,11 @@ impl Section {
         if let Some(weather) = weather {
             "weather.v1".feed(&mut section);
             weather.feed(&mut section);
+        }
+        if let Some(bench) = bench {
+            "bench.v1".feed(&mut section);
+            bench.min.feed(&mut section);
+            bench.max.feed(&mut section);
         }
         section
     }
@@ -262,7 +274,7 @@ impl Canonical for DVec3 {
 
 // A resolved input hashes like its assembled world: the wrappers for spans,
 // relief and placed sites feed only their authored fields.
-record!(crate::Plan: environment, spans, relief, fills, hydrology, terrace, auto_roads, roads, sites);
+record!(crate::Plan: environment, spans, relief, fills, hydrology, terrace, auto_roads, roads, sites; skip bench);
 record!(World: environment, spans, relief, hydrology, terrace, auto_roads, roads, sites);
 record!(Relief: seed, peak, half_pass, side);
 record!(crate::Fill: toe, end, top);
@@ -359,9 +371,10 @@ impl Canonical for Road {
             }
             Self::Native {
                 native_width,
+                cart,
                 points,
             } => {
-                2u8.feed(out);
+                (if *cart { 3u8 } else { 2u8 }).feed(out);
                 native_width.feed(out);
                 points.feed(out);
             }

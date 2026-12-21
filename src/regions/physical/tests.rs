@@ -51,6 +51,66 @@ impl Drop for Package {
     }
 }
 
+#[test]
+fn riverside_roads_and_moves_obey_the_same_grade_after_baking() {
+    let mut scene: serde_json::Value = serde_json::from_str(RIVER).unwrap();
+    scene["recipe"]["siting"] = json!("riverside");
+    let pkg = Package::new(&scene.to_string());
+    let mut resident = pkg.resident();
+    let mut stream = pkg.stream();
+    let pass = &resident.world.roads["pass"];
+    let center = (pass[0] + pass[1]) * 0.5;
+    let along = (pass[1] - pass[0]).normalize();
+    let across = along.perp();
+    let bakery = resident.world.sites["plot3"].plan.clone();
+    for (shift, accepted) in [(-across * 6., false), (-along, true)] {
+        let mut site = bakery.clone();
+        site.center += shift;
+        let edit = Action::MoveSite {
+            id: "plot3".into(),
+            center: site.center.to_array(),
+        };
+        assert_eq!(resident.world.place("plot3".into(), site).is_ok(), accepted);
+        assert_eq!(stream.execute(edit).is_ok(), accepted);
+    }
+    stream
+        .execute(Action::VacateSite { id: "plot3".into() })
+        .unwrap();
+    let place = |at: DVec2| Action::PlaceSite {
+        id: "new_bakery".into(),
+        role: crate::Archetype::Bakery,
+        center: at.to_array(),
+    };
+    assert!(stream.execute(place(bakery.center - across * 6.)).is_err());
+    stream.execute(place(bakery.center - across * 0.4)).unwrap();
+    // At this offset a 6 m shell would put the foundation margin off the bench.
+    let refit = |side| {
+        Action::RefitSite(crate::regions::RefitSite {
+            id: "new_bakery".into(),
+            size: Some([side; 2]),
+            door: None,
+            role: None,
+        })
+    };
+    assert!(stream.execute(refit(6.)).is_err());
+    stream.execute(refit(4.)).unwrap();
+    for (length, accepted) in [(12., false), (6., true)] {
+        let road = json!({"op":"road","id":"spur","points":[center, center + across * length]});
+        assert_eq!(
+            resident
+                .execute(serde_json::from_value(road.clone()).unwrap())
+                .is_ok(),
+            accepted
+        );
+        assert_eq!(
+            stream
+                .execute(serde_json::from_value(road).unwrap())
+                .is_ok(),
+            accepted
+        );
+    }
+}
+
 fn order(route: serde_json::Value) -> serde_json::Value {
     json!({"op":"forecast","route":route,"speed":3.,"width":0.3,"height":3.})
 }
@@ -551,11 +611,11 @@ fn cold_samples_and_vertical_casts_match_resident_bits() {
         if source == RIVER {
             for [x, z] in [
                 [82., -76.],
-                [82., -74.],
+                [82., -70.],
                 [95.75, -76.],
                 [96., -76.],
                 [144., -48.],
-                [144.1, -48.1],
+                [144.05, -48.05],
             ] {
                 let (_, water) = sample(&mut s, &world, [x, z]);
                 if x == 82. {

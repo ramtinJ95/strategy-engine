@@ -1,6 +1,6 @@
 //! One baked height lattice for mesh generation, ground queries and
 //! continuous collision. Fixed diagonal (NW to SE), one metre per cell.
-//! Save only the generating parameters and any authored fill rectangles.
+//! Save only the generating parameters, bench and retained fill rectangles.
 mod crest;
 mod fill;
 pub use fill::Fill;
@@ -47,12 +47,40 @@ pub struct Relief {
     pub side: u16,
 }
 
+/// A level parcel at the pass datum. Both corners are metre-grid vertices.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bench {
+    pub min: [i32; 2],
+    pub max: [i32; 2],
+}
+
+impl Bench {
+    pub(crate) fn bounds(self) -> crate::spatial::Bounds {
+        crate::spatial::Bounds {
+            min: self.min.map(f64::from).into(),
+            max: self.max.map(f64::from).into(),
+        }
+    }
+
+    pub(crate) fn fits(self, plan: Relief) -> bool {
+        let b = self.bounds();
+        let edge = f64::from(plan.half()) - 4.;
+        let pass = f64::from(plan.half_pass) + 4.;
+        (b.max - b.min).min_element() >= 4.
+            && b.min.abs().max(b.max.abs()).max_element() <= edge
+            && (b.min.x >= pass || b.max.x <= -pass)
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct Field {
     #[serde(rename = "relief")]
     pub plan: Relief,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) fills: Vec<Fill>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) bench: Option<Bench>,
     #[serde(skip)]
     pub(crate) grid: Arc<Lattice>,
     #[serde(skip)]
@@ -60,7 +88,7 @@ pub(crate) struct Field {
 }
 
 // Relief rebuilds the dry base and drainage; the saved hydrology recuts the grid.
-crate::fingerprint::record!(Field: plan, fills; skip grid, base);
+crate::fingerprint::record!(Field: plan, fills; skip grid, base, bench);
 
 #[derive(Debug)]
 struct Base {
@@ -206,6 +234,7 @@ impl Relief {
         Field {
             plan: self,
             fills: Vec::new(),
+            bench: None,
             grid: Arc::new(Lattice::new(DVec2::splat(-half), side, 0, heights)),
             base: None,
         }
@@ -638,6 +667,50 @@ impl Lattice {
 }
 
 impl Field {
+    pub(crate) fn grade(&mut self, bench: Bench) -> Result<(), String> {
+        if !bench.fits(self.plan) || !self.fills.is_empty() {
+            return Err(
+                "bench needs room for its shoulders inside one relief band without fills".into(),
+            );
+        }
+        let b = bench.bounds();
+        let land = &self.grid;
+        let mut heights = land.heights.clone();
+        // Blend the shoulders over four metres. Never move a vertex on a
+        // wet triangle, including the dry endpoints defining its shoreline.
+        for z in bench.min[1] - 3..=bench.max[1] + 3 {
+            for x in bench.min[0] - 3..=bench.max[0] + 3 {
+                let p = DVec2::new(x.into(), z.into());
+                let distance = p.distance(p.clamp(b.min, b.max));
+                if distance >= 4. {
+                    continue;
+                }
+                let q = (p - land.origin).as_usizevec2();
+                let i = q.y * land.stride + q.x;
+                if land.water.as_ref().is_some_and(|w| {
+                    [i - land.stride, i, i + land.stride]
+                        .into_iter()
+                        .any(|j| w[j - 1..=j + 1].iter().any(|s| s.depth > 0.))
+                }) {
+                    if distance == 0. {
+                        return Err("bench would disturb the river bank".into());
+                    }
+                    continue;
+                }
+                heights[i] *= smooth(distance / 4.) as f32;
+            }
+        }
+        self.grid = Arc::new(Lattice::with_water(
+            land.origin,
+            land.stride - 1,
+            0,
+            heights,
+            land.water.clone(),
+        ));
+        self.bench = Some(bench);
+        Ok(())
+    }
+
     fn flood(&mut self, plan: Hydrology) -> Result<(), String> {
         let base = self.base.get_or_insert_with(|| {
             Arc::new(Base {
@@ -672,6 +745,40 @@ impl Field {
         }
     }
 
+    pub(crate) fn check_native(
+        &self,
+        points: &[DVec2],
+        width: f64,
+        cart: bool,
+    ) -> Result<(), String> {
+        if !cart && points.len() != 2 {
+            return Err("use a native cart road for more than two points".into());
+        }
+        if cart && width != crate::routes::CART_WIDTH {
+            return Err("native cart roads require a 1.2 m ribbon".into());
+        }
+        self.native_ribbon(points, width, |_| {})?;
+        if cart {
+            // Use the walker's actual cuts at grid lines and diagonals.
+            // Endpoint grades alone miss short ramps on either side of a crest.
+            let knots = points
+                .iter()
+                .map(|&p| DVec3::new(p.x, self.height(p), p.y))
+                .collect();
+            let profile = self.profile(knots, 0.)?;
+            for leg in profile.windows(2) {
+                let d = leg[1] - leg[0];
+                if d.y.abs() > 0.10 * d.xz().length() + 1e-10 {
+                    return Err(format!(
+                        "cart road exceeds 10% grade near [{:.1},{:.1}]",
+                        leg[0].x, leg[0].z
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     // Validate before publishing. The same bounded walk emits paint on mesh
     // build; neither graph construction nor a tick needs these triangles.
     pub(crate) fn native_ribbon(
@@ -680,55 +787,60 @@ impl Field {
         width: f64,
         mut emit: impl FnMut([DVec3; 3]),
     ) -> Result<(), &'static str> {
-        let &[a, b] = points else {
-            return Err("native road must be straight (two points)");
-        };
+        if !(2..=crate::routes::MAX_CART_POINTS).contains(&points.len()) {
+            return Err("native road requires 2..32 points");
+        }
         if !(0.1..=2.).contains(&width) {
             return Err("native road width must be 0.1..2 m");
         }
-        if self.grid.wet_footprint(a, b, DVec2::splat(width)) {
-            return Err("walking footprint crosses water; no bridge or ford");
-        }
-        let r = width * 0.5;
-        if self.fills.iter().any(|f| f.crosses(a, b, r)) {
-            return Err("native road crosses a retained side");
-        }
-        let flat = |p: DVec2| DVec3::new(p.x, 0., p.y);
-        let body = Cast::segment(flat(a), flat(b), flat(DVec2::splat(width)));
-        // Budget both facets of every candidate cell before emitting paint.
-        let rows = road_rows(a, b, body);
+        // Charge every rounded cap and overlap to one budget for the road.
         let mut cells = 0;
-        for (_, xs) in rows.clone() {
-            cells += xs.len();
-            if cells > 2048 {
-                return Err("native road bounding window exceeds 2048 cells (4096 terrain facets)");
-            }
-        }
-        let rim = road_rim(a, b, r);
         let mut count = 0;
-        for (z, xs) in rows {
-            for x in xs {
-                let p = DVec2::new(x.into(), z.into());
-                // The same edge has two heights. Pick the cell before
-                // sampling its corners, so a wall never turns into a ramp.
-                let [nw, ne, se, sw] = self.cell(p, Fill::at_cell(&self.fills, p));
-                for (face, corner) in [([nw, ne, se], ne), ([nw, se, sw], sw)] {
-                    if body
-                        .contact(Shape::Triangle(face.map(|v| v.with_y(0.).as_vec3())))
-                        .is_none()
-                    {
-                        continue;
-                    }
-                    if too_steep(nw.y, corner.y, se.y, r) {
-                        return Err("native road too steep for full-width foot clearance");
-                    }
-                    let polygon = clip_face::<21>(face, &rim)?;
-                    for pair in polygon.windows(2).skip(1) {
-                        count += 1;
-                        if count > 4096 {
-                            return Err("native road exceeds 4096 paint triangles");
+        for &[a, b] in points.array_windows() {
+            if self.grid.wet_footprint(a, b, DVec2::splat(width)) {
+                return Err("walking footprint crosses water; no bridge or ford");
+            }
+            let r = width * 0.5;
+            if self.fills.iter().any(|f| f.crosses(a, b, r)) {
+                return Err("native road crosses a retained side");
+            }
+            let flat = |p: DVec2| DVec3::new(p.x, 0., p.y);
+            let body = Cast::segment(flat(a), flat(b), flat(DVec2::splat(width)));
+            // Budget both facets of every candidate cell before emitting paint.
+            let rows = road_rows(a, b, body);
+            for (_, xs) in rows.clone() {
+                cells += xs.len();
+                if cells > 2048 {
+                    return Err(
+                        "native road bounding window exceeds 2048 cells (4096 terrain facets)",
+                    );
+                }
+            }
+            let rim = road_rim(a, b, r);
+            for (z, xs) in rows {
+                for x in xs {
+                    let p = DVec2::new(x.into(), z.into());
+                    // The same edge has two heights. Pick the cell before
+                    // sampling its corners, so a wall never turns into a ramp.
+                    let [nw, ne, se, sw] = self.cell(p, Fill::at_cell(&self.fills, p));
+                    for (face, corner) in [([nw, ne, se], ne), ([nw, se, sw], sw)] {
+                        if body
+                            .contact(Shape::Triangle(face.map(|v| v.with_y(0.).as_vec3())))
+                            .is_none()
+                        {
+                            continue;
                         }
-                        emit([polygon[0], pair[0], pair[1]]);
+                        if too_steep(nw.y, corner.y, se.y, r) {
+                            return Err("native road too steep for full-width foot clearance");
+                        }
+                        let polygon = clip_face::<21>(face, &rim)?;
+                        for pair in polygon.windows(2).skip(1) {
+                            count += 1;
+                            if count > 4096 {
+                                return Err("native road exceeds 4096 paint triangles");
+                            }
+                            emit([polygon[0], pair[0], pair[1]]);
+                        }
                     }
                 }
             }
@@ -951,7 +1063,8 @@ impl World {
             .as_ref()
             .map(|f| f.fills.clone())
             .unwrap_or_default();
-        self.set_terrain_with_fills(plan, hydrology, fills)
+        let bench = self.relief.as_ref().and_then(|f| f.bench);
+        self.set_terrain_with_fills(plan, hydrology, fills, bench)
     }
 
     pub(crate) fn set_terrain_with_fills(
@@ -959,6 +1072,7 @@ impl World {
         plan: Relief,
         hydrology: Option<Hydrology>,
         fills: Vec<Fill>,
+        bench: Option<Bench>,
     ) -> Result<(), String> {
         if self.terrace.is_some() {
             return Err("a plan cannot combine relief with a terrace".into());
@@ -969,25 +1083,39 @@ impl World {
             ));
         }
         let mut terrain = match self.relief.as_ref() {
-            Some(f) if f.plan == plan && hydrology.is_some() => f.clone(),
+            // Never compute drainage on a previously graded dry surface.
+            Some(f)
+                if f.plan == plan
+                    && hydrology.is_some()
+                    && (f.bench.is_none() || f.base.is_some()) =>
+            {
+                f.clone()
+            }
             _ => plan.bake()?,
         };
+        terrain.bench = None;
         terrain.fills = fills;
         terrain.check_fills(self, hydrology.is_some())?;
         self.check_span_relief(&terrain)?;
         if let Some(h) = hydrology {
             terrain.flood(h)?;
         }
+        if let Some(bench) = bench {
+            terrain.grade(bench)?;
+        }
         for (id, road) in &self.roads {
-            if let crate::Road::Native { native_width, .. } = road {
+            if let crate::Road::Native {
+                native_width, cart, ..
+            } = road
+            {
                 terrain
-                    .native_ribbon(road, *native_width, |_| {})
+                    .check_native(road, *native_width, *cart)
                     .map_err(|e| format!("road {id}: {e}"))?;
-            } else if plan.blocks_road(road) {
+            } else if terrain.blocks_road(road) {
                 return Err("relief would intersect a road".into());
             }
         }
-        if let Some((id, _)) = self.sites.iter().find(|(_, s)| plan.conflicts(s)) {
+        if let Some((id, _)) = self.sites.iter().find(|(_, s)| terrain.conflicts(s)) {
             return Err(format!("relief would intersect site {id}"));
         }
 

@@ -8,6 +8,8 @@ use std::{
 };
 
 pub(crate) const ROAD_RADIUS: f64 = 1.0;
+pub(crate) const CART_WIDTH: f64 = 1.2;
+pub(crate) const MAX_CART_POINTS: usize = 32;
 pub(crate) const PATH_RADIUS: f64 = 0.5;
 pub(crate) const DOOR_LANDING: f64 = 1.5;
 const SETBACK: f64 = PATH_RADIUS + 0.25;
@@ -25,9 +27,12 @@ pub enum Road {
         #[schemars(with = "Vec<[f64; 2]>")]
         points: Vec<DVec2>,
     },
-    /// One straight ground stroke fitted to relief, including any retained fill.
+    /// A ground ribbon fitted to relief, including any retained fill.
     Native {
         native_width: f64,
+        /// Older two-point foot roads only promised body clearance.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cart: bool,
         #[schemars(with = "Vec<[f64; 2]>")]
         points: Vec<DVec2>,
     },
@@ -51,13 +56,15 @@ impl Road {
         }
     }
 
-    // A native road is one straight segment. Both endpoints of a ground
-    // leg must lie on it, including projections and cuts at junctions.
+    // Both endpoints must lie on the SAME segment. A plain shortcut
+    // joining different arms of a bend does not inherit the hill profile.
     pub(crate) fn native_leg(&self, a: DVec2, b: DVec2) -> bool {
         matches!(self, Self::Native { .. })
-            && [a, b]
-                .into_iter()
-                .all(|p| project(p, self).distance <= crate::network::EPS)
+            && self.windows(2).any(|segment| {
+                [a, b]
+                    .into_iter()
+                    .all(|p| project(p, segment).distance <= crate::network::EPS)
+            })
     }
 }
 
@@ -448,20 +455,50 @@ impl crate::Relief {
         })
     }
 
-    pub(crate) fn conflicts(self, site: &Site) -> bool {
-        let plot = site.parcel(2.);
-        site.prop.is_none()
-            && self
-                .bands(0.)
-                .iter()
-                .any(|b| plot.min.cmplt(b.max).all() && b.min.cmplt(plot.max).all())
+    // Cut the level bench out of its otherwise ungraded band. Overlapping
+    // strips leave no diagonal shortcut through a corner of the cutout.
+    fn ungraded(self, bench: Option<crate::Bench>, pad: f64) -> arrayvec::ArrayVec<Bounds, 5> {
+        let mut blocked = arrayvec::ArrayVec::new();
+        for band in self.bands(pad) {
+            if let Some(b) = bench.map(|b| b.bounds()).filter(|b| band.contains(b.min)) {
+                for axis in 0..2 {
+                    let mut before = band;
+                    before.max[axis] = b.min[axis] + pad;
+                    let mut after = band;
+                    after.min[axis] = b.max[axis] - pad;
+                    blocked.push(before);
+                    blocked.push(after);
+                }
+            } else {
+                blocked.push(band);
+            }
+        }
+        blocked
     }
 
-    pub(crate) fn blocks_road(self, points: &[DVec2]) -> bool {
-        let bounds = self.bands(ROAD_RADIUS);
+    pub(crate) fn blocks_road(self, points: &[DVec2], bench: Option<crate::Bench>) -> bool {
+        let bounds = self.ungraded(bench, ROAD_RADIUS);
         points
             .windows(2)
             .any(|p| bounds.iter().any(|b| b.cuts(p[0], p[1])))
+    }
+
+    pub(crate) fn conflicts(self, site: &Site, bench: Option<crate::Bench>) -> bool {
+        site.prop.is_none()
+            && self
+                .ungraded(bench, 0.)
+                .iter()
+                .any(|b| b.crowds(site.parcel(2.)))
+    }
+}
+
+impl crate::terrain::Field {
+    pub(crate) fn blocks_road(&self, points: &[DVec2]) -> bool {
+        self.plan.blocks_road(points, self.bench)
+    }
+
+    pub(crate) fn conflicts(&self, site: &Site) -> bool {
+        self.plan.conflicts(site, self.bench)
     }
 }
 
@@ -1064,7 +1101,7 @@ fn round_bends(world: &World, level: &str, points: Vec<DVec2>) -> Vec<DVec2> {
         || world
             .relief
             .as_ref()
-            .is_some_and(|f| f.plan.blocks_road(&rounded))
+            .is_some_and(|f| f.blocks_road(&rounded))
     {
         points
     } else {
@@ -1114,10 +1151,10 @@ impl Visibility {
             );
         }
         if let Some(f) = &world.relief {
-            bounds.extend(f.plan.bands(clearance));
+            bounds.extend(f.plan.ungraded(f.bench, clearance));
             corners.extend(
                 f.plan
-                    .bands(clearance + extra)
+                    .ungraded(f.bench, clearance + extra)
                     .iter()
                     .flat_map(Bounds::corners),
             );
