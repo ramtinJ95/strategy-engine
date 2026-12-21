@@ -3,6 +3,7 @@ use super::*;
 const ROOF: &str = r#"{"op":"rain_sample","at":[-11,1,1]}"#;
 const STREET: &str = r#"{"op":"rain_sample","at":[0,1,-3.45]}"#;
 const OFF: &str = "rain_sample requires --rain-fixture 0 or 1";
+const BAD_FINGERPRINT: &str = r#"{"op":"fingerprint","unexpected":true}"#;
 
 fn courtyard() -> Value {
     let mut plan: Value =
@@ -45,6 +46,7 @@ fn rain_requires_an_explicit_fixture_and_vertical_probes() {
         &["--scenario", "missing", "--rain-fixture", "1"],
         &["--wear-fixture", "missing", "--rain-fixture", "1"],
         &["--emission-fixture", "missing", "--rain-fixture", "1"],
+        &["--rain-fixture", "1", "--emission-fixture", "missing"],
         &["--rain-fixture", "1", "--support-fixture", "missing"],
     ] {
         let out = Command::new(ENGINE).args(args).output().unwrap();
@@ -57,6 +59,10 @@ fn rain_requires_an_explicit_fixture_and_vertical_probes() {
     let replies = run(fixture("0", "1"), bad, false);
     assert!(replies[0]["error"].as_str().unwrap().contains("drift"));
     assert!(replies[1]["error"].as_str().unwrap().contains("20000"));
+    assert_eq!(
+        run(fixture("1", "1"), BAD_FINGERPRINT, false)[0]["error"],
+        "unknown field `unexpected`, there are no fields"
+    );
 }
 
 #[test]
@@ -91,6 +97,7 @@ fn rain_follows_the_sloping_roof_until_physical_removal() {
         let r = run(fixture(flag, "1"), &input, true);
         // Gable along X: ridge 3.4 + 2.2, eave 3.4 - 0.15 at
         // |z| = 5/2 + 0.25. At z=1: 5.6 - 2.35/2.75 = 261/55.
+        // The 1e-12 pin depends on both f32 vertices and the probe's contact tolerance.
         // With f32 vertices R=5.600000381469727, E=3.25, m=(R-E)/2.75.
         // The 1e-9 normal tolerance lowers contact to R-m-1e-9*hypot(1,m).
         // Subtract the ray's starting height (1 or 4.7) for vertical distance.
@@ -196,6 +203,13 @@ fn rain_samples_ignore_cutaway_camera_and_display_rate() {
         .spawn()
         .unwrap();
     assert_eq!(run(dry, STREET, true)[0]["wet"], false);
+    let viewer = drive::viewer_command(&["--rain-fixture", "1", path])
+        .spawn()
+        .unwrap();
+    assert_eq!(
+        run(viewer, BAD_FINGERPRINT, false)[0]["error"],
+        "fingerprint unsupported outside a resident session"
+    );
     let mut baseline = None;
     for workers in ["1", "4"] {
         let reference = transcript_from(
