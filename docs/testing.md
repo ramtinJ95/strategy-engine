@@ -194,9 +194,10 @@ Verification stops at the first mismatch, in this order:
 3. Executable: `scenario build mismatch`.
 4. Exact plan bytes: `plan source mismatch`. A symlink, a plan larger
    than 1 MiB or invalid UTF-8 fails the file check first. The comparison
-   precedes JSON decoding.
-5. Resolved layout, after descriptor, map and placement checks:
-   `plan layout mismatch`.
+   precedes JSON decoding. Once the plan decodes as a single `map`, a
+   missing or invalid `extent.json` fails before binding the layout or
+   comparing either remaining digest.
+5. Resolved layout, after map and placement checks: `plan layout mismatch`.
 6. Extent binding: `authored source mismatch`.
 
 Each UTF-8 request is one JSON object, at most 4,096 bytes excluding LF

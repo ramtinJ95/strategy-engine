@@ -869,7 +869,9 @@ package without invalidating genuinely dry regions.
 - [ ] Before baking, define page ownership for route nodes outside the vertex check: span crossing links with landing pads 1 m beyond the deck, door landings with no path and terrace stair links if terraces become supported
 - [ ] Before baking, define how to cut road and native-ribbon surfaces within half a width of the extent edge: a centre line on the edge leaves half the surface outside
 - [x] [Bind the exact plan, resolved layout and extent](testing.md#read-an-authored-settlement-extent) without baking or publishing a manifest (#205)
-- [ ] [Describe and verify an authored revision](testing.md#read-an-authored-settlement-extent) in a separate read-only stream without changing resident or baked revisions (in review)
+- [x] [Describe and verify an authored revision](testing.md#read-an-authored-settlement-extent) in a separate read-only stream without changing resident or baked revisions (#207)
+- [ ] Share `authored_records(input)` between `authored::run` and the allocation test. No committed test catches `LIMIT + 1` or the 2 MiB `records` reader at the call site: replies stay identical even when the retained prefix grows from 4 KiB to 2 MiB
+- [ ] Assert that the delivery progresses in `authored_checks_do_not_replace_the_active_delivery`. Its fingerprint comparison cannot catch replacement because the authored calls never receive the live session
 - [ ] Include `--authored DIR` and `--authored --schema` in the general usage text
 - [ ] Make invalid revision diagnostics consistent: `"revision":"{"` reaches the ID check, but `"revision":"{{"` gives `invalid authored command`
 - [ ] Define portable file refusal messages for authored revisions instead of passing through OS error text
@@ -971,8 +973,8 @@ at `[−1536,−2304]` with a flat, dry exterior. Preflight places the lodge
 on page `[39,3]` and rejects a centred square without changing the plan.
 Binding distinguishes a change to the plan file alone from a change
 to the resolved layout or extent.
-In review: `--authored` describes and verifies these pins without publishing
-a manifest or replacing a session. Next check: keep the verified identity
+`--authored` describes and verifies these pins without publishing a
+manifest or replacing a session. Next check: keep the verified identity
 separate from any future region bake and play slot.
 
 **Build:** integrate the preceding phases into one versioned scenario.
