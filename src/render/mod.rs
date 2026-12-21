@@ -142,13 +142,25 @@ impl DrawStats {
 const INITIAL_WALKERS: usize = 128;
 
 // Adjacent runs in template order. Never reorder the underlying simulation.
-#[derive(Default, PartialEq)]
+#[derive(PartialEq)]
 pub(crate) struct Frame {
     pub light: Light,
     #[cfg(test)]
     stale_room_sun: bool,
     walkers: Vec<Walker>,
-    counts: [usize; Load::ALL.len()],
+    counts: Vec<usize>,
+}
+
+impl Default for Frame {
+    fn default() -> Self {
+        Self {
+            light: Light::default(),
+            #[cfg(test)]
+            stale_room_sun: false,
+            walkers: Vec::new(),
+            counts: vec![0; Load::count()],
+        }
+    }
 }
 
 impl Frame {
@@ -168,11 +180,11 @@ impl Frame {
         self.walkers.push(pose);
         // Move only the first pose of each subsequent run to make room.
         let mut start = end;
-        for &count in self.counts[load as usize + 1..].iter().rev() {
+        for &count in self.counts[load.0 + 1..].iter().rev() {
             self.walkers.swap(start - count, start);
             start -= count;
         }
-        self.counts[load as usize] += 1;
+        self.counts[load.0] += 1;
     }
 
     pub fn len(&self) -> usize {
@@ -220,7 +232,7 @@ pub(crate) struct Renderer {
     shadow: gpu::TextureView,
     uniform: gpu::Buffer,
     template: gpu::Buffer,
-    bodies: [std::ops::Range<u32>; Load::ALL.len()],
+    bodies: Vec<std::ops::Range<u32>>,
     cube: gpu::Buffer,
     trees: [trees::Template; 2],
     #[cfg(test)]
@@ -319,7 +331,7 @@ fn pipeline(
         Some(gpu::VertexBufferLayout {
             array_stride: size_of::<Walker>() as u64,
             step_mode: gpu::VertexStepMode::Instance,
-            attributes: &gpu::vertex_attr_array![3=>Float32x4,4=>Snorm16x2,5=>Float32,6=>Uint32x2],
+            attributes: &gpu::vertex_attr_array![3=>Float32x3,4=>Uint16x2,5=>Snorm16x2,6=>Uint32,7=>Uint32x2],
         }),
     ];
     let descriptor = gpu::RenderPipelineDescriptor {
@@ -927,7 +939,7 @@ impl Renderer {
                 batches.walkers.bind(&mut pass, &mut stats);
                 pass.set_vertex_buffer(0, self.template.slice(..));
                 let mut first = 0;
-                for (vertices, count) in self.bodies.iter().zip(frame.counts) {
+                for (vertices, count) in self.bodies.iter().zip(frame.counts.iter().copied()) {
                     if count > 0 {
                         let offset = (first * size_of::<Walker>()) as u64;
                         pass.set_vertex_buffer(1, self.instances.slice(offset..));

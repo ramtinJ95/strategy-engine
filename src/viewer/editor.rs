@@ -108,6 +108,8 @@ pub(super) struct Editor {
     pub error: Option<String>,
     pub dirty: bool,
     pub recipe: Option<Recipe>,
+    pub wall: Option<Vec<[i32; 2]>>,
+    pub gate_road: Option<String>,
     pub valley: Option<super::valley::Valley>,
     pub road_draft: Option<Vec<[f64; 2]>>,
     initial_recipe: Option<Recipe>,
@@ -234,6 +236,8 @@ impl Editor {
             initial_trial: session.trial.clone(),
             initial_recipe: None,
             recipe: None,
+            wall: None,
+            gate_road: None,
             valley: super::valley::Valley::new(&session.world),
             session,
             selected: None,
@@ -252,8 +256,13 @@ impl Editor {
             .clone_from(&self.initial_closed_road);
         self.session.trial.clone_from(&self.initial_trial);
         self.recipe = self.initial_recipe;
+        self.wall = None;
         self.valley = super::valley::Valley::new(&self.session.world);
         self.road_draft = None;
+        self.selected = self
+            .selected
+            .take()
+            .filter(|id| self.initial.sites.contains_key(id));
         if self.recipe.is_some() {
             self.select_settlement();
         }
@@ -264,6 +273,7 @@ impl Editor {
     }
 
     fn select_settlement(&mut self) {
+        self.wall = None;
         self.title = match self.recipe.map(|r| r.landscape) {
             Some(crate::Landscape::Highlands) => "Highlands",
             Some(crate::Landscape::Town) => "Town",
@@ -301,8 +311,58 @@ impl Editor {
         self.drag.is_some()
     }
 
+    pub fn wall_point(&self, camera: Camera, pixel: Vec2) -> [i32; 2] {
+        let hit = camera
+            .terrain(&self.session.world, pixel, self.cutaway.as_deref())
+            .0;
+        let mut p = hit.xz().round().as_ivec2().to_array();
+        if let Some(last) = self.wall.as_ref().and_then(|points| points.last()) {
+            if (p[0] - last[0]).abs() > (p[1] - last[1]).abs() {
+                p[1] = last[1];
+            } else {
+                p[0] = last[0];
+            }
+        }
+        p
+    }
+
     pub fn select(&mut self, camera: Camera, pixel: Vec2) {
         self.error = None;
+        if self.wall.is_some() {
+            let p = self.wall_point(camera, pixel);
+            let points = self.wall.as_mut().unwrap();
+            if let &[start, tower] = points.as_slice() {
+                let world = &self.session.world;
+                let id = (1..)
+                    .map(|i| format!("watch{i}"))
+                    .find(|id| {
+                        let prefix = format!("{id}-");
+                        !world
+                            .sites
+                            .keys()
+                            .chain(world.roads.keys())
+                            .chain(world.spans.keys())
+                            .any(|key| key == id || key.starts_with(&prefix))
+                    })
+                    .unwrap();
+                self.edit(Command::Wall {
+                    id: id.clone(),
+                    points: [start, tower, p],
+                    gate: self.gate_road.clone(),
+                });
+                if self.error.is_none() {
+                    self.selected = Some(id);
+                    self.wall = None;
+                }
+            } else if let &[start] = points.as_slice()
+                && let Err(error) = crate::wall::arm(start, p)
+            {
+                self.error = Some(error);
+            } else {
+                points.push(p);
+            }
+            return;
+        }
         let reply = self.session.world.pick_resolved(
             camera.into(),
             pixel.as_dvec2().into(),
@@ -330,6 +390,9 @@ impl Editor {
                     && level.is_none_or(|id| id == crate::terrain::GROUND);
                 self.selected = site;
                 let grab = if let Some((id, site)) = self.selection() {
+                    if site.defence() {
+                        return;
+                    }
                     let anchor = drag_point(&self.session.world, site, camera, pixel)
                         .map_or_else(|| glam::DVec2::from(ground).as_vec2(), |p| p.xz());
                     Grab::Site {
@@ -374,7 +437,10 @@ impl Editor {
             command,
             Command::SetTime { .. } | Command::SetWeather { .. }
         );
-        self.error = self.session.execute(command).err();
+        self.error = match self.session.execute(command) {
+            Ok(Reply::RoadClosure(report)) => report.stranded.into_iter().next().map(|no| no.error),
+            other => other.err(),
+        };
         self.dirty |= geometry_edit && self.error.is_none();
     }
 
@@ -493,7 +559,7 @@ impl Editor {
         let Some((id, site)) = self.selection() else {
             return;
         };
-        if site.door.is_none() && site.size.x == site.size.y {
+        if site.defence() || site.door.is_none() && site.size.x == site.size.y {
             return;
         }
         let mut rotated = site.clone();
@@ -970,4 +1036,37 @@ fn unlevelled_drag_tracks_relief_from_crest_to_pass() {
     assert_eq!(editor.error, None);
     let at = editor.session.world.sites["rock"].center;
     assert!(at.abs_diff_eq([8., -12.38697052].into(), 0.00005), "{at}");
+}
+
+#[test]
+fn shared_cutaway_lifts_the_tower_but_refuses_curtains_and_the_gate() {
+    use super::controls::{Control, run};
+    let mut editor = Editor::terrace();
+    run(
+        &mut editor,
+        Control::Cutaway {
+            id: Some("bakery".into()),
+        },
+    );
+    for id in ["watch-a1", "watch-gate"] {
+        run(
+            &mut editor,
+            Control::Cutaway {
+                id: Some(id.into()),
+            },
+        );
+        assert!(editor.error.is_some(), "{id}");
+        assert_eq!(editor.cutaway.as_deref(), Some("bakery"));
+    }
+    // The slate lookout roof is liftable by design.
+    run(
+        &mut editor,
+        Control::Cutaway {
+            id: Some("watch".into()),
+        },
+    );
+    assert_eq!(
+        (editor.error.as_deref(), editor.cutaway.as_deref()),
+        (None, Some("watch"))
+    );
 }

@@ -72,6 +72,12 @@ pub struct Recipe {
     pub siting: Siting,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hydrology: Option<crate::Hydrology>,
+    /// Optional Highlands curtain: end, watchtower, end, as in the wall command.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wall: Option<[[i32; 2]; 3]>,
+    /// Fit a gate where the curtain crosses the Highlands pass.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub gate: bool,
 }
 
 fn no_roadside(count: &u8) -> bool {
@@ -91,6 +97,8 @@ impl Default for Recipe {
             rocks: 6,
             siting: Siting::Pass,
             hydrology: None,
+            wall: None,
+            gate: false,
         }
     }
 }
@@ -339,12 +347,30 @@ impl Recipe {
         if self.hydrology.is_some() && self.landscape != Landscape::Highlands {
             return Err("hydrology requires highlands".into());
         }
+        if self.gate && self.wall.is_none() {
+            return Err("a gate requires a wall across the pass".into());
+        }
+        if let Some(points) = self.wall
+            && (self.landscape != Landscape::Highlands
+                || Self::bake_only(self.side)
+                || points
+                    .into_iter()
+                    .flatten()
+                    .any(|v| v.unsigned_abs() + 2 > u32::from(self.side) / 2))
+        {
+            return Err("wall must fit inside a 96, 192 or 384 m Highlands map".into());
+        }
         if self.siting == Siting::Riverside
             && (self.hydrology.is_none() || self.homes < 2 || Self::bake_only(self.side))
         {
             return Err(
                 "riverside needs hydrology and at least two plots on resident relief".into(),
             );
+        }
+        // Wall points are pass coordinates. The bank street moves with the
+        // river, so a recipe wall would stand away from the street it guards.
+        if self.wall.is_some() && self.siting == Siting::Riverside {
+            return Err("a recipe wall follows the pass street, not a riverside bench".into());
         }
         if self.landscape != Landscape::Highlands && self.side != crate::Relief::default_side() {
             return Err("only highlands support changing terrain side".into());
@@ -467,6 +493,13 @@ impl Recipe {
                 _ => plot.vary_building(seed)?,
             }
             session.world.place(format!("plot{}", i + 1), plot)?;
+        }
+        if let Some(points) = self.wall {
+            session.execute(Command::Wall {
+                id: "watch".into(),
+                points,
+                gate: self.gate.then(|| "pass".into()),
+            })?;
         }
         Ok(())
     }

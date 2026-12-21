@@ -98,7 +98,14 @@ impl Worker {
                                 header.recipe,
                                 revision,
                             );
-                            if matches!(update, Ok(super::physical::Update::Site { .. })) {
+                            if matches!(
+                                update,
+                                Ok(super::physical::Update::Site { .. }
+                                    | super::physical::Update::Edit {
+                                        gate_owner: Some(_),
+                                        ..
+                                    })
+                            ) {
                                 layout += 1;
                             }
                             let _ = reply.send(update);

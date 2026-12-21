@@ -87,7 +87,7 @@ pub(super) fn keys(ui: &Ui, stage: &mut dyn Stage) {
 pub(super) fn toggle_roof(stage: &dyn Stage) -> Control {
     let id = stage
         .selected()
-        .filter(|id| stage.site(id).is_some_and(|s| s.door.is_some()))
+        .filter(|id| stage.site(id).is_some_and(|s| s.supports_cutaway()))
         .filter(|id| stage.cutaway() != Some(id));
     Control::Cutaway {
         id: id.map(str::to_owned),
@@ -96,8 +96,7 @@ pub(super) fn toggle_roof(stage: &dyn Stage) -> Control {
 
 /// Lift or lower one building's roof. Open halls have nothing to lift.
 pub(super) fn roof_button(ui: &mut Ui, stage: &dyn Stage, id: &str) -> Option<Control> {
-    let site = stage.site(id)?;
-    site.door?;
+    let site = stage.site(id).filter(|s| s.supports_cutaway())?;
     if site.open_roof() {
         ui.label("Open roof");
         return None;

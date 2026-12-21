@@ -64,25 +64,46 @@ impl Session {
             action,
         )?;
         let next = reply.closed.then(|| reply.id.clone());
+        // The physical forecast must see the same leaf pose as admission,
+        // including on reopen. Publish neither if migration fails.
+        let road = &self.world.roads[&reply.id];
+        let mut changed = None;
+        if self.world.sites.values().any(|s| s.admits(road)) {
+            let world = changed.insert(self.world.clone());
+            for site in world.sites.values_mut().filter(|s| s.admits(road)) {
+                let y = site.model.bounds[0].y as f32;
+                site.model =
+                    std::sync::Arc::new(crate::geometry::Model::gatehouse(site, y, reply.closed));
+            }
+        }
         if let Some(Trial::Traffic(live)) = &mut self.trial {
             let mut staged = live.clone();
-            let map = self.world.snapshot_with(next.as_deref());
+            let world = changed.as_ref().unwrap_or(&self.world);
+            let map = world.snapshot_with(next.as_deref());
             staged.migrate(next.as_deref(), &mut reply, |leg, avoid| {
                 if let Some(id) = avoid {
                     // Keep the shared base graph intact between independently diverted lanes.
-                    let mut avoided = self.world.snapshot_with(next.as_deref());
+                    let mut avoided = world.snapshot_with(next.as_deref());
                     avoided.avoid_road = Some(id);
                     leg.replan(&avoided)
                 } else {
                     leg.replan(&map)
                 }
             });
+            if reply.closed {
+                for site in world.sites.values().filter(|s| s.admits(road)) {
+                    staged.check_gate(site, &mut reply);
+                }
+            }
             if !reply.accepted(self.closed_road.as_deref()) {
                 return Ok(reply);
             }
             *live = staged;
         }
         self.closed_road = next;
+        if let Some(world) = changed {
+            self.world = world;
+        }
         Ok(reply)
     }
 }
