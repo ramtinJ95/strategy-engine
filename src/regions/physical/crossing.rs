@@ -246,7 +246,11 @@ impl<'a> Reads<'a> for &mut Map<'a> {
             .tagged(&self.index.layers)
             .collect())
     }
-    fn between(&self, from: &str, to: &str) -> Result<Vec<(RoutePoint<'a>, bool)>, String> {
+    fn between(
+        &self,
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<(RoutePoint<'a>, crate::routes::Ribbon)>, String> {
         Routing::between_with(*self, from, to, |p, native| (p, native))
     }
     fn support(&mut self, p: DVec2, level: Option<&str>) -> Result<Support<'a>, String> {

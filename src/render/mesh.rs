@@ -10,6 +10,8 @@ use bytemuck::{Pod, Zeroable};
 use glam::{DVec2, DVec3, Vec2, Vec3};
 use std::f32::consts::TAU;
 
+mod cart;
+pub(crate) use cart::measure_vehicle;
 mod villager;
 pub(crate) use villager::Load;
 
@@ -97,6 +99,33 @@ pub(super) struct BodyVertex {
     vertex: Vertex,
     ankle: f32,
     arm: f32,
+    // Height and depth of the hub a wheel turns about; zero elsewhere.
+    hub: [f32; 2],
+}
+
+// One 28-byte instance for a rigid template such as a cart, shared by the
+// colour and sun passes. Wheels turn by the distance rolled.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Pod, Zeroable)]
+pub(crate) struct Rigid {
+    // The template origin, on the ground.
+    center: [f32; 3],
+    // Unit direction of +Z, which may climb or fall with the road.
+    forward: [i16; 4],
+    rolled: f32,
+    outfit: u32,
+}
+
+impl Rigid {
+    pub(crate) fn pose(center: DVec3, forward: DVec3, rolled: f64, outfit: u32) -> Self {
+        let f = forward.normalize();
+        Self {
+            center: center.as_vec3().to_array(),
+            forward: [f.x, f.y, f.z, 0.].map(|v| (v * 32767.).round() as i16),
+            rolled: rolled as f32,
+            outfit,
+        }
+    }
 }
 
 // Bake local attachments into the shared mesh, not per-resident matrices.
@@ -153,7 +182,12 @@ impl Socket {
             } else {
                 arm
             };
-            BodyVertex { vertex, ankle, arm }
+            BodyVertex {
+                vertex,
+                ankle,
+                arm,
+                hub: [0.; 2],
+            }
         }));
         mesh.vertices.clear();
     }
@@ -945,6 +979,51 @@ impl<'a> Mesh<'a> {
             return;
         }
         self.block_faces(center, x, y, z, paint);
+    }
+
+    // A squared timber between two points, its width kept horizontal.
+    fn beam(&mut self, origin: Vec3, from: Vec3, to: Vec3, [w, d]: [f32; 2], paint: Paint) {
+        let half = (to - from) * 0.5;
+        let x = Vec3::Y.cross(half).try_normalize().unwrap_or(Vec3::X) * (w * 0.5);
+        let y = half.cross(x).normalize() * (d * 0.5);
+        self.oriented_block(origin + from + half, x, y, half, paint);
+    }
+
+    // Rim segments, spokes and a hub, all in the plane across the X axis.
+    fn wheel(&mut self, origin: Vec3, hub: Vec3, width: f32, rim: f32, spokes: u8, paint: Paint) {
+        let radius = hub.y;
+        let x = Vec3::X * (width * 0.5);
+        let ray = |turn: f32| {
+            let (sin, cos) = (TAU * turn).sin_cos();
+            (Vec3::new(0., cos, sin), Vec3::new(0., -sin, cos))
+        };
+        let segments = 2 * u32::from(spokes);
+        let chord = TAU * radius / segments as f32;
+        for i in 0..segments {
+            let (out, along) = ray((i as f32 + 0.5) / segments as f32);
+            let center = origin + hub + out * (radius - rim * 0.5);
+            self.oriented_block(center, x, out * (rim * 0.5), along * (chord * 0.55), paint);
+        }
+        let spoke = radius - rim;
+        for i in 0..spokes {
+            let (out, along) = ray(f32::from(i) / f32::from(spokes));
+            let center = origin + hub + out * (spoke * 0.5);
+            self.oriented_block(
+                center,
+                x * 0.6,
+                out * (spoke * 0.5),
+                along * (rim * 0.3),
+                paint,
+            );
+        }
+        let boss = Vec3::splat(rim * 0.9);
+        self.oriented_block(
+            origin + hub,
+            x * 1.8,
+            Vec3::Y * boss.y,
+            Vec3::Z * boss.z,
+            paint,
+        );
     }
 
     // Join clipped-corner sections with quads, like the faces of a kit
