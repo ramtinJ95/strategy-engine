@@ -951,6 +951,15 @@ fn a_baked_cart_road_streams_like_the_resident_road() {
         nav.roads().find(|(id, _)| *id == "bank_loop").unwrap().1,
         &road
     );
+    // A closed cart road carries nothing, here as in the resident world.
+    let ribbon = |s: &Stream| {
+        use crate::network::Routing;
+        s.navigation().unwrap().ribbon(road[0], road[1])
+    };
+    assert_eq!(ribbon(&s), crate::routes::Ribbon::Cart);
+    same(&mut s, &mut r, closure_of("bank_loop", "close")).unwrap();
+    assert_eq!(ribbon(&s), crate::routes::Ribbon::Graded);
+    same(&mut s, &mut r, closure_of("bank_loop", "open")).unwrap();
 
     // Closing the street leaves only the climb over the bank, across the
     // z = -48 seam. Forecast, profile and delivery tick must all agree.
