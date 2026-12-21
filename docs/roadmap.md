@@ -625,9 +625,9 @@ Colour approval and the night navigation test remain open.
 - [ ] Hear shelter change the rain sound and track the river as the camera moves (human check)
 - [x] Compare [opt-in emissive panes and caps](testing.md#compare-night-lamps) with unlit resident captures (#124)
 - [x] Preview a warmer 17:00 key with and without night lamps on the same queue (#181)
-- [ ] Load both lamps without `warm_dusk` and check that `prepare_frame` gives `Environment::light()` at minute 930: using `emission.is_some()` to select the preview survives every adapter-free test
-- [ ] In `emission_fixture_rejects_partial_updates`, check that `warm_dusk` as well as `lamps` stays unchanged, reject a duplicate `warm_dusk` key and pin the all-false error text
-- [ ] Check draw counts, uploads and fingerprints at Town tick 900 as in the [dusk replay](testing.md#preview-a-warmer-dusk); the GPU test compares a nearby state at tick 600
+- [ ] Load both lamps without `warm_dusk` and check that `prepare_frame` gives `Environment::light()` at minute 930: using `emission.is_some()` to select the preview survives every adapter-free test (in review: #204)
+- [ ] In `emission_fixture_rejects_partial_updates`, check that `warm_dusk` as well as `lamps` stays unchanged, reject a duplicate `warm_dusk` key and pin the all-false error text (in review: #204)
+- [ ] Check draw counts, uploads and fingerprints at Town tick 900 as in the [dusk replay](testing.md#preview-a-warmer-dusk); the GPU test compares a nearby state at tick 600 (in review: #204)
 - [ ] Word the mixed-fixture error without CLI flag names: the library path returns `cannot combine --emission-fixture and --wear-fixture` although the CLI never reaches it
 - [x] Catch a renderer reset that keeps fixture geometry, and a refusal checked after the reset, in a test that needs no GPU (#170)
 - [ ] Check the opposing fixture before reading the file in `load_*_fixture_file`, so a bad path with the other fixture loaded reports the mixed-fixture refusal
