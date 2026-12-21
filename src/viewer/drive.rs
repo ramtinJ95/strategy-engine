@@ -164,6 +164,9 @@ struct View<'a> {
     copied_text: Option<&'a str>,
     labels: &'a [(String, [f32; 2])],
     stats: DrawStats,
+    /// Mean solved surface speed over the resident water, in m/s, as
+    /// uploaded to the renderer. Zero leaves the surface clock stopped.
+    surface_current_mps: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
     gpu: Option<&'a Probes>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -255,7 +258,7 @@ impl DisplayTime {
         self.frame += 1;
     }
 
-    fn seconds(self) -> f64 {
+    pub(super) fn seconds(self) -> f64 {
         self.frame as f64 / f64::from(self.hz)
     }
 
@@ -604,6 +607,7 @@ impl Driver {
                 copied_text: self.copied.as_deref(),
                 labels: &self.labels,
                 stats: v.stats,
+                surface_current_mps: v.surface_current(),
                 gpu,
                 replay_state,
                 png_base64,
@@ -816,6 +820,7 @@ fn view_without_a_slot_omits_saved() {
         copied_text: None,
         labels: &[],
         stats: DrawStats::default(),
+        surface_current_mps: 0.,
         gpu: None,
         replay_state: None,
         png_base64: None,
@@ -1106,7 +1111,7 @@ fn daylight_changes_the_paused_image_once() {
         driver.paint(vec![button(false)]).unwrap();
         let stats = driver.viewer.stats;
         assert!(stats.draw_calls > 0);
-        assert_eq!(stats.dynamic_upload_bytes, 144 + 32);
+        assert_eq!(stats.dynamic_upload_bytes, 160 + 32);
         assert_eq!(
             stats.estimated_renderer_bytes,
             initial.estimated_renderer_bytes
@@ -1289,7 +1294,7 @@ fn daylight_progression_follows_accepted_ticks_not_paints() {
             assert_eq!(serde_json::to_value(stats.last_upload).unwrap(), upload);
             if tick > (frame - 1) * 60 / hz {
                 assert!(stats.draw_calls > 0);
-                assert_eq!(stats.dynamic_upload_bytes, 144 + 32);
+                assert_eq!(stats.dynamic_upload_bytes, 160 + 32);
                 draws += 1;
             } else {
                 assert_eq!((stats.draw_calls, stats.dynamic_upload_bytes), (0, 0));
@@ -1549,14 +1554,30 @@ fn vary_one_tree_and_restore_without_rebuilding_the_range() {
 #[test]
 #[ignore = "offscreen valley edits; requires a wgpu adapter"]
 fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan() {
+    // Redraw the displayed scene with the surface clock at zero, so two
+    // captures compare land, buildings and solved flow, not the time.
+    fn still(driver: &mut Driver) -> String {
+        let v = &mut driver.viewer;
+        let Mode::Edit(w) = &mut v.mode else {
+            unreachable!()
+        };
+        let target = &v.surface.as_ref().unwrap().0;
+        w.last_frame.seconds = 0.;
+        let geometry = w.geometry.as_ref().unwrap();
+        v.renderer
+            .draw(geometry, w.navigation.camera(), target, None, &w.last_frame);
+        w.rendered = None;
+        v.renderer.png_base64(&target.output).unwrap()
+    }
     let mut driver = Driver::new(Some(Path::new("scenes/river.jsonl"))).unwrap();
-    let mut scenes = Vec::new();
+    let (mut scenes, mut shown, mut current) = (Vec::new(), Vec::new(), Vec::new());
     for (i, line) in include_str!("../../tests/traces/valley-preview.jsonl")
         .lines()
         .enumerate()
     {
         let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         assert_eq!(frame.view.editor_error, None, "step {i}");
+        current.push(frame.view.surface_current_mps);
         let world = frame.world.unwrap();
         let release = world.hydrology.unwrap().spillway.release_lps;
         match i {
@@ -1577,17 +1598,24 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
         }
         if frame.view.png_base64.is_some() {
             let viewer = &driver.viewer;
-            scenes.push(
+            shown.push(
                 viewer
                     .renderer
                     .png_base64(&viewer.surface.as_ref().unwrap().0.output)
                     .unwrap(),
             );
+            scenes.push(still(&mut driver));
         }
     }
     // Compare the scene, not the sidebar or the preview badge.
     assert!(scenes[0] != scenes[1] && scenes[0] == scenes[2]);
     assert!(scenes[0] != scenes[3] && scenes[0] == scenes[4]);
+    // The rendered surface follows the solved release: raising it to
+    // 1900 L/s runs faster than the 1600 L/s undo; reset restores 1450.
+    assert!(current[0] > 0. && current[19] > current[21], "{current:?}");
+    assert_eq!(current[24], current[0]);
+    // Half a second later only the water has moved.
+    assert!(shown[5] != shown[4] && scenes[5] == scenes[4]);
 }
 
 #[test]
@@ -1788,7 +1816,7 @@ fn measure(
             expected.contains(&visible),
             "{visible} visible, expected {expected:?}"
         );
-        assert_eq!(driver.viewer.stats.dynamic_upload_bytes, 144 + visible * 32);
+        assert_eq!(driver.viewer.stats.dynamic_upload_bytes, 160 + visible * 32);
     }
     let report = |mut samples: Vec<Duration>| {
         samples.sort_unstable();

@@ -786,10 +786,53 @@ fn tree_edits_never_upload_water_but_a_release_does() {
         assert_eq!(geometry.upload.terrain_bytes, 0);
     }
     let mut plan = session.world.hydrology.unwrap();
+    let calmer = geometry.surface_current();
     plan.spillway.release_lps = 2600;
     session.execute(crate::Command::Hydrology { plan }).unwrap();
     geometry = renderer.upload(&session.world, Some(&geometry)).unwrap();
     assert!(geometry.upload.terrain_bytes > 0);
+    // On average the uploaded surface runs faster with the larger release.
+    assert!(geometry.surface_current() > calmer, "{calmer}");
+}
+
+#[test]
+fn water_vertices_carry_the_solved_current() {
+    let crate::Command::Generate { recipe } =
+        serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap()
+    else {
+        unreachable!()
+    };
+    let world = Recipe {
+        trees: 0,
+        rocks: 0,
+        ..recipe
+    }
+    .build()
+    .unwrap();
+    let mesh = Mesh::ground(&world, false);
+    let (mut corners, mut fastest) = (0, 0f32);
+    for v in &mesh.vertices {
+        let Some(carried) = mesh::water_current(v.paint) else {
+            continue;
+        };
+        fastest = fastest.max(carried.length());
+        // Shoreline cuts mix their face's corners; compare lattice points.
+        let [x, _, z] = v.position.map(f64::from);
+        if x.fract() != 0. || z.fract() != 0. {
+            continue;
+        }
+        let solved = world.water(glam::DVec2::new(x, z)).current.as_vec2();
+        let error = (carried - solved).abs().max_element();
+        assert!(
+            error <= 0.5 * crate::geometry::finish::CURRENT_STEP + 1e-5,
+            "{x},{z}: {carried} vs {solved}"
+        );
+        corners += 1;
+    }
+    assert!(
+        corners > 100 && fastest > 1.,
+        "{corners} corners, {fastest} m/s"
+    );
 }
 
 #[test]

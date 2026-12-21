@@ -90,7 +90,7 @@ fn face(
         });
     let target = r.target(c.size);
     let stats = r.draw(&Empty, c, &target, None, frame);
-    assert_eq!((stats.dynamic_upload_bytes, stats.draw_calls), (176, 2));
+    assert_eq!((stats.dynamic_upload_bytes, stats.draw_calls), (192, 2));
     let [view, light] = c.matrices(Empty.height_bounds(), frame.light.direction);
     mask(r, &target.output, view, center, axes);
     mask(r, r.shadow.texture(), light, center, axes);
@@ -453,7 +453,7 @@ fn walker_budget_and_visible_order() {
         }
         let target = r.target(c.size);
         let stats = r.draw(&Empty, c, &target, None, &frame);
-        assert_eq!(stats.dynamic_upload_bytes, 144 + 32 * n as u64);
+        assert_eq!(stats.dynamic_upload_bytes, 160 + 32 * n as u64);
         assert_eq!(stats.draw_calls, draws);
         let triangles = r.bodies[Load::Empty as usize].len() / 3;
         assert_eq!(stats.triangles, 2 * (triangles * n + 60 * loaded) as u64);

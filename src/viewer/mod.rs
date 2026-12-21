@@ -1025,6 +1025,14 @@ impl Viewer {
         })
     }
 
+    /// Mean resident surface speed in m/s, as uploaded.
+    fn surface_current(&self) -> f32 {
+        match &self.mode {
+            Mode::Edit(w) => w.geometry.as_ref().map_or(0., Scene::surface_current),
+            Mode::Survey(s) => s.live.cache.scene().surface_current(),
+        }
+    }
+
     fn set_target(&mut self, camera: Camera) {
         if self
             .surface
@@ -1130,6 +1138,10 @@ impl Viewer {
         self.recording.lap(|p| &mut p.update_ns);
         let render_start = start.map(|_| Instant::now());
         let mut sample = Sample::default();
+        let seconds = match &self.mode {
+            Mode::Edit(w) => w.playback.seconds(ui),
+            Mode::Survey(s) => s.playback.seconds(ui),
+        };
         if let Some(camera) = camera {
             self.set_target(camera);
             let target = &self.surface.as_ref().unwrap().0;
@@ -1143,6 +1155,7 @@ impl Viewer {
                         target,
                         self.stats,
                         &mut self.recording,
+                        seconds,
                     )?;
                 }
                 Mode::Survey(s) => {
@@ -1152,6 +1165,7 @@ impl Viewer {
                         target,
                         self.stats,
                         &mut self.recording,
+                        seconds,
                     );
                 }
             }
@@ -1165,6 +1179,10 @@ impl Viewer {
                 self.surface.as_ref().map(|(t, _)| t),
                 self.stats,
             );
+        }
+        // Flowing water keeps moving between input events, paused or not.
+        if self.surface_current() > 0. && ui.input(|i| i.focused) {
+            ui.ctx().request_repaint();
         }
         if matches!(&self.mode, Mode::Survey(s) if s.displayed.is_none()) {
             ui.painter().text(
@@ -1233,6 +1251,7 @@ impl Workbench {
         target: &Target,
         previous: crate::DrawStats,
         recording: &mut recording::Recorder,
+        seconds: f64,
     ) -> Result<crate::DrawStats, String> {
         if self.editor.dirty {
             self.rendered = None;
@@ -1253,6 +1272,7 @@ impl Workbench {
                 .session
                 .prepare_frame(&mut self.frame, camera, geometry.height_bounds()[0]);
         }
+        self.frame.set_clock(geometry, seconds);
         if self.rendered.as_ref().is_none_or(|(last, roof)| {
             *last != camera || roof.as_deref() != cutaway || self.frame != self.last_frame
         }) {

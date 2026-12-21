@@ -34,6 +34,9 @@ pub(crate) struct Page {
     pub(super) count: u32,
     pub(super) chunks: Vec<Chunk>,
     pub(super) kind: Kind,
+    /// Water vertices and the sum of their solved surface speeds (m/s).
+    #[cfg(any(test, feature = "viewer"))]
+    water: (u32, f32),
 }
 
 pub(super) struct BlockBatch {
@@ -316,6 +319,16 @@ pub(crate) trait Scene {
         self.pages().fold((0, 0), |(v, i), p| {
             (v + p.vertex_bytes(), i + p.index_bytes())
         })
+    }
+    #[cfg(any(test, feature = "viewer"))]
+    /// Mean solved surface speed over the resident water in m/s, as
+    /// uploaded. Zero means nothing on the surface moves and an unchanged
+    /// frame can be reused.
+    fn surface_current(&self) -> f32 {
+        let (count, sum) = self
+            .pages()
+            .fold((0, 0.), |(n, s), p| (n + p.water.0, s + p.water.1));
+        if count == 0 { 0. } else { sum / count as f32 }
     }
 }
 
@@ -789,6 +802,8 @@ impl Renderer {
                     .fold(0., f32::max),
             },
             count: stand.trees.len() as u32,
+            #[cfg(any(test, feature = "viewer"))]
+            water: (0, 0.),
         })
     }
 
@@ -832,9 +847,17 @@ impl Renderer {
                 contents: index_bytes,
                 usage: gpu::BufferUsages::INDEX,
             });
+        #[cfg(any(test, feature = "viewer"))]
+        let water = mesh
+            .vertices
+            .iter()
+            .filter_map(|v| super::mesh::water_current(v.paint))
+            .fold((0, 0.), |(n, s), c| (n + 1, s + c.length()));
         Ok(Page {
             blocks,
             vertices,
+            #[cfg(any(test, feature = "viewer"))]
+            water,
             count: mesh.indices.len() as u32,
             chunks: mesh.chunks,
             kind: Kind::Indexed {

@@ -45,7 +45,7 @@ fn submitted_bytes(n: usize) {
 
 // Mirrored by Projection, clip() and lighting() in settlement.wgsl.
 // Orthographic W is always one. Its redundant row carries RGB and one
-// direction component without changing the 144-byte frame upload.
+// direction component; the 160-byte frame upload adds only the clock.
 // Revisit before using perspective or cascades. CPU culling stays unpacked.
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
@@ -72,6 +72,8 @@ struct SceneUniform {
     limb_scale: f32,
     sun_y: f32,
     origin: [f32; 2],
+    seconds: f32,
+    padding: [f32; 3],
 }
 
 impl SceneUniform {
@@ -82,6 +84,8 @@ impl SceneUniform {
             limb_scale,
             sun_y: sun.direction.y,
             origin,
+            seconds: 0.,
+            padding: [0.; 3],
         }
     }
 }
@@ -141,10 +145,19 @@ impl DrawStats {
 
 const INITIAL_WALKERS: usize = 128;
 
+#[cfg(feature = "viewer")]
+/// Presentation seconds wrap here. Every surface motion cycle in
+/// settlement.wgsl divides it, so the wrap is seamless.
+pub(crate) const MOTION_PERIOD: f64 = 1024.;
+
 // Adjacent runs in template order. Never reorder the underlying simulation.
 #[derive(Default, PartialEq)]
 pub(crate) struct Frame {
     pub light: Light,
+    /// Presentation clock for moving surfaces, never simulation time.
+    /// Stays zero unless the scene has flowing water, so a still scene
+    /// keeps its cached image.
+    pub seconds: f32,
     #[cfg(test)]
     stale_room_sun: bool,
     walkers: Vec<Walker>,
@@ -155,6 +168,17 @@ impl Frame {
     // Shadow visibility only multiplies the direct key, never the sky.
     pub(crate) fn shadow_direction(&self) -> Option<glam::Vec3> {
         (self.light.direct != glam::Vec3::ZERO).then_some(self.light.direction)
+    }
+
+    #[cfg(feature = "viewer")]
+    /// Run the surface clock only while some resident water flows, so a
+    /// still scene keeps comparing equal and reusing its last image.
+    pub(crate) fn set_clock(&mut self, scene: &impl Scene, seconds: f64) {
+        self.seconds = if scene.surface_current() > 0. {
+            (seconds % MOTION_PERIOD) as f32
+        } else {
+            0.
+        };
     }
 
     pub fn prepare(&mut self, snapshot: crate::environment::Snapshot) {
@@ -727,7 +751,10 @@ impl Renderer {
         };
         let [view, light] = local.matrices(geometry.height_bounds(), frame.light.direction);
         let pixel = camera.span / target.output.width() as f32;
-        let data = SceneUniform::pack([view, light], frame.light, trees::limb_scale(pixel), origin);
+        let data = SceneUniform {
+            seconds: frame.seconds,
+            ..SceneUniform::pack([view, light], frame.light, trees::limb_scale(pixel), origin)
+        };
         // Visibility bounds are still in absolute world space.
         let shift = glam::Mat4::from_translation(glam::Vec3::new(-origin[0], 0., -origin[1]));
         let [view, light] = [view * shift, light * shift];

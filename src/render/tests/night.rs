@@ -65,7 +65,7 @@ fn daylight_ambient_only_culls_offscreen_traffic_but_keeps_solo() {
         for offset in [7., 4.25] {
             solo_camera.target = [offset, 0.];
             solo.prepare_frame(&mut frame, solo_camera, 0.);
-            assert_eq!(upload_bytes(&frame), 176, "solo at {minute}, {offset} m");
+            assert_eq!(upload_bytes(&frame), 192, "solo at {minute}, {offset} m");
         }
         // Straddle the image, bracket the 2 m guard, then check far outside.
         for (gap, expected) in [(0.25, 1), (1.99, 1), (2.01, outside), (3., outside)] {
@@ -114,7 +114,7 @@ fn daylight_ambient_only_submits_the_large_solo_on_stairs() {
     let mut frame = Frame::default();
     s.prepare_frame(&mut frame, c, s.world.height_bounds()[0]);
     assert!(frame.shadow_direction().is_none());
-    assert_eq!(upload_bytes(&frame), 176, "stair boot at the top edge");
+    assert_eq!(upload_bytes(&frame), 192, "stair boot at the top edge");
 }
 
 #[test]
@@ -127,7 +127,7 @@ fn daylight_ambient_only_keeps_the_stair_boot_at_the_top_edge() {
     let mut frame = Frame::default();
     s.prepare_frame(&mut frame, c, s.world.height_bounds()[0]);
     let stats = r.draw(&g, c, &target, None, &frame);
-    assert_eq!(stats.dynamic_upload_bytes, 176);
+    assert_eq!(stats.dynamic_upload_bytes, 192);
     assert_eq!(stats.last_static.shadow, 0);
     let actual = r.readback(&target.output).unwrap();
 
@@ -222,7 +222,7 @@ fn daylight_ambient_only_skips_casters_but_matches_the_full_pass() {
             continue;
         }
         check_eye_only(&stats);
-        assert_eq!(stats.dynamic_upload_bytes, 144 + 25 * 32, "{minute}");
+        assert_eq!(stats.dynamic_upload_bytes, 160 + 25 * 32, "{minute}");
         let pixels = r.readback(&target.output).unwrap();
         // Force a real shadow pass and caster collection without changing
         // even one f32 bit when added to the sky (each channel > 0.05).
@@ -236,7 +236,7 @@ fn daylight_ambient_only_skips_casters_but_matches_the_full_pass() {
         assert!(full.last_static.shadow > 0, "{minute}");
         assert_eq!(full.draw_calls, full_draws, "{minute}");
         if matches!(minute, 360 | 1080) {
-            assert_eq!(full.dynamic_upload_bytes, 144 + 45 * 32, "{minute}");
+            assert_eq!(full.dynamic_upload_bytes, 160 + 45 * 32, "{minute}");
         }
         assert!(pixels == r.readback(&target.output).unwrap(), "{minute}");
         // Still smaller than any authored lit minute, but visible in green.

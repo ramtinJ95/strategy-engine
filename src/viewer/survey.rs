@@ -281,10 +281,12 @@ impl Survey {
         target: &Target,
         previous: DrawStats,
         recording: &mut super::recording::Recorder,
+        seconds: f64,
     ) -> DrawStats {
         // Off-camera jobs keep ticking without forcing an unchanged scene
         // to redraw. Compare poses too: the camera may be stationary.
         self.live.cache.prepare_frame(&mut self.frame, camera);
+        self.frame.set_clock(self.live.cache.scene(), seconds);
         if !self.road_dirty && self.displayed == Some(camera) && self.frame == self.last_frame {
             return self.held(renderer, Some(target), previous);
         }
