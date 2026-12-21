@@ -440,7 +440,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] (owner decision) Define the minimum terminal-basin area and shape criteria for a crossing. The calm-reach limit for the settlement reach is confirmed at 0.15 m/m
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
 - [ ] Follow a walker on the deck, sample flow below and check bank planting across the seam
-- [ ] Close and reopen the bridge; report a detour or blockage and restore access
+- [x] [Close and reopen one authored road for new trips](testing.md#close-a-road-to-new-trips); keep the access paths and report a detour or blockage (#197)
 - [x] Change a spillway across a seam and move a tree without changing drainage or pinned roads (#131)
 - [x] Compare all of `active["sites"]` with the expected sites in `check_edited_river`, not only `tree125`, so a move that disturbs another site fails (#153)
 - [ ] Preview a gate and store, test loaded access and cancel without changing the live map
@@ -1143,8 +1143,10 @@ Separate passing benchmarks are not a substitute.
   - [ ] Test a fork at 0 m: moving the origin door must not report every resident on the road as past (I11 survives)
   - [ ] Group active lanes by avoid filter in `candidate_impact` so the scratch graph is built once per filter, not up to once per lane
   - [ ] Check candidate routes and their impact in the saved settlement and on crowded avenues
-  - [ ] Choose the scope of a crossing closure and what happens to access paths (owner decision)
-  - [ ] Decide how to commit a move or closure while carriers are en route (owner decision)
+  - [x] [Keep a temporary road closure across new trips and returns](testing.md#close-a-road-to-new-trips) without changing the saved plan (#197)
+  - [ ] Give library clients a closure-aware route and forecast: `World::snapshot()` and `Motion::forecast(&World)` ignore the private session policy; protocol queries already use it
+  - [ ] Apply the closure to a live delivery: reroute carriers up to the fork, finish the old leg past it, report stranded cargo and refuse occupied destination moves until crews are home
+  - [ ] Agree how to persist closures before admitting them in recorded sessions, slots or checkpoints
 - [ ] Follow grain to bread at night in rain; match carrier, cargo and stock after a mid-delivery restart
   - [x] Match the [first bread credit](testing.md#match-the-first-bread-credit-at-night) at tick 5,475 at 19:19 between the headless replay and the viewer at 30 and 144 Hz, on one and four workers (#158)
   - [x] Follow [grain through dusk](testing.md#follow-grain-through-dusk) at 30 and 144 Hz and check that lifting the mill roof preserves shelter (#166)

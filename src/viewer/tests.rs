@@ -175,6 +175,21 @@ fn walk_buttons_start_a_trial_then_clear_it_without_a_layout_edit() {
 }
 
 #[test]
+fn road_closure_reset_restores_the_overlay_with_the_original_trial() {
+    let scene = include_str!("../../scenes/diversion.jsonl").replacen(
+        '\n',
+        "\n{\"op\":\"road_closure\",\"id\":\"bridge\",\"action\":\"close\"}\n",
+        1,
+    );
+    let mut editor = Editor::load(&scene).unwrap();
+    editor.edit(crate::Command::Reset {});
+    assert!(editor.session.closed_road.is_none());
+    editor.reset();
+    assert_eq!(editor.session.closed_road.as_deref(), Some("bridge"));
+    assert_eq!(editor.session.traffic().unwrap().tick, 160);
+}
+
+#[test]
 fn daylight_reset_restores_the_saved_minute_and_trial() {
     let source = concat!(
         include_str!("../../scenes/walk.jsonl"),

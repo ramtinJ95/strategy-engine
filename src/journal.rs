@@ -154,6 +154,8 @@ fn order(cmd: &Command) -> bool {
     // state while leaving the active traffic trial in place.
     use Command::*;
     match cmd {
+        // The temporary session overlay has no journal representation.
+        RoadClosure { .. } => false,
         Convoy { .. }
         | Restock { .. }
         | Reorder { .. }
@@ -396,6 +398,9 @@ impl Session {
     }
 
     pub(super) fn execute_recorded(&mut self, command: Command) -> Result<Reply<'_>, String> {
+        if matches!(command, Command::RoadClosure { .. }) {
+            return Err("road_closure unsupported in recorded sessions".into());
+        }
         let recorder = self.recorder.as_mut().unwrap();
         let Some(pending) = recorder.prepare(&command, self.trial.as_ref())? else {
             return self.apply(command);
