@@ -314,8 +314,23 @@ impl Kit {
                 "panels must be at least 2 m, the longest at least twice the shortest".into(),
             );
         }
-        if !(self.panel.thickness > 0. && self.tower.size > 0. && self.opening.width > 0.) {
-            return Err("panel, tower and opening sizes must be positive".into());
+        let (thickness, width, depth) =
+            (self.panel.thickness, self.opening.width, self.opening.depth);
+        if [thickness, self.tower.size, width, depth]
+            .into_iter()
+            .any(|metres| metres < crate::MIN_SITE)
+        {
+            return Err(format!(
+                "panel thickness, tower size and opening width and depth must be at least {} m, like every site",
+                crate::MIN_SITE
+            ));
+        }
+        // A plot records no orientation: its long side is the line.
+        if thickness >= f64::from(short) {
+            return Err("a panel must be thinner than the shortest panel is long, so its plot shows which way the line runs".into());
+        }
+        if depth >= width {
+            return Err("an opening must be wider along the line than it is deep along the road, so its plot shows which way the road runs".into());
         }
         match &self.tower.form {
             TowerForm::Masonry if self.tower.size != 4. => {
@@ -330,7 +345,7 @@ impl Kit {
         }
         match &self.opening.form {
             OpeningForm::Arch if (self.opening.width, self.opening.depth) != (4., 3.) => {
-                Err("an arch opening is fitted to a 4 x 3 m plot".into())
+                return Err("an arch opening is fitted to a 4 x 3 m plot".into());
             }
             OpeningForm::Frame(OpeningFrame {
                 post, height, walk, ..
@@ -339,10 +354,27 @@ impl Kit {
                 && 0. < *walk
                 && walk < height) =>
             {
-                Err("a frame opening needs posts narrower than half its width and a walk below their tops".into())
+                return Err("a frame opening needs posts narrower than half its width and a walk below their tops".into());
             }
-            _ => Ok(()),
+            OpeningForm::Frame(OpeningFrame { post, .. })
+                if width - 2. * f64::from(*post) < 2. * crate::routes::ROAD_RADIUS =>
+            {
+                return Err(format!(
+                    "the posts of a frame opening must leave a {} m road between them",
+                    2. * crate::routes::ROAD_RADIUS
+                ));
+            }
+            _ => {}
         }
+        // The reserved depth holds the leaves the geometry swings open.
+        let sweep = f64::from(crate::geometry::leaf_sweep(self));
+        if sweep > depth * 0.5 {
+            return Err(format!(
+                "open leaves reach {sweep:.2} m along the road but the opening reserves only {} m each side of the line",
+                depth * 0.5
+            ));
+        }
+        Ok(())
     }
 }
 

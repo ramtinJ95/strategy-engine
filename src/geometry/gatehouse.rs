@@ -8,13 +8,20 @@ const UP: Vec3 = Vec3::Y;
 const R: f32 = 1.32;
 const SPRING: f32 = 3.08;
 
+/// How far the open leaves of a kit's opening reach along the road from
+/// the line, measured on the geometry the opening draws.
+pub(crate) fn leaf_sweep(kit: &Kit) -> f32 {
+    let size = [kit.opening.width, kit.opening.depth];
+    let site = Site::new([0., 0.], size, None);
+    let model = Model::gatehouse(&site, kit, false, 0.);
+    let leaves = model.parts().find(|(part, _)| *part == Part::Door);
+    let [lo, hi] = Model::footprint(leaves.into_iter().flat_map(|(_, p)| p.map(|(s, _)| s)));
+    lo.z.abs().max(hi.z.abs()) as f32
+}
+
 impl Model {
     pub(super) fn gatehouse(site: &Site, kit: &Kit, closed: bool, elevation: f32) -> Self {
-        let t = if site.size.x > site.size.y {
-            Vec3::X
-        } else {
-            Vec3::Z
-        };
+        let t = [Vec3::X, Vec3::Z][site.line_axis()];
         let n = t.cross(UP);
         let mut model = Self::default();
         let leaves = match &kit.opening.form {

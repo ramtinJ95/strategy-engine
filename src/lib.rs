@@ -357,6 +357,9 @@ pub enum Prop {
     Boulder,
 }
 
+/// No site is narrower than this on either side.
+pub(crate) const MIN_SITE: f64 = 1.0;
+
 #[derive(Clone, Debug, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Site {
@@ -903,7 +906,7 @@ fn validate_site(site: &Site) -> Result<(), String> {
     {
         return Err("wall height must be 2.6..6 m and roof rise 0.5..4 m".into());
     }
-    if !in_bounds(site.center) || !in_bounds(site.size) || site.size.min_element() < 1.0 {
+    if !in_bounds(site.center) || !in_bounds(site.size) || site.size.min_element() < MIN_SITE {
         return Err("site center must be within +/-10000 m and dimensions in 1..10000 m".into());
     }
     if let Some(door) = site.door {
