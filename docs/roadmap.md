@@ -327,7 +327,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Include `Reading` and `Impact` reply definitions in `--regions --schema`
 - [ ] Preserve the cached page when a replacement exceeds its budget, or document why a failed load evicts it
 - [ ] Check the cell index bounds with `debug_assert!` in `mark`
-- [ ] Assert `stats.peak_pages` in both failed-load tests so counting only after publication fails
+- [x] Count the incoming page in `stats.peak_pages` even when site decoding or assembly fails (#218)
 - [x] Pin that a streamed sweep with exactly 4,096 contacts succeeds (#154)
 - [x] Explain in `sweep_region` and the testing guide that streamed sweeps omit `level` while baked packages have no spans (#154)
 - [ ] Count aborted decodes in `peak_bytes` and refused visits in `peak_work`, or document why not
@@ -342,7 +342,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Add a field-before-`op` case to `ambiguous_or_incomplete_queries_keep_the_decode_error` (draining after the first unknown field is caught only by the peak test)
 - [ ] Make adding an `Action` variant without updating the streamed `Operation` decoder a compile-time error
 - [ ] State the 64-byte ID and 2..4,096 point limits for `forecast.route` in `--regions --schema`
-- [ ] Test or remove the early revision check in `Forecast::run`: `Simulation::page` cannot catch a stale forecast rejected before the first page read
+- [x] Reject a stale forecast in `Request::compile` before checking speed or visiting the first page (#218)
 - [ ] Exercise contact-budget refusal through `Forecast::run`, not only `Query::visit`
 - [ ] Name a test in `tests/cross_region_routes.rs` so the `forecast` filter runs the streamed comparison
 - [ ] Include the `Motion` reply definition in `--regions --schema`
@@ -355,14 +355,15 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Match [opposing traffic and a held shuttle](testing.md#run-opposing-traffic-off-camera) to resident waits and arrival ticks across unloaded region boundaries (#177)
 - [x] Add a cargo shuttle to `profiles_are_shared_and_rejection_is_atomic` so the return-leg width shows in the profile count (#192)
 - [x] Send `avoid` to a streamed lane that is not held and pin which refusal comes first (#192)
-- [ ] Test the page-budget, contact-budget and stale-revision refusals of streamed `traffic`
+- [x] Reject stale streamed `traffic` before checking trip counts or visiting the first page (#218)
+- [ ] Test the page-budget and contact-budget refusals of streamed `traffic`
 - [x] Extend the streamed zero-allocation test with hold, release and `step_census` (#192)
 - [ ] Add `Traffic`, `Census` and `Resident` reply definitions to `--regions --schema`
 - [ ] Say `--navigation` in the no-navigation replies of `convoy`, `census`, `resident` and `lane_distance`; name `step_census` rather than `step` in its refusal
 - [x] Match [supply grants, stock and custody across an unloaded pass](testing.md#deliver-stock-across-an-unloaded-pass) to the resident trial (#191)
 - [x] Test `restock` and `reorder` with no trial and during a solo walk (#201)
 - [ ] Check goods IDs, matching crews and station input counts before earlier requests trigger page reads; only the plan-size checks run up front
-- [ ] Extend the streamed allocation test past the 4,096-event custody ring and count dispatch after `restock` and `reorder`
+- [x] Extend the streamed allocation test past the 4,096-event custody ring and count dispatch after `restock` and `reorder` (#214)
 - [x] Pin the streamed unknown-field refusal for `{"op":"supply_plan","x":1}` (#201)
 - [x] [Import a dry crossing](testing.md#import-a-dry-crossing) and match both levels, stair delivery and custody across a four-region corner (#212)
 - [ ] Carry a running clock through a crossing and match the resident plan fingerprint after each step; import currently requires fixed time
@@ -583,14 +584,15 @@ Camera cutaways keep the physical roof and [rain cover](testing.md#test-passage-
 A saved [open hall](testing.md#load-an-open-hall) admits vertical rain.
 A separate `shelter` probe with drift still hits the west wall.
 The [rain fixture](testing.md#sample-vertical-rain-at-a-cutaway) tests
-vertical exposure only. It does not simulate weather.
-Resident plans can opt in to a [manual wind and rain preset](testing.md#set-a-resident-weather-preset).
-The settings survive delivery replay but do not yet affect the view or probes.
-There is no wind sampler yet. Once one exists, compare its output at the
-same accepted tick before and after a replay.
+exposure using the resident plan's [wind preset](testing.md#set-a-resident-weather-preset).
+The saved form (`seed`, `wind_cm_s`, `rain_permille` and the `weather.v1`
+suffix) was confirmed by the owner on 2026-12-21.
+[Reversing wind](testing.md#reverse-wind-across-a-roof) moves the rain shadow;
+a [delivery replay](../tests/agents/weather.rs) reproduces the hit at tick 43.
+The fixture still controls whether it rains. No rain is drawn.
 
-**Next check:** repeat the CLI comparison of a lifted gable and an open
-hall in the viewer. Compare the [dusk colours](testing.md#preview-a-warmer-dusk)
+**Next check:** match visible rain on an exposed street to the dry area
+under cover at night. Compare the [dusk colours](testing.md#preview-a-warmer-dusk)
 with lamps on and off, then follow a carrier as time advances. Inspect
 foliage and roof edges in motion. [Queue contrast](testing.md#check-the-queue-at-night) measures
 still images, not whether a person can follow a carrier through town.
@@ -654,9 +656,9 @@ Colour approval and the night navigation test remain open.
 - [x] Match [vertical rain samples](testing.md#sample-vertical-rain-at-a-cutaway) in a session and viewer with the roof shown or lifted (#148)
 - [ ] On hosts that refuse `--rain-fixture` (support, wear, emission and `--drive` on a `.sqlite`), should `rain_sample` keep asking for the flag or say the host does not support the probe? (owner decision)
 - [ ] Choose how rain starts, what units describe it and what persists in a save (owner decision)
-- [ ] Before confirming the saved form, decide whether weather type errors should keep Serde's messages or use one range message per field, as `minute` does (owner decision)
+- [ ] Decide whether weather type errors should keep Serde's messages or use one range message per field, as `minute` does (owner decision)
 - [x] [Replace a saved wind and rain preset](testing.md#set-a-resident-weather-preset) during a delivery and replay it without moving the clock (#194)
-- [ ] Feed wind into the existing slanted shelter ray from the environment snapshot
+- [x] Feed wind from the environment snapshot into the [slanted shelter ray](testing.md#reverse-wind-across-a-roof) (#222)
 - [ ] Show rain on the street but not under cover in matched night captures
 - [x] Repeat the [open hall comparison](testing.md#load-an-open-hall) in the offscreen viewer: the CLI keeps rain out under a cutaway but lets it through a physically missing roof (#148, #190, #206)
 - [ ] Hear shelter change the rain sound and track the river as the camera moves (human check)
@@ -794,7 +796,10 @@ but cannot keep a population working across streamed regions.
 - [x] [Predict which parts would lose support](testing.md#check-support-without-removing-a-part) on an opt-in rig (#86)
 - [x] Probe `shelter` at a point the replaced block would not cover (for example `[0, 0.2, 0]`) in `block_limits_include_the_boundary_not_the_next_sliver`, so the `[0, 0.499999, 0]` case also proves the rig was kept (#164)
 - [x] Reject the next representable `f32` below the 0.5 m floor and below the 0.1 m minimum block size in the block limit test, not 0.499999 and 0.09 (#164)
-- [ ] Include support state in the fingerprint when it first becomes mutable (S2)
+- [x] S2: [drop one beam](testing.md#drop-one-beam-and-try-the-path-again), fingerprint the damaged rig and check the next walk against the [motion report](https://github.com/ramtinJ95/strategy-engine/pull/185#issuecomment-7897563587) (#185)
+- [ ] Fix misleading `remove_support` errors across hosts: `["remove_support","rig","post"]` and a duplicate `op` report an unknown variant in plain sessions, `--scenario`, `--journal` and `--support-fixture`. `["remove_support"]` gives the fixture refusal in the first three and exposes `SupportEdit::RemoveSupport` in the fixture.
+- [ ] Catch support fingerprint mutation U8 independently of the golden digest in `only_damage_appends_the_canonical_support_section`
+- [ ] Use one rig ID instead of repeating `"rig"` in `damaged_rig`, `support_section` and the removal reply
 - [ ] Remove a support, drop only dependent parts and update or block affected routes
 
 **Build:** couple Phase 3 routes and Phase 2 parts to actor-driven region
@@ -889,7 +894,8 @@ package without invalidating genuinely dry regions.
 - [ ] Before baking, define how to cut road and native-ribbon surfaces within half a width of the extent edge: a centre line on the edge leaves half the surface outside
 - [x] [Bind the exact plan, resolved layout and extent](testing.md#read-an-authored-settlement-extent) without baking or publishing a manifest (#205)
 - [x] [Describe and verify an authored revision](testing.md#read-an-authored-settlement-extent) in a separate read-only stream without changing resident or baked revisions (#207)
-- [ ] Share `authored_records(input)` between `authored::run` and the allocation test. No committed test catches `LIMIT + 1` or the 2 MiB `records` reader at the call site: replies stay identical even when the retained prefix grows from 4 KiB to 2 MiB
+- [x] Test that `authored_records(input)`, the helper `authored::run` uses, retains only 4,096 + 2 bytes of an oversized line and drains the tail before reading the next command (#220)
+- [ ] Use a process-level or `serve`-level allocation test to pin the reader used by `authored::run`. Only the unused-function lint under `cargo clippy -- -D warnings` currently catches `run` bypassing the helper
 - [ ] Assert that the delivery progresses in `authored_checks_do_not_replace_the_active_delivery`. Its fingerprint comparison cannot catch replacement because the authored calls never receive the live session
 - [ ] Include `--authored DIR` and `--authored --schema` in the general usage text
 - [ ] Make invalid revision diagnostics consistent: `"revision":"{"` reaches the ID check, but `"revision":"{{"` gives `invalid authored command`
@@ -1185,7 +1191,10 @@ Separate passing benchmarks are not a substitute.
   - [x] [Show which lanes and cargo a candidate edit would strand and who has passed the fork](testing.md#check-which-carriers-have-passed-the-fork) (#165)
   - [x] [Check `candidate_impact` queued units](../tests/agents/candidate_impact.rs) on a returning lane and a lane without cargo: queued residents count as zero units (#211)
   - [x] [Move the origin door](../tests/agents/candidate_impact.rs) and check that `candidate_impact` lists walkers in `on_road`, not past a fork at 0 m (#211)
-  - [ ] Group active lanes by avoid filter in `candidate_impact` so the scratch graph is built once per filter, not up to once per lane
+  - [x] [Group active lanes by avoid filter](testing.md#check-which-carriers-have-passed-the-fork) in `candidate_impact`: [build at most one graph per filter](../src/candidate/tests.rs) and [preserve split-lane order](../tests/agents/candidate_impact.rs) (#219)
+  - [ ] Sort `candidate_impact` work by `(avoid, index)` so lanes with the same filter are always visited in index order
+  - [ ] Test a reordered `candidate_impact` reply with more than 20 rows and a split lane: the current small case still passes with an unstable final sort
+  - [ ] Test a split lane where the current group is affected and the retained leg is unchanged: sorting by `(lane, affected)` must not put the retained leg first
   - [ ] Check candidate routes and their impact in the saved settlement and on crowded avenues
   - [x] [Keep a temporary road closure across new trips and returns](testing.md#close-a-road-to-new-trips) without changing the saved plan (#197)
   - [ ] Give library clients a closure-aware route and forecast: `World::snapshot()` and `Motion::forecast(&World)` ignore the private session policy; protocol queries already use it

@@ -4286,9 +4286,9 @@ Opt in with a complete `environment.weather` object. `wind_cm_s` is
 `[east,south]` in centimetres per second, each integer from −800 to 800.
 `rain_permille` is an integer from 0 to 1000. `seed` is a required unsigned
 32-bit integer reserved for later variation; nothing samples it yet.
-There is no weather clock. These static settings do not yet affect
-pictures, sound, movement, shelter, river flow or the
-[host rain fixture](#sample-vertical-rain-at-a-cutaway).
+There is no weather clock. Wind changes the [rain probe's direction](#reverse-wind-across-a-roof),
+not pictures, sound, movement or river flow. Neither the seed nor
+`rain_permille` switches the [host rain fixture](#sample-vertical-rain-at-a-cutaway) on or off.
 
 `set_weather` replaces all three fields or refuses the entire edit. On a
 map without a preset it returns `set_weather requires a map with environment.weather`.
@@ -4299,13 +4299,16 @@ return to unconfigured weather. Omit the field rather than passing `null`.
 its own action set and rejects both commands on every input, including
 resident scenes.
 
-The saved form (field names, units and the `weather.v1` suffix) is
-provisional pending owner confirmation.
+The saved form (`seed`, `wind_cm_s`, `rain_permille` and the `weather.v1`
+suffix) was confirmed by the owner on 2026-12-21.
 Fingerprint v2 appends the length-prefixed label `weather.v1` after the
 plan's site-level pairs, then seed (u32), east and south (i16 each) and rain
-(u16), all little-endian. Unconfigured plans append no bytes. The command
-and journal schemas gain `weather` and `set_weather`; unknown operations
-and unknown environment fields now list the additional names.
+(u16), all little-endian. Unconfigured plans append no bytes.
+
+The preset in #194 changed the protocol.
+The command and journal schemas gain `weather` and `set_weather`; unknown
+operations and unknown environment fields now list the additional names.
+Wind-driven rain adds no further schema changes.
 
 ### Set resident time
 
@@ -5338,9 +5341,9 @@ assemblies need their triangles built and tested.
 
 Which beam depends on the post? Load the [test rig](../scenes/support.json)
 instead of a map. Replay from the fixture, a regular file of at most
-32 KiB. `preview` and `inspect` show only its 16 × 16 m parcel. A
-fingerprint taken in a rig session does not cover the blocks or support
-groups. Ordinary sites have no authored support groups.
+32 KiB. Until the first removal, `preview` and `inspect` show only the
+16 × 16 m parcel and fingerprints omit the rig geometry. Ordinary sites
+have no authored support groups.
 
 ```sh
 target/release/strategy-engine --support-fixture scenes/support.json <<'EOF'
@@ -5363,6 +5366,76 @@ group. Each block is at least 0.1 m per side within x,z ±8 and y 0–8 m.
 Expect `[]`, `["beam"]`, `[]`, `[]`, `[]`. The neighbour touches the beam
 but does not carry it. The control beam has two independent supports.
 Nothing moves: the shelter probe still hits the beam at y = 2.5 m.
+
+## Drop one beam and try the path again
+
+Can a 0.6 m walker still get through after the post goes? Replay on the
+unrecorded fixture. This is a physical edit, not a cutaway.
+
+```sh
+target/release/strategy-engine --support-fixture scenes/support.json <<'EOF'
+{"op":"support","site":"rig","without":"post"}
+{"op":"shelter","at":[0,1,-2]}
+{"op":"pick","camera":{"target":[0,-2],"target_y":2.75,"span":10,"yaw":0,"tilt":45},"pixel":[480,300]}
+{"op":"pick","camera":{"target":[0,-2],"target_y":2.75,"span":10,"yaw":0,"tilt":45},"pixel":[480,470]}
+{"op":"forecast","route":{"points":[[0,-4],[0,0]]},"width":0.6,"height":1.8,"speed":2}
+{"op":"remove_support","site":"rig","slot":"post"}
+{"op":"support","site":"rig"}
+{"op":"inspect"}
+{"op":"fingerprint"}
+{"op":"shelter","at":[0,1,-2]}
+{"op":"pick","camera":{"target":[0,-2],"target_y":2.75,"span":10,"yaw":0,"tilt":45},"pixel":[480,300]}
+{"op":"pick","camera":{"target":[0,-2],"target_y":2.75,"span":10,"yaw":0,"tilt":45},"pixel":[480,470]}
+{"op":"travel","route":{"points":[[0,-4],[0,0]]},"width":0.6,"height":1.8,"speed":2}
+{"op":"step","ticks":120}
+EOF
+```
+
+Before removal, the forecast arrives. The beam covers `[0,1,-2]` at
+y = 2.5 m and the upper pick hits `rig`. Removing `post` drops only
+`beam`: its centre becomes `[0,0.25,-2]`, bottom y = 0, `on:null`
+(ground). Cover clears and only the lower pick hits. The walker stops at
+tick 44, z ≈ −2.55 m (−2 − 0.25 − 0.3). No reroute. To see the change,
+insert this line before and after the edit, and again after `step`:
+
+```json
+{"op":"capture","camera":{"span":14,"yaw":153,"tilt":36,"target_y":1.2}}
+```
+
+Support is authored, not inferred from contact. A block resting on the
+beam whose only parent is elsewhere stays in mid-air when the beam falls.
+One pass over the bounded graph predicts the loss. At most one block
+sweeps straight down, once, to the highest remaining solid or the ground.
+The removed post cannot obstruct the fall, even if it overlapped the beam.
+Side contact does not catch it; equal heights choose the smallest
+slot ID. Settlement is immediate. The engine rebuilds the rig once, not
+on ticks. `support` reports removed and settled slots; `without` still
+previews loss without testing whether an edit would be accepted.
+
+After the first removal `inspect.damaged_rig` shows the slots. The
+`support` reply’s `digest` is the new `support` section of fingerprint
+v2: authored geometry, edges, states, rest positions and bearings. With
+no trial, the damaged rig returns `plan` and `support` at tick 0. With
+traffic, `support` follows `custody` in the combined hash. Intact worlds
+omit it. Solo motion still has no fingerprint.
+
+`remove_support` is a fixture action, not a saved command. No slot or
+journal format changes. Repeat from the original fixture, not the parcel
+export. A finished walker still counts as an active trial until `clear_motion`.
+Refusals leave the live world and any trial untouched:
+
+| Condition | Error |
+|---|---|
+| Recording, slot, journal or ordinary CLI | `remove_support requires an unrecorded support fixture` |
+| Crossing or streamed session (`--regions`) | ``unknown variant `remove_support`, expected one of …`` |
+| Missing site or ordinary building in the rig session | `site has no authored support groups` |
+| Unknown ID | `unknown support group` |
+| Removed or settled slot | `support group is no longer attached` |
+| More than one new fall | `cannot settle multiple support groups` |
+| A settled block’s recorded bearing would disappear or fall | `cannot wake a settled support group` |
+| Initial penetration of a surviving block | `fall starts inside another block` |
+| Solo body in the sweep | `support fall is occupied` |
+| Any other active trial, including all traffic | `remove_support requires no active trial` |
 
 ## Test passage and rain cover
 
@@ -5415,7 +5488,8 @@ For arbitrary locations use **[x,y,z]** in metres, Y up, coordinates within
 
 ### Sample vertical rain at a cutaway
 
-Use `--rain-fixture 1` for steady vertical rain or `0` for a dry control.
+Use `--rain-fixture 1` for steady rain or `0` for a dry control.
+Rain falls vertically without a preset or with zero wind, as in this example.
 Only a standalone resident session or `--drive [--compact]` accepts this
 flag, before the optional resident scene path. It cannot be combined with
 other fixtures, streamed regions, `--slot`, `--scenario` or `--journal`.
@@ -5447,18 +5521,59 @@ printf '%s\n' '{"op":"key","key":"F6"}' '{"op":"click","label":"Night"}' \
 ```
 
 Each reply echoes `at` in world metres and reports `raining`, `cover`
-(the full vertical `shelter` hit or null) and `wet`: rain reaches that
-point **now**. The bakery roof intercepts the ray at y ≈ 4.74545 m; the
-street is wet. Lifting the roof with **L** changes neither sample. Removing
-the building exposes the first point. With `0`, cover stays the same but
-both points are dry.
+(the full `shelter` hit along the rain ray or null) and `wet`: rain reaches
+that point **now**. Here the bakery roof intercepts the vertical ray at
+y ≈ 4.74545 m; the street is wet. Lifting the roof with **L** changes neither
+sample. Removing the building exposes the first point. With `0`, cover stays
+the same but both points are dry.
 
 The [offscreen test](../tests/agents/rain.rs) compares raw sample replies
 at 30 and 144 Hz with worker limits 1 and 4, including during an orbit.
 Reads don't paint or advance the trial. The flag belongs to the process,
-not the world: replacement maps use their own geometry, and no plan,
-fingerprint, journal or slot carries rain. This fixture adds no visible rain,
-sound, wind, accumulation or simulation effects.
+not the world: replacement maps use their own geometry and wind. No plan,
+fingerprint, journal or slot carries the flag. This fixture adds no visible
+rain, sound, accumulation or simulation effects.
+
+### Reverse wind across a roof
+
+Which side of the bakery stays dry? [`wind_cm_s`](#set-a-resident-weather-preset)
+gives the direction the air moves **toward**: +x east, +z south.
+`[800,0]` carries rain east, leaving the east side of the bakery dry.
+
+Rain falls at a fixed 8 m/s. Divide each wind component by 800 to get
+metres of horizontal travel per metre of fall. There is no normalization:
+`[800,800]` moves rain 1 m east and 1 m south, about 1.41 m horizontally
+per metre of fall. The engine traces back upwind to the first obstruction,
+even with `--rain-fixture 0`.
+
+`rain_sample` ignores `seed` and `rain_permille`. No rain is drawn and
+surfaces don't become wet. The fall speed and derived drift aren't saved
+or fingerprinted. `shelter` still uses only its own `drift`, vertical by
+default; `rain_sample` accepts no `drift`.
+
+```sh
+bin=target/release/strategy-engine
+east='{"op":"rain_sample","at":[-6,1,1]}'
+west='{"op":"rain_sample","at":[-18,1,1]}'
+jq -c '{op:"map",plan:(. + {environment:{weather:{seed:7,wind_cm_s:[800,0],rain_permille:0}}})}' \
+  scenes/courtyard.json > target/east.jsonl
+{
+  cat target/east.jsonl
+  printf '%s\n' "$east" "$west"
+  echo '{"op":"set_weather","weather":{"seed":7,"wind_cm_s":[-800,0],"rain_permille":0}}'
+  printf '%s\n' "$east" "$west"
+} | "$bin" --rain-fixture 1 | jq -c 'select(.result=="rain_sample") | [.cover.part,.wet]'
+
+printf '%s\n' '{"op":"click","label":"bakery"}' "$east" "$west" \
+  '{"op":"key","key":"L"}' "$east" "$west" |
+  "$bin" --drive --rain-fixture 1 target/east.jsonl |
+  jq -c 'select(.result=="rain_sample") | [.cover.part,.wet]'
+```
+
+Expect `["roof",false]`, `[null,true]`, then the opposite order after
+reversal. At the sheltered point the ray rises 3 m while crossing 3 m
+to the gable, hitting y ≈ 4 m. The viewer keeps the eastward wind:
+expect the first pair twice. **L** lifts the drawing, not the roof.
 
 ## Replay a walk
 
@@ -6798,9 +6913,15 @@ have the same lane index: one for each route still in use, with its own
 residents and cargo.
 
 The query uses one scratch layout, at most one route solve per active
-lane and a single pass over their residents. It rebuilds the scratch graph
-when the avoid filter changes between consecutive active lanes, at worst
-once per active lane (256 builds). On the [readiness map](#run-the-readiness-reference-replay)
+lane and a single pass over their residents. It groups lanes by the road
+they avoid, treating lanes without a diversion as one group. It builds
+at most one graph per distinct filter and keeps only one graph at a time.
+Six lanes alternating between [two avoided roads and no diversion](../src/candidate/tests.rs)
+need three builds, not six. The worst case is still 256 builds if every
+lane has a different filter. Replies stay in lane order, with the current
+group before any retained groups on a split lane.
+
+On the [readiness map](#run-the-readiness-reference-replay)
 at tick 12,610, removing `cross` in the preview leaves lane 3 with
 `no_connection`, 250 timber units carried and 16,128 queued. One
 provisional release sample took 6.71 ms including JSON and pipes

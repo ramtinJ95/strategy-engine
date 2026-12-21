@@ -54,14 +54,23 @@ impl Traffic {
         world: &World,
         closed_road: Option<&str>,
     ) -> Fingerprint {
-        self.fingerprint_sections(Section::plan(world).finish(), closed_road)
+        self.fingerprint_sections(
+            Section::plan(world).finish(),
+            closed_road,
+            world.support_section(),
+        )
     }
 
     pub(crate) fn fingerprint_with_plan(&self, plan: String) -> Fingerprint {
-        self.fingerprint_sections(plan, None)
+        self.fingerprint_sections(plan, None, None)
     }
 
-    fn fingerprint_sections(&self, plan: String, closed_road: Option<&str>) -> Fingerprint {
+    fn fingerprint_sections(
+        &self,
+        plan: String,
+        closed_road: Option<&str>,
+        support: Option<Section>,
+    ) -> Fingerprint {
         let Self {
             tick,
             status,
@@ -179,7 +188,9 @@ impl Traffic {
                 production,
                 jobs,
                 deliveries,
-            ],
+            ]
+            .into_iter()
+            .chain(support),
         )
     }
 }
