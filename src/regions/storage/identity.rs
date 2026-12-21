@@ -205,12 +205,20 @@ impl Bake {
         header.roads.len().feed(&mut routes);
         for road in &header.roads {
             if let crate::Road::Native {
-                native_width, cart, ..
+                native_width,
+                cart,
+                earthwork,
+                ..
             } = road
             {
                 "native.v1".feed(&mut routes);
                 native_width.feed(&mut routes);
                 cart.feed(&mut routes);
+                // Roads on natural ground keep their identity.
+                if let Some(e) = earthwork {
+                    "earthwork.v1".feed(&mut routes);
+                    e.feed(&mut routes);
+                }
             }
             road[..].feed(&mut routes);
         }

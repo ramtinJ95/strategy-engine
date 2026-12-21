@@ -31,7 +31,8 @@ pub struct Earthwork {
     pub cut_slope: f64,
     /// Fill face as rise per run: 0.67 is one in one and a half.
     pub fill_slope: f64,
-    /// Level shoulder beyond each edge of the ribbon, metres.
+    /// Level shoulder beyond each edge of the ribbon, metres. The bed is
+    /// always at least a terrain cell diagonal wider than the ribbon.
     pub shoulder: f64,
 }
 
@@ -76,9 +77,14 @@ impl Earthwork {
 
     /// Farthest a bed of this width can move the ground from its centreline.
     pub(crate) fn reach(&self, width: f64) -> f64 {
-        width * 0.5
-            + self.shoulder
-            + (self.max_cut / self.cut_slope).max(self.max_fill / self.fill_slope)
+        self.level(width) + (self.max_cut / self.cut_slope).max(self.max_fill / self.fill_slope)
+    }
+
+    // Half width of the level bed. A ribbon touches lattice facets whose
+    // corners lie up to a cell diagonal beyond its edge; all of them must
+    // be on the bed, not on a cut or fill face.
+    fn level(&self, width: f64) -> f64 {
+        width * 0.5 + self.shoulder.max(std::f64::consts::SQRT_2)
     }
 
     /// Ground that may be reshaped for this road: rigid plots stay clear.
@@ -140,7 +146,7 @@ impl Earthwork {
         Ok(Bed {
             points,
             width,
-            half: width * 0.5 + self.shoulder,
+            half: self.level(width),
             limits: *self,
             stations,
             heights,
@@ -277,130 +283,5 @@ impl Field {
             land.water.clone(),
         ));
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod zz_probe {
-    use super::Earthwork;
-    use crate::{Command, Session};
-
-    #[test]
-    #[ignore]
-    fn lines() {
-        let scene = include_str!("../../../scenes/riverside-cart-road.jsonl");
-        let mut base = Session::default();
-        base.execute(serde_json::from_str(scene.lines().next().unwrap()).unwrap())
-            .unwrap();
-        println!(
-            "PASS {:?}",
-            base.world.roads["pass"].iter().collect::<Vec<_>>()
-        );
-        for (id, site) in &base.world.sites {
-            if site.prop.is_none() {
-                println!("SITE {id} {} {:?}", site.center, site.size);
-            }
-        }
-        let path = std::env::var("PROBE_LINES").unwrap();
-        let text = std::fs::read_to_string(path).unwrap();
-        for line in text.lines() {
-            let points: Vec<[f64; 2]> = serde_json::from_str(line).unwrap();
-            let mut s = Session::default();
-            s.world = base.world.clone();
-            let r = s.execute(Command::Road {
-                id: "bank_loop".into(),
-                level: Some("native".into()),
-                points: points.clone(),
-                earthwork: None,
-            });
-            let why = r.err().unwrap_or_default();
-            let near: Vec<_> = s
-                .world
-                .sites
-                .iter()
-                .filter(|(_, site)| {
-                    let line: Vec<glam::DVec2> = points.iter().map(|&p| p.into()).collect();
-                    site.blocks(&line)
-                })
-                .map(|(id, site)| (id.clone(), site.center))
-                .collect();
-            println!("PROBE {} {why} {near:?}", points.len());
-        }
-    }
-
-    #[test]
-    #[ignore]
-    fn probe() {
-        let mut base = Session::default();
-        for line in include_str!("../../../scenes/riverside-cart-road.jsonl").lines() {
-            base.execute(serde_json::from_str(line).unwrap()).unwrap();
-        }
-        let f0 = base.world.relief.clone().unwrap();
-        let mut ok = Vec::new();
-        let mut errs = std::collections::BTreeMap::<String, usize>::new();
-        let mut tried = 0;
-        for z0 in (-150..=150).step_by(15) {
-            for x0 in (-150..=150).step_by(15) {
-                for k in 0..8 {
-                    for len in [24.0f64, 40.] {
-                        let t = (k as f64 * 45.0f64).to_radians();
-                        let a = [x0 as f64, z0 as f64];
-                        let b = [
-                            (a[0] + t.cos() * len).round(),
-                            (a[1] + t.sin() * len).round(),
-                        ];
-                        let pts = vec![a, b];
-                        let mut s = Session::default();
-                        s.world = base.world.clone();
-                        let road = |e| Command::Road {
-                            id: "track".into(),
-                            level: Some("native".into()),
-                            points: pts.clone(),
-                            earthwork: e,
-                        };
-                        match s.execute(road(None)) {
-                            Ok(_) => continue,
-                            Err(e) if !e.contains("grade") => continue,
-                            Err(_) => {}
-                        }
-                        tried += 1;
-                        match s.execute(road(Some(Earthwork::default()))) {
-                            Ok(_) => {
-                                let f1 = s.world.relief.as_ref().unwrap();
-                                let (mut moved, mut deep) = (0, 0f32);
-                                for (a, b) in f0.grid.heights.iter().zip(&f1.grid.heights) {
-                                    if a != b {
-                                        moved += 1;
-                                        deep = deep.max((a - b).abs());
-                                    }
-                                }
-                                let rise = (f0.height(glam::DVec2::from(pts[1]))
-                                    - f0.height(glam::DVec2::from(pts[0])))
-                                .abs();
-                                ok.push((deep, rise, moved, pts.clone()));
-                            }
-                            Err(e) => {
-                                let key: String = e
-                                    .chars()
-                                    .filter(|c| !c.is_ascii_digit() && *c != '.' && *c != '-')
-                                    .collect();
-                                *errs.entry(key).or_default() += 1;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        println!("TRIED {tried}");
-        for (e, n) in errs {
-            println!("ERR {n} {e}");
-        }
-        ok.sort_by(|a, b| b.0.total_cmp(&a.0));
-        for o in ok.iter().take(30) {
-            println!(
-                "BEST deep {:.2} rise {:.2} moved {} {:?}",
-                o.0, o.1, o.2, o.3
-            );
-        }
     }
 }

@@ -31,6 +31,68 @@ const HILL: &str = include_str!("../scenes/hill-road.jsonl");
 
 const CART: &str = include_str!("../scenes/cart-road.jsonl");
 
+const RIVERSIDE: &str = include_str!("../scenes/riverside-cart-road.jsonl");
+
+#[test]
+fn a_road_bed_is_cut_from_the_base_land_whatever_the_build_order() {
+    let lines: Vec<Value> = RIVERSIDE
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let [generate, bank, bed] = &lines[..] else {
+        unreachable!("generate, the bank loop and the bed")
+    };
+    let build = |order: &[&Value]| {
+        let mut s = Session::default();
+        for &line in order {
+            send(&mut s, line.clone());
+        }
+        s
+    };
+    let ground = |s: &Session| -> Vec<f64> {
+        (5..=25)
+            .flat_map(|z| (110..=170).map(move |x| (x, z)))
+            .map(|(x, z)| height(s, x.into(), z.into()))
+            .collect()
+    };
+    let mut cut = build(&[generate, bank, bed]);
+    let bed_ground = ground(&cut);
+    assert_eq!(ground(&build(&[generate, bed, bank])), bed_ground);
+    let plan = serde_json::to_value(&cut.world).unwrap();
+    let mut reopened = Session::default();
+    send(&mut reopened, json!({"op":"map","plan":plan}));
+    assert_eq!(ground(&reopened), bed_ground);
+
+    // Natural ground is too steep for this cart road without its bed.
+    let mut natural = build(&[generate, bank]);
+    let base = ground(&natural);
+    let mut plain = bed.clone();
+    plain.as_object_mut().unwrap().remove("earthwork");
+    assert!(
+        natural
+            .execute(serde_json::from_value(plain).unwrap())
+            .is_err()
+    );
+    let deepest = base
+        .iter()
+        .zip(&bed_ground)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0., f64::max);
+    assert!(deepest > 0.5 && deepest <= 2. + 1e-6, "{deepest}");
+
+    // A shallower limit refuses the same line and leaves the ground as it was.
+    let mut shallow = bed.clone();
+    shallow["earthwork"] = json!({"max_cut": 0.2, "max_fill": 0.2});
+    assert!(
+        cut.execute(serde_json::from_value(shallow).unwrap())
+            .is_err()
+    );
+    assert_eq!(ground(&cut), bed_ground);
+    // Removing the bed restores the natural ground exactly.
+    send(&mut cut, json!({"op":"remove","id":bed["id"]}));
+    assert_eq!(ground(&cut), base);
+}
+
 #[test]
 fn loaded_carrier_follows_cart_bends_to_the_forecast_arrival() {
     let mut s = Session::default();

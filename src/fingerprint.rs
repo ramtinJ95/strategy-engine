@@ -282,6 +282,7 @@ record!(crate::Plan: environment, spans, relief, fills, hydrology, terrace, auto
 record!(World: environment, spans, relief, hydrology, terrace, auto_roads, roads, sites; skip graded);
 record!(Relief: seed, peak, half_pass, side);
 record!(crate::Fill: toe, end, top);
+record!(crate::Earthwork: max_grade, max_cut, max_fill, cut_slope, fill_slope, shoulder);
 impl Canonical for Vec<crate::Fill> {
     fn feed(&self, out: &mut Section) {
         // Old plans go straight to hydrology's option tag (0 or 1).
@@ -385,16 +386,7 @@ impl Canonical for Road {
                 // Roads on natural ground keep their earlier identity.
                 if let Some(e) = earthwork {
                     "earthwork.v1".feed(out);
-                    for limit in [
-                        e.max_grade,
-                        e.max_cut,
-                        e.max_fill,
-                        e.cut_slope,
-                        e.fill_slope,
-                        e.shoulder,
-                    ] {
-                        limit.feed(out);
-                    }
+                    e.feed(out);
                 }
             }
         }
