@@ -30,7 +30,7 @@ We start building [*A siege on the river*](design.md) when we can **shape, play 
 **Today:** Three building recipes, static roof landmarks, procedural 64×64 tiles and box walkers are still stand-ins. #235 softened shadows away from contact and added highlight roll-off (the basin capture contrasts a sharp rim shadow with a softer high spout). That is a lighting foundation, not a finished street.
 
 **To build — pipeline** (engine work; verify by loading assets and inspecting captures):
-- [ ] **Painted, modular 3D kit:** Load painted atlases and material maps at [16 px/m](engine-direction.md#3-asset-construction-and-the-painted-surface). Fit shared, instanced parts to seeded plans: stone bases, timber bays, plaster, arched windows, chimneys and tiled roofs over rectangular, round and joined wings. Use the same parts for picking, shadows, shelter and support.
+- [ ] **Painted, modular 3D kit:** Generate painted atlases and material maps at [16 px/m](engine-direction.md#3-asset-construction-and-the-painted-surface). Fit shared, instanced parts to seeded plans: stone bases, timber bays, plaster, arched windows, chimneys and tiled roofs over rectangular, round and joined wings. Use the same parts for picking, shadows, shelter and support.
 - [ ] **Light and material depth:** Preserve clay, slate and pale masonry through sun, shade and mist. Combine linear HDR lighting, authored exposure, warm glow, indirect light and grounded shadows with reusable finish layers. Keep painted surfaces stable in motion.
 - [ ] **Live graphics controls:** Compare individual effects on the same street without reloading. Extend F4 to show their cost. VSync and optional 120 Hz interpolation must leave 60 Hz simulation, orders and cargo unchanged.
 
@@ -40,7 +40,7 @@ We start building [*A siege on the river*](design.md) when we can **shape, play 
 - [ ] **Water in motion:** Show the bed through refracting shallows, deep blue-green pools and rippled reflections under the arch. Carry current over a curved lip to white impact foam. Feed a turning timber wheel through a raised millrace; its motion must agree with the water supply.
 - [ ] **Readable villagers & carts:** Replace solid-box walkers with readable stylized 3D villager/carrier silhouettes carrying visible loads (grain, flour, bread, timber, weapons).
 
-**Still open:** how to source the art and which formats to load. The visual target is settled; the choice of tools must support the same painted scale across the kit.
+**Art source (decided):** generate the art in code. Build part geometry, atlases and material maps from seeded recipes in the engine, not from an asset pack or authored model files. Every recipe keeps the same painted scale across the kit.
 
 **Exit check:** View the whole valley, then the mill frontage, in motion. With roofs on and labels off, identify the buildings, defences and carrier, trace the road uphill, then zoom to the wheel and back without losing the route.
 
@@ -100,7 +100,7 @@ We start building [*A siege on the river*](design.md) when we can **shape, play 
 **Already working in local draft sessions (#180, #209); do not rebuild:** a versioned dispatch module checked by a strict type checker before load, a fixed instruction budget and a 1 MiB memory cap, a reference working-street script that matches the compiled Rust dispatcher, and an explicit **Apply** that switches between ticks, keeps the running rule and shows the reason when a script is rejected. The admitted grammar is small (scalar guards, comparisons and returns for the one rule that decides how many units a crew loads), and no save records which script ran.
 
 **To build:**
-- [ ] **Save & reload live valley state:** Reopen the same seed and authored plan revision with live changes to buildings, roads, planting, closures and damage. Restore active deliveries, stock, weather/time and script state from the viewer or agent sessions without overwriting the source plan.
+- [ ] **Save & reload live valley state:** Reopen the same seed and authored plan revision with live changes to buildings, roads, planting, closures and damage. Restore active deliveries, stock, weather/time and script state from the viewer or agent sessions without overwriting the source plan. The save names the plan revision it runs on; land and drainage edits come back from that plan, not from the save.
 - [ ] **Scripts in live valley play:** Select, edit and **Apply** a dispatch script during live play on the streamed valley in the default viewer, not only in a draft session opened on a `.luau` file.
 - [ ] **Applied script in saves:** Record the exact applied script with the save so a reload restores the same rule. Owner decision: how a published revision records its script.
 - [ ] **Grow the typed API only as needed:** Extend the versioned API and grammar as far as the exit check and the first game rules require, keeping fixed budgets and strict checking at load.
@@ -116,7 +116,7 @@ Run **one saved, seeded streamed riverside valley** in the default viewer (no fi
 2. **Shape it.** Inspect a heatmap, draw and restyle a riverside patch, preview winter and return to leafy trees. Preview and place a gate or store. The lane reconnects without moving a pinned road or planting through the approach.
 3. **Play the edit.** Follow grain → flour → bread over the crossing as dusk turns to rainy night. Check hearths, gate lamps, wind, rain and shelter/river audio. Compare wet paving and water reflections independently at a fixed camera with F4 open. Resume and pan away and back while work continues.
 4. **Disrupt the route.** Close and reopen the crossing, breach a support and reassign a carrier mid-delivery. Verify routes, shelter, stock and cargo follow the visible changes.
-5. **Resume it.** Apply a live Luau dispatch edit and reload a mid-delivery save. Confirm the same edited bank, buildings, damage, rule, workers and goods. A human can still follow the delivery and operate the viewer responsively.
+5. **Resume it.** Apply a live Luau dispatch edit and reload a mid-delivery save. Confirm the edited bank returns from the plan revision the save names, with the same buildings, damage, rule, workers and goods. A human can still follow the delivery and operate the viewer responsively.
 
 Once this passes, **start building the game** (scouting, levy mustering, night sieges, combat, seasons, and economy in Luau).
 
