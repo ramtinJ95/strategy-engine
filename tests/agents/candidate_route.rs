@@ -112,7 +112,7 @@ fn candidate_route_matches_committed_trips_and_refusals() {
     assert_eq!(trip["forecast"]["size"], json!([0.6, 1.7, 0.6]));
 }
 
-fn journal(input: &str, exit: i32) -> String {
+pub(super) fn journal(input: &str, exit: i32) -> String {
     let child = Command::new(ENGINE)
         .arg("--journal")
         .stdin(Stdio::piped())

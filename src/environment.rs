@@ -306,7 +306,8 @@ fn daylight_all_minutes_follow_the_schedule_including_midnight() {
             "{m}"
         );
         assert!(actual.direct.abs_diff_eq(previous.direct, 0.00384), "{m}");
-        assert!(actual.ambient.abs_diff_eq(previous.ambient, 0.00189), "{m}");
+        // Steepest channel: morning blue rises (.58 − .15) / 240 ≈ .001792.
+        assert!(actual.ambient.abs_diff_eq(previous.ambient, 0.0018), "{m}");
         let turn = actual
             .direction
             .angle_between(previous.direction)

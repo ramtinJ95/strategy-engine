@@ -551,26 +551,28 @@ fn block_limits_include_the_boundary_not_the_next_sliver() {
     }
     s.load_support_fixture(&block([0., 0.05, 0.], [0.1; 3]))
         .unwrap();
-    let before = reply(&mut s, json!({"op":"shelter","at":[0,0.01,0]}));
+    // The accepted cube spans y=0..0.1. A one-metre cube straddling
+    // the floor would also cover 0.01, but would newly cover 0.2.
+    let probes =
+        |s: &mut Session| [0.01, 0.2].map(|y| reply(s, json!({"op":"shelter","at":[0,y,0]})));
+    let before = probes(&mut s);
+    // The fixture decodes both sizes and centres as f32.
     for (center, size) in [
-        ([0., 1., 0.], [1., 0.09, 1.]),
+        ([0., 1., 0.], [1., 0.1_f32.next_down(), 1.]),
         ([0., 1., 0.], [-1., 1., 1.]),
         ([7.500001, 1., 0.], [1.; 3]),
         ([-7.500001, 1., 0.], [1.; 3]),
         ([0., 1., 7.500001], [1.; 3]),
         ([0., 1., -7.500001], [1.; 3]),
         ([0., 7.500001, 0.], [1.; 3]),
-        ([0., 0.499999, 0.], [1.; 3]),
+        ([0., 0.5_f32.next_down(), 0.], [1.; 3]),
     ] {
         assert_eq!(
             s.load_support_fixture(&block(center, size)).unwrap_err(),
             "support fixture block outside test rig or too small",
             "{center:?} {size:?}"
         );
-        assert_eq!(
-            reply(&mut s, json!({"op":"shelter","at":[0,0.01,0]})),
-            before
-        );
+        assert_eq!(probes(&mut s), before, "{center:?} {size:?}");
     }
 }
 
