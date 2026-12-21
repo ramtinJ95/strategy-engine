@@ -344,7 +344,8 @@ Choose **Refit → Refit plot3**, then **Door**, **Size** or **Shell**. Each
 choice applies immediately if the building is idle and the new footprint,
 attachments, loaded approach and routes fit. **Done** closes the controls.
 The centre and site ID stay fixed. Width and depth are world X and Z in
-metres (4–6 each); changing the door side does not swap them.
+metres (4–6 each); changing the door side does not swap them. Placing or
+refitting a store reserves the 1.5 m loading canopy on the door side.
 
 The shell is architectural. Stock, crew homes, requests and production
 stay with the site ID. A store shell does not turn a bread order into a

@@ -25,14 +25,14 @@
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Done"}
-{"op":"advance","frames":235}
+{"op":"advance","frames":242}
 {"op":"settle"}
 {"op":"capture"}
-{"op":"advance","frames":690}
+{"op":"advance","frames":780}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Add 1 fuel at plot3"}
 {"op":"key","key":"P"}
-{"op":"advance","frames":400}
+{"op":"advance","frames":450}
 {"op":"settle"}
 {"op":"capture"}

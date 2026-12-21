@@ -162,10 +162,11 @@ impl Map<'_> {
                 hi = hi.max(start + reach);
             }
         }
-        // Search a full parcel beyond the stroke, covering the half-width,
-        // projecting attachments and road radius. Site::blocks checks the
-        // exact reservation on the fitted side, even across a seam.
-        let pad = MAX_PARCEL;
+        // Include projecting attachments across the seam. Site::blocks
+        // checks the exact reservation on the fitted side.
+        let pad = MAX_PARCEL * 0.5
+            + crate::Site::LOADING_REACH.max(crate::Site::WHEEL_REACH)
+            + routes::ROAD_RADIUS;
         let [x0, z0] = owner(side, lo - pad);
         let [x1, z1] = owner(side, hi + pad);
         for x in x0..=x1 {
@@ -327,14 +328,26 @@ impl RefitSite {
             }
             site.size = size.into();
         }
-        if let Some(role) = self.role
-            && site.construction.is_none_or(|c| c.archetype != role)
-        {
-            let seed = site.asset_seed.unwrap_or(seed);
-            crate::kit::kit()?.roll(site, role, seed);
+        if let Some(role) = self.role {
+            fit_shell(site, role, seed)?;
         }
         crate::validate_site(site)
     }
+}
+
+// Fit the river kit before any footprint or loaded-path check. The lantern
+// belongs to the loading store, not to the underlying plot.
+fn fit_shell(site: &mut crate::Site, role: crate::Archetype, seed: u32) -> Result<(), String> {
+    let kit = crate::kit::kit()?;
+    let seed = site.asset_seed.unwrap_or(seed);
+    if role == crate::Archetype::Store {
+        site.landmark = Some(crate::Landmark::Lantern);
+        kit.loading_store(site, seed);
+    } else {
+        site.landmark = None;
+        kit.roll(site, role, seed);
+    }
+    Ok(())
 }
 
 fn new_building(
@@ -359,7 +372,7 @@ fn new_building(
     };
     let mut site = crate::Site::new(at.to_array(), [5., 5.], Some(door));
     site.door_angle = Some(90.);
-    crate::kit::kit()?.roll(&mut site, role, recipe.seed);
+    fit_shell(&mut site, role, recipe.seed)?;
     crate::validate_site(&site)?;
     Ok(site)
 }

@@ -202,11 +202,13 @@ fn streamed_refit_keeps_the_bread_order_at_the_new_door() {
                 plan.door = Some(crate::Side::South);
                 plan.size = glam::DVec2::splat(4.);
                 let seed = plan.asset_seed.unwrap();
-                crate::kit::kit()
-                    .unwrap()
-                    .roll(&mut plan, crate::Archetype::Store, seed);
+                plan.landmark = Some(crate::Landmark::Lantern);
+                crate::kit::kit().unwrap().loading_store(&mut plan, seed);
                 let at = t.agents[2].position.unwrap();
-                assert!(glam::dvec2(at.x, at.z).distance(plan.entrance().unwrap().0) < 1.);
+                let (door, outside) = plan.entrance().unwrap();
+                // The load has turned onto the straight approach between the posts.
+                assert_eq!(at.x, door.x);
+                assert!(at.z > door.y && at.z < outside.y);
                 world.place("plot3".into(), plan).unwrap();
                 let camera = frame.view.camera.unwrap();
                 let mut poses = crate::render::Frame::default();
