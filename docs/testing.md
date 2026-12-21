@@ -2717,8 +2717,10 @@ bounds exclude the resident engine’s lane, agent and grid storage (up to
 until it succeeds.
 
 One 512-byte mask guards the union of all lane dependencies, even during
-holds and return trips. Conflicting saves fail as for a solo walk. Disjoint
-saves leave the trial running. Ticks allocate no memory and read no pages.
+holds and return trips. While the trial is moving, conflicting saves fail
+as for a solo walk and disjoint saves leave it running. Once a supply trial
+is in shortage, stalled or complete, any successful save clears it, just as
+in a resident session. Ticks allocate no memory and read no pages.
 
 ### Deliver stock across an unloaded pass
 
@@ -2745,11 +2747,24 @@ page and guards that page against saves even when no carrier visits it.
 [stock rules](#dispatch-from-finite-stock). Replacing a trial starts a
 new custody log. Evicting a region does not.
 
-The traffic budgets above apply to the entire plan, including stations.
-More than 1 MiB of decoded plan storage fails with `supply exceeds setup
-work budget` before reading pages. The resident limits on crews, requests,
-stock bins, production and custody history still apply. The optional
-`track_distance` and `surface_distance` commands remain resident-only.
+Without `--navigation`, `supply`, `restock`, `reorder` and `supply_plan`
+each report `<op> requires --regions --navigation`. For compatibility,
+`custody_trace` still reports
+`custody trace unsupported outside a resident session` in that mode.
+With navigation, malformed custody requests keep the streamed decoder’s error.
+
+The traffic budgets above cover the whole plan, including stations. Each
+distinct directed endpoint pair needs two profiles: loaded outbound and
+empty return. At most eight pairs fit. A ninth fails with
+`traffic exceeds shared profile budget`; too many page visits fail with
+`forecast exceeds page budget`.
+
+The plan-size checks run before any page read. More than 1 MiB of decoded
+plan storage fails with `supply exceeds setup work budget`. A bad goods ID,
+missing crew or invalid station input count can fail after earlier reads.
+The resident limits on crews, requests, stock bins, production and custody
+history still apply. The optional `track_distance` and `surface_distance`
+commands remain resident-only.
 The tests reconstruct the baked plan separately to compare all nine
 fingerprint sections; the streamed session never loads a whole plan.
 
