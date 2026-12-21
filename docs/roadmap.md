@@ -790,6 +790,7 @@ package without invalidating genuinely dry regions.
 - [ ] Define the format/version change and prefix `nav_cover` rows with their count in the digest, as for `sites`
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
 - [ ] [Read a strict authored extent and encode its digest](testing.md#read-an-authored-settlement-extent) without baking or replacing a session (in review: #179)
+- [ ] [Check the offset extent](testing.md#read-an-authored-settlement-extent) against resolved parcels, spans, relief, roads and doorway paths before binding a layout
 - [x] [Replay a bounded resident delivery journal and compare it without switching sessions](testing.md#replay-a-recorded-delivery-without-switching) (#106)
 - [ ] Accept a 2 MiB journal line terminated by CRLF just as with LF
 - [x] Test journal mismatch diagnostics directly for the seven sections beyond supply and custody (#151)
@@ -873,9 +874,10 @@ package without invalidating genuinely dry regions.
 
 The [authored extent reader](testing.md#read-an-authored-settlement-extent)
 keeps the readiness coordinates and river. The 64 × 64 region square starts
-at `[−1536,−2304]` with a flat, dry exterior. Next check: reject geometry
-outside the extent before binding a resolved layout. Decoding the inputs
-does not create a bake or a play slot.
+at `[−1536,−2304]` with a flat, dry exterior. Preflight places the lodge
+on page `[39,3]` and rejects a centred square without changing the plan.
+Next check: bind the resolved layout and descriptor to the exact source
+without creating a bake or a play slot.
 
 **Build:** integrate the preceding phases into one versioned scenario.
 Keep authored plans, rebuildable regions and play saves separate. Expose

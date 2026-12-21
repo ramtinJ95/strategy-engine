@@ -152,9 +152,10 @@ The readiness test reads 753 sites and the original 384 m relief with
 the spillway at `[88,40]`. `origin_m` is the minimum world X,Z in metres,
 not a translation. The intended 64 × 64 pages are 48 m each, ending at
 `[1536,768]`. Beyond the relief the exterior is flat and dry with no
-extra scenery. This step only decodes the inputs; it does not establish
-that the extent fits, bind a resolved layout, bake regions or open play.
-Resident and bake-only revisions do not consult `extent.json`.
+extra scenery. The reader only decodes the inputs. Call `preflight()` on
+the returned `AuthoredSource` to resolve the map in scratch space and
+check that it fits. Neither step binds a layout, bakes regions or opens
+play. Resident and bake-only revisions do not consult `extent.json`.
 
 The plan uses the [existing file and collection limits](#open-a-named-scenario-revision)
 and must be one `map` (`authored source requires one map`). Then read one
@@ -163,6 +164,22 @@ fields shown: unsigned 32-bit version, two signed 32-bit origin coordinates,
 two unsigned 32-bit counts and a generator name. Malformed JSON, missing,
 duplicate, extra or mistyped fields give `invalid extent descriptor`.
 Check `unsupported extent version` before `unsupported exterior generator`.
+
+Preflight checks both origin coordinates for 48 m alignment (`unaligned
+region origin`), then a square of 1–64 pages per axis (`invalid region
+dimensions`) and the upper corner in signed 32-bit metres (`region extent
+overflow`). The map must then pass the usual `map` checks. Keep the relief
+frame, full site parcels, resolved span footprints including banks and
+stairs, and every authored road, generated road and doorway path vertex
+inside the closed rectangle. This checks placement, not clearance, render
+overhang or assembly budgets.
+
+The lodge at `[364,-2150]` belongs to page `[39,3]`. Change the origin
+to `[-1536,-1536]` and the same plan fails with `authored geometry outside
+extent`. `AuthoredBounds::owner` assigns interior seams to the positive
+side, the exact upper edge to the last page, and no page to points
+outside. Run `cargo test --locked --test authored preflight_` to replay
+both placements and check that neither alters the revision.
 
 `digest_for_layout` takes a supplied 64-character lowercase hex layout
 digest, not a claim that the layout belongs to this plan. Use fingerprint
