@@ -35,7 +35,8 @@ pub enum Action {
     GpuStatus {},
     /// Compare resident work and the walkers in the displayed scene without repainting.
     ReplayState {},
-    /// Primary click at the centre of one exact, visible text label.
+    /// Primary click at the centre of one exact text label. A label
+    /// scrolled out of its panel is first scrolled into view.
     Click { label: String },
     /// Set resident valley controls by value. Omitted values keep their draft;
     /// use Preview valley and Commit valley to solve and publish as usual.
@@ -275,6 +276,8 @@ pub struct Driver {
     clock: DisplayTime,
     viewport: Rect,
     labels: Vec<(String, [f32; 2])>,
+    /// Labels laid out but scrolled out of their clip: centre and clip.
+    hidden: Vec<(String, Pos2, Rect)>,
     copied: Option<String>,
 }
 
@@ -356,6 +359,7 @@ impl Driver {
             clock: DisplayTime { frame: 0, hz },
             viewport: Rect::NOTHING,
             labels: Vec::new(),
+            hidden: Vec::new(),
             copied: None,
         };
         // Establish layout and hit regions before accepting the first click.
@@ -506,6 +510,7 @@ impl Driver {
                 self.paint(vec![])?;
             }
             Action::Click { label } => {
+                self.scroll_to(&label)?;
                 let mut matches = self.labels.iter().filter(|(s, _)| *s == label);
                 let (_, point) = matches
                     .next()
@@ -636,6 +641,31 @@ impl Driver {
         self.paint(vec![])
     }
 
+    /// Scroll a label laid out below or above its panel into view, as a
+    /// player would with the wheel over that panel.
+    fn scroll_to(&mut self, label: &str) -> Result<(), String> {
+        for _ in 0..8 {
+            if self.labels.iter().any(|(s, _)| s == label) {
+                return Ok(());
+            }
+            let Some(&(_, center, clip)) = self.hidden.iter().find(|(s, ..)| s == label) else {
+                return Ok(());
+            };
+            let delta = (clip.center().y - center.y).clamp(-2000., 2000.);
+            self.paint(vec![
+                Event::PointerMoved(clip.center()),
+                Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0., delta),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: Modifiers::NONE,
+                },
+            ])?;
+        }
+        Ok(())
+    }
+
     fn paint(&mut self, events: Vec<Event>) -> Result<(), String> {
         self.viewer.recording.begin();
         // Offscreen there is no swapchain to throttle a long replay.
@@ -696,12 +726,15 @@ impl Driver {
             }
         }
         self.labels.clear();
+        self.hidden.clear();
         for clipped in &out.shapes {
             if let egui::Shape::Text(t) = &clipped.shape {
                 let center = t.pos + t.galley.size() * 0.5;
+                let text = t.galley.text().to_owned();
                 if clipped.clip_rect.contains(center) {
-                    self.labels
-                        .push((t.galley.text().to_owned(), center.into()));
+                    self.labels.push((text, center.into()));
+                } else {
+                    self.hidden.push((text, center, clipped.clip_rect));
                 }
             }
         }
