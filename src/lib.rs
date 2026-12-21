@@ -98,7 +98,7 @@ pub enum Command {
         native_width: f64,
         points: [[f64; 2]; 2],
     },
-    /// Temporarily exclude one authored road from new resident trips, or reopen it.
+    /// Close or reopen one authored road, rerouting live crews up to the fork.
     RoadClosure {
         id: String,
         action: ClosureAction,
@@ -495,6 +495,16 @@ fn step_trial<T>(trial: Option<&mut T>, ticks: u32) -> Result<&mut T, String> {
 }
 
 impl Trial {
+    fn check_destination_move(&self, id: &str, from: DVec2, to: DVec2) -> Result<(), String> {
+        if from != to
+            && let Self::Traffic(t) = self
+            && t.destination_occupied(id)
+        {
+            return Err(format!("cannot move destination {id} until crews are home"));
+        }
+        Ok(())
+    }
+
     fn clock(&self) -> (u64, bool) {
         match self {
             Self::Solo(m) => (m.tick, m.moving()),
@@ -795,20 +805,20 @@ impl World {
     }
 
     fn place(&mut self, id: String, site: Site) -> Result<(), String> {
-        let name_error = site.level.is_some();
-        self.install_site(id, site, name_error)
+        let placed = self.replacement(&id, site)?;
+        self.sites.insert(id, placed);
+        Ok(())
     }
 
-    fn install_site(&mut self, id: String, site: Site, name_error: bool) -> Result<(), String> {
-        let placed = self.prepare_site(&id, site).map_err(|e| {
+    fn replacement(&self, id: &str, site: Site) -> Result<PlacedSite, String> {
+        let name_error = site.level.is_some();
+        self.prepare_site(id, site).map_err(|e| {
             if name_error {
                 format!("site {id}: {e}")
             } else {
                 e
             }
-        })?;
-        self.sites.insert(id, placed);
-        Ok(())
+        })
     }
 
     fn prepare_site(&self, id: &str, site: Site) -> Result<PlacedSite, String> {
@@ -1133,7 +1143,11 @@ impl Session {
                         .map_err(|e| format!("road {id}: {e}"))?;
                 }
                 for (id, site) in plan.sites {
-                    next.world.install_site(id, site, true)?;
+                    let placed = next
+                        .world
+                        .prepare_site(&id, site)
+                        .map_err(|e| format!("site {id}: {e}"))?;
+                    next.world.sites.insert(id, placed);
                 }
                 *world = next.world;
                 self.closed_road = None;
@@ -1210,7 +1224,15 @@ impl Session {
             Command::RoadClosure { id, action } => {
                 return self.road_closure(id, action).map(Reply::RoadClosure);
             }
-            Command::Site { id, site } => world.place(id, site)?,
+            Command::Site { id, site } => {
+                // Preserve validation errors and hypothetical previews. Only a
+                // valid commit that actually moves the destination is new.
+                let placed = world.replacement(&id, site)?;
+                if let (Some(old), Some(trial)) = (world.sites.get(&id), &self.trial) {
+                    trial.check_destination_move(&id, old.center, placed.center)?;
+                }
+                world.sites.insert(id, placed);
+            }
             Command::Vary { id, seed } => {
                 let mut site = world.sites.get(&id).ok_or("unknown site")?.plan.clone();
                 if site.prop.is_some() {
@@ -1389,7 +1411,7 @@ impl Session {
                     );
                 };
                 if matches!(command, Command::TrackDistance {}) {
-                    t.track_distance()?;
+                    t.track_distance(self.closed_road.as_deref())?;
                 }
                 return t.surface_distance().map(Reply::SurfaceDistance);
             }

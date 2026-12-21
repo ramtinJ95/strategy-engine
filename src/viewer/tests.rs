@@ -284,6 +284,47 @@ fn selection_rejection_and_rollback_keep_the_live_crew_allocation() {
 }
 
 #[test]
+fn releasing_an_occupied_mill_restores_the_original_crew() {
+    // Preview temporarily owns the trial. A release must check the same
+    // occupied destination rule as a direct Site command, not drop it.
+    for lines in [3, 5] {
+        let scene = include_str!("../../scenes/diversion.jsonl")
+            .lines()
+            .take(1)
+            .chain(
+                include_str!("../../tests/traces/live-closure.jsonl")
+                    .lines()
+                    .take(lines),
+            )
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut editor = Editor::load(&scene).unwrap();
+        let fingerprint = |e: &mut Editor| {
+            serde_json::to_value(e.session.execute(crate::Command::Fingerprint {}).unwrap())
+                .unwrap()
+        };
+        let before = fingerprint(&mut editor);
+        let agents = editor.session.traffic().unwrap().agents.as_ptr();
+        let original = editor.session.world.sites["mill"].center;
+        let mut input = Input::default();
+        input.press(&mut editor, input.pos(14., 0.));
+        assert_eq!(editor.selected.as_deref(), Some("mill"));
+        let end = input.pos(16., 0.);
+        input.send(&mut editor, Event::PointerMoved(end));
+        assert_ne!(editor.session.world.sites["mill"].center, original);
+        assert!(editor.session.traffic().is_none());
+        input.send(&mut editor, button(end, false));
+        assert_eq!(
+            editor.error.as_deref(),
+            Some("cannot move destination mill until crews are home")
+        );
+        assert_eq!(editor.session.world.sites["mill"].center, original);
+        assert_eq!(editor.session.traffic().unwrap().agents.as_ptr(), agents);
+        assert_eq!(fingerprint(&mut editor), before);
+    }
+}
+
+#[test]
 fn dragging_the_fountain_reconnects_the_bakery_before_release() {
     let mut editor = Editor::terrace();
     let mut input = Input::default();

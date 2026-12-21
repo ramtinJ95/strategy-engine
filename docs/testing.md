@@ -40,7 +40,7 @@ On maps without spans (including terrace-only maps), existing replies omit
 | `move_stairs` | Shift the flight to `x` on an existing terrace. Reconnect the roads on both levels. |
 | `road` | Set a 2 m wide road through two or more points. Segments must be ≥1 cm. Name the `level` at a [crossing](#put-two-roads-through-the-same-vertex). |
 | `native_road` | Set one straight [hill road](#walk-a-hill-road) on dry ground, with `native_width` in metres. |
-| `road_closure` | [Close or reopen one authored road](#close-a-road-to-new-trips) in an unrecorded resident session without a trial. |
+| `road_closure` | [Close or reopen one authored road](#close-a-road-to-new-trips) in an unrecorded resident session, including [live traffic and supply](#close-a-road-during-a-delivery). |
 | `site` | Set center, size and optional midpoint door (north/east/south/west). Omit the door for an obstacle. |
 | `remove` | Remove a known ID. |
 | `reset` | Clear this world. |
@@ -5288,9 +5288,11 @@ Traffic ticks must not allocate, even when a crew changes destination.
 The verification pass counts allocations on each step through departures,
 stair crossings, district changes, shortage and restock. Run just this
 check with `cargo test --locked --test traffic_allocations`.
-This isolated test runs inline. It excludes setup,
-orders between ticks, JSON and submission to the worker pool. Rayon's
-submission queue can still allocate when a caller starts a parallel batch.
+The inline checks exclude setup, orders between ticks and JSON. Separate
+one- and four-worker processes count all allocations across the live
+split through tick 721, including submission of those measured batches
+to a warmed pool. Cold worker startup and arbitrary Rayon batch submissions
+are not allocation-free guarantees.
 
 In the avenues fixture, replace the last flow with a copy of the first:
 only that pair shares a district (63 total). A trip from the bakery to
@@ -6093,11 +6095,10 @@ cargo test --locked --test agents road_closure
 ```
 
 Closing returns `{"result":"road_closure","id":"bridge","closed":true,"rerouted":[],"past_fork":[],"stranded":[]}`.
-Opening returns the same fields with `closed:false`. The lists are empty:
-this slice changes **new trips only**. Even a stopped or completed trial
-must be explicitly cleared before either order. The replay waits for the
-crew to come home before sending `clear_motion`; that command discards the
-trial, including its stock. A refusal never clears it.
+Opening returns the same fields with `closed:false`. The lists are empty
+when there is no trial. This replay explicitly discards the trial and its
+stock with `clear_motion` after the crew comes home. That is not necessary
+for traffic or supply. Solo travel still requires clearing first.
 
 The indoor endpoints are 23 m apart. The ridge adds two 6 m sides. At
 2 m/s and 60 ticks/s expect **690 → 1,050 → 690** for the three forecasts.
@@ -6121,8 +6122,7 @@ The carrier crosses [0, −6] at ticks 525 and 1,576, credits one unit at
 - The policy lives in the resident session, not the exported plan or
   the trial. It survives `clear_motion`. Reopen the ID before replacing or
   removing it. A successful `map`, `generate` or `reset` starts with all
-  roads open. Only a present closure appends `road_closure.v1` and its ID
-  to the `lanes` fingerprint; the plan digest does not change.
+  roads open. The policy does not change the plan digest.
   In contrast to the protocol `reset`, the viewer’s **Reset layout**
   restores the initial closure along with the opened scene.
 - Journal and recorded scenario sessions, including reopened slots,
@@ -6131,6 +6131,84 @@ The carrier crosses [0, −6] at ticks 525 and 1,576, credits one unit at
   because it describes the shared command set, not which commands the
   recorder accepts. No slot, journal replay or checkpoint carries a closure.
   `--regions` refuses with `road_closure unsupported outside a resident session`.
+
+### Close a road during a delivery
+
+Can we keep the two loads already on the bridge and send the other two
+around the ridge? Replay [the live order](../tests/traces/live-closure.jsonl)
+without clearing the trial:
+
+```sh
+{ head -1 scenes/diversion.jsonl; cat tests/traces/live-closure.jsonl; } |
+  target/release/strategy-engine | jq -c '
+    if .result=="road_closure" then .
+    elif .result=="surface_distance" then [.tick,.lanes_um]
+    elif .result=="traffic" then [.tick,.supply.requests[0].delivered,.status]
+    else empty end'
+cargo test --locked --test agents closure::live
+```
+
+At tick 270 the close order returns:
+
+```json
+{"result":"road_closure","id":"bridge","closed":true,"rerouted":[{"lane":0,"returning":false,"ids":[2,3]}],"past_fork":[{"lane":0,"returning":false,"ids":[0,1]}],"stranded":[]}
+```
+
+The fork is 7.5 m from the bakery. Count accepted movement, not time
+spent waiting or held. At exactly 225 walking ticks the leader can still
+turn; at 226 it cannot. At 270 the four have walked 9, 8, 7 and 6 m.
+The command takes no step and leaves all 30 m of surface credit intact.
+At 525, look for two residents on z = 0 and two on z = −6. One load
+has arrived by 700; the last bridge carrier arrives at 720 and releases
+that corridor on the same tick. The other loads arrive over the ridge.
+All four return by the ridge: expect 116 m outbound, 140 m homeward,
+four credits and no outstanding tickets at completion (tick 2,337).
+
+- Both actions replan future trips, including return legs and supply
+  requests. `rerouted` includes queued residents whose route changes.
+  `past_fork` lists those newly committed to finish the old leg; another
+  order does not turn them back. Arrived residents keep their credit and
+  appear in neither list. Each group gives the lane, direction and all IDs.
+  The lane forecast shows the new route. A hold or release still acts on
+  the whole lane; a new `avoid` on a split leg gives `cannot divert a split leg`.
+- **Check `stranded` before assuming the order applied.** Any entry means
+  nothing changed: `closed` shows the previous state and both other lists
+  are empty. Each entry gives `lane`, `request` (null when inapplicable),
+  `returning`, `error` and active `tickets`. A disconnected or blocked
+  route, conflicting right of way or invalid distance accounting refuses
+  the whole order. No stock or reservation is discarded. This refusal is
+  a `road_closure` result, not an `error`: it does not change the process
+  exit code. Preflight checks more than current walkers. An idle lane,
+  return leg or unassigned request can veto a closure even when nobody
+  on the road needs that route.
+
+The `lanes` fingerprint can include three closure suffixes:
+
+- `road_closure.v1` and the road ID appear only while closed.
+- `walked_prefix.v1` records the old leg’s group when an accepted order
+  finds someone past the fork. The lane keeps that history until its next
+  turn, even after the last arrival releases the road.
+- `closure_distance.v1` starts with the first accepted close while tracking
+  distance, or when tracking starts with a road closed. It stays until the
+  trial is discarded, even if nobody uses that road.
+
+For example, close and reopen the unused `ridge` at tick 160. Only an
+untracked trial restores the original fingerprint. With `track_distance`
+at tick zero, the traffic and distance replies still match a run that
+never closed the road, but the `lanes` hashes differ.
+
+#### CHANGED REPLIES — owner to confirm
+
+Both `--schema` and `--journal --schema` change the `road_closure` command
+description to “Close or reopen one authored road, rerouting live crews up
+to the fork.” Only `--schema` includes the revised `RoadClosure` reply:
+`rerouted`, `past_fork` and `stranded` lose `maxItems: 0`. Their items
+reference the new `Carriers` (first two lists) and `Stranded` definitions.
+The reply description now explains that a nonempty `stranded` means
+nothing was committed. Recorded sessions still refuse the command.
+
+Even without a closure, moving an occupied destination now [refuses the
+edit](#what-an-edit-does-to-a-live-delivery) instead of ending the trial.
 
 ### What an edit does to a live delivery
 
@@ -6155,6 +6233,13 @@ describe a **new trip**. No carriers were transferred. Even resubmitting
 the identical mill or cutting the only connection ends the trial. A
 rejected layout instead leaves the next tick's replies byte-for-byte
 identical to an untouched session.
+
+Moving the mill with `site` from x = 14 to 16 while its crew is away
+returns `cannot move destination mill until crews are home`, even without
+a road closure. Previewing that move is still allowed. From the first
+departure through tick 1,560 the delivery stays intact. The same move
+applies when the fourth carrier reaches home at 1,561, one tick before
+the idle crew is retired. A queued crew that has not left does not count.
 
 To keep the delivery running, [divert a held convoy](#divert-a-loaded-convoy)
 before it passes the fork. This excludes one road for one leg, not for
@@ -6273,10 +6358,10 @@ Each group gives an exact `count` and up to 256 `ids` (lowest first).
 A rejected edit gives `invalid_edit` and `error` instead of lanes.
 Neither result changes the trial or records an order.
 
-These routes describe what exists under today's rules, not what will
-happen to carriers past the fork. The owner still needs to decide what
-a crossing closure covers (including access paths) and how to commit
-edits while carriers are en route.
+These are hypothetical layout edits, not closure orders. After a
+[live closure](#close-a-road-during-a-delivery), more than one row can
+have the same lane index: one for each route still in use, with its own
+residents and cargo.
 
 The query uses one scratch layout, at most one route solve per active
 lane and a single pass over their residents. It rebuilds the scratch graph
@@ -6508,8 +6593,10 @@ For Rust clients, serialize `frame.compact()` or the frame itself.
 
 Selecting a site or stairs leaves the live trial in place. A valid drag
 preview suspends it without copying the crew. Escape, leaving the view
-or an invalid release restores the original trial. Committing a layout
-change still clears the trial.
+or an invalid release restores the original trial. Releasing a moved,
+occupied destination restores it too, with the [same refusal as a site
+command](#what-an-edit-does-to-a-live-delivery). Committing another
+layout change still clears the trial.
 
 Run [compare.jsonl](../tests/traces/compare.jsonl) with `--drive scenes/courtyard.json`.
 **Pin trip** (T) keeps the original door pair, body and speed as the layout
