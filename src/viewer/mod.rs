@@ -1287,8 +1287,11 @@ impl Workbench {
     ) -> Result<crate::DrawStats, String> {
         if self.editor.dirty {
             self.rendered = None;
-            let geometry =
-                renderer.upload(self.editor.displayed_world(), self.geometry.as_ref())?;
+            let geometry = renderer.upload_at(
+                self.editor.displayed_world(),
+                self.geometry.as_ref(),
+                (seconds % crate::render::MOTION_PERIOD) as f32,
+            )?;
             if let Some(bytes) = recording.uploads() {
                 bytes.static_scene += geometry.upload.geometry_bytes();
             }

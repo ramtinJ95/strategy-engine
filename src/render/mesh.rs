@@ -30,18 +30,40 @@ pub(super) struct Block {
     axes: [[f32; 3]; 3],
 }
 
-/// A block on a rotor: its rest pose, then the hub and turning rate in
-/// rad/s about the unit axle. The vertex shader turns it on the
-/// presentation clock.
+/// A block on a rotor: its rest pose, the hub and turning rate in rad/s,
+/// then the unit axle and the phase, the angle at presentation time zero.
+/// The vertex shader turns it to `rate * seconds + phase` about the axle.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct Turning {
     block: Block,
     spin: [f32; 4],
-    axle: [f32; 3],
+    axle: [f32; 4],
+}
+
+/// Give rebuilt rotor pieces the angle their rotor had reached at `now`
+/// in the pieces `before`, so a change of rate continues from the shown
+/// pose instead of jumping to where the new rate would have been. A
+/// rotor is matched by its hub and axle; a new one starts at rest.
+pub(super) fn carry(turning: &mut [Turning], before: &[Turning], now: f32) {
+    let key = |t: &Turning| {
+        let [x, y, z, _] = t.spin.map(f32::to_bits);
+        let [a, b, c, _] = t.axle.map(f32::to_bits);
+        [x, y, z, a, b, c]
+    };
+    for t in turning {
+        if let Some(old) = before.iter().find(|old| key(old) == key(t)) {
+            t.axle[3] = (old.angle(now) - t.spin[3] * now).rem_euclid(TAU);
+        }
+    }
 }
 
 impl Turning {
+    /// The angle shown at a presentation time, in [0, TAU).
+    pub(super) fn angle(&self, seconds: f32) -> f32 {
+        (self.spin[3] * seconds + self.axle[3]).rem_euclid(TAU)
+    }
+
     /// World bounds of everything this piece sweeps, if it turns at all.
     #[cfg(any(test, feature = "viewer"))]
     pub(super) fn sweep(&self) -> Option<[DVec3; 2]> {
@@ -313,7 +335,7 @@ pub(super) struct Mesh<'a> {
     pub buildings: Buildings,
     pub sections: Vec<Section<'a>>,
     /// The solved water that turns rotors on instanced shells.
-    pub flow: Option<&'a (dyn Fn(DVec2) -> crate::terrain::Water + Sync)>,
+    pub flow: Option<&'a (dyn Fn(DVec2) -> Option<crate::terrain::Water> + Sync)>,
 }
 
 impl<'a> Mesh<'a> {
@@ -812,6 +834,11 @@ impl<'a> Mesh<'a> {
         // match requires identical position and material. Raised crowns
         // retain all their corners to bound the upload size of a page.
         let mut recent = [u32::MAX; 128];
+        let rates: Vec<f32> = model
+            .rotors
+            .iter()
+            .map(|r| self.flow.map_or(0., |water| wrapped_rate(r.rate(water))))
+            .collect();
         for (k, (part, pieces)) in model.parts().enumerate() {
             // Tree parts carry no section and so no rotor pieces.
             let base = model.sections.get(k).map(|s| s.range.start);
@@ -822,6 +849,34 @@ impl<'a> Mesh<'a> {
             let instance_blocks = instance_shell
                 && (matches!(part, Part::Floor | Part::Wall | Part::Roof) || site.gate());
             for (j, (shape, paint)) in pieces.enumerate() {
+                // Every rotor turns as one instanced rigid body, whatever
+                // the site; without solved water (picking) it stands at rest.
+                if let Some(k) = base.and_then(|base| {
+                    model
+                        .rotors
+                        .iter()
+                        .position(|r| r.pieces.contains(&(base + j)))
+                }) {
+                    let Shape::Block {
+                        center,
+                        axes: [x, y, z],
+                    } = shape
+                    else {
+                        panic!("rotor pieces must be blocks");
+                    };
+                    super::atlas::check_code(paint[3]);
+                    let rotor = &model.rotors[k];
+                    self.blocks.turning.push(Turning {
+                        block: Block {
+                            center: center.to_array(),
+                            paint,
+                            axes: [x, y, z].map(|v| v.to_array()),
+                        },
+                        spin: rotor.hub.extend(rates[k]).to_array(),
+                        axle: rotor.axle.extend(0.).to_array(),
+                    });
+                    continue;
+                }
                 if part == Part::Door
                     && !instance_blocks
                     && let Some(leaf) = moving.as_deref_mut()
@@ -853,24 +908,11 @@ impl<'a> Mesh<'a> {
                         if instance_blocks && !(lamps.is_some() && paint == crate::geometry::GLASS)
                         {
                             super::atlas::check_code(paint[3]);
-                            let block = Block {
+                            self.blocks.poses.push(Block {
                                 center: center.to_array(),
                                 paint,
                                 axes: [x, y, z].map(|v| v.to_array()),
-                            };
-                            let rotor = base.and_then(|base| {
-                                model.rotors.iter().find(|r| r.pieces.contains(&(base + j)))
                             });
-                            if let (Some(water), Some(rotor)) = (self.flow, rotor) {
-                                let rate = wrapped_rate(rotor.rate(water));
-                                self.blocks.turning.push(Turning {
-                                    block,
-                                    spin: rotor.hub.extend(rate).to_array(),
-                                    axle: rotor.axle.to_array(),
-                                });
-                            } else {
-                                self.blocks.poses.push(block);
-                            }
                             continue;
                         }
                         let start = self.vertices.len();
@@ -944,7 +986,23 @@ impl<'a> Mesh<'a> {
             mesh.vertices.clear();
             mesh.indices.clear();
             mesh.sections.clear();
+            mesh.blocks.turning.clear();
             mesh.site(id, site, None, None, false);
+            // Rotors are picked by the volume they sweep, which holds the
+            // wheel at every angle it can be drawn.
+            let model = &site.model;
+            for rotor in &model.rotors {
+                if let Some(depth) = rotor.swept(&model.pieces[rotor.pieces.clone()], origin, step)
+                    && depth < nearest
+                {
+                    let section = model
+                        .sections
+                        .iter()
+                        .find(|s| s.range.contains(&rotor.pieces.start));
+                    nearest = depth;
+                    selected = section.map(|s| (id, s.part));
+                }
+            }
             for section in &mesh.sections {
                 if section.part == Part::Roof && Some(section.id) == cutaway {
                     continue;
@@ -1699,5 +1757,83 @@ mod tests {
             }
         }
         assert!(hits > 30 && hits < 210);
+    }
+
+    #[test]
+    fn turning_wheels_keep_their_phase_read_local_water_and_pick_as_drawn() {
+        let world = super::super::tests::load("river");
+        let mill = &world.sites["plot2"];
+        let rotor = &mill.model.rotors[0];
+        // A wet region lattice that ends short of the wheel: the paddles
+        // read no water there instead of sampling past its edge.
+        let wet = crate::terrain::Sample {
+            depth: 0.5,
+            current: glam::Vec2::X,
+            wetness: 1.,
+            discharge_lps: 900.,
+        };
+        let grid = crate::terrain::Lattice::with_water(
+            DVec2::splat(-16.),
+            16,
+            0,
+            vec![0.; 17 * 17],
+            Some(vec![wet; 17 * 17]),
+        );
+        assert!(grid.water_within(rotor.bottom()).is_none());
+        let sites = [("plot2".to_owned(), mill.clone())].into();
+        super::super::buffers::RegionMeshes::prepare(&grid, &sites);
+
+        // A new rate continues from the angle shown at the change, a
+        // stopped wheel holds its pose, and the clock wraps seamlessly.
+        let at_rest = Mesh::sites(&mut [("plot2", mill)]).blocks.turning;
+        assert_eq!(at_rest.len(), rotor.pieces.len());
+        let with_rate = |rate: f32| {
+            let mut pieces = at_rest.clone();
+            for t in &mut pieces {
+                t.spin[3] = wrapped_rate(rate);
+            }
+            pieces
+        };
+        let slow = with_rate(0.4);
+        let mut fast = with_rate(0.6);
+        carry(&mut fast, &slow, 5.);
+        let mut stopped = with_rate(0.);
+        carry(&mut stopped, &fast, 9.);
+        let period = super::super::MOTION_PERIOD as f32;
+        let same = |a: f32, b: f32| (a - b).abs().min(TAU - (a - b).abs()) < 1e-3;
+        for ((s, f), x) in slow.iter().zip(&fast).zip(&stopped) {
+            assert!(
+                same(s.angle(5.), f.angle(5.)),
+                "{} {}",
+                s.angle(5.),
+                f.angle(5.)
+            );
+            assert!(same(f.angle(9.), x.angle(9.)) && same(x.angle(9.), x.angle(300.)));
+            assert!(same(f.angle(5.), f.angle(5. + period)));
+        }
+
+        // Cast along the axle onto a paddle turned to any angle: the pick
+        // lands on the mill wherever the wheel is drawn.
+        let hub = rotor.hub.as_dvec3();
+        let axle = rotor.axle.as_dvec3();
+        let outer = mill.model.pieces[rotor.pieces.clone()]
+            .iter()
+            .filter_map(|(s, _)| match s {
+                Shape::Block { center, .. } => Some(center.as_dvec3()),
+                Shape::Triangle(_) => None,
+            })
+            .max_by(|a, b| (*a - hub).length().total_cmp(&(*b - hub).length()))
+            .unwrap();
+        for step in 1..12 {
+            let turned = glam::DQuat::from_axis_angle(axle, f64::from(step) * 0.29) * (outer - hub);
+            let at = hub + turned;
+            let cast = Cast::segment(at + axle * 3., at, DVec3::ZERO);
+            let id = "plot2".to_owned();
+            assert_eq!(
+                Mesh::pick_sites([(&id, mill)].into_iter(), cast, None),
+                Some((id.clone(), Part::Wall)),
+                "step {step}"
+            );
+        }
     }
 }

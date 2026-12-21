@@ -56,6 +56,16 @@ pub enum Archetype {
     Bakery,
 }
 
+impl Archetype {
+    pub(crate) const ALL: [Self; 5] = [
+        Self::House,
+        Self::Mill,
+        Self::Watermill,
+        Self::Store,
+        Self::Bakery,
+    ];
+}
+
 /// Space reserved above the plot for trees and future attachments.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -110,19 +120,29 @@ pub(crate) struct Gable {
     pub overhang: f32,
 }
 
-/// An undershot wheel: its buckets dip into the flow below the hub, and
-/// its rim runs at a fixed fraction of the current that meets them.
+/// A paddle wheel that turns about a horizontal axle. Its paddles dip into
+/// the flow below the hub, and its rim runs at a fixed fraction of the
+/// current that meets them. A building kit names the rotor it carries.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Wheel {
-    /// Largest radius to the bucket tips; the wall height may cap it.
+pub(crate) struct Rotor {
+    pub mount: Mount,
+    /// Largest radius to the paddle tips; the wall height may cap it.
     pub radius_cm: u16,
-    /// Even, so that arms land on every other bucket.
-    pub buckets: u32,
-    /// Immersion at which the buckets take the full current.
+    /// Even, so that arms land on every other paddle.
+    pub paddles: u32,
+    /// Immersion at which the paddles take the full current.
     pub dip_cm: u16,
     /// Rim speed as a fraction of the current across the wheel.
     pub rim_ratio: f32,
+}
+
+/// Where a rotor's axle leaves the building.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Mount {
+    /// Square out of the end wall, from a bearing on the wall.
+    End,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -145,6 +165,9 @@ struct Building {
     side_bays: Vec<Bay>,
     plaster: Vec<Finish>,
     tiles: Vec<Finish>,
+    /// A rotor from `rotors` that every building of this kind carries.
+    #[serde(default)]
+    rotor: Option<String>,
 }
 
 /// Shared part library in assets/buildings.json. Lengths in metres unless noted.
@@ -162,7 +185,7 @@ pub(crate) struct BuildingKit {
     pub hip: Hip,
     /// Full lip from the wall; town plots must fit the old planting line.
     pub town_eave_lip: f32,
-    pub waterwheel: Wheel,
+    rotors: std::collections::BTreeMap<String, Rotor>,
     house: Building,
     mill: Building,
     watermill: Building,
@@ -233,17 +256,24 @@ impl BuildingKit {
         if !(0.18..0.26).contains(&kit.town_eave_lip) {
             return Err("town_eave_lip must be at least 0.18 m and below 0.26 m".into());
         }
-        let wheel = &kit.waterwheel;
-        if !(60..=160).contains(&wheel.radius_cm)
-            || !(8..=40).contains(&wheel.buckets)
-            || !wheel.buckets.is_multiple_of(2)
-            || !(5..=60).contains(&wheel.dip_cm)
-            || !(0.1..=0.9).contains(&wheel.rim_ratio)
-        {
-            return Err(
-                "waterwheel needs radius_cm 60..160, an even 8..40 buckets, dip_cm 5..60 and rim_ratio 0.1..0.9"
-                    .into(),
-            );
+        for (name, rotor) in &kit.rotors {
+            if !(60..=160).contains(&rotor.radius_cm)
+                || !(8..=40).contains(&rotor.paddles)
+                || !rotor.paddles.is_multiple_of(2)
+                || !(5..=60).contains(&rotor.dip_cm)
+                || !(0.1..=0.9).contains(&rotor.rim_ratio)
+            {
+                return Err(format!(
+                    "rotor {name} needs radius_cm 60..160, an even 8..40 paddles, dip_cm 5..60 and rim_ratio 0.1..0.9"
+                ));
+            }
+        }
+        for archetype in Archetype::ALL {
+            if let Some(name) = &kit.building(archetype).rotor
+                && !kit.rotors.contains_key(name)
+            {
+                return Err(format!("{archetype:?} names an unknown rotor {name}"));
+            }
         }
         if !(0.2..=0.8).contains(&kit.hip.ridge_fraction) {
             return Err("hip ridge_fraction must be 0.2..0.8".into());
@@ -303,6 +333,22 @@ impl BuildingKit {
         Ok(kit)
     }
 
+    fn building(&self, archetype: Archetype) -> &Building {
+        match archetype {
+            Archetype::House => &self.house,
+            Archetype::Mill => &self.mill,
+            Archetype::Watermill => &self.watermill,
+            Archetype::Bakery => &self.bakery,
+            Archetype::Store => &self.store,
+        }
+    }
+
+    /// The rotor every building of this kind carries, if any.
+    pub(crate) fn rotor(&self, archetype: Archetype) -> Option<&Rotor> {
+        let name = self.building(archetype).rotor.as_ref()?;
+        Some(&self.rotors[name])
+    }
+
     pub(crate) fn roll(&self, site: &mut Site, archetype: Archetype, seed: u32) {
         fn height([low, high]: [u16; 2], roll: &mut Stream) -> f32 {
             (u32::from(low) + roll.pick(u32::from(high - low) + 1)) as f32 / 100.
@@ -310,13 +356,7 @@ impl BuildingKit {
         fn choose<T: Copy>(values: &[T], roll: &mut Stream) -> T {
             values[roll.pick(values.len() as u32) as usize]
         }
-        let b = match archetype {
-            Archetype::House => &self.house,
-            Archetype::Mill => &self.mill,
-            Archetype::Watermill => &self.watermill,
-            Archetype::Bakery => &self.bakery,
-            Archetype::Store => &self.store,
-        };
+        let b = self.building(archetype);
         let roll = &mut Stream::new(seed, 0);
         site.asset_seed = Some(seed);
         site.wall_height = Some(height(b.wall_cm, roll));

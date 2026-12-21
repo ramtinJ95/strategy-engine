@@ -138,6 +138,60 @@ pub(crate) struct Rotor {
     pub pieces: Range<usize>,
 }
 
+impl Rotor {
+    /// Ray parameter where a cast from `start` along `step` first meets
+    /// the volume this rotor sweeps as it turns: the cylinder about its
+    /// axle that holds every piece. Picking reads this volume, so a click
+    /// lands on the rotor at whatever angle it is shown.
+    pub(crate) fn swept(
+        &self,
+        pieces: &[(Shape, Paint)],
+        start: DVec3,
+        step: DVec3,
+    ) -> Option<f64> {
+        let (hub, axle) = (self.hub.as_dvec3(), self.axle.as_dvec3());
+        let (mut radius, mut half) = (0f64, 0f64);
+        for (shape, _) in pieces {
+            let Shape::Block { center, axes } = shape else {
+                continue;
+            };
+            for corner in 0..8 {
+                let p = (0..3).fold(center.as_dvec3() - hub, |p, k| {
+                    let sign = if corner & (1 << k) == 0 { -1. } else { 1. };
+                    p + axes[k].as_dvec3() * sign
+                });
+                let along = p.dot(axle);
+                radius = radius.max((p - axle * along).length());
+                half = half.max(along.abs());
+            }
+        }
+        let (o, d) = (start - hub, step);
+        let (oa, da) = (o.dot(axle), d.dot(axle));
+        let (op, dp) = (o - axle * oa, d - axle * da);
+        let mut hits = Vec::with_capacity(4);
+        let a = dp.length_squared();
+        let b = 2. * op.dot(dp);
+        let disc = b * b - 4. * a * (op.length_squared() - radius * radius);
+        if a > 0. && disc >= 0. {
+            hits.extend(
+                [-1., 1.]
+                    .map(|s| (-b + s * disc.sqrt()) / (2. * a))
+                    .into_iter()
+                    .filter(|t| (oa + t * da).abs() <= half),
+            );
+        }
+        if da != 0. {
+            hits.extend(
+                [-half, half]
+                    .map(|s| (s - oa) / da)
+                    .into_iter()
+                    .filter(|t| (op + dp * *t).length() <= radius),
+            );
+        }
+        hits.into_iter().filter(|t| *t >= 0.).min_by(f64::total_cmp)
+    }
+}
+
 #[derive(Default, Debug, PartialEq)]
 pub(crate) struct Model {
     slots: Box<[SupportSlot]>,

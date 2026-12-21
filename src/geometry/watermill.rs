@@ -17,8 +17,19 @@ impl Site {
     // Reserve to the axle tip (0.44 - 0.13 + 0.86 / 2), rounded out.
     pub(crate) const WHEEL_REACH: f64 = 0.75;
 
+    /// The rotor this building's kit carries and the outward axle it
+    /// turns about.
+    pub(crate) fn rotor(&self) -> Option<(&'static crate::kit::Rotor, Vec3)> {
+        let archetype = self.construction?.archetype;
+        let rotor = crate::kit::kit().ok()?.rotor(archetype)?;
+        let axle = match rotor.mount {
+            crate::kit::Mount::End => self.jamb().0.cross(UP),
+        };
+        Some((rotor, axle))
+    }
+
     pub(crate) fn wheel_end(&self) -> Option<Vec3> {
-        self.watermill().then(|| self.jamb().0.cross(UP))
+        self.rotor().map(|(_, axle)| axle)
     }
 }
 
@@ -119,7 +130,7 @@ impl Model {
         width: f32,
         depth: f32,
         wall: f32,
-        kit: &crate::kit::Wheel,
+        kit: &crate::kit::Rotor,
     ) {
         let along = UP.cross(out);
         let r = (depth * 0.44)
@@ -134,7 +145,7 @@ impl Model {
         let first = self.pieces.len();
         self.block(hub, size(0.45, 0.45, 0.54), IRON);
         self.block(hub - out * 0.13, size(0.3, 0.3, 0.86), END);
-        let buckets = kit.buckets;
+        let buckets = kit.paddles;
         let half_step = PI / buckets as f32;
         for i in 0..buckets {
             let (s, c) = (2. * half_step * i as f32).sin_cos();

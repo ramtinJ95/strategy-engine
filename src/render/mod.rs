@@ -400,7 +400,7 @@ fn pipeline(
     let turning_layout = [Some(gpu::VertexBufferLayout {
         array_stride: size_of::<mesh::Turning>() as u64,
         step_mode: gpu::VertexStepMode::Instance,
-        attributes: &gpu::vertex_attr_array![0=>Float32x3,1=>Unorm8x4,2=>Float32x3,3=>Float32x3,4=>Float32x3,5=>Float32x4,6=>Float32x3],
+        attributes: &gpu::vertex_attr_array![0=>Float32x3,1=>Unorm8x4,2=>Float32x3,3=>Float32x3,4=>Float32x3,5=>Float32x4,6=>Float32x4],
     })];
     let scene_layout = [Some(gpu::VertexBufferLayout {
         array_stride: size_of::<Vertex>() as u64,
@@ -895,7 +895,8 @@ impl Renderer {
                     buffers::Kind::Indexed { .. } => {
                         p.count / 3
                             + p.blocks.as_ref().map_or(0, |b| {
-                                12 * (b.count + b.turning.as_ref().map_or(0, |(_, n)| *n))
+                                12 * (b.count
+                                    + b.turning.as_ref().map_or(0, |(_, t)| t.len() as u32))
                             })
                     }
                     buffers::Kind::Trees { fir, .. } => {
@@ -1011,9 +1012,10 @@ impl Renderer {
             }
             let mut turning_bound = false;
             for blocks in geometry.pages().filter_map(|p| p.blocks.as_deref()) {
-                let Some((turning, count)) = &blocks.turning else {
+                let Some((turning, pieces)) = &blocks.turning else {
                     continue;
                 };
+                let count = &(pieces.len() as u32);
                 if !turning_bound {
                     batches.turning.bind(&mut pass, &mut stats);
                     pass.set_index_buffer(self.cube.slice(..), gpu::IndexFormat::Uint32);

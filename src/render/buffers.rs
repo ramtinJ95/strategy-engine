@@ -111,8 +111,9 @@ impl Water {
 pub(super) struct BlockBatch {
     pub poses: gpu::Buffer,
     pub count: u32,
-    /// Rotor pieces and their count, if the page has any.
-    pub turning: Option<(gpu::Buffer, u32)>,
+    /// Rotor pieces, if the page has any, with the copy a rebuilt page
+    /// carries each rotor's phase from.
+    pub turning: Option<(gpu::Buffer, Vec<super::mesh::Turning>)>,
     pub chunks: Vec<Chunk>,
     pub roofs: BTreeMap<String, Range<u32>>,
 }
@@ -285,7 +286,7 @@ impl Sites {
         group
             .iter()
             .flat_map(|(_, site)| &site.model.rotors)
-            .map(|rotor| super::mesh::wrapped_rate(rotor.rate(|p| world.water(p))))
+            .map(|rotor| super::mesh::wrapped_rate(rotor.rate(|p| Some(world.water(p)))))
             .collect()
     }
 
@@ -501,7 +502,9 @@ impl RegionMeshes {
             };
             group.push((id.as_str(), s));
         }
-        let water = |p| grid.water_at(p);
+        // A rotor can reach past its region's halo; there it reads no water
+        // (a bake refuses a wet one).
+        let water = |p| grid.water_within(p);
         let flowing = Mesh {
             flow: Some(&water),
             ..Mesh::default()
@@ -646,6 +649,7 @@ impl super::Emission {
             previous,
             site_groups(world, previous),
             Some(self.lamps),
+            0.,
         )?;
         Ok(self.geometry.insert(next))
     }
@@ -657,12 +661,23 @@ impl Renderer {
         world: &World,
         previous: Option<&Geometry>,
     ) -> Result<Geometry, String> {
-        self.upload_sites::<false>(world, previous, site_groups(world, previous), None)
+        self.upload_at(world, previous, 0.)
+    }
+
+    /// Upload at a presentation time (render::MOTION_PERIOD wrapped), so
+    /// that a rotor whose rate changes keeps the angle it has reached.
+    pub(crate) fn upload_at(
+        &self,
+        world: &World,
+        previous: Option<&Geometry>,
+        clock: f32,
+    ) -> Result<Geometry, String> {
+        self.upload_sites::<false>(world, previous, site_groups(world, previous), None, clock)
     }
 
     #[cfg(test)]
     pub(super) fn upload_reference(&self, world: &World) -> Result<Geometry, String> {
-        self.upload_sites::<true>(world, None, site_groups(world, None), None)
+        self.upload_sites::<true>(world, None, site_groups(world, None), None, 0.)
     }
 
     // The pre-instancing layout, for paired draws on
@@ -693,7 +708,7 @@ impl Renderer {
                 groups.insert((cell, i + 1), group);
             }
         }
-        self.upload_sites::<false>(world, None, groups, None)
+        self.upload_sites::<false>(world, None, groups, None, 0.)
     }
 
     fn surface(
@@ -747,6 +762,7 @@ impl Renderer {
         previous: Option<&Geometry>,
         groups: Groups<'_>,
         lamps: Option<super::emission::Lamps>,
+        clock: f32,
     ) -> Result<Geometry, String> {
         let mut upload = StaticUpload::default();
         let terrain = TerrainKey {
@@ -805,16 +821,31 @@ impl Renderer {
                     .collect();
                 let rates = Sites::rates(world, &group);
                 let mut prefix_bytes = 0;
-                let water = |p| world.water(p);
+                let water = |p| Some(world.water(p));
                 let flowing = Mesh {
                     flow: Some(&water),
                     ..Mesh::default()
                 };
+                // The rotors this group drew before keep the angle reached.
+                let before = previous
+                    .and_then(|g| g.sites.get(&key))
+                    .and_then(|s| s.page.blocks.as_deref()?.turning.as_ref())
+                    .map_or(&[][..], |(_, t)| t.as_slice());
+                fn carry<'m>(
+                    mut mesh: Mesh<'m>,
+                    before: &[super::mesh::Turning],
+                    clock: f32,
+                ) -> Mesh<'m> {
+                    super::mesh::carry(&mut mesh.blocks.turning, before, clock);
+                    mesh
+                }
                 let page = match kind {
                     Batch::Solid => match &ribbons.surface {
-                        Surface::Separate { .. } => {
-                            self.page(flowing.with_sites::<REFERENCE>(&mut group, lamps))?
-                        }
+                        Surface::Separate { .. } => self.page(carry(
+                            flowing.with_sites::<REFERENCE>(&mut group, lamps),
+                            before,
+                            clock,
+                        ))?,
                         Surface::Packed {
                             base,
                             terrain_bytes,
@@ -827,14 +858,22 @@ impl Renderer {
                                 indices: base.indices.clone(),
                                 ..flowing
                             };
-                            self.page(mesh.with_sites::<REFERENCE>(&mut group, lamps))?
+                            self.page(carry(
+                                mesh.with_sites::<REFERENCE>(&mut group, lamps),
+                                before,
+                                clock,
+                            ))?
                         }
                     },
                     Batch::Cap(_) => {
                         // One contiguous eye-only cut per cap, however many
                         // props it carries. The sun pass keeps the whole page.
                         let id = group[0].1.owner();
-                        let mut mesh = flowing.with_sites::<REFERENCE>(&mut group, lamps);
+                        let mut mesh = carry(
+                            flowing.with_sites::<REFERENCE>(&mut group, lamps),
+                            before,
+                            clock,
+                        );
                         mesh.sections.push(super::mesh::Section {
                             id,
                             part: Part::Roof,
@@ -991,7 +1030,7 @@ impl Renderer {
                             contents: turning,
                             usage: gpu::BufferUsages::VERTEX,
                         });
-                    (buffer, mesh.blocks.turning.len() as u32)
+                    (buffer, mesh.blocks.turning.clone())
                 }),
                 chunks: mesh.blocks.chunks,
                 roofs: mesh.blocks.roofs,

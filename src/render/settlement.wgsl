@@ -284,7 +284,7 @@ fn block_surface(b: Block, i: u32) -> Surface {
 }
 
 // A block on a rotor (mesh::Turning): its rest pose, the hub and rate in
-// rad/s, and the unit axle it turns about.
+// rad/s, then the unit axle and the phase (the angle at time zero).
 struct Turning {
     @location(0) center: vec3f,
     @location(1) paint: vec4f,
@@ -292,7 +292,7 @@ struct Turning {
     @location(3) y: vec3f,
     @location(4) z: vec3f,
     @location(5) spin: vec4f,
-    @location(6) axle: vec3f,
+    @location(6) axle: vec4f,
 }
 
 // Rotate v about the unit axis a by the angle with cosine c and sine s.
@@ -304,13 +304,14 @@ fn about(v: vec3f, a: vec3f, c: f32, s: f32) -> vec3f {
 // Reduce the angle before the trigonometry, which is only accurate near 0.
 fn turned(t: Turning) -> Block {
     let full = 6.2831853;
-    let angle = t.spin.w * scene.seconds;
-    let a = angle - full * floor(angle / full);
-    let c = cos(a);
-    let s = sin(a);
+    let angle = t.spin.w * scene.seconds + t.axle.w;
+    let turn = angle - full * floor(angle / full);
+    let c = cos(turn);
+    let s = sin(turn);
     let hub = t.spin.xyz;
-    return Block(hub + about(t.center - hub, t.axle, c, s), t.paint,
-                 about(t.x, t.axle, c, s), about(t.y, t.axle, c, s), about(t.z, t.axle, c, s));
+    let a = t.axle.xyz;
+    return Block(hub + about(t.center - hub, a, c, s), t.paint,
+                 about(t.x, a, c, s), about(t.y, a, c, s), about(t.z, a, c, s));
 }
 
 @vertex fn turning_shadow(t: Turning, @builtin(vertex_index) i: u32) -> @builtin(position) vec4f {

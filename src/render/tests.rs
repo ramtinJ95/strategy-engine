@@ -1023,7 +1023,7 @@ fn visibility_matches_the_full_mesh_during_orbit_and_cutaway() {
                 .filter_map(|p| p.blocks.as_ref())
                 .map(|b| {
                     b.poses.size() / size_of::<mesh::Block>() as u64
-                        + b.turning.as_ref().map_or(0, |(_, n)| u64::from(*n))
+                        + b.turning.as_ref().map_or(0, |(_, t)| t.len() as u64)
                 })
                 .sum();
             assert_eq!(
@@ -1286,7 +1286,7 @@ fn rotors_turn_with_the_current_under_their_buckets() {
         rim_ratio: 0.45,
         pieces: 0..0,
     };
-    let rate = rotor.rate(|p| world.water(p));
+    let rate = rotor.rate(|p| Some(world.water(p)));
     let expected = 0.45 * current.length() / radius;
     assert!(
         current.length() > 1. && (rate - expected).abs() < 1e-4 * expected,
@@ -1294,7 +1294,7 @@ fn rotors_turn_with_the_current_under_their_buckets() {
     );
     // The other way round on its axle; then lifted clear of the water.
     rotor.axle = -rotor.axle;
-    assert!((rotor.rate(|p| world.water(p)) + rate).abs() < 1e-6);
+    assert!((rotor.rate(|p| Some(world.water(p))) + rate).abs() < 1e-6);
     rotor.hub.y += dip + 0.01;
-    assert_eq!(rotor.rate(|p| world.water(p)), 0.);
+    assert_eq!(rotor.rate(|p| Some(world.water(p))), 0.);
 }
