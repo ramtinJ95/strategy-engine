@@ -19,6 +19,8 @@ pub use crossing::{CrossingStream, import_crossing};
 mod forecast;
 pub use forecast::Forecast;
 pub(super) use forecast::Request;
+#[cfg(feature = "viewer")]
+pub(super) use forecast::live::{Bypass, Dispatch, dispatch};
 #[cfg(test)]
 mod tests;
 

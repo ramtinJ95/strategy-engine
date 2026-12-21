@@ -14,13 +14,13 @@ fn survey_fixture(name: &str, scene: &str) -> (Driver, crate::Recipe, std::path:
     (driver, recipe, path)
 }
 
-fn live_river(hz: u32) -> (Driver, crate::Recipe, std::path::PathBuf) {
+fn live_river(name: &str, hz: u32) -> (Driver, crate::Recipe, std::path::PathBuf) {
     let crate::Command::Generate { recipe } =
         serde_json::from_str(include_str!("../../../scenes/river.jsonl")).unwrap()
     else {
         unreachable!()
     };
-    let path = std::env::temp_dir().join(format!("delivery-{}-{hz}.sqlite", std::process::id()));
+    let path = std::env::temp_dir().join(format!("delivery-{}-{name}.sqlite", std::process::id()));
     crate::regions::bake_with_navigation(recipe, &path).unwrap();
     (Driver::at_rate(Some(&path), hz).unwrap(), recipe, path)
 }
@@ -28,7 +28,7 @@ fn live_river(hz: u32) -> (Driver, crate::Recipe, std::path::PathBuf) {
 #[test]
 #[ignore = "streamed delivery and rendered carriers; requires a wgpu adapter"]
 fn streamed_delivery_crosses_the_seam_while_the_camera_is_away() {
-    let (mut driver, recipe, path) = live_river(60);
+    let (mut driver, recipe, path) = live_river("grain", 60);
     let mut shot = 0;
     for line in include_str!("../../../tests/traces/streamed-delivery.jsonl").lines() {
         let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
@@ -67,16 +67,7 @@ fn streamed_delivery_crosses_the_seam_while_the_camera_is_away() {
                 let mut poses = crate::render::Frame::default();
                 t.poses(&world, &mut poses, camera, 0.);
                 assert_eq!(poses.len(), 2);
-                let v = &mut driver.viewer;
-                let actual = v
-                    .renderer
-                    .png_base64(&v.surface.as_ref().unwrap().0.output)
-                    .unwrap();
-                let expected = v.renderer.capture(&world, camera, None, &poses).unwrap();
-                assert!(
-                    actual == expected.png_base64,
-                    "missing or misplaced carriers"
-                );
+                check_scene(&mut driver, &world, camera, &poses);
             }
             5 => assert_eq!((cargo.delivered, t.census().returning), (2, 2)),
             6 => {
@@ -97,7 +88,7 @@ fn streamed_delivery_crosses_the_seam_while_the_camera_is_away() {
 #[ignore = "streamed production, fuel restock and cross-seam delivery; requires a wgpu adapter"]
 fn bread_keeps_working_off_camera_even_with_every_carrier_home() {
     use crate::traffic::TrafficStatus;
-    let (mut driver, _, path) = live_river(10);
+    let (mut driver, _, path) = live_river("bread", 10);
     let mut shot = 0;
     for line in include_str!("../../../tests/traces/streamed-production.jsonl").lines() {
         let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
@@ -157,6 +148,91 @@ fn bread_keeps_working_off_camera_even_with_every_carrier_home() {
         }
     }
     assert_eq!(shot, 9);
+    drop(driver);
+    std::fs::remove_file(path).unwrap();
+}
+
+fn check_scene(
+    driver: &mut Driver,
+    world: &crate::World,
+    camera: crate::Camera,
+    poses: &crate::render::Frame,
+) {
+    let v = &mut driver.viewer;
+    let actual = v
+        .renderer
+        .png_base64(&v.surface.as_ref().unwrap().0.output)
+        .unwrap();
+    let expected = v.renderer.capture(world, camera, None, poses).unwrap();
+    assert!(
+        actual == expected.png_base64,
+        "streamed road or carriers differ from resident scene"
+    );
+}
+
+#[test]
+#[ignore = "live road edits and reloaded pass; requires a wgpu adapter"]
+fn streamed_closure_reroutes_grain_and_reopens_across_the_seam() {
+    let (mut driver, recipe, path) = live_river("closure", 10);
+    let mut shot = 0;
+    for line in include_str!("../../../tests/traces/streamed-closure.jsonl").lines() {
+        let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(frame.world.is_none() && frame.view.editor_error.is_none());
+        if frame.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let s = frame.view.regions.unwrap();
+        let t = frame.traffic.unwrap();
+        let roads = frame.view.roads.unwrap();
+        let change = roads.last_closure.as_ref().unwrap();
+        assert!(s.covered && s.ready && s.pins.iter().all(|key| s.resident.contains(key)));
+        match shot {
+            1 => {
+                assert!(frame.view.playing && !change.closed);
+                assert_eq!(change.stranded[0].tickets.len(), 2);
+            }
+            2 => {
+                assert!(s.requested[0] > 144. && !s.resident.contains(&[3, 3]));
+                assert!(frame.view.playing && change.closed && change.stranded.is_empty());
+                assert_eq!(change.rerouted[0].ids, [0, 1]);
+            }
+            3 | 5 => {
+                assert!(s.requested[0] > 144. && frame.view.playing);
+                assert!(s.pins.contains(&[3, 3]) && s.pins.contains(&[3, 4]));
+                assert!(
+                    t.agents[0].position.unwrap().z > 0. && t.agents[1].position.unwrap().z < 0.
+                );
+                if shot == 5 {
+                    assert!(!change.closed && change.stranded.is_empty());
+                    assert_eq!(change.past_fork[0].ids, [0, 1]);
+                }
+            }
+            4 => {
+                // The bypass was built while these pages were evicted.
+                let mut world = recipe.build().unwrap();
+                world
+                    .roads
+                    .insert("bypass".into(), roads.bypass.clone().unwrap());
+                let camera = frame.view.camera.unwrap();
+                let mut poses = crate::render::Frame::default();
+                t.poses(&world, &mut poses, camera, 0.);
+                assert_eq!(poses.len(), 2);
+                check_scene(&mut driver, &world, camera, &poses);
+            }
+            6 => {
+                assert_eq!(t.census().returning, 2);
+                assert!(t.agents[..2].iter().all(|a| a.position.unwrap().x == 0.));
+            }
+            7 => assert_eq!(t.status, crate::traffic::TrafficStatus::Shortage),
+            8 => {
+                assert_eq!(t.status, crate::traffic::TrafficStatus::Complete);
+                assert_eq!(t.supply.as_ref().unwrap().bins(2).1.units, 4);
+            }
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 8);
     drop(driver);
     std::fs::remove_file(path).unwrap();
 }

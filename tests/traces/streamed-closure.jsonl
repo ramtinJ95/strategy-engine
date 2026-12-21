@@ -1,0 +1,36 @@
+{"op":"settle"}
+{"op":"click","label":"Make bread"}
+{"op":"settle"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":8}
+{"op":"click","label":"Close pass"}
+{"op":"capture"}
+{"op":"drag","from":[144,108],"to":[144,108]}
+{"op":"settle"}
+{"op":"click","label":"Build bypass"}
+{"op":"advance","frames":10}
+{"op":"click","label":"Close pass"}
+{"op":"capture"}
+{"op":"advance","frames":35}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"key","key":"P"}
+{"op":"click","label":"Return to pass"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"drag","from":[144,108],"to":[144,108]}
+{"op":"settle"}
+{"op":"key","key":"P"}
+{"op":"click","label":"Reopen pass"}
+{"op":"capture"}
+{"op":"click","label":"Return to pass"}
+{"op":"settle"}
+{"op":"advance","frames":94}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"advance","frames":600}
+{"op":"capture"}
+{"op":"click","label":"Add 1 fuel at plot3"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":300}
+{"op":"capture"}

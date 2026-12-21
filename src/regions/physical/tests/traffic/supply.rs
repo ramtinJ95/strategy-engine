@@ -39,6 +39,74 @@ fn live_delivery_stops_at_a_saved_closed_door() {
 }
 
 #[test]
+#[cfg(feature = "viewer")]
+fn live_pass_edits_match_resident_admission_and_custody() {
+    use crate::{
+        ClosureAction,
+        regions::{
+            Cache,
+            view::{Live, RoadEdit},
+        },
+    };
+    let pkg = Package::new(RIVER);
+    let mut live = Live::new(Cache::open(&pkg.0, None).unwrap());
+    let mut resident = pkg.resident();
+    live.execute(action(supply())).unwrap();
+    live.stage(std::time::Instant::now() + std::time::Duration::from_secs(10))
+        .unwrap();
+    live.edit(RoadEdit::BuildBypass).unwrap();
+    let road = live.roads.bypass.as_ref().unwrap();
+    resident
+        .execute(Command::Road {
+            id: "bypass".into(),
+            level: None,
+            points: road.iter().map(|p| p.to_array()).collect(),
+        })
+        .unwrap();
+    resident
+        .execute(serde_json::from_value(supply()).unwrap())
+        .unwrap();
+
+    // Close before pickup reaches the fork, reopen while the first crew
+    // drains the long way, then follow the opposing crew and empty returns.
+    for (ticks, edit) in [
+        (120, Some(ClosureAction::Close)),
+        (220, Some(ClosureAction::Open)),
+        (350, None),
+        (600, None),
+        (1200, None),
+    ] {
+        live.execute(Action::Step { ticks }).unwrap();
+        resident.execute(Command::Step { ticks }).unwrap();
+        if let Some(action) = edit {
+            live.edit(RoadEdit::Pass(action)).unwrap();
+            let crate::Reply::RoadClosure(expected) = resident
+                .execute(Command::RoadClosure {
+                    id: "pass".into(),
+                    action,
+                })
+                .unwrap()
+            else {
+                unreachable!()
+            };
+            assert!(expected.stranded.is_empty());
+            assert_eq!(json!(live.roads.last_closure), json!(expected));
+        }
+        let actual = live.cache.delivery().unwrap();
+        let expected = resident.traffic().unwrap();
+        assert_eq!(actual.agents, expected.agents);
+        assert_eq!(
+            json!(actual.custody_trace(None, None).unwrap()),
+            json!(expected.custody_trace(None, None).unwrap())
+        );
+    }
+    assert_eq!(
+        live.cache.delivery().unwrap().status,
+        TrafficStatus::Complete
+    );
+}
+
+#[test]
 fn opposing_crews_credit_only_at_the_far_door() {
     for source in [RANGE, HIGHLANDS] {
         let pkg = Package::new(source);

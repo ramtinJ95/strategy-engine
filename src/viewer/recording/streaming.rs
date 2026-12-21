@@ -1,6 +1,5 @@
 //! Observe the streamed view after each recorded paint, never per egui pass.
-use crate::regions::view::{MAX_MISSING, Status};
-use arrayvec::ArrayVec;
+use crate::regions::view::Status;
 use serde::Serialize;
 
 type Key = [i32; 2];
@@ -28,7 +27,10 @@ pub(super) struct Streaming {
 pub(super) struct Tracker {
     // At most 3072/48 cells per axis.
     seen: [u64; 64],
-    missing: ArrayVec<(Key, u64), MAX_MISSING>,
+    // Index by region, not crew count. Reserve once at recording start
+    // (at most 64 KiB); never allocate or scan old pins during a paint.
+    missing: Vec<(u64, u64)>,
+    paint: u64,
     pending: Option<Key>,
     pending_paints: u64,
     held_paints: u64,
@@ -41,7 +43,8 @@ impl Tracker {
     pub(super) fn new(status: &Status) -> Self {
         let mut tracker = Self {
             seen: [0; 64],
-            missing: ArrayVec::new(),
+            missing: vec![(0, 0); (status.cells * status.cells) as usize],
+            paint: 0,
             pending: None,
             pending_paints: 0,
             held_paints: 0,
@@ -67,18 +70,14 @@ impl Tracker {
     pub(super) fn paint(&mut self, status: &Status) -> Streaming {
         // Follow may reorder wanted cells, or leave an obsolete request
         // pending until its result is discarded. Track these runs separately.
-        let mut missing = ArrayVec::new();
+        self.paint += 1;
         let mut oldest = 0;
-        for &key in &status.missing {
-            let age = self
-                .missing
-                .iter()
-                .find(|(k, _)| *k == key)
-                .map_or(1, |(_, n)| n + 1);
-            missing.push((key, age));
-            oldest = oldest.max(age);
+        for &[x, z] in &status.missing {
+            let (last, age) = &mut self.missing[(z * status.cells + x) as usize];
+            *age = if *last + 1 == self.paint { *age + 1 } else { 1 };
+            *last = self.paint;
+            oldest = oldest.max(*age);
         }
-        self.missing = missing;
         self.pending_paints = match status.pending {
             None => 0,
             Some(_) if status.pending == self.pending => self.pending_paints + 1,
@@ -103,7 +102,7 @@ impl Tracker {
             covered: status.covered,
             ready: status.ready,
             held_paints: self.held_paints,
-            missing: self.missing.len(),
+            missing: status.missing.len(),
             oldest_missing_paints: oldest,
             pending: self.pending,
             pending_paints: self.pending_paints,
