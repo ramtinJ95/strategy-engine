@@ -13,8 +13,7 @@ problem, alternatives, test scene, hardware or playtest evidence, and what
 changed. Link the relevant PR. A limitation of a prototype is not a new design
 decision.
 
-The current input scope is mouse and keyboard. A handheld graphics
-profile is a performance comparison, not a controller support target.
+The current input scope is mouse and keyboard.
 
 **Priority: the settlement with roofs on.** Spend engine and art time first
 on terrain, building silhouettes, roads, visible traffic, supply bottlenecks
@@ -34,9 +33,8 @@ give us cases to try with our own layered routes and site-specific stock.
 
 Build a custom Rust 2024 engine using wgpu and WGSL, not a third-party game
 engine. Use libraries for individual jobs, including egui and winit for the
-tools. Target the full PC settings at **roughly 400 MiB or less of VRAM**,
-without requiring ray-tracing hardware. Keep a reduced handheld / Steam Deck
-profile for comparison. The target is not a measured result.
+tools. Target **roughly 400 MiB or less of VRAM** on PC without requiring
+ray-tracing hardware. The target is not a measured result.
 
 The art and memory goals belong together: share an atlas and finish definitions,
 reuse part geometry, stream regions and measure peak residency. Avoid making a
@@ -286,16 +284,13 @@ desktop focus. See [agent verification](testing.md).
   wall height, storeys, roof shape and pitch, window spacing, part transforms
   and finish parameters where applicable. Preview connections before commit;
   show rejected values, support reset and make tuned plans exportable.
-- **Scene and environment:** scene/location selection, free camera, clock,
-  pause, dawn/noon/dusk/night presets, minutes per day, sun and moon, sky
-  light, lantern intensity, mist, clouds, rain, wind, sound and ambient life
-  (birds, insects and particles).
-- **Graphics comparisons:** PC and Steam Deck profiles; HDR tone mapping,
-  grading, warm halation and its resolution, material relief and GGX,
-  anisotropic mip sampling, half-resolution GTAO, contact and soft shadows
-  (PCSS), GI quality/grid, refraction, planar water and wet reflections
-  (SSR), VSync and interpolation. These are comparison candidates, not a
-  requirement to enable every effect. Only show working controls.
+- **Scene and environment:** keep named views and free camera available
+  while tuning the clock, light, weather and ambient life.
+  Distinguish an inspection override from changing the live simulation.
+- **Graphics comparisons:** one renderer with independent
+  effect and presentation controls.
+  Compare the same camera and tick before and after each change. Only
+  show working controls. Report the effective value, not just the request.
 - **F4 profiler:** live frame-time history and 1% lows, CPU simulation,
   dynamic uploads, submission and UI, draw calls, streaming queue depth,
   approximate VRAM and individual GPU pass timings. Use timestamp queries
