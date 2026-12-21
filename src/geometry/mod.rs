@@ -3,6 +3,7 @@
 //! transform the entire leaf, including the knob and braces, just once.
 #[cfg(test)]
 mod assembly;
+mod curtain;
 pub(crate) mod finish;
 mod house;
 mod landmark;
@@ -153,6 +154,9 @@ impl Model {
             let (plaster, tile) = pigments(id, site);
             let kit = crate::kit::kit().expect("building kit validated at placement");
             model.house(site, plaster, tile, kit);
+        } else if site.defence() {
+            model.section(Part::Wall, |m| m.curtain(site));
+            model.translate(ground(site.center, 0.));
         } else if let Some(prop) = site.prop {
             model.nature(site, prop, crown_rise, elevation);
         } else {

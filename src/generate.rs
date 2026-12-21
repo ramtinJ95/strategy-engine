@@ -54,6 +54,9 @@ pub struct Recipe {
     pub rocks: u8,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hydrology: Option<crate::Hydrology>,
+    /// Optional Highlands curtain: end, watchtower, end, as in the wall command.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wall: Option<[[i32; 2]; 3]>,
 }
 
 fn no_roadside(count: &u8) -> bool {
@@ -72,6 +75,7 @@ impl Default for Recipe {
             roadside: 0,
             rocks: 6,
             hydrology: None,
+            wall: None,
         }
     }
 }
@@ -204,6 +208,16 @@ impl Recipe {
         if self.hydrology.is_some() && self.landscape != Landscape::Highlands {
             return Err("hydrology requires highlands".into());
         }
+        if let Some(points) = self.wall
+            && (self.landscape != Landscape::Highlands
+                || Self::bake_only(self.side)
+                || points
+                    .into_iter()
+                    .flatten()
+                    .any(|v| v.unsigned_abs() + 2 > u32::from(self.side) / 2))
+        {
+            return Err("wall must fit inside a 96, 192 or 384 m Highlands map".into());
+        }
         if self.landscape != Landscape::Highlands && self.side != crate::Relief::default_side() {
             return Err("only highlands support changing terrain side".into());
         }
@@ -281,6 +295,12 @@ impl Recipe {
                 _ => plot.vary_building(seed)?,
             }
             session.world.place(format!("plot{}", i + 1), plot)?;
+        }
+        if let Some(points) = self.wall {
+            session.execute(Command::Wall {
+                id: "watch".into(),
+                points,
+            })?;
         }
         Ok(())
     }

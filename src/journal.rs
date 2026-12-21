@@ -186,6 +186,7 @@ pub(crate) fn effect(cmd: &Command) -> Effect {
         | MoveStairs { .. }
         | Road { .. }
         | NativeRoad { .. }
+        | Wall { .. }
         | Site { .. }
         | Remove { .. }
         | Reset {}

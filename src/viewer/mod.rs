@@ -326,6 +326,10 @@ fn kit_limits(
 }
 
 fn dimensions(ui: &mut Ui, world: &crate::World, id: &str, site: &mut crate::Site) -> bool {
+    if site.defence() {
+        ui.label(format!("{:.1} × {:.1} m · fixed", site.size.x, site.size.y));
+        return false;
+    }
     ui.spacing_mut().slider_width = 91.;
     let mut changed = false;
     let minimum = if site.landmark.is_some() || site.construction.is_some() {
@@ -531,7 +535,26 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
     ui.add_space(10.);
     ui.separator();
     ui.add_space(6.);
-    heading(ui, "SITES");
+    ui.horizontal(|ui| {
+        heading(ui, "SITES");
+        let label = if editor.wall.is_some() {
+            "Cancel wall"
+        } else {
+            "Draw wall"
+        };
+        if ui
+            .add_enabled(!editor.dragging(), egui::Button::new(label))
+            .clicked()
+        {
+            playback.pause();
+            editor.error = None;
+            editor.wall = editor.wall.is_none().then(Vec::new);
+        }
+    });
+    if let Some(points) = &editor.wall {
+        let next = ["start", "tower", "end"][points.len()];
+        ui.colored_label(GOLD, format!("Click {next} · 4–82 m per arm · Esc cancels"));
+    }
     let large = editor.large_map();
     if large {
         if ui.button("Frame sites").clicked() {
@@ -589,7 +612,7 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
                     ui.end_row();
                 }
             });
-        let can_rotate = site.door.is_some() || site.size.x != site.size.y;
+        let can_rotate = !site.defence() && (site.door.is_some() || site.size.x != site.size.y);
         let room = site.door.map(|_| site.size.length() as f32);
         let open = site.open_roof();
         let target = site.center.as_vec2().to_array();
@@ -784,6 +807,7 @@ fn interact(response: &egui::Response, editor: &mut Editor, nav: &mut Navigation
             Vec2::new(local.x, local.y) * scale
         });
     if cancel {
+        editor.wall = None;
         editor.finish(true);
         nav.stop();
         return;
@@ -844,6 +868,34 @@ fn overlay(
                 p.y * rect.height() / camera.size[1] as f32,
             )
     };
+    if let Some(points) = &editor.wall {
+        let cursor = ui
+            .ctx()
+            .pointer_hover_pos()
+            .filter(|&p| rect.contains(p))
+            .map(|p| {
+                let uv = (p - rect.min) / rect.size();
+                editor.wall_point(
+                    camera,
+                    Vec2::new(uv.x * camera.size[0] as f32, uv.y * camera.size[1] as f32),
+                )
+            });
+        let mut last = None;
+        for (i, [x, z]) in points.iter().copied().chain(cursor).enumerate() {
+            let h = editor
+                .session
+                .world
+                .surface(glam::DVec2::new(x as f64, z as f64))
+                .0;
+            let p = project(Vec3::new(x as f32, h as f32, z as f32));
+            if let Some(a) = last {
+                painter.line_segment([a, p], Stroke::new(6., INK));
+                painter.line_segment([a, p], Stroke::new(3., GOLD));
+            }
+            painter.circle_filled(p, if i == 1 { 8. } else { 4. }, GOLD);
+            last = Some(p);
+        }
+    }
     if let Some((id, site)) = editor.selection() {
         let to_screen = |corner: Vec2| {
             let v =

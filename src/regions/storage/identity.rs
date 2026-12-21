@@ -3,7 +3,7 @@
 use super::{Header, Result, Store, halo, write_package};
 use crate::{
     Landscape, Recipe, Site,
-    fingerprint::{Canonical, Section, record, tags},
+    fingerprint::{Canonical, Section, tags},
     regions::{Cache, SIDE, Stream, large::STEP},
 };
 use rusqlite::{Connection, OpenFlags, limits::Limit};
@@ -11,7 +11,35 @@ use serde::{Deserialize, Serialize};
 use std::{fs::File, io::Read, path::Path};
 
 tags!(Landscape { Hillside = 0, Meadow = 1, Street = 2, Town = 3, Highlands = 4 });
-record!(Recipe: seed, landscape, side, homes, trees, forest, roadside, rocks, hydrology);
+impl Canonical for Recipe {
+    fn feed(&self, out: &mut Section) {
+        let Self {
+            seed,
+            landscape,
+            side,
+            homes,
+            trees,
+            forest,
+            roadside,
+            rocks,
+            hydrology,
+            wall,
+        } = self;
+        seed.feed(out);
+        landscape.feed(out);
+        side.feed(out);
+        homes.feed(out);
+        trees.feed(out);
+        forest.feed(out);
+        roadside.feed(out);
+        rocks.feed(out);
+        hydrology.feed(out);
+        // Keep the original identity for recipes without a curtain.
+        if let Some(line) = wall {
+            line.feed(out);
+        }
+    }
+}
 
 pub(crate) fn recipe_id(recipe: Recipe) -> String {
     let mut section = Section::new("recipe");

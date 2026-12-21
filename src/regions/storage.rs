@@ -204,6 +204,13 @@ fn write_package(
                 super::navigation::cover(&tx, side, id, site)?;
             }
         }
+        if recipe.wall.is_some()
+            && tx
+                .prepare("SELECT 1 FROM sites GROUP BY x,z HAVING count(*) > 308")?
+                .exists([])?
+        {
+            return Err("wall exceeds the region site budget".into());
+        }
         tx.commit()?;
         Ok(db)
     };

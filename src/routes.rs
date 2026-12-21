@@ -450,7 +450,7 @@ impl crate::Relief {
 
     pub(crate) fn conflicts(self, site: &Site) -> bool {
         let plot = site.parcel(2.);
-        site.prop.is_none()
+        (site.prop.is_none() || site.defence())
             && self
                 .bands(0.)
                 .iter()
