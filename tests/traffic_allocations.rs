@@ -64,6 +64,36 @@ fn deliveries_do_not_allocate_on_tick_or_leg_changes() {
     // All fixtures run inline. Include the first step, every admission and
     // both sides of each restock, but not command parsing or serialization.
     let mut s = Session::default();
+    send(&mut s, include_str!("progression.jsonl"));
+    for _ in 0..60 {
+        step(&mut s);
+    }
+    assert_eq!(s.world.environment.minute(), 615);
+    send(
+        &mut s,
+        include_str!("../scenes/diversion.jsonl")
+            .lines()
+            .next()
+            .unwrap(),
+    );
+    for line in include_str!("traces/road-closure.jsonl").lines().take(5) {
+        send(&mut s, line);
+    }
+    run(&mut s, TrafficStatus::Complete);
+    assert_eq!(s.traffic().unwrap().tick, 2102);
+    let configured = include_str!("progression.jsonl").replace(
+        r#""minute":599"#,
+        r#""minute":599,"weather":{"seed":7,"wind_cm_s":[800,-800],"rain_permille":1000}"#,
+    );
+    send(&mut s, &configured);
+    send(
+        &mut s,
+        r#"{"op":"set_weather","weather":{"seed":0,"wind_cm_s":[0,0],"rain_permille":0}}"#,
+    );
+    for _ in 0..60 {
+        step(&mut s);
+    }
+    assert_eq!(s.world.environment.minute(), 615);
     send(&mut s, include_str!("../scenes/hill-road.jsonl"));
     send(
         &mut s,

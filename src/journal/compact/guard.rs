@@ -47,6 +47,7 @@ impl<'de> de::Visitor<'de> for Limit<'_> {
                 "stock" | "restocked" => MAX_BINS,
                 "orders" => MAX_AGENTS,
                 "inputs" => 8,
+                "wind_cm_s" => 2,
                 "tail" => return Err(de::Error::custom("unsupported compact journal tail")),
                 _ => 0,
             };
@@ -57,7 +58,14 @@ impl<'de> de::Visitor<'de> for Limit<'_> {
 
     fn visit_seq<A: de::SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
         for _ in 0..self.1 {
-            if seq.next_element_seed(Limit(self.0, 0))?.is_none() {
+            // Only wind components may be signed. Weather checks their
+            // exact count and range during typed decode.
+            let end = if self.0 == "wind_cm_s" {
+                seq.next_element::<i16>()?.is_none()
+            } else {
+                seq.next_element_seed(Limit(self.0, 0))?.is_none()
+            };
+            if end {
                 return Ok(());
             }
         }

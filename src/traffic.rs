@@ -10,11 +10,12 @@ pub mod custody;
 mod distance;
 pub use distance::{CellDistance, SurfaceDistance};
 mod fingerprint;
+pub mod impact;
 mod priority;
 mod space;
 mod supply;
-pub(crate) use supply::MAX_BINS;
 pub use supply::{Amount, Crew, Demand, Process, Station, Stock, Supply, SupplyPlan, SupplyTotals};
+pub(crate) use supply::{MAX_BINS, SupplyMap};
 mod work;
 use crate::{
     Motion, MotionStatus, Route, TICK_HZ, World,
@@ -117,11 +118,14 @@ impl Lane {
         self.flow.cargo.is_some() && !self.returning && agent.position.is_some()
     }
 
-    fn new(map: &crate::Snapshot<'_>, flow: Flow) -> Result<Self, String> {
+    fn compile(
+        flow: Flow,
+        mut between: impl FnMut(&str, &str, f64) -> Result<Arc<Leg>, String>,
+    ) -> Result<Self, String> {
         let width = if flow.cargo.is_some() { 0.8 } else { WIDTH };
-        let leg = Leg::between(map, &flow.from, &flow.to, width)?;
+        let leg = between(&flow.from, &flow.to, width)?;
         let reverse = (flow.trips > 1)
-            .then(|| Leg::between(map, &flow.to, &flow.from, WIDTH))
+            .then(|| between(&flow.to, &flow.from, WIDTH))
             .transpose()?;
         let manifest = flow.cargo.map(|_| Manifest {
             at_source: u32::from(flow.count) * u32::from(flow.trips),
@@ -226,7 +230,7 @@ impl Lane {
 
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug, Serialize)]
-struct Leg {
+pub(crate) struct Leg {
     forecast: Motion,
     #[serde(skip)]
     bounds: (DVec3, DVec3),
@@ -243,14 +247,26 @@ impl Leg {
         to: &str,
         width: f64,
     ) -> Result<Arc<Self>, String> {
+        Self::between_on(map.world, Some(map), from, to, width)
+    }
+
+    pub(crate) fn between_on<'a>(
+        read: impl crate::motion::Reads<'a>,
+        map: Option<&crate::Snapshot<'a>>,
+        from: &str,
+        to: &str,
+        width: f64,
+    ) -> Result<Arc<Self>, String> {
         let route = Route::Between {
             from: from.into(),
             to: to.into(),
         };
-        let forecast = Motion::forecast_on(map.world, route, SPEED, width, HEIGHT, Some(map))?;
+        let source = map.map_or(crate::motion::Between::Read, crate::motion::Between::Map);
+        let forecast = Motion::forecast_on(read, route, SPEED, width, HEIGHT, source)?;
         // A tight turn at a tunnel door can catch an open leaf even on
         // a connected path. Refuse dispatch before publishing a stuck crew.
         if let MotionStatus::Blocked { hit } = &forecast.status
+            && let Some(map) = map
             && [from, to]
                 .iter()
                 .any(|id| map.world.sites[*id].level.is_some())
@@ -484,7 +500,22 @@ impl Traffic {
         }
     }
 
-    pub(crate) fn start(world: &World, flows: Vec<Flow>) -> Result<Self, String> {
+    pub(crate) fn start(session: &crate::Session, flows: Vec<Flow>) -> Result<Self, String> {
+        let mut map = None;
+        Self::start_on(flows, |from, to, width| {
+            Leg::between(
+                map.get_or_insert_with(|| session.snapshot()),
+                from,
+                to,
+                width,
+            )
+        })
+    }
+
+    pub(crate) fn start_on(
+        flows: Vec<Flow>,
+        mut between: impl FnMut(&str, &str, f64) -> Result<Arc<Leg>, String>,
+    ) -> Result<Self, String> {
         if !(1..=MAX_FLOWS).contains(&flows.len())
             || flows
                 .iter()
@@ -507,10 +538,9 @@ impl Traffic {
                 order.validate()?;
             }
         }
-        let map = world.snapshot();
         let mut lanes = Vec::with_capacity(flows.len());
         for flow in flows {
-            lanes.push(Lane::new(&map, flow)?);
+            lanes.push(Lane::compile(flow, &mut between)?);
         }
         Self::with_lanes(lanes, has_orders, None)
     }
@@ -826,7 +856,7 @@ impl Traffic {
         camera: crate::Camera,
         floor: f32,
     ) {
-        let visible = camera.traffic_view(floor, output.light.direction);
+        let visible = camera.traffic_view(floor, output.shadow_direction());
         for a in &self.agents {
             let Some(p) = a.position.filter(|p| visible(*p)) else {
                 continue;
@@ -952,6 +982,26 @@ mod scale {
     use super::*;
     use crate::Session;
 
+    impl Traffic {
+        // Exercise both schedules even on a single-worker test host.
+        pub(crate) fn compare_schedules(&self, world: &World) {
+            assert_eq!(self.districts.len(), 2);
+            let mut serial = self.clone();
+            let mut parallel = self.clone();
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(4)
+                .build()
+                .unwrap();
+            for ticks in [90, 90, 1, 120] {
+                serial.run_ticks(ticks, false).unwrap();
+                pool.install(|| parallel.run_ticks(ticks, true)).unwrap();
+                serial.assert_same_state(&parallel);
+                assert_eq!(serial.fingerprint(world), parallel.fingerprint(world));
+            }
+            assert!(serial.arrived >= 2);
+        }
+    }
+
     fn avenues_session(scene: &str) -> Session {
         let mut s = Session::default();
         for line in scene.lines() {
@@ -994,14 +1044,26 @@ mod scale {
         }
 
         let limit: usize = std::env::var("STRATEGY_WORKERS").unwrap().parse().unwrap();
-        for (scene, command) in [
-            (avenues::SCENE, crate::Command::StepCensus { ticks: 1 }),
+        for (scene, command, loaded) in [
+            (
+                avenues::SCENE,
+                crate::Command::StepCensus { ticks: 1 },
+                false,
+            ),
             // Playback advances the off-camera trial with Step.
-            (&avenues::loaded(), crate::Command::Step { ticks: 1 }),
+            (&avenues::loaded(), crate::Command::Step { ticks: 1 }, true),
         ] {
             let mut s = avenues_session(scene);
-            assert_eq!(s.traffic().unwrap().census().worker_limit, limit);
+            let census = s.traffic().unwrap().census();
+            assert_eq!(census.worker_limit, limit);
+            if loaded {
+                assert!(census.cargo.is_some());
+                assert!(census.work.is_some());
+            }
             let pool = crate::workers::pool().unwrap();
+            if limit == 1 {
+                assert!(pool.is_none());
+            }
             space::assert_split(pool, if limit == 4 { 64 } else { 0 }, || {
                 s.execute(command).unwrap();
             });

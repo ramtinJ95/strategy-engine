@@ -1,5 +1,7 @@
 //! A private, offscreen host for the real viewer. Input enters through egui;
 //! the driver never calls editor actions or issues simulation commands.
+#[cfg(test)]
+use super::open;
 use super::{Input, Mode, Source, Viewer, WINDOW_SIZE};
 use crate::render::timestamps::Probes;
 use crate::{Camera, DrawStats, Motion, TICK_HZ, World, render};
@@ -71,6 +73,11 @@ pub enum Reply<'a> {
     },
     ProfileRead {
         overrun: u64,
+        /// Initial geometry in bytes: terrain, ribbons and sites (survey: fixed base only).
+        /// Not a paint delta; not changed by later edits or recording restarts.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[schemars(extend("type" = "integer"))]
+        initial_geometry_bytes: Option<u64>,
         #[schemars(with = "Vec<super::recording::Sample>")]
         samples: super::recording::Samples<'a>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -92,6 +99,7 @@ impl<'a> Reply<'a> {
     ) -> Self {
         Self::ProfileRead {
             overrun: recording.overrun,
+            initial_geometry_bytes: recording.initial_geometry_bytes,
             samples: recording.read(after),
             gpu: (!matches!(probes, Probes::Disabled)).then_some(probes),
         }
@@ -196,6 +204,24 @@ impl Frame<'_> {
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const RATE_ERROR: &str = "STRATEGY_DRIVE_HZ must be an integer in 4..=1000";
+const SIZE_ERROR: &str =
+    "STRATEGY_DRIVE_SIZE must be WxH with width 790..=2560 and height 590..=1440";
+
+fn drive_size(value: &str) -> Result<[u32; 2], &'static str> {
+    let (w, h) = value.split_once('x').ok_or(SIZE_ERROR)?;
+    let dimension = |s: &str| {
+        if s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(SIZE_ERROR);
+        }
+        s.parse::<u32>().map_err(|_| SIZE_ERROR)
+    };
+    let (w, h) = (dimension(w)?, dimension(h)?);
+    let [min_w, min_h] = super::MIN_WINDOW_SIZE;
+    if !(min_w..=2560).contains(&w) || !(min_h..=1440).contains(&h) {
+        return Err(SIZE_ERROR);
+    }
+    Ok([w, h])
+}
 
 // Only the driver advances time. egui needs seconds; playback uses the
 // original frame fraction, including when play starts between ticks.
@@ -226,6 +252,7 @@ pub struct Driver {
     output: wgpu::Texture,
     in_flight: arrayvec::ArrayVec<wgpu::SubmissionIndex, 3>,
     probes: Probes,
+    initial_geometry_bytes: u64,
     clock: DisplayTime,
     viewport: Rect,
     labels: Vec<(String, [f32; 2])>,
@@ -234,7 +261,7 @@ pub struct Driver {
 }
 
 impl Driver {
-    /// Use the default 60 Hz display or the process's STRATEGY_DRIVE_HZ override.
+    /// STRATEGY_DRIVE_HZ and STRATEGY_DRIVE_SIZE override the virtual display.
     pub fn new(scene: Option<&Path>) -> Result<Self, String> {
         Self::from_input(Input::Scene(scene))
     }
@@ -248,7 +275,7 @@ impl Driver {
         Self::open(input, hz)
     }
 
-    /// Set the virtual display rate for this driver, independent of the environment.
+    /// Override the virtual rate, still respecting the requested size and probes.
     pub fn at_rate(scene: Option<&Path>, hz: u32) -> Result<Self, String> {
         Self::open(Input::Scene(scene), hz)
     }
@@ -258,17 +285,37 @@ impl Driver {
         if !(4..=1000).contains(&hz) {
             return Err(RATE_ERROR.into());
         }
+        let size = match std::env::var("STRATEGY_DRIVE_SIZE") {
+            Ok(value) => drive_size(&value)?,
+            Err(std::env::VarError::NotPresent) => WINDOW_SIZE,
+            Err(_) => return Err(SIZE_ERROR.into()),
+        };
         let probes = Probes::requested()?;
-        Self::from_source(input.open()?, hz, probes)
+        Self::with_size(input.open()?, hz, probes, size)
     }
 
+    #[cfg(test)]
     fn from_source(source: Source, hz: u32, probe_gpu: bool) -> Result<Self, String> {
+        Self::with_size(source, hz, probe_gpu, WINDOW_SIZE)
+    }
+
+    fn with_size(source: Source, hz: u32, probe_gpu: bool, size: [u32; 2]) -> Result<Self, String> {
         let (renderer, probes) = Probes::open(probe_gpu)?;
+        Self::with_renderer(source, hz, renderer, probes, size)
+    }
+
+    fn with_renderer(
+        source: Source,
+        hz: u32,
+        renderer: render::Renderer,
+        probes: Probes,
+        size: [u32; 2],
+    ) -> Result<Self, String> {
         let registry = egui_wgpu::Renderer::new(&renderer.device, FORMAT, Default::default());
         let output = render::texture(
             &renderer.device,
             "offscreen viewer",
-            WINDOW_SIZE,
+            size,
             FORMAT,
             1,
             wgpu::TextureUsages::COPY_SRC,
@@ -280,11 +327,13 @@ impl Driver {
                 source,
                 renderer,
                 std::sync::Arc::new(egui::epaint::mutex::RwLock::new(registry)),
+                size[0].max(size[1]),
             )?,
             ctx,
             output,
             in_flight: Default::default(),
             probes,
+            initial_geometry_bytes: 0,
             clock: DisplayTime { frame: 0, hz },
             viewport: Rect::NOTHING,
             labels: Vec::new(),
@@ -294,6 +343,12 @@ impl Driver {
         // Establish layout and hit regions before accepting the first click.
         driver.viewer.profiler = super::Profiler::scripted();
         driver.paint(vec![])?;
+        // The first survey paint can already publish a streamed page.
+        // Only its fixed base belongs to the initial geometry.
+        driver.initial_geometry_bytes = match &driver.viewer.mode {
+            Mode::Survey(s) => s.fixed_geometry_bytes(),
+            Mode::Edit(_) => driver.viewer.stats.last_upload.geometry_bytes(),
+        };
         driver.paint(vec![])?;
         Ok(driver)
     }
@@ -306,7 +361,20 @@ impl Driver {
         Ok(frame)
     }
 
+    fn size(&self) -> [u32; 2] {
+        [self.output.width(), self.output.height()]
+    }
+
+    /// Observe the resident world, not the last image or the camera cutaway.
+    pub fn rain_sample(&self, at: [f64; 3], raining: bool) -> Result<crate::RainSample, String> {
+        let Mode::Edit(w) = &self.viewer.mode else {
+            return Err("rain_sample requires a resident scene".into());
+        };
+        w.editor.session.rain_sample(at, raining)
+    }
+
     pub fn execute(&mut self, action: Action) -> Result<Reply<'_>, String> {
+        let size = self.size();
         let mut png_base64 = None;
         let mut gpu = None;
         let mut replay_state = None;
@@ -314,6 +382,7 @@ impl Driver {
         match action {
             Action::ProfileStart {} => {
                 self.viewer.recording.start(std::time::Instant::now);
+                self.viewer.recording.initial_geometry_bytes = Some(self.initial_geometry_bytes);
                 return Ok(Reply::ProfileStart { serial });
             }
             Action::ProfileRead { after } => {
@@ -338,7 +407,8 @@ impl Driver {
                     .traffic()
                     .ok_or("replay_state requires resident traffic or supply")?;
                 replay_state = Some(ReplayState {
-                    fingerprint: traffic.fingerprint(&session.world),
+                    fingerprint: traffic
+                        .fingerprint_with_closure(&session.world, session.closed_road.as_deref()),
                     stock: traffic.supply.as_ref().map(|s| s.stock.as_slice()),
                     // A cached repaint uploads nothing but keeps these walkers on screen.
                     walkers: w.last_frame.len(),
@@ -373,13 +443,13 @@ impl Driver {
                 }
                 self.drag((*point).into(), (*point).into())?;
             }
-            Action::Drag { from, to } => self.drag(pixel(from)?, pixel(to)?)?,
+            Action::Drag { from, to } => self.drag(pixel(from, size)?, pixel(to, size)?)?,
             Action::Scroll { at, delta } => {
                 if !(-2000.0..=2000.0).contains(&delta) {
                     return Err("scroll delta must be within +/-2000 points".into());
                 }
                 self.paint(vec![
-                    Event::PointerMoved(pixel(at)?),
+                    Event::PointerMoved(pixel(at, size)?),
                     Event::MouseWheel {
                         unit: egui::MouseWheelUnit::Point,
                         delta: egui::vec2(0., delta),
@@ -427,7 +497,7 @@ impl Driver {
             view: View {
                 result: "frame",
                 backend: &v.renderer.backend,
-                size: WINDOW_SIZE,
+                size,
                 frame: self.clock.frame,
                 viewport: [self.viewport.min.into(), self.viewport.max.into()],
                 camera,
@@ -493,10 +563,11 @@ impl Driver {
             w.playback.advanced = None;
             w.playback.display_time = Some(self.clock);
         }
+        let size = self.size();
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 Pos2::ZERO,
-                WINDOW_SIZE.map(|n| n as f32).into(),
+                size.map(|n| n as f32).into(),
             )),
             time: Some(self.clock.seconds()),
             focused: true,
@@ -512,11 +583,22 @@ impl Driver {
             }
         }
         let renderer = &self.viewer.renderer;
+        let recording = &mut self.viewer.recording;
         let mut registry = self.viewer.registry.write();
         let delta = &mut out.textures_delta;
+        #[cfg(test)]
+        let pixels = delta
+            .set
+            .values()
+            .flatten()
+            .map(|d| d.image.width() * d.image.height())
+            .sum();
         for (id, updates) in delta.set.drain() {
             for change in updates {
                 registry.update_texture(&renderer.device, &renderer.queue, id, &change);
+                if let Some(bytes) = recording.uploads() {
+                    bytes.texture(&change.image);
+                }
             }
         }
         self.labels.clear();
@@ -530,10 +612,15 @@ impl Driver {
             }
         }
         let screen = egui_wgpu::ScreenDescriptor {
-            size_in_pixels: WINDOW_SIZE,
+            size_in_pixels: size,
             pixels_per_point: out.pixels_per_point,
         };
         let jobs = self.ctx.tessellate(out.shapes, out.pixels_per_point);
+        #[cfg(test)]
+        uploads::supplied(&jobs, pixels);
+        if let Some(bytes) = recording.uploads() {
+            bytes.meshes(&jobs);
+        }
         let mut encoder = renderer.device.create_command_encoder(&Default::default());
         let buffers = registry.update_buffers(
             &renderer.device,
@@ -543,7 +630,6 @@ impl Driver {
             &screen,
         );
         let view = self.output.create_view(&Default::default());
-        let recording = &mut self.viewer.recording;
         let (timestamp_writes, gpu) = self.probes.prepare(
             &renderer.device,
             &mut encoder,
@@ -584,10 +670,10 @@ impl Driver {
     }
 }
 
-fn pixel(p: [f32; 2]) -> Result<Pos2, String> {
+fn pixel(p: [f32; 2], size: [u32; 2]) -> Result<Pos2, String> {
     if !p
         .iter()
-        .zip(WINDOW_SIZE)
+        .zip(size)
         .all(|(&x, n)| (0.0..n as f32).contains(&x))
     {
         return Err("pixel outside the viewer".into());
@@ -598,9 +684,13 @@ fn pixel(p: [f32; 2]) -> Result<Pos2, String> {
 #[cfg(test)]
 mod custody;
 #[cfg(test)]
+mod night;
+#[cfg(test)]
 mod profile;
 #[cfg(test)]
 mod survey;
+#[cfg(test)]
+mod uploads;
 
 #[test]
 fn view_without_a_slot_omits_saved() {
@@ -677,6 +767,165 @@ fn display_time_keeps_whole_ticks_at_large_frame_numbers() {
     assert_eq!(
         [ticks(144, 1, 75_497_485), ticks(60, 7_864_266, 7_864_323)],
         [31_457_285, 57]
+    );
+}
+
+#[test]
+#[ignore = "offscreen site drags; requires a wgpu adapter"]
+fn drag_levelled_sites_across_the_visible_deck_outline() {
+    fn stroke(
+        d: &mut Driver,
+        id: &str,
+        from: [f32; 2],
+        step: [f32; 2],
+        centres: [[f64; 2]; 3],
+        lifted: bool,
+    ) {
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        let check = |frame: Frame<'_>, expected: [f64; 2], error: Option<&str>| {
+            assert_eq!(frame.view.selected, Some(id));
+            assert_eq!(frame.view.cutaway, lifted.then_some("pass"));
+            assert_eq!(frame.view.editor_error, error);
+            let at = frame.world.unwrap().sites[id].center;
+            // Allow f32 projection noise, well below the 1 mm drag threshold.
+            assert!(
+                at.abs_diff_eq(expected.into(), 0.00005),
+                "{id}: {at} vs {expected:?}"
+            );
+        };
+        let before = d.frame(Action::Observe {}).unwrap();
+        let world = before.world.unwrap();
+        let start = world.sites[id].center.to_array();
+        let trial = before.traffic.map(|t| t.fingerprint(world));
+        let blocked = (id == "low" && !lifted).then_some("Ground hidden by span pass");
+        let mut p: Pos2 = from.into();
+        d.paint(vec![Event::PointerMoved(p), button(p, true)])
+            .unwrap();
+        for (i, centre) in centres.into_iter().enumerate() {
+            p += egui::Vec2::from(step);
+            d.paint(vec![Event::PointerMoved(p)]).unwrap();
+            let frame = d.frame(Action::Observe {}).unwrap();
+            assert!(frame.traffic.is_none());
+            if i > 0 && blocked.is_some() {
+                check(frame, centres[0], blocked);
+            } else {
+                check(frame, centre, None);
+            }
+        }
+        d.paint(vec![button(p, false)]).unwrap();
+        assert!(matches!(&d.viewer.mode, Mode::Edit(w) if !w.editor.dragging()));
+        let frame = d.frame(Action::Inspect {}).unwrap();
+        if blocked.is_some() {
+            assert_eq!(
+                frame.traffic.map(|t| t.fingerprint(frame.world.unwrap())),
+                trial
+            );
+            check(frame, start, blocked);
+        } else {
+            check(frame, centres[2], None);
+        }
+    }
+
+    fn low_strokes(d: &mut Driver, from: [f32; 2], step: [f32; 2], centres: [[f64; 2]; 3]) {
+        stroke(d, "low", from, step, centres, false);
+        let click = |label: &str| Action::Click {
+            label: label.into(),
+        };
+        d.frame(click("Reveal tunnel: pass")).unwrap();
+        stroke(d, "low", from, step, centres, true);
+        d.frame(click("Restore: pass")).unwrap();
+    }
+
+    // For pixel step (u,v), rotate (u, v/sin(tilt)) by +22 degrees
+    // in XZ and scale by span/916. Each low stroke passes from the
+    // opening to the front face and then onto the cap in screen space.
+    let mut d = Driver::at_rate(Some(Path::new("scenes/underpass-house.jsonl")), 60).unwrap();
+    // span 44 m, tilt 50.48 degrees, starts [7,4] and [1.5,4].
+    low_strokes(
+        &mut d,
+        [868., 420.],
+        [-3., -7.],
+        [
+            [7.029675, 3.541870],
+            [7.059349, 3.083739],
+            [7.089024, 2.625609],
+        ],
+    );
+    stroke(
+        &mut d,
+        "high",
+        [762., 320.],
+        [-3., -7.],
+        [
+            [1.529675, 3.541870],
+            [1.559349, 3.083739],
+            [1.589024, 2.625609],
+        ],
+        false,
+    );
+
+    let mut d = Driver::at_rate(Some(Path::new("scenes/stacked-props.jsonl")), 60).unwrap();
+    // Zoom until the lower rock is visible below the lip. Both start
+    // at [2.75,2.75]; span 20.16986 m, tilt 40.47134 degrees.
+    d.frame(Action::Scroll {
+        at: [776., 380.],
+        delta: 260.,
+    })
+    .unwrap();
+    let before = serde_json::to_value(
+        d.frame(Action::Advance { frames: 100 })
+            .unwrap()
+            .world
+            .unwrap(),
+    )
+    .unwrap();
+    let refused = d
+        .frame(Action::Drag {
+            from: [776., 447.],
+            to: [754., 447.],
+        })
+        .unwrap();
+    assert_eq!(
+        refused.view.editor_error,
+        Some("site low: site would block the ground crossing of pass")
+    );
+    assert_eq!(
+        serde_json::to_value(refused.world.unwrap()).unwrap(),
+        before
+    );
+    low_strokes(
+        &mut d,
+        [776., 447.],
+        [-4., -8.],
+        [
+            [2.770003, 2.465369],
+            [2.790006, 2.180738],
+            [2.810010, 1.896107],
+        ],
+    );
+    // Start the upper rock 8 px right and 20 down to leave room for
+    // the same three steps without entering the deck road's setback.
+    d.frame(Action::Drag {
+        from: [776., 260.],
+        to: [784., 280.],
+    })
+    .unwrap();
+    stroke(
+        &mut d,
+        "high",
+        [784., 280.],
+        [-4., -8.],
+        [
+            [2.679163, 3.160449],
+            [2.699166, 2.875818],
+            [2.719169, 2.591187],
+        ],
+        false,
     );
 }
 
@@ -767,7 +1016,7 @@ fn daylight_changes_the_paused_image_once() {
         };
         assert_eq!(
             w.last_frame.light,
-            crate::Environment::new(minute).unwrap().sample().light
+            crate::Environment::new(minute).unwrap().light()
         );
         let f = driver.frame(Action::Advance { frames: 1 }).unwrap();
         assert_eq!(f.world.unwrap().environment.minute(), minute);
@@ -811,6 +1060,194 @@ fn daylight_changes_the_paused_image_once() {
     reopened.advance(36).unwrap();
     let reset = reopened.frame(click("Reset layout")).unwrap();
     assert_eq!(reset.world.unwrap().environment.minute(), 1320);
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter"]
+fn daylight_clock_matches_the_single_step_paint() {
+    use super::tests::{button, key};
+
+    for click in [false, true] {
+        let mut d = Driver::at_rate(Some(Path::new("tests/progression.jsonl")), 60).unwrap();
+        d.paint(vec![key(Key::F6)]).unwrap();
+        // Inspect the triggering paint, before Key's release or Click's extra layout.
+        if click {
+            let pos = d.labels.iter().find(|(s, _)| s == "+1 N").unwrap().1.into();
+            d.paint(vec![Event::PointerMoved(pos), button(pos, true)])
+                .unwrap();
+            d.paint(vec![button(pos, false)]).unwrap();
+        } else {
+            d.paint(vec![key(Key::N)]).unwrap();
+        }
+        let frame = d.frame(Action::Observe {}).unwrap();
+        let tick = frame.traffic.unwrap().tick;
+        assert_eq!(tick, 1);
+        assert!(frame.view.stats.draw_calls > 0);
+        let minute = 599 + (3550 + 901 * tick) / 3600;
+        assert_eq!(u64::from(frame.world.unwrap().environment.minute()), minute);
+        let mut clocks = frame
+            .view
+            .labels
+            .iter()
+            .filter(|(s, _)| s.starts_with("TIME"));
+        assert_eq!(
+            clocks.next().unwrap().0,
+            format!("TIME   {:02}:{:02}", minute / 60, minute % 60),
+            "click={click}"
+        );
+        assert!(clocks.next().is_none());
+    }
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter"]
+fn daylight_clock_step_time_survives_relayout_once() {
+    use super::tests::key;
+
+    let mut d = Driver::at_rate(Some(Path::new("tests/progression.jsonl")), 60).unwrap();
+    d.paint(vec![key(Key::F4), key(Key::P)]).unwrap();
+    d.clock.advance();
+    let Mode::Edit(w) = &mut d.viewer.mode else {
+        unreachable!()
+    };
+    w.playback.display_time = Some(d.clock);
+    let input = egui::RawInput {
+        time: Some(d.clock.seconds()),
+        focused: true,
+        ..Default::default()
+    };
+    let mut passes = Vec::new();
+    let mut out = d.ctx.run_ui(input, |ui| {
+        d.viewer.show(ui).unwrap();
+        let Mode::Edit(w) = &d.viewer.mode else {
+            unreachable!()
+        };
+        passes.push((
+            w.editor.session.traffic().unwrap().tick,
+            w.playback.step_time,
+        ));
+        if passes.len() == 1 {
+            ui.ctx().request_discard("simulate a sizing pass");
+        }
+    });
+    out.textures_delta.clear();
+    let elapsed = passes[0].1;
+    assert!(!elapsed.is_zero());
+    assert_eq!(passes, [(1, elapsed), (1, elapsed)]);
+    let suffix = format!("incl step {:.2} ms", elapsed.as_secs_f64() * 1000.);
+    assert!(
+        out.shapes.iter().any(
+            |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().ends_with(&suffix))
+        )
+    );
+    d.paint(vec![]).unwrap();
+    let Mode::Edit(w) = &d.viewer.mode else {
+        unreachable!()
+    };
+    assert!(w.playback.step_time.is_zero());
+}
+
+#[test]
+#[ignore = "resident progression at two virtual display rates; requires a wgpu adapter"]
+fn daylight_progression_follows_accepted_ticks_not_paints() {
+    let key = |key: &str| Action::Key {
+        key: key.into(),
+        hold: 0,
+    };
+    let click = |label: &str| Action::Click {
+        label: label.into(),
+    };
+    for hz in [30, 144] {
+        let mut d = Driver::at_rate(Some(Path::new("tests/progression.jsonl")), hz).unwrap();
+        let initial = d.frame(Action::Observe {}).unwrap();
+        let start = initial.world.unwrap().environment;
+        let upload = serde_json::to_value(initial.view.stats.last_upload).unwrap();
+        assert!(upload["site_bytes"].as_u64().unwrap() > 0);
+        d.execute(key("F6")).unwrap();
+        let paused = d.frame(Action::Advance { frames: 5 }).unwrap();
+        assert_eq!(paused.world.unwrap().environment, start);
+        assert_eq!(paused.view.stats.draw_calls, 0);
+        d.execute(key("P")).unwrap();
+        let mut draws = 0;
+        for frame in 1..=hz {
+            let f = d.frame(Action::Advance { frames: 1 }).unwrap();
+            let tick = frame * 60 / hz;
+            assert_eq!(f.traffic.unwrap().tick, u64::from(tick));
+            let minute = 599 + (3550 + 901 * tick) / 3600;
+            assert_eq!(u32::from(f.world.unwrap().environment.minute()), minute);
+            let label = format!("TIME   {:02}:{:02}", minute / 60, minute % 60);
+            assert!(
+                f.view.labels.iter().any(|(s, _)| s == &label),
+                "{hz} Hz frame {frame}: {label}"
+            );
+            let stats = f.view.stats;
+            assert_eq!(serde_json::to_value(stats.last_upload).unwrap(), upload);
+            if tick > (frame - 1) * 60 / hz {
+                assert!(stats.draw_calls > 0);
+                assert_eq!(stats.dynamic_upload_bytes, 144 + 32);
+                draws += 1;
+            } else {
+                assert_eq!((stats.draw_calls, stats.dynamic_upload_bytes), (0, 0));
+            }
+        }
+        assert_eq!(draws, hz.min(60));
+        d.execute(key("P")).unwrap();
+        let paused = d.frame(Action::Advance { frames: 5 }).unwrap();
+        assert_eq!(paused.view.stats.draw_calls, 0);
+        let saved = paused.world.unwrap().environment;
+        assert_eq!(
+            serde_json::to_value(saved).unwrap(),
+            serde_json::json!({"minute":615,"progression":{"rate":901,"remainder":10}})
+        );
+        d.execute(key("F6")).unwrap();
+        d.execute(click("Copy map JSON")).unwrap();
+        let mut reopened = super::Editor::map(d.copied.as_deref().unwrap()).unwrap();
+        assert_eq!(reopened.session.world.environment, saved);
+        reopened.edit(crate::Command::SetTime { minute: 0 });
+        reopened.reset();
+        assert_eq!(reopened.session.world.environment, saved);
+        let reset = d.frame(click("Reset layout")).unwrap();
+        assert_eq!(reset.world.unwrap().environment, start);
+        assert_eq!(reset.traffic.unwrap().tick, 0);
+    }
+}
+
+#[test]
+#[ignore = "advancing light with no walkers; requires a wgpu adapter"]
+fn daylight_progression_redraws_only_the_changed_light_between_departures() {
+    let source = concat!(
+        include_str!("../../tests/progression.jsonl"),
+        r#"{"op":"step","ticks":690}"#
+    );
+    let editor = super::Editor::load(source).unwrap();
+    let mut d = Driver::from_source(
+        Source::Editor(Box::new(editor)),
+        60,
+        Probes::requested().unwrap(),
+    )
+    .unwrap();
+    let upload = d.viewer.stats.last_upload;
+    assert!(upload.site_bytes > 0);
+    d.execute(Action::Key {
+        key: "P".into(),
+        hold: 0,
+    })
+    .unwrap();
+    // At tick 690 one walker arrived. No more departures until tick
+    // 3600. The minute rolls over at 692, not at every phase change.
+    for (tick, minute, bytes) in [(691, 772, 0), (692, 773, 144), (693, 773, 0)] {
+        let f = d.frame(Action::Advance { frames: 1 }).unwrap();
+        let c = f.traffic.unwrap().census();
+        assert_eq!((c.tick, c.on_road), (tick, 0));
+        assert_eq!(f.world.unwrap().environment.minute(), minute);
+        let stats = f.view.stats;
+        assert_eq!(stats.draw_calls > 0, bytes > 0);
+        assert_eq!(stats.dynamic_upload_bytes, bytes);
+        assert_eq!(
+            serde_json::to_value(stats.last_upload).unwrap(),
+            serde_json::to_value(upload).unwrap()
+        );
+    }
 }
 
 // Explicit synchronized benchmark, never a fence in the normal viewer.
@@ -1191,7 +1628,7 @@ fn measure(
     eprintln!(
         "{scene} {} {:?}, {}, ms [p50,p95,p99,max] frame {:.4?} simulation {:.4?}, {:?}",
         driver.viewer.renderer.backend,
-        WINDOW_SIZE,
+        driver.size(),
         label,
         report(total),
         report(simulation),

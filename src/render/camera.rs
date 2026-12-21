@@ -27,22 +27,31 @@ impl crate::World {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Camera {
-    /// Horizontal point [x,z] at the image centre, in metres.
-    pub target: [f32; 2],
-    /// Height at the image centre in metres, -16..16.
-    pub target_y: f32,
-    /// Orbit in degrees. At zero, north is up. Positive moves the eye east.
-    pub yaw: f32,
-    /// Horizontal field width in metres, 4..512.
-    pub span: f32,
-    /// Angle below horizontal in degrees, 30..80. Defaults to steeper at wider spans.
-    pub tilt: Option<f32>,
-    /// Output [width, height] in pixels, each 64..2048.
-    pub size: [u32; 2],
+// Keep the wire shape and defaults shared. Rendering stays in f32; a
+// pick must not round its aim on the way to the f64 terrain cast.
+macro_rules! camera {
+    ($name:ident, $coord:ty) => {
+        #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+        #[serde(default, deny_unknown_fields)]
+        pub struct $name {
+            /// Horizontal point [x,z] at the image centre, in metres.
+            pub target: [$coord; 2],
+            /// Height at the image centre in metres, -16..16.
+            pub target_y: $coord,
+            /// Orbit in degrees. At zero, north is up. Positive moves the eye east.
+            pub yaw: f32,
+            /// Horizontal field width in metres, 4..512.
+            pub span: f32,
+            /// Angle below horizontal in degrees, 30..80. Defaults to steeper at wider spans.
+            pub tilt: Option<f32>,
+            /// Output [width, height] in pixels, each 64..2048.
+            pub size: [u32; 2],
+        }
+    };
 }
+
+camera!(Camera, f32);
+camera!(PickCamera, f64);
 
 impl Default for Camera {
     fn default() -> Self {
@@ -57,11 +66,39 @@ impl Default for Camera {
     }
 }
 
-impl Camera {
-    pub(crate) fn resolve(mut self) -> Result<Self, &'static str> {
-        if !self.size.iter().all(|n| (64..=2048).contains(n)) {
-            return Err("camera size must be 64..2048 pixels per side");
+fn validate_size(size: [u32; 2]) -> Result<(), &'static str> {
+    if !size.iter().all(|n| (64..=2048).contains(n)) {
+        return Err("camera size must be 64..2048 pixels per side");
+    }
+    Ok(())
+}
+
+impl Default for PickCamera {
+    fn default() -> Self {
+        Camera::default().into()
+    }
+}
+
+impl From<Camera> for PickCamera {
+    fn from(camera: Camera) -> Self {
+        Self {
+            target: camera.target.map(f64::from),
+            target_y: camera.target_y.into(),
+            yaw: camera.yaw,
+            span: camera.span,
+            tilt: camera.tilt,
+            size: camera.size,
         }
+    }
+}
+
+impl PickCamera {
+    pub(crate) fn resolve(self) -> Result<Self, &'static str> {
+        validate_size(self.size)?;
+        self.resolve_view()
+    }
+
+    fn resolve_view(mut self) -> Result<Self, &'static str> {
         if !self.target.iter().all(|v| v.abs() <= 10_000.) || !self.yaw.is_finite() {
             return Err("camera requires a finite yaw and a target within +/-10000 m");
         }
@@ -79,13 +116,9 @@ impl Camera {
         Ok(self)
     }
 
-    pub(super) fn center(self) -> Vec3 {
-        Vec3::new(self.target[0], self.target_y, self.target[1])
-    }
-
     // The camera is resolved before projection or picking. Pixel coordinates
     // start at the top left of the scene texture, excluding any editor panels.
-    pub(super) fn ray(self, pixel: DVec2, [floor, top]: [f32; 2]) -> Cast {
+    fn ray(self, pixel: DVec2, [floor, top]: [f32; 2]) -> (Cast, DVec3) {
         // Keep cardinal views parallel to edges, even one ULP from a rim.
         let (sin, cos) = match self.yaw {
             0. | 360. => (0., 1.),
@@ -97,7 +130,7 @@ impl Camera {
         let (up, horizontal) = f64::from(self.tilt.unwrap()).to_radians().sin_cos();
         let eye = DVec3::new(sin * horizontal, up, cos * horizontal);
         let right = DVec3::new(cos, 0., -sin);
-        let center = self.center().as_dvec3();
+        let center = DVec3::new(self.target[0], self.target_y, self.target[1]);
         let [width, height] = self.size.map(f64::from);
         let scale = f64::from(self.span) / width;
         let offset = (pixel - DVec2::new(width, height) * 0.5) * scale;
@@ -113,34 +146,100 @@ impl Camera {
         // the far plane. Aiming at a corner now gives t=1 on both slabs:
         // each clip divides (point - start) by that very same difference.
         let start = point + eye * (depth - 0.1);
-        Cast {
+        let ray = Cast {
             start,
             delta: point - start,
             half: DVec3::ZERO,
             limit: (2. * depth - 0.1) / (depth - 0.1),
-        }
+        };
+        (ray, point)
     }
 
+    pub(crate) fn terrain<'w>(
+        self,
+        world: &'w crate::World,
+        pixel: DVec2,
+        cutaway: Option<&str>,
+    ) -> (DVec3, Cast, Option<crate::Part>, &'w str) {
+        let (ray, aim) = self.ray(pixel, world.height_bounds());
+        let hit = world.visible_land_hit(ray, cutaway);
+        if let Some((1., _, _)) = hit
+            && let Some((point, part, owner)) = world.slab_at_aim(ray, aim, cutaway)
+        {
+            return (point, Cast { limit: 1., ..ray }, Some(part), owner);
+        }
+        Self::terrain_point(ray, aim, hit)
+    }
+
+    fn terrain_point(
+        mut ray: Cast,
+        aim: DVec3,
+        hit: Option<(f64, crate::Part, &str)>,
+    ) -> (DVec3, Cast, Option<crate::Part>, &str) {
+        if let Some((depth, part, level)) = hit {
+            ray.limit = depth;
+            // At t = 1 we already know the exact pixel aim. Rebuilding
+            // it from the distant start can put it across a closed rim.
+            let point = if depth == 1. {
+                aim
+            } else {
+                ray.start + ray.delta * depth
+            };
+            return (point, ray, Some(part), level);
+        }
+        let depth = -ray.start.y / ray.delta.y;
+        let p = ray.start + ray.delta * depth;
+        ray.limit = depth.clamp(0., ray.limit);
+        (DVec3::new(p.x, 0., p.z), ray, None, crate::terrain::GROUND)
+    }
+}
+
+impl Camera {
+    pub(crate) fn resolve(self) -> Result<Self, &'static str> {
+        validate_size(self.size)?;
+        self.resolve_view()
+    }
+
+    // The viewer host bounds its viewport. Navigation resolves it here
+    // for both drawing and selection; public pick and capture validate size first.
+    pub(crate) fn resolve_view(self) -> Result<Self, &'static str> {
+        let view = PickCamera::from(self).resolve_view()?;
+        Ok(Self {
+            yaw: view.yaw,
+            tilt: view.tilt,
+            ..self
+        })
+    }
+
+    pub(super) fn center(self) -> Vec3 {
+        Vec3::new(self.target[0], self.target_y, self.target[1])
+    }
+
+    #[cfg(test)]
+    pub(super) fn ray(self, pixel: DVec2, bounds: [f32; 2]) -> Cast {
+        PickCamera::from(self).ray(pixel, bounds).0
+    }
+
+    #[cfg(any(feature = "viewer", test))]
     pub(crate) fn terrain<'w>(
         self,
         world: &'w crate::World,
         pixel: Vec2,
         cutaway: Option<&str>,
     ) -> (Vec3, Cast, Option<crate::Part>, &'w str) {
-        let mut ray = self.ray(pixel.as_dvec2(), world.height_bounds());
-        if let Some((depth, part, level)) = world.visible_land_hit(ray, cutaway) {
-            ray.limit = depth;
-            return (
-                (ray.start + ray.delta * depth).as_vec3(),
-                ray,
-                Some(part),
-                level,
-            );
-        }
-        let depth = -ray.start.y / ray.delta.y;
-        let p = (ray.start + ray.delta * depth).as_vec3();
-        ray.limit = depth.clamp(0., ray.limit);
-        (Vec3::new(p.x, 0., p.z), ray, None, crate::terrain::GROUND)
+        let (point, ray, part, owner) =
+            PickCamera::from(self).terrain(world, pixel.as_dvec2(), cutaway);
+        (point.as_vec3(), ray, part, owner)
+    }
+
+    #[cfg(feature = "viewer")]
+    pub(crate) fn ground_drag(self, world: &crate::World, pixel: Vec2) -> Vec3 {
+        // Explicit levels require dry spans without relief or a terrace.
+        // On ground only a bank can intercept the ray before the floor.
+        let (ray, aim) = PickCamera::from(self).ray(pixel.as_dvec2(), world.height_bounds());
+        PickCamera::terrain_point(ray, aim, world.bank_hit(ray))
+            .0
+            .as_vec3()
     }
 
     #[cfg(feature = "viewer")]
@@ -169,13 +268,20 @@ impl Camera {
     /// The orthographic projection can't lengthen a displacement. Bound
     /// the shadow ray down to the terrain floor by its full 3D length per metre
     /// fallen. Keep the existing noon minimum for identical pose submissions.
-    pub(crate) fn traffic_view(self, floor: f32, sun: Vec3) -> impl Fn(glam::DVec3) -> bool {
-        debug_assert!(sun.y > 0. && sun.is_finite());
-        let reach = (sun.length() / sun.y).max(1.4);
+    pub(crate) fn traffic_view(
+        self,
+        floor: f32,
+        sun: Option<Vec3>,
+    ) -> impl Fn(glam::DVec3) -> bool {
+        let reach = sun.map_or(0., |sun| {
+            debug_assert!(sun.y > 0. && sun.is_finite());
+            (sun.length() / sun.y).max(1.4)
+        });
         let view = self.view([floor, 0.]);
         let scale = Vec2::new(2. / self.span, 1. / self.half_height());
         move |p| {
             let clip = view.transform_point3(p.as_vec3());
+            // Traffic only (0.6 × 1.8 m). Larger solo walkers bypass this guard.
             // Even saturated traffic soles reach at most 0.5 m per axis
             // plus (0.069, 0.045) corners, <0.80 m after heading rounding.
             // Y is -0.9 +/- 0.8 m: hypot(0.80, 1.7) < 2, and the head
@@ -340,14 +446,14 @@ mod tests {
     }
 
     fn low_pick(
-        target: [f32; 2],
-        target_y: f32,
+        target: [f64; 2],
+        target_y: f64,
         yaw: f32,
-        x: f32,
+        x: f64,
         cutaway: Option<&str>,
     ) -> crate::Command {
         crate::Command::Pick {
-            camera: Camera {
+            camera: PickCamera {
                 target,
                 target_y,
                 yaw,
@@ -358,6 +464,52 @@ mod tests {
             pixel: [x, 32.],
             cutaway: cutaway.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn pick_validates_the_full_aim_before_casting() {
+        use crate::{Command, Session};
+        let mut s = Session::default();
+        for line in include_str!("../../scenes/terrace-rim.jsonl").lines() {
+            s.execute(serde_json::from_str(line).unwrap()).unwrap();
+        }
+        let state = |s: &mut Session| {
+            [Command::Inspect {}, Command::Fingerprint {}]
+                .map(|cmd| serde_json::to_value(s.execute(cmd).unwrap()).unwrap())
+        };
+        let before = state(&mut s);
+        let camera = PickCamera {
+            size: [100; 2],
+            ..Default::default()
+        };
+        let pick = |camera, pixel| Command::Pick {
+            camera,
+            pixel,
+            cutaway: None,
+        };
+        s.execute(pick(camera, [-0., 99.999999])).unwrap();
+        s.execute(pick(camera, [99.999999, -0.])).unwrap();
+        for p in [100., f64::NAN, -f64::MIN_POSITIVE] {
+            for pixel in [[p, 0.], [0., p]] {
+                assert_eq!(
+                    s.execute(pick(camera, pixel)).unwrap_err(),
+                    "pixel is outside the camera image"
+                );
+            }
+        }
+        for invalid in [
+            PickCamera {
+                target: [10000_f64.next_up(), 0.],
+                ..camera
+            },
+            PickCamera {
+                target_y: 16_f64.next_up(),
+                ..camera
+            },
+        ] {
+            assert!(s.execute(pick(invalid, [50.; 2])).is_err());
+        }
+        assert_eq!(state(&mut s), before);
     }
 
     #[test]
@@ -449,67 +601,209 @@ mod tests {
     }
 
     #[test]
+    fn unit_depth_is_not_permission_to_pick_through_a_riser() {
+        let map = include_str!("../../scenes/terrace-rim.jsonl")
+            .lines()
+            .next()
+            .unwrap();
+        let world = load_map(map).world;
+        let pick = |z, y| {
+            PickCamera {
+                target: [-12., z],
+                target_y: y,
+                yaw: 0.,
+                tilt: Some(30.),
+                span: 44.,
+                size: [100; 2],
+            }
+            .terrain(&world, DVec2::splat(50.), None)
+        };
+
+        // At the toe the walk surface is the floor. The front of the
+        // bottom riser, 10 cm up, is not that floor.
+        let (p, ray, part, _) = pick(2., 0.1);
+        assert_eq!(ray.limit, 1.);
+        assert_eq!(part, Some(crate::Part::Stairs));
+        assert_eq!(p, DVec3::new(-12., 0.1, 2.));
+        assert_eq!(world.surface([-12., 2.].into()), (0., None));
+
+        // The shelf face at z=-8 would also clip at t=1, behind the stairs.
+        let (p, ray, part, _) = pick(-8., 1.);
+        assert!(ray.limit < 1.);
+        assert_eq!(part, Some(crate::Part::Stairs));
+        assert!(p.z > -8. && p.y > 1.);
+    }
+
+    #[test]
+    fn unit_depth_picks_use_the_closed_footprint_at_the_reported_point() {
+        let shelf = include_str!("../../scenes/terrace-rim.jsonl")
+            .lines()
+            .next()
+            .unwrap();
+        let grade = include_str!("../../scenes/grade.jsonl")
+            .lines()
+            .next()
+            .unwrap();
+        let turned = include_str!("../../scenes/turned-grade.jsonl")
+            .lines()
+            .next()
+            .unwrap();
+        let decimal = r#"{"op":"map","plan":{"sites":{},
+            "terrace":{"edge_z":-7.9,"stair_x":-12,"steps":20},
+            "spans":{"pass":{"center":[0,0.2],"size":[16.2,12],"height":3.6,
+            "clear_height":3.25,"opening_width":5,"orientation":"north_south",
+            "north_terrace_x":1}}}}"#;
+        let top = 20. * 0.18_f64;
+        // At half a metre per pixel the camera looks beyond the deck,
+        // but the pixel twelve places left aims at the shared rim.
+        let camera = PickCamera {
+            target: [7., -8.],
+            target_y: top,
+            yaw: 0.,
+            tilt: Some(30.),
+            span: 50.,
+            size: [100; 2],
+        };
+        let world = load_map(shelf).world;
+        let (p, ray, part, owner) = camera.terrain(&world, DVec2::new(38., 50.), None);
+        assert_eq!(ray.limit, 1.);
+        assert_eq!(p, DVec3::new(1., top, -8.));
+        assert_eq!((owner, part), ("pass", Some(crate::Part::Span)));
+
+        for (scene, axis, centre, height) in [
+            (decimal, 1, [1., -7.9_f64], top),
+            (shelf, 1, [1., -8.], top),
+            (shelf, 1, [-6., -8.], top),
+            (shelf, 1, [6., -8.], top),
+            (shelf, 1, [9., -8.], top),
+            (grade, 0, [-8., 0.], 5.),
+            (turned, 1, [0., -8.], 5.),
+        ] {
+            let world = load_map(scene).world;
+            let edge = centre[axis];
+            for (at, target_y) in [
+                (edge, height),
+                (edge.next_down(), height),
+                (edge.next_down().next_down(), height),
+                (edge.next_up(), height),
+                (edge.next_up().next_up(), height),
+                (edge, height.next_down()),
+                (edge, height.next_up()),
+            ] {
+                let mut target = centre;
+                target[axis] = at;
+                for yaw in [0., 22., 45., 90., 135., 180., 225., 249., 270., 300., 315.] {
+                    for tilt in [30., 45., 75., 80.] {
+                        for span in [4., 44., 204.] {
+                            let camera = PickCamera {
+                                target,
+                                target_y,
+                                yaw,
+                                tilt: Some(tilt),
+                                span,
+                                size: [100; 2],
+                            };
+                            let (p, ray, part, owner) =
+                                camera.terrain(&world, DVec2::splat(50.), None);
+                            // Beyond the lone edge a later hit may be on a vertical wall.
+                            let off_shelf = centre[0] == 9. && at > edge;
+                            // Only the lone shelf edge can clip at t=1 with
+                            // no candidate footprint containing the pixel aim.
+                            if ray.limit == 1. && !off_shelf {
+                                assert_eq!([p.x, p.z], target, "{camera:?}");
+                            }
+                            if ray.limit == 1. || (target_y == height && !off_shelf) {
+                                let surface = world.surface_at([p.x, p.z].into(), None).unwrap();
+                                assert_eq!(
+                                    (owner, part),
+                                    (surface.level, surface.part),
+                                    "{camera:?}: {p}"
+                                );
+                            }
+                            if target_y == height && at == edge {
+                                assert_eq!(
+                                    p,
+                                    DVec3::new(target[0], height, target[1]),
+                                    "{camera:?}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn pixel_rays_respect_closed_edges_at_adjacent_floats() {
-        use crate::{Command, Part, Reply, Session};
+        use crate::{Command, Part, Reply};
         const GRADE: &str = include_str!("../../scenes/grade.jsonl");
         const TURNED: &str = include_str!("../../scenes/turned-grade.jsonl");
         const SHELF: &str = include_str!("../../scenes/terrace-rim.jsonl");
+        const CROSSING: &str = include_str!("../../scenes/crossing.jsonl");
         let deck = ("pass", Some(Part::Span));
         let shelf = ("ground", Some(Part::Terrace));
+        let lone_edge = [shelf, shelf, ("ground", None)];
         for (scene, axis, target, height, owners) in [
             (GRADE, 0, [-8., 0.], 5., [shelf, deck, deck]),
             (TURNED, 1, [0., -8.], 5., [shelf, deck, deck]),
-            (SHELF, 1, [9., -8.], 3.6, [shelf, shelf, ("ground", None)]),
-            (SHELF, 1, [1., -8.], 3.6, [shelf, deck, deck]),
+            (SHELF, 1, [9., -8.], 20. * 0.18, lone_edge),
+            (SHELF, 1, [1., -8.], 20. * 0.18, [shelf, deck, deck]),
+            (CROSSING, 1, [9., -3.], 16. * 0.18, lone_edge),
         ] {
-            let mut session = Session::default();
-            session
-                .execute(serde_json::from_str(scene.lines().next().unwrap()).unwrap())
-                .unwrap();
-            // Look along the edge: 3.6 as f32 isn't the exact shelf height.
-            // Screen right is -X or -Z; 32 px at 0.25 m/px is exactly 8 m.
+            let mut session = load_map(scene.lines().next().unwrap());
+            // Screen right is -X or -Z. Scale both neighbours of the centre
+            // pixel to the adjacent f64s at the edge: 48/16 = 3, 32/4 = 8.
+            let (size, span) = if scene == CROSSING {
+                (96, 6.)
+            } else {
+                (64, 16.)
+            };
             let camera = Camera {
                 target,
-                target_y: height,
-                size: [64; 2],
-                span: 16.,
+                target_y: height as f32,
+                size: [size; 2],
+                span,
                 yaw: if axis == 0 { 180. } else { 90. },
                 tilt: Some(75.),
             };
-            let edge = -8_f64;
-            let center = 32_f64;
-            let target = -8_f32;
+            let center = f64::from(size) / 2.;
+            let aim = target[axis];
+            let edge = f64::from(aim);
             let samples = [
-                (center.next_up(), edge.next_down(), target.next_down()),
-                (center, edge, target),
-                (center.next_down(), edge.next_up(), target.next_up()),
+                (center.next_up(), edge.next_down(), aim.next_down()),
+                (center, edge, aim),
+                (center.next_down(), edge.next_up(), aim.next_up()),
             ];
             for ((owner, part), (p, coord, input)) in owners.into_iter().zip(samples) {
-                let mut public = camera;
-                public.target[axis] = input;
-                let reply = session
-                    .execute(Command::Pick {
-                        camera: public,
-                        pixel: [32.; 2],
-                        cutaway: None,
-                    })
-                    .unwrap();
-                let Reply::Pick {
-                    ground,
-                    elevation,
-                    terrain,
-                    level,
-                    ..
-                } = reply
-                else {
-                    panic!()
-                };
-                assert_eq!((level, terrain), (Some(owner), part));
-                assert_eq!(ground[axis], input);
-                assert_eq!(elevation, if part.is_some() { height } else { 0. });
+                // With no spans the surface is still ground, but hits omit the level.
+                let tag = (scene != CROSSING).then_some(owner);
+                let mut shifted = camera;
+                shifted.target[axis] = input;
+                for (cam, x, at) in [(camera, p, coord), (shifted, center, f64::from(input))] {
+                    let reply = session
+                        .execute(Command::Pick {
+                            camera: cam.into(),
+                            pixel: [x, center],
+                            cutaway: None,
+                        })
+                        .unwrap();
+                    let Reply::Pick {
+                        ground,
+                        elevation,
+                        terrain,
+                        level,
+                        ..
+                    } = reply
+                    else {
+                        panic!()
+                    };
+                    assert_eq!((level, terrain), (tag, part), "{cam:?} at {at}");
+                    assert_eq!(ground[axis], at);
+                    let y = if part.is_some() { height } else { 0. };
+                    assert!((elevation - y).abs() < 1e-12);
 
-                let world = &session.world;
-                for (cam, x, at) in [(camera, p, coord), (public, center, f64::from(input))] {
+                    let world = &session.world;
                     let ray = cam.ray(DVec2::new(x, center), world.height_bounds());
                     let hit = world.sweep_cast(ray);
                     let point = hit.as_ref().map_or_else(
@@ -520,12 +814,13 @@ mod tests {
                     assert_eq!(pos[axis], at);
                     let support = world.surface_at(pos, None).unwrap();
                     assert_eq!((support.level, support.part), (owner, part));
+                    assert_eq!(support.elevation, y);
                     assert!((support.elevation - point.y).abs() < 1e-12);
                     let cover = world.shelter([point.x, 1., point.z], [0.; 2]).unwrap();
                     for probe in [hit.map(|(_, h)| h), cover] {
                         assert_eq!(
                             probe.as_ref().map(|h| (h.level.as_deref(), h.part)),
-                            part.map(|kind| (Some(owner), kind))
+                            part.map(|kind| (tag, kind))
                         );
                     }
                 }
@@ -581,7 +876,7 @@ mod tests {
         }
         .resolve()
         .unwrap();
-        let visible = camera.traffic_view(-9., SUN);
+        let visible = camera.traffic_view(-9., Some(SUN));
         assert!(visible(glam::DVec3::new(1.9, -8., 0.)));
         assert!(!visible(glam::DVec3::new(10., -8., 0.)));
     }
@@ -614,7 +909,20 @@ mod tests {
         let padded = radius * 1.002 + 0.1;
         assert!(padded > side);
         let noon = camera.projection(SUN.normalize(), padded, padded, tall);
-        assert_eq!(bits(camera.matrices(tall, SUN)[1]), bits(noon));
+        let actual = camera.matrices(tall, SUN)[1];
+        assert_eq!(bits(actual), bits(noon));
+
+        // Independent metric check: the far upper corner is 10 m east and
+        // 22 + 10√2 m south. Project it onto noon's horizontal light axis,
+        // perpendicular to the authored (-0.65, 0.42), in double precision.
+        let far = 22. + 10. * std::f64::consts::SQRT_2;
+        let half = (0.42 * 10. + 0.65 * far) / 0.42_f64.hypot(0.65) * 1.002 + 0.1;
+        for axis in 0..2 {
+            let row = actual.row(axis).as_dvec4();
+            let width = row.truncate().length().recip();
+            assert!((width - half).abs() < 1e-4);
+            assert!((row.w * width).abs() < 1e-4);
+        }
 
         // Half fit: 0.3% margin. Full fit: the original 0.4%.
         for (sun, weight, scale) in [
@@ -674,14 +982,9 @@ mod tests {
             let along = Vec3::new(s, 0., c);
             let across = Vec3::new(c, 0., -s);
             let tilt = tilt.to_radians();
-            // The renderer projects all 1,440 keys: the moon replaces the
-            // sun at night and the map still runs in the ambient-only turns.
+            // Include the ambient-only turns even when no depth pass runs.
             for minute in crate::Environment::FIRST..=crate::Environment::LAST {
-                let direction = crate::Environment::new(minute)
-                    .unwrap()
-                    .sample()
-                    .light
-                    .direction;
+                let direction = crate::Environment::new(minute).unwrap().light().direction;
                 let m = camera.matrices(heights, direction)[1];
                 let (_, square) = camera.shadow_projection(heights, direction);
                 // Exercise non-unit Y even for keys authored with Y = 1.

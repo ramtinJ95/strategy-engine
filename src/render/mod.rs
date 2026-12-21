@@ -2,6 +2,7 @@
 mod atlas;
 mod buffers;
 mod camera;
+mod emission;
 mod mesh;
 #[cfg(test)]
 mod tests;
@@ -18,7 +19,8 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 pub(crate) use buffers::Geometry;
 pub use buffers::StaticUpload;
 pub(crate) use buffers::{Page, RegionMeshes, Scene};
-pub use camera::Camera;
+pub use camera::{Camera, PickCamera};
+pub(crate) use emission::Emission;
 pub(crate) use mesh::Walker;
 use mesh::{BodyVertex, Mesh, Vertex};
 use serde::Serialize;
@@ -30,6 +32,16 @@ const DEPTH: gpu::TextureFormat = gpu::TextureFormat::Depth32Float;
 const SAMPLES: u32 = 4;
 const SHADOW_SIDE: u32 = 2048;
 const WAIT: Duration = Duration::from_secs(10);
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SUBMITTED_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn submitted_bytes(n: usize) {
+    SUBMITTED_BYTES.set(SUBMITTED_BYTES.get() + n as u64);
+}
 
 // Mirrored by Projection, clip() and lighting() in settlement.wgsl.
 // Orthographic W is always one. Its redundant row carries RGB and one
@@ -141,21 +153,15 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
-    pub fn prepare(
-        &mut self,
-        world: &World,
-        trial: Option<&crate::Trial>,
-        camera: Camera,
-        floor: f32,
-    ) {
-        self.light = world.environment.sample().light;
+    // Shadow visibility only multiplies the direct key, never the sky.
+    pub(crate) fn shadow_direction(&self) -> Option<glam::Vec3> {
+        (self.light.direct != glam::Vec3::ZERO).then_some(self.light.direction)
+    }
+
+    pub fn prepare(&mut self, snapshot: crate::environment::Snapshot) {
+        self.light = snapshot.light;
         self.walkers.clear();
         self.loaded = 0;
-        match trial {
-            Some(crate::Trial::Solo(m)) => self.push(m.pose(world), false),
-            Some(crate::Trial::Traffic(t)) => t.poses(world, self, camera, floor),
-            None => {}
-        }
     }
 
     pub fn push(&mut self, pose: Walker, loaded: bool) {
@@ -356,6 +362,18 @@ fn pipeline(
         );
     }
     device.create_render_pipeline(&descriptor)
+}
+
+const MIXED_FIXTURES: &str = "cannot combine --emission-fixture and --wear-fixture";
+
+impl crate::Session {
+    fn reset_renderer(&mut self) {
+        // Keep the lamp selection, never the old device's vertex buffers.
+        if let Some(fixture) = &mut self.emission {
+            fixture.geometry = None;
+        }
+        self.renderer = None;
+    }
 }
 
 impl Renderer {
@@ -669,11 +687,12 @@ impl Renderer {
         if self.wear_bytes != 0 {
             stats.last_upload.wear_bytes = Some(std::mem::take(&mut self.wear_upload));
         }
-        stats.dynamic_upload_bytes = self.uniform.size();
         if !frame.walkers.is_empty() {
             let bytes = bytemuck::cast_slice(&frame.walkers);
-            stats.dynamic_upload_bytes += bytes.len() as u64;
             self.queue.write_buffer(&self.instances, 0, bytes);
+            stats.dynamic_upload_bytes += bytes.len() as u64;
+            #[cfg(test)]
+            submitted_bytes(bytes.len());
         }
         // Centre both passes on the same whole atlas repeat. This retains
         // low bits for interpolation and derivatives at the 10 km limit.
@@ -690,6 +709,9 @@ impl Renderer {
         let [view, light] = [view * shift, light * shift];
         self.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&data));
+        stats.dynamic_upload_bytes += self.uniform.size();
+        #[cfg(test)]
+        submitted_bytes(bytemuck::bytes_of(&data).len());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let attachments = [Some(gpu::RenderPassColorAttachment {
             view: &target.color,
@@ -741,6 +763,13 @@ impl Renderer {
                 &mut submitted.camera,
             ),
         ] {
+            #[cfg(test)]
+            let draws = &mut self.tree_draws[usize::from(colors.is_empty())];
+            #[cfg(test)]
+            draws.clear();
+            if matches!(sight, visibility::View::Sun(_)) && frame.shadow_direction().is_none() {
+                continue;
+            }
             let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 color_attachments: colors,
                 depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
@@ -787,10 +816,6 @@ impl Renderer {
                     pass.draw_indexed(range, 0, first..first + 1);
                 });
             }
-            #[cfg(test)]
-            let draws = &mut self.tree_draws[usize::from(colors.is_empty())];
-            #[cfg(test)]
-            draws.clear();
             let mut active = None;
             for page in geometry.pages() {
                 let buffers::Kind::Trees { fir, max_radius } = page.kind else {

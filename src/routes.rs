@@ -3,7 +3,8 @@ use crate::spatial::{Bounds, Index};
 use glam::{DVec3, Vec3Swizzles};
 use std::{
     cell::{Cell, OnceCell},
-    collections::BTreeMap,
+    cmp::Reverse,
+    collections::{BTreeMap, BinaryHeap},
 };
 
 pub(crate) const ROAD_RADIUS: f64 = 1.0;
@@ -394,7 +395,7 @@ pub(super) fn projection([lo, hi]: [DVec3; 2]) -> Bounds {
 }
 
 impl Site {
-    fn parcel(&self, margin: f64) -> Bounds {
+    pub(crate) fn parcel(&self, margin: f64) -> Bounds {
         let half = self.size * 0.5 + DVec2::splat(margin);
         Bounds {
             min: self.center - half,
@@ -651,14 +652,6 @@ fn generate_on(world: &World, level: &str) -> Vec<Vec<DVec2>> {
     }
     let portals = portals(world, level);
     let seed = (world.roads.is_empty() && portals.is_empty()).then(|| [anchors.remove(0); 2]);
-    // Track a lower bound for each start. Adding a road cannot invalidate a
-    // known connection unless the new segment itself could be closer. Only
-    // solve detours that could still win this round of the greedy tree.
-    struct Anchor {
-        start: DVec2,
-        cost: f64,
-        path: Option<Vec<DVec2>>,
-    }
     let pinned: Vec<&[DVec2]> = world
         .roads
         .values()
@@ -667,86 +660,98 @@ fn generate_on(world: &World, level: &str) -> Vec<Vec<DVec2>> {
         .chain(seed.as_ref().map(|p| p.as_slice()))
         .chain(portals.iter().map(|p| p.as_slice()))
         .collect();
-    let mut pending: Vec<_> = anchors
-        .into_iter()
-        .map(|start| Anchor {
-            start,
-            cost: nearest(start, &pinned).unwrap().distance,
-            path: None,
-        })
-        .collect();
+    let authored = pinned.len() - portals.len() - usize::from(seed.is_some());
 
-    while !pending.is_empty() {
-        let authored = pinned.len() - portals.len() - usize::from(seed.is_some());
+    // A lower bound competes with priced paths. Resolve all equal bounds
+    // before picking the winning path, then break ties by original site
+    // order. Nonnegative distances sort by their bits, as in Network.
+    let mut pending: BinaryHeap<_> = anchors
+        .iter()
+        .enumerate()
+        .map(|(i, &p)| Reverse((nearest(p, &pinned).unwrap().distance.to_bits(), false, i)))
+        .collect();
+    struct Connection {
+        path: Vec<DVec2>,
+        reconsider_at: f64,
+    }
+    let mut paths: Vec<Option<Connection>> = (0..anchors.len()).map(|_| None).collect();
+
+    'build: while !pending.is_empty() {
         let roads: Vec<_> = pinned[..authored]
             .iter()
             .copied()
             .chain(generated.iter().map(Vec::as_slice))
             .chain(pinned[authored..].iter().copied())
             .collect();
-        let mut order: Vec<_> = (0..pending.len()).collect();
-        order.sort_by(|&a, &b| pending[a].cost.total_cmp(&pending[b].cost));
-        let mut best = (f64::INFINITY, usize::MAX);
-        {
-            let route = graph.router(&roads);
-            for i in order {
-                let a = &mut pending[i];
-                if a.cost > best.0 || !a.cost.is_finite() {
-                    break;
-                }
-                if a.path.is_none() {
-                    if let Some((cost, path)) = route(a.start) {
-                        a.cost = cost;
-                        a.path = Some(path);
-                    } else {
-                        a.cost = f64::INFINITY;
-                        continue;
-                    }
-                }
-                if (a.cost, i) < best {
-                    best = (a.cost, i);
-                }
+        // Keep the reverse search and its local-work budget until a road
+        // is actually added. Each start can be priced once and retried once.
+        let route = graph.router(&roads);
+        let road = loop {
+            let Some(Reverse((bits, _, i))) = pending.pop() else {
+                break 'build;
+            };
+            let cost = f64::from_bits(bits);
+            if !cost.is_finite() {
+                break 'build;
             }
-        }
-        if !best.0.is_finite() {
-            break;
-        }
-        let a = pending.remove(best.1);
-        if a.cost >= 0.01 {
-            let road = round_bends(world, level, a.path.unwrap());
-            if world.rim_conflict(&road).is_some() {
-                // The nearest landing may require running along a shared
-                // face. Try the nearest visible legal portal instead. Put
-                // it back at its original tie-break position: a longer
-                // connector may no longer be the next road to build.
-                let alternative = portals
-                    .iter()
-                    .map(|&[end, _]| [a.start, end])
-                    .filter(|&[start, end]| {
-                        !graph.blocked(start, end) && world.rim_conflict(&[start, end]).is_none()
-                    })
-                    .min_by(|p, q| a.start.distance(p[1]).total_cmp(&a.start.distance(q[1])));
-                if let Some([start, end]) = alternative {
-                    pending.insert(
-                        best.1,
-                        Anchor {
-                            start,
-                            cost: start.distance(end),
-                            path: Some(vec![start, end]),
-                        },
-                    );
+            let start = anchors[i];
+            let Some(connection) = paths[i].take() else {
+                if let Some((price, path)) = route(start) {
+                    paths[i] = Some(Connection {
+                        path,
+                        reconsider_at: price,
+                    });
+                    pending.push(Reverse((price.to_bits(), true, i)));
+                } else {
+                    // A later road may make this start reachable.
+                    pending.push(Reverse((f64::INFINITY.to_bits(), false, i)));
                 }
                 continue;
+            };
+            if cost < 0.01 {
+                continue;
             }
-            for other in &mut pending {
-                let distance = nearest(other.start, &[&road]).unwrap().distance;
-                if distance <= other.cost {
-                    other.cost = distance;
-                    other.path = None;
-                }
+            let road = round_bends(world, level, connection.path);
+            if world.rim_conflict(&road).is_none() {
+                break road;
             }
-            generated.push(road);
+            // Only a winning shortcut can be rejected. A visible, legal
+            // portal must compete again at its actual distance.
+            let alternative = portals
+                .iter()
+                .map(|&[end, _]| [start, end])
+                .filter(|&[start, end]| {
+                    !graph.blocked(start, end) && world.rim_conflict(&[start, end]).is_none()
+                })
+                .min_by(|p, q| start.distance(p[1]).total_cmp(&start.distance(q[1])));
+            if let Some([start, end]) = alternative {
+                let price = start.distance(end);
+                paths[i] = Some(Connection {
+                    path: vec![start, end],
+                    // A new segment farther than the rejected shortcut
+                    // cannot beat it. A tie can: roads precede portals.
+                    reconsider_at: cost.min(price),
+                });
+                pending.push(Reverse((price.to_bits(), true, i)));
+            }
+        };
+        drop(route); // Release the borrow of generated before appending.
+
+        // Update the remaining lower bounds and heapify in linear time.
+        let mut keys = pending.into_vec();
+        for Reverse((bits, priced, i)) in &mut keys {
+            let distance = nearest(anchors[*i], &[&road]).unwrap().distance;
+            let cutoff = paths[*i]
+                .as_ref()
+                .map_or(f64::from_bits(*bits), |c| c.reconsider_at);
+            if distance <= cutoff {
+                *bits = distance.to_bits();
+                *priced = false;
+                paths[*i] = None;
+            }
         }
+        pending = BinaryHeap::from(keys);
+        generated.push(road);
     }
     generated
 }
@@ -849,11 +854,15 @@ impl Visibility {
     }
 
     fn router(&self, roads: &[&[DVec2]]) -> impl Fn(DVec2) -> Option<(f64, Vec<DVec2>)> {
+        #[cfg(test)]
+        ROUTERS.set(ROUTERS.get() + 1);
         // A full reverse search serves every entrance for this exact road
-        // set. A new generation round gets a new cache, even on failure.
+        // set. A different set needs a fresh cache, even on failure.
         let full = OnceCell::new();
         let budget = Cell::new(self.corners.len().saturating_pow(2));
         move |start| {
+            #[cfg(test)]
+            SOLVES.set(SOLVES.get() + 1);
             let near = nearest(start, roads)?;
             if !self.blocked(start, near.next) {
                 let mut path = vec![start];
@@ -1035,6 +1044,85 @@ fn round_bends_filters_the_same_projection_by_owner() {
     rock.level = None;
     s.world.place("rock".into(), rock).unwrap();
     assert_eq!(round_bends(&s.world, GROUND, bend.clone()), bend);
+}
+
+#[cfg(test)]
+thread_local! {
+    static ROUTERS: Cell<usize> = const { Cell::new(0) };
+    static SOLVES: Cell<usize> = const { Cell::new(0) };
+}
+
+#[test]
+fn rim_retries_share_the_unchanged_road_set() {
+    // All starts are at z=-9. The nearest portal to the four eastern
+    // starts is x=-5, but reaching it would run along the rim. They
+    // must retry west to the stair, losing to each 24 m western link.
+    let mut session = crate::Session::default();
+    let map = include_str!("../scenes/terrace-rim.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    let crate::Command::Map { mut plan } = serde_json::from_str(map).unwrap() else {
+        unreachable!()
+    };
+    plan.auto_roads = true;
+    plan.roads.clear();
+    plan.sites.clear();
+    plan.spans.get_mut("pass").unwrap().north_terrace_x = Some(-5.);
+    for (stair, width, starts, expected, max_solves) in [
+        (
+            -146.,
+            4.,
+            &[-8., -14., -20., -26., -50., -74., -98., -122.][..],
+            &[
+                [-122., -146.],
+                [-98., -122.],
+                [-74., -98.],
+                [-50., -74.],
+                // The next retry goes all the way to the stair. Two
+                // houses can now join at 6 m. The 3 m shortcut from
+                // x=-8 still wins and fails, so the last road overlaps.
+                [-26., -146.],
+                [-20., -26.],
+                [-14., -20.],
+                [-8., -146.],
+            ][..],
+            10, // Eight first attempts and two shorter joins.
+        ),
+        // At x=-9 the new road and the rejected portal are both 4 m
+        // away. Generated roads precede portals, so the retry must expire.
+        (
+            -19.,
+            2.,
+            &[-9., -13.][..],
+            &[[-13., -19.], [-9., -13.]][..],
+            3,
+        ),
+    ] {
+        let mut plan = plan.clone();
+        plan.terrace.as_mut().unwrap().stair_x = stair;
+        for (i, &x) in starts.iter().enumerate() {
+            plan.sites.insert(
+                format!("house{i}"),
+                Site::new([x, -13.25], [width, 4.], Some(Side::South)),
+            );
+        }
+        session.execute(crate::Command::Map { plan }).unwrap();
+        ROUTERS.set(0);
+        SOLVES.set(0);
+        let roads = generate_on(&session.world, GROUND);
+        assert_eq!(roads.len(), expected.len());
+        for (road, pair) in roads.iter().zip(expected) {
+            assert_eq!(road, &pair.map(|x| DVec2::new(x, -9.)));
+        }
+        let (routers, solves) = (ROUTERS.get(), SOLVES.get());
+        eprintln!(
+            "{} starts: {routers} routers, {solves} solves",
+            starts.len()
+        );
+        assert!((1..=roads.len()).contains(&routers), "{routers} routers");
+        assert!((1..=max_solves).contains(&solves), "{solves} solves");
+    }
 }
 
 #[cfg(all(test, debug_assertions))]

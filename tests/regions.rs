@@ -127,6 +127,8 @@ fn both_releases_match_resident_on_a_seam_and_at_a_wet_four_way_corner() {
     let mut edited = Session::default();
     let recipe = river();
     edited.execute(Command::Generate { recipe }).unwrap();
+    // Keep every site from before either edit. Only tree125's centre
+    // should change, and only after the second edit.
     let mut expected = serde_json::to_value(&edited.world).unwrap();
     assert!(expected["roads"]["pass"].is_array());
     assert_eq!(expected["sites"]["tree125"]["center"], json!([96., -97.25]));
@@ -149,13 +151,46 @@ fn both_releases_match_resident_on_a_seam_and_at_a_wet_four_way_corner() {
 fn check_edited_river(session: &mut Session, expected: &Value, baked: &[Value]) {
     let active = serde_json::to_value(&session.world).unwrap();
     assert_eq!(active["roads"], expected["roads"]);
-    assert_eq!(active["sites"]["tree125"], expected["sites"]["tree125"]);
+    assert_eq!(active["sites"], expected["sites"]);
     assert_eq!(active["hydrology"], expected["hydrology"]);
     assert_eq!(active["relief"], expected["relief"]);
     for sample in baked {
         let at = serde_json::from_value(sample["at"].clone()).unwrap();
         let reply = session.execute(Command::Water { at }).unwrap();
         assert_eq!(serde_json::to_value(reply).unwrap(), *sample, "{at:?}");
+    }
+}
+
+#[test]
+fn final_throat_matches_the_baked_channel_across_the_reopened_seam() {
+    let mut recipe = river();
+    recipe.side = 192;
+    recipe.seed = 102;
+    recipe.hydrology.as_mut().unwrap().spillway.at = [-72, 20];
+    let pkg = Package::new(recipe);
+    let mut resident = Session::default();
+    resident.execute(Command::Generate { recipe }).unwrap();
+    // Approach the z=48 seam from each owner, closing between visits.
+    for z in [47., 49.] {
+        let mut stream = pkg.open();
+        focus(&mut stream, [-88., z]);
+        // Include the failed reference transect, not just the downstream seam.
+        for (at, row) in [
+            ([-75., 23.], 2),
+            ([-88., 47.75], 2),
+            ([-88., 48.], 3),
+            ([-88., 48.25], 3),
+        ] {
+            let mut wet = send(&mut stream, json!({"op":"water","at":at}));
+            assert_eq!(
+                wet.as_object_mut().unwrap().remove("owner"),
+                Some(json!([0, row]))
+            );
+            assert!(wet["depth"].as_f64().unwrap() > 0.);
+            assert!(wet["discharge_lps"].as_f64().unwrap() > 1450.);
+            let source = resident.execute(Command::Water { at }).unwrap();
+            assert_eq!(wet, serde_json::to_value(source).unwrap());
+        }
     }
 }
 
@@ -256,13 +291,19 @@ fn the_widest_survey_must_fit_the_package_at_open() {
 fn streamed_protocols_reject_resident_daylight() {
     // These are separate protocols. A resident edit must be an error,
     // never a successful no-op or a new, untracked time on the package.
+    let weather = json!({"seed":7,"wind_cm_s":[-800,800],"rain_permille":1000});
     for request in [
+        json!({"op":"set_weather","weather":weather}),
+        json!({"op":"map","plan":{"sites":{},"environment":{"weather":weather}}}),
+        json!({"op":"capture","environment":{"weather":weather}}),
         json!({"op":"set_time","minute":600}),
         json!({"op":"set_time","minute":1320}),
         json!({"op":"map","plan":{"sites":{},"environment":{"minute":1320}}}),
         json!({"op":"capture","environment":{"minute":1320}}),
         json!({"op":"map","plan":{"sites":{},"environment":{"minute":600}}}),
         json!({"op":"capture","environment":{"minute":600}}),
+        json!({"op":"map","plan":{"sites":{},"environment":{"progression":{"rate":1}}}}),
+        json!({"op":"capture","environment":{"minute":720,"progression":{"rate":1}}}),
     ] {
         assert!(serde_json::from_value::<regions::Action>(request.clone()).is_err());
         #[cfg(feature = "viewer")]
@@ -367,7 +408,28 @@ fn drive_rejects_malformed_resident_queries() {
     check_resident_queries("--drive", "scenes/production.jsonl".as_ref());
 }
 
-fn check_resident_queries(mode: &str, scene: &std::path::Path) {
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "offscreen survey; requires a wgpu adapter"]
+fn survey_rain_refusals_distinguish_cli_from_driver() {
+    use strategy_engine::viewer::drive::Driver;
+
+    let pkg = Package::new(range());
+    let input = br#"{"op":"rain_sample","at":[0,1,0]}"#;
+    assert_eq!(
+        refused_queries("--drive", &pkg.0, input),
+        b"{\"result\":\"error\",\"error\":\"rain_sample requires --rain-fixture 0 or 1\"}\n"
+    );
+
+    // The CLI rejects the flag with .sqlite before opening the survey.
+    let driver = Driver::new(Some(&pkg.0)).unwrap();
+    assert_eq!(
+        driver.rain_sample([0., 1., 0.], true).unwrap_err(),
+        "rain_sample requires a resident scene"
+    );
+}
+
+fn refused_queries(mode: &str, scene: &std::path::Path, input: &[u8]) -> Vec<u8> {
     use std::{
         io::Write,
         process::{Command, Stdio},
@@ -379,19 +441,28 @@ fn check_resident_queries(mode: &str, scene: &std::path::Path) {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(include_bytes!("traces/resident-queries.jsonl"))
-        .unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
     let out = child.wait_with_output().unwrap();
-    assert!(!out.status.success());
-    let replies: Vec<Value> = serde_json::Deserializer::from_slice(&out.stdout)
+    assert_eq!(out.status.code(), Some(1));
+    out.stdout
+}
+
+fn check_resident_queries(mode: &str, scene: &std::path::Path) {
+    let mut input = include_bytes!("traces/resident-queries.jsonl").to_vec();
+    input.extend_from_slice(br#"{"op":"candidate_route","edit":{"op":"remove","id":"bridge"},"from":"bakery","to":"mill","speed":2,"width":0.8,"height":1.8}
+{"op":"candidate_impact","edit":{"op":"remove","id":"bridge"}}
+{"op":"candidate_route","edit":{"op":"reset"}}
+["candidate_impact",1]
+{"op":"road_closure","id":"bridge","action":"close"}
+{"op":"road_closure","id":"bridge","action":"open"}
+{"op":"inspect"}
+"#);
+    let output = refused_queries(mode, scene, &input);
+    let replies: Vec<Value> = serde_json::Deserializer::from_slice(&output)
         .into_iter()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(replies.len(), 10);
+    assert_eq!(replies.len(), 17);
     assert!(replies[0].get("error").is_none());
     assert_eq!(
         replies[1]["error"],
@@ -413,6 +484,31 @@ fn check_resident_queries(mode: &str, scene: &std::path::Path) {
             .contains("unknown variant")
     );
     assert_eq!(replies[0], replies[9]);
+    if mode == "--regions" {
+        assert_eq!(
+            replies[10]["error"],
+            "candidate route unsupported outside a resident session"
+        );
+        assert_eq!(
+            replies[11]["error"],
+            "candidate impact unsupported outside a resident session"
+        );
+        assert_eq!(replies[10], replies[12]);
+        assert_eq!(replies[11], replies[13]);
+        assert_eq!(
+            replies[14]["error"],
+            "road_closure unsupported outside a resident session"
+        );
+        assert_eq!(replies[14], replies[15]);
+    } else {
+        for reply in &replies[10..=15] {
+            assert!(
+                reply["error"].as_str().unwrap().contains("unknown variant"),
+                "{reply}"
+            );
+        }
+    }
+    assert_eq!(replies[0], replies[16]);
 }
 
 #[test]

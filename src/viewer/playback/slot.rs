@@ -3,7 +3,10 @@ use super::{Comparison, Duration, Editor, Playback, Route, egui};
 use crate::{
     Command, Motion,
     scenario::{Scenario, TempDir, fixture},
-    viewer::{Workbench, sidebar, tests::button},
+    viewer::{
+        Recorder, Workbench, sidebar,
+        tests::{button, key},
+    },
 };
 use serde_json::{json, to_vec};
 use std::{fs, sync::Arc};
@@ -106,7 +109,7 @@ fn failed_reload_click_preserves_playback() {
             focused: true,
             ..Default::default()
         };
-        let mut out = ctx.run_ui(input, |ui| sidebar(ui, bench));
+        let mut out = ctx.run_ui(input, |ui| sidebar(ui, bench, &mut Recorder::default()));
         out.textures_delta.clear(); // No renderer in this test.
         out.shapes
     };
@@ -124,8 +127,7 @@ fn failed_reload_click_preserves_playback() {
         vec![egui::Event::PointerMoved(pos), button(pos, true)],
     );
 
-    // Normal controls clear step_time on each paint. Seed non-default
-    // values just before the release that takes the reload branch.
+    // Seed playback after the frame-start reset, just before release.
     let world = &bench.editor.session.world;
     let route = Route::Between {
         from: "store".into(),
@@ -141,13 +143,14 @@ fn failed_reload_click_preserves_playback() {
         comparison: Some(pin),
         ..Default::default()
     };
-    frame(&mut bench, vec![button(pos, false)]);
+    // The failed reload must return before controls can consume a simultaneous step.
+    frame(&mut bench, vec![button(pos, false), key(egui::Key::N)]);
+    assert_eq!(bench.editor.session.traffic().unwrap().tick, 240);
     assert_eq!(
         bench.editor.error.as_deref(),
         Some("cannot open slot: slot busy: another writer")
     );
     let p = &bench.playback;
-    // step_time pins the early return even if falling through would change nothing visible.
     assert_eq!(
         (p.lane, p.request, p.step_time),
         (1, 2, Duration::from_millis(7))

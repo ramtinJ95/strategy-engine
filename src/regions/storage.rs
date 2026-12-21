@@ -223,7 +223,7 @@ pub(super) struct Store {
     side: i32,
     halo: i32,
     legacy: bool,
-    wet: bool,
+    pub(super) wet: bool,
     floor: f32,
 }
 
@@ -377,7 +377,9 @@ impl Store {
             .db
             .query_one(sql, [coord[0], coord[1], stride * stride], |r| {
                 r.get::<_, bool>(0)
-            })?
+            })
+            .optional()?
+            .ok_or_else(|| format!("missing terrain region {coord:?}"))?
         {
             return Err("physical region exceeds sample budget".into());
         }
@@ -477,7 +479,11 @@ impl Store {
         Ok(())
     }
 
-    pub fn save(&mut self, changes: Vec<Change>) -> Result<(i64, BTreeSet<Key>)> {
+    pub fn save(
+        &mut self,
+        changes: Vec<Change>,
+        active: Option<&super::physical::Owners>,
+    ) -> Result<(i64, BTreeSet<Key>)> {
         if changes.is_empty() || changes.len() > 308 {
             return Err("save requires 1..308 changes".into());
         }
@@ -495,6 +501,9 @@ impl Store {
                 })
                 .optional()?
                 .ok_or_else(|| format!("unknown site {id}"))?;
+            if active.is_some_and(|pages| pages.contains(owner)) {
+                return Err("cannot save a region used by the active walk".into());
+            }
             change.apply(&mut serde_json::from_str(&data)?)?;
             tx.execute(
                 "INSERT INTO saves VALUES(?,?) ON CONFLICT(id) DO UPDATE SET change=excluded.change",

@@ -31,10 +31,10 @@ fn original<'a>(map: &Snapshot<'a>) -> Result<Network<'a>, String> {
             pairs.push((stairs, [level, GROUND]));
         }
     }
-    Network::from_pairs(pairs)
+    Network::from_pairs(pairs, 0).map_err(|e| e.to_string())
 }
 
-fn scene(commands: &str) -> World {
+pub(super) fn scene(commands: &str) -> World {
     let mut session = Session::default();
     for line in commands.lines() {
         let cmd = serde_json::from_str(line).unwrap();
@@ -81,11 +81,12 @@ pub(crate) fn compare_with(
             nav.inputs.roads,
             reference.roads().cloned().collect::<Vec<_>>()
         );
-        assert_eq!(nav.paths.len(), actual.paths.len());
-        for (id, path) in &mut actual.paths {
-            *path = nav.paths[*id].2.clone();
-        }
-        assert_eq!(actual.paths, reference.paths);
+        assert!(
+            nav.paths().map(|(id, _, _, path)| (id, path)).eq(reference
+                .paths
+                .iter()
+                .map(|(&id, path)| (id, path.as_ref())))
+        );
         &nav.graph
     } else {
         input = Inputs::from(&actual);
@@ -121,9 +122,7 @@ pub(crate) fn compare_with(
             reference
                 .paths
                 .insert(id, Some(Road::Plain(vec![original])));
-            let path = Some(Road::Plain(vec![stored]));
-            nav.paths
-                .insert(id.into(), (crate::Side::West, false, path));
+            nav.bind_pass_end(id, stored);
         }
     }
     let mut session = Session {
@@ -292,23 +291,15 @@ fn start_path_keeps_its_own_level_before_the_stairs() {
     let snapshot = world.snapshot();
     // Both doors are 13.5 - 2 m from the centre. Leave by 0.75 m,
     // then join the authored deck or tunnel at its 9.25 m endpoint.
-    for (from, to, level, points) in [
-        (
-            "east",
-            "north",
-            "ridge",
-            [[11.5, 0.], [10.75, 0.], [9.25, 0.]],
-        ),
-        (
-            "north",
-            "east",
-            "ground",
-            [[0., -11.5], [0., -10.75], [0., -9.25]],
-        ),
-    ] {
+    let east = ("east", "ridge", [[11.5, 0.], [10.75, 0.], [9.25, 0.]]);
+    let north = ("north", GROUND, [[0., -11.5], [0., -10.75], [0., -9.25]]);
+    for ((from, start, first), (to, end, last)) in [(east, north), (north, east)] {
         let via = snapshot.between(from, to).unwrap();
-        for (p, at) in via[..3].iter().zip(points) {
-            assert_eq!((p.at.to_array(), p.level), (at, level));
+        for (p, at) in via[..3].iter().zip(first) {
+            assert_eq!((p.at.to_array(), p.level), (at, start));
+        }
+        for (p, at) in via[via.len() - 3..].iter().rev().zip(last) {
+            assert_eq!((p.at.to_array(), p.level), (at, end));
         }
     }
 }
