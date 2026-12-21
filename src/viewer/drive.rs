@@ -200,7 +200,7 @@ const SIZE_ERROR: &str =
 fn drive_size(value: &str) -> Result<[u32; 2], &'static str> {
     let (w, h) = value.split_once('x').ok_or(SIZE_ERROR)?;
     let dimension = |s: &str| {
-        if !s.bytes().all(|b| b.is_ascii_digit()) {
+        if s.starts_with('0') || !s.bytes().all(|b| b.is_ascii_digit()) {
             return Err(SIZE_ERROR);
         }
         s.parse::<u32>().map_err(|_| SIZE_ERROR)

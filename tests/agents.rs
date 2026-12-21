@@ -909,6 +909,7 @@ mod drive {
     pub(super) fn viewer_command(args: &[&str]) -> Command {
         let mut cmd = Command::new(ENGINE);
         cmd.arg("--drive")
+            .env_remove("STRATEGY_DRIVE_SIZE")
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
@@ -1114,6 +1115,8 @@ mod drive {
             " 1280x720",
             "+1280x720",
             "1280x+720",
+            "0790x590",
+            "790x0590",
             "1280x720.0",
             "4294967296x720",
             "789x720",
@@ -1147,13 +1150,14 @@ mod drive {
             child,
             r#"{"op":"click","label":"To mill"}
 {"op":"capture"}
+{"op":"drag","from":[1988,340],"to":[1988,340]}
 {"op":"scroll","at":[2559,1439],"delta":10}
 {"op":"drag","from":[2558,1439],"to":[2559,1439]}
 {"op":"drag","from":[0,0],"to":[2560,1]}
 {"op":"scroll","at":[0,1440],"delta":10}"#,
             false,
         );
-        for r in &replies[..4] {
+        for r in &replies[..5] {
             assert_eq!(r["size"], json!([2560, 1440]));
             assert_eq!(r["viewport"], json!([[244.0, 0.0], [2560.0, 1440.0]]));
             assert_eq!(r["camera"]["size"], json!([2316, 1440]));
@@ -1162,9 +1166,22 @@ mod drive {
         let rgba = decode_png(&replies[1], [2560, 1440]);
         // A stale egui screen descriptor clips the right half to clear black.
         assert_ne!(&rgba[rgba.len() - 4..], &[0, 0, 0, 255]);
-        for r in &replies[4..] {
+        assert_ne!(replies[1]["selected"], "mill");
+        assert_eq!(replies[2]["editor_error"], Value::Null);
+        assert_eq!(replies[2]["selected"], "mill");
+        for r in &replies[5..] {
             assert_eq!(r["error"], "pixel outside the viewer");
         }
+
+        let odd = viewer_command(&["--compact", "scenes/courtyard.json"])
+            .env("STRATEGY_DRIVE_SIZE", "1287x905")
+            .spawn()
+            .unwrap();
+        let frame = &run(odd, r#"{"op":"capture"}"#, true)[0];
+        assert_eq!(frame["camera"]["size"], json!([1043, 905]));
+        // 5,148 bytes per row, before padding to wgpu's 256-byte alignment.
+        let rgba = decode_png(frame, [1287, 905]);
+        assert_ne!(&rgba[rgba.len() - 4..], &[0, 0, 0, 255]);
 
         let small = viewer_command(&["scenes/courtyard.json"])
             .env("STRATEGY_DRIVE_SIZE", "790x590")

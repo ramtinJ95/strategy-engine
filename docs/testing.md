@@ -5505,13 +5505,18 @@ frame. [Recording actions](#record-cpu-work-per-paint) return diagnostics.
 
 The default image is 1,160 × 740. Set `STRATEGY_DRIVE_SIZE=WxH` before
 starting `--drive` to change the whole image, including the sidebar.
-Use decimal digits, a lowercase `x`, width 790–2560 and height 590–1440;
-invalid sizes fail before the scene opens. At `2560x1440`, expect `size`
+Use decimal digits without leading zeros, a lowercase `x`, width 790–2560
+and height 590–1440. Invalid sizes fail before the scene opens.
+At `2560x1440`, expect `size`
 `[2560,1440]` and a `[2316,1440]` scene in `camera.size`. Check `labels`
-before reusing clicks. This does not change `--viewer` or session captures.
+before reusing clicks. Scene presses use that full viewport. This does not
+change `--viewer` or the 2,048-pixel limit on session picks and captures.
+Unset `STRATEGY_DRIVE_SIZE` for `cargo test`: in-crate driver replays use
+the default layout.
 
 ```sh
 # Idle reference run: 8,192 walkers on the avenues, three fresh processes.
+cargo build --locked --release
 cat scenes/avenues.jsonl > target/wide.jsonl
 echo '{"op":"step_census","ticks":3200}' >> target/wide.jsonl
 for run in 1 2 3; do
@@ -5532,6 +5537,7 @@ for run in 1 2 3; do
 done
 ```
 
+The `.samples[-160:]` slice assumes one paint per advanced frame.
 Coordinates start at the top left of the image. `viewport`
 gives the scene rectangle. Replies include the authored world, camera,
 selection, cutaway, playback state, motion or traffic, comparison, profiler flag and last paint's
