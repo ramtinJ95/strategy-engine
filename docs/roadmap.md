@@ -549,13 +549,13 @@ Noon remains the default. Dusk and night colours are provisional.
 The [room guard](testing.md#building-visibility)
 uses the current light without moving geometry. Streamed views stay at noon.
 Camera cutaways keep the physical roof and [rain cover](testing.md#test-passage-and-rain-cover).
-A saved [open hall](testing.md#load-an-open-hall) admits vertical rain but
-its walls can still intercept driven rain.
-The [rain fixture](testing.md#sample-vertical-rain-at-a-cutaway) tests exposure
-at a point. It does not simulate weather.
+A saved [open hall](testing.md#load-an-open-hall) admits vertical rain.
+A separate `shelter` probe with drift still hits the west wall.
+The [rain fixture](testing.md#sample-vertical-rain-at-a-cutaway) tests
+vertical exposure only. It does not simulate weather.
 
-**Next check:** compare rain exposure beneath a lifted gable and in the
-open hall. Compare the [dusk colours](testing.md#preview-a-warmer-dusk)
+**Next check:** repeat the CLI comparison of a lifted gable and an open
+hall in the viewer. Compare the [dusk colours](testing.md#preview-a-warmer-dusk)
 with lamps on and off, then follow a carrier as time advances. Inspect
 foliage and roof edges in motion. [Queue contrast](testing.md#check-the-queue-at-night) measures
 still images, not whether a person can follow a carrier through town.
@@ -612,13 +612,16 @@ Colour approval and the night navigation test remain open.
 - [ ] Check the `--drive` diagnostic with both `--rain-fixture 0` and `1` without requiring an adapter; `tests/agents/rain.rs:206` covers only `1` with an adapter
 - [ ] Inspect roof edges, shadows and foliage in motion at noon, dusk and night, dry and wet (human check)
 - [ ] Reverse wind across smoke, cloth, branches and waves without reversing river flow
-- [ ] Load a [plain hall without a roof](testing.md#load-an-open-hall) and match its exposed room to the full draw, picks, collision and shelter (in review: #190)
+- [x] Load a [plain hall without a roof](testing.md#load-an-open-hall) and match its exposed room to the full draw, picks, collision and shelter (#190)
+- [ ] Say in the `Construction.tile` schema description that the tile is required but unused for an open hall
+- [ ] Stop painting the open hall with the roof colour in the SVG preview (`src/preview.rs:172`)
+- [ ] Remove the unreachable `Roof::Open => return 0.` arm in `kit.rs`'s `lip()`
 - [x] Match [vertical rain samples](testing.md#sample-vertical-rain-at-a-cutaway) in a session and viewer with the roof shown or lifted (#148)
 - [ ] `rain_sample` without the flag replies `requires --rain-fixture 0 or 1` on hosts that refuse the flag (`--support-fixture`, `--wear-fixture`, `--emission-fixture`, `--drive` on a `.sqlite`), and `rain_sample requires a resident scene` is unreachable from the CLI
 - [ ] Choose how rain starts, what units describe it and what persists in a save (owner decision)
 - [ ] Feed wind into the existing slanted shelter ray from the environment snapshot
 - [ ] Show rain on the street but not under cover in matched night captures
-- [ ] Keep rain out under a cutaway but let it through a physically missing roof
+- [ ] Repeat the [open hall comparison](testing.md#load-an-open-hall) in the offscreen viewer: the CLI keeps rain out under a cutaway but lets it through a physically missing roof (#148, #190)
 - [ ] Hear shelter change the rain sound and track the river as the camera moves (human check)
 - [x] Compare [opt-in emissive panes and caps](testing.md#compare-night-lamps) with unlit resident captures (#124)
 - [x] Preview a warmer 17:00 key with and without night lamps on the same queue (#181)

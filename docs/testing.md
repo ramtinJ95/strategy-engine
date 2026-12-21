@@ -4419,24 +4419,31 @@ lift it for the camera, then load the [same hall without a roof](../scenes/open-
 {
   jq -c '.plan.sites.hall |= (.construction.roof="gable" | .roof_rise=2)' scenes/open-hall.jsonl
   echo '{"op":"capture","camera":{"size":[320,200],"span":14,"tilt":80,"yaw":0}}'
+  echo '{"op":"rain_sample","at":[-2,1,0]}'
   echo '{"op":"capture","camera":{"size":[320,200],"span":14,"tilt":80,"yaw":0},"cutaway":"hall"}'
+  echo '{"op":"rain_sample","at":[-2,1,0]}'
   echo '{"op":"shelter","at":[-2,1,0]}'
   cat scenes/open-hall.jsonl
   echo '{"op":"capture","camera":{"size":[320,200],"span":14,"tilt":80,"yaw":0}}'
+  echo '{"op":"rain_sample","at":[-2,1,0]}'
   echo '{"op":"shelter","at":[-2,1,0]}'
   echo '{"op":"shelter","at":[-2,1,0],"drift":[1,0]}'
   echo '{"op":"sweep","from":[-2,8,0],"to":[-2,0,0],"size":[0.2,0.2,0.2]}'
-} | target/debug/strategy-engine |
-  jq -c 'select(.result != "applied") | [.result,.stats.last_static,.cover.part,.hit.part]'
+} | target/debug/strategy-engine --rain-fixture 1 |
+  jq -c 'select(.result != "applied") | [.result,.stats.last_static,.cover.part,.wet,.hit.part]'
 ```
 
 The gable shades the table even when lifted. Its shadow pass keeps 944
-triangles and the first probe hits the roof. Without a physical roof the
-room stays visible to both passes (962 triangles each). Vertical rain gets
-in, but eastward rain hits the west wall. The falling box reaches the
-floor with its centre at 0.28 m. In `--drive scenes/open-hall.jsonl`,
-select **hall** and try **L**: `no roof to lift: hall`. **Frame room**
-still works.
+triangles and both rain samples hit the roof (`wet:false`). Without a
+physical roof the room stays visible to both passes (962 triangles each).
+Vertical rain reaches the boards (`wet:true`); the separate `shelter` probe
+with drift hits the west wall. The falling box reaches the floor with its
+centre at 0.28 m. With `--rain-fixture 0` all three samples stay dry.
+
+In `--drive scenes/open-hall.jsonl`, select **hall** and try **L**.
+If there was no cutaway, the refusal leaves it unset. If another roof
+was lifted, it stays lifted. **Frame room** still works. There is no
+roof-toggle command: **L** changes only the view.
 
 Save `construction.roof:"open"` on a plain `house` kit. Keep its finishes,
 including the unused tile choice. Omit `roof_rise`, `eave_lip` and
@@ -4446,8 +4453,15 @@ roof by accident. Generation never rolls an open hall.
 
 **Changed replies.** The command and journal schemas add `open` to `Roof`.
 An unknown roof such as `broken` now reports ``unknown variant `broken`, expected one of `gable`, `hip`, `open` ``.
-Open halls reject `cutaway` on `capture` and `pick`. Existing gable and hip
-tags stay 0 and 1; open appends tag 2 to the plan fingerprint.
+Existing gable and hip tags stay 0 and 1; open appends tag 2 to the plan fingerprint.
+
+| Request | Refusal |
+| --- | --- |
+| Non-house kit or a landmark | `open roof requires a plain house without a landmark` |
+| Set a roof rise or lip | `open roof cannot have roof_rise or eave_lip` |
+| `vary` | `cannot reroll an open hall` |
+| **L** or `cutaway` on `capture` or `pick` | `no roof to lift: hall` |
+| Add `open` to generated roof choices | `house.roofs cannot generate an open hall` (prefix changes to `mill` or `store` for those kits) |
 
 ## Pick a site
 
