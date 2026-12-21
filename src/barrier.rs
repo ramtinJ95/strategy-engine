@@ -1,0 +1,355 @@
+//! Defensive lines as data. A kit in `assets/barriers.json` names its
+//! palette, the plot of each piece and the courses of a straight section;
+//! a site carries one barrier piece of one kit.
+use crate::geometry::Paint;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, sync::LazyLock};
+
+/// The kit a line uses when its command names none.
+pub(crate) const DEFAULT_KIT: &str = "stone";
+
+pub(crate) fn default_kit() -> String {
+    DEFAULT_KIT.into()
+}
+
+pub(crate) fn is_default_kit(kit: &str) -> bool {
+    kit == DEFAULT_KIT
+}
+
+/// A loaded kit, stored by its place in the kit file and written by name,
+/// so every site keeps the size it had before kits were data.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct KitName(u8);
+
+impl KitName {
+    pub(crate) fn named(name: &str) -> Result<Self, String> {
+        let kits = kits()?;
+        let index = kits
+            .iter()
+            .position(|(n, _)| n == name)
+            .ok_or_else(|| format!("unknown barrier kit {name:?}"))?;
+        Ok(Self(index as u8))
+    }
+
+    pub fn name(self) -> &'static str {
+        &kits().expect("a named kit was loaded")[usize::from(self.0)].0
+    }
+
+    pub(crate) fn kit(self) -> &'static Kit {
+        &kits().expect("a named kit was loaded")[usize::from(self.0)].1
+    }
+}
+
+impl Serialize for KitName {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.name())
+    }
+}
+
+impl<'de> Deserialize<'de> for KitName {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let name = String::deserialize(d)?;
+        Self::named(&name).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Rewrite a site saved before kits were data: the wall props `curtain`,
+/// `watchtower` and `gatehouse` and the `gate_closed` flag become a piece
+/// of the default kit.
+pub(crate) fn upgrade_site(site: &mut serde_json::Value) {
+    let Some(fields) = site.as_object_mut() else {
+        return;
+    };
+    let piece = match fields.get("prop").and_then(|p| p.as_str()) {
+        Some("curtain") => "panel",
+        Some("watchtower") => "tower",
+        Some("gatehouse") => "opening",
+        _ => return,
+    };
+    fields.remove("prop");
+    let closed = fields
+        .remove("gate_closed")
+        .is_some_and(|c| c == serde_json::Value::Bool(true));
+    let mut barrier = serde_json::json!({ "kit": DEFAULT_KIT, "piece": piece });
+    if closed {
+        barrier["closed"] = true.into();
+    }
+    fields.insert("barrier".into(), barrier);
+}
+
+/// One piece of a defensive line, built from a named kit.
+#[derive(Clone, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Barrier {
+    /// A kit from assets/barriers.json.
+    #[schemars(with = "String")]
+    pub kit: KitName,
+    pub piece: Piece,
+    /// Closed leaves cut only the crossing through this opening.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closed: bool,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Piece {
+    /// A straight run of the section between towers and openings.
+    Panel,
+    /// A square tower at the corner of a line.
+    Tower,
+    /// A gated bay whose leaves can close over one straight road.
+    Opening,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Kit {
+    palette: Palette,
+    pub panel: Panel,
+    pub tower: Tower,
+    pub opening: Opening,
+    pub section: Vec<Layer>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Panel {
+    pub thickness: f64,
+    /// Shortest and longest panel in whole metres.
+    pub length: [u8; 2],
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Tower {
+    pub size: f64,
+    pub form: TowerForm,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum TowerForm {
+    /// The dressed tower with a tiled spire, fitted to a 4 m plot.
+    Masonry,
+    /// The kit's own section wrapped round the plot, corner posts up to a
+    /// deck with a breastwork, and a pyramid roof on the posts.
+    Frame(TowerFrame),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TowerFrame {
+    pub post: f32,
+    pub deck: f32,
+    /// Height of the roof eaves above the deck.
+    pub eave: f32,
+    /// Rise of the roof from the eaves to the apex.
+    pub roof: f32,
+    /// Layers along each face of the deck, from the deck up.
+    pub breastwork: Vec<Layer>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Opening {
+    /// Along the line.
+    pub width: f64,
+    /// Across the line, along the road.
+    pub depth: f64,
+    pub form: OpeningForm,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum OpeningForm {
+    /// A vaulted stone bay, fitted to a 4 x 3 m plot.
+    Arch,
+    /// Two gate posts carrying a walk over flat leaves.
+    Frame(OpeningFrame),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct OpeningFrame {
+    pub post: f32,
+    pub height: f32,
+    pub walk: f32,
+    /// Layers along the walk, from the walk up.
+    pub top: Vec<Layer>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Role {
+    Footing,
+    Body,
+    Trim,
+    Cap,
+    Timber,
+    Roof,
+    Leaf,
+    LeafShade,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Palette {
+    footing: Pigment,
+    body: Pigment,
+    trim: Pigment,
+    cap: Pigment,
+    timber: Pigment,
+    roof: Pigment,
+    leaf: Pigment,
+    leaf_shade: Pigment,
+}
+
+#[derive(Debug, Deserialize)]
+struct Pigment(u8, u8, u8, String);
+
+/// Section layers in local metres, drawn in order along the panel.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Layer {
+    /// A full-length block centred at height y.
+    Course {
+        y: f32,
+        height: f32,
+        depth: f32,
+        paint: Role,
+    },
+    /// Sloped footing faces from the toe (height, half depth) up to the
+    /// shoulder, closed at both ends.
+    Batter {
+        toe: [f32; 2],
+        shoulder: [f32; 2],
+        paint: Role,
+    },
+    /// Repeated pieces on bays of about `spacing` metres.
+    Bays { spacing: f32, pieces: Vec<BayPiece> },
+    /// Square posts about `spacing` apart, each shortened by up to `vary`
+    /// metres and sharpened to a `point` in the `tip` paint.
+    Stakes {
+        spacing: f32,
+        width: f32,
+        height: f32,
+        vary: f32,
+        point: f32,
+        paint: Role,
+        tip: Role,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BayPiece {
+    pub y: f32,
+    pub width: Width,
+    pub height: f32,
+    pub depth: f32,
+    pub paint: Role,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Width {
+    Metres(f32),
+    /// A fraction of the bay.
+    Share(f32),
+}
+
+impl Kit {
+    pub(crate) fn paint(&self, role: Role) -> Paint {
+        let p = &self.palette;
+        let Pigment(r, g, b, finish) = match role {
+            Role::Footing => &p.footing,
+            Role::Body => &p.body,
+            Role::Trim => &p.trim,
+            Role::Cap => &p.cap,
+            Role::Timber => &p.timber,
+            Role::Roof => &p.roof,
+            Role::Leaf => &p.leaf,
+            Role::LeafShade => &p.leaf_shade,
+        };
+        [
+            *r,
+            *g,
+            *b,
+            crate::finish_code(finish).expect("finish checked when the kit loads"),
+        ]
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let p = &self.palette;
+        for Pigment(.., finish) in [
+            &p.footing,
+            &p.body,
+            &p.trim,
+            &p.cap,
+            &p.timber,
+            &p.roof,
+            &p.leaf,
+            &p.leaf_shade,
+        ] {
+            crate::finish_code(finish)?;
+        }
+        let [short, long] = self.panel.length;
+        // Every span from the shortest panel up must split into panels in
+        // range, which needs the longest to be at least twice the shortest.
+        if short < 2 || long < short * 2 {
+            return Err(
+                "panels must be at least 2 m, the longest at least twice the shortest".into(),
+            );
+        }
+        if !(self.panel.thickness > 0. && self.tower.size > 0. && self.opening.width > 0.) {
+            return Err("panel, tower and opening sizes must be positive".into());
+        }
+        match &self.tower.form {
+            TowerForm::Masonry if self.tower.size != 4. => {
+                return Err("a masonry tower is fitted to a 4 m plot".into());
+            }
+            TowerForm::Frame(TowerFrame { post, deck, .. })
+                if !(*post > 0. && f64::from(*post) * 2. < self.tower.size && *deck > 0.) =>
+            {
+                return Err("a frame tower needs posts narrower than half its plot".into());
+            }
+            _ => {}
+        }
+        match &self.opening.form {
+            OpeningForm::Arch if (self.opening.width, self.opening.depth) != (4., 3.) => {
+                Err("an arch opening is fitted to a 4 x 3 m plot".into())
+            }
+            OpeningForm::Frame(OpeningFrame {
+                post, height, walk, ..
+            }) if !(*post > 0.
+                && f64::from(*post) * 2. < self.opening.width
+                && 0. < *walk
+                && walk < height) =>
+            {
+                Err("a frame opening needs posts narrower than half its width and a walk below their tops".into())
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
+static KITS: LazyLock<Result<Vec<(String, Kit)>, String>> =
+    LazyLock::new(|| load(include_str!("../assets/barriers.json")));
+
+/// Read and check a kit file.
+pub(crate) fn load(text: &str) -> Result<Vec<(String, Kit)>, String> {
+    let kits: BTreeMap<String, Kit> = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    if kits.len() > usize::from(u8::MAX) {
+        return Err("at most 255 barrier kits".into());
+    }
+    for (name, kit) in &kits {
+        kit.check().map_err(|e| format!("kit {name}: {e}"))?;
+    }
+    Ok(kits.into_iter().collect())
+}
+
+fn kits() -> Result<&'static [(String, Kit)], String> {
+    KITS.as_deref()
+        .map_err(|e| format!("assets/barriers.json: {e}"))
+}
