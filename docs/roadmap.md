@@ -1155,7 +1155,7 @@ Separate passing benchmarks are not a substitute.
   - [x] [Show which lanes and cargo a candidate edit would strand and who has passed the fork](testing.md#check-which-carriers-have-passed-the-fork) (#165)
   - [x] [Check `candidate_impact` queued units](../tests/agents/candidate_impact.rs) on a returning lane and a lane without cargo: queued residents count as zero units (#211)
   - [x] [Move the origin door](../tests/agents/candidate_impact.rs) and check that `candidate_impact` lists walkers in `on_road`, not past a fork at 0 m (#211)
-  - [ ] Group active lanes by avoid filter in `candidate_impact` so the scratch graph is built once per filter, not up to once per lane
+  - [ ] [Group active lanes by avoid filter](testing.md#check-which-carriers-have-passed-the-fork) in `candidate_impact`: verify [one graph build per filter](../src/candidate/tests.rs) and [unchanged split-lane order](../tests/agents/candidate_impact.rs) in review
   - [ ] Check candidate routes and their impact in the saved settlement and on crowded avenues
   - [x] [Keep a temporary road closure across new trips and returns](testing.md#close-a-road-to-new-trips) without changing the saved plan (#197)
   - [ ] Give library clients a closure-aware route and forecast: `World::snapshot()` and `Motion::forecast(&World)` ignore the private session policy; protocol queries already use it
