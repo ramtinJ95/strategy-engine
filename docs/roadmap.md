@@ -244,6 +244,9 @@ stairs into the landing fails without stopping the delivery. Other bases
 still need more than 0.5 m of separation. A rim cannot yet meet relief.
 A single [141 m diagonal road](testing.md#walk-a-hill-road) can cross
 both dry ridges. The walker and a reloaded traffic lane arrive on tick 4,462.
+A [retained dry approach](testing.md#walk-onto-a-dry-landing) can now
+raise a level landing by up to 2 m without cutting the hill or moving
+plots. The next check is a dry crossing on two fitted end seats.
 
 A [resident river](testing.md#follow-a-spillway-downstream) cuts
 below the hills. [Lake bays](../scenes/river-lake.jsonl) share the level
@@ -387,6 +390,7 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Explain that the route heap prices equal bounds first to preserve eager solves, not to choose the right winner (#186)
 - [x] Pin ten solves on the eight-house shelf: invalidating on the full landing price alone (M6) takes fifteen solves for the same roads (#186)
 - [ ] Bound the shared-router footprint clips on terrace shelves: 5 of 499 generated shelves did up to 1.74 times the clips of c6d6b06 although the total fell
+- [ ] Check whether shortening rim retries during the auction instead of afterwards (N9) repeats work on the eight-house shelf even when the roads match; pin the extra work if reproduced
 - [x] [Normalise decimal flush faces](testing.md#decimal-terrace-faces) like heights: `center: [0,0.2]`, `size: [16.2,12]` and `edge_z: -7.9` (#108)
 - [ ] Draw the SVG preview’s south edge from the span bounds; the rectangle starts at the resolved north face but takes its height from `world_size`
 - [x] Test an unattached east–west span beside a terrace when its north face matches `edge_z` in whole-centimetre arithmetic (#163)
@@ -448,6 +452,11 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Assert in a `scan` unit test that the reader is never asked for `left - 1` or `right + 1`: filling the west sentinel from `surface(left - 1, z)` is caught only because the synthetic slice starts at x = 0 (#162)
 - [x] Check [calm-reach reader bounds](../src/terrain/calm_reach.rs) with dry and wet (`Some(0.)`) readers: each vertex once, neither sentinel read (#193)
 - [ ] (owner decision) Define the minimum terminal-basin area and shape criteria for a crossing. The calm-reach limit for the settlement reach is confirmed at 0.15 m/m
+- [x] [Walk a 2 m wide road onto a retained dry landing](testing.md#walk-onto-a-dry-landing); refuse cuts, buried plots and fill over 2 m (#203)
+- [ ] Snap lip-rim picks back to the aimed face as `slab_at_aim` does for slab rims: the [95, −88 example](testing.md#walk-onto-a-dry-landing) misses by 1.42 m
+- [ ] Decide whether to accept a zero-height fill: it still blocks plots and roads across its sides
+- [ ] Bound per-tick sweep work: `fill_hit` tests every triangle of each fill whose envelope the cast reaches (about 2,400 for 16 × 64 m); `tile` scans up to all fills per face
+- [ ] (owner decision) Confirm the saved `fills` field and its limits, especially the 2 m minimum width, equal to the maximum walker width
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
 - [ ] Follow a walker on the deck, sample flow below and check bank planting across the seam
 - [x] [Close and reopen one authored road for new trips](testing.md#close-a-road-to-new-trips); keep the access paths and report a detour or blockage (#197)
@@ -489,9 +498,9 @@ code still assumes a ridge in these places:
 - Dry openings accept a ground house with a supported apron. Its model,
   entry line, approach and hit reports use the placed support. Deck doors
   inside an opening and sites above water still need their own rules.
-- Only the opt-in straight hill road clips its paint to native facets.
+- Only the opt-in straight hill road clips its paint to relief and retained fill.
   Other roads and paths still draw at the first point's elevation plus
-  an offset. A level landing and tapered fill still need terrain support.
+  an offset. Landing fills are dry and have no deck connection yet.
   `inspect` exposes the fixed pair, stairs and grade links as
   `crossings.<id>`; the viewer labels each span cutaway **Reveal tunnel: {id}**.
 - A bridge over water needs hydrology. Do not treat water as walkable

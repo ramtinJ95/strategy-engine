@@ -2132,6 +2132,89 @@ On flat ground at 45°, a 1.3 m road from [100.65, 100.65] now reaches
 paint limit still allows 679 m at Z = 100 or 508 m at Z = 100.5, but
 not another whole metre. A 3 × 683 strip fails the cell check first.
 
+### Walk onto a dry landing
+
+How much ground has to be raised to reach a level lip? On the [dry
+approach](../scenes/dry-landing.jsonl), seed 73 starts the centre rail
+at 1.361894 m. The road climbs to elevation 2.35 m. That is not
+2.35 m of fill: the largest increase is 1.781714 m at `[97,-86]`.
+
+```sh
+cargo build --locked
+target/debug/strategy-engine < scenes/dry-landing.jsonl |
+  jq -c '[.result,.elevation,.tick,.distance,.status]'
+cargo test --locked --test relief landing::
+```
+
+The 2 m wide walker and forecast cover 8.053192 m and arrive at tick
+**242**. The first four lines leave the walker at the toe end of the road.
+To see the masonry, frame the terrain, zoom into the northeast quarter
+and orbit before starting the walk:
+
+```sh
+scene=$(mktemp -d)
+head -4 scenes/dry-landing.jsonl > "$scene/start.jsonl"
+target/debug/strategy-engine --drive "$scene/start.jsonl" <<'EOF' | jq -r 'select(.png_base64) | .png_base64' | base64 -d > "$scene/landing.png"
+{"op":"click","label":"Frame terrain"}
+{"op":"advance","frames":100}
+{"op":"scroll","at":[926,219],"delta":865}
+{"op":"advance","frames":100}
+{"op":"key","key":"E","hold":38}
+{"op":"advance","frames":60}
+{"op":"key","key":"P"}
+{"op":"advance","frames":118}
+{"op":"capture"}
+EOF
+```
+
+`fills` is an optional saved plan field, provisional pending owner
+confirmation. For example, `[{"toe":[95,-96],"end":[97,-86],"top":2.35}]`
+runs from the west corner of the toe to the east corner of the opposite
+end on the metre grid. Each X rail tapers north or south from native
+ground to the level last 2 m. Check every metre vertex, not just the
+corners: a bump inside the rectangle can require a cut.
+
+The upper surface owns its closed edges. A walker may enter over the
+toe and use the full width on top. Crossing a retained side is refused
+even where its wall is zero metres high. `surface` and dry `water` use
+the raised ground. `pick`, `sweep` and `shelter` see the rendered faces,
+including the walls. A pick matches the `f32` face, not necessarily
+`top` bit for bit. A ray aimed exactly at the rim can miss the lip:
+after the first line of the scene, compare these two requests.
+
+```jsonl
+{"op":"surface","at":[95,-88]}
+{"op":"pick","camera":{"target":[95,-88],"target_y":2.35,"yaw":37,"tilt":30,"span":12,"size":[100,100]},"pixel":[50,50]}
+```
+
+`surface` reports 2.35 m; the centre pick hits native ground at about
+0.9267 m. The landing provides no deck seat, crossing link or water
+clearance. Use a resident map: baked and streamed scenarios with fills
+are refused. A rejected map or relief edit keeps the original walk.
+If two fills fail for different reasons, the refusal reports the first
+failing fill in authored order.
+
+| Request | Refusal (example IDs `stone` and `rise`) |
+| --- | --- |
+| Missing relief or hydrology present | `retained fill requires dry relief` |
+| More than 16 fills | `at most 16 retained fills per resident map` |
+| Invalid rectangle, band or nonfinite top | `fill needs a 2..16 m eastward width and 3..64 m length in one relief band` |
+| Change relief so an existing fill no longer fits | `relief change leaves a retained fill outside its band` |
+| Touch another fill or a span base | `retained fill intersects a structure` |
+| Cut any native vertex | `retained fill would cut native ground` |
+| Raise any vertex by more than 2 m | `retained fill exceeds 2 m above native ground` |
+| Map covers a plot or its setback | `site stone: retained fill would displace a plot` |
+| Place a site on a fill | `retained fill would displace a plot` |
+| Walk through a side | `walking footprint crosses a retained side` |
+| Paint a native road through a side | `road rise: native road crosses a retained side` |
+| Reuse the native scenario bake | `invalid scenario bake: bake incompatible with authored plan` |
+
+`inspect` keeps the authored order and stores either sign of zero as
+`0.0` for `top`. Only a nonempty list adds bytes to the `plan` fingerprint:
+after relief and before the hydrology flag, tag 255, count, then `toe`,
+`end` (i32 pairs) and `top` (f64) for each fill. Sort by `toe`, then
+`end`, then `top` bits. Reordering the same fills preserves the digest.
+
 ### Compare the ridge and flat walks
 
 Can a walker on the native crest reach the same XZ at the same tick

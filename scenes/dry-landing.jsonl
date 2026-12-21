@@ -1,0 +1,5 @@
+{"op":"map","plan":{"sites":{},"relief":{"seed":73,"peak":14,"half_pass":10,"side":384},"fills":[{"toe":[95,-96],"end":[97,-86],"top":2.35}],"roads":{"rise":{"native_width":2,"points":[[96,-95],[96,-87]]}}}}
+{"op":"surface","at":[96,-87]}
+{"op":"forecast","route":{"points":[[96,-95],[96,-87]]},"speed":2,"width":2,"height":1.8}
+{"op":"travel","route":{"points":[[96,-95],[96,-87]]},"speed":2,"width":2,"height":1.8}
+{"op":"step","ticks":242}
