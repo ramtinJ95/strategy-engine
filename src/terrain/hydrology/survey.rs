@@ -1033,6 +1033,7 @@ fn benchmark_spills() {
             seed,
             half_pass: 10,
             peak: 14.,
+            age: 0.,
         };
         let land = relief.bake().unwrap();
         let height = lattice_height(&land);
