@@ -71,7 +71,8 @@ pub enum Reply<'a> {
     },
     ProfileRead {
         overrun: u64,
-        /// Initial scene geometry in bytes: terrain, ribbons and sites. Not a paint delta.
+        /// Initial geometry in bytes: terrain, ribbons and sites (survey: fixed base only).
+        /// Not a paint delta; not changed by later edits or recording restarts.
         #[serde(skip_serializing_if = "Option::is_none")]
         #[schemars(extend("type" = "integer"))]
         initial_geometry_bytes: Option<u64>,
@@ -316,6 +317,14 @@ impl Driver {
             panic!("expected frame")
         };
         Ok(frame)
+    }
+
+    /// Observe the resident world, not the last image or the camera cutaway.
+    pub fn rain_sample(&self, at: [f64; 3], raining: bool) -> Result<crate::RainSample, String> {
+        let Mode::Edit(w) = &self.viewer.mode else {
+            return Err("rain_sample requires a resident scene".into());
+        };
+        w.editor.session.rain_sample(at, raining)
     }
 
     pub fn execute(&mut self, action: Action) -> Result<Reply<'_>, String> {
@@ -906,7 +915,7 @@ fn daylight_changes_the_paused_image_once() {
         };
         assert_eq!(
             w.last_frame.light,
-            crate::Environment::new(minute).unwrap().sample().light
+            crate::Environment::new(minute).unwrap().light()
         );
         let f = driver.frame(Action::Advance { frames: 1 }).unwrap();
         assert_eq!(f.world.unwrap().environment.minute(), minute);
@@ -950,6 +959,91 @@ fn daylight_changes_the_paused_image_once() {
     reopened.advance(36).unwrap();
     let reset = reopened.frame(click("Reset layout")).unwrap();
     assert_eq!(reset.world.unwrap().environment.minute(), 1320);
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter"]
+fn daylight_clock_matches_the_single_step_paint() {
+    use super::tests::{button, key};
+
+    for click in [false, true] {
+        let mut d = Driver::at_rate(Some(Path::new("tests/progression.jsonl")), 60).unwrap();
+        d.paint(vec![key(Key::F6)]).unwrap();
+        // Inspect the triggering paint, before Key's release or Click's extra layout.
+        if click {
+            let pos = d.labels.iter().find(|(s, _)| s == "+1 N").unwrap().1.into();
+            d.paint(vec![Event::PointerMoved(pos), button(pos, true)])
+                .unwrap();
+            d.paint(vec![button(pos, false)]).unwrap();
+        } else {
+            d.paint(vec![key(Key::N)]).unwrap();
+        }
+        let frame = d.frame(Action::Observe {}).unwrap();
+        let tick = frame.traffic.unwrap().tick;
+        assert_eq!(tick, 1);
+        assert!(frame.view.stats.draw_calls > 0);
+        let minute = 599 + (3550 + 901 * tick) / 3600;
+        assert_eq!(u64::from(frame.world.unwrap().environment.minute()), minute);
+        let mut clocks = frame
+            .view
+            .labels
+            .iter()
+            .filter(|(s, _)| s.starts_with("TIME"));
+        assert_eq!(
+            clocks.next().unwrap().0,
+            format!("TIME   {:02}:{:02}", minute / 60, minute % 60),
+            "click={click}"
+        );
+        assert!(clocks.next().is_none());
+    }
+}
+
+#[test]
+#[ignore = "requires a wgpu adapter"]
+fn daylight_clock_step_time_survives_relayout_once() {
+    use super::tests::key;
+
+    let mut d = Driver::at_rate(Some(Path::new("tests/progression.jsonl")), 60).unwrap();
+    d.paint(vec![key(Key::F4), key(Key::P)]).unwrap();
+    d.clock.advance();
+    let Mode::Edit(w) = &mut d.viewer.mode else {
+        unreachable!()
+    };
+    w.playback.display_time = Some(d.clock);
+    let input = egui::RawInput {
+        time: Some(d.clock.seconds()),
+        focused: true,
+        ..Default::default()
+    };
+    let mut passes = Vec::new();
+    let mut out = d.ctx.run_ui(input, |ui| {
+        d.viewer.show(ui).unwrap();
+        let Mode::Edit(w) = &d.viewer.mode else {
+            unreachable!()
+        };
+        passes.push((
+            w.editor.session.traffic().unwrap().tick,
+            w.playback.step_time,
+        ));
+        if passes.len() == 1 {
+            ui.ctx().request_discard("simulate a sizing pass");
+        }
+    });
+    out.textures_delta.clear();
+    let elapsed = passes[0].1;
+    assert!(!elapsed.is_zero());
+    assert_eq!(passes, [(1, elapsed), (1, elapsed)]);
+    let suffix = format!("incl step {:.2} ms", elapsed.as_secs_f64() * 1000.);
+    assert!(
+        out.shapes.iter().any(
+            |s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text().ends_with(&suffix))
+        )
+    );
+    d.paint(vec![]).unwrap();
+    let Mode::Edit(w) = &d.viewer.mode else {
+        unreachable!()
+    };
+    assert!(w.playback.step_time.is_zero());
 }
 
 #[test]

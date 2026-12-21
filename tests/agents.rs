@@ -7,6 +7,8 @@ use std::process::{Child, Command, Stdio};
 const ENGINE: &str = env!("CARGO_BIN_EXE_strategy-engine");
 const SCENE: &str = include_str!("../scenes/terrace.jsonl");
 
+#[path = "agents/candidate_impact.rs"]
+mod candidate_impact;
 #[path = "agents/candidate_route.rs"]
 mod candidate_route;
 #[path = "agents/closure.rs"]
@@ -18,6 +20,10 @@ mod fingerprint_plan;
 #[cfg(feature = "viewer")]
 #[path = "agents/off_camera.rs"]
 mod off_camera;
+#[path = "agents/open_hall.rs"]
+mod open_hall;
+#[path = "agents/rain.rs"]
+mod rain;
 #[path = "agents/readiness.rs"]
 mod readiness;
 #[path = "agents/stacked.rs"]
@@ -697,6 +703,12 @@ fn stacked_boulders_pick_walk_restore_and_reject_atomically() {
         let picked = send(ray).unwrap();
         assert_eq!(picked["site"], id);
         assert_eq!(picked["level"], level);
+        // Centre ray, yaw 0: at either the deck or the bare ground
+        // behind the boulder, Z advances by (height - 2.5) cot(80°).
+        let height = if level == "pass" { 5. } else { 0. };
+        let z = 2.75 + (height - 2.5) / 80_f64.to_radians().tan();
+        assert_eq!(picked["elevation"], height);
+        assert!((picked["ground"][1].as_f64().unwrap() - z).abs() < 1e-12);
         let blocked = send(walk).unwrap();
         assert_eq!(blocked["status"], "blocked");
         assert_eq!(blocked["hit"]["site"], id);

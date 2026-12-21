@@ -1,0 +1,1 @@
+{"op":"map","plan":{"sites":{"hall":{"center":[0,0],"size":[7,6],"door":"west","door_angle":90,"wall_height":3,"construction":{"roof":"open","front_bay":"solid","side_bay":"solid","plaster":"lime","tile":"tile"}}}}}
