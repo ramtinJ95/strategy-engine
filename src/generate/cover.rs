@@ -402,7 +402,7 @@ mod tests {
         let wall = Command::Wall {
             id: "w".into(),
             points: [[-6, -2], [-6, -6], [4, -6]],
-            gate: Some("pass".into()),
+            openings: vec![[0, -6]],
         };
         session.execute(wall).unwrap();
         // An authored boulder on a generated tree: the tree gives way.

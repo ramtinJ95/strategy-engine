@@ -31,7 +31,7 @@ impl Chunk {
         (point - self.center).abs().cmple(self.half).all()
     }
 
-    fn outside(&self, m: Mat4) -> bool {
+    pub(super) fn outside(&self, m: Mat4) -> bool {
         // Orthographic: w=1. Project the box's three half-axes onto
         // each clip axis. WebGPU depth is [0,1], unlike x/y in [-1,1].
         let center = m.transform_point3(self.center);

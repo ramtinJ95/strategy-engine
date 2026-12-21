@@ -97,7 +97,7 @@ fn traffic_retains_an_invisible_walker_whose_shadow_enters_the_image() {
     let target = r.target(c.size);
     let mut draw = |frame: &Frame| {
         let stats = r.draw(&g, c, &target, None, frame);
-        assert_eq!(stats.dynamic_upload_bytes, 144 + 32 * frame.len() as u64);
+        assert_eq!(stats.dynamic_upload_bytes, 160 + 32 * frame.len() as u64);
         r.readback(&target.output).unwrap()
     };
     let a = draw(&empty);
@@ -503,8 +503,8 @@ fn edge_shadows(r: &Renderer, town: &World, minute: u16, direction: &str) -> usi
     );
     // Independent legacy square for this 84 m stop: half-span 42,
     // twice the half-height 52.5, 8 m guard, depth twice the half-side.
-    // Replace both rasterization and sampling, including tree casters.
-    assert_eq!(probe.matches("clip(scene.light, ").count(), 4);
+    // Replace both rasterization and sampling, including tree, walker and cart casters.
+    assert_eq!(probe.matches("clip(scene.light, ").count(), 6);
     // Keep the square's original hard comparison. Its projection does not
     // use the fitted matrix from which the production filter derives scale.
     let caster = probe.replace("clip(scene.light, ", "square(").replace(

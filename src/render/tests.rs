@@ -5,6 +5,7 @@ mod native;
 mod night;
 mod vegetation;
 mod walkers;
+mod water;
 mod wear;
 use super::*;
 use crate::{Landscape, Recipe};
@@ -786,10 +787,110 @@ fn tree_edits_never_upload_water_but_a_release_does() {
         assert_eq!(geometry.upload.terrain_bytes, 0);
     }
     let mut plan = session.world.hydrology.unwrap();
+    let calmer = geometry.surface_current();
     plan.spillway.release_lps = 2600;
     session.execute(crate::Command::Hydrology { plan }).unwrap();
     geometry = renderer.upload(&session.world, Some(&geometry)).unwrap();
     assert!(geometry.upload.terrain_bytes > 0);
+    // On average the uploaded surface runs faster with the larger release.
+    assert!(geometry.surface_current() > calmer, "{calmer}");
+}
+
+#[test]
+fn water_vertices_carry_the_solved_current() {
+    let crate::Command::Generate { recipe } =
+        serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap()
+    else {
+        unreachable!()
+    };
+    let world = Recipe {
+        trees: 0,
+        rocks: 0,
+        ..recipe
+    }
+    .build()
+    .unwrap();
+    let mesh = Mesh::ground(&world, false);
+    let (mut corners, mut fastest) = (0, 0f32);
+    for v in &mesh.vertices {
+        let Some(carried) = mesh::water_current(v.paint) else {
+            continue;
+        };
+        fastest = fastest.max(carried.length());
+        // Shoreline cuts mix their face's corners; compare lattice points.
+        let [x, _, z] = v.position.map(f64::from);
+        if x.fract() != 0. || z.fract() != 0. {
+            continue;
+        }
+        let solved = world.water(glam::DVec2::new(x, z)).current.as_vec2();
+        let error = (carried - solved).abs().max_element();
+        assert!(
+            error <= 0.5 * crate::geometry::finish::CURRENT_STEP + 1e-5,
+            "{x},{z}: {carried} vs {solved}"
+        );
+        corners += 1;
+    }
+    assert!(
+        corners > 100 && fastest > 1.,
+        "{corners} corners, {fastest} m/s"
+    );
+}
+
+#[test]
+fn surface_clock_runs_only_while_moving_water_can_be_seen() {
+    let mut session = crate::Session::default();
+    session
+        .execute(serde_json::from_str(include_str!("../../scenes/readiness.jsonl").trim()).unwrap())
+        .unwrap();
+    let mesh = Mesh::ground(&session.world, false);
+    let water = buffers::Water::of(&mesh.vertices, &mesh.indices);
+    let heights = session.world.height_bounds();
+    let view = |target| {
+        Camera {
+            target,
+            yaw: 338.,
+            span: 58.,
+            tilt: Some(56.),
+            size: [916, 740],
+            ..Camera::default()
+        }
+        .view(heights)
+    };
+    // The town view stops about a metre and a half short of the river by
+    // the bridge; the reach upstream is in plain sight.
+    assert!(!water.moves_in(view([214.34, 39.43])));
+    assert!(water.moves_in(view([140., 35.])));
+
+    // A close view onto slow water near the edge of its cell's faces.
+    let world = Recipe {
+        seed: 103,
+        landscape: Landscape::Highlands,
+        side: 384,
+        homes: 4,
+        trees: 0,
+        rocks: 0,
+        hydrology: Some(crate::Hydrology {
+            spillway: crate::Spillway {
+                id: 1,
+                at: [88, 20],
+                release_lps: 1450,
+            },
+            runoff_mm_day: 20,
+        }),
+        ..Recipe::default()
+    }
+    .build()
+    .unwrap();
+    let mesh = Mesh::ground(&world, false);
+    let water = buffers::Water::of(&mesh.vertices, &mesh.indices);
+    let close = Camera {
+        target: [54.845768, 1.8888321],
+        yaw: 0.1667,
+        span: 4.,
+        tilt: Some(33.68),
+        ..Camera::default()
+    };
+    assert!(water.moves_in(close.view(world.height_bounds())));
 }
 
 #[test]

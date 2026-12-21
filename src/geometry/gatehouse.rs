@@ -9,7 +9,7 @@ const R: f32 = 1.32;
 const SPRING: f32 = 3.08;
 
 impl Model {
-    pub(crate) fn gatehouse(site: &Site, elevation: f32, closed: bool) -> Self {
+    pub(super) fn gatehouse(site: &Site, elevation: f32) -> Self {
         let t = if site.size.x > site.size.y {
             Vec3::X
         } else {
@@ -18,7 +18,7 @@ impl Model {
         let n = t.cross(UP);
         let mut model = Self::default();
         model.section(Part::Wall, |m| m.arch(t, n));
-        model.section(Part::Door, |m| m.gate_leaves(t, n, closed));
+        model.section(Part::Door, |m| m.gate_leaves(t, n, site.gate_closed));
         model.translate(super::ground(site.center, elevation));
         model.bounds = Self::extent(model.pieces.iter().map(|&(s, _)| s));
         model
