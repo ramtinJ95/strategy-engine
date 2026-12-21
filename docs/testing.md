@@ -183,19 +183,29 @@ manifest. This first read cannot detect a stale edit. `verify_authored`
 takes the revision and the full `expected` description, reads both files
 again and returns `verified` with the freshly derived description.
 
-Verify the fingerprint version, revision and executable first, using the
-[resident revision](#open-a-named-scenario-revision) checks. Then compare
-the exact plan bytes before parsing (`plan source mismatch`). After normal
-descriptor, map and placement checks, compare the resolved layout (`plan
-layout mismatch`) before the extent binding (`authored source mismatch`).
-No command writes a file or replaces a live delivery.
+Keep the revision stable during each command: the plan and extent reads
+are not atomic together. Neither command writes files, bakes regions,
+opens a revision into play or replaces a live delivery.
+
+Verification stops at the first mismatch, in this order:
+
+1. Fingerprint version: `unsupported scenario or fingerprint version`.
+2. Revision: `scenario revision mismatch`.
+3. Executable: `scenario build mismatch`.
+4. Exact plan bytes: `plan source mismatch`. A symlink, a plan larger
+   than 1 MiB or invalid UTF-8 fails the file check first. The comparison
+   precedes JSON decoding.
+5. Resolved layout, after descriptor, map and placement checks:
+   `plan layout mismatch`.
+6. Extent binding: `authored source mismatch`.
 
 Each UTF-8 request is one JSON object, at most 4,096 bytes excluding LF
-or CRLF. A longer line gives `authored input exceeds 4096 bytes`; malformed
-commands, extra fields or positional arrays give `invalid authored command`.
-The stream continues after an error and exits with status 1 if any request
-failed. Replay the refusal and preservation tests with
-`cargo test --locked --test authored`.
+or CRLF. A longer line gives `authored input exceeds 4096 bytes`. Empty or
+whitespace-only lines, malformed commands, extra fields and positional
+arrays each give one `invalid authored command` reply. The stream continues
+after an error and exits with status 1 if any request failed. Replay the
+refusal and preservation tests with `cargo test --locked --test authored`
+and `cargo test --locked --test scenario_bake authored_reader`.
 
 The readiness test reads 753 sites and the original 384 m relief with
 the spillway at `[88,40]`. `origin_m` is the minimum world X,Z in metres,
