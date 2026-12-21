@@ -1,7 +1,14 @@
 mod common;
+#[path = "authored/wire.rs"]
+mod wire;
 
 use common::TempDir;
-use std::{fs, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
 use strategy_engine::scenario::{AuthoredBounds, Scenario};
 
 const READY: &str = include_str!("../scenes/readiness.jsonl");
@@ -85,19 +92,64 @@ fn descriptor_encoding_distinguishes_axis_order_sign_and_width() {
     }
 }
 
-fn snapshot(path: &Path) -> Vec<(String, Vec<u8>)> {
-    let mut files: Vec<_> = fs::read_dir(path)
-        .unwrap()
-        .map(|entry| {
-            let entry = entry.unwrap();
-            (
-                entry.file_name().into_string().unwrap(),
-                fs::read(entry.path()).unwrap(),
-            )
-        })
-        .collect();
-    files.sort();
-    files
+#[derive(Debug, PartialEq)]
+enum Entry {
+    Directory,
+    File(Vec<u8>),
+    Link(std::ffi::OsString),
+}
+
+fn snapshot(root: &Path) -> BTreeMap<PathBuf, (SystemTime, Entry)> {
+    let mut tree = BTreeMap::new();
+    let mut pending = vec![root.to_owned()];
+    while let Some(path) = pending.pop() {
+        let meta = fs::symlink_metadata(&path).unwrap();
+        let entry = if meta.is_dir() {
+            pending.extend(fs::read_dir(&path).unwrap().map(|e| e.unwrap().path()));
+            Entry::Directory
+        } else if meta.is_symlink() {
+            Entry::Link(fs::read_link(&path).unwrap().into_os_string())
+        } else {
+            assert!(meta.is_file(), "unexpected file type: {}", path.display());
+            Entry::File(fs::read(&path).unwrap())
+        };
+        let relative = path.strip_prefix(root).unwrap().to_owned();
+        tree.insert(relative, (meta.modified().unwrap(), entry));
+    }
+    tree
+}
+
+fn add_notes(revision: &Path) {
+    let notes = revision.join("notes");
+    fs::create_dir_all(notes.join("empty")).unwrap();
+    fs::write(notes.join("plan.jsonl"), b"draft").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("missing", notes.join("link")).unwrap();
+}
+
+#[test]
+fn snapshot_tracks_nested_entries_without_following_links() {
+    let (dir, _) = fixture(MAP);
+    let revision = dir.0.join("v1");
+    add_notes(&revision);
+    let before = snapshot(&revision);
+    assert_eq!(before[Path::new("notes/empty")].1, Entry::Directory);
+    #[cfg(unix)]
+    assert_eq!(
+        before[Path::new("notes/link")].1,
+        Entry::Link("missing".into())
+    );
+
+    // Detect a timestamp-only touch and a same-size edit with the timestamp restored.
+    let note = revision.join("notes/plan.jsonl");
+    let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    let open = || fs::File::options().write(true).open(&note).unwrap();
+    open().set_modified(old).unwrap();
+    let touched = snapshot(&revision);
+    assert_ne!(before, touched);
+    fs::write(&note, b"final").unwrap();
+    open().set_modified(old).unwrap();
+    assert_ne!(touched, snapshot(&revision));
 }
 
 #[test]
@@ -120,7 +172,11 @@ fn descriptor_refusals_are_strict_ordered_and_read_only() {
         "null".into(),
         r#"[1,[-1536,-2304],[64,64],"flat-dry-v1"]"#.into(),
         format!("{EXTENT}{EXTENT}"),
-        format!("{}{}", "[".repeat(2048), "]".repeat(2048)),
+        // Pass the object check and put deeply nested JSON where a coordinate belongs.
+        EXTENT.replace(
+            "-1536",
+            &format!("{}0{}", "[".repeat(2000), "]".repeat(2000)),
+        ),
         EXTENT.replace(r#""version":1,"#, ""),
         EXTENT.replace(r#""version":1"#, r#""version":1,"ver\u0073ion":1"#),
         EXTENT.replace(r#""version":1"#, r#""version":2,"path":"other""#),

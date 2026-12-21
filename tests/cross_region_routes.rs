@@ -609,9 +609,13 @@ fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
             r#"{"op":"custody_trace","x":1}"#,
             r#"["custody_trace","bad"]"#,
         ];
+        // Navigation accepts custody, not closure orders. Exercise both
+        // classifier paths before reading custody on the same live trial.
+        let close = r#"{"op":"road_closure","id":"pass","action":"close"}"#;
+        let array = r#"["road_closure",1]"#;
         let output = run(
             &format!(
-                "{start}\n{}\n{{\"op\":\"custody_trace\"}}\n",
+                "{start}\n{}\n{close}\n{array}\n{{\"op\":\"custody_trace\"}}\n",
                 bad.join("\n")
             ),
             "1",
@@ -628,15 +632,23 @@ fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
                 json!({"result":"error","error":error.to_string()})
             );
         }
+        for _ in [close, array] {
+            assert_eq!(
+                replies.next().unwrap(),
+                json!({"result":"error","error":"road_closure unsupported outside a resident session"})
+            );
+        }
         assert_eq!(replies.next().unwrap()["result"], "custody_trace");
         assert!(replies.next().is_none());
-        // All three commands must keep their streamed decode errors.
+        // Keep the streamed decode errors all the way through the CLI.
         let malformed = concat!(
             r#"{"op":"travel","route":{"points":"bad"},"speed":3,"width":0.3,"height":1.8}"#,
             "\n",
             r#"{"op":"step","ticks":"bad"}"#,
             "\n",
             r#"{"op":"traffic","flows":"bad"}"#,
+            "\n",
+            r#"{"op":"supply_plan","x":1}"#,
             "\n",
         );
         let output = run(malformed, "1", true);
@@ -645,6 +657,7 @@ fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
             "invalid type: string \"bad\", expected route points at line 1 column 38",
             "invalid type: string \"bad\", expected u32",
             "invalid type: string \"bad\", expected a sequence",
+            "unknown field `x`, there are no fields",
         ];
         for (line, expected) in malformed.lines().zip(expected) {
             let error = serde_json::from_str::<Action>(line).unwrap_err();

@@ -1,7 +1,10 @@
 //! Dynamic freight state only. The supply compiler owns crews, request
 //! routes, bins and station recipes, including their stable index order.
 use super::*;
-use crate::{Command, journal::bounded, traffic::custody};
+use crate::{
+    journal::{Folds, bounded},
+    traffic::custody,
+};
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -94,21 +97,21 @@ impl Freight {
         }
     }
 
-    pub(in crate::traffic) fn apply<'a>(
+    pub(in crate::traffic) fn apply(
         self,
         t: &mut Traffic,
         tick: u64,
-        orders: impl Iterator<Item = &'a Command>,
+        folds: &Folds,
     ) -> Result<(), String> {
         // Demand only grows. Stock can also be spent between restocks, so
         // reconcile that separately rather than restocking the fresh trial.
-        let mut restocks = Vec::new();
-        for order in orders {
-            match order {
-                Command::Restock { stock } if stock.units > 0 => restocks.push(stock),
-                Command::Reorder { request, units } => t.reorder(*request, *units)?,
-                Command::Convoy { .. } => {} // Already reflected in the current leg.
-                _ => return Err("unsupported supply checkpoint order".into()),
+        let b = t.supply.as_ref().unwrap();
+        if folds.reordered.len() != b.requests.len() || folds.restocked.len() != b.stock.len() {
+            return Err("checkpoint fold count mismatch".into());
+        }
+        for (request, &units) in folds.reordered.iter().enumerate() {
+            if units != 0 {
+                t.reorder(request, units)?;
             }
         }
         let b = t.supply.as_mut().unwrap();
@@ -123,8 +126,8 @@ impl Freight {
 
         // Reconcile each bin, not just the global total. Wide signed
         // intermediates permit debits before their corresponding credits.
-        let mut balance = vec![0i128; b.stock.len()];
-        for item in b.initial_stock.iter().chain(restocks) {
+        let mut balance: Vec<i128> = folds.restocked.iter().map(|&units| units as i128).collect();
+        for item in &b.initial_stock {
             let i = b
                 .stock
                 .iter()

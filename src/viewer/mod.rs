@@ -45,6 +45,39 @@ enum Source {
     Regions(std::path::PathBuf),
 }
 
+pub enum Input<'a> {
+    Scene(Option<&'a Path>),
+    Slot {
+        root: &'a Path,
+        revision: &'a str,
+        slot: &'a str,
+    },
+}
+
+impl Input<'_> {
+    fn open(self) -> Result<Source, String> {
+        match self {
+            Self::Scene(scene) => open(scene),
+            Self::Slot {
+                root,
+                revision,
+                slot,
+            } => {
+                let scenario = crate::scenario::Scenario::new(root).map_err(|e| e.to_string())?;
+                Ok(Source::Editor(Box::new(Editor::slot(
+                    Arc::new(scenario),
+                    revision,
+                    slot,
+                )?)))
+            }
+        }
+    }
+
+    pub fn run(self, screenshot: Option<&Path>) -> Result<(), String> {
+        run_native(self.open()?, screenshot)
+    }
+}
+
 fn open(scene: Option<&Path>) -> Result<Source, String> {
     // Selecting the script itself explicitly applies it before tick zero.
     // Opening any ordinary scene never looks for a companion file.
@@ -82,7 +115,10 @@ fn open(scene: Option<&Path>) -> Result<Source, String> {
 }
 
 pub fn run(scene: Option<&Path>, screenshot: Option<&Path>) -> Result<(), String> {
-    let source = open(scene)?;
+    Input::Scene(scene).run(screenshot)
+}
+
+fn run_native(source: Source, screenshot: Option<&Path>) -> Result<(), String> {
     let (tx, rx) = mpsc::channel();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -398,22 +434,50 @@ fn site_elevation(world: &crate::World, id: &str, at: glam::DVec2) -> f32 {
         .map_or_else(|| world.surface(at).0, |s| s.elevation) as f32
 }
 
-fn sidebar(
-    ui: &mut Ui,
-    editor: &mut Editor,
-    nav: &mut Navigation,
-    probe: &mut Probe,
-    playback: &mut Playback,
-    recording: &mut recording::Recorder,
-) {
+fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Recorder) {
     ui.spacing_mut().item_spacing = egui::vec2(8., 6.);
     heading(ui, "STRATEGY ENGINE");
     ui.label(
-        RichText::new(editor.title)
+        RichText::new(workbench.editor.title)
             .size(30.)
             .strong()
             .color(Color32::WHITE),
     );
+    if let Some(saved) = &workbench.editor.saved {
+        ui.label(format!(
+            "{} / {} · rev {}",
+            saved.scenario_revision, saved.slot, saved.revision
+        ));
+        ui.label(format!(
+            "Saved tick {} · {} checked",
+            saved.report.target.tick, saved.report.checked
+        ));
+        ui.colored_label(MUTED, "Local changes aren't saved");
+        if ui
+            .add_enabled(
+                !workbench.playback.playing() && !workbench.editor.dragging(),
+                egui::Button::new("Reload slot"),
+            )
+            .on_hover_text("Discard local changes and reopen the latest save paused")
+            .clicked()
+        {
+            // A manual, paused barrier. Never change presentation or the
+            // live trial before the entire new candidate has verified.
+            match saved.reload() {
+                Ok(editor) => *workbench = Workbench::new(editor),
+                Err(error) => workbench.editor.error = Some(error),
+            }
+            ui.ctx().request_repaint();
+            return;
+        }
+    }
+    let Workbench {
+        editor,
+        navigation: nav,
+        probe,
+        playback,
+        ..
+    } = workbench;
     let terrain_label;
     ui.colored_label(
         MUTED,
@@ -848,16 +912,7 @@ impl Viewer {
         viewport_limit: u32,
     ) -> Result<Self, String> {
         let mode = match source {
-            Source::Editor(editor) => Mode::Edit(Box::new(Workbench {
-                navigation: Navigation::for_world(&editor.session.world),
-                editor: *editor,
-                probe: Probe::default(),
-                playback: Playback::default(),
-                geometry: None,
-                rendered: None,
-                frame: Frame::default(),
-                last_frame: Frame::default(),
-            })),
+            Source::Editor(editor) => Mode::Edit(Box::new(Workbench::new(*editor))),
             Source::Regions(path) => Mode::Survey(Box::new(Survey::new(&path, &renderer)?)),
         };
         Ok(Self {
@@ -925,14 +980,7 @@ impl Viewer {
                 }
                 egui::ScrollArea::vertical().show(ui, |ui| match &mut self.mode {
                     Mode::Survey(s) => s.sidebar(ui),
-                    Mode::Edit(w) => sidebar(
-                        ui,
-                        &mut w.editor,
-                        &mut w.navigation,
-                        &mut w.probe,
-                        &mut w.playback,
-                        &mut self.recording,
-                    ),
+                    Mode::Edit(w) => sidebar(ui, w, &mut self.recording),
                 });
                 if let (Some(refresh), Mode::Edit(w)) = (clock, &self.mode) {
                     refresh(ui, w.editor.session.world.environment.minute());
@@ -1039,6 +1087,19 @@ impl Viewer {
 }
 
 impl Workbench {
+    fn new(editor: Editor) -> Self {
+        Self {
+            navigation: Navigation::for_world(&editor.session.world),
+            editor,
+            probe: Probe::default(),
+            playback: Playback::default(),
+            geometry: None,
+            rendered: None,
+            frame: Frame::default(),
+            last_frame: Frame::default(),
+        }
+    }
+
     fn draw(
         &mut self,
         renderer: &mut Renderer,

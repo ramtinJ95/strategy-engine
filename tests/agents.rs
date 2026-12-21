@@ -1415,6 +1415,9 @@ mod drive {
         let compact = &frames[2];
         let full = &frames[3];
         assert_eq!(compact, &frames[4]);
+        for frame in [compact, full] {
+            assert!(!frame.as_object().unwrap().contains_key("saved"));
+        }
         assert!(compact.get("world").is_none() && compact.get("traffic").is_none());
         assert!(full.get("census").is_none());
         assert_eq!(compact["census"]["total"], 8192);

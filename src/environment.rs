@@ -192,8 +192,16 @@ impl Environment {
         self.minute = ((u64::from(self.minute) + phase / MINUTE) % 1440) as u16;
     }
 
+    pub(crate) fn progresses(self) -> bool {
+        self.progression.is_some()
+    }
+
     pub fn minute(self) -> u16 {
         self.minute
+    }
+
+    pub(crate) fn has_progression(self) -> bool {
+        self.progression.is_some()
     }
 
     pub(crate) fn sample(self, warm_dusk: bool) -> Snapshot {

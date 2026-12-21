@@ -14,6 +14,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
+mod crossing;
+pub use crossing::{CrossingStream, import_crossing};
 mod forecast;
 pub use forecast::Forecast;
 pub(super) use forecast::Request;

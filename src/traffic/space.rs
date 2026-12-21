@@ -47,6 +47,7 @@ impl Lane {
     // Include both directions and the original leg behind a detour.
     fn corridors(&self) -> impl Iterator<Item = &Corridor> {
         std::iter::once(&self.leg)
+            .chain(self.tails.iter().filter_map(|t| t.leg.as_ref()))
             .chain(&self.reverse)
             .chain(self.detour.iter().map(|d| &d.original))
             .map(|leg| &leg.corridor)

@@ -51,6 +51,7 @@ pub enum Route {
 // A caller may already have the layout or the exact door-to-door solve.
 pub(crate) enum Between<'s, 'a> {
     Read,
+    Session(&'a crate::Session),
     Map(&'s crate::Snapshot<'a>),
     // Only candidate::trip supplies a solved path, shared with the wire itinerary.
     Solved(Vec<(RoutePoint<'a>, bool)>),
@@ -337,6 +338,19 @@ impl Levels {
         lift: f64,
         size: DVec3,
     ) -> Result<(Vec<DVec3>, Option<Stop>), String> {
+        // A retained edge is a discontinuity, not a steep profile
+        // segment. Check the original legs before splitting at grid lines.
+        if let Some(field) = read.layers().and_then(|w| w.relief.as_ref())
+            && !field.fills.is_empty()
+            && input.windows(2).any(|p| {
+                field
+                    .fills
+                    .iter()
+                    .any(|f| f.crosses(p[0].pos.xz(), p[1].pos.xz(), size.x * 0.5))
+            })
+        {
+            return Err("walking footprint crosses a retained side".into());
+        }
         // A mixed itinerary needs the per-leg walk below, even without spans.
         let follow = input[1].follow;
         let Some(world) = read.layers().filter(|world| {
@@ -427,6 +441,25 @@ impl Levels {
     }
 }
 
+impl crate::Session {
+    pub(crate) fn forecast(
+        &self,
+        route: Route,
+        speed: f64,
+        width: f64,
+        height: f64,
+    ) -> Result<Motion, String> {
+        Motion::forecast_on(
+            &self.world,
+            route,
+            speed,
+            width,
+            height,
+            Between::Session(self),
+        )
+    }
+}
+
 impl Motion {
     pub(crate) fn body(speed: f64, width: f64, height: f64) -> Result<(DVec3, f64), String> {
         if !(0.1..=120.).contains(&speed) {
@@ -436,13 +469,20 @@ impl Motion {
     }
 
     pub(crate) fn start(
-        world: &World,
+        session: &crate::Session,
         route: Route,
         speed: f64,
         width: f64,
         height: f64,
     ) -> Result<Self, String> {
-        Self::start_on(world, route, speed, width, height, Between::Read)
+        Self::start_on(
+            &session.world,
+            route,
+            speed,
+            width,
+            height,
+            Between::Session(session),
+        )
     }
 
     pub(crate) fn start_on<'a>(
@@ -485,6 +525,11 @@ impl Motion {
                 let (_, destination, _) = read.entry(to, y)?;
                 let route = match source {
                     Between::Read => read.between(from, to)?,
+                    Between::Session(session) => {
+                        session
+                            .snapshot()
+                            .between_with(from, to, |p, native| (p, native))?
+                    }
                     Between::Map(snapshot) => {
                         snapshot.between_with(from, to, |p, native| (p, native))?
                     }

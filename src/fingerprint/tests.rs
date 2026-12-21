@@ -41,6 +41,60 @@ fn fingerprint_rejects_file_longer_than_metadata() {
 }
 
 #[test]
+fn retained_fill_order_changes_inspect_but_not_the_plan_digest() {
+    let line = include_str!("../../scenes/dry-landing.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    let crate::Command::Map { mut plan } = serde_json::from_str(line).unwrap() else {
+        unreachable!()
+    };
+    let a = plan.fills[0];
+    let b = crate::Fill {
+        toe: [95, -64],
+        end: [97, -68],
+        top: 2.35,
+    };
+    // Independently packed v2 plan: no bytes for an empty list;
+    // otherwise 255, count, then toe, end and top in toe order.
+    let bare = "9bf981c11e265af86c71018fcace6bb7c790cc73d5e4476eab7c86f07b3024b8";
+    let both = "0fc5baea501d31b520a1e790479271020a56f64a790ea8f9cbf5d4f55acb21ee";
+    for (fills, expected) in [(vec![], bare), (vec![a, b], both), (vec![b, a], both)] {
+        plan.fills = fills;
+        let mut s = Session::default();
+        s.execute(crate::Command::Map { plan: plan.clone() })
+            .unwrap();
+        let reply = s.execute(crate::Command::Inspect {}).unwrap();
+        let view = serde_json::to_value(reply).unwrap();
+        assert_eq!(view["fills"], serde_json::json!(plan)["fills"]);
+        assert_eq!(Section::plan(&s.world).finish(), expected);
+        assert_eq!(Section::resolved_plan(&plan).finish(), expected);
+    }
+}
+
+#[test]
+fn retained_fill_zero_has_one_stored_height_and_digest() {
+    let crate::Command::Map { mut plan } = serde_json::from_str(
+        r#"{"op":"map","plan":{
+        "sites":{},"relief":{"seed":73,"peak":1,"half_pass":10},
+        "fills":[{"toe":[10,39],"end":[12,42],"top":0.0}]
+    }}"#,
+    )
+    .unwrap() else {
+        unreachable!()
+    };
+    let expected = Section::resolved_plan(&plan).finish();
+    plan.fills[0].top = -0.;
+    let mut s = Session::default();
+    s.execute(crate::Command::Map { plan: plan.clone() })
+        .unwrap();
+    let view = serde_json::to_value(s.execute(crate::Command::Inspect {}).unwrap()).unwrap();
+    assert_eq!(view["fills"][0]["top"].as_f64().unwrap().to_bits(), 0);
+    assert_eq!(Section::plan(&s.world).finish(), expected);
+    assert_eq!(Section::resolved_plan(&plan).finish(), expected);
+}
+
+#[test]
 fn terrace_attachment_precedes_span_orientation() {
     let plan: serde_json::Value = serde_json::from_str(
         include_str!("../../scenes/terrace-rim.jsonl")
@@ -185,7 +239,11 @@ fn fingerprint_v2_encoding_vector() {
 #[test]
 #[should_panic(expected = "duplicate section: clock")]
 fn fingerprint_rejects_duplicate_section_names() {
-    Fingerprint::new(0, [Section::new("clock"), Section::new("clock")]);
+    Fingerprint::new(
+        0,
+        Section::new("plan").finish(),
+        [Section::new("clock"), Section::new("clock")],
+    );
 }
 
 pub(crate) struct Probe<'a> {
