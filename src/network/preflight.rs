@@ -61,7 +61,7 @@ impl Counts {
         2 * (self.cuts() - self.segments)
     }
 
-    // Heap requests, not RSS. Include the temporary pairs, boxes, index
+    // Upper bound on cumulative heap requests. Include pairs, boxes, index
     // permutation and candidate IDs. Charge every nested growth (push_id)
     // and up to a full slice of scratch for each stable cut sort.
     fn bytes(&self) -> usize {
@@ -134,7 +134,7 @@ mod tests {
     use crate::{
         Road,
         network::inputs::scene,
-        test_alloc::{ALLOCATIONS, LIVE, PEAK},
+        test_alloc::{ALLOCATIONS, LIVE, PEAK, REQUESTED},
     };
     use glam::DVec2;
 
@@ -149,16 +149,19 @@ mod tests {
         err
     }
 
-    fn accepted(input: &Inputs) -> Counts {
+    fn accepted(input: &Inputs) -> (Counts, usize) {
         ALLOCATIONS.set(0);
         let counts = measure(|| input.pairs(|id| id), BUDGET).unwrap();
         assert_eq!(ALLOCATIONS.get(), 0);
         let limit = counts.bytes();
         LIVE.set(0);
         PEAK.set(0);
+        REQUESTED.set(0);
         let graph = Network::build_bounded(input, |id| id, limit).unwrap();
         let peak = PEAK.get();
-        assert!(peak <= limit, "{peak} > {limit}");
+        let requested = REQUESTED.get();
+        assert!(peak <= requested, "{peak} > {requested}");
+        assert!(requested <= limit, "{requested} > {limit}");
         assert_eq!(graph.segments.len(), counts.segments);
         assert_eq!(graph.nodes.len(), counts.nodes());
         assert_eq!(
@@ -189,7 +192,35 @@ mod tests {
                 limit: limit - 1
             }
         );
-        counts
+        (counts, requested)
+    }
+
+    #[test]
+    fn zero_length_terrace_still_has_two_endpoints() {
+        // The point lies inside the road box but off its diagonal. One
+        // overlap, no joins. Unlike a repeated road point, the link stays.
+        let input = Inputs {
+            roads: vec![Road::Plain(vec![DVec2::ZERO, DVec2::splat(2.)])],
+            terrace: Some([DVec2::new(1., 0.); 2]),
+            spans: vec![],
+        };
+        let (c, requested) = accepted(&input);
+        assert_eq!(
+            (c.segments, c.overlaps, c.contacts, c.crossings),
+            (2, 1, 0, 0)
+        );
+        assert_eq!((c.nodes(), c.cuts(), c.arcs()), (4, 4, 4));
+
+        // No sort scratch or nested growth for two cuts per segment and
+        // one neighbour per node. Do not spend the general growth allowance
+        // on a second pair table or on extra cuts per candidate.
+        let id = size_of::<usize>();
+        let lines = 2 * (size_of::<Pair>() + size_of::<Bounds>() + size_of::<Segment>() + id);
+        let nodes = 4 * (size_of::<RoutePoint>() + size_of::<Vec<usize>>());
+        let cuts = 2 * 2 * id;
+        let adjacency = 4 * 2 * id; // push_id starts each list with two slots.
+        let bound = lines + Index::build_bytes(2) + nodes + cuts + adjacency;
+        assert!(requested <= bound, "{requested} > {bound}");
     }
 
     #[test]
@@ -203,7 +234,7 @@ mod tests {
             (input.roads.len(), roads, map.paths.len(), doors),
             (16, 45, 225, 675)
         );
-        let c = accepted(&input);
+        let (c, requested) = accepted(&input);
         assert_eq!(
             (c.segments, c.overlaps, c.contacts, c.crossings),
             (31, 56, 72, 0)
@@ -212,7 +243,7 @@ mod tests {
         #[cfg(target_pointer_width = "64")]
         assert_eq!(c.bytes(), 24_552);
         println!(
-            "{roads} road + {doors} door points; {c:?}; {} nodes, {} cuts, {} arcs, {} bytes",
+            "{roads} road + {doors} door points; {c:?}; {} nodes, {} cuts, {} arcs, {requested} bytes requested, {} bound",
             c.nodes(),
             c.cuts(),
             c.arcs(),
@@ -259,10 +290,11 @@ mod tests {
             err.to_string(),
             format!("navigation graph requires {measured} bytes; limit 4194304")
         );
-        // Same immutable input can be retried at the exact charge.
+        // Retry the same input with the upper bound as the allowance.
         let graph = Network::build_bounded(&input, |id| id, measured).unwrap();
         assert_eq!(graph.nodes.len(), expected.nodes());
-        assert_eq!(accepted(&fan(120)).crossings, 7140);
+        let (small, _) = accepted(&fan(120));
+        assert_eq!(small.crossings, 7140);
     }
 
     #[test]
@@ -270,7 +302,7 @@ mod tests {
         let empty = fan(0);
         let graph = Network::build_bounded(&empty, |id| id, 0).unwrap();
         assert!(graph.nodes.is_empty());
-        let one = accepted(&fan(1));
+        let (one, _) = accepted(&fan(1));
         assert_eq!(one.arcs(), 2);
         // Even when the full scan would hit the pair ceiling first.
         let dense = fan(1415);
