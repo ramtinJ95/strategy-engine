@@ -382,7 +382,7 @@ fn a_hauling_crew_pulls_its_load_in_a_cart_only_on_the_cart_road() {
     };
     // Tick by tick the wheels turn by the axle's travel along the body:
     // continuous through every bend, and backwards while the axle backs up.
-    // The drawn axle stays on the ribbon the road was admitted for, run on
+    // On this legal road the drawn axle stays on the ribbon, run on
     // straight past both ends where the cart is hitched and unhitched.
     let on_ribbon = |s: &Session, axle: Vec3| {
         let road = &s.world.roads["climb"];
@@ -401,6 +401,7 @@ fn a_hauling_crew_pulls_its_load_in_a_cart_only_on_the_cart_road() {
     let roll = |s: &mut Session, frame: &mut Frame, ticks: u32| {
         let mut last: Option<(Vec3, f32)> = None;
         let mut backed = 0.;
+        let mut lateral: Option<f32> = None;
         for _ in 0..ticks {
             s.execute(Command::Step { ticks: 1 }).unwrap();
             let puller = look(s, frame);
@@ -412,6 +413,18 @@ fn a_hauling_crew_pulls_its_load_in_a_cart_only_on_the_cart_road() {
                 let along = (axle - before).dot((puller - axle - Vec3::Y * 0.9).normalize());
                 assert!((r - rolled - along).abs() < 1e-3, "{rolled} {r} {along}");
                 backed += along.min(0.);
+                // Across the body the axle drifts smoothly from tick to
+                // tick: a snap onto a different integration would jump.
+                let across = (axle - before)
+                    .xz()
+                    .perp_dot((puller - axle).xz().normalize());
+                if let Some(was) = lateral {
+                    assert!(
+                        (across - was).abs() < 1e-3,
+                        "axle snapped {was} -> {across}"
+                    );
+                }
+                lateral = Some(across);
             }
             last = Some((axle, r));
         }
@@ -446,6 +459,8 @@ fn a_hauling_crew_pulls_its_load_in_a_cart_only_on_the_cart_road() {
     };
     s.prepare_frame(&mut frame, camera.resolve().unwrap(), 0.);
     assert_eq!(frame.carts.len(), 1);
+    // A hairpin, which is still a legal road.
+    let bend = scene.replace("[[7,8],[19,8],", "[[7,8],[15,8],[15,14],[19,8],");
     // Through a short jog the cart stays on the ribbon, and its axle backs
     // up for a while as the puller turns back and round.
     let jog = scene.replace("[[7,8],[19,8],", "[[7,8],[9,8],[8.5,8.5],[9.5,8],[19,8],");
@@ -581,9 +596,16 @@ fn a_hauling_crew_pulls_its_load_in_a_cart_only_on_the_cart_road() {
         (most, fastest, seen.len())
     };
     // Over the whole round trip nobody jumps: a walker moves at most two
-    // and a half strides a tick while it catches up after the road.
+    // and a half strides a tick while it catches up after the road. Round
+    // the hairpin the crew spreads out farther and stays clear; the
+    // simulation stalls it there, so it never reaches a door.
     let stride = 2. / 60.;
-    for (scene, n, doors) in [(scene, 4, 16), (scene, 6, 24), (&*door, 6, 24)] {
+    for (scene, n, doors) in [
+        (scene, 4, 16),
+        (scene, 6, 24),
+        (&*bend, 6, 0),
+        (&*door, 6, 24),
+    ] {
         let (most, step, comings) = walk(&mut crew_on(scene, n), &mut frame);
         assert_eq!(most, 2);
         assert!(comings >= doors, "{comings} comings and goings");
