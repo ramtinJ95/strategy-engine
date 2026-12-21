@@ -423,7 +423,11 @@ impl<'a> Network<'a> {
             .collect()
     }
 
-    fn shortest(&self, start: RoutePoint<'a>, end: RoutePoint<'a>) -> Option<Vec<RoutePoint<'a>>> {
+    pub(crate) fn shortest(
+        &self,
+        start: RoutePoint<'a>,
+        end: RoutePoint<'a>,
+    ) -> Option<Vec<RoutePoint<'a>>> {
         #[cfg(test)]
         crate::candidate::tests::SOLVES.set(crate::candidate::tests::SOLVES.get() + 1);
         let origins = self.attach(start.at, start.level);

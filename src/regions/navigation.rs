@@ -43,7 +43,7 @@ fn budget(roads: i64, paths: i64, points: i64, sites: i64) -> Result<()> {
 pub(super) struct Entrance {
     side: Side,
     disconnected: bool,
-    road: Option<Road>,
+    pub road: Option<Road>,
     pub line: (DVec2, DVec2),
     // The building belongs to its centre cell, not necessarily its threshold.
     pub owner: super::Key,
@@ -53,6 +53,7 @@ pub struct Navigation {
     pub(crate) graph: Network<'static>,
     pub(crate) inputs: Inputs,
     road_ids: Vec<String>,
+    pub(super) closed: Option<String>,
     pub(super) paths: BTreeMap<String, Entrance>,
 }
 
@@ -83,21 +84,82 @@ impl crate::network::Routing<'static> for Navigation {
 }
 
 impl Navigation {
-    // Admission changes the road graph, never the existing door approaches.
-    #[cfg(feature = "viewer")]
-    pub(super) fn with_bypass_only(&self, bypass: Road) -> Result<Self> {
-        let inputs = Inputs {
-            roads: vec![bypass],
+    // A stroke may stand alone, but it may not steal a door from the
+    // component it served. Compare landings, not pairs of houses: even
+    // refitting every house to the same island would break the old link.
+    pub(super) fn check_refits(
+        &self,
+        graph: &Network<'static>,
+        paths: &BTreeMap<String, Entrance>,
+    ) -> std::result::Result<(), String> {
+        let landing = |path: &Road| crate::RoutePoint {
+            at: *path.last().expect("connected path"),
+            level: GROUND,
+        };
+        for (id, entry) in &self.paths {
+            let Some(old) = &entry.road else { continue };
+            let old = landing(old);
+            let new = paths[id].road.as_ref().map(landing);
+            // During a closure the old landing itself may be off the
+            // open graph. We also check the full graph before closing.
+            if new.is_some_and(|p| p.at == old.at || graph.shortest(old, p).is_some())
+                || (self.closed.is_some() && graph.shortest(old, old).is_none())
+            {
+                continue;
+            }
+            return Err(format!("new approach would disconnect {id} from its road"));
+        }
+        Ok(())
+    }
+
+    // The ribbons and access paths belong to the full layout. Only the
+    // graph excludes closed pavement. Keep the resident map's ID order.
+    pub(super) fn rebuild(
+        &self,
+        roads: BTreeMap<String, Road>,
+        paths: BTreeMap<String, Entrance>,
+        closed: Option<String>,
+    ) -> std::result::Result<Self, String> {
+        // The 32-point limit in the package header is for the immutable
+        // bake. For live strokes, charge the actual graph using its bounded
+        // preflight, still reserving all site keys and 1 KiB per line.
+        if roads.len() > 16 {
+            return Err("at most 16 streamed roads".into());
+        }
+        let limit = BUDGET - MAX_SITES as usize * 128 - (roads.len() + paths.len()) * 1024;
+        let (road_ids, all): (Vec<_>, Vec<_>) = roads.into_iter().unzip();
+        let mut inputs = Inputs {
+            roads: all,
             terrace: None,
             spans: Vec::new(),
         };
-        let graph = Network::build(&inputs, |_| GROUND)?;
+        let build = |inputs: &Inputs| {
+            Network::build_bounded(inputs, |_| GROUND, limit).map_err(|e| e.to_string())
+        };
+        // A road added during a closure must leave enough room to reopen.
+        let graph = if let Some(id) = &closed {
+            self.check_refits(&build(&inputs)?, &paths)?;
+            let at = road_ids.binary_search(id).expect("known road");
+            let road = inputs.roads.remove(at);
+            let open = build(&inputs)?;
+            inputs.roads.insert(at, road);
+            open
+        } else {
+            build(&inputs)?
+        };
         Ok(Self {
             graph,
             inputs,
-            road_ids: vec!["bypass".into()],
-            paths: self.paths.clone(),
+            road_ids,
+            paths,
+            closed,
         })
+    }
+
+    pub(super) fn layout(&self) -> BTreeMap<String, Road> {
+        self.roads()
+            .map(|(id, r)| (id.to_owned(), r.clone()))
+            .collect()
     }
 
     pub fn roads(&self) -> impl Iterator<Item = (&str, &Road)> {
@@ -414,6 +476,7 @@ pub(super) fn read(
         inputs,
         road_ids,
         paths: entrances,
+        closed: None,
         graph,
     }))
 }

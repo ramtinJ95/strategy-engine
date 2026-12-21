@@ -19,6 +19,8 @@ use std::{
 
 pub(super) type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+pub(super) const MAX_PARCEL: f64 = 5.;
+
 // Forest windows need the ground under the entire crown, even if a
 // neighbour isn't resident. 2.5 m max radius + 1 m body, rounded up.
 pub(super) fn halo(recipe: Recipe) -> i32 {
@@ -443,6 +445,13 @@ impl Store {
         ))
     }
 
+    pub fn has_site(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT 1 FROM sites WHERE id=?")?
+            .exists([id])?)
+    }
+
     pub fn visit_sites(
         &self,
         coord: Key,
@@ -459,7 +468,7 @@ impl Store {
             crate::validate_id(&id)?;
             crate::validate_site(&plan)?;
             if owner(self.side, plan.center) != coord
-                || plan.size.max_element() > 5.
+                || plan.size.max_element() > MAX_PARCEL
                 || (plan.high_crown && self.halo < 4)
                 || plan.prop.is_some() == plan.door.is_some()
             {
@@ -483,6 +492,7 @@ impl Store {
         &mut self,
         changes: Vec<Change>,
         active: Option<&super::physical::Owners>,
+        nav: Option<&super::Navigation>,
     ) -> Result<(i64, BTreeSet<Key>)> {
         if changes.is_empty() || changes.len() > 308 {
             return Err("save requires 1..308 changes".into());
@@ -504,7 +514,18 @@ impl Store {
             if active.is_some_and(|pages| pages.contains(owner)) {
                 return Err("cannot save a region used by the active walk".into());
             }
-            change.apply(&mut serde_json::from_str(&data)?)?;
+            let mut site = serde_json::from_str(&data)?;
+            change.apply(&mut site)?;
+            if matches!(change, Change::Prop { removed: false, .. })
+                && let Some(nav) = nav
+                && (nav.roads().any(|(_, road)| site.blocks(road))
+                    || nav
+                        .paths()
+                        .filter_map(|(.., road)| road)
+                        .any(|path| site.obstructs(path, crate::routes::PATH_RADIUS)))
+            {
+                return Err(format!("cannot restore {id} over a road or approach").into());
+            }
             tx.execute(
                 "INSERT INTO saves VALUES(?,?) ON CONFLICT(id) DO UPDATE SET change=excluded.change",
                 params![id,serde_json::to_string(change)?]

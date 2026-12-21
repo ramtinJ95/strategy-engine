@@ -16,23 +16,26 @@ use std::{
 
 type Saved = Result<(i64, BTreeSet<Key>), String>;
 type Loaded = Result<(Chunk, Option<RegionMeshes>), String>;
-#[cfg(feature = "viewer")]
-pub(super) type Delivery = Result<super::physical::Dispatch, String>;
+pub(super) type LiveResult = Result<super::physical::Update, String>;
 type Setup = (Result<Prepared, String>, Stats);
 enum Job {
     Stop,
     Load(Key),
     Probe(i64, Probe),
     Prepare(i64, Request, Arc<super::Navigation>, SyncSender<Setup>),
-    #[cfg(feature = "viewer")]
-    Dispatch(
+    Live(
         i64,
-        crate::traffic::SupplyPlan,
+        super::Action,
         Arc<super::Navigation>,
-        bool,
-        SyncSender<Delivery>,
+        Option<Box<Prepared>>,
+        SyncSender<LiveResult>,
     ),
-    Save(Vec<Change>, Option<Arc<Owners>>, SyncSender<Saved>),
+    Save(
+        Vec<Change>,
+        Option<Arc<Owners>>,
+        Option<Arc<super::Navigation>>,
+        SyncSender<Saved>,
+    ),
 }
 
 pub(super) struct Worker {
@@ -82,10 +85,15 @@ impl Worker {
                             let result = request.run(&mut sim, &store, &nav, revision);
                             let _ = reply.send((result, sim.stats));
                         }
-                        #[cfg(feature = "viewer")]
-                        Some(Job::Dispatch(revision, plan, nav, closed, reply)) => {
-                            let _ = reply.send(super::physical::dispatch(
-                                plan, &mut sim, &store, &nav, revision, closed,
+                        Some(Job::Live(revision, action, nav, trial, reply)) => {
+                            let _ = reply.send(super::physical::prepare(
+                                action,
+                                trial.map(|p| *p),
+                                &mut sim,
+                                &store,
+                                &nav,
+                                header.recipe,
+                                revision,
                             ));
                         }
                         Some(Job::Load(key)) => {
@@ -101,9 +109,9 @@ impl Worker {
                                 break;
                             }
                         }
-                        Some(Job::Save(edits, active, reply)) => {
+                        Some(Job::Save(edits, active, nav, reply)) => {
                             let saved = store
-                                .save(edits, active.as_deref())
+                                .save(edits, active.as_deref(), nav.as_deref())
                                 .map_err(|e| e.to_string());
                             if let Ok((revision, _)) = &saved {
                                 sim.revision = *revision;
@@ -229,14 +237,15 @@ impl Worker {
         result
     }
 
-    #[cfg(feature = "viewer")]
-    pub fn dispatch(
+    pub fn live(
         &self,
         revision: i64,
-        plan: crate::traffic::SupplyPlan,
-        closed: bool,
-    ) -> Result<Receiver<Delivery>, String> {
-        self.request_setup(|nav, tx| Job::Dispatch(revision, plan, nav, closed, tx))
+        action: super::Action,
+        prepared: Option<&Prepared>,
+    ) -> Result<Receiver<LiveResult>, String> {
+        self.request_setup(|nav, tx| {
+            Job::Live(revision, action, nav, prepared.cloned().map(Box::new), tx)
+        })
     }
 
     fn request_setup<T>(
@@ -260,7 +269,7 @@ impl Worker {
     pub fn save(&self, changes: Vec<Change>, active: Option<Arc<Owners>>) -> Saved {
         let (reply, rx) = mpsc::sync_channel(1);
         self.jobs
-            .send(Job::Save(changes, active, reply))
+            .send(Job::Save(changes, active, self.navigation.clone(), reply))
             .map_err(|e| e.to_string())?;
         rx.recv().map_err(|e| e.to_string())?
     }

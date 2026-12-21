@@ -19,8 +19,7 @@ pub use crossing::{CrossingStream, import_crossing};
 mod forecast;
 pub use forecast::Forecast;
 pub(super) use forecast::Request;
-#[cfg(feature = "viewer")]
-pub(super) use forecast::live::{Bypass, Dispatch, dispatch};
+pub(super) use forecast::live::{Update, prepare};
 #[cfg(test)]
 mod tests;
 
@@ -111,7 +110,7 @@ enum Question {
 
 // The same 64×64 mask covers one cast or every owner read while
 // preparing a walk, including cold overhangs and removed props.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Owners([u64; 64]);
 
 impl Owners {
@@ -124,7 +123,7 @@ impl Owners {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Prepared {
     pub trial: crate::Trial,
     pub owners: std::sync::Arc<Owners>,
