@@ -82,7 +82,18 @@ fn riverside_roads_and_moves_obey_the_same_grade_after_baking() {
         center: at.to_array(),
     };
     assert!(stream.execute(place(bakery.center - across * 6.)).is_err());
-    stream.execute(place(bakery.center)).unwrap();
+    stream.execute(place(bakery.center - across * 0.4)).unwrap();
+    // At this offset a 6 m shell would put the foundation margin off the bench.
+    let refit = |side| {
+        Action::RefitSite(crate::regions::RefitSite {
+            id: "new_bakery".into(),
+            size: Some([side; 2]),
+            door: None,
+            role: None,
+        })
+    };
+    assert!(stream.execute(refit(6.)).is_err());
+    stream.execute(refit(4.)).unwrap();
     for (length, accepted) in [(12., false), (6., true)] {
         let road = json!({"op":"road","id":"spur","points":[center, center + across * length]});
         assert_eq!(

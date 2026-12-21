@@ -85,12 +85,63 @@ fn live_pass_edits_match_resident_admission_and_custody() {
 }
 
 #[test]
-fn a_new_store_cannot_take_an_island_or_an_occupied_plot() {
+fn a_refit_reserves_the_new_wheel_before_publishing_the_door() {
+    let pkg = Package::new(RIVER);
+    let mut s = pkg.stream();
+    let mut plan = pkg.resident().world.sites["plot3"].plan.clone();
+    let neighbour = plan.center + glam::DVec2::Y * 7.;
+    s.execute(action(
+        json!({"op":"place_site","id":"shed","center":neighbour,"role":"house"}),
+    ))
+    .unwrap();
+
+    // The bakery clears the shed; an east-facing watermill puts its wheel
+    // in the gap. A refused refit must leave the original entrance in use.
+    let mill = json!({"op":"refit_site","id":"plot3","door":"east","role":"watermill"});
+    assert!(s.execute(action(mill.clone())).is_err());
+    assert_eq!(
+        s.navigation().unwrap().paths["plot3"].line,
+        plan.entrance().unwrap()
+    );
+
+    // Shrinking and changing the shell together needs no intermediate plot.
+    let mut compact = mill;
+    compact["size"] = json!([4, 4]);
+    let Reply::SiteRefitted(fit) = s.execute(action(compact)).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(fit.shell, crate::Archetype::Watermill);
+    plan.size = glam::DVec2::splat(4.);
+    plan.door = Some(crate::Side::East);
+    assert_eq!(
+        s.navigation().unwrap().paths["plot3"].line,
+        plan.entrance().unwrap()
+    );
+}
+
+#[test]
+fn a_store_refit_reserves_the_canopy_in_front_of_the_door() {
+    let pkg = Package::new(RIVER);
+    let mut s = pkg.stream();
+    // The bakery walls fit here, but the loading canopy would reach
+    // into the pass. Turning the door away makes room for it.
+    let wide = json!({"op":"refit_site","id":"plot1","role":"bakery","size":[6,5]});
+    s.execute(action(wide)).unwrap();
+    let mut store = json!({"op":"refit_site","id":"plot1","role":"store"});
+    assert!(s.execute(action(store.clone())).is_err());
+    store["door"] = json!("north");
+    s.execute(action(store)).unwrap();
+    let (door, outside) = s.navigation().unwrap().paths["plot1"].line;
+    assert!(door.distance(outside) > crate::Site::LOADING_REACH);
+}
+
+#[test]
+fn a_new_house_cannot_take_an_island_or_an_occupied_plot() {
     let pkg = Package::new(RIVER);
     let mut stream = pkg.stream();
     let mut resident = pkg.resident();
     let site = &resident.world.sites["plot4"];
-    let place = json!({"op":"place_site","id":"store","role":"store","center":site.center});
+    let place = json!({"op":"place_site","id":"house","role":"house","center":site.center});
     assert!(stream.execute(action(place.clone())).is_err());
     let (door, outside) = site.entrance().unwrap();
     let forward = (outside - door).normalize();
@@ -100,11 +151,11 @@ fn a_new_store_cannot_take_an_island_or_an_occupied_plot() {
     stream.execute(action(vacate)).unwrap();
     resident.world.remove("plot4").unwrap();
     // An unconnected stroke in front of the former door must not become
-    // the new store's only way out, even before anyone has orders.
+    // the new house's only way out, even before anyone has orders.
     let road = json!({"op":"road","id":"stub","points":[mid-across,mid+across]});
     stream.execute(action(road)).unwrap();
     assert!(stream.execute(action(place)).is_err());
-    assert!(!stream.navigation().unwrap().paths.contains_key("store"));
+    assert!(!stream.navigation().unwrap().paths.contains_key("house"));
     same(
         &mut stream,
         &mut resident,
