@@ -359,15 +359,8 @@ fn main() -> io::Result<ExitCode> {
         && (options.is_empty() || options == ["--navigation"])
     {
         let input = std::fs::read_to_string(scene)?;
-        let Command::Generate { recipe } = serde_json::from_str(&input)? else {
-            return Err(io::Error::other("expected one highlands generate command"));
-        };
-        let bake = if options.is_empty() {
-            regions::bake
-        } else {
-            regions::bake_with_navigation
-        };
-        let count = bake(recipe, file.as_ref()).map_err(io::Error::other)?;
+        let count = regions::bake_scene(&input, file.as_ref(), !options.is_empty())
+            .map_err(io::Error::other)?;
         println!("{}", serde_json::json!({"result":"baked","regions":count}));
         return Ok(ExitCode::SUCCESS);
     }
@@ -751,7 +744,9 @@ fn main() -> io::Result<ExitCode> {
         eprintln!("       strategy-engine --wear-fixture FILE.json (start with map)");
         eprintln!("       strategy-engine --scenario DIR or --scenario --schema");
         eprintln!("       strategy-engine --journal [--schema]");
-        eprintln!("       strategy-engine --bake-regions [--navigation] SCENE.jsonl NEW.sqlite");
+        eprintln!(
+            "       strategy-engine --bake-regions [--navigation] SCENE.jsonl NEW.sqlite (generate, then road lines)"
+        );
         eprintln!("       strategy-engine --import-crossing SOURCE.jsonl NEW.pkg");
         eprintln!("       strategy-engine --regions --crossing REVISION FILE.pkg");
         eprintln!(
