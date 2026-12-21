@@ -85,7 +85,7 @@ impl Page {
             size_of::<Self>() + grid.heap_bytes() + n * size_of::<(String, PlacedSite)>();
         store.visit_sites(key, |id, plan| {
             let y = grid.map_height(side, plan.center) as f32;
-            let site = store.assemble(&id, plan, y, &grid);
+            let site = PlacedSite::assemble(&id, plan, y, Some(&grid));
             bytes += id.capacity() + site.model.retained_bytes();
             if bytes > PAGE_BYTES {
                 return Err("physical region exceeds 1 MiB".into());

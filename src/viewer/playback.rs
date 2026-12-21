@@ -186,6 +186,15 @@ impl Playback {
             .map_or_else(|| Time::Native(ui.input(|i| i.time)), Time::Driven)
     }
 
+    /// Presentation seconds on the same display clock that paces play.
+    /// Moving surfaces read it; it never steps the simulation.
+    pub fn seconds(&self, ui: &Ui) -> f64 {
+        match self.now(ui) {
+            Time::Native(seconds) => seconds,
+            Time::Driven(time) => time.seconds(),
+        }
+    }
+
     // A worker is checking an edit against this exact tick. Preserve play
     // intent, but never catch up the wall time spent preparing the edit.
     pub fn hold(&mut self, ui: &Ui, tick: u64) {

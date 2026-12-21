@@ -540,63 +540,30 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
         {
             playback.pause();
             editor.error = None;
-            editor.gate_road = None;
             editor.wall = editor.wall.is_none().then(Vec::new);
         }
     });
     if let Some(points) = &editor.wall {
         let next = ["start", "tower", "end"][points.len()];
         ui.colored_label(GOLD, format!("Click {next} · 4–82 m per arm · Esc cancels"));
-        ui.menu_button(
-            editor
-                .gate_road
-                .as_ref()
-                .map_or_else(|| "No gate".into(), |id| format!("Gate: {id}")),
-            |ui| {
-                if ui
-                    .selectable_value(&mut editor.gate_road, None, "No gate")
-                    .clicked()
-                {
-                    ui.close();
-                }
-                for (id, road) in &editor.session.world.roads {
-                    if !road.supports_gate() {
-                        continue;
-                    }
-                    if ui
-                        .selectable_value(
-                            &mut editor.gate_road,
-                            Some(id.clone()),
-                            format!("Gate: {id}"),
-                        )
-                        .clicked()
-                    {
-                        ui.close();
-                    }
-                }
-            },
-        );
+        ui.checkbox(&mut editor.wall_gates, "Gates at road crossings");
     } else if editor.session.world.sites.values().any(|site| site.gate()) {
         let mut toggle = None;
         let world = &editor.session.world;
-        for (id, road) in &world.roads {
-            if !world.sites.values().any(|site| site.admits(road)) {
-                continue;
-            }
-            let closed = editor.session.closed_road.as_ref() == Some(id);
-            let (verb, action) = if closed {
+        for (id, gate) in world.sites.iter().filter(|(_, s)| s.gate()) {
+            let (verb, action) = if gate.gate_closed {
                 ("Open", crate::ClosureAction::Open)
             } else {
                 ("Close", crate::ClosureAction::Close)
             };
             if ui
                 .add_enabled(
-                    !editor.dragging() && (closed || editor.session.closed_road.is_none()),
+                    !editor.dragging(),
                     egui::Button::new(format!("{verb} gate: {id}")),
                 )
                 .clicked()
             {
-                toggle = Some(crate::Command::RoadClosure {
+                toggle = Some(crate::Command::GateClosure {
                     id: id.clone(),
                     action,
                 });
@@ -1075,6 +1042,22 @@ impl Viewer {
         })
     }
 
+    /// Mean resident surface speed in m/s, as uploaded.
+    fn surface_current(&self) -> f32 {
+        match &self.mode {
+            Mode::Edit(w) => w.geometry.as_ref().map_or(0., Scene::surface_current),
+            Mode::Survey(s) => s.live.cache.scene().surface_current(),
+        }
+    }
+
+    /// Whether the last drawn view runs the surface clock.
+    fn surface_moves(&self) -> bool {
+        match &self.mode {
+            Mode::Edit(w) => w.last_frame.surface_moves,
+            Mode::Survey(s) => s.surface_moves(),
+        }
+    }
+
     fn set_target(&mut self, camera: Camera) {
         if self
             .surface
@@ -1181,6 +1164,10 @@ impl Viewer {
         self.recording.lap(|p| &mut p.update_ns);
         let render_start = start.map(|_| Instant::now());
         let mut sample = Sample::default();
+        let seconds = match &self.mode {
+            Mode::Edit(w) => w.playback.seconds(ui),
+            Mode::Survey(s) => s.playback.seconds(ui),
+        };
         if let Some(camera) = camera {
             self.set_target(camera);
             let target = &self.surface.as_ref().unwrap().0;
@@ -1194,6 +1181,7 @@ impl Viewer {
                         target,
                         self.stats,
                         &mut self.recording,
+                        seconds,
                     )?;
                 }
                 Mode::Survey(s) => {
@@ -1203,6 +1191,7 @@ impl Viewer {
                         target,
                         self.stats,
                         &mut self.recording,
+                        seconds,
                     );
                 }
             }
@@ -1216,6 +1205,11 @@ impl Viewer {
                 self.surface.as_ref().map(|(t, _)| t),
                 self.stats,
             );
+        }
+        // Flowing water in view keeps moving between input events, paused
+        // or not.
+        if self.surface_moves() && ui.input(|i| i.focused) {
+            ui.ctx().request_repaint();
         }
         if matches!(&self.mode, Mode::Survey(s) if s.displayed.is_none()) {
             ui.painter().text(
@@ -1284,6 +1278,7 @@ impl Workbench {
         target: &Target,
         previous: crate::DrawStats,
         recording: &mut recording::Recorder,
+        seconds: f64,
     ) -> Result<crate::DrawStats, String> {
         if self.editor.dirty {
             self.rendered = None;
@@ -1304,6 +1299,7 @@ impl Workbench {
                 .session
                 .prepare_frame(&mut self.frame, camera, geometry.height_bounds()[0]);
         }
+        self.frame.set_clock(geometry, camera, seconds);
         // A saved minute can change under a steady moon without changing
         // the light in Frame. Key the picture on it, not the geometry.
         let minute = self.editor.session.world.environment.minute();

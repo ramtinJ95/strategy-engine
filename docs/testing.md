@@ -335,7 +335,12 @@ separate. Use `settle` after undo or reset, too.
 **Copy map JSON** returns the clipboard text on that action, without the
 trial. The [trace](../tests/traces/valley-preview.jsonl) uses the default
 window size: cancel the first preview, commit the second, copy it, then
-change the release again, undo and reset. It then previews and commits
+change the release again, undo and reset. Each frame reports
+`surface_current_mps`, the mean solved surface speed over the water the
+renderer has uploaded. It rises with the 1900 L/s release and falls back
+after undo. Water moves on the display clock whenever that value is above
+zero, paused or not; the `advance` and `capture` after the reset show the
+surface moving while the land stands still. It then previews and commits
 `{"op":"stage_valley","age":4}` and undoes it.
 
 ```sh
@@ -343,8 +348,10 @@ change the release again, undo and reset. It then previews and commits
 jq -se 'all(.[]; .result == "frame" and .editor_error == null) and
   .[4].valley.phase == "preview" and .[4].world.relief.seed == 73 and
   .[4].valley.cover.moved > 0 and .[24].world.sites == .[0].world.sites and
-  .[28].valley.cover.moved > 0 and .[29].world.relief.age == 4 and
-  [.[19,21,24].world.hydrology.spillway.release_lps] == [1900,1600,1450]' target/valley.jsonl
+  .[30].valley.cover.moved > 0 and .[31].world.relief.age == 4 and
+  [.[19,21,24].world.hydrology.spillway.release_lps] == [1900,1600,1450] and
+  .[19].surface_current_mps > .[21].surface_current_mps and
+  .[24].surface_current_mps == .[0].surface_current_mps' target/valley.jsonl
 jq -r 'select(.copied_text) | .copied_text' target/valley.jsonl > target/plan.json
 "$bin" --viewer target/plan.json  # seed 111, 13 m peak, 25 mm/day runoff, 1600 L/s
 ```

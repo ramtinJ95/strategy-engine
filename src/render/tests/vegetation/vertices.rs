@@ -338,7 +338,7 @@ fn append_tree(inputs: &mut Vec<u8>, corners: &[[u32; 4]], site: &crate::PlacedS
 #[test]
 #[ignore = "read back WGSL light and both clip positions; requires a wgpu adapter"]
 fn packed_light_preserves_orthographic_w_and_every_light_bit() {
-    assert_eq!(size_of::<SceneUniform>(), 144);
+    assert_eq!(size_of::<SceneUniform>(), 160);
     let r = Renderer::new().unwrap();
     let pipeline = corner_pipeline(&r);
     let world = single(Prop::Oak, 3., 4., false, 17, 0.);
@@ -429,14 +429,14 @@ fn corners(@builtin(global_invocation_id) id: vec3u) {
         let s = tree_project(t);
         let c = copies[id.x];
         let copy = Vertex(bitcast<vec3f>(c.xyz), unpack4x8unorm(c.w));
-        let body = Body(vec3f(0.,0.25,0.), vec4f(1.), vec2f(0.),
-                        vec4f(1.25,0.,-1.5,1.), vec2f(1.,0.), 2., vec2u(0u));
+        let body = Body(vec3f(0.,0.25,0.), vec4f(1.), vec2f(0.), vec3f(1.25,0.,-1.5),
+                        vec2u(10000u,20000u), vec2f(1.,0.), 0u, vec2u(0u));
         let sun = lighting();
         output[id.x] = Corner(v.world, pack4x8unorm(v.paint),
             s.relative, pack4x8unorm(vec4f(s.pigment,0.)), s.finish_flags,
             s.clip, tree_shadow(t), project(copy, 0u, 1u).clip,
             array(vec4f(sun.direction,0.), vec4f(sun.direct,0.), vec4f(sun.ambient,0.)),
-            shadow(copy), body_project(body).clip, body_shadow(body), receiver(s));
+            shadow(copy), body_project(body, 0u).clip, body_shadow(body), receiver(s));
     }
 }",
     );

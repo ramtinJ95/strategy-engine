@@ -70,6 +70,10 @@ impl Section {
                 id.feed(&mut section);
                 level.feed(&mut section);
             }
+            if site.gate_closed {
+                id.feed(&mut section);
+                "gate.closed".feed(&mut section);
+            }
         }
         if let Some(weather) = weather {
             "weather.v1".feed(&mut section);
@@ -357,7 +361,7 @@ record!(NorthSouthBank: length, height, link_x);
 record!(PlacedSite: plan; skip model, support);
 // Explicit levels are a sparse suffix of the plan section (see Section::plan).
 record!(Site: center, size, door, disconnected, wall_height, roof_rise, door_angle, landmark,
-    construction, prop, high_crown, asset_seed; skip level);
+    construction, prop, high_crown, asset_seed; skip level, gate_closed);
 record!(Construction: archetype, roof, eave_lip, crown_clearance, front_bay, side_bay, plaster,
     tile);
 record!(Bounds: min, max);
