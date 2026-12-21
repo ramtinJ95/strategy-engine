@@ -856,6 +856,9 @@ impl World {
             .find(|s| s.obstacle_on(level) && s.blocks(&points))
         {
             if site.defence() {
+                if native.is_some() {
+                    return Err("keep native roads clear of walls and gates".into());
+                }
                 return Err(
                     "a road can cross a wall only at a gate; draw the road first, then fit a gate"
                         .into(),
@@ -1082,12 +1085,17 @@ impl World {
                 return Err("tree would intersect a building or its attachments".into());
             }
         }
-        if let Some((name, _)) = self.roads.iter().find(|(_, road)| {
+        if let Some((name, road)) = self.roads.iter().find(|(_, road)| {
             placed.is_none_or(|s| s.obstacle_on(road.level()))
                 && site.blocks(road)
                 && !site.admits(road)
         }) {
             if site.defence() {
+                if !road.supports_gate() {
+                    return Err(format!(
+                        "keep the wall clear of {name}: this road cannot take a gate"
+                    ));
+                }
                 return Err(format!(
                     "wall crosses road {name}: fit a gate at a perpendicular crossing"
                 ));
