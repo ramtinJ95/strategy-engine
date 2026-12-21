@@ -552,19 +552,58 @@ fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
                 .starts_with(r#"{"result":"forecast","#)
         );
         assert!(replies.next().is_none());
-        let refused = run(
-            r#"{"op":"traffic","flows":[]}
+        // The small trial is serial, including census telemetry. The last
+        // two independent streets actually dispatch at four workers, so
+        // compare full replies there, not scheduler telemetry.
+        let traffic = r#"{"op":"traffic","flows":[]}
 {"op":"step_census","ticks":1}
-"#,
-            "1",
-            true,
+{"op":"traffic","flows":[{"from":"plot1","to":"plot2","count":1,"interval_ticks":24},{"from":"plot3","to":"plot4","count":1,"interval_ticks":24,"orders":[{"job":"wait","prepare_ticks":360,"unit_ticks":1,"units":1}]},{"from":"plot1","to":"plot4","count":1,"interval_ticks":24,"trips":2}]}
+{"op":"step","ticks":50}
+{"op":"convoy","lane":2,"action":"hold"}
+{"op":"step","ticks":30}
+{"op":"convoy","lane":2,"action":"release"}
+{"op":"step_census","ticks":370}
+{"op":"census"}
+{"op":"resident","id":1}
+{"op":"lane_distance"}
+{"op":"step","ticks":472}
+{"op":"clear_motion"}
+{"op":"traffic","flows":[{"from":"plot1","to":"plot4","count":1024,"interval_ticks":24},{"from":"plot2","to":"plot3","count":1024,"interval_ticks":24}]}
+{"op":"step","ticks":181}
+{"op":"lane_distance"}
+"#;
+        let resident = run(&format!("{generate}\n{traffic}"), "1", false);
+        let (_, expected) = resident.split_once('\n').unwrap();
+        assert_eq!(expected.matches(r#""result":"traffic""#).count(), 8);
+        assert!(expected.contains(r#""arrived_at":921"#));
+        assert!(expected.contains(r#""result":"lane_distance""#));
+        for workers in ["1", "4"] {
+            assert_eq!(run(traffic, workers, true), expected);
+        }
+        // Keep the streamed decode error for malformed travel and step, and for
+        // traffic when the resident fallback cannot decode it either.
+        let malformed = concat!(
+            r#"{"op":"travel","route":{"points":"bad"},"speed":3,"width":0.3,"height":1.8}"#,
+            "\n",
+            r#"{"op":"step","ticks":"bad"}"#,
+            "\n",
+            r#"{"op":"traffic","flows":"bad"}"#,
+            "\n",
         );
-        assert_eq!(
-            refused
-                .matches("streamed sessions cannot start or step traffic")
-                .count(),
-            2
-        );
+        let output = run(malformed, "1", true);
+        let mut replies = output.lines();
+        let expected = [
+            "invalid type: string \"bad\", expected route points at line 1 column 38",
+            "invalid type: string \"bad\", expected u32",
+            "invalid type: string \"bad\", expected a sequence",
+        ];
+        for (line, expected) in malformed.lines().zip(expected) {
+            let error = serde_json::from_str::<Action>(line).unwrap_err();
+            assert_eq!(error.to_string(), expected);
+            let reply: Value = serde_json::from_str(replies.next().unwrap()).unwrap();
+            assert_eq!(reply, json!({"result":"error","error":expected}));
+        }
+        assert!(replies.next().is_none());
     }
 }
 
@@ -1016,7 +1055,7 @@ fn a_prop_can_hit_a_body_in_the_neighbouring_unloaded_cell() {
 }
 
 #[test]
-fn the_survey_accepts_solo_motion_but_not_resident_only_orders() {
+fn the_survey_accepts_solo_and_traffic_but_not_resident_only_orders() {
     fn ops<T: serde::de::DeserializeOwned + std::fmt::Debug>(schema: &Value) -> BTreeSet<&str> {
         let declared: BTreeSet<_> = schema["oneOf"]
             .as_array()
@@ -1041,8 +1080,25 @@ fn the_survey_accepts_solo_motion_but_not_resident_only_orders() {
     }
 
     let mut allowed = BTreeSet::from([
-        "focus", "pump", "settle", "inspect", "surface", "save", "capture", "route", "probe",
-        "forecast", "travel", "step",
+        "focus",
+        "pump",
+        "settle",
+        "inspect",
+        "surface",
+        "save",
+        "capture",
+        "route",
+        "probe",
+        "forecast",
+        "travel",
+        "step",
+        "traffic",
+        "convoy",
+        "census",
+        "resident",
+        "lane_distance",
+        "step_census",
+        "clear_motion",
     ]);
     // The v2 writer adds the water probe even when the map itself is dry.
     let pkg = Package::bake(range());

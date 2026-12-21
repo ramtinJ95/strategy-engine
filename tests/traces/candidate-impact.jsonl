@@ -1,0 +1,6 @@
+{"op":"step","ticks":65}
+{"op":"candidate_impact","edit":{"op":"remove","id":"bridge"}}
+{"op":"step","ticks":1}
+{"op":"candidate_impact","edit":{"op":"remove","id":"bridge"}}
+{"op":"step","ticks":44}
+{"op":"candidate_impact","edit":{"op":"remove","id":"bridge"}}

@@ -89,6 +89,67 @@ fn native_road_itinerary_forecast_and_lane() {
 }
 
 #[test]
+fn native_road_walks_both_ridges_on_a_single_diagonal() {
+    let mut s = Session::default();
+    let mut commands = include_str!("../scenes/diagonal-hill-road.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let [_, route, forecast, start, west] =
+        std::array::from_fn(|_| send(&mut s, commands.next().unwrap()));
+    assert_eq!(route["via"].as_array().unwrap().len(), 6);
+
+    // From each indoor point it's 3.5 m to the stroke. X = Z follows
+    // lattice edges exactly, so only integer heights determine length.
+    let mut distance = 7.;
+    for i in -50..50 {
+        let x = f64::from(i);
+        let rise = height(&s, x + 1., x + 1.) - height(&s, x, x);
+        distance += (2. + rise * rise).sqrt();
+    }
+    let arrival = (distance * 30.).ceil() as u64;
+    assert_eq!(arrival, 4462);
+    assert!((forecast["distance"].as_f64().unwrap() - distance).abs() < 1e-10);
+    assert_eq!(forecast["tick"], arrival);
+
+    let plan = serde_json::to_value(&s.world).unwrap();
+    let road = &plan["roads"]["climb"];
+    assert_eq!(road["native_width"], 1.2);
+    let wider = json!({"op":"native_road","id":"climb","native_width":1.3,"points":road["points"]});
+    assert_eq!(
+        s.execute(serde_json::from_value(wider).unwrap())
+            .unwrap_err(),
+        "road climb: native road too steep for full-width foot clearance"
+    );
+    assert_eq!(plan, serde_json::to_value(&s.world).unwrap());
+    assert_eq!(west, send(&mut s, json!({"op":"step","ticks":0})));
+    let [east, last, end] = std::array::from_fn(|_| send(&mut s, commands.next().unwrap()));
+    assert_eq!(last["tick"], arrival - 1);
+    assert_eq!(last["status"], "moving");
+    assert_eq!(end["tick"], arrival);
+    assert_eq!(end["status"], "arrived");
+    assert_eq!(end["distance"], forecast["distance"]);
+
+    // Reload just the plan and run the lane through both sampled slopes.
+    send(&mut s, json!({"op":"map","plan":plan}));
+    send(
+        &mut s,
+        json!({"op":"traffic","flows":[{"from":"west","to":"east","count":1,"interval_ticks":24}]}),
+    );
+    for (state, ticks) in [(west, 1000), (east, 2462)] {
+        let [x, y, z]: [f64; 3] = serde_json::from_value(state["position"].clone()).unwrap();
+        assert_eq!(x, z);
+        assert!(height(&s, x, z) > 0.7);
+        let lift = start["position"][1].as_f64().unwrap();
+        assert!((y - lift - height(&s, x, z)).abs() < 1e-10);
+        let lane = send(&mut s, json!({"op":"step","ticks":ticks}));
+        let p: glam::DVec3 = serde_json::from_value(lane["agents"][0]["position"].clone()).unwrap();
+        assert!(p.distance(glam::DVec3::new(x, y, z)) < 1e-10);
+    }
+    let finish = send(&mut s, json!({"op":"step","ticks":1000}));
+    assert_eq!(finish["agents"][0]["arrived_at"], arrival);
+}
+
+#[test]
 fn native_road_compares_close_cuts_to_the_last_retained_waypoint() {
     let mut s = Session::default();
     let mut commands = HILL
@@ -334,40 +395,70 @@ fn unrelated_native_road_does_not_limit_a_flat_trip() {
 }
 
 #[test]
-fn native_road_window_counts_empty_cells_before_paint() {
+fn native_road_window_counts_only_the_swept_rows_before_paint() {
     let mut s = field();
-    let mut check = |native_width, from, fits, exceeds, reason: &str| {
-        let mut error = |to| {
-            s.execute(Command::NativeRoad {
-                id: "lane".into(),
-                native_width,
-                points: [from, to],
-            })
-            .err()
-        };
-        assert_eq!(error(fits), None, "to {fits:?}");
-        assert_eq!(error(exceeds).as_deref(), Some(reason), "to {exceeds:?}");
-    };
+    let road = |a, b| json!({"op":"native_road","id":"lane","native_width":1.3,"points":[a,b]});
     let window = "road lane: native road bounding window exceeds 2048 cells (4096 terrain facets)";
     let paint = "road lane: native road exceeds 4096 paint triangles";
-    // Outside the field, grade cannot mask either budget. Expand the two
-    // endpoints by half the width, then round the box out to whole cells.
+    // Both sides of the old 32×64 and 45² box thresholds now fit.
     let a = [100.65, 100.65];
-    check(1.3, a, [131.35, 163.35], [131.351, 163.35], window); // 32×64 vs 33×64
-    check(1.3, a, [144.35, 144.35], [144.351, 144.351], window); // 45² vs 46²
-    // Three rows [100,103), with 682 then 683 columns: 2,049 cells.
-    let start = [100.125, 100.125];
-    check(0.25, start, [781.875, 102.875], [782.875, 102.875], window);
-
-    check(1.3, [100.65, 100.], [779.65, 100.], [780.65, 100.], paint);
-    check(
-        1.3,
-        [100.65, 100.5],
-        [608.65, 100.5],
-        [609.65, 100.5],
-        paint,
+    for b in [
+        [131.35, 163.35],
+        [131.351, 163.35],
+        [144.35, 144.35],
+        [144.351, 144.351],
+    ] {
+        send(&mut s, road(a, b));
+    }
+    // Axis-aligned paint limits are unchanged; 3 × 683 fails the
+    // window check before the triangle limit can fire.
+    for (from, fits, exceeds) in [
+        ([100.65, 100.], [779.65, 100.], [780.65, 100.]),
+        ([100.65, 100.5], [608.65, 100.5], [609.65, 100.5]),
+    ] {
+        send(&mut s, road(from, fits));
+        let next = serde_json::from_value(road(from, exceeds)).unwrap();
+        assert_eq!(s.execute(next).unwrap_err(), paint);
+    }
+    let wide = road([100.65, 100.5], [782.35, 100.5]);
+    assert_eq!(
+        s.execute(serde_json::from_value(wide).unwrap())
+            .unwrap_err(),
+        window
     );
 
+    // Even the longer thin diagonal fits in the same 3 × 683 box as wide.
+    // Clip its centre to each row padded by 1/8 m, then expand X by
+    // 1/8 m: 249 + 311 + 249 cells (the shorter has 312 in the middle).
+    for x in [781.875, 782.875] {
+        s.execute(Command::NativeRoad {
+            id: "lane".into(),
+            native_width: 0.25,
+            points: [[100.125, 100.125], [x, 102.875]],
+        })
+        .unwrap();
+    }
+
+    // X = Z + 0.5 at width 0.25 touches only columns z and z+1
+    // in 1,024 rows. Extending by 0.25 adds one cell in row 1,124.
+    for (b, reason) in [([1124.25, 1123.75], paint), ([1124.5, 1124.], window)] {
+        let next = json!({"op":"native_road","id":"lane","native_width":0.25,"points":[[100.75,100.25],b]});
+        assert_eq!(
+            s.execute(serde_json::from_value(next).unwrap())
+                .unwrap_err(),
+            reason
+        );
+    }
+}
+
+#[test]
+fn native_road_paints_exactly_4096_triangles_but_not_4097() {
+    let mut s = field();
+    let road = |x| Command::NativeRoad {
+        id: "lane".into(),
+        native_width: 0.75,
+        points: [[100.5, 100.6875], [x, 100.6875]],
+    };
     // Both rims cross 680 verticals (101..=780), z=101 and 680
     // diagonals (x-z=0..=679) twice each. No rim vertex is on a grid
     // line in the first case: B = 18 + 2*(680+1+680) = 2740.
@@ -376,8 +467,11 @@ fn native_road_window_counts_empty_cells_before_paint() {
     // Euler: 2I + B - 2 = 4096. Extending the rail adds (780,101)
     // inside, but its end (780.0625,101.0625) now lies on x-z=679,
     // merging one boundary crossing with a corner: 4096 + 2 - 1 = 4097.
-    let start = [100.5, 100.6875];
-    check(0.75, start, [779.75, 100.6875], [780.0625, 100.6875], paint);
+    s.execute(road(779.75)).unwrap();
+    assert_eq!(
+        s.execute(road(780.0625)).unwrap_err(),
+        "road lane: native road exceeds 4096 paint triangles"
+    );
 }
 
 #[test]
