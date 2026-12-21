@@ -411,6 +411,8 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Generate a bent deck road beside a deck-level boulder on a shoulder so `round_bends(world, GROUND, ..)` in `generate_on` fails a test (#122)
 - [ ] Read the cached `self.spans.links(id)` in `check_support` like `road_level` and `rim_conflict`, and expand the reservation as `Site::parcel(ROAD_RADIUS)` does (one ULP apart for non-dyadic sizes)
 - [x] Carve a riverbed and model flow and wetness on resident terrain (#48)
+- [x] [Reclaim 15 lake-free channels on the last reference profile](testing.md#refit-a-tight-section-on-the-last-reference-profile) without changing accepted courses (#174)
+- [ ] Consider guarding the last reference retry with `Bed::Channel` instead of a run-time assertion and finding the last profile with `enumerate()` instead of counting work attempts
 - [x] Fit or refuse a river near the map edge without sampling beyond the terrain (#74)
 - [x] Pin the frame-inclusive bound of the 5 m outlet probe in the edge tests and sample the lattice directly in the wet-footprint test (#90)
 - [x] Sample the lattice directly in the remaining hydrology unit tests (varied shores, conservation, fitted profile, the ignored sweeps and the survey closures) and assert the frame bound there in release builds, where the lattice only debug-asserts (#98)
@@ -486,10 +488,10 @@ or per contact, not by the steepest single segment touching a whole bay.
 Keep the settlement reach at or below 0.15 m/m. Site the bridge and
 mill on that reach, away from cascades.
 
-Reclaim [over-rejected channels and seven lost or smaller lakes](hydrology.md#over-rejected-channels).
-Zeroing dry corners reduces effective transport area and the bulk-speed
-seed can reject the resulting throat. Widen it in `Bank::capacity` or
-seed below the speed limit. Keep dry corners still.
+The [last-profile refit](hydrology.md#over-rejected-channels) recovers
+15 lake-free channels without changing accepted courses. Before retrying
+earlier profiles to restore the seven lost or smaller lakes, decide
+whether existing worlds can change on regeneration. Keep dry corners still.
 
 The river must also read as a river, not a canal. Check bends, downhill
 reaches and the length of impoundments, not just seam continuity.
