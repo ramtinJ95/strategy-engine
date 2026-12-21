@@ -868,7 +868,7 @@ package without invalidating genuinely dry regions.
 - [x] [Check the offset extent](testing.md#read-an-authored-settlement-extent) against resolved parcels, spans, relief, roads and doorway paths before binding a layout (#196)
 - [ ] Before baking, define page ownership for route nodes outside the vertex check: span crossing links with landing pads 1 m beyond the deck, door landings with no path and terrace stair links if terraces become supported
 - [ ] Before baking, define how to cut road and native-ribbon surfaces within half a width of the extent edge: a centre line on the edge leaves half the surface outside
-- [ ] [Bind the exact plan, resolved layout and extent](testing.md#read-an-authored-settlement-extent) without baking or publishing a manifest (in review: #205)
+- [x] [Bind the exact plan, resolved layout and extent](testing.md#read-an-authored-settlement-extent) without baking or publishing a manifest (#205)
 - [x] [Replay a bounded resident delivery journal and compare it without switching sessions](testing.md#replay-a-recorded-delivery-without-switching) (#106)
 - [ ] Accept a 2 MiB journal line terminated by CRLF just as with LF
 - [x] Test journal mismatch diagnostics directly for the seven sections beyond supply and custody (#151)
@@ -965,8 +965,8 @@ The [authored extent reader](testing.md#read-an-authored-settlement-extent)
 keeps the readiness coordinates and river. The 64 × 64 region square starts
 at `[−1536,−2304]` with a flat, dry exterior. Preflight places the lodge
 on page `[39,3]` and rejects a centred square without changing the plan.
-In review: bind the exact plan file to the resolved layout and extent
-so a file-only edit can be distinguished from a layout or extent change.
+Binding distinguishes a change to the plan file alone from a change
+to the resolved layout or extent.
 Next check: describe and verify the identity without replacing a session
 or publishing a manifest.
 
