@@ -153,6 +153,26 @@ impl Lane {
 }
 
 impl Traffic {
+    // Migration recompiles the current routes, but a carrier past the fork
+    // can still be walking a door approach no longer in the road graph.
+    pub(crate) fn check_retained_paths(&self, site: &crate::Site) -> Result<(), String> {
+        use glam::Vec3Swizzles;
+        for a in &self.agents {
+            let (Some(_), Some(at)) = (a.tail, a.position) else {
+                continue;
+            };
+            let leg = self.lanes[a.lane].leg_for(a);
+            let mut start = at.xz();
+            for end in &leg.forecast.points[a.next..] {
+                if site.obstructs(&[start, end.xz()], crate::routes::PATH_RADIUS) {
+                    return Err("building would block a carrier still on the old route".into());
+                }
+                start = end.xz();
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn migrate(
         &mut self,
         closed: Option<&str>,

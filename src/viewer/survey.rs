@@ -145,6 +145,27 @@ impl Survey {
             self.playback.begin_frame(ui, &mut self.live, recording);
         }
         self.live.poll();
+        if std::mem::take(&mut self.live.entrances_changed) {
+            let next = self.live.entrances();
+            // Keep each selection by identity. If one disappears, use
+            // an unclaimed door instead of silently aliasing two endpoints.
+            let mut selected = [self.from, self.to, self.bakery].map(|i| {
+                self.entrances
+                    .get(i)
+                    .and_then(|id| next.iter().position(|name| name == id))
+            });
+            // Below three doors only the From and To controls are visible.
+            if next.len() < 3 {
+                selected[2] = None;
+            }
+            for i in 0..selected.len() {
+                if selected[i].is_none() {
+                    selected[i] = (0..next.len()).find(|j| !selected.contains(&Some(*j)));
+                }
+            }
+            [self.from, self.to, self.bakery] = selected.map(|i| i.unwrap_or(next.len()));
+            self.entrances = next;
+        }
     }
 
     pub fn fixed_geometry_bytes(&self) -> u64 {

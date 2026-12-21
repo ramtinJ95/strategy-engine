@@ -14,6 +14,7 @@ impl Navigation {
                 disconnected: false,
                 road: Some(Road::Plain(vec![at])),
                 line: (at, at),
+                center: at,
                 owner: [0; 2], // Synthetic network endpoints never compile physical reads.
             },
         );

@@ -45,8 +45,22 @@ pub(super) struct Entrance {
     disconnected: bool,
     pub road: Option<Road>,
     pub line: (DVec2, DVec2),
+    pub center: DVec2,
     // The building belongs to its centre cell, not necessarily its threshold.
     pub owner: super::Key,
+}
+
+impl Entrance {
+    pub(super) fn connected(site: &Site, road: Road, owner: super::Key) -> Self {
+        Self {
+            side: site.door.expect("building"),
+            disconnected: false,
+            road: Some(road),
+            line: site.entrance().expect("building"),
+            center: site.center,
+            owner,
+        }
+    }
 }
 
 pub struct Navigation {
@@ -99,7 +113,9 @@ impl Navigation {
         for (id, entry) in &self.paths {
             let Some(old) = &entry.road else { continue };
             let old = landing(old);
-            let new = paths[id].road.as_ref().map(landing);
+            // A vacancy removes its own door, never a neighbour's path.
+            let Some(next) = paths.get(id) else { continue };
+            let new = next.road.as_ref().map(landing);
             // During a closure the old landing itself may be off the
             // open graph. We also check the full graph before closing.
             if new.is_some_and(|p| p.at == old.at || graph.shortest(old, p).is_some())
@@ -420,6 +436,7 @@ pub(super) fn read(
                     disconnected: out,
                     road: (n != 0).then_some(Road::Plain(line)),
                     line: entry,
+                    center: site.center,
                     owner: super::owner(side, site.center),
                 },
             );
