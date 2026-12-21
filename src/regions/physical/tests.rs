@@ -52,7 +52,7 @@ impl Drop for Package {
 }
 
 #[test]
-fn riverside_cross_street_stops_at_the_same_grade_after_baking() {
+fn riverside_roads_and_moves_obey_the_same_grade_after_baking() {
     let mut scene: serde_json::Value = serde_json::from_str(RIVER).unwrap();
     scene["recipe"]["siting"] = json!("riverside");
     let pkg = Package::new(&scene.to_string());
@@ -60,7 +60,19 @@ fn riverside_cross_street_stops_at_the_same_grade_after_baking() {
     let mut stream = pkg.stream();
     let pass = &resident.world.roads["pass"];
     let center = (pass[0] + pass[1]) * 0.5;
-    let across = (pass[1] - pass[0]).normalize().perp();
+    let along = (pass[1] - pass[0]).normalize();
+    let across = along.perp();
+    let bakery = resident.world.sites["plot3"].plan.clone();
+    for (shift, accepted) in [(-across * 6., false), (-along, true)] {
+        let mut site = bakery.clone();
+        site.center += shift;
+        let edit = Action::MoveSite {
+            id: "plot3".into(),
+            center: site.center.to_array(),
+        };
+        assert_eq!(resident.world.place("plot3".into(), site).is_ok(), accepted);
+        assert_eq!(stream.execute(edit).is_ok(), accepted);
+    }
     for (length, accepted) in [(12., false), (6., true)] {
         let road = json!({"op":"road","id":"spur","points":[center, center + across * length]});
         assert_eq!(

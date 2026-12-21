@@ -468,6 +468,14 @@ impl crate::Relief {
             .windows(2)
             .any(|p| bounds.iter().any(|b| b.cuts(p[0], p[1])))
     }
+
+    pub(crate) fn conflicts(self, site: &Site, bench: Option<crate::Bench>) -> bool {
+        site.prop.is_none()
+            && self
+                .ungraded(bench, 0.)
+                .iter()
+                .any(|b| b.crowds(site.parcel(2.)))
+    }
 }
 
 impl crate::terrain::Field {
@@ -476,12 +484,7 @@ impl crate::terrain::Field {
     }
 
     pub(crate) fn conflicts(&self, site: &Site) -> bool {
-        site.prop.is_none()
-            && self
-                .plan
-                .ungraded(self.bench, 0.)
-                .iter()
-                .any(|b| b.crowds(site.parcel(2.)))
+        self.plan.conflicts(site, self.bench)
     }
 }
 

@@ -142,6 +142,10 @@ enum Operation {
     Step {
         ticks: u32,
     },
+    MoveSite {
+        id: String,
+        center: [f64; 2],
+    },
     Road {
         id: String,
         level: Option<String>,
@@ -232,6 +236,7 @@ impl<'de> Deserialize<'de> for Action {
                 }
             }
             Operation::Step { ticks } => Self::Step { ticks },
+            Operation::MoveSite { id, center } => Self::MoveSite { id, center },
             Operation::Road { id, level, points } => Self::Road { id, level, points },
             Operation::RoadClosure { id, action } => Self::RoadClosure { id, action },
             Operation::Traffic { flows } => Self::Traffic { flows },

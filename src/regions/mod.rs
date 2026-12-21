@@ -120,6 +120,11 @@ pub enum Action {
     Forecast(Forecast),
     /// Prepare a complete solo walk before accepting its first tick.
     Travel(Forecast),
+    /// Move an idle building within its owner region for this session.
+    MoveSite {
+        id: String,
+        center: [f64; 2],
+    },
     /// Add a session road to the graded ground. Requires --navigation.
     Road {
         id: String,
@@ -262,6 +267,10 @@ pub enum Reply<'a> {
     Resident(traffic::Resident<'a>),
     LaneDistance(traffic::LaneDistance),
     Applied,
+    SiteMoved {
+        id: String,
+        center: [f64; 2],
+    },
     Road(crate::RoadClosure),
     RoadClosure(crate::RoadClosure),
     Capture(Box<Capture>),
@@ -328,6 +337,7 @@ pub(crate) struct Cache {
     published: u64,
     evicted: u64,
     discarded: u64,
+    layout: u64,
 }
 
 impl Stream {
@@ -396,6 +406,7 @@ impl Cache {
             published: 0,
             evicted: 0,
             discarded: 0,
+            layout: 0,
         })
     }
 
@@ -464,8 +475,8 @@ impl Cache {
         region_bytes: Option<&mut u64>,
     ) -> Result<(), String> {
         self.schedule()?;
-        if let Some((key, revision, result)) = self.worker.take()? {
-            if revision != self.revision || !self.wanted.contains(&key) {
+        if let Some((key, revision, (layout, result))) = self.worker.take()? {
+            if layout != self.layout || revision != self.revision || !self.wanted.contains(&key) {
                 self.discarded += 1;
             } else {
                 let (chunk, meshes) = result?;
@@ -518,6 +529,19 @@ impl Cache {
     fn apply_live(&mut self, update: physical::Update) -> Reply<'_> {
         match update {
             physical::Update::Delivery(p) => Reply::trial(&self.prepared.insert(p).trial),
+            physical::Update::Move {
+                navigation,
+                prepared,
+                id,
+                center,
+            } => {
+                let key = navigation.paths[&id].owner;
+                self.worker.navigation = Some(navigation);
+                self.prepared = prepared;
+                self.retain(|k| *k != key);
+                self.layout += 1;
+                Reply::SiteMoved { id, center }
+            }
             physical::Update::Edit {
                 navigation,
                 prepared,
@@ -596,7 +620,7 @@ impl Cache {
                 }
                 return self.start_trial(physical::Request::Solo(request));
             }
-            Action::Road { .. } | Action::RoadClosure { .. } => {
+            Action::MoveSite { .. } | Action::Road { .. } | Action::RoadClosure { .. } => {
                 let update = self
                     .request_live(action)?
                     .recv()

@@ -15,7 +15,7 @@ use std::{
 };
 
 type Saved = Result<(i64, BTreeSet<Key>), String>;
-type Loaded = Result<(Chunk, Option<RegionMeshes>), String>;
+type Loaded = (u64, Result<(Chunk, Option<RegionMeshes>), String>);
 pub(super) type LiveResult = Result<super::physical::Update, String>;
 type Setup = (Result<Prepared, String>, Stats);
 enum Job {
@@ -62,6 +62,9 @@ impl Worker {
         let thread = thread::Builder::new()
             .name("regions".into())
             .spawn(move || {
+                // Loads can be queued on either side of a live edit, at
+                // the same save revision. Tag the layout actually read.
+                let mut layout = 0;
                 let mut sim = Simulation::new(header.recipe.side.into(), header.revision);
                 let _ = start.send(store.navigation(&header).map_err(|e| e.to_string()));
                 loop {
@@ -86,15 +89,19 @@ impl Worker {
                             let _ = reply.send((result, sim.stats));
                         }
                         Some(Job::Live(revision, action, nav, trial, reply)) => {
-                            let _ = reply.send(super::physical::prepare(
+                            let update = super::physical::prepare(
                                 action,
                                 trial.map(|p| *p),
                                 &mut sim,
-                                &store,
+                                &mut store,
                                 &nav,
                                 header.recipe,
                                 revision,
-                            ));
+                            );
+                            if matches!(update, Ok(super::physical::Update::Move { .. })) {
+                                layout += 1;
+                            }
+                            let _ = reply.send(update);
                         }
                         Some(Job::Load(key)) => {
                             let result = store
@@ -105,7 +112,7 @@ impl Worker {
                                     (chunk, buffers)
                                 })
                                 .map_err(|e| format!("region {key:?}: {e}"));
-                            if send.send(result).is_err() {
+                            if send.send((layout, result)).is_err() {
                                 break;
                             }
                         }
