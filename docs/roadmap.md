@@ -352,7 +352,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Extend the streamed zero-allocation test with hold, release and `step_census`
 - [ ] Add `Traffic`, `Census` and `Resident` reply definitions to `--regions --schema`
 - [ ] Say `--navigation` in the no-navigation replies of `convoy`, `census`, `resident` and `lane_distance`; name `step_census` rather than `step` in its refusal
-- [x] Match [supply grants, stock and custody across an unloaded pass](testing.md#deliver-stock-across-an-unloaded-pass) to the resident trial (in review: #191)
+- [x] Match [supply grants, stock and custody across an unloaded pass](testing.md#deliver-stock-across-an-unloaded-pass) to the resident trial (#191)
 - [ ] Test `restock` and `reorder` with no trial and during a solo walk (Z7 survives)
 - [ ] Check goods IDs, matching crews and station input counts before earlier requests trigger page reads; only the plan-size checks run up front
 - [ ] Extend the streamed allocation test past the 4,096-event custody ring and count dispatch after `restock` and `reorder`
