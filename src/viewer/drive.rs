@@ -1620,7 +1620,8 @@ fn zoom_changes_static_submission_without_reloading_or_advancing() {
         }
     }
     let [home, wide, street]: [_; 3] = counts.try_into().unwrap();
-    assert_eq!(wide.uploaded, 269_240);
+    // Includes 45_952 of yard props on the town's ribbon page.
+    assert_eq!(wide.uploaded, 315_192);
     // At 916 px, both fir pages (81 trees) use short lists.
     let coarse = wide.uploaded - 81 * 14;
     assert_eq!(wide.camera, coarse - 22_752);
