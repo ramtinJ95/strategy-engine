@@ -256,11 +256,34 @@ fn final_throat_measures_the_bonus_and_its_reach_on_the_finished_bed() {
 }
 
 #[test]
+fn winding_cannot_cost_a_proven_lake_its_high_release() {
+    // The bent reference here fits, but its wider bed spills over the bank.
+    let relief = crate::Relief {
+        side: 384,
+        seed: 2618,
+        peak: 8.,
+        half_pass: 6,
+    };
+    let land = relief.bake().unwrap();
+    let height = lattice_height(&land);
+    let graph = relief.drainage(|p| height(p) as f32);
+    let solve = |q| {
+        graph
+            .river(plan([-24, 112], q, 20), relief.seed, height)
+            .unwrap()
+    };
+    let lake = measured_lake(&solve(1450), &land);
+    assert!(!lake.is_empty());
+    let high = solve(8000);
+    assert_eq!(measured_lake(&high, &land), lake);
+    check_flux(&high, &land);
+}
+
+#[test]
 fn final_throat_low_flow_uses_the_width_of_the_actual_bed() {
     for (side, seed, at, reuse, sections) in [
         (192, 20, [68, -4], true, 797),
-        // The winding course now fits its own low-flow bed here.
-        (384, 124, [-52, 28], false, 1533),
+        (384, 124, [-52, 28], true, 1533),
         (384, 43, [64, 20], false, 1053),
     ] {
         let land = highlands(side, seed);

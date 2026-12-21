@@ -390,20 +390,18 @@ impl Drainage {
                     .at
                     .lerp((path[j - 1].at + path[j + 1].at) / 2., bend);
             }
-            // Only bend the early profiles. Leave the tight fallback
-            // cuts on the receivers if the banks cannot contain a bend.
-            let winding = meander && (wander || matches!(outlet, Lake(_)));
-            if winding {
-                work.walk(candidate.len())?;
-                self.meander(&mut candidate, seed, &height);
-            }
-            let fit = |bed, work: &mut Work| -> Result<_, FitError> {
+            let fit = |bed, direction: Option<f64>, work: &mut Work| -> Result<_, FitError> {
+                let mut stations = candidate.clone();
+                if let Some(sign) = direction {
+                    work.walk(stations.len())?;
+                    self.meander(&mut stations, seed, &height, sign);
+                }
                 let mut river = River::fit(
-                    candidate.clone(),
+                    stations,
                     seed,
                     &height,
                     cap,
-                    wander && !winding,
+                    wander && direction.is_none(),
                     outlet,
                     work,
                 )?;
@@ -421,13 +419,13 @@ impl Drainage {
             // Only a failed final reference may deepen its first tight section.
             // fit has dropped the failed corridor. Rebuild from the same stations
             // without resetting this profile's counters or spending the edit slot.
-            let result = match fit(bed, work) {
+            let result = match fit(bed, None, work) {
                 Err(FitError {
                     throat: Some(at),
                     reason,
                 }) if !retry && work.attempts == profiles.len() => {
                     work.walk(path.len())?;
-                    match fit(Bed::Deepen(at), work) {
+                    match fit(Bed::Deepen(at), None, work) {
                         Ok(Some(fit)) => Ok(Some(fit)),
                         Err(e) if e.reason == EXHAUSTED => return Err(e.reason),
                         _ => Err(reason),
@@ -435,10 +433,41 @@ impl Drainage {
                 }
                 other => other.map_err(|e| e.reason),
             };
+            // Refine only a proven profile, using its remaining budget.
+            // A bend must preserve the submerged native footprint at both
+            // reference and edited flow. Otherwise retain the proven bed.
+            let refine = |base: River, footprint: &[((i32, i32), u64)], work: &mut Work| {
+                if !meander || retry || !(wander || matches!(outlet, Lake(_))) {
+                    return base;
+                }
+                // Try the opposite bank only if the first bend cannot fit.
+                for sign in [1., -1.] {
+                    let (mut river, reference) = match fit(bed, Some(sign), work) {
+                        Ok(Some(pair)) => pair,
+                        Err(e) if e.reason == EXHAUSTED => break,
+                        _ => continue,
+                    };
+                    if reference.footprint != footprint {
+                        continue;
+                    }
+                    if change != 0. {
+                        river.apply_release(change, outlet_flow);
+                        river.recess_spring(change);
+                        match river.complete(&height, self.half, self.pass, Bed::Channel, work) {
+                            Ok(Some(fit)) if fit.footprint == footprint => (),
+                            _ => return base,
+                        }
+                    }
+                    return river;
+                }
+                base
+            };
             match result {
                 Ok(None) => continue,
                 Ok(Some((_, fit))) if retry && !fit.footprint.is_empty() => continue,
-                Ok(Some((river, _))) if retry || change == 0. => return Ok(river),
+                Ok(Some((river, fit))) if retry || change == 0. => {
+                    return Ok(refine(river, &fit.footprint, work));
+                }
                 Ok(Some((
                     mut river,
                     Completed {
@@ -460,7 +489,9 @@ impl Drainage {
                         Bed::Channel,
                         work,
                     ) {
-                        Ok(Some(fit)) if fit.footprint == footprint => return Ok(river),
+                        Ok(Some(fit)) if fit.footprint == footprint => {
+                            return Ok(refine(river, &footprint, work));
+                        }
                         Ok(_) => String::from(
                             "spillway cannot sustain a descending channel: release would change the lake footprint",
                         ),
@@ -471,7 +502,7 @@ impl Drainage {
                         river.corridor = bed;
                         river.lakes = lakes;
                         transport.reduce(&mut river, change, work)?;
-                        return Ok(river);
+                        return Ok(refine(river, &footprint, work));
                     }
                     if !footprint.is_empty() {
                         return Err(format!(
@@ -524,7 +555,7 @@ impl Drainage {
         lowland >= 80. && length < 1.6 * path[0].at.distance(path.last().unwrap().at)
     }
 
-    fn meander(&self, path: &mut [Station], seed: u32, height: &impl Fn(DVec2) -> f64) {
+    fn meander(&self, path: &mut [Station], seed: u32, height: &impl Fn(DVec2) -> f64, sign: f64) {
         let source = path[0].at;
         let outlet = path.last().unwrap().at;
         let mut phase = noise(seed, source, 17.);
@@ -542,7 +573,7 @@ impl Drainage {
             let inset = f64::from(self.half - STEP) - at.abs().max_element();
             let room = inset.min(at.distance(source)).min(at.distance(outlet));
             let width = 3.5 * smooth(room / 16.) * (1. - smooth(grade * 5.));
-            let offset = chord.normalize().perp() * (bend * width);
+            let offset = chord.normalize().perp() * (sign * bend * width);
             // Don't force the outside bank through a rising valley wall.
             let rise = height(at + offset) - height(at);
             path[i].at += offset * (1. - smooth(rise / 1.5));
@@ -559,6 +590,7 @@ enum Outlet {
     Channel(f64),
 }
 
+#[derive(Clone, Copy)]
 enum Bed {
     Lake,
     Channel,
