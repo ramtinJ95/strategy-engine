@@ -260,8 +260,15 @@ impl Canonical for Vec<crate::Fill> {
     fn feed(&self, out: &mut Section) {
         // Old plans go straight to hydrology's option tag (0 or 1).
         if !self.is_empty() {
+            // Restore hashes the input before validation. Apply the
+            // same zero rule, without changing the order in inspect.
+            let mut fills = self.clone();
+            for fill in &mut fills {
+                fill.normalize_top();
+            }
+            fills.sort_unstable_by_key(|f| (f.toe, f.end, f.top.to_bits()));
             255u8.feed(out);
-            self.as_slice().feed(out);
+            fills.as_slice().feed(out);
         }
     }
 }

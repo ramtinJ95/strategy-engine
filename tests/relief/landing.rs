@@ -165,6 +165,32 @@ fn the_opposite_toe_also_ties_into_native_ground() {
 }
 
 #[test]
+fn fill_limits_apply_at_interior_vertices_too() {
+    // At length 3 the first row after the native toe is already level.
+    // In each case only one interior vertex fails; even the edges pass.
+    let mut s = Session::default();
+    let mut layout = json!({"op":"map","plan":{"sites":{},
+        "relief":{"seed":73,"peak":1,"half_pass":10}}});
+    send(&mut s, layout.clone());
+    // Next highest bed on the level part is 0.6994 m.
+    assert_eq!(height(&s, 32., -30.), 0.7300437688827515);
+    layout["plan"]["fills"] = json!([{"toe":[31,-31],"end":[33,-28],"top":0.71}]);
+    refuse(
+        &mut s,
+        layout.clone(),
+        "retained fill would cut native ground",
+    );
+    // Next lowest is 0.3533 m, so a 2.35 m top adds <2 m everywhere else.
+    assert_eq!(height(&s, 34., 11.), 0.34055233001708984);
+    layout["plan"]["fills"] = json!([{"toe":[33,10],"end":[35,13],"top":2.35}]);
+    refuse(
+        &mut s,
+        layout,
+        "retained fill exceeds 2 m above native ground",
+    );
+}
+
+#[test]
 fn fill_height_is_relative_and_each_refusal_keeps_the_delivery() {
     let mut s = Session::recording().unwrap();
     let mut layout = map();
@@ -219,6 +245,12 @@ fn fill_height_is_relative_and_each_refusal_keeps_the_delivery() {
     span["plan"]["spans"]["ridge"] = json!({"center":[96,-90],"size":[16,12],
         "height":5,"clear_height":3.25,"opening_width":5});
     reject(span, "retained fill intersects a structure");
+    let mut smaller = layout.clone();
+    smaller["plan"]["relief"]["side"] = json!(192);
+    reject(
+        smaller,
+        "fill needs a 2..16 m eastward width and 3..64 m length in one relief band",
+    );
     let mut buried = layout;
     buried["plan"]["sites"]["stone"] = json!({"center":[96,-90],"size":[1,1],"prop":"boulder"});
     reject(buried, "site stone: retained fill would displace a plot");
@@ -230,6 +262,10 @@ fn fill_height_is_relative_and_each_refusal_keeps_the_delivery() {
     reject(
         json!({"op":"relief","plan":{"seed":73,"peak":1,"half_pass":10,"side":384}}),
         "retained fill exceeds 2 m above native ground",
+    );
+    reject(
+        json!({"op":"relief","plan":{"seed":73,"peak":14,"half_pass":10,"side":192}}),
+        "relief change leaves a retained fill outside its band",
     );
     // Restore verifies the saved Plan's digest against the assembled
     // World's. Dropping fills from either encoding must break the replay.

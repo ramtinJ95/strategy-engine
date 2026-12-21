@@ -18,6 +18,12 @@ pub struct Fill {
 }
 
 impl Fill {
+    pub(crate) fn normalize_top(&mut self) {
+        if self.top == 0. {
+            self.top = 0.; // Store both signs of zero as +0.
+        }
+    }
+
     pub(super) fn at_cell(fills: &[Self], nw: DVec2) -> Option<Self> {
         fills
             .iter()
@@ -142,25 +148,33 @@ impl Field {
             .min_by(f64::total_cmp)
     }
 
-    pub(super) fn check_fills(&self, world: &World, wet: bool) -> Result<(), &'static str> {
+    pub(super) fn check_fills(&mut self, world: &World, wet: bool) -> Result<(), &'static str> {
         if self.fills.len() > 16 {
             return Err("at most 16 retained fills per resident map");
         }
-        for (i, &fill) in self.fills.iter().enumerate() {
+        for i in 0..self.fills.len() {
+            self.fills[i].normalize_top();
+            let fill = self.fills[i];
             if wet {
                 return Err("retained fill requires dry relief");
             }
             let b = fill.bounds();
             let size = b.max - b.min;
+            let in_band = self
+                .plan
+                .bands(0.)
+                .iter()
+                .any(|band| band.contains(b.min) && band.contains(b.max));
+            // A map starts with a fresh world. A relief edit reuses
+            // the already validated rectangles on the previous field.
+            if !in_band && world.relief.is_some() {
+                return Err("relief change leaves a retained fill outside its band");
+            }
             if fill.toe[0] >= fill.end[0]
                 || !(2.0..=16.).contains(&size.x)
                 || !(3.0..=64.).contains(&size.y)
                 || !fill.top.is_finite()
-                || !self
-                    .plan
-                    .bands(0.)
-                    .iter()
-                    .any(|band| band.contains(b.min) && band.contains(b.max))
+                || !in_band
             {
                 return Err(
                     "fill needs a 2..16 m eastward width and 3..64 m length in one relief band",
@@ -187,8 +201,10 @@ impl Field {
                     if y < native {
                         return Err("retained fill would cut native ground");
                     }
-                    // Subtract 2 from the higher value, not the native
-                    // height from the top: y - 2 is exact for 2..18 m.
+                    // Dry native heights are nonnegative, so a top at or
+                    // below 2 m always fits. Subtract from the higher
+                    // value: y - 2 is exact for 2 <= y <= 2^53.
+                    debug_assert!(native >= 0.);
                     if y > 2. && y - 2. > native {
                         return Err("retained fill exceeds 2 m above native ground");
                     }
