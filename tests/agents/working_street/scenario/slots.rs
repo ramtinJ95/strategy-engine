@@ -377,21 +377,31 @@ fn closed_slot_cannot_be_replaced_by_either_creator() {
     assert_eq!(live.ok(json!({"op":"fingerprint"})), fp);
 }
 
+fn calm() -> Value {
+    json!({"seed":0,"wind_cm_s":[0,0],"rain_permille":0})
+}
+
+fn rain() -> Value {
+    json!({"op":"set_weather","weather":{"seed":7,"wind_cm_s":[-800,800],"rain_permille":1000}})
+}
+
+fn weather_map(plan: &str) -> String {
+    let mut map = parse(plan);
+    map["plan"]["environment"] = json!({"weather":calm()});
+    map.to_string()
+}
+
 #[test]
 fn weather_replays_at_the_delivery_tick_but_refuses_a_direct_checkpoint_after_an_edit() {
-    let mut map = parse(super::LIVE.lines().next().unwrap());
-    let calm = json!({"seed":0,"wind_cm_s":[0,0],"rain_permille":0});
-    map["plan"]["environment"] = json!({"weather":calm});
-    let root = fixture(&map.to_string(), false);
+    let root = fixture(&weather_map(super::LIVE.lines().next().unwrap()), false);
     let mut live = Agent::new(&root);
     live.ok(orders());
     live.ok(json!({"op":"step","ticks":43}));
     live.ok(checkpoint(0));
-    let wet = json!({"seed":7,"wind_cm_s":[-800,800],"rain_permille":1000});
-    live.ok(json!({"op":"set_weather","weather":wet}));
-    live.refusal(
-        checkpoint(1),
-        "cannot save slot: checkpoint does not support set_weather",
+    assert_eq!(live.send(&rain()), "{\"result\":\"applied\"}\n");
+    assert_eq!(
+        live.refusal(checkpoint(1), "checkpoint does not support set_weather"),
+        "{\"result\":\"error\",\"error\":\"cannot save slot: checkpoint does not support set_weather\"}\n"
     );
     let fp = live.send(&json!({"op":"fingerprint"}));
     let saved = live.ok(save("wet", 0));
@@ -404,11 +414,56 @@ fn weather_replays_at_the_delivery_tick_but_refuses_a_direct_checkpoint_after_an
     let mut fresh = Agent::new(&root);
     let inspect = json!({"op":"inspect"});
     fresh.ok(open("grain"));
-    assert_eq!(fresh.ok(inspect.clone())["environment"]["weather"], calm);
+    assert_eq!(fresh.ok(inspect.clone())["environment"]["weather"], calm());
     fresh.ok(open("wet"));
-    assert_eq!(fresh.ok(inspect)["environment"]["weather"], wet);
+    assert_eq!(
+        fresh.ok(inspect)["environment"]["weather"],
+        rain()["weather"]
+    );
     assert_eq!(fresh.send(&json!({"op":"fingerprint"})), fp);
     assert_eq!(fresh.send(&json!({"op":"step","ticks":1})), next);
+}
+
+#[test]
+fn weather_slot_rejects_bad_wind_before_replay() {
+    let root = fixture(&weather_map(super::LIVE.lines().next().unwrap()), false);
+    let mut live = Agent::new(&root);
+    live.ok(orders());
+    live.ok(rain());
+    live.ok(save("grain", 0));
+    drop(live);
+
+    let path = root.0.join("street/saves/grain.sqlite");
+    let mut fresh = Agent::new(&root);
+    for (wind, reason) in [
+        // The guard bounds the list and reads signed integers only.
+        (
+            "[0,1,2]",
+            "slot journal wind_cm_s exceeds 2 entries at line 1 column 1004",
+        ),
+        (
+            "[0,0.5]",
+            "invalid type: floating point `0.5`, expected i16 at line 1 column 1003",
+        ),
+        // The typed weather decoder checks the permitted range.
+        (
+            "[0,801]",
+            "wind_cm_s components must be in -800..=800 at line 1 column 1028",
+        ),
+    ] {
+        let db = Connection::open(&path).unwrap();
+        db.execute(
+            "UPDATE journal SET trace=CAST(json_set(CAST(trace AS TEXT),
+             '$.events[0].command.weather.wind_cm_s',json(?)) AS BLOB)",
+            [wind],
+        )
+        .unwrap();
+        drop(db);
+        assert_eq!(
+            parse(&fresh.refusal(open("grain"), reason))["error"],
+            format!("cannot open slot: {reason}")
+        );
+    }
 }
 
 #[test]
@@ -582,17 +637,75 @@ fn slot_writers_are_exclusive_and_keep_conflicting_orders_isolated() {
 }
 
 #[test]
+fn slot_rejects_a_resealed_progression_checkpoint_on_restore() {
+    let mut scene = include_str!("../../../progression.jsonl").lines();
+    let plan = scene.next().unwrap();
+    let traffic = parse(scene.next().unwrap());
+    // At tick zero the walker state is identical. Pair the fixed-clock
+    // snapshot with a real progression trace in the older full-trace format.
+    let mut fixed = parse(plan);
+    fixed["plan"]["environment"]
+        .as_object_mut()
+        .unwrap()
+        .remove("progression");
+    let donor = fixture(&fixed.to_string(), false);
+    let mut source = Agent::new(&donor);
+    source.ok(traffic.clone());
+    source.ok(checkpoint(0));
+    drop(source);
+    let snapshot: Vec<u8> = Connection::open(donor.0.join("street/saves/grain.sqlite"))
+        .unwrap()
+        .query_one("SELECT checkpoint FROM journal", [], |r| r.get(0))
+        .unwrap();
+
+    let root = fixture(plan, false);
+    let mut live = Agent::new(&root);
+    live.ok(traffic);
+    live.ok(save("grain", 0));
+    drop(live);
+    let path = root.0.join("street/saves/grain.sqlite");
+    let db = Connection::open(&path).unwrap();
+    db.execute("UPDATE journal SET checkpoint=?", [snapshot])
+        .unwrap();
+    db.execute("UPDATE generation SET direct=1", []).unwrap();
+    reseal(&db);
+    drop(db);
+    let before = fs::read(&path).unwrap();
+    let mut fresh = Agent::new(&root);
+    fresh.refusal(open("grain"), "checkpoint does not support progression");
+    assert_eq!(fs::read(path).unwrap(), before);
+}
+
+fn assert_recording_stop(s: &mut Agent, crossing: Value, limit: &str, revision: u64) {
+    let fp = s.ok(json!({"op":"fingerprint"}));
+    assert_eq!(
+        s.refusal(crossing, "recording stopped"),
+        format!(
+            "{{\"result\":\"error\",\"error\":\"recording stopped: {limit}; command not applied\"}}\n"
+        )
+    );
+    assert_eq!(s.ok(json!({"op":"fingerprint"})), fp);
+    for cmd in [save("grain", revision), checkpoint(revision)] {
+        assert_eq!(
+            s.refusal(cmd, "cannot save stopped recording"),
+            format!(
+                "{{\"result\":\"error\",\"error\":\"cannot save slot: cannot save stopped recording: {limit}\"}}\n"
+            )
+        );
+    }
+}
+
+#[test]
 fn slot_stops_instead_of_retiring_a_replay_only_trial() {
     let mut scene = include_str!("../../../progression.jsonl").lines();
     let plan = scene.next().unwrap();
     let traffic = parse(scene.next().unwrap());
-    let mut fixed = parse(plan);
-    fixed["plan"].as_object_mut().unwrap().remove("environment");
-    let fixed = fixed.to_string();
+    let fixed = weather_map(plan);
     for (reason, order) in [
         ("progression", None),
         ("set_time", Some(json!({"op":"set_time","minute":600}))),
         ("track_distance", Some(json!({"op":"track_distance"}))),
+        ("set_weather", Some(rain())),
     ] {
         let root = fixture(if order.is_some() { &fixed } else { plan }, false);
         let mut s = Agent::new(&root);
@@ -613,17 +726,7 @@ fn slot_stops_instead_of_retiring_a_replay_only_trial() {
         assert_eq!(s.ok(save("grain", 0))["revision"], 1);
         // Both live recording and replay restoration must keep the same limit.
         for _ in 0..2 {
-            assert_eq!(
-                s.refusal(step.clone(), "recording stopped"),
-                "{\"result\":\"error\",\"error\":\"recording stopped: 256 clock stops; command not applied\"}\n"
-            );
-            assert_eq!(s.ok(json!({"op":"fingerprint"})), fp);
-            for cmd in [save("grain", 1), checkpoint(1)] {
-                assert_eq!(
-                    s.refusal(cmd, "cannot save stopped recording"),
-                    "{\"result\":\"error\",\"error\":\"cannot save slot: cannot save stopped recording: 256 clock stops\"}\n"
-                );
-            }
+            assert_recording_stop(&mut s, step.clone(), "256 clock stops", 1);
             let loaded = s.ok(open("grain"));
             assert_eq!(loaded["revision"], 1);
             assert_eq!(loaded["fingerprint"]["sections"], fp["sections"]);
@@ -632,21 +735,67 @@ fn slot_stops_instead_of_retiring_a_replay_only_trial() {
 }
 
 #[test]
-fn slot_stops_on_the_first_unsupported_order_at_the_limit() {
-    let root = fixture(STREET, false);
-    let mut s = Agent::new(&root);
-    s.ok(orders());
-    for _ in 0..256 {
-        s.ok(convoy("hold"));
+fn slot_stops_at_256_orders_for_early_and_crossing_replay_only_orders() {
+    let root = fixture(&weather_map(super::LIVE.lines().next().unwrap()), false);
+    let time = json!({"op":"set_time","minute":600});
+    for (first, crossing) in [
+        (time.clone(), convoy("release")),
+        (json!({"op":"track_distance"}), convoy("release")),
+        (rain(), convoy("release")),
+        (convoy("hold"), time),
+        (convoy("hold"), rain()),
+    ] {
+        let mut s = Agent::new(&root);
+        s.ok(orders());
+        s.ok(first);
+        for _ in 1..256 {
+            s.ok(convoy("hold"));
+        }
+        assert_recording_stop(&mut s, crossing, "256 orders", 0);
     }
-    s.refusal(
-        json!({"op":"set_time","minute":600}),
-        "recording stopped: 256 orders; command not applied",
-    );
-    s.refusal(
-        save("grain", 0),
-        "cannot save stopped recording: 256 orders",
-    );
+}
+
+#[test]
+fn slot_stops_at_byte_and_tick_limits_after_weather_but_refuses_weather_after_retirement() {
+    let root = fixture(&weather_map(super::LIVE.lines().next().unwrap()), false);
+    let mut traffic = walkers();
+    traffic["flows"][0]["interval_ticks"] = json!(3600);
+    let mut s = Agent::new(&root);
+    s.ok(traffic.clone());
+    s.ok(rain());
+    // The convoy alone fits; only its sum with the weather edit crosses.
+    let crossing = json!({"op":"convoy","lane":0,"action":{"avoid":"a".repeat((256<<10)-64)}});
+    assert!(crossing.to_string().len() <= 256 << 10);
+    assert_recording_stop(&mut s, crossing, "256 KiB of orders", 0);
+    drop(s);
+    for early in [true, false] {
+        let mut s = Agent::new(&root);
+        s.ok(traffic.clone());
+        if early {
+            s.ok(rain());
+        }
+        for ticks in [3600, 3600, 3600, 1089] {
+            s.ok(json!({"op":"step_census","ticks":ticks}));
+        }
+        let step = json!({"op":"step_census","ticks":1});
+        if early {
+            assert_recording_stop(&mut s, step, "11889 ticks", 0);
+        } else {
+            assert_eq!(s.ok(step)["tick"], 11890);
+            let fp = s.ok(json!({"op":"fingerprint"}));
+            assert_eq!(
+                s.refusal(rain(), "checkpoint does not support set_weather"),
+                "{\"result\":\"error\",\"error\":\"checkpoint does not support set_weather\"}\n"
+            );
+            assert_eq!(s.ok(json!({"op":"fingerprint"})), fp);
+            let saved = s.ok(checkpoint(0));
+            assert_eq!(saved["target"]["last_applied_seq"], 0);
+            assert_eq!(
+                s.ok(open("grain"))["fingerprint"]["sections"],
+                fp["sections"]
+            );
+        }
+    }
 }
 
 #[test]
@@ -654,6 +803,10 @@ fn slot_retires_full_journals_only_after_an_accepted_overflow() {
     let root = fixture(STREET, false);
     let mut s = Agent::new(&root);
     s.ok(orders());
+    assert_eq!(
+        s.refusal(rain(), "set_weather requires a map"),
+        "{\"result\":\"error\",\"error\":\"set_weather requires a map with environment.weather\"}\n"
+    );
     let saved = s.ok(save("grain", 0));
     let step = json!({"op":"step_census","ticks":1});
     for slot in ["orders", "stops", "ticks", "oversized"] {
@@ -731,6 +884,10 @@ fn slot_retires_full_journals_only_after_an_accepted_overflow() {
     s.ok(json!({"op":"set_time","minute":600}));
     s.ok(orders());
     s.refusal(save("grain", 1), "journal plan mismatch");
+    assert_eq!(
+        s.refusal(checkpoint(1), "journal plan mismatch"),
+        "{\"result\":\"error\",\"error\":\"cannot save slot: journal plan mismatch\"}\n"
+    );
     // The daylight edit predates the initializer, so neither save mode
     // can bind this new trial to the original scenario.
     for _ in 0..256 {
@@ -926,6 +1083,11 @@ fn compact_checkpoint_rejects_reserved_tail_and_bad_folds_atomically() {
     let mut control = scene(STREET);
     live.same(&mut control, orders());
     for (key, value, reason) in [
+        (
+            "$.base.combined",
+            json!("0".repeat(64)),
+            "journal head mismatch",
+        ),
         ("$.tail", json!(null), "unsupported compact journal tail"),
         ("$.tail", json!([]), "unsupported compact journal tail"),
         (
@@ -972,7 +1134,11 @@ fn compact_checkpoint_rejects_reserved_tail_and_bad_folds_atomically() {
             )
             .unwrap();
         }
-        rehead_compact(&db);
+        // Leave the original head on the edited digest; all other cases
+        // have a valid head so they must reach their own validation.
+        if key != "$.base.combined" {
+            rehead_compact(&db);
+        }
         reseal(&db);
         drop(db);
         let before = fs::read(&path).unwrap();
