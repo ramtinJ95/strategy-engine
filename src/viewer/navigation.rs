@@ -209,9 +209,9 @@ impl Navigation {
         (dt, zoom, pan != Vec2::ZERO || turn != 0.)
     }
 
-    pub fn survey() -> Self {
+    pub fn survey(settlement: bool) -> Self {
         let camera = Camera {
-            span: 54.,
+            span: if settlement { 30. } else { 54. },
             tilt: Some(crate::regions::SURVEY_TILT),
             ..Camera::default()
         };
@@ -231,11 +231,6 @@ impl Navigation {
         let [w, h] = self.current.size.map(|n| n as f32);
         let scale = Vec2::new(w / response.rect.width(), h / response.rect.height());
         let (dt, zoom, active) = self.controls(response, scale);
-        if response.ctx.input(|i| i.key_pressed(Key::Home)) {
-            let size = self.current.size;
-            *self = Self::survey();
-            self.resize(size);
-        }
         let limit = crate::regions::SURVEY_MAX_SPAN * (w / h).min(1.);
         if response.hovered() {
             self.goal.span *= zoom;

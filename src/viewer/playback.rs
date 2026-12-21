@@ -32,6 +32,37 @@ impl Time {
     }
 }
 
+// Both viewers drive the same clock, including stall/focus pauses and
+// partial steps. Each target owns the typed commands and its error display.
+pub(super) trait PlaybackTarget {
+    fn trial(&self) -> Option<&Trial>;
+    fn dragging(&self) -> bool {
+        false
+    }
+    fn step(&mut self, ticks: u32) -> Result<(), String>;
+    fn clear(&mut self);
+    fn show_error(&mut self, error: String);
+}
+
+impl PlaybackTarget for Editor {
+    fn trial(&self) -> Option<&Trial> {
+        self.session.trial.as_ref()
+    }
+    fn dragging(&self) -> bool {
+        self.dragging()
+    }
+    fn step(&mut self, ticks: u32) -> Result<(), String> {
+        self.session.execute(Command::Step { ticks }).map(|_| ())
+    }
+    fn clear(&mut self) {
+        self.session.execute(Command::ClearMotion {}).unwrap();
+        self.error = None;
+    }
+    fn show_error(&mut self, error: String) {
+        self.error = Some(error);
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Playback {
     // Time and tick at resume. Compute the number due from the total elapsed
@@ -89,11 +120,11 @@ impl Playback {
         self.started = None;
     }
 
-    fn advance(&mut self, editor: &mut Editor, now: Time, recording: &mut Recorder) {
+    fn advance(&mut self, target: &mut impl PlaybackTarget, now: Time, recording: &mut Recorder) {
         let Some((origin, start)) = self.started else {
             return;
         };
-        let Some((tick, true)) = editor.session.trial.as_ref().map(Trial::clock) else {
+        let Some((tick, true)) = target.trial().map(Trial::clock) else {
             return self.pause();
         };
         let goal = start + now.ticks_since(origin);
@@ -102,21 +133,27 @@ impl Playback {
             // An OS sleep or a stalled renderer is a pause, not fast forward.
             self.pause();
         } else if ticks > 0 {
-            self.step(editor, tick, ticks as u32, recording);
+            self.step(target, tick, ticks as u32, recording);
         }
     }
 
-    fn step(&mut self, editor: &mut Editor, before: u64, ticks: u32, recording: &mut Recorder) {
+    fn step(
+        &mut self,
+        target: &mut impl PlaybackTarget,
+        before: u64,
+        ticks: u32,
+        recording: &mut Recorder,
+    ) {
         let start = Instant::now();
         recording.step(|| {
-            if let Err(error) = editor.session.execute(Command::Step { ticks }) {
+            if let Err(error) = target.step(ticks) {
                 self.pause();
-                editor.error = Some(error);
+                target.show_error(error);
             }
         });
         self.step_time += start.elapsed();
         // A refusal can still have committed an earlier part of the batch.
-        let (after, moving) = editor.session.trial.as_ref().unwrap().clock();
+        let (after, moving) = target.trial().unwrap().clock();
         if self.display_time.is_some() && after > before {
             self.advanced.get_or_insert([before + 1, after])[1] = after;
         }
@@ -130,12 +167,17 @@ impl Playback {
             .map_or_else(|| Time::Native(ui.input(|i| i.time)), Time::Driven)
     }
 
-    pub fn begin_frame(&mut self, ui: &Ui, editor: &mut Editor, recording: &mut Recorder) {
+    pub fn begin_frame(
+        &mut self,
+        ui: &Ui,
+        target: &mut impl PlaybackTarget,
+        recording: &mut Recorder,
+    ) {
         self.step_time = Duration::ZERO;
-        if !ui.input(|i| i.focused) || editor.dragging() {
+        if !ui.input(|i| i.focused) || target.dragging() {
             self.pause();
         }
-        self.advance(editor, self.now(ui), recording);
+        self.advance(target, self.now(ui), recording);
     }
 
     pub fn controls(
@@ -145,9 +187,7 @@ impl Playback {
         probe: &Probe,
         recording: &mut Recorder,
     ) {
-        let (focused, play, single) =
-            ui.input(|i| (i.focused, pressed_once(i, Key::P), pressed_once(i, Key::N)));
-        let enabled = focused && !editor.dragging();
+        let enabled = ui.input(|i| i.focused) && !editor.dragging();
         let building = editor.selection().filter(|(_, s)| s.door.is_some());
         if building.is_none() && editor.session.trial.is_none() && self.comparison.is_none() {
             return;
@@ -230,7 +270,7 @@ impl Playback {
             }
             return;
         };
-        let (tick, moving) = trial.clock();
+        let (tick, _) = trial.clock();
         let mut dispatch = None;
         match trial {
             Trial::Solo(m) => {
@@ -295,91 +335,7 @@ impl Playback {
                     });
                 }
             }
-            Trial::Traffic(t) => {
-                let c = t.census();
-                let label = match t.status {
-                    TrafficStatus::Complete => "Complete",
-                    TrafficStatus::Shortage => "Out of stock",
-                    TrafficStatus::Stalled => "Stalled",
-                    TrafficStatus::Running if self.playing() => "Running",
-                    TrafficStatus::Running => "Paused",
-                };
-                if let Some(s) = &c.supply {
-                    if t.supply.as_ref().is_some_and(|board| !board.right_of_way) {
-                        ui.colored_label(GOLD, "Right of way off");
-                    } else if s.yielding_crews > 0 {
-                        ui.colored_label(GOLD, format!("Yielding convoys: {}", s.yielding_crews));
-                    }
-                    ui.colored_label(GOLD, format!("{label} · {} / {} idle", s.idle, c.total));
-                    ui.label(format!("{} reserved · {} carried", s.reserved, s.carried));
-                    ui.label(format!(
-                        "{} delivered · {} unclaimed",
-                        s.delivered, s.unclaimed
-                    ));
-                } else {
-                    ui.colored_label(
-                        GOLD,
-                        format!("{label} · {} / {} arrived", t.arrived, t.agents.len()),
-                    );
-                }
-                ui.label(format!("{} on road · {} queued", c.on_road, c.queued));
-                if c.held_lanes > 0 {
-                    ui.colored_label(GOLD, format!("Convoys on hold: {}", c.held_lanes));
-                }
-                if let Some(work) = c.work {
-                    ui.label(format!(
-                        "{} preparing · {} working",
-                        work.preparing, work.working
-                    ));
-                    ui.colored_label(
-                        GOLD,
-                        format!(
-                            "{} / {} jobs · {} units",
-                            work.finished, work.assigned, work.units_done
-                        ),
-                    );
-                }
-                if c.total >= 2048 {
-                    ui.label(format!(
-                        "{} districts · {}/{} workers",
-                        c.districts, c.workers_last_tick, c.worker_limit
-                    ));
-                }
-                if let Some(first) = t.single_trip_progress() {
-                    let direction = if first.returning {
-                        "Return empty"
-                    } else {
-                        "Outbound"
-                    };
-                    ui.colored_label(
-                        GOLD,
-                        format!("Trip {} / {} · {direction}", first.trip, first.trips),
-                    );
-                } else if c.returning > 0 {
-                    ui.label(format!("{} on return duty", c.returning));
-                }
-                if let Some(total) = c.cargo.filter(|_| c.supply.is_none()) {
-                    let count = t.shipments().count();
-                    let title = if count == 1
-                        && let Some((flow, _)) = t.shipments().next()
-                    {
-                        format!("Crates · {} to {}", flow.from, flow.to)
-                    } else {
-                        format!("Crates · {count} routes")
-                    };
-                    ui.colored_label(GOLD, title);
-                    ui.label(format!(
-                        "{} ready · {} carried · {} delivered",
-                        total.at_source, total.carried, total.delivered
-                    ));
-                }
-                ui.monospace(format!("Tick {tick} · {} stopped", c.waiting + c.blocked));
-                if let Some(hit) = t.first_blocker() {
-                    ui.colored_label(GOLD, format!("Blocked · {} / {:?}", hit.site, hit.part));
-                } else if t.status == TrafficStatus::Stalled {
-                    ui.colored_label(GOLD, "Traffic cannot pass");
-                }
-            }
+            Trial::Traffic(t) => self.traffic_status(ui, t),
         }
         if let Some(flow) = dispatch {
             editor.error = editor
@@ -393,6 +349,110 @@ impl Playback {
             ui.ctx().request_repaint();
             return;
         }
+        self.transport(ui, editor, recording);
+        self.supply_controls(ui, editor, enabled);
+        self.convoy_controls(ui, editor, enabled);
+    }
+
+    pub fn traffic_status(&self, ui: &mut Ui, t: &crate::traffic::Traffic) {
+        let tick = t.tick;
+        let c = t.census();
+        let label = match t.status {
+            TrafficStatus::Complete => "Complete",
+            TrafficStatus::Shortage => "Out of stock",
+            TrafficStatus::Stalled => "Stalled",
+            TrafficStatus::Running if self.playing() => "Running",
+            TrafficStatus::Running => "Paused",
+        };
+        if let Some(s) = &c.supply {
+            if t.supply.as_ref().is_some_and(|board| !board.right_of_way) {
+                ui.colored_label(GOLD, "Right of way off");
+            } else if s.yielding_crews > 0 {
+                ui.colored_label(GOLD, format!("Yielding convoys: {}", s.yielding_crews));
+            }
+            ui.colored_label(GOLD, format!("{label} · {} / {} idle", s.idle, c.total));
+            ui.label(format!("{} reserved · {} carried", s.reserved, s.carried));
+            ui.label(format!(
+                "{} delivered · {} unclaimed",
+                s.delivered, s.unclaimed
+            ));
+        } else {
+            ui.colored_label(
+                GOLD,
+                format!("{label} · {} / {} arrived", t.arrived, t.agents.len()),
+            );
+        }
+        ui.label(format!("{} on road · {} queued", c.on_road, c.queued));
+        if c.held_lanes > 0 {
+            ui.colored_label(GOLD, format!("Convoys on hold: {}", c.held_lanes));
+        }
+        if let Some(work) = c.work {
+            ui.label(format!(
+                "{} preparing · {} working",
+                work.preparing, work.working
+            ));
+            ui.colored_label(
+                GOLD,
+                format!(
+                    "{} / {} jobs · {} units",
+                    work.finished, work.assigned, work.units_done
+                ),
+            );
+        }
+        if c.total >= 2048 {
+            ui.label(format!(
+                "{} districts · {}/{} workers",
+                c.districts, c.workers_last_tick, c.worker_limit
+            ));
+        }
+        if let Some(first) = t.single_trip_progress() {
+            let direction = if first.returning {
+                "Return empty"
+            } else {
+                "Outbound"
+            };
+            ui.colored_label(
+                GOLD,
+                format!("Trip {} / {} · {direction}", first.trip, first.trips),
+            );
+        } else if c.returning > 0 {
+            ui.label(format!("{} on return duty", c.returning));
+        }
+        if let Some(total) = c.cargo.filter(|_| c.supply.is_none()) {
+            let count = t.shipments().count();
+            let title = if count == 1
+                && let Some((flow, _)) = t.shipments().next()
+            {
+                format!("Crates · {} to {}", flow.from, flow.to)
+            } else {
+                format!("Crates · {count} routes")
+            };
+            ui.colored_label(GOLD, title);
+            ui.label(format!(
+                "{} ready · {} carried · {} delivered",
+                total.at_source, total.carried, total.delivered
+            ));
+        }
+        ui.monospace(format!("Tick {tick} · {} stopped", c.waiting + c.blocked));
+        if let Some(hit) = t.first_blocker() {
+            ui.colored_label(GOLD, format!("Blocked · {} / {:?}", hit.site, hit.part));
+        } else if t.status == TrafficStatus::Stalled {
+            ui.colored_label(GOLD, "Traffic cannot pass");
+        }
+    }
+
+    pub fn transport(
+        &mut self,
+        ui: &mut Ui,
+        target: &mut impl PlaybackTarget,
+        recording: &mut Recorder,
+    ) {
+        let Some((tick, moving)) = target.trial().map(Trial::clock) else {
+            return;
+        };
+        let (focused, play, single) =
+            ui.input(|i| (i.focused, pressed_once(i, Key::P), pressed_once(i, Key::N)));
+        let enabled = focused && !target.dragging();
         ui.add_enabled_ui(enabled, |ui| {
             ui.horizontal(|ui| {
                 let label = if self.started.is_some() {
@@ -405,19 +465,16 @@ impl Playback {
                 if ui.button("Clear").clicked() {
                     self.pause();
                     self.comparison = None;
-                    editor.session.execute(Command::ClearMotion {}).unwrap();
-                    editor.error = None;
+                    target.clear();
                 } else if moving && enabled && (next || single) {
                     self.pause();
-                    self.step(editor, tick, 1, recording);
+                    self.step(target, tick, 1, recording);
                     ui.ctx().request_repaint();
                 } else if moving && enabled && (toggle || play) {
                     self.started = self.started.is_none().then(|| (self.now(ui), tick));
                 }
             });
         });
-        self.supply_controls(ui, editor, enabled);
-        self.convoy_controls(ui, editor, enabled);
         if self.started.is_some() {
             ui.ctx().request_repaint();
         }

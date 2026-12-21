@@ -34,6 +34,7 @@ use std::{
 use worker::Worker;
 
 pub(crate) const SIDE: i32 = 48;
+const MAX_PINS: usize = 4;
 const PREFETCH_LIMIT: f32 = (2 * SIDE - 1) as f32;
 pub(crate) const SURVEY_TILT: f32 = 60.;
 pub(crate) const SURVEY_MAX_SPAN: f32 = 72.;
@@ -390,7 +391,7 @@ impl Cache {
     }
 
     fn focus(&mut self, at: DVec2, pins: Vec<[f64; 2]>, radius: f64) -> Result<(), String> {
-        if pins.len() > 4 {
+        if pins.len() > MAX_PINS {
             return Err("at most four actor pins".into());
         }
         let center = self.key(at)?;
