@@ -281,9 +281,10 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Carry a road over water between sloping banks
 - [x] [Find a dry crest](testing.md#find-a-dry-crest) and its uninterrupted cover on generated relief (#95)
 - [x] Resolve [overlap owners and complete landing pairs](testing.md#deliver-across-a-level-rim) for walking from the same crossing data as the graph (#117)
-- [ ] Extend `stairs_require_their_own_pair_of_levels` with a deck-to-deck leg `["a", "b"]`, a descent on the owner’s own stairs and a successful climb on `b`
-- [ ] Report `unknown level` rather than `no connection` in `World::transition` when `from` is known and `to` names an unknown non-ground level
-- [ ] Assert the offending ID in the `unknown level` error and align the wording with `World::surface_at`
+- [x] Extend `stairs_require_their_own_pair_of_levels` with a deck-to-deck leg `["a", "b"]`, a descent on the owner’s own stairs and a successful climb on `b` (#163)
+- [x] Report `unknown level` rather than `no connection` in `World::transition` when `from` is known and `to` names an unknown non-ground level (#163)
+- [x] Assert the offending ID in the `unknown level` error and align the wording with `World::surface_at` (#163)
+- [ ] Build the streamed forecast's `point outside span … or unknown level` text from the same helper as `World` (src/regions/physical/forecast.rs:147 is a third copy)
 - [ ] Reconcile the stair edge and opening at `center: [-1,0]`, `opening_width: 3.6`, `stair_x: 2.05`: `[0.7999999999999998,7]` admits both ground and a tread
 - [ ] Cross a generated cave and ridge at the same point without changing levels
 - [x] [Synchronize the dry crest and flat walks](testing.md#compare-the-ridge-and-flat-walks) in separate worlds (#94)
@@ -307,7 +308,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Align refusal order for malformed route IDs: JSON Lines checks IDs before `route requires --regions --navigation` or `package has no navigation section`, unlike `Stream::execute`
 - [ ] Remove the unused `actual.paths` copy in `compare_with` or query it
 - [x] Make `--lib network` catch a start path tagged with the wrong level in both directions across the ridge stairs (#137)
-- [ ] Check the last waypoints’ level in `start_path_keeps_its_own_level_before_the_stairs` too: tagging the end path with the start level survives `--lib network`
+- [x] Check the last waypoints’ level in `start_path_keeps_its_own_level_before_the_stairs` too (#163)
 - [x] Match [resident surface, water and sweep results off camera](testing.md#probe-physical-terrain-and-obstacles-without-a-camera) with a bounded simulation cache (#120)
 - [ ] Include `Reading` and `Impact` reply definitions in `--regions --schema`
 - [ ] Preserve the cached page when a replacement exceeds its budget, or document why a failed load evicts it
@@ -350,10 +351,10 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Reuse the router across rim rejections while the roads are unchanged, or bound the work: each later road can trigger another solve of a retried anchor, giving O(N²) loop passes
 - [x] [Normalise decimal flush faces](testing.md#decimal-terrace-faces) like heights: `center: [0,0.2]`, `size: [16.2,12]` and `edge_z: -7.9` (#108)
 - [ ] Draw the SVG preview’s south edge from the span bounds; the rectangle starts at the resolved north face but takes its height from `world_size`
-- [ ] Test an unattached east–west span beside a terrace when its north face matches `edge_z` in whole-centimetre arithmetic
+- [x] Test an unattached east–west span beside a terrace when its north face matches `edge_z` in whole-centimetre arithmetic (#163)
 - [ ] Check the 4 m shoulders at a resolved rim: `opening_width <= size[0] - 8` uses the authored length, not the resolved length
-- [ ] Pin the limits of decimal face resolution: only the north face attached to a terrace uses the declared edge; free faces still use the binary size
-- [ ] Resolve the plan through `Spans::new` in `terrace_rim_grades_run_north_then_south` so the test also holds on a decimal terrace
+- [x] Pin the limits of decimal face resolution: only the north face attached to a terrace uses the declared edge; free faces still use the binary size (#163)
+- [x] Resolve the plan through `Spans::new` in `terrace_rim_grades_run_north_then_south` so the test also holds on a decimal terrace (#163)
 - [x] Pin north before south in `Crossing::grades` and the position of `north_terrace_x` in the `Span` fingerprint encoding (#100, #125)
 - [x] Assert the pick's ground point and elevation beside the terrace rim (about `[1, z]` and 3.6) so a side-face hit cannot pass (#100)
 - [x] Document and pin the original north terrace rule: it accepted `[[-7, -9 - 1e-12], [1, -9]]` but refused the exactly parallel road (#125)
@@ -361,7 +362,7 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Test a skew segment ending at the landing whose far endpoint lies inside the face width, and an east-to-landing approach (`[[11,-dz],[1,0]]`) (#139)
 - [x] Assert the full error string in `terrace_rim_counts_the_tolerance_at_the_face_edge_from_the_landing` instead of a substring (#139)
 - [ ] Decide whether `side`'s face clamp in `World::rim_conflict` is needed for in-face far endpoints: `cap` already refuses them, so extrapolating to the face edge is an equivalent mutant; simplify or unit-test the clamp directly
-- [ ] Use a fresh `Session` per case in `terrace_rim_counts_the_tolerance_at_the_face_edge_from_the_landing` so a future road-overlap check cannot couple the cases
+- [x] Use a fresh `Session` per case in `terrace_rim_counts_the_tolerance_at_the_face_edge_from_the_landing` so a future road-overlap check cannot couple the cases (#163)
 - [x] Refuse `south_bank` on an east-west span in its own test and pin the "on the west or east ends" wording for turned spans (#90)
 - [x] Pick a turned ridge’s shoulder with the cap lifted and sample slanted rain there (#90)
 - [x] Mirror the slanted-rain probe against the west face of a turned shoulder (#98)
@@ -370,7 +371,8 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Resolve site support and clearance per surface and draw graded approaches
 - [x] [Place boulders under and on a dry span](../scenes/stacked-props.jsonl) (#88)
 - [x] Pick a levelled site in front of terrain on another level: an under-deck boulder against the opening wall and a deck boulder against a bank across the rim (#127)
-- [ ] Pick the bare deck above the under-deck boulder in `scenes/stacked-props.jsonl` with the cap in place
+- [x] Pick the bare deck above the under-deck boulder in `scenes/stacked-props.jsonl` with the cap in place (#163)
+- [ ] Derive the deck-rock pick camera from the boulder placement instead of seed 11475 (the test passes only for target_y 5.97 to 6.044; seeds 1, 2, 3, 11474, 11476 miss)
 - [x] [Deliver from a ground-level house under a dry span and return while a walker crosses above](testing.md#deliver-from-a-house-under-the-deck) (#115)
 - [x] Project the viewer’s selection brackets at `site.support.elevation` instead of the topmost surface for a site under a deck (#118)
 - [x] Document that blocked-leg dispatch is refused only when an endpoint has an explicit level; unlevelled trips still start and stall (#118)
