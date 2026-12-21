@@ -79,6 +79,11 @@ fn delivery_panel_matches_session_across_pickup_and_credit() {
     let click = |label: &str| Action::Click {
         label: label.into(),
     };
+    // Clicking read-only text inside the popup keeps it open; outside closes it.
+    let tap = |driver: &Driver, text: &str| {
+        let (_, at) = driver.labels.iter().find(|(s, _)| s == text).unwrap();
+        Action::Drag { from: *at, to: *at }
+    };
     let requests = "Delivery requests";
     for tick in [30, 1119] {
         let source = format!("{street}\n{{\"op\":\"step\",\"ticks\":{}}}", tick - 1);
@@ -102,19 +107,18 @@ fn delivery_panel_matches_session_across_pickup_and_credit() {
         check(driver.frame(key("F7")).unwrap(), &mut session, false);
         check(driver.frame(key("F7")).unwrap(), &mut session, true);
         let heading = format!("Delivery custody · tick {tick}");
-        check(driver.frame(click(&heading)).unwrap(), &mut session, true);
+        let at = tap(&driver, &heading);
+        check(driver.frame(at).unwrap(), &mut session, true);
         // The two store workers reserve in roster order at tick 0. After
         // R1 picks up at 30, the second reservation is unique to history.
         let row =
             "#1 · t0 · R1 · 0/1/1 · 1 grain · store[0] → mill[1] · reserved · source → source";
-        check(driver.frame(click(row)).unwrap(), &mut session, true);
+        let at = tap(&driver, row);
+        check(driver.frame(at).unwrap(), &mut session, true);
         check(driver.frame(click(requests)).unwrap(), &mut session, false);
         check(driver.frame(click(requests)).unwrap(), &mut session, true);
-        check(
-            driver.frame(click("STRATEGY ENGINE")).unwrap(),
-            &mut session,
-            false,
-        );
+        let at = tap(&driver, "STRATEGY ENGINE");
+        check(driver.frame(at).unwrap(), &mut session, false);
     }
 }
 

@@ -7,7 +7,7 @@
 {"op":"capture"}
 {"op":"click","label":"Clear"}
 {"op":"click","label":"mill"}
-{"op":"drag","from":[24,669],"to":[29,669]}
+{"op":"set","label":"Depth","value":5}
 {"op":"click","label":"bakery"}
 {"op":"click","label":"To mill"}
 {"op":"click","label":"Haul 12"}

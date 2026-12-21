@@ -4,7 +4,7 @@
 {"op":"drag","from":[702,370],"to":[655,280]}
 {"op":"capture"}
 {"op":"click","label":"mill"}
-{"op":"drag","from":[102,606],"to":[18,606]}
+{"op":"set","label":"Hinge","value":0}
 {"op":"capture"}
 {"op":"click","label":"Disconnect from roads"}
 {"op":"capture"}
