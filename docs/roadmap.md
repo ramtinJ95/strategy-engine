@@ -347,7 +347,7 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Test that a failed save after arrival keeps the finished walk and a later successful save clears it (#177)
 - [x] Test that `step` refuses a `route` field in either field order (#177)
 - [ ] Decide whether `unexpected route outside forecast` should also name `travel`
-- [ ] Unit-test the page-budget, work-budget and stale-revision refusals of `travel` without replacing a live walk. Stdin reaches the profile limit before the budgets and cannot supply a stale revision
+- [x] Unit-test the page-budget, work-budget and stale-revision refusals of `travel` without replacing a live walk (#199). Stdin reaches the profile limit before the budgets and cannot supply a stale revision
 - [ ] Show that every generated building’s outward-swinging doors stay inside its baked navigation cover throughout opening
 - [x] Match [opposing traffic and a held shuttle](testing.md#run-opposing-traffic-off-camera) to resident waits and arrival ticks across unloaded region boundaries (#177)
 - [x] Add a cargo shuttle to `profiles_are_shared_and_rejection_is_atomic` so the return-leg width shows in the profile count (#192)
