@@ -2,8 +2,8 @@
 //! key order, then hand that same connection to the survey for bake-only maps.
 use super::{Header, Result, Store, halo, write_package};
 use crate::{
-    Landscape, Recipe, Site,
-    fingerprint::{Canonical, Section, tags},
+    Landscape, Recipe,
+    fingerprint::{Canonical, Section, record, tags},
     regions::{Cache, SIDE, Stream, large::STEP},
 };
 use rusqlite::{Connection, OpenFlags, limits::Limit};
@@ -24,8 +24,7 @@ impl Canonical for Recipe {
             rocks,
             hydrology,
             siting,
-            wall,
-            gate,
+            walls,
         } = self;
         seed.feed(out);
         landscape.feed(out);
@@ -38,12 +37,18 @@ impl Canonical for Recipe {
         hydrology.feed(out);
         siting.feed(out);
         // Keep the original identity for recipes without a curtain.
-        if let Some(line) = wall {
-            line.feed(out);
-            if *gate {
-                gate.feed(out);
-            }
+        if !walls.is_empty() {
+            "walls.v1".feed(out);
+            walls[..].feed(out);
         }
+    }
+}
+
+record!(crate::generate::RecipeWall: points, openings);
+
+impl<T: Canonical, const N: usize> Canonical for crate::generate::Few<T, N> {
+    fn feed(&self, out: &mut Section) {
+        self[..].feed(out);
     }
 }
 
@@ -57,10 +62,13 @@ impl Canonical for crate::Siting {
     }
 }
 
-pub(crate) fn recipe_id(recipe: Recipe) -> String {
+// An invalid recipe has no identity, so it can never match a package
+// that was baked from a valid one.
+pub(crate) fn recipe_id(recipe: Recipe) -> std::result::Result<String, String> {
+    recipe.validate()?;
     let mut section = Section::new("recipe");
     recipe.feed(&mut section);
-    section.finish()
+    Ok(section.finish())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -207,7 +215,7 @@ impl Bake {
             row.get_ref(0)?.as_str()?.feed(&mut sites);
             row.get::<_, i32>(1)?.feed(&mut sites);
             row.get::<_, i32>(2)?.feed(&mut sites);
-            serde_json::from_str::<Site>(row.get_ref(3)?.as_str()?)?.feed(&mut sites);
+            super::baked_plan(row.get_ref(3)?.as_str()?)?.feed(&mut sites);
         }
 
         let mut terrain = Section::new("bake/terrain");
@@ -313,7 +321,7 @@ pub(crate) fn verify(
         Some(world)
     };
     let generated = if wide {
-        recipe_id(recipe)
+        recipe_id(recipe)?
     } else {
         let world = match rebuilt {
             Some(world) => world,

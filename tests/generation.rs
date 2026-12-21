@@ -11,7 +11,7 @@ fn riverside_plan_reopens_with_a_working_grain_route() {
     scene["recipe"]["siting"] = json!("riverside");
     // A recipe wall is authored on the pass and cannot follow the bank street.
     let mut walled = scene.clone();
-    walled["recipe"]["wall"] = json!([[-20, -20], [0, -20], [0, -40]]);
+    walled["recipe"]["walls"] = json!([{"points":[[-20, -20], [0, -20], [0, -40]]}]);
     assert!(
         Session::default()
             .execute(serde_json::from_value(walled).unwrap())
