@@ -142,6 +142,9 @@ enum Operation {
     Step {
         ticks: u32,
     },
+    PreviewSite {
+        edit: super::SiteEdit,
+    },
     PlaceSite {
         id: String,
         role: crate::Archetype,
@@ -245,6 +248,7 @@ impl<'de> Deserialize<'de> for Action {
                 }
             }
             Operation::Step { ticks } => Self::Step { ticks },
+            Operation::PreviewSite { edit } => Self::PreviewSite { edit },
             Operation::PlaceSite { id, role, center } => Self::PlaceSite { id, role, center },
             Operation::VacateSite { id } => Self::VacateSite { id },
             Operation::RefitSite(edit) => Self::RefitSite(edit),
