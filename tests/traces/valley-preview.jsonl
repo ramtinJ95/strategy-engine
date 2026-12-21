@@ -23,3 +23,5 @@
 {"op":"click","label":"Reset valley"}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"advance","frames":30}
+{"op":"capture"}

@@ -59,7 +59,7 @@ fn captures_show_wear_only_on_the_named_surface() {
             stats["last_upload"]["wear_bytes"],
             if i == 1 { 4896 } else { 0 }
         );
-        assert_eq!(stats["dynamic_upload_bytes"], 144);
+        assert_eq!(stats["dynamic_upload_bytes"], 160);
         assert_eq!(
             stats["estimated_renderer_bytes"].as_u64().unwrap(),
             clean[i]["stats"]["estimated_renderer_bytes"]

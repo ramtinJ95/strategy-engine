@@ -329,6 +329,17 @@ impl Survey {
         }
     }
 
+    /// Whether the last drawn view runs the surface clock.
+    pub fn surface_moves(&self) -> bool {
+        self.last_frame.surface_moves
+    }
+
+    /// The surface clock the last drawn view used.
+    #[cfg(test)]
+    pub fn surface_seconds(&self) -> f32 {
+        self.last_frame.seconds
+    }
+
     pub fn draw(
         &mut self,
         renderer: &mut Renderer,
@@ -336,10 +347,13 @@ impl Survey {
         target: &Target,
         previous: DrawStats,
         recording: &mut super::recording::Recorder,
+        seconds: f64,
     ) -> DrawStats {
         // Off-camera jobs keep ticking without forcing an unchanged scene
         // to redraw. Compare poses too: the camera may be stationary.
         self.live.cache.prepare_frame(&mut self.frame, camera);
+        self.frame
+            .set_clock(self.live.cache.scene(), camera, seconds);
         if !self.scene_dirty && self.displayed == Some(camera) && self.frame == self.last_frame {
             return self.held(renderer, Some(target), previous);
         }
