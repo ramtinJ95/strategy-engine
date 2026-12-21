@@ -892,7 +892,10 @@ fn overlays_on_a_raised_road_sit_on_its_painted_ground() {
     .unwrap();
     for end in [line[0], line[1]] {
         let at = end.extend(field.height(end)).xzy().as_vec3();
-        let picked = s.cache.ground_pick(camera, camera.project(at)).unwrap();
+        let picked = s
+            .cache
+            .ground_pick(camera, camera.project(at).as_dvec2())
+            .unwrap();
         assert!(
             DVec2::new(picked.x, picked.z).distance(end) < 0.05,
             "{picked}"

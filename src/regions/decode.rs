@@ -183,6 +183,10 @@ enum Operation {
         ticks: u32,
     },
     ClearMotion {},
+    SetTime {
+        #[serde(deserialize_with = "crate::environment::read_minute")]
+        minute: u16,
+    },
     Supply {
         plan: traffic::SupplyPlan,
     },
@@ -262,6 +266,7 @@ impl<'de> Deserialize<'de> for Action {
             Operation::LaneDistance {} => Self::LaneDistance {},
             Operation::StepCensus { ticks } => Self::StepCensus { ticks },
             Operation::ClearMotion {} => Self::ClearMotion {},
+            Operation::SetTime { minute } => Self::SetTime { minute },
             Operation::Supply { plan } => Self::Supply { plan },
             Operation::Restock { stock } => Self::Restock { stock },
             Operation::Reorder { request, units } => Self::Reorder { request, units },
@@ -462,6 +467,29 @@ mod tests {
             err.to_string().contains("expected variant identifier"),
             "{err}"
         );
+    }
+
+    // The decoder mirrors Action by hand. Every op the schema advertises
+    // must reach it: a missing one fails as an unknown variant.
+    #[test]
+    fn every_advertised_op_decodes() {
+        let schema = serde_json::to_value(Action::schema()).unwrap();
+        let ops: Vec<_> = schema["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["properties"]["op"]["const"].as_str().unwrap().to_owned())
+            .collect();
+        assert!(ops.len() > 30 && ops.contains(&"set_time".to_owned()));
+        for op in ops {
+            let err = serde_json::from_str::<Action>(&format!(r#"{{"op":"{op}"}}"#)).err();
+            assert!(
+                !err.is_some_and(|e| e.to_string().contains("unknown variant")),
+                "{op}"
+            );
+        }
+        let time = serde_json::from_str::<Action>(r#"{"op":"set_time","minute":1020}"#);
+        assert!(matches!(time, Ok(Action::SetTime { minute: 1020 })));
     }
 
     #[test]
