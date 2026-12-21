@@ -6712,9 +6712,15 @@ have the same lane index: one for each route still in use, with its own
 residents and cargo.
 
 The query uses one scratch layout, at most one route solve per active
-lane and a single pass over their residents. It rebuilds the scratch graph
-when the avoid filter changes between consecutive active lanes, at worst
-once per active lane (256 builds). On the [readiness map](#run-the-readiness-reference-replay)
+lane and a single pass over their residents. It groups lanes by the road
+they avoid, treating lanes without a diversion as one group. It builds
+at most one graph per distinct filter and keeps only one graph at a time.
+Six lanes alternating between [two avoided roads and no diversion](../src/candidate/tests.rs)
+need three builds, not six. The worst case is still 256 builds if every
+lane has a different filter. Replies stay in lane order, with the current
+group before any retained groups on a split lane.
+
+On the [readiness map](#run-the-readiness-reference-replay)
 at tick 12,610, removing `cross` in the preview leaves lane 3 with
 `no_connection`, 250 timber units carried and 16,128 queued. One
 provisional release sample took 6.71 ms including JSON and pipes
