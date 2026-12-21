@@ -1,6 +1,6 @@
 {
-  "window": { "width": 0.68, "sill": 1.06, "head": 2.14 },
-  "slit": { "width": 0.36, "sill": 1.32, "head": 2.08 },
+  "window": { "width": 0.68, "sill": 1.06, "head": 2.14, "part": "arched" },
+  "slit": { "width": 0.36, "sill": 1.32, "head": 2.08, "part": "glazed" },
   "door": { "width": 1.0, "head": 2.24, "leaf": "oak", "handle": "brass" },
   "frame": "timber",
   "foundation": "stone",

@@ -30,21 +30,25 @@ pub(super) struct Block {
     axes: [[f32; 3]; 3],
 }
 
-/// A block on a rotor: its rest pose, then the hub and turning rate in
-/// rad/s about the unit axle. The vertex shader turns it on the
-/// presentation clock.
+/// One placement of a shared part (assets/parts.json): its frame as a
+/// rest pose, the hub and rate in rad/s about the unit axle (zero for
+/// parts that stay put) and the paint of the part's wall slot. The pose
+/// carries the placed slot's paint. The vertex shader turns moving
+/// placements on the presentation clock, so a rotor uploads nothing more.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-pub(super) struct Turning {
+pub(super) struct Placed {
     block: Block,
     spin: [f32; 4],
     axle: [f32; 3],
+    wall: Paint,
 }
 
-impl Turning {
-    /// World bounds of everything this piece sweeps, if it turns at all.
+impl Placed {
+    /// World bounds of everything this placement sweeps, if it turns.
+    /// `reach` bounds the part's offsets in metres along its axes.
     #[cfg(any(test, feature = "viewer"))]
-    pub(super) fn sweep(&self) -> Option<[DVec3; 2]> {
+    pub(super) fn sweep(&self, reach: Vec3) -> Option<[DVec3; 2]> {
         let [hub @ .., rate] = self.spin.map(f64::from);
         let hub = DVec3::from(hub);
         let center = DVec3::from(self.block.center.map(f64::from));
@@ -54,8 +58,82 @@ impl Turning {
                 .axes
                 .iter()
                 .map(|a| Vec3::from(*a).length() as f64)
-                .sum::<f64>();
+                .sum::<f64>()
+            + f64::from(reach.length());
         (rate != 0.).then_some([hub - reach, hub + reach])
+    }
+}
+
+/// Shared part meshes. Each corner keeps its recipe anchor and offset,
+/// so one mesh fits every placement frame. Placed and wall slots carry
+/// marker alphas that the shader replaces with the instance's paints.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(super) struct PartVertex {
+    anchor: [f32; 3],
+    offset: [f32; 3],
+    paint: Paint,
+}
+
+pub(super) const PLACED_SLOT: u8 = 255;
+pub(super) const WALL_SLOT: u8 = 254;
+
+#[derive(Default)]
+pub(super) struct PartMeshes {
+    pub vertices: Vec<PartVertex>,
+    pub indices: Vec<u32>,
+    /// Index range of each part, by PartId.
+    pub ranges: Vec<std::ops::Range<u32>>,
+}
+
+impl PartMeshes {
+    pub(super) fn build() -> Self {
+        use crate::kit::parts::{Corner, PartId, Prim, parts};
+        let kit = crate::kit::kit().expect("building kit");
+        let slots = [[255, 255, 255, PLACED_SLOT], [255, 255, 255, WALL_SLOT]];
+        let mut meshes = Self::default();
+        for id in 0..parts().len() {
+            let start = meshes.indices.len() as u32;
+            for prim in parts().prims(PartId(id as u16)) {
+                let base = meshes.vertices.len() as u32;
+                let mut push = |c: Corner, paint| {
+                    meshes.vertices.push(PartVertex {
+                        anchor: c.anchor.to_array(),
+                        offset: c.offset.to_array(),
+                        paint,
+                    })
+                };
+                match *prim {
+                    Prim::Box([lo, hi], surface) => {
+                        let paint = crate::geometry::surface_paint(kit, surface, slots);
+                        // Corner i takes hi along x, y and z for bits 1, 2 and 4.
+                        for i in 0..8 {
+                            let pick = |bit, a: f32, b: f32| if i & bit != 0 { b } else { a };
+                            let mix = |l: Vec3, h: Vec3| {
+                                Vec3::new(pick(1, l.x, h.x), pick(2, l.y, h.y), pick(4, l.z, h.z))
+                            };
+                            let corner = Corner {
+                                anchor: mix(lo.anchor, hi.anchor),
+                                offset: mix(lo.offset, hi.offset),
+                            };
+                            push(corner, paint);
+                        }
+                        meshes
+                            .indices
+                            .extend(CUBE.as_flattened().iter().map(|i| base + i));
+                    }
+                    Prim::Triangle(corners, surface) => {
+                        let paint = crate::geometry::surface_paint(kit, surface, slots);
+                        for c in corners {
+                            push(c, paint);
+                        }
+                        meshes.indices.extend(base..base + 3);
+                    }
+                }
+            }
+            meshes.ranges.push(start..meshes.indices.len() as u32);
+        }
+        meshes
     }
 }
 
@@ -66,11 +144,19 @@ pub(super) fn wrapped_rate(rate: f32) -> f32 {
     (rate * period / TAU).round() * TAU / period
 }
 
+fn placement_at(model: &crate::geometry::Model, piece: usize) -> Option<&crate::geometry::Placement> {
+    let i = model.placements.partition_point(|p| p.pieces.end <= piece);
+    model.placements.get(i).filter(|p| p.pieces.contains(&piece))
+}
+
 #[derive(Default)]
 pub(super) struct Blocks {
     pub poses: Vec<Block>,
-    /// Rotor pieces, drawn whole and unculled: a page holds few.
-    pub turning: Vec<Turning>,
+    /// Part placements, grouped by part once the page is complete. They
+    /// are drawn unculled; rotor pieces are placements of the block part.
+    pub placed: Vec<(crate::kit::parts::PartId, Placed)>,
+    /// Placements in each site's roof, which the eye hides with the roof.
+    pub placed_roofs: std::collections::BTreeMap<String, Vec<u32>>,
     pub chunks: Vec<Chunk>,
     pub roofs: std::collections::BTreeMap<String, std::ops::Range<u32>>,
 }
@@ -635,6 +721,7 @@ impl<'a> Mesh<'a> {
             }
         }
         mesh.vertices.extend(moving.vertices);
+        mesh.group_placements();
         self
     }
 
@@ -822,6 +909,18 @@ impl<'a> Mesh<'a> {
             let instance_blocks = instance_shell
                 && (matches!(part, Part::Floor | Part::Wall | Part::Roof) || site.gate());
             for (j, (shape, paint)) in pieces.enumerate() {
+                let index = base.map(|base| base + j);
+                let rotor = index.and_then(|i| model.rotors.iter().find(|r| r.pieces.contains(&i)));
+                // Drawing instances each shared part once. The picker
+                // walks the pieces the placement expanded into.
+                if moving.is_some()
+                    && let Some(placement) = index.and_then(|i| placement_at(model, i))
+                {
+                    if index == Some(placement.pieces.start) {
+                        self.place(id, site, part, placement, rotor, lamps);
+                    }
+                    continue;
+                }
                 if part == Part::Door
                     && !instance_blocks
                     && let Some(leaf) = moving.as_deref_mut()
@@ -858,16 +957,17 @@ impl<'a> Mesh<'a> {
                                 paint,
                                 axes: [x, y, z].map(|v| v.to_array()),
                             };
-                            let rotor = base.and_then(|base| {
-                                model.rotors.iter().find(|r| r.pieces.contains(&(base + j)))
-                            });
                             if let (Some(water), Some(rotor)) = (self.flow, rotor) {
                                 let rate = wrapped_rate(rotor.rate(water));
-                                self.blocks.turning.push(Turning {
-                                    block,
-                                    spin: rotor.hub.extend(rate).to_array(),
-                                    axle: rotor.axle.to_array(),
-                                });
+                                self.blocks.placed.push((
+                                    crate::kit::parts::parts().id("block"),
+                                    Placed {
+                                        block,
+                                        spin: rotor.hub.extend(rate).to_array(),
+                                        axle: rotor.axle.to_array(),
+                                        wall: paint,
+                                    },
+                                ));
                             } else {
                                 self.blocks.poses.push(block);
                             }
@@ -904,6 +1004,80 @@ impl<'a> Mesh<'a> {
             self.blocks
                 .chunks
                 .push(Chunk::new(first, self.blocks.poses.len(), model.bounds));
+        }
+    }
+
+    // One instance per placement. A placement on a rotor turns with it;
+    // a lamp-lit pane lights the placement's glazing slot.
+    fn place(
+        &mut self,
+        id: &str,
+        site: &crate::PlacedSite,
+        part: Part,
+        placement: &crate::geometry::Placement,
+        rotor: Option<&crate::geometry::Rotor>,
+        lamps: Option<super::emission::Lamps>,
+    ) {
+        let [mut placed, wall] = placement.slots;
+        if let Some(lamps) = lamps {
+            let lit = site.model.pieces[placement.pieces.clone()]
+                .iter()
+                .any(|&(shape, paint)| match shape {
+                    Shape::Block { center, axes } => {
+                        paint == placed && lamps.selects(site, part, center, axes, paint)
+                    }
+                    Shape::Triangle(_) => false,
+                });
+            if lit {
+                placed[3] = super::emission::EMISSIVE_PLAIN;
+            }
+        }
+        let (spin, axle) = match (self.flow, rotor) {
+            (Some(water), Some(rotor)) => (
+                rotor.hub.extend(wrapped_rate(rotor.rate(water))),
+                rotor.axle,
+            ),
+            _ => (glam::Vec4::ZERO, Vec3::ZERO),
+        };
+        if part == Part::Roof {
+            self.blocks
+                .placed_roofs
+                .entry(id.to_owned())
+                .or_default()
+                .push(self.blocks.placed.len() as u32);
+        }
+        let [x, y, z] = placement.units;
+        let half = placement.half;
+        self.blocks.placed.push((
+            placement.part,
+            Placed {
+                block: Block {
+                    center: placement.center.to_array(),
+                    paint: placed,
+                    axes: [x * half.x, y * half.y, z * half.z].map(|v| v.to_array()),
+                },
+                spin: spin.to_array(),
+                axle: axle.to_array(),
+                wall,
+            },
+        ));
+    }
+
+    // Group placements by part so each part draws as one instance range.
+    fn group_placements(&mut self) {
+        let blocks = &mut self.blocks;
+        let mut order: Vec<u32> = (0..blocks.placed.len() as u32).collect();
+        order.sort_by_key(|&i| blocks.placed[i as usize].0);
+        let mut moved = vec![0; order.len()];
+        for (new, &old) in order.iter().enumerate() {
+            moved[old as usize] = new as u32;
+        }
+        blocks.placed = order.iter().map(|&i| blocks.placed[i as usize]).collect();
+        for roof in blocks.placed_roofs.values_mut() {
+            for i in roof.iter_mut() {
+                *i = moved[*i as usize];
+            }
+            roof.sort_unstable();
         }
     }
 

@@ -1,0 +1,308 @@
+//! Shared parts in assets/parts.json: one recipe, many placements.
+//!
+//! A placement gives a part a frame: a centre, three unit axes and a
+//! half-extent along each. Every corner of a recipe is an anchor, as a
+//! fraction of those half-extents, plus an offset in metres along the
+//! same axes. An opening can then stretch a window part while its frame
+//! timbers keep their size. The geometry expands each placement into
+//! pieces for picking, probes, shelter and support; the renderer draws
+//! the same recipe once per placement from one shared mesh.
+use super::Finish;
+use glam::Vec3;
+use serde::Deserialize;
+use std::{collections::BTreeMap, f32::consts::PI, sync::LazyLock};
+
+/// Where a recipe face takes its paint from.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(untagged)]
+pub(crate) enum Surface {
+    Slot(Slot),
+    Finish(Finish),
+}
+
+/// Kit roles resolve through assets/buildings.json; placement slots come
+/// from each placement, such as the glazing or the wall it sits in.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Slot {
+    Frame,
+    Foundation,
+    Placed,
+    Wall,
+}
+
+/// One coordinate along a frame axis: anchor × half-extent + metres.
+type Coordinate = [f32; 2];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Corner {
+    pub anchor: Vec3,
+    pub offset: Vec3,
+}
+
+impl Corner {
+    fn new([x, y, z]: [Coordinate; 3]) -> Self {
+        Self {
+            anchor: Vec3::new(x[0], y[0], z[0]),
+            offset: Vec3::new(x[1], y[1], z[1]),
+        }
+    }
+}
+
+/// A round head over an opening. The spring line lies `rise` metres
+/// below the top of the frame; the arch spans the frame's full width.
+/// Radii are measured outward from the opening in metres.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Arch {
+    rise: f32,
+    segments: u8,
+    /// Without an inner radius the arch is a filled half disc.
+    #[serde(default)]
+    inner: Option<f32>,
+    outer: f32,
+    depth: f32,
+}
+
+/// Fill between an arch and the square corners above its spring line.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Spandrel {
+    rise: f32,
+    segments: u8,
+    radius: f32,
+    corner: [f32; 2],
+    depth: f32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Shape {
+    Box([[Coordinate; 3]; 2]),
+    Arch(Arch),
+    Spandrel(Spandrel),
+}
+
+#[derive(Debug, Deserialize)]
+struct Element {
+    #[serde(flatten)]
+    shape: Shape,
+    finish: Surface,
+}
+
+/// Solid boxes stay boxes for collision; curved work becomes triangles.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Prim {
+    Box([Corner; 2], Surface),
+    Triangle([Corner; 3], Surface),
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct PartId(pub u16);
+
+pub(crate) struct Parts {
+    names: Vec<String>,
+    prims: Vec<Vec<Prim>>,
+}
+
+static PARTS: LazyLock<Result<Parts, String>> =
+    LazyLock::new(|| Parts::load(include_str!("../../assets/parts.json")));
+
+pub(crate) fn parts() -> &'static Parts {
+    PARTS
+        .as_ref()
+        .unwrap_or_else(|e| panic!("assets/parts.json: {e}"))
+}
+
+impl Parts {
+    pub(crate) fn load(json: &str) -> Result<Self, String> {
+        let recipes: BTreeMap<String, Vec<Element>> =
+            serde_json::from_str(json).map_err(|e| e.to_string())?;
+        let mut parts = Self {
+            names: Vec::new(),
+            prims: Vec::new(),
+        };
+        for (name, elements) in recipes {
+            if elements.is_empty() {
+                return Err(format!("{name} needs at least one element"));
+            }
+            let mut prims = Vec::new();
+            for e in elements {
+                e.shape.emit(e.finish, &mut prims).map_err(|m| format!("{name}: {m}"))?;
+            }
+            // Anchors stay inside the frame so a sweep can bound a
+            // placement from its half-extents and the largest offset.
+            if prims.iter().flat_map(Prim::corners).any(|c| {
+                c.anchor.abs().max_element() > 1. || c.offset.abs().max_element() > 1.
+            }) {
+                return Err(format!("{name}: anchors must be within ±1 and offsets within ±1 m"));
+            }
+            parts.names.push(name);
+            parts.prims.push(prims);
+        }
+        Ok(parts)
+    }
+
+    pub(crate) fn find(&self, name: &str) -> Option<PartId> {
+        let i = self.names.iter().position(|n| n == name)?;
+        Some(PartId(i as u16))
+    }
+
+    pub(crate) fn id(&self, name: &str) -> PartId {
+        self.find(name)
+            .unwrap_or_else(|| panic!("assets/parts.json has no part {name}"))
+    }
+
+    pub(crate) fn prims(&self, id: PartId) -> &[Prim] {
+        &self.prims[usize::from(id.0)]
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.prims.len()
+    }
+
+    /// Whether every box keeps a positive extent in a frame of these
+    /// half-extents, so the part fits the opening it is placed in.
+    pub(crate) fn fits(&self, id: PartId, half: Vec3) -> bool {
+        self.prims(id).iter().all(|p| match p {
+            Prim::Box([lo, hi], _) => {
+                (hi.anchor * half + hi.offset).cmpgt(lo.anchor * half + lo.offset).all()
+            }
+            Prim::Triangle(..) => true,
+        })
+    }
+
+    /// The largest offset in metres along each axis, over every corner.
+    pub(crate) fn reach(&self, id: PartId) -> Vec3 {
+        self.prims(id)
+            .iter()
+            .flat_map(Prim::corners)
+            .fold(Vec3::ZERO, |m, c| m.max(c.offset.abs()))
+    }
+}
+
+impl Prim {
+    pub(crate) fn corners(&self) -> impl Iterator<Item = Corner> + '_ {
+        let all: &[Corner] = match self {
+            Self::Box(c, _) => c,
+            Self::Triangle(c, _) => c,
+        };
+        all.iter().copied()
+    }
+}
+
+impl Shape {
+    fn emit(&self, finish: Surface, out: &mut Vec<Prim>) -> Result<(), String> {
+        match self {
+            Self::Box([lo, hi]) => {
+                if (0..3).any(|i| lo[i] == hi[i]) {
+                    return Err("a box needs extent along every axis".into());
+                }
+                out.push(Prim::Box([Corner::new(*lo), Corner::new(*hi)], finish));
+            }
+            Self::Arch(a) => {
+                if a.segments == 0 || a.rise <= 0. || a.inner.is_some_and(|r| r >= a.outer) {
+                    return Err("an arch needs segments, a rise and inner < outer".into());
+                }
+                let ring = |k: u8, r: f32, z: f32| arc(a.rise, a.segments, k, r, z);
+                let tri = |out: &mut Vec<Prim>, c: [Corner; 3]| out.push(Prim::Triangle(c, finish));
+                let quad = |out: &mut Vec<Prim>, [p, q, r, s]: [Corner; 4]| {
+                    tri(out, [p, q, r]);
+                    tri(out, [p, r, s]);
+                };
+                for k in 0..a.segments {
+                    for z in [-a.depth, a.depth] {
+                        let [o0, o1] = [ring(k, a.outer, z), ring(k + 1, a.outer, z)];
+                        if let Some(inner) = a.inner {
+                            quad(out, [ring(k, inner, z), o0, o1, ring(k + 1, inner, z)]);
+                        } else {
+                            tri(out, [centre(a.rise, z), o0, o1]);
+                        }
+                    }
+                    // Close the soffit and the extrados across the depth.
+                    for r in a.inner.into_iter().chain([a.outer]) {
+                        quad(
+                            out,
+                            [
+                                ring(k, r, -a.depth),
+                                ring(k + 1, r, -a.depth),
+                                ring(k + 1, r, a.depth),
+                                ring(k, r, a.depth),
+                            ],
+                        );
+                    }
+                }
+            }
+            Self::Spandrel(s) => {
+                if s.segments < 2 || s.rise <= 0. {
+                    return Err("a spandrel needs at least two segments and a rise".into());
+                }
+                // Each half fans from its square corner over a quarter of
+                // the arch, closed by the jamb below and the head above.
+                let half = s.segments / 2;
+                let point = |anchor: [f32; 2], offset: [f32; 2], z| Corner {
+                    anchor: Vec3::new(anchor[0], anchor[1], 0.),
+                    offset: Vec3::new(offset[0], offset[1], z),
+                };
+                for (side, ks) in [(1., 0..=half), (-1., half..=s.segments)] {
+                    for z in [-s.depth, s.depth] {
+                        let corner = point([side, 1.], [side * s.corner[0], s.corner[1]], z);
+                        let jamb = point([side, 1.], [side * s.corner[0], -s.rise], z);
+                        let head = point([0., 1.], [0., s.corner[1]], z);
+                        let curve = ks.clone().map(|k| arc(s.rise, s.segments, k, s.radius, z));
+                        let mut rim: Vec<Corner> = curve.collect();
+                        if side > 0. {
+                            rim.insert(0, jamb);
+                            rim.push(head);
+                        } else {
+                            rim.insert(0, head);
+                            rim.push(jamb);
+                        }
+                        for pair in rim.windows(2) {
+                            out.push(Prim::Triangle([corner, pair[0], pair[1]], finish));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn centre(rise: f32, z: f32) -> Corner {
+    Corner {
+        anchor: Vec3::new(0., 1., 0.),
+        offset: Vec3::new(0., -rise, z),
+    }
+}
+
+// The arch follows the frame's width and the recipe's rise. With a rise
+// equal to the half-width it is a semicircle.
+fn arc(rise: f32, segments: u8, k: u8, radius: f32, z: f32) -> Corner {
+    let (sin, cos) = (PI * f32::from(k) / f32::from(segments)).sin_cos();
+    Corner {
+        anchor: Vec3::new(cos, 1., 0.),
+        offset: Vec3::new(cos * radius, sin * (rise + radius) - rise, z),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kit_part_loads_and_bad_recipes_fail() {
+        let parts = parts();
+        for name in ["block", "glazed", "arched", "entrance", "chimney"] {
+            assert!(!parts.prims(parts.id(name)).is_empty(), "{name}");
+        }
+        for bad in [
+            r#"{"p": []}"#,
+            r#"{"p": [{"box": [[[0,0],[0,0],[0,0]],[[0,0],[1,0],[1,0]]], "finish": "frame"}]}"#,
+            r#"{"p": [{"box": [[[-2,0],[-1,0],[-1,0]],[[1,0],[1,0],[1,0]]], "finish": "frame"}]}"#,
+            r#"{"p": [{"arch": {"rise": 0.3, "segments": 4, "inner": 0.1, "outer": 0.05, "depth": 0.1}, "finish": "frame"}]}"#,
+        ] {
+            assert!(Parts::load(bad).is_err(), "{bad}");
+        }
+    }
+}

@@ -89,11 +89,12 @@ impl Water {
             .map(|bounds| Chunk::new(0, 0, bounds))
             .collect();
         // A turning rotor moves as the water does, wherever it stands.
+        let parts = crate::kit::parts::parts();
         for bounds in mesh
             .blocks
-            .turning
+            .placed
             .iter()
-            .filter_map(super::mesh::Turning::sweep)
+            .filter_map(|(part, p)| p.sweep(parts.reach(*part)))
         {
             water.turning += 1;
             water.moving.push(Chunk::new(0, 0, bounds));
@@ -111,10 +112,18 @@ impl Water {
 pub(super) struct BlockBatch {
     pub poses: gpu::Buffer,
     pub count: u32,
-    /// Rotor pieces and their count, if the page has any.
-    pub turning: Option<(gpu::Buffer, u32)>,
+    /// Shared part placements, if the page has any.
+    pub parts: Option<PartBatch>,
     pub chunks: Vec<Chunk>,
     pub roofs: BTreeMap<String, Range<u32>>,
+}
+
+pub(super) struct PartBatch {
+    pub instances: gpu::Buffer,
+    /// Contiguous instances of each part.
+    pub ranges: Vec<(crate::kit::parts::PartId, Range<u32>)>,
+    /// Sorted instance indices in each site's roof, hidden with it.
+    pub roofs: BTreeMap<String, Vec<u32>>,
 }
 
 pub(super) enum Kind {
@@ -141,7 +150,7 @@ impl Page {
     pub(crate) fn vertex_bytes(&self) -> u64 {
         self.vertices.size()
             + self.blocks.as_ref().map_or(0, |b| {
-                b.poses.size() + b.turning.as_ref().map_or(0, |(t, _)| t.size())
+                b.poses.size() + b.parts.as_ref().map_or(0, |p| p.instances.size())
             })
     }
 
@@ -958,22 +967,23 @@ impl Renderer {
         let bytes = bytemuck::cast_slice(&mesh.vertices);
         let index_bytes = bytemuck::cast_slice(&mesh.indices);
         let poses = bytemuck::cast_slice(&mesh.blocks.poses);
-        let turning: &[u8] = bytemuck::cast_slice(&mesh.blocks.turning);
+        let placed: Vec<_> = mesh.blocks.placed.iter().map(|(_, p)| *p).collect();
+        let instances: &[u8] = bytemuck::cast_slice(&placed);
         if bytes
             .len()
             .max(index_bytes.len())
             .max(poses.len())
-            .max(turning.len()) as u64
+            .max(instances.len()) as u64
             > self.device.limits().max_buffer_size
             || mesh.indices.len() > u32::MAX as usize
         {
             return Err("scene exceeds the device vertex or index buffer limit".into());
         }
         #[cfg(test)]
-        super::submitted_bytes(bytes.len() + index_bytes.len() + poses.len() + turning.len());
+        super::submitted_bytes(bytes.len() + index_bytes.len() + poses.len() + instances.len());
         #[cfg(any(test, feature = "viewer"))]
         let water = Water::of(&mesh);
-        let blocks = (!poses.is_empty() || !turning.is_empty()).then(|| {
+        let blocks = (!poses.is_empty() || !instances.is_empty()).then(|| {
             Box::new(BlockBatch {
                 poses: self
                     .device
@@ -983,15 +993,25 @@ impl Renderer {
                         usage: gpu::BufferUsages::VERTEX,
                     }),
                 count: mesh.blocks.poses.len() as u32,
-                turning: (!turning.is_empty()).then(|| {
-                    let buffer = self
+                parts: (!instances.is_empty()).then(|| PartBatch {
+                    instances: self
                         .device
                         .create_buffer_init(&gpu::util::BufferInitDescriptor {
-                            label: Some("turning blocks"),
-                            contents: turning,
+                            label: Some("part placements"),
+                            contents: instances,
                             usage: gpu::BufferUsages::VERTEX,
-                        });
-                    (buffer, mesh.blocks.turning.len() as u32)
+                        }),
+                    ranges: mesh
+                        .blocks
+                        .placed
+                        .chunk_by(|a, b| a.0 == b.0)
+                        .scan(0, |start, run| {
+                            let range = *start..*start + run.len() as u32;
+                            *start = range.end;
+                            Some((run[0].0, range))
+                        })
+                        .collect(),
+                    roofs: mesh.blocks.placed_roofs,
                 }),
                 chunks: mesh.blocks.chunks,
                 roofs: mesh.blocks.roofs,

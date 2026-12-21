@@ -279,7 +279,7 @@ impl Batch {
 enum Input {
     Static,
     Blocks,
-    Turning,
+    Parts,
     Trees,
     Walkers,
     Rigid,
@@ -288,7 +288,7 @@ enum Input {
 struct Pass {
     scene: Batch,
     blocks: Batch,
-    turning: Batch,
+    parts: Batch,
     trees: Batch,
     walkers: Batch,
     rigid: Batch,
@@ -309,6 +309,7 @@ pub(crate) struct Renderer {
     bodies: Vec<std::ops::Range<u32>>,
     carts: Vec<std::ops::Range<u32>>,
     cube: gpu::Buffer,
+    parts: SharedParts,
     trees: [trees::Template; 2],
     #[cfg(test)]
     tree_draws: [Vec<trees::Submission>; 2],
@@ -316,6 +317,68 @@ pub(crate) struct Renderer {
     cart_poses: gpu::Buffer,
     wear_bytes: u64,
     wear_upload: u64,
+}
+
+/// Every kit part's mesh, uploaded once and drawn by each placement.
+struct SharedParts {
+    vertices: gpu::Buffer,
+    indices: gpu::Buffer,
+    ranges: Vec<std::ops::Range<u32>>,
+}
+
+impl SharedParts {
+    fn new(device: &gpu::Device) -> Self {
+        let meshes = mesh::PartMeshes::build();
+        let buffer = |label, contents, usage| {
+            device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents,
+                usage,
+            })
+        };
+        Self {
+            vertices: buffer(
+                "shared part vertices",
+                bytemuck::cast_slice(&meshes.vertices),
+                gpu::BufferUsages::VERTEX,
+            ),
+            indices: buffer(
+                "shared part indices",
+                bytemuck::cast_slice(&meshes.indices),
+                gpu::BufferUsages::INDEX,
+            ),
+            ranges: meshes.ranges,
+        }
+    }
+
+    fn triangles(&self, part: crate::kit::parts::PartId) -> u32 {
+        self.ranges[usize::from(part.0)].len() as u32 / 3
+    }
+
+    fn uploaded(&self, parts: &buffers::PartBatch) -> u32 {
+        parts
+            .ranges
+            .iter()
+            .map(|(part, r)| self.triangles(*part) * r.len() as u32)
+            .sum()
+    }
+}
+
+/// Split an instance range around sorted hidden instances.
+fn shown(range: std::ops::Range<u32>, hidden: &[u32]) -> impl Iterator<Item = std::ops::Range<u32>> {
+    let start = hidden.partition_point(|&i| i < range.start);
+    let end = hidden.partition_point(|&i| i < range.end);
+    let cuts = &hidden[start..end];
+    let mut from = range.start;
+    cuts.iter()
+        .map(Some)
+        .chain([None])
+        .filter_map(move |cut| {
+            let to = cut.map_or(range.end, |&c| c);
+            let shown = from..to;
+            from = to + 1;
+            (!shown.is_empty()).then_some(shown)
+        })
 }
 
 pub(crate) struct Target {
@@ -382,8 +445,8 @@ fn pipeline(
         (false, Input::Static) => "project",
         (true, Input::Blocks) => "block_shadow",
         (false, Input::Blocks) => "block_project",
-        (true, Input::Turning) => "turning_shadow",
-        (false, Input::Turning) => "turning_project",
+        (true, Input::Parts) => "part_shadow",
+        (false, Input::Parts) => "part_project",
         (true, Input::Walkers) => "body_shadow",
         (false, Input::Walkers) => "body_project",
         (true, Input::Rigid) => "rigid_shadow",
@@ -397,11 +460,18 @@ fn pipeline(
         step_mode: gpu::VertexStepMode::Instance,
         attributes: &gpu::vertex_attr_array![0=>Float32x3,1=>Unorm8x4,2=>Float32x3,3=>Float32x3,4=>Float32x3],
     })];
-    let turning_layout = [Some(gpu::VertexBufferLayout {
-        array_stride: size_of::<mesh::Turning>() as u64,
-        step_mode: gpu::VertexStepMode::Instance,
-        attributes: &gpu::vertex_attr_array![0=>Float32x3,1=>Unorm8x4,2=>Float32x3,3=>Float32x3,4=>Float32x3,5=>Float32x4,6=>Float32x3],
-    })];
+    let part_layout = [
+        Some(gpu::VertexBufferLayout {
+            array_stride: size_of::<mesh::Placed>() as u64,
+            step_mode: gpu::VertexStepMode::Instance,
+            attributes: &gpu::vertex_attr_array![0=>Float32x3,1=>Unorm8x4,2=>Float32x3,3=>Float32x3,4=>Float32x3,5=>Float32x4,6=>Float32x3,7=>Unorm8x4],
+        }),
+        Some(gpu::VertexBufferLayout {
+            array_stride: size_of::<mesh::PartVertex>() as u64,
+            step_mode: gpu::VertexStepMode::Vertex,
+            attributes: &gpu::vertex_attr_array![8=>Float32x3,9=>Float32x3,10=>Unorm8x4],
+        }),
+    ];
     let scene_layout = [Some(gpu::VertexBufferLayout {
         array_stride: size_of::<Vertex>() as u64,
         step_mode: gpu::VertexStepMode::Vertex,
@@ -448,7 +518,7 @@ fn pipeline(
             buffers: match input {
                 Input::Static => &scene_layout,
                 Input::Blocks => &block_layout,
-                Input::Turning => &turning_layout,
+                Input::Parts => &part_layout,
                 Input::Trees => &tree_layout,
                 Input::Walkers => &body_layout,
                 Input::Rigid => &rigid_layout,
@@ -691,7 +761,7 @@ impl Renderer {
             Pass {
                 scene: batch(Input::Static),
                 blocks: batch(Input::Blocks),
-                turning: batch(Input::Turning),
+                parts: batch(Input::Parts),
                 trees: batch(Input::Trees),
                 walkers: batch(Input::Walkers),
                 rigid: batch(Input::Rigid),
@@ -704,6 +774,7 @@ impl Renderer {
             contents: bytemuck::cast_slice(&*mesh::CUBE),
             usage: gpu::BufferUsages::INDEX,
         });
+        let parts = SharedParts::new(&device);
         let (mut vertices, bodies) = Walker::templates();
         let carts = Rigid::templates(&mut vertices);
         let template = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
@@ -729,6 +800,7 @@ impl Renderer {
             carts,
             cart_poses,
             cube,
+            parts,
             trees,
             #[cfg(test)]
             tree_draws: Default::default(),
@@ -895,7 +967,7 @@ impl Renderer {
                     buffers::Kind::Indexed { .. } => {
                         p.count / 3
                             + p.blocks.as_ref().map_or(0, |b| {
-                                12 * (b.count + b.turning.as_ref().map_or(0, |(_, n)| *n))
+                                12 * b.count + b.parts.as_ref().map_or(0, |p| self.parts.uploaded(p))
                             })
                     }
                     buffers::Kind::Trees { fir, .. } => {
@@ -1009,20 +1081,29 @@ impl Renderer {
                     pass.draw_indexed(0..36, 0, range);
                 });
             }
-            let mut turning_bound = false;
+            let mut parts_bound = false;
             for blocks in geometry.pages().filter_map(|p| p.blocks.as_deref()) {
-                let Some((turning, count)) = &blocks.turning else {
+                let Some(parts) = &blocks.parts else {
                     continue;
                 };
-                if !turning_bound {
-                    batches.turning.bind(&mut pass, &mut stats);
-                    pass.set_index_buffer(self.cube.slice(..), gpu::IndexFormat::Uint32);
-                    turning_bound = true;
+                if !parts_bound {
+                    batches.parts.bind(&mut pass, &mut stats);
+                    pass.set_vertex_buffer(1, self.parts.vertices.slice(..));
+                    pass.set_index_buffer(self.parts.indices.slice(..), gpu::IndexFormat::Uint32);
+                    parts_bound = true;
                 }
-                pass.set_vertex_buffer(0, turning.slice(..));
-                *total += 12 * count;
-                stats.record(36, *count);
-                pass.draw_indexed(0..36, 0, 0..*count);
+                pass.set_vertex_buffer(0, parts.instances.slice(..));
+                let hidden = skip
+                    .and_then(|id| parts.roofs.get(id))
+                    .map_or(&[][..], Vec::as_slice);
+                for (part, range) in &parts.ranges {
+                    let mesh = self.parts.ranges[usize::from(part.0)].clone();
+                    for instances in shown(range.clone(), hidden) {
+                        *total += self.parts.triangles(*part) * instances.len() as u32;
+                        stats.record(mesh.len(), instances.len() as u32);
+                        pass.draw_indexed(mesh.clone(), 0, instances);
+                    }
+                }
             }
             let mut active = None;
             for page in geometry.pages() {
