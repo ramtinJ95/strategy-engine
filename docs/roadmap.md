@@ -44,7 +44,7 @@ We start building the game in [docs/design.md](design.md) (*A siege on the river
 
 ### A2. Streamed river valley, bridge & placement controls
 
-**Today:** 3 km camera streaming (#41–#43, #51, #53), cross-seam water fields (#48, #49), headless cross-region routing/traffic/supply (#81, #101, #120, #146, #167, #177, #191, #212), diagonal hill roads (#176), a retained dry landing (#203), and CLI-only live road closure (#210) exist. Walkers still cannot cross water, rivers remain overly grid-aligned (~64% along 8 lattice directions), and the interactive viewer does not yet run live gameplay over streamed regions.
+**Today:** 3 km camera streaming (#41–#43, #51, #53), cross-seam water fields (#48, #49), headless cross-region routing/traffic/supply (#81, #101, #120, #146, #167, #177, #191, #212), diagonal hill roads (#176), a retained dry landing (#203), and CLI-only live road closure (#210) exist. Walkers still cannot cross water and rivers remain overly grid-aligned (~64% along 8 lattice directions). The viewer now plays a fixed two-carrier grain delivery on a navigation-baked package: carriers cross a region seam while the camera is away and their regions stay pinned (#234, `tests/traces/streamed-delivery.jsonl`). Editing, production chains, time of day and larger crews still run only in resident worlds.
 
 **To build:**
 - [ ] **Streaming active in the playable valley:** Keep region streaming and actor-driven chunk pinning active from the start in the default viewer so camera pans and off-camera work operate seamlessly across region seams without reloading or losing connections.
