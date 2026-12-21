@@ -145,15 +145,43 @@ fn accepted_edits_end_delivery_and_queries_describe_a_new_trip() {
     crosses(&route, [-4., -6.], [4., -6.]);
     forecast(&trip, 35., 1050);
 
-    // Replacing the very same mill ends the trial too. Moving it east adds 2 m.
-    for (x, door, metres, ticks) in [(14, 11., 23., 690), (16, 13., 25., 750)] {
-        let (route, trip) = after_edit(map(), &mill(x));
-        assert_eq!(
-            route["via"].as_array().unwrap().last().unwrap()["at"],
-            json!([door, 0.])
+    // Resubmitting the very same mill still ends the trial.
+    let (_, trip) = after_edit(map(), &mill(14));
+    forecast(&trip, 23., 690);
+}
+
+#[test]
+fn occupied_destination_move_waits_for_the_last_crew_member_at_home() {
+    // 23 m × 60 Hz / (2 m/s) = 690 ticks. Four releases 30 ticks apart:
+    // outbound tail 780, turn on 781, home tail 781 + 90 + 690 = 1,561.
+    // At 700 only the leader (690, then 720) has credited a unit.
+    let input = |tick| delivery().replace("\"ticks\":160", &format!("\"ticks\":{tick}"));
+    let edit = mill(16);
+    for tick in [160, 700, 780, 781, 1000, 1560] {
+        refused(
+            &input(tick),
+            &edit,
+            "cannot move destination mill until crews are home",
+            READ,
         );
-        forecast(&trip, metres, ticks);
     }
+    let out = run(
+        engine(),
+        &format!(
+            "{}{edit}\n{}\n",
+            input(1561),
+            include_str!("../traces/road-closure.jsonl")
+                .lines()
+                .next()
+                .unwrap()
+        ),
+        true,
+    );
+    assert_eq!(out[2]["tick"], 1561);
+    assert_eq!(out[2]["lanes"][0]["arrived"], 4);
+    assert_eq!(out[4], json!({"result":"applied"}));
+    // +2 m after the move.
+    forecast(&out[5], 25., 750);
 }
 
 #[test]

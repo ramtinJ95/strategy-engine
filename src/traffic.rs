@@ -689,6 +689,24 @@ impl Traffic {
         self.status == TrafficStatus::Running
     }
 
+    pub(super) fn destination_occupied(&self, id: &str) -> bool {
+        let mut people = self.agents.as_slice();
+        self.lanes.iter().any(|lane| {
+            let group = people.split_off(..usize::from(lane.flow.count)).unwrap();
+            if lane.flow.to != id || lane.active == 0 {
+                return false;
+            }
+            // The grant may not have a single departure yet. Conversely,
+            // everyone at the far door is still away until the return ends.
+            if lane.returning {
+                lane.arrived < lane.active
+            } else {
+                group.iter().any(|a| a.position.is_some())
+                    || (lane.arrived != 0 && (lane.delivery.is_some() || lane.needs_turn()))
+            }
+        })
+    }
+
     pub fn shipments(&self) -> impl Iterator<Item = (&Flow, &Manifest)> {
         self.lanes
             .iter()

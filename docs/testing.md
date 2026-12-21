@@ -5231,6 +5231,13 @@ the identical mill or cutting the only connection ends the trial. A
 rejected layout instead leaves the next tick's replies byte-for-byte
 identical to an untouched session.
 
+Moving the mill with `site` from x = 14 to 16 while its crew is away
+returns `cannot move destination mill until crews are home`, even without
+a road closure. Previewing that move is still allowed. From the first
+departure through tick 1,560 the delivery stays intact. The same move
+applies when the fourth carrier reaches home at 1,561, one tick before
+the idle crew is retired. A queued crew that has not left does not count.
+
 To keep the delivery running, [divert a held convoy](#divert-a-loaded-convoy)
 before it passes the fork. This excludes one road for one leg, not for
 other lanes. It does not rebuild access paths: avoiding `avenue1` on
