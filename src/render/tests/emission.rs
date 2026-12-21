@@ -237,16 +237,49 @@ fn emission_requires_a_lantern_not_just_cap_paint() {
 #[test]
 fn emission_requires_glass_not_just_a_pane_sized_wall() {
     // South entrance plane: half the 5 m depth less half the 16 cm wall.
-    assert_unlit_block(
-        Part::Wall,
-        Vec3::new(1., 1.5, 2.42),
-        [
-            Vec3::X * 0.3,
-            Vec3::Y * 0.5,
-            Vec3::Z * (geometry::PANE_DEPTH * 0.5),
-        ],
-        geometry::TIMBER,
-    );
+    // The cap shares the plain finish with glass, not its pigment.
+    for paint in [geometry::TIMBER, geometry::LANTERN_CAP] {
+        assert_unlit_block(
+            Part::Wall,
+            Vec3::new(1., 1.5, 2.42),
+            [
+                Vec3::X * 0.3,
+                Vec3::Y * 0.5,
+                Vec3::Z * (geometry::PANE_DEPTH * 0.5),
+            ],
+            paint,
+        );
+    }
+}
+
+#[test]
+fn emission_follows_east_and_west_entrances_near_the_map_limit() {
+    let lamps = serde_json::from_str(PANES).unwrap();
+    for x in [-9990., -5000., 5000., 9990.] {
+        for (door, sign) in [(Side::East, 1.), (Side::West, -1.)] {
+            let mut world = World::default();
+            let mut hall = crate::Site::new([x, -x], [5., 6.], Some(door));
+            crate::kit::kit()
+                .unwrap()
+                .roll(&mut hall, crate::Archetype::House, 25);
+            hall.construction.as_mut().unwrap().front_bay = crate::Bay::Window;
+            world.place("hall".into(), hall).unwrap();
+            let mesh = Mesh::default()
+                .with_sites::<false>(&mut [("hall", &world.sites["hall"])], Some(lamps));
+            // Two 4 cm panes centred 2.42 m out, one on each side of the door.
+            let mut panes = [0; 2];
+            for v in mesh.vertices.iter().filter(|v| v.paint[3] == 131) {
+                let [vx, _, vz] = v.position;
+                let depth = sign * (vx - x as f32);
+                assert!(
+                    ((depth - 2.42).abs() - 0.02).abs() < 0.002,
+                    "{x} {door:?}: {depth}"
+                );
+                panes[usize::from(vz > -x as f32)] += 1;
+            }
+            assert_eq!(panes, [8, 8], "{x} {door:?}");
+        }
+    }
 }
 
 // A box projects to the sum of three line segments. Test the pixel square
@@ -282,7 +315,12 @@ fn masks(world: &World, c: Camera) -> Vec<Mask> {
                 let Shape::Block { center, axes } = shape else {
                     continue;
                 };
-                let cap = part == Part::Roof && axes.iter().all(|a| a.length() == 0.125);
+                // A lantern sits over the centre. The equally sized cap of
+                // an unfitted sails hub projects beyond the gable instead.
+                let cap = part == Part::Roof
+                    && center.x == origin.x
+                    && center.z == origin.z
+                    && axes.iter().all(|a| a.length() == 0.125);
                 // Only glazing is 4 cm thick on a wall facing the door side.
                 let pane = part == Part::Wall
                     && (center - origin).dot(front) > 0.
@@ -306,6 +344,26 @@ fn masks(world: &World, c: Camera) -> Vec<Mask> {
         }
     }
     masks
+}
+
+#[test]
+fn emission_mask_excludes_the_unfitted_sails_hub() {
+    let world = load("grade");
+    let c = Camera::default().resolve().unwrap();
+    let mask = masks(&world, c);
+    for (id, lantern) in [("east", false), ("south", true)] {
+        let mut cubes = 0;
+        for (shape, _) in &world.sites[id].model.pieces {
+            if let Shape::Block { center, axes } = shape
+                && axes.iter().all(|a| a.length() == 0.125)
+            {
+                cubes += 1;
+                let p = c.project(*center);
+                assert_eq!(mask.iter().any(|m| m.cap && m.covers(p)), lantern, "{id}");
+            }
+        }
+        assert_eq!(cubes, 1, "{id}");
+    }
 }
 
 #[test]

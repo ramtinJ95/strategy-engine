@@ -15,6 +15,8 @@ mod routes;
 pub mod scenario;
 mod spatial;
 mod terrain;
+#[cfg(test)]
+mod test_alloc;
 pub mod traffic;
 #[cfg(feature = "viewer")]
 pub mod viewer;
@@ -120,6 +122,11 @@ pub enum Command {
         speed: f64,
         width: f64,
         height: f64,
+    },
+    /// Compare active legs with one hypothetical edit. Each affected group
+    /// reports its exact count and the first 256 resident IDs in ascending order.
+    CandidateImpact {
+        edit: CandidateEdit,
     },
     /// Return a top-down SVG of the same geometry used by inspect.
     Preview {},
@@ -449,7 +456,7 @@ pub struct World {
     sites: BTreeMap<String, PlacedSite>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 enum Trial {
     Solo(Motion),
     Traffic(Traffic),
@@ -468,12 +475,27 @@ fn step_trial<T>(trial: Option<&mut T>, ticks: u32) -> Result<&mut T, String> {
 }
 
 impl Trial {
-    #[cfg(feature = "viewer")]
     fn clock(&self) -> (u64, bool) {
         match self {
             Self::Solo(m) => (m.tick, m.moving()),
             Self::Traffic(t) => (t.tick, t.moving()),
         }
+    }
+
+    fn advance(&mut self, ticks: u32, compact: bool) -> Result<Option<traffic::Census>, String> {
+        match self {
+            Self::Solo(_) if compact => return Err("start a traffic trial first".into()),
+            Self::Solo(m) => {
+                m.advance(ticks);
+            }
+            Self::Traffic(t) => {
+                t.advance(ticks)?;
+                if compact {
+                    return Ok(Some(t.census()));
+                }
+            }
+        }
+        Ok(None)
     }
 
     fn reply(&self) -> Reply<'_> {
@@ -552,6 +574,7 @@ pub enum Reply<'a> {
         via: Vec<RoutePoint<'a>>,
     },
     CandidateRoute(CandidateRoute),
+    CandidateImpact(traffic::impact::CandidateImpact),
     Preview {
         svg: String,
     },
@@ -969,20 +992,13 @@ impl Session {
             .ok_or("start a travel or traffic trial first")?;
         // Count the accepted prefix even if production refuses the next
         // tick. Traffic commits its tick only after dispatch succeeds.
-        let (accepted, result) = match trial {
-            Trial::Solo(_) if compact => return Err("start a traffic trial first".into()),
-            Trial::Solo(m) => (m.advance(ticks), Ok(())),
-            Trial::Traffic(t) => {
-                let before = t.tick;
-                let result = t.advance(ticks);
-                ((t.tick - before) as u32, result)
-            }
-        };
+        let before = trial.clock().0;
+        let result = trial.advance(ticks, compact);
+        let accepted = (trial.clock().0 - before) as u32;
         self.world.environment.advance(accepted);
-        result?;
-        Ok(match trial {
-            Trial::Traffic(t) if compact => Reply::Census(t.census()),
-            _ => trial.reply(),
+        Ok(match result? {
+            Some(census) => Reply::Census(census),
+            None => trial.reply(),
         })
     }
 
@@ -1134,6 +1150,12 @@ impl Session {
                     .candidate_route(edit, from, to, speed, width, height)
                     .map(Reply::CandidateRoute);
             }
+            Command::CandidateImpact { edit } => {
+                let Some(Trial::Traffic(t)) = &self.trial else {
+                    return Err("start a traffic trial first".into());
+                };
+                return t.candidate_impact(world, edit).map(Reply::CandidateImpact);
+            }
             Command::Surface { at, level } => {
                 if !in_bounds(at.into()) {
                     return Err("surface query outside +/-10000 m".into());
@@ -1226,7 +1248,7 @@ impl Session {
                 let Some(Trial::Traffic(t)) = &mut self.trial else {
                     return Err("start a traffic trial first".into());
                 };
-                t.control(world, lane, action)?;
+                t.control(Some(world), lane, action)?;
                 return Ok(Reply::Traffic(t));
             }
             Command::Resident { id } => {

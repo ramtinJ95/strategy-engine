@@ -49,9 +49,12 @@ fn daylight_traffic_reaches_a_receiver_below_zero() {
     assert!(c.traffic_view(-9., Some(afternoon.direction))(near));
     assert!(!c.traffic_view(-9., Some(camera::SUN))(near));
     // At noon the raw ray reaches 4 + 2 + 2.12 × √(1 + .65² + .42²)
-    // = 8.681 m. The 1.4 minimum extends this to 8.968 m.
-    let noon_edge = DVec3::new(-8.85, -7.88, 0.);
-    assert!(c.traffic_view(-9., Some(camera::SUN))(noon_edge));
+    // = 8.681 m. A 1.35 minimum would still keep 8.85 m (reach 8.862 m).
+    // Bracket the 1.4 minimum: 4 + 2 + 2.12 × 1.4 = 8.968 m.
+    let noon = c.traffic_view(-9., Some(camera::SUN));
+    for (x, expected) in [(-8.85, true), (-8.9679, true), (-8.9681, false)] {
+        assert_eq!(noon(DVec3::new(x, -7.88, 0.)), expected, "noon x={x}");
+    }
 }
 
 #[test]

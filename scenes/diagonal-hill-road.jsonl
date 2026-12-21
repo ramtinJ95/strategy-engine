@@ -1,0 +1,8 @@
+{"op":"map","plan":{"sites":{"west":{"center":[-55,-50],"size":[4,5],"door":"east","door_angle":90},"east":{"center":[55,50],"size":[4,5],"door":"west","door_angle":90}},"relief":{"seed":73,"peak":1.5,"half_pass":10},"roads":{"climb":{"native_width":1.2,"points":[[-50,-50],[50,50]]}}}}
+{"op":"route","from":"west","to":"east"}
+{"op":"forecast","route":{"between":{"from":"west","to":"east"}},"speed":2,"width":0.6,"height":1.8}
+{"op":"travel","route":{"between":{"from":"west","to":"east"}},"speed":2,"width":0.6,"height":1.8}
+{"op":"step","ticks":1000}
+{"op":"step","ticks":2462}
+{"op":"step","ticks":999}
+{"op":"step","ticks":1}
