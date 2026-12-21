@@ -69,20 +69,21 @@ impl Session {
             CandidateEdit::Remove { id } if self.world.sites.contains_key(id) => {
                 return Err("candidate edit can only remove a road".into());
             }
-            CandidateEdit::Remove { id } => {
-                if let Err(error) = self.check_road_edit(id) {
-                    return Ok(invalid(error));
-                }
-            }
             _ => {}
         }
-        let mut scratch = self.world.clone();
-        let applied = match edit {
-            CandidateEdit::Site { id, site } => scratch.place(id, site),
-            CandidateEdit::Remove { id } => scratch.remove(&id),
+        // Commit the edit on a scratch session through the same layer rule,
+        // so the preview answers exactly what the commit would do.
+        let mut scratch = Session {
+            world: self.world.clone(),
+            closed_road: self.closed_road.clone(),
+            ..Session::default()
         };
-        Ok(match applied {
-            Ok(()) => inspect(&scratch, self.closed_road.as_deref()),
+        let command = match edit {
+            CandidateEdit::Site { id, site } => Command::Site { id, site },
+            CandidateEdit::Remove { id } => Command::Remove { id },
+        };
+        Ok(match scratch.apply(command) {
+            Ok(_) => inspect(&scratch.world, scratch.closed_road.as_deref()),
             Err(error) => invalid(error),
         })
     }

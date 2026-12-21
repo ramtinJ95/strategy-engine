@@ -34,7 +34,7 @@ pub use candidate::{CandidateEdit, CandidateRoute};
 pub use closure::{ClosureAction, RoadClosure};
 pub use environment::{Environment, RainSample, Weather};
 pub use fingerprint::Fingerprint;
-pub use generate::{Few, Landscape, Recipe, RecipeWall, Siting};
+pub use generate::{Cover, Few, Landscape, Recipe, RecipeWall, Siting};
 pub use geometry::{Doorway, Hit, SupportGroup, SupportSlot, SupportState};
 use glam::DVec2;
 pub use kit::{Archetype, Bay, Construction, CrownClearance, Finish, Roof};
@@ -459,6 +459,10 @@ pub struct Plan {
     #[serde(default)]
     pub roads: BTreeMap<String, Road>,
     pub sites: BTreeMap<String, Site>,
+    /// Generated trees and rocks, re-derived after land and water edits.
+    /// Sites not owned here are authored and never regenerated.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cover: Option<Box<Cover>>,
 }
 
 /// Publish validated plan and derived geometry together. Only the plan is
@@ -534,6 +538,8 @@ pub struct World {
     auto_roads: bool,
     roads: BTreeMap<String, Road>,
     sites: BTreeMap<String, PlacedSite>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cover: Option<Box<Cover>>,
     /// A region map's relief plan and bench, when the baked field itself is
     /// not resident. Door approaches keep off the same ungraded ground.
     #[serde(skip)]
@@ -981,6 +987,19 @@ impl World {
         })
     }
 
+    /// Keep the earlier geometry of every site that was rebuilt to the
+    /// same model, so the renderer reuploads only what actually changed.
+    fn share_models(&mut self, before: &World) {
+        for (id, site) in &mut self.sites {
+            if let Some(old) = before.sites.get(id)
+                && !Arc::ptr_eq(&old.model, &site.model)
+                && old.model == site.model
+            {
+                site.model = old.model.clone();
+            }
+        }
+    }
+
     fn place(&mut self, id: String, site: Site) -> Result<(), String> {
         let placed = self.replacement(&id, site)?;
         self.edit_site(id, Some(placed))
@@ -1255,6 +1274,36 @@ impl World {
     }
 }
 
+/// What an edit invalidates once committed: every edit ends the running
+/// trial; a replaced map also drops the road closure and replaced ground
+/// drops the worn paths painted on it.
+#[derive(Clone, Copy)]
+struct Settle {
+    closure: bool,
+    wear: bool,
+}
+
+impl Settle {
+    /// `None` for commands that are not edits of the world.
+    fn of(command: &Command) -> Option<Self> {
+        let (closure, wear) = match command {
+            Command::Generate { .. } | Command::Map { .. } | Command::Reset {} => (true, true),
+            Command::Relief { .. } | Command::Terrain { .. } => (false, true),
+            Command::Hydrology { .. }
+            | Command::MoveStairs { .. }
+            | Command::Road { .. }
+            | Command::NativeRoad { .. }
+            | Command::Wall { .. }
+            | Command::Site { .. }
+            | Command::Vary { .. }
+            | Command::Remove { .. }
+            | Command::ClearMotion {} => (false, false),
+            _ => return None,
+        };
+        Some(Self { closure, wear })
+    }
+}
+
 impl Session {
     fn prepare_frame(&self, frame: &mut render::Frame, camera: Camera, floor: f32) {
         // Resolve light once, before traffic decides which casters to submit.
@@ -1306,19 +1355,83 @@ impl Session {
         self.apply(command)
     }
 
-    fn apply(&mut self, command: Command) -> Result<Reply<'_>, String> {
+    /// The layer rule: the world is always its layers evaluated in order.
+    /// An edit to land, water or an authored place lifts the generated
+    /// cover, applies, and plants the cover again. An imported plan is
+    /// evaluated the same way, so it equals the world its edits produce,
+    /// and a candidate preview runs this very path on a scratch session.
+    ///
+    /// The session rule: an edit is built and admitted in full before it
+    /// touches anything else in the session. Only a committed edit settles
+    /// what it invalidates (closure, wear, the running trial), so a refused
+    /// command leaves the whole session exactly as it was.
+    pub(crate) fn apply(&mut self, command: Command) -> Result<Reply<'_>, String> {
+        let Some(settle) = Settle::of(&command) else {
+            return self.apply_edit(command);
+        };
+        let generated = matches!(command, Command::Generate { .. });
+        self.build(command)?;
+        self.settle(settle);
+        Ok(if generated {
+            Reply::Generated { plan: &self.world }
+        } else {
+            Reply::Applied
+        })
+    }
+
+    /// Commit an edit to the world alone, or refuse it with the world as it was.
+    fn build(&mut self, command: Command) -> Result<(), String> {
+        let named = match &command {
+            Command::Site { id, .. } | Command::Vary { id, .. } | Command::Remove { id } => {
+                Some(id.clone())
+            }
+            Command::Map { .. }
+            | Command::Relief { .. }
+            | Command::Terrain { .. }
+            | Command::Hydrology { .. }
+            | Command::MoveStairs { .. }
+            | Command::Road { .. }
+            | Command::NativeRoad { .. }
+            | Command::Wall { .. } => None,
+            _ => return self.apply_edit(command).map(drop),
+        };
+        let import = matches!(&command, Command::Map { plan } if plan.cover.is_some());
+        if self.world.cover.is_none() && !import {
+            return self.apply_edit(command).map(drop);
+        }
+        // Build the candidate in place: lift the cover, apply the edit (an
+        // imported plan's cover arrives lifted from the map arm), plant.
+        let current = self.world.clone();
+        self.world.lift_cover(named.as_deref());
+        let built = self
+            .apply_edit(command)
+            .map(drop)
+            .and_then(|()| self.world.plant_cover());
+        let mut candidate = std::mem::replace(&mut self.world, current);
+        built?;
+        // Admission judges the finished candidate before it is published.
+        candidate.share_models(&self.world);
+        self.world.commit(candidate)
+    }
+
+    /// What a committed edit invalidates beyond the world it replaced. A
+    /// trial cannot outlive the geometry and derived paths it was built on.
+    fn settle(&mut self, settle: Settle) {
+        if settle.closure {
+            self.closed_road = None;
+        }
+        if settle.wear {
+            self.clear_wear();
+        }
+        self.end_trial();
+    }
+
+    fn apply_edit(&mut self, command: Command) -> Result<Reply<'_>, String> {
         if let Command::Road { id, .. } | Command::NativeRoad { id, .. } | Command::Remove { id } =
             &command
         {
             self.check_road_edit(id)?;
         }
-        let replace_map = matches!(
-            command,
-            Command::Map { .. }
-                | Command::Reset {}
-                | Command::Relief { .. }
-                | Command::Terrain { .. }
-        );
         // Borrow returned data from self.world directly so this mutable
         // borrow need not span the session's read-only frame preparation.
         let world = &mut self.world;
@@ -1333,13 +1446,7 @@ impl Session {
             return Err("spillway id does not match the current control".into());
         }
         match command {
-            Command::Generate { recipe } => {
-                world.commit(recipe.build()?)?;
-                self.closed_road = None;
-                self.clear_wear();
-                self.end_trial();
-                return Ok(Reply::Generated { plan: &self.world });
-            }
+            Command::Generate { recipe } => world.commit(recipe.build()?)?,
             Command::Map { plan } => {
                 let mut next = Session::default();
                 if let Some(t) = plan.terrace {
@@ -1382,15 +1489,23 @@ impl Session {
                         .place_bed(id.clone(), level, points, width, earthwork)
                         .map_err(|e| format!("road {id}: {e}"))?;
                 }
-                for (id, site) in plan.sites {
+                let mut sites = plan.sites;
+                let cover = plan.cover.map(|mut cover| {
+                    cover.lift_plan(&mut sites);
+                    cover
+                });
+                for (id, site) in sites {
                     let placed = next
                         .world
                         .prepare_site(&id, site)
                         .map_err(|e| format!("site {id}: {e}"))?;
                     next.world.sites.insert(id, placed);
                 }
+                if let Some(cover) = cover {
+                    cover.check(&next.world)?;
+                    next.world.cover = Some(cover);
+                }
                 world.commit(next.world)?;
-                self.closed_road = None;
             }
             Command::SetTime { minute } => {
                 world.environment.set_minute(minute)?;
@@ -1499,10 +1614,7 @@ impl Session {
                 world.place(id, site)?;
             }
             Command::Remove { id } => world.remove(&id)?,
-            Command::Reset {} => {
-                world.commit(World::default())?;
-                self.closed_road = None;
-            }
+            Command::Reset {} => world.commit(World::default())?,
             Command::Inspect {} => return Ok(Reply::Snapshot(self.snapshot())),
             Command::Support { site, without } => {
                 return self.world.support(&site, without.as_deref());
@@ -1742,12 +1854,7 @@ impl Session {
                 return capture.map(Reply::Capture);
             }
         }
-        // Only committed layout edits and clear_motion reach here. A trial
-        // cannot outlive the geometry and derived paths it was built against.
-        if replace_map {
-            self.clear_wear();
-        }
-        self.end_trial();
+        // Only edits reach here; `apply` settles the session once admitted.
         Ok(Reply::Applied)
     }
 }

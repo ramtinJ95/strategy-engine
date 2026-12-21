@@ -327,7 +327,7 @@ fn slopes_keep_cargo_clear_after_refitting_the_terrain() {
 }
 
 #[test]
-fn wet_forest_refits_after_a_release_without_moving_roots_into_water() {
+fn wet_forest_follows_a_release_without_moving_roots_into_water() {
     let Command::Generate { mut recipe } =
         serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap()
     else {
@@ -371,6 +371,8 @@ fn wet_forest_refits_after_a_release_without_moving_roots_into_water() {
     }
 }
 
+// Generated stands are re-derived on the new land: every crown fits the
+// ground it now stands on, and at least one tree moved or refit.
 fn check_refits(before: &World, after: &World) {
     let mut refits = 0;
     for (id, site) in &after.sites {
@@ -378,14 +380,13 @@ fn check_refits(before: &World, after: &World) {
             continue;
         };
         let old = &before.sites[id];
-        assert_eq!(site.center, old.center);
         let rebuilt = after.assemble(id, site.plan.clone());
         assert_eq!(
             tree.crown,
             rebuilt.model.tree.as_ref().unwrap().crown,
             "{id}"
         );
-        if tree.crown != old.model.tree.as_ref().unwrap().crown {
+        if site.center != old.center || tree.crown != old.model.tree.as_ref().unwrap().crown {
             refits += 1;
         }
     }
