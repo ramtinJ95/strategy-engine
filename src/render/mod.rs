@@ -145,9 +145,9 @@ impl DrawStats {
 
 const INITIAL_WALKERS: usize = 128;
 
-#[cfg(feature = "viewer")]
 /// Presentation seconds wrap here. Every surface motion cycle in
-/// settlement.wgsl divides it, so the wrap is seamless.
+/// settlement.wgsl and every rotor's turn divides it, so the wrap is
+/// seamless.
 pub(crate) const MOTION_PERIOD: f64 = 1024.;
 
 // Adjacent runs in template order. Never reorder the underlying simulation.
@@ -279,6 +279,7 @@ impl Batch {
 enum Input {
     Static,
     Blocks,
+    Turning,
     Trees,
     Walkers,
     Rigid,
@@ -287,6 +288,7 @@ enum Input {
 struct Pass {
     scene: Batch,
     blocks: Batch,
+    turning: Batch,
     trees: Batch,
     walkers: Batch,
     rigid: Batch,
@@ -380,6 +382,8 @@ fn pipeline(
         (false, Input::Static) => "project",
         (true, Input::Blocks) => "block_shadow",
         (false, Input::Blocks) => "block_project",
+        (true, Input::Turning) => "turning_shadow",
+        (false, Input::Turning) => "turning_project",
         (true, Input::Walkers) => "body_shadow",
         (false, Input::Walkers) => "body_project",
         (true, Input::Rigid) => "rigid_shadow",
@@ -392,6 +396,11 @@ fn pipeline(
         array_stride: size_of::<mesh::Block>() as u64,
         step_mode: gpu::VertexStepMode::Instance,
         attributes: &gpu::vertex_attr_array![0=>Float32x3,1=>Unorm8x4,2=>Float32x3,3=>Float32x3,4=>Float32x3],
+    })];
+    let turning_layout = [Some(gpu::VertexBufferLayout {
+        array_stride: size_of::<mesh::Turning>() as u64,
+        step_mode: gpu::VertexStepMode::Instance,
+        attributes: &gpu::vertex_attr_array![0=>Float32x3,1=>Unorm8x4,2=>Float32x3,3=>Float32x3,4=>Float32x3,5=>Float32x4,6=>Float32x4],
     })];
     let scene_layout = [Some(gpu::VertexBufferLayout {
         array_stride: size_of::<Vertex>() as u64,
@@ -439,6 +448,7 @@ fn pipeline(
             buffers: match input {
                 Input::Static => &scene_layout,
                 Input::Blocks => &block_layout,
+                Input::Turning => &turning_layout,
                 Input::Trees => &tree_layout,
                 Input::Walkers => &body_layout,
                 Input::Rigid => &rigid_layout,
@@ -681,6 +691,7 @@ impl Renderer {
             Pass {
                 scene: batch(Input::Static),
                 blocks: batch(Input::Blocks),
+                turning: batch(Input::Turning),
                 trees: batch(Input::Trees),
                 walkers: batch(Input::Walkers),
                 rigid: batch(Input::Rigid),
@@ -882,7 +893,11 @@ impl Renderer {
                 .pages()
                 .map(|p| match p.kind {
                     buffers::Kind::Indexed { .. } => {
-                        p.count / 3 + p.blocks.as_ref().map_or(0, |b| b.count * 12)
+                        p.count / 3
+                            + p.blocks.as_ref().map_or(0, |b| {
+                                12 * (b.count
+                                    + b.turning.as_ref().map_or(0, |(_, t)| t.len() as u32))
+                            })
                     }
                     buffers::Kind::Trees { fir, .. } => {
                         p.count * self.trees[usize::from(fir)].near / 3
@@ -994,6 +1009,22 @@ impl Renderer {
                     stats.record(36, range.len() as u32);
                     pass.draw_indexed(0..36, 0, range);
                 });
+            }
+            let mut turning_bound = false;
+            for blocks in geometry.pages().filter_map(|p| p.blocks.as_deref()) {
+                let Some((turning, pieces)) = &blocks.turning else {
+                    continue;
+                };
+                let count = &(pieces.len() as u32);
+                if !turning_bound {
+                    batches.turning.bind(&mut pass, &mut stats);
+                    pass.set_index_buffer(self.cube.slice(..), gpu::IndexFormat::Uint32);
+                    turning_bound = true;
+                }
+                pass.set_vertex_buffer(0, turning.slice(..));
+                *total += 12 * count;
+                stats.record(36, *count);
+                pass.draw_indexed(0..36, 0, 0..*count);
             }
             let mut active = None;
             for page in geometry.pages() {

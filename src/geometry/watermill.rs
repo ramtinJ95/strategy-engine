@@ -17,8 +17,19 @@ impl Site {
     // Reserve to the axle tip (0.44 - 0.13 + 0.86 / 2), rounded out.
     pub(crate) const WHEEL_REACH: f64 = 0.75;
 
+    /// The rotor this building's kit carries and the outward axle it
+    /// turns about.
+    pub(crate) fn rotor(&self) -> Option<(&'static crate::kit::Rotor, Vec3)> {
+        let archetype = self.construction?.archetype;
+        let rotor = crate::kit::kit().ok()?.rotor(archetype)?;
+        let axle = match rotor.mount {
+            crate::kit::Mount::End => self.jamb().0.cross(UP),
+        };
+        Some((rotor, axle))
+    }
+
     pub(crate) fn wheel_end(&self) -> Option<Vec3> {
-        self.watermill().then(|| self.jamb().0.cross(UP))
+        self.rotor().map(|(_, axle)| axle)
     }
 }
 
@@ -113,19 +124,30 @@ impl Model {
         }
     }
 
-    pub(super) fn waterwheel(&mut self, out: Vec3, width: f32, depth: f32, wall: f32) {
+    pub(super) fn waterwheel(
+        &mut self,
+        out: Vec3,
+        width: f32,
+        depth: f32,
+        wall: f32,
+        kit: &crate::kit::Rotor,
+    ) {
         let along = UP.cross(out);
-        let r = (depth * 0.44).min((wall - 0.42) * 0.5).min(1.60);
+        let r = (depth * 0.44)
+            .min((wall - 0.42) * 0.5)
+            .min(f32::from(kit.radius_cm) / 100.);
         // The inner rim clears the sill ends; the outermost piece is
         // the axle end (see Site::WHEEL_REACH).
         let hub = out * (width * 0.5 + 0.44) + UP * (r + 0.10);
         let size = |w, h, d| along.abs() * w + UP * h + out.abs() * d;
         self.block(hub - out * 0.34, size(0.61, 0.65, 0.36), ASHLAR);
+        // The bearing housing stays put; the hub, axle and wheel turn.
+        let first = self.pieces.len();
         self.block(hub, size(0.45, 0.45, 0.54), IRON);
         self.block(hub - out * 0.13, size(0.3, 0.3, 0.86), END);
-        const BUCKETS: u32 = 20;
-        let half_step = PI / BUCKETS as f32;
-        for i in 0..BUCKETS {
+        let buckets = kit.paddles;
+        let half_step = PI / buckets as f32;
+        for i in 0..buckets {
             let (s, c) = (2. * half_step * i as f32).sin_cos();
             let radial = UP * c + along * s;
             let tangent = along * c - UP * s;
@@ -165,6 +187,14 @@ impl Model {
                 if i % 3 == 0 { END } else { OAK },
             );
         }
+        self.rotors.push(super::Rotor {
+            hub,
+            axle: out,
+            radius: r,
+            dip: f32::from(kit.dip_cm) / 100.,
+            rim_ratio: kit.rim_ratio,
+            pieces: first..self.pieces.len(),
+        });
     }
 
     pub(super) fn mill_roof(&mut self, frame: &RoofFrame, tile: Paint) {
