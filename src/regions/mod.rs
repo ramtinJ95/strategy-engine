@@ -34,7 +34,6 @@ use std::{
 use worker::Worker;
 
 pub(crate) const SIDE: i32 = 48;
-const MAX_PINS: usize = 4;
 const PREFETCH_LIMIT: f32 = (2 * SIDE - 1) as f32;
 pub(crate) const SURVEY_TILT: f32 = 60.;
 pub(crate) const SURVEY_MAX_SPAN: f32 = 72.;
@@ -390,15 +389,12 @@ impl Cache {
         Ok(owner(self.side, p))
     }
 
-    fn focus(&mut self, at: DVec2, pins: Vec<[f64; 2]>, radius: f64) -> Result<(), String> {
-        if pins.len() > MAX_PINS {
-            return Err("at most four actor pins".into());
-        }
+    fn pin_keys(&self, pins: Vec<[f64; 2]>) -> Result<BTreeSet<Key>, String> {
+        pins.into_iter().map(|p| self.key(p.into())).collect()
+    }
+
+    fn focus(&mut self, at: DVec2, pins: BTreeSet<Key>, radius: f64) -> Result<(), String> {
         let center = self.key(at)?;
-        let pins = pins
-            .into_iter()
-            .map(|p| self.key(p.into()))
-            .collect::<Result<BTreeSet<_>, _>>()?;
         // Rank actor chunks ahead of the visible centre and its neighbours.
         // A wider lens can also request part of the second ring.
         let wanted = &mut self.wanted;
@@ -516,7 +512,12 @@ impl Cache {
     ) -> Result<Reply<'_>, String> {
         let inspect = matches!(action, Action::Inspect {});
         match action {
-            Action::Focus { at, pins } => self.focus(at.into(), pins, 0.)?,
+            Action::Focus { at, pins } => {
+                if pins.len() > 4 {
+                    return Err("at most four actor pins".into());
+                }
+                self.focus(at.into(), self.pin_keys(pins)?, 0.)?;
+            }
             Action::Pump {} => self.pump(renderer.as_deref(), None)?,
             Action::Settle {} => {
                 if self.focus.is_none() {

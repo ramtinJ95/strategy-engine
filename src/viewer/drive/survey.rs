@@ -14,17 +14,21 @@ fn survey_fixture(name: &str, scene: &str) -> (Driver, crate::Recipe, std::path:
     (driver, recipe, path)
 }
 
-#[test]
-#[ignore = "streamed delivery and rendered carriers; requires a wgpu adapter"]
-fn streamed_delivery_crosses_the_seam_while_the_camera_is_away() {
+fn live_river(hz: u32) -> (Driver, crate::Recipe, std::path::PathBuf) {
     let crate::Command::Generate { recipe } =
         serde_json::from_str(include_str!("../../../scenes/river.jsonl")).unwrap()
     else {
         unreachable!()
     };
-    let path = std::env::temp_dir().join(format!("delivery-{}.sqlite", std::process::id()));
+    let path = std::env::temp_dir().join(format!("delivery-{}-{hz}.sqlite", std::process::id()));
     crate::regions::bake_with_navigation(recipe, &path).unwrap();
-    let mut driver = Driver::at_rate(Some(&path), 60).unwrap();
+    (Driver::at_rate(Some(&path), hz).unwrap(), recipe, path)
+}
+
+#[test]
+#[ignore = "streamed delivery and rendered carriers; requires a wgpu adapter"]
+fn streamed_delivery_crosses_the_seam_while_the_camera_is_away() {
+    let (mut driver, recipe, path) = live_river(60);
     let mut shot = 0;
     for line in include_str!("../../../tests/traces/streamed-delivery.jsonl").lines() {
         let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
@@ -85,6 +89,74 @@ fn streamed_delivery_crosses_the_seam_while_the_camera_is_away() {
         }
     }
     assert_eq!(shot, 6);
+    drop(driver);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+#[ignore = "streamed production, fuel restock and cross-seam delivery; requires a wgpu adapter"]
+fn bread_keeps_working_off_camera_even_with_every_carrier_home() {
+    use crate::traffic::TrafficStatus;
+    let (mut driver, _, path) = live_river(10);
+    let mut shot = 0;
+    for line in include_str!("../../../tests/traces/streamed-production.jsonl").lines() {
+        let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(frame.world.is_none() && frame.view.editor_error.is_none());
+        if frame.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let s = frame.view.regions.unwrap();
+        let t = frame.traffic.unwrap();
+        let board = t.supply.as_ref().unwrap();
+        let cargo = t.census().supply.unwrap();
+        assert!(s.covered && s.ready && s.pins.iter().all(|key| s.resident.contains(key)));
+        match shot {
+            1 => assert_eq!((t.agents.len(), cargo.carried), (6, 2)),
+            2 => {
+                assert!(s.requested[0] > 144. && s.evicted > 0);
+                assert!(board.production[0].due.is_some() && s.pins.contains(&[3, 4]));
+            }
+            3 => assert_eq!((board.production[0].finished, cargo.carried), (1, 1)),
+            4 => assert_eq!((board.production[1].finished, cargo.carried), (1, 2)),
+            5 => {
+                assert_eq!(t.status, TrafficStatus::Shortage);
+                assert_eq!(board.bins(2).1.units, 2);
+            }
+            6 => {
+                // Only the refuelled bakery can be keeping this region loaded.
+                assert!(s.requested[0] > 144. && board.production[1].due.is_some());
+                assert_eq!(cargo.idle, 6);
+                assert_eq!(s.pins, [[4, 4]]);
+            }
+            7 => {
+                assert_eq!(cargo.carried, 2);
+                assert!(s.requested[0] > 144.);
+                let mut bread = t
+                    .agents
+                    .iter()
+                    .filter(|a| a.lane == 2)
+                    .filter_map(|a| a.position);
+                assert!(bread.next().unwrap().z * bread.next().unwrap().z < 0.);
+                assert!(s.pins.contains(&[4, 3]) && s.pins.contains(&[4, 4]));
+            }
+            8 => {
+                assert_eq!(s.requested, [0., 0.]);
+                assert!(frame.view.stats.dynamic_upload_bytes > 0);
+            }
+            9 => {
+                let store = board.bins(2).1;
+                assert_eq!(
+                    (store.site.as_str(), store.good.as_str(), store.units),
+                    ("plot1", "bread", 4)
+                );
+                assert_eq!(t.status, TrafficStatus::Complete);
+                assert!(s.pins.is_empty() && !frame.view.playing);
+            }
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 9);
     drop(driver);
     std::fs::remove_file(path).unwrap();
 }

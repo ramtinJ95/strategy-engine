@@ -267,7 +267,7 @@ head -3 tests/traces/regions.jsonl | "$bin" --regions "$dir/map.sqlite" |
 ### Play a streamed delivery
 
 Bake [river](../scenes/river.jsonl) with navigation. The viewer detects
-it automatically. Choose **From** and **To** or leave `plot1` to `plot2`
+it automatically. Choose **Store** and **Mill** or leave `plot1` to `plot2`
 selected. **Deliver 2 grain** checks both routes against the package and
 its saved edits, then opens paused. Press **P** to play or pause and **N**
 to step. Click the overview to leave the pass; gold outlines show the
@@ -292,6 +292,29 @@ Use the default window and clock. In the [trace](../tests/traces/streamed-delive
 the two carriers straddle the seam while the camera is on a ridge.
 Check `regions.pins` against `regions.resident`, then watch both carriers
 deliver and return empty. This is a dry road, not a river crossing.
+
+With three connected buildings, choose **Make bread** on the same package.
+The [production plan](../scenes/production.jsonl) now uses the selected
+store, mill and bakery (by default `plot1`, `plot2` and `plot3`). Press **P**.
+Six carriers move grain, flour and bread. Press **F7** to see who has each
+load. When the bakery runs out of fuel, click **Add 1 fuel at plot3** and
+press **P** again.
+
+Run the [bread trace](../tests/traces/streamed-production.jsonl) at 10 display
+frames per second. In capture 6 the distant bakery is working without any
+active carriers. In capture 7 the two bread carriers straddle the seam.
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive "$dir/river.sqlite" < tests/traces/streamed-production.jsonl > target/bread.jsonl
+jq -se 'all(.[]; .editor_error == null) and
+  ([.[] | select(.png_base64)] |
+   all(.[]; (.regions.pins - .regions.resident) == []) and
+   .[4].traffic.status == "shortage" and
+   .[5].regions.requested[0] > 144 and .[5].regions.pins == [[4,4]] and
+   .[6].regions.pins == [[4,3],[4,4]] and
+   .[-1].traffic.status == "complete" and .[-1].regions.pins == [] and
+   any(.[-1].traffic.supply.stock[]; .site == "plot1" and .good == "bread" and .units == 4))' target/bread.jsonl
+```
 
 ### Cross three kilometres
 

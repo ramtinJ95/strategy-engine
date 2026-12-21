@@ -8,7 +8,10 @@ use super::{
     Editor, GOLD, Probe, comparison::Comparison, drive::DisplayTime, pressed_once,
     recording::Recorder,
 };
-use crate::{Command, MotionStatus, Route, TICK_HZ, Trial, traffic::TrafficStatus};
+use crate::{
+    Command, MotionStatus, Route, TICK_HZ, Trial,
+    traffic::{Stock, TrafficStatus},
+};
 use eframe::egui::{self, Key, Ui};
 use std::time::{Duration, Instant};
 
@@ -40,6 +43,8 @@ pub(super) trait PlaybackTarget {
         false
     }
     fn step(&mut self, ticks: u32) -> Result<(), String>;
+    fn restock(&mut self, stock: Stock);
+    fn reorder(&mut self, request: usize);
     fn clear(&mut self);
     fn show_error(&mut self, error: String);
 }
@@ -53,6 +58,15 @@ impl PlaybackTarget for Editor {
     }
     fn step(&mut self, ticks: u32) -> Result<(), String> {
         self.session.execute(Command::Step { ticks }).map(|_| ())
+    }
+    fn restock(&mut self, stock: Stock) {
+        self.error = self.session.execute(Command::Restock { stock }).err();
+    }
+    fn reorder(&mut self, request: usize) {
+        self.error = self
+            .session
+            .execute(Command::Reorder { request, units: 1 })
+            .err();
     }
     fn clear(&mut self) {
         self.session.execute(Command::ClearMotion {}).unwrap();
@@ -480,15 +494,21 @@ impl Playback {
         }
     }
 
-    fn supply_controls(&mut self, ui: &mut Ui, editor: &mut Editor, enabled: bool) {
-        let Some(t) = editor.session.traffic() else {
+    pub fn supply_controls(
+        &mut self,
+        ui: &mut Ui,
+        player: &mut impl PlaybackTarget,
+        enabled: bool,
+    ) {
+        let Some(Trial::Traffic(t)) = player.trial() else {
             return;
         };
         let Some(board) = &t.supply else {
             return;
         };
         self.request = self.request.min(board.requests.len() - 1);
-        let mut command = None;
+        let mut restock = None;
+        let mut reorder = false;
         ui.add_enabled_ui(enabled, |ui| {
             custody::heading(ui, t);
             let label = |i: usize| {
@@ -526,11 +546,9 @@ impl Playback {
                     .on_hover_text("Add one unit at the source")
                     .clicked()
                 {
-                    command = Some(Command::Restock {
-                        stock: crate::traffic::Stock {
-                            units: 1,
-                            ..source.clone()
-                        },
+                    restock = Some(Stock {
+                        units: 1,
+                        ..source.clone()
                     });
                 }
                 if ui
@@ -538,10 +556,7 @@ impl Playback {
                     .on_hover_text("Request one more unit")
                     .clicked()
                 {
-                    command = Some(Command::Reorder {
-                        request: self.request,
-                        units: 1,
-                    });
+                    reorder = true;
                 }
             });
             if !board.production.is_empty() {
@@ -574,12 +589,10 @@ impl Playback {
                                 .button(format!("Add 1 {} at {site}", item.good))
                                 .clicked()
                         {
-                            command = Some(Command::Restock {
-                                stock: crate::traffic::Stock {
-                                    site: site.clone(),
-                                    good: item.good.clone(),
-                                    units: 1,
-                                },
+                            restock = Some(Stock {
+                                site: site.clone(),
+                                good: item.good.clone(),
+                                units: 1,
                             });
                         }
                     }
@@ -602,8 +615,11 @@ impl Playback {
                     .copy_text(serde_json::to_string(&plan).expect("serializable supply plan"));
             }
         });
-        if let Some(cmd) = command {
-            editor.error = editor.session.execute(cmd).err();
+        if let Some(stock) = restock {
+            player.restock(stock);
+            ui.ctx().request_repaint();
+        } else if reorder {
+            player.reorder(self.request);
             ui.ctx().request_repaint();
         }
     }

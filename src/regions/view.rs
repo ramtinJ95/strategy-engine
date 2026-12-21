@@ -5,11 +5,14 @@ use glam::{DVec2, DVec3, Vec3Swizzles};
 use serde::Serialize;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
+// Six carriers (current and upcoming regions) plus the mill and bakery.
+// Check the worst case before dispatch; only pin distinct active pages.
+const MAX_LIVE_PINS: usize = 2 * 6 + 2;
 pub(crate) const MAX_MISSING: usize = {
     // `follow` clamps prefetch with `.min(limit)` before calling `focus`:
     // at most two rings around the camera cell plus independent actor pins.
     assert!(super::PREFETCH_LIMIT < (2 * SIDE) as f32);
-    5 * 5 + super::MAX_PINS
+    5 * 5 + MAX_LIVE_PINS
 };
 
 #[derive(Serialize)]
@@ -72,9 +75,9 @@ impl Live {
         }
         match action {
             Action::Supply { plan } => {
-                // One current and one look-ahead pin per carrier.
+                // Current and upcoming pages per carrier, plus each workstation.
                 let carriers: usize = plan.crews.iter().map(|c| usize::from(c.count)).sum();
-                if carriers > super::MAX_PINS / 2 {
+                if 2 * carriers + plan.production.len() > MAX_LIVE_PINS {
                     return Err("delivery exceeds the actor pin budget".into());
                 }
                 self.pending = Some(
@@ -83,7 +86,10 @@ impl Live {
                         .request_setup(self.cache.revision, Request::Supply(plan))?,
                 );
             }
-            Action::Step { .. } | Action::ClearMotion {} => {
+            Action::Step { .. }
+            | Action::ClearMotion {}
+            | Action::Restock { .. }
+            | Action::Reorder { .. } => {
                 self.cache.execute(action, None)?;
             }
             _ => return Err("unsupported viewer action".into()),
@@ -197,7 +203,15 @@ impl Cache {
         if radius > limit {
             return Err("view exceeds the region prefetch margin".into());
         }
-        let pins = self.delivery().map_or_else(Vec::new, Traffic::actor_pins);
+        let mut pins = self.pin_keys(self.delivery().map_or_else(Vec::new, Traffic::actor_pins))?;
+        if let Some(board) = self.delivery().and_then(|t| t.supply.as_ref()) {
+            // A working station can have no carrier nearby. Pin the building
+            // owner, not its door, until the batch releases its output.
+            let nav = self.worker.navigation()?;
+            for job in board.production.iter().filter(|job| job.due.is_some()) {
+                pins.insert(nav.paths[&job.process.site].owner);
+            }
+        }
         self.focus(at, pins, prefetch)?;
         self.pump(Some(renderer), region_bytes)?;
         let missing: Vec<_> = self.missing().collect();
