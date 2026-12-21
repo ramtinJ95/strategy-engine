@@ -44,6 +44,13 @@ pub(in crate::regions) enum Update {
 }
 
 impl Map<'_> {
+    fn bench(&self, recipe: Recipe) -> Option<crate::Bench> {
+        self.nav
+            .roads()
+            .find(|(name, _)| *name == "pass")
+            .and_then(|(_, pass)| recipe.baked_bench(pass))
+    }
+
     fn refit_site(
         &mut self,
         recipe: Recipe,
@@ -81,7 +88,7 @@ impl Map<'_> {
                 return Err("keep the entire building within one region".into());
             }
         }
-        if recipe.highland_relief().conflicts(site) {
+        if recipe.highland_relief().conflicts(site, self.bench(recipe)) {
             return Err("building requires graded ground".into());
         }
         let plot = site.setback();
@@ -148,7 +155,10 @@ impl Map<'_> {
         }
         // Plain roads, unlike native ribbons, need a graded strip. Check
         // the same relief plan as the resident editor without baking it.
-        if recipe.highland_relief().blocks_road(&line) {
+        if recipe
+            .highland_relief()
+            .blocks_road(&line, self.bench(recipe))
+        {
             return Err("road would enter an ungraded relief band".into());
         }
         let mut edit = Session::default();
@@ -307,9 +317,12 @@ fn prepare_layout(
             if nav.paths.len() >= 16 {
                 return Err("at most 16 streamed buildings".into());
             }
-            let seed = id.bytes().fold(recipe.seed, |seed, byte| {
-                seed.wrapping_mul(16_777_619) ^ u32::from(byte)
-            });
+            let seed = id
+                .bytes()
+                .chain(center.iter().flat_map(|x| x.to_le_bytes()))
+                .fold(recipe.seed, |seed, byte| {
+                    seed.wrapping_mul(16_777_619) ^ u32::from(byte)
+                });
             let site = new_building(nav, seed, *role, at)?;
             (id.clone(), owner(sim.side, at), Plot::Placed(site))
         }

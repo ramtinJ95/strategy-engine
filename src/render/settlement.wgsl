@@ -284,7 +284,7 @@ fn pose(b: Body) -> vec3f {
         let anchor = select(left, right, b.ankle_arm.x > 0.);
         p.x += anchor.y;
         p.z = anchor.x + b.local.z * min(width / 0.6, 1.);
-        p.y = anchor.z - b.height * 0.5;
+        p.y += anchor.z;
     } else {
         p.z += b.ankle_arm.y * (left.x - right.x) * 0.25;
     }
@@ -296,10 +296,13 @@ fn pose(b: Body) -> vec3f {
     return clip(scene.light, relative(pose(b)));
 }
 
-@vertex fn body_project(b: Body) -> Surface {
+@vertex fn body_project(b: Body, @builtin(vertex_index) index: u32) -> Surface {
     let p = relative(pose(b));
     let finish = u32(round(b.paint.a * 255.));
-    return Surface(clip(scene.view, p), p, b.paint.rgb, vec2f(0.), finish);
+    // Expanded ABC / ACD faces use the same local 16 px/m mapping as doors.
+    let quad = array(vec2f(0,0), vec2f(1,0), vec2f(1,1),
+                     vec2f(0,0), vec2f(1,1), vec2f(0,1))[index % 6u];
+    return Surface(clip(scene.view, p), p, b.paint.rgb, quad, finish | 256u);
 }
 
 fn hash(p: vec2f) -> f32 {

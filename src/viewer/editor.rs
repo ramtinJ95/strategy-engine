@@ -76,6 +76,7 @@ pub(super) struct Editor {
     pub recipe: Option<Recipe>,
     pub wall: Option<Vec<[i32; 2]>>,
     pub gate_road: Option<String>,
+    pub valley: Option<super::valley::Valley>,
     pub road_draft: Option<Vec<[f64; 2]>>,
     initial_recipe: Option<Recipe>,
     drag: Option<Drag>,
@@ -203,6 +204,7 @@ impl Editor {
             recipe: None,
             wall: None,
             gate_road: None,
+            valley: super::valley::Valley::new(&session.world),
             session,
             selected: None,
             cutaway: None,
@@ -221,6 +223,7 @@ impl Editor {
         self.session.trial.clone_from(&self.initial_trial);
         self.recipe = self.initial_recipe;
         self.wall = None;
+        self.valley = super::valley::Valley::new(&self.session.world);
         self.road_draft = None;
         self.selected = self
             .selected

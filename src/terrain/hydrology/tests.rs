@@ -57,6 +57,47 @@ fn recipe() -> Recipe {
     recipe
 }
 
+#[test]
+fn riverside_faces_the_wheel_toward_moving_calm_water_without_recutting_it() {
+    use glam::Vec3Swizzles;
+    for seed in [72, 73] {
+        let input = Recipe {
+            seed,
+            trees: 0,
+            rocks: 0,
+            ..recipe()
+        };
+        let pass = Recipe {
+            siting: crate::Siting::Pass,
+            ..input
+        }
+        .build()
+        .unwrap();
+        let bank = Recipe {
+            siting: crate::Siting::Riverside,
+            ..input
+        }
+        .build()
+        .unwrap();
+        let mill = &bank.sites["plot2"];
+        let wet = mill.center + 7. * mill.wheel_end().unwrap().xz().as_dvec2();
+        assert!(bank.water(wet).current.length() > 0.);
+        let at = wet.as_ivec2();
+        let reach = bank
+            .calm_reach((at - 5).to_array(), (at + 5).to_array())
+            .unwrap();
+        assert!(reach.max_grade <= 0.15 && reach.wet_samples >= 12);
+        let original = &pass.relief.as_ref().unwrap().grid;
+        let graded = &bank.relief.as_ref().unwrap().grid;
+        assert!(original.water == graded.water);
+        for (i, sample) in original.water.as_ref().unwrap().iter().enumerate() {
+            if sample.depth > 0. {
+                assert_eq!(original.vertex(i), graded.vertex(i));
+            }
+        }
+    }
+}
+
 // Inspect the whole baked lattice, not just the distance cutoff. Four
 // forward edges cover all undirected axial and diagonal pairs exactly once.
 #[derive(Default, Debug)]

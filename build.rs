@@ -1,4 +1,60 @@
+// Hash at build time: even a debug executable is much larger than the bake.
+// Cover the full source tree so new generator modules cannot silently opt out.
+#[cfg(feature = "viewer")]
+fn valley_build() {
+    use sha2::{Digest, Sha256};
+    use std::{fs, path::Path};
+
+    fn feed(hash: &mut Sha256, path: &Path) {
+        if path.is_dir() {
+            let mut entries: Vec<_> = fs::read_dir(path)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            entries.sort();
+            for entry in entries {
+                feed(hash, &entry);
+            }
+        } else {
+            let bytes = fs::read(path).unwrap();
+            hash.update(path.as_os_str().as_encoded_bytes());
+            hash.update([0]);
+            hash.update((bytes.len() as u64).to_le_bytes());
+            hash.update(bytes);
+        }
+    }
+
+    let mut hash = Sha256::new();
+    for path in [
+        "build.rs",
+        "Cargo.toml",
+        "Cargo.lock",
+        "src",
+        "assets",
+        "scenes/river.jsonl",
+    ] {
+        println!("cargo::rerun-if-changed={path}");
+        feed(&mut hash, Path::new(path));
+    }
+    let mut config: Vec<_> = std::env::vars_os()
+        .filter(|(k, _)| {
+            let k = k.to_string_lossy();
+            k.starts_with("CARGO_FEATURE_")
+                || matches!(k.as_ref(), "TARGET" | "PROFILE" | "CARGO_ENCODED_RUSTFLAGS")
+        })
+        .collect();
+    config.sort();
+    hash.update(format!("{config:?}"));
+    println!(
+        "cargo::rustc-env=VALLEY_BUILD={:02x?}",
+        hash.finalize().as_slice()
+    );
+}
+
 fn main() {
+    #[cfg(feature = "viewer")]
+    valley_build();
+    #[cfg(not(feature = "viewer"))]
     println!("cargo::rerun-if-changed=build.rs");
     #[cfg(feature = "luau-dispatch")]
     {

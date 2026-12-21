@@ -1,6 +1,6 @@
 //! One baked height lattice for mesh generation, ground queries and
 //! continuous collision. Fixed diagonal (NW to SE), one metre per cell.
-//! Save only the generating parameters and any authored fill rectangles.
+//! Save only the generating parameters, bench and retained fill rectangles.
 mod crest;
 mod fill;
 pub use fill::Fill;
@@ -47,12 +47,40 @@ pub struct Relief {
     pub side: u16,
 }
 
+/// A level parcel at the pass datum. Both corners are metre-grid vertices.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bench {
+    pub min: [i32; 2],
+    pub max: [i32; 2],
+}
+
+impl Bench {
+    pub(crate) fn bounds(self) -> crate::spatial::Bounds {
+        crate::spatial::Bounds {
+            min: self.min.map(f64::from).into(),
+            max: self.max.map(f64::from).into(),
+        }
+    }
+
+    pub(crate) fn fits(self, plan: Relief) -> bool {
+        let b = self.bounds();
+        let edge = f64::from(plan.half()) - 4.;
+        let pass = f64::from(plan.half_pass) + 4.;
+        (b.max - b.min).min_element() >= 4.
+            && b.min.abs().max(b.max.abs()).max_element() <= edge
+            && (b.min.x >= pass || b.max.x <= -pass)
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct Field {
     #[serde(rename = "relief")]
     pub plan: Relief,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) fills: Vec<Fill>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) bench: Option<Bench>,
     #[serde(skip)]
     pub(crate) grid: Arc<Lattice>,
     #[serde(skip)]
@@ -60,7 +88,7 @@ pub(crate) struct Field {
 }
 
 // Relief rebuilds the dry base and drainage; the saved hydrology recuts the grid.
-crate::fingerprint::record!(Field: plan, fills; skip grid, base);
+crate::fingerprint::record!(Field: plan, fills; skip grid, base, bench);
 
 #[derive(Debug)]
 struct Base {
@@ -206,6 +234,7 @@ impl Relief {
         Field {
             plan: self,
             fills: Vec::new(),
+            bench: None,
             grid: Arc::new(Lattice::new(DVec2::splat(-half), side, 0, heights)),
             base: None,
         }
@@ -638,6 +667,50 @@ impl Lattice {
 }
 
 impl Field {
+    pub(crate) fn grade(&mut self, bench: Bench) -> Result<(), String> {
+        if !bench.fits(self.plan) || !self.fills.is_empty() {
+            return Err(
+                "bench needs room for its shoulders inside one relief band without fills".into(),
+            );
+        }
+        let b = bench.bounds();
+        let land = &self.grid;
+        let mut heights = land.heights.clone();
+        // Blend the shoulders over four metres. Never move a vertex on a
+        // wet triangle, including the dry endpoints defining its shoreline.
+        for z in bench.min[1] - 3..=bench.max[1] + 3 {
+            for x in bench.min[0] - 3..=bench.max[0] + 3 {
+                let p = DVec2::new(x.into(), z.into());
+                let distance = p.distance(p.clamp(b.min, b.max));
+                if distance >= 4. {
+                    continue;
+                }
+                let q = (p - land.origin).as_usizevec2();
+                let i = q.y * land.stride + q.x;
+                if land.water.as_ref().is_some_and(|w| {
+                    [i - land.stride, i, i + land.stride]
+                        .into_iter()
+                        .any(|j| w[j - 1..=j + 1].iter().any(|s| s.depth > 0.))
+                }) {
+                    if distance == 0. {
+                        return Err("bench would disturb the river bank".into());
+                    }
+                    continue;
+                }
+                heights[i] *= smooth(distance / 4.) as f32;
+            }
+        }
+        self.grid = Arc::new(Lattice::with_water(
+            land.origin,
+            land.stride - 1,
+            0,
+            heights,
+            land.water.clone(),
+        ));
+        self.bench = Some(bench);
+        Ok(())
+    }
+
     fn flood(&mut self, plan: Hydrology) -> Result<(), String> {
         let base = self.base.get_or_insert_with(|| {
             Arc::new(Base {
@@ -990,7 +1063,8 @@ impl World {
             .as_ref()
             .map(|f| f.fills.clone())
             .unwrap_or_default();
-        self.set_terrain_with_fills(plan, hydrology, fills)
+        let bench = self.relief.as_ref().and_then(|f| f.bench);
+        self.set_terrain_with_fills(plan, hydrology, fills, bench)
     }
 
     pub(crate) fn set_terrain_with_fills(
@@ -998,6 +1072,7 @@ impl World {
         plan: Relief,
         hydrology: Option<Hydrology>,
         fills: Vec<Fill>,
+        bench: Option<Bench>,
     ) -> Result<(), String> {
         if self.terrace.is_some() {
             return Err("a plan cannot combine relief with a terrace".into());
@@ -1008,14 +1083,25 @@ impl World {
             ));
         }
         let mut terrain = match self.relief.as_ref() {
-            Some(f) if f.plan == plan && hydrology.is_some() => f.clone(),
+            // Never compute drainage on a previously graded dry surface.
+            Some(f)
+                if f.plan == plan
+                    && hydrology.is_some()
+                    && (f.bench.is_none() || f.base.is_some()) =>
+            {
+                f.clone()
+            }
             _ => plan.bake()?,
         };
+        terrain.bench = None;
         terrain.fills = fills;
         terrain.check_fills(self, hydrology.is_some())?;
         self.check_span_relief(&terrain)?;
         if let Some(h) = hydrology {
             terrain.flood(h)?;
+        }
+        if let Some(bench) = bench {
+            terrain.grade(bench)?;
         }
         for (id, road) in &self.roads {
             if let crate::Road::Native {
@@ -1025,11 +1111,11 @@ impl World {
                 terrain
                     .check_native(road, *native_width, *cart)
                     .map_err(|e| format!("road {id}: {e}"))?;
-            } else if plan.blocks_road(road) {
+            } else if terrain.blocks_road(road) {
                 return Err("relief would intersect a road".into());
             }
         }
-        if let Some((id, _)) = self.sites.iter().find(|(_, s)| plan.conflicts(s)) {
+        if let Some((id, _)) = self.sites.iter().find(|(_, s)| terrain.conflicts(s)) {
             return Err(format!("relief would intersect site {id}"));
         }
 

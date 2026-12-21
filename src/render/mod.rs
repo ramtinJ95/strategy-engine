@@ -21,8 +21,8 @@ pub use buffers::StaticUpload;
 pub(crate) use buffers::{Page, RegionMeshes, Scene};
 pub use camera::{Camera, PickCamera};
 pub(crate) use emission::Emission;
-pub(crate) use mesh::Walker;
 use mesh::{BodyVertex, Mesh, Vertex};
+pub(crate) use mesh::{Load, Walker};
 use serde::Serialize;
 use std::{sync::mpsc, time::Duration};
 use wgpu::{self as gpu, util::DeviceExt};
@@ -141,15 +141,14 @@ impl DrawStats {
 
 const INITIAL_WALKERS: usize = 128;
 
-// Keep loaded instances first so both variants use a single upload and
-// one shared vertex buffer. Never reorder the underlying simulation.
+// Adjacent runs in template order. Never reorder the underlying simulation.
 #[derive(Default, PartialEq)]
 pub(crate) struct Frame {
     pub light: Light,
     #[cfg(test)]
     stale_room_sun: bool,
     walkers: Vec<Walker>,
-    loaded: usize,
+    counts: [usize; Load::ALL.len()],
 }
 
 impl Frame {
@@ -161,16 +160,19 @@ impl Frame {
     pub fn prepare(&mut self, snapshot: crate::environment::Snapshot) {
         self.light = snapshot.light;
         self.walkers.clear();
-        self.loaded = 0;
+        self.counts.fill(0);
     }
 
-    pub fn push(&mut self, pose: Walker, loaded: bool) {
+    pub fn push(&mut self, pose: Walker, load: Load) {
         let end = self.walkers.len();
         self.walkers.push(pose);
-        if loaded {
-            self.walkers.swap(end, self.loaded);
-            self.loaded += 1;
+        // Move only the first pose of each subsequent run to make room.
+        let mut start = end;
+        for &count in self.counts[load as usize + 1..].iter().rev() {
+            self.walkers.swap(start - count, start);
+            start -= count;
         }
+        self.counts[load as usize] += 1;
     }
 
     pub fn len(&self) -> usize {
@@ -218,6 +220,7 @@ pub(crate) struct Renderer {
     shadow: gpu::TextureView,
     uniform: gpu::Buffer,
     template: gpu::Buffer,
+    bodies: [std::ops::Range<u32>; Load::ALL.len()],
     cube: gpu::Buffer,
     trees: [trees::Template; 2],
     #[cfg(test)]
@@ -579,9 +582,10 @@ impl Renderer {
             contents: bytemuck::cast_slice(&*mesh::CUBE),
             usage: gpu::BufferUsages::INDEX,
         });
+        let (vertices, bodies) = Walker::templates();
         let template = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
             label: Some("shared walker"),
-            contents: bytemuck::cast_slice(&Walker::template()),
+            contents: bytemuck::cast_slice(&vertices),
             usage: gpu::BufferUsages::VERTEX,
         });
         let trees = [false, true].map(|fir| trees::Template::new(&device, fir));
@@ -597,6 +601,7 @@ impl Renderer {
             #[cfg(test)]
             paint,
             template,
+            bodies,
             cube,
             trees,
             #[cfg(test)]
@@ -910,26 +915,19 @@ impl Renderer {
                 );
             }
             if !frame.walkers.is_empty() {
-                #[cfg(test)]
-                let before = stats.draw_calls;
                 batches.walkers.bind(&mut pass, &mut stats);
                 pass.set_vertex_buffer(0, self.template.slice(..));
-                for (first, count, vertices) in [
-                    (0, frame.loaded, Walker::PACKED_VERTICES),
-                    (frame.loaded, frame.len() - frame.loaded, Walker::VERTICES),
-                ] {
+                let mut first = 0;
+                for (vertices, count) in self.bodies.iter().zip(frame.counts) {
                     if count > 0 {
                         let offset = (first * size_of::<Walker>()) as u64;
                         pass.set_vertex_buffer(1, self.instances.slice(offset..));
-                        stats.record(vertices, count as u32);
-                        pass.draw(0..vertices as u32, 0..count as u32);
+                        stats.record(vertices.len(), count as u32);
+                        pass.draw(vertices.clone(), 0..count as u32);
+                        first += count;
                     }
                 }
-                #[cfg(test)]
-                assert_eq!(
-                    stats.draw_calls - before,
-                    u32::from(frame.loaded > 0) + u32::from(frame.loaded < frame.len())
-                );
+                debug_assert_eq!(first, frame.len());
             }
         }
         stats.last_static = submitted;

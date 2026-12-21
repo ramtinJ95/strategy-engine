@@ -2407,7 +2407,8 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
         + 4 * 16
         + 6 * 4
         + 144
-        + 14 * 36 * 24
+        + 36 * 4 // shared building cube indices
+        + (4 * 132 + 30 + 2 * 68 + 118) * 6 * 24 // bodies, crate, sacks, bread basket (quads)
         + (200 + 81) * 16 // shared oak and fir vertices
         + (200 + 68 + 132 + 54) * 6 // shared 16-bit indices, both levels
         + 100 * 7 * 8 // shared rim rotations, not a per-frame upload
@@ -2426,7 +2427,7 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
     assert_eq!(
         replies[2]["stats"],
         json!({
-            "draw_calls":4,"triangles":220,"scene_vertex_bytes":64,"scene_index_bytes":24,
+            "draw_calls":4,"triangles":532,"scene_vertex_bytes":64,"scene_index_bytes":24,
             "bind_group_sets":4,"atlas":atlas,
             "last_upload":{"terrain_bytes":88,"ribbon_bytes":0,"site_bytes":0,"site_pages":0,"rerouted":true},
             "last_static":{"uploaded":2,"camera":2,"shadow":2},

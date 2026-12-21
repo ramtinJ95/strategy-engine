@@ -23,6 +23,7 @@ impl Canonical for Recipe {
             roadside,
             rocks,
             hydrology,
+            siting,
             wall,
             gate,
         } = self;
@@ -35,12 +36,23 @@ impl Canonical for Recipe {
         roadside.feed(out);
         rocks.feed(out);
         hydrology.feed(out);
+        siting.feed(out);
         // Keep the original identity for recipes without a curtain.
         if let Some(line) = wall {
             line.feed(out);
             if *gate {
                 gate.feed(out);
             }
+        }
+    }
+}
+
+impl Canonical for crate::Siting {
+    fn feed(&self, out: &mut Section) {
+        // Keep pre-bank recipe and navigation identities unchanged.
+        match self {
+            Self::Pass => {}
+            Self::Riverside => "riverside.v1".feed(out),
         }
     }
 }
@@ -264,6 +276,9 @@ impl Bake {
         Ok(())
     }
 }
+
+#[cfg(feature = "viewer")]
+pub(crate) mod valley;
 
 pub(crate) struct Verified(Store, Header);
 
