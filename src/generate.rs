@@ -482,6 +482,7 @@ impl Recipe {
             side: self.side,
             peak: 14.,
             half_pass: 10,
+            age: 0.,
         }
     }
 

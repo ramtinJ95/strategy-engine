@@ -281,7 +281,25 @@ impl Canonical for DVec3 {
 // steers later editor rebuilds; the placed sites already hash every prop.
 record!(crate::Plan: environment, spans, relief, fills, hydrology, terrace, auto_roads, roads, sites; skip bench, cover);
 record!(World: environment, spans, relief, hydrology, terrace, auto_roads, roads, sites; skip cover, graded);
-record!(Relief: seed, peak, half_pass, side);
+impl Canonical for Relief {
+    fn feed(&self, out: &mut Section) {
+        let Relief {
+            seed,
+            peak,
+            half_pass,
+            side,
+            age,
+        } = self;
+        seed.feed(out);
+        peak.feed(out);
+        half_pass.feed(out);
+        side.feed(out);
+        // Young land keeps the hash it had before age was an input.
+        if *age != 0. {
+            age.feed(out);
+        }
+    }
+}
 record!(crate::Fill: toe, end, top);
 record!(crate::Earthwork: max_grade, max_cut, max_fill, cut_slope, fill_slope, shoulder);
 impl Canonical for Vec<crate::Fill> {

@@ -13,6 +13,7 @@ fn field() -> Session {
     let mut s = Session::default();
     s.execute(Command::Relief {
         plan: Relief {
+            age: 0.,
             side: 96,
             seed: 73,
             peak: 14.,

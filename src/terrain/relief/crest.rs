@@ -145,6 +145,7 @@ mod tests {
 
     fn patch(side: u16, half_pass: u8, h: impl Fn(i32, i32) -> f32) -> Field {
         let plan = Relief {
+            age: 0.,
             seed: 0,
             peak: 5.,
             side,
