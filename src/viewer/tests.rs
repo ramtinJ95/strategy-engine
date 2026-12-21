@@ -23,7 +23,7 @@ impl Input {
         let mut output = self.ctx.run_ui(input, |ui| {
             let (rect, response) =
                 ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
-            self.nav.resize(viewport_size(rect, 2.));
+            self.nav.resize(viewport_size(rect, 2., 2048));
             interact(&response, editor, &mut self.nav);
         });
         output.textures_delta.clear(); // No painter in the input harness.
@@ -41,7 +41,7 @@ impl Input {
     }
 }
 
-fn button(pos: Pos2, pressed: bool) -> Event {
+pub(super) fn button(pos: Pos2, pressed: bool) -> Event {
     Event::PointerButton {
         pos,
         button: PointerButton::Primary,
@@ -49,7 +49,7 @@ fn button(pos: Pos2, pressed: bool) -> Event {
         modifiers: Modifiers::NONE,
     }
 }
-fn key(key: Key) -> Event {
+pub(super) fn key(key: Key) -> Event {
     Event::Key {
         key,
         physical_key: None,
@@ -84,8 +84,9 @@ fn egui_walk_clock_respects_pause_focus_step_and_terminal_state() {
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
-            playback.begin_frame(ui, &mut editor);
-            playback.controls(ui, &mut editor, &Probe::default());
+            let mut recording = Recorder::default();
+            playback.begin_frame(ui, &mut editor, &mut recording);
+            playback.controls(ui, &mut editor, &Probe::default(), &mut recording);
         });
         out.textures_delta.clear();
         assert!(!editor.dirty, "a tick should not rebuild the scene");
@@ -133,8 +134,9 @@ fn walk_buttons_start_a_trial_then_clear_it_without_a_layout_edit() {
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
-            playback.begin_frame(ui, &mut editor);
-            playback.controls(ui, &mut editor, &probe);
+            let mut recording = Recorder::default();
+            playback.begin_frame(ui, &mut editor, &mut recording);
+            playback.controls(ui, &mut editor, &probe, &mut recording);
         });
         out.textures_delta.clear();
         probe.refresh(&editor);

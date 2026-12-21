@@ -156,7 +156,12 @@ fn order(cmd: &Command) -> bool {
     match cmd {
         // The temporary session overlay has no journal representation.
         RoadClosure { .. } => false,
-        Convoy { .. } | Restock { .. } | Reorder { .. } | SetTime { .. } | TrackDistance {} => true,
+        Convoy { .. }
+        | Restock { .. }
+        | Reorder { .. }
+        | SetTime { .. }
+        | SetWeather { .. }
+        | TrackDistance {} => true,
         Traffic { .. } | Supply { .. } | Step { .. } | StepCensus { .. } => false,
         // Replace or clear the trial.
         Generate { .. }
@@ -436,28 +441,15 @@ impl Trace {
         for event in &self.events {
             return Err(match event.command {
                 Command::Reorder { .. } | Command::Restock { .. } if supply => continue,
-                Command::Convoy { .. } => "checkpoint does not support diversion or hold",
+                Command::Convoy { .. } => continue,
                 Command::TrackDistance {} => "checkpoint does not support track_distance",
                 Command::SetTime { .. } => "checkpoint does not support set_time",
+                Command::SetWeather { .. } => "checkpoint does not support set_weather",
                 _ => "unsupported walking checkpoint order",
             });
         }
-        let flows = match &self.initializer {
-            Command::Supply { .. } => return Ok(()),
-            Command::Traffic { flows } => flows,
-            _ => return Err("unsupported checkpoint initializer"),
-        };
-        if flows.iter().any(|f| f.trips != 1) {
-            return Err("walking checkpoint does not support shuttle trips");
-        }
-        if flows.iter().any(|f| !f.orders.is_empty()) {
-            return Err("walking checkpoint does not support shift work");
-        }
-        if flows.iter().any(|f| f.cargo.is_some()) {
-            return Err("walking checkpoint does not support cargo");
-        }
-        if self.target.tick == 0 {
-            return Err("walking checkpoint requires movement past tick zero");
+        if !start(&self.initializer) {
+            return Err("unsupported checkpoint initializer");
         }
         Ok(())
     }
@@ -709,7 +701,12 @@ impl Trace {
             unreachable!()
         };
         self.checks[0].compare(&t.fingerprint(&candidate.world))?;
-        checkpoint.apply(t, self.target, self.events.iter().map(|e| &e.command))?;
+        checkpoint.apply(
+            t,
+            &candidate.world,
+            self.target,
+            self.events.iter().map(|e| &e.command),
+        )?;
         let fingerprint = t.fingerprint(&candidate.world);
         self.checks
             .last()

@@ -41,7 +41,8 @@ fn refused(start: &str, command: &str, error: &str, follow: &str) {
     for cmd in follow.lines() {
         assert_eq!(actual.next(), expected.next(), "{cmd} after {command}");
     }
-    assert!(actual.next().is_none() && expected.next().is_none());
+    assert!(actual.next().is_none(), "uncompared reply after {command}");
+    assert!(expected.next().is_none(), "uncompared control reply");
 }
 
 #[test]
@@ -214,18 +215,17 @@ fn last_turn_is_at_225_and_refusal_at_226_preserves_the_hold_and_release() {
 fn only_the_diverted_lane_takes_the_ridge() {
     let flow = json!({"from":"bakery","to":"mill","count":4,"interval_ticks":30,"cargo":"crate"});
     let traffic = json!({"op":"traffic","flows":[flow,flow]});
-    let input = format!(
+    let start = format!(
         r#"{}
 {traffic}
 {{"op":"step","ticks":160}}
 {HOLD}
-{AVOID}
-{RELEASE}
-{{"op":"step","ticks":360}}
 "#,
         map()
     );
-    let replies = run(engine(), &input, true);
+    let turn = format!("{start}{AVOID}\n{RELEASE}\n");
+    let walk = r#"{"op":"step","ticks":360}"#;
+    let replies = run(engine(), &format!("{turn}{walk}\n"), true);
     let [_, _, _, held, diverted, _, walked] = replies.as_slice() else {
         unreachable!()
     };
@@ -235,6 +235,29 @@ fn only_the_diverted_lane_takes_the_ridge() {
     forecast(&diverted["lanes"][1]["forecast"], 23., 690);
     assert_eq!(walked["agents"][0]["position"][2], -6.);
     assert_eq!(walked["agents"][4]["position"][2], 0.);
+
+    // Running nose to tail, lane 1 legitimately waits behind the turn.
+    // Give the leader time to clear the fork in both runs. The other
+    // four should now walk straight for 240 ticks (8 m) either way.
+    let spaced = r#"{"op":"convoy","lane":1,"action":"hold"}
+{"op":"step","ticks":120}
+{"op":"convoy","lane":1,"action":"release"}
+{"op":"step","ticks":240}
+"#;
+    let control = run(engine(), &format!("{start}{RELEASE}\n{spaced}"), true);
+    let diverted = run(engine(), &format!("{turn}{spaced}"), true);
+    for id in 4..8 {
+        let x = control.last().unwrap()["agents"][id]["position"][0]
+            .as_f64()
+            .unwrap();
+        let before = held["agents"][id]["position"][0].as_f64().unwrap();
+        assert!((x - before - 8.).abs() < 1e-12);
+        assert_eq!(
+            diverted.last().unwrap()["agents"][id]["position"][0],
+            x,
+            "resident {id}"
+        );
+    }
 }
 
 #[test]

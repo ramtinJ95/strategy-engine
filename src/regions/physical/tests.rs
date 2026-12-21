@@ -1,3 +1,6 @@
+mod traffic;
+mod walk;
+
 use super::*;
 use crate::{
     Command, Recipe, Session, World,
@@ -129,7 +132,7 @@ fn forecast_ties_at_seam_and_corner_use_site_order() {
     for (x, width, hits) in [(0., 0.870000002768372, 2), (1., 0.80000364580426, 1)] {
         let mut cmd = order(json!({"points":[[x,46],[x,50]]}));
         cmd["width"] = json!(width);
-        let m = predict(&mut s, &mut r, cmd).unwrap();
+        let m = predict(&mut s, &mut r, cmd.clone()).unwrap();
         assert_eq!(m.position.z, 48.);
         assert_eq!(m.distance, 2.);
         assert_eq!(s.cache.worker.stats.forecast.contacts, hits);
@@ -138,6 +141,7 @@ fn forecast_ties_at_seam_and_corner_use_site_order() {
         };
         assert_eq!(hit.site, "rock1");
         assert_eq!(s.cache.worker.stats.forecast.owner, Some([4, 5]));
+        walk::check_steps(&mut s, &mut r, cmd, &m);
     }
 }
 
@@ -169,7 +173,7 @@ fn forecast_finds_cold_overhang_and_observes_save_revision() {
         unreachable!()
     };
     assert_eq!(
-        s.cache.worker.forecast(0, old).unwrap_err(),
+        s.cache.worker.prepare(0, Request::Solo(old)).unwrap_err(),
         "stale physical read"
     );
     let after = predict(&mut s, &mut r, cmd).unwrap();
@@ -699,13 +703,48 @@ fn revisits_pin_cache_and_work() {
 }
 
 #[test]
+fn replacing_an_evicted_page_charges_the_whole_payload_again() {
+    use crate::{
+        regions::Cache,
+        render::{Renderer, SUBMITTED_BYTES, Scene},
+    };
+    let pkg = Package::new(RANGE);
+    let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let renderer = Renderer::with_device(device, queue, "noop".into()).unwrap();
+    let mut cache = Cache::open(&pkg.0, Some(&renderer)).unwrap();
+    // Request just one cell so each pump consumes one known result.
+    cache.wanted.push([6, 1]);
+    let publish = |cache: &mut Cache| {
+        cache.schedule().unwrap();
+        cache
+            .worker
+            .stage(Some(
+                std::time::Instant::now() + std::time::Duration::from_secs(10),
+            ))
+            .unwrap();
+        SUBMITTED_BYTES.set(0);
+        let mut bytes = 0;
+        cache.pump(Some(&renderer), Some(&mut bytes)).unwrap();
+        assert_eq!(bytes, SUBMITTED_BYTES.get());
+        bytes
+    };
+    let first = publish(&mut cache);
+    assert!(first > 0);
+    let before = cache.window.sizes();
+    cache.retain(|_| false);
+    assert_eq!(cache.evicted, 1);
+    assert_eq!(publish(&mut cache), first);
+    assert_eq!(cache.window.sizes(), before);
+}
+
+#[test]
 fn simulation_never_changes_the_presentation_lane() {
     let pkg = Package::new(RANGE);
     let run = |interleave: bool| {
         let mut s = pkg.stream();
         let mut trace = Vec::new();
         let mut step = |action| {
-            let reply = s.execute(action).unwrap();
+            let reply = serde_json::to_vec(&s.execute(action).unwrap()).unwrap();
             if interleave {
                 s.execute(serde_json::from_value(order(json!({"points":[[0,0],[1,48]]}))).unwrap())
                     .unwrap();
@@ -716,7 +755,7 @@ fn simulation_never_changes_the_presentation_lane() {
                 );
             }
             trace.push((
-                serde_json::to_vec(&reply).unwrap(),
+                reply,
                 s.cache.worker.pending,
                 s.cache.worker.requests,
                 serde_json::to_vec(&s.cache.window.upload).unwrap(),
@@ -776,7 +815,7 @@ fn saves_invalidate_unpublished_reads_and_partial_casts() {
     )
     .unwrap();
     assert!(sim.step(&store).unwrap().is_none());
-    sim.revision = store.save(close()).unwrap().0;
+    sim.revision = store.save(close(), None).unwrap().0;
     assert_eq!(
         sim.step(&store).unwrap_err().to_string(),
         "stale physical read"

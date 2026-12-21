@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod test_alloc;
+
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
@@ -82,8 +85,82 @@ struct ErrorReply<'a> {
     error: &'a str,
 }
 
+#[cfg(feature = "viewer")]
+const DRIVE_USAGE: &str = "strategy-engine --drive [--compact] [--rain-fixture 0|1] [MAP.json|SCENE.jsonl|MAP.sqlite] (rain excludes .sqlite) or --drive --schema";
+
+// Keep the fixture in the host, not in a session that can be saved or restored.
+fn rain_fixture(args: &mut Vec<String>) -> Result<Option<bool>, &'static str> {
+    let Some(i) = args.iter().position(|s| s == "--rain-fixture") else {
+        return Ok(None);
+    };
+    let raining = match args.get(i + 1).map(String::as_str) {
+        Some("0") => false,
+        Some("1") => true,
+        _ => return Err("--rain-fixture requires 0 or 1"),
+    };
+    let drive = args[..i] == ["--drive"] || args[..i] == ["--drive", "--compact"];
+    let allowed = match &args[i + 2..] {
+        [] => i == 0 || drive,
+        [scene] => drive && !scene.starts_with('-') && !scene.ends_with(".sqlite"),
+        _ => false,
+    };
+    if !allowed {
+        return Err("--rain-fixture is only for a standalone session or resident --drive");
+    }
+    args.drain(i..i + 2);
+    Ok(Some(raining))
+}
+
+// Try ordinary commands first: no second parse on the normal path and
+// no changes to either schema or to other malformed-command diagnostics.
+fn rain_query(
+    line: &str,
+    fixture: Option<bool>,
+    error: String,
+) -> Result<([f64; 3], bool), String> {
+    #[derive(Deserialize)]
+    #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+    enum Probe {
+        RainSample { at: [f64; 3] },
+    }
+    // Operation also accepts a one-element sequence. Reject all tagged
+    // arrays before the fixture check or the private Probe decoder.
+    if line.trim_start().starts_with('[') {
+        return Err(match query_tag(line) {
+            Some(Query::RainSample) => "rain_sample requires a JSON object".into(),
+            _ => error,
+        });
+    }
+    if !serde_json::from_str::<Operation>(line).is_ok_and(|tag| tag.op == "rain_sample") {
+        return Err(error);
+    }
+    let raining = fixture.ok_or("rain_sample requires --rain-fixture 0 or 1")?;
+    let Probe::RainSample { at } = serde_json::from_str(line).map_err(|e| e.to_string())?;
+    Ok((at, raining))
+}
+
+#[cfg(feature = "viewer")]
+fn drive_probe(
+    line: &str,
+    rain: Option<bool>,
+    error: serde_json::Error,
+) -> Result<([f64; 3], bool), String> {
+    rain_query(
+        line,
+        rain,
+        resident_query_error(line, error, QuerySource::Viewer),
+    )
+}
+
 fn main() -> io::Result<ExitCode> {
-    let args: Vec<_> = std::env::args().skip(1).collect();
+    let mut args: Vec<_> = std::env::args().skip(1).collect();
+    let rain = match rain_fixture(&mut args) {
+        Ok(rain) => rain,
+        Err(e) => {
+            eprintln!("{e}");
+            return Ok(ExitCode::from(2));
+        }
+    };
     if let [flag, options @ .., scene, file] = args.as_slice()
         && flag == "--bake-regions"
         && (options.is_empty() || options == ["--navigation"])
@@ -121,7 +198,8 @@ fn main() -> io::Result<ExitCode> {
         _ => None,
     };
     if let Some((file, render)) = package {
-        let mut world = if args[1] == "--navigation" {
+        let navigation = args[1] == "--navigation";
+        let mut world = if navigation {
             regions::Stream::open_with_navigation(file.as_ref())
         } else {
             regions::Stream::open(file.as_ref(), render)
@@ -133,28 +211,20 @@ fn main() -> io::Result<ExitCode> {
                 if let Some(reason) = regions::Action::forecast_limit(&e) {
                     return reason.into();
                 }
+                let source = if navigation {
+                    QuerySource::Navigation
+                } else {
+                    QuerySource::Survey
+                };
                 if line.trim_start().starts_with('[') {
-                    return resident_query_error(line, e, true);
+                    return resident_query_error(line, e, source);
                 }
                 let Ok(tag) = serde_json::from_str::<Operation>(line) else {
                     return e.to_string();
                 };
                 match tag.op.as_str() {
-                    "travel" | "step" | "traffic" | "step_census" => {}
                     "fingerprint" | "custody_trace" | "candidate_route" | "candidate_impact"
-                    | "road_closure" => {
-                        return resident_query_error(line, e, true);
-                    }
-                    _ => return e.to_string(),
-                }
-                match serde_json::from_str(line) {
-                    Ok(
-                        Command::Travel { .. }
-                        | Command::Step { .. }
-                        | Command::Traffic { .. }
-                        | Command::StepCensus { .. },
-                    ) => "streamed sessions cannot start or step a trial; use a resident session"
-                        .into(),
+                    | "road_closure" => resident_query_error(line, e, source),
                     _ => e.to_string(),
                 }
             })?;
@@ -179,14 +249,22 @@ fn main() -> io::Result<ExitCode> {
             }
             [file] if !file.starts_with('-') => Some(std::path::Path::new(file)),
             _ => {
-                eprintln!(
-                    "usage: strategy-engine --drive [--compact] [MAP.json|SCENE.jsonl|MAP.sqlite] or --drive --schema"
-                );
+                eprintln!("usage: {DRIVE_USAGE}");
                 return Ok(ExitCode::from(2));
             }
         };
         let mut driver = Driver::new(path).map_err(io::Error::other)?;
-        return action_stream(|action, out| {
+        return lines(|line, out| {
+            let action = match serde_json::from_str(line) {
+                Ok(action) => action,
+                Err(error) => {
+                    let (at, raining) = drive_probe(line, rain, error)?;
+                    return Ok(serde_json::to_writer(
+                        out,
+                        &driver.rain_sample(at, raining)?,
+                    ));
+                }
+            };
             let summary = compact && !matches!(action, Action::Inspect {});
             let reply = driver.execute(action)?;
             Ok(if summary && let Reply::Frame(frame) = &reply {
@@ -374,6 +452,7 @@ fn main() -> io::Result<ExitCode> {
     } else if !args.is_empty() {
         eprintln!("usage: strategy-engine [--schema]  (reads JSON Lines from stdin)");
         eprintln!("       strategy-engine --support-fixture FILE.json");
+        eprintln!("       strategy-engine --rain-fixture 0|1");
         eprintln!("       strategy-engine --emission-fixture FILE.json");
         eprintln!("       strategy-engine --wear-fixture FILE.json (start with map)");
         eprintln!("       strategy-engine --scenario DIR or --scenario --schema");
@@ -387,87 +466,197 @@ fn main() -> io::Result<ExitCode> {
             "       strategy-engine --viewer [MAP.json|SCENE.jsonl|MAP.sqlite] [--screenshot FILE.png]"
         );
         #[cfg(feature = "viewer")]
-        eprintln!(
-            "       strategy-engine --drive [--compact] [MAP.json|SCENE.jsonl|MAP.sqlite] or --drive --schema"
-        );
+        eprintln!("       {DRIVE_USAGE}");
         return Ok(ExitCode::from(2));
     }
 
     lines(|line, out| {
-        let cmd = serde_json::from_str(line).map_err(|e| e.to_string())?;
+        let cmd = match serde_json::from_str(line) {
+            Ok(cmd) => cmd,
+            Err(error) => {
+                let (at, raining) = rain_query(line, rain, error.to_string())?;
+                return Ok(serde_json::to_writer(
+                    out,
+                    &session.rain_sample(at, raining)?,
+                ));
+            }
+        };
         session
             .execute(cmd)
             .map(|reply| serde_json::to_writer(out, &reply))
     })
 }
 
-// Only the survey and viewer lack resident queries. Identify the operation
-// even when its arguments are wrong, without changing resident diagnostics.
-fn resident_query_error(line: &str, e: serde_json::Error, streamed: bool) -> String {
-    #[derive(Deserialize)]
-    #[serde(tag = "op", rename_all = "snake_case")]
-    enum ResidentQuery {
-        Fingerprint(serde::de::IgnoredAny),
-        CustodyTrace(serde::de::IgnoredAny),
-        CandidateRoute(serde::de::IgnoredAny),
-        CandidateImpact(serde::de::IgnoredAny),
-        RoadClosure(serde::de::IgnoredAny),
-    }
+enum QuerySource {
+    #[cfg(feature = "viewer")]
+    Viewer,
+    Survey,
+    Navigation,
+}
 
-    match serde_json::from_str(line) {
-        Ok(ResidentQuery::Fingerprint(_)) => {
-            "fingerprint unsupported outside a resident session".into()
-        }
-        Ok(ResidentQuery::CustodyTrace(_)) => {
+// Classify unsupported queries even when their arguments are wrong.
+// Navigation accepts custody queries. Keep their original decode errors.
+fn resident_query_error(line: &str, e: serde_json::Error, source: QuerySource) -> String {
+    let streamed = matches!(source, QuerySource::Survey | QuerySource::Navigation);
+    let navigation = matches!(source, QuerySource::Navigation);
+    match query_tag(line) {
+        Some(Query::Fingerprint) => "fingerprint unsupported outside a resident session".into(),
+        Some(Query::CustodyTrace) if !navigation => {
             "custody trace unsupported outside a resident session".into()
         }
-        Ok(ResidentQuery::CandidateRoute(_)) if streamed => {
+        Some(Query::CandidateRoute) if streamed => {
             "candidate route unsupported outside a resident session".into()
         }
-        Ok(ResidentQuery::CandidateImpact(_)) if streamed => {
+        Some(Query::CandidateImpact) if streamed => {
             "candidate impact unsupported outside a resident session".into()
         }
-        Ok(ResidentQuery::RoadClosure(_)) if streamed => {
+        Some(Query::RoadClosure) if streamed => {
             "road_closure unsupported outside a resident session".into()
         }
         _ => e.to_string(),
     }
 }
 
-#[cfg(feature = "viewer")]
-fn action_stream<C: serde::de::DeserializeOwned>(
-    mut send: impl FnMut(C, &mut dyn Write) -> Result<serde_json::Result<()>, String>,
-) -> io::Result<ExitCode> {
-    lines(|line, out| {
-        let action =
-            serde_json::from_str(line).map_err(|e| resident_query_error(line, e, false))?;
-        send(action, out)
-    })
+#[derive(Deserialize)]
+#[serde(field_identifier, rename_all = "snake_case")]
+enum Query {
+    Fingerprint,
+    CustodyTrace,
+    CandidateRoute,
+    CandidateImpact,
+    RainSample,
+    RoadClosure,
+    #[serde(other)]
+    Other,
 }
 
-fn journal() -> io::Result<ExitCode> {
+fn query_tag(line: &str) -> Option<Query> {
+    use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
+
+    // IgnoredAny skips JSON number, surrogate and depth checks. Walk the
+    // arguments through the normal decoder without retaining their values.
+    struct Drain;
+    impl<'de> DeserializeSeed<'de> for Drain {
+        type Value = ();
+
+        fn deserialize<D: serde::Deserializer<'de>>(self, input: D) -> Result<(), D::Error> {
+            input.deserialize_any(self)
+        }
+    }
+
+    impl<'de> Visitor<'de> for Drain {
+        type Value = ();
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a JSON value")
+        }
+
+        fn visit_unit<E>(self) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_bool<E>(self, _: bool) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_i64<E>(self, _: i64) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_u64<E>(self, _: u64) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_str<E>(self, _: &str) -> Result<(), E> {
+            Ok(())
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+            while seq.next_element_seed(Drain)?.is_some() {}
+            Ok(())
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            while map.next_entry_seed(Drain, Drain)?.is_some() {}
+            Ok(())
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(field_identifier, rename_all = "snake_case")]
+    enum Field {
+        Op,
+        #[serde(other)]
+        Other,
+    }
+
+    struct Tag;
+    impl<'de> Visitor<'de> for Tag {
+        type Value = Option<Query>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a query object or array")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let op = seq.next_element()?;
+            Drain.visit_seq(seq)?;
+            Ok(op)
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let mut op = None;
+            while let Some(key) = map.next_key()? {
+                match key {
+                    Field::Op if op.is_some() => {
+                        return Err(serde::de::Error::duplicate_field("op"));
+                    }
+                    Field::Op => op = Some(map.next_value()?),
+                    Field::Other => map.next_value_seed(Drain)?,
+                }
+            }
+            Ok(op)
+        }
+    }
+
+    let mut input = serde_json::Deserializer::from_str(line);
+    let query = serde::Deserializer::deserialize_any(&mut input, Tag).ok()?;
+    input.end().ok()?;
+    query
+}
+
+const LINE_LIMIT: usize = 2 << 20;
+
+// Allow room for CRLF. On overflow retain only the bounded prefix and
+// drain the rest, so one physical line still produces exactly one reply.
+fn records(mut input: impl BufRead) -> impl Iterator<Item = io::Result<Vec<u8>>> {
     use std::io::Read;
-    const LIMIT: usize = 2 << 20;
-    let mut session = Session::recording()?;
-    let mut input = io::stdin().lock();
-    let records = std::iter::from_fn(|| {
+    std::iter::from_fn(move || {
         let mut line = Vec::new();
         match input
             .by_ref()
-            .take(LIMIT as u64 + 1)
+            .take(LINE_LIMIT as u64 + 2)
             .read_until(b'\n', &mut line)
         {
             Ok(0) => None,
-            Ok(n) if n > LIMIT && !line.ends_with(b"\n") => {
+            Ok(n) if n > LINE_LIMIT && !line.ends_with(b"\n") => {
                 Some(input.skip_until(b'\n').map(|_| line))
             }
             Ok(_) => Some(Ok(line)),
             Err(error) => Some(Err(error)),
         }
-    });
-    responses(records, |line, out| {
+    })
+}
+
+fn journal() -> io::Result<ExitCode> {
+    let mut session = Session::recording()?;
+    responses(records(io::stdin().lock()), |line, out| {
         let line = line.strip_suffix(b"\n").unwrap_or(&line);
-        if line.len() > LIMIT {
+        if line.len() > LINE_LIMIT {
             return Err("journal input exceeds 2 MiB".into());
         }
         let line = std::str::from_utf8(line).map_err(|e| e.to_string())?;
@@ -507,7 +696,28 @@ fn journal() -> io::Result<ExitCode> {
 fn lines(
     mut send: impl FnMut(&str, &mut dyn Write) -> Result<serde_json::Result<()>, String>,
 ) -> io::Result<ExitCode> {
-    responses(io::stdin().lock().lines(), |line, out| send(&line, out))
+    let lines = records(io::stdin().lock()).map(|record| {
+        let mut line = record?;
+        if line.ends_with(b"\n") {
+            line.pop();
+            if line.ends_with(b"\r") {
+                line.pop();
+            }
+        }
+        if line.len() > LINE_LIMIT {
+            return Ok(None);
+        }
+        String::from_utf8(line).map(Some).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "stream did not contain valid UTF-8",
+            )
+        })
+    });
+    responses(lines, |line, out| match line {
+        Some(line) => send(&line, out),
+        None => Err("input line exceeds 2 MiB".into()),
+    })
 }
 
 fn responses<T>(
@@ -534,4 +744,213 @@ fn responses<T>(
         output.flush()?;
     }
     Ok(status)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use test_alloc::{LIVE, PEAK};
+
+    #[cfg(feature = "viewer")]
+    #[test]
+    fn drive_rain_fixture_preserves_resident_query_errors() {
+        use strategy_engine::viewer::drive::Action;
+        for flag in ["0", "1"] {
+            let mut args = vec!["--drive".into(), "--rain-fixture".into(), flag.into()];
+            let rain = rain_fixture(&mut args).unwrap();
+            assert_eq!(rain, Some(flag == "1"));
+            let line = r#"{"op":"fingerprint","unexpected":true}"#;
+            let error = serde_json::from_str::<Action>(line).unwrap_err();
+            assert_eq!(
+                drive_probe(line, rain, error).unwrap_err(),
+                "fingerprint unsupported outside a resident session"
+            );
+        }
+    }
+
+    #[test]
+    fn navigation_refuses_resident_candidate_routes() {
+        let line = r#"{"op":"candidate_route"}"#;
+        let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
+        assert_eq!(
+            resident_query_error(line, error, QuerySource::Navigation),
+            "candidate route unsupported outside a resident session"
+        );
+    }
+
+    #[test]
+    fn oversized_record_does_not_buffer_the_tail() {
+        let input = format!("{}\nnext", " ".repeat(8 * LINE_LIMIT));
+        let mut lines = records(input.as_bytes());
+        LIVE.set(0);
+        PEAK.set(0);
+        let first = lines.next().unwrap().unwrap();
+        assert!(first.len() > LINE_LIMIT);
+        assert!(PEAK.get() < 2 * LINE_LIMIT);
+        assert_eq!(lines.next().unwrap().unwrap(), b"next");
+        assert!(lines.next().is_none());
+    }
+
+    fn check_peak(line: &str, expected: &str) {
+        // Measure the fallback alone, not input storage or the original decoder.
+        let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
+        LIVE.set(0);
+        PEAK.set(0);
+        let reply = resident_query_error(line, error, QuerySource::Survey);
+        let bytes = PEAK.get();
+        eprintln!("{} input bytes, {bytes} peak additional bytes", line.len());
+        assert_eq!(reply, expected);
+        assert!(bytes < 4096, "query classification used {bytes} bytes");
+    }
+
+    const QUERIES: [(&str, &str); 4] = [
+        (
+            "custody_trace",
+            "custody trace unsupported outside a resident session",
+        ),
+        (
+            "candidate_route",
+            "candidate route unsupported outside a resident session",
+        ),
+        (
+            "candidate_impact",
+            "candidate impact unsupported outside a resident session",
+        ),
+        (
+            "road_closure",
+            "road_closure unsupported outside a resident session",
+        ),
+    ];
+
+    #[test]
+    fn resident_query_peak_array() {
+        let items = "1,".repeat(1_000_000);
+        for (op, expected) in QUERIES {
+            check_peak(&format!(r#"["{op}",{items}1]"#), expected);
+        }
+    }
+
+    #[test]
+    fn resident_query_peak_object_tag_last() {
+        let items = "1,".repeat(1_000_000);
+        for (op, expected) in QUERIES {
+            check_peak(&format!(r#"{{"extra":[{items}1],"op":"{op}"}}"#), expected);
+        }
+    }
+
+    #[test]
+    fn resident_query_peak_deep_nesting() {
+        let nested = format!("{}0{}", "[".repeat(1_000_000), "]".repeat(1_000_000));
+        for (op, _) in QUERIES {
+            check_peak(
+                &format!(r#"["{op}",{nested}]"#),
+                "invalid type: sequence, expected a streamed action at line 1 column 0",
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_query_arguments_keep_the_decode_error() {
+        // Literal --regions diagnostics from ce48ab3, extended for #167, #177 and supply.
+        const OBJECT: &str = "unknown variant `fingerprint`, expected one of `focus`, `pump`, `settle`, `inspect`, `surface`, `water`, `save`, `capture`, `forecast`, `travel`, `step`, `traffic`, `convoy`, `census`, `resident`, `lane_distance`, `step_census`, `clear_motion`, `supply`, `restock`, `reorder`, `supply_plan`, `custody_trace`, `probe`, `route` at line 1 column 19";
+        const ARRAY: &str = "invalid type: sequence, expected a streamed action at line 1 column 0";
+        const TAG_LAST: &str = "recursion limit exceeded at line 1 column 132";
+        for (line, expected) in [
+            (r#"{"op":"fingerprint","x":1e999}"#, OBJECT),
+            (r#"{"op":"fingerprint","x":-1e400}"#, OBJECT),
+            (r#"["custody_trace",1e999]"#, ARRAY),
+            (r#"["candidate_route",1e999]"#, ARRAY),
+            (r#"["candidate_impact","\ud800"]"#, ARRAY),
+            (r#"{"op":"fingerprint","x":"\ud800"}"#, OBJECT),
+            (r#"["fingerprint","\udc00x"]"#, ARRAY),
+            (
+                r#"{"op":"fingerprint","x":9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999}"#,
+                OBJECT,
+            ),
+            (
+                r#"["custody_trace",9999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999]"#,
+                ARRAY,
+            ),
+            // 127 nested arrays
+            (
+                r#"["fingerprint",[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"#,
+                ARRAY,
+            ),
+            (
+                r#"{"op":"fingerprint","x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"#,
+                OBJECT,
+            ),
+            (
+                r#"{"x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],"op":"custody_trace"}"#,
+                TAG_LAST,
+            ),
+            // 128 nested arrays
+            (
+                r#"["fingerprint",[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"#,
+                ARRAY,
+            ),
+            (
+                r#"{"op":"fingerprint","x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"#,
+                OBJECT,
+            ),
+            (
+                r#"{"x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],"op":"custody_trace"}"#,
+                TAG_LAST,
+            ),
+            // 129 nested arrays
+            (
+                r#"["fingerprint",[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"#,
+                ARRAY,
+            ),
+            (
+                r#"{"op":"fingerprint","x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"#,
+                OBJECT,
+            ),
+            (
+                r#"{"x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],"op":"custody_trace"}"#,
+                TAG_LAST,
+            ),
+            // 200 nested arrays
+            (
+                r#"["fingerprint",[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]"#,
+                ARRAY,
+            ),
+            (
+                r#"{"op":"fingerprint","x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}"#,
+                OBJECT,
+            ),
+            (
+                r#"{"x":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[0]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],"op":"custody_trace"}"#,
+                TAG_LAST,
+            ),
+        ] {
+            let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
+            assert_eq!(
+                resident_query_error(line, error, QuerySource::Survey),
+                expected,
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn ambiguous_or_incomplete_queries_keep_the_decode_error() {
+        for line in [
+            r#"{"op":"fingerprint","op":"custody_trace"}"#,
+            r#"{"op":"candidate_route","op":"candidate_impact"}"#,
+            r#"["candidate_impact",1,]"#,
+            r#"["custody_trace",1,]"#,
+            r#"{"op":"fingerprint","extra":[}"#,
+            r#"["custody_trace"] false"#,
+            r#"[1]"#,
+        ] {
+            let error = serde_json::from_str::<regions::Action>(line).unwrap_err();
+            let expected = error.to_string();
+            assert_eq!(
+                resident_query_error(line, error, QuerySource::Survey),
+                expected,
+                "{line}"
+            );
+        }
+    }
 }

@@ -11,9 +11,10 @@ pub(crate) mod view;
 mod worker;
 
 use crate::{
-    Camera, Capture, PlacedSite, Recipe, Site,
+    Camera, Capture, PlacedSite, Recipe, Site, Trial,
     render::{Frame, Page, Renderer, Scene, StaticUpload},
     terrain::Lattice,
+    traffic,
 };
 use glam::DVec2;
 pub use navigation::Navigation;
@@ -26,7 +27,7 @@ use std::{
 };
 use worker::Worker;
 
-const SIDE: i32 = 48;
+pub(crate) const SIDE: i32 = 48;
 const PREFETCH_LIMIT: f32 = (2 * SIDE - 1) as f32;
 pub(crate) const SURVEY_TILT: f32 = 60.;
 pub(crate) const SURVEY_MAX_SPAN: f32 = 72.;
@@ -111,6 +112,53 @@ pub enum Action {
     Capture {},
     /// One terminal motion, without starting a trial. Requires --navigation.
     Forecast(Forecast),
+    /// Prepare a complete solo walk before accepting its first tick.
+    Travel(Forecast),
+    /// Compile every lane before replacing the current trial. Requires --navigation.
+    Traffic {
+        #[schemars(length(min = 1, max = 256))]
+        flows: Vec<traffic::Flow>,
+    },
+    /// Assign idle crews to delivery requests using finite inventory. Requires --navigation.
+    Supply {
+        plan: traffic::SupplyPlan,
+    },
+    /// Add goods to a site without interrupting active deliveries.
+    Restock {
+        stock: traffic::Stock,
+    },
+    /// Increase demand on one existing request by zero-based index.
+    Reorder {
+        request: usize,
+        units: u32,
+    },
+    /// Export inventory and remaining jobs when crews are home and machines idle.
+    SupplyPlan {},
+    /// Active supply tickets and the newest custody events, or a page starting at since (inclusive).
+    CustodyTrace {
+        since: Option<u64>,
+        /// Defaults to 64.
+        #[schemars(range(min = 1, max = 256))]
+        limit: Option<usize>,
+    },
+    /// Hold or release a lane. Diversions require a resident session.
+    Convoy {
+        lane: usize,
+        action: traffic::Control,
+    },
+    Census {},
+    Resident {
+        id: usize,
+    },
+    LaneDistance {},
+    StepCensus {
+        ticks: u32,
+    },
+    ClearMotion {},
+    /// Advance the prepared trial, without reading any region pages.
+    Step {
+        ticks: u32,
+    },
     /// Headless physical read barrier. Requires --navigation.
     Probe {
         query: Probe,
@@ -136,6 +184,8 @@ impl Action {
     pub fn schema() -> schemars::Schema {
         let mut generator = schemars::SchemaGenerator::default();
         generator.subschema_for::<NavigationReply>();
+        generator.subschema_for::<traffic::LaneDistance>();
+        generator.subschema_for::<traffic::custody::Trace>();
         generator.root_schema_for::<Self>()
     }
 }
@@ -150,7 +200,7 @@ pub enum NavigationReply {
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "result", rename_all = "snake_case")]
-pub enum Reply {
+pub enum Reply<'a> {
     Regions {
         side: i32,
         revision: i64,
@@ -183,9 +233,28 @@ pub enum Reply {
         reading: Reading,
     },
     Forecast(Box<crate::Motion>),
+    Motion(&'a crate::Motion),
+    Traffic(&'a traffic::Traffic),
+    SupplyPlan {
+        plan: traffic::SupplyPlan,
+    },
+    CustodyTrace(traffic::custody::Trace<'a>),
+    Census(traffic::Census),
+    Resident(traffic::Resident<'a>),
+    LaneDistance(traffic::LaneDistance),
+    Applied,
     Capture(Box<Capture>),
     #[serde(untagged)]
     Navigation(NavigationReply),
+}
+
+impl<'a> Reply<'a> {
+    fn trial(trial: &'a Trial) -> Self {
+        match trial {
+            Trial::Solo(m) => Self::Motion(m),
+            Trial::Traffic(t) => Self::Traffic(t),
+        }
+    }
 }
 
 struct Chunk {
@@ -224,6 +293,7 @@ pub struct Stream {
 pub(crate) struct Cache {
     worker: Worker,
     navigation_enabled: bool,
+    prepared: Option<physical::Prepared>,
     #[cfg(feature = "viewer")]
     overview: Option<Vec<u8>>,
     #[cfg(feature = "viewer")]
@@ -257,7 +327,7 @@ impl Stream {
         Ok(stream)
     }
 
-    pub fn execute(&mut self, action: Action) -> Result<Reply, String> {
+    pub fn execute(&mut self, action: Action) -> Result<Reply<'_>, String> {
         self.cache.execute(action, self.renderer.as_mut())
     }
 }
@@ -289,6 +359,7 @@ impl Cache {
             #[cfg(feature = "viewer")]
             spillway: header.recipe.hydrology.map(|h| h.spillway.at),
             navigation_enabled: false,
+            prepared: None,
             window: Window {
                 residents: BTreeMap::new(),
                 fixed,
@@ -369,7 +440,11 @@ impl Cache {
         Ok(())
     }
 
-    fn pump(&mut self, renderer: Option<&Renderer>) -> Result<(), String> {
+    fn pump(
+        &mut self,
+        renderer: Option<&Renderer>,
+        region_bytes: Option<&mut u64>,
+    ) -> Result<(), String> {
         self.schedule()?;
         if let Some((key, revision, result)) = self.worker.take()? {
             if revision != self.revision || !self.wanted.contains(&key) {
@@ -380,6 +455,9 @@ impl Cache {
                     let (pages, upload) = renderer.region_pages(
                         meshes.expect("worker stages graphics for a rendering stream"),
                     )?;
+                    if let Some(bytes) = region_bytes {
+                        *bytes += upload.geometry_bytes();
+                    }
                     self.window.upload = upload;
                     pages
                 } else {
@@ -407,22 +485,39 @@ impl Cache {
         self.worker.pending.is_none() && self.missing().next().is_none()
     }
 
+    fn start_trial(&mut self, request: physical::Request) -> Result<Reply<'_>, String> {
+        let prepared = self.worker.prepare(self.revision, request)?;
+        Ok(Reply::trial(&self.prepared.insert(prepared).trial))
+    }
+
+    fn traffic(&mut self) -> Result<&mut traffic::Traffic, String> {
+        match self.prepared.as_mut().map(|p| &mut p.trial) {
+            Some(Trial::Traffic(t)) => Ok(t),
+            _ => Err("start a traffic trial first".into()),
+        }
+    }
+
+    fn supply_trial(&mut self) -> Result<&mut traffic::Traffic, String> {
+        self.traffic()
+            .map_err(|_| "start a supply trial first".into())
+    }
+
     fn execute(
         &mut self,
         action: Action,
         renderer: Option<&mut Renderer>,
-    ) -> Result<Reply, String> {
+    ) -> Result<Reply<'_>, String> {
         let inspect = matches!(action, Action::Inspect {});
         match action {
             Action::Focus { at, pins } => self.focus(at.into(), pins, 0.)?,
-            Action::Pump {} => self.pump(renderer.as_deref())?,
+            Action::Pump {} => self.pump(renderer.as_deref(), None)?,
             Action::Settle {} => {
                 if self.focus.is_none() {
                     return Err("choose a focus first".into());
                 }
                 while !self.settled() {
                     self.worker.stage(None)?;
-                    self.pump(renderer.as_deref())?;
+                    self.pump(renderer.as_deref(), None)?;
                 }
             }
             Action::Inspect {} => {}
@@ -430,11 +525,96 @@ impl Cache {
                 if !self.navigation_enabled {
                     return Err("forecast requires --regions --navigation".into());
                 }
-                return self
+                let prepared = self
                     .worker
-                    .forecast(self.revision, request)
-                    .map(Box::new)
-                    .map(Reply::Forecast);
+                    .prepare(self.revision, physical::Request::Solo(request))?;
+                let Trial::Solo(motion) = prepared.trial else {
+                    unreachable!()
+                };
+                return Ok(Reply::Forecast(Box::new(motion.into_forecast())));
+            }
+            Action::Travel(request) => {
+                if !self.navigation_enabled {
+                    return Err("travel requires --regions --navigation".into());
+                }
+                return self.start_trial(physical::Request::Solo(request));
+            }
+            Action::Traffic { flows } => {
+                if !self.navigation_enabled {
+                    return Err("traffic requires --regions --navigation".into());
+                }
+                return self.start_trial(physical::Request::Traffic(flows));
+            }
+            Action::Supply { plan } => {
+                if !self.navigation_enabled {
+                    return Err("supply requires --regions --navigation".into());
+                }
+                return self.start_trial(physical::Request::Supply(plan));
+            }
+            Action::Restock { stock } => {
+                if !self.navigation_enabled {
+                    return Err("restock requires --regions --navigation".into());
+                }
+                let t = self.supply_trial()?;
+                t.restock(stock)?;
+                return Ok(Reply::Traffic(t));
+            }
+            Action::Reorder { request, units } => {
+                if !self.navigation_enabled {
+                    return Err("reorder requires --regions --navigation".into());
+                }
+                let t = self.supply_trial()?;
+                t.reorder(request, units)?;
+                return Ok(Reply::Traffic(t));
+            }
+            Action::SupplyPlan {} => {
+                if !self.navigation_enabled {
+                    return Err("supply_plan requires --regions --navigation".into());
+                }
+                return Ok(Reply::SupplyPlan {
+                    plan: self.supply_trial()?.supply_plan()?,
+                });
+            }
+            Action::CustodyTrace { since, limit } => {
+                if !self.navigation_enabled {
+                    return Err("custody trace unsupported outside a resident session".into());
+                }
+                return self
+                    .supply_trial()?
+                    .custody_trace(since, limit)
+                    .map(Reply::CustodyTrace);
+            }
+            Action::Step { ticks } | Action::StepCensus { ticks } => {
+                if !self.navigation_enabled {
+                    return Err("step requires --regions --navigation".into());
+                }
+                let trial = &mut crate::step_trial(self.prepared.as_mut(), ticks)?.trial;
+                if let Some(census) =
+                    trial.advance(ticks, matches!(action, Action::StepCensus { .. }))?
+                {
+                    return Ok(Reply::Census(census));
+                }
+                return Ok(Reply::trial(trial));
+            }
+            Action::Convoy { lane, action } => {
+                let t = self.traffic()?;
+                t.control(None, lane, action)?;
+                return Ok(Reply::Traffic(t));
+            }
+            Action::Census {} => return Ok(Reply::Census(self.traffic()?.census())),
+            Action::Resident { id } => return self.traffic()?.resident(id).map(Reply::Resident),
+            Action::LaneDistance {} => {
+                let t = self
+                    .traffic()
+                    .map_err(|_| "lane_distance requires a resident traffic trial")?;
+                return t.lane_distance().map(Reply::LaneDistance);
+            }
+            Action::ClearMotion {} => {
+                if !self.navigation_enabled {
+                    return Err("clear_motion requires --regions --navigation".into());
+                }
+                self.prepared = None;
+                return Ok(Reply::Applied);
             }
             Action::Probe { query } => {
                 if !self.navigation_enabled {
@@ -480,7 +660,16 @@ impl Cache {
                 });
             }
             Action::Save { changes } => {
-                let (revision, touched) = self.worker.save(changes)?;
+                let active = self
+                    .prepared
+                    .as_ref()
+                    .filter(|p| p.trial.clock().1)
+                    .map(|p| p.owners.clone());
+                let (revision, touched) = self.worker.save(changes, active)?;
+                // Any layout edit ends a resident trial. Here the worker refuses
+                // saves that overlap pages read by an active trial; disjoint saves
+                // let it continue. Only a successful save clears a finished trial.
+                self.prepared.take_if(|p| !p.trial.clock().1);
                 self.revision = revision;
                 self.retain(|key| !touched.contains(key));
                 self.schedule()?;
