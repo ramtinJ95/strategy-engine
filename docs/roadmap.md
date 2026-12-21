@@ -276,9 +276,9 @@ point. The pass still assumes dry, level ground at zero.
 - [x] [Explain and test the 2,048-cell paint window](testing.md#walk-a-hill-road) at 45° and along an axis (#104)
 - [x] Space the three close cuts in `native_road_compares_close_cuts_to_the_last_retained_waypoint` on binary-exact offsets of 2⁻²⁷ m (#137)
 - [x] Pin the inclusive `<= EPS` merge boundary in `Routing::between_with` with two route cuts exactly 10 nm apart (#137)
-- [ ] Make `native_road_compares_close_cuts_to_the_last_retained_waypoint` fail on its own when a cut is kept for being far from either neighbour; only `route_merges_cuts_exactly_ten_nanometres_apart` catches that today
+- [x] Make `native_road_compares_close_cuts_to_the_last_retained_waypoint` fail on its own when a cut is kept for being far from either neighbour (#169)
 - [ ] Remove or test the `p.level == q.level` guard in the `between_with` merge loop: stair and grade landings are at least 2 m apart, so no committed route reaches it
-- [ ] Test the hill-road paint budget at exactly 4,096 and 4,097 triangles
+- [x] Test the hill-road paint budget at exactly 4,096 and 4,097 triangles (#169)
 - [ ] Wire `Navigation::native_road()` when a navigation version carries native roads or supports streamed motion
 - [x] [Count swept cells instead of the bounding box](testing.md#walk-a-hill-road) for diagonal hill roads; test the 2,048/2,049 boundary and a 3 × 683 strip (#176)
 - [ ] Make the row oracle in `native_road_rows_match_a_separating_axis_over_the_entire_box` use the same open boundary as `road_rows`, or comment why closed is safe (202 of 200,000 fuzzed strokes at width 1 - 2e-8 on integer 45 degree strokes disagree harmlessly)
@@ -424,7 +424,7 @@ point. The pass still assumes dry, level ground at zero.
 - [x] [Report wet surface grades](testing.md#compare-the-crossing-with-the-spring) in a resident crossing window without rejecting the site (#147)
 - [x] Assert in a `scan` unit test that the reader is never asked for `left - 1` or `right + 1`: filling the west sentinel from `surface(left - 1, z)` is caught only because the synthetic slice starts at x = 0 (#162)
 - [ ] Run the calm-reach reader-bounds assertions with a wet reader (`Some(0.)`) too: the all-dry reader misses reads gated on a wet vertex, including sentinel reads
-- [ ] (owner decision) Define the minimum terminal-basin area and shape criteria for a crossing, and confirm 0.15 m/m as the calm-reach limit before using it to reject a site
+- [ ] (owner decision) Define the minimum terminal-basin area and shape criteria for a crossing. The calm-reach limit for the settlement reach is confirmed at 0.15 m/m
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
 - [ ] Follow a walker on the deck, sample flow below and check bank planting across the seam
 - [ ] Close and reopen the bridge; report a detour or blockage and restore access
@@ -481,8 +481,8 @@ edge, or ends in a basin of stated minimum area and shape. A low
 Give the settlement a graded reach where the [calm-water rule](hydrology.md#where-a-rapid-is-allowed)
 holds across the channel and beside it. Measure grade over a reach window
 or per contact, not by the steepest single segment touching a whole bay.
-Keep the settlement reach at or below about 0.15 m/m. Put the bridge and
-mill there, not on a cascade.
+Keep the settlement reach at or below 0.15 m/m. Site the bridge and
+mill on that reach, away from cascades.
 
 Reclaim [over-rejected channels and seven lost or smaller lakes](hydrology.md#over-rejected-channels).
 Zeroing dry corners reduces effective transport area and the bulk-speed
@@ -551,7 +551,8 @@ uses the current light without moving geometry. Streamed views stay at noon.
 Camera cutaways keep the physical roof and [rain cover](testing.md#test-passage-and-rain-cover).
 A saved [open hall](testing.md#load-an-open-hall) admits vertical rain but
 its walls can still intercept driven rain.
-A cover query does not simulate weather.
+The [rain fixture](testing.md#sample-vertical-rain-at-a-cutaway) tests exposure
+at a point. It does not simulate weather.
 
 **Next check:** compare rain exposure beneath a lifted gable and in the
 open hall. Follow a carrier through dusk as time advances. Inspect
@@ -608,6 +609,11 @@ Colour approval and the night navigation test remain open.
 - [ ] Inspect roof edges, shadows and foliage in motion at noon, dusk and night, dry and wet (human check)
 - [ ] Reverse wind across smoke, cloth, branches and waves without reversing river flow
 - [ ] Load a [plain hall without a roof](testing.md#load-an-open-hall) and match its exposed room to the full draw, picks, collision and shelter
+- [x] Match [vertical rain samples](testing.md#sample-vertical-rain-at-a-cutaway) in a session and viewer with the roof shown or lifted (#148)
+- [ ] `rain_sample` without the flag replies `requires --rain-fixture 0 or 1` on hosts that refuse the flag (`--support-fixture`, `--wear-fixture`, `--emission-fixture`, `--drive` on a `.sqlite`), and `rain_sample requires a resident scene` is unreachable from the CLI
+- [ ] Choose how rain starts, what units describe it and what persists in a save (owner decision)
+- [ ] Feed wind into the existing slanted shelter ray from the environment snapshot
+- [ ] Show rain on the street but not under cover in matched night captures
 - [ ] Keep rain out under a cutaway but let it through a physically missing roof
 - [ ] Hear shelter change the rain sound and track the river as the camera moves (human check)
 - [x] Compare [opt-in emissive panes and caps](testing.md#compare-night-lamps) with unlit resident captures (#124)
@@ -827,6 +833,9 @@ package without invalidating genuinely dry regions.
 - [ ] Exercise a keyed 768 m bake-only scenario and read navigation once rather than twice when opening it
 - [ ] Define the format/version change and prefix `nav_cover` rows with their count in the digest, as for `sites`
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
+- [x] [Read a strict authored extent and encode its digest](testing.md#read-an-authored-settlement-extent) without baking or replacing a session (#179)
+- [ ] In the next slice, reject zero region counts, compute `origin + 48 * regions` with checked or wider arithmetic, require the extent to contain the plan’s relief, sites and river, and document that `origin_m()` and `regions()` return unvalidated values
+- [ ] Strengthen the authored tests: `snapshot` compares only top-level names and contents and would panic on a subdirectory; `"[".repeat(2048)` fails the initial `{` check and does not test nesting depth
 - [x] [Replay a bounded resident delivery journal and compare it without switching sessions](testing.md#replay-a-recorded-delivery-without-switching) (#106)
 - [ ] Accept a 2 MiB journal line terminated by CRLF just as with LF
 - [x] Test journal mismatch diagnostics directly for the seven sections beyond supply and custody (#151)
@@ -915,6 +924,12 @@ package without invalidating genuinely dry regions.
 - [ ] Check warm seam retention and cold jumps against upload and frame-time limits
 - [ ] Agree on hardware, settings, workload, limits and VRAM accounting (owner decision)
 - [ ] Measure cold and warm frame times, CPU, GPU, peak memory and streaming stalls on target hardware
+
+The [authored extent reader](testing.md#read-an-authored-settlement-extent)
+keeps the readiness coordinates and river. The 64 × 64 region square starts
+at `[−1536,−2304]` with a flat, dry exterior. Next check: reject geometry
+outside the extent before binding a resolved layout. Decoding the inputs
+does not create a bake or a play slot.
 
 **Build:** integrate the preceding phases into one versioned scenario.
 Keep authored plans, rebuildable regions and play saves separate. Expose

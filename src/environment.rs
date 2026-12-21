@@ -64,6 +64,29 @@ pub(crate) struct Snapshot {
     pub light: Light,
 }
 
+/// Instantaneous exposure at a point, not accumulated surface water.
+#[derive(Debug, Serialize)]
+#[serde(tag = "result", rename = "rain_sample")]
+pub struct RainSample {
+    pub at: [f64; 3],
+    pub raining: bool,
+    pub cover: Option<crate::Hit>,
+    pub wet: bool,
+}
+
+impl crate::Session {
+    /// Fixture input belongs to this read, never to the saved plan or trial.
+    pub fn rain_sample(&self, at: [f64; 3], raining: bool) -> Result<RainSample, String> {
+        let cover = self.world.shelter(at, [0.; 2])?;
+        Ok(RainSample {
+            at,
+            raining,
+            wet: raining && cover.is_none(),
+            cover,
+        })
+    }
+}
+
 impl Environment {
     pub const FIRST: u16 = 0;
     pub const NOON: u16 = 720;
