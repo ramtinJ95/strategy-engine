@@ -453,6 +453,14 @@ struct Window {
 }
 
 impl Window {
+    /// The residents this view draws; picking sees exactly these too.
+    fn drawn(&self) -> impl Iterator<Item = &Resident> {
+        self.residents
+            .iter()
+            .filter(|(key, _)| self.shown.as_ref().is_none_or(|s| s.contains(*key)))
+            .map(|(_, r)| r)
+    }
+
     fn bytes(&self) -> u64 {
         let residents = self.residents.values().flat_map(|r| &r.pages);
         self.fixed.iter().chain(residents).map(Page::bytes).sum()
@@ -461,11 +469,7 @@ impl Window {
 
 impl Scene for Window {
     fn pages(&self) -> impl Iterator<Item = &Page> {
-        let shown = self
-            .residents
-            .iter()
-            .filter(|(key, _)| self.shown.as_ref().is_none_or(|s| s.contains(*key)));
-        self.fixed.iter().chain(shown.flat_map(|(_, r)| &r.pages))
+        self.fixed.iter().chain(self.drawn().flat_map(|r| &r.pages))
     }
     fn height_bounds(&self) -> [f32; 2] {
         self.bounds

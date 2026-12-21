@@ -538,6 +538,25 @@ fn streamed_curtain_matches_the_same_line_in_the_resident_scene() {
         assert_eq!(frame.view.roads.unwrap().closed_road, resident.closed_road);
         check_scene(&mut driver, &resident.world, camera, &Default::default());
     }
+    // Clicking the lookout tower's roof selects it, as in the resident
+    // scene, so L lifts it.
+    let click = [815., 174.];
+    driver
+        .execute(Action::Drag {
+            from: click,
+            to: click,
+        })
+        .unwrap();
+    let f = driver
+        .frame(Action::Key {
+            key: "L".into(),
+            hold: 0,
+        })
+        .unwrap();
+    assert_eq!(
+        (f.view.selected, f.view.cutaway),
+        (Some("watch"), Some("watch"))
+    );
     drop(driver);
     std::fs::remove_file(path).unwrap();
 }

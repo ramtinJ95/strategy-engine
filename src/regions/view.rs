@@ -311,8 +311,9 @@ impl Cache {
             .map(|s| &s.plan)
     }
 
-    // Only the displayed window can be picked. Clip at the nearest terrain
-    // surface across all loaded tiles, not a single plane through the pass.
+    // Only the drawn window can be picked, by the same rule as the resident
+    // scene: any site under the pointer. Clip at the nearest drawn terrain
+    // surface, not a single plane through the pass.
     pub(crate) fn pick_site(
         &self,
         camera: Camera,
@@ -320,18 +321,13 @@ impl Cache {
         cutaway: Option<&str>,
     ) -> Option<String> {
         let mut ray = camera.ray(pixel, self.window.bounds);
-        for r in self.window.residents.values() {
+        for r in self.window.drawn() {
             if let Some((depth, ..)) = r.chunk.grid.hit(ray) {
                 ray.limit = ray.limit.min(depth);
             }
         }
-        let sites = self
-            .window
-            .residents
-            .values()
-            .flat_map(|r| r.chunk.sites.iter());
-        let (id, _) = crate::render::pick_sites(sites, ray, cutaway)?;
-        self.loaded_site(&id)?.door.map(|_| id)
+        let sites = self.window.drawn().flat_map(|r| r.chunk.sites.iter());
+        crate::render::pick_sites(sites, ray, cutaway).map(|(id, _)| id)
     }
 
     pub(crate) fn trial(&self) -> Option<&Trial> {
