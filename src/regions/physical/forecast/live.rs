@@ -11,13 +11,19 @@ use crate::{
 use glam::DVec2;
 use std::{collections::BTreeMap, sync::Arc};
 
+pub(in crate::regions) enum SiteChange {
+    Move([f64; 2]),
+    Place(crate::Archetype, [f64; 2]),
+    Vacate,
+}
+
 pub(in crate::regions) enum Update {
     Delivery(Prepared),
-    Move {
+    Site {
         navigation: Arc<Navigation>,
         prepared: Option<Prepared>,
         id: String,
-        center: [f64; 2],
+        change: SiteChange,
     },
     Edit {
         navigation: Arc<Navigation>,
@@ -36,7 +42,7 @@ impl Map<'_> {
     ) -> Result<Navigation, String> {
         use crate::network::Routing;
         let side = self.sim.side;
-        let key = self.nav.paths[id].owner;
+        let key = owner(side, center);
         let mut world = crate::World {
             roads: self.nav.layout(),
             ..Default::default()
@@ -61,7 +67,7 @@ impl Map<'_> {
         for p in [bounds.min, bounds.max] {
             check_point(side, p)?;
             if owner(side, p) != key {
-                return Err("keep the entire building inside its original region".into());
+                return Err("keep the entire building within one region".into());
             }
         }
         if recipe.highland_relief().conflicts(site) {
@@ -86,9 +92,10 @@ impl Map<'_> {
             return Err("building needs a nearby road".into());
         }
         let mut paths = self.nav.paths.clone();
-        let entry = paths.get_mut(id).expect("known building");
-        entry.line = site.entrance().expect("building");
-        entry.road = Some(path);
+        paths.insert(
+            id.into(),
+            crate::regions::navigation::Entrance::connected(site, path, key),
+        );
         let next = self
             .nav
             .rebuild(world.roads, paths, self.nav.closed.clone())?;
@@ -212,47 +219,110 @@ pub(in crate::regions) fn prepare(
     if matches!(trial, Some(Trial::Solo(_))) {
         return Err("clear the solo walk before editing the layout".into());
     }
-    if let Action::MoveSite { ref id, center } = action {
-        let center = DVec2::from(center);
-        check_point(sim.side, center)?;
-        let key = nav
-            .paths
-            .get(id)
-            .ok_or("choose a building with a door")?
-            .owner;
-        if owner(sim.side, center) != key {
-            return Err("keep the building in its original region".into());
-        }
-        if matches!(trial, Some(Trial::Traffic(t)) if t.site_in_use(id)) {
-            return Err(format!("{id} is occupied by a delivery or production job"));
-        }
-        let mut plan = sim
-            .page(store, key, revision)
-            .map_err(|e| e.to_string())?
-            .sites
-            .iter()
-            .find(|(name, _)| name == id)
-            .ok_or("missing building")?
-            .1
-            .plan
-            .clone();
-        plan.center = center;
-        // Only this worker can read the overlay. Stage before compiling
-        // physical profiles; a refused migration rolls back even a second move.
-        let id = id.clone();
-        let old = store.moved.insert(id.clone(), plan);
-        sim.pages.retain(|p| p.key != key);
-        let result = prepare_edit(action, prepared, sim, store, nav, recipe, revision);
-        if result.is_err() {
-            store.moved.remove(&id);
-            if let Some(old) = old {
-                store.moved.insert(id, old);
+    use crate::regions::storage::Plot;
+    let (id, key, plot) = match &action {
+        Action::PlaceSite { id, role, center } => {
+            crate::validate_id(id)?;
+            let at = DVec2::from(*center);
+            check_point(sim.side, at)?;
+            if store.has_site(id).map_err(|e| e.to_string())?
+                || nav.roads().any(|(name, _)| name == id)
+            {
+                return Err(format!("{id} is already in use"));
             }
-            sim.pages.retain(|p| p.key != key);
+            if nav.paths.len() >= 16 {
+                return Err("at most 16 streamed buildings".into());
+            }
+            let site = new_building(nav, recipe, *role, at)?;
+            (id.clone(), owner(sim.side, at), Plot::Placed(site))
         }
-        return result;
+        Action::MoveSite { id, .. } | Action::VacateSite { id } => {
+            let key = nav
+                .paths
+                .get(id)
+                .ok_or("choose a building with a door")?
+                .owner;
+            if matches!(trial, Some(Trial::Traffic(t)) if t.site_in_use(id)) {
+                return Err(format!("{id} is occupied by a delivery or production job"));
+            }
+            let plot = if let Action::MoveSite { center, .. } = &action {
+                let center = DVec2::from(*center);
+                check_point(sim.side, center)?;
+                if owner(sim.side, center) != key {
+                    return Err("keep the building in its original region".into());
+                }
+                let mut plan = sim
+                    .page(store, key, revision)
+                    .map_err(|e| e.to_string())?
+                    .sites
+                    .iter()
+                    .find(|(name, _)| name == id)
+                    .ok_or("missing building")?
+                    .1
+                    .plan
+                    .clone();
+                plan.center = center;
+                if matches!(store.plots.get(id), Some(Plot::Placed(_))) {
+                    Plot::Placed(plan)
+                } else {
+                    Plot::Moved(plan)
+                }
+            } else {
+                if matches!(trial, Some(Trial::Traffic(t)) if t.references_site(id)) {
+                    return Err(format!("{id} is still part of the current trial"));
+                }
+                if nav.paths.len() <= 1 {
+                    return Err("keep one building to connect future deliveries".into());
+                }
+                Plot::Vacant
+            };
+            (id.clone(), key, plot)
+        }
+        _ => return prepare_edit(action, prepared, sim, store, nav, recipe, revision),
+    };
+    // Only the storage owner can observe this candidate. Compile every
+    // profile against it, then publish once or restore the previous plot.
+    let old = store.plots.insert(id.clone(), plot);
+    sim.pages.retain(|p| p.key != key);
+    let result = prepare_edit(action, prepared, sim, store, nav, recipe, revision);
+    if result.is_err() {
+        store.plots.remove(&id);
+        if let Some(old) = old {
+            store.plots.insert(id, old);
+        }
+        sim.pages.retain(|p| p.key != key);
+    } else if matches!(old, Some(Plot::Placed(_))) && matches!(store.plots[&id], Plot::Vacant) {
+        // Only a baked building needs a tombstone.
+        store.plots.remove(&id);
     }
-    prepare_edit(action, prepared, sim, store, nav, recipe, revision)
+    result
+}
+
+fn new_building(
+    nav: &Navigation,
+    recipe: Recipe,
+    role: crate::Archetype,
+    at: DVec2,
+) -> Result<crate::Site, String> {
+    use crate::Side;
+    let nearest = nav
+        .roads()
+        .map(|(_, road)| routes::closest(at, road))
+        .min_by(|a, b| at.distance(*a).total_cmp(&at.distance(*b)))
+        .ok_or("place a road first")?;
+    let d = nearest - at;
+    let door = if d.x.abs() >= d.y.abs() {
+        if d.x < 0. { Side::West } else { Side::East }
+    } else if d.y < 0. {
+        Side::North
+    } else {
+        Side::South
+    };
+    let mut site = crate::Site::new(at.to_array(), [5., 5.], Some(door));
+    site.door_angle = Some(90.);
+    crate::kit::kit()?.roll(&mut site, role, recipe.seed);
+    crate::validate_site(&site)?;
+    Ok(site)
 }
 
 fn prepare_edit(
@@ -276,16 +346,27 @@ fn prepare_edit(
             .as_ref()
             .map_or(Owners([0; 64]), |p| (*p.owners).clone()),
     };
-    let mut moved = None;
+    let site_change = match &action {
+        Action::MoveSite { center, .. } => Some(SiteChange::Move(*center)),
+        Action::PlaceSite { role, center, .. } => Some(SiteChange::Place(*role, *center)),
+        Action::VacateSite { .. } => Some(SiteChange::Vacate),
+        _ => None,
+    };
     let (navigation, mut report, added) = match action {
-        Action::MoveSite { id, center } => {
-            moved = Some(center);
+        Action::VacateSite { id } => {
+            let mut paths = nav.paths.clone();
+            paths.remove(&id);
             (
-                map.refit_site(recipe, &id, center.into())?,
+                nav.rebuild(nav.layout(), paths, nav.closed.clone())?,
                 RoadClosure::new(id, false),
                 false,
             )
         }
+        Action::MoveSite { id, center } | Action::PlaceSite { id, center, .. } => (
+            map.refit_site(recipe, &id, center.into())?,
+            RoadClosure::new(id, false),
+            false,
+        ),
         Action::Road { id, level, points } => (
             map.add_road(recipe, &id, level, points)?,
             RoadClosure::new(id, false),
@@ -304,7 +385,10 @@ fn prepare_edit(
         _ => return Err("not a layout edit".into()),
     };
     map.nav = &navigation;
-    if moved.is_some() {
+    if matches!(
+        site_change,
+        Some(SiteChange::Move(_) | SiteChange::Place(..))
+    ) {
         crate::traffic::check_loaded_approach(&mut map, &report.id)?;
     }
     if let Some(Prepared {
@@ -323,15 +407,15 @@ fn prepare_edit(
         *owners = map.owners.into();
         report.accepted(nav.closed.as_deref());
     }
-    if let Some(center) = moved {
+    if let Some(change) = site_change {
         if let Some(no) = report.stranded.first() {
-            return Err(format!("cannot move {}: {}", report.id, no.error));
+            return Err(format!("cannot edit {}: {}", report.id, no.error));
         }
-        return Ok(Update::Move {
+        return Ok(Update::Site {
             navigation: Arc::new(navigation),
             prepared,
             id: report.id,
-            center,
+            change,
         });
     }
     if added && report.stranded.is_empty() {

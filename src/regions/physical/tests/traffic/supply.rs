@@ -77,6 +77,35 @@ fn live_pass_edits_match_resident_admission_and_custody() {
 }
 
 #[test]
+fn a_new_store_cannot_take_an_island_or_an_occupied_plot() {
+    let pkg = Package::new(RIVER);
+    let mut stream = pkg.stream();
+    let mut resident = pkg.resident();
+    let site = &resident.world.sites["plot4"];
+    let place = json!({"op":"place_site","id":"store","role":"store","center":site.center});
+    assert!(stream.execute(action(place.clone())).is_err());
+    let (door, outside) = site.entrance().unwrap();
+    let forward = (outside - door).normalize();
+    let mid = door + forward * 1.3;
+    let across = forward.perp() * 0.5;
+    let vacate = json!({"op":"vacate_site","id":"plot4"});
+    stream.execute(action(vacate)).unwrap();
+    resident.world.remove("plot4").unwrap();
+    // An unconnected stroke in front of the former door must not become
+    // the new store's only way out, even before anyone has orders.
+    let road = json!({"op":"road","id":"stub","points":[mid-across,mid+across]});
+    stream.execute(action(road)).unwrap();
+    assert!(stream.execute(action(place)).is_err());
+    assert!(!stream.navigation().unwrap().paths.contains_key("store"));
+    same(
+        &mut stream,
+        &mut resident,
+        json!({"op":"route","from":"plot1","to":"plot2"}),
+    )
+    .unwrap();
+}
+
+#[test]
 fn moving_an_idle_door_keeps_the_load_and_rolls_back_an_island() {
     let pkg = Package::new(RIVER);
     let mut s = pkg.stream();

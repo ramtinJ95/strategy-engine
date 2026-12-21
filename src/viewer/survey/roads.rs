@@ -4,6 +4,18 @@ use super::{Action, GOLD, INK, Rect, Survey, Ui, egui};
 use crate::ClosureAction;
 
 impl Survey {
+    fn place_site(&mut self, center: [f64; 2]) -> Action {
+        let id = (1..)
+            .map(|i| format!("site{i}"))
+            .find(|id| !self.entrances.contains(id) && !self.live.roads.lines.contains_key(id))
+            .unwrap();
+        Action::PlaceSite {
+            id,
+            role: self.live.roads.placing.take().expect("placing a building"),
+            center,
+        }
+    }
+
     pub(super) fn road_controls(&mut self, ui: &mut Ui) {
         if self.live.preparing() {
             ui.label("Checking routes…");
@@ -11,7 +23,18 @@ impl Survey {
         }
         let mut action = None;
         ui.horizontal(|ui| {
-            if let Some(id) = &self.live.roads.moving_site {
+            if let Some(role) = self.live.roads.placing {
+                if let Some(site) = &self.live.roads.vacancy {
+                    if ui.button(format!("Use {}", site.id)).clicked() {
+                        action = Some(self.place_site(site.center));
+                    }
+                } else {
+                    ui.label(format!("Place {role:?}"));
+                }
+                if ui.button("Cancel").clicked() {
+                    self.live.roads.placing = None;
+                }
+            } else if let Some(id) = &self.live.roads.moving_site {
                 ui.label(format!("Moving {id}"));
                 if ui.button("Cancel").clicked() {
                     self.live.roads.moving_site = None;
@@ -79,6 +102,37 @@ impl Survey {
                 });
             }
         });
+        if self.live.roads.draft.is_none()
+            && self.live.roads.moving_site.is_none()
+            && self.live.roads.placing.is_none()
+        {
+            ui.horizontal(|ui| {
+                ui.menu_button("Place", |ui| {
+                    use crate::Archetype::*;
+                    for (label, role) in [
+                        ("Place house", House),
+                        ("Place store", Store),
+                        ("Place bakery", Bakery),
+                        ("Place mill", Mill),
+                        ("Place watermill", Watermill),
+                    ] {
+                        if ui.button(label).clicked() {
+                            self.live.clear_feedback();
+                            self.live.roads.placing = Some(role);
+                            ui.close();
+                        }
+                    }
+                });
+                ui.menu_button("Vacate", |ui| {
+                    for id in &self.entrances {
+                        if ui.button(format!("Vacate {id}")).clicked() {
+                            action = Some(Action::VacateSite { id: id.clone() });
+                            ui.close();
+                        }
+                    }
+                });
+            });
+        }
         if let Some(action) = action {
             self.live.error = self.live.execute(action).err();
             ui.ctx().request_repaint();
@@ -86,7 +140,9 @@ impl Survey {
     }
 
     pub(super) fn road_point(&mut self, response: &egui::Response) {
-        if (self.live.roads.draft.is_none() && self.live.roads.moving_site.is_none())
+        if (self.live.roads.draft.is_none()
+            && self.live.roads.moving_site.is_none()
+            && self.live.roads.placing.is_none())
             || self.live.preparing()
             || !response.clicked()
             || !self.status.as_ref().is_some_and(|s| s.covered)
@@ -102,9 +158,13 @@ impl Survey {
             offset.y * camera.size[1] as f32 / response.rect.height(),
         );
         let ground = camera.plane(pixel, 0.).as_dvec2();
-        if let Some(id) = self.live.roads.moving_site.take() {
+        if self.live.roads.draft.is_none() {
             let center = ((ground * 10.).round() / 10.).to_array();
-            self.live.error = self.live.execute(Action::MoveSite { id, center }).err();
+            let action = match self.live.roads.moving_site.take() {
+                Some(id) => Action::MoveSite { id, center },
+                None => self.place_site(center),
+            };
+            self.live.error = self.live.execute(action).err();
             response.ctx.request_repaint();
             return;
         }
@@ -168,6 +228,12 @@ impl Survey {
             .is_none_or(|(at, t)| t.tick < at + 5 * u64::from(crate::TICK_HZ));
         let note = if let Some(error) = self.live.error.as_ref().filter(|_| delivery.is_some()) {
             error.clone()
+        } else if let Some(role) = roads.placing {
+            format!("Place {role:?}  ·  Click free, graded ground near a road.")
+        } else if let Some(at) = &roads.last_place
+            && recent
+        {
+            format!("{:?} {} built  ·  Approach connected", at.role, at.id)
         } else if let Some(id) = &roads.moving_site {
             format!("Move {id}  ·  Click the new centre on graded ground in the same region.")
         } else if let Some(site) = &roads.last_move
@@ -203,6 +269,10 @@ impl Survey {
                 "{} points  ·  Click graded ground to draw. Snap to roads and door paths.",
                 points.len()
             )
+        } else if let Some(site) = &roads.vacancy
+            && recent
+        {
+            format!("{} vacant  ·  Approach removed", site.id)
         } else if let Some(id) = &roads.closed_road {
             format!("{id} closed")
         } else {
