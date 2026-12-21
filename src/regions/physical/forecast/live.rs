@@ -67,9 +67,11 @@ impl Map<'_> {
                 hi = hi.max(start + reach);
             }
         }
-        // Baked parcels are at most 5 m wide. Include owners on the far
-        // side of a seam for the full parcel and setback, not just centres.
-        let pad = 2.5 + routes::ROAD_RADIUS;
+        // Include owners across the seam even if only a mill wheel or
+        // setback reaches the stroke. Site::blocks checks the actual side.
+        let pad = crate::regions::storage::MAX_PARCEL * 0.5
+            + crate::Site::WHEEL_REACH
+            + routes::ROAD_RADIUS;
         let [x0, z0] = owner(side, lo - pad);
         let [x1, z1] = owner(side, hi + pad);
         for x in x0..=x1 {

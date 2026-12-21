@@ -19,6 +19,8 @@ use std::{
 
 pub(super) type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+pub(super) const MAX_PARCEL: f64 = 5.;
+
 // Forest windows need the ground under the entire crown, even if a
 // neighbour isn't resident. 2.5 m max radius + 1 m body, rounded up.
 pub(super) fn halo(recipe: Recipe) -> i32 {
@@ -466,7 +468,7 @@ impl Store {
             crate::validate_id(&id)?;
             crate::validate_site(&plan)?;
             if owner(self.side, plan.center) != coord
-                || plan.size.max_element() > 5.
+                || plan.size.max_element() > MAX_PARCEL
                 || (plan.high_crown && self.halo < 4)
                 || plan.prop.is_some() == plan.door.is_some()
             {
