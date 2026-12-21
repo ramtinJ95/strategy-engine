@@ -459,4 +459,83 @@ mod tests {
         assert!(error.contains("site w"), "{error}");
         assert_eq!(sites(&session.world), committed);
     }
+
+    #[test]
+    fn a_refused_command_leaves_the_whole_session_as_it_was() {
+        // A gated wall across the pass, a spur road closed and a grain
+        // carrier under way: the session state every refusal must leave alone.
+        let underway = || {
+            let mut session = river();
+            for id in ["plot1", "plot4"] {
+                session.execute(Command::Remove { id: id.into() }).unwrap();
+            }
+            let wall = Command::Wall {
+                id: "w".into(),
+                points: [[-6, -2], [-6, -6], [4, -6]],
+                openings: vec![[0, -6]],
+            };
+            session.execute(wall).unwrap();
+            for line in [
+                r#"{"op":"road","id":"spur","points":[[0,20],[6,20]]}"#,
+                r#"{"op":"road_closure","id":"spur","action":"close"}"#,
+            ] {
+                session
+                    .execute(serde_json::from_str(line).unwrap())
+                    .unwrap();
+            }
+            let supply = r#"{"op":"supply","plan":{"crews":[{"home":"plot3","count":1}],
+                "stock":[{"site":"plot3","good":"grain","units":1}],
+                "requests":[{"from":"plot3","to":"plot2","good":"grain","units":1}]}}"#;
+            session
+                .execute(serde_json::from_str(supply).unwrap())
+                .unwrap();
+            session.execute(Command::Step { ticks: 120 }).unwrap();
+            session
+        };
+        let state = |session: &mut Session| {
+            let print = session.execute(Command::Fingerprint {}).unwrap();
+            let print = serde_json::to_string(&print).unwrap();
+            let world = serde_json::to_string(&session.world).unwrap();
+            (world, session.closed_road.clone(), print)
+        };
+        let mut session = underway();
+        let before = state(&mut session);
+        assert_eq!(before.1.as_deref(), Some("spur"));
+        let world = &session.world;
+        let mut two_roads = serde_json::to_value(world).unwrap();
+        two_roads["roads"]["gate2"] = serde_json::json!([[0, -10], [0, -2]]);
+        let mut onto_plot2 = world.sites["plot3"].plan.clone();
+        onto_plot2.center = world.sites["plot2"].center;
+        let narrow = crate::Relief {
+            half_pass: 6,
+            ..world.relief.as_ref().unwrap().plan
+        };
+        // The import is refused only once the finished candidate is admitted.
+        let refused = [
+            Command::Map {
+                plan: serde_json::from_value(two_roads).unwrap(),
+            },
+            Command::Relief { plan: narrow },
+            Command::Site {
+                id: "plot3".into(),
+                site: onto_plot2,
+            },
+            Command::Wall {
+                id: "w2".into(),
+                points: [[0, 2], [0, 6], [10, 6]],
+                openings: vec![],
+            },
+        ];
+        for command in refused {
+            let label = format!("{command:?}").chars().take(40).collect::<String>();
+            assert!(session.execute(command).is_err(), "{label}");
+            assert!(state(&mut session) == before, "{label} changed the session");
+        }
+        // The carrier carries on exactly as in a session that never saw them.
+        let mut twin = underway();
+        for s in [&mut session, &mut twin] {
+            s.execute(Command::Step { ticks: 60 }).unwrap();
+        }
+        assert!(state(&mut session) == state(&mut twin));
+    }
 }
