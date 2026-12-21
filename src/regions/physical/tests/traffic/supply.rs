@@ -193,7 +193,7 @@ fn a_refit_reserves_the_new_wheel_before_publishing_the_door() {
     let pkg = Package::new(RIVER);
     let mut s = pkg.stream();
     let mut plan = pkg.resident().world.sites["plot3"].plan.clone();
-    let neighbour = plan.center + glam::DVec2::Y * 7.;
+    let neighbour = plan.center + glam::DVec2::Y * 8.5;
     s.execute(action(
         json!({"op":"place_site","id":"shed","center":neighbour,"role":"house"}),
     ))

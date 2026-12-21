@@ -10,7 +10,10 @@
   "hip": { "overhang": 0.32, "ridge_fraction": 0.42 },
   "town_eave_lip": 0.25,
   "rotors": {
-    "undershot": { "mount": "end", "radius_cm": 160, "paddles": 20, "dip_cm": 25, "rim_ratio": 0.45 }
+    "undershot": {
+      "mount": "end", "radius_cm": 160, "paddles": 20, "dip_cm": 25, "rim_ratio": 0.45, "axle_cm": 180,
+      "race": { "width_cm": 100, "depth_cm": 45, "bank": 2.0, "max_cut_cm": 250, "reach_m": 30, "roughness": 0.03 }
+    }
   },
   "house": {
     "wall_cm": [290, 410], "rise_cm": [105, 320],

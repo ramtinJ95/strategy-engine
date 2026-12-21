@@ -568,6 +568,36 @@ pub struct SiteSupport {
 }
 
 impl PlacedSite {
+    /// A site whose rotor runs on a race cuts that race into the ground.
+    fn shapes_ground(&self) -> bool {
+        self.model.rotors.iter().any(|r| r.race.is_some())
+    }
+
+    /// Stand each rotor that runs on a race on the water under it in
+    /// `grid`, or at its built height where there is none.
+    fn seat(&mut self, grid: &terrain::Lattice) {
+        let hubs: Vec<_> = self
+            .model
+            .rotors
+            .iter()
+            .map(|r| {
+                let surface = grid.water_within(r.bottom())?.surface_elevation?;
+                r.race.map(|_| surface as f32 - r.dip + r.radius)
+            })
+            .collect();
+        let moved = |(r, hub): (&geometry::Rotor, &Option<f32>)| {
+            r.race.is_some() && r.hub.y != hub.unwrap_or(r.rest)
+        };
+        if self.model.rotors.iter().zip(&hubs).any(moved) {
+            let model = Arc::make_mut(&mut self.model);
+            for (index, hub) in hubs.into_iter().enumerate() {
+                if model.rotors[index].race.is_some() {
+                    model.seat(index, hub);
+                }
+            }
+        }
+    }
+
     fn assemble(id: &str, plan: Site, elevation: f32, grid: Option<&terrain::Lattice>) -> Self {
         let rise = grid.map_or(0., |g| g.crown_rise(&plan, elevation));
         let model = Arc::new(geometry::Model::build(id, &plan, elevation, rise));
@@ -1092,11 +1122,18 @@ impl World {
 
     fn edit_site(&mut self, id: String, placed: Option<PlacedSite>) -> Result<(), String> {
         let defence = placed.as_ref().is_some_and(|s| s.defence());
-        self.stage(defence, |next| {
+        // A race reshapes the ground from the base land, like a road bed.
+        let reshape = self.relief.is_some()
+            && (placed.as_ref().is_some_and(PlacedSite::shapes_ground)
+                || self.sites.get(&id).is_some_and(PlacedSite::shapes_ground));
+        self.stage(defence || reshape, |next| {
             if let Some(site) = placed {
                 next.sites.insert(id, site);
             } else {
                 next.sites.remove(&id);
+            }
+            if reshape {
+                next.reshape()?;
             }
             Ok(())
         })
@@ -1361,8 +1398,9 @@ impl World {
 
 /// What an edit invalidates once committed: every edit ends the running
 /// trial; a replaced map also drops the road closure and replaced ground
-/// drops the worn paths painted on it. A road bed is ground: placing,
-/// replacing or removing one re-digs the land, so it drops wear too.
+/// drops the worn paths painted on it. A road bed or a rotor's race is
+/// ground: placing, replacing or removing one re-digs the land, and so
+/// does new water for a race, so each drops wear too.
 #[derive(Clone, Copy)]
 struct Settle {
     closure: bool,
@@ -1373,17 +1411,25 @@ impl Settle {
     /// `None` for commands that are not edits of the world.
     fn of(command: &Command, world: &World) -> Option<Self> {
         let bed = |id: &str| world.roads.get(id).is_some_and(Road::shapes_ground);
+        // A site with a race digs it: replacing or removing one moves ground.
+        let race = |id: &str| world.sites.get(id).is_some_and(PlacedSite::shapes_ground);
         let (closure, wear) = match command {
             Command::Generate { .. } | Command::Map { .. } | Command::Reset {} => (true, true),
             Command::Relief { .. } | Command::Terrain { .. } => (false, true),
             Command::Road { id, earthwork, .. } => (false, earthwork.is_some() || bed(id)),
-            Command::NativeRoad { id, .. } | Command::Remove { id } => (false, bed(id)),
-            Command::Hydrology { .. }
-            | Command::MoveStairs { .. }
+            Command::NativeRoad { id, .. } | Command::Remove { id } => (false, bed(id) || race(id)),
+            Command::Site { id, site } => (
+                false,
+                race(id) || site.rotor().is_some_and(|(r, _)| r.race.is_some()),
+            ),
+            Command::Vary { id, .. } => (false, race(id)),
+            // Races follow the river they are cut from.
+            Command::Hydrology { .. } => {
+                (false, world.sites.values().any(PlacedSite::shapes_ground))
+            }
+            Command::MoveStairs { .. }
             | Command::Wall { .. }
             | Command::FitOpening { .. }
-            | Command::Site { .. }
-            | Command::Vary { .. }
             | Command::ClearMotion {} => (false, false),
             _ => return None,
         };

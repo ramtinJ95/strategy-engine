@@ -1284,7 +1284,10 @@ fn rotors_turn_with_the_current_under_their_buckets() {
         radius,
         dip,
         rim_ratio: 0.45,
+        frame: 0..0,
+        rest: surface - dip + radius,
         pieces: 0..0,
+        race: None,
     };
     let rate = rotor.rate(|p| Some(world.water(p)));
     let expected = 0.45 * current.length() / radius;
@@ -1297,4 +1300,36 @@ fn rotors_turn_with_the_current_under_their_buckets() {
     assert!((rotor.rate(|p| Some(world.water(p))) + rate).abs() < 1e-6);
     rotor.hub.y += dip + 0.01;
     assert_eq!(rotor.rate(|p| Some(world.water(p))), 0.);
+}
+
+#[test]
+fn races_carry_the_river_under_their_rotors_and_go_with_them() {
+    let source = std::fs::read_to_string("scenes/riverside-cart-road.jsonl").unwrap();
+    let mut session = crate::Session::default();
+    for line in source.lines() {
+        session
+            .execute(serde_json::from_str(line).unwrap())
+            .unwrap();
+    }
+    // The riverside mill's race takes water past the wheel: the paddles
+    // sit a full dip deep and the current along the race turns them.
+    let world = &session.world;
+    let rotor = &world.sites["plot2"].model.rotors[0];
+    let water = world.water(rotor.bottom());
+    let surface = water.surface_elevation.unwrap() as f32;
+    let run = glam::Vec3::Y.cross(rotor.axle);
+    let along = water.current.as_vec2().dot(glam::Vec2::new(run.x, run.z));
+    assert!((rotor.hub.y - (surface - rotor.dip + rotor.radius)).abs() < 1e-3);
+    assert!(rotor.hub.y < rotor.rest - 0.5 && along.abs() > 0.2);
+    assert!(rotor.rate(|p| Some(world.water(p))).abs() > 0.05);
+    let (bottom, bed) = (rotor.bottom(), world.surface(rotor.bottom()).0);
+
+    // The race is derived from the base land: without the mill the ground
+    // and the river are as they were before it.
+    session
+        .execute(crate::Command::Remove { id: "plot2".into() })
+        .unwrap();
+    let world = &session.world;
+    assert!(world.surface(bottom).0 > bed + 0.5);
+    assert!(world.water(bottom).surface_elevation.is_none());
 }

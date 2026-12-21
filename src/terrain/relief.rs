@@ -4,6 +4,7 @@
 mod crest;
 mod earthwork;
 mod fill;
+mod race;
 pub(crate) use earthwork::CART_GRADE;
 pub use earthwork::Earthwork;
 pub use fill::Fill;
@@ -1198,7 +1199,7 @@ impl World {
         if let Some(bench) = bench {
             terrain.grade(bench)?;
         }
-        terrain.dig(&self.roads)?;
+        terrain.dig(&self.roads, &self.sites)?;
         for (id, road) in &self.roads {
             if let crate::Road::Native {
                 native_width, cart, ..
@@ -1248,6 +1249,9 @@ impl World {
                 }
                 site.model = Arc::new(crate::geometry::Model::build(id, site, y, rise));
             }
+        }
+        for site in self.sites.values_mut() {
+            site.seat(&terrain.grid);
         }
         self.relief = Some(terrain);
         self.hydrology = hydrology;
