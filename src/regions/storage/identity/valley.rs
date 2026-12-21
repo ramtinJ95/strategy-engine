@@ -79,7 +79,7 @@ fn load(
         return Err("stale or damaged valley cache".into());
     }
     let (store, header) = Store::read(read_only(dir)?)?;
-    if recipe_id(header.recipe) != recipe_id(recipe) {
+    if recipe_id(header.recipe)? != recipe_id(recipe)? {
         return Err("wrong river recipe".into());
     }
     let cache = Cache::from_store(store, header, renderer)?;

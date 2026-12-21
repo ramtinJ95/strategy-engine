@@ -166,6 +166,49 @@ pub(super) fn bake(
     Ok((usize::from(recipe.side) / SIDE as usize).pow(2))
 }
 
+// The generated world with the scene's road lines laid on it, exactly as
+// a resident would. The baker and its verifier both start here.
+pub(super) fn scene_world(recipe: Recipe, scene: &[crate::Command]) -> Result<crate::World> {
+    let mut session = crate::Session {
+        world: recipe.build()?,
+        ..Default::default()
+    };
+    for road in scene {
+        let crate::Command::Road { id, points, .. } = road else {
+            return Err("a bake scene adds only road lines after generate".into());
+        };
+        // The generated layout (and the bench fitted to it) stays as baked.
+        if session.world.roads.contains_key(id) {
+            return Err(format!("road {id}: a bake scene cannot replace a generated road").into());
+        }
+        // Publish only lines that a streamed reader can reopen.
+        if points.len() > crate::routes::MAX_CART_POINTS
+            || points
+                .iter()
+                .any(|&p| super::check_point(recipe.side.into(), p.into()).is_err())
+        {
+            return Err(format!(
+                "road {id}: a baked road needs at most 32 points inside the terrain"
+            )
+            .into());
+        }
+        session
+            .execute(road.clone())
+            .map_err(|e| format!("road {id}: {e}"))?;
+    }
+    Ok(session.world)
+}
+
+/// The road lines a package was baked with, in their original order.
+pub(super) fn source_scene(db: &Connection) -> Result<Vec<crate::Command>> {
+    if !db.table_exists(None, "source_roads")? {
+        return Ok(Vec::new());
+    }
+    let mut rows = db.prepare("SELECT command FROM source_roads ORDER BY rowid")?;
+    let rows = rows.query_map([], |row| row.get::<_, String>(0))?;
+    rows.map(|text| Ok(serde_json::from_str(&text?)?)).collect()
+}
+
 // Scenario authors compare with the same baker in memory, never a second file.
 // Road commands are laid on the generated world exactly as a resident would.
 fn write_package(
@@ -187,36 +230,7 @@ fn write_package(
         recipe.pass(&mut session)?;
         (session.world, Some(land))
     } else {
-        let mut session = crate::Session {
-            world: recipe.build()?,
-            ..Default::default()
-        };
-        for road in scene {
-            let crate::Command::Road { id, points, .. } = road else {
-                return Err("a bake scene adds only road lines after generate".into());
-            };
-            // The generated layout (and the bench fitted to it) stays as baked.
-            if session.world.roads.contains_key(id) {
-                return Err(
-                    format!("road {id}: a bake scene cannot replace a generated road").into(),
-                );
-            }
-            // Publish only lines that a streamed reader can reopen.
-            if points.len() > crate::routes::MAX_CART_POINTS
-                || points
-                    .iter()
-                    .any(|&p| super::check_point(recipe.side.into(), p.into()).is_err())
-            {
-                return Err(format!(
-                    "road {id}: a baked road needs at most 32 points inside the terrain"
-                )
-                .into());
-            }
-            session
-                .execute(road.clone())
-                .map_err(|e| format!("road {id}: {e}"))?;
-        }
-        (session.world, None)
+        (scene_world(recipe, scene)?, None)
     };
     let map = world.snapshot();
     let roads: Vec<_> = map.roads().collect();
@@ -245,6 +259,7 @@ fn write_package(
                 FOREIGN KEY(x,z) REFERENCES terrain(x,z));
             CREATE INDEX owners ON sites(x,z);
             CREATE TABLE saves(id TEXT PRIMARY KEY REFERENCES sites(id), change TEXT NOT NULL);
+            CREATE TABLE openings(id TEXT PRIMARY KEY REFERENCES sites(id));
             CREATE TABLE clock(revision INTEGER NOT NULL);
             INSERT INTO clock VALUES(0);",
         )?;
@@ -290,11 +305,17 @@ fn write_package(
                 "INSERT INTO sites VALUES(?,?,?,?)",
                 params![id, x, z, serde_json::to_string(site)?],
             )?;
+            if site.gate() {
+                if site.gate_closed {
+                    return Err(format!("a bake stores openings open; open {id} first").into());
+                }
+                tx.execute("INSERT INTO openings VALUES(?)", [id])?;
+            }
             if navigation {
                 super::navigation::cover(&tx, side, id, site)?;
             }
         }
-        if recipe.wall.is_some()
+        if !recipe.walls.is_empty()
             && tx
                 .prepare("SELECT 1 FROM sites GROUP BY x,z HAVING count(*) > 308")?
                 .exists([])?
@@ -322,7 +343,7 @@ fn write_package(
 pub(super) enum Plot {
     Edited(Site),
     Placed(Site),
-    Gate(PlacedSite),
+    Gate(std::sync::Arc<Site>),
     Vacant,
 }
 
@@ -332,6 +353,7 @@ pub(super) struct Store {
     side: i32,
     halo: i32,
     legacy: bool,
+    openings: bool,
     pub(super) wet: bool,
     floor: f32,
 }
@@ -351,6 +373,15 @@ impl Store {
         let recipe: Recipe = serde_json::from_str(&source)?;
         recipe.validate()?;
         let legacy = version == 1;
+        // Openings are a typed baked fact, never inferred from plan text.
+        let openings: bool = db.query_one(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='openings'",
+            [],
+            |row| row.get::<_, i64>(0).map(|n| n == 1),
+        )?;
+        if !openings && !recipe.walls.is_empty() {
+            return Err("this package predates baked openings; bake the recipe again".into());
+        }
         let wet = recipe.hydrology.is_some();
         if legacy && wet {
             return Err("version 1 packages must be dry".into());
@@ -428,6 +459,7 @@ impl Store {
                 side: recipe.side.into(),
                 halo: halo(recipe),
                 legacy,
+                openings,
                 wet,
                 floor,
             },
@@ -448,27 +480,39 @@ impl Store {
     }
 
     pub fn navigation(&self, header: &Header) -> Result<Option<super::Navigation>> {
-        super::navigation::read(&self.db, header)
-    }
-
-    // Both physical forecasts and rendering must see the same leaf pose.
-    pub(super) fn assemble(&self, id: &str, plan: Site, y: f32, grid: &Lattice) -> PlacedSite {
-        if plan.gate()
-            && let Some(Plot::Gate(gate)) = self.plots.get(id)
-        {
-            return gate.clone();
+        let Some(mut nav) = super::navigation::read(&self.db, header)? else {
+            return Ok(None);
+        };
+        // Every baked opening, however many lines the recipe laid.
+        if self.openings {
+            let mut gates = self
+                .db
+                .prepare("SELECT id, plan FROM openings JOIN sites USING(id) ORDER BY id")?;
+            let mut rows = gates.query([])?;
+            while let Some(row) = rows.next()? {
+                let id: String = row.get(0)?;
+                let plan = self.baked_site(&id, row.get_ref(1)?.as_str()?)?;
+                if !plan.gate() {
+                    return Err(format!("baked opening {id} is not an opening").into());
+                }
+                nav.gates.insert(id, std::sync::Arc::new(plan));
+            }
         }
-        PlacedSite::assemble(id, plan, y, Some(grid))
+        Ok(Some(nav))
     }
 
-    pub(super) fn gate(&self, id: &str) -> Result<Site> {
-        let data: String = self
-            .db
-            .query_one("SELECT plan FROM sites WHERE id=?", [id], |row| row.get(0))?;
-        let plan: Site = serde_json::from_str(&data)?;
-        crate::validate_site(&plan)?;
-        if !plan.gate() {
-            return Err("invalid pass gate".into());
+    /// A baked plan, valid on its own and consistent with the opening table.
+    /// Gate poses are session state; a baked opening is always open.
+    fn baked_site(&self, id: &str, text: &str) -> Result<Site> {
+        let plan = baked_plan(text)?;
+        if plan.gate()
+            && !(self.openings
+                && self
+                    .db
+                    .prepare_cached("SELECT 1 FROM openings WHERE id=?")?
+                    .exists([id])?)
+        {
+            return Err(format!("baked opening {id} is missing from the opening table").into());
         }
         Ok(plan)
     }
@@ -482,7 +526,7 @@ impl Store {
             } else {
                 grid.height(plan.center) as f32
             };
-            let placed = self.assemble(&id, plan, y, &grid);
+            let placed = PlacedSite::assemble(&id, plan, y, Some(&grid));
             sites.insert(id, placed);
             Ok(())
         })?;
@@ -618,9 +662,8 @@ impl Store {
         let mut rows = query.query(coord)?;
         while let Some(row) = rows.next()? {
             let id: String = row.get(0)?;
-            let mut plan: Site = serde_json::from_str(&row.get::<_, String>(1)?)?;
             crate::validate_id(&id)?;
-            crate::validate_site(&plan)?;
+            let mut plan = self.baked_site(&id, row.get_ref(1)?.as_str()?)?;
             if owner(self.side, plan.center) != coord
                 || plan.size.max_element() > MAX_BAKED_PARCEL
                 || (plan.high_crown && self.halo < 4)
@@ -632,7 +675,8 @@ impl Store {
                 Some(Plot::Vacant) => continue,
                 Some(Plot::Edited(site)) => plan = site.clone(),
                 Some(Plot::Placed(_)) => return Err("duplicate session site".into()),
-                Some(Plot::Gate(_)) | None => {}
+                Some(Plot::Gate(gate)) => plan = (**gate).clone(),
+                None => {}
             }
             if let Some(data) = row.get::<_, Option<String>>(2)? {
                 let edit: Change = serde_json::from_str(&data)?;
@@ -717,4 +761,13 @@ impl Store {
         tx.commit()?;
         Ok((revision, touched))
     }
+}
+
+pub(super) fn baked_plan(text: &str) -> Result<Site> {
+    let plan: Site = serde_json::from_str(text)?;
+    crate::validate_site(&plan)?;
+    if plan.gate_closed {
+        return Err("a baked opening must be open; close gates in a session".into());
+    }
+    Ok(plan)
 }

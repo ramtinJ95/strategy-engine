@@ -63,6 +63,7 @@ pub struct Navigation {
     pub(crate) inputs: Inputs,
     road_ids: Vec<String>,
     pub(super) closed: Option<String>,
+    pub(super) gates: BTreeMap<String, std::sync::Arc<Site>>,
     pub(super) paths: BTreeMap<String, Entrance>,
 }
 
@@ -137,6 +138,16 @@ impl Navigation {
         paths: BTreeMap<String, Entrance>,
         closed: Option<String>,
     ) -> std::result::Result<Self, String> {
+        self.rebuild_with_gates(roads, paths, closed, self.gates.clone())
+    }
+
+    pub(super) fn rebuild_with_gates(
+        &self,
+        roads: BTreeMap<String, Road>,
+        paths: BTreeMap<String, Entrance>,
+        closed: Option<String>,
+        gates: BTreeMap<String, std::sync::Arc<Site>>,
+    ) -> std::result::Result<Self, String> {
         // The 32-point limit in the package header is for the immutable
         // bake. For live strokes, charge the actual graph using its bounded
         // preflight, still reserving all site keys and 1 KiB per line.
@@ -145,24 +156,30 @@ impl Navigation {
         }
         let limit = BUDGET - MAX_SITES as usize * 128 - (roads.len() + paths.len()) * 1024;
         let (road_ids, all): (Vec<_>, Vec<_>) = roads.into_iter().unzip();
-        let mut inputs = Inputs {
+        let inputs = Inputs {
             roads: all,
             terrace: None,
             spans: Vec::new(),
         };
-        let build = |inputs: &Inputs| {
-            Network::build_bounded(inputs, |_| GROUND, limit).map_err(|e| e.to_string())
+        let build = |roads| {
+            let mut active = Inputs {
+                roads,
+                terrace: None,
+                spans: Vec::new(),
+            };
+            active.cut_gates(gates.values().map(|g| g.as_ref()));
+            Network::build_bounded(&active, |_| GROUND, limit).map_err(|e| e.to_string())
         };
-        // A road added during a closure must leave enough room to reopen.
+        let full = build(inputs.roads.clone())?;
+        if closed.is_some() || !gates.is_empty() {
+            self.check_refits(&full, &paths)?;
+        }
         let graph = if let Some(id) = &closed {
-            self.check_refits(&build(&inputs)?, &paths)?;
-            let at = road_ids.binary_search(id).expect("known road");
-            let road = inputs.roads.remove(at);
-            let open = build(&inputs)?;
-            inputs.roads.insert(at, road);
-            open
+            let mut active = inputs.roads.clone();
+            active.remove(road_ids.binary_search(id).expect("known road"));
+            build(active)?
         } else {
-            build(&inputs)?
+            full
         };
         Ok(Self {
             graph,
@@ -170,6 +187,7 @@ impl Navigation {
             road_ids,
             paths,
             closed,
+            gates,
         })
     }
 
@@ -537,6 +555,7 @@ pub(super) fn read(db: &Connection, baked: &super::storage::Header) -> Result<Op
         road_ids,
         paths: entrances,
         closed: None,
+        gates: BTreeMap::new(),
         graph,
     }))
 }

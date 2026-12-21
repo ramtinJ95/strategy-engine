@@ -15,6 +15,75 @@ fn step(s: &mut Stream, r: &mut Session, ticks: u32) {
 }
 
 #[test]
+fn a_closed_gate_cuts_only_the_road_under_its_leaves() {
+    let mut scene: Value = serde_json::from_str(RIVER).unwrap();
+    // One line, two openings: watch-gate1 spans the pass, watch-gate2 no road.
+    scene["recipe"]["walls"] =
+        json!([{"points":[[-8, 0], [4, 0], [8, 0]],"openings":[[0, 0], [-6, 0]]}]);
+    let pkg = Package::new(&scene.to_string());
+    let mut s = pkg.stream();
+    let mut r = pkg.resident();
+    let gate = |id, action| json!({"op":"gate_closure","id":id,"action":action});
+    let route = |to| json!({"op":"route","from":"plot1","to":to});
+    same(&mut s, &mut r, supply()).unwrap();
+    step(&mut s, &mut r, 120);
+    same(&mut s, &mut r, gate("watch-gate2", "close")).unwrap();
+    same(&mut s, &mut r, gate("watch-gate1", "close")).unwrap();
+    let nav = s.navigation().unwrap();
+    assert!(nav.gates["watch-gate2"].gate_closed && !nav.gates["watch-gate1"].gate_closed);
+    step(&mut s, &mut r, 1400);
+    same(&mut s, &mut r, json!({"op":"custody_trace"})).unwrap();
+    assert_eq!(
+        s.cache
+            .traffic()
+            .unwrap()
+            .census()
+            .supply
+            .unwrap()
+            .delivered,
+        2
+    );
+    same(&mut s, &mut r, json!({"op":"clear_motion"})).unwrap();
+    same(&mut s, &mut r, gate("watch-gate1", "close")).unwrap();
+    assert!(
+        s.navigation()
+            .unwrap()
+            .gates
+            .values()
+            .all(|gate| gate.gate_closed)
+    );
+    same(&mut s, &mut r, route("plot2")).unwrap_err();
+    same(&mut s, &mut r, route("plot4")).unwrap();
+    same(&mut s, &mut r, gate("watch-gate1", "open")).unwrap();
+    same(&mut s, &mut r, route("plot2")).unwrap();
+}
+
+#[test]
+fn baked_openings_are_a_typed_fact_and_bake_open() {
+    let mut scene: Value = serde_json::from_str(RIVER).unwrap();
+    scene["recipe"]["walls"] = json!([{"points":[[-8, 0], [4, 0], [8, 0]],"openings":[[0, 0]]}]);
+    let pkg = Package::new(&scene.to_string());
+    let plan = |from: &str, to: &str| {
+        rusqlite::Connection::open(&pkg.0)
+            .unwrap()
+            .execute(
+                "UPDATE sites SET plan=replace(plan,?1,?2) WHERE id='watch-gate1'",
+                [from, to],
+            )
+            .unwrap();
+    };
+    // The opening table, not the spelling of the plan, names a gate.
+    plan(r#""gatehouse""#, r#""\u0067atehouse""#);
+    let (mut s, mut r) = (pkg.stream(), pkg.resident());
+    let close = json!({"op":"gate_closure","id":"watch-gate1","action":"close"});
+    same(&mut s, &mut r, close).unwrap();
+    drop(s);
+    // A closed pose is session state; a bake that claims one is refused.
+    plan(r#""prop":"#, r#""gate_closed":true,"prop":"#);
+    assert!(Stream::open_with_navigation(&pkg.0).is_err());
+}
+
+#[test]
 #[cfg(feature = "viewer")]
 fn live_delivery_stops_at_a_saved_closed_door() {
     let pkg = Package::new(HIGHLANDS);

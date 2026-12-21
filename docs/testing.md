@@ -60,6 +60,24 @@ valley, click a building to select it. Each scene keeps its own clock and
 lifted roof while the other is shown; the reply's `minute` is the shown
 scene's.
 
+### Finish the bread order with the camera away
+
+```sh
+STRATEGY_DRIVE_HZ=10 "$bin" --drive < tests/traces/live-away.jsonl > target/live-away.jsonl
+jq -se '[.[] | select(.png_base64)] | length == 5 and
+  ([.[1:4][] | .regions.requested[0] > 144] | all) and
+  .[2].traffic.status == "shortage" and .[3].traffic.status == "complete" and
+  (.[3].traffic.supply.stock[] | select(.site == "plot1" and .good == "bread")
+    | .units == 4) and .[4].regions.requested == [0,0]' target/live-away.jsonl
+```
+
+The trace clicks the overview 160 m east of the pass and never brings the
+camera back until the order is done. Regions around the pass are evicted;
+the carriers' and the working bakery's regions stay pinned, so grain, flour
+and bread keep moving across the seam and the clock never pauses for
+streaming. When the bakery runs out of fuel, **Add 1 fuel at plot3** and
+**P** resume it from the same distant view.
+
 The native viewer bakes the bundled `scenes/river.jsonl` with navigation.
 Only the immutable package is cached, never session edits. Its directory
 is `strategy-engine/river-<key>` under the user cache (`XDG_CACHE_HOME`,
@@ -298,13 +316,20 @@ separate. Use `settle` after undo or reset, too.
 **Copy map JSON** returns the clipboard text on that action, without the
 trial. The [trace](../tests/traces/valley-preview.jsonl) uses the default
 window size: cancel the first preview, commit the second, copy it, then
-change the release again, undo and reset.
+change the release again, undo and reset. Each frame reports
+`surface_current_mps`, the mean solved surface speed over the water the
+renderer has uploaded. It rises with the 1900 L/s release and falls back
+after undo. Water moves on the display clock whenever that value is above
+zero, paused or not; the last `advance` and `capture` show the surface
+moving while the land stands still.
 
 ```sh
 "$bin" --drive scenes/river.jsonl < tests/traces/valley-preview.jsonl > target/valley.jsonl
 jq -se 'all(.[]; .result == "frame" and .editor_error == null) and
   .[4].valley.phase == "preview" and .[4].world.relief.seed == 73 and
-  [.[19,21,24].world.hydrology.spillway.release_lps] == [1900,1600,1450]' target/valley.jsonl
+  [.[19,21,24].world.hydrology.spillway.release_lps] == [1900,1600,1450] and
+  .[19].surface_current_mps > .[21].surface_current_mps and
+  .[24].surface_current_mps == .[0].surface_current_mps' target/valley.jsonl
 jq -r 'select(.copied_text) | .copied_text' target/valley.jsonl > target/plan.json
 "$bin" --viewer target/plan.json  # seed 111, 13 m peak, 25 mm/day runoff, 1600 L/s
 ```

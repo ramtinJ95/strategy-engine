@@ -326,7 +326,10 @@ mod zz_probe {
                     for len in [24.0f64, 40.] {
                         let t = (k as f64 * 45.0f64).to_radians();
                         let a = [x0 as f64, z0 as f64];
-                        let b = [(a[0] + t.cos() * len).round(), (a[1] + t.sin() * len).round()];
+                        let b = [
+                            (a[0] + t.cos() * len).round(),
+                            (a[1] + t.sin() * len).round(),
+                        ];
                         let pts = vec![a, b];
                         let mut s = Session::default();
                         s.world = base.world.clone();
@@ -358,8 +361,10 @@ mod zz_probe {
                                 ok.push((deep, rise, moved, pts.clone()));
                             }
                             Err(e) => {
-                                let key: String =
-                                    e.chars().filter(|c| !c.is_ascii_digit() && *c != '.' && *c != '-').collect();
+                                let key: String = e
+                                    .chars()
+                                    .filter(|c| !c.is_ascii_digit() && *c != '.' && *c != '-')
+                                    .collect();
                                 *errs.entry(key).or_default() += 1;
                             }
                         }
@@ -373,7 +378,10 @@ mod zz_probe {
         }
         ok.sort_by(|a, b| b.0.total_cmp(&a.0));
         for o in ok.iter().take(30) {
-            println!("BEST deep {:.2} rise {:.2} moved {} {:?}", o.0, o.1, o.2, o.3);
+            println!(
+                "BEST deep {:.2} rise {:.2} moved {} {:?}",
+                o.0, o.1, o.2, o.3
+            );
         }
     }
 }

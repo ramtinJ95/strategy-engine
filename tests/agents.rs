@@ -437,7 +437,7 @@ fn captures_show_replayable_daylight_without_advancing_a_trial() {
         ] {
             assert_eq!(r[1]["stats"][key], r[i]["stats"][key]);
         }
-        assert_eq!(r[i]["stats"]["dynamic_upload_bytes"], 144 + 32);
+        assert_eq!(r[i]["stats"]["dynamic_upload_bytes"], 160 + 32);
     }
 }
 
@@ -586,8 +586,7 @@ fn parallel_sessions_have_no_shared_world_and_replay_exactly() {
         .enumerate()
         .map(|(index, mut child)| {
             if index % 2 == 0 {
-                // The gate must come down before the road it spans.
-                for id in ["watch-gate", "market"] {
+                for id in ["watch-gate1", "fountain"] {
                     writeln!(
                         child.stdin.as_mut().unwrap(),
                         "{}",
@@ -606,10 +605,10 @@ fn parallel_sessions_have_no_shared_world_and_replay_exactly() {
     assert_eq!(results[1], results[3]);
     let last =
         |i: usize| serde_json::from_str::<Value>(results[i].lines().last().unwrap()).unwrap();
-    assert_eq!(
-        last(0)["paths"],
-        json!({"mill":null, "bakery":null, "store":null})
-    );
+    // A defended layout never strands a building, so remove the gate and
+    // the fountain rather than the only road.
+    assert!(last(0)["sites"].get("watch-gate1").is_none());
+    assert!(last(1)["sites"].get("watch-gate1").is_some());
     assert_eq!(last(1)["paths"]["bakery"].as_array().unwrap().len(), 5);
     assert_eq!(last(1)["paths"]["mill"].as_array().unwrap().len(), 3);
 }
@@ -1752,7 +1751,7 @@ mod drive {
         assert_eq!(agents.len(), 50);
         assert!(agents.iter().all(|a| a["position"].is_array()));
         assert_eq!(mid["stats"]["draw_calls"], 8);
-        assert_eq!(mid["stats"]["dynamic_upload_bytes"], 144 + 50 * 32);
+        assert_eq!(mid["stats"]["dynamic_upload_bytes"], 160 + 50 * 32);
         let end = f.last().unwrap();
         assert_eq!(end["traffic"]["arrived"], 50);
         assert_eq!(end["traffic"]["status"], "complete");
@@ -2050,7 +2049,7 @@ mod drive {
             &json!({"at_source":11,"carried":1,"delivered":0})
         );
         assert_eq!(f[4]["stats"]["draw_calls"], 8);
-        assert_eq!(f[4]["stats"]["dynamic_upload_bytes"], 144 + 12 * 32);
+        assert_eq!(f[4]["stats"]["dynamic_upload_bytes"], 160 + 12 * 32);
         let crossing = decode_png(&f[4], [1160, 740]);
         let red = (321..431)
             .flat_map(|y| (630..704).map(move |x| (y * 1160 + x) * 4))
@@ -2408,7 +2407,7 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
         + 2048 * 2048 * 4
         + 4 * 16
         + 6 * 4
-        + 144
+        + 160
         + 36 * 4 // shared building cube indices
         + (5 * (132 + 36) + 4 * 12 + 30 + 2 * 52 + 94 + 48 + 132 + 12) * 6 * 32 // bodies, harnesses, grips, cargo and the hauler at the shafts (quads)
         + 17_928 * 32 // one kit cart per load, its bed packed with that load
@@ -2425,7 +2424,7 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
             "bind_group_sets":2,"atlas":atlas,
             "last_upload":{"terrain_bytes":88,"ribbon_bytes":0,"site_bytes":0,"site_pages":0,"rerouted":true},
             "last_static":{"uploaded":2,"camera":2,"shadow":2},
-            "dynamic_upload_bytes":144,"estimated_renderer_bytes":bytes
+            "dynamic_upload_bytes":160,"estimated_renderer_bytes":bytes
         })
     );
     assert_eq!(
@@ -2435,7 +2434,7 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
             "bind_group_sets":4,"atlas":atlas,
             "last_upload":{"terrain_bytes":88,"ribbon_bytes":0,"site_bytes":0,"site_pages":0,"rerouted":true},
             "last_static":{"uploaded":2,"camera":2,"shadow":2},
-            "dynamic_upload_bytes":144+32,"estimated_renderer_bytes":bytes
+            "dynamic_upload_bytes":160+32,"estimated_renderer_bytes":bytes
         })
     );
     assert_eq!(replies[2]["stats"], replies[4]["stats"]);

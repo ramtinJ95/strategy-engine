@@ -2,8 +2,8 @@
 //! key order, then hand that same connection to the survey for bake-only maps.
 use super::{Header, Result, Store, halo, write_package};
 use crate::{
-    Landscape, Recipe, Site,
-    fingerprint::{Canonical, Section, tags},
+    Landscape, Recipe,
+    fingerprint::{Canonical, Section, record, tags},
     regions::{Cache, SIDE, Stream, large::STEP},
 };
 use rusqlite::{Connection, OpenFlags, limits::Limit};
@@ -24,8 +24,7 @@ impl Canonical for Recipe {
             rocks,
             hydrology,
             siting,
-            wall,
-            gate,
+            walls,
         } = self;
         seed.feed(out);
         landscape.feed(out);
@@ -38,12 +37,18 @@ impl Canonical for Recipe {
         hydrology.feed(out);
         siting.feed(out);
         // Keep the original identity for recipes without a curtain.
-        if let Some(line) = wall {
-            line.feed(out);
-            if *gate {
-                gate.feed(out);
-            }
+        if !walls.is_empty() {
+            "walls.v1".feed(out);
+            walls[..].feed(out);
         }
+    }
+}
+
+record!(crate::generate::RecipeWall: points, openings);
+
+impl<T: Canonical, const N: usize> Canonical for crate::generate::Few<T, N> {
+    fn feed(&self, out: &mut Section) {
+        self[..].feed(out);
     }
 }
 
@@ -57,10 +62,13 @@ impl Canonical for crate::Siting {
     }
 }
 
-pub(crate) fn recipe_id(recipe: Recipe) -> String {
+// An invalid recipe has no identity, so it can never match a package
+// that was baked from a valid one.
+pub(crate) fn recipe_id(recipe: Recipe) -> std::result::Result<String, String> {
+    recipe.validate()?;
     let mut section = Section::new("recipe");
     recipe.feed(&mut section);
-    section.finish()
+    Ok(section.finish())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -166,6 +174,16 @@ fn navigation(store: &Store, header: &Header) -> Result<Option<String>> {
     Ok(Some(section.finish()))
 }
 
+// Rows of an optional package table in key order; older packages lack it.
+fn table_rows(db: &Connection, table: &str, select: &str) -> Result<Vec<(String, String)>> {
+    if !db.table_exists(None, table)? {
+        return Ok(Vec::new());
+    }
+    let mut query = db.prepare(&format!("{select} ORDER BY id COLLATE BINARY"))?;
+    let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 impl Bake {
     fn walk(store: &Store, header: &Header) -> Result<Self> {
         let db = &store.db;
@@ -200,6 +218,24 @@ impl Bake {
         for points in &header.paths {
             points.feed(&mut routes);
         }
+        // Scene roads name baked lines; packages without them keep their identity.
+        let scene = table_rows(db, "source_roads", "SELECT id, command FROM source_roads")?;
+        if !scene.is_empty() {
+            "source_roads.v1".feed(&mut routes);
+            scene.len().feed(&mut routes);
+            for (key, text) in &scene {
+                let crate::Command::Road {
+                    id, level, points, ..
+                } = serde_json::from_str(text)?
+                else {
+                    return Err("a source road must be a road command".into());
+                };
+                key.as_str().feed(&mut routes);
+                id.as_str().feed(&mut routes);
+                level.feed(&mut routes);
+                points[..].feed(&mut routes);
+            }
+        }
 
         let mut sites = Section::new("bake/sites");
         // 64 sectors of 240 trees and 64 rocks, plus four houses.
@@ -218,7 +254,16 @@ impl Bake {
             row.get_ref(0)?.as_str()?.feed(&mut sites);
             row.get::<_, i32>(1)?.feed(&mut sites);
             row.get::<_, i32>(2)?.feed(&mut sites);
-            serde_json::from_str::<Site>(row.get_ref(3)?.as_str()?)?.feed(&mut sites);
+            super::baked_plan(row.get_ref(3)?.as_str()?)?.feed(&mut sites);
+        }
+        // Baked openings; packages without walls keep their identity.
+        let openings = table_rows(db, "openings", "SELECT id, '' FROM openings")?;
+        if !openings.is_empty() {
+            "openings.v1".feed(&mut sites);
+            openings.len().feed(&mut sites);
+            for (id, _) in &openings {
+                id.as_str().feed(&mut sites);
+            }
         }
 
         let mut terrain = Section::new("bake/terrain");
@@ -312,23 +357,25 @@ pub(crate) fn verify(
     let actual = Bake::walk(&store, &header)?;
     let recipe = header.recipe;
     let wide = Recipe::bake_only(recipe.side);
+    // Rebuild from the package's own source: the recipe and its scene roads.
+    let scene = super::source_scene(&store.db)?;
     let rebuilt = if let Some(expected) = expected {
         actual.check(expected)?;
         None
     } else {
         // Never bless arbitrary rows at authoring time. Rebuild once with
         // this executable, in memory, and compare the logical sections.
-        let (db, world) = write_package(recipe, &[], None, actual.navigation.is_some())?;
+        let (db, world) = write_package(recipe, &scene, None, actual.navigation.is_some())?;
         let (reference, source) = Store::read(db)?;
         actual.check(&Bake::walk(&reference, &source)?)?;
         Some(world)
     };
     let generated = if wide {
-        recipe_id(recipe)
+        recipe_id(recipe)?
     } else {
         let world = match rebuilt {
             Some(world) => world,
-            None => recipe.build()?,
+            None => super::scene_world(recipe, &scene)?,
         };
         Section::plan(&world).finish()
     };
@@ -336,4 +383,40 @@ pub(crate) fn verify(
         return Err("bake incompatible with authored plan".into());
     }
     Ok((actual, Verified(store, header)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Bake, Store, write_package};
+
+    #[test]
+    fn identity_covers_scene_road_names() {
+        let (recipe, roads) =
+            crate::regions::scene_source(include_str!("../../../scenes/riverside-cart-road.jsonl"))
+                .unwrap();
+        let (db, _) = write_package(recipe, &roads, None, true).unwrap();
+        let (store, header) = Store::read(db).unwrap();
+        let walk = || Bake::walk(&store, &header).unwrap();
+        let baked = walk();
+        let rename = |from: &str, to: &str| {
+            let sql = "UPDATE source_roads SET id=?2 WHERE id=?1";
+            store.db.execute(sql, [from, to]).unwrap();
+        };
+        rename("bank_loop", "bank_lop");
+        assert!(walk().check(&baked).is_err());
+        rename("bank_lop", "bank_loop");
+        walk().check(&baked).unwrap();
+
+        // The verifier rebuilds the same package from its own source roads.
+        let dir = std::env::temp_dir().join(format!("scene-identity-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("regions.sqlite");
+        let _ = std::fs::remove_file(&path);
+        super::super::bake(recipe, &roads, &path, true).unwrap();
+        let world = super::super::scene_world(recipe, &roads).unwrap();
+        let layout = crate::fingerprint::Section::plan(&world).finish();
+        let verified = super::verify(&dir, &layout, None).map(|(id, _)| id);
+        std::fs::remove_dir_all(&dir).unwrap();
+        verified.unwrap().check(&baked).unwrap();
+    }
 }
