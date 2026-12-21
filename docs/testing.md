@@ -1181,7 +1181,8 @@ median ranged from 869 to 1,962 µs. No consistent frame-time gain.
 Open `--viewer scenes/town.jsonl`, choose **Frame sites**, then press
 **P**. Click a building in the scene to inspect it. **Map settings → Town**
 stages the same generator on any recipe; **Replace map** discards current
-edits and traffic. **Reset layout** restores the file including its trial.
+edits and traffic. **Reset layout** restores the file including its trial
+and any [temporary road closure](#close-a-road-to-new-trips) in the replay.
 
 The `town` landscape lays out four market streets and three cross streets.
 Each of 16 wards gets a bakery, mill, store and 0–4 extra `homes`. The
@@ -3269,7 +3270,8 @@ default environment on save. The command still requires `minute`.
 **Copy map JSON** or
 the full viewer `world` preserves the setting, not a running trial. Replay
 the commands for that. `reset` and a new `generate` start at noon;
-**Reset layout** restores the opened scene, including its time and trial.
+**Reset layout** restores the opened scene, including its time, trial
+and initial road closure, if any.
 SQLite surveys and `--regions` remain noon-only: neither protocol accepts
 `set_time` or `map`. The streamed caster coverage proof is still for noon.
 
@@ -5194,19 +5196,29 @@ The carrier crosses [0, −6] at ticks 525 and 1,576, credits one unit at
   physical area. `inspect.closed_road` appears only while closed. Pavement
   and door paths remain in place. Closing `avenue1` on [avenues](../scenes/avenues.jsonl)
   disconnects its doors; *removing* it would attach them to `avenue2`.
+  A generated street ending on a closed road stays in the network as a
+  dead end. Doors do not reconnect to another road. The preview SVG and
+  rendered scene still draw the closed road.
 - The exclusion applies in both directions to `route`, door-to-door
   `forecast` and `travel`, candidate trips, traffic, supply and returns.
   A convoy's `avoid` excludes an additional road. Explicit point routes
   still test geometry, not road admission. A closure may leave no route.
+  The viewer’s **Avoid** menu still lists the closed road. Choosing it
+  for a held convoy gives `avoiding bridge does not change this route`
+  if `bridge` is already closed.
 - The policy lives in the resident session, not the exported plan or
   the trial. It survives `clear_motion`. Reopen the ID before replacing or
   removing it. A successful `map`, `generate` or `reset` starts with all
   roads open. Only a present closure appends `road_closure.v1` and its ID
   to the `lanes` fingerprint; the plan digest does not change.
+  In contrast to the protocol `reset`, the viewer’s **Reset layout**
+  restores the initial closure along with the opened scene.
 - Journal and recorded scenario sessions, including reopened slots,
   refuse both actions with `road_closure unsupported in recorded sessions`
-  before recording anything. No slot, journal replay or checkpoint carries
-  a closure. `--regions` refuses with `road_closure unsupported outside a resident session`.
+  before recording anything. `--journal --schema` lists `road_closure`
+  because it describes the shared command set, not which commands the
+  recorder accepts. No slot, journal replay or checkpoint carries a closure.
+  `--regions` refuses with `road_closure unsupported outside a resident session`.
 
 ### Close a road during a delivery
 
