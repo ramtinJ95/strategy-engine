@@ -138,7 +138,10 @@ impl Traffic {
             match rule {
                 super::Dispatcher::Native => {}
                 #[cfg(feature = "luau-dispatch")]
-                super::Dispatcher::Luau(draft) => draft.identity().feed(&mut initializer),
+                super::Dispatcher::Luau(draft) => {
+                    "dispatch.v1".feed(&mut initializer);
+                    draft.identity().feed(&mut initializer);
+                }
             }
         }
 
