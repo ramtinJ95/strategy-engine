@@ -399,7 +399,7 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Place a boulder beyond the apron on the approach, check that `forecast` names it and that removing it restores the 27 m delivery (#118)
 - [x] Keep an under-deck boulder on its own plane while dragging with the cutaway off: `camera.terrain` can jump between deck and ground, though candidates still validate atomically (#127)
 - [ ] A site grabbed by its silhouette can jump by the height difference times `cot(tilt)` on the first move whose ray lands on a surface of another height. Deck-levelled sites are unaffected
-- [ ] [Refuse a ground-level drag over a visible deck, shoulder or span stair](testing.md#drag-under-a-visible-deck) rather than dropping the site on a hidden floor (in review: #183)
+- [x] [Refuse a ground-level drag over a visible deck, shoulder or span stair](testing.md#drag-under-a-visible-deck) rather than dropping the site on a hidden floor (#183)
 - [ ] `Editor::preview` stores `last` before the session accepts a candidate: after a session refusal (not a hidden-floor refusal), moving less than 1 mm back to a valid point skips the preview and leaves the stale error
 - [ ] (owner decision) A grab offset can carry a ground plot under the cap while the pointer stays on visible tunnel floor. Should visibility also cover the site footprint?
 - [ ] Reproduce a release and new press in one egui frame: `select` can replace the drag before `finish` runs in `src/viewer/mod.rs`
