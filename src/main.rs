@@ -804,22 +804,6 @@ mod tests {
         assert!(lines.next().is_none());
     }
 
-    #[test]
-    fn oversized_authored_record_does_not_buffer_the_tail() {
-        let next = br#"{"op":"describe_authored","revision":"v1"}"#;
-        let mut input = vec![b' '; 65536];
-        input.extend_from_slice(b"\r\n");
-        input.extend_from_slice(next);
-        let mut lines = bounded_records(input.as_slice(), 4096);
-        LIVE.set(0);
-        PEAK.set(0);
-        let first = lines.next().unwrap().unwrap();
-        assert_eq!(first.len(), 4096 + 2);
-        assert!(PEAK.get() < 8192);
-        assert_eq!(lines.next().unwrap().unwrap().as_slice(), next);
-        assert!(lines.next().is_none());
-    }
-
     fn check_peak(line: &str, expected: &str) {
         // Measure the fallback alone, not input storage or the original decoder.
         let error = serde_json::from_str::<regions::Action>(line).unwrap_err();

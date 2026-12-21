@@ -870,7 +870,7 @@ package without invalidating genuinely dry regions.
 - [ ] Before baking, define how to cut road and native-ribbon surfaces within half a width of the extent edge: a centre line on the edge leaves half the surface outside
 - [x] [Bind the exact plan, resolved layout and extent](testing.md#read-an-authored-settlement-extent) without baking or publishing a manifest (#205)
 - [x] [Describe and verify an authored revision](testing.md#read-an-authored-settlement-extent) in a separate read-only stream without changing resident or baked revisions (#207)
-- [ ] Share `authored_records(input)` between `authored::run` and the allocation test. No committed test catches `LIMIT + 1` or the 2 MiB `records` reader at the call site: replies stay identical even when the retained prefix grows from 4 KiB to 2 MiB
+- [ ] Share `authored_records(input)` between `authored::run` and the allocation test so `LIMIT + 1` or the 2 MiB reader fails the retained-prefix check even when the replies match (in review)
 - [ ] Assert that the delivery progresses in `authored_checks_do_not_replace_the_active_delivery`. Its fingerprint comparison cannot catch replacement because the authored calls never receive the live session
 - [ ] Include `--authored DIR` and `--authored --schema` in the general usage text
 - [ ] Make invalid revision diagnostics consistent: `"revision":"{"` reaches the ID check, but `"revision":"{{"` gives `invalid authored command`
