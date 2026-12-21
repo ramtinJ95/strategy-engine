@@ -6214,7 +6214,13 @@ not an ordinary command or a saved scene edit. `--viewer FILE.luau` and
 `--drive FILE.luau` use the same adjacent scene and **Apply dispatch**
 button. Apply pauses playback. Without the feature, these viewer commands
 refuse with `selecting a .luau draft requires the luau-dispatch feature`.
-A failed initial load prints the reason to stderr and exits with status 1.
+For a case-sensitive `.luau` path, errors from running the viewer or
+starting the driver print plain stderr and exit 1. This includes window and
+screenshot failures and an invalid `STRATEGY_DRIVE_HZ`, checked before
+feature availability. `X.LUAU` and `a.luau.jsonl` retain Rust's Debug
+error format. `--apply-dispatch` prints all I/O failures plainly, even
+mid-stream. A missing companion scene currently reports only the OS error.
+An empty `STRATEGY_DISPATCH_CHECK=` is not an absolute path.
 A rejected edit keeps the old controller and reports the reason. Expand
 **Rejected script (rule kept)** for the rejected source.
 Changing the controller changes the supply fingerprint's initializer,
@@ -6241,13 +6247,17 @@ or native stacks. One step is one executed bytecode instruction, not a
 source line or a time limit. Optimization and debug levels are both 1.
 Module initialization gets 1,024 steps. Every call, including a zero-row
 prewarm, gets 32. For example, repeat `if delivered == 1 then return 2 end`
-before `return 1`: 30 guards pass prewarm; 31 hit `step budget`. Calls run
-serially before movement, not per walker: 1,024 per tick including skips.
+before `return 1`: 30 guards pass prewarm; 31 hit `step budget`. This
+boundary fails at O0. O2 is step-equivalent for the admitted examples
+tested. Unit tests pin the options passed to the shim, not its bytecode.
+Calls run serially before movement, not per walker: 1,024 per tick
+including skips.
 
 A successful warm call must make no positive VM allocation request. The
 [allocation tests](../src/traffic/supply/retry/scripted.rs) also count Rust
 allocations on the calling thread during inline wake, production and skip
-steps, not the four-thread pool path. Formatting a refusal can allocate.
+steps, not the four-thread pool path. These checks cover gameplay,
+not the compiler or checker. Formatting a refusal can allocate.
 
 **Dispatch refusals.** A valid Apply can still fail on another row. The
 tick is refused without retry or fallback to Rust. The error starts with

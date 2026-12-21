@@ -1021,6 +1021,9 @@ before changing saved forms.
 - [ ] Define the typed, versioned API, sandbox and per-tick budgets ([DispatchV1 draft](testing.md#apply-a-local-dispatch-draft), pending review)
 - [ ] Match the compiled dispatcher's working-street replies byte for byte in strict Luau ([one and four workers](../tests/luau_binding.rs), pending review)
 - [ ] Run the dispatcher under a sanitizer and complete the [full local verification pass](testing.md#what-we-verify-now) before merging
+- [ ] Pin the shim's compiled bytes to optimization 1 and debug 1; the step test alone cannot distinguish O2
+- [ ] Name the missing companion `.jsonl` file in the `--apply-dispatch` error
+- [ ] Decide how a published revision records the exact script it ran (owner decision). The fingerprint includes the applied module under `dispatch.v1`, but no saved form stores it
 - [ ] Keep the viewer responsive during Apply: the synchronous checker can block the UI thread for up to 10 seconds
 - [ ] Hot reload during play without recompiling; keep the old controller on type, load or budget failure
 - [ ] Replay and restore a delivery across a reload and match uninterrupted play
