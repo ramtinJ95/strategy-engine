@@ -28,7 +28,7 @@ pub struct Forecast {
     pub height: f64,
 }
 
-const VISITS: usize = 16_384;
+pub(super) const VISITS: usize = 16_384;
 const WORK: usize = 4 << 20;
 // Resolved waypoints, source and output profiles (4096 each), one leg's
 // x, z, x-z cuts (at most 4 * 3072), the owner mask and growth. Charge
@@ -136,59 +136,82 @@ impl Request {
             nav,
             revision,
             owners: Owners([0; 64]),
-            cost: Cost {
-                work: self.charge(),
-                ..Cost::default()
-            },
+            cost: Cost::default(),
         };
-        let answer = if map.cost.work > WORK {
-            Err(match self {
-                Self::Solo(_) => "forecast exceeds work budget",
-                Self::Traffic(_) => "traffic exceeds setup work budget",
-                Self::Supply(_) => "supply exceeds setup work budget",
-            }
-            .into())
-        } else if revision != map.sim.revision {
-            Err("stale physical read".into())
-        } else {
-            match self {
-                Self::Solo(f) => Motion::start_on(
-                    &mut map,
-                    f.route,
-                    f.speed,
-                    f.width,
-                    f.height,
-                    crate::motion::Between::Read,
-                )
-                .map(Trial::Solo),
-                Self::Traffic(flows) => {
-                    let mut profiles = map.profiles();
-                    Traffic::start_on(flows, |from, to, width| profiles.leg(from, to, width))
-                        .map(Trial::Traffic)
-                }
-                Self::Supply(plan) => {
-                    Traffic::supply_on(plan, || map.profiles()).map(Trial::Traffic)
-                }
-            }
-        };
+        let answer = self.compile(&mut map);
         map.sim.stats.forecast = map.cost;
         answer.map(|trial| Prepared {
             trial,
             owners: map.owners.into(),
         })
     }
+
+    pub(super) fn compile<'a, M: Setup>(self, map: &mut M) -> Result<Trial, String>
+    where
+        for<'m> &'m mut M: Reads<'a>,
+    {
+        map.cost().work = self.charge();
+        if map.cost().work > WORK {
+            return Err(match self {
+                Self::Solo(_) => "forecast exceeds work budget",
+                Self::Traffic(_) => "traffic exceeds setup work budget",
+                Self::Supply(_) => "supply exceeds setup work budget",
+            }
+            .into());
+        }
+        if !map.current() {
+            return Err("stale physical read".into());
+        }
+        match self {
+            Self::Solo(f) => Motion::start_on(
+                map,
+                f.route,
+                f.speed,
+                f.width,
+                f.height,
+                crate::motion::Between::Read,
+            )
+            .map(Trial::Solo),
+            Self::Traffic(flows) => {
+                let mut profiles = Profiles::new(map);
+                Traffic::start_on(flows, |from, to, width| profiles.leg(from, to, width))
+                    .map(Trial::Traffic)
+            }
+            Self::Supply(plan) => {
+                Traffic::supply_on(plan, || Profiles::new(map)).map(Trial::Traffic)
+            }
+        }
+    }
+}
+
+pub(super) trait Setup {
+    fn current(&self) -> bool;
+    fn cost(&mut self) -> &mut Cost;
+    fn building(&mut self, id: &str) -> Result<bool, String>;
 }
 
 // One table per setup. A leg is shared across crews and requests only
 // when direction and body width agree, including empty return trips.
-struct Profiles<'m, 's> {
-    map: &'m mut Map<'s>,
+struct Profiles<'m, M> {
+    map: &'m mut M,
     legs: BTreeMap<(String, String, u64), Arc<Leg>>,
 }
 
-impl SupplyMap for Profiles<'_, '_> {
+impl<'m, M> Profiles<'m, M> {
+    fn new(map: &'m mut M) -> Self {
+        Self {
+            map,
+            legs: BTreeMap::new(),
+        }
+    }
+}
+
+impl<'a, M: Setup> SupplyMap for Profiles<'_, M>
+where
+    for<'m> &'m mut M: Reads<'a>,
+{
     fn leg(&mut self, from: &str, to: &str, width: f64) -> Result<Arc<Leg>, String> {
-        // Reserve 256 KiB per distinct directed profile (ground only):
+        // Reserve 256 KiB per distinct directed profile (at most one stair):
         // positions, distance offsets, <=64 corridor boxes and bounded IDs.
         const PROFILES: usize = (4 << 20) / (256 << 10);
         let key = (from.to_owned(), to.to_owned(), width.to_bits());
@@ -200,16 +223,29 @@ impl SupplyMap for Profiles<'_, '_> {
         }
         let leg = Leg::between_on(&mut *self.map, None, from, to, width)?;
         self.legs.insert(key, leg.clone());
-        self.map.cost.profiles = self.legs.len();
+        self.map.cost().profiles = self.legs.len();
         Ok(leg)
     }
 
     fn building(&mut self, id: &str) -> Result<bool, String> {
-        let Some(entrance) = self.map.nav.paths.get(id) else {
+        self.map.building(id)
+    }
+}
+
+impl Setup for Map<'_> {
+    fn current(&self) -> bool {
+        self.revision == self.sim.revision
+    }
+    fn cost(&mut self) -> &mut Cost {
+        &mut self.cost
+    }
+
+    fn building(&mut self, id: &str) -> Result<bool, String> {
+        let Some(entrance) = self.nav.paths.get(id) else {
             return Ok(false);
         };
         // Include even a station that no carrier visits in the save guard.
-        let page = self.map.page(entrance.owner)?;
+        let page = self.page(entrance.owner)?;
         Ok(page
             .sites
             .iter()
@@ -217,14 +253,7 @@ impl SupplyMap for Profiles<'_, '_> {
     }
 }
 
-impl<'s> Map<'s> {
-    fn profiles(&mut self) -> Profiles<'_, 's> {
-        Profiles {
-            map: self,
-            legs: BTreeMap::new(),
-        }
-    }
-
+impl Map<'_> {
     fn page(&mut self, key: Key) -> Result<&Page, String> {
         if self.cost.visits == VISITS {
             return Err("forecast exceeds page budget".into());

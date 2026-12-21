@@ -482,3 +482,78 @@ fn repeated_dispatch_and_production_do_not_allocate_or_read_pages() {
     let stock = s.cache.traffic().unwrap().census().supply.unwrap();
     assert!(stock.delivered >= 3 && stock.produced >= 2);
 }
+
+#[test]
+fn custody_wrap_after_restock_or_reorder_needs_no_allocations_or_page_reads() {
+    use crate::traffic::custody::Stage;
+
+    let pkg = Package::new(RANGE);
+    for (stock, demand, edit) in [
+        (
+            0,
+            4095,
+            json!({"op":"restock","stock":{"site":"plot1","good":"ore","units":4095}}),
+        ),
+        (4095, 0, json!({"op":"reorder","request":0,"units":4095})),
+    ] {
+        let mut s = pkg.stream();
+        let mut r = pkg.resident();
+        let order = json!({"op":"supply","plan":{
+            "crews":[{"home":"plot1","count":4095}],
+            "stock":[{"site":"plot1","good":"ore","units":stock}],
+            "requests":[{"from":"plot1","to":"plot4","good":"ore","units":demand}]
+        }});
+        same(&mut s, &mut r, order).unwrap();
+        let before = s.cache.worker.stats.reads;
+        assert!(before > 0);
+        r.execute(serde_json::from_value(edit.clone()).unwrap())
+            .unwrap();
+        r.execute(Command::Step { ticks: 181 }).unwrap();
+        let edit = action(edit);
+
+        // A single lane advances on the calling thread, where ALLOCATIONS counts.
+        ALLOCATIONS.set(0);
+        s.execute(edit).unwrap();
+        s.execute(Action::Step { ticks: 1 }).unwrap();
+        assert_eq!(ALLOCATIONS.get(), 0);
+
+        // 4,095 reservations and the first pickup fill the ring on tick 1.
+        let t = s.cache.traffic().unwrap();
+        assert_eq!(t.census().districts, 1);
+        let full = t.custody_trace(None, Some(1)).unwrap();
+        assert_eq!((full.tick, full.truncated, full.oldest), (1, false, 0));
+        assert_eq!(full.events[0].sequence, Some(4095));
+        assert_eq!(full.events[0].event.stage, Stage::Carried);
+
+        ALLOCATIONS.set(0);
+        s.execute(Action::Step { ticks: 180 }).unwrap();
+        assert_eq!(ALLOCATIONS.get(), 0);
+        assert_eq!(s.cache.worker.stats.reads, before);
+        assert_eq!(s.cache.worker.requests, 0);
+
+        same(&mut s, &mut r, json!({"op":"custody_trace","limit":3})).unwrap();
+        let t = s.cache.traffic().unwrap();
+        assert_eq!(t.census().workers_last_tick, 1);
+
+        // Six more pickups at 30-tick intervals and two hand-off events evict eight.
+        let first = t.custody_trace(Some(0), Some(1)).unwrap();
+        assert_eq!((first.tick, first.truncated, first.oldest), (181, true, 8));
+        assert_eq!(first.events[0].sequence, Some(8));
+        assert_eq!(first.events[0].event.resident, 8);
+        assert_eq!(first.requests[0].delivered, 1);
+        let last = t.custody_trace(None, Some(3)).unwrap();
+        let events: Vec<_> = last
+            .events
+            .iter()
+            .map(|row| (row.sequence, row.event.resident, row.event.stage))
+            .collect();
+        assert_eq!(
+            events,
+            [
+                (Some(4101), 0, Stage::AtDestination),
+                (Some(4102), 0, Stage::Delivered),
+                (Some(4103), 6, Stage::Carried),
+            ]
+        );
+    }
+}

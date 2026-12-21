@@ -1,3 +1,4 @@
+mod authored;
 #[cfg(test)]
 mod test_alloc;
 
@@ -104,7 +105,44 @@ struct ErrorReply<'a> {
 }
 
 #[cfg(feature = "viewer")]
-const DRIVE_USAGE: &str = "strategy-engine --drive [--compact] [--rain-fixture 0|1] [MAP.json|SCENE.jsonl|MAP.sqlite] (rain excludes .sqlite) or --drive --schema";
+const VIEWER_USAGE: &str = "strategy-engine --viewer [MAP.json|SCENE.jsonl|MAP.sqlite|--slot DIR REV SLOT] [--screenshot FILE.png]";
+#[cfg(feature = "viewer")]
+const DRIVE_USAGE: &str = "strategy-engine --drive [--compact] [--rain-fixture 0|1] [MAP.json|SCENE.jsonl|MAP.sqlite|--slot DIR REV SLOT] (rain excludes .sqlite and --slot) or --drive --schema";
+#[cfg(feature = "viewer")]
+const SLOT_USAGE: &str = "--slot: DIR, REV and SLOT must not start with '-'";
+
+#[cfg(feature = "viewer")]
+fn viewer_input(args: &[String]) -> Option<strategy_engine::viewer::Input<'_>> {
+    use strategy_engine::viewer::Input;
+    match args {
+        [] => Some(Input::Scene(None)),
+        [file] if !file.starts_with('-') => Some(Input::Scene(Some(file.as_ref()))),
+        [flag, dir, revision, slot]
+            if flag == "--slot"
+                && !dir.starts_with('-')
+                && !revision.starts_with('-')
+                && !slot.starts_with('-') =>
+        {
+            Some(Input::Slot {
+                root: dir.as_ref(),
+                revision,
+                slot,
+            })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(feature = "viewer")]
+fn viewer_error(args: &[String], error: String) -> io::Result<ExitCode> {
+    if args.first().is_some_and(|s| s == "--slot") {
+        eprintln!("{error}");
+        Ok(ExitCode::FAILURE)
+    } else {
+        // Keep existing diagnostics for scene and region inputs.
+        Err(io::Error::other(error))
+    }
+}
 
 // Keep the fixture in the host, not in a session that can be saved or restored.
 fn rain_fixture(args: &mut Vec<String>) -> Result<Option<bool>, &'static str> {
@@ -179,6 +217,30 @@ fn main() -> io::Result<ExitCode> {
             return Ok(ExitCode::from(2));
         }
     };
+    if let [flag, source, file] = args.as_slice()
+        && flag == "--import-crossing"
+    {
+        let receipt =
+            regions::import_crossing(source.as_ref(), file.as_ref()).map_err(io::Error::other)?;
+        println!(
+            "{}",
+            serde_json::json!({"result":"imported","revision":receipt})
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let [flag, mode, revision, file] = args.as_slice()
+        && flag == "--regions"
+        && mode == "--crossing"
+    {
+        let mut world =
+            regions::CrossingStream::open(file.as_ref(), revision).map_err(io::Error::other)?;
+        return lines(|line, out| {
+            let command = regions::CrossingStream::decode(line)?;
+            world
+                .execute(command)
+                .map(|reply| serde_json::to_writer(out, &reply))
+        });
+    }
     if let [flag, options @ .., scene, file] = args.as_slice()
         && flag == "--bake-regions"
         && (options.is_empty() || options == ["--navigation"])
@@ -241,9 +303,8 @@ fn main() -> io::Result<ExitCode> {
                     return e.to_string();
                 };
                 match tag.op.as_str() {
-                    "fingerprint" | "custody_trace" | "candidate_route" | "candidate_impact" => {
-                        resident_query_error(line, e, source)
-                    }
+                    "fingerprint" | "custody_trace" | "candidate_route" | "candidate_impact"
+                    | "road_closure" => resident_query_error(line, e, source),
                     _ => e.to_string(),
                 }
             })?;
@@ -259,20 +320,19 @@ fn main() -> io::Result<ExitCode> {
             [flag, rest @ ..] if flag == "--compact" => (true, rest),
             rest => (false, rest),
         };
-        let path = match rest {
-            [] => None,
-            [flag] if !compact && flag == "--schema" => {
-                serde_json::to_writer(io::stdout().lock(), &Action::schema())?;
-                println!();
-                return Ok(ExitCode::SUCCESS);
-            }
-            [file] if !file.starts_with('-') => Some(std::path::Path::new(file)),
-            _ => {
-                eprintln!("usage: {DRIVE_USAGE}");
-                return Ok(ExitCode::from(2));
-            }
+        if !compact && rest == ["--schema"] {
+            serde_json::to_writer(io::stdout().lock(), &Action::schema())?;
+            println!();
+            return Ok(ExitCode::SUCCESS);
+        }
+        let Some(input) = viewer_input(rest) else {
+            eprintln!("usage: {DRIVE_USAGE}\n       {SLOT_USAGE}");
+            return Ok(ExitCode::from(2));
         };
-        let mut driver = Driver::new(path).map_err(io::Error::other)?;
+        let mut driver = match Driver::from_input(input) {
+            Ok(driver) => driver,
+            Err(error) => return viewer_error(rest, error),
+        };
         return lines(|line, out| {
             let action = match serde_json::from_str(line) {
                 Ok(action) => action,
@@ -295,26 +355,18 @@ fn main() -> io::Result<ExitCode> {
     }
     #[cfg(feature = "viewer")]
     if args.first().is_some_and(|s| s == "--viewer") {
-        let (scene, shot) = match &args[1..] {
-            [] => (None, None),
-            [file] if !file.starts_with('-') => (Some(file), None),
-            [flag, out] if flag == "--screenshot" => (None, Some(out)),
-            [file, flag, out] if !file.starts_with('-') && flag == "--screenshot" => {
-                (Some(file), Some(out))
-            }
-            _ => {
-                eprintln!(
-                    "usage: strategy-engine --viewer [MAP.json|SCENE.jsonl|MAP.sqlite] [--screenshot FILE.png]"
-                );
-                return Ok(ExitCode::from(2));
-            }
+        let (rest, shot) = match &args[1..] {
+            [rest @ .., flag, out] if flag == "--screenshot" => (rest, Some(out.as_ref())),
+            rest => (rest, None),
         };
-        strategy_engine::viewer::run(
-            scene.map(std::path::Path::new),
-            shot.map(std::path::Path::new),
-        )
-        .map_err(io::Error::other)?;
-        return Ok(ExitCode::SUCCESS);
+        let Some(input) = viewer_input(rest) else {
+            eprintln!("usage: {VIEWER_USAGE}\n       {SLOT_USAGE}");
+            return Ok(ExitCode::from(2));
+        };
+        return match input.run(shot) {
+            Ok(()) => Ok(ExitCode::SUCCESS),
+            Err(error) => viewer_error(rest, error),
+        };
     }
     if args == ["--schema"] {
         serde_json::to_writer(io::stdout().lock(), &Command::schema())?;
@@ -328,6 +380,11 @@ fn main() -> io::Result<ExitCode> {
     }
     if args == ["--journal"] {
         return journal();
+    }
+    if let [flag, rest @ ..] = args.as_slice()
+        && flag == "--authored"
+    {
+        return authored::run(rest);
     }
     if args == ["--scenario", "--schema"] {
         serde_json::to_writer(io::stdout().lock(), &schemars::schema_for!(ScenarioCommand))?;
@@ -498,15 +555,13 @@ fn main() -> io::Result<ExitCode> {
         eprintln!("       strategy-engine --scenario DIR or --scenario --schema");
         eprintln!("       strategy-engine --journal [--schema]");
         eprintln!("       strategy-engine --bake-regions [--navigation] SCENE.jsonl NEW.sqlite");
+        eprintln!("       strategy-engine --import-crossing SOURCE.jsonl NEW.pkg");
+        eprintln!("       strategy-engine --regions --crossing REVISION FILE.pkg");
         eprintln!(
             "       strategy-engine --regions [--render|--navigation] REGION.sqlite or --regions --schema"
         );
         #[cfg(feature = "viewer")]
-        eprintln!(
-            "       strategy-engine --viewer [MAP.json|SCENE.jsonl|MAP.sqlite] [--screenshot FILE.png]"
-        );
-        #[cfg(feature = "viewer")]
-        eprintln!("       {DRIVE_USAGE}");
+        eprintln!("       {VIEWER_USAGE}\n       {DRIVE_USAGE}\n       {SLOT_USAGE}");
         return Ok(ExitCode::from(2));
     }
 
@@ -550,6 +605,9 @@ fn resident_query_error(line: &str, e: serde_json::Error, source: QuerySource) -
         Some(Query::CandidateImpact) if streamed => {
             "candidate impact unsupported outside a resident session".into()
         }
+        Some(Query::RoadClosure) if streamed => {
+            "road_closure unsupported outside a resident session".into()
+        }
         _ => e.to_string(),
     }
 }
@@ -562,6 +620,7 @@ enum Query {
     CandidateRoute,
     CandidateImpact,
     RainSample,
+    RoadClosure,
     #[serde(other)]
     Other,
 }
@@ -667,19 +726,26 @@ fn query_tag(line: &str) -> Option<Query> {
 
 const LINE_LIMIT: usize = 2 << 20;
 
+fn records(input: impl BufRead) -> impl Iterator<Item = io::Result<Vec<u8>>> {
+    bounded_records(input, LINE_LIMIT)
+}
+
 // Allow room for CRLF. On overflow retain only the bounded prefix and
 // drain the rest, so one physical line still produces exactly one reply.
-fn records(mut input: impl BufRead) -> impl Iterator<Item = io::Result<Vec<u8>>> {
+fn bounded_records(
+    mut input: impl BufRead,
+    limit: usize,
+) -> impl Iterator<Item = io::Result<Vec<u8>>> {
     use std::io::Read;
     std::iter::from_fn(move || {
         let mut line = Vec::new();
         match input
             .by_ref()
-            .take(LINE_LIMIT as u64 + 2)
+            .take(limit as u64 + 2)
             .read_until(b'\n', &mut line)
         {
             Ok(0) => None,
-            Ok(n) if n > LINE_LIMIT && !line.ends_with(b"\n") => {
+            Ok(n) if n > limit && !line.ends_with(b"\n") => {
                 Some(input.skip_until(b'\n').map(|_| line))
             }
             Ok(_) => Some(Ok(line)),
@@ -839,7 +905,7 @@ mod tests {
         assert!(bytes < 4096, "query classification used {bytes} bytes");
     }
 
-    const QUERIES: [(&str, &str); 3] = [
+    const QUERIES: [(&str, &str); 4] = [
         (
             "custody_trace",
             "custody trace unsupported outside a resident session",
@@ -851,6 +917,10 @@ mod tests {
         (
             "candidate_impact",
             "candidate impact unsupported outside a resident session",
+        ),
+        (
+            "road_closure",
+            "road_closure unsupported outside a resident session",
         ),
     ];
 

@@ -53,7 +53,7 @@ pub(super) fn admit(lanes: &mut [Lane], started_now: Option<u64>) {
         lanes[i].yield_to = order[..rank]
             .iter()
             .copied()
-            .find(|&j| lanes[i].leg.shares_road(&lanes[j].leg));
+            .find(|&j| lanes[i].conflicts(&lanes[j]));
     }
 }
 
@@ -62,12 +62,22 @@ pub(super) fn admit(lanes: &mut [Lane], started_now: Option<u64>) {
 pub(super) fn check_detour(lanes: &[Lane], i: usize, next: &Leg) -> Result<(), String> {
     if lanes[i].yield_to.is_none()
         && let Some((j, _)) = lanes.iter().enumerate().find(|(j, l)| {
-            i != *j && l.active > l.arrived && l.yield_to.is_none() && next.shares_road(&l.leg)
+            i != *j
+                && l.active > l.arrived
+                && l.yield_to.is_none()
+                && l.active_legs().any(|old| next.shares_road(old))
         })
     {
         return Err(format!("detour conflicts with lane {j} right of way"));
     }
     Ok(())
+}
+
+impl Lane {
+    pub(super) fn conflicts(&self, other: &Self) -> bool {
+        self.active_legs()
+            .any(|a| other.active_legs().any(|b| a.shares_road(b)))
+    }
 }
 
 #[test]

@@ -19,7 +19,7 @@ pub struct RoutePoint<'a> {
 }
 
 impl World {
-    fn level_id(&self, level: &str) -> &str {
+    pub(crate) fn level_id(&self, level: &str) -> &str {
         match level {
             GROUND => GROUND,
             id => {
@@ -345,6 +345,8 @@ impl<'a> Network<'a> {
         input: &'s Inputs,
         intern: impl Fn(&'s str) -> &'a str + Copy,
     ) -> Result<Self, String> {
+        #[cfg(test)]
+        crate::candidate::tests::GRAPH_BUILDS.set(crate::candidate::tests::GRAPH_BUILDS.get() + 1);
         Self::from_pairs(input.pairs(intern).collect(), 0).map_err(|e| e.to_string())
     }
 

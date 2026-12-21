@@ -1,5 +1,6 @@
 //! The same command surface is available in-process and over JSON Lines.
 mod candidate;
+mod closure;
 mod environment;
 mod fingerprint;
 mod generate;
@@ -17,12 +18,16 @@ mod spatial;
 mod terrain;
 #[cfg(test)]
 mod test_alloc;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod test_common;
 pub mod traffic;
 #[cfg(feature = "viewer")]
 pub mod viewer;
 mod workers;
 
 pub use candidate::{CandidateEdit, CandidateRoute};
+pub use closure::{ClosureAction, RoadClosure};
 pub use environment::{Environment, RainSample, Weather};
 pub use fingerprint::Fingerprint;
 pub use generate::{Landscape, Recipe};
@@ -39,7 +44,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, sync::Arc};
 pub use terrain::{
-    Bank, CalmReach, Crossing, GradeContact, Hydrology, NorthSouthBank, Relief, Span,
+    Bank, CalmReach, Crossing, Fill, GradeContact, Hydrology, NorthSouthBank, Relief, Span,
     SpanOrientation, Spillway, Support, Terrace, Water,
 };
 use traffic::{Flow, Traffic};
@@ -95,6 +100,11 @@ pub enum Command {
         id: String,
         native_width: f64,
         points: [[f64; 2]; 2],
+    },
+    /// Close or reopen one authored road, rerouting live crews up to the fork.
+    RoadClosure {
+        id: String,
+        action: ClosureAction,
     },
     /// Add or replace a rectangular footprint. Omit door for an obstacle.
     Site {
@@ -392,6 +402,10 @@ pub struct Plan {
     pub spans: BTreeMap<String, Span>,
     pub terrace: Option<Terrace>,
     pub relief: Option<Relief>,
+    /// Retained dry approaches on native relief. At most 16 non-touching rectangles.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 16))]
+    pub fills: Vec<Fill>,
     pub hydrology: Option<Hydrology>,
     #[serde(default)]
     pub auto_roads: bool,
@@ -457,7 +471,7 @@ pub struct World {
     pub environment: Environment,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     spans: terrain::Spans,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(flatten)]
     relief: Option<terrain::Field>,
     #[serde(skip_serializing_if = "Option::is_none")]
     hydrology: Option<Hydrology>,
@@ -488,6 +502,16 @@ fn step_trial<T>(trial: Option<&mut T>, ticks: u32) -> Result<&mut T, String> {
 }
 
 impl Trial {
+    fn check_destination_move(&self, id: &str, from: DVec2, to: DVec2) -> Result<(), String> {
+        if from != to
+            && let Self::Traffic(t) = self
+            && t.destination_occupied(id)
+        {
+            return Err(format!("cannot move destination {id} until crews are home"));
+        }
+        Ok(())
+    }
+
     fn clock(&self) -> (u64, bool) {
         match self {
             Self::Solo(m) => (m.tick, m.moving()),
@@ -523,6 +547,8 @@ impl Trial {
 #[derive(Default)]
 pub struct Session {
     pub world: World,
+    // Admission policy belongs to this session, not the plan or a trial.
+    closed_road: Option<String>,
     trial: Option<Trial>,
     renderer: Option<render::Renderer>,
     emission: Option<Box<render::Emission>>,
@@ -536,6 +562,8 @@ pub struct Snapshot<'a> {
     network: std::sync::OnceLock<Result<network::Network<'a>, String>>,
     #[serde(skip)]
     avoid_road: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closed_road: Option<&'a str>,
     #[serde(flatten)]
     pub world: &'a World,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -556,7 +584,9 @@ impl Snapshot<'_> {
         self.world
             .roads
             .iter()
-            .filter(|(id, _)| Some(id.as_str()) != self.avoid_road)
+            .filter(|(id, _)| {
+                Some(id.as_str()) != self.closed_road && Some(id.as_str()) != self.avoid_road
+            })
             .map(|(_, road)| road)
             .chain(&self.generated_roads)
     }
@@ -597,6 +627,7 @@ pub enum Reply<'a> {
     },
     CandidateRoute(CandidateRoute),
     CandidateImpact(traffic::impact::CandidateImpact),
+    RoadClosure(RoadClosure),
     Preview {
         svg: String,
     },
@@ -633,13 +664,14 @@ pub enum Reply<'a> {
 }
 
 impl Command {
-    /// Include the embedded asset format and distance and custody replies in $defs, not as commands.
+    /// Include the embedded asset format and reply schemas in $defs, not as commands.
     pub fn schema() -> schemars::Schema {
         let mut generator = schemars::SchemaGenerator::default();
         generator.subschema_for::<kit::BuildingKit>();
         generator.subschema_for::<traffic::LaneDistance>();
         generator.subschema_for::<traffic::SurfaceDistance>();
         generator.subschema_for::<traffic::custody::Trace>();
+        generator.subschema_for::<RoadClosure>();
         generator.root_schema_for::<Self>()
     }
 }
@@ -789,20 +821,20 @@ impl World {
     }
 
     fn place(&mut self, id: String, site: Site) -> Result<(), String> {
-        let name_error = site.level.is_some();
-        self.install_site(id, site, name_error)
+        let placed = self.replacement(&id, site)?;
+        self.sites.insert(id, placed);
+        Ok(())
     }
 
-    fn install_site(&mut self, id: String, site: Site, name_error: bool) -> Result<(), String> {
-        let placed = self.prepare_site(&id, site).map_err(|e| {
+    fn replacement(&self, id: &str, site: Site) -> Result<PlacedSite, String> {
+        let name_error = site.level.is_some();
+        self.prepare_site(id, site).map_err(|e| {
             if name_error {
                 format!("site {id}: {e}")
             } else {
                 e
             }
-        })?;
-        self.sites.insert(id, placed);
-        Ok(())
+        })
     }
 
     fn prepare_site(&self, id: &str, site: Site) -> Result<PlacedSite, String> {
@@ -827,6 +859,14 @@ impl World {
             }
         }
         validate_site(&site)?;
+        if self.relief.as_ref().is_some_and(|field| {
+            field
+                .fills
+                .iter()
+                .any(|f| f.bounds().overlaps(site.setback()))
+        }) {
+            return Err("retained fill would displace a plot".into());
+        }
         let placed = if self.spans.is_empty() {
             self.assemble(id, site)
         } else {
@@ -995,13 +1035,19 @@ impl World {
     }
 
     pub fn snapshot(&self) -> Snapshot<'_> {
+        self.snapshot_with(None)
+    }
+
+    fn snapshot_with<'a>(&'a self, closed_road: Option<&'a str>) -> Snapshot<'a> {
         #[cfg(test)]
         candidate::tests::SNAPSHOTS.set(candidate::tests::SNAPSHOTS.get() + 1);
+        // Generate streets and attach doors to the unmodified layout.
         let generated_roads = routes::generate(self);
         let paths = routes::connect(self, &generated_roads);
         Snapshot {
             network: Default::default(),
             avoid_road: None,
+            closed_road,
             world: self,
             damaged_rig: self.damaged_rig(),
             stair_link: self.terrace.map(Terrace::landings),
@@ -1074,6 +1120,11 @@ impl Session {
     }
 
     fn apply(&mut self, command: Command) -> Result<Reply<'_>, String> {
+        if let Command::Road { id, .. } | Command::NativeRoad { id, .. } | Command::Remove { id } =
+            &command
+        {
+            self.check_road_edit(id)?;
+        }
         let replace_map = matches!(
             command,
             Command::Map { .. } | Command::Reset {} | Command::Relief { .. }
@@ -1084,6 +1135,7 @@ impl Session {
         match command {
             Command::Generate { recipe } => {
                 *world = recipe.build()?;
+                self.closed_road = None;
                 self.clear_wear();
                 self.end_trial();
                 return Ok(Reply::Generated { plan: &self.world });
@@ -1098,7 +1150,10 @@ impl Session {
                 next.world.spans = terrain::Spans::new(plan.spans, plan.terrace)?;
                 next.world.auto_roads = plan.auto_roads;
                 if let Some(relief) = plan.relief {
-                    next.world.set_terrain(relief, plan.hydrology)?;
+                    next.world
+                        .set_terrain_with_fills(relief, plan.hydrology, plan.fills)?;
+                } else if !plan.fills.is_empty() {
+                    return Err("retained fill requires dry relief".into());
                 } else if plan.hydrology.is_some() {
                     return Err("hydrology requires relief".into());
                 }
@@ -1116,9 +1171,14 @@ impl Session {
                         .map_err(|e| format!("road {id}: {e}"))?;
                 }
                 for (id, site) in plan.sites {
-                    next.world.install_site(id, site, true)?;
+                    let placed = next
+                        .world
+                        .prepare_site(&id, site)
+                        .map_err(|e| format!("site {id}: {e}"))?;
+                    next.world.sites.insert(id, placed);
                 }
                 *world = next.world;
+                self.closed_road = None;
             }
             Command::SetTime { minute } => {
                 world.environment.set_minute(minute)?;
@@ -1189,7 +1249,18 @@ impl Session {
                     )
                     .map_err(|e| format!("road {id}: {e}"))?;
             }
-            Command::Site { id, site } => world.place(id, site)?,
+            Command::RoadClosure { id, action } => {
+                return self.road_closure(id, action).map(Reply::RoadClosure);
+            }
+            Command::Site { id, site } => {
+                // Preserve validation errors and hypothetical previews. Only a
+                // valid commit that actually moves the destination is new.
+                let placed = world.replacement(&id, site)?;
+                if let (Some(old), Some(trial)) = (world.sites.get(&id), &self.trial) {
+                    trial.check_destination_move(&id, old.center, placed.center)?;
+                }
+                world.sites.insert(id, placed);
+            }
             Command::Vary { id, seed } => {
                 let mut site = world.sites.get(&id).ok_or("unknown site")?.plan.clone();
                 if site.prop.is_some() {
@@ -1200,14 +1271,17 @@ impl Session {
                 world.place(id, site)?;
             }
             Command::Remove { id } => world.remove(&id)?,
-            Command::Reset {} => *world = World::default(),
-            Command::Inspect {} => return Ok(Reply::Snapshot(self.world.snapshot())),
+            Command::Reset {} => {
+                *world = World::default();
+                self.closed_road = None;
+            }
+            Command::Inspect {} => return Ok(Reply::Snapshot(self.snapshot())),
             Command::Support { site, without } => {
                 return self.world.support(&site, without.as_deref());
             }
             Command::Route { from, to } => {
                 use network::Routing;
-                let via = self.world.snapshot().route(&from, &to)?;
+                let via = self.snapshot().route(&from, &to)?;
                 return Ok(Reply::Route { via });
             }
             Command::CandidateRoute {
@@ -1218,7 +1292,7 @@ impl Session {
                 width,
                 height,
             } => {
-                return world
+                return self
                     .candidate_route(edit, from, to, speed, width, height)
                     .map(Reply::CandidateRoute);
             }
@@ -1226,7 +1300,7 @@ impl Session {
                 let Some(Trial::Traffic(t)) = &self.trial else {
                     return Err("start a traffic trial first".into());
                 };
-                return t.candidate_impact(world, edit).map(Reply::CandidateImpact);
+                return t.candidate_impact(self, edit).map(Reply::CandidateImpact);
             }
             Command::Surface { at, level } => {
                 if !in_bounds(at.into()) {
@@ -1276,16 +1350,16 @@ impl Session {
                 width,
                 height,
             } => {
-                let motion = Motion::start(world, route, speed, width, height)?;
+                let motion = Motion::start(self, route, speed, width, height)?;
                 self.end_trial();
                 return Ok(self.trial.insert(Trial::Solo(motion)).reply());
             }
             Command::Traffic { flows } => {
-                let traffic = Traffic::start(world, flows)?;
+                let traffic = Traffic::start(self, flows)?;
                 return Ok(self.trial.insert(Trial::Traffic(traffic)).reply());
             }
             Command::Supply { plan } => {
-                let traffic = Traffic::supply(world, plan)?;
+                let traffic = Traffic::supply(self, plan)?;
                 return Ok(self.trial.insert(Trial::Traffic(traffic)).reply());
             }
             Command::SupplyPlan {} => {
@@ -1306,7 +1380,11 @@ impl Session {
                 let Some(Trial::Traffic(t)) = &mut self.trial else {
                     return Err("start a supply trial first".into());
                 };
-                t.restock(stock)?;
+                let units = stock.units;
+                let bin = t.restock(stock)?;
+                if let Some(folds) = self.recorder.as_mut().and_then(|r| r.folds_mut()) {
+                    folds.restocked[bin] += u128::from(units);
+                }
                 return Ok(Reply::Traffic(t));
             }
             Command::Reorder { request, units } => {
@@ -1314,13 +1392,16 @@ impl Session {
                     return Err("start a supply trial first".into());
                 };
                 t.reorder(request, units)?;
+                if let Some(folds) = self.recorder.as_mut().and_then(|r| r.folds_mut()) {
+                    folds.reordered[request] += units;
+                }
                 return Ok(Reply::Traffic(t));
             }
             Command::Convoy { lane, action } => {
                 let Some(Trial::Traffic(t)) = &mut self.trial else {
                     return Err("start a traffic trial first".into());
                 };
-                t.control(Some(world), lane, action)?;
+                t.control(Some((world, self.closed_road.as_deref())), lane, action)?;
                 return Ok(Reply::Traffic(t));
             }
             Command::Resident { id } => {
@@ -1343,13 +1424,16 @@ impl Session {
                 {
                     return Ok(Reply::Fingerprint(Fingerprint::new(
                         0,
-                        [fingerprint::Section::plan(world), support],
+                        fingerprint::Section::plan(world).finish(),
+                        [support],
                     )));
                 }
                 let Some(Trial::Traffic(t)) = &self.trial else {
                     return Err("fingerprint unsupported without resident traffic or supply".into());
                 };
-                return Ok(Reply::Fingerprint(t.fingerprint(world)));
+                return Ok(Reply::Fingerprint(
+                    t.fingerprint_with_closure(world, self.closed_road.as_deref()),
+                ));
             }
             Command::LaneDistance {} => {
                 let Some(Trial::Traffic(t)) = &self.trial else {
@@ -1364,7 +1448,7 @@ impl Session {
                     );
                 };
                 if matches!(command, Command::TrackDistance {}) {
-                    t.track_distance()?;
+                    t.track_distance(self.closed_road.as_deref())?;
                 }
                 return t.surface_distance().map(Reply::SurfaceDistance);
             }
@@ -1380,7 +1464,8 @@ impl Session {
                 width,
                 height,
             } => {
-                return Motion::forecast(world, route, speed, width, height)
+                return self
+                    .forecast(route, speed, width, height)
                     .map(Box::new)
                     .map(Reply::Forecast);
             }

@@ -261,7 +261,21 @@ impl<'a> Mesh<'a> {
                 .map(|f| f.plan.side),
         );
         if let Some(field) = &world.relief {
-            mesh.add_terrain(&field.grid);
+            mesh.add_terrain(&field.grid, &field.fills);
+            for &fill in &field.fills {
+                let start = mesh.indices.len();
+                for (face, wall) in fill.faces(field) {
+                    let paint = if wall {
+                        [148, 135, 118, finish::STONE]
+                    } else {
+                        [151, 148, 101, finish::SCREE]
+                    };
+                    let indices = face.map(|p| mesh.vertex(p, paint));
+                    mesh.indices.extend(indices);
+                }
+                mesh.chunks
+                    .push(Chunk::new(start, mesh.indices.len(), fill.envelope(field)));
+            }
         }
         if let Some(t) = world.terrace {
             mesh.terrace(t);
@@ -297,7 +311,7 @@ impl<'a> Mesh<'a> {
         mesh
     }
 
-    pub fn add_terrain(&mut self, field: &crate::terrain::Lattice) {
+    pub fn add_terrain(&mut self, field: &crate::terrain::Lattice, fills: &[crate::Fill]) {
         let mut recent = [u32::MAX; 128];
         for tri in field.base_faces() {
             let face = tri.map(|p| self.corner(p, GRASS, &mut recent, false));
@@ -305,7 +319,7 @@ impl<'a> Mesh<'a> {
         }
         // One vertex per referenced lattice point, even on tile seams.
         let mut corners = vec![None; field.sample_count()];
-        for (bounds, triangles) in field.patches() {
+        for (bounds, triangles) in field.patches(fills) {
             let start = self.indices.len();
             for triangle in triangles {
                 let face = triangle.map(|i| {
@@ -1390,7 +1404,7 @@ mod tests {
         let mut seen = std::collections::BTreeMap::new();
         // The base plane occupies the first two triangles.
         let mut stream = mesh.indices[6..].iter();
-        for p in field.grid.triangles().flatten() {
+        for p in field.grid.triangles(&[]).flatten() {
             let index = *stream.next().unwrap();
             let v = mesh.vertices[index as usize];
             assert_eq!(v.position, p.to_array());

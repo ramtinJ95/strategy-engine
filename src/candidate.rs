@@ -1,5 +1,7 @@
 //! Evaluate one hypothetical edit without changing the resident layout or trial.
-use crate::{Command, Motion, Route, Site, Waypoint, World, motion::Between, network::Routing};
+use crate::{
+    Command, Motion, Route, Session, Site, Snapshot, Waypoint, motion::Between, network::Routing,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -53,29 +55,34 @@ pub enum CandidateRoute {
     },
 }
 
-impl World {
+impl Session {
     pub(crate) fn with_candidate<T>(
         &self,
         edit: CandidateEdit,
         invalid: fn(String) -> T,
-        inspect: impl FnOnce(&World) -> T,
+        inspect: impl FnOnce(&crate::World, Option<&str>) -> T,
     ) -> Result<T, String> {
         match &edit {
-            CandidateEdit::Site { id, .. } if !self.sites.contains_key(id) => {
+            CandidateEdit::Site { id, .. } if !self.world.sites.contains_key(id) => {
                 return Err("candidate edit requires an existing site to replace".into());
             }
-            CandidateEdit::Remove { id } if self.sites.contains_key(id) => {
+            CandidateEdit::Remove { id } if self.world.sites.contains_key(id) => {
                 return Err("candidate edit can only remove a road".into());
+            }
+            CandidateEdit::Remove { id } => {
+                if let Err(error) = self.check_road_edit(id) {
+                    return Ok(invalid(error));
+                }
             }
             _ => {}
         }
-        let mut scratch = self.clone();
+        let mut scratch = self.world.clone();
         let applied = match edit {
             CandidateEdit::Site { id, site } => scratch.place(id, site),
             CandidateEdit::Remove { id } => scratch.remove(&id),
         };
         Ok(match applied {
-            Ok(()) => inspect(&scratch),
+            Ok(()) => inspect(&scratch, self.closed_road.as_deref()),
             Err(error) => invalid(error),
         })
     }
@@ -94,14 +101,17 @@ impl World {
         self.with_candidate(
             edit,
             |error| CandidateRoute::InvalidEdit { error },
-            |scratch| {
+            |scratch, closed| {
                 scratch
+                    .snapshot_with(closed)
                     .trip(from, to, speed, width, height)
                     .unwrap_or_else(|error| CandidateRoute::RouteError { error })
             },
         )
     }
+}
 
+impl Snapshot<'_> {
     fn trip(
         &self,
         from: String,
@@ -110,10 +120,9 @@ impl World {
         width: f64,
         height: f64,
     ) -> Result<CandidateRoute, String> {
-        let map = self.snapshot();
         // The wire itinerary omits the native-road flags needed to lift
         // the forecast onto relief. Keep both from the same solve.
-        let path = map.between_with(&from, &to, |p, native| (p, native))?;
+        let path = self.between_with(&from, &to, |p, native| (p, native))?;
         crate::network::check_route(path.iter().map(|(p, _)| p.at))?;
         let via = path
             .iter()
@@ -123,8 +132,14 @@ impl World {
             })
             .collect();
         let route = Route::Between { from, to };
-        let forecast =
-            Motion::forecast_on(self, route, speed, width, height, Between::Solved(path))?;
+        let forecast = Motion::forecast_on(
+            self.world,
+            route,
+            speed,
+            width,
+            height,
+            Between::Solved(path),
+        )?;
         Ok(CandidateRoute::Routed {
             via,
             forecast: Box::new(forecast),

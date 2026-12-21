@@ -117,13 +117,13 @@ impl Section {
 impl Fingerprint {
     /// Hash the combined domain (prefix, version, "combined"), then each name and 64-character hex digest in order: plan, initializer, clock (includes tick), residents, lanes, supply, production, work, custody.
     /// Only a damaged fixture appends support. Without traffic its fingerprint is plan + support.
-    pub(crate) fn new(tick: u64, parts: impl IntoIterator<Item = Section>) -> Self {
+    pub(crate) fn new(tick: u64, plan: String, parts: impl IntoIterator<Item = Section>) -> Self {
         let mut combined = Section::new("combined");
         let mut sections = BTreeMap::new();
-        for part in parts {
-            let name = part.0;
+        // An immutable package can supply the plan digest computed at import.
+        let digests = parts.into_iter().map(|part| (part.0, part.finish()));
+        for (name, digest) in std::iter::once(("plan", plan)).chain(digests) {
             debug_assert!(!sections.contains_key(name), "duplicate section: {name}");
-            let digest = part.finish();
             name.feed(&mut combined);
             digest.feed(&mut combined);
             sections.insert(name, digest);
@@ -262,9 +262,26 @@ impl Canonical for DVec3 {
 
 // A resolved input hashes like its assembled world: the wrappers for spans,
 // relief and placed sites feed only their authored fields.
-record!(crate::Plan: environment, spans, relief, hydrology, terrace, auto_roads, roads, sites);
+record!(crate::Plan: environment, spans, relief, fills, hydrology, terrace, auto_roads, roads, sites);
 record!(World: environment, spans, relief, hydrology, terrace, auto_roads, roads, sites);
 record!(Relief: seed, peak, half_pass, side);
+record!(crate::Fill: toe, end, top);
+impl Canonical for Vec<crate::Fill> {
+    fn feed(&self, out: &mut Section) {
+        // Old plans go straight to hydrology's option tag (0 or 1).
+        if !self.is_empty() {
+            // Restore hashes the input before validation. Apply the
+            // same zero rule, without changing the order in inspect.
+            let mut fills = self.clone();
+            for fill in &mut fills {
+                fill.normalize_top();
+            }
+            fills.sort_unstable_by_key(|f| (f.toe, f.end, f.top.to_bits()));
+            255u8.feed(out);
+            fills.as_slice().feed(out);
+        }
+    }
+}
 record!(Hydrology: spillway, runoff_mm_day);
 record!(Spillway: id, at, release_lps);
 record!(Terrace: edge_z, stair_x, steps);
