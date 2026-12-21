@@ -79,6 +79,7 @@ struct Work {
     total_cones: usize,
     samples: usize,
     side: usize,
+    budget: usize,
 }
 
 const EXHAUSTED: &str = "spillway cannot sustain a descending channel: fit work limit exceeded";
@@ -95,6 +96,7 @@ impl Work {
             total_cones: 0,
             samples: 0,
             side: 2 * half as usize,
+            budget: 2 * half as usize,
         }
     }
 
@@ -112,7 +114,7 @@ impl Work {
     }
 
     fn walk(&mut self, n: usize) -> Result<(), String> {
-        if n > 2048 * self.side - self.visits || n > 6912 * self.side - self.total_visits {
+        if self.visits + n > 2048 * self.budget || self.total_visits + n > 6912 * self.budget {
             return Err(EXHAUSTED.into());
         }
         self.visits += n;
@@ -132,7 +134,7 @@ impl Work {
     }
 
     fn relax(&mut self) -> Result<(), String> {
-        if self.cones == 768 * self.side || self.total_cones == 1408 * self.side {
+        if self.cones >= 768 * self.budget || self.total_cones >= 1408 * self.budget {
             return Err(EXHAUSTED.into());
         }
         self.cones += 1;
@@ -440,6 +442,10 @@ impl Drainage {
                 if !meander || retry || !(wander || matches!(outlet, Lake(_))) {
                     return base;
                 }
+                // This is the last operation on a solved course. Leave a
+                // quarter of each hard cap untouched by optional geometry;
+                // all work spent proving the bed still counts against it.
+                work.budget = work.side * 3 / 4;
                 // Try the opposite bank only if the first bend cannot fit.
                 for sign in [1., -1.] {
                     let (mut river, reference) = match fit(bed, Some(sign), work) {
