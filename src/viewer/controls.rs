@@ -2,7 +2,7 @@
 //! applied by one handler to whichever stage is shown; the sidebar, keys and
 //! `--drive` all reach it here, so a new control lands in every scene.
 use super::{GOLD, MUTED, Ui, egui};
-use crate::{Environment, Prop, Site, Trial};
+use crate::{Environment, Piece, Prop, Site, Trial};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -209,15 +209,15 @@ pub(super) fn inspector(ui: &mut Ui, stage: &dyn Stage, id: &str) -> Option<Cont
 }
 
 fn kind(site: &Site) -> &'static str {
-    match (site.prop, site.door) {
-        (Some(Prop::Oak), _) => "Oak",
-        (Some(Prop::Fir), _) => "Fir",
-        (Some(Prop::Boulder), _) => "Boulder",
-        (Some(Prop::Curtain), _) => "Curtain wall",
-        (Some(Prop::Watchtower), _) => "Watchtower",
-        (Some(Prop::Gatehouse), _) => "Gatehouse",
-        (None, Some(_)) => "Building",
-        (None, None) => "Plot",
+    match (site.piece(), site.prop, site.door) {
+        (Some(Piece::Panel), ..) => "Wall",
+        (Some(Piece::Tower), ..) => "Tower",
+        (Some(Piece::Opening), ..) => "Wall opening",
+        (None, Some(Prop::Oak), _) => "Oak",
+        (None, Some(Prop::Fir), _) => "Fir",
+        (None, Some(Prop::Boulder), _) => "Boulder",
+        (None, None, Some(_)) => "Building",
+        (None, None, None) => "Plot",
     }
 }
 
