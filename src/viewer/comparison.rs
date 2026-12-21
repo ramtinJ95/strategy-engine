@@ -1,7 +1,7 @@
 //! A pinned trip keeps its original body and speed even when selection,
 //! the layout or the active playback changes. Never edit the live trial.
 use super::{Editor, GOLD, INK};
-use crate::{Motion, MotionStatus, Route, TICK_HZ, World};
+use crate::{Motion, MotionStatus, Route, Session, TICK_HZ};
 use eframe::egui::{self, Color32, Painter, Pos2, Rect, Stroke};
 use glam::Vec3;
 use serde::Serialize;
@@ -22,10 +22,9 @@ pub(super) struct Comparison {
     current: Outcome,
 }
 
-fn predict(world: &World, source: &Motion) -> Result<Motion, String> {
+fn predict(session: &Session, source: &Motion) -> Result<Motion, String> {
     let [from, to] = source.between.clone().expect("only pin between buildings");
-    Motion::forecast(
-        world,
+    session.forecast(
         Route::Between { from, to },
         source.speed,
         source.size.x,
@@ -52,8 +51,8 @@ pub(super) fn draw_route(
 }
 
 impl Comparison {
-    pub fn pin(world: &World, source: &Motion) -> Self {
-        let baseline = predict(world, source).expect("active trip on this layout");
+    pub fn pin(session: &Session, source: &Motion) -> Self {
+        let baseline = predict(session, source).expect("active trip on this layout");
         Self {
             current: Outcome::Trip(Box::new(baseline.clone())),
             baseline,
@@ -62,7 +61,7 @@ impl Comparison {
 
     pub fn refresh(&mut self, editor: &Editor) {
         if editor.dirty {
-            self.current = match predict(&editor.session.world, &self.baseline) {
+            self.current = match predict(&editor.session, &self.baseline) {
                 Ok(trip) => Outcome::Trip(Box::new(trip)),
                 Err(error) => Outcome::Unavailable { error },
             };

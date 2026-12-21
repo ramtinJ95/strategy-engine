@@ -440,7 +440,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] (owner decision) Define the minimum terminal-basin area and shape criteria for a crossing. The calm-reach limit for the settlement reach is confirmed at 0.15 m/m
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
 - [ ] Follow a walker on the deck, sample flow below and check bank planting across the seam
-- [ ] Close and reopen the bridge; report a detour or blockage and restore access
+- [x] [Close and reopen one authored road for new trips](testing.md#close-a-road-to-new-trips); keep the access paths and report a detour or blockage (#197)
 - [x] Change a spillway across a seam and move a tree without changing drainage or pinned roads (#131)
 - [x] Compare all of `active["sites"]` with the expected sites in `check_edited_river`, not only `tree125`, so a move that disturbs another site fails (#153)
 - [ ] Preview a gate and store, test loaded access and cancel without changing the live map
@@ -639,7 +639,7 @@ Colour approval and the night navigation test remain open.
 - [x] [Replace a saved wind and rain preset](testing.md#set-a-resident-weather-preset) during a delivery and replay it without moving the clock (#194)
 - [ ] Feed wind into the existing slanted shelter ray from the environment snapshot
 - [ ] Show rain on the street but not under cover in matched night captures
-- [ ] Repeat the [open hall comparison](testing.md#load-an-open-hall) in the offscreen viewer: the CLI keeps rain out under a cutaway but lets it through a physically missing roof (#148, #190)
+- [x] Repeat the [open hall comparison](testing.md#load-an-open-hall) in the offscreen viewer: the CLI keeps rain out under a cutaway but lets it through a physically missing roof (#148, #190, #206)
 - [ ] Hear shelter change the rain sound and track the river as the camera moves (human check)
 - [x] Compare [opt-in emissive panes and caps](testing.md#compare-night-lamps) with unlit resident captures (#124)
 - [x] Preview a warmer 17:00 key with and without night lamps on the same queue (#181)
@@ -654,8 +654,8 @@ Colour approval and the night navigation test remain open.
 - [x] Assert in a test that `load_emission_fixture` clears the cached geometry when the lamps change (#170)
 - [x] Check emission on east- and west-facing doors and at coordinates from 5,000 to 9,990 m (#170)
 - [x] Distinguish lantern caps from equal-sized unfitted sails hub caps in the emission pixel mask (#170)
-- [ ] Give `emission_follows_east_and_west_entrances_near_the_map_limit` a position that needs the 1 cm jamb allowance or rename the test: tightening `< 0.01` to `< 1e-6` still passes every CPU emission test
-- [ ] Comment that `emission_mask_excludes_the_unfitted_sails_hub` guards the GPU test's helper, not product emission; explain the 2 mm pane tolerance and the `> 180` red threshold
+- [x] Exercise the [jamb rounding allowance](testing.md#compare-night-lamps) in `emission_follows_east_and_west_entrances_near_the_map_limit`: tightening `< 0.01` to `< 1e-6` loses both panes (#208)
+- [x] Note that `emission_mask_excludes_the_unfitted_sails_hub` checks the GPU test's helper, not lamp selection; explain the 2 mm pane tolerance and the display luma gain threshold of ≥50 (#208)
 - [ ] After #113 and #124 land, verify the wear shader excludes finish 131 from wear kinds and decide whether the two fixtures may be combined
 - [ ] Compare lamps with unlit views and find the gate, queue and crossing at night (human check)
 - [ ] Read the approach beyond the last lamp (human check)
@@ -867,11 +867,17 @@ package without invalidating genuinely dry regions.
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
 - [x] [Read a strict authored extent and encode its digest](testing.md#read-an-authored-settlement-extent) without baking or replacing a session (#179)
 - [x] Reject zero region counts, compute `origin + 48 * regions` with checked or wider arithmetic, require the extent to contain the plan’s relief, sites and river, and document that `origin_m()` and `regions()` return unvalidated values (#196)
-- [ ] Strengthen the authored tests: `snapshot` compares only top-level names and contents and would panic on a subdirectory; `"[".repeat(2048)` fails the initial `{` check and does not test nesting depth
+- [ ] Strengthen the authored tests: `snapshot` only handles top-level files and would panic on a subdirectory; `"[".repeat(2048)` fails the initial `{` check and does not test nesting depth
 - [x] [Check the offset extent](testing.md#read-an-authored-settlement-extent) against resolved parcels, spans, relief, roads and doorway paths before binding a layout (#196)
 - [ ] Before baking, define page ownership for route nodes outside the vertex check: span crossing links with landing pads 1 m beyond the deck, door landings with no path and terrace stair links if terraces become supported
 - [ ] Before baking, define how to cut road and native-ribbon surfaces within half a width of the extent edge: a centre line on the edge leaves half the surface outside
 - [x] [Bind the exact plan, resolved layout and extent](testing.md#read-an-authored-settlement-extent) without baking or publishing a manifest (#205)
+- [x] [Describe and verify an authored revision](testing.md#read-an-authored-settlement-extent) in a separate read-only stream without changing resident or baked revisions (#207)
+- [ ] Share `authored_records(input)` between `authored::run` and the allocation test. No committed test catches `LIMIT + 1` or the 2 MiB `records` reader at the call site: replies stay identical even when the retained prefix grows from 4 KiB to 2 MiB
+- [ ] Assert that the delivery progresses in `authored_checks_do_not_replace_the_active_delivery`. Its fingerprint comparison cannot catch replacement because the authored calls never receive the live session
+- [ ] Include `--authored DIR` and `--authored --schema` in the general usage text
+- [ ] Make invalid revision diagnostics consistent: `"revision":"{"` reaches the ID check, but `"revision":"{{"` gives `invalid authored command`
+- [ ] Define portable file refusal messages for authored revisions instead of passing through OS error text
 - [x] [Replay a bounded resident delivery journal and compare it without switching sessions](testing.md#replay-a-recorded-delivery-without-switching) (#106)
 - [ ] Accept a 2 MiB journal line terminated by CRLF just as with LF
 - [x] Test journal mismatch diagnostics directly for the seven sections beyond supply and custody (#151)
@@ -881,12 +887,12 @@ package without invalidating genuinely dry regions.
 - [x] Call `load_support_fixture` on a recording session in a test (reverting its `end_trial` to `trial = None` survives) (#151)
 - [x] Match the expected error text for the refused `travel` and `generate` in `journal_keeps_running_after_refused_starts_and_observations` (#151)
 - [ ] Bound section value length in `sections()` and keep oversized values out of `Check::compare` errors
-- [ ] Record and replay a night `set_time` mid-trial, not only at tick zero (in review: #202)
+- [x] Record and replay a night `set_time` mid-trial, not only at tick zero (#202)
 - [x] [Switch to a verified delivery paused at its journal cursor or keep playing the old world](testing.md#switch-to-a-verified-delivery) (#133)
 - [ ] Clarify the restore example: a `map` plan with unresolved road forms must be passed in its resolved shape
 - [ ] Provide a bare `Plan` read after layout edits; agents now have to extract the eight plan keys from `inspect`
 - [ ] Bound `JournalQuery.plan` while decoding, before allocating more than 1,024 objects or 4,096 road points within the 2 MiB line
-- [ ] Compare `journal_restore_checks_explicit_site_levels_before_assembly` with an independent control session, not the pre-reset live trace (in review: #202)
+- [x] Compare `journal_restore_checks_explicit_site_levels_before_assembly` with an independent control session, not the pre-reset live trace (#202)
 - [x] [Save a short delivery to a private slot and reopen it paused in a new process](testing.md#save-and-reopen-a-short-delivery) (#140)
 - [ ] Report writer contention instead of `unexpected slot sidecar` when saving revision 0 over an open slot
 - [ ] Handle `casea` and `caseA` on case-insensitive filesystems without self-contention or raw `File exists` errors
@@ -930,6 +936,11 @@ package without invalidating genuinely dry regions.
 - [x] Compare a held supply detour with uninterrupted play and resume a diverted shuttle on its return leg (#198)
 - [x] Reject hostile `legs` lengths 0 and 257 and out-of-bounds shuttle trip numbers and start ticks in slot tests (#198)
 - [ ] Bound escaped detour IDs before the decoder copies the whole string into its scratch buffer; today only the 10 MiB checkpoint cap limits that copy before ID validation
+- [x] [Save and resume a delivery after its full journal has been retired](testing.md#save-after-the-full-journal-fills) (#189)
+- [ ] Carry the environment phase in compact checkpoints so plans with `progression` can resume
+- [ ] Owner: after a journal has filled, `set_time` and `track_distance` are refused so the delivery stays saveable; carrying the clock in the checkpoint would remove the refusal. `set_weather` also needs the edited preset.
+- [ ] Diagnose a nested list in a compact journal instead of reporting `slot journal reordered exceeds 0 entries`
+- [ ] Owner: keep or remove the legacy slot readers that the exact-build CLI cannot reach?
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions
@@ -972,8 +983,9 @@ at `[−1536,−2304]` with a flat, dry exterior. Preflight places the lodge
 on page `[39,3]` and rejects a centred square without changing the plan.
 Binding distinguishes a change to the plan file alone from a change
 to the resolved layout or extent.
-Next check: describe and verify the identity without replacing a session
-or publishing a manifest.
+`--authored` describes and verifies these pins without publishing a
+manifest or replacing a session. Next check: keep the verified identity
+separate from any future region bake and play slot.
 
 **Build:** integrate the preceding phases into one versioned scenario.
 Keep authored plans, rebuildable regions and play saves separate. Expose
@@ -1146,8 +1158,14 @@ Separate passing benchmarks are not a substitute.
   - [ ] Test a fork at 0 m: moving the origin door must not report every resident on the road as past (I11 survives)
   - [ ] Group active lanes by avoid filter in `candidate_impact` so the scratch graph is built once per filter, not up to once per lane
   - [ ] Check candidate routes and their impact in the saved settlement and on crowded avenues
-  - [ ] Choose the scope of a crossing closure and what happens to access paths (owner decision)
-  - [ ] Decide how to commit a move or closure while carriers are en route (owner decision)
+  - [x] [Keep a temporary road closure across new trips and returns](testing.md#close-a-road-to-new-trips) without changing the saved plan (#197)
+  - [ ] Give library clients a closure-aware route and forecast: `World::snapshot()` and `Motion::forecast(&World)` ignore the private session policy; protocol queries already use it
+  - [x] [Close a road during a delivery](testing.md#close-a-road-during-a-delivery): reroute carriers up to the fork, finish the old leg past it and refuse orders that would strand cargo (#210)
+  - [ ] Decide what happens to stranded cargo before allowing a closure with no safe route
+  - [ ] Support closing more than one road at a time
+  - [ ] Identify the cohort in each split `candidate_impact` row: the rows share a lane index and no field names the group
+  - [ ] (owner decision) Moving an occupied destination is refused, but turning its door, `remove`, `vary`, a valid resize or moving the source still ends the trial and discards in-flight cargo. Extend the refusal or keep it limited to destination moves?
+  - [ ] Agree how to persist closures before admitting them in recorded sessions, slots or checkpoints
 - [ ] Follow grain to bread at night in rain; match carrier, cargo and stock after a mid-delivery restart
   - [x] Match the [first bread credit](testing.md#match-the-first-bread-credit-at-night) at tick 5,475 at 19:19 between the headless replay and the viewer at 30 and 144 Hz, on one and four workers (#158)
   - [x] Follow [grain through dusk](testing.md#follow-grain-through-dusk) at 30 and 144 Hz and check that lifting the mill roof preserves shelter (#166)
