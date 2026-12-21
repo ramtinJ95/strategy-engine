@@ -7,6 +7,7 @@
 - **Visual quality and readability come first.** Start at settlement zoom with roofs on. Prioritize real art/asset construction, lighting, terrain, water, bridges, walls/gates, silhouettes, structural breaches, and responsive viewer controls. Treat interiors and cutaways as secondary unless a specific strategy decision needs them.
 - **No isolated `--*-fixture` CLI flags.** Every rendering, lighting, weather, wear, damage, or gameplay feature must be integrated into the default viewer and compose cleanly with existing features. Do not build features behind one-off mutually exclusive fixture flags.
 - **Keep streaming active.** New Milestone A gameplay, terrain, and persistence features should work cleanly on the streamed landscape rather than assuming an isolated throwaway fixture.
+- **Every control is a typed command.** Each new player or editor action gets a typed engine command with an observable result. The viewer UI and the offscreen driver (`--drive`) call the same handler, so agents can exercise anything a player can click. No hidden agent-only rules.
 - Work on feature branches and open pull requests. Never push to `main`.
 
 ## Workflow discipline
@@ -14,7 +15,7 @@
 - **Ship vertical-slice progress, not micro-plumbing.** Every PR should clearly advance a concrete Milestone A deliverable or visible viewer capability.
 - **Inspect what you render.** When a change is visual or interactive, exercise real controls in the offscreen viewer (`--drive`), assert the main outcome, and visually inspect captures from the changed build before opening a PR.
 - **Keep PR reviews focused on real defects.** Block only on actual bugs, broken visuals, or architectural regressions. Never dump mutation-test survivor lists, 1-ULP float checks, or error-wording nitpicks into PR reviews or `docs/roadmap.md`. Fix real bugs in the PR before merging.
-- **Fast local verification:** Run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` (plus targeted ignored capture tests when changing rendering/viewer code). Do not run release sweeps, `--no-default-features`, or multi-km stress suites unless you changed those specific subsystems.
+- **Fast local verification:** Run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo test --locked` (plus targeted ignored capture tests when changing rendering/viewer code). Also run `cargo check --locked --no-default-features` so the headless build keeps compiling. Do not run release sweeps, `--no-default-features` tests, or multi-km stress suites unless you changed those specific subsystems.
 
 ## Testing discipline (keep the suite fast and high-signal)
 
