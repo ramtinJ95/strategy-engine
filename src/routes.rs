@@ -58,13 +58,36 @@ impl Road {
 
     // Both endpoints must lie on the SAME segment. A plain shortcut
     // joining different arms of a bend does not inherit the hill profile.
-    pub(crate) fn native_leg(&self, a: DVec2, b: DVec2) -> bool {
-        matches!(self, Self::Native { .. })
-            && self.windows(2).any(|segment| {
-                [a, b]
-                    .into_iter()
-                    .all(|p| project(p, segment).distance <= crate::network::EPS)
-            })
+    pub(crate) fn ribbon(&self, a: DVec2, b: DVec2) -> Ribbon {
+        let Self::Native { cart, .. } = self else {
+            return Ribbon::Graded;
+        };
+        let on = self.windows(2).any(|segment| {
+            [a, b]
+                .into_iter()
+                .all(|p| project(p, segment).distance <= crate::network::EPS)
+        });
+        match (on, cart) {
+            (false, _) => Ribbon::Graded,
+            (true, false) => Ribbon::Native,
+            (true, true) => Ribbon::Cart,
+        }
+    }
+}
+
+/// What a route leg rides on. A native ribbon follows the relief, and a
+/// cart road is a native ribbon that also takes a cart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Ribbon {
+    Graded,
+    Native,
+    Cart,
+}
+
+impl Ribbon {
+    pub(crate) fn follows_relief(self) -> bool {
+        self != Self::Graded
     }
 }
 
