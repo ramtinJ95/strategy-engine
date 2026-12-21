@@ -663,6 +663,20 @@ impl Store {
                 .exists([id])?)
     }
 
+    /// Whether a baked site carries a rotor that runs on a race, so the
+    /// baked ground was dug for it.
+    pub(crate) fn baked_races(&self) -> Result<bool> {
+        let mut query = self.db.prepare_cached("SELECT plan FROM sites")?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let plan = baked_plan(row.get_ref(0)?.as_str()?)?;
+            if plan.rotor().is_some_and(|(rotor, _)| rotor.race.is_some()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     pub fn visit_sites(
         &self,
         coord: Key,

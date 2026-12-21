@@ -49,12 +49,12 @@ impl Map<'_> {
         if let Some(ground) = &self.sim.ground {
             return Ok(ground.clone());
         }
-        let mut world = recipe.build()?;
-        world.roads = self.nav.layout();
+        let roads = self.nav.layout();
+        let races = self.store.baked_races().map_err(|e| e.to_string())?;
         // Beds and races are derived again from the base land.
-        let ground = if world.roads.values().any(crate::Road::shapes_ground)
-            || world.sites.values().any(crate::PlacedSite::shapes_ground)
-        {
+        let ground = if races || roads.values().any(crate::Road::shapes_ground) {
+            let mut world = recipe.build()?;
+            world.roads = roads;
             world.reshape()?;
             Some(Arc::new(world.relief.ok_or("road beds need relief")?))
         } else {
