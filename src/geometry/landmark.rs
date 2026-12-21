@@ -23,6 +23,34 @@ impl RoofFrame {
 }
 
 impl Model {
+    // Stagger the ovens on both door axes so the two stacks read
+    // from all four sides. The feet sit inside even the 4 m plan.
+    pub(super) fn oven_stacks(&mut self, roof: &RoofFrame, front: Vec3) {
+        let along = UP.cross(front);
+        let brick = painted("stone", [147, 106, 79]);
+        let fireclay = painted("stone", [174, 107, 72]);
+        let coping = painted("stone", [184, 162, 133]);
+        let soot = painted("plain", [45, 37, 33]);
+        for sign in [-1., 1.] {
+            let foot = roof.eaves + (along * 0.9 - front * 0.62) * sign;
+            let h = roof.rise + 1.0 + sign * 0.17;
+            let mut course = |y, w, height, paint| {
+                self.block(foot + UP * y, Vec3::new(w, height, w), paint);
+            };
+            course(h * 0.5, 0.91, h, brick);
+            course(roof.rise * 0.5, 1.16, roof.rise, brick);
+            course(roof.rise + 0.02, 1.05, 0.2, coping);
+            course(h - 0.21, 1.01, 0.17, fireclay);
+            course(h, 1.15, 0.23, coping);
+            for side in [-1., 1.] {
+                let root = foot + UP * h + along * (side * 0.26);
+                self.block(root + UP * 0.39, Vec3::new(0.39, 0.64, 0.39), brick);
+                self.block(root + UP * 0.68, Vec3::new(0.48, 0.14, 0.48), fireclay);
+                self.block(root + UP * 0.75, Vec3::new(0.31, 0.03, 0.31), soot);
+            }
+        }
+    }
+
     pub(super) fn landmark(&mut self, kit: Landmark, roof: &RoofFrame, cap: Paint) {
         let RoofFrame {
             eaves,

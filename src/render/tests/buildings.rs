@@ -103,20 +103,62 @@ fn watermill_moves_with_its_door_and_keeps_the_wheel_when_the_roof_falls() {
 }
 
 #[test]
+fn bakery_stacks_turn_with_the_door_and_lift_with_the_roof() {
+    let mut site = load("river").sites["plot3"].plan.clone();
+    assert!(site.bakery());
+    site.center = glam::DVec2::ZERO;
+    site.door = Some(crate::Side::South);
+    let ridge = f64::from(site.wall_height.unwrap() + site.rise());
+    let mut s = crate::Session::default();
+    s.load_support_fixture(&serde_json::to_string(&site).unwrap())
+        .unwrap();
+    assert!(s.world.doorway("rig", 0.8, 1.8).unwrap().hit.is_none());
+    // Both rays stop above the tiles. The original west-facing pair
+    // would lie on the other diagonal.
+    let stacks = [-1., 1.].map(|d| {
+        let at = |y| glam::DVec3::new(0.9 * d, ridge + y, -0.62 * d);
+        crate::geometry::Cast::segment(at(3.), at(0.4), glam::DVec3::ZERO)
+    });
+    for ray in stacks {
+        assert_eq!(
+            Mesh::pick(&s.world, ray, None),
+            Some(("rig".into(), Part::Roof))
+        );
+        assert!(Mesh::pick(&s.world, ray, Some("rig")).is_none());
+    }
+    s.remove_support("rig", "roof").unwrap();
+    assert!(
+        stacks
+            .into_iter()
+            .all(|ray| Mesh::pick(&s.world, ray, None).is_none())
+    );
+}
+
+#[test]
 #[ignore = "instanced mill and expanded assembly in both passes; requires a wgpu adapter"]
 fn watermill_instances_keep_the_silhouette_and_cutaway_shadow() {
+    workshop_instances("plot2");
+}
+
+#[test]
+#[ignore = "instanced bakery and expanded assembly in both passes; requires a wgpu adapter"]
+fn bakery_instances_keep_the_silhouette_and_cutaway_shadow() {
+    workshop_instances("plot3");
+}
+
+fn workshop_instances(id: &str) {
     let mut r = Renderer::new().unwrap();
-    let site = load("river").sites["plot2"].plan.clone();
+    let site = load("river").sites[id].plan.clone();
     let center = site.center.as_vec2().to_array();
     let mut w = World::default();
-    w.place("mill".into(), site).unwrap();
+    w.place(id.into(), site).unwrap();
     let [expanded, shared] = pair(&r, &w);
     assert!(shared.last_upload().site_bytes * 2 < expanded.last_upload().site_bytes);
     eprintln!(
-        "mill: {} static bytes expanded, {} instanced, {} retained model bytes",
+        "{id}: {} static bytes expanded, {} instanced, {} retained model bytes",
         expanded.last_upload().site_bytes,
         shared.last_upload().site_bytes,
-        w.sites["mill"].model.retained_bytes()
+        w.sites[id].model.retained_bytes()
     );
     let cam = Camera {
         size: [640, 480],
@@ -152,7 +194,7 @@ fn watermill_instances_keep_the_silhouette_and_cutaway_shadow() {
     let pixels = whole.len() / 4;
     let diff = changed(&whole, &reference);
     assert!(diff < pixels / 1000, "{diff} pixels differ");
-    let (_, lifted, shadow) = draw(&shared, Some("mill"));
+    let (_, lifted, shadow) = draw(&shared, Some(id));
     assert!(changed(&whole, &lifted) > pixels / 20);
     assert!(depth == shadow, "cutaway removed a caster");
 }
