@@ -33,27 +33,61 @@ pub(super) struct Block {
 }
 
 /// One placement of a shared part (assets/parts.json): its frame as a
-/// rest pose, the hub and rate in rad/s about the unit axle (zero for
-/// parts that stay put) and the paint of the part's wall slot. The pose
-/// carries the placed slot's paint. The vertex shader turns moving
-/// placements on the presentation clock, so a rotor uploads nothing more.
+/// rest pose, the hub and rate in rad/s, the unit axle and the phase (the
+/// angle at presentation time zero; all zero for parts that stay put),
+/// then the paint of the part's wall slot. The pose carries the placed
+/// slot's paint. The vertex shader turns it to `rate * seconds + phase`
+/// about the axle, so a rotor uploads nothing more.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 pub(super) struct Placed {
     block: Block,
     spin: [f32; 4],
-    axle: [f32; 3],
+    axle: [f32; 4],
     wall: Paint,
 }
 
-/// How a placement moves: the hub and rate, then the axle. Zero stays put.
+/// How a placement moves: the hub and rate, then the axle and phase.
+/// Zero stays put.
 #[derive(Clone, Copy, Default)]
 struct Motion {
     spin: [f32; 4],
-    axle: [f32; 3],
+    axle: [f32; 4],
+}
+
+/// Give rebuilt rotor placements the angle their rotor had reached at
+/// `now` among the moving placements `before`, so a change of rate
+/// continues from the shown pose instead of jumping to where the new rate
+/// would have been. A rotor is matched by its hub and axle; a new one
+/// starts at rest. Placements that stay put have no axle and never match.
+pub(super) fn carry(
+    placed: &mut [(crate::kit::parts::PartId, Placed)],
+    before: &[Placed],
+    now: f32,
+) {
+    let key = |t: &Placed| {
+        let [x, y, z, _] = t.spin.map(f32::to_bits);
+        let [a, b, c, _] = t.axle.map(f32::to_bits);
+        [x, y, z, a, b, c]
+    };
+    for (_, t) in placed.iter_mut().filter(|(_, t)| t.turns()) {
+        if let Some(old) = before.iter().find(|old| key(old) == key(t)) {
+            t.axle[3] = (old.angle(now) - t.spin[3] * now).rem_euclid(TAU);
+        }
+    }
 }
 
 impl Placed {
+    /// Whether this placement sits on a rotor, even one at rest.
+    pub(super) fn turns(&self) -> bool {
+        self.axle[..3] != [0.; 3]
+    }
+
+    /// The angle shown at a presentation time, in [0, TAU).
+    pub(super) fn angle(&self, seconds: f32) -> f32 {
+        (self.spin[3] * seconds + self.axle[3]).rem_euclid(TAU)
+    }
+
     /// World bounds of everything this placement sweeps, if it turns.
     /// `reach` bounds the part's offsets in metres along its axes.
     pub(super) fn sweep(&self, reach: Vec3) -> Option<[DVec3; 2]> {
@@ -166,8 +200,8 @@ fn placement_at(
 #[derive(Default)]
 pub(super) struct Blocks {
     pub poses: Vec<Block>,
-    /// Part placements, grouped by part once the page is complete. They
-    /// are drawn unculled; rotor pieces are placements of the block part.
+    /// Part placements, grouped by part once the page is complete. Rotor
+    /// pieces are placements of the block part.
     pub placed: Vec<(crate::kit::parts::PartId, Placed)>,
     /// World bounds each placement can occupy, for culling.
     pub placed_bounds: Vec<[DVec3; 2]>,
@@ -415,7 +449,7 @@ pub(super) struct Mesh<'a> {
     pub buildings: Buildings,
     pub sections: Vec<Section<'a>>,
     /// The solved water that turns rotors on instanced shells.
-    pub flow: Option<&'a (dyn Fn(DVec2) -> crate::terrain::Water + Sync)>,
+    pub flow: Option<&'a (dyn Fn(DVec2) -> Option<crate::terrain::Water> + Sync)>,
 }
 
 impl<'a> Mesh<'a> {
@@ -915,6 +949,11 @@ impl<'a> Mesh<'a> {
         // match requires identical position and material. Raised crowns
         // retain all their corners to bound the upload size of a page.
         let mut recent = [u32::MAX; 128];
+        let rates: Vec<f32> = model
+            .rotors
+            .iter()
+            .map(|r| self.flow.map_or(0., |water| wrapped_rate(r.rate(water))))
+            .collect();
         for (k, (part, pieces)) in model.parts().enumerate() {
             // Tree parts carry no section and so no rotor pieces.
             let base = model.sections.get(k).map(|s| s.range.start);
@@ -926,15 +965,42 @@ impl<'a> Mesh<'a> {
                 && (matches!(part, Part::Floor | Part::Wall | Part::Roof) || site.gate());
             for (j, (shape, paint)) in pieces.enumerate() {
                 let index = base.map(|base| base + j);
-                let rotor = index.and_then(|i| model.rotors.iter().find(|r| r.pieces.contains(&i)));
+                // Every rotor turns as one instanced rigid body, whatever
+                // the site; without solved water (picking) it stands at rest.
+                let motion = index
+                    .and_then(|i| model.rotors.iter().position(|r| r.pieces.contains(&i)))
+                    .map(|k| Motion {
+                        spin: model.rotors[k].hub.extend(rates[k]).to_array(),
+                        axle: model.rotors[k].axle.extend(0.).to_array(),
+                    });
                 // Drawing instances each shared part once. The picker
-                // walks the pieces the placement expanded into.
-                if moving.is_some()
+                // walks the pieces of a placement that stays put; it picks
+                // a rotor by the volume it sweeps.
+                if (moving.is_some() || motion.is_some())
                     && let Some(placement) = index.and_then(|i| placement_at(model, i))
                 {
                     if index == Some(placement.pieces.start) {
-                        self.place(id, site, part, placement, rotor, lamps);
+                        let motion = motion.unwrap_or_default();
+                        self.place(id, site, part, placement, motion, lamps);
                     }
+                    continue;
+                }
+                if let Some(motion) = motion {
+                    let Shape::Block {
+                        center,
+                        axes: [x, y, z],
+                    } = shape
+                    else {
+                        panic!("rotor pieces must be blocks");
+                    };
+                    super::atlas::check_code(paint[3]);
+                    let block = Block {
+                        center: center.to_array(),
+                        paint,
+                        axes: [x, y, z].map(|v| v.to_array()),
+                    };
+                    let block_part = crate::kit::parts::parts().id("block");
+                    self.push_placed(block_part, block, paint, motion, model.bounds);
                     continue;
                 }
                 if part == Part::Door
@@ -968,17 +1034,11 @@ impl<'a> Mesh<'a> {
                         if instance_blocks && !(lamps.is_some() && paint == crate::geometry::GLASS)
                         {
                             super::atlas::check_code(paint[3]);
-                            let block = Block {
+                            self.blocks.poses.push(Block {
                                 center: center.to_array(),
                                 paint,
                                 axes: [x, y, z].map(|v| v.to_array()),
-                            };
-                            if let Some(motion) = self.motion(rotor) {
-                                let block_part = crate::kit::parts::parts().id("block");
-                                self.push_placed(block_part, block, paint, motion, model.bounds);
-                            } else {
-                                self.blocks.poses.push(block);
-                            }
+                            });
                             continue;
                         }
                         let start = self.vertices.len();
@@ -1023,7 +1083,7 @@ impl<'a> Mesh<'a> {
         site: &crate::PlacedSite,
         part: Part,
         placement: &crate::geometry::Placement,
-        rotor: Option<&crate::geometry::Rotor>,
+        motion: Motion,
         lamps: Option<super::emission::Lamps>,
     ) {
         let [mut placed, wall] = placement.slots;
@@ -1040,7 +1100,6 @@ impl<'a> Mesh<'a> {
                 placed[3] = super::emission::EMISSIVE_PLAIN;
             }
         }
-        let motion = self.motion(rotor).unwrap_or_default();
         if part == Part::Roof {
             self.blocks
                 .placed_roofs
@@ -1056,15 +1115,6 @@ impl<'a> Mesh<'a> {
             axes: [x * half.x, y * half.y, z * half.z].map(|v| v.to_array()),
         };
         self.push_placed(placement.part, pose, wall, motion, site.model.bounds);
-    }
-
-    // The only reader of the rotor record: how a placement on it moves.
-    fn motion(&self, rotor: Option<&crate::geometry::Rotor>) -> Option<Motion> {
-        let (water, rotor) = self.flow.zip(rotor)?;
-        Some(Motion {
-            spin: rotor.hub.extend(wrapped_rate(rotor.rate(water))).to_array(),
-            axle: rotor.axle.to_array(),
-        })
     }
 
     fn push_placed(
@@ -1148,7 +1198,24 @@ impl<'a> Mesh<'a> {
             mesh.vertices.clear();
             mesh.indices.clear();
             mesh.sections.clear();
+            mesh.blocks.placed.clear();
+            mesh.blocks.placed_bounds.clear();
             mesh.site(id, site, None, None, false);
+            // Rotors are picked by the volume they sweep, which holds the
+            // wheel at every angle it can be drawn.
+            let model = &site.model;
+            for rotor in &model.rotors {
+                if let Some(depth) = rotor.swept(&model.pieces[rotor.pieces.clone()], origin, step)
+                    && depth < nearest
+                {
+                    let section = model
+                        .sections
+                        .iter()
+                        .find(|s| s.range.contains(&rotor.pieces.start));
+                    nearest = depth;
+                    selected = section.map(|s| (id, s.part));
+                }
+            }
             for section in &mesh.sections {
                 if section.part == Part::Roof && Some(section.id) == cutaway {
                     continue;
@@ -1911,5 +1978,88 @@ mod tests {
             }
         }
         assert!(hits > 30 && hits < 210);
+    }
+
+    #[test]
+    fn turning_wheels_keep_their_phase_read_local_water_and_pick_as_drawn() {
+        let world = super::super::tests::load("river");
+        let mill = &world.sites["plot2"];
+        let rotor = &mill.model.rotors[0];
+        // A wet region lattice that ends short of the wheel: the paddles
+        // read no water there instead of sampling past its edge.
+        let wet = crate::terrain::Sample {
+            depth: 0.5,
+            current: glam::Vec2::X,
+            wetness: 1.,
+            discharge_lps: 900.,
+        };
+        let grid = crate::terrain::Lattice::with_water(
+            DVec2::splat(-16.),
+            16,
+            0,
+            vec![0.; 17 * 17],
+            Some(vec![wet; 17 * 17]),
+        );
+        assert!(grid.water_within(rotor.bottom()).is_none());
+        let sites = [("plot2".to_owned(), mill.clone())].into();
+        super::super::buffers::RegionMeshes::prepare(&grid, &sites);
+
+        // A new rate continues from the angle shown at the change, a
+        // stopped wheel holds its pose, and the clock wraps seamlessly.
+        let mut at_rest = Mesh::sites(&mut [("plot2", mill)]).blocks.placed;
+        at_rest.retain(|(_, t)| t.turns());
+        assert_eq!(at_rest.len(), rotor.pieces.len());
+        let with_rate = |rate: f32| {
+            let mut pieces = at_rest.clone();
+            for (_, t) in &mut pieces {
+                t.spin[3] = wrapped_rate(rate);
+            }
+            pieces
+        };
+        let poses = |p: &[(crate::kit::parts::PartId, Placed)]| {
+            p.iter().map(|(_, t)| *t).collect::<Vec<_>>()
+        };
+        let slow = with_rate(0.4);
+        let mut fast = with_rate(0.6);
+        carry(&mut fast, &poses(&slow), 5.);
+        let mut stopped = with_rate(0.);
+        carry(&mut stopped, &poses(&fast), 9.);
+        let [slow, fast, stopped] = [slow, fast, stopped].map(|p| poses(&p));
+        let period = super::super::MOTION_PERIOD as f32;
+        let same = |a: f32, b: f32| (a - b).abs().min(TAU - (a - b).abs()) < 1e-3;
+        for ((s, f), x) in slow.iter().zip(&fast).zip(&stopped) {
+            assert!(
+                same(s.angle(5.), f.angle(5.)),
+                "{} {}",
+                s.angle(5.),
+                f.angle(5.)
+            );
+            assert!(same(f.angle(9.), x.angle(9.)) && same(x.angle(9.), x.angle(300.)));
+            assert!(same(f.angle(5.), f.angle(5. + period)));
+        }
+
+        // Cast along the axle onto a paddle turned to any angle: the pick
+        // lands on the mill wherever the wheel is drawn.
+        let hub = rotor.hub.as_dvec3();
+        let axle = rotor.axle.as_dvec3();
+        let outer = mill.model.pieces[rotor.pieces.clone()]
+            .iter()
+            .filter_map(|(s, _)| match s {
+                Shape::Block { center, .. } => Some(center.as_dvec3()),
+                Shape::Triangle(_) => None,
+            })
+            .max_by(|a, b| (*a - hub).length().total_cmp(&(*b - hub).length()))
+            .unwrap();
+        for step in 1..12 {
+            let turned = glam::DQuat::from_axis_angle(axle, f64::from(step) * 0.29) * (outer - hub);
+            let at = hub + turned;
+            let cast = Cast::segment(at + axle * 3., at, DVec3::ZERO);
+            let id = "plot2".to_owned();
+            assert_eq!(
+                Mesh::pick_sites([(&id, mill)].into_iter(), cast, None),
+                Some((id.clone(), Part::Wall)),
+                "step {step}"
+            );
+        }
     }
 }

@@ -499,7 +499,7 @@ fn pipeline(
         Some(gpu::VertexBufferLayout {
             array_stride: size_of::<mesh::Placed>() as u64,
             step_mode: gpu::VertexStepMode::Instance,
-            attributes: &gpu::vertex_attr_array![0=>Float32x3,1=>Unorm8x4,2=>Float32x3,3=>Float32x3,4=>Float32x3,5=>Float32x4,6=>Float32x3,7=>Unorm8x4],
+            attributes: &gpu::vertex_attr_array![0=>Float32x3,1=>Unorm8x4,2=>Float32x3,3=>Float32x3,4=>Float32x3,5=>Float32x4,6=>Float32x4,7=>Unorm8x4],
         }),
         Some(gpu::VertexBufferLayout {
             array_stride: size_of::<mesh::PartVertex>() as u64,

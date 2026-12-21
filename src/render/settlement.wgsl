@@ -288,7 +288,8 @@ fn block_surface(b: Block, i: u32) -> Surface {
 }
 
 // A shared part placement (mesh::Placed): its frame as a rest pose, the
-// hub and rate in rad/s, the unit axle it turns about and its wall paint.
+// hub and rate in rad/s, the unit axle and the phase (the angle at time
+// zero), then its wall paint.
 struct Placed {
     @location(0) center: vec3f,
     @location(1) paint: vec4f,
@@ -296,7 +297,7 @@ struct Placed {
     @location(3) y: vec3f,
     @location(4) z: vec3f,
     @location(5) spin: vec4f,
-    @location(6) axle: vec3f,
+    @location(6) axle: vec4f,
     @location(7) wall: vec4f,
 }
 
@@ -317,13 +318,14 @@ fn about(v: vec3f, a: vec3f, c: f32, s: f32) -> vec3f {
 // Reduce the angle before the trigonometry, which is only accurate near 0.
 fn turned(t: Placed) -> Block {
     let full = 6.2831853;
-    let angle = t.spin.w * scene.seconds;
-    let a = angle - full * floor(angle / full);
-    let c = cos(a);
-    let s = sin(a);
+    let angle = t.spin.w * scene.seconds + t.axle.w;
+    let turn = angle - full * floor(angle / full);
+    let c = cos(turn);
+    let s = sin(turn);
     let hub = t.spin.xyz;
-    return Block(hub + about(t.center - hub, t.axle, c, s), t.paint,
-                 about(t.x, t.axle, c, s), about(t.y, t.axle, c, s), about(t.z, t.axle, c, s));
+    let a = t.axle.xyz;
+    return Block(hub + about(t.center - hub, a, c, s), t.paint,
+                 about(t.x, a, c, s), about(t.y, a, c, s), about(t.z, a, c, s));
 }
 
 fn part_corner(b: Block, v: PartCorner) -> vec3f {

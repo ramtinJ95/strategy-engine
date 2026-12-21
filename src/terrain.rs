@@ -261,13 +261,21 @@ impl Support<'static> {
 }
 
 impl crate::geometry::Rotor {
+    /// Plan position of the rotor's lowest point, where it meets water.
+    pub(crate) fn bottom(&self) -> DVec2 {
+        DVec2::new(self.hub.x.into(), self.hub.z.into())
+    }
+
     /// Turning rate in rad/s from the water at the rotor's lowest point:
     /// the rim runs at a fixed fraction of the current across the wheel,
-    /// in proportion to the buckets' immersion up to full dip. Positive
-    /// turns right-handed about the axle.
-    pub(crate) fn rate(&self, water: impl Fn(DVec2) -> Water) -> f32 {
+    /// in proportion to the paddles' immersion up to full dip. Positive
+    /// turns right-handed about the axle. A query with no data at the
+    /// paddles (outside a region's lattice) is no water.
+    pub(crate) fn rate(&self, water: impl Fn(DVec2) -> Option<Water>) -> f32 {
         let bottom = self.hub - glam::Vec3::Y * self.radius;
-        let water = water(DVec2::new(bottom.x.into(), bottom.z.into()));
+        let Some(water) = water(self.bottom()) else {
+            return 0.;
+        };
         let Some(surface) = water.surface_elevation else {
             return 0.;
         };
