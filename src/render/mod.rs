@@ -148,21 +148,10 @@ impl Frame {
         (self.light.direct != glam::Vec3::ZERO).then_some(self.light.direction)
     }
 
-    pub fn prepare(
-        &mut self,
-        world: &World,
-        trial: Option<&crate::Trial>,
-        camera: Camera,
-        floor: f32,
-    ) {
-        self.light = world.environment.sample().light;
+    pub fn prepare(&mut self, snapshot: crate::environment::Snapshot) {
+        self.light = snapshot.light;
         self.walkers.clear();
         self.loaded = 0;
-        match trial {
-            Some(crate::Trial::Solo(m)) => self.push(m.pose(world), false),
-            Some(crate::Trial::Traffic(t)) => t.poses(world, self, camera, floor),
-            None => {}
-        }
     }
 
     pub fn push(&mut self, pose: Walker, loaded: bool) {

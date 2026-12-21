@@ -556,7 +556,8 @@ The settings survive delivery replay but do not yet affect the view or probes.
 There is no wind sampler yet. Once one exists, compare its output at the
 same accepted tick before and after a replay.
 
-**Next check:** follow a carrier through dusk as time advances. Inspect
+**Next check:** compare the [dusk colours](testing.md#preview-a-warmer-dusk)
+with lamps on and off, then follow a carrier as time advances. Inspect
 foliage and roof edges in motion. [Queue contrast](testing.md#check-the-queue-at-night) measures
 still images, not whether a person can follow a carrier through town.
 Colour approval and the night navigation test remain open.
@@ -607,6 +608,9 @@ Colour approval and the night navigation test remain open.
 - [x] Pin the 11:00 midpoint bits as literals in `daylight_snapshot_matches_authored_keys_and_midpoint`; `(morning + noon) / 2` matches bit for bit only with the current interpolation (#110)
 - [x] Restrict crate-wide access to `Environment::light` to tests; `sample` is the only production entry point (#110)
 - [ ] Light the settlement through day and night and add rain
+- [ ] Decide whether to validate the whole `rain_sample` line before refusing a missing `--rain-fixture`: an ignored field nested 200 levels deep or containing `\ud800` or `1e999` gets the flag refusal instead of the JSON error (`src/main.rs:126`)
+- [ ] Give array forms of `rain_sample` a public diagnostic: even with the flag set no array yields a sample, and `["rain_sample"]` exposes `Probe::RainSample`
+- [ ] Check the `--drive` diagnostic with both `--rain-fixture 0` and `1` without requiring an adapter; `tests/agents/rain.rs:206` covers only `1` with an adapter
 - [ ] Inspect roof edges, shadows and foliage in motion at noon, dusk and night, dry and wet (human check)
 - [ ] Reverse wind across smoke, cloth, branches and waves without reversing river flow
 - [x] Match [vertical rain samples](testing.md#sample-vertical-rain-at-a-cutaway) in a session and viewer with the roof shown or lifted (#148)
@@ -619,6 +623,10 @@ Colour approval and the night navigation test remain open.
 - [ ] Keep rain out under a cutaway but let it through a physically missing roof
 - [ ] Hear shelter change the rain sound and track the river as the camera moves (human check)
 - [x] Compare [opt-in emissive panes and caps](testing.md#compare-night-lamps) with unlit resident captures (#124)
+- [x] Preview a warmer 17:00 key with and without night lamps on the same queue (#181)
+- [ ] Load both lamps without `warm_dusk` and check that `prepare_frame` gives `Environment::light()` at minute 930: using `emission.is_some()` to select the preview survives every adapter-free test
+- [ ] In `emission_fixture_rejects_partial_updates`, check that `warm_dusk` as well as `lamps` stays unchanged, reject a duplicate `warm_dusk` key and pin the all-false error text
+- [ ] Check draw counts, uploads and fingerprints at Town tick 900 as in the [dusk replay](testing.md#preview-a-warmer-dusk); the GPU test compares a nearby state at tick 600
 - [ ] Word the mixed-fixture error without CLI flag names: the library path returns `cannot combine --emission-fixture and --wear-fixture` although the CLI never reaches it
 - [x] Catch a renderer reset that keeps fixture geometry, and a refusal checked after the reset, in a test that needs no GPU (#170)
 - [ ] Check the opposing fixture before reading the file in `load_*_fixture_file`, so a bad path with the other fixture loaded reports the mixed-fixture refusal
@@ -1072,11 +1080,14 @@ Separate passing benchmarks are not a substitute.
   - [x] End `refused` in `tests/agents/closure.rs` with a check that both transcripts are exhausted, as `tests/agents.rs` does (#156)
   - [ ] Compare whole `agents[id]` objects in the spaced loop of `only_the_diverted_lane_takes_the_ridge` and name the resident in the 8 m assertion
   - [x] [Preview a new trip after a site move or road removal without changing the live delivery](testing.md#preview-a-trip-without-changing-a-live-delivery) (#159)
-  - [ ] Check the existing-site and road-only conditions before cloning the world in `candidate_route`
-  - [ ] Refuse `candidate_route` on a streamed session with a resident-only message like `fingerprint` does, and say in the testing guide that it is resident-only
-  - [ ] Pin that `candidate_route` builds one snapshot for both the route and the forecast
-  - [ ] Automate the read-only checks on plain traffic, solo travel, a held diversion, a scenario slot session and a route with a level change
-  - [ ] Say in the testing guide that an unknown `from`/`to` or `from == to` is a `route_error` and an absent road id an `invalid_edit`
+  - [x] Check the existing-site and road-only conditions before cloning the world in `candidate_route` (#187)
+  - [x] Refuse `candidate_route` on a streamed session with a resident-only message like `fingerprint` does, and say in the testing guide that it is resident-only (#187)
+  - [x] Pin that `candidate_route` builds one snapshot for both the route and the forecast (#187)
+  - [x] Automate the read-only checks on plain traffic, solo travel, a held diversion, a scenario slot session and a route with a level change (#187)
+  - [x] Say in the testing guide that an unknown `from`/`to` or `from == to` is a `route_error` and an absent road id an `invalid_edit` (#187)
+  - [ ] Reach the 4,096-point and ±10,000 m route limits through `candidate_route`: removing `check_route` in `candidate::trip` still passes (K5)
+  - [ ] Pin the driver’s `streamed: false` decoder path without a GPU; only the ignored `drive_rejects_malformed_resident_queries` checks it today
+  - [ ] Compare the layout as well as the walker in the solo candidate read-only test; a layout change currently goes undetected
   - [x] [Show which lanes and cargo a candidate edit would strand and who has passed the fork](testing.md#check-which-carriers-have-passed-the-fork) (#165)
   - [ ] Test `candidate_impact` with residents still queued on a returning lane and on a lane without cargo (mutations I3, I3b, I4 survive)
   - [ ] Test a fork at 0 m: moving the origin door must not report every resident on the road as past (I11 survives)

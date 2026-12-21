@@ -2767,8 +2767,9 @@ no supply grants to keep the whole pass clear.
 return leg is ready. `step`, `step_census`, `census`, `resident`,
 `lane_distance` (single trips only), convoy hold/release and `clear_motion`
 work as in the resident session. `avoid` needs an authored-road snapshot
-and returns `avoid not supported on a streamed session yet`. Supply and
-the whole-plan `fingerprint` still require a resident session. Worker counts
+and returns `avoid not supported on a streamed session yet`. Supply,
+`fingerprint`, `custody_trace`, `candidate_route` and `candidate_impact`
+still require a resident session. Worker counts
 in a parallel census are scheduler telemetry, not replay state.
 
 The [forecast limits](#forecast-a-crossing-without-loading-the-view) apply
@@ -3849,8 +3850,9 @@ compare_lamps lit --emission-fixture scenes/emission.json
 Look for a brighter rooftop tip and panes beside the doors, not a pool
 of light. In Ridge the underpass, stairs and overlying road stay dark.
 The [fixture](../scenes/emission.json) is session-wide for resident
-`capture` only. Both booleans are required; set either to false to isolate
-the other. At least one must be true. Unknown fields, duplicate keys and
+`capture` only. Both `lantern_caps` and `door_glass` are required. Set
+either to false to isolate the other. Both can be false only with the
+optional `warm_dusk` preview enabled. Unknown fields, duplicate keys and
 files over 256 bytes are errors. You cannot combine `--emission-fixture`
 with `--wear-fixture`, `--scenario` or `--support-fixture`. The library also
 rejects loading wear after emission or emission after wear. The first
@@ -3871,6 +3873,41 @@ on the CPU. At 36 m in Town, require unchanged pixels outside the masks
 and ≥50 display luma gain on at least 1,000 pane and 50 cap pixels
 (Metal at 22:00: 2,128 and 166). Check the same thresholds at 06:00 and
 18:00. At 06:01, noon and 17:59 require identical RGBA.
+
+#### Preview a warmer dusk
+
+Can you still pick out carriers in shade while the last sun warms the
+roofs? Compare the same Town queue at tick 900. Keep the camera and
+the trial fixed, and change just one setting per pair:
+
+```sh
+cargo build --locked --release
+{
+  cat scenes/town.jsonl
+  echo '{"op":"step","ticks":900}'
+  for m in 840 930 1020 1050 1079 1080 1140 1170 1320; do
+    printf '{"op":"set_time","minute":%s}\n' "$m"
+    echo '{"op":"capture","camera":{"target":[-58,-50],"target_y":1,"span":36,"yaw":-19,"tilt":45,"size":[1440,900]}}'
+  done
+} > target/dusk.jsonl
+for name in emission dusk-lit dusk-unlit; do
+  target/release/strategy-engine --emission-fixture "scenes/$name.json" < target/dusk.jsonl |
+    jq -r 'select(.result=="capture").png_base64' |
+    for time in 1400 1530 1700 1730 1759 1800 1900 1930 2200; do
+      read -r png && printf '%s' "$png" | base64 -d > "target/$time-$name.png"
+    done
+done
+```
+
+Compare `emission` with [dusk-lit](../scenes/dusk-lit.json) for colour.
+Only 14:01–17:59 changes. The proposed 17:00 linear RGB key is
+(.225, .11, .04) direct and (.19, .16, .24) ambient, interpolated from
+14:00 and back to the same 18:00 floor. Sun direction, moon and the
+ambient-only interval stay fixed. Compare `dusk-lit` with
+[dusk-unlit](../scenes/dusk-unlit.json) for lamps: identical before 18:00
+in this sequence, then lit caps and entrance panes only. The three runs
+must agree on draw counts, upload bytes and fingerprints. These are
+resident capture proposals, not approved colours or saved weather.
 
 #### Preserve the 10:00–14:00 arc
 
@@ -5668,7 +5705,12 @@ the first pair of doors to `avenue2`.
 Could a new carrier reach the mill if the bridge disappeared? Send one
 `candidate_route` with `from`, `to`, speed (m/s), width and height (m).
 For `edit` use the exact `site` command to replace an existing site or
-`remove` to delete one authored road. For example:
+`remove` to delete one authored road. Both `candidate_route` and
+`candidate_impact` require a resident session. A streamed `--regions`
+session refuses them with `candidate route unsupported outside a resident
+session` or `candidate impact unsupported outside a resident session`.
+
+For example, to preview a trip on a resident map:
 
 ```json
 {"op":"candidate_route","edit":{"op":"remove","id":"bridge"},"from":"bakery","to":"mill","speed":2,"width":0.8,"height":1.8}
@@ -5698,9 +5740,11 @@ Match on the reply's top-level `status`:
   instead gives 750. Closing its door still gives a route but the body
   is `blocked` by the door at 659.
 - `route_error` gives `error` for a valid edit but no usable route or
-  forecast (here, `mill disconnected from roads`).
+  forecast (here, `mill disconnected from roads`). An unknown `from` or
+  `to`, or `from == to`, also gives `route_error`.
 - `invalid_edit` gives the live edit's `error` (here, `sites require 1.5 m
-  of clearance`). Bad arguments are ordinary command errors.
+  of clearance`). Removing an absent road ID gives `invalid_edit` with
+  `unknown id`. Bad arguments are ordinary command errors.
 
 `candidate_route` and `candidate_impact` share three command errors.
 For `candidate_route`, these replace the old command-specific messages:
@@ -5711,8 +5755,8 @@ For `candidate_route`, these replace the old command-specific messages:
 
 These are independent future trips, not detours for the current crew.
 Expect `[161,23]` at the end. The query consumes no tick or journal
-order. It copies the layout once, not residents or custody. One route
-and one forecast share the candidate snapshot and road graph.
+order. It copies the layout once, not residents or custody. The itinerary
+and forecast share one snapshot and one shortest-path solve.
 
 One provisional release measurement on an Apple M5 Pro, one worker:
 on the [readiness map](#run-the-readiness-reference-replay) at tick 360

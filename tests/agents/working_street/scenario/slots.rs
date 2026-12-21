@@ -129,6 +129,51 @@ impl Drop for Agent {
 }
 
 #[test]
+fn candidate_route_and_impact_preserve_a_reopened_slot_and_its_journal() {
+    let run = |query: Option<Value>| {
+        let root = fixture(STREET, false);
+        let mut writer = Agent::new(&root);
+        writer.ok(orders());
+        writer.ok(json!({"op":"step","ticks":160}));
+        writer.ok(save("grain", 0));
+        drop(writer);
+        let mut restored = Agent::new(&root);
+        assert_eq!(restored.ok(open("grain"))["target"]["tick"], 160);
+        if let Some(cmd) = query {
+            let reply = restored.ok(cmd.clone());
+            assert_eq!(reply["result"], cmd["op"]);
+            assert!(matches!(
+                reply["status"].as_str(),
+                Some("routed" | "evaluated")
+            ));
+        }
+        let fp = restored.send(&json!({"op":"fingerprint"}));
+        let next = restored.send(&json!({"op":"step","ticks":1}));
+        assert_eq!(parse(&next)["tick"], 161);
+        restored.ok(save("grain", 1));
+        drop(restored);
+        // --scenario journals are stored as bytes in the slot, not exported
+        // by a command. Compare the trace, not SQLite page allocation.
+        let db = Connection::open(root.0.join("street/saves/grain.sqlite")).unwrap();
+        let trace: Vec<u8> = db
+            .query_one("SELECT trace FROM journal", [], |r| r.get(0))
+            .unwrap();
+        (fp, next, trace)
+    };
+    let control = run(None);
+    let edit = json!({"op":"remove","id":"market"});
+    for query in [
+        json!({"op":"candidate_route","edit":edit,"from":"store","to":"mill","speed":2,"width":0.8,"height":1.8}),
+        json!({"op":"candidate_impact","edit":edit}),
+    ] {
+        let (fp, next, trace) = run(Some(query));
+        assert!(control.0 == fp, "slot fingerprint changed");
+        assert!(control.1 == next, "next step changed");
+        assert!(control.2 == trace, "slot journal changed");
+    }
+}
+
+#[test]
 fn slot_reopens_in_fresh_processes_between_orders_and_after_fuel() {
     let root = fixture(STREET, false);
     let mut live = Agent::new(&root);
