@@ -5,6 +5,8 @@ use crate::{Crossing, Road, Snapshot, World, terrain::GROUND};
 use glam::DVec2;
 use std::{cmp::Reverse, collections::BinaryHeap};
 
+mod preflight;
+
 pub(crate) const EPS: f64 = 1e-8;
 
 // Borrow the level from the world, not the snapshot's temporary projections.
@@ -74,28 +76,51 @@ impl<'a> Segment<'a> {
         (self.a + v * t.clamp(0., 1.)).distance(p) <= EPS
     }
 
-    fn insert_if_on(&mut self, node: usize, p: DVec2, level: &str) {
-        if self.contains(p, level) {
-            self.cuts.push(node);
+    fn bare(([a, b], levels): Pair<'a>) -> Self {
+        Self {
+            levels,
+            a,
+            b,
+            cuts: Vec::new(),
         }
     }
 
+    // Endpoint contacts also cover T junctions, reversed and overlapping
+    // collinear roads, and neighbouring samples on the same bend.
+    fn contacts(&self, other: &Self) -> [bool; 2] {
+        [
+            self.contains(other.a, other.levels[0]),
+            self.contains(other.b, other.levels[1]),
+        ]
+    }
+
     fn intersect(&mut self, other: &mut Self, nodes: &mut Vec<RoutePoint<'a>>) {
-        // Endpoint contacts also cover T junctions, reversed and overlapping
-        // collinear roads, and neighbouring samples on the same bend.
+        let here = self.contacts(other);
+        let there = other.contacts(self);
         for i in 0..2 {
-            let (a, b) = (self.cuts[i], other.cuts[i]);
-            self.insert_if_on(b, nodes[b].at, nodes[b].level);
-            other.insert_if_on(a, nodes[a].at, nodes[a].level);
+            if here[i] {
+                push_id(&mut self.cuts, other.cuts[i]);
+            }
+            if there[i] {
+                push_id(&mut other.cuts, self.cuts[i]);
+            }
         }
+        if let Some(point) = self.crossing(other) {
+            push_id(&mut self.cuts, nodes.len());
+            push_id(&mut other.cuts, nodes.len());
+            nodes.push(point);
+        }
+    }
+
+    fn crossing(&self, other: &Self) -> Option<RoutePoint<'a>> {
         if self.levels != other.levels || self.levels[0] != self.levels[1] {
-            return;
+            return None;
         }
         let u = self.b - self.a;
         let v = other.b - other.a;
         let d = u.perp_dot(v);
         if d == 0. {
-            return;
+            return None;
         }
         let offset = other.a - self.a;
         let t = offset.perp_dot(v) / d;
@@ -103,15 +128,24 @@ impl<'a> Segment<'a> {
         if t > 0. && t < 1. && s > 0. && s < 1. {
             let point = self.a + u * t;
             if point.distance(other.a + v * s) <= EPS {
-                self.cuts.push(nodes.len());
-                other.cuts.push(nodes.len());
-                nodes.push(RoutePoint {
+                return Some(RoutePoint {
                     at: point,
                     level: self.levels[0],
                 });
             }
         }
+        None
     }
+}
+
+// Irregular per-segment cuts and per-node adjacency: requests of 2, 4,
+// 8, ... sum to less than four slots per inserted ID, even counting
+// both old and new storage on every growth. See preflight::Counts.
+fn push_id(ids: &mut Vec<usize>, id: usize) {
+    if ids.len() == ids.capacity() {
+        ids.reserve_exact(ids.len().max(2));
+    }
+    ids.push(id);
 }
 
 impl<'a> Routing<'a> for Snapshot<'a> {
@@ -146,6 +180,13 @@ impl<'a> Routing<'a> for Snapshot<'a> {
     }
 }
 
+pub(crate) fn check_route(mut points: impl ExactSizeIterator<Item = DVec2>) -> Result<(), String> {
+    if !crate::Route::POINT_COUNTS.contains(&points.len()) || !points.all(crate::in_bounds) {
+        return Err(crate::Route::LIMIT.into());
+    }
+    Ok(())
+}
+
 /// Door access, level identity and the graph must belong to one revision.
 pub(crate) trait Routing<'a> {
     fn disconnected(&self, id: &str) -> bool;
@@ -162,11 +203,7 @@ pub(crate) trait Routing<'a> {
 
     fn route(&self, from: &str, to: &str) -> Result<Vec<RoutePoint<'a>>, String> {
         let via = self.between(from, to)?;
-        if !crate::Route::POINT_COUNTS.contains(&via.len())
-            || !via.iter().all(|p| crate::in_bounds(p.at))
-        {
-            return Err(crate::Route::LIMIT.into());
-        }
+        check_route(via.iter().map(|p| p.at))?;
         Ok(via)
     }
 
@@ -267,6 +304,29 @@ impl From<&Snapshot<'_>> for Inputs {
 
 type Pair<'a> = ([DVec2; 2], [&'a str; 2]);
 
+impl Inputs {
+    fn pairs<'s, 'a>(
+        &'s self,
+        intern: impl Fn(&'s str) -> &'a str + Copy,
+    ) -> impl Iterator<Item = Pair<'a>> {
+        let roads = self.roads.iter().flat_map(move |road| {
+            let level = intern(road.level());
+            road.windows(2)
+                .filter(|p| p[0] != p[1])
+                .map(move |p| ([p[0], p[1]], [level; 2]))
+        });
+        let terrace = self.terrace.map(|stairs| (stairs, [GROUND; 2]));
+        let spans = self.spans.iter().flat_map(move |(id, c)| {
+            let level = intern(id);
+            [(c.ground, [GROUND; 2]), (c.upper, [level; 2])]
+                .into_iter()
+                .chain(c.grades().map(move |pair| (pair, [GROUND, level])))
+                .chain(c.stairs.map(|stairs| (stairs, [level, GROUND])))
+        });
+        roads.chain(terrace).chain(spans)
+    }
+}
+
 // Shared by every query on this immutable layout (including all crew
 // forecasts). Keep the two query-specific path projections out of the
 // graph: unrelated doorsteps must not add waypoints or change tie breaks.
@@ -283,49 +343,24 @@ impl<'a> Network<'a> {
     // replies outlive their temporary snapshot, so use its plan's IDs.
     pub(crate) fn build<'s>(
         input: &'s Inputs,
-        intern: impl Fn(&'s str) -> &'a str,
+        intern: impl Fn(&'s str) -> &'a str + Copy,
     ) -> Result<Self, String> {
-        let mut pairs = Vec::new();
-        for road in &input.roads {
-            let level = intern(road.level());
-            pairs.extend(
-                road.windows(2)
-                    .filter(|p| p[0] != p[1])
-                    .map(|p| ([p[0], p[1]], [level; 2])),
-            );
-        }
-        if let Some(stairs) = input.terrace {
-            pairs.push((stairs, [GROUND; 2]));
-        }
-        for (id, c) in &input.spans {
-            let level = intern(id);
-            pairs.push((c.ground, [GROUND; 2]));
-            pairs.push((c.upper, [level; 2]));
-            pairs.extend(c.grades().map(|pair| (pair, [GROUND, level])));
-            if let Some(stairs) = c.stairs {
-                pairs.push((stairs, [level, GROUND]));
-            }
-        }
-        Self::from_pairs(pairs)
+        Self::from_pairs(input.pairs(intern).collect(), 0).map_err(|e| e.to_string())
     }
 
-    fn from_pairs(pairs: Vec<Pair<'a>>) -> Result<Self, String> {
-        let mut segments = Vec::<Segment>::new();
+    fn from_pairs(pairs: Vec<Pair<'a>>, node_capacity: usize) -> Result<Self, preflight::Limit> {
+        let mut segments = Vec::<Segment>::with_capacity(pairs.len());
         let boxes: Vec<_> = pairs
             .iter()
             .map(|(p, _)| Bounds::segment(p[0], p[1]))
             .collect();
         let index = Index::new(&boxes);
-        let mut nodes = Vec::new();
-        let mut candidates = Vec::new();
+        let mut nodes = Vec::with_capacity(node_capacity);
+        let mut candidates = Vec::with_capacity(pairs.len());
         let mut overlaps = 0;
         for (i, (p, levels)) in pairs.into_iter().enumerate() {
-            let mut segment = Segment {
-                levels,
-                a: p[0],
-                b: p[1],
-                cuts: vec![nodes.len(), nodes.len() + 1],
-            };
+            let mut segment = Segment::bare((p, levels));
+            segment.cuts = vec![nodes.len(), nodes.len() + 1];
             nodes.extend([0, 1].map(|i| RoutePoint {
                 at: p[i],
                 level: levels[i],
@@ -336,12 +371,7 @@ impl<'a> Network<'a> {
             // Instead bound actual intersection work in dense layouts.
             for j in index.candidates(area) {
                 if j < i && area.overlaps(boxes[j]) {
-                    overlaps += 1;
-                    if overlaps > 1_000_000 {
-                        return Err(
-                            "road graph exceeds one million overlapping segment pairs".into()
-                        );
-                    }
+                    preflight::count_overlap(&mut overlaps)?;
                     candidates.push(j);
                 }
             }
@@ -360,8 +390,8 @@ impl<'a> Network<'a> {
                     .total_cmp(&nodes[b].at.distance_squared(segment.a))
             });
             for pair in segment.cuts.windows(2) {
-                edges[pair[0]].push(pair[1]);
-                edges[pair[1]].push(pair[0]);
+                push_id(&mut edges[pair[0]], pair[1]);
+                push_id(&mut edges[pair[1]], pair[0]);
             }
         }
         Ok(Self {
@@ -392,6 +422,8 @@ impl<'a> Network<'a> {
     }
 
     fn shortest(&self, start: RoutePoint<'a>, end: RoutePoint<'a>) -> Option<Vec<RoutePoint<'a>>> {
+        #[cfg(test)]
+        crate::candidate::tests::SOLVES.set(crate::candidate::tests::SOLVES.get() + 1);
         let origins = self.attach(start.at, start.level);
         let ends = self.attach(end.at, end.level);
         if origins.iter().any(|a| ends.contains(a)) {

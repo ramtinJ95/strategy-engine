@@ -124,10 +124,15 @@ impl Request {
             Err("stale physical read".into())
         } else {
             match self {
-                Self::Solo(f) => {
-                    Motion::start_on(&mut map, f.route, f.speed, f.width, f.height, None)
-                        .map(Trial::Solo)
-                }
+                Self::Solo(f) => Motion::start_on(
+                    &mut map,
+                    f.route,
+                    f.speed,
+                    f.width,
+                    f.height,
+                    crate::motion::Between::Read,
+                )
+                .map(Trial::Solo),
                 Self::Traffic(flows) => map.traffic(flows).map(Trial::Traffic),
             }
         };

@@ -31,10 +31,10 @@ fn original<'a>(map: &Snapshot<'a>) -> Result<Network<'a>, String> {
             pairs.push((stairs, [level, GROUND]));
         }
     }
-    Network::from_pairs(pairs)
+    Network::from_pairs(pairs, 0).map_err(|e| e.to_string())
 }
 
-fn scene(commands: &str) -> World {
+pub(super) fn scene(commands: &str) -> World {
     let mut session = Session::default();
     for line in commands.lines() {
         let cmd = serde_json::from_str(line).unwrap();

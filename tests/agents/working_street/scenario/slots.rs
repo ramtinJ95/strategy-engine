@@ -129,6 +129,51 @@ impl Drop for Agent {
 }
 
 #[test]
+fn candidate_route_and_impact_preserve_a_reopened_slot_and_its_journal() {
+    let run = |query: Option<Value>| {
+        let root = fixture(STREET, false);
+        let mut writer = Agent::new(&root);
+        writer.ok(orders());
+        writer.ok(json!({"op":"step","ticks":160}));
+        writer.ok(save("grain", 0));
+        drop(writer);
+        let mut restored = Agent::new(&root);
+        assert_eq!(restored.ok(open("grain"))["target"]["tick"], 160);
+        if let Some(cmd) = query {
+            let reply = restored.ok(cmd.clone());
+            assert_eq!(reply["result"], cmd["op"]);
+            assert!(matches!(
+                reply["status"].as_str(),
+                Some("routed" | "evaluated")
+            ));
+        }
+        let fp = restored.send(&json!({"op":"fingerprint"}));
+        let next = restored.send(&json!({"op":"step","ticks":1}));
+        assert_eq!(parse(&next)["tick"], 161);
+        restored.ok(save("grain", 1));
+        drop(restored);
+        // --scenario journals are stored as bytes in the slot, not exported
+        // by a command. Compare the trace, not SQLite page allocation.
+        let db = Connection::open(root.0.join("street/saves/grain.sqlite")).unwrap();
+        let trace: Vec<u8> = db
+            .query_one("SELECT trace FROM journal", [], |r| r.get(0))
+            .unwrap();
+        (fp, next, trace)
+    };
+    let control = run(None);
+    let edit = json!({"op":"remove","id":"market"});
+    for query in [
+        json!({"op":"candidate_route","edit":edit,"from":"store","to":"mill","speed":2,"width":0.8,"height":1.8}),
+        json!({"op":"candidate_impact","edit":edit}),
+    ] {
+        let (fp, next, trace) = run(Some(query));
+        assert!(control.0 == fp, "slot fingerprint changed");
+        assert!(control.1 == next, "next step changed");
+        assert!(control.2 == trace, "slot journal changed");
+    }
+}
+
+#[test]
 fn slot_reopens_in_fresh_processes_between_orders_and_after_fuel() {
     let root = fixture(STREET, false);
     let mut live = Agent::new(&root);
@@ -330,6 +375,40 @@ fn closed_slot_cannot_be_replaced_by_either_creator() {
     assert_eq!(restored["revision"], 1);
     assert_eq!(restored["target"], saved["target"]);
     assert_eq!(live.ok(json!({"op":"fingerprint"})), fp);
+}
+
+#[test]
+fn weather_replays_at_the_delivery_tick_but_refuses_a_direct_checkpoint_after_an_edit() {
+    let mut map = parse(super::LIVE.lines().next().unwrap());
+    let calm = json!({"seed":0,"wind_cm_s":[0,0],"rain_permille":0});
+    map["plan"]["environment"] = json!({"weather":calm});
+    let root = fixture(&map.to_string(), false);
+    let mut live = Agent::new(&root);
+    live.ok(orders());
+    live.ok(json!({"op":"step","ticks":43}));
+    live.ok(checkpoint(0));
+    let wet = json!({"seed":7,"wind_cm_s":[-800,800],"rain_permille":1000});
+    live.ok(json!({"op":"set_weather","weather":wet}));
+    live.refusal(
+        checkpoint(1),
+        "cannot save slot: checkpoint does not support set_weather",
+    );
+    let fp = live.send(&json!({"op":"fingerprint"}));
+    let saved = live.ok(save("wet", 0));
+    assert_eq!(
+        saved["target"],
+        json!({"epoch":1,"tick":43,"last_applied_seq":1})
+    );
+    let next = live.send(&json!({"op":"step","ticks":1}));
+    drop(live);
+    let mut fresh = Agent::new(&root);
+    let inspect = json!({"op":"inspect"});
+    fresh.ok(open("grain"));
+    assert_eq!(fresh.ok(inspect.clone())["environment"]["weather"], calm);
+    fresh.ok(open("wet"));
+    assert_eq!(fresh.ok(inspect)["environment"]["weather"], wet);
+    assert_eq!(fresh.send(&json!({"op":"fingerprint"})), fp);
+    assert_eq!(fresh.send(&json!({"op":"step","ticks":1})), next);
 }
 
 #[test]
