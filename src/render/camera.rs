@@ -14,7 +14,11 @@ impl crate::World {
     pub(crate) fn ceiling(&self) -> f32 {
         let surface = self.relief.as_ref().map_or_else(
             || self.terrace.map_or(0., |t| t.rise() as f32),
-            |f| f.plan.peak,
+            |f| {
+                f.fills
+                    .iter()
+                    .fold(f.plan.peak, |h, fill| h.max(fill.top as f32))
+            },
         );
         let surface = self
             .spans
