@@ -91,7 +91,7 @@ pub enum Command {
         native_width: f64,
         points: [[f64; 2]; 2],
     },
-    /// Temporarily exclude one authored road from new resident trips, or reopen it.
+    /// Close or reopen one authored road, rerouting live crews up to the fork.
     RoadClosure {
         id: String,
         action: ClosureAction,
@@ -468,6 +468,16 @@ enum Trial {
 }
 
 impl Trial {
+    fn check_destination_move(&self, id: &str, from: DVec2, to: DVec2) -> Result<(), String> {
+        if from != to
+            && let Self::Traffic(t) = self
+            && t.destination_occupied(id)
+        {
+            return Err(format!("cannot move destination {id} until crews are home"));
+        }
+        Ok(())
+    }
+
     #[cfg(feature = "viewer")]
     fn clock(&self) -> (u64, bool) {
         match self {
@@ -1129,14 +1139,8 @@ impl Session {
                 // Preserve validation errors and hypothetical previews. Only a
                 // valid commit that actually moves the destination is new.
                 let placed = world.replacement(&id, site)?;
-                if world
-                    .sites
-                    .get(&id)
-                    .is_some_and(|old| old.center != placed.center)
-                    && let Some(Trial::Traffic(t)) = &self.trial
-                    && t.destination_occupied(&id)
-                {
-                    return Err(format!("cannot move destination {id} until crews are home"));
+                if let (Some(old), Some(trial)) = (world.sites.get(&id), &self.trial) {
+                    trial.check_destination_move(&id, old.center, placed.center)?;
                 }
                 world.sites.insert(id, placed);
             }

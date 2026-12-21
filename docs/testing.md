@@ -4392,9 +4392,11 @@ Traffic ticks must not allocate, even when a crew changes destination.
 The verification pass counts allocations on each step through departures,
 stair crossings, district changes, shortage and restock. Run just this
 check with `cargo test --locked --test traffic_allocations`.
-This isolated test runs inline. It excludes setup,
-orders between ticks, JSON and submission to the worker pool. Rayon's
-submission queue can still allocate when a caller starts a parallel batch.
+The inline checks exclude setup, orders between ticks and JSON. Separate
+one- and four-worker processes count all allocations across the live
+split through tick 721, including submission of those measured batches
+to a warmed pool. Cold worker startup and arbitrary Rayon batch submissions
+are not allocation-free guarantees.
 
 In the avenues fixture, replace the last flow with a copy of the first:
 only that pair shares a district (63 total). A trip from the bakery to
@@ -5239,21 +5241,21 @@ All four return by the ridge: expect 116 m outbound, 140 m homeward,
 four credits and no outstanding tickets at completion (tick 2,337).
 
 - Both actions replan future trips, including return legs and supply
-requests. `rerouted` includes queued residents whose route changes.
-`past_fork` lists those newly committed to finish the old leg; another
-order does not turn them back. Arrived residents keep their credit and
-appear in neither list. Each group gives the lane, direction and all IDs.
-The lane forecast shows the new route. A hold or release still acts on
-the whole lane; a new `avoid` on a split leg gives `cannot divert a split leg`.
+  requests. `rerouted` includes queued residents whose route changes.
+  `past_fork` lists those newly committed to finish the old leg; another
+  order does not turn them back. Arrived residents keep their credit and
+  appear in neither list. Each group gives the lane, direction and all IDs.
+  The lane forecast shows the new route. A hold or release still acts on
+  the whole lane; a new `avoid` on a split leg gives `cannot divert a split leg`.
 - **Check `stranded` before assuming the order applied.** Any entry means
-nothing changed: `closed` shows the previous state and both other lists
-are empty. Each entry gives `lane`, `request` (null when inapplicable),
-`returning`, `error` and active `tickets`. A disconnected or blocked
-route, conflicting right of way or invalid distance accounting refuses
-the whole order. No stock or reservation is discarded.
+  nothing changed: `closed` shows the previous state and both other lists
+  are empty. Each entry gives `lane`, `request` (null when inapplicable),
+  `returning`, `error` and active `tickets`. A disconnected or blocked
+  route, conflicting right of way or invalid distance accounting refuses
+  the whole order. No stock or reservation is discarded.
 - The `lanes` fingerprint also tracks split membership and retained legs
-(`walked_prefix.v1`) and, for tracked trips, directed closure history
-(`closure_distance.v1`). Reopening does not erase the distance walked.
+  (`walked_prefix.v1`) and, for tracked trips, directed closure history
+  (`closure_distance.v1`). Reopening does not erase the distance walked.
 
 ### What an edit does to a live delivery
 
@@ -5590,8 +5592,10 @@ For Rust clients, serialize `frame.compact()` or the frame itself.
 
 Selecting a site or stairs leaves the live trial in place. A valid drag
 preview suspends it without copying the crew. Escape, leaving the view
-or an invalid release restores the original trial. Committing a layout
-change still clears the trial.
+or an invalid release restores the original trial. Releasing a moved,
+occupied destination restores it too, with the [same refusal as a site
+command](#what-an-edit-does-to-a-live-delivery). Committing another
+layout change still clears the trial.
 
 Run [compare.jsonl](../tests/traces/compare.jsonl) with `--drive scenes/courtyard.json`.
 **Pin trip** (T) keeps the original door pair, body and speed as the layout
