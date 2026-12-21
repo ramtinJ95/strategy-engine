@@ -180,7 +180,7 @@ impl Model {
             }
         }
         // Gables and the upper chimney belong to the roof, not the room.
-        self.section(Part::Roof, |m| {
+        let roof = |m: &mut Self| {
             let eaves = c + UP * wall;
             let rise = site.rise();
             // The positive ridge end carries the wheel. Put it at the
@@ -222,7 +222,10 @@ impl Model {
                 );
                 m.block(base + UP * height, Vec3::new(0.76, 0.16, 0.78), TIMBER);
             }
-        });
+        };
+        if form != Roof::Open {
+            self.section(Part::Roof, roof);
+        }
         if fitted {
             self.translate(grid.snap(origin));
         }

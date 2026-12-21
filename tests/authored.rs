@@ -2,7 +2,7 @@ mod common;
 
 use common::TempDir;
 use std::{fs, path::Path};
-use strategy_engine::scenario::Scenario;
+use strategy_engine::scenario::{AuthoredBounds, Scenario};
 
 const READY: &str = include_str!("../scenes/readiness.jsonl");
 const MAP: &str = r#"{"op":"map","plan":{"sites":{}}}"#;
@@ -205,4 +205,191 @@ fn plan_limits_and_command_precede_the_descriptor() {
         "plan.jsonl: expected regular file up to 1048576 bytes"
     );
     assert!(scenario.read_authored("../v1").is_err());
+}
+
+const OUTSIDE: &str = "authored geometry outside extent";
+const TERRACE: &str = "authored source cannot contain a terrace";
+
+fn terraced(stair_x: i32) -> serde_json::Value {
+    serde_json::json!({"op":"map","plan":{
+        "sites":{}, "terrace":{"edge_z":0,"stair_x":stair_x,"steps":4}
+    }})
+}
+
+fn checker() -> impl Fn(&str, [i32; 2], [u32; 2]) -> Result<AuthoredBounds, String> {
+    // Hash this executable once per test, not once per descriptor variant.
+    let (dir, scenario) = fixture(MAP);
+    move |plan, origin_m, regions| {
+        let revision = dir.0.join("v1");
+        fs::write(revision.join("plan.jsonl"), plan).unwrap();
+        let descriptor = serde_json::json!({
+            "version":1, "origin_m":origin_m, "regions":regions, "exterior":"flat-dry-v1"
+        });
+        fs::write(revision.join("extent.json"), descriptor.to_string()).unwrap();
+        let before = snapshot(&revision);
+        let result = scenario.read_authored("v1").unwrap().preflight();
+        assert_eq!(snapshot(&revision), before);
+        result
+    }
+}
+
+#[test]
+fn preflight_keeps_the_lodge_only_in_the_offset_square() {
+    let preflight = checker();
+    let bounds = preflight(READY, [-1536, -2304], [64; 2]).unwrap();
+    assert_eq!(bounds.origin_m(), [-1536, -2304]);
+    assert_eq!(bounds.upper_m(), [1536, 768]);
+    assert_eq!(bounds.owner([364., -2150.]), Some([39, 3]));
+    assert_eq!(preflight(READY, [-1536; 2], [64; 2]).unwrap_err(), OUTSIDE);
+}
+
+#[test]
+fn preflight_refuses_the_whole_terrace_even_when_the_stairs_fit() {
+    let preflight = checker();
+    for x in [5000, 0] {
+        assert_eq!(
+            preflight(&terraced(x).to_string(), [-48; 2], [2; 2]).unwrap_err(),
+            TERRACE
+        );
+    }
+}
+
+#[test]
+fn preflight_orders_extent_checks_before_scratch_map_errors() {
+    let preflight = checker();
+    let bad = r#"{"op":"map","plan":{"sites":{"bad":{"center":[0,0],"size":[0,1]}}}}"#;
+    let terrace = terraced(0).to_string();
+    let (dir, scenario) = fixture(&terrace);
+    fs::write(
+        dir.0.join("v1/extent.json"),
+        EXTENT.replace("flat-dry-v1", "other"),
+    )
+    .unwrap();
+    assert_eq!(
+        scenario.read_authored("v1").unwrap_err(),
+        "unsupported exterior generator"
+    );
+    for origin in [[-49, 0], [0, 1], [i32::MIN, i32::MAX]] {
+        assert_eq!(
+            preflight(bad, origin, [0; 2]).unwrap_err(),
+            "unaligned region origin"
+        );
+    }
+    const LAST: i32 = 2147483616;
+    for dims in [[0; 2], [65; 2], [1, 2], [u32::MAX; 2]] {
+        assert_eq!(
+            preflight(bad, [LAST; 2], dims).unwrap_err(),
+            "invalid region dimensions"
+        );
+    }
+    for origin in [[LAST, 0], [0, LAST]] {
+        assert_eq!(
+            preflight(bad, origin, [1; 2]).unwrap_err(),
+            "region extent overflow"
+        );
+    }
+    assert_eq!(
+        preflight(&terrace, [LAST; 2], [1; 2]).unwrap_err(),
+        "region extent overflow"
+    );
+    // A bad site would fail map execution; a distant one would fail containment.
+    for size in [[0, 1], [4, 4]] {
+        let mut plan = terraced(0);
+        plan["plan"]["sites"]["h"] = serde_json::json!({"center":[200,200],"size":size});
+        assert_eq!(
+            preflight(&plan.to_string(), [-48; 2], [2; 2]).unwrap_err(),
+            TERRACE
+        );
+    }
+    assert_eq!(
+        preflight(bad, [0; 2], [1; 2]).unwrap_err(),
+        "site bad: site center must be within +/-10000 m and dimensions in 1..10000 m"
+    );
+    let bounds = preflight(MAP, [-LAST, LAST - 48], [1; 2]).unwrap();
+    assert_eq!(bounds.upper_m(), [-LAST + 48, LAST]);
+    assert_eq!(bounds.owner([-2147483616., 2147483616.]), Some([0, 0]));
+}
+
+#[test]
+fn preflight_owns_exact_seams_not_adjacent_exterior_points() {
+    let preflight = checker();
+    let b = preflight(MAP, [-96, -48], [4; 2]).unwrap();
+    assert_eq!(b.owner([-96., -48.]), Some([0, 0]));
+    assert_eq!(b.owner([96., 144.]), Some([3, 3]));
+    assert_eq!(b.owner([-48., 0.]), Some([1, 1]));
+    assert_eq!(b.owner([0., 96.]), Some([2, 3]));
+    assert_eq!(
+        b.owner([0_f64.next_down(), 96_f64.next_down()]),
+        Some([1, 2])
+    );
+    assert_eq!(b.owner([96., 0_f64.next_up()]), Some([3, 1]));
+    for p in [
+        [(-96_f64).next_down(), 0.],
+        [96_f64.next_up(), 0.],
+        [0., (-48_f64).next_down()],
+        [0., 144_f64.next_up()],
+        [f64::NAN, 0.],
+        [0., f64::INFINITY],
+        [f64::NEG_INFINITY, 0.],
+    ] {
+        assert_eq!(b.owner(p), None);
+    }
+}
+
+#[test]
+fn preflight_checks_both_relief_corners() {
+    let preflight = checker();
+    let plan = r#"{"op":"map","plan":{"sites":{},"relief":{"half_pass":10,"peak":14.0,"seed":26,"side":384}}}"#;
+    preflight(plan, [-192; 2], [8; 2]).unwrap();
+    for origin in [[-144, -192], [-192, -240]] {
+        assert_eq!(preflight(plan, origin, [8; 2]).unwrap_err(), OUTSIDE);
+    }
+}
+
+#[test]
+fn preflight_checks_full_parcels_and_resolved_span_envelopes() {
+    let preflight = checker();
+    let check = |plan: &str| preflight(plan, [-48; 2], [2; 2]);
+    let touching = r#"{"op":"map","plan":{"sites":{"h":{"center":[46,0],"size":[4,4]}}}}"#;
+    check(touching).unwrap();
+    assert_eq!(
+        check(&touching.replace("46", "-46.01")).unwrap_err(),
+        OUTSIDE
+    );
+    // The oak trunk fits, the parcel does not.
+    let oak = r#"{"op":"map","plan":{"sites":{"t":{"center":[47,0],"size":[4,4],"high_crown":true,"prop":"oak"}}}}"#;
+    assert_eq!(check(oak).unwrap_err(), OUTSIDE);
+    for span in [
+        r#""center":[40,0],"east_bank":{"length":2,"height":4}"#,
+        r#""center":[0,40],"stair_x":-6"#,
+        r#""center":[0,41],"orientation":"north_south""#,
+    ] {
+        let plan = concat!(
+            r#"{"op":"map","plan":{"sites":{},"spans":{"s":{SPAN,"size":[16,8],"#,
+            r#""height":4,"clear_height":3.4,"opening_width":3}}}}"#
+        )
+        .replace("SPAN", span);
+        preflight(&plan, [-96; 2], [4; 2]).unwrap();
+        assert_eq!(check(&plan).unwrap_err(), OUTSIDE, "{span}");
+    }
+}
+
+#[test]
+fn preflight_checks_every_resolved_road_and_path_vertex() {
+    let preflight = checker();
+    for plan in [
+        // Only the middle road point escapes.
+        r#"{"sites":{},"roads":{"b":[[0,0],[49,2],[0,8]]}}"#,
+        // The parcel ends at 48; the doorway path reaches 48.75.
+        r#"{"sites":{"h":{"center":[46,0],"size":[4,4],"door":"east"}},"roads":{"front":[[38,8],[42,8]]}}"#,
+        // The generated road ends at 48.05; both paths fit.
+        r#"{"sites":{"a":{"center":[43.8,0],"size":[4,4],"door":"east"},"b":{"center":[0,0],"size":[4,4],"door":"east"}},"auto_roads":true}"#,
+    ] {
+        let map = format!(r#"{{"op":"map","plan":{plan}}}"#);
+        assert_eq!(
+            preflight(&map, [-48; 2], [2; 2]).unwrap_err(),
+            OUTSIDE,
+            "{plan}"
+        );
+    }
 }

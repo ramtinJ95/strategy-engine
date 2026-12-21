@@ -159,7 +159,12 @@ fn order(cmd: &Command) -> bool {
     // state while leaving the active traffic trial in place.
     use Command::*;
     match cmd {
-        Convoy { .. } | Restock { .. } | Reorder { .. } | SetTime { .. } | TrackDistance {} => true,
+        Convoy { .. }
+        | Restock { .. }
+        | Reorder { .. }
+        | SetTime { .. }
+        | SetWeather { .. }
+        | TrackDistance {} => true,
         Traffic { .. } | Supply { .. } | Step { .. } | StepCensus { .. } => false,
         // Replace or clear the trial.
         Generate { .. }
@@ -207,6 +212,7 @@ fn replay_only(cmd: &Command) -> Option<&'static str> {
     match cmd {
         Command::TrackDistance {} => Some("checkpoint does not support track_distance"),
         Command::SetTime { .. } => Some("checkpoint does not support set_time"),
+        Command::SetWeather { .. } => Some("checkpoint does not support set_weather"),
         _ => None,
     }
 }

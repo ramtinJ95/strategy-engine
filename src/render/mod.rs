@@ -33,6 +33,16 @@ const SAMPLES: u32 = 4;
 const SHADOW_SIDE: u32 = 2048;
 const WAIT: Duration = Duration::from_secs(10);
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static SUBMITTED_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+fn submitted_bytes(n: usize) {
+    SUBMITTED_BYTES.set(SUBMITTED_BYTES.get() + n as u64);
+}
+
 // Mirrored by Projection, clip() and lighting() in settlement.wgsl.
 // Orthographic W is always one. Its redundant row carries RGB and one
 // direction component without changing the 144-byte frame upload.
@@ -677,11 +687,12 @@ impl Renderer {
         if self.wear_bytes != 0 {
             stats.last_upload.wear_bytes = Some(std::mem::take(&mut self.wear_upload));
         }
-        stats.dynamic_upload_bytes = self.uniform.size();
         if !frame.walkers.is_empty() {
             let bytes = bytemuck::cast_slice(&frame.walkers);
-            stats.dynamic_upload_bytes += bytes.len() as u64;
             self.queue.write_buffer(&self.instances, 0, bytes);
+            stats.dynamic_upload_bytes += bytes.len() as u64;
+            #[cfg(test)]
+            submitted_bytes(bytes.len());
         }
         // Centre both passes on the same whole atlas repeat. This retains
         // low bits for interpolation and derivatives at the 10 km limit.
@@ -698,6 +709,9 @@ impl Renderer {
         let [view, light] = [view * shift, light * shift];
         self.queue
             .write_buffer(&self.uniform, 0, bytemuck::bytes_of(&data));
+        stats.dynamic_upload_bytes += self.uniform.size();
+        #[cfg(test)]
+        submitted_bytes(bytemuck::bytes_of(&data).len());
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let attachments = [Some(gpu::RenderPassColorAttachment {
             view: &target.color,

@@ -158,6 +158,21 @@ enum Operation {
         ticks: u32,
     },
     ClearMotion {},
+    Supply {
+        plan: traffic::SupplyPlan,
+    },
+    Restock {
+        stock: traffic::Stock,
+    },
+    Reorder {
+        request: usize,
+        units: u32,
+    },
+    SupplyPlan {},
+    CustodyTrace {
+        since: Option<u64>,
+        limit: Option<usize>,
+    },
     Probe {
         query: Probe,
     },
@@ -215,6 +230,11 @@ impl<'de> Deserialize<'de> for Action {
             Operation::LaneDistance {} => Self::LaneDistance {},
             Operation::StepCensus { ticks } => Self::StepCensus { ticks },
             Operation::ClearMotion {} => Self::ClearMotion {},
+            Operation::Supply { plan } => Self::Supply { plan },
+            Operation::Restock { stock } => Self::Restock { stock },
+            Operation::Reorder { request, units } => Self::Reorder { request, units },
+            Operation::SupplyPlan {} => Self::SupplyPlan {},
+            Operation::CustodyTrace { since, limit } => Self::CustodyTrace { since, limit },
             Operation::Probe { query } => Self::Probe { query },
             Operation::Route { from, to } => Self::Route { from, to },
         })
@@ -467,5 +487,14 @@ mod tests {
         check_envelope("lane_distance", 15);
         check_envelope("step_census", 16);
         check_envelope("clear_motion", 17);
+    }
+
+    #[test]
+    fn supply_actions_use_the_bounded_envelope() {
+        check_envelope("supply", 18);
+        check_envelope("restock", 19);
+        check_envelope("reorder", 20);
+        check_envelope("supply_plan", 21);
+        check_envelope("custody_trace", 22);
     }
 }

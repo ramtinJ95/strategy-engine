@@ -18,6 +18,82 @@ pub struct Environment {
     /// Omit to keep the minute fixed, even during playback.
     #[serde(skip_serializing_if = "Option::is_none")]
     progression: Option<Progression>,
+    /// Opt in to manual weather presets. Omit for a legacy plan.
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_weather"
+    )]
+    #[schemars(with = "Weather")]
+    pub(crate) weather: Option<Weather>,
+}
+
+/// Saved resident inputs only. No clock or visual effects.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Weather {
+    /// Reserved for later variation.
+    #[schemars(range(max = 4294967295_u32))]
+    seed: u32,
+    /// East and south components, centimetres per second.
+    #[serde(deserialize_with = "read_wind")]
+    #[schemars(inner(range(min = -800, max = 800)))]
+    wind_cm_s: [i16; 2],
+    #[serde(deserialize_with = "read_rain")]
+    #[schemars(range(min = 0, max = 1000))]
+    rain_permille: u16,
+}
+
+fn present_weather<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Weather>, D::Error> {
+    read_weather(input).map(Some)
+}
+
+// Derived struct decoding also accepts positional arrays. Both plan and
+// setter require named inputs, without buffering away duplicate keys.
+pub(crate) fn read_weather<'de, D: Deserializer<'de>>(input: D) -> Result<Weather, D::Error> {
+    use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+    struct Preset;
+    impl<'de> Visitor<'de> for Preset {
+        type Value = Weather;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a weather object")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Weather, A::Error> {
+            Weather::deserialize(MapAccessDeserializer::new(map))
+        }
+    }
+    input.deserialize_map(Preset)
+}
+
+fn read_wind<'de, D: Deserializer<'de>>(input: D) -> Result<[i16; 2], D::Error> {
+    let wind = <[i16; 2]>::deserialize(input)?;
+    if wind.iter().any(|v| !(-800..=800).contains(v)) {
+        return Err(D::Error::custom(
+            "wind_cm_s components must be in -800..=800",
+        ));
+    }
+    Ok(wind)
+}
+
+fn read_rain<'de, D: Deserializer<'de>>(input: D) -> Result<u16, D::Error> {
+    let rain = u16::deserialize(input)?;
+    if rain > 1000 {
+        return Err(D::Error::custom("rain_permille must be in 0..=1000"));
+    }
+    Ok(rain)
+}
+
+impl Canonical for Weather {
+    fn feed(&self, out: &mut Section) {
+        let Self {
+            seed,
+            wind_cm_s: [x, z],
+            rain_permille,
+        } = self;
+        seed.feed(out);
+        x.feed(out);
+        z.feed(out);
+        rain_permille.feed(out);
+    }
 }
 
 const MINUTE: u64 = 60 * crate::TICK_HZ as u64;
@@ -46,6 +122,7 @@ impl Canonical for Environment {
         let Self {
             minute,
             progression,
+            weather: _, // Framed separately at the end of Section::plan_with_sites.
         } = self;
         if let Some(Progression { rate, remainder }) = progression {
             // An impossible minute tags the extension. Fixed plans still
@@ -194,6 +271,7 @@ impl Default for Environment {
         Self {
             minute: Self::NOON,
             progression: None,
+            weather: None,
         }
     }
 }
