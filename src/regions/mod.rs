@@ -119,6 +119,28 @@ pub enum Action {
         #[schemars(length(min = 1, max = 256))]
         flows: Vec<traffic::Flow>,
     },
+    /// Assign idle crews to delivery requests using finite inventory. Requires --navigation.
+    Supply {
+        plan: traffic::SupplyPlan,
+    },
+    /// Add goods to a site without interrupting active deliveries.
+    Restock {
+        stock: traffic::Stock,
+    },
+    /// Increase demand on one existing request by zero-based index.
+    Reorder {
+        request: usize,
+        units: u32,
+    },
+    /// Export inventory and remaining jobs when crews are home and machines idle.
+    SupplyPlan {},
+    /// Active supply tickets and the newest custody events, or a page starting at since (inclusive).
+    CustodyTrace {
+        since: Option<u64>,
+        /// Defaults to 64.
+        #[schemars(range(min = 1, max = 256))]
+        limit: Option<usize>,
+    },
     /// Hold or release a lane. Diversions require a resident session.
     Convoy {
         lane: usize,
@@ -163,6 +185,7 @@ impl Action {
         let mut generator = schemars::SchemaGenerator::default();
         generator.subschema_for::<NavigationReply>();
         generator.subschema_for::<traffic::LaneDistance>();
+        generator.subschema_for::<traffic::custody::Trace>();
         generator.root_schema_for::<Self>()
     }
 }
@@ -212,6 +235,10 @@ pub enum Reply<'a> {
     Forecast(Box<crate::Motion>),
     Motion(&'a crate::Motion),
     Traffic(&'a traffic::Traffic),
+    SupplyPlan {
+        plan: traffic::SupplyPlan,
+    },
+    CustodyTrace(traffic::custody::Trace<'a>),
     Census(traffic::Census),
     Resident(traffic::Resident<'a>),
     LaneDistance(traffic::LaneDistance),
@@ -413,7 +440,11 @@ impl Cache {
         Ok(())
     }
 
-    fn pump(&mut self, renderer: Option<&Renderer>) -> Result<(), String> {
+    fn pump(
+        &mut self,
+        renderer: Option<&Renderer>,
+        region_bytes: Option<&mut u64>,
+    ) -> Result<(), String> {
         self.schedule()?;
         if let Some((key, revision, result)) = self.worker.take()? {
             if revision != self.revision || !self.wanted.contains(&key) {
@@ -424,6 +455,9 @@ impl Cache {
                     let (pages, upload) = renderer.region_pages(
                         meshes.expect("worker stages graphics for a rendering stream"),
                     )?;
+                    if let Some(bytes) = region_bytes {
+                        *bytes += upload.geometry_bytes();
+                    }
                     self.window.upload = upload;
                     pages
                 } else {
@@ -463,6 +497,11 @@ impl Cache {
         }
     }
 
+    fn supply_trial(&mut self) -> Result<&mut traffic::Traffic, String> {
+        self.traffic()
+            .map_err(|_| "start a supply trial first".into())
+    }
+
     fn execute(
         &mut self,
         action: Action,
@@ -471,14 +510,14 @@ impl Cache {
         let inspect = matches!(action, Action::Inspect {});
         match action {
             Action::Focus { at, pins } => self.focus(at.into(), pins, 0.)?,
-            Action::Pump {} => self.pump(renderer.as_deref())?,
+            Action::Pump {} => self.pump(renderer.as_deref(), None)?,
             Action::Settle {} => {
                 if self.focus.is_none() {
                     return Err("choose a focus first".into());
                 }
                 while !self.settled() {
                     self.worker.stage(None)?;
-                    self.pump(renderer.as_deref())?;
+                    self.pump(renderer.as_deref(), None)?;
                 }
             }
             Action::Inspect {} => {}
@@ -505,6 +544,45 @@ impl Cache {
                     return Err("traffic requires --regions --navigation".into());
                 }
                 return self.start_trial(physical::Request::Traffic(flows));
+            }
+            Action::Supply { plan } => {
+                if !self.navigation_enabled {
+                    return Err("supply requires --regions --navigation".into());
+                }
+                return self.start_trial(physical::Request::Supply(plan));
+            }
+            Action::Restock { stock } => {
+                if !self.navigation_enabled {
+                    return Err("restock requires --regions --navigation".into());
+                }
+                let t = self.supply_trial()?;
+                t.restock(stock)?;
+                return Ok(Reply::Traffic(t));
+            }
+            Action::Reorder { request, units } => {
+                if !self.navigation_enabled {
+                    return Err("reorder requires --regions --navigation".into());
+                }
+                let t = self.supply_trial()?;
+                t.reorder(request, units)?;
+                return Ok(Reply::Traffic(t));
+            }
+            Action::SupplyPlan {} => {
+                if !self.navigation_enabled {
+                    return Err("supply_plan requires --regions --navigation".into());
+                }
+                return Ok(Reply::SupplyPlan {
+                    plan: self.supply_trial()?.supply_plan()?,
+                });
+            }
+            Action::CustodyTrace { since, limit } => {
+                if !self.navigation_enabled {
+                    return Err("custody trace unsupported outside a resident session".into());
+                }
+                return self
+                    .supply_trial()?
+                    .custody_trace(since, limit)
+                    .map(Reply::CustodyTrace);
             }
             Action::Step { ticks } | Action::StepCensus { ticks } => {
                 if !self.navigation_enabled {

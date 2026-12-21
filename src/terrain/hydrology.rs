@@ -15,6 +15,7 @@ use std::{
 const STEP: i32 = 4;
 const ABSENT: u32 = u32::MAX;
 const UNSEEN: u32 = ABSENT - 1;
+const PROFILE_COUNT: usize = 8;
 pub(super) const MARGIN: f64 = 10.;
 // Ten micrometres: enough for a signed bed and a depth rounded to f32.
 const TOLERANCE: f64 = 1e-5;
@@ -98,7 +99,8 @@ impl Work {
     }
 
     fn attempt(&mut self) -> Result<(), String> {
-        if self.attempts == 9 {
+        // Reserve one additional attempt for release pricing or crest diagnosis.
+        if self.attempts == PROFILE_COUNT + 1 {
             return Err(EXHAUSTED.into());
         }
         if self.attempts != 0 {
@@ -365,7 +367,7 @@ impl Drainage {
         // can try the remaining cuts, but cannot create a new lake.
         let mut retry = false;
         use Outlet::{Channel, Lake};
-        for (bend, cap, outlet, wander) in [
+        let profiles: [_; PROFILE_COUNT] = [
             (0.65, 1.8, Lake(1.4), false),
             (0.65, 1.8, Lake(1.85), false),
             (0., 1.8, Channel(2.5), true),
@@ -376,7 +378,10 @@ impl Drainage {
             // Last resort in a deep hollow: lower the sill instead
             // of allowing a perched flood to engulf the side valley.
             (0., 2.4, Channel(if deep { 3.5 } else { 2.5 }), false),
-        ] {
+        ];
+        // Deepen is a channel bed; it must never bypass the lake requirement.
+        assert!(matches!(profiles.last(), Some((_, _, Channel(_), _))));
+        for (bend, cap, outlet, wander) in profiles {
             work.attempt()?;
             work.walk(path.len())?;
             for j in 1..path.len() - 1 {
@@ -384,25 +389,48 @@ impl Drainage {
                     .at
                     .lerp((path[j - 1].at + path[j + 1].at) / 2., bend);
             }
-            let mut river =
-                River::fit(candidate.clone(), seed, &height, cap, wander, outlet, work)?;
-            if retry {
-                river.apply_release(change, outlet_flow);
-            }
-            match river.complete(
-                &height,
-                self.half,
-                self.pass,
-                matches!(outlet, Lake(_)),
-                work,
-            ) {
+            let fit = |bed, work: &mut Work| -> Result<_, FitError> {
+                let mut river =
+                    River::fit(candidate.clone(), seed, &height, cap, wander, outlet, work)?;
+                if retry {
+                    river.apply_release(change, outlet_flow);
+                }
+                let complete = river.complete(&height, self.half, self.pass, bed, work)?;
+                Ok(complete.map(|fit| (river, fit)))
+            };
+            let bed = if matches!(outlet, Lake(_)) {
+                Bed::Lake
+            } else {
+                Bed::Channel
+            };
+            // Only a failed final reference may deepen its first tight section.
+            // fit has dropped the failed corridor. Rebuild from the same stations
+            // without resetting this profile's counters or spending the edit slot.
+            let result = match fit(bed, work) {
+                Err(FitError {
+                    throat: Some(at),
+                    reason,
+                }) if !retry && work.attempts == profiles.len() => {
+                    work.walk(path.len())?;
+                    match fit(Bed::Deepen(at), work) {
+                        Ok(Some(fit)) => Ok(Some(fit)),
+                        Err(e) if e.reason == EXHAUSTED => return Err(e.reason),
+                        _ => Err(reason),
+                    }
+                }
+                other => other.map_err(|e| e.reason),
+            };
+            match result {
                 Ok(None) => continue,
-                Ok(Some(fit)) if retry && !fit.footprint.is_empty() => continue,
-                Ok(Some(_)) if retry || change == 0. => return Ok(river),
-                Ok(Some(Completed {
-                    transport,
-                    footprint,
-                })) => {
+                Ok(Some((_, fit))) if retry && !fit.footprint.is_empty() => continue,
+                Ok(Some((river, _))) if retry || change == 0. => return Ok(river),
+                Ok(Some((
+                    mut river,
+                    Completed {
+                        transport,
+                        footprint,
+                    },
+                ))) => {
                     // Price the requested release against the first valid reference.
                     // Keep the accepted geometry until a narrower bed proves viable.
                     let bed = std::mem::take(&mut river.corridor);
@@ -410,13 +438,19 @@ impl Drainage {
                     work.attempt()?;
                     river.apply_release(change, outlet_flow);
                     river.recess_spring(change);
-                    let failure = match river.complete(&height, self.half, self.pass, false, work) {
+                    let failure = match river.complete(
+                        &height,
+                        self.half,
+                        self.pass,
+                        Bed::Channel,
+                        work,
+                    ) {
                         Ok(Some(fit)) if fit.footprint == footprint => return Ok(river),
                         Ok(_) => String::from(
                             "spillway cannot sustain a descending channel: release would change the lake footprint",
                         ),
-                        Err(e) if e == EXHAUSTED => return Err(e),
-                        Err(e) => e,
+                        Err(e) if e.reason == EXHAUSTED => return Err(e.reason),
+                        Err(e) => e.reason,
                     };
                     if change < 0. {
                         river.corridor = bed;
@@ -467,6 +501,28 @@ impl Drainage {
 enum Outlet {
     Lake(f64),
     Channel(f64),
+}
+
+enum Bed {
+    Lake,
+    Channel,
+    Deepen(DVec2),
+}
+
+#[derive(Debug)]
+struct FitError {
+    reason: String,
+    // Only the two pre-solve capacity checks identify a retry site.
+    throat: Option<DVec2>,
+}
+
+impl From<String> for FitError {
+    fn from(reason: String) -> Self {
+        Self {
+            reason,
+            throat: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -557,10 +613,10 @@ impl River {
         height: &impl Fn(DVec2) -> f64,
         half: i32,
         pass: i32,
-        lake: bool,
+        bed: Bed,
         work: &mut Work,
-    ) -> Result<Option<Completed>, String> {
-        let Some(channel) = self.contain(height, half, pass, lake, work)? else {
+    ) -> Result<Option<Completed>, FitError> {
+        let Some(channel) = self.contain(height, half, pass, bed, work)? else {
             return Ok(None);
         };
         self.check_profile(height, half, work)?;

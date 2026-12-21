@@ -11,6 +11,7 @@ static COUNTER: Counter = Counter;
 thread_local! {
     pub(crate) static LIVE: Cell<usize> = const { Cell::new(0) };
     pub(crate) static PEAK: Cell<usize> = const { Cell::new(0) };
+    pub(crate) static REQUESTED: Cell<usize> = const { Cell::new(0) };
     pub(crate) static ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
 }
 
@@ -19,6 +20,7 @@ thread_local! {
 unsafe impl GlobalAlloc for Counter {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         ALLOCATIONS.with(|n| n.set(n.get().wrapping_add(1)));
+        REQUESTED.set(REQUESTED.get().saturating_add(layout.size()));
         let live = LIVE.get().saturating_add(layout.size());
         LIVE.set(live);
         PEAK.set(PEAK.get().max(live));
