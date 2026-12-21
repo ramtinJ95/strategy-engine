@@ -1145,7 +1145,7 @@ Separate passing benchmarks are not a substitute.
   - [ ] Check candidate routes and their impact in the saved settlement and on crowded avenues
   - [x] [Keep a temporary road closure across new trips and returns](testing.md#close-a-road-to-new-trips) without changing the saved plan (#197)
   - [ ] Give library clients a closure-aware route and forecast: `World::snapshot()` and `Motion::forecast(&World)` ignore the private session policy; protocol queries already use it
-  - [ ] [Close a road during a delivery](testing.md#close-a-road-during-a-delivery): reroute carriers up to the fork, finish the old leg past it and refuse orders that would strand cargo (implemented; verify the [split and return](../tests/agents/closure/live.rs) in review)
+  - [x] [Close a road during a delivery](testing.md#close-a-road-during-a-delivery): reroute carriers up to the fork, finish the old leg past it and refuse orders that would strand cargo (#210)
   - [ ] Decide what happens to stranded cargo before allowing a closure with no safe route
   - [ ] Support closing more than one road at a time
   - [ ] Identify the cohort in each split `candidate_impact` row: the rows share a lane index and no field names the group
