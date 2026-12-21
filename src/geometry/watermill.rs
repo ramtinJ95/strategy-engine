@@ -30,15 +30,7 @@ impl Model {
         self.oriented_block(a + half, half, edge, half.normalize().cross(edge), paint);
     }
 
-    pub(super) fn mill_bays(
-        &mut self,
-        n: Vec3,
-        length: f32,
-        depth: f32,
-        wall: f32,
-        door: Option<f32>,
-        wheel_end: bool,
-    ) {
+    pub(super) fn stone_plinth(&mut self, n: Vec3, length: f32, depth: f32, door: Option<f32>) {
         let t = UP.cross(n);
         let size = |w, h, d| t.abs() * w + UP * h + n.abs() * d;
         let base = n * (depth * 0.5);
@@ -68,6 +60,20 @@ impl Model {
                 );
             }
         }
+    }
+
+    pub(super) fn mill_bays(
+        &mut self,
+        n: Vec3,
+        length: f32,
+        depth: f32,
+        wall: f32,
+        door: bool,
+        wheel_end: bool,
+    ) {
+        let t = UP.cross(n);
+        let size = |w, h, d| t.abs() * w + UP * h + n.abs() * d;
+        let base = n * (depth * 0.5);
         let sill = 2.53;
         self.block(base + UP * sill, size(length + 0.22, 0.2, 0.24), TIMBER);
         let count = bays(length);
@@ -99,7 +105,7 @@ impl Model {
                         IRON,
                     );
                 }
-                if door.is_some() {
+                if door {
                     self.ear_of_wheat(port + n * 0.124, n);
                 }
             } else {
