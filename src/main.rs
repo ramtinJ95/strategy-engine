@@ -733,38 +733,46 @@ mod tests {
         assert!(bytes < 4096, "query classification used {bytes} bytes");
     }
 
+    const QUERIES: [(&str, &str); 3] = [
+        (
+            "custody_trace",
+            "custody trace unsupported outside a resident session",
+        ),
+        (
+            "candidate_route",
+            "candidate route unsupported outside a resident session",
+        ),
+        (
+            "candidate_impact",
+            "candidate impact unsupported outside a resident session",
+        ),
+    ];
+
     #[test]
     fn resident_query_peak_array() {
-        let line = format!(r#"["custody_trace",{}1]"#, "1,".repeat(1_000_000));
-        check_peak(
-            &line,
-            "custody trace unsupported outside a resident session",
-        );
+        let items = "1,".repeat(1_000_000);
+        for (op, expected) in QUERIES {
+            check_peak(&format!(r#"["{op}",{items}1]"#), expected);
+        }
     }
 
     #[test]
     fn resident_query_peak_object_tag_last() {
-        let line = format!(
-            r#"{{"extra":[{}1],"op":"custody_trace"}}"#,
-            "1,".repeat(1_000_000)
-        );
-        check_peak(
-            &line,
-            "custody trace unsupported outside a resident session",
-        );
+        let items = "1,".repeat(1_000_000);
+        for (op, expected) in QUERIES {
+            check_peak(&format!(r#"{{"extra":[{items}1],"op":"{op}"}}"#), expected);
+        }
     }
 
     #[test]
     fn resident_query_peak_deep_nesting() {
-        let line = format!(
-            r#"["custody_trace",{}0{}]"#,
-            "[".repeat(1_000_000),
-            "]".repeat(1_000_000)
-        );
-        check_peak(
-            &line,
-            "invalid type: sequence, expected a streamed action at line 1 column 0",
-        );
+        let nested = format!("{}0{}", "[".repeat(1_000_000), "]".repeat(1_000_000));
+        for (op, _) in QUERIES {
+            check_peak(
+                &format!(r#"["{op}",{nested}]"#),
+                "invalid type: sequence, expected a streamed action at line 1 column 0",
+            );
+        }
     }
 
     #[test]
@@ -777,6 +785,8 @@ mod tests {
             (r#"{"op":"fingerprint","x":1e999}"#, OBJECT),
             (r#"{"op":"fingerprint","x":-1e400}"#, OBJECT),
             (r#"["custody_trace",1e999]"#, ARRAY),
+            (r#"["candidate_route",1e999]"#, ARRAY),
+            (r#"["candidate_impact","\ud800"]"#, ARRAY),
             (r#"{"op":"fingerprint","x":"\ud800"}"#, OBJECT),
             (r#"["fingerprint","\udc00x"]"#, ARRAY),
             (
@@ -849,6 +859,8 @@ mod tests {
     fn ambiguous_or_incomplete_queries_keep_the_decode_error() {
         for line in [
             r#"{"op":"fingerprint","op":"custody_trace"}"#,
+            r#"{"op":"candidate_route","op":"candidate_impact"}"#,
+            r#"["candidate_impact",1,]"#,
             r#"["custody_trace",1,]"#,
             r#"{"op":"fingerprint","extra":[}"#,
             r#"["custody_trace"] false"#,

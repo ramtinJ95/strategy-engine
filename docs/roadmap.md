@@ -1066,11 +1066,14 @@ Separate passing benchmarks are not a substitute.
   - [x] End `refused` in `tests/agents/closure.rs` with a check that both transcripts are exhausted, as `tests/agents.rs` does (#156)
   - [ ] Compare whole `agents[id]` objects in the spaced loop of `only_the_diverted_lane_takes_the_ridge` and name the resident in the 8 m assertion
   - [x] [Preview a new trip after a site move or road removal without changing the live delivery](testing.md#preview-a-trip-without-changing-a-live-delivery) (#159)
-  - [ ] Check the existing-site and road-only conditions before cloning the world in `candidate_route` (in review: #187)
-  - [ ] Refuse `candidate_route` on a streamed session with a resident-only message like `fingerprint` does, and say in the testing guide that it is resident-only (in review: #187)
-  - [ ] Pin that `candidate_route` builds one snapshot for both the route and the forecast (in review: #187)
-  - [ ] Automate the read-only checks on plain traffic, solo travel, a held diversion, a scenario slot session and a route with a level change (in review: #187)
-  - [ ] Say in the testing guide that an unknown `from`/`to` or `from == to` is a `route_error` and an absent road id an `invalid_edit` (in review: #187)
+  - [x] Check the existing-site and road-only conditions before cloning the world in `candidate_route` (#187)
+  - [x] Refuse `candidate_route` on a streamed session with a resident-only message like `fingerprint` does, and say in the testing guide that it is resident-only (#187)
+  - [x] Pin that `candidate_route` builds one snapshot for both the route and the forecast (#187)
+  - [x] Automate the read-only checks on plain traffic, solo travel, a held diversion, a scenario slot session and a route with a level change (#187)
+  - [x] Say in the testing guide that an unknown `from`/`to` or `from == to` is a `route_error` and an absent road id an `invalid_edit` (#187)
+  - [ ] Reach the 4,096-point and ±10,000 m route limits through `candidate_route`: removing `check_route` in `candidate::trip` still passes (K5)
+  - [ ] Pin the driver’s `streamed: false` decoder path without a GPU; only the ignored `drive_rejects_malformed_resident_queries` checks it today
+  - [ ] Compare the layout as well as the walker in the solo candidate read-only test; a layout change currently goes undetected
   - [x] [Show which lanes and cargo a candidate edit would strand and who has passed the fork](testing.md#check-which-carriers-have-passed-the-fork) (#165)
   - [ ] Test `candidate_impact` with residents still queued on a returning lane and on a lane without cargo (mutations I3, I3b, I4 survive)
   - [ ] Test a fork at 0 m: moving the origin door must not report every resident on the road as past (I11 survives)

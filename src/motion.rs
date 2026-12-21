@@ -52,6 +52,7 @@ pub enum Route {
 pub(crate) enum Between<'s, 'a> {
     Read,
     Map(&'s crate::Snapshot<'a>),
+    // Only candidate::trip supplies a solved path, shared with the wire itinerary.
     Solved(Vec<(RoutePoint<'a>, bool)>),
 }
 

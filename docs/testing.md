@@ -2766,8 +2766,9 @@ no supply grants to keep the whole pass clear.
 return leg is ready. `step`, `step_census`, `census`, `resident`,
 `lane_distance` (single trips only), convoy hold/release and `clear_motion`
 work as in the resident session. `avoid` needs an authored-road snapshot
-and returns `avoid not supported on a streamed session yet`. Supply and
-the whole-plan `fingerprint` still require a resident session. Worker counts
+and returns `avoid not supported on a streamed session yet`. Supply,
+`fingerprint`, `custody_trace`, `candidate_route` and `candidate_impact`
+still require a resident session. Worker counts
 in a parallel census are scheduler telemetry, not replay state.
 
 The [forecast limits](#forecast-a-crossing-without-loading-the-view) apply
