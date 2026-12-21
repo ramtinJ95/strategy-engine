@@ -188,6 +188,7 @@ pub(crate) fn effect(cmd: &Command) -> Effect {
         | Road { .. }
         | NativeRoad { .. }
         | Wall { .. }
+        | FitOpening { .. }
         | Site { .. }
         | Remove { .. }
         | Reset {}

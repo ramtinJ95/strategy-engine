@@ -1,5 +1,6 @@
 //! The same command surface is available in-process and over JSON Lines.
 mod admission;
+mod barrier;
 mod candidate;
 mod closure;
 #[cfg(feature = "luau-dispatch")]
@@ -30,6 +31,7 @@ pub mod viewer;
 mod wall;
 mod workers;
 
+pub use barrier::{Barrier, Piece};
 pub use candidate::{CandidateEdit, CandidateRoute};
 pub use closure::{ClosureAction, RoadClosure};
 pub use environment::{Environment, RainSample, Weather};
@@ -129,6 +131,18 @@ pub enum Command {
         /// Gate centres on the arms, at least 4 m from the tower and 2 m from an end.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         openings: Vec<[i32; 2]>,
+        /// A kit from assets/barriers.json; defaults to stone.
+        #[serde(
+            default = "barrier::default_kit",
+            skip_serializing_if = "barrier::is_default_kit"
+        )]
+        kit: String,
+    },
+    /// Fit one more opening into the line laid under a tower id, at a whole
+    /// metre on one of its arms. Existing openings keep their ids and poses.
+    FitOpening {
+        wall: String,
+        at: [i32; 2],
     },
     /// Add or replace a rectangular footprint. Omit door for an obstacle.
     Site {
@@ -341,9 +355,6 @@ pub enum Prop {
     Oak,
     Fir,
     Boulder,
-    Curtain,
-    Watchtower,
-    Gatehouse,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
@@ -379,9 +390,9 @@ pub struct Site {
     /// Outdoor assembly instead of a basin. Incompatible with a door.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prop: Option<Prop>,
-    /// Closed leaves cut only the crossing through this gatehouse.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub gate_closed: bool,
+    /// One piece of a defensive line. Incompatible with a door or prop.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub barrier: Option<Barrier>,
     /// Raise the branches over traffic and reserve only the trunk at ground level.
     /// Omit for the original full-parcel oak or fir.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -405,14 +416,18 @@ impl Site {
             landmark: None,
             construction: None,
             prop: None,
-            gate_closed: false,
+            barrier: None,
             high_crown: false,
             asset_seed: None,
         }
     }
 
     fn supports_cutaway(&self) -> bool {
-        self.door.is_some() || self.prop == Some(Prop::Watchtower)
+        self.door.is_some()
+            || self
+                .barrier
+                .as_ref()
+                .is_some_and(|b| b.piece == Piece::Tower)
     }
 
     fn open_roof(&self) -> bool {
@@ -700,6 +715,10 @@ pub enum Reply<'a> {
     CandidateImpact(traffic::impact::CandidateImpact),
     RoadClosure(RoadClosure),
     GateClosure(RoadClosure),
+    /// The id of a newly fitted opening.
+    Opening {
+        id: String,
+    },
     Preview {
         svg: String,
     },
@@ -769,9 +788,6 @@ fn in_bounds(point: DVec2) -> bool {
 }
 
 fn validate_site(site: &Site) -> Result<(), String> {
-    if site.gate_closed && !site.gate() {
-        return Err("only a gatehouse has gate leaves".into());
-    }
     if site.defence() {
         site.validate_defence()?;
     }
@@ -780,6 +796,9 @@ fn validate_site(site: &Site) -> Result<(), String> {
     }
     if site.prop.is_some() && site.door.is_some() {
         return Err("outdoor props cannot have a door".into());
+    }
+    if site.barrier.is_some() && (site.prop.is_some() || site.door.is_some()) {
+        return Err("a barrier piece cannot also be a prop or have a door".into());
     }
     if site.asset_seed.is_some() && site.prop.is_none() && site.door.is_none() {
         return Err("asset_seed requires a building or outdoor prop".into());
@@ -1407,7 +1426,12 @@ impl Session {
                 id,
                 points,
                 openings,
-            } => world.wall(id, points, &openings)?,
+                kit,
+            } => world.wall(&kit, id, points, &openings)?,
+            Command::FitOpening { wall, at } => {
+                let id = world.fit_opening(&wall, at)?;
+                return Ok(Reply::Opening { id });
+            }
             Command::Site { id, site } => {
                 // Preserve validation errors and hypothetical previews. Only a
                 // valid commit that actually moves the destination is new.

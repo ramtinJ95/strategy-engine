@@ -111,6 +111,8 @@ pub(super) struct Editor {
     pub wall: Option<Vec<[i32; 2]>>,
     /// Fit a gate wherever the drawn line crosses an authored road.
     pub wall_gates: bool,
+    /// The laid line the next click fits an opening into.
+    pub opening: Option<String>,
     pub valley: Option<super::valley::Valley>,
     pub road_draft: Option<Vec<[f64; 2]>>,
     initial_recipe: Option<Recipe>,
@@ -239,6 +241,7 @@ impl Editor {
             recipe: None,
             wall: None,
             wall_gates: true,
+            opening: None,
             valley: super::valley::Valley::new(&session.world),
             session,
             selected: None,
@@ -258,6 +261,7 @@ impl Editor {
         self.session.trial.clone_from(&self.initial_trial);
         self.recipe = self.initial_recipe;
         self.wall = None;
+        self.opening = None;
         self.valley = super::valley::Valley::new(&self.session.world);
         self.road_draft = None;
         self.selected = self
@@ -275,6 +279,7 @@ impl Editor {
 
     fn select_settlement(&mut self) {
         self.wall = None;
+        self.opening = None;
         self.title = match self.recipe.map(|r| r.landscape) {
             Some(crate::Landscape::Highlands) => "Highlands",
             Some(crate::Landscape::Town) => "Town",
@@ -327,8 +332,28 @@ impl Editor {
         p
     }
 
+    /// The laid line the selected barrier piece belongs to.
+    pub fn selected_line(&self) -> Option<String> {
+        let id = self.selected.as_deref()?;
+        let world = &self.session.world;
+        world.sites.get(id).filter(|site| site.defence())?;
+        [Some(id), id.rsplit_once('-').map(|(line, _)| line)]
+            .into_iter()
+            .flatten()
+            .find(|line| world.wall_line(line).is_ok())
+            .map(str::to_owned)
+    }
+
     pub fn select(&mut self, camera: Camera, pixel: Vec2) {
         self.error = None;
+        if let Some(wall) = self.opening.clone() {
+            let at = self.wall_point(camera, pixel);
+            self.edit(Command::FitOpening { wall, at });
+            if self.error.is_none() {
+                self.opening = None;
+            }
+            return;
+        }
         if self.wall.is_some() {
             let p = self.wall_point(camera, pixel);
             let points = self.wall.as_mut().unwrap();
@@ -356,6 +381,7 @@ impl Editor {
                     id: id.clone(),
                     points,
                     openings,
+                    kit: crate::barrier::default_kit(),
                 });
                 if self.error.is_none() {
                     self.selected = Some(id);

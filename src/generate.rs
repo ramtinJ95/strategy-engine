@@ -73,7 +73,7 @@ pub struct Recipe {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hydrology: Option<crate::Hydrology>,
     /// Highlands curtains, laid in order as wall commands watch, watch2, ...
-    #[serde(skip_serializing_if = "Few::is_empty")]
+    #[serde(skip_serializing_if = "Few::is_empty", deserialize_with = "walls")]
     #[schemars(with = "Vec<RecipeWall>", length(max = 4))]
     pub walls: Few<RecipeWall, 4>,
 }
@@ -83,7 +83,11 @@ pub struct Recipe {
 #[serde(deny_unknown_fields)]
 pub struct RecipeWall {
     pub points: [[i32; 2]; 3],
-    #[serde(default, skip_serializing_if = "Few::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Few::is_empty",
+        deserialize_with = "openings"
+    )]
     #[schemars(with = "Vec<[i32; 2]>", length(max = 4))]
     pub openings: Few<[i32; 2], 4>,
 }
@@ -136,11 +140,45 @@ impl<T: Serialize, const N: usize> Serialize for Few<T, N> {
     }
 }
 
-impl<'de, T: Copy + Default + Deserialize<'de>, const N: usize> Deserialize<'de> for Few<T, N> {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        let items = Vec::<T>::deserialize(d)?;
-        Self::try_from(&items[..]).map_err(serde::de::Error::custom)
+impl<T: Copy + Default, const N: usize> Few<T, N> {
+    // Stop at the first entry past N and say what the list holds.
+    fn read<'de, D: serde::Deserializer<'de>>(d: D, limit: &'static str) -> Result<Self, D::Error>
+    where
+        T: Deserialize<'de>,
+    {
+        struct Visit<T, const N: usize>(&'static str, std::marker::PhantomData<T>);
+        impl<'de, T: Copy + Default + Deserialize<'de>, const N: usize> serde::de::Visitor<'de>
+            for Visit<T, N>
+        {
+            type Value = Few<T, N>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                write!(f, "a list of at most {N} entries")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut few = Few::default();
+                while let Some(item) = seq.next_element()? {
+                    if usize::from(few.len) == N {
+                        return Err(serde::de::Error::custom(self.0));
+                    }
+                    few.items[usize::from(few.len)] = item;
+                    few.len += 1;
+                }
+                Ok(few)
+            }
+        }
+        d.deserialize_seq(Visit::<T, N>(limit, std::marker::PhantomData))
     }
+}
+
+fn walls<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Few<RecipeWall, 4>, D::Error> {
+    Few::read(d, "a recipe lays at most 4 walls")
+}
+
+fn openings<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Few<[i32; 2], 4>, D::Error> {
+    Few::read(d, "a recipe wall has at most 4 openings")
 }
 
 fn no_roadside(count: &u8) -> bool {
@@ -565,6 +603,7 @@ impl Recipe {
                 },
                 points: wall.points,
                 openings: wall.openings.to_vec(),
+                kit: crate::barrier::default_kit(),
             })?;
         }
         Ok(())

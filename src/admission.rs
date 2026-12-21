@@ -56,9 +56,9 @@ impl World {
             if placed.defence() {
                 bare.sites.remove(id);
             }
-            if placed.gate_closed {
+            if placed.gate_closed() {
                 let mut plan = placed.plan.clone();
-                plan.gate_closed = false;
+                plan.set_gate_closed(false);
                 open.sites.insert(id.clone(), open.assemble(id, plan));
             }
         }

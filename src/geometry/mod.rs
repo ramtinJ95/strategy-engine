@@ -155,12 +155,16 @@ impl Model {
             let (plaster, tile) = pigments(id, site);
             let kit = crate::kit::kit().expect("building kit validated at placement");
             model.house(site, plaster, tile, kit);
-        } else if site.gate() {
-            return Self::gatehouse(site, elevation);
-        } else if site.defence() {
-            model.section(Part::Wall, |m| m.curtain(site));
-            if site.prop == Some(crate::Prop::Watchtower) {
-                model.section(Part::Roof, Self::lookout_roof);
+        } else if let Some(barrier) = &site.barrier {
+            use crate::barrier::Piece;
+            let kit = barrier.kit.kit();
+            match barrier.piece {
+                Piece::Opening => return Self::gatehouse(site, kit, barrier.closed, elevation),
+                Piece::Panel => model.section(Part::Wall, |m| m.courses(site, kit)),
+                Piece::Tower => {
+                    model.section(Part::Wall, |m| m.lookout(kit));
+                    model.section(Part::Roof, |m| m.lookout_roof(kit));
+                }
             }
             model.translate(ground(site.center, 0.));
         } else if let Some(prop) = site.prop {
