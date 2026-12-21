@@ -129,6 +129,27 @@ impl Drop for Agent {
 }
 
 #[test]
+fn remove_support_cannot_change_a_restored_slot() {
+    let root = fixture(STREET, false);
+    let mut live = Agent::new(&root);
+    live.ok(orders());
+    let target = live.ok(save("grain", 0))["target"].clone();
+    assert_eq!(live.ok(open("grain"))["target"], target);
+    let read = |live: &mut Agent| ["inspect", "fingerprint"].map(|op| live.send(&json!({"op":op})));
+    let before = read(&mut live);
+    assert!(before[0].contains("\"sites\"") && before[1].contains("\"combined\""));
+    let why = "remove_support requires an unrecorded support fixture";
+    let line = live.refusal(
+        json!({"op":"remove_support","site":"rig","slot":"post"}),
+        why,
+    );
+    assert_eq!(parse(&line)["error"], why);
+    assert_eq!(read(&mut live), before);
+    assert_eq!(live.ok(open("grain"))["target"], target);
+    assert_eq!(read(&mut live), before);
+}
+
+#[test]
 fn slot_reopens_in_fresh_processes_between_orders_and_after_fuel() {
     let root = fixture(STREET, false);
     let mut live = Agent::new(&root);

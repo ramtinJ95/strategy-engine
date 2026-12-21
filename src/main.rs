@@ -13,6 +13,24 @@ struct Operation {
     op: String,
 }
 
+// Keep this fixture-only action out of the resident command enum:
+// journals embed Command, and its variant list is also a wire diagnostic.
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum SupportEdit {
+    RemoveSupport { site: String, slot: String },
+}
+
+fn resident_command(line: &str) -> Result<Command, String> {
+    serde_json::from_str(line).map_err(|e| {
+        if serde_json::from_str::<Operation>(line).is_ok_and(|tag| tag.op == "remove_support") {
+            "remove_support requires an unrecorded support fixture".into()
+        } else {
+            e.to_string()
+        }
+    })
+}
+
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum ScenarioCommand {
@@ -254,7 +272,7 @@ fn main() -> io::Result<ExitCode> {
                     "describe_scenario" | "open_scenario" | "region" | "save_slot" | "open_slot"
                 )
             }) {
-                let command = serde_json::from_str(line).map_err(|e| e.to_string())?;
+                let command = resident_command(line)?;
                 let reply = match &mut active {
                     Candidate::Resident(s) => s.execute(command)?,
                     Candidate::Playing(play) => play.execute(command)?,
@@ -341,6 +359,18 @@ fn main() -> io::Result<ExitCode> {
         session
             .load_support_fixture_file(file.as_ref())
             .map_err(io::Error::other)?;
+        return lines(|line, out| {
+            let reply = if serde_json::from_str::<Operation>(line)
+                .is_ok_and(|tag| tag.op == "remove_support")
+            {
+                let SupportEdit::RemoveSupport { site, slot } =
+                    serde_json::from_str(line).map_err(|e| e.to_string())?;
+                session.remove_support(&site, &slot)?
+            } else {
+                session.execute(resident_command(line)?)?
+            };
+            Ok(serde_json::to_writer(out, &reply))
+        });
     } else if let [flag, file] = args.as_slice()
         && flag == "--emission-fixture"
         && !file.starts_with('-')
@@ -388,7 +418,7 @@ fn main() -> io::Result<ExitCode> {
     }
 
     lines(|line, out| {
-        let cmd = serde_json::from_str(line).map_err(|e| e.to_string())?;
+        let cmd = resident_command(line)?;
         session
             .execute(cmd)
             .map(|reply| serde_json::to_writer(out, &reply))
@@ -459,7 +489,7 @@ fn journal() -> io::Result<ExitCode> {
                 "export_journal" | "replay_journal" | "restore_journal"
             )
         }) {
-            let command = serde_json::from_str(line).map_err(|e| e.to_string())?;
+            let command = resident_command(line)?;
             return Ok(serde_json::to_writer(out, &session.execute(command)?));
         }
         let query: JournalQuery = serde_json::from_str(line).map_err(|e| e.to_string())?;

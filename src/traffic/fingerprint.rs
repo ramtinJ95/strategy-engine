@@ -147,7 +147,9 @@ impl Traffic {
                 production,
                 jobs,
                 deliveries,
-            ],
+            ]
+            .into_iter()
+            .chain(world.support_section()),
         )
     }
 }

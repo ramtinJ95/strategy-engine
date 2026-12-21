@@ -4214,9 +4214,9 @@ assemblies need their triangles built and tested.
 
 Which beam depends on the post? Load the [test rig](../scenes/support.json)
 instead of a map. Replay from the fixture, a regular file of at most
-32 KiB. `preview` and `inspect` show only its 16 × 16 m parcel. A
-fingerprint taken in a rig session does not cover the blocks or support
-groups. Ordinary sites have no authored support groups.
+32 KiB. Until the first removal, `preview` and `inspect` show only the
+16 × 16 m parcel and fingerprints omit the rig geometry. Ordinary sites
+have no authored support groups.
 
 ```sh
 target/release/strategy-engine --support-fixture scenes/support.json <<'EOF'
@@ -4239,6 +4239,71 @@ group. Each block is at least 0.1 m per side within x,z ±8 and y 0–8 m.
 Expect `[]`, `["beam"]`, `[]`, `[]`, `[]`. The neighbour touches the beam
 but does not carry it. The control beam has two independent supports.
 Nothing moves: the shelter probe still hits the beam at y = 2.5 m.
+
+## Drop one beam and try the path again
+
+Can a 0.6 m walker still get through after the post goes? Replay on the
+unrecorded fixture. This is a physical edit, not a cutaway.
+
+```sh
+target/release/strategy-engine --support-fixture scenes/support.json <<'EOF'
+{"op":"support","site":"rig","without":"post"}
+{"op":"shelter","at":[0,1,-2]}
+{"op":"pick","camera":{"target":[0,-2],"target_y":2.75,"span":10,"yaw":0,"tilt":45},"pixel":[480,300]}
+{"op":"pick","camera":{"target":[0,-2],"target_y":2.75,"span":10,"yaw":0,"tilt":45},"pixel":[480,470]}
+{"op":"forecast","route":{"points":[[0,-4],[0,0]]},"width":0.6,"height":1.8,"speed":2}
+{"op":"remove_support","site":"rig","slot":"post"}
+{"op":"support","site":"rig"}
+{"op":"inspect"}
+{"op":"fingerprint"}
+{"op":"shelter","at":[0,1,-2]}
+{"op":"pick","camera":{"target":[0,-2],"target_y":2.75,"span":10,"yaw":0,"tilt":45},"pixel":[480,300]}
+{"op":"pick","camera":{"target":[0,-2],"target_y":2.75,"span":10,"yaw":0,"tilt":45},"pixel":[480,470]}
+{"op":"travel","route":{"points":[[0,-4],[0,0]]},"width":0.6,"height":1.8,"speed":2}
+{"op":"step","ticks":120}
+EOF
+```
+
+Before removal, the forecast arrives. The beam covers `[0,1,-2]` at
+y = 2.5 m and the upper pick hits `rig`. Removing `post` drops only
+`beam`: its centre becomes `[0,0.25,-2]`, bottom y = 0, `on:null`
+(ground). Cover clears and only the lower pick hits. The walker stops at
+tick 44, z ≈ −2.55 m (−2 − 0.25 − 0.3). No reroute. To see the change,
+insert this line before and after the edit, and again after `step`:
+
+```json
+{"op":"capture","camera":{"span":14,"yaw":153,"tilt":36,"target_y":1.2}}
+```
+
+One pass over the same bounded graph predicts the loss. At most one
+block sweeps straight down, once, to the highest remaining solid or the
+ground. Side contact does not catch it; equal heights choose the smallest
+slot ID. Settlement is immediate. The engine rebuilds the rig once, not
+on ticks. `support` reports removed and settled slots; `without` still
+previews loss without testing whether an edit would be accepted.
+
+After the first removal `inspect.damaged_rig` shows the slots. The
+`support` reply’s `digest` is the new `support` section of fingerprint
+v2: authored geometry, edges, states, rest positions and bearings. With
+no trial, the damaged rig returns `plan` and `support` at tick 0. With
+traffic, `support` follows `custody` in the combined hash. Intact worlds
+omit it. Solo motion still has no fingerprint.
+
+`remove_support` is a fixture action, not a saved command. No slot or
+journal format changes. Repeat from the original fixture, not the parcel
+export. Refusals leave the live world and any trial untouched:
+
+| Condition | Error |
+|---|---|
+| Recording, slot, journal or ordinary CLI | `remove_support requires an unrecorded support fixture` |
+| Missing site or ordinary building in the rig session | `site has no authored support groups` |
+| Unknown ID | `unknown support group` |
+| Removed or settled slot | `support group is no longer attached` |
+| More than one new fall | `cannot settle multiple support groups` |
+| A settled block’s recorded bearing would disappear or fall | `cannot wake a settled support group` |
+| Initial penetration | `fall starts inside another block` |
+| Solo body in the sweep | `support fall is occupied` |
+| Any other active trial, including all traffic | `remove_support requires no active trial` |
 
 ## Test passage and rain cover
 

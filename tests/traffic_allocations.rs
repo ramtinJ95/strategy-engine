@@ -61,6 +61,27 @@ fn run(s: &mut Session, expected: TrafficStatus) {
 
 #[test]
 fn deliveries_do_not_allocate_on_tick_or_leg_changes() {
+    // Include first step, collision with a settled beam, and a stopped step.
+    let mut rig = Session::default();
+    rig.load_support_fixture(include_str!("../scenes/support.json"))
+        .unwrap();
+    rig.remove_support("rig", "post").unwrap();
+    send(
+        &mut rig,
+        r#"{"op":"travel","route":{"points":[[0,-4],[0,0]]},"width":0.6,"height":1.8,"speed":2}"#,
+    );
+    let before = ALLOCATIONS.load(Relaxed);
+    for _ in 0..45 {
+        rig.execute(Command::Step { ticks: 1 }).unwrap();
+    }
+    assert_eq!(ALLOCATIONS.load(Relaxed), before);
+    let motion = rig.motion().unwrap();
+    assert_eq!(motion.tick, 44);
+    assert!(matches!(
+        motion.status,
+        strategy_engine::MotionStatus::Blocked { .. }
+    ));
+
     // All fixtures run inline. Include the first step, every admission and
     // both sides of each restock, but not command parsing or serialization.
     let mut s = Session::default();

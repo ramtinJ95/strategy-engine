@@ -24,7 +24,7 @@ pub use candidate::{CandidateEdit, CandidateRoute};
 pub use environment::Environment;
 pub use fingerprint::Fingerprint;
 pub use generate::{Landscape, Recipe};
-pub use geometry::{Doorway, Hit, SupportGroup};
+pub use geometry::{Doorway, Hit, SupportGroup, SupportSlot, SupportState};
 use glam::DVec2;
 pub use kit::{Archetype, Bay, Construction, CrownClearance, Finish, Roof};
 pub use motion::{Foot, Motion, MotionStatus, Pose, Route, TICK_HZ, Waypoint};
@@ -512,6 +512,8 @@ pub struct Snapshot<'a> {
     pub crossings: BTreeMap<&'a str, Crossing>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub site_supports: BTreeMap<&'a str, &'a SiteSupport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub damaged_rig: Option<&'a [SupportSlot]>,
 }
 
 impl Snapshot<'_> {
@@ -545,8 +547,15 @@ pub enum Reply<'a> {
     /// Only newly unsupported dependants are listed, not the omitted group.
     Support {
         site: &'a str,
-        groups: &'a [SupportGroup],
+        groups: &'a [SupportSlot],
         unsupported: Vec<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        digest: Option<String>,
+    },
+    SupportRemoved {
+        site: &'a str,
+        slot: &'a str,
+        settled: Option<&'a SupportSlot>,
     },
     Route {
         via: Vec<RoutePoint<'a>>,
@@ -918,6 +927,7 @@ impl World {
             network: Default::default(),
             avoid_road: None,
             world: self,
+            damaged_rig: self.damaged_rig(),
             stair_link: self.terrace.map(Terrace::landings),
             crossings: self
                 .spans
@@ -1237,6 +1247,14 @@ impl Session {
                 };
             }
             Command::Fingerprint {} => {
+                if self.trial.is_none()
+                    && let Some(support) = world.support_section()
+                {
+                    return Ok(Reply::Fingerprint(Fingerprint::new(
+                        0,
+                        [fingerprint::Section::plan(world), support],
+                    )));
+                }
                 let Some(Trial::Traffic(t)) = &self.trial else {
                     return Err("fingerprint unsupported without resident traffic or supply".into());
                 };

@@ -1,23 +1,68 @@
 //! Authored support is independent of incidental contact. Each fixture
 //! slot emits one rigid section, identified by (site, slot), not its range.
 use super::{Model, TIMBER};
-use crate::{Part, PlacedSite, Reply, Session, Site, World};
+use crate::{
+    Part, PlacedSite, Reply, Session, Site, Trial, World,
+    fingerprint::{Canonical, Section},
+};
+use arrayvec::ArrayVec;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-const MAX_GROUPS: usize = 32;
+const MAX_GROUPS: usize = u32::BITS as usize;
 const FAN: usize = 4;
 // Per block: five 64-byte IDs, six numbers at 32 bytes each, and 512
 // bytes for keys, punctuation and whitespace. Total: 32 × 1 KiB.
 const MAX_BYTES: usize = MAX_GROUPS * ((1 + FAN) * crate::MAX_ID_LEN + 6 * 32 + 512);
 
-#[derive(Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SupportGroup {
     pub id: String,
     pub root: bool,
     pub parents: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum SupportState {
+    Attached,
+    Removed,
+    Settled {
+        center: [f32; 3],
+        on: Option<String>,
+    },
+}
+
+impl SupportState {
+    fn attached(&self) -> bool {
+        matches!(self, Self::Attached)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SupportSlot {
+    #[serde(flatten)]
+    pub group: SupportGroup,
+    #[serde(skip_serializing_if = "SupportState::attached")]
+    pub state: SupportState,
+    #[serde(skip)]
+    center: Vec3,
+    #[serde(skip)]
+    size: Vec3,
+    #[serde(skip)]
+    parents: u32,
+}
+
+impl SupportSlot {
+    fn position(&self) -> Option<Vec3> {
+        match self.state {
+            SupportState::Attached => Some(self.center),
+            SupportState::Removed => None,
+            SupportState::Settled { center, .. } => Some(center.into()),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -75,8 +120,8 @@ impl Model {
         }
 
         // Kahn's algorithm: take the smallest available slot, never file order.
-        let mut model = Model::default();
-        let mut groups = Vec::new();
+        let mut slots = Vec::new();
+        let mut bits = BTreeMap::new();
         while let Some(id) = ready.pop_first() {
             let block = pending.remove(&id).unwrap();
             let (c, size) = (Vec3::from(block.center), Vec3::from(block.size));
@@ -86,8 +131,19 @@ impl Model {
             {
                 return Err("support fixture block outside test rig or too small".into());
             }
-            model.section(Part::Wall, |m| m.block(c, size, TIMBER));
-            groups.push(block.group);
+            let parents = block
+                .group
+                .parents
+                .iter()
+                .fold(0, |mask, id| mask | bits[id]);
+            bits.insert(id.clone(), 1u32 << slots.len());
+            slots.push(SupportSlot {
+                group: block.group,
+                center: c,
+                size,
+                parents,
+                state: SupportState::Attached,
+            });
             for child in children.remove(&id).unwrap_or_default() {
                 let parents = &pending[&child].group.parents;
                 if parents.iter().all(|p| !pending.contains_key(p)) {
@@ -98,9 +154,107 @@ impl Model {
         if !pending.is_empty() {
             return Err("support cycle".into());
         }
-        model.groups = groups.into();
-        model.bounds = Model::extent(model.pieces.iter().map(|p| p.0));
-        Ok(model)
+        Ok(Self::assemble(slots.into_boxed_slice()))
+    }
+
+    fn assemble(slots: Box<[SupportSlot]>) -> Self {
+        let mut model = Model::default();
+        for slot in &slots {
+            if let Some(center) = slot.position() {
+                model.section(Part::Wall, |m| m.block(center, slot.size, TIMBER));
+            }
+        }
+        model.slots = slots;
+        if !model.pieces.is_empty() {
+            model.bounds = Model::extent(model.pieces.iter().map(|p| p.0));
+        }
+        model
+    }
+
+    // One topological pass. A resting block can catch a fall but is
+    // no longer a parent in the authored graph.
+    fn loss(&self, id: &str) -> Result<(usize, ArrayVec<usize, MAX_GROUPS>), &'static str> {
+        let mut target = None;
+        let mut lost = 0u32;
+        let mut falling = ArrayVec::new();
+        for (i, slot) in self.slots.iter().enumerate() {
+            if slot.group.id == id {
+                if !slot.state.attached() {
+                    return Err("support group is no longer attached");
+                }
+                target = Some(i);
+            } else if slot.state.attached() {
+                if slot.group.root || slot.parents & !lost != 0 {
+                    continue;
+                }
+                falling.push(i);
+            }
+            lost |= 1 << i;
+        }
+        Ok((target.ok_or("unknown support group")?, falling))
+    }
+
+    // With no rotation the downward swept box only needs one XZ test
+    // per surviving block. Side contact has zero area and cannot catch it.
+    fn settle(
+        &self,
+        falling: usize,
+        removed: usize,
+        trial: Option<&Trial>,
+    ) -> Result<SupportState, &'static str> {
+        let beam = &self.slots[falling];
+        let start = beam.center.as_dvec3();
+        let half = beam.size.as_dvec3() * 0.5;
+        let mut floor = 0.;
+        let mut on: Option<&str> = None;
+        for (i, other) in self.slots.iter().enumerate() {
+            if i == falling {
+                continue;
+            }
+            let Some(center) = other.position() else {
+                continue;
+            };
+            let p = center.as_dvec3();
+            let d = (p - start).abs();
+            let ext = other.size.as_dvec3() * 0.5;
+            if d.x >= ext.x + half.x || d.z >= ext.z + half.z {
+                continue;
+            }
+            if d.y < ext.y + half.y {
+                return Err("fall starts inside another block");
+            }
+            if i == removed || p.y > start.y {
+                continue;
+            }
+            let top = p.y + ext.y;
+            let name = other.group.id.as_str();
+            if top > floor || (top == floor && on.is_some_and(|id| name < id)) {
+                floor = top;
+                on = Some(name);
+            }
+        }
+        if let Some(Trial::Solo(m)) = trial {
+            let r = m.size * 0.5;
+            let d = (m.position - start).abs();
+            if d.x < r.x + half.x
+                && d.z < r.z + half.z
+                && m.position.y + r.y > floor
+                && m.position.y - r.y < start.y + half.y
+            {
+                return Err("support fall is occupied");
+            }
+        }
+        // Round toward the clear side of a non-representable contact.
+        let y = floor + half.y;
+        let mut center = beam.center;
+        center.y = y as f32;
+        if f64::from(center.y) < y {
+            center.y = center.y.next_up();
+        }
+        Ok(SupportState::Settled {
+            center: center.into(),
+            on: on.map(str::to_owned),
+        })
     }
 }
 
@@ -132,32 +286,123 @@ impl Session {
 }
 
 impl World {
-    pub(crate) fn support(&self, site: &str, without: Option<&str>) -> Result<Reply<'_>, String> {
-        let (site, rig) = self
-            .sites
-            .get_key_value(site)
-            .filter(|(_, s)| !s.model.groups.is_empty())
-            .ok_or("site has no authored support groups")?;
-        let groups = &rig.model.groups;
-        let mut unsupported = Vec::new();
-        if let Some(id) = without {
-            let mut lost = BTreeSet::new();
-            for g in groups {
-                if g.id == id {
-                    lost.insert(g.id.as_str());
-                } else if !g.root && g.parents.iter().all(|p| lost.contains(p.as_str())) {
-                    lost.insert(g.id.as_str());
-                    unsupported.push(g.id.as_str());
+    pub(crate) fn damaged_rig(&self) -> Option<&[SupportSlot]> {
+        let slots = &self.sites.get("rig")?.model.slots;
+        slots
+            .iter()
+            .any(|slot| !slot.state.attached())
+            .then_some(slots)
+    }
+
+    pub(crate) fn support_section(&self) -> Option<Section> {
+        let slots = self.damaged_rig()?;
+        let mut out = Section::new("support");
+        "rig".feed(&mut out);
+        slots.len().feed(&mut out);
+        for slot in slots {
+            slot.group.id.feed(&mut out);
+            slot.group.root.feed(&mut out);
+            slot.group.parents.as_slice().feed(&mut out);
+            slot.center.to_array().feed(&mut out);
+            slot.size.to_array().feed(&mut out);
+            match &slot.state {
+                SupportState::Attached => 0u8.feed(&mut out),
+                SupportState::Removed => 1u8.feed(&mut out),
+                SupportState::Settled { center, on } => {
+                    2u8.feed(&mut out);
+                    center.feed(&mut out);
+                    on.feed(&mut out);
                 }
             }
-            if !lost.contains(id) {
-                return Err("unknown support group".into());
+        }
+        Some(out)
+    }
+
+    fn rig(&self, site: &str) -> Result<(&str, &Model), &'static str> {
+        self.sites
+            .get_key_value(site)
+            .filter(|(_, s)| !s.model.slots.is_empty())
+            .map(|(key, s)| (key.as_str(), s.model.as_ref()))
+            .ok_or("site has no authored support groups")
+    }
+
+    pub(crate) fn support(&self, site: &str, without: Option<&str>) -> Result<Reply<'_>, String> {
+        let (site, rig) = self.rig(site)?;
+        let mut unsupported = Vec::new();
+        if let Some(id) = without {
+            for i in rig.loss(id)?.1 {
+                unsupported.push(rig.slots[i].group.id.as_str());
             }
         }
         Ok(Reply::Support {
             site,
-            groups,
+            groups: &rig.slots,
             unsupported,
+            digest: self.support_section().map(Section::finish),
         })
     }
+}
+
+impl Session {
+    /// Fixture edit, deliberately not a recordable Command or a plan change.
+    pub fn remove_support(&mut self, site: &str, id: &str) -> Result<Reply<'_>, String> {
+        if self.recorder.is_some() {
+            return Err("remove_support requires an unrecorded support fixture".into());
+        }
+        let (_, rig) = self.world.rig(site)?;
+        let (removed, falling) = rig.loss(id)?;
+        let fall = match falling.as_slice() {
+            [] => None,
+            [i] => Some(*i),
+            _ => return Err("cannot settle multiple support groups".into()),
+        };
+        for s in &rig.slots {
+            if let SupportState::Settled { on: Some(base), .. } = &s.state
+                && (base == id || fall.is_some_and(|i| rig.slots[i].group.id == *base))
+            {
+                return Err("cannot wake a settled support group".into());
+            }
+        }
+        let rest = fall
+            .map(|i| rig.settle(i, removed, self.trial.as_ref()))
+            .transpose()?;
+        if self.trial.is_some() {
+            return Err("remove_support requires no active trial".into());
+        }
+
+        let mut slots = rig.slots.clone();
+        slots[removed].state = SupportState::Removed;
+        if let Some((i, state)) = fall.zip(rest) {
+            slots[i].state = state;
+        }
+        let placed = self.world.sites.get_mut(site).unwrap();
+        placed.model = Model::assemble(slots).into();
+        let rig = &placed.model;
+        Ok(Reply::SupportRemoved {
+            site: "rig",
+            slot: &rig.slots[removed].group.id,
+            settled: fall.map(|i| &rig.slots[i]),
+        })
+    }
+}
+
+#[test]
+fn loss_replaces_ranges_and_bounds_only_on_success() {
+    let mut s = Session::default();
+    s.load_support_fixture(
+        r#"[
+        {"group":{"id":"a","root":true,"parents":[]},"center":[0,1,0],"size":[1,2,1]},
+        {"group":{"id":"b","root":false,"parents":["a"]},"center":[0,2.5,0],"size":[4,1,1]}
+    ]"#,
+    )
+    .unwrap();
+    let original = s.world.sites["rig"].model.clone();
+    s.remove_support("rig", "a").unwrap();
+    let after = s.world.sites["rig"].model.clone();
+    assert_eq!(original.bounds[1].y, 3.);
+    assert_eq!((after.bounds[0].y, after.bounds[1].y), (0., 1.));
+    assert_eq!((after.pieces.len(), after.sections.len()), (1, 1));
+    assert_eq!(after.sections[0].range, 0..1);
+    s.remove_support("rig", "b").unwrap_err();
+    assert!(std::sync::Arc::ptr_eq(&after, &s.world.sites["rig"].model));
 }

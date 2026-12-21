@@ -107,6 +107,7 @@ impl Section {
 
 impl Fingerprint {
     /// Hash the combined domain (prefix, version, "combined"), then each name and 64-character hex digest in order: plan, initializer, clock (includes tick), residents, lanes, supply, production, work, custody.
+    /// Only a damaged fixture appends support. Without traffic its fingerprint is plan + support.
     pub(crate) fn new(tick: u64, parts: impl IntoIterator<Item = Section>) -> Self {
         let mut combined = Section::new("combined");
         let mut sections = BTreeMap::new();
