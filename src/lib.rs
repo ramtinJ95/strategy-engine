@@ -23,7 +23,7 @@ pub mod viewer;
 mod workers;
 
 pub use candidate::{CandidateEdit, CandidateRoute};
-pub use environment::{Environment, RainSample};
+pub use environment::{Environment, RainSample, Weather};
 pub use fingerprint::Fingerprint;
 pub use generate::{Landscape, Recipe};
 pub use geometry::{Doorway, Hit, SupportGroup};
@@ -65,6 +65,11 @@ pub enum Command {
         #[schemars(range(min = 0, max = 1439))]
         #[serde(deserialize_with = "environment::read_minute")]
         minute: u16,
+    },
+    /// Replace the entire preset on a resident map that opted in.
+    SetWeather {
+        #[serde(deserialize_with = "environment::read_weather")]
+        weather: Weather,
     },
     /// Rebake a pair of ridges, keeping authored plots, roads and prop seeds.
     Relief {
@@ -1052,6 +1057,15 @@ impl Session {
             }
             Command::SetTime { minute } => {
                 world.environment.set_minute(minute)?;
+                return Ok(Reply::Applied);
+            }
+            Command::SetWeather { weather } => {
+                let preset = world
+                    .environment
+                    .weather
+                    .as_mut()
+                    .ok_or("set_weather requires a map with environment.weather")?;
+                *preset = weather;
                 return Ok(Reply::Applied);
             }
             Command::Relief { plan } => world.set_terrain(plan, world.hydrology)?,

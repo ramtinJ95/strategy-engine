@@ -38,26 +38,35 @@ impl Section {
     }
 
     pub fn plan(world: &World) -> Self {
-        Self::plan_with_sites(world, world.sites.iter().map(|(id, site)| (id, &site.plan)))
+        Self::plan_with_sites(
+            world,
+            world.sites.iter().map(|(id, site)| (id, &site.plan)),
+            world.environment.weather,
+        )
     }
 
     pub fn resolved_plan(plan: &crate::Plan) -> Self {
-        Self::plan_with_sites(plan, plan.sites.iter())
+        Self::plan_with_sites(plan, plan.sites.iter(), plan.environment.weather)
     }
 
     fn plan_with_sites<'a>(
         plan: &impl Canonical,
         sites: impl Iterator<Item = (&'a String, &'a Site)>,
+        weather: Option<crate::Weather>,
     ) -> Self {
         let mut section = Self::new("plan");
         plan.feed(&mut section);
-        // Keep v1 bytes unchanged for old plans. Length-framed pairs in
-        // site ID order run to the end of this section.
+        // Length-framed pairs in site ID order. A dot cannot occur in a
+        // site ID, so the framed weather label cannot start another pair.
         for (id, site) in sites {
             if let Some(level) = &site.level {
                 id.feed(&mut section);
                 level.feed(&mut section);
             }
+        }
+        if let Some(weather) = weather {
+            "weather.v1".feed(&mut section);
+            weather.feed(&mut section);
         }
         section
     }
@@ -165,7 +174,7 @@ macro_rules! numbers {
         }
     )+};
 }
-numbers!(u8, u16, u32, u64, i32, f32, f64);
+numbers!(u8, u16, u32, u64, i16, i32, f32, f64);
 
 impl Canonical for usize {
     fn feed(&self, out: &mut Section) {
