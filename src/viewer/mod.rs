@@ -543,7 +543,10 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
             "Draw wall"
         };
         if ui
-            .add_enabled(!editor.dragging(), egui::Button::new(label))
+            .add_enabled(
+                !editor.dragging() && editor.road_draft.is_none(),
+                egui::Button::new(label),
+            )
             .clicked()
         {
             playback.pause();
@@ -812,7 +815,9 @@ fn interact(response: &egui::Response, editor: &mut Editor, nav: &mut Navigation
             Vec2::new(local.x, local.y) * scale
         });
     if cancel {
-        editor.wall = None;
+        if editor.wall.take().is_some() || editor.road_draft.take().is_some() {
+            editor.error = None;
+        }
         editor.finish(true);
         nav.stop();
         return;
@@ -899,6 +904,24 @@ fn overlay(
             }
             painter.circle_filled(p, if i == 1 { 8. } else { 4. }, GOLD);
             last = Some(p);
+        }
+    } else if let Some(points) = &editor.road_draft
+        && !points.is_empty()
+        && let Some(field) = &editor.session.world.relief
+    {
+        let knots: Vec<_> = points
+            .iter()
+            .map(|&[x, z]| glam::DVec3::new(x, field.height([x, z].into()), z))
+            .collect();
+        if let Ok(profile) = field.profile(knots.clone(), 0.) {
+            for segment in profile.windows(2) {
+                let line = [project(segment[0].as_vec3()), project(segment[1].as_vec3())];
+                painter.line_segment(line, Stroke::new(4., INK));
+                painter.line_segment(line, Stroke::new(2., GOLD));
+            }
+        }
+        for knot in knots {
+            painter.circle_filled(project(knot.as_vec3()), 4., GOLD);
         }
     }
     if let Some((id, site)) = editor.selection() {
