@@ -494,13 +494,27 @@ impl Driver {
             }
         }
         let v = &self.viewer;
-        let (edit, camera, regions) = match &v.mode {
-            Mode::Edit(w) => (Some(w), Some(w.navigation.camera()), None),
-            Mode::Survey(s) => (None, s.displayed, s.status.as_ref()),
+        let (edit, camera, regions, traffic, playing, editor_error) = match &v.mode {
+            Mode::Edit(w) => (
+                Some(w),
+                Some(w.navigation.camera()),
+                None,
+                w.editor.session.traffic(),
+                w.playback.playing(),
+                w.editor.error.as_deref(),
+            ),
+            Mode::Survey(s) => (
+                None,
+                s.displayed,
+                s.status.as_ref(),
+                s.live.cache.delivery(),
+                s.playback.playing(),
+                s.live.error.as_deref(),
+            ),
         };
         Ok(Reply::Frame(Frame {
             motion: edit.and_then(|w| w.editor.session.motion()),
-            traffic: edit.and_then(|w| w.editor.session.traffic()),
+            traffic,
             comparison: edit.and_then(|w| w.playback.comparison.as_ref()),
             world: edit.map(|w| &w.editor.session.world),
             view: View {
@@ -513,9 +527,9 @@ impl Driver {
                 regions,
                 selected: edit.and_then(|w| w.editor.selected.as_deref()),
                 cutaway: edit.and_then(|w| w.editor.cutaway.as_deref()),
-                playing: edit.is_some_and(|w| w.playback.playing()),
+                playing,
                 profiler: v.profiler.enabled(),
-                editor_error: edit.and_then(|w| w.editor.error.as_deref()),
+                editor_error,
                 saved: edit.and_then(|w| w.editor.saved.as_deref()),
                 recipe: edit.and_then(|w| w.editor.recipe),
                 labels: &self.labels,
@@ -568,10 +582,12 @@ impl Driver {
             self.in_flight.remove(0);
         }
         self.viewer.recording.lap(|p| &mut p.throttle_ns);
-        if let Mode::Edit(w) = &mut self.viewer.mode {
-            w.playback.advanced = None;
-            w.playback.display_time = Some(self.clock);
-        }
+        let playback = match &mut self.viewer.mode {
+            Mode::Edit(w) => &mut w.playback,
+            Mode::Survey(s) => &mut s.playback,
+        };
+        playback.advanced = None;
+        playback.display_time = Some(self.clock);
         let size = self.size();
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
@@ -675,7 +691,7 @@ impl Driver {
                 if let Some(status) = &s.status {
                     recording.survey_paint(status);
                 }
-                None
+                s.playback.advanced
             }
         };
         recording.finish(ticks, gpu);

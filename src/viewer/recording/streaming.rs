@@ -1,4 +1,4 @@
-//! Observe the read-only survey after each recorded paint, never per egui pass.
+//! Observe the streamed view after each recorded paint, never per egui pass.
 use crate::regions::view::{MAX_MISSING, Status};
 use arrayvec::ArrayVec;
 use serde::Serialize;
@@ -136,6 +136,7 @@ mod tests {
             cells: 64,
             revision: 1,
             requested: [0.; 2],
+            pins: vec![],
             resident: vec![[63, 63]],
             missing: vec![[62, 63]],
             pending: Some([62, 63]),

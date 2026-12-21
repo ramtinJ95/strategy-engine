@@ -68,7 +68,7 @@ impl Motion {
 
     pub(crate) fn foot_pose(
         &self,
-        world: &World,
+        ground: &impl Footing,
         position: Option<DVec3>,
         distance: f64,
         walking_ticks: Option<u64>,
@@ -102,7 +102,7 @@ impl Motion {
             };
             let h = self.heading_at(next);
             p += DVec3::new(-h.z, 0., h.x) * (side * 0.16 * self.size.x);
-            self.seat(world, next, &mut p, (BOOT_HALF + 0.005) * scale);
+            ground.seat(self, next, &mut p, (BOOT_HALF + 0.005) * scale);
             let planted = stance || swing == 0.;
             if !planted {
                 p.y += LIFT * 4. * swing * (1. - swing);
@@ -119,11 +119,17 @@ impl Motion {
             right: foot(1., !left),
         }
     }
+}
 
-    fn seat(&self, world: &World, next: usize, p: &mut DVec3, inset: f64) {
+pub(crate) trait Footing {
+    fn seat(&self, trip: &Motion, next: usize, p: &mut DVec3, inset: f64);
+}
+
+impl Footing for World {
+    fn seat(&self, trip: &Motion, next: usize, p: &mut DVec3, inset: f64) {
         // The span owns the flight even when the sample is on its ground
         // approach. A descending link records the change *to* ground.
-        let changes = &self.levels.changes;
+        let changes = &trip.levels.changes;
         let n = changes.partition_point(|c| c.start <= next);
         let flight = changes[..n]
             .last()
@@ -135,12 +141,12 @@ impl Motion {
                 } else {
                     &c.level
                 };
-                world.spans.get(name)?.flight()
+                self.spans.get(name)?.flight()
             })
-            .or_else(|| world.terrace.map(crate::Terrace::flight));
+            .or_else(|| self.terrace.map(crate::Terrace::flight));
         if !flight.is_some_and(|f| f.seat_foot(p, inset)) {
-            let level = self.level_at(next, *p).unwrap_or(GROUND);
-            p.y = world.road_height(p.xz(), level);
+            let level = trip.level_at(next, *p).unwrap_or(GROUND);
+            p.y = self.road_height(p.xz(), level);
         }
     }
 }

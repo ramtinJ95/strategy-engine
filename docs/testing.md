@@ -31,10 +31,10 @@ Both `--viewer` and `--drive` take an optional startup file:
   world. The viewer applies the edits and trial commands before you take
   control. It doesn't write back to the file. Use **Copy map JSON** for the
   layout, not for saving a running trial.
-- A baked `.sqlite` package opens a [streaming survey](#stream-a-mountain-pass-and-revisit-a-save).
-  It displays saved edits but doesn't run live gameplay. Cross-region
-  deliveries currently run **headlessly**. Keep streaming active when
-  connecting these modes; a resident replay alone doesn't exercise seams.
+- A baked `.sqlite` package streams regions and displays saved edits.
+  Bake with `--navigation` and at least two connected doors to
+  [play a delivery](#play-a-streamed-delivery) at the pass. Without these
+  the package opens as a [survey](#stream-a-mountain-pass-and-revisit-a-save).
 
 ## Drive the viewer without a window
 
@@ -77,7 +77,7 @@ trial fields in the replies.
 | `{"op":"drag","from":[702,370],"to":[655,280]}` | Drag in full-window pixels. Equal endpoints click. |
 | `{"op":"scroll","at":[680,325],"delta":180}` | Zoom over the scene or scroll the inspector. |
 | `{"op":"advance","frames":60}` | Run 1–1,200 display frames. Read the trial tick rather than assuming it advanced. |
-| `{"op":"settle"}` | In a streaming survey, wait for camera motion and prefetch to finish. |
+| `{"op":"settle"}` | On a package, wait for camera motion, prefetch and delivery setup. Playback keeps ticking if playing. |
 | `{"op":"capture"}` | Return the current frame with `png_base64` without advancing. |
 
 Use `--drive --compact` for large crowds; `{"op":"inspect"}` still returns
@@ -263,6 +263,35 @@ removes a tree, leaves and returns. Run it on the fresh bake above:
 head -3 tests/traces/regions.jsonl | "$bin" --regions "$dir/map.sqlite" |
   jq -e 'select(.sites) | (.sites | has("tree140") | not)'
 ```
+
+### Play a streamed delivery
+
+Bake [river](../scenes/river.jsonl) with navigation. The viewer detects
+it automatically. Choose **From** and **To** or leave `plot1` to `plot2`
+selected. **Deliver 2 grain** checks both routes against the package and
+its saved edits, then opens paused. Press **P** to play or pause and **N**
+to step. Click the overview to leave the pass; gold outlines show the
+carriers' current and upcoming regions. **Return to pass** brings the
+camera back without restarting work. **Clear** discards the trial and
+its stock. The viewer doesn't write gameplay back to the package.
+
+```sh
+dir=$(mktemp -d)
+"$bin" --bake-regions --navigation scenes/river.jsonl "$dir/river.sqlite"
+"$bin" --viewer "$dir/river.sqlite"  # close before running the trace
+"$bin" --drive "$dir/river.sqlite" < tests/traces/streamed-delivery.jsonl > target/delivery.jsonl
+jq -se 'all(.[]; .editor_error == null) and
+  ([.[] | select(.png_base64)] | .[1].regions as $away |
+   $away.evicted > 0 and ($away.pins | length) == 2 and
+   ($away.pins - $away.resident) == [] and
+   .[-1].traffic.status == "complete" and
+   any(.[-1].traffic.supply.stock[]; .site == "plot2" and .good == "grain" and .units == 2))' target/delivery.jsonl
+```
+
+Use the default window and clock. In the [trace](../tests/traces/streamed-delivery.jsonl),
+the two carriers straddle the seam while the camera is on a ridge.
+Check `regions.pins` against `regions.resident`, then watch both carriers
+deliver and return empty. This is a dry road, not a river crossing.
 
 ### Cross three kilometres
 

@@ -1,19 +1,45 @@
-//! A read-only moving lens over a baked map. The scene uses the viewer's
+//! A live moving lens over a baked map. The scene uses the viewer's
 //! existing device and texture; the grid shows residency, not a second map.
 use super::{
-    Camera, Frame, GOLD, INK, MUTED, Navigation, Rect, Renderer, Target, Ui, egui, heading,
+    Camera, Frame, GOLD, INK, MUTED, Navigation, Playback, Rect, Renderer, Target, Ui, egui,
+    heading, playback::PlaybackTarget, recording::Recorder,
 };
 use crate::{
-    DrawStats,
-    regions::{Cache, view::Status},
+    DrawStats, Trial,
+    regions::{
+        Action, Cache,
+        view::{Live, Status},
+    },
+    traffic::{Crew, Demand, Stock, SupplyPlan},
 };
 use egui::{Color32, RichText};
 use std::path::Path;
 
 const LOADED: Color32 = Color32::from_rgb(79, 159, 144);
 
+impl PlaybackTarget for Live {
+    fn trial(&self) -> Option<&Trial> {
+        self.cache.trial()
+    }
+    fn step(&mut self, ticks: u32) -> Result<(), String> {
+        self.execute(Action::Step { ticks })
+    }
+    fn clear(&mut self) {
+        self.error = self.execute(Action::ClearMotion {}).err();
+    }
+    fn show_error(&mut self, error: String) {
+        self.error = Some(error);
+    }
+}
+
 pub(super) struct Survey {
-    cache: Cache,
+    pub live: Live,
+    pub playback: Playback,
+    entrances: Vec<String>,
+    from: usize,
+    to: usize,
+    frame: Frame,
+    last_frame: Frame,
     navigation: Navigation,
     pub status: Option<Status>,
     pub displayed: Option<Camera>,
@@ -24,13 +50,22 @@ pub(super) struct Survey {
 
 impl Survey {
     pub fn new(path: &Path, renderer: &Renderer) -> Result<Self, String> {
-        let cache = Cache::open(path, Some(renderer))?;
-        let mut navigation = Navigation::survey();
-        if let Some(at) = cache.spillway {
+        let live = Live::new(Cache::open(path, Some(renderer))?);
+        let entrances = live.entrances();
+        let mut navigation = Navigation::survey(entrances.len() >= 2);
+        if entrances.len() < 2
+            && let Some(at) = live.cache.spillway
+        {
             navigation.jump(at.map(|v| v as f32));
         }
         Ok(Self {
-            cache,
+            live,
+            playback: Playback::default(),
+            entrances,
+            from: 0,
+            to: 1,
+            frame: Frame::default(),
+            last_frame: Frame::default(),
             navigation,
             status: None,
             displayed: None,
@@ -44,12 +79,17 @@ impl Survey {
         !self.moving && self.status.as_ref().is_some_and(|s| s.ready)
     }
 
+    pub fn begin_frame(&mut self, ui: &Ui, recording: &mut Recorder) {
+        self.live.poll();
+        self.playback.begin_frame(ui, &mut self.live, recording);
+    }
+
     pub fn fixed_geometry_bytes(&self) -> u64 {
-        self.cache.fixed_geometry_bytes()
+        self.live.cache.fixed_geometry_bytes()
     }
 
     pub fn stage(&mut self, deadline: std::time::Instant) -> Result<(), String> {
-        self.cache.stage(deadline)
+        self.live.stage(deadline)
     }
 
     pub fn prepare(
@@ -70,14 +110,20 @@ impl Survey {
             return Ok(None);
         }
         // Keep both axes within 72 m, even in a tall portrait viewport.
+        if response.ctx.input(|i| i.key_pressed(egui::Key::Home)) {
+            self.navigation = Navigation::survey(self.entrances.len() >= 2);
+        }
         self.navigation.resize(size);
-        self.moving = self.navigation.survey_input(response, self.cache.side());
-        let (status, camera) = self.cache.follow(
+        self.moving = self
+            .navigation
+            .survey_input(response, self.live.cache.side());
+        let (mut status, camera) = self.live.cache.follow(
             renderer,
             self.navigation.camera(),
             self.status.as_ref(),
             region_bytes,
         )?;
+        status.ready &= !self.live.preparing();
         self.status = Some(status);
         if !self.ready() {
             response.ctx.request_repaint();
@@ -93,7 +139,7 @@ impl Survey {
     ) -> DrawStats {
         DrawStats {
             last_static: previous.last_static,
-            ..renderer.resident_stats(self.cache.scene(), target)
+            ..renderer.resident_stats(self.live.cache.scene(), target)
         }
     }
 
@@ -105,25 +151,42 @@ impl Survey {
         previous: DrawStats,
         recording: &mut super::recording::Recorder,
     ) -> DrawStats {
-        // The package is immutable here. New pages outside a previously
-        // covered lens cannot change its image, only its residency counters.
-        if self.displayed == Some(camera) {
+        // Off-camera jobs keep ticking without forcing an unchanged scene
+        // to redraw. Compare poses too: the camera may be stationary.
+        self.live.cache.prepare_frame(&mut self.frame, camera);
+        if self.displayed == Some(camera) && self.frame == self.last_frame {
             return self.held(renderer, Some(target), previous);
         }
         self.displayed = Some(camera);
-        recording
-            .scene(|| renderer.draw(self.cache.scene(), camera, target, None, &Frame::default()))
+        std::mem::swap(&mut self.frame, &mut self.last_frame);
+        recording.scene(|| {
+            renderer.draw(
+                self.live.cache.scene(),
+                camera,
+                target,
+                None,
+                &self.last_frame,
+            )
+        })
     }
 
-    pub fn sidebar(&mut self, ui: &mut Ui) {
-        if let Some((width, pixels)) = self.cache.take_overview() {
+    pub fn sidebar(&mut self, ui: &mut Ui, recording: &mut Recorder) {
+        if let Some((width, pixels)) = self.live.cache.take_overview() {
             self.relief = Some(ui.ctx().load_texture(
                 "baked highlands",
                 relief_map(width, &pixels),
                 egui::TextureOptions::LINEAR,
             ));
         }
-        heading(ui, "STRATEGY ENGINE   /   SURVEY");
+        let playable = self.entrances.len() >= 2;
+        heading(
+            ui,
+            if playable {
+                "STRATEGY ENGINE   /   LIVE"
+            } else {
+                "STRATEGY ENGINE   /   SURVEY"
+            },
+        );
         ui.label(
             RichText::new("Highlands")
                 .size(30.)
@@ -136,7 +199,16 @@ impl Survey {
         };
         ui.colored_label(
             MUTED,
-            format!("{} m  ·  Save {}  ·  Read only", s.side, s.revision),
+            format!(
+                "{} m  ·  Save {}  ·  {}",
+                s.side,
+                s.revision,
+                if playable {
+                    "Unsaved play"
+                } else {
+                    "Read only"
+                }
+            ),
         );
         ui.add_space(12.);
         heading(ui, "GO TO LOCATION");
@@ -154,7 +226,12 @@ impl Survey {
         self.panel = Some((ui.painter().clone(), map));
         ui.add_space(10.);
         if ui.button("Return to pass").clicked() && first {
-            self.navigation = Navigation::survey();
+            self.navigation = Navigation::survey(playable);
+        }
+        if playable {
+            ui.add_space(10.);
+            heading(ui, "GRAIN DELIVERY");
+            self.delivery_controls(ui, recording);
         }
         ui.add_space(10.);
         heading(ui, "CAMERA");
@@ -165,6 +242,63 @@ impl Survey {
             "Home  ·  Reset     F4  ·  Stats",
         ] {
             ui.colored_label(MUTED, line);
+        }
+    }
+
+    fn delivery_controls(&mut self, ui: &mut Ui, recording: &mut Recorder) {
+        if let Some(t) = self.live.cache.delivery() {
+            if let Some(board) = &t.supply {
+                let (from, to) = board.bins(0);
+                ui.label(format!(
+                    "{} to {}  ·  {} in store",
+                    from.site, to.site, to.units
+                ));
+            }
+            self.playback.traffic_status(ui, t);
+            self.playback.transport(ui, &mut self.live, recording);
+        } else if self.live.preparing() {
+            ui.label("Checking loaded and return routes…");
+        } else {
+            for (name, selected) in [("From", &mut self.from), ("To", &mut self.to)] {
+                egui::ComboBox::from_label(name)
+                    .selected_text(&self.entrances[*selected])
+                    .show_ui(ui, |ui| {
+                        for (i, id) in self.entrances.iter().enumerate() {
+                            ui.selectable_value(selected, i, id);
+                        }
+                    });
+            }
+            if ui
+                .add_enabled(self.from != self.to, egui::Button::new("Deliver 2 grain"))
+                .clicked()
+            {
+                let from = self.entrances[self.from].clone();
+                let to = self.entrances[self.to].clone();
+                let plan = SupplyPlan {
+                    right_of_way: true,
+                    crews: vec![Crew {
+                        home: from.clone(),
+                        count: 2,
+                    }],
+                    stock: vec![Stock {
+                        site: from.clone(),
+                        good: "grain".into(),
+                        units: 2,
+                    }],
+                    requests: vec![Demand {
+                        from,
+                        to,
+                        good: "grain".into(),
+                        units: 2,
+                    }],
+                    production: vec![],
+                };
+                self.live.error = self.live.execute(Action::Supply { plan }).err();
+                ui.ctx().request_repaint();
+            }
+        }
+        if let Some(error) = &self.live.error {
+            ui.colored_label(GOLD, error);
         }
     }
 
@@ -205,6 +339,14 @@ impl Survey {
         for key in &s.missing {
             p.rect_filled(patch(*key).shrink(gap), round, MUTED);
         }
+        for key in &s.pins {
+            p.rect_stroke(
+                patch(*key).shrink(gap),
+                round,
+                egui::Stroke::new(2., GOLD),
+                egui::StrokeKind::Inside,
+            );
+        }
         // After a jump the worker may still be finishing an old request.
         if let Some(key) = s.pending {
             p.rect_filled(patch(key).shrink(gap), round, GOLD);
@@ -228,11 +370,19 @@ impl Survey {
             p.circle_stroke(point(s.requested), 6., egui::Stroke::new(2., GOLD));
         }
         for (i, label) in [
-            format!(
-                "{} / {} regions loaded",
-                s.resident.len(),
-                s.cells * s.cells
-            ),
+            if s.pins.is_empty() {
+                format!(
+                    "{} / {} regions loaded",
+                    s.resident.len(),
+                    s.cells * s.cells
+                )
+            } else {
+                format!(
+                    "{} loaded  ·  Carrier pins: {}",
+                    s.resident.len(),
+                    s.pins.len()
+                )
+            },
             format!("{} waiting  ·  {} evicted", s.missing.len(), s.evicted),
             format!("{:.2} MiB static geometry", s.gpu_bytes as f64 / 1048576.),
         ]
