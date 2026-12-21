@@ -82,6 +82,23 @@ fn deliveries_do_not_allocate_on_tick_or_leg_changes() {
         strategy_engine::MotionStatus::Blocked { .. }
     ));
 
+    rig.load_support_fixture(include_str!("../scenes/support-roof.json"))
+        .unwrap();
+    rig.remove_support("rig", "roof").unwrap();
+    send(
+        &mut rig,
+        r#"{"op":"travel","route":{"points":[[0,5],[0,0]]},"width":0.6,"height":1.8,"speed":2}"#,
+    );
+    let before = ALLOCATIONS.load(Relaxed);
+    for _ in 0..60 {
+        rig.execute(Command::Step { ticks: 1 }).unwrap();
+    }
+    assert_eq!(ALLOCATIONS.load(Relaxed), before);
+    assert!(matches!(
+        rig.motion().unwrap().status,
+        strategy_engine::MotionStatus::Blocked { .. }
+    ));
+
     // All fixtures run inline. Include the first step, every admission and
     // both sides of each restock, but not command parsing or serialization.
     let mut s = Session::default();
