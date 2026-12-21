@@ -247,7 +247,7 @@ impl Model {
         let mut floor = 0.;
         let mut on: Option<&str> = None;
         for (i, other) in self.slots.iter().enumerate() {
-            if i == falling {
+            if i == falling || i == removed {
                 continue;
             }
             let Some(center) = other.position() else {
@@ -262,7 +262,7 @@ impl Model {
             if d.y < ext.y + half.y {
                 return Err("fall starts inside another block");
             }
-            if i == removed || p.y > start.y {
+            if p.y > start.y {
                 continue;
             }
             let top = p.y + ext.y;

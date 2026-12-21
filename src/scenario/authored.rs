@@ -1,6 +1,7 @@
 //! Opt-in inputs for an authored region extent, not a resident manifest or bake.
 use super::{Canonical, Command, Scenario, Section, load, read};
-use crate::Plan;
+use crate::{Plan, Session, World, regions::SIDE, routes::projection, spatial::Bounds};
+use glam::DVec2;
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -68,12 +69,12 @@ impl AuthoredSource {
         &self.source
     }
 
-    /// Minimum world X and Z in metres, not a translation of the plan.
+    /// Unvalidated minimum world X and Z in metres, not a translation of the plan.
     pub fn origin_m(&self) -> [i32; 2] {
         self.extent.origin_m
     }
 
-    /// Page counts in X and Z. Version 1 uses 48 m pages and flat dry exterior.
+    /// Unvalidated page counts in X and Z. Version 1 uses 48 m pages and flat dry exterior.
     pub fn regions(&self) -> [u32; 2] {
         self.extent.regions
     }
@@ -102,5 +103,105 @@ impl AuthoredSource {
         regions.feed(&mut section);
         exterior.feed(&mut section);
         Some(section.finish())
+    }
+}
+
+/// A checked square of 48 m pages in the original world coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuthoredBounds {
+    origin_m: [i32; 2],
+    upper_m: [i32; 2],
+}
+
+impl AuthoredBounds {
+    fn new(extent: &Extent) -> Result<Self, String> {
+        let origin_m = extent.origin_m;
+        if origin_m.iter().any(|m| m % SIDE != 0) {
+            return Err("unaligned region origin".into());
+        }
+        let [x, z] = extent.regions;
+        if x != z || !(1..=64).contains(&x) {
+            return Err("invalid region dimensions".into());
+        }
+        let width = x as i32 * SIDE;
+        let [east, south] = origin_m.map(|m| m.checked_add(width).ok_or("region extent overflow"));
+        Ok(Self {
+            origin_m,
+            upper_m: [east?, south?],
+        })
+    }
+
+    pub fn origin_m(self) -> [i32; 2] {
+        self.origin_m
+    }
+
+    pub fn upper_m(self) -> [i32; 2] {
+        self.upper_m
+    }
+
+    /// Interior seams belong to the positive side. Only the exact outer
+    /// maximum belongs to the preceding page. Never clamp exterior points.
+    pub fn owner(self, at: [f64; 2]) -> Option<[u32; 2]> {
+        let mut key = [0; 2];
+        for i in 0..2 {
+            let lo = self.origin_m[i];
+            let hi = self.upper_m[i];
+            if !(f64::from(lo)..=f64::from(hi)).contains(&at[i]) {
+                return None;
+            }
+            // Floor in world space first. Subtracting a negative origin in
+            // floating point can round a point just before a seam onto it.
+            let cell = if at[i] == f64::from(hi) {
+                hi - 1
+            } else {
+                at[i].floor() as i32
+            };
+            key[i] = ((cell - lo) / SIDE) as u32;
+        }
+        Some(key)
+    }
+
+    fn fits(self, world: &World) -> bool {
+        let inside = |p: DVec2| self.owner(p.to_array()).is_some();
+        let covers = |b: Bounds| inside(b.min) && inside(b.max);
+        if let Some(field) = &world.relief {
+            let corner = DVec2::splat(f64::from(field.plan.half()));
+            if !inside(-corner) || !inside(corner) {
+                return false;
+            }
+        }
+        // Check full authored parcels, even when only a trunk blocks travel.
+        // Span envelopes include the oriented deck, banks and stair flight.
+        if !world.sites.values().all(|site| covers(site.parcel(0.)))
+            || !world
+                .spans
+                .values()
+                .all(|span| covers(projection(span.envelope())))
+        {
+            return false;
+        }
+        // The rectangle is convex. Checking every resolved vertex is
+        // sufficient for the centre lines, not for swept clearance.
+        let view = world.snapshot();
+        view.roads()
+            .chain(view.paths.values().flatten())
+            .all(|road| road.iter().copied().all(inside))
+    }
+}
+
+impl AuthoredSource {
+    /// Resolve a scratch map and check placement, not render or route budgets.
+    pub fn preflight(self) -> Result<AuthoredBounds, String> {
+        let bounds = AuthoredBounds::new(&self.extent)?;
+        // Even an in-bounds stair leads to a shelf wider than any v1 extent.
+        if self.plan.terrace.is_some() {
+            return Err("authored source cannot contain a terrace".into());
+        }
+        let mut scratch = Session::default();
+        scratch.execute(Command::Map { plan: self.plan })?;
+        if !bounds.fits(&scratch.world) {
+            return Err("authored geometry outside extent".into());
+        }
+        Ok(bounds)
     }
 }

@@ -516,7 +516,7 @@ fn settlement_view_picks_the_three_workplaces() {
     ] {
         let Reply::Pick { site: hit, .. } = street
             .execute(Command::Pick {
-                camera: SETTLEMENT,
+                camera: SETTLEMENT.into(),
                 pixel,
                 cutaway: None,
             })

@@ -199,6 +199,25 @@ fn post_loss_moves_one_beam_and_blocks_the_next_trip() {
 }
 
 #[test]
+fn removed_post_cannot_obstruct_its_own_beam() {
+    let mut blocks: Vec<Value> = serde_json::from_str(RIG).unwrap();
+    let post = blocks
+        .iter_mut()
+        .find(|b| b["group"]["id"] == "post")
+        .unwrap();
+    // The top 30 cm of the post overlap the beam at y = 2.5..3 m.
+    post["center"] = json!([-1.75, 1.4, -2]);
+    post["size"] = json!([0.5, 2.8, 0.5]);
+    let mut s = rig(&Value::Array(blocks).to_string());
+    let edit = remove(&mut s, "post");
+    assert_eq!(edit["settled"]["id"], "beam");
+    assert_eq!(
+        edit["settled"]["state"],
+        json!({"status":"settled","center":[0.,0.25,-2.],"on":null})
+    );
+}
+
+#[test]
 fn unsupported_edits_are_atomic() {
     let absent = "site has no authored support groups";
     refused(&mut Session::default(), "post", absent);
@@ -393,28 +412,44 @@ fn remove_support_wire_is_strict_and_replayable() {
         io::Write,
         process::{Command, Stdio},
     };
-    let mut child = Command::new(env!("CARGO_BIN_EXE_strategy-engine"))
-        .args(["--support-fixture", "scenes/support.json"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    for cmd in [
-        json!({"op":"remove_support","site":"rig","slot":"post","extra":true}),
-        json!({"op":"remove_support","site":"rig","slot":"post"}),
-        json!({"op":"inspect"}),
-        json!({"op":"fingerprint"}),
-        json!({"op":"remove_support","site":"rig","slot":"post"}),
-        json!({"op":"inspect"}),
-        json!({"op":"fingerprint"}),
-    ] {
-        writeln!(input, "{cmd}").unwrap();
+    let run = |args: &[&str], commands: &[Value]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_strategy-engine"))
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        for cmd in commands {
+            writeln!(input, "{cmd}").unwrap();
+        }
+        drop(input);
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let edit = json!({"op":"remove_support","site":"rig","slot":"post"});
+    // The scenario host starts in an ordinary resident session.
+    for args in [&[][..], &["--scenario", "scenes"]] {
+        let raw = run(args, std::slice::from_ref(&edit));
+        assert_eq!(
+            serde_json::from_str::<Value>(&raw).unwrap(),
+            json!({"result":"error","error":"remove_support requires an unrecorded support fixture"}),
+            "{args:?}"
+        );
     }
-    drop(input);
-    let out = child.wait_with_output().unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    let raw = String::from_utf8(out.stdout).unwrap();
+    let raw = run(
+        &["--support-fixture", "scenes/support.json"],
+        &[
+            json!({"op":"remove_support","site":"rig","slot":"post","extra":true}),
+            edit.clone(),
+            json!({"op":"inspect"}),
+            json!({"op":"fingerprint"}),
+            edit,
+            json!({"op":"inspect"}),
+            json!({"op":"fingerprint"}),
+        ],
+    );
     let lines: Vec<_> = raw.lines().collect();
     let at = |i: usize| serde_json::from_str::<Value>(lines[i]).unwrap();
     assert!(at(0)["error"].as_str().unwrap().contains("unknown field"));

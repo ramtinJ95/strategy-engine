@@ -110,16 +110,19 @@ mod tests {
 
     #[test]
     fn scan_reads_each_vertex_in_the_window_once_and_nothing_else() {
-        let reads = std::cell::RefCell::new(std::collections::BTreeSet::new());
-        scan([7, -3], [9, -2], |x, z| {
-            assert!(
-                (7..=9).contains(&x) && (-3..=-2).contains(&z),
-                "outside: {x}, {z}"
-            );
-            assert!(reads.borrow_mut().insert((x, z)), "duplicate: {x}, {z}");
-            None
-        });
-        assert_eq!(reads.into_inner().len(), 6);
+        for stage in [None, Some(0.)] {
+            let reads = std::cell::RefCell::new(std::collections::BTreeSet::new());
+            let report = scan([7, -3], [9, -2], |x, z| {
+                assert!(
+                    (7..=9).contains(&x) && (-3..=-2).contains(&z),
+                    "outside: {x}, {z}"
+                );
+                assert!(reads.borrow_mut().insert((x, z)), "duplicate: {x}, {z}");
+                stage
+            });
+            assert_eq!(reads.into_inner().len(), 6);
+            assert_eq!(report.wet_samples, if stage.is_some() { 6 } else { 0 });
+        }
     }
 
     #[test]

@@ -514,6 +514,59 @@ fn daylight_fitted_culling_matches_all_casters() {
 }
 
 #[test]
+#[ignore = "open hall versus the complete mesh and physical roof; requires a wgpu adapter"]
+fn building_visibility_open_hall_keeps_the_room_in_both_passes() {
+    let mut r = Renderer::new().unwrap();
+    let mut w = load("open-hall");
+    let cam = Camera {
+        size: [320, 200],
+        span: 14.,
+        tilt: Some(80.),
+        yaw: 0.,
+        ..Default::default()
+    }
+    .resolve()
+    .unwrap();
+    let target = r.target(cam.size);
+    let open = pair(&r, &w);
+    let [full, live] = compare(&mut r, &open, &target, cam, None);
+    assert_eq!(live.last_static.camera, full.last_static.camera);
+    assert_eq!(live.last_static.shadow, full.last_static.shadow);
+    let sun = r.readback(r.shadow.texture()).unwrap();
+    let color = r.readback(&target.output).unwrap();
+
+    let mut site = w.sites["hall"].plan.clone();
+    site.construction.as_mut().unwrap().roof = crate::Roof::Gable;
+    site.roof_rise = Some(2.);
+    w.place("hall".into(), site).unwrap();
+    let covered = pair(&r, &w);
+    let [_, shut] = compare(&mut r, &covered, &target, cam, None);
+    let shade = r.readback(r.shadow.texture()).unwrap();
+    let [_, lifted] = compare(&mut r, &covered, &target, cam, Some("hall"));
+    // Both expose the same parts to the eye. Only lifting retains the roof's shadow.
+    assert_eq!(lifted.last_static.camera, live.last_static.camera);
+    // Two gable sides (39 triangles each) and two chimney blocks (24)
+    // replace eight hearth and ten furniture blocks for the eye. The
+    // covered sun pass still draws the hearth. Each block has 12 triangles.
+    assert_eq!(
+        live.last_static.camera + 102,
+        shut.last_static.camera + 18 * 12
+    );
+    assert_eq!(
+        live.last_static.shadow + 102,
+        shut.last_static.shadow + 10 * 12
+    );
+    assert_eq!(lifted.last_static.shadow, shut.last_static.shadow);
+    assert!(shade == r.readback(r.shadow.texture()).unwrap());
+    assert!(shade != sun);
+    assert!(color != r.readback(&target.output).unwrap());
+    eprintln!(
+        "open hall: {:?}, roof on: {:?}, lifted: {:?}",
+        live.last_static, shut.last_static, lifted.last_static
+    );
+}
+
+#[test]
 #[ignore = "sun through an east-facing doorway; requires a wgpu adapter"]
 fn building_visibility_east_sun() {
     let mut r = Renderer::new().unwrap();

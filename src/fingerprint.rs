@@ -38,26 +38,35 @@ impl Section {
     }
 
     pub fn plan(world: &World) -> Self {
-        Self::plan_with_sites(world, world.sites.iter().map(|(id, site)| (id, &site.plan)))
+        Self::plan_with_sites(
+            world,
+            world.sites.iter().map(|(id, site)| (id, &site.plan)),
+            world.environment.weather,
+        )
     }
 
     pub fn resolved_plan(plan: &crate::Plan) -> Self {
-        Self::plan_with_sites(plan, plan.sites.iter())
+        Self::plan_with_sites(plan, plan.sites.iter(), plan.environment.weather)
     }
 
     fn plan_with_sites<'a>(
         plan: &impl Canonical,
         sites: impl Iterator<Item = (&'a String, &'a Site)>,
+        weather: Option<crate::Weather>,
     ) -> Self {
         let mut section = Self::new("plan");
         plan.feed(&mut section);
-        // Keep v1 bytes unchanged for old plans. Length-framed pairs in
-        // site ID order run to the end of this section.
+        // Length-framed pairs in site ID order. A dot cannot occur in a
+        // site ID, so the framed weather label cannot start another pair.
         for (id, site) in sites {
             if let Some(level) = &site.level {
                 id.feed(&mut section);
                 level.feed(&mut section);
             }
+        }
+        if let Some(weather) = weather {
+            "weather.v1".feed(&mut section);
+            weather.feed(&mut section);
         }
         section
     }
@@ -166,7 +175,7 @@ macro_rules! numbers {
         }
     )+};
 }
-numbers!(u8, u16, u32, u64, i32, f32, f64);
+numbers!(u8, u16, u32, u64, i16, i32, f32, f64);
 
 impl Canonical for usize {
     fn feed(&self, out: &mut Section) {
@@ -311,7 +320,7 @@ tags!(Side { North = 0, East = 1, South = 2, West = 3 });
 tags!(Landmark { Sails = 0, TwinStacks = 1, Lantern = 2 });
 tags!(Prop { Oak = 0, Fir = 1, Boulder = 2 });
 tags!(Archetype { House = 0, Mill = 1, Store = 2 });
-tags!(Roof { Gable = 0, Hip = 1 });
+tags!(Roof { Gable = 0, Hip = 1, Open = 2 });
 tags!(CrownClearance { Setback = 0, Model = 1 });
 tags!(Bay { Window = 0, Slit = 1, Solid = 2 });
 tags!(Finish { Lime = 0, Ochre = 1, Sage = 2, Chalk = 3, Tile = 4, Clay = 5, Slate = 6,

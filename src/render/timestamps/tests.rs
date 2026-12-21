@@ -292,7 +292,8 @@ fn scripted_profile_joins_only_retained_paints_without_allocating() {
         samples[15],
         json!({
             "serial":116, "ticks":null, "throttle_ns":0, "update_ns":0, "step_ns":0, "prepare_ns":0,
-            "scene_ns":0, "ui_ns":13, "gpu":{"status":"ready","ui_ns":20.0}
+            "scene_ns":0, "ui_ns":13, "gpu":{"status":"ready","ui_ns":20.0},
+            "upload_bytes":{"static_scene":0,"dynamic":0,"region_pages":0,"ui":0}
         })
     );
     assert_eq!(samples[23]["gpu"], json!({"status":"ready","ui_ns":7.5}));

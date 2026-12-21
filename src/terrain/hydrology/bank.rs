@@ -1,5 +1,5 @@
 //! Reconcile the proposed bed with the fitted water stages on the 1 m lattice.
-use super::{MARGIN, River, Sample, TOLERANCE, Work, smooth};
+use super::{Bed, MARGIN, River, Sample, TOLERANCE, Work, smooth};
 use glam::{DVec2, IVec2};
 use std::collections::{HashMap, VecDeque};
 
@@ -218,6 +218,7 @@ impl Bank {
         points: &mut [Self],
         length: f64,
         terminal: f64,
+        bed: Bed,
         work: &mut Work,
     ) -> Result<(), String> {
         let mut order: Vec<_> = (0..points.len())
@@ -244,7 +245,10 @@ impl Bank {
             let floor = 0.05 + 0.075 * (1. - smooth((rate - 2.) / 3.));
             let outlet = 1. - smooth((length - p.along - 10.) / 6.);
             let spring = 1. - smooth(p.along / 14.);
-            let peak = floor + (0.132 + 0.028 * outlet) * rate + 0.11 * rate * spring;
+            let mut peak = floor + (0.132 + 0.028 * outlet) * rate + 0.11 * rate * spring;
+            if let Bed::Deepen(at) = bed {
+                peak += 0.20 * (1. - smooth(p.at.as_dvec2().distance(at) / 4.));
+            }
             let target =
                 (p.native - p.stage + peak * (1. - smooth(p.distance / radius))).min(MAX_CUT);
             if p.cut >= target || p.stage == terminal {
@@ -794,7 +798,7 @@ impl River {
         height: impl Fn(DVec2) -> f64,
         half: i32,
         pass: i32,
-        require_lake: bool,
+        bed: Bed,
         work: &mut Work,
     ) -> Result<Option<Vec<super::current::Flow>>, String> {
         let mut sections: Vec<_> = self
@@ -802,7 +806,7 @@ impl River {
             .into_iter()
             .filter(|(p, _)| p.abs().max_element() < half && p.x.abs() > pass)
             .collect();
-        if require_lake && !self.lakes.contains(&true) {
+        if matches!(bed, Bed::Lake) && !self.lakes.contains(&true) {
             return Ok(None);
         }
         sections.sort_unstable_by_key(|(p, _)| (p.y, p.x));
@@ -879,7 +883,7 @@ impl River {
 
         Bank::constrain(&mut points, source, work)?;
         let terminal = self.path.last().unwrap().head;
-        Bank::capacity(&mut points, *arc.last().unwrap(), terminal, work)?;
+        Bank::capacity(&mut points, *arc.last().unwrap(), terminal, bed, work)?;
         Bank::connected(&points, source, work)?;
         Bank::finish(&mut points, terminal, work)?;
         // Two bounded passes tighten station constraints. check_profile
@@ -949,4 +953,39 @@ impl River {
         }
         Ok(Some(channel))
     }
+}
+
+#[test]
+fn final_throat_bonus_is_capped_before_trying_smaller_cones() {
+    // Isolate one wet spring vertex with no tighter neighbour constraints.
+    // 3.95 m to the stage + 0.4759 m ordinary target + 0.20 m exceeds
+    // 4.5 m. An uncapped first trial would fail and pick a smaller cut.
+    let cut = |bed| {
+        let mut points = [Bank {
+            at: IVec2::ZERO,
+            links: [0; 8],
+            native: 4.,
+            slope: 0.,
+            stage: 0.05,
+            along: 0.,
+            segment: 0,
+            t: 0.,
+            flat: false,
+            edge: 10.,
+            margin: 4.,
+            distance: 0.,
+            desired: 0.,
+            cut: 3.975,
+            bank: 0.05,
+            wet: true,
+            sample: Sample {
+                discharge_lps: 1450.,
+                ..Sample::default()
+            },
+        }];
+        Bank::capacity(&mut points, 32., -0.06, bed, &mut Work::new(48)).unwrap();
+        points[0].cut
+    };
+    assert!((cut(Bed::Channel) - 4.4259).abs() < 1e-12);
+    assert_eq!(cut(Bed::Deepen(DVec2::ZERO)), 4.5);
 }
