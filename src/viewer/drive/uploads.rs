@@ -56,6 +56,8 @@ fn check_totals(reply: &Value) {
 fn profile_uploads_separate_initial_geometry_and_cached_ui() {
     // Terrain + ribbons + sites from the two fixed plans. Layout supplies
     // 20 bytes/vertex + 4/index and no new texels on the first idle paint.
+    // Both UI pins are deliberate; revisit them after sidebar text or
+    // layout changes and egui upgrades.
     for (scene, initial, ui) in [
         ("town", 5_898_512, 94_148), // 88+191736+5706688; 2962 vertices, 8727 indices
         ("supply", 187_032, 73_816), // 7032+15944+164056; 2408 vertices, 6414 indices
@@ -118,12 +120,71 @@ fn profile_uploads_separate_initial_geometry_and_cached_ui() {
     }
 }
 
+// One paint, two real Viewer::show calls. Skip the UI composite: this
+// isolates the scene submissions, which end before egui accepts a layout.
+fn relayout(d: &mut Driver) {
+    let input = egui::RawInput {
+        time: Some(d.clock.seconds()),
+        focused: true,
+        ..Default::default()
+    };
+    d.viewer.recording.begin();
+    let mut submitted = 0;
+    let mut out = d.ctx.run_ui(input, |ui| {
+        d.viewer.show(ui).unwrap();
+        if ui.ctx().current_pass_index() == 0 {
+            submitted = render::SUBMITTED_BYTES.get();
+            assert!(submitted > 0);
+            ui.ctx().request_discard("repeat layout after the upload");
+        } else {
+            assert_eq!(render::SUBMITTED_BYTES.get(), submitted);
+            assert_eq!(d.viewer.stats.draw_calls, 0);
+        }
+    });
+    out.textures_delta.clear();
+    assert_eq!(out.platform_output.num_completed_passes, 2);
+    d.viewer.recording.finish(None, None);
+}
+
+#[test]
+fn profile_uploads_survive_a_second_layout_pass() {
+    let mut d = driver(Path::new("scenes/courtyard.json"));
+    let Mode::Edit(w) = &mut d.viewer.mode else {
+        unreachable!()
+    };
+    // A different terrain forces a fresh upload. Load just Supply's
+    // map, without its trial: one 144-byte uniform, no walkers.
+    let map = include_str!("../../../scenes/supply.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    w.editor.edit(serde_json::from_str(map).unwrap());
+    assert!(w.editor.dirty);
+    start(&mut d);
+    relayout(&mut d);
+    let reply = read(&mut d);
+    assert_eq!(reply["samples"].as_array().unwrap().len(), 1);
+    let bytes = &reply["samples"][0]["upload_bytes"];
+    assert_eq!(bytes["static_scene"], 7_032 + 15_944 + 164_056);
+    assert_eq!(bytes["dynamic"], 144);
+    assert_eq!(bytes["region_pages"], 0);
+    check_totals(&reply);
+
+    // Streamed uploads happen only in survey mode. Repeat the held
+    // page check there so region_pages has a nonzero first pass too.
+    held_page(true);
+}
+
 #[test]
 fn profile_uploads_count_a_page_while_the_previous_image_is_held() {
+    held_page(false);
+}
+
+fn held_page(rerun: bool) {
     struct Bake(std::path::PathBuf);
     impl Drop for Bake {
         fn drop(&mut self) {
-            std::fs::remove_file(&self.0).unwrap();
+            let _ = std::fs::remove_file(&self.0);
         }
     }
     let path = std::env::temp_dir().join(format!(
@@ -163,7 +224,12 @@ fn profile_uploads_count_a_page_while_the_previous_image_is_held() {
         let published = r.published;
         s.stage(Instant::now() + Duration::from_secs(10)).unwrap();
         start(&mut d);
-        let f = d.frame(Action::Advance { frames: 1 }).unwrap();
+        let f = if rerun && key == [6, 1] {
+            relayout(&mut d);
+            d.frame(Action::Observe {}).unwrap()
+        } else {
+            d.frame(Action::Advance { frames: 1 }).unwrap()
+        };
         let status = f.view.regions.unwrap();
         assert_eq!(status.published, published + 1);
         assert!(status.resident.contains(&key));
