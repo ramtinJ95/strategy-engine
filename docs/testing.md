@@ -301,6 +301,21 @@ valley** restores the opening inputs. Both check the *current* sites and
 roads. **Reset layout** instead discards all edits. Baked surveys don't
 offer these controls.
 
+Edits apply in layer order: land, then water, then the authored sites,
+roads and walls, then generated cover. Each layer is a function of the
+layers above it plus its own inputs, and every edit to land, water or an
+authored place replants the cover, so the map always equals its layers
+evaluated in order. A land or water edit keeps every authored site, road
+and wall, and refuses a change that would put them in the river, a relief
+band or behind a wall without access. Cover gives way instead: a building,
+wall or rock placed on a generated tree moves the tree. Generated trees and
+rocks pass the same placement checks as authored sites, so an exported plan
+always reopens. Each cover slot keeps its own random stream, so undo and
+reset return the same planting. Editing a tree or rock (by command or in
+the exported JSON) makes it authored: the inspector shows it as kept, and
+later edits leave it in place. Cancelling a drag restores the map exactly.
+The plan's `cover` section lists the slots still generated.
+
 Scene JSONL and headless sessions can apply both inputs in one command,
 without requiring an intermediate river to fit:
 
@@ -310,7 +325,8 @@ without requiring an intermediate river to fit:
 
 In `--drive`, `{"op":"stage_valley","seed":111,"peak":13,"half_pass":10,"runoff_mm_day":25,"release_lps":1600}`
 sets the same draft as the sidebar. Omit a field to keep its draft value.
-Click **Preview valley**, then `settle` and check `editor_error` and `valley.phase`.
+Click **Preview valley**, then `settle` and check `editor_error`, `valley.phase`
+and `valley.cover` (generated slots and how many moved).
 The committed `world`, `valley.draft` and original generation `recipe` are
 separate. Use `settle` after undo or reset, too.
 **Copy map JSON** returns the clipboard text on that action, without the
@@ -327,6 +343,7 @@ moving while the land stands still.
 "$bin" --drive scenes/river.jsonl < tests/traces/valley-preview.jsonl > target/valley.jsonl
 jq -se 'all(.[]; .result == "frame" and .editor_error == null) and
   .[4].valley.phase == "preview" and .[4].world.relief.seed == 73 and
+  .[4].valley.cover.moved > 0 and .[24].world.sites == .[0].world.sites and
   [.[19,21,24].world.hydrology.spillway.release_lps] == [1900,1600,1450] and
   .[19].surface_current_mps > .[21].surface_current_mps and
   .[24].surface_current_mps == .[0].surface_current_mps' target/valley.jsonl
