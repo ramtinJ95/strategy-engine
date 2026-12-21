@@ -291,23 +291,15 @@ fn start_path_keeps_its_own_level_before_the_stairs() {
     let snapshot = world.snapshot();
     // Both doors are 13.5 - 2 m from the centre. Leave by 0.75 m,
     // then join the authored deck or tunnel at its 9.25 m endpoint.
-    for (from, to, level, points) in [
-        (
-            "east",
-            "north",
-            "ridge",
-            [[11.5, 0.], [10.75, 0.], [9.25, 0.]],
-        ),
-        (
-            "north",
-            "east",
-            "ground",
-            [[0., -11.5], [0., -10.75], [0., -9.25]],
-        ),
-    ] {
+    let east = ("east", "ridge", [[11.5, 0.], [10.75, 0.], [9.25, 0.]]);
+    let north = ("north", GROUND, [[0., -11.5], [0., -10.75], [0., -9.25]]);
+    for ((from, start, first), (to, end, last)) in [(east, north), (north, east)] {
         let via = snapshot.between(from, to).unwrap();
-        for (p, at) in via[..3].iter().zip(points) {
-            assert_eq!((p.at.to_array(), p.level), (at, level));
+        for (p, at) in via[..3].iter().zip(first) {
+            assert_eq!((p.at.to_array(), p.level), (at, start));
+        }
+        for (p, at) in via[via.len() - 3..].iter().rev().zip(last) {
+            assert_eq!((p.at.to_array(), p.level), (at, end));
         }
     }
 }
