@@ -303,7 +303,7 @@ impl Sites {
 
 // Routes depend on the ordered plots (including prop footprints), not on
 // wall kits, door swings or paint. Terrain changes also invalidate ribbons.
-// Yard props ride on the ribbon page: their archetype and seed count too.
+// Yard props ride on the ribbon page: each building's yard key counts too.
 #[derive(Clone, PartialEq)]
 struct Plot {
     support: Option<Arc<crate::SiteSupport>>,
@@ -311,7 +311,7 @@ struct Plot {
     max: DVec2,
     door: Option<Side>,
     disconnected: bool,
-    yard: (Option<crate::Archetype>, Option<u32>),
+    yard: Option<(crate::Archetype, Option<u32>, Vec<crate::spatial::Bounds>)>,
 }
 
 struct Ribbons {
@@ -345,7 +345,7 @@ impl Ribbons {
                 max: bounds.max,
                 door: s.door,
                 disconnected: s.disconnected,
-                yard: (s.construction.map(|c| c.archetype), s.asset_seed),
+                yard: crate::dressing::yard_key(world, s),
             }
         })
     }
@@ -726,10 +726,11 @@ impl Renderer {
         if can_pack {
             let ground = Mesh::ground(world, wear);
             let terrain_bytes = ground.bytes();
-            let base = ground
-                .with_ribbons(&snapshot)
-                .with_dressing(&crate::dressing::resident(&snapshot));
+            let base = ground.with_ribbons(&snapshot);
+            // The cap measures the background; a village's yard props ride
+            // along so that dressing it costs no extra draws.
             if base.bytes() <= 64 * 1024 {
+                let base = base.with_dressing(&crate::dressing::resident(&snapshot));
                 debug_assert!(base.sections.is_empty() && base.chunks.is_empty());
                 return Ok(Surface::Packed {
                     base: Mesh {

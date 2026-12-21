@@ -5,11 +5,12 @@
 //! then the two side walls in seeded order, then the back. Each group
 //! stands side by side just outside one wall,
 //! inside the building's own setback, at the first position along the
-//! wall where every prop clears every door apron, road and path ribbon,
-//! the building's own projecting reach (loading canopy, wheel), anything
-//! it builds outside its walls below prop height (a landing, an open door
-//! leaf) and every other site. Props are dressing, not sites: nothing here is saved,
-//! picked or routed around, and the same inputs always give the same yard.
+//! wall where every prop clears every door apron and leaf swing, road and
+//! path ribbon, the building's own projecting reach (loading canopy,
+//! wheel), anything it builds outside its walls below prop height (a
+//! landing) and every other site. Props are dressing, not sites: nothing
+//! here is saved, picked or routed around, and the same inputs always give
+//! the same yard, however far its doors stand open.
 use crate::geometry::Model;
 use crate::kit::dressing::{DRESSING, Prim};
 use crate::routes::{PATH_RADIUS, ROAD_RADIUS};
@@ -29,6 +30,10 @@ const STEP: f64 = 0.25;
 const SLOT: u32 = 0x5941_5244;
 /// Flat ground paint (worn aprons, flagstones) lies below this lift.
 const LIFT: f64 = 0.03;
+/// An outward leaf is at most 1.6 * 0.68 m wide, hinged at one jamb, so at
+/// any angle it stays within this half-width of the doorway's centre line
+/// and twice this out from the wall. Fitted leaves swing inward.
+const SWING: f64 = 0.65;
 
 /// One prop in the world: a kit part in a frame, as a shared-part
 /// placement. Units are along the wall, up, and out from the wall.
@@ -66,6 +71,7 @@ impl<'a> Clearance<'a> {
 
     pub(crate) fn site(&mut self, id: &'a str, site: &Site) {
         self.aprons.extend(site.door_apron());
+        self.aprons.extend(swing(site));
         self.sites.push((id, site.padded(0.)));
     }
 
@@ -85,8 +91,17 @@ impl<'a> Clearance<'a> {
     }
 }
 
+/// The reach of a door leaf at every angle, so that a yard never depends
+/// on how far a door stands open.
+fn swing(site: &Site) -> Option<Bounds> {
+    let (door, start) = site.entrance()?;
+    let out = (start - door).normalize() * (SWING - 0.05);
+    Some(Bounds::segment(door, door + out).expanded(SWING))
+}
+
 /// The parts a building raises outside its own walls, up to the height of
-/// the tallest prop: a landing, an open leaf, canopy posts, a wheel.
+/// the tallest prop: a landing, canopy posts, a wheel. Door leaves are
+/// left to [`swing`].
 fn low_parts(site: &PlacedSite, floor: f32) -> Vec<Bounds> {
     let skin = site.parcel(GAP);
     let floor = f64::from(floor);
@@ -96,10 +111,16 @@ fn low_parts(site: &PlacedSite, floor: f32) -> Vec<Bounds> {
             .values()
             .map(|i| f64::from(i.size[1]))
             .fold(0., f64::max);
+    let leaves: Vec<_> = (site.model.sections.iter())
+        .filter(|s| s.part == crate::Part::Door)
+        .map(|s| s.range.clone())
+        .collect();
     site.model
         .pieces
         .iter()
-        .filter_map(|&(shape, _)| {
+        .enumerate()
+        .filter(|(i, _)| !leaves.iter().any(|r| r.contains(i)))
+        .filter_map(|(_, &(shape, _))| {
             let [lo, hi] = Model::footprint(std::iter::once(shape));
             let rect = Bounds {
                 min: lo.xz(),
@@ -224,16 +245,36 @@ pub(crate) fn resident(scene: &crate::Snapshot) -> Vec<Placed> {
     }
     let mut out = Vec::new();
     for (id, site) in &world.sites {
-        if site.owner() == crate::terrain::GROUND {
-            let floor = site
-                .support
-                .as_ref()
-                .map_or_else(|| world.surface(site.center).0, |s| s.elevation);
-            let floor = floor as f32;
+        if let Some(floor) = floor(world, site) {
             yard(id, site, floor, &clear, &mut out);
         }
     }
     out
+}
+
+/// The ground a building's yard stands on; none for one on a span deck.
+fn floor(world: &crate::World, site: &PlacedSite) -> Option<f32> {
+    (site.owner() == crate::terrain::GROUND).then(|| {
+        let floor = site
+            .support
+            .as_ref()
+            .map_or_else(|| world.surface(site.center).0, |s| s.elevation);
+        floor as f32
+    })
+}
+
+/// What one building's yard reads besides the plots and ribbons around
+/// it: its archetype, its seed and the low parts it builds outside its
+/// walls. A cache keyed on this and the plots re-dresses exactly when
+/// the yard could move, and not on a tree edit or a repaint.
+pub(crate) fn yard_key(
+    world: &crate::World,
+    site: &PlacedSite,
+) -> Option<(Archetype, Option<u32>, Vec<Bounds>)> {
+    site.door?;
+    let floor = floor(world, site)?;
+    let archetype = site.construction.map_or(Archetype::House, |c| c.archetype);
+    Some((archetype, site.asset_seed, low_parts(site, floor)))
 }
 
 #[cfg(test)]
@@ -314,5 +355,16 @@ mod tests {
                 }
             }
         }
+        // The renderer keys yards without door angles: a plain hut's leaf
+        // swings out, and opening it wide must not move its yard.
+        let keys = [0., 90.].map(|angle| {
+            let mut hut = Site::new([0., 0.], [6., 6.], Some(Side::South));
+            hut.door_angle = Some(angle);
+            let mut world = crate::World::default();
+            world.place("hut".into(), hut).unwrap();
+            yard_key(&world, &world.sites["hut"])
+        });
+        assert!(keys[0].is_some());
+        assert_eq!(keys[0], keys[1]);
     }
 }
