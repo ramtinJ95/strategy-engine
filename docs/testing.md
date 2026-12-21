@@ -7477,6 +7477,15 @@ not existing reservations, loads or tickets. Drafts append two length-prefixed
 strings: `dispatch.v1` and the canonical host-wrapped module. The working-street
 byte comparison covers the ten pinned replies, not a scripted fingerprint.
 
+A scripted supply trial can run beside a damaged rig through the Rust
+session API. Start with `Session::dispatch_draft`, load the support fixture,
+remove the post **before** starting a trial, then start supply. The CLI
+accepts only one of `--apply-dispatch` and `--support-fixture`. The combined
+hash uses `plan`, `initializer` (including the draft), `clock`, `residents`,
+`lanes`, `supply`, `production`, `work`, `custody`, then `support`. Run
+`cargo test --locked --features luau-dispatch --test support scripted_supply`
+with the checker configured above.
+
 **DispatchV1.** A UTF-8 regular file (≤4,096 bytes) starts with `--!strict`.
 Write zero or more `if CONDITION then return VALUE end` lines and one
 final `return VALUE`, separating tokens with spaces. See the [reference

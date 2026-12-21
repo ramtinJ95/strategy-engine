@@ -287,6 +287,38 @@ fn only_damage_appends_the_canonical_support_section() {
     assert!(s.world.snapshot().damaged_rig.is_none());
 }
 
+#[cfg(feature = "luau-dispatch")]
+#[test]
+fn scripted_supply_keeps_support_last_in_the_combined_fingerprint() {
+    let draft = std::path::Path::new("tests/dispatch/working-street.luau");
+    let run = |mut s: Session| {
+        s.load_support_fixture(RIG).unwrap();
+        remove(&mut s, "post");
+        beside_rig(&mut s);
+        reply(
+            &mut s,
+            json!({"op":"supply","plan":{
+                "crews":[{"home":"store","count":1}],
+                "stock":[{"site":"store","good":"grain","units":1}],
+                "requests":[{"from":"store","to":"mill","good":"grain","units":1}]
+            }}),
+        );
+        serde_json::from_slice::<Value>(&reply(&mut s, json!({"op":"fingerprint"}))).unwrap()
+    };
+    let mut native = run(Session::default());
+    let mut scripted = run(Session::dispatch_draft(draft).unwrap());
+    // The reference rule changes only the initializer. The combined vector
+    // also pins support after custody, which the sorted section map cannot.
+    assert_eq!(
+        scripted["combined"],
+        "42f4fdf8d853e27855de93b9730d886b8ccad1fe8ca76e9046f2a62f545b93b8"
+    );
+    let native = native["sections"].as_object_mut().unwrap();
+    let scripted = scripted["sections"].as_object_mut().unwrap();
+    assert_ne!(native.remove("initializer"), scripted.remove("initializer"));
+    assert_eq!(native, scripted);
+}
+
 #[test]
 fn full_mask_keeps_three_anchors_then_settles_the_last_slot_once() {
     // All four final slots have four parents. Three are also roots.
