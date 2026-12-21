@@ -586,8 +586,7 @@ fn parallel_sessions_have_no_shared_world_and_replay_exactly() {
         .enumerate()
         .map(|(index, mut child)| {
             if index % 2 == 0 {
-                // The gate must come down before the road it spans.
-                for id in ["watch-gate", "market"] {
+                for id in ["watch-gate1", "fountain"] {
                     writeln!(
                         child.stdin.as_mut().unwrap(),
                         "{}",
@@ -606,10 +605,10 @@ fn parallel_sessions_have_no_shared_world_and_replay_exactly() {
     assert_eq!(results[1], results[3]);
     let last =
         |i: usize| serde_json::from_str::<Value>(results[i].lines().last().unwrap()).unwrap();
-    assert_eq!(
-        last(0)["paths"],
-        json!({"mill":null, "bakery":null, "store":null})
-    );
+    // A defended layout never strands a building, so remove the gate and
+    // the fountain rather than the only road.
+    assert!(last(0)["sites"].get("watch-gate1").is_none());
+    assert!(last(1)["sites"].get("watch-gate1").is_some());
     assert_eq!(last(1)["paths"]["bakery"].as_array().unwrap().len(), 5);
     assert_eq!(last(1)["paths"]["mill"].as_array().unwrap().len(), 3);
 }

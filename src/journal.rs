@@ -167,7 +167,7 @@ pub(crate) fn effect(cmd: &Command) -> Effect {
     use Command::*;
     match cmd {
         // Recorded sessions refuse this temporary overlay in execute_recorded.
-        RoadClosure { .. } => Effect::PassThrough,
+        RoadClosure { .. } | GateClosure { .. } => Effect::PassThrough,
         Convoy { .. }
         | Restock { .. }
         | Reorder { .. }
@@ -491,8 +491,14 @@ impl Session {
     }
 
     pub(super) fn execute_recorded(&mut self, command: Command) -> Result<Reply<'_>, String> {
-        if matches!(command, Command::RoadClosure { .. }) {
-            return Err("road_closure unsupported in recorded sessions".into());
+        match command {
+            Command::RoadClosure { .. } => {
+                return Err("road_closure unsupported in recorded sessions".into());
+            }
+            Command::GateClosure { .. } => {
+                return Err("gate_closure unsupported in recorded sessions".into());
+            }
+            _ => {}
         }
         let recorder = self.recorder.as_mut().unwrap();
         let Some(pending) = recorder.prepare(&command, self.trial.as_ref(), &self.world)? else {

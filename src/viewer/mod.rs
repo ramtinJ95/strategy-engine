@@ -537,63 +537,30 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
         {
             playback.pause();
             editor.error = None;
-            editor.gate_road = None;
             editor.wall = editor.wall.is_none().then(Vec::new);
         }
     });
     if let Some(points) = &editor.wall {
         let next = ["start", "tower", "end"][points.len()];
         ui.colored_label(GOLD, format!("Click {next} · 4–82 m per arm · Esc cancels"));
-        ui.menu_button(
-            editor
-                .gate_road
-                .as_ref()
-                .map_or_else(|| "No gate".into(), |id| format!("Gate: {id}")),
-            |ui| {
-                if ui
-                    .selectable_value(&mut editor.gate_road, None, "No gate")
-                    .clicked()
-                {
-                    ui.close();
-                }
-                for (id, road) in &editor.session.world.roads {
-                    if !road.supports_gate() {
-                        continue;
-                    }
-                    if ui
-                        .selectable_value(
-                            &mut editor.gate_road,
-                            Some(id.clone()),
-                            format!("Gate: {id}"),
-                        )
-                        .clicked()
-                    {
-                        ui.close();
-                    }
-                }
-            },
-        );
+        ui.checkbox(&mut editor.wall_gates, "Gates at road crossings");
     } else if editor.session.world.sites.values().any(|site| site.gate()) {
         let mut toggle = None;
         let world = &editor.session.world;
-        for (id, road) in &world.roads {
-            if !world.sites.values().any(|site| site.admits(road)) {
-                continue;
-            }
-            let closed = editor.session.closed_road.as_ref() == Some(id);
-            let (verb, action) = if closed {
+        for (id, gate) in world.sites.iter().filter(|(_, s)| s.gate()) {
+            let (verb, action) = if gate.gate_closed {
                 ("Open", crate::ClosureAction::Open)
             } else {
                 ("Close", crate::ClosureAction::Close)
             };
             if ui
                 .add_enabled(
-                    !editor.dragging() && (closed || editor.session.closed_road.is_none()),
+                    !editor.dragging(),
                     egui::Button::new(format!("{verb} gate: {id}")),
                 )
                 .clicked()
             {
-                toggle = Some(crate::Command::RoadClosure {
+                toggle = Some(crate::Command::GateClosure {
                     id: id.clone(),
                     action,
                 });
