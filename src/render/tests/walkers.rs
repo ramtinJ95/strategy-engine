@@ -79,7 +79,7 @@ fn face(
     center: Vec3,
     axes: [Vec3; 2],
 ) {
-    let mut template = vec![mesh[start]; Walker::PACKED_VERTICES];
+    let mut template = vec![mesh[start]; r.bodies[Load::Crate as usize].len()];
     template[start..start + 6].copy_from_slice(&mesh[start..start + 6]);
     r.template = r
         .device
@@ -115,9 +115,11 @@ fn soles(r: &mut Renderer, s: &mut Session, along: Vec3, planted: bool) -> [Vec3
     let mut frame = Frame::default();
     s.prepare_frame(&mut frame, c, s.world.height_bounds()[0]);
     frame.walkers.truncate(1);
-    frame.loaded = frame.loaded.min(1);
+    let first = frame.counts.iter().position(|&n| n > 0).unwrap();
+    frame.counts.fill(0);
+    frame.counts[first] = 1;
     let feet = [pose.left.position.as_vec3(), pose.right.position.as_vec3()];
-    let template = Walker::template();
+    let (template, _) = Walker::templates();
     for (i, foot) in feet.into_iter().enumerate() {
         let start = i * 72 + 30; // last face of the first and third blocks
         face(
@@ -152,8 +154,9 @@ fn check_haul(mut renderer: Option<&mut Renderer>) {
         &mut s,
         json!({"op":"traffic","flows":[{"from":"bakery","to":"mill","count":12,"interval_ticks":24,"cargo":"crate"}]}),
     );
-    let body = Walker::template();
-    let mut tool = body[..Walker::VERTICES].to_vec();
+    let (body, ranges) = Walker::templates();
+    let pack = ranges[Load::Empty as usize].len();
+    let mut tool = body[..pack].to_vec();
     mesh::Socket::Hand(1.).block(
         &mut Mesh::default(),
         &mut tool,
@@ -199,8 +202,8 @@ fn check_haul(mut renderer: Option<&mut Renderer>) {
         );
         let mut frame = Frame::default();
         s.prepare_frame(&mut frame, Camera::default().resolve().unwrap(), 0.);
-        assert_eq!(frame.loaded, carried as usize);
-        frame.loaded = 1;
+        assert_eq!(frame.counts[Load::Crate as usize], carried as usize);
+        frame.counts[Load::Crate as usize] = 1;
         frame.walkers.truncate(1);
         let p = pose.position.unwrap().as_vec3();
         let c = Camera {
@@ -229,23 +232,47 @@ fn check_haul(mut renderer: Option<&mut Renderer>) {
             torso + side * (x * 0.6) + Vec3::Y * (y * 1.8) + forward * (z * 0.6)
         };
         for (mesh, block, center, half_width, half_depth) in [
-            (&body, 4, torso - Vec3::Y * 0.378, 0.186, 0.132),
-            (&body, 9, crate_center - Vec3::Y * 0.288, 0.237, 0.075),
-            (&body, 10, bottom(0., 0.255 - 0.0175, -0.35), 0.243, 0.081),
-            (&body, 11, bottom(-0.245, 0.10 - 0.18, -0.35), 0.0264, 0.087),
-            (&body, 12, bottom(0.245, 0.10 - 0.18, -0.35), 0.0264, 0.087),
-            (&body, 13, bottom(0., 0.11 - 0.016, -0.49), 0.234, 0.0105),
-            (&body, 1, hand(-1.), 0.045, 0.066),
-            (&body, 3, hand(1.), 0.045, 0.066),
+            (&body, 4 * 36, torso - Vec3::Y * 0.378, 0.186, 0.132),
+            (&body, pack, crate_center - Vec3::Y * 0.288, 0.237, 0.075),
+            (
+                &body,
+                pack + 36,
+                bottom(0., 0.255 - 0.0175, -0.35),
+                0.243,
+                0.081,
+            ),
+            (
+                &body,
+                pack + 72,
+                bottom(-0.245, 0.10 - 0.18, -0.35),
+                0.0264,
+                0.087,
+            ),
+            (
+                &body,
+                pack + 108,
+                bottom(0.245, 0.10 - 0.18, -0.35),
+                0.0264,
+                0.087,
+            ),
+            (
+                &body,
+                pack + 144,
+                bottom(0., 0.11 - 0.016, -0.49),
+                0.234,
+                0.0105,
+            ),
+            (&body, 36, hand(-1.), 0.045, 0.066),
+            (&body, 108, hand(1.), 0.045, 0.066),
             (
                 &tool,
-                9,
+                pack,
                 hand(1.) - Vec3::Y * 0.162 + forward * 0.054,
                 0.036,
                 0.18,
             ),
         ] {
-            let start = block * 36 + 30;
+            let start = block + 30;
             let axes = [forward * half_depth, side * half_width];
             // The -Y quad uses triangles ABC and ACD. Project the four
             // uploaded corners with the non-ankle branch of WGSL pose().
@@ -267,6 +294,22 @@ fn check_haul(mut renderer: Option<&mut Renderer>) {
 }
 
 #[test]
+fn street_loads_follow_pickup_and_handoff() {
+    let mut s = load_lines(include_str!("../../../scenes/production.jsonl"));
+    let mut frame = Frame::default();
+    for (ticks, load, people) in [
+        (400, Load::Grain, 2),
+        (400, Load::Empty, 2),
+        (800, Load::Flour, 1),
+        (2400, Load::Bread, 2),
+    ] {
+        s.execute(Command::Step { ticks }).unwrap();
+        s.prepare_frame(&mut frame, Camera::default().resolve().unwrap(), 0.);
+        assert_eq!((frame.len(), frame.counts[load as usize]), (people, people));
+    }
+}
+
+#[test]
 fn attachments_leave_with_the_manifest_before_the_empty_return() {
     let mut s = load_lines(include_str!("../../../scenes/shuttle.jsonl"));
     // R1 cannot leave until tick 30. Its crate is still at the source.
@@ -280,7 +323,10 @@ fn attachments_leave_with_the_manifest_before_the_empty_return() {
         let t = s.traffic().unwrap();
         let m = t.shipments().next().unwrap().1;
         assert_eq!((m.carried, m.delivered), (carried, delivered));
-        assert_eq!((frame.len(), frame.loaded), (4, carried as usize));
+        assert_eq!(
+            (frame.len(), frame.counts[Load::Crate as usize]),
+            (4, carried as usize)
+        );
         for id in 0..4 {
             let resident = t.resident(id).unwrap();
             assert_eq!(resident.returning, carried == 0);
@@ -380,7 +426,10 @@ fn walker_budget_and_visible_order() {
         .unwrap();
         let mut frame = Frame::default();
         s.prepare_frame(&mut frame, c, 0.);
-        assert_eq!((frame.len(), frame.loaded), (n, loaded));
+        assert_eq!(
+            (frame.len(), frame.counts[Load::Crate as usize]),
+            (n, loaded)
+        );
         let agents = &s.traffic().unwrap().agents;
         let expected = agents
             .iter()
@@ -406,8 +455,8 @@ fn walker_budget_and_visible_order() {
         let stats = r.draw(&Empty, c, &target, None, &frame);
         assert_eq!(stats.dynamic_upload_bytes, 144 + 32 * n as u64);
         assert_eq!(stats.draw_calls, draws);
-        // Both passes: 108 body triangles plus 60 only for a carried crate.
-        assert_eq!(stats.triangles, 2 * (108 * n + 60 * loaded) as u64);
+        let triangles = r.bodies[Load::Empty as usize].len() / 3;
+        assert_eq!(stats.triangles, 2 * (triangles * n + 60 * loaded) as u64);
         if loaded == 0 {
             let g = r.upload(&s.world, None).unwrap();
             let total = r.draw(&g, c, &target, None, &frame);
