@@ -27,6 +27,9 @@ pub struct Heap {
     cap: usize,
     pub live: usize,
     pub peak: usize,
+    requests: usize,
+    fail_at: Option<usize>,
+    denied: bool,
 }
 
 impl Heap {
@@ -35,7 +38,15 @@ impl Heap {
             cap,
             live: 0,
             peak: 0,
+            requests: 0,
+            fail_at: None,
+            denied: false,
         }
+    }
+
+    fn deny(&mut self) -> *mut c_void {
+        self.denied = true;
+        null_mut()
     }
 }
 
@@ -51,17 +62,20 @@ unsafe extern "C" fn reserve(
     let heap = unsafe { &mut *ud.cast::<Heap>() };
     let old = if block.is_null() { 0 } else { old };
     let Some(next) = heap.live.checked_sub(old).and_then(|n| n.checked_add(new)) else {
-        return null_mut();
+        return heap.deny();
     };
     if next > heap.cap {
-        return null_mut();
+        return heap.deny();
     }
     let (Ok(before), Ok(after)) = (
         Layout::from_size_align(old, 16),
         Layout::from_size_align(new, 16),
     ) else {
-        return null_mut();
+        return heap.deny();
     };
+    if new != 0 {
+        heap.requests = heap.requests.wrapping_add(1);
+    }
     // SAFETY: only nonzero layouts are allocated. Every non-null block
     // came from this allocator with exactly the old size and alignment.
     let result = unsafe {
@@ -69,6 +83,9 @@ unsafe extern "C" fn reserve(
             if !block.is_null() {
                 dealloc(block.cast(), before);
             }
+            null_mut()
+        } else if heap.fail_at == Some(heap.requests) {
+            // Simulate the allocator returning null, not a cap refusal.
             null_mut()
         } else if block.is_null() {
             alloc(after)
@@ -79,8 +96,54 @@ unsafe extern "C" fn reserve(
     if !result.is_null() || new == 0 {
         heap.live = next;
         heap.peak = heap.peak.max(next);
+    } else {
+        return heap.deny();
     }
     result.cast()
+}
+
+#[test]
+fn failing_each_scalar_allocation_releases_the_entire_heap() {
+    fn scalar(heap: &mut Heap) -> Result<f64, &'static str> {
+        Vm::load(heap, super::MIN)?.call([4., 4., 2.], 32)
+    }
+
+    let mut baseline = Heap::new(super::CAP);
+    assert_eq!(scalar(&mut baseline), Ok(2.));
+    assert_eq!(baseline.live, 0);
+    assert!(baseline.requests > 0);
+    for index in 1..=baseline.requests {
+        let mut heap = Heap::new(super::CAP);
+        heap.fail_at = Some(index);
+        let outcome = scalar(&mut heap);
+        assert_eq!(heap.live, 0, "allocation {index}");
+        assert!(heap.denied, "missed allocation {index}");
+        // This is a valid chunk. Even a failure during luau_load must
+        // report memory exhaustion rather than a syntax/load error.
+        assert!(
+            matches!(outcome, Ok(2.) | Err("VM memory")),
+            "allocation {index}: {outcome:?}"
+        );
+    }
+}
+
+#[test]
+fn failed_grow_keeps_the_old_block_and_exact_charge() {
+    let mut heap = Heap::new(super::CAP);
+    heap.fail_at = Some(2);
+    let ud = std::ptr::from_mut(&mut heap).cast();
+    // SAFETY: identical size/alignment pairs to the VM contract. Failed
+    // realloc preserves the original 32-byte block until the final free.
+    unsafe {
+        let block = reserve(ud, null_mut(), 0, 32);
+        assert!(!block.is_null());
+        let grown = reserve(ud, block, 32, 96);
+        assert!(grown.is_null());
+        let charge = (heap.live, heap.peak);
+        reserve(ud, block, 32, 0);
+        assert_eq!(charge, (32, 32));
+    }
+    assert_eq!(heap.live, 0);
 }
 
 pub struct Vm<'a> {
@@ -102,6 +165,7 @@ impl Drop for Vm<'_> {
 
 impl<'a> Vm<'a> {
     pub fn load(heap: &'a mut Heap, text: &str) -> Result<Self, &'static str> {
+        heap.denied = false;
         // SAFETY: reserve cannot panic. The exclusive heap borrow covers
         // protected bootstrap, partial-state cleanup on OOM and Drop.
         let ptr = unsafe { lua::lua_newstate(reserve, std::ptr::from_mut(heap).cast()) };
@@ -114,7 +178,10 @@ impl<'a> Vm<'a> {
         unsafe {
             lua::lua_gc(ptr, lua::LUA_GCSTOP, 0);
             if !dispatch_load(ptr, text.as_ptr().cast(), text.len()) {
-                return Err("load");
+                // luau_load returns 1 for both syntax errors and OOM.
+                // End the allocator borrow before reading its refusal.
+                drop(vm);
+                return Err(if heap.denied { "VM memory" } else { "load" });
             }
             (*lua::lua_callbacks(ptr)).debugstep = Some(dispatch_step);
             lua::lua_singlestep(ptr, 1);
