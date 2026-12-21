@@ -665,17 +665,16 @@ impl Driver {
             for step in [-0.75, 0.75] {
                 for _ in 0..32 {
                     let seen = self.labels.clone();
-                    // A touch scroll applies in the frame that receives it.
+                    // A touch scroll moves the panel in the frame that
+                    // receives it; its contents show the new offset a frame
+                    // later. Ending the touch also stops any coasting.
                     self.paint(vec![
                         Event::PointerMoved(clip.center()),
                         wheel(egui::TouchPhase::Start, 0.),
                         wheel(egui::TouchPhase::Move, clip.height() * step),
                     ])?;
-                    let found = shown(self);
-                    if found || self.labels == seen {
-                        self.paint(vec![wheel(egui::TouchPhase::End, 0.)])?;
-                    }
-                    if found {
+                    self.paint(vec![wheel(egui::TouchPhase::End, 0.)])?;
+                    if shown(self) {
                         return Ok(());
                     }
                     if self.labels == seen {
