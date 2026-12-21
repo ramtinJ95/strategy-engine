@@ -413,8 +413,8 @@ fn sidebar(
         if let crate::traffic::Dispatcher::Luau(draft) = &editor.session.dispatcher
             && let Some(source) = &draft.rejected
         {
-            ui.collapsing("Rejected script (previous rule active)", |ui| {
-                ui.monospace(source);
+            ui.collapsing("Rejected script (rule kept)", |ui| {
+                ui.add(egui::Label::new(egui::RichText::new(source).monospace()).wrap());
             });
         }
     }

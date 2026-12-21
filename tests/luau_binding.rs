@@ -42,6 +42,9 @@ fn applying_a_draft_uses_the_same_refusal_in_the_viewer() {
             .unwrap()
             .contains("strict type check failed")
     );
+    send(Action::Click {
+        label: "Rejected script (rule kept)".into(),
+    });
     assert_eq!(send(Action::ReplayState {})["replay_state"], before);
     fs::write(&script, "--!strict\nreturn 99\n").unwrap();
     assert!(send(apply())["editor_error"].is_null());
