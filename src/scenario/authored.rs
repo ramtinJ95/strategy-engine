@@ -89,20 +89,62 @@ impl AuthoredSource {
         {
             return None;
         }
+        Some(self.extent.digest(&self.source, layout))
+    }
+
+    /// Resolve a scratch map and check placement, not render or route budgets.
+    pub fn preflight(self) -> Result<AuthoredBounds, String> {
+        self.extent.resolve(self.plan).map(|(bounds, _)| bounds)
+    }
+
+    /// Bind the exact bytes read to the resolved, contained layout. No
+    /// second read, caller-supplied digest or live session participates.
+    pub fn bind(self) -> Result<AuthoredIdentity, String> {
+        let (_, world) = self.extent.resolve(self.plan)?;
+        let layout = Section::plan(&world).finish();
+        let authored = self.extent.digest(&self.source, &layout);
+        Ok(AuthoredIdentity {
+            source: self.source,
+            layout,
+            authored,
+        })
+    }
+}
+
+/// Content digests, independent of revision name and executable build.
+#[derive(Debug, PartialEq, Eq)]
+pub struct AuthoredIdentity {
+    pub source: String,
+    pub layout: String,
+    pub authored: String,
+}
+
+impl Extent {
+    fn digest(&self, source: &str, layout: &str) -> String {
         let Extent {
             version,
             origin_m,
             regions,
             exterior,
-        } = &self.extent;
+        } = self;
         let mut section = Section::new("authored/1");
-        self.source.feed(&mut section);
+        source.feed(&mut section);
         layout.feed(&mut section);
         version.feed(&mut section);
         origin_m.feed(&mut section);
         regions.feed(&mut section);
         exterior.feed(&mut section);
-        Some(section.finish())
+        section.finish()
+    }
+
+    fn resolve(&self, plan: Plan) -> Result<(AuthoredBounds, World), String> {
+        let bounds = AuthoredBounds::new(self)?;
+        let mut scratch = Session::default();
+        scratch.execute(Command::Map { plan })?;
+        if !bounds.fits(&scratch.world) {
+            return Err("authored geometry outside extent".into());
+        }
+        Ok((bounds, scratch.world))
     }
 }
 
@@ -186,18 +228,5 @@ impl AuthoredBounds {
         view.roads()
             .chain(view.paths.values().flatten())
             .all(|road| road.iter().copied().all(inside))
-    }
-}
-
-impl AuthoredSource {
-    /// Resolve a scratch map and check placement, not render or route budgets.
-    pub fn preflight(self) -> Result<AuthoredBounds, String> {
-        let bounds = AuthoredBounds::new(&self.extent)?;
-        let mut scratch = Session::default();
-        scratch.execute(Command::Map { plan: self.plan })?;
-        if !bounds.fits(&scratch.world) {
-            return Err("authored geometry outside extent".into());
-        }
-        Ok(bounds)
     }
 }

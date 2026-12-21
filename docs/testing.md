@@ -181,15 +181,29 @@ side, the exact upper edge to the last page, and no page to points
 outside. Run `cargo test --locked --test authored preflight_` to replay
 both placements and check that neither alters the revision.
 
-`digest_for_layout` takes a supplied 64-character lowercase hex layout
-digest, not a claim that the layout belongs to this plan. Use fingerprint
-v2 section `authored/1`: feed the exact plan’s `source` digest and then
-`layout` as framed hex strings, followed by version, origin, counts and
-exterior in that order. Integers are little-endian. Prefix each string
-with its byte length and each pair with its count (2), both `u64`.
+To derive all three digests in one pass, use
+`scenario.read_authored("v1")?.bind()?` instead of `preflight()`. This
+runs the same checks and hashes the resolved scratch world, not the
+unresolved input or a live session. `bind` uses the two inputs already
+read; it does not reopen either file or compare against an expected
+identity. `digest_for_layout` only encodes a supplied 64-character
+lowercase hex layout digest.
+
+In fingerprint v2 section `authored/1`, feed the exact plan’s `source`
+digest and then `layout` as framed hex strings, followed by version,
+origin, counts and exterior in that order. Integers are little-endian.
+Prefix each string with its byte length and each pair with its count (2),
+both `u64`.
 Descriptor spacing and key order do not matter. With the resident
 readiness layout from `b01ed11` the digest is
 `3cade7cc7ff43363f29aadee8206fe22a3d00854f416c5a107babe14ae504599`.
+
+Replay `cargo test --locked --test authored bind_`. In the small fixture
+the explicit ground road resolves to a plain road because there are no
+spans. A final plan newline changes `source` and `authored` but not
+`layout`. Turning the door west changes all three. Moving the origin
+one page west or growing the square changes only `authored`. Reordering
+the descriptor changes none.
 
 ### Verify a Highlands bake before opening
 
