@@ -424,7 +424,7 @@ point. The pass still assumes dry, level ground at zero.
 - [x] [Report wet surface grades](testing.md#compare-the-crossing-with-the-spring) in a resident crossing window without rejecting the site (#147)
 - [x] Assert in a `scan` unit test that the reader is never asked for `left - 1` or `right + 1`: filling the west sentinel from `surface(left - 1, z)` is caught only because the synthetic slice starts at x = 0 (#162)
 - [ ] Run the calm-reach reader-bounds assertions with a wet reader (`Some(0.)`) too: the all-dry reader misses reads gated on a wet vertex, including sentinel reads
-- [ ] (owner decision) Define the minimum terminal-basin area and shape criteria for a crossing, and confirm 0.15 m/m as the calm-reach limit before using it to reject a site
+- [ ] (owner decision) Define the minimum terminal-basin area and shape criteria for a crossing. The calm-reach limit for the settlement reach is confirmed at 0.15 m/m
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
 - [ ] Follow a walker on the deck, sample flow below and check bank planting across the seam
 - [ ] Close and reopen the bridge; report a detour or blockage and restore access
@@ -481,8 +481,8 @@ edge, or ends in a basin of stated minimum area and shape. A low
 Give the settlement a graded reach where the [calm-water rule](hydrology.md#where-a-rapid-is-allowed)
 holds across the channel and beside it. Measure grade over a reach window
 or per contact, not by the steepest single segment touching a whole bay.
-Keep the settlement reach at or below about 0.15 m/m. Put the bridge and
-mill there, not on a cascade.
+Keep the settlement reach at or below 0.15 m/m. Site the bridge and
+mill on that reach, away from cascades.
 
 Reclaim [over-rejected channels and seven lost or smaller lakes](hydrology.md#over-rejected-channels).
 Zeroing dry corners reduces effective transport area and the bulk-speed
@@ -823,6 +823,9 @@ package without invalidating genuinely dry regions.
 - [ ] Exercise a keyed 768 m bake-only scenario and read navigation once rather than twice when opening it
 - [ ] Define the format/version change and prefix `nav_cover` rows with their count in the digest, as for `sites`
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
+- [x] [Read a strict authored extent and encode its digest](testing.md#read-an-authored-settlement-extent) without baking or replacing a session (#179)
+- [ ] In the next slice, reject zero region counts, compute `origin + 48 * regions` with checked or wider arithmetic, require the extent to contain the plan’s relief, sites and river, and document that `origin_m()` and `regions()` return unvalidated values
+- [ ] Strengthen the authored tests: `snapshot` compares only top-level names and contents and would panic on a subdirectory; `"[".repeat(2048)` fails the initial `{` check and does not test nesting depth
 - [x] [Replay a bounded resident delivery journal and compare it without switching sessions](testing.md#replay-a-recorded-delivery-without-switching) (#106)
 - [ ] Accept a 2 MiB journal line terminated by CRLF just as with LF
 - [x] Test journal mismatch diagnostics directly for the seven sections beyond supply and custody (#151)
@@ -911,6 +914,12 @@ package without invalidating genuinely dry regions.
 - [ ] Check warm seam retention and cold jumps against upload and frame-time limits
 - [ ] Agree on hardware, settings, workload, limits and VRAM accounting (owner decision)
 - [ ] Measure cold and warm frame times, CPU, GPU, peak memory and streaming stalls on target hardware
+
+The [authored extent reader](testing.md#read-an-authored-settlement-extent)
+keeps the readiness coordinates and river. The 64 × 64 region square starts
+at `[−1536,−2304]` with a flat, dry exterior. Next check: reject geometry
+outside the extent before binding a resolved layout. Decoding the inputs
+does not create a bake or a play slot.
 
 **Build:** integrate the preceding phases into one versioned scenario.
 Keep authored plans, rebuildable regions and play saves separate. Expose
