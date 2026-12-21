@@ -11,6 +11,8 @@ use std::{
 };
 use strategy_engine::{Session, regions};
 
+#[path = "recovery.rs"]
+mod recovery;
 #[cfg(feature = "viewer")]
 #[path = "viewer.rs"]
 mod viewer;

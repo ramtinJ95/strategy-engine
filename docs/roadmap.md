@@ -971,6 +971,15 @@ package without invalidating genuinely dry regions.
 - [ ] Diagnose a nested list in a compact journal instead of reporting `slot journal reordered exceeds 0 entries`
 - [ ] Owner: keep or remove the legacy slot readers that the exact-build CLI cannot reach?
 - [ ] [Compare a paused resident delivery in the viewer and agent at two camera stops](testing.md#compare-a-resumed-delivery-in-the-viewer-and-agent)
+- [ ] [Resume a delivery without moving its manual save](testing.md#resume-a-delivery-without-moving-its-manual-save)
+- [ ] Make `journal::replay_only` exhaustive so a new order that checkpoints cannot store is refused in recovery before play changes, not at flush
+- [ ] Verify that refusing a recovery open on a plan with `progression` leaves an existing manual slot and `@recovery.sqlite` byte-identical, not just that no `saves/` directory is created
+- [ ] Distinguish a failed EOF recovery flush (exit 1, Debug-formatted stderr) from an earlier command error with the same exit code
+- [ ] After a recovery commit succeeds but the flush reports an error, should the writer adopt the committed revision instead of requiring a reopen with `resume`?
+- [ ] Bound `--scenario` input and legacy tagged decoding. Like the default protocol, it reads lines without the 2 MiB cap of `--journal`, and the legacy decoder buffers every unknown key (100,000 keys: 16.8 MB allocated). Both predate recovery.
+- [ ] Diagnose `["recovery_status",1]` as a malformed recovery request instead of `unknown variant recovery_status` listing Command operations
+- [ ] Hand off bounded snapshots to one background recovery writer; test cadence, coalescing and slow-write warnings
+- [ ] Interrupt recovery writes and measure backpressure, loss bounds and allocations
 - [ ] Decide how `--slot` should open existing revision and slot IDs starting with `-` without treating options as IDs.
 - [ ] Strengthen the detached-view recording check: only `recorder.is_none()` detects recording after checkpoint history retires; ticks 541–1,420 have no orders
 - [ ] Check whether returning early on Reload resets sidebar scroll (inferred from egui, not observed)

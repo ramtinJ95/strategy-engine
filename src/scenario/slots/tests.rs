@@ -1,13 +1,24 @@
 use super::*;
 pub(crate) use crate::test_common as common;
-use std::{env, process};
+use std::{cell::Cell, env, process};
 
-// Force dirty pages to disk, then exit without any Rust or SQLite cleanup.
-pub(super) fn interrupt(point: &str, db: &Connection) {
+thread_local! {
+    // Unlike the crash probe, return a failure to the same live writer.
+    static FAIL_WRITE: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
+
+pub(super) fn interrupt(point: &str, db: &Connection) -> Result<()> {
+    if FAIL_WRITE.get() == Some(point) {
+        FAIL_WRITE.set(None);
+        db.cache_flush()?;
+        return Err(format!("interrupted at {point}").into());
+    }
+    // Force dirty pages to disk, then exit without any Rust or SQLite cleanup.
     if env::var("TEST_SLOT_EXIT").as_deref() == Ok(point) {
         db.cache_flush().unwrap();
         process::exit(77);
     }
+    Ok(())
 }
 
 type Generation = (String, i64, String, String, Vec<u8>, Option<Vec<u8>>);
@@ -239,6 +250,236 @@ pub(crate) fn fixture(plan: &str) -> (common::TempDir, Scenario) {
     )
     .unwrap();
     (temp, scenario)
+}
+
+#[test]
+fn recovery_policy_pins_the_loss_window_and_writer_budget() {
+    use recovery::*;
+    assert_eq!(SLOT, "@recovery");
+    assert_eq!(MAX_REQUEST_BYTES, 1024);
+    assert!(validate_id(SLOT).is_err());
+    assert_eq!((COMMIT_TICKS, COMMIT_ORDERS), (120, 128));
+    assert_eq!((MAX_PENDING_TICKS, MAX_PENDING_ORDERS), (240, 256));
+    assert_eq!(SLOW_WRITE, Duration::from_secs(1));
+    assert_eq!((WRITERS, GENERATIONS), (1, 1));
+}
+
+#[test]
+fn interrupted_recovery_flush_keeps_the_acknowledged_target_and_exhausted_budget() {
+    for point in ["journal", "generation", "before-commit", "after-commit"] {
+        let mut scene = include_str!("../../../scenes/production.jsonl").lines();
+        let (temp, scenario) = fixture(scene.next().unwrap());
+        let path = temp.0.join("mill/saves/@recovery.sqlite");
+        let (mut play, _) = scenario
+            .play_recovery(
+                "mill",
+                recovery::Open::Create {
+                    expected_revision: 0,
+                },
+            )
+            .unwrap();
+        step(&mut play, scene.next().unwrap());
+        assert_eq!(play.flush_recovery().unwrap().revision, 1);
+        let before = fs::read(&path).unwrap();
+        play.execute(Command::Step { ticks: 240 }).unwrap();
+        let old = Cursor {
+            epoch: 1,
+            tick: 0,
+            last_applied_seq: 0,
+        };
+        let current = Cursor { tick: 240, ..old };
+
+        FAIL_WRITE.set(Some(point));
+        assert_eq!(
+            play.flush_recovery().err().unwrap(),
+            format!("cannot flush recovery: interrupted at {point}")
+        );
+        let assert_pending = |play: &Play| {
+            let status = play.recovery_status().unwrap();
+            assert_eq!(status.target, Some(old), "{point}");
+            assert_eq!(status.revision, 1, "{point}");
+            assert_eq!(status.current, Some(current), "{point}");
+            assert!(status.dirty && status.due, "{point}");
+        };
+        assert_pending(&play);
+        assert_eq!(
+            play.execute(Command::Step { ticks: 1 }).err().as_deref(),
+            Some("recovery limit reached: flush recovery or request a smaller step"),
+            "{point}: failed flush renewed the budget"
+        );
+
+        if point == "after-commit" {
+            // SQLite committed revision 2, but the writer never saw the acknowledgement.
+            for _ in 0..2 {
+                assert_eq!(
+                    play.flush_recovery().err().as_deref(),
+                    Some("cannot flush recovery: slot revision mismatch: expected 1, actual 2")
+                );
+                assert_pending(&play);
+            }
+        } else {
+            assert!(
+                fs::read(&path).unwrap() == before,
+                "{point}: changed durable bytes"
+            );
+            let committed = play.flush_recovery().unwrap();
+            assert_eq!(committed.revision, 2, "{point}");
+            assert_eq!(committed.target, Some(current), "{point}");
+            assert!(!committed.dirty && !committed.due, "{point}");
+            play.execute(Command::Step { ticks: 1 }).unwrap();
+        }
+        drop(play); // No implicit flush by the in-process API.
+        let (resumed, report) = scenario
+            .play_recovery("mill", recovery::Open::Resume)
+            .unwrap();
+        let status = resumed.recovery_status().unwrap();
+        assert_eq!(status.revision, 2, "{point}");
+        assert_eq!(status.target, Some(current), "{point}");
+        assert!(!status.dirty && !status.due, "{point}");
+        assert_eq!(report.unwrap().target, current, "{point}");
+    }
+}
+
+#[test]
+fn recovery_rejects_a_sealed_replay_only_generation() {
+    let (_temp, scenario) = fixture(
+        include_str!("../../../scenes/production.jsonl")
+            .lines()
+            .next()
+            .unwrap(),
+    );
+    // Write a valid full replay with the internal identity and seal, not a
+    // renamed manual slot that would fail the identity check first.
+    let mut play = starting(&scenario);
+    let file = path(&play.directory, recovery::SLOT, true).unwrap();
+    fs::File::create_new(&file).unwrap();
+    let mut slot = Slot::connect(&file, recovery::SLOT).unwrap();
+    let replay = play.snapshot(false).unwrap();
+    assert!(replay.checkpoint.is_none());
+    assert_eq!(replay.write(&mut slot, 0, Some(&file)).unwrap(), 1);
+    drop(slot);
+    let before = fs::read(&file).unwrap();
+    for mode in [
+        recovery::Open::Resume,
+        recovery::Open::Create {
+            expected_revision: 1,
+        },
+    ] {
+        assert_eq!(
+            scenario.play_recovery("mill", mode).err().as_deref(),
+            Some("cannot open recovery: recovery requires a compact checkpoint")
+        );
+        assert!(fs::read(&file).unwrap() == before);
+    }
+}
+
+#[test]
+fn recovery_limits_preserve_live_trial_journal_and_durable_bytes() {
+    use crate::traffic::allocations::ALLOCATIONS;
+
+    let mut scene = include_str!("../../../scenes/production.jsonl").lines();
+    let (temp, scenario) = fixture(scene.next().unwrap());
+    let path = temp.0.join("mill/saves/@recovery.sqlite");
+    let (mut play, _) = scenario
+        .play_recovery(
+            "mill",
+            recovery::Open::Create {
+                expected_revision: 0,
+            },
+        )
+        .unwrap();
+    step(&mut play, scene.next().unwrap());
+    assert!(play.recovery_status().unwrap().due);
+    assert_eq!(play.flush_recovery().unwrap().revision, 1);
+    let unchanged = |play: &mut Play, commands: &[&str]| {
+        let saved = fs::read(&path).unwrap();
+        let before = play.snapshot(true).unwrap();
+        let observe = |play: &mut Play| {
+            [
+                Command::Inspect {},
+                Command::Step { ticks: 0 },
+                Command::Fingerprint {},
+            ]
+            .map(|cmd| serde_json::to_vec(&play.execute(cmd).unwrap()).unwrap())
+        };
+        let live = observe(play);
+        for command in commands {
+            let error = play.execute(serde_json::from_str(command).unwrap()).err();
+            assert_eq!(
+                error.as_deref(),
+                Some("recovery limit reached: flush recovery or request a smaller step"),
+                "{command}"
+            );
+            assert!(observe(play) == live);
+            let after = play.snapshot(true).unwrap();
+            assert_eq!(before.target, after.target);
+            assert!(before.bytes == after.bytes);
+            assert!(before.checkpoint == after.checkpoint);
+            assert!(fs::read(&path).unwrap() == saved);
+        }
+    };
+    // Even a fresh budget cannot admit a larger step. Backpressure takes
+    // precedence over the normal maximum step diagnostic.
+    unchanged(
+        &mut play,
+        &[
+            r#"{"op":"step","ticks":241}"#,
+            r#"{"op":"step","ticks":4000}"#,
+        ],
+    );
+    // A crossing command must not apply even the first, legal tick.
+    for n in 1..=240 {
+        if n == 240 {
+            unchanged(
+                &mut play,
+                &[
+                    r#"{"op":"step","ticks":2}"#,
+                    r#"{"op":"step_census","ticks":2}"#,
+                ],
+            );
+        }
+        ALLOCATIONS.set(0);
+        play.execute(Command::Step { ticks: 1 }).unwrap();
+        assert_eq!(ALLOCATIONS.get(), 0, "tick {n}");
+        assert_eq!(play.recovery_status().unwrap().due, n >= 120);
+    }
+    let blocked = [
+        r#"{"op":"step","ticks":1}"#,
+        r#"{"op":"step_census","ticks":1}"#,
+        r#"{"op":"convoy","lane":0,"action":"hold"}"#,
+        r#"{"op":"reorder","request":0,"units":1}"#,
+        r#"{"op":"restock","stock":{"site":"store","good":"grain","units":1}}"#,
+    ];
+    unchanged(&mut play, &blocked);
+    assert_eq!(play.save_checkpoint("manual", 0).unwrap().1.tick, 240);
+    // Saving a manual fork cannot buy another tick or order.
+    unchanged(&mut play, &blocked);
+    assert_eq!(play.flush_recovery().unwrap().revision, 2);
+    // A nonzero baseline: the allowance is relative to the committed sequence.
+    for _ in 0..3 {
+        step(&mut play, blocked[2]);
+    }
+    assert_eq!(play.flush_recovery().unwrap().revision, 3);
+    for n in 1..=256 {
+        step(&mut play, blocked[2]);
+        let status = play.recovery_status().unwrap();
+        assert_eq!(status.current.unwrap().last_applied_seq, 3 + n);
+        assert_eq!(status.due, n >= 128);
+    }
+    unchanged(&mut play, &blocked);
+    assert_eq!(play.flush_recovery().unwrap().revision, 4);
+    step(&mut play, r#"{"op":"convoy","lane":0,"action":"release"}"#);
+    step(&mut play, blocked[0]);
+    let status = play.recovery_status().unwrap();
+    assert_eq!(
+        status.current.unwrap(),
+        Cursor {
+            epoch: 1,
+            tick: 241,
+            last_applied_seq: 260
+        }
+    );
+    assert!(status.dirty && !status.due);
 }
 
 #[cfg(feature = "viewer")]
