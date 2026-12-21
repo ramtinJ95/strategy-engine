@@ -658,7 +658,7 @@ Colour approval and the night navigation test remain open.
 - [ ] Choose how rain starts, what units describe it and what persists in a save (owner decision)
 - [ ] Decide whether weather type errors should keep Serde's messages or use one range message per field, as `minute` does (owner decision)
 - [x] [Replace a saved wind and rain preset](testing.md#set-a-resident-weather-preset) during a delivery and replay it without moving the clock (#194)
-- [ ] Feed wind into the existing slanted shelter ray from the environment snapshot ([reverse wind across a roof](testing.md#reverse-wind-across-a-roof), awaiting review)
+- [x] Feed wind from the environment snapshot into the [slanted shelter ray](testing.md#reverse-wind-across-a-roof) (#222)
 - [ ] Show rain on the street but not under cover in matched night captures
 - [x] Repeat the [open hall comparison](testing.md#load-an-open-hall) in the offscreen viewer: the CLI keeps rain out under a cutaway but lets it through a physically missing roof (#148, #190, #206)
 - [ ] Hear shelter change the rain sound and track the river as the camera moves (human check)
