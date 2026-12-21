@@ -2645,8 +2645,9 @@ Expect `moving` at tick 0, `[1,1.1200000071525573,0]` on the seam at
 tick 150 and `arrived` at tick 300, exactly as forecast. Inspect shows no
 focus, no resident regions and zero uploads.
 
-Without `--navigation`, the refusals are `travel requires --regions --navigation`
-and `step requires --regions --navigation`. For any unknown streamed `op`,
+Without `--navigation`, expect `travel requires --regions --navigation`,
+`step requires --regions --navigation`, `traffic requires --regions --navigation`
+and `clear_motion requires --regions --navigation`. For any unknown streamed `op`,
 the `unknown variant ..., expected one of ...` error lists `travel`, `step`,
 `traffic`, `convoy`, `census`, `resident`, `lane_distance`, `step_census` and
 `clear_motion` among the accepted operations.

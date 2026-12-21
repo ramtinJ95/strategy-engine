@@ -347,7 +347,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Test the page-budget, contact-budget and stale-revision refusals of streamed `traffic`
 - [ ] Extend the streamed zero-allocation test with hold, release and `step_census`
 - [ ] Add `Traffic`, `Census` and `Resident` reply definitions to `--regions --schema`
-- [ ] Say `--navigation` in the no-navigation replies of `convoy`, `census`, `resident` and `step_census`
+- [ ] Say `--navigation` in the no-navigation replies of `convoy`, `census`, `resident` and `lane_distance`; name `step_census` rather than `step` in its refusal
 - [ ] Match [supply grants, stock and custody across an unloaded pass](testing.md#deliver-stock-across-an-unloaded-pass) to the resident trial
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)

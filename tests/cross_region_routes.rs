@@ -597,8 +597,7 @@ fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
         for workers in ["1", "4"] {
             assert_eq!(run(supply, workers, true), expected);
         }
-        // Keep the streamed decode error for malformed travel and step, and for
-        // traffic when the resident fallback cannot decode it either.
+        // All three commands must keep their streamed decode errors.
         let malformed = concat!(
             r#"{"op":"travel","route":{"points":"bad"},"speed":3,"width":0.3,"height":1.8}"#,
             "\n",
