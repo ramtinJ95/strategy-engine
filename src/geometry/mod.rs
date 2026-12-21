@@ -14,6 +14,7 @@ mod store;
 mod support;
 mod watermill;
 use crate::{Finish, Landmark, Part, Site};
+pub(crate) use gatehouse::{blocked_passage, leaf_sweep};
 use glam::{DVec2, DVec3, Vec3};
 pub(crate) use probe::{Cast, contact_order};
 pub use probe::{Doorway, Hit};

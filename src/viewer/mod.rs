@@ -574,6 +574,13 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
         let next = ["start", "tower", "end"][points.len()];
         ui.colored_label(GOLD, format!("Click {next} · 4–82 m per arm · Esc cancels"));
         ui.checkbox(&mut editor.wall_gates, "Gates at road crossings");
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Kit");
+            for name in crate::barrier::kit_names() {
+                let kit = crate::barrier::KitName::named(name).expect("listed kit");
+                ui.selectable_value(&mut editor.wall_kit, kit, name);
+            }
+        });
     } else if let Some(line) = &editor.opening {
         ui.colored_label(
             GOLD,
