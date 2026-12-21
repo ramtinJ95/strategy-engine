@@ -847,6 +847,63 @@ fn custody_wrap_after_restock_or_reorder_needs_no_allocations_or_page_reads() {
 }
 
 #[test]
+fn overlays_on_a_raised_road_sit_on_its_painted_ground() {
+    // A closure marker or draft drawn on a native road off the datum must
+    // follow the ground under the ribbon, not the graded plane at y = 0.
+    let pkg = Package::new(concat!(
+        r#"{"op":"generate","recipe":{"seed":73,"landscape":"highlands","side":384,"homes":4}}"#,
+        "\n",
+        r#"{"op":"road","id":"ridge","level":"native","points":[[46,-78],[53,-78]]}"#,
+    ));
+    let world = pkg.resident().world;
+    let field = world.relief.as_ref().unwrap();
+    let mut s = pkg.stream();
+    s.execute(Action::Focus {
+        at: [50., -78.],
+        pins: vec![],
+    })
+    .unwrap();
+    s.execute(Action::Settle {}).unwrap();
+    let line = &world.roads["ridge"];
+    let overlay = s.cache.ground_line(line, 0.02);
+    assert!(overlay.len() > 2, "split at grid lines");
+    for (p, y) in overlay {
+        let ground = field.height(p);
+        assert!(ground > 1., "the ridge is raised: {ground}");
+        assert!(
+            (y.unwrap() - 0.02 - ground).abs() < 1e-4,
+            "{p} over {ground}"
+        );
+    }
+    // A draft starts empty. A line into unloaded pages keeps its resident
+    // part and leaves the rest without a height.
+    assert!(s.cache.ground_line(&[], 0.02).is_empty());
+    let far = s.cache.ground_line(&[line[0], DVec2::new(46., 180.)], 0.02);
+    assert!(far.first().unwrap().1.is_some() && far.last().unwrap().1.is_none());
+}
+
+#[test]
+fn a_package_whose_road_ids_differ_from_its_source_is_refused() {
+    // Gate physics and closures key roads by ID. A renamed line, generated
+    // or authored, must not reopen as a different road.
+    let pkg = Package::new(include_str!(
+        "../../../../../scenes/riverside-cart-road.jsonl"
+    ));
+    let db = rusqlite::Connection::open(&pkg.0).unwrap();
+    for (id, other) in [("pass", "pash"), ("bank_loop", "bank_lop")] {
+        let rename = |from: &str, to: &str| {
+            db.execute("UPDATE nav_lines SET id=?2 WHERE id=?1", [from, to])
+                .unwrap();
+        };
+        rename(id, other);
+        let opened = Stream::open_with_navigation(&pkg.0);
+        assert!(opened.is_err(), "{other} reopened");
+        rename(other, id);
+    }
+    pkg.stream();
+}
+
+#[test]
 fn a_baked_cart_road_streams_like_the_resident_road() {
     let pkg = Package::new(include_str!(
         "../../../../../scenes/riverside-cart-road.jsonl"

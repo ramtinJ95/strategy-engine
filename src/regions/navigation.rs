@@ -486,7 +486,7 @@ pub(super) fn read(db: &Connection, baked: &super::storage::Header) -> Result<Op
     if rank != roads + paths || paths != i64::from(baked.recipe.homes) || remaining != 0 {
         return Err("missing navigation key or points".into());
     }
-    if !same_roads(&inputs.roads, &baked.roads) {
+    if road_ids != baked.road_ids || !same_roads(&inputs.roads, &baked.roads) {
         return Err("navigation roads differ from baked routes".into());
     }
     let connected = entrances.values().filter_map(|p| p.road.as_ref());

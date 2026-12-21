@@ -5,6 +5,9 @@ use glam::{DVec2, IVec2};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// The through road every Highlands recipe generates.
+pub(crate) const PASS: &str = "pass";
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Landscape {
@@ -413,6 +416,12 @@ impl Recipe {
         }
     }
 
+    /// The roads a Highlands recipe generates. Region packages name every
+    /// other baked road from their bake scene.
+    pub(crate) fn road_ids(self) -> [&'static str; 1] {
+        [PASS]
+    }
+
     pub(crate) fn baked_bench(self, pass: &[DVec2]) -> Option<crate::Bench> {
         // A river without a suitable bench has the original through road.
         let [a, b] = pass else { return None };
@@ -464,7 +473,7 @@ impl Recipe {
             )
         };
         session.execute(Command::Road {
-            id: "pass".into(),
+            id: PASS.into(),
             level: None,
             points,
         })?;
@@ -498,7 +507,7 @@ impl Recipe {
             session.execute(Command::Wall {
                 id: "watch".into(),
                 points,
-                gate: self.gate.then(|| "pass".into()),
+                gate: self.gate.then(|| PASS.into()),
             })?;
         }
         Ok(())

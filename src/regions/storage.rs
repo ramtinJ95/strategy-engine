@@ -32,6 +32,9 @@ pub(super) struct Header {
     pub bounds: [f32; 2],
     /// Every baked road keeps its kind: plain graded strips or native ribbons.
     pub roads: Vec<crate::Road>,
+    /// The IDs of `roads`, in order: the recipe's own roads and the bake
+    /// scene's lines, both read from the package source.
+    pub road_ids: Vec<String>,
     pub paths: Vec<Vec<DVec2>>,
     pub revision: i64,
 }
@@ -116,6 +119,43 @@ fn read_water(bytes: &[u8], stride: usize) -> Result<Vec<Sample>> {
         .collect()
 }
 
+// Name every baked road from the source: the recipe's generated roads and
+// the scene's lines, whose geometry must match exactly. Older packages
+// have no scene lines.
+fn source_roads(db: &Connection, recipe: Recipe, roads: &[crate::Road]) -> Result<Vec<String>> {
+    let mut ids: Vec<String> = recipe.road_ids().map(String::from).to_vec();
+    let mut lines = Vec::new();
+    if db.table_exists(None, "source_roads")? {
+        let mut rows = db.prepare("SELECT id, command FROM source_roads")?;
+        let mut rows = rows.query([])?;
+        while let Some(row) = rows.next()? {
+            let (key, text): (String, String) = (row.get(0)?, row.get(1)?);
+            let crate::Command::Road { id, points, .. } = serde_json::from_str(&text)? else {
+                return Err("a source road must be a road command".into());
+            };
+            if id != key || ids.contains(&id) {
+                return Err("invalid source road id".into());
+            }
+            ids.push(id.clone());
+            lines.push((id, points));
+        }
+    }
+    ids.sort_unstable();
+    let bits = |p: &[f64; 2]| p.map(f64::to_bits);
+    if ids.len() != roads.len()
+        || lines.iter().any(|(id, points)| {
+            let road = &roads[ids.binary_search(id).unwrap()];
+            !road
+                .iter()
+                .map(|p| bits(&p.to_array()))
+                .eq(points.iter().map(bits))
+        })
+    {
+        return Err("baked routes differ from the package source roads".into());
+    }
+    Ok(ids)
+}
+
 pub(super) fn bake(
     recipe: Recipe,
     roads: &[crate::Command],
@@ -130,7 +170,7 @@ pub(super) fn bake(
 // Road commands are laid on the generated world exactly as a resident would.
 fn write_package(
     recipe: Recipe,
-    roads: &[crate::Command],
+    scene: &[crate::Command],
     path: Option<&Path>,
     navigation: bool,
 ) -> Result<(Connection, crate::World)> {
@@ -138,7 +178,7 @@ fn write_package(
         return Err("only highlands recipes support region baking".into());
     }
     let (world, wide) = if Recipe::bake_only(recipe.side) {
-        if !roads.is_empty() {
+        if !scene.is_empty() {
             return Err("baked road lines need resident relief, not a bake-only side".into());
         }
         recipe.validate()?;
@@ -151,7 +191,7 @@ fn write_package(
             world: recipe.build()?,
             ..Default::default()
         };
-        for road in roads {
+        for road in scene {
             let crate::Command::Road { id, points, .. } = road else {
                 return Err("a bake scene adds only road lines after generate".into());
             };
@@ -198,6 +238,7 @@ fn write_package(
             PRAGMA application_id=0x53545247;
             PRAGMA user_version=2;
             CREATE TABLE source(recipe TEXT NOT NULL);
+            CREATE TABLE source_roads(id TEXT PRIMARY KEY, command TEXT NOT NULL);
             CREATE TABLE routes(floor REAL NOT NULL, ceiling REAL NOT NULL, roads TEXT NOT NULL, paths TEXT NOT NULL);
             CREATE TABLE terrain(x INTEGER,z INTEGER, samples BLOB NOT NULL, water BLOB, PRIMARY KEY(x,z));
             CREATE TABLE sites(id TEXT PRIMARY KEY, x INTEGER,z INTEGER, plan TEXT NOT NULL,
@@ -211,6 +252,15 @@ fn write_package(
             "INSERT INTO source VALUES(?)",
             [serde_json::to_string(&recipe)?],
         )?;
+        for road in scene {
+            let crate::Command::Road { id, .. } = road else {
+                unreachable!("checked when laid");
+            };
+            tx.execute(
+                "INSERT INTO source_roads VALUES(?,?)",
+                params![id, serde_json::to_string(road)?],
+            )?;
+        }
         if navigation {
             super::navigation::write(&tx, &map)?;
         }
@@ -336,10 +386,13 @@ impl Store {
             [],
             |r| r.get(0),
         )?;
+        let roads: Vec<crate::Road> = serde_json::from_str(&roads)?;
+        let road_ids = source_roads(&db, recipe, &roads)?;
         let header = Header {
             recipe,
             bounds: [floor, ceiling],
-            roads: serde_json::from_str(&roads)?,
+            roads,
+            road_ids,
             paths: serde_json::from_str(&paths)?,
             revision,
         };
