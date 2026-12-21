@@ -201,8 +201,6 @@ mod roads;
 mod support;
 #[path = "terrain/turn.rs"]
 mod turn;
-#[path = "terrain/turn_followups.rs"]
-mod turn_followups;
 #[path = "terrain/underpass.rs"]
 mod underpass;
 
