@@ -516,7 +516,7 @@ impl<'a> Mesh<'a> {
                 site,
                 Some(&mut moving),
                 lamps,
-                !REFERENCE && (site.watermill() || site.bakery()),
+                !REFERENCE && site.workshop(),
             );
             if !REFERENCE && site.door.is_some() {
                 // Only fitted shells have the closed envelope and glazed

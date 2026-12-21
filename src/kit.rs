@@ -11,6 +11,8 @@ pub enum Bay {
     Window,
     Slit,
     Solid,
+    /// Slit windows either side of a covered goods entrance.
+    Loading,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
@@ -302,6 +304,14 @@ impl BuildingKit {
         });
     }
 
+    // The covered entrance needs a taller lintel course. Old street and
+    // town stores keep their original bays, eaves and ground footprint.
+    pub(crate) fn loading_store(&self, site: &mut Site, seed: u32) {
+        self.roll(site, Archetype::Store, seed);
+        site.construction.as_mut().unwrap().front_bay = Bay::Loading;
+        site.wall_height = site.wall_height.map(|h| h + 0.9);
+    }
+
     pub(crate) fn validate(&self, site: &Site, door: Side, c: Construction) -> Result<(), String> {
         if site.size.min_element() < 4. {
             return Err("kit buildings need at least 4 m of width and depth".into());
@@ -311,6 +321,11 @@ impl BuildingKit {
         }
         // Saved plans name parts, not entries in a generation distribution.
         let wall = site.wall_height.ok_or("kit requires wall_height")?;
+        if c.side_bay == Bay::Loading
+            || (c.front_bay == Bay::Loading && (c.archetype != Archetype::Store || wall < 3.75))
+        {
+            return Err("a loading bay needs a store entrance and a 3.75 m wall".into());
+        }
         let depth = match door {
             Side::North | Side::South => site.size.y,
             Side::East | Side::West => site.size.x,
