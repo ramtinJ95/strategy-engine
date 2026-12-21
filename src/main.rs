@@ -432,7 +432,16 @@ fn main() -> io::Result<ExitCode> {
                     serde_json::from_str(line).map_err(|e| e.to_string())?;
                 session.remove_support(&site, &slot)?
             } else {
-                session.execute(resident_command(line)?)?
+                match resident_command(line) {
+                    Ok(cmd) => session.execute(cmd)?,
+                    Err(error) => {
+                        let (at, raining) = rain_query(line, rain, error)?;
+                        return Ok(serde_json::to_writer(
+                            out,
+                            &session.rain_sample(at, raining)?,
+                        ));
+                    }
+                }
             };
             Ok(serde_json::to_writer(out, &reply))
         });
