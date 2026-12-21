@@ -17,8 +17,9 @@ fn off_camera_scenes_have_independent_lifetimes() {
     let (a, first) = scene_file("first");
     let (_b, second) = scene_file("second");
     assert_ne!(first, second);
-    fs::remove_file(first).unwrap();
+    fs::remove_file(&first).unwrap();
     drop(a);
+    assert!(!first.parent().unwrap().try_exists().unwrap());
     assert_eq!(fs::read_to_string(second).unwrap(), "second");
 }
 

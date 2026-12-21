@@ -11,9 +11,10 @@ pub(crate) mod view;
 mod worker;
 
 use crate::{
-    Camera, Capture, PlacedSite, Recipe, Site,
+    Camera, Capture, PlacedSite, Recipe, Site, Trial,
     render::{Frame, Page, Renderer, Scene, StaticUpload},
     terrain::Lattice,
+    traffic,
 };
 use glam::DVec2;
 pub use navigation::Navigation;
@@ -113,7 +114,26 @@ pub enum Action {
     Forecast(Forecast),
     /// Prepare a complete solo walk before accepting its first tick.
     Travel(Forecast),
-    /// Advance the prepared walk, without reading any region pages.
+    /// Compile every lane before replacing the current trial. Requires --navigation.
+    Traffic {
+        #[schemars(length(min = 1, max = 256))]
+        flows: Vec<traffic::Flow>,
+    },
+    /// Hold or release a lane. Diversions require a resident session.
+    Convoy {
+        lane: usize,
+        action: traffic::Control,
+    },
+    Census {},
+    Resident {
+        id: usize,
+    },
+    LaneDistance {},
+    StepCensus {
+        ticks: u32,
+    },
+    ClearMotion {},
+    /// Advance the prepared trial, without reading any region pages.
     Step {
         ticks: u32,
     },
@@ -142,6 +162,7 @@ impl Action {
     pub fn schema() -> schemars::Schema {
         let mut generator = schemars::SchemaGenerator::default();
         generator.subschema_for::<NavigationReply>();
+        generator.subschema_for::<traffic::LaneDistance>();
         generator.root_schema_for::<Self>()
     }
 }
@@ -190,9 +211,23 @@ pub enum Reply<'a> {
     },
     Forecast(Box<crate::Motion>),
     Motion(&'a crate::Motion),
+    Traffic(&'a traffic::Traffic),
+    Census(traffic::Census),
+    Resident(traffic::Resident<'a>),
+    LaneDistance(traffic::LaneDistance),
+    Applied,
     Capture(Box<Capture>),
     #[serde(untagged)]
     Navigation(NavigationReply),
+}
+
+impl<'a> Reply<'a> {
+    fn trial(trial: &'a Trial) -> Self {
+        match trial {
+            Trial::Solo(m) => Self::Motion(m),
+            Trial::Traffic(t) => Self::Traffic(t),
+        }
+    }
 }
 
 struct Chunk {
@@ -231,7 +266,7 @@ pub struct Stream {
 pub(crate) struct Cache {
     worker: Worker,
     navigation_enabled: bool,
-    walk: Option<physical::Walk>,
+    prepared: Option<physical::Prepared>,
     #[cfg(feature = "viewer")]
     overview: Option<Vec<u8>>,
     #[cfg(feature = "viewer")]
@@ -297,7 +332,7 @@ impl Cache {
             #[cfg(feature = "viewer")]
             spillway: header.recipe.hydrology.map(|h| h.spillway.at),
             navigation_enabled: false,
-            walk: None,
+            prepared: None,
             window: Window {
                 residents: BTreeMap::new(),
                 fixed,
@@ -416,6 +451,18 @@ impl Cache {
         self.worker.pending.is_none() && self.missing().next().is_none()
     }
 
+    fn start_trial(&mut self, request: physical::Request) -> Result<Reply<'_>, String> {
+        let prepared = self.worker.prepare(self.revision, request)?;
+        Ok(Reply::trial(&self.prepared.insert(prepared).trial))
+    }
+
+    fn traffic(&mut self) -> Result<&mut traffic::Traffic, String> {
+        match self.prepared.as_mut().map(|p| &mut p.trial) {
+            Some(Trial::Traffic(t)) => Ok(t),
+            _ => Err("start a traffic trial first".into()),
+        }
+    }
+
     fn execute(
         &mut self,
         action: Action,
@@ -439,23 +486,57 @@ impl Cache {
                 if !self.navigation_enabled {
                     return Err("forecast requires --regions --navigation".into());
                 }
-                let walk = self.worker.prepare(self.revision, request)?;
-                return Ok(Reply::Forecast(Box::new(walk.motion.into_forecast())));
+                let prepared = self
+                    .worker
+                    .prepare(self.revision, physical::Request::Solo(request))?;
+                let Trial::Solo(motion) = prepared.trial else {
+                    unreachable!()
+                };
+                return Ok(Reply::Forecast(Box::new(motion.into_forecast())));
             }
             Action::Travel(request) => {
                 if !self.navigation_enabled {
                     return Err("travel requires --regions --navigation".into());
                 }
-                let walk = self.worker.prepare(self.revision, request)?;
-                return Ok(Reply::Motion(&self.walk.insert(walk).motion));
+                return self.start_trial(physical::Request::Solo(request));
             }
-            Action::Step { ticks } => {
+            Action::Traffic { flows } => {
+                if !self.navigation_enabled {
+                    return Err("traffic requires --regions --navigation".into());
+                }
+                return self.start_trial(physical::Request::Traffic(flows));
+            }
+            Action::Step { ticks } | Action::StepCensus { ticks } => {
                 if !self.navigation_enabled {
                     return Err("step requires --regions --navigation".into());
                 }
-                let walk = crate::step_trial(self.walk.as_mut(), ticks)?;
-                walk.motion.advance(ticks);
-                return Ok(Reply::Motion(&walk.motion));
+                let trial = &mut crate::step_trial(self.prepared.as_mut(), ticks)?.trial;
+                if let Some(census) =
+                    trial.advance(ticks, matches!(action, Action::StepCensus { .. }))?
+                {
+                    return Ok(Reply::Census(census));
+                }
+                return Ok(Reply::trial(trial));
+            }
+            Action::Convoy { lane, action } => {
+                let t = self.traffic()?;
+                t.control(None, lane, action)?;
+                return Ok(Reply::Traffic(t));
+            }
+            Action::Census {} => return Ok(Reply::Census(self.traffic()?.census())),
+            Action::Resident { id } => return self.traffic()?.resident(id).map(Reply::Resident),
+            Action::LaneDistance {} => {
+                let t = self
+                    .traffic()
+                    .map_err(|_| "lane_distance requires a resident traffic trial")?;
+                return t.lane_distance().map(Reply::LaneDistance);
+            }
+            Action::ClearMotion {} => {
+                if !self.navigation_enabled {
+                    return Err("clear_motion requires --regions --navigation".into());
+                }
+                self.prepared = None;
+                return Ok(Reply::Applied);
             }
             Action::Probe { query } => {
                 if !self.navigation_enabled {
@@ -502,15 +583,15 @@ impl Cache {
             }
             Action::Save { changes } => {
                 let active = self
-                    .walk
+                    .prepared
                     .as_ref()
-                    .filter(|w| w.motion.moving())
-                    .map(|w| w.owners.clone());
+                    .filter(|p| p.trial.clock().1)
+                    .map(|p| p.owners.clone());
                 let (revision, touched) = self.worker.save(changes, active)?;
                 // Any layout edit ends a resident trial. Here the worker refuses
-                // saves that overlap pages read by an active walk; disjoint saves
-                // let it continue. Only a successful save clears a finished walk.
-                self.walk.take_if(|w| !w.motion.moving());
+                // saves that overlap pages read by an active trial; disjoint saves
+                // let it continue. Only a successful save clears a finished trial.
+                self.prepared.take_if(|p| !p.trial.clock().1);
                 self.revision = revision;
                 self.retain(|key| !touched.contains(key));
                 self.schedule()?;
