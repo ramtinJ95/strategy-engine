@@ -1711,7 +1711,8 @@ mod drive {
             .collect();
         let triangles = |i: usize| shots[i]["stats"]["triangles"].as_u64().unwrap();
         assert_eq!(shots[1]["traffic"]["lanes"][0]["returning"], true);
-        assert_eq!(triangles(0), triangles(1) + 4 * 120);
+        // Four crates and their chest harnesses, in colour and shadow.
+        assert_eq!(triangles(0), triangles(1) + 4 * 264);
         assert_eq!(triangles(0), triangles(2));
         assert_eq!(shots[3]["traffic"]["lanes"][0]["manifest"]["delivered"], 12);
         assert_eq!(shots[3]["playing"], false);
@@ -1756,14 +1757,15 @@ mod drive {
         assert_eq!(end["traffic"]["arrived"], 50);
         assert_eq!(end["traffic"]["status"], "complete");
         assert_eq!(end["playing"], false);
-        let tunics = |frame: &Value| {
+        // Boots and trousers stay dark across the different tunic dyes.
+        let dark_cloth = |frame: &Value| {
             let rgba = decode_png(frame, [1160, 740]);
             (110..430)
                 .flat_map(|y| (445..944).map(move |x| (y * 1160 + x) * 4))
-                .filter(|&i| rgba[i + 2] > rgba[i].saturating_add(65))
+                .filter(|&i| rgba[i] < 85 && rgba[i + 1] < 73 && rgba[i + 2] < 66)
                 .count()
         };
-        assert!(tunics(mid) > tunics(end) + 600);
+        assert!(dark_cloth(mid) > dark_cloth(end) + 600);
     }
 
     #[test]
@@ -1933,17 +1935,17 @@ mod drive {
         assert_eq!(cut["shadow"], full["shadow"]);
         assert!(cut["camera"].as_u64().unwrap() < full["camera"].as_u64().unwrap());
         let pixels = decode_png(lifted, [1160, 740]);
-        // Same x, five metres apart in height. Look for each blue tunic,
-        // including the darker one in the cap's shadow.
+        // Same x, five metres apart in height. Look for the dark boots
+        // and trousers, including the pair in the cap's shadow.
         for top in [276, 342] {
-            let mut blue = 0;
+            let mut dark = 0;
             for y in top..top + 30 {
                 for x in 690..714 {
                     let i = (1160 * y + x) * 4;
-                    blue += usize::from(pixels[i + 2] > pixels[i].saturating_add(35));
+                    dark += usize::from(pixels[i] < 85 && pixels[i + 1] < 73 && pixels[i + 2] < 66);
                 }
             }
-            assert!(blue > 10, "missing walker at row {top}: {blue}");
+            assert!(dark > 10, "missing walker at row {top}: {dark}");
         }
     }
 
@@ -2408,7 +2410,7 @@ fn captures_show_the_walker_at_the_current_tick_and_clear_its_shadow() {
         + 6 * 4
         + 144
         + 36 * 4 // shared building cube indices
-        + (4 * 132 + 30 + 2 * 68 + 118) * 6 * 24 // bodies, crate, sacks, bread basket (quads)
+        + (5 * (132 + 36) + 4 * 12 + 30 + 2 * 52 + 94 + 48) * 6 * 24 // bodies, harnesses, grips and cargo (quads)
         + (200 + 81) * 16 // shared oak and fir vertices
         + (200 + 68 + 132 + 54) * 6 // shared 16-bit indices, both levels
         + 100 * 7 * 8 // shared rim rotations, not a per-frame upload
