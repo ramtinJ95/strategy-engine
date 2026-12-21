@@ -12,9 +12,10 @@ impl World {
         self.sites.values().any(|site| site.defence())
     }
 
-    /// Road beds have moved some of this world's ground.
-    fn dug(&self) -> bool {
-        self.relief.as_ref().is_some_and(|f| !f.moved.is_empty())
+    /// A road bed may move this world's ground: any edit can then dig it
+    /// into new ground, even one that leaves the bed itself unchanged.
+    fn beds(&self) -> bool {
+        self.roads.values().any(crate::Road::shapes_ground)
     }
 
     /// Nothing may stand on ground a road bed moved: a graded ground road,
@@ -23,7 +24,7 @@ impl World {
     /// dug, so whichever was placed first, the same layout is refused.
     fn check_ground(&self) -> Result<(), String> {
         use crate::routes::{PATH_RADIUS, ROAD_RADIUS};
-        let Some(field) = self.relief.as_ref().filter(|_| self.dug()) else {
+        let Some(field) = self.relief.as_ref().filter(|f| !f.moved.is_empty()) else {
             return Ok(());
         };
         let refuse = |bed: &str, what: String| Err(moved_under(bed, &what));
@@ -61,7 +62,7 @@ impl World {
         may_defend: bool,
         edit: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
-        if !may_defend && !self.defended() && !self.dug() {
+        if !may_defend && !self.defended() && !self.beds() {
             return edit(self);
         }
         let mut next = self.clone();

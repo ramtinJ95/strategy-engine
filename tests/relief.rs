@@ -147,6 +147,20 @@ fn a_bed_is_refused_under_what_needs_its_ground_whichever_came_first() {
             assert!(error.contains(refusal), "{error}");
         }
     }
+    // On a wider pass the same bed moves nothing. New land then digs it
+    // under the lane, so that edit is judged like any other.
+    let relief = |half_pass: u8| json!({"op":"relief","plan":{"seed":73,"side":96,"peak":5,"half_pass":half_pass}});
+    let mut s = Session::default();
+    for line in [relief(18), lane.clone(), deep.clone()] {
+        send(&mut s, line);
+    }
+    let error = s
+        .execute(serde_json::from_value(relief(10)).unwrap())
+        .unwrap_err();
+    assert!(
+        error.contains("the bed of road deep would move the ground under road lane"),
+        "{error}"
+    );
 }
 
 #[test]
