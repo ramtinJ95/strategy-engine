@@ -79,7 +79,7 @@ fn face(
     center: Vec3,
     axes: [Vec3; 2],
 ) {
-    let mut template = vec![mesh[start]; r.bodies[Load::Crate as usize].len()];
+    let mut template = vec![mesh[start]; r.bodies[Load::UNKNOWN.0].len()];
     template[start..start + 6].copy_from_slice(&mesh[start..start + 6]);
     r.template = r
         .device
@@ -155,7 +155,7 @@ fn check_haul(mut renderer: Option<&mut Renderer>) {
         json!({"op":"traffic","flows":[{"from":"bakery","to":"mill","count":12,"interval_ticks":24,"cargo":"crate"}]}),
     );
     let (body, ranges) = Walker::templates();
-    let pack = ranges[Load::Empty as usize].len();
+    let pack = ranges[Load::EMPTY.0].len();
     let mut tool = body[..pack].to_vec();
     mesh::Socket::Hand(1.).block(
         &mut Mesh::default(),
@@ -202,8 +202,8 @@ fn check_haul(mut renderer: Option<&mut Renderer>) {
         );
         let mut frame = Frame::default();
         s.prepare_frame(&mut frame, Camera::default().resolve().unwrap(), 0.);
-        assert_eq!(frame.counts[Load::Crate as usize], carried as usize);
-        frame.counts[Load::Crate as usize] = 1;
+        assert_eq!(frame.counts[Load::UNKNOWN.0], carried as usize);
+        frame.counts[Load::UNKNOWN.0] = 1;
         frame.walkers.truncate(1);
         let p = pose.position.unwrap().as_vec3();
         let c = Camera {
@@ -298,15 +298,38 @@ fn street_loads_follow_pickup_and_handoff() {
     let mut s = load_lines(include_str!("../../../scenes/production.jsonl"));
     let mut frame = Frame::default();
     for (ticks, load, people) in [
-        (400, Load::Grain, 2),
-        (400, Load::Empty, 2),
-        (800, Load::Flour, 1),
-        (2400, Load::Bread, 2),
+        (400, Load::for_good("grain"), 2),
+        (400, Load::EMPTY, 2),
+        (800, Load::for_good("flour"), 1),
+        (2400, Load::for_good("bread"), 2),
     ] {
         s.execute(Command::Step { ticks }).unwrap();
         s.prepare_frame(&mut frame, Camera::default().resolve().unwrap(), 0.);
-        assert_eq!((frame.len(), frame.counts[load as usize]), (people, people));
+        assert_eq!((frame.len(), frame.counts[load.0]), (people, people));
     }
+    let timber = load_lines(include_str!("../../../scenes/supply.jsonl"));
+    timber.prepare_frame(&mut frame, Camera::default().resolve().unwrap(), 0.);
+    assert_eq!(frame.counts[Load::for_good("timber").0], 1);
+}
+
+#[test]
+fn missing_page_preserves_the_other_residents_outfits() {
+    let mut s = load_lines(include_str!("../../../scenes/shuttle.jsonl"));
+    s.execute(Command::Step { ticks: 640 }).unwrap();
+    let camera = Camera::default().resolve().unwrap();
+    let mut full = Frame::default();
+    s.prepare_frame(&mut full, camera, 0.);
+    assert_eq!(full.len(), 4);
+    // Simulate the first carrier's page being absent from the stream.
+    let traffic = s.traffic().unwrap();
+    let mut partial = Frame::default();
+    traffic.poses_on(
+        |p| (Some(p) != traffic.agents[0].position).then_some(&s.world),
+        &mut partial,
+        camera,
+        0.,
+    );
+    assert!(partial.walkers == full.walkers[1..]);
 }
 
 #[test]
@@ -324,7 +347,7 @@ fn attachments_leave_with_the_manifest_before_the_empty_return() {
         let m = t.shipments().next().unwrap().1;
         assert_eq!((m.carried, m.delivered), (carried, delivered));
         assert_eq!(
-            (frame.len(), frame.counts[Load::Crate as usize]),
+            (frame.len(), frame.counts[Load::UNKNOWN.0]),
             (4, carried as usize)
         );
         for id in 0..4 {
@@ -426,10 +449,7 @@ fn walker_budget_and_visible_order() {
         .unwrap();
         let mut frame = Frame::default();
         s.prepare_frame(&mut frame, c, 0.);
-        assert_eq!(
-            (frame.len(), frame.counts[Load::Crate as usize]),
-            (n, loaded)
-        );
+        assert_eq!((frame.len(), frame.counts[Load::UNKNOWN.0]), (n, loaded));
         let agents = &s.traffic().unwrap().agents;
         let expected = agents
             .iter()
@@ -440,10 +460,8 @@ fn walker_budget_and_visible_order() {
                 (delta - Vec2::new(458., 370.)).max_element()
                     <= (2. + 1.4 * (p.y + 1.)) * 916. / span
             });
-        let mut centers: Vec<_> = expected.collect();
-        if loaded > 0 {
-            centers.rotate_left(1);
-        }
+        // The bare walk is the first run, so here runs keep agent order.
+        let centers: Vec<_> = expected.collect();
         assert_eq!(centers.len(), n);
         for (walker, p) in frame.walkers.iter().zip(centers) {
             assert_eq!(
@@ -455,8 +473,8 @@ fn walker_budget_and_visible_order() {
         let stats = r.draw(&Empty, c, &target, None, &frame);
         assert_eq!(stats.dynamic_upload_bytes, 144 + 32 * n as u64);
         assert_eq!(stats.draw_calls, draws);
-        let triangles = r.bodies[Load::Empty as usize].len() / 3;
-        assert_eq!(stats.triangles, 2 * (triangles * n + 60 * loaded) as u64);
+        let triangles = r.bodies[Load::EMPTY.0].len() / 3;
+        assert_eq!(stats.triangles, 2 * (triangles * n + 132 * loaded) as u64);
         if loaded == 0 {
             let g = r.upload(&s.world, None).unwrap();
             let total = r.draw(&g, c, &target, None, &frame);

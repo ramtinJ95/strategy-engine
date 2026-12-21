@@ -171,6 +171,9 @@ impl Snapshot<'_> {
             }
             let origin = site.center - site.size * 0.5;
             let fill = match site.prop {
+                Some(crate::Prop::Watchtower) => "#635947",
+                Some(crate::Prop::Gatehouse) => "#ad693a",
+                Some(crate::Prop::Curtain) => "#9a907a",
                 Some(crate::Prop::Boulder) => "#827964",
                 Some(_) => "#386041",
                 None if site.door.is_some() => "#994d38",
