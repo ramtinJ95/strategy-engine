@@ -291,7 +291,11 @@ fn the_widest_survey_must_fit_the_package_at_open() {
 fn streamed_protocols_reject_resident_daylight() {
     // These are separate protocols. A resident edit must be an error,
     // never a successful no-op or a new, untracked time on the package.
+    let weather = json!({"seed":7,"wind_cm_s":[-800,800],"rain_permille":1000});
     for request in [
+        json!({"op":"set_weather","weather":weather}),
+        json!({"op":"map","plan":{"sites":{},"environment":{"weather":weather}}}),
+        json!({"op":"capture","environment":{"weather":weather}}),
         json!({"op":"set_time","minute":600}),
         json!({"op":"set_time","minute":1320}),
         json!({"op":"map","plan":{"sites":{},"environment":{"minute":1320}}}),

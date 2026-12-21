@@ -561,6 +561,10 @@ A saved [open hall](testing.md#load-an-open-hall) admits vertical rain.
 A separate `shelter` probe with drift still hits the west wall.
 The [rain fixture](testing.md#sample-vertical-rain-at-a-cutaway) tests
 vertical exposure only. It does not simulate weather.
+Resident plans can opt in to a [manual wind and rain preset](testing.md#set-a-resident-weather-preset).
+The settings survive delivery replay but do not yet affect the view or probes.
+There is no wind sampler yet. Once one exists, compare its output at the
+same accepted tick before and after a replay.
 
 **Next check:** repeat the CLI comparison of a lifted gable and an open
 hall in the viewer. Compare the [dusk colours](testing.md#preview-a-warmer-dusk)
@@ -627,6 +631,8 @@ Colour approval and the night navigation test remain open.
 - [x] Match [vertical rain samples](testing.md#sample-vertical-rain-at-a-cutaway) in a session and viewer with the roof shown or lifted (#148)
 - [ ] `rain_sample` without the flag replies `requires --rain-fixture 0 or 1` on hosts that refuse the flag (`--support-fixture`, `--wear-fixture`, `--emission-fixture`, `--drive` on a `.sqlite`), and `rain_sample requires a resident scene` is unreachable from the CLI
 - [ ] Choose how rain starts, what units describe it and what persists in a save (owner decision)
+- [ ] Before confirming the saved form, decide whether weather type errors should keep Serde's messages or use one range message per field, as `minute` does (owner decision)
+- [x] [Replace a saved wind and rain preset](testing.md#set-a-resident-weather-preset) during a delivery and replay it without moving the clock (#194)
 - [ ] Feed wind into the existing slanted shelter ray from the environment snapshot
 - [ ] Show rain on the street but not under cover in matched night captures
 - [ ] Repeat the [open hall comparison](testing.md#load-an-open-hall) in the offscreen viewer: the CLI keeps rain out under a cutaway but lets it through a physically missing roof (#148, #190)
