@@ -780,6 +780,9 @@ but cannot keep a population working across streamed regions.
 - [ ] Catch support fingerprint mutation U8 independently of the golden digest in `only_damage_appends_the_canonical_support_section`
 - [ ] Use one rig ID instead of repeating `"rig"` in `damaged_rig`, `support_section` and the removal reply
 - [ ] S3 (local, stacked on #185): [lift or remove the same roof](testing.md#lift-or-remove-the-same-roof) and compare picking, rain cover and ground shadow
+- [ ] Owner decision: should a house whose roof was removed refuse the lift like an open hall?
+- [ ] Owner decision: is re-placing a damaged house a repair?
+- [ ] Check fixture bounds and attach the roof before wrapping the model in an `Arc`, instead of relying on `Arc::get_mut(..).unwrap()`
 - [ ] Remove a support, drop only dependent parts and update or block affected routes
 
 **Build:** couple Phase 3 routes and Phase 2 parts to actor-driven region

@@ -4844,9 +4844,19 @@ A cutaway hides the roof only for that camera or pick. Removal discards
 the whole roof section, including gables and upper chimney. Both passes
 then draw the exposed room. No debris falls (`settled:null`). The fitted
 plan stays intact; `inspect.damaged_rig` and the fingerprint’s `support`
-section record the loss. Replay from the fixture, not the exported plan.
-The [same refusals](#drop-one-beam-and-try-the-path-again) apply. This
-tests rain cover, not weather or a saved repair.
+section record the loss. Damage is not saved. Replay from the fixture,
+not the exported plan. Re-placing `rig` with the original house in a
+`site` command restores the roof and drops the support slots. Re-placing
+the block rig also drops its slots. The [same edit refusals](#drop-one-beam-and-try-the-path-again)
+apply. A cutaway after removal succeeds but hides nothing; an authored
+[open hall](../scenes/open-hall.jsonl) refuses it with `no roof to lift: hall`.
+
+| Object passed to `--support-fixture` | Load refusal |
+|---|---|
+| Missing construction, non-house kit or landmark present | `support fixture requires a plain fitted house` |
+| Side over 16 m or assembly outside ±8 m | `house outside support fixture` |
+| Building settings but no door | `building settings require a door` |
+| Open hall (the `plan.sites.hall` object, not the map command) | `support fixture requires a fitted roof` |
 
 ## Test passage and rain cover
 
