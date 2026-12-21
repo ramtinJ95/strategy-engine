@@ -168,7 +168,7 @@ impl Lane {
             current.speed,
             current.size.x,
             current.size.y,
-            Some(map),
+            crate::motion::Between::Map(map),
         ) {
             Ok(next) => next,
             Err(error) => {

@@ -935,6 +935,8 @@ impl World {
     }
 
     pub fn snapshot(&self) -> Snapshot<'_> {
+        #[cfg(test)]
+        candidate::tests::SNAPSHOTS.set(candidate::tests::SNAPSHOTS.get() + 1);
         let generated_roads = routes::generate(self);
         let paths = routes::connect(self, &generated_roads);
         Snapshot {

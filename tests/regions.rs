@@ -411,12 +411,19 @@ fn refused_queries(mode: &str, scene: &std::path::Path, input: &[u8]) -> Vec<u8>
 }
 
 fn check_resident_queries(mode: &str, scene: &std::path::Path) {
-    let output = refused_queries(mode, scene, include_bytes!("traces/resident-queries.jsonl"));
+    let mut input = include_bytes!("traces/resident-queries.jsonl").to_vec();
+    input.extend_from_slice(br#"{"op":"candidate_route","edit":{"op":"remove","id":"bridge"},"from":"bakery","to":"mill","speed":2,"width":0.8,"height":1.8}
+{"op":"candidate_impact","edit":{"op":"remove","id":"bridge"}}
+{"op":"candidate_route","edit":{"op":"reset"}}
+["candidate_impact",1]
+{"op":"inspect"}
+"#);
+    let output = refused_queries(mode, scene, &input);
     let replies: Vec<Value> = serde_json::Deserializer::from_slice(&output)
         .into_iter()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(replies.len(), 10);
+    assert_eq!(replies.len(), 15);
     assert!(replies[0].get("error").is_none());
     assert_eq!(
         replies[1]["error"],
@@ -438,6 +445,26 @@ fn check_resident_queries(mode: &str, scene: &std::path::Path) {
             .contains("unknown variant")
     );
     assert_eq!(replies[0], replies[9]);
+    if mode == "--regions" {
+        assert_eq!(
+            replies[10]["error"],
+            "candidate route unsupported outside a resident session"
+        );
+        assert_eq!(
+            replies[11]["error"],
+            "candidate impact unsupported outside a resident session"
+        );
+        assert_eq!(replies[10], replies[12]);
+        assert_eq!(replies[11], replies[13]);
+    } else {
+        for reply in &replies[10..=13] {
+            assert!(
+                reply["error"].as_str().unwrap().contains("unknown variant"),
+                "{reply}"
+            );
+        }
+    }
+    assert_eq!(replies[0], replies[14]);
 }
 
 #[test]
