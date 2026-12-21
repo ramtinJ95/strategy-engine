@@ -13,10 +13,13 @@
 //! the same yard, however far its doors stand open.
 use crate::geometry::Model;
 use crate::kit::dressing::{DRESSING, Prim};
+use crate::kit::vehicles::VEHICLES;
+use crate::routes::Ribbon;
 use crate::routes::{PATH_RADIUS, ROAD_RADIUS};
 use crate::spatial::Bounds;
 use crate::{Archetype, PlacedSite, Road, Side, Site, generate::Stream};
 use glam::{DVec2, Vec3, Vec3Swizzles};
+use std::borrow::Cow;
 
 /// Between the wall and a prop's back, under the eaves. Posts, quoins and
 /// plinths standing proud of the wall by less than this are the wall.
@@ -46,44 +49,81 @@ pub(crate) struct Placed {
     pub placed: [u8; 3],
 }
 
-/// Everything a prop must keep clear of besides its own building.
+/// Everything a prop must keep clear of besides its own building: the
+/// ground that is painted, built or driven on.
 #[derive(Clone, Default)]
 pub(crate) struct Clearance<'a> {
-    /// Centre lines and the half-width of their painted ribbons.
-    pub ribbons: Vec<(&'a [DVec2], f64)>,
-    pub aprons: Vec<Bounds>,
+    /// Centre lines and the half-width each keeps clear.
+    pub ribbons: Vec<(Cow<'a, [DVec2]>, f64)>,
+    /// Doorsteps, leaf swings, span shoulders and stairs.
+    pub reserved: Vec<Bounds>,
     /// Every site's reserved footprint, by ID.
     pub sites: Vec<(&'a str, Bounds)>,
 }
 
 impl<'a> Clearance<'a> {
+    /// A road's painted ribbon. Where its kind takes a vehicle, also that
+    /// vehicle's width, run on straight past both ends by its hitch: the
+    /// vehicle is hitched there, straight behind its puller.
     pub(crate) fn road(&mut self, road: &'a Road) {
-        let radius = match road {
-            Road::Native { native_width, .. } => native_width * 0.5,
-            _ => ROAD_RADIUS,
+        let (radius, kind) = match *road {
+            Road::Native {
+                native_width, cart, ..
+            } => (
+                native_width * 0.5,
+                if cart { Ribbon::Cart } else { Ribbon::Native },
+            ),
+            _ => (ROAD_RADIUS, Ribbon::Graded),
         };
-        self.ribbons.push((road, radius));
+        let line: &[DVec2] = road;
+        let vehicle = VEHICLES.on(kind).filter(|_| line.len() > 1);
+        let Some((_, vehicle)) = vehicle else {
+            self.ribbons.push((Cow::Borrowed(line), radius));
+            return;
+        };
+        let run = |end: DVec2, inner: DVec2| end + (end - inner).normalize() * vehicle.hitch;
+        let n = line.len();
+        let line = std::iter::once(run(line[0], line[1]))
+            .chain(line.iter().copied())
+            .chain(std::iter::once(run(line[n - 1], line[n - 2])));
+        let radius = radius.max(vehicle.half_width);
+        self.ribbons.push((Cow::Owned(line.collect()), radius));
     }
 
     pub(crate) fn path(&mut self, path: &'a [DVec2]) {
-        self.ribbons.push((path, PATH_RADIUS));
+        self.ribbons.push((Cow::Borrowed(path), PATH_RADIUS));
+    }
+
+    /// A doorstep and its leaf's swing, from the door's entrance line.
+    pub(crate) fn door(&mut self, line: (DVec2, DVec2)) {
+        self.reserved.push(crate::routes::apron(line));
+        self.reserved.push(swing(line));
+    }
+
+    /// A span's ground street, painted under it, and the solid ground it
+    /// builds: both shoulders and the flight.
+    pub(crate) fn span(&mut self, span: crate::Span, links: &'a crate::Crossing) {
+        self.ribbons
+            .push((Cow::Borrowed(&links.ground[..]), ROAD_RADIUS));
+        self.reserved.extend(span.solid());
     }
 
     pub(crate) fn site(&mut self, id: &'a str, site: &Site) {
-        self.aprons.extend(site.door_apron());
-        self.aprons.extend(swing(site));
+        if let Some(line) = site.entrance() {
+            self.door(line);
+        }
         self.sites.push((id, site.padded(0.)));
     }
 
     fn clears(&self, id: &str, rect: Bounds) -> bool {
-        self.aprons.iter().all(|a| !a.overlaps(rect))
+        self.reserved.iter().all(|a| !a.overlaps(rect))
             && self
                 .sites
                 .iter()
                 .all(|(key, b)| *key == id || !b.overlaps(rect))
             && self.ribbons.iter().all(|(line, radius)| {
                 let keep = rect.expanded(radius + MARGIN);
-                match *line {
+                match &line[..] {
                     [only] => !keep.contains(*only),
                     _ => !line.windows(2).any(|p| keep.cuts(p[0], p[1])),
                 }
@@ -93,10 +133,9 @@ impl<'a> Clearance<'a> {
 
 /// The reach of a door leaf at every angle, so that a yard never depends
 /// on how far a door stands open.
-fn swing(site: &Site) -> Option<Bounds> {
-    let (door, start) = site.entrance()?;
+fn swing((door, start): (DVec2, DVec2)) -> Bounds {
     let out = (start - door).normalize() * (SWING - 0.05);
-    Some(Bounds::segment(door, door + out).expanded(SWING))
+    Bounds::segment(door, door + out).expanded(SWING)
 }
 
 /// The parts a building raises outside its own walls, up to the height of
@@ -147,10 +186,7 @@ pub(crate) fn yard(
     let Some(groups) = DRESSING.yards.get(&archetype) else {
         return;
     };
-    let seed = site
-        .asset_seed
-        .unwrap_or_else(|| id.bytes().map(u32::from).sum());
-    let mut roll = Stream::new(seed, SLOT);
+    let mut roll = Stream::new(seed(id, site), SLOT);
     let band = site.setback();
     let own = site.padded(0.);
     let parts = low_parts(site, floor);
@@ -240,6 +276,9 @@ pub(crate) fn resident(scene: &crate::Snapshot) -> Vec<Placed> {
     for path in scene.paths.values().flatten() {
         clear.path(path);
     }
+    for (id, links) in &scene.crossings {
+        clear.span(world.spans[*id], links);
+    }
     for (id, site) in &world.sites {
         clear.site(id, site);
     }
@@ -269,12 +308,19 @@ fn floor(world: &crate::World, site: &PlacedSite) -> Option<f32> {
 /// the yard could move, and not on a tree edit or a repaint.
 pub(crate) fn yard_key(
     world: &crate::World,
+    id: &str,
     site: &PlacedSite,
-) -> Option<(Archetype, Option<u32>, Vec<Bounds>)> {
+) -> Option<(Archetype, u32, Vec<Bounds>)> {
     site.door?;
     let floor = floor(world, site)?;
     let archetype = site.construction.map_or(Archetype::House, |c| c.archetype);
-    Some((archetype, site.asset_seed, low_parts(site, floor)))
+    Some((archetype, seed(id, site), low_parts(site, floor)))
+}
+
+/// A yard's seed: the asset's, or one from its ID for an unseeded site.
+fn seed(id: &str, site: &Site) -> u32 {
+    site.asset_seed
+        .unwrap_or_else(|| id.bytes().map(u32::from).sum())
 }
 
 #[cfg(test)]
@@ -314,17 +360,53 @@ mod tests {
             .fold(f64::INFINITY, f64::min)
     }
 
-    #[test]
-    fn every_workshop_yard_keeps_doors_and_worn_paths_clear() {
+    fn run(lines: &str) -> crate::Session {
         let mut session = crate::Session::default();
-        for line in include_str!("../scenes/terrace.jsonl").lines() {
+        for line in lines.lines() {
             session
                 .execute(serde_json::from_str(line).unwrap())
                 .unwrap();
         }
-        let world = &session.world;
+        session
+    }
+
+    // Every prop clears every apron, ribbon (exact segment distance), span
+    // street, shoulder and flight, and site.
+    fn clear_yards(world: &crate::World) -> Vec<Placed> {
         let scene = world.snapshot();
         let props = resident(&scene);
+        let ribbons = scene.roads().map(|r| (&r[..], ROAD_RADIUS));
+        let paths = scene.paths.values().flatten();
+        let streets = scene
+            .crossings
+            .values()
+            .map(|c| (&c.ground[..], ROAD_RADIUS));
+        let ribbons: Vec<_> = (ribbons.chain(streets))
+            .chain(paths.map(|p| (&p[..], PATH_RADIUS)))
+            .collect();
+        let solid: Vec<_> = world.spans.values().flat_map(|s| s.solid()).collect();
+        for p in &props {
+            let rect = footprint(p);
+            for site in world.sites.values() {
+                assert!(site.door_apron().is_none_or(|a| !a.overlaps(rect)));
+                // Buildings, the wall line and its tower alike.
+                assert!(!site.padded(0.).overlaps(rect));
+            }
+            assert!(solid.iter().all(|b| !b.overlaps(rect)), "{rect:?}");
+            for (line, radius) in &ribbons {
+                for pair in line.windows(2) {
+                    assert!(distance(rect, pair[0], pair[1]) > *radius, "{rect:?}");
+                }
+            }
+        }
+        props
+    }
+
+    #[test]
+    fn every_workshop_yard_keeps_doors_and_worn_paths_clear() {
+        let session = run(include_str!("../scenes/terrace.jsonl"));
+        let world = &session.world;
+        let props = clear_yards(world);
         // The bakery, watermill and store each set out at least one group.
         for id in ["bakery", "mill", "store"] {
             let band = world.sites[id].setback();
@@ -333,28 +415,30 @@ mod tests {
                 "{id} has no yard"
             );
         }
-        let ribbons = scene.roads().map(|r| (&r[..], ROAD_RADIUS)).chain(
-            scene
-                .paths
-                .values()
-                .flatten()
-                .map(|p| (&p[..], PATH_RADIUS)),
+        // A house in an underpass keeps the street painted through it clear.
+        let span =
+            r#"{"center":[0,0],"size":[48,20],"height":7,"clear_height":6,"opening_width":24}"#;
+        let house = r#"{"center":[4.5,0],"size":[6,6],"door":"north","wall_height":2.8,"roof_rise":0.8,"level":"ground","asset_seed":1}"#;
+        let map = format!(
+            r#"{{"op":"map","plan":{{"spans":{{"pass":{span}}},"sites":{{"low":{house}}}}}}}"#
         );
-        let ribbons: Vec<_> = ribbons.collect();
-        assert!(ribbons.len() > 3);
-        for p in &props {
-            let rect = footprint(p);
-            for site in world.sites.values() {
-                assert!(site.door_apron().is_none_or(|a| !a.overlaps(rect)));
-                // Buildings, the wall line and its tower alike.
-                assert!(!site.padded(0.).overlaps(rect));
-            }
-            for (line, radius) in &ribbons {
-                for pair in line.windows(2) {
-                    assert!(distance(rect, pair[0], pair[1]) > *radius, "{rect:?}");
-                }
-            }
-        }
+        assert!(!clear_yards(&run(&map).world).is_empty());
+        // A cart is hitched straight behind its puller where its road ends:
+        // its width runs on past the end, beyond the painted ribbon.
+        let (_, cart) = VEHICLES.on(Ribbon::Cart).unwrap();
+        let road = Road::Native {
+            native_width: 1.,
+            cart: true,
+            points: vec![DVec2::ZERO, DVec2::new(8., 0.)],
+        };
+        let mut clear = Clearance::default();
+        clear.road(&road);
+        let wheel = DVec2::new(-cart.hitch, cart.half_width - 0.05);
+        let rect = Bounds {
+            min: wheel,
+            max: wheel + 0.1,
+        };
+        assert!(!clear.clears("", rect));
         // The renderer keys yards without door angles: a plain hut's leaf
         // swings out, and opening it wide must not move its yard.
         let keys = [0., 90.].map(|angle| {
@@ -362,7 +446,7 @@ mod tests {
             hut.door_angle = Some(angle);
             let mut world = crate::World::default();
             world.place("hut".into(), hut).unwrap();
-            yard_key(&world, &world.sites["hut"])
+            yard_key(&world, "hut", &world.sites["hut"])
         });
         assert!(keys[0].is_some());
         assert_eq!(keys[0], keys[1]);

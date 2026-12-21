@@ -493,7 +493,7 @@ fn clearance<'a>(worker: &'a Worker, baked: &'a Baked) -> Clearance<'a> {
             clear.road(road);
         }
         for entrance in nav.paths.values() {
-            clear.aprons.push(crate::routes::apron(entrance.line));
+            clear.door(entrance.line);
             if let Some(path) = &entrance.road {
                 clear.path(path);
             }

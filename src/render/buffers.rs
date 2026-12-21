@@ -311,7 +311,7 @@ struct Plot {
     max: DVec2,
     door: Option<Side>,
     disconnected: bool,
-    yard: Option<(crate::Archetype, Option<u32>, Vec<crate::spatial::Bounds>)>,
+    yard: Option<(crate::Archetype, u32, Vec<crate::spatial::Bounds>)>,
 }
 
 struct Ribbons {
@@ -337,7 +337,7 @@ enum Surface {
 
 impl Ribbons {
     fn plots(world: &World) -> impl Iterator<Item = Plot> {
-        world.sites.values().map(|s| {
+        world.sites.iter().map(|(id, s)| {
             let bounds = s.setback();
             Plot {
                 support: s.support.clone().filter(|_| s.level.is_some()),
@@ -345,7 +345,7 @@ impl Ribbons {
                 max: bounds.max,
                 door: s.door,
                 disconnected: s.disconnected,
-                yard: crate::dressing::yard_key(world, s),
+                yard: crate::dressing::yard_key(world, id, s),
             }
         })
     }
