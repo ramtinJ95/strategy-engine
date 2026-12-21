@@ -120,10 +120,14 @@ pub fn run(scene: Option<&Path>, screenshot: Option<&Path>) -> Result<(), String
 
 fn run_native(source: Source, screenshot: Option<&Path>) -> Result<(), String> {
     let (tx, rx) = mpsc::channel();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size(WINDOW_SIZE.map(|n| n as f32))
+        .with_min_inner_size(MIN_WINDOW_SIZE.map(|n| n as f32));
+    if let Source::Regions(path) = &source {
+        viewport = viewport.with_title(format!("Strategy Engine - {}", survey::package_name(path)));
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size(WINDOW_SIZE.map(|n| n as f32))
-            .with_min_inner_size(MIN_WINDOW_SIZE.map(|n| n as f32)),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(

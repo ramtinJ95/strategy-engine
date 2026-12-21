@@ -17,12 +17,61 @@ use std::path::Path;
 
 const LOADED: Color32 = Color32::from_rgb(79, 159, 144);
 
+pub(super) fn package_name(path: &Path) -> String {
+    path.file_stem()
+        .expect("SQLite package name")
+        .to_string_lossy()
+        .into_owned()
+}
+
+// Bind only site identities. The resident street supplies the crews, goods,
+// batch timings and fuel shortfall; the package supplies every physical leg.
+fn bread_delivery(store: &str, mill: &str, bakery: &str) -> Result<Action, String> {
+    let source = include_str!("../../scenes/production.jsonl");
+    let Action::Supply { mut plan } =
+        serde_json::from_str(source.lines().last().expect("production scene"))
+            .map_err(|e| format!("production plan: {e}"))?
+    else {
+        return Err("production scene must end with a supply plan".into());
+    };
+    let bind = |site: &mut String| -> Result<(), String> {
+        *site = match site.as_str() {
+            "store" => store,
+            "mill" => mill,
+            "bakery" => bakery,
+            _ => return Err(format!("unknown production site: {site}")),
+        }
+        .into();
+        Ok(())
+    };
+    for crew in &mut plan.crews {
+        bind(&mut crew.home)?;
+    }
+    for bin in &mut plan.stock {
+        bind(&mut bin.site)?;
+    }
+    for order in &mut plan.requests {
+        bind(&mut order.from)?;
+        bind(&mut order.to)?;
+    }
+    for job in &mut plan.production {
+        bind(&mut job.site)?;
+    }
+    Ok(Action::Supply { plan })
+}
+
 impl PlaybackTarget for Live {
     fn trial(&self) -> Option<&Trial> {
         self.cache.trial()
     }
     fn step(&mut self, ticks: u32) -> Result<(), String> {
         self.execute(Action::Step { ticks })
+    }
+    fn restock(&mut self, stock: Stock) {
+        self.error = self.execute(Action::Restock { stock }).err();
+    }
+    fn reorder(&mut self, request: usize) {
+        self.error = self.execute(Action::Reorder { request, units: 1 }).err();
     }
     fn clear(&mut self) {
         self.error = self.execute(Action::ClearMotion {}).err();
@@ -35,9 +84,11 @@ impl PlaybackTarget for Live {
 pub(super) struct Survey {
     pub live: Live,
     pub playback: Playback,
+    title: String,
     entrances: Vec<String>,
     from: usize,
     to: usize,
+    bakery: usize,
     frame: Frame,
     last_frame: Frame,
     navigation: Navigation,
@@ -61,9 +112,11 @@ impl Survey {
         Ok(Self {
             live,
             playback: Playback::default(),
+            title: package_name(path),
             entrances,
             from: 0,
             to: 1,
+            bakery: 2,
             frame: Frame::default(),
             last_frame: Frame::default(),
             navigation,
@@ -173,7 +226,7 @@ impl Survey {
     pub fn sidebar(&mut self, ui: &mut Ui, recording: &mut Recorder) {
         if let Some((width, pixels)) = self.live.cache.take_overview() {
             self.relief = Some(ui.ctx().load_texture(
-                "baked highlands",
+                "baked overview",
                 relief_map(width, &pixels),
                 egui::TextureOptions::LINEAR,
             ));
@@ -187,12 +240,16 @@ impl Survey {
                 "STRATEGY ENGINE   /   SURVEY"
             },
         );
-        ui.label(
-            RichText::new("Highlands")
-                .size(30.)
-                .strong()
-                .color(Color32::WHITE),
-        );
+        ui.add(
+            egui::Label::new(
+                RichText::new(&self.title)
+                    .size(30.)
+                    .strong()
+                    .color(Color32::WHITE),
+            )
+            .truncate(),
+        )
+        .on_hover_text(&self.title);
         let Some(s) = &self.status else {
             ui.label("Opening region package…");
             return;
@@ -210,10 +267,21 @@ impl Survey {
                 }
             ),
         );
-        ui.add_space(12.);
-        heading(ui, "GO TO LOCATION");
+        // Keep the station status and shortage action in reach at settlement zoom.
+        let producing = self
+            .live
+            .cache
+            .delivery()
+            .and_then(|t| t.supply.as_ref())
+            .is_some_and(|board| !board.production.is_empty());
+        if !producing {
+            ui.add_space(12.);
+            heading(ui, "GO TO LOCATION");
+        }
+        const OVERVIEW_WIDTH: f32 = 200.;
+        let side = if producing { 132. } else { OVERVIEW_WIDTH };
         let (map, response) =
-            ui.allocate_exact_size(egui::Vec2::splat(200.), egui::Sense::click_and_drag());
+            ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::click_and_drag());
         let first = ui.ctx().current_pass_index() == 0;
         if first
             && (response.clicked() || response.dragged())
@@ -222,15 +290,16 @@ impl Survey {
             let target = (map.clamp(pos) - map.center()) * (s.side as f32 / map.width());
             self.navigation.jump(target.into());
         }
-        ui.allocate_space(egui::vec2(map.width(), 60.));
+        ui.allocate_space(egui::vec2(OVERVIEW_WIDTH, 60.));
         self.panel = Some((ui.painter().clone(), map));
-        ui.add_space(10.);
         if ui.button("Return to pass").clicked() && first {
             self.navigation = Navigation::survey(playable);
         }
         if playable {
-            ui.add_space(10.);
-            heading(ui, "GRAIN DELIVERY");
+            if !producing {
+                ui.add_space(10.);
+                heading(ui, "SUPPLY");
+            }
             self.delivery_controls(ui, recording);
         }
         ui.add_space(10.);
@@ -248,25 +317,46 @@ impl Survey {
     fn delivery_controls(&mut self, ui: &mut Ui, recording: &mut Recorder) {
         if let Some(t) = self.live.cache.delivery() {
             if let Some(board) = &t.supply {
-                let (from, to) = board.bins(0);
-                ui.label(format!(
-                    "{} to {}  ·  {} in store",
-                    from.site, to.site, to.units
-                ));
+                if board.production.is_empty() {
+                    let (from, to) = board.bins(0);
+                    ui.label(format!(
+                        "{} to {}  ·  {} in store",
+                        from.site, to.site, to.units
+                    ));
+                } else {
+                    let (_, store) = board.bins(board.requests.len() - 1);
+                    ui.label(format!(
+                        "{} · {} {} in store",
+                        store.site, store.units, store.good
+                    ));
+                }
             }
             self.playback.traffic_status(ui, t);
             self.playback.transport(ui, &mut self.live, recording);
+            self.playback
+                .supply_controls(ui, &mut self.live, ui.input(|i| i.focused));
         } else if self.live.preparing() {
             ui.label("Checking loaded and return routes…");
         } else {
-            for (name, selected) in [("From", &mut self.from), ("To", &mut self.to)] {
+            let chain = self.entrances.len() >= 3;
+            let mut site = |name: &str, selected: &mut usize| {
                 egui::ComboBox::from_label(name)
                     .selected_text(&self.entrances[*selected])
                     .show_ui(ui, |ui| {
                         for (i, id) in self.entrances.iter().enumerate() {
-                            ui.selectable_value(selected, i, id);
+                            if ui.selectable_value(selected, i, id).changed() {
+                                self.live.error = None;
+                            }
                         }
                     });
+            };
+            if chain {
+                site("Store", &mut self.from);
+                site("Mill", &mut self.to);
+                site("Bakery", &mut self.bakery);
+            } else {
+                site("From", &mut self.from);
+                site("To", &mut self.to);
             }
             if ui
                 .add_enabled(self.from != self.to, egui::Button::new("Deliver 2 grain"))
@@ -296,6 +386,25 @@ impl Survey {
                 self.live.error = self.live.execute(Action::Supply { plan }).err();
                 ui.ctx().request_repaint();
             }
+            if chain {
+                let distinct =
+                    self.from != self.to && self.bakery != self.from && self.bakery != self.to;
+                if ui
+                    .add_enabled(distinct, egui::Button::new("Make bread"))
+                    .on_hover_text("Six carriers · Grain to mill, flour to bakery, bread to store")
+                    .on_disabled_hover_text("Choose three different buildings")
+                    .clicked()
+                {
+                    self.live.error = bread_delivery(
+                        &self.entrances[self.from],
+                        &self.entrances[self.to],
+                        &self.entrances[self.bakery],
+                    )
+                    .and_then(|action| self.live.execute(action))
+                    .err();
+                    ui.ctx().request_repaint();
+                }
+            }
         }
         if let Some(error) = &self.live.error {
             ui.colored_label(GOLD, error);
@@ -306,7 +415,7 @@ impl Survey {
     // post-pump counts as the image and the driver reply.
     fn paint_map(&self, s: &Status) {
         let Some((p, map)) = &self.panel else { return };
-        let p = p.with_clip_rect(p.clip_rect().intersect(map.expand2(egui::vec2(0., 64.))));
+        let p = p.with_clip_rect(p.clip_rect().intersect(map.expand(64.)));
 
         let cell = map.width() / s.cells as f32;
         let patch = |[x, z]: [i32; 2]| {
@@ -378,7 +487,7 @@ impl Survey {
                 )
             } else {
                 format!(
-                    "{} loaded  ·  Carrier pins: {}",
+                    "{} loaded  ·  Work pins: {}",
                     s.resident.len(),
                     s.pins.len()
                 )
