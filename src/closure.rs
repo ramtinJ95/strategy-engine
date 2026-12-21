@@ -30,7 +30,7 @@ pub struct Stranded {
 
 /// A nonempty stranded list means nothing was committed, including closed.
 #[derive(Debug, Serialize, JsonSchema)]
-#[schemars(extend("allOf" = [{"required":["result"], "properties":{"result":{"type":"string","const":"road_closure"}}}]))]
+#[schemars(extend("allOf" = [{"required":["result"], "properties":{"result":{"type":"string","enum":["road","road_closure"]}}}]))]
 pub struct RoadClosure {
     pub id: String,
     pub closed: bool,

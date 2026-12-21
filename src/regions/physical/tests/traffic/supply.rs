@@ -77,6 +77,18 @@ fn live_pass_edits_match_resident_admission_and_custody() {
 }
 
 #[test]
+fn detached_spur_cannot_take_an_idle_door() {
+    let pkg = Package::new(RIVER);
+    let mut s = pkg.stream();
+    let mut r = pkg.resident();
+    let spur = json!({"op":"road","id":"spur","points":[[1,-7],[1,-5]]});
+    assert!(s.execute(action(spur)).is_err());
+    same(&mut s, &mut r, supply()).unwrap();
+    step(&mut s, &mut r, 2200);
+    assert_eq!(s.cache.traffic().unwrap().status, TrafficStatus::Complete);
+}
+
+#[test]
 fn a_new_approach_must_keep_the_active_load_connected() {
     let pkg = Package::new(RIVER);
     let mut s = pkg.stream();

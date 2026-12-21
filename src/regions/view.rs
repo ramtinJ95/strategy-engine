@@ -93,9 +93,9 @@ impl Live {
         }
         let rounded = (at * 10.).round() / 10.;
         nav.roads()
-            .map(|(_, road)| crate::routes::closest(rounded, road))
-            .min_by(|a, b| rounded.distance(*a).total_cmp(&rounded.distance(*b)))
-            .filter(|p| rounded.distance(*p) < 0.2)
+            .map(|(_, road)| crate::routes::closest(at, road))
+            .min_by(|a, b| at.distance(*a).total_cmp(&at.distance(*b)))
+            .filter(|p| at.distance(*p) <= crate::routes::ROAD_RADIUS)
             .unwrap_or(rounded)
     }
 

@@ -320,8 +320,10 @@ jq -se 'all(.[]; .editor_error == null) and
 
 Start **Make bread** and press **P**. **Roads → Close pass** refuses while
 the pass is the only way through. Choose **Draw road**. Click graded, dry
-ground to lay out a new centreline. Points snap to nearby roads and path
-junctions. **Undo** removes the last point; **Cancel** discards the draft.
+ground to lay out a new centreline. Click anywhere on the pavement to snap
+to its centreline, or near a path junction to snap to it. An isolated road
+can be extended later, but it cannot take a door off its existing network,
+even before dispatch. **Undo** removes the last point; **Cancel** discards the draft.
 Click **Build road** to commit. The viewer names new roads `road1`, `road2`,
 and so on. Each can have 2–32 points, up to 16 roads including the bake.
 

@@ -105,7 +105,8 @@ impl Map<'_> {
                 paths.get_mut(name).expect("known entrance").road = path;
             }
         }
-        Navigation::rebuild(edit.world.roads, paths, self.nav.closed.clone())
+        self.nav
+            .rebuild(edit.world.roads, paths, self.nav.closed.clone())
     }
 }
 
@@ -152,7 +153,7 @@ pub(in crate::regions) fn prepare(
             let report = RoadClosure::plan(trial, nav.closed.as_deref(), known, id, action)?;
             let closed = report.closed.then(|| report.id.clone());
             (
-                Navigation::rebuild(nav.layout(), nav.paths.clone(), closed)?,
+                nav.rebuild(nav.layout(), nav.paths.clone(), closed)?,
                 report,
                 false,
             )
@@ -175,6 +176,9 @@ pub(in crate::regions) fn prepare(
         });
         *owners = map.owners.into();
         report.accepted(nav.closed.as_deref());
+    }
+    if added && report.stranded.is_empty() {
+        nav.check_refits(&navigation.graph, &navigation.paths)?;
     }
     Ok(Update::Edit {
         navigation: Arc::new(navigation),

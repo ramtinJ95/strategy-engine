@@ -84,9 +84,38 @@ impl crate::network::Routing<'static> for Navigation {
 }
 
 impl Navigation {
+    // A stroke may stand alone, but it may not steal a door from the
+    // component it served. Compare landings, not pairs of houses: even
+    // refitting every house to the same island would break the old link.
+    pub(super) fn check_refits(
+        &self,
+        graph: &Network<'static>,
+        paths: &BTreeMap<String, Entrance>,
+    ) -> std::result::Result<(), String> {
+        let landing = |path: &Road| crate::RoutePoint {
+            at: *path.last().expect("connected path"),
+            level: GROUND,
+        };
+        for (id, entry) in &self.paths {
+            let Some(old) = &entry.road else { continue };
+            let old = landing(old);
+            let new = paths[id].road.as_ref().map(landing);
+            // During a closure the old landing itself may be off the
+            // open graph. We also check the full graph before closing.
+            if new.is_some_and(|p| p.at == old.at || graph.shortest(old, p).is_some())
+                || (self.closed.is_some() && graph.shortest(old, old).is_none())
+            {
+                continue;
+            }
+            return Err(format!("new approach would disconnect {id} from its road"));
+        }
+        Ok(())
+    }
+
     // The ribbons and access paths belong to the full layout. Only the
     // graph excludes closed pavement. Keep the resident map's ID order.
     pub(super) fn rebuild(
+        &self,
         roads: BTreeMap<String, Road>,
         paths: BTreeMap<String, Entrance>,
         closed: Option<String>,
@@ -109,7 +138,7 @@ impl Navigation {
         };
         // A road added during a closure must leave enough room to reopen.
         let graph = if let Some(id) = &closed {
-            drop(build(&inputs)?);
+            self.check_refits(&build(&inputs)?, &paths)?;
             let at = road_ids.binary_search(id).expect("known road");
             let road = inputs.roads.remove(at);
             let open = build(&inputs)?;
