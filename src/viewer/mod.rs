@@ -614,6 +614,7 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
             });
         let can_rotate = !site.defence() && (site.door.is_some() || site.size.x != site.size.y);
         let room = site.door.map(|_| site.size.length() as f32);
+        let supports_cutaway = site.supports_cutaway();
         let open = site.open_roof();
         let target = site.center.as_vec2().to_array();
         let elevation = site_elevation(&editor.session.world, id, site.center);
@@ -640,7 +641,7 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
                 editor.rotate();
             }
         });
-        if let Some(diagonal) = room {
+        if supports_cutaway {
             ui.horizontal(|ui| {
                 let lifted = editor.cutaway == editor.selected;
                 if open {
@@ -655,10 +656,14 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
                 {
                     editor.toggle_roof();
                 }
-                if ui.button("Frame room").clicked() {
+                if let Some(diagonal) = room
+                    && ui.button("Frame room").clicked()
+                {
                     nav.frame_room(target, elevation, diagonal);
                 }
             });
+        }
+        if room.is_some() {
             ui.add_enabled_ui(!editor.dragging(), |ui| {
                 use crate::Landmark;
                 if open {

@@ -271,7 +271,7 @@ impl Editor {
     pub fn toggle_roof(&mut self) {
         let next = self
             .selection()
-            .filter(|(id, site)| site.door.is_some() && self.cutaway.as_deref() != Some(id))
+            .filter(|(id, site)| site.supports_cutaway() && self.cutaway.as_deref() != Some(id))
             .map(|(id, _)| id);
         if let Err(error) = self.session.world.validate_cutaway(next) {
             self.error = Some(error);

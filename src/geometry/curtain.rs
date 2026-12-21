@@ -65,6 +65,11 @@ impl Model {
         self.block(UP * 7.03, square(3.7, 0.12), RUBBLE);
         for n in [Vec3::X, Vec3::Z, -Vec3::X, -Vec3::Z] {
             let t = UP.cross(n);
+            self.block(
+                (n + t) * 1.25 + UP * 7.98,
+                square(0.20, 1.88),
+                [94, 58, 35, finish::TIMBER],
+            );
             let size = |w, h, d| t.abs() * w + UP * h + n.abs() * d;
             let edge = |d| n * d + t * d;
             self.quad(
@@ -103,5 +108,28 @@ impl Model {
                 self.block(at + UP * 8.38, square(0.75, 0.16), CAP);
             }
         }
+    }
+
+    pub(super) fn lookout_roof(&mut self) {
+        let square = |w, h| Vec3::new(w, h, w);
+        let timber = [94, 58, 35, finish::TIMBER];
+        self.block(UP * 8.86, square(3.88, 0.19), timber);
+        self.block(UP * 8.99, square(4., 0.14), timber);
+        for n in [Vec3::X, Vec3::Z, -Vec3::X, -Vec3::Z] {
+            let t = UP.cross(n);
+            self.triangle(
+                [
+                    UP * 9.04 + (n - t) * 2.,
+                    UP * 9.04 + (n + t) * 2.,
+                    UP * 11.6,
+                ],
+                [84, 106, 127, finish::TILE],
+            );
+        }
+        self.block(
+            UP * 11.68,
+            square(0.16, 0.55),
+            [207, 156, 76, finish::PLAIN],
+        );
     }
 }

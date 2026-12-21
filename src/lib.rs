@@ -391,6 +391,10 @@ impl Site {
         }
     }
 
+    fn supports_cutaway(&self) -> bool {
+        self.door.is_some() || self.prop == Some(Prop::Watchtower)
+    }
+
     fn open_roof(&self) -> bool {
         self.construction.is_some_and(|c| c.roof == Roof::Open)
     }
@@ -1026,7 +1030,7 @@ impl World {
             return Ok(());
         }
         if let Some(id) = id {
-            let Some(site) = self.sites.get(id).filter(|s| s.door.is_some()) else {
+            let Some(site) = self.sites.get(id).filter(|s| s.supports_cutaway()) else {
                 return Err(format!("cutaway requires a building: {id}"));
             };
             if site.open_roof() {

@@ -156,6 +156,9 @@ impl Model {
             model.house(site, plaster, tile, kit);
         } else if site.defence() {
             model.section(Part::Wall, |m| m.curtain(site));
+            if site.prop == Some(crate::Prop::Watchtower) {
+                model.section(Part::Roof, Self::lookout_roof);
+            }
             model.translate(ground(site.center, 0.));
         } else if let Some(prop) = site.prop {
             model.nature(site, prop, crown_rise, elevation);
