@@ -419,12 +419,12 @@ impl Recipe {
             );
             plot.door_angle = Some(90.);
             let seed = Stream::new(self.seed, u32::from(i) + 1).next();
-            // Reserve the second river plot for the watermill. Dry pass
-            // settlements still consist entirely of the original houses.
-            if self.hydrology.is_some() && i == 1 {
-                crate::kit::kit()?.roll(&mut plot, Archetype::Watermill, seed);
-            } else {
-                plot.vary_building(seed)?;
+            // Fit the default bread route's workshops at generation, not
+            // when a player assigns a delivery to an existing building.
+            match (self.hydrology, i) {
+                (Some(_), 1) => crate::kit::kit()?.roll(&mut plot, Archetype::Watermill, seed),
+                (Some(_), 2) => crate::kit::kit()?.roll(&mut plot, Archetype::Bakery, seed),
+                _ => plot.vary_building(seed)?,
             }
             session.world.place(format!("plot{}", i + 1), plot)?;
         }
