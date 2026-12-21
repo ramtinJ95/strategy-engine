@@ -284,9 +284,10 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Carry a road over water between sloping banks
 - [x] [Find a dry crest](testing.md#find-a-dry-crest) and its uninterrupted cover on generated relief (#95)
 - [x] Resolve [overlap owners and complete landing pairs](testing.md#deliver-across-a-level-rim) for walking from the same crossing data as the graph (#117)
-- [ ] Extend `stairs_require_their_own_pair_of_levels` with a deck-to-deck leg `["a", "b"]`, a descent on the owner’s own stairs and a successful climb on `b`
-- [ ] Report `unknown level` rather than `no connection` in `World::transition` when `from` is known and `to` names an unknown non-ground level
-- [ ] Assert the offending ID in the `unknown level` error and align the wording with `World::surface_at`
+- [x] Extend `stairs_require_their_own_pair_of_levels` with a deck-to-deck leg `["a", "b"]`, a descent on the owner’s own stairs and a successful climb on `b` (#163)
+- [x] Report `unknown level` rather than `no connection` in `World::transition` when `from` is known and `to` names an unknown non-ground level (#163)
+- [x] Assert the offending ID in the `unknown level` error and align the wording with `World::surface_at` (#163)
+- [ ] Build the streamed forecast's `point outside span … or unknown level` text from the same helper as `World` (src/regions/physical/forecast.rs:147 is a third copy)
 - [ ] Reconcile the stair edge and opening at `center: [-1,0]`, `opening_width: 3.6`, `stair_x: 2.05`: `[0.7999999999999998,7]` admits both ground and a tread
 - [ ] Cross a generated cave and ridge at the same point without changing levels
 - [x] [Synchronize the dry crest and flat walks](testing.md#compare-the-ridge-and-flat-walks) in separate worlds (#94)
@@ -310,7 +311,7 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Align refusal order for malformed route IDs: JSON Lines checks IDs before `route requires --regions --navigation` or `package has no navigation section`, unlike `Stream::execute`
 - [ ] Remove the unused `actual.paths` copy in `compare_with` or query it
 - [x] Make `--lib network` catch a start path tagged with the wrong level in both directions across the ridge stairs (#137)
-- [ ] Check the last waypoints’ level in `start_path_keeps_its_own_level_before_the_stairs` too: tagging the end path with the start level survives `--lib network`
+- [x] Check the last waypoints’ level in `start_path_keeps_its_own_level_before_the_stairs` too (#163)
 - [x] Match [resident surface, water and sweep results off camera](testing.md#probe-physical-terrain-and-obstacles-without-a-camera) with a bounded simulation cache (#120)
 - [ ] Include `Reading` and `Impact` reply definitions in `--regions --schema`
 - [ ] Preserve the cached page when a replacement exceeds its budget, or document why a failed load evicts it
@@ -324,8 +325,10 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] List `route` in the unknown-field hint for `forecast`
 - [ ] Report `unexpected route outside forecast` before checking the shape of `route` on other operations
 - [ ] Give `route: {}` the error `expected a route object with a single key`
-- [ ] Skip array and object query lines in `resident_query_error` without buffering them (a 2 MB `["custody_trace", ...]` line costs tens of MiB through the tagged enum; same on main since #121) and cap the line length in `lines()` like the journal’s 2 MiB limit
-- [ ] Test that malformed `travel` and `step` lines keep their decode error on the streamed forecast path
+- [x] [Skip resident query payloads](../src/main.rs) without buffering them and [limit command lines to 2 MiB](testing.md#run-a-session) (#161)
+- [x] [Test that malformed `travel` and `step` lines keep their decode error](../tests/cross_region_routes.rs) on the streamed forecast path (#161)
+- [ ] Pin that only the exact key `op` selects the resident-query fallback: `{"Op":"fingerprint"}` on `--drive` must keep the original decode error (mutation N4 survives)
+- [ ] Add a field-before-`op` case to `ambiguous_or_incomplete_queries_keep_the_decode_error` (draining after the first unknown field is caught only by the peak test)
 - [ ] Make adding an `Action` variant without updating the streamed `Operation` decoder a compile-time error
 - [ ] State the 64-byte ID and 2..4,096 point limits for `forecast.route` in `--regions --schema`
 - [ ] Test or remove the early revision check in `Forecast::run`: `Simulation::page` cannot catch a stale forecast rejected before the first page read
@@ -353,10 +356,10 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Reuse the router across rim rejections while the roads are unchanged, or bound the work: each later road can trigger another solve of a retried anchor, giving O(N²) loop passes
 - [x] [Normalise decimal flush faces](testing.md#decimal-terrace-faces) like heights: `center: [0,0.2]`, `size: [16.2,12]` and `edge_z: -7.9` (#108)
 - [ ] Draw the SVG preview’s south edge from the span bounds; the rectangle starts at the resolved north face but takes its height from `world_size`
-- [ ] Test an unattached east–west span beside a terrace when its north face matches `edge_z` in whole-centimetre arithmetic
+- [x] Test an unattached east–west span beside a terrace when its north face matches `edge_z` in whole-centimetre arithmetic (#163)
 - [ ] Check the 4 m shoulders at a resolved rim: `opening_width <= size[0] - 8` uses the authored length, not the resolved length
-- [ ] Pin the limits of decimal face resolution: only the north face attached to a terrace uses the declared edge; free faces still use the binary size
-- [ ] Resolve the plan through `Spans::new` in `terrace_rim_grades_run_north_then_south` so the test also holds on a decimal terrace
+- [x] Pin the limits of decimal face resolution: only the north face attached to a terrace uses the declared edge; free faces still use the binary size (#163)
+- [x] Resolve the plan through `Spans::new` in `terrace_rim_grades_run_north_then_south` so the test also holds on a decimal terrace (#163)
 - [x] Pin north before south in `Crossing::grades` and the position of `north_terrace_x` in the `Span` fingerprint encoding (#100, #125)
 - [x] Assert the pick's ground point and elevation beside the terrace rim (about `[1, z]` and 3.6) so a side-face hit cannot pass (#100)
 - [x] Document and pin the original north terrace rule: it accepted `[[-7, -9 - 1e-12], [1, -9]]` but refused the exactly parallel road (#125)
@@ -364,7 +367,7 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Test a skew segment ending at the landing whose far endpoint lies inside the face width, and an east-to-landing approach (`[[11,-dz],[1,0]]`) (#139)
 - [x] Assert the full error string in `terrace_rim_counts_the_tolerance_at_the_face_edge_from_the_landing` instead of a substring (#139)
 - [ ] Decide whether `side`'s face clamp in `World::rim_conflict` is needed for in-face far endpoints: `cap` already refuses them, so extrapolating to the face edge is an equivalent mutant; simplify or unit-test the clamp directly
-- [ ] Use a fresh `Session` per case in `terrace_rim_counts_the_tolerance_at_the_face_edge_from_the_landing` so a future road-overlap check cannot couple the cases
+- [x] Use a fresh `Session` per case in `terrace_rim_counts_the_tolerance_at_the_face_edge_from_the_landing` so a future road-overlap check cannot couple the cases (#163)
 - [x] Refuse `south_bank` on an east-west span in its own test and pin the "on the west or east ends" wording for turned spans (#90)
 - [x] Pick a turned ridge’s shoulder with the cap lifted and sample slanted rain there (#90)
 - [x] Mirror the slanted-rain probe against the west face of a turned shoulder (#98)
@@ -373,7 +376,8 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Resolve site support and clearance per surface and draw graded approaches
 - [x] [Place boulders under and on a dry span](../scenes/stacked-props.jsonl) (#88)
 - [x] Pick a levelled site in front of terrain on another level: an under-deck boulder against the opening wall and a deck boulder against a bank across the rim (#127)
-- [ ] Pick the bare deck above the under-deck boulder in `scenes/stacked-props.jsonl` with the cap in place
+- [x] Pick the bare deck above the under-deck boulder in `scenes/stacked-props.jsonl` with the cap in place (#163)
+- [ ] Derive the deck-rock pick camera from the boulder placement instead of seed 11475 (the test passes only for target_y 5.97 to 6.044; seeds 1, 2, 3, 11474, 11476 miss)
 - [x] [Deliver from a ground-level house under a dry span and return while a walker crosses above](testing.md#deliver-from-a-house-under-the-deck) (#115)
 - [x] Project the viewer’s selection brackets at `site.support.elevation` instead of the topmost surface for a site under a deck (#118)
 - [x] Document that blocked-leg dispatch is refused only when an endpoint has an explicit level; unlevelled trips still start and stall (#118)
@@ -404,7 +408,8 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] When streamed regions gain spans or banks, apply the same bank rule to `Action::Water` and `Action::Surface` in `src/regions/mod.rs` (both read the grid directly)
 - [x] Carry riverbeds, flow and wetness across region seams (#49)
 - [x] [Report wet surface grades](testing.md#compare-the-crossing-with-the-spring) in a resident crossing window without rejecting the site (#147)
-- [ ] Assert in a `scan` unit test that the reader is never asked for `left - 1` or `right + 1`: filling the west sentinel from `surface(left - 1, z)` is caught only because the synthetic slice starts at x = 0
+- [x] Assert in a `scan` unit test that the reader is never asked for `left - 1` or `right + 1`: filling the west sentinel from `surface(left - 1, z)` is caught only because the synthetic slice starts at x = 0 (#162)
+- [ ] Run the calm-reach reader-bounds assertions with a wet reader (`Some(0.)`) too: the all-dry reader misses reads gated on a wet vertex, including sentinel reads
 - [ ] (owner decision) Define the minimum terminal-basin area and shape criteria for a crossing, and confirm 0.15 m/m as the calm-reach limit before using it to reject a site
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
 - [ ] Follow a walker on the deck, sample flow below and check bank planting across the seam
@@ -548,18 +553,18 @@ Colour approval and the night navigation test remain open.
 - [x] Include a string minute in the refusal table for both `map` and `set_time` (#110)
 - [x] Send a string minute through the command path to `Session::execute` during a running trial and check that the plan and trial survive rejection, as for 1440 (#116)
 - [x] Skip the shadow pass and caster-only walkers under ambient light without changing pixels (Town queue at 18:00: 68,702 → 0 shadow triangles, 45 → 25 walkers) (#116)
-- [ ] Check ambient traffic culling at the right, top and bottom image edges as well as the left edge
-- [ ] Probe ambient traffic culling just outside the 2 m guard (for example 6.25 m at a 4 m half-span): at 7 m a guard widened to 2.8 m survives the CPU night tests
-- [ ] Give the ridge traffic walker its own camera height in `daylight_ambient_only_culls_offscreen_traffic_but_keeps_solo` so the 4.25 m case isolates the left edge
-- [ ] Pin the narrow 1.34–1.4 range of minimum traffic shadow reach at noon
+- [x] Check [ambient traffic culling](testing.md#check-the-queue-at-night) at all four image edges (#168)
+- [x] Probe just inside and outside the 2 m traffic guard at 1.99 and 2.01 m past each edge (#168)
+- [x] Give the ridge traffic walker its own camera height in `daylight_ambient_only_culls_offscreen_traffic_but_keeps_solo` so the “0.25 m past left” case isolates the left edge (#168)
+- [x] Pin the 1.4 minimum traffic shadow reach at noon on both sides of the 8.968 m submission bound (#168)
 - [ ] Pin literal draw counts with and without the ambient shadow pass, not just their ordering
 - [ ] Check pixel output with a tiny non-zero direct light term at the ambient boundary
 - [x] Use the named dirt finish instead of material code 2 in the night contrast mask (#110)
 - [ ] Review the 0.00189 ambient step limit (5.5% headroom versus under 2.5% for the other limits)
 - [x] Advance resident time on accepted simulation ticks only when a plan opts in (#109)
 - [ ] Commit a clock check to the journal when a refused `step` or `step_census` accepted a nonzero prefix: exporting right after such a refusal leaves the live session ahead of its trace (reachable today only through the test-only `refuse_crew`; same on main before #109)
-- [ ] Wrap the four-worker step of `progression_counts_the_accepted_prefix_and_due_retry_once` in `space::assert_split` and compare the progression remainder and fingerprint, as its sibling retry test does
-- [ ] Pin `$defs.Progression` bounds in the schema test (`rate` 1 to 65,535, `remainder` 0 to 3,599)
+- [x] Wrap the four-worker step of `progression_counts_the_accepted_prefix_and_due_retry_once` in `space::assert_split` and compare the progression remainder and fingerprint, as its sibling retry test does (#170)
+- [x] Pin `$defs.Progression` bounds in the schema test (`rate` 1 to 65,535, `remainder` 0 to 3,599) (#170)
 - [ ] Guard `Viewer::show`'s `begin_frame` call on egui pass 0 or test that later passes do not zero the first pass's F4 `step_time`
 - [ ] Refresh the F6 time label on the same paint when a single `+1 N` step crosses a minute
 - [x] Compare one full-scene stop at the image edge against the unfitted shadow box, since the all-caster check renders both sides into the same fitted map (#78)
@@ -585,13 +590,15 @@ Colour approval and the night navigation test remain open.
 - [ ] Hear shelter change the rain sound and track the river as the camera moves (human check)
 - [x] Compare [opt-in emissive panes and caps](testing.md#compare-night-lamps) with unlit resident captures (#124)
 - [ ] Word the mixed-fixture error without CLI flag names: the library path returns `cannot combine --emission-fixture and --wear-fixture` although the CLI never reaches it
-- [ ] Catch a renderer reset that keeps fixture geometry, and a refusal checked after the reset, in a test that needs no GPU (today only the ignored Metal test fails)
+- [x] Catch a renderer reset that keeps fixture geometry, and a refusal checked after the reset, in a test that needs no GPU (#170)
 - [ ] Check the opposing fixture before reading the file in `load_*_fixture_file`, so a bad path with the other fixture loaded reports the mixed-fixture refusal
-- [ ] Give an emissive vertex a high `finish_flags` bit in a test: comparing the whole word to `EMISSIVE_PLAIN` instead of the low byte survives today
-- [ ] Use a non-glass paint with `finish::PLAIN` in `emission_requires_glass_not_just_a_pane_sized_wall`, so a predicate that checks only the finish byte fails
-- [ ] Key `Sites::matches` on `Lamps` or assert in a test that `load_emission_fixture` clears the cached geometry when the lamps change
-- [ ] Check emission on east- and west-facing doors and at coordinates from 5,000 to 9,990 m
-- [ ] Distinguish lantern caps from equal-sized unfitted sails hub caps in the emission pixel mask
+- [x] Give an emissive vertex a high `finish_flags` bit and check that only the low byte selects emission (#170)
+- [x] Use a non-glass paint with `finish::PLAIN` in `emission_requires_glass_not_just_a_pane_sized_wall`, so a predicate that checks only the finish byte fails (#170)
+- [x] Assert in a test that `load_emission_fixture` clears the cached geometry when the lamps change (#170)
+- [x] Check emission on east- and west-facing doors and at coordinates from 5,000 to 9,990 m (#170)
+- [x] Distinguish lantern caps from equal-sized unfitted sails hub caps in the emission pixel mask (#170)
+- [ ] Give `emission_follows_east_and_west_entrances_near_the_map_limit` a position that needs the 1 cm jamb allowance or rename the test: tightening `< 0.01` to `< 1e-6` still passes every CPU emission test
+- [ ] Comment that `emission_mask_excludes_the_unfitted_sails_hub` guards the GPU test's helper, not product emission; explain the 2 mm pane tolerance and the `> 180` red threshold
 - [ ] After #113 and #124 land, verify the wear shader excludes finish 131 from wear kinds and decide whether the two fixtures may be combined
 - [ ] Compare lamps with unlit views and find the gate, queue and crossing at night (human check)
 - [ ] Read the approach beyond the last lamp (human check)
@@ -626,9 +633,12 @@ but cannot keep a population working across streamed regions.
 - [x] Test loaded clearance at a tight entrance (#20)
 - [x] Keep [traffic ticks](testing.md#measure-thousands-of-walkers) allocation-free through crew and route changes (#64)
 - [x] Reduce the cost of regrouping 256 disjoint lanes without changing which crews share a district (#128)
-- [ ] Revisit choosing the sweep axis by lower-bound spread: on 256 parallel streets staggered in X it can double the checks (65,535 against 32,640)
-- [ ] Gate the direct-path check count for four lanes or fewer and cover an X-spread layout and shared districts on the sweep path
-- [ ] Drop the unused `y` coordinates from the sweep’s `spans` array (about 14 KB of stack in total)
+- [x] Choose the [regroup sweep axis](testing.md#measure-thousands-of-walkers) by mean coverage to avoid testing every pair on staggered streets (#172)
+- [x] Gate the direct-path check count for four lanes or fewer and cover an X-spread layout and shared districts on the sweep path (#172)
+- [x] Drop the unused `y` coordinates from the sweep’s `spans` array (14 to 10 KiB of entries on 64-bit builds) (#172)
+- [ ] Pin or improve the sweep estimate on an outlier layout: 245 short east–west streets 8 m apart, ten 2.2 km north–south avenues east of them and one 5 km east–west highway. It picks X (61,356 checks) over Z (7,301); candidate pairs are still bounded by all pairs.
+- [ ] Pin `last.max(hi)` against `last.max(lo)` in the sweep extent with lanes sharing a lower bound, or document that the extent affects only work
+- [ ] Assert the check count at exactly five lanes beside the one-to-four loop so raising the direct cutoff to five fails
 - [x] Replay two seconds at [30, 59, 60, 120 and 144 virtual Hz](testing.md#compare-virtual-display-rates) and match tick 120 (#79)
 - [ ] Report the virtual display rate in driver replies so a trace records its own cadence
 - [x] Compare captures at matching ticks inside the cross-rate replay test (#123)
@@ -842,6 +852,14 @@ package without invalidating genuinely dry regions.
 - [ ] Name the list in bounded decode errors for freight and custody lists instead of `journal entries`
 - [ ] Derive the slot limit test's `10_485_761` and `10485760` literals from `MAX_CHECKPOINT`, or say why they are a tripwire
 - [ ] Test the `set_time` and `track_distance` checkpoint refusals on a supply trial, not only on a walking one
+- [x] [Resume a held detour, shift or shuttle at its checkpoint](testing.md#resume-a-held-detour-and-personal-work) (#175)
+- [ ] In `Checkpoint::apply`, reject a blocked detour or one that avoids an unused existing road (`same_path`) before the final `lanes` fingerprint
+- [ ] Limit the original-position exception to pre-fork ticks instead of relying on the `residents` fingerprint
+- [ ] Measure allocations across a resumed traffic shuttle turn (`trips > 1`)
+- [ ] Compare checkpoint forks with 1 and 4 workers on a scene with at least 2,048 agents
+- [ ] Compare a held supply detour with uninterrupted play and resume a diverted shuttle on its return leg
+- [ ] Reject hostile `legs` lengths 0 and 257 and out-of-bounds shuttle trip numbers and start ticks in slot tests
+- [ ] Bound escaped detour IDs before the decoder copies the whole string into its scratch buffer; today only the 10 MiB checkpoint cap limits that copy before ID validation
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions
@@ -1023,6 +1041,8 @@ Separate passing benchmarks are not a substitute.
   - [ ] Decide how to commit a move or closure while carriers are en route (owner decision)
 - [ ] Follow grain to bread at night in rain; match carrier, cargo and stock after a mid-delivery restart
   - [x] Match the [first bread credit](testing.md#match-the-first-bread-credit-at-night) at tick 5,475 at 19:19 between the headless replay and the viewer at 30 and 144 Hz, on one and four workers (#158)
+  - [x] Follow [grain through dusk](testing.md#follow-grain-through-dusk) at 30 and 144 Hz and check that lifting the mill roof preserves shelter (#166)
+  - [ ] In `readiness()`, assert the whole `plan.environment` is `{"minute":1020}` before overwriting it so new fields cannot disappear silently; add `"{hz} Hz, tick {tick}"` to the shadow-direction and headless position assertions
   - [ ] Run `daylight_first_bread_at_night` with `STRATEGY_WORKERS=1` in the 'What we verify now' graphics selection, or say there that the one-worker whole-viewer comparison only runs from its own section
 - [ ] Hot reload the Luau delivery controller and reproduce the change on replay and restore
 - [ ] Replay in isolated sessions and compare named ticks and camera stops
