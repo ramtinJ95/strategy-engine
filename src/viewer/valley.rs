@@ -121,6 +121,7 @@ impl Workbench {
         seed: Option<u32>,
         peak: Option<f32>,
         half_pass: Option<u8>,
+        age: Option<f32>,
         runoff_mm_day: Option<u16>,
         release_lps: Option<u32>,
     ) -> Result<(), String> {
@@ -135,6 +136,7 @@ impl Workbench {
         r.seed = seed.unwrap_or(r.seed);
         r.peak = peak.unwrap_or(r.peak);
         r.half_pass = half_pass.unwrap_or(r.half_pass);
+        r.age = age.unwrap_or(r.age);
         h.runoff_mm_day = runoff_mm_day.unwrap_or(h.runoff_mm_day);
         h.spillway.release_lps = release_lps.unwrap_or(h.spillway.release_lps);
         self.edit_plan(Edit::Stage(inputs))?;
@@ -161,6 +163,7 @@ impl Workbench {
             (State::Idle, Edit::Stage(inputs)) => {
                 if !(1.0..=16.).contains(&inputs.relief.peak)
                     || !(4..=18).contains(&inputs.relief.half_pass)
+                    || !(0.0..=16.).contains(&inputs.relief.age)
                     || inputs.hydrology.runoff_mm_day > 100
                     || !(50..=8000).contains(&inputs.hydrology.spillway.release_lps)
                 {
@@ -297,8 +300,8 @@ impl Workbench {
         ui.colored_label(GOLD, format!("Valley · spillway {}", h.spillway.id));
         if self.editor.valley_busy() {
             ui.label(format!(
-                "Seed {} · {} m peak\n{} m half-pass\n{} mm/day runoff · {} L/s",
-                r.seed, r.peak, r.half_pass, h.runoff_mm_day, h.spillway.release_lps
+                "Seed {} · {} m peak\n{} m half-pass · age {} m²\n{} mm/day runoff · {} L/s",
+                r.seed, r.peak, r.half_pass, r.age, h.runoff_mm_day, h.spillway.release_lps
             ));
         } else {
             ui.add_enabled_ui(!self.editor.dragging(), |ui| {
@@ -324,6 +327,16 @@ impl Workbench {
                         egui::DragValue::new(&mut r.half_pass)
                             .range(4..=18)
                             .suffix(" m"),
+                    );
+                    ui.end_row();
+                    ui.label("Land age").on_hover_text(
+                        "Hillslope creep in m². Older land has rounder crests and softer ledges.",
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut r.age)
+                            .range(0.0..=16.)
+                            .speed(0.1)
+                            .suffix(" m²"),
                     );
                     ui.end_row();
                     ui.label("Runoff");

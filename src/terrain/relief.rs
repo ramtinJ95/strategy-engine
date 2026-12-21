@@ -33,7 +33,8 @@ fn too_steep(nw: f64, corner: f64, se: f64, radius: f64) -> bool {
 pub struct Relief {
     #[schemars(range(max = 4294967295_u32))]
     pub seed: u32,
-    /// Height in metres of the highest sample.
+    /// Height in metres of the highest sample of young land (age 0).
+    /// Creep lowers older crests below it.
     #[schemars(range(min = 1, max = 16))]
     pub peak: f32,
     /// Keep a flat central pass from -half_pass to +half_pass in X.
@@ -45,6 +46,11 @@ pub struct Relief {
         skip_serializing_if = "Relief::is_default_side"
     )]
     pub side: u16,
+    /// Landscape age as hillslope creep in m² (soil diffusivity × time),
+    /// 0..16. Older land has rounder crests and softer ledges.
+    #[serde(default, skip_serializing_if = "Relief::is_young")]
+    #[schemars(range(min = 0, max = 16))]
+    pub age: f32,
 }
 
 /// A level parcel at the pass datum. Both corners are metre-grid vertices.
@@ -145,6 +151,15 @@ impl Relief {
         *side == Self::default_side()
     }
 
+    fn is_young(age: &f32) -> bool {
+        *age == 0.
+    }
+
+    /// Linear creep, dh/dt = D∇²h, damps a wavelength λ by exp(-(2π/λ)² Dt).
+    fn creep(self, period: f64) -> f64 {
+        (-(std::f64::consts::TAU / period).powi(2) * f64::from(self.age)).exp()
+    }
+
     pub(crate) fn half(self) -> i32 {
         i32::from(self.side) / 2
     }
@@ -159,9 +174,10 @@ impl Relief {
         if gap <= 0. {
             return 0.;
         }
-        let broad = noise(self.seed, p, 18.);
-        let fold = noise(self.seed ^ 0x852d, p, 8.);
-        let grit = noise(self.seed ^ 0xfcb1, p, 3.);
+        // Creep acts on the height bands. The bend only warps the ridge line.
+        let broad = noise(self.seed, p, 18.) * self.creep(18.);
+        let fold = noise(self.seed ^ 0x852d, p, 8.) * self.creep(8.);
+        let grit = noise(self.seed ^ 0xfcb1, p, 3.) * self.creep(3.);
         let bend = noise(self.seed ^ 0x8db3, p, 14.);
         let flank = if Self::is_default_side(&self.side) {
             // The original pair of ridges, warped away from the straight pass.
@@ -175,17 +191,23 @@ impl Relief {
             // New ridges and basins instead of stretching two hills to fit.
             // Keep every noise period in metres and taper the outer boundary.
             let edge = gap.min(half - p.abs().max_element());
-            let mass = noise(self.seed ^ 0x41b7, p, 43.);
+            let mass = noise(self.seed ^ 0x41b7, p, 43.) * self.creep(43.);
             smooth((edge - 2. * (1. + bend)) / 13.) * smooth(0.64 + 0.6 * mass + 0.23 * bend)
         };
         let ridge = flank * (0.65 + 0.4 * broad + 0.16 * fold + 0.06 * grit);
-        let ledge = smooth((ridge - 0.35) * 10.) + smooth((ridge - 0.66) * 11.);
+        // Creep widens a step like a Gaussian of variance 2Dt. Ledges are
+        // about 2 m wide on young land, so sharpness falls by 2/√(4 + 2Dt).
+        let soften = 2. / (4. + 2. * f64::from(self.age)).sqrt();
+        let ledge = smooth((ridge - 0.35) * 10. * soften) + smooth((ridge - 0.66) * 11. * soften);
         (ridge + 0.15 * ledge) as f32
     }
 
     pub(crate) fn bake(self) -> Result<Field, String> {
         if !(1.0..=16.).contains(&self.peak) || !(4..=18).contains(&self.half_pass) {
             return Err("relief needs a 1..16 m peak and a 4..18 m half_pass".into());
+        }
+        if !(0.0..=16.).contains(&self.age) {
+            return Err("relief age must be 0..16 m² of creep".into());
         }
         if !matches!(self.side, 96 | 192 | 384) {
             return Err("terrain side must be 96, 192 or 384 m".into());
@@ -199,6 +221,31 @@ impl Relief {
     }
 
     fn build(self, pool: Option<&rayon::ThreadPool>) -> Field {
+        let half = f64::from(self.half());
+        let (mut heights, mut max) = self.raw(pool);
+        if self.age > 0. {
+            // Creep lowers the crests: the peak is the young land's uplift.
+            max = Relief { age: 0., ..self }.raw(pool).1;
+        }
+        for y in &mut heights {
+            *y = (*y / max) * self.peak;
+        }
+        Field {
+            plan: self,
+            fills: Vec::new(),
+            bench: None,
+            grid: Arc::new(Lattice::new(
+                DVec2::splat(-half),
+                usize::from(self.side),
+                0,
+                heights,
+            )),
+            base: None,
+        }
+    }
+
+    /// Unscaled samples and their maximum.
+    fn raw(self, pool: Option<&rayon::ThreadPool>) -> (Vec<f32>, f32) {
         let side = usize::from(self.side);
         let stride = self.stride();
         let half = f64::from(self.half());
@@ -228,16 +275,7 @@ impl Relief {
                 .map(row)
                 .fold(0f32, f32::max),
         };
-        for y in &mut heights {
-            *y = (*y / max) * self.peak;
-        }
-        Field {
-            plan: self,
-            fills: Vec::new(),
-            bench: None,
-            grid: Arc::new(Lattice::new(DVec2::splat(-half), side, 0, heights)),
-            base: None,
-        }
+        (heights, max)
     }
 
     pub(crate) fn drainage(self, height: impl Fn(DVec2) -> f32) -> Drainage {
@@ -1336,6 +1374,7 @@ mod tests {
 
     fn range() -> Relief {
         Relief {
+            age: 0.,
             side: 384,
             seed: 73,
             peak: 14.,
@@ -1491,6 +1530,7 @@ mod tests {
     #[test]
     fn clipped_queries_match_exhaustive_relief_triangles() {
         let field = Relief {
+            age: 0.,
             side: 96,
             seed: 73,
             peak: 16.,
@@ -1541,5 +1581,48 @@ mod tests {
                 assert_eq!(field.grid.hit(cast).map(|(t, ..)| t), expected);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod age {
+    use super::*;
+
+    // Mean slope and the share of cliff steps steeper than 1.4 m per 2 m,
+    // the limit that keeps a tree crown off a face.
+    fn slopes(plan: Relief) -> (f64, f64) {
+        let field = plan.bake().unwrap();
+        let (mut sum, mut cliffs, mut n) = (0., 0., 0.);
+        for z in -180..180 {
+            for x in -180..180 {
+                let p = DVec2::new(f64::from(x), f64::from(z));
+                let rise = (field.height(p + DVec2::X) - field.height(p - DVec2::X)).abs();
+                sum += rise / 2.;
+                cliffs += f64::from(u8::from(rise > 1.4));
+                n += 1.;
+            }
+        }
+        (sum / n, cliffs / n)
+    }
+
+    #[test]
+    fn creep_rounds_crests_and_softens_ledges_with_age() {
+        let young = Relief {
+            seed: 73,
+            side: 384,
+            peak: 14.,
+            half_pass: 10,
+            age: 0.,
+        };
+        let [(slope, cliffs), (older, fewer), (oldest, fewest)] =
+            [0., 4., 16.].map(|age| slopes(Relief { age, ..young }));
+        assert!(slope > older && older > oldest, "{slope} {older} {oldest}");
+        assert!(
+            cliffs > 3. * fewer && fewer > fewest,
+            "{cliffs} {fewer} {fewest}"
+        );
+        // Creep lowers the crests below the young uplift.
+        let field = Relief { age: 4., ..young }.bake().unwrap();
+        assert!(field.grid.heights.iter().fold(0f32, |a, &b| a.max(b)) < young.peak);
     }
 }
