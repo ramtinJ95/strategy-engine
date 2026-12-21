@@ -303,3 +303,63 @@ impl Field {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod zz_probe {
+    use crate::{Command, Session};
+    use super::Earthwork;
+
+    #[test]
+    fn probe() {
+        let mut base = Session::default();
+        base.execute(serde_json::from_str(include_str!("../../../scenes/river.jsonl")).unwrap())
+            .unwrap();
+        let f0 = base.world.relief.clone().unwrap();
+        let mut ok = Vec::new();
+        let mut errs = std::collections::BTreeMap::<String, usize>::new();
+        for z0 in (-80..=80).step_by(10) {
+            for side in [-1.0f64, 1.0] {
+                for ang in [-40.0f64, -20., 0., 20., 40.] {
+                    for len in [30.0f64, 45., 60.] {
+                        let a = [side * 1.0, z0 as f64];
+                        let t = ang.to_radians();
+                        let dir = [side * t.cos(), t.sin()];
+                        let m = [a[0] + dir[0] * len * 0.5, a[1] + dir[1] * len * 0.5];
+                        let b = [a[0] + dir[0] * len, a[1] + dir[1] * len];
+                        let pts: Vec<[f64; 2]> =
+                            [a, m, b].iter().map(|p| [p[0].round(), p[1].round()]).collect();
+                        let mut s = Session::default();
+                        s.world = base.world.clone();
+                        let r = s.execute(Command::Road {
+                            id: "track".into(),
+                            level: Some("native".into()),
+                            points: pts.clone(),
+                            earthwork: Some(Earthwork::default()),
+                        });
+                        match r {
+                            Ok(_) => {
+                                let rise = (f0.height(glam::DVec2::from(pts[2]))
+                                    - f0.height(glam::DVec2::from(pts[0])))
+                                .abs();
+                                let f1 = s.world.relief.as_ref().unwrap();
+                                let moved = f0.grid.heights.iter().zip(&f1.grid.heights).filter(|(a, b)| a != b).count();
+                                ok.push((rise, moved, pts.clone()));
+                            }
+                            Err(e) => {
+                                let key: String = e.chars().filter(|c| !c.is_ascii_digit()).collect();
+                                *errs.entry(key).or_default() += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (e, n) in errs {
+            println!("ERR {n} {e}");
+        }
+        ok.sort_by(|a, b| b.0.total_cmp(&a.0));
+        for o in ok.iter().take(25) {
+            println!("BEST rise {:.2} moved {} {:?}", o.0, o.1, o.2);
+        }
+    }
+}

@@ -143,6 +143,7 @@ fn cart_road(ui: &mut Ui, editor: &mut Editor, playback: &mut Playback) {
             id,
             level: Some("native".into()),
             points,
+            earthwork: None,
         });
         if editor.error.is_none() {
             playback.pause();

@@ -373,10 +373,26 @@ impl Canonical for Road {
                 native_width,
                 cart,
                 points,
+                earthwork,
             } => {
                 (if *cart { 3u8 } else { 2u8 }).feed(out);
                 native_width.feed(out);
                 points.feed(out);
+                // Roads on natural ground keep their earlier identity.
+                if let Some(e) = earthwork {
+                    "earthwork.v1".feed(out);
+                    for limit in [
+                        e.max_grade,
+                        e.max_cut,
+                        e.max_fill,
+                        e.cut_slope,
+                        e.fill_slope,
+                        e.shoulder,
+                        e.min_radius,
+                    ] {
+                        limit.feed(out);
+                    }
+                }
             }
         }
     }

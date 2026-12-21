@@ -89,7 +89,10 @@ impl Map<'_> {
                 return Err("keep the entire building within one region".into());
             }
         }
-        if recipe.highland_relief().conflicts(site, self.bench(recipe)) {
+        if recipe
+            .highland_relief()
+            .conflicts(site, self.bench(recipe), &world.roads)
+        {
             return Err("building requires graded ground".into());
         }
         let plot = site.setback();
@@ -206,6 +209,7 @@ impl Map<'_> {
             id: id.into(),
             level,
             points,
+            earthwork: None,
         })?;
         for pair in line.windows(2) {
             if (&mut *self).wet(pair[0], pair[1], DVec2::splat(2. * routes::ROAD_RADIUS))? {

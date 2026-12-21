@@ -567,6 +567,7 @@ fn only_the_trunk_diverts_a_footpath() {
             id: "lane".into(),
             level: None,
             points: vec![[-10., 12.], [10., 12.]],
+            earthwork: None,
         })
         .unwrap();
     let original = session.world.clone();

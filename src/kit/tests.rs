@@ -550,6 +550,7 @@ fn loaded_entrances_fit_all_roofs_and_landmarks() {
                         id: "lane".into(),
                         level: None,
                         points: vec![(-road).into(), road.into()],
+                        earthwork: None,
                     })
                     .unwrap();
                     site.center = -normal * (site.size * 0.5 + glam::DVec2::splat(4.));
@@ -604,6 +605,7 @@ fn shared_setback_turns_clear_both_open_leaves() {
                 id: "lane".into(),
                 level: None,
                 points: vec![(road - n * 5.).into(), (road + n * 5.).into()],
+                earthwork: None,
             })
             .unwrap();
             // a turns immediately at the 75 cm setback. b runs along

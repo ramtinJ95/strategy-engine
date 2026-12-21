@@ -1206,6 +1206,7 @@ mod tests {
                 id: "deck".into(),
                 level: Some("ridge".into()),
                 points: vec![[0., 9.25], [0., -9.25]],
+                earthwork: None,
             })
             .unwrap();
         check_lifted_paint(&session.world, |[x, y, z]| [z, y, x]);

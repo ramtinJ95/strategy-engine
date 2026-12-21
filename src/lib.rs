@@ -913,7 +913,11 @@ impl World {
     }
 
     fn reshape(&mut self) -> Result<(), String> {
-        let plan = self.relief.as_ref().ok_or("earthwork requires relief")?.plan;
+        let plan = self
+            .relief
+            .as_ref()
+            .ok_or("earthwork requires relief")?
+            .plan;
         self.set_terrain(plan, self.hydrology)
     }
 
@@ -1157,7 +1161,11 @@ impl World {
         if self.spans.values().any(|r| r.conflicts(site)) {
             return Err("site too close to a span edge, crossing or stairs".into());
         }
-        if self.relief.as_ref().is_some_and(|f| f.conflicts(site, &self.roads)) {
+        if self
+            .relief
+            .as_ref()
+            .is_some_and(|f| f.conflicts(site, &self.roads))
+        {
             return Err("rigid plots require level ground outside the relief bands".into());
         }
         if self
@@ -1444,12 +1452,18 @@ impl Session {
                 // roads, paths and terrain change, not the site assemblies.
                 world.terrace = Some(next);
             }
-            Command::Road { id, level, points } => {
-                world.place_road(
+            Command::Road {
+                id,
+                level,
+                points,
+                earthwork,
+            } => {
+                world.place_bed(
                     id,
                     level,
                     points.into_iter().map(DVec2::from).collect(),
                     None,
+                    earthwork,
                 )?;
             }
             Command::NativeRoad {

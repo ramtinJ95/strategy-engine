@@ -433,6 +433,7 @@ pub(super) fn read(db: &Connection, baked: &super::storage::Header) -> Result<Op
                     native_width,
                     cart,
                     points: line,
+                    earthwork: None,
                 },
                 None if !cart => Road::Plain(line),
                 None => return Err("invalid navigation road kind".into()),
@@ -489,6 +490,9 @@ pub(super) fn read(db: &Connection, baked: &super::storage::Header) -> Result<Op
     if road_ids != baked.road_ids || !same_roads(&inputs.roads, &baked.roads) {
         return Err("navigation roads differ from baked routes".into());
     }
+    // Same kinds and lines; the header adds each bed's limits, so streamed
+    // placement reserves the same ground as the resident world.
+    inputs.roads.clone_from(&baked.roads);
     let connected = entrances.values().filter_map(|p| p.road.as_ref());
     if !same_lines(connected, &baked.paths) {
         return Err("navigation paths differ from baked routes".into());
