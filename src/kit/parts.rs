@@ -154,6 +154,9 @@ impl Parts {
             parts.names.push(name);
             parts.prims.push(prims);
         }
+        if parts.find("block").is_none() {
+            return Err("block, the unit box rotors and blocks instance, is missing".into());
+        }
         Ok(parts)
     }
 
@@ -327,6 +330,7 @@ mod tests {
             r#"{"p": [{"box": [[[-2,0],[-1,0],[-1,0]],[[1,0],[1,0],[1,0]]], "finish": "frame"}]}"#,
             r#"{"p": [{"arch": {"rise": 0.3, "segments": 4, "inner": 0.1, "outer": 0.05, "depth": 0.1}, "finish": "frame"}]}"#,
             r#"{"block": [{"box": [[[-1,0],[-1,0],[-1,0]],[[1,0],[1,0],[1,0.1]]], "finish": "placed"}]}"#,
+            r#"{"p": [{"box": [[[-1,0],[-1,0],[-1,0]],[[1,0],[1,0],[1,0]]], "finish": "placed"}]}"#,
         ] {
             assert!(Parts::load(bad).is_err(), "{bad}");
         }
