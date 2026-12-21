@@ -261,12 +261,23 @@ impl Model {
             let (plaster, tile) = pigments(id, site);
             let kit = crate::kit::kit().expect("building kit validated at placement");
             model.house(site, plaster, tile, kit);
-        } else if site.gate() {
-            return Self::gatehouse(site, elevation);
-        } else if site.defence() {
-            model.section(Part::Wall, |m| m.curtain(site));
-            if site.prop == Some(crate::Prop::Watchtower) {
-                model.section(Part::Roof, Self::lookout_roof);
+        } else if let Some(barrier) = &site.barrier {
+            use crate::barrier::{Piece, TowerForm};
+            let kit = barrier.kit.kit();
+            match barrier.piece {
+                Piece::Opening => return Self::gatehouse(site, kit, barrier.closed, elevation),
+                Piece::Panel => model.section(Part::Wall, |m| m.courses(site, kit)),
+                Piece::Tower => match &kit.tower.form {
+                    TowerForm::Masonry => {
+                        model.section(Part::Wall, |m| m.lookout(kit));
+                        model.section(Part::Roof, |m| m.lookout_roof(kit));
+                    }
+                    TowerForm::Frame(frame) => {
+                        let size = kit.tower.size as f32;
+                        model.section(Part::Wall, |m| m.frame_tower(kit, size, frame));
+                        model.section(Part::Roof, |m| m.frame_roof(kit, size, frame));
+                    }
+                },
             }
             model.translate(ground(site.center, 0.));
         } else if let Some(prop) = site.prop {
@@ -292,13 +303,23 @@ impl Model {
     }
 
     fn translate(&mut self, offset: Vec3) {
-        for rotor in &mut self.rotors {
+        self.shift(0, offset);
+    }
+
+    // Move the pieces from `start` on, with the rotors and placements
+    // they belong to.
+    fn shift(&mut self, start: usize, offset: Vec3) {
+        for rotor in self.rotors.iter_mut().filter(|r| r.pieces.start >= start) {
             rotor.hub += offset;
         }
-        for placement in &mut self.placements {
+        for placement in self
+            .placements
+            .iter_mut()
+            .filter(|p| p.pieces.start >= start)
+        {
             placement.center += offset;
         }
-        for (piece, _) in &mut self.pieces {
+        for (piece, _) in &mut self.pieces[start..] {
             match piece {
                 Shape::Block { center, .. } => *center += offset,
                 Shape::Triangle(points) => {

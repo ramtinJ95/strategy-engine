@@ -450,7 +450,7 @@ impl Playback {
             }
         });
         if let Some(cmd) = order {
-            editor.error = editor.session.execute(cmd).err();
+            editor.error = editor.execute(cmd).err();
             ui.ctx().request_repaint();
         }
     }
