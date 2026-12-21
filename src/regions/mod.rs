@@ -92,7 +92,7 @@ impl Change {
 }
 
 /// Apply only the specified changes, as a single session edit.
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RefitSite {
     pub id: String,
@@ -110,6 +110,43 @@ pub struct RefittedSite {
     pub size: [f64; 2],
     pub shell: crate::Archetype,
     pub production_changed: bool,
+}
+
+/// Only edits that fit a building can be staged. The embedded operation
+/// is also the command to submit after inspection, not a cached approval.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SiteEdit {
+    PlaceSite {
+        id: String,
+        role: crate::Archetype,
+        center: [f64; 2],
+    },
+    MoveSite {
+        id: String,
+        center: [f64; 2],
+    },
+    RefitSite(RefitSite),
+}
+
+impl From<SiteEdit> for Action {
+    fn from(edit: SiteEdit) -> Self {
+        match edit {
+            SiteEdit::PlaceSite { id, role, center } => Self::PlaceSite { id, role, center },
+            SiteEdit::MoveSite { id, center } => Self::MoveSite { id, center },
+            SiteEdit::RefitSite(change) => Self::RefitSite(change),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct SitePreview {
+    pub edit: SiteEdit,
+    pub plan: Option<Site>,
+    pub reserved: Option<[DVec2; 2]>,
+    pub path: Vec<DVec2>,
+    pub loaded: Option<crate::Motion>,
+    pub refusal: Option<String>,
 }
 
 #[derive(Debug, JsonSchema)]
@@ -141,6 +178,10 @@ pub enum Action {
     Forecast(Forecast),
     /// Prepare a complete solo walk before accepting its first tick.
     Travel(Forecast),
+    /// Stage a building edit without publishing its layout or traffic.
+    PreviewSite {
+        edit: SiteEdit,
+    },
     /// Fit a new 5 m building facing the closest road for this session.
     PlaceSite {
         id: String,
@@ -308,6 +349,7 @@ pub enum Reply<'a> {
         center: [f64; 2],
     },
     SiteRefitted(RefittedSite),
+    SitePreview(Box<SitePreview>),
     SiteMoved {
         id: String,
         center: [f64; 2],
@@ -367,6 +409,8 @@ pub(crate) struct Cache {
     prepared: Option<physical::Prepared>,
     #[cfg(feature = "viewer")]
     overview: Option<Vec<u8>>,
+    #[cfg(feature = "viewer")]
+    reserved_ids: BTreeSet<String>,
     #[cfg(feature = "viewer")]
     pub(crate) spillway: Option<[i32; 2]>,
     window: Window,
@@ -428,6 +472,8 @@ impl Cache {
         Ok(Self {
             #[cfg(feature = "viewer")]
             overview: store.overview().map_err(|e| e.to_string())?,
+            #[cfg(feature = "viewer")]
+            reserved_ids: store.viewer_ids().map_err(|e| e.to_string())?,
             #[cfg(feature = "viewer")]
             spillway: header.recipe.hydrology.map(|h| h.spillway.at),
             navigation_enabled: false,
@@ -570,6 +616,7 @@ impl Cache {
     fn apply_live(&mut self, update: physical::Update) -> Reply<'_> {
         match update {
             physical::Update::Delivery(p) => Reply::trial(&self.prepared.insert(p).trial),
+            physical::Update::Preview(p) => Reply::SitePreview(p),
             physical::Update::Site {
                 navigation,
                 prepared,
@@ -697,6 +744,7 @@ impl Cache {
                 return self.start_trial(physical::Request::Solo(request));
             }
             Action::PlaceSite { .. }
+            | Action::PreviewSite { .. }
             | Action::RefitSite(_)
             | Action::VacateSite { .. }
             | Action::MoveSite { .. }

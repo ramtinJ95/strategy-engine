@@ -23,6 +23,7 @@ pub(crate) struct Placement {
 
 #[derive(Default, Serialize)]
 pub(crate) struct Roads {
+    pub preview: Option<Box<super::SitePreview>>,
     pub lines: BTreeMap<String, Road>,
     pub draft: Option<Vec<[f64; 2]>>,
     pub closed_road: Option<String>,
@@ -94,6 +95,18 @@ impl Live {
         }
     }
 
+    pub fn new_site_id(&self) -> String {
+        let nav = self.cache.worker.navigation().expect("live navigation");
+        (1..)
+            .map(|i| format!("site{i}"))
+            .find(|id| {
+                !self.cache.reserved_ids.contains(id)
+                    && !nav.paths.contains_key(id)
+                    && !self.roads.lines.contains_key(id)
+            })
+            .unwrap()
+    }
+
     pub fn entrances(&self) -> Vec<String> {
         self.cache
             .worker
@@ -124,6 +137,7 @@ impl Live {
     }
 
     pub fn clear_feedback(&mut self) {
+        self.roads.preview = None;
         self.error = None;
         self.roads.last_edit = None;
         self.roads.last_move = None;
@@ -143,6 +157,7 @@ impl Live {
         }
         match action {
             Action::Supply { .. }
+            | Action::PreviewSite { .. }
             | Action::PlaceSite { .. }
             | Action::RefitSite(_)
             | Action::VacateSite { .. }
@@ -229,6 +244,10 @@ impl Live {
         };
         let added = matches!(reply, Reply::Road(_));
         self.publish_road |= match reply {
+            Reply::SitePreview(preview) => {
+                self.roads.preview = Some(preview);
+                false
+            }
             Reply::SiteRefitted(fit) => {
                 self.roads.last_refit = Some(fit);
                 true

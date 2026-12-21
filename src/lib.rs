@@ -971,7 +971,7 @@ impl World {
         Ok(placed)
     }
 
-    fn check_plot(&self, id: &str, site: &Site) -> Result<(), &'static str> {
+    fn check_plot(&self, id: &str, site: &Site) -> Result<(), String> {
         self.check_plot_with_model(id, site, None)
     }
 
@@ -980,7 +980,7 @@ impl World {
         id: &str,
         site: &Site,
         placed: Option<&PlacedSite>,
-    ) -> Result<(), &'static str> {
+    ) -> Result<(), String> {
         let setback = site.setback();
         let crown = site.high_crown.then(|| site.crown_envelope());
         for (key, other) in &self.sites {
@@ -1002,7 +1002,7 @@ impl World {
                 {
                     continue;
                 }
-                return Err("sites require 1.5 m of clearance");
+                return Err(format!("sites require 1.5 m of clearance from {key}"));
             }
             // Always check the actual roof and attachments. A setback
             // reservation also leaves space for future sails, regardless
@@ -1017,39 +1017,43 @@ impl World {
                     .is_some_and(|c| c.crown_clearance == CrownClearance::Setback)
                     && crown.is_some_and(|c| c.overlaps(other.setback())))
             {
-                return Err("tree would intersect the building's kit setback");
+                return Err(format!(
+                    "tree would intersect the building's kit setback at {key}"
+                ));
             }
             if (other.door.is_some() || other.defence())
                 && crown.is_some_and(|c| c.overlaps(routes::projection(other.model.bounds)))
             {
-                return Err("tree would intersect a building or its attachments");
+                return Err("tree would intersect a building or its attachments".into());
             }
         }
-        if self.roads.values().any(|road| {
+        if let Some((name, _)) = self.roads.iter().find(|(_, road)| {
             placed.is_none_or(|s| s.obstacle_on(road.level()))
                 && site.blocks(road)
                 && !site.admits(road)
         }) {
             if site.defence() {
-                return Err("wall crosses a road: fit a gate at a perpendicular crossing");
+                return Err(format!(
+                    "wall crosses road {name}: fit a gate at a perpendicular crossing"
+                ));
             }
-            return Err("site would overlap a road or its setback");
+            return Err(format!("site would overlap a road or its setback: {name}"));
         }
         if self.terrace.is_some_and(|t| t.conflicts(site)) {
-            return Err("site too close to the terrace edge, stairs or landing");
+            return Err("site too close to the terrace edge, stairs or landing".into());
         }
         if self.spans.values().any(|r| r.conflicts(site)) {
-            return Err("site too close to a span edge, crossing or stairs");
+            return Err("site too close to a span edge, crossing or stairs".into());
         }
         if self.relief.as_ref().is_some_and(|f| f.plan.conflicts(site)) {
-            return Err("rigid plots require level ground outside the relief bands");
+            return Err("rigid plots require level ground outside the relief bands".into());
         }
         if self
             .relief
             .as_ref()
             .is_some_and(|f| f.grid.wet_footprint(site.center, site.center, site.size))
         {
-            return Err("site footprint would enter the river");
+            return Err("site footprint would enter the river".into());
         }
         Ok(())
     }
