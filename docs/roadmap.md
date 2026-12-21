@@ -603,6 +603,9 @@ Colour approval and the night navigation test remain open.
 - [x] Pin the 11:00 midpoint bits as literals in `daylight_snapshot_matches_authored_keys_and_midpoint`; `(morning + noon) / 2` matches bit for bit only with the current interpolation (#110)
 - [x] Restrict crate-wide access to `Environment::light` to tests; `sample` is the only production entry point (#110)
 - [ ] Light the settlement through day and night and add rain
+- [ ] Decide whether to validate the whole `rain_sample` line before refusing a missing `--rain-fixture`: an ignored field nested 200 levels deep or containing `\ud800` or `1e999` gets the flag refusal instead of the JSON error (`src/main.rs:126`)
+- [ ] Give array forms of `rain_sample` a public diagnostic: even with the flag set no array yields a sample, and `["rain_sample"]` exposes `Probe::RainSample`
+- [ ] Check the `--drive` diagnostic with both `--rain-fixture 0` and `1` without requiring an adapter; `tests/agents/rain.rs:206` covers only `1` with an adapter
 - [ ] Inspect roof edges, shadows and foliage in motion at noon, dusk and night, dry and wet (human check)
 - [ ] Reverse wind across smoke, cloth, branches and waves without reversing river flow
 - [ ] Keep rain out under a cutaway but let it through a physically missing roof
