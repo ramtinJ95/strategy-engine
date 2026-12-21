@@ -14,6 +14,12 @@ pub(crate) fn arm(end: [i32; 2], tower: [i32; 2]) -> Result<DVec2, String> {
     Ok(delta)
 }
 
+impl crate::Road {
+    pub(crate) fn supports_gate(&self) -> bool {
+        self.level() == crate::terrain::GROUND && !matches!(self, Self::Native { .. })
+    }
+}
+
 impl Site {
     pub(crate) fn defence(&self) -> bool {
         matches!(
@@ -29,10 +35,7 @@ impl Site {
     // Exactly one straight segment must cross the whole reservation.
     // No bend, junction or second road can enter the swing of the leaves.
     pub(crate) fn admits(&self, road: &crate::Road) -> bool {
-        if !self.gate()
-            || road.level() != crate::terrain::GROUND
-            || matches!(road, crate::Road::Native { .. })
-        {
+        if !self.gate() || !road.supports_gate() {
             return false;
         }
         let axis = usize::from(self.size.x < self.size.y);
@@ -79,7 +82,12 @@ impl World {
         let corner = glam::IVec2::from(tower).as_dvec2();
         let arms = [('a', arm(start, tower)?), ('b', arm(end, tower)?)];
         let mut crossing = gate
-            .map(|name| self.roads.get(name).ok_or("gate requires an authored road"))
+            .map(|name| {
+                self.roads
+                    .get(name)
+                    .filter(|road| road.supports_gate())
+                    .ok_or("a gate requires an authored, non-native ground road")
+            })
             .transpose()?;
         // A failed far panel must not leave the tower or near arm behind.
         let mut next = self.clone();

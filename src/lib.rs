@@ -94,11 +94,11 @@ pub enum Command {
     /// Add or replace a major road. Points are [x, z] in metres.
     Road {
         id: String,
-        /// "ground" or a span ID. Omit only on an unambiguous road outside crossings.
+        /// "ground", a span ID, or "native" for a 1.2 m cart road on relief (10% max grade).
         level: Option<String>,
         points: Vec<[f64; 2]>,
     },
-    /// Fit a straight ground road to relief. Width in metres.
+    /// Legacy straight foot road on relief. Use road with level "native" for carts.
     NativeRoad {
         id: String,
         native_width: f64,
@@ -796,7 +796,7 @@ impl World {
         id: String,
         level: Option<String>,
         points: Vec<DVec2>,
-        native_width: Option<f64>,
+        native: Option<(f64, bool)>,
     ) -> Result<(), String> {
         validate_id(&id)?;
         if self.spans.contains_key(&id) {
@@ -815,8 +815,22 @@ impl World {
         if self.terrace.is_some_and(|t| t.blocks_road(&points)) {
             return Err("road would cross the terrace edge or stairs".into());
         }
-        let level = self.road_level(&points, level.as_deref())?;
-        if let Some(width) = native_width {
+        // Existing maps can have a deck named "native". A cart ribbon
+        // follows the ground; it is not a new navigation level.
+        let native = if level.as_deref() == Some("native") && !self.spans.contains_key("native") {
+            Some((routes::CART_WIDTH, true))
+        } else {
+            native
+        };
+        let level = self.road_level(
+            &points,
+            if native.is_some() {
+                Some(terrain::GROUND)
+            } else {
+                level.as_deref()
+            },
+        )?;
+        if let Some((width, cart)) = native {
             if self
                 .roads
                 .iter()
@@ -825,7 +839,7 @@ impl World {
                 return Err("only one native road is supported".into());
             }
             let field = self.relief.as_ref().ok_or("native road requires relief")?;
-            field.native_ribbon(&points, width, |_| {})?;
+            field.check_native(&points, width, cart)?;
             if self.bank_at(points[0]).is_some() {
                 return Err("native road cannot lie on a span bank".into());
             }
@@ -849,10 +863,11 @@ impl World {
             }
             return Err("road would intersect a site or its setback".into());
         }
-        let road = match native_width {
-            Some(native_width) => Road::Native {
+        let road = match native {
+            Some((native_width, cart)) => Road::Native {
                 points,
                 native_width,
+                cart,
             },
             None => self.polyline(level, points),
         };
@@ -1288,8 +1303,9 @@ impl Session {
                         Road::On { level, points } => (Some(level), points, None),
                         Road::Native {
                             native_width,
+                            cart,
                             points,
-                        } => (Some(terrain::GROUND.into()), points, Some(native_width)),
+                        } => (None, points, Some((native_width, cart))),
                     };
                     next.world
                         .place_road(id.clone(), level, points, width)
@@ -1370,7 +1386,7 @@ impl Session {
                         id.clone(),
                         Some(terrain::GROUND.into()),
                         points.map(DVec2::from).to_vec(),
-                        Some(native_width),
+                        Some((native_width, false)),
                     )
                     .map_err(|e| format!("road {id}: {e}"))?;
             }
