@@ -45,10 +45,22 @@ impl Canonical for Leg {
 
 impl Traffic {
     pub(crate) fn fingerprint(&self, world: &World) -> Fingerprint {
-        self.fingerprint_with_plan(Section::plan(world).finish())
+        self.fingerprint_with_closure(world, None)
+    }
+
+    pub(crate) fn fingerprint_with_closure(
+        &self,
+        world: &World,
+        closed_road: Option<&str>,
+    ) -> Fingerprint {
+        self.fingerprint_sections(Section::plan(world).finish(), closed_road)
     }
 
     pub(crate) fn fingerprint_with_plan(&self, plan: String) -> Fingerprint {
+        self.fingerprint_sections(plan, None)
+    }
+
+    fn fingerprint_sections(&self, plan: String, closed_road: Option<&str>) -> Fingerprint {
         let Self {
             tick,
             status,
@@ -107,6 +119,10 @@ impl Traffic {
         if let Some(ledger) = distance {
             "surface_distance.v1".feed(&mut admission);
             ledger.feed(&mut admission);
+        }
+        if let Some(id) = closed_road {
+            "road_closure.v1".feed(&mut admission);
+            id.feed(&mut admission);
         }
         let mut initializer = Section::new("initializer");
         let mut stock = Section::new("supply");

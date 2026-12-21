@@ -14,8 +14,8 @@ pub mod impact;
 mod priority;
 mod space;
 mod supply;
-pub(crate) use supply::SupplyMap;
 pub use supply::{Amount, Crew, Demand, Process, Station, Stock, Supply, SupplyPlan, SupplyTotals};
+pub(crate) use supply::{MAX_BINS, SupplyMap};
 mod work;
 use crate::{
     Motion, MotionStatus, Route, TICK_HZ, World,
@@ -500,10 +500,15 @@ impl Traffic {
         }
     }
 
-    pub(crate) fn start(world: &World, flows: Vec<Flow>) -> Result<Self, String> {
+    pub(crate) fn start(session: &crate::Session, flows: Vec<Flow>) -> Result<Self, String> {
         let mut map = None;
         Self::start_on(flows, |from, to, width| {
-            Leg::between(map.get_or_insert_with(|| world.snapshot()), from, to, width)
+            Leg::between(
+                map.get_or_insert_with(|| session.snapshot()),
+                from,
+                to,
+                width,
+            )
         })
     }
 

@@ -408,7 +408,28 @@ fn drive_rejects_malformed_resident_queries() {
     check_resident_queries("--drive", "scenes/production.jsonl".as_ref());
 }
 
-fn check_resident_queries(mode: &str, scene: &std::path::Path) {
+#[cfg(feature = "viewer")]
+#[test]
+#[ignore = "offscreen survey; requires a wgpu adapter"]
+fn survey_rain_refusals_distinguish_cli_from_driver() {
+    use strategy_engine::viewer::drive::Driver;
+
+    let pkg = Package::new(range());
+    let input = br#"{"op":"rain_sample","at":[0,1,0]}"#;
+    assert_eq!(
+        refused_queries("--drive", &pkg.0, input),
+        b"{\"result\":\"error\",\"error\":\"rain_sample requires --rain-fixture 0 or 1\"}\n"
+    );
+
+    // The CLI rejects the flag with .sqlite before opening the survey.
+    let driver = Driver::new(Some(&pkg.0)).unwrap();
+    assert_eq!(
+        driver.rain_sample([0., 1., 0.], true).unwrap_err(),
+        "rain_sample requires a resident scene"
+    );
+}
+
+fn refused_queries(mode: &str, scene: &std::path::Path, input: &[u8]) -> Vec<u8> {
     use std::{
         io::Write,
         process::{Command, Stdio},
@@ -420,24 +441,28 @@ fn check_resident_queries(mode: &str, scene: &std::path::Path) {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    input
-        .write_all(include_bytes!("traces/resident-queries.jsonl"))
-        .unwrap();
-    input.write_all(br#"{"op":"candidate_route","edit":{"op":"remove","id":"bridge"},"from":"bakery","to":"mill","speed":2,"width":0.8,"height":1.8}
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    out.stdout
+}
+
+fn check_resident_queries(mode: &str, scene: &std::path::Path) {
+    let mut input = include_bytes!("traces/resident-queries.jsonl").to_vec();
+    input.extend_from_slice(br#"{"op":"candidate_route","edit":{"op":"remove","id":"bridge"},"from":"bakery","to":"mill","speed":2,"width":0.8,"height":1.8}
 {"op":"candidate_impact","edit":{"op":"remove","id":"bridge"}}
 {"op":"candidate_route","edit":{"op":"reset"}}
 ["candidate_impact",1]
+{"op":"road_closure","id":"bridge","action":"close"}
+{"op":"road_closure","id":"bridge","action":"open"}
 {"op":"inspect"}
-"#).unwrap();
-    drop(input);
-    let out = child.wait_with_output().unwrap();
-    assert!(!out.status.success());
-    let replies: Vec<Value> = serde_json::Deserializer::from_slice(&out.stdout)
+"#);
+    let output = refused_queries(mode, scene, &input);
+    let replies: Vec<Value> = serde_json::Deserializer::from_slice(&output)
         .into_iter()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(replies.len(), 15);
+    assert_eq!(replies.len(), 17);
     assert!(replies[0].get("error").is_none());
     assert_eq!(
         replies[1]["error"],
@@ -470,15 +495,20 @@ fn check_resident_queries(mode: &str, scene: &std::path::Path) {
         );
         assert_eq!(replies[10], replies[12]);
         assert_eq!(replies[11], replies[13]);
+        assert_eq!(
+            replies[14]["error"],
+            "road_closure unsupported outside a resident session"
+        );
+        assert_eq!(replies[14], replies[15]);
     } else {
-        for reply in &replies[10..=13] {
+        for reply in &replies[10..=15] {
             assert!(
                 reply["error"].as_str().unwrap().contains("unknown variant"),
                 "{reply}"
             );
         }
     }
-    assert_eq!(replies[0], replies[14]);
+    assert_eq!(replies[0], replies[16]);
 }
 
 #[test]

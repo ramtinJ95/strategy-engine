@@ -8,7 +8,14 @@ use std::{
 fn driver(path: &Path) -> Driver {
     let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
     let renderer = render::Renderer::with_device(device, queue, "noop".into()).unwrap();
-    Driver::with_renderer(open(Some(path)).unwrap(), 60, renderer, Probes::Disabled).unwrap()
+    Driver::with_renderer(
+        open(Some(path)).unwrap(),
+        60,
+        renderer,
+        Probes::Disabled,
+        super::WINDOW_SIZE,
+    )
+    .unwrap()
 }
 
 fn read(d: &mut Driver) -> Value {
