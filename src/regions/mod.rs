@@ -596,6 +596,8 @@ pub(crate) struct Cache {
     evicted: u64,
     discarded: u64,
     layout: u64,
+    /// Unique per opened cache; a replacement's counters start at zero.
+    id: u64,
     /// The package source: its recipe and the layers laid on it.
     source: (Recipe, Vec<crate::Command>),
     /// The relief and river under the package, when it has a river.
@@ -699,6 +701,10 @@ impl Cache {
             evicted: 0,
             discarded: 0,
             layout: 0,
+            id: {
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            },
         })
     }
 

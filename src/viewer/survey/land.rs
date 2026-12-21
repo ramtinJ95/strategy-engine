@@ -47,6 +47,11 @@ impl Valley {
         matches!(self.state, State::Solving { .. })
     }
 
+    /// Solving or holding a preview: no other edit may start.
+    pub fn busy(&self) -> bool {
+        !matches!(self.state, State::Idle)
+    }
+
     pub fn previewing(&self) -> bool {
         matches!(self.state, State::Preview { .. })
     }
@@ -54,7 +59,7 @@ impl Valley {
 
 impl Survey {
     /// The committed session: the preview's held one, or the shown one.
-    fn committed(&self) -> &Live {
+    pub(super) fn committed(&self) -> &Live {
         match &self.valley {
             Some(Valley {
                 state: State::Preview { committed },

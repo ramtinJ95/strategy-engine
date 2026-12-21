@@ -42,6 +42,8 @@ pub(crate) struct Roads {
 
 #[derive(Serialize)]
 pub(crate) struct Status {
+    /// The cache these counts belong to. A new land's cache counts from zero.
+    pub cache: u64,
     pub side: i32,
     pub cells: i32,
     pub revision: i64,
@@ -475,6 +477,7 @@ impl Cache {
         let gpu_bytes = self.window.bytes();
         Ok((
             Status {
+                cache: self.id,
                 side: self.side,
                 cells: self.side / SIDE,
                 revision: self.revision,

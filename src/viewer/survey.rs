@@ -74,8 +74,9 @@ impl Stage for Survey {
     fn set_time(&mut self, minute: u16) -> Result<(), String> {
         self.live.execute(Action::SetTime { minute })
     }
+    // A valley edit holds the session, as it does the resident editor.
     fn busy(&self) -> bool {
-        false
+        self.valley.as_ref().is_some_and(land::Valley::busy)
     }
     fn site(&self, id: &str) -> Option<&crate::Site> {
         self.live.cache.loaded_site(id)
@@ -231,8 +232,11 @@ impl Survey {
                 self.playback.play(ui, t.tick);
             }
         }
-        if (self.live.preparing() || self.live.roads.preview.is_some())
-            && let Some(t) = self.live.cache.delivery()
+        // A held preview keeps the committed delivery where it was, so
+        // Cancel resumes it as it was running.
+        let previewing = self.valley.as_ref().is_some_and(land::Valley::previewing);
+        if (self.live.preparing() || self.live.roads.preview.is_some() || previewing)
+            && let Some(t) = self.committed().cache.delivery()
         {
             self.playback.hold(ui, t.tick);
         } else {
@@ -450,11 +454,11 @@ impl Survey {
                 ui.menu_button("Camera", Self::camera_help);
             }
         });
-        if !self.live.roads.lines.is_empty() {
+        let busy = self.busy();
+        if !self.live.roads.lines.is_empty() && !busy {
             self.road_controls(ui);
         }
-        let previewing = self.valley.as_ref().is_some_and(land::Valley::previewing);
-        if playable && (active || self.live.roads.preview.is_none()) && !previewing {
+        if playable && (active || self.live.roads.preview.is_none()) && !busy {
             if !active {
                 ui.add_space(10.);
                 heading(ui, "SUPPLY");

@@ -9,6 +9,7 @@
 {"op":"click","label":"Preview valley"}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"control","control":"set_time","minute":720}
 {"op":"click","label":"Cancel"}
 {"op":"settle"}
 {"op":"stage_valley","seed":74}

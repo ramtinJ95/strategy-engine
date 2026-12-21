@@ -1178,11 +1178,20 @@ fn benchmark_survey() {
 #[ignore = "built-in live valley; requires a wgpu adapter"]
 fn streamed_valley_previews_commits_and_undoes_new_land() {
     let mut driver = Driver::at_rate(None, 10).unwrap();
+    // A recording spans the swaps between committed and previewed land.
+    driver.execute(Action::ProfileStart {}).unwrap();
     let mut shots = Vec::new();
     let mut refused = None;
     for line in include_str!("../../../tests/traces/streamed-valley.jsonl").lines() {
         let f = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
         let valley = f.view.valley.clone().unwrap();
+        // A held preview refuses other edits; Cancel resumes the delivery.
+        if line.contains("set_time") {
+            assert!(f.view.editor_error.is_some());
+        }
+        if line.contains("Cancel") {
+            assert!(f.view.playing && f.traffic.is_some());
+        }
         // The pass too narrow for the plots is refused; the delivery runs on.
         if refused.is_none() && valley["error"].is_string() {
             assert!(f.traffic.is_some());

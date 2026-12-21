@@ -370,7 +370,8 @@ are taken again on the new package, and the session switches only if every
 one still fits; otherwise `valley.error` names the refusal and nothing
 changes. New land is not written to the opened package file, so `save` is
 refused for the rest of that session, Undo and Reset included. Preview shows the new
-land while the committed session and its delivery wait; commit ends the
+land while the committed session and its delivery wait, and refuses other
+edits until Commit or Cancel; Cancel resumes the delivery as it was; commit ends the
 delivery, as a resident terrain edit ends its trial. `valley.land` is the
 committed land. In `--regions --navigation`, `{"op":"terrain","relief":{...},"hydrology":{...}}`
 is the same edit as one command.
