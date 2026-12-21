@@ -708,7 +708,7 @@ but cannot keep a population working across streamed regions.
 - [x] [Predict which parts would lose support](testing.md#check-support-without-removing-a-part) on an opt-in rig (#86)
 - [ ] Probe `shelter` at a point the replaced block would not cover (for example `[0, 0.2, 0]`) in `block_limits_include_the_boundary_not_the_next_sliver`, so the `[0, 0.499999, 0]` case also proves the rig was kept
 - [ ] Reject the next representable `f32` below the 0.5 m floor and below the 0.1 m minimum block size in the block limit test, not 0.499999 and 0.09
-- [ ] Include support state in the fingerprint when it first becomes mutable (S2)
+- [ ] S2 (in review, #185): [drop one beam](testing.md#drop-one-beam-and-try-the-path-again), fingerprint the damaged rig and check the next walk against the [motion report](https://github.com/ramtinJ95/strategy-engine/pull/185#issuecomment-7897563587)
 - [ ] Remove a support, drop only dependent parts and update or block affected routes
 
 **Build:** couple Phase 3 routes and Phase 2 parts to actor-driven region
