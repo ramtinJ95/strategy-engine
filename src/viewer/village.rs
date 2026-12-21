@@ -201,6 +201,8 @@ pub(super) fn relief(
         ui.add(
             egui::Slider::new(&mut plan.peak, 1.0..=16.)
                 .text("Peak (m)")
+                // Rounding an authored peak on first paint clears the delivery.
+                .clamping(egui::SliderClamping::Edits)
                 .step_by(0.5),
         );
         ui.add(egui::Slider::new(&mut plan.half_pass, 4..=18).text("Half-pass (m)"));
