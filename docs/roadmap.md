@@ -359,7 +359,7 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Match [supply grants, stock and custody across an unloaded pass](testing.md#deliver-stock-across-an-unloaded-pass) to the resident trial (#191)
 - [x] Test `restock` and `reorder` with no trial and during a solo walk (#201)
 - [ ] Check goods IDs, matching crews and station input counts before earlier requests trigger page reads; only the plan-size checks run up front
-- [ ] Extend the streamed allocation test past the 4,096-event custody ring and count dispatch after `restock` and `reorder`
+- [x] Extend the streamed allocation test past the 4,096-event custody ring and count dispatch after `restock` and `reorder` (#214)
 - [x] Pin the streamed unknown-field refusal for `{"op":"supply_plan","x":1}` (#201)
 - [x] [Import a dry crossing](testing.md#import-a-dry-crossing) and match both levels, stair delivery and custody across a four-region corner (#212)
 - [ ] Carry a running clock through a crossing and match the resident plan fingerprint after each step; import currently requires fixed time
