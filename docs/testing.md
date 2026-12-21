@@ -165,9 +165,10 @@ The readiness test reads 753 sites and the original 384 m relief with
 the spillway at `[88,40]`. `origin_m` is the minimum world X,Z in metres,
 not a translation. The intended 64 × 64 pages are 48 m each, ending at
 `[1536,768]`. Beyond the relief the exterior is flat and dry with no
-extra scenery. This step only decodes the inputs; it does not establish
-that the extent fits, bind a resolved layout, bake regions or open play.
-Resident and bake-only revisions do not consult `extent.json`.
+extra scenery. The reader only decodes the inputs. Call `preflight()` on
+the returned `AuthoredSource` to resolve the map in scratch space and
+check that it fits. Neither step binds a layout, bakes regions or opens
+play. Resident and bake-only revisions do not consult `extent.json`.
 
 The plan uses the [existing file and collection limits](#open-a-named-scenario-revision)
 and must be one `map` (`authored source requires one map`). Then read one
@@ -179,6 +180,34 @@ duplicate, extra or mistyped fields give `invalid extent descriptor`.
 Check `unsupported extent version` before `unsupported exterior generator`.
 JSON escapes are accepted in keys and values: `"vers\u0069on"` and
 `"flat\u002ddry-v1"` decode to `"version"` and `"flat-dry-v1"`.
+
+Preflight checks both origin coordinates for 48 m alignment (`unaligned
+region origin`), then a square of 1–64 pages per axis (`invalid region
+dimensions`) and the upper corner in signed 32-bit metres (`region extent
+overflow`). After those checks, reject any plan terrace with
+`authored source cannot contain a terrace`. Even if its stairs fit, the
+resident shelf extends to X ±30,000 m. There is no rule yet for cutting
+that shelf into pages with a flat, dry exterior.
+
+Only then run the ordinary `map` checks in a scratch session. Finally,
+return `authored geometry outside extent` if the closed rectangle misses
+any part of the relief frame, full site parcels, resolved span footprints
+including banks and stairs, or any authored road, generated road or doorway
+path vertex. This checks placement, not clearance, render overhang or
+assembly budgets.
+
+Preflight starts no region worker. A relief larger than 96 m uses the
+process-wide Rayon pool unless configured for one worker. For these larger
+reliefs, an invalid `STRATEGY_WORKERS` setting can fail the scratch map.
+As with `inspect`, the snapshot allocates generated roads and paths.
+Storage grows with their total size, not the number of pages.
+
+The lodge at `[364,-2150]` belongs to page `[39,3]`. Change the origin
+to `[-1536,-1536]` and the same plan fails with `authored geometry outside
+extent`. `AuthoredBounds::owner` assigns interior seams to the positive
+side, the exact upper edge to the last page, and no page to points
+outside. Run `cargo test --locked --test authored preflight_` to replay
+both placements and check that neither alters the revision.
 
 `digest_for_layout` takes a supplied 64-character lowercase hex layout
 digest, not a claim that the layout belongs to this plan. Use
@@ -463,6 +492,16 @@ at their widest, even mutually exclusive ones (9,500,214 bytes on 64-bit
 targets). It also checks 128 detours, the most that 256 orders can set
 with a hold before each diversion. Oversized blobs are refused before
 decoding. The journal limits still apply; this does not compact history.
+
+The default debug suite opens the same 8,192-walker Avenues checkpoint
+in separate one- and four-worker processes. At ticks 128 and 256 it
+compares full traffic replies and fingerprints with uninterrupted play.
+It checks each process's worker limit separately, not how many workers
+happened to run on the last tick. To repeat just that comparison:
+
+```sh
+cargo test --locked --test agents avenues_checkpoint_forks_match_uninterrupted_play_on_one_and_four_workers
+```
 
 For the full 8,192-walker private-state comparison, run the slower test
 explicitly. It compares both tick 3,200 and tick 6,760 restarts with
@@ -2838,8 +2877,9 @@ Expect `moving` at tick 0, `[1,1.1200000071525573,0]` on the seam at
 tick 150 and `arrived` at tick 300, exactly as forecast. Inspect shows no
 focus, no resident regions and zero uploads.
 
-Without `--navigation`, the refusals are `travel requires --regions --navigation`
-and `step requires --regions --navigation`. For any unknown streamed `op`,
+Without `--navigation`, expect `travel requires --regions --navigation`,
+`step requires --regions --navigation`, `traffic requires --regions --navigation`
+and `clear_motion requires --regions --navigation`. For any unknown streamed `op`,
 the `unknown variant ..., expected one of ...` error lists `travel`, `step`,
 `traffic`, `convoy`, `census`, `resident`, `lane_distance`, `step_census` and
 `clear_motion` among the accepted operations.
@@ -2890,14 +2930,14 @@ with three arrivals at tick 922. The plots remain unloaded. Change
 As in resident `traffic`, an occupied space makes a walker wait; there are
 no supply grants to keep the whole pass clear.
 
-`traffic` replaces a solo or traffic trial only after every outbound and
+`traffic` replaces the current trial only after every outbound and
 return leg is ready. `step`, `step_census`, `census`, `resident`,
 `lane_distance` (single trips only), convoy hold/release and `clear_motion`
 work as in the resident session. `avoid` needs an authored-road snapshot
-and returns `avoid not supported on a streamed session yet`. Supply,
-`fingerprint`, `custody_trace`, `candidate_route` and `candidate_impact`
-still require a resident session. Worker counts
-in a parallel census are scheduler telemetry, not replay state.
+and returns `avoid not supported on a streamed session yet`. The whole-plan
+`fingerprint`, `candidate_route` and `candidate_impact` still require a
+resident session. Worker counts in a parallel census are scheduler telemetry,
+not replay state.
 
 The [forecast limits](#forecast-a-crossing-without-loading-the-view) apply
 once per setup, **not per lane**: 16,384 page visits, 4,096 contacts and
@@ -2910,8 +2950,56 @@ bounds exclude the resident engine’s lane, agent and grid storage (up to
 until it succeeds.
 
 One 512-byte mask guards the union of all lane dependencies, even during
-holds and return trips. Conflicting saves fail as for a solo walk. Disjoint
-saves leave the trial running. Ticks allocate no memory and read no pages.
+holds and return trips. While the trial is moving, conflicting saves fail
+as for a solo walk and disjoint saves leave it running. Once a supply trial
+is in shortage, stalled or complete, any successful save clears it, just as
+in a resident session. Ticks allocate no memory and read no pages.
+
+### Deliver stock across an unloaded pass
+
+Use the same unedited four-home `pass.sqlite`. Two crews leave opposite
+ends of the pass. One carries ore to a mill at `plot2`; the other needs
+the same road to deliver coal. No `focus` or `settle` is required.
+
+```sh
+"$bin" --regions --navigation "$dir/pass.sqlite" < tests/terrain/pass-supply.jsonl
+```
+
+At tick 270 the ore is crossing the seam, not yet in the mill. The coal
+is reserved at `plot3` while its crew yields. Read `custody_trace` to see
+both tickets. The mill receives the ore at 540, starts work at 541 and
+finishes one bar at 561. The coal reaches `plot4` at 1,081. Both crews
+are home at 2,164. `supply_plan` now shows one bar at `plot2` and one
+coal at `plot4`. Set `right_of_way` to `false` in the plan to see both
+carriers stall at tick 258 before either delivery.
+
+`supply` prepares every loaded trip and empty return, including requests
+waiting for stock. It checks each production building on its own simulation
+page and guards that page against saves even when no carrier visits it.
+`restock`, `reorder`, `supply_plan` and `custody_trace` use the resident
+[stock rules](#dispatch-from-finite-stock). Replacing a trial starts a
+new custody log. Evicting a region does not.
+
+Without `--navigation`, `supply`, `restock`, `reorder` and `supply_plan`
+each report `<op> requires --regions --navigation`. For compatibility,
+`custody_trace` still reports
+`custody trace unsupported outside a resident session` in that mode.
+With navigation, malformed custody requests keep the streamed decoder’s error.
+
+The traffic budgets above cover the whole plan, including stations. Each
+distinct directed endpoint pair needs two profiles: loaded outbound and
+empty return. At most eight pairs fit. A ninth fails with
+`traffic exceeds shared profile budget`; too many page visits fail with
+`forecast exceeds page budget`.
+
+The plan-size checks run before any page read. More than 1 MiB of decoded
+plan storage fails with `supply exceeds setup work budget`. A bad goods ID,
+missing crew or invalid station input count can fail after earlier reads.
+The resident limits on crews, requests, stock bins, production and custody
+history still apply. The optional `track_distance` and `surface_distance`
+commands remain resident-only.
+The tests reconstruct the baked plan separately to compare all nine
+fingerprint sections; the streamed session never loads a whole plan.
 
 ## Cross a terrace
 
@@ -4782,7 +4870,16 @@ Only a standalone resident session or `--drive [--compact]` accepts this
 flag, before the optional resident scene path. It cannot be combined with
 other fixtures, streamed regions, `--scenario` or `--journal`. Without the
 flag, the two hosts reject the probe with
-`rain_sample requires --rain-fixture 0 or 1`. Normal schemas are unchanged.
+`rain_sample requires --rain-fixture 0 or 1`. This includes sessions with
+support, wear or emission fixtures and `--drive` on a `.sqlite` survey,
+even though those hosts won't accept the flag. The survey driver's
+direct `rain_sample` call instead reports `rain_sample requires a resident scene`.
+Normal schemas are unchanged.
+
+Send an object, not a positional array. For example,
+`echo '["rain_sample",[0,1,0]]' | target/debug/strategy-engine --rain-fixture 1`
+returns `rain_sample requires a JSON object` (exit 1). The same holds for
+`["rain_sample"]`, with either flag value or no flag.
 
 ```sh
 bin=target/debug/strategy-engine

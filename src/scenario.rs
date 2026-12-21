@@ -10,7 +10,7 @@ use crate::{
     },
     validate_id,
 };
-pub use authored::AuthoredSource;
+pub use authored::{AuthoredBounds, AuthoredSource};
 use serde::{Deserialize, Serialize};
 pub use slots::Play;
 use std::{
