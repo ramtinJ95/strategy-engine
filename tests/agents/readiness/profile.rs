@@ -106,8 +106,8 @@ fn repeated_serial_within_one_page_is_not_a_refresh() {
 #[should_panic(expected = "paint 19")]
 fn a_correct_final_tick_cannot_hide_a_missed_tick() {
     let samples = [
-        json!({"serial":18,"ticks":[12591,12600],"upload_bytes":{"dynamic":144}}),
-        json!({"serial":19,"ticks":[12602,12610],"upload_bytes":{"dynamic":144}}),
+        json!({"serial":18,"ticks":[12591,12600],"upload_bytes":{"dynamic":160}}),
+        json!({"serial":19,"ticks":[12602,12610],"upload_bytes":{"dynamic":160}}),
     ];
     check_paints(&samples, 12590, &[(2, true)], 2);
 }

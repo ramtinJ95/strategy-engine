@@ -30,7 +30,7 @@ pub struct Stranded {
 
 /// A nonempty stranded list means nothing was committed, including closed.
 #[derive(Debug, Serialize, JsonSchema)]
-#[schemars(extend("allOf" = [{"required":["result"], "properties":{"result":{"type":"string","enum":["road","road_closure"]}}}]))]
+#[schemars(extend("allOf" = [{"required":["result"], "properties":{"result":{"type":"string","enum":["road","road_closure","gate_closure"]}}}]))]
 pub struct RoadClosure {
     pub id: String,
     pub closed: bool,
@@ -64,51 +64,114 @@ impl Session {
             action,
         )?;
         let next = reply.closed.then(|| reply.id.clone());
-        // The physical forecast must see the same leaf pose as admission,
-        // including on reopen. Publish neither if migration fails.
-        let road = &self.world.roads[&reply.id];
-        let mut changed = None;
-        if self.world.sites.values().any(|s| s.admits(road)) {
-            let world = changed.insert(self.world.clone());
-            for site in world.sites.values_mut().filter(|s| s.admits(road)) {
-                let y = site.model.bounds[0].y as f32;
-                site.model =
-                    std::sync::Arc::new(crate::geometry::Model::gatehouse(site, y, reply.closed));
-            }
+        Self::migrate_layout(
+            &self.world,
+            &mut self.trial,
+            next.as_deref(),
+            None,
+            &mut reply,
+        );
+        let previous = self.closed_road.as_ref() == Some(&reply.id);
+        if reply.accepted(previous) {
+            self.closed_road = next;
         }
-        if let Some(Trial::Traffic(live)) = &mut self.trial {
-            let mut staged = live.clone();
-            let world = changed.as_ref().unwrap_or(&self.world);
-            let map = world.snapshot_with(next.as_deref());
-            staged.migrate(next.as_deref(), &mut reply, |leg, avoid| {
-                if let Some(id) = avoid {
-                    // Keep the shared base graph intact between independently diverted lanes.
-                    let mut avoided = world.snapshot_with(next.as_deref());
-                    avoided.avoid_road = Some(id);
-                    leg.replan(&avoided)
-                } else {
-                    leg.replan(&map)
-                }
-            });
-            if reply.closed {
-                for site in world.sites.values().filter(|s| s.admits(road)) {
-                    staged.check_gate(site, &mut reply);
-                }
-            }
-            if !reply.accepted(self.closed_road.as_deref()) {
-                return Ok(reply);
-            }
-            *live = staged;
-        }
-        self.closed_road = next;
-        if let Some(world) = changed {
+        Ok(reply)
+    }
+
+    pub(super) fn gate_closure(
+        &mut self,
+        id: String,
+        action: ClosureAction,
+    ) -> Result<RoadClosure, String> {
+        let gate = self
+            .world
+            .sites
+            .get(&id)
+            .filter(|s| s.gate())
+            .ok_or("unknown gate")?;
+        let mut reply = RoadClosure::gate(self.trial.as_ref(), id, action, gate)?;
+        let mut world = self.world.clone();
+        let mut plan = gate.plan.clone();
+        plan.gate_closed = reply.closed;
+        let placed = world.assemble(&reply.id, plan);
+        world.sites.insert(reply.id.clone(), placed);
+        world.admit()?;
+        let site = &world.sites[&reply.id];
+        Self::migrate_layout(
+            &world,
+            &mut self.trial,
+            self.closed_road.as_deref(),
+            Some(site),
+            &mut reply,
+        );
+        if reply.accepted(gate.gate_closed) {
             self.world = world;
         }
         Ok(reply)
     }
+
+    fn migrate_layout(
+        world: &crate::World,
+        trial: &mut Option<Trial>,
+        closed: Option<&str>,
+        gate: Option<&crate::Site>,
+        reply: &mut RoadClosure,
+    ) {
+        let Some(Trial::Traffic(live)) = trial else {
+            return;
+        };
+        let mut staged = live.clone();
+        let map = world.snapshot_with(closed);
+        let policy = world.route_policy(closed);
+        staged.migrate(policy.as_deref(), reply, |leg, avoid| {
+            if let Some(id) = avoid {
+                let mut avoided = world.snapshot_with(closed);
+                avoided.avoid_road = Some(id);
+                leg.replan(&avoided)
+            } else {
+                leg.replan(&map)
+            }
+        });
+        if let Some(gate) = gate.filter(|s| s.gate_closed) {
+            staged.check_gate(gate, reply);
+        }
+        if reply.stranded.is_empty() {
+            *live = staged;
+        }
+    }
+}
+
+impl crate::World {
+    // Surface accounting must distinguish routes through different gates
+    // even when the road-closure overlay itself hasn't changed.
+    pub(super) fn route_policy(&self, road: Option<&str>) -> Option<String> {
+        let mut key = road.map(str::to_owned);
+        for (id, _) in self.sites.iter().filter(|(_, s)| s.gate_closed) {
+            let text = key.get_or_insert_default();
+            text.push('/');
+            text.push_str(id);
+        }
+        key
+    }
 }
 
 impl RoadClosure {
+    pub(crate) fn gate(
+        trial: Option<&Trial>,
+        id: String,
+        action: ClosureAction,
+        gate: &crate::Site,
+    ) -> Result<Self, String> {
+        if matches!(trial, Some(Trial::Solo(_))) {
+            return Err("clear the solo walk before changing a gate".into());
+        }
+        let closed = matches!(action, ClosureAction::Close);
+        if gate.gate_closed == closed {
+            return Err(format!("gate {id} is already in that position"));
+        }
+        Ok(Self::new(id, closed))
+    }
+
     pub(crate) fn plan(
         trial: Option<&Trial>,
         closed: Option<&str>,
@@ -146,11 +209,11 @@ impl RoadClosure {
     }
 
     // Only report movements that will actually commit.
-    pub(crate) fn accepted(&mut self, previous: Option<&str>) -> bool {
+    pub(crate) fn accepted(&mut self, previous: bool) -> bool {
         if self.stranded.is_empty() {
             return true;
         }
-        self.closed = previous == Some(&self.id);
+        self.closed = previous;
         self.rerouted.clear();
         self.past_fork.clear();
         false

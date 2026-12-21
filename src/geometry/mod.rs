@@ -156,7 +156,7 @@ impl Model {
             let kit = crate::kit::kit().expect("building kit validated at placement");
             model.house(site, plaster, tile, kit);
         } else if site.gate() {
-            return Self::gatehouse(site, elevation, false);
+            return Self::gatehouse(site, elevation);
         } else if site.defence() {
             model.section(Part::Wall, |m| m.curtain(site));
             if site.prop == Some(crate::Prop::Watchtower) {
@@ -225,6 +225,10 @@ impl Model {
                 .flat_map(|t| t.foliage());
             (part, pieces.iter().copied().chain(wood).chain(leaves))
         })
+    }
+
+    pub(crate) fn footprint(pieces: impl Iterator<Item = Shape>) -> [DVec3; 2] {
+        Self::extent(pieces)
     }
 
     // Include roof overhangs, open leaves and attachments outside
@@ -300,7 +304,7 @@ impl Model {
         self.block(
             c + Vec3::Y * 0.71,
             Vec3::new(w - 0.36, 0.04, d - 0.36),
-            [65, 157, 167, finish::WATER],
+            finish::water(glam::Vec2::ZERO, 0.),
         );
         for sign in [-1., 1.] {
             self.block(

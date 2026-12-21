@@ -71,6 +71,14 @@ pub(super) static CUBE: std::sync::LazyLock<[[u32; 6]; 6]> = std::sync::LazyLock
         .map(|face| quad_indices(face.map(|axes| axes.map(|i| [1, 2, 4, 0, 0, 0][i]).iter().sum())))
 });
 
+/// The surface current in m/s that a water paint carries (see finish::water).
+#[cfg(any(test, feature = "viewer"))]
+pub(super) fn water_current(paint: Paint) -> Option<Vec2> {
+    (paint[3] == finish::WATER).then(|| {
+        Vec2::from([paint[0], paint[1]].map(|b| (f32::from(b) - 128.) * finish::CURRENT_STEP))
+    })
+}
+
 pub(super) fn quad_indices([a, b, c, d]: [u32; 4]) -> [u32; 6] {
     [a, b, c, a, c, d]
 }
@@ -385,20 +393,11 @@ impl<'a> Mesh<'a> {
                             .sum::<f32>()
                             * 0.62)
                             .min(1.);
-                        // Depth pigment is per face. Reuse an exact
-                        // position and paint, never a different shade.
+                        // Depth shade is per face; the solved current is
+                        // per vertex. Reuse an exact position and paint.
                         let water = tri.map(|p| {
-                            self.corner(
-                                p,
-                                [
-                                    (76. - 23. * deep) as u8,
-                                    (141. - 25. * deep) as u8,
-                                    (138. - 10. * deep) as u8,
-                                    finish::WATER,
-                                ],
-                                &mut recent,
-                                false,
-                            )
+                            let current = field.current_on(triangle, p);
+                            self.corner(p, finish::water(current, deep), &mut recent, false)
                         });
                         self.indices.extend(water);
                     }

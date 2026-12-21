@@ -29,6 +29,8 @@ struct Header {
     source: String,
     plan: String,
     span: (String, Span),
+    /// Graph roads: pavement minus the ground under closed leaves, the same
+    /// inputs a resident route reads. The package has no live gate edits.
     roads: Vec<crate::Road>,
     paths: BTreeMap<String, Entrance>,
     pages: Vec<Record>,
@@ -190,7 +192,7 @@ pub(super) fn write(source: &Path, path: &Path) -> Result<String> {
             .map(|(id, &span)| (id.clone(), span))
             .next()
             .unwrap(),
-        roads: snapshot.roads().cloned().collect(),
+        roads: crate::network::Inputs::from(&snapshot).roads,
         paths: snapshot
             .paths
             .into_iter()

@@ -175,6 +175,20 @@ impl Survey {
                     }
                 });
                 ui.menu_button("Roads", |ui| {
+                    for (id, closed) in &self.live.roads.gates {
+                        let (verb, change) = if *closed {
+                            ("Open", ClosureAction::Open)
+                        } else {
+                            ("Close", ClosureAction::Close)
+                        };
+                        if ui.button(format!("{verb} gate: {id}")).clicked() {
+                            action = Some(Action::GateClosure {
+                                id: id.clone(),
+                                action: change,
+                            });
+                            ui.close();
+                        }
+                    }
                     let closed = self.live.roads.closed_road.as_ref();
                     for id in self.live.roads.lines.keys() {
                         let (verb, change) = if Some(id) == closed {
