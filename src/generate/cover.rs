@@ -415,6 +415,7 @@ mod tests {
             id: "w".into(),
             points: [[-6, -2], [-6, -6], [4, -6]],
             openings: vec![[0, -6]],
+            kit: crate::barrier::default_kit(),
         };
         session.execute(wall).unwrap();
         // An authored boulder on a generated tree: the tree gives way.
@@ -431,7 +432,7 @@ mod tests {
             serde_json::to_string(&walls.collect::<Vec<_>>()).unwrap()
         };
         let before = session.world.clone();
-        assert_eq!(defences(&before).matches("\"prop\"").count(), 5);
+        assert_eq!(defences(&before).matches("\"barrier\"").count(), 5);
         // New land keeps the wall; replanted cover keeps clear of it.
         session.execute(terrain(&session, 74)).unwrap();
         let world = &session.world;
@@ -473,6 +474,7 @@ mod tests {
                 id: "w".into(),
                 points: [[-6, -2], [-6, -6], [4, -6]],
                 openings: vec![[0, -6]],
+                kit: crate::barrier::default_kit(),
             };
             session.execute(wall).unwrap();
             for line in [
@@ -524,6 +526,11 @@ mod tests {
                 id: "w2".into(),
                 points: [[0, 2], [0, 6], [10, 6]],
                 openings: vec![],
+                kit: crate::barrier::default_kit(),
+            },
+            Command::FitOpening {
+                wall: "w".into(),
+                at: [0, -6],
             },
         ];
         for command in refused {
