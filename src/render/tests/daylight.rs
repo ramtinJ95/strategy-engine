@@ -503,8 +503,9 @@ fn edge_shadows(r: &Renderer, town: &World, minute: u16, direction: &str) -> usi
     );
     // Independent legacy square for this 84 m stop: half-span 42,
     // twice the half-height 52.5, 8 m guard, depth twice the half-side.
-    // Replace both rasterization and sampling, including tree, walker and cart casters.
-    assert_eq!(probe.matches("clip(scene.light, ").count(), 6);
+    // Replace both rasterization and sampling, including tree, walker, cart
+    // and kit part casters.
+    assert_eq!(probe.matches("clip(scene.light, ").count(), 7);
     // Keep the square's original hard comparison. Its projection does not
     // use the fitted matrix from which the production filter derives scale.
     let caster = probe.replace("clip(scene.light, ", "square(").replace(

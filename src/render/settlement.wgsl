@@ -269,10 +269,14 @@ fn block_sun(b: Block, i: u32) -> vec4f {
     return clip(scene.light, block_corner(b, i));
 }
 
+// A solid kit surface: its paint's alpha carries the finish.
+fn solid(p: vec3f, paint: vec4f) -> Surface {
+    let finish = u32(round(paint.a*255.));
+    return Surface(clip(scene.view, p),p,paint.rgb,vec2f(0.),finish,current(paint, finish));
+}
+
 fn block_surface(b: Block, i: u32) -> Surface {
-    let p = block_corner(b, i);
-    let finish = u32(round(b.paint.a*255.));
-    return Surface(clip(scene.view, p),p,b.paint.rgb,vec2f(0.),finish,current(b.paint, finish));
+    return solid(block_corner(b, i), b.paint);
 }
 
 @vertex fn block_shadow(b: Block, @builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -283,9 +287,10 @@ fn block_surface(b: Block, i: u32) -> Surface {
     return block_surface(b, i);
 }
 
-// A block on a rotor (mesh::Turning): its rest pose, the hub and rate in
-// rad/s, then the unit axle and the phase (the angle at time zero).
-struct Turning {
+// A shared part placement (mesh::Placed): its frame as a rest pose, the
+// hub and rate in rad/s, the unit axle and the phase (the angle at time
+// zero), then its wall paint.
+struct Placed {
     @location(0) center: vec3f,
     @location(1) paint: vec4f,
     @location(2) x: vec3f,
@@ -293,6 +298,15 @@ struct Turning {
     @location(4) z: vec3f,
     @location(5) spin: vec4f,
     @location(6) axle: vec4f,
+    @location(7) wall: vec4f,
+}
+
+// One corner of a shared part (mesh::PartVertex): a fraction of the
+// frame's half-extents plus metres along the frame's unit axes.
+struct PartCorner {
+    @location(8) anchor: vec3f,
+    @location(9) offset: vec3f,
+    @location(10) paint: vec4f,
 }
 
 // Rotate v about the unit axis a by the angle with cosine c and sine s.
@@ -302,7 +316,7 @@ fn about(v: vec3f, a: vec3f, c: f32, s: f32) -> vec3f {
 
 // Rates are whole turns per wrap of the clock, so the pose never jumps.
 // Reduce the angle before the trigonometry, which is only accurate near 0.
-fn turned(t: Turning) -> Block {
+fn turned(t: Placed) -> Block {
     let full = 6.2831853;
     let angle = t.spin.w * scene.seconds + t.axle.w;
     let turn = angle - full * floor(angle / full);
@@ -314,12 +328,28 @@ fn turned(t: Turning) -> Block {
                  about(t.x, a, c, s), about(t.y, a, c, s), about(t.z, a, c, s));
 }
 
-@vertex fn turning_shadow(t: Turning, @builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
-    return block_sun(turned(t), i);
+fn part_corner(b: Block, v: PartCorner) -> vec3f {
+    let p = b.center + b.x * v.anchor.x + b.y * v.anchor.y + b.z * v.anchor.z
+        + normalize(b.x) * v.offset.x + normalize(b.y) * v.offset.y + normalize(b.z) * v.offset.z;
+    return relative(p);
 }
 
-@vertex fn turning_project(t: Turning, @builtin(vertex_index) i: u32) -> Surface {
-    return block_surface(turned(t), i);
+@vertex fn part_shadow(t: Placed, v: PartCorner) -> @builtin(position) vec4f {
+    return clip(scene.light, part_corner(turned(t), v));
+}
+
+@vertex fn part_project(t: Placed, v: PartCorner) -> Surface {
+    let b = turned(t);
+    let p = part_corner(b, v);
+    // Mirror mesh::PLACED_SLOT and WALL_SLOT.
+    let slot = u32(round(v.paint.a * 255.));
+    var paint = v.paint;
+    if slot == 255u {
+        paint = b.paint;
+    } else if slot == 254u {
+        paint = t.wall;
+    }
+    return solid(p, paint);
 }
 
 struct Body {
