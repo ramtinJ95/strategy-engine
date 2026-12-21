@@ -14,8 +14,8 @@ pub mod impact;
 mod priority;
 mod space;
 mod supply;
-pub(crate) use supply::SupplyMap;
 pub use supply::{Amount, Crew, Demand, Process, Station, Stock, Supply, SupplyPlan, SupplyTotals};
+pub(crate) use supply::{MAX_BINS, SupplyMap};
 mod work;
 use crate::{
     Motion, MotionStatus, Route, TICK_HZ, World,

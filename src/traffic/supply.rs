@@ -115,7 +115,7 @@ impl std::fmt::Display for Refusal {
 }
 
 // Two endpoints per request, eight inputs + one output per station.
-const MAX_BINS: usize = MAX_FLOWS * (2 + 8 + 1);
+pub(crate) const MAX_BINS: usize = MAX_FLOWS * (2 + 8 + 1);
 
 // Only numeric counters change before all crews agree. Keep this scratch
 // on the stack, not in the trial, its clones or its fingerprint.
@@ -422,15 +422,15 @@ impl Traffic {
         Self::with_lanes(lanes, false, Some(board))
     }
 
-    pub(crate) fn restock(&mut self, item: Stock) -> Result<(), String> {
+    pub(crate) fn restock(&mut self, item: Stock) -> Result<usize, String> {
         if item.units == 0 {
             return Err("restock needs positive units".into());
         }
         let board = self.supply.as_mut().ok_or("start a supply trial first")?;
-        board.add_stock(&item)?;
+        let bin = board.add_stock(&item)?;
         board.wake = true;
         self.status = TrafficStatus::Running;
-        Ok(())
+        Ok(bin)
     }
 
     pub(crate) fn reorder(&mut self, request: usize, units: u32) -> Result<(), String> {
@@ -643,11 +643,12 @@ impl Supply {
         (&self.stock[r.source], &self.stock[r.target])
     }
 
-    fn add_stock(&mut self, item: &Stock) -> Result<(), String> {
-        let bin = self
+    fn add_stock(&mut self, item: &Stock) -> Result<usize, String> {
+        let (index, bin) = self
             .stock
             .iter_mut()
-            .find(|s| s.site == item.site && s.good == item.good)
+            .enumerate()
+            .find(|(_, s)| s.site == item.site && s.good == item.good)
             .ok_or_else(|| format!("no request or process uses {} at {}", item.good, item.site))?;
         self.total = self
             .total
@@ -655,7 +656,7 @@ impl Supply {
             .filter(|&n| n.checked_add(self.pending_output).is_some())
             .ok_or("too many stocked units")?;
         bin.units += item.units;
-        Ok(())
+        Ok(index)
     }
 
     pub(super) fn settle(
