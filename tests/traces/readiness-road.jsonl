@@ -6,7 +6,7 @@
 {"op":"advance","frames":170}
 {"op":"profile_read","after":0}
 {"op":"advance","frames":170}
-{"op":"profile_read","after":1233}
+{"op":"profile_read","after":1236}
 {"op":"replay_state"}
 {"op":"capture"}
 {"op":"profile_stop"}
