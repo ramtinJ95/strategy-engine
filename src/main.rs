@@ -93,7 +93,12 @@ fn viewer_input(args: &[String]) -> Option<strategy_engine::viewer::Input<'_>> {
     match args {
         [] => Some(Input::Scene(None)),
         [file] if !file.starts_with('-') => Some(Input::Scene(Some(file.as_ref()))),
-        [flag, dir, revision, slot] if flag == "--slot" && !dir.starts_with('-') => {
+        [flag, dir, revision, slot]
+            if flag == "--slot"
+                && !dir.starts_with('-')
+                && !revision.starts_with('-')
+                && !slot.starts_with('-') =>
+        {
             Some(Input::Slot {
                 root: dir.as_ref(),
                 revision,
@@ -101,6 +106,17 @@ fn viewer_input(args: &[String]) -> Option<strategy_engine::viewer::Input<'_>> {
             })
         }
         _ => None,
+    }
+}
+
+#[cfg(feature = "viewer")]
+fn viewer_error(args: &[String], error: String) -> io::Result<ExitCode> {
+    if args.first().is_some_and(|s| s == "--slot") {
+        eprintln!("{error}");
+        Ok(ExitCode::FAILURE)
+    } else {
+        // Keep existing diagnostics for scene and region inputs.
+        Err(io::Error::other(error))
     }
 }
 
@@ -171,7 +187,10 @@ fn main() -> io::Result<ExitCode> {
             eprintln!("usage: {DRIVE_USAGE}");
             return Ok(ExitCode::from(2));
         };
-        let mut driver = Driver::from_input(input).map_err(io::Error::other)?;
+        let mut driver = match Driver::from_input(input) {
+            Ok(driver) => driver,
+            Err(error) => return viewer_error(rest, error),
+        };
         return action_stream(|action, out| {
             let summary = compact && !matches!(action, Action::Inspect {});
             let reply = driver.execute(action)?;
@@ -192,8 +211,10 @@ fn main() -> io::Result<ExitCode> {
             eprintln!("usage: {VIEWER_USAGE}");
             return Ok(ExitCode::from(2));
         };
-        input.run(shot).map_err(io::Error::other)?;
-        return Ok(ExitCode::SUCCESS);
+        return match input.run(shot) {
+            Ok(()) => Ok(ExitCode::SUCCESS),
+            Err(error) => viewer_error(rest, error),
+        };
     }
     if args == ["--schema"] {
         serde_json::to_writer(io::stdout().lock(), &Command::schema())?;

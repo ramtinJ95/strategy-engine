@@ -796,6 +796,10 @@ package without invalidating genuinely dry regions.
 - [ ] Reject hostile `legs` lengths 0 and 257 and out-of-bounds shuttle trip numbers and start ticks in slot tests
 - [ ] [Save and resume a delivery after its full journal has been retired](testing.md#save-after-the-full-journal-fills)
 - [ ] [Compare a paused resident delivery in the viewer and agent at two camera stops](testing.md#compare-a-resumed-delivery-in-the-viewer-and-agent)
+- [ ] Strengthen the detached-view recording check: only `recorder.is_none()` detects recording after checkpoint history retires; ticks 541–1,420 have no orders
+- [ ] Check whether returning early on Reload resets sidebar scroll (inferred from egui, not observed)
+- [ ] Decide when to clear a reload error that stays in the banner through play, steps and camera moves
+- [ ] Measure and address Reload blocking the UI thread (0.8 s in debug for a 9,000-tick journal)
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions

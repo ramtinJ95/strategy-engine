@@ -24,6 +24,34 @@ fn slot_viewer_hosts_refuse_bad_generations_before_opening_a_display() {
         .unwrap();
     let before = fs::read(&path).unwrap();
     for host in ["--drive", "--viewer"] {
+        for operands in [
+            ["-dir", "street", "grain"],
+            ["d", "-revision", "grain"],
+            ["d", "street", "--screenshot"],
+        ] {
+            let out = Command::new(crate::ENGINE)
+                .args([host, "--slot"])
+                .args(operands)
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(2), "{host} {operands:?}");
+            assert!(out.stdout.is_empty());
+            assert!(out.stderr.starts_with(b"usage:"));
+        }
+        for dir in [root.0.join("missing"), path.clone()] {
+            let out = Command::new(crate::ENGINE)
+                .args([host, "--slot"])
+                .arg(&dir)
+                .args(["street", "grain"])
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(1));
+            assert!(out.stdout.is_empty());
+            assert_eq!(
+                String::from_utf8(out.stderr).unwrap(),
+                format!("expected scenario directory: {}\n", dir.display())
+            );
+        }
         let out = slot_command(&root, host).output().unwrap();
         assert_eq!(out.status.code(), Some(1));
         assert!(out.stdout.is_empty());
@@ -99,7 +127,7 @@ fn camera_stop(driver: &mut Agent, agent: &mut Agent, frame: &Value, target: [f3
 
 #[test]
 #[ignore = "requires a wgpu adapter"]
-fn compact_viewer_frames_resume_slot_at_the_mill() {
+fn compact_viewer_frames_resume_slot_on_the_working_street() {
     for hz in [30, 120] {
         let root = fixture(STREET, false);
         let mut live = scene(STREET);

@@ -1,5 +1,5 @@
 #[path = "../../../tests/common/mod.rs"]
-mod common;
+pub(crate) mod common;
 
 use super::*;
 use std::{env, process};
@@ -228,7 +228,7 @@ fn interrupted_update(walking: bool) {
     }
 }
 
-fn fixture(plan: &str) -> (common::TempDir, Scenario) {
+pub(crate) fn fixture(plan: &str) -> (common::TempDir, Scenario) {
     let temp = common::TempDir::new("scenario");
     let dir = temp.0.join("mill");
     fs::create_dir(&dir).unwrap();

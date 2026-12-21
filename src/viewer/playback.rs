@@ -1,6 +1,8 @@
 //! The viewer supplies time, never a variable physics delta. A trace opens
 //! paused at its recorded tick. Losing focus never queues a burst of ticks.
 mod custody;
+#[cfg(test)]
+mod slot;
 
 use super::{Editor, GOLD, Probe, comparison::Comparison, drive::DisplayTime, pressed_once};
 use crate::{Command, MotionStatus, Route, TICK_HZ, Trial, traffic::TrafficStatus};

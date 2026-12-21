@@ -11,6 +11,8 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 pub use slots::Play;
+#[cfg(all(test, feature = "viewer"))]
+pub(crate) use slots::tests::{common::TempDir, fixture};
 use std::{
     fs::{self, File},
     io::{self, Read},
