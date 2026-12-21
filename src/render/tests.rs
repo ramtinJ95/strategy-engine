@@ -843,7 +843,7 @@ fn surface_clock_runs_only_while_moving_water_can_be_seen() {
         .execute(serde_json::from_str(include_str!("../../scenes/readiness.jsonl").trim()).unwrap())
         .unwrap();
     let mesh = Mesh::ground(&session.world, false);
-    let water = buffers::Water::of(&mesh.vertices, &mesh.indices);
+    let water = buffers::Water::of(&mesh);
     let heights = session.world.height_bounds();
     let view = |target| {
         Camera {
@@ -882,7 +882,7 @@ fn surface_clock_runs_only_while_moving_water_can_be_seen() {
     .build()
     .unwrap();
     let mesh = Mesh::ground(&world, false);
-    let water = buffers::Water::of(&mesh.vertices, &mesh.indices);
+    let water = buffers::Water::of(&mesh);
     let close = Camera {
         target: [54.845768, 1.8888321],
         yaw: 0.1667,
@@ -1021,7 +1021,10 @@ fn visibility_matches_the_full_mesh_during_orbit_and_cutaway() {
             let blocks: u64 = geometry
                 .pages()
                 .filter_map(|p| p.blocks.as_ref())
-                .map(|b| b.poses.size() / size_of::<mesh::Block>() as u64)
+                .map(|b| {
+                    b.poses.size() / size_of::<mesh::Block>() as u64
+                        + b.turning.as_ref().map_or(0, |(_, n)| u64::from(*n))
+                })
                 .sum();
             assert_eq!(
                 stats.scene_index_bytes + 12 * (trees + 12 * blocks),
@@ -1244,4 +1247,54 @@ fn benchmark_visibility() {
             }
         }
     }
+}
+
+#[test]
+fn rotors_turn_with_the_current_under_their_buckets() {
+    let crate::Command::Generate { recipe } =
+        serde_json::from_str(include_str!("../../scenes/river.jsonl")).unwrap()
+    else {
+        unreachable!()
+    };
+    let world = Recipe {
+        trees: 0,
+        rocks: 0,
+        ..recipe
+    }
+    .build()
+    .unwrap();
+    let (at, water) = Mesh::ground(&world, false)
+        .vertices
+        .iter()
+        .filter(|v| mesh::water_current(v.paint).is_some())
+        .map(|v| glam::DVec2::new(v.position[0].into(), v.position[2].into()))
+        .map(|p| (p, world.water(p)))
+        .filter(|(_, w)| w.surface_elevation.is_some())
+        .max_by(|a, b| a.1.current.length().total_cmp(&b.1.current.length()))
+        .unwrap();
+    let current = water.current.as_vec2();
+    let surface = water.surface_elevation.unwrap() as f32;
+    let (radius, dip) = (1.5, 0.25);
+    // Buckets a full dip deep, the axle square to the current.
+    let mut rotor = crate::geometry::Rotor {
+        hub: glam::Vec3::new(at.x as f32, surface - dip + radius, at.y as f32),
+        axle: glam::Vec3::new(current.x, 0., current.y)
+            .normalize()
+            .cross(glam::Vec3::Y),
+        radius,
+        dip,
+        rim_ratio: 0.45,
+        pieces: 0..0,
+    };
+    let rate = rotor.rate(|p| world.water(p));
+    let expected = 0.45 * current.length() / radius;
+    assert!(
+        current.length() > 1. && (rate - expected).abs() < 1e-4 * expected,
+        "{rate} rad/s vs {expected} in {current} m/s"
+    );
+    // The other way round on its axle; then lifted clear of the water.
+    rotor.axle = -rotor.axle;
+    assert!((rotor.rate(|p| world.water(p)) + rate).abs() < 1e-6);
+    rotor.hub.y += dip + 0.01;
+    assert_eq!(rotor.rate(|p| world.water(p)), 0.);
 }

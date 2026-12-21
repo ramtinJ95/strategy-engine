@@ -110,6 +110,21 @@ pub(crate) struct Gable {
     pub overhang: f32,
 }
 
+/// An undershot wheel: its buckets dip into the flow below the hub, and
+/// its rim runs at a fixed fraction of the current that meets them.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Wheel {
+    /// Largest radius to the bucket tips; the wall height may cap it.
+    pub radius_cm: u16,
+    /// Even, so that arms land on every other bucket.
+    pub buckets: u32,
+    /// Immersion at which the buckets take the full current.
+    pub dip_cm: u16,
+    /// Rim speed as a fraction of the current across the wheel.
+    pub rim_ratio: f32,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Hip {
@@ -147,6 +162,7 @@ pub(crate) struct BuildingKit {
     pub hip: Hip,
     /// Full lip from the wall; town plots must fit the old planting line.
     pub town_eave_lip: f32,
+    pub waterwheel: Wheel,
     house: Building,
     mill: Building,
     watermill: Building,
@@ -216,6 +232,18 @@ impl BuildingKit {
         // The narrowest original town fascia projects 26 cm sideways.
         if !(0.18..0.26).contains(&kit.town_eave_lip) {
             return Err("town_eave_lip must be at least 0.18 m and below 0.26 m".into());
+        }
+        let wheel = &kit.waterwheel;
+        if !(60..=160).contains(&wheel.radius_cm)
+            || !(8..=40).contains(&wheel.buckets)
+            || !wheel.buckets.is_multiple_of(2)
+            || !(5..=60).contains(&wheel.dip_cm)
+            || !(0.1..=0.9).contains(&wheel.rim_ratio)
+        {
+            return Err(
+                "waterwheel needs radius_cm 60..160, an even 8..40 buckets, dip_cm 5..60 and rim_ratio 0.1..0.9"
+                    .into(),
+            );
         }
         if !(0.2..=0.8).contains(&kit.hip.ridge_fraction) {
             return Err("hip ridge_fraction must be 0.2..0.8".into());

@@ -45,6 +45,8 @@ pub(super) struct Water {
     vertices: u32,
     /// Sum of the vertices' solved surface speeds in m/s.
     speed: f32,
+    /// Rotor pieces that the water turns.
+    turning: u32,
     /// World bounds of the faces that carry a current, one box per
     /// occupied cell, so a long river never counts as in view everywhere.
     moving: Vec<Chunk>,
@@ -55,7 +57,8 @@ impl Water {
     /// Side of a moving-water cell, in metres.
     const CELL: f64 = 8.;
 
-    pub(super) fn of(vertices: &[super::mesh::Vertex], indices: &[u32]) -> Self {
+    pub(super) fn of(mesh: &Mesh) -> Self {
+        let (vertices, indices) = (&mesh.vertices, &mesh.indices);
         let current = |v: &super::mesh::Vertex| super::mesh::water_current(v.paint);
         let mut water = Self::default();
         for c in vertices.iter().filter_map(current) {
@@ -85,6 +88,16 @@ impl Water {
             .into_values()
             .map(|bounds| Chunk::new(0, 0, bounds))
             .collect();
+        // A turning rotor moves as the water does, wherever it stands.
+        for bounds in mesh
+            .blocks
+            .turning
+            .iter()
+            .filter_map(super::mesh::Turning::sweep)
+        {
+            water.turning += 1;
+            water.moving.push(Chunk::new(0, 0, bounds));
+        }
         water
     }
 
@@ -98,6 +111,8 @@ impl Water {
 pub(super) struct BlockBatch {
     pub poses: gpu::Buffer,
     pub count: u32,
+    /// Rotor pieces and their count, if the page has any.
+    pub turning: Option<(gpu::Buffer, u32)>,
     pub chunks: Vec<Chunk>,
     pub roofs: BTreeMap<String, Range<u32>>,
 }
@@ -124,7 +139,10 @@ impl Page {
     }
 
     pub(crate) fn vertex_bytes(&self) -> u64 {
-        self.vertices.size() + self.blocks.as_ref().map_or(0, |b| b.poses.size())
+        self.vertices.size()
+            + self.blocks.as_ref().map_or(0, |b| {
+                b.poses.size() + b.turning.as_ref().map_or(0, |(t, _)| t.size())
+            })
     }
 
     pub(crate) fn bytes(&self) -> u64 {
@@ -135,6 +153,8 @@ impl Page {
 struct Sites {
     // ID-ordered, independent of the order used to batch triangles.
     members: Vec<(String, Arc<Model>)>,
+    /// Rotor rates the page was built with; the water can change them.
+    rates: Vec<f32>,
     page: Page,
 }
 
@@ -261,8 +281,17 @@ fn dense_pages_finish_one_culling_chunk_before_starting_the_next() {
 }
 
 impl Sites {
-    fn matches(&self, group: &[(&str, &PlacedSite)]) -> bool {
-        self.members.len() == group.len()
+    fn rates(world: &World, group: &[(&str, &PlacedSite)]) -> Vec<f32> {
+        group
+            .iter()
+            .flat_map(|(_, site)| &site.model.rotors)
+            .map(|rotor| super::mesh::wrapped_rate(rotor.rate(|p| world.water(p))))
+            .collect()
+    }
+
+    fn matches(&self, world: &World, group: &[(&str, &PlacedSite)]) -> bool {
+        self.rates == Self::rates(world, group)
+            && self.members.len() == group.len()
             && self
                 .members
                 .iter()
@@ -386,6 +415,11 @@ pub(crate) trait Scene {
         if count == 0 { 0. } else { sum / count as f32 }
     }
     #[cfg(any(test, feature = "viewer"))]
+    /// Resident rotor pieces that the uploaded water turns.
+    fn turning_pieces(&self) -> u32 {
+        self.pages().map(|p| p.water.turning).sum()
+    }
+    #[cfg(any(test, feature = "viewer"))]
     /// Whether any water that carries a current can be in this world-space
     /// view. Otherwise nothing on screen moves with the surface clock.
     fn moving_water_in(&self, view: glam::Mat4) -> bool {
@@ -467,7 +501,12 @@ impl RegionMeshes {
             };
             group.push((id.as_str(), s));
         }
-        let mesh = Mesh::default().with_sites::<REFERENCE>(&mut members, None);
+        let water = |p| grid.water_at(p);
+        let flowing = Mesh {
+            flow: Some(&water),
+            ..Mesh::default()
+        };
+        let mesh = flowing.with_sites::<REFERENCE>(&mut members, None);
         let roofs = roof_ranges(&mesh);
         let Mesh {
             blocks,
@@ -757,18 +796,24 @@ impl Renderer {
             let old = previous
                 .filter(|_| kind != Batch::Solid || same_prefix)
                 .and_then(|g| g.sites.get(&key));
-            let batch = if let Some(old) = old.filter(|s| s.matches(&group)) {
+            let batch = if let Some(old) = old.filter(|s| s.matches(world, &group)) {
                 old.clone()
             } else {
                 let members = group
                     .iter()
                     .map(|&(id, s)| (id.to_owned(), s.model.clone()))
                     .collect();
+                let rates = Sites::rates(world, &group);
                 let mut prefix_bytes = 0;
+                let water = |p| world.water(p);
+                let flowing = Mesh {
+                    flow: Some(&water),
+                    ..Mesh::default()
+                };
                 let page = match kind {
                     Batch::Solid => match &ribbons.surface {
                         Surface::Separate { .. } => {
-                            self.page(Mesh::default().with_sites::<REFERENCE>(&mut group, lamps))?
+                            self.page(flowing.with_sites::<REFERENCE>(&mut group, lamps))?
                         }
                         Surface::Packed {
                             base,
@@ -780,7 +825,7 @@ impl Renderer {
                             let mesh = Mesh {
                                 vertices: base.vertices.clone(),
                                 indices: base.indices.clone(),
-                                ..Mesh::default()
+                                ..flowing
                             };
                             self.page(mesh.with_sites::<REFERENCE>(&mut group, lamps))?
                         }
@@ -789,7 +834,7 @@ impl Renderer {
                         // One contiguous eye-only cut per cap, however many
                         // props it carries. The sun pass keeps the whole page.
                         let id = group[0].1.owner();
-                        let mut mesh = Mesh::default().with_sites::<REFERENCE>(&mut group, lamps);
+                        let mut mesh = flowing.with_sites::<REFERENCE>(&mut group, lamps);
                         mesh.sections.push(super::mesh::Section {
                             id,
                             part: Part::Roof,
@@ -801,7 +846,11 @@ impl Renderer {
                 };
                 upload.site_bytes += page.bytes() - prefix_bytes;
                 upload.site_pages += 1;
-                Arc::new(Sites { members, page })
+                Arc::new(Sites {
+                    members,
+                    rates,
+                    page,
+                })
             };
             sites.insert(key, batch);
         }
@@ -909,15 +958,22 @@ impl Renderer {
         let bytes = bytemuck::cast_slice(&mesh.vertices);
         let index_bytes = bytemuck::cast_slice(&mesh.indices);
         let poses = bytemuck::cast_slice(&mesh.blocks.poses);
-        if bytes.len().max(index_bytes.len()).max(poses.len()) as u64
+        let turning: &[u8] = bytemuck::cast_slice(&mesh.blocks.turning);
+        if bytes
+            .len()
+            .max(index_bytes.len())
+            .max(poses.len())
+            .max(turning.len()) as u64
             > self.device.limits().max_buffer_size
             || mesh.indices.len() > u32::MAX as usize
         {
             return Err("scene exceeds the device vertex or index buffer limit".into());
         }
         #[cfg(test)]
-        super::submitted_bytes(bytes.len() + index_bytes.len() + poses.len());
-        let blocks = (!poses.is_empty()).then(|| {
+        super::submitted_bytes(bytes.len() + index_bytes.len() + poses.len() + turning.len());
+        #[cfg(any(test, feature = "viewer"))]
+        let water = Water::of(&mesh);
+        let blocks = (!poses.is_empty() || !turning.is_empty()).then(|| {
             Box::new(BlockBatch {
                 poses: self
                     .device
@@ -927,6 +983,16 @@ impl Renderer {
                         usage: gpu::BufferUsages::VERTEX,
                     }),
                 count: mesh.blocks.poses.len() as u32,
+                turning: (!turning.is_empty()).then(|| {
+                    let buffer = self
+                        .device
+                        .create_buffer_init(&gpu::util::BufferInitDescriptor {
+                            label: Some("turning blocks"),
+                            contents: turning,
+                            usage: gpu::BufferUsages::VERTEX,
+                        });
+                    (buffer, mesh.blocks.turning.len() as u32)
+                }),
                 chunks: mesh.blocks.chunks,
                 roofs: mesh.blocks.roofs,
             })
@@ -945,8 +1011,6 @@ impl Renderer {
                 contents: index_bytes,
                 usage: gpu::BufferUsages::INDEX,
             });
-        #[cfg(any(test, feature = "viewer"))]
-        let water = Water::of(&mesh.vertices, &mesh.indices);
         Ok(Page {
             blocks,
             vertices,

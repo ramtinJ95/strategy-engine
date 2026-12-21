@@ -260,6 +260,28 @@ impl Support<'static> {
     }
 }
 
+impl crate::geometry::Rotor {
+    /// Turning rate in rad/s from the water at the rotor's lowest point:
+    /// the rim runs at a fixed fraction of the current across the wheel,
+    /// in proportion to the buckets' immersion up to full dip. Positive
+    /// turns right-handed about the axle.
+    pub(crate) fn rate(&self, water: impl Fn(DVec2) -> Water) -> f32 {
+        let bottom = self.hub - glam::Vec3::Y * self.radius;
+        let water = water(DVec2::new(bottom.x.into(), bottom.z.into()));
+        let Some(surface) = water.surface_elevation else {
+            return 0.;
+        };
+        let immersion = (surface as f32 - bottom.y).clamp(0., self.dip) / self.dip;
+        // At the bottom the rim moves along UP x axle for a positive rate.
+        let across = glam::Vec3::Y.cross(self.axle);
+        let current = water
+            .current
+            .as_vec2()
+            .dot(glam::Vec2::new(across.x, across.z));
+        self.rim_ratio * current * immersion / self.radius
+    }
+}
+
 impl World {
     pub fn water(&self, p: DVec2) -> Water {
         // A bank replaces the ground, unlike a deck over a passage.

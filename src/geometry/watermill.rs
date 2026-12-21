@@ -113,19 +113,30 @@ impl Model {
         }
     }
 
-    pub(super) fn waterwheel(&mut self, out: Vec3, width: f32, depth: f32, wall: f32) {
+    pub(super) fn waterwheel(
+        &mut self,
+        out: Vec3,
+        width: f32,
+        depth: f32,
+        wall: f32,
+        kit: &crate::kit::Wheel,
+    ) {
         let along = UP.cross(out);
-        let r = (depth * 0.44).min((wall - 0.42) * 0.5).min(1.60);
+        let r = (depth * 0.44)
+            .min((wall - 0.42) * 0.5)
+            .min(f32::from(kit.radius_cm) / 100.);
         // The inner rim clears the sill ends; the outermost piece is
         // the axle end (see Site::WHEEL_REACH).
         let hub = out * (width * 0.5 + 0.44) + UP * (r + 0.10);
         let size = |w, h, d| along.abs() * w + UP * h + out.abs() * d;
         self.block(hub - out * 0.34, size(0.61, 0.65, 0.36), ASHLAR);
+        // The bearing housing stays put; the hub, axle and wheel turn.
+        let first = self.pieces.len();
         self.block(hub, size(0.45, 0.45, 0.54), IRON);
         self.block(hub - out * 0.13, size(0.3, 0.3, 0.86), END);
-        const BUCKETS: u32 = 20;
-        let half_step = PI / BUCKETS as f32;
-        for i in 0..BUCKETS {
+        let buckets = kit.buckets;
+        let half_step = PI / buckets as f32;
+        for i in 0..buckets {
             let (s, c) = (2. * half_step * i as f32).sin_cos();
             let radial = UP * c + along * s;
             let tangent = along * c - UP * s;
@@ -165,6 +176,14 @@ impl Model {
                 if i % 3 == 0 { END } else { OAK },
             );
         }
+        self.rotors.push(super::Rotor {
+            hub,
+            axle: out,
+            radius: r,
+            dip: f32::from(kit.dip_cm) / 100.,
+            rim_ratio: kit.rim_ratio,
+            pieces: first..self.pieces.len(),
+        });
     }
 
     pub(super) fn mill_roof(&mut self, frame: &RoofFrame, tile: Paint) {

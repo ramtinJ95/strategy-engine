@@ -9,6 +9,7 @@
   "gable": { "overhang": 0.25 },
   "hip": { "overhang": 0.32, "ridge_fraction": 0.42 },
   "town_eave_lip": 0.25,
+  "waterwheel": { "radius_cm": 160, "buckets": 20, "dip_cm": 25, "rim_ratio": 0.45 },
   "house": {
     "wall_cm": [290, 410], "rise_cm": [105, 320],
     "roofs": ["gable", "hip"],

@@ -30,9 +30,47 @@ pub(super) struct Block {
     axes: [[f32; 3]; 3],
 }
 
+/// A block on a rotor: its rest pose, then the hub and turning rate in
+/// rad/s about the unit axle. The vertex shader turns it on the
+/// presentation clock.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(super) struct Turning {
+    block: Block,
+    spin: [f32; 4],
+    axle: [f32; 3],
+}
+
+impl Turning {
+    /// World bounds of everything this piece sweeps, if it turns at all.
+    #[cfg(any(test, feature = "viewer"))]
+    pub(super) fn sweep(&self) -> Option<[DVec3; 2]> {
+        let [hub @ .., rate] = self.spin.map(f64::from);
+        let hub = DVec3::from(hub);
+        let center = DVec3::from(self.block.center.map(f64::from));
+        let reach = (center - hub).length()
+            + self
+                .block
+                .axes
+                .iter()
+                .map(|a| Vec3::from(*a).length() as f64)
+                .sum::<f64>();
+        (rate != 0.).then_some([hub - reach, hub + reach])
+    }
+}
+
+/// Snap a turning rate so that every rotor completes whole turns in one
+/// presentation period and the clock wraps without a jump.
+pub(super) fn wrapped_rate(rate: f32) -> f32 {
+    let period = super::MOTION_PERIOD as f32;
+    (rate * period / TAU).round() * TAU / period
+}
+
 #[derive(Default)]
 pub(super) struct Blocks {
     pub poses: Vec<Block>,
+    /// Rotor pieces, drawn whole and unculled: a page holds few.
+    pub turning: Vec<Turning>,
     pub chunks: Vec<Chunk>,
     pub roofs: std::collections::BTreeMap<String, std::ops::Range<u32>>,
 }
@@ -274,6 +312,8 @@ pub(super) struct Mesh<'a> {
     pub chunks: Vec<Chunk>,
     pub buildings: Buildings,
     pub sections: Vec<Section<'a>>,
+    /// The solved water that turns rotors on instanced shells.
+    pub flow: Option<&'a (dyn Fn(DVec2) -> crate::terrain::Water + Sync)>,
 }
 
 impl<'a> Mesh<'a> {
@@ -772,14 +812,16 @@ impl<'a> Mesh<'a> {
         // match requires identical position and material. Raised crowns
         // retain all their corners to bound the upload size of a page.
         let mut recent = [u32::MAX; 128];
-        for (part, pieces) in model.parts() {
+        for (k, (part, pieces)) in model.parts().enumerate() {
+            // Tree parts carry no section and so no rotor pieces.
+            let base = model.sections.get(k).map(|s| s.range.start);
             let block_start = self.blocks.poses.len();
             let start = self.indices.len();
             // Gate poses replace the entire model on a closure; they never
             // use the continuously hinged door vertex buffer.
             let instance_blocks = instance_shell
                 && (matches!(part, Part::Floor | Part::Wall | Part::Roof) || site.gate());
-            for (shape, paint) in pieces {
+            for (j, (shape, paint)) in pieces.enumerate() {
                 if part == Part::Door
                     && !instance_blocks
                     && let Some(leaf) = moving.as_deref_mut()
@@ -811,11 +853,24 @@ impl<'a> Mesh<'a> {
                         if instance_blocks && !(lamps.is_some() && paint == crate::geometry::GLASS)
                         {
                             super::atlas::check_code(paint[3]);
-                            self.blocks.poses.push(Block {
+                            let block = Block {
                                 center: center.to_array(),
                                 paint,
                                 axes: [x, y, z].map(|v| v.to_array()),
+                            };
+                            let rotor = base.and_then(|base| {
+                                model.rotors.iter().find(|r| r.pieces.contains(&(base + j)))
                             });
+                            if let (Some(water), Some(rotor)) = (self.flow, rotor) {
+                                let rate = wrapped_rate(rotor.rate(water));
+                                self.blocks.turning.push(Turning {
+                                    block,
+                                    spin: rotor.hub.extend(rate).to_array(),
+                                    axle: rotor.axle.to_array(),
+                                });
+                            } else {
+                                self.blocks.poses.push(block);
+                            }
                             continue;
                         }
                         let start = self.vertices.len();

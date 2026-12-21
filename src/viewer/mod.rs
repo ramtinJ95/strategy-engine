@@ -1047,6 +1047,14 @@ impl Viewer {
         }
     }
 
+    /// Resident rotor pieces that the uploaded water turns.
+    fn turning_pieces(&self) -> u32 {
+        match &self.mode {
+            Mode::Edit(w) => w.geometry.as_ref().map_or(0, Scene::turning_pieces),
+            Mode::Survey(s) => s.live.cache.scene().turning_pieces(),
+        }
+    }
+
     /// Whether the last drawn view runs the surface clock.
     fn surface_moves(&self) -> bool {
         match &self.mode {

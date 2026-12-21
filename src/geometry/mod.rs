@@ -123,6 +123,21 @@ pub(crate) struct Section {
     pub range: Range<usize>,
 }
 
+/// A rigid set of pieces that turns about a horizontal axle, driven by
+/// the water its lowest point stands in.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Rotor {
+    pub hub: Vec3,
+    /// Unit and horizontal. Positive rates turn right-handed about it.
+    pub axle: Vec3,
+    pub radius: f32,
+    /// Immersion in metres at which the buckets take the full current.
+    pub dip: f32,
+    /// Rim speed as a fraction of the current across the wheel.
+    pub rim_ratio: f32,
+    pub pieces: Range<usize>,
+}
+
 #[derive(Default, Debug, PartialEq)]
 pub(crate) struct Model {
     slots: Box<[SupportSlot]>,
@@ -131,6 +146,7 @@ pub(crate) struct Model {
     pub bounds: [DVec3; 2],
     pub tree: Option<TreeBounds>,
     pub form: Option<Box<nature::Tree>>,
+    pub rotors: Vec<Rotor>,
     #[cfg(test)]
     shell_end: usize,
 }
@@ -146,6 +162,7 @@ impl Model {
         size_of::<Self>() + 2 * size_of::<usize>() // Arc counters
             + self.pieces.capacity() * size_of::<(Shape,Paint)>()
             + self.sections.capacity() * size_of::<Section>()
+            + self.rotors.capacity() * size_of::<Rotor>()
             + self.form.as_deref().map_or(0, size_of_val)
     }
 
@@ -186,6 +203,9 @@ impl Model {
     }
 
     fn translate(&mut self, offset: Vec3) {
+        for rotor in &mut self.rotors {
+            rotor.hub += offset;
+        }
         for (piece, _) in &mut self.pieces {
             match piece {
                 Shape::Block { center, .. } => *center += offset,

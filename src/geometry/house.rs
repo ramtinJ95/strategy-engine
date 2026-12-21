@@ -181,7 +181,7 @@ impl Model {
                 }
             }
             if let Some(end) = wheel_end {
-                m.waterwheel(end, width, depth, wall);
+                m.waterwheel(end, width, depth, wall, &kit.waterwheel);
             } else if site.loading_bay() {
                 m.loading_canopy(front, width, depth);
             }
