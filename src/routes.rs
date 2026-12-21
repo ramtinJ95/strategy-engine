@@ -395,7 +395,7 @@ pub(super) fn projection([lo, hi]: [DVec3; 2]) -> Bounds {
 }
 
 impl Site {
-    fn parcel(&self, margin: f64) -> Bounds {
+    pub(crate) fn parcel(&self, margin: f64) -> Bounds {
         let half = self.size * 0.5 + DVec2::splat(margin);
         Bounds {
             min: self.center - half,

@@ -150,6 +150,51 @@ fn remove_support_cannot_change_a_restored_slot() {
 }
 
 #[test]
+fn candidate_route_and_impact_preserve_a_reopened_slot_and_its_journal() {
+    let run = |query: Option<Value>| {
+        let root = fixture(STREET, false);
+        let mut writer = Agent::new(&root);
+        writer.ok(orders());
+        writer.ok(json!({"op":"step","ticks":160}));
+        writer.ok(save("grain", 0));
+        drop(writer);
+        let mut restored = Agent::new(&root);
+        assert_eq!(restored.ok(open("grain"))["target"]["tick"], 160);
+        if let Some(cmd) = query {
+            let reply = restored.ok(cmd.clone());
+            assert_eq!(reply["result"], cmd["op"]);
+            assert!(matches!(
+                reply["status"].as_str(),
+                Some("routed" | "evaluated")
+            ));
+        }
+        let fp = restored.send(&json!({"op":"fingerprint"}));
+        let next = restored.send(&json!({"op":"step","ticks":1}));
+        assert_eq!(parse(&next)["tick"], 161);
+        restored.ok(save("grain", 1));
+        drop(restored);
+        // --scenario journals are stored as bytes in the slot, not exported
+        // by a command. Compare the trace, not SQLite page allocation.
+        let db = Connection::open(root.0.join("street/saves/grain.sqlite")).unwrap();
+        let trace: Vec<u8> = db
+            .query_one("SELECT trace FROM journal", [], |r| r.get(0))
+            .unwrap();
+        (fp, next, trace)
+    };
+    let control = run(None);
+    let edit = json!({"op":"remove","id":"market"});
+    for query in [
+        json!({"op":"candidate_route","edit":edit,"from":"store","to":"mill","speed":2,"width":0.8,"height":1.8}),
+        json!({"op":"candidate_impact","edit":edit}),
+    ] {
+        let (fp, next, trace) = run(Some(query));
+        assert!(control.0 == fp, "slot fingerprint changed");
+        assert!(control.1 == next, "next step changed");
+        assert!(control.2 == trace, "slot journal changed");
+    }
+}
+
+#[test]
 fn slot_reopens_in_fresh_processes_between_orders_and_after_fuel() {
     let root = fixture(STREET, false);
     let mut live = Agent::new(&root);
@@ -351,6 +396,40 @@ fn closed_slot_cannot_be_replaced_by_either_creator() {
     assert_eq!(restored["revision"], 1);
     assert_eq!(restored["target"], saved["target"]);
     assert_eq!(live.ok(json!({"op":"fingerprint"})), fp);
+}
+
+#[test]
+fn weather_replays_at_the_delivery_tick_but_refuses_a_direct_checkpoint_after_an_edit() {
+    let mut map = parse(super::LIVE.lines().next().unwrap());
+    let calm = json!({"seed":0,"wind_cm_s":[0,0],"rain_permille":0});
+    map["plan"]["environment"] = json!({"weather":calm});
+    let root = fixture(&map.to_string(), false);
+    let mut live = Agent::new(&root);
+    live.ok(orders());
+    live.ok(json!({"op":"step","ticks":43}));
+    live.ok(checkpoint(0));
+    let wet = json!({"seed":7,"wind_cm_s":[-800,800],"rain_permille":1000});
+    live.ok(json!({"op":"set_weather","weather":wet}));
+    live.refusal(
+        checkpoint(1),
+        "cannot save slot: checkpoint does not support set_weather",
+    );
+    let fp = live.send(&json!({"op":"fingerprint"}));
+    let saved = live.ok(save("wet", 0));
+    assert_eq!(
+        saved["target"],
+        json!({"epoch":1,"tick":43,"last_applied_seq":1})
+    );
+    let next = live.send(&json!({"op":"step","ticks":1}));
+    drop(live);
+    let mut fresh = Agent::new(&root);
+    let inspect = json!({"op":"inspect"});
+    fresh.ok(open("grain"));
+    assert_eq!(fresh.ok(inspect.clone())["environment"]["weather"], calm);
+    fresh.ok(open("wet"));
+    assert_eq!(fresh.ok(inspect)["environment"]["weather"], wet);
+    assert_eq!(fresh.send(&json!({"op":"fingerprint"})), fp);
+    assert_eq!(fresh.send(&json!({"op":"step","ticks":1})), next);
 }
 
 #[test]
@@ -656,6 +735,133 @@ fn forks(layout: &str, commands: impl IntoIterator<Item = Value>) -> Vec<Value> 
 }
 
 #[test]
+fn avenues_checkpoint_forks_match_uninterrupted_play_on_one_and_four_workers() {
+    let source = include_str!("../../../../scenes/avenues.jsonl").trim_end();
+    let (layout, traffic) = source.rsplit_once('\n').unwrap();
+    let root = fixture(layout, false);
+    let mut writer = Agent::new(&root);
+    writer.ok(parse(traffic));
+    writer.ok(json!({"op":"step_census","ticks":128}));
+    let cursor = json!({"epoch":1,"tick":128,"last_applied_seq":0});
+    assert_eq!(writer.ok(checkpoint(0))["target"], cursor);
+    drop(writer);
+
+    // Independent, never recorded or restored. Compare full traffic and all
+    // fingerprint sections; the last-tick worker mask is not deterministic.
+    let mut live = scene(source);
+    let mut expected = Vec::new();
+    for _ in 0..2 {
+        for cmd in [
+            strategy_engine::Command::Step { ticks: 128 },
+            strategy_engine::Command::Fingerprint {},
+        ] {
+            expected.push(serde_json::to_string(&live.execute(cmd).unwrap()).unwrap());
+        }
+    }
+    let script = r#"{"op":"open_scenario","revision":"street","record":true}
+{"op":"open_slot","slot":"grain"}
+{"op":"step","ticks":0}
+{"op":"fingerprint"}
+{"op":"step","ticks":128}
+{"op":"fingerprint"}
+{"op":"census"}
+"#;
+    for workers in [1, 4] {
+        let child = Command::new(crate::ENGINE)
+            .arg("--scenario")
+            .arg(&root.0)
+            .env("STRATEGY_WORKERS", workers.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let output = crate::transcript_from(child, script, 0);
+        let mut lines = output.lines().skip(1);
+        let loaded = parse(lines.next().unwrap());
+        assert_eq!(loaded["checkpoint"], cursor);
+        assert_eq!(loaded["checked"], 2);
+        for (i, reply) in expected.iter().enumerate() {
+            assert!(
+                lines.next().unwrap() == reply,
+                "{workers} workers: reply {i}"
+            );
+        }
+        let census = parse(lines.next().unwrap());
+        assert_eq!(census["tick"], 256);
+        assert_eq!(census["total"], 8192);
+        assert_eq!(census["districts"], 64);
+        assert_eq!(census["worker_limit"], workers);
+    }
+}
+
+#[test]
+fn checkpoint_forks_resume_a_held_supply_detour_and_a_diverted_return() {
+    let mut lines = include_str!("../../../../scenes/diversion.jsonl").lines();
+    let layout = lines.next().unwrap();
+    let mut shuttle = parse(lines.next().unwrap());
+    shuttle["flows"][0]["trips"] = json!(2);
+    let supply = json!({"op":"supply","plan":{
+        "crews":[{"home":"bakery","count":2}],
+        "stock":[{"site":"bakery","good":"grain","units":4}],
+        "requests":[{"from":"bakery","to":"mill","good":"grain","units":4}]
+    }});
+    let step = |ticks| json!({"op":"step","ticks":ticks});
+    let fp = json!({"op":"fingerprint"});
+    for (start, before, returning) in [(supply, 160, false), (shuttle, 980, true)] {
+        let root = fixture(layout, false);
+        let mut live = scene(layout);
+        let mut writer = Agent::new(&root);
+        for cmd in [
+            start,
+            step(before),
+            convoy("hold"),
+            json!({"op":"convoy","lane":0,"action":{"avoid":"bridge"}}),
+            step(120),
+        ] {
+            writer.same(&mut live, cmd);
+        }
+        // Keep the loaded crew held. On the empty return, advance past
+        // the fork before saving so the original road cannot be chosen.
+        if returning {
+            writer.same(&mut live, convoy("release"));
+            writer.same(&mut live, step(360));
+        }
+        let (tick, seq) = if returning { (1460, 3) } else { (280, 2) };
+        let cursor = json!({"epoch":1,"tick":tick,"last_applied_seq":seq});
+        assert_eq!(writer.ok(checkpoint(0))["target"], cursor);
+        drop(writer);
+
+        let mut fork = Agent::new(&root);
+        assert_eq!(fork.ok(open("grain"))["checkpoint"], cursor);
+        let state = fork.same(&mut live, step(0));
+        fork.same(&mut live, fp.clone());
+        let lane = &state["lanes"][0];
+        assert_eq!(lane["returning"], returning);
+        assert_eq!(lane["held"], !returning);
+        assert_eq!(lane["detour"]["avoid"], "bridge");
+        if returning {
+            assert_eq!(state["agents"][0]["position"][2], -6.0);
+        } else {
+            assert_eq!(lane["manifest"]["carried"], 2);
+            fork.same(&mut live, convoy("release"));
+            let ridge = fork.same(&mut live, step(360));
+            assert_eq!(ridge["agents"][0]["position"][2], -6.0);
+        }
+        let turn = fork.same(&mut live, step(900));
+        assert_eq!(turn["lanes"][0]["returning"], !returning);
+        assert_eq!(turn["lanes"][0]["forecast"]["distance"], 23.0);
+        fork.same(&mut live, fp.clone());
+        let finish = fork.same(&mut live, step(3200));
+        fork.same(&mut live, fp.clone());
+        if returning {
+            assert_eq!(finish["lanes"][0]["manifest"]["delivered"], 8);
+        } else {
+            assert_eq!(finish["supply"]["requests"][0]["delivered"], 4);
+        }
+    }
+}
+
+#[test]
 fn checkpoint_forks_preserve_detours_levels_and_work() {
     let step = |ticks| json!({"op":"step","ticks":ticks});
     let play = |scene: &str, suffix: Vec<Value>| {
@@ -859,6 +1065,29 @@ fn supply_checkpoint_rejects_bad_claims_and_wrong_trials() {
 }
 
 #[test]
+fn supply_checkpoint_rejects_clock_and_distance_orders() {
+    for cmd in [
+        json!({"op":"set_time","minute":600}),
+        json!({"op":"track_distance"}),
+    ] {
+        let root = fixture(STREET, false);
+        let mut live = scene(STREET);
+        let mut writer = Agent::new(&root);
+        writer.same(&mut live, orders());
+        writer.same(&mut live, cmd.clone());
+        let op = cmd["op"].as_str().unwrap();
+        let expected = format!("cannot save slot: checkpoint does not support {op}");
+        assert_eq!(
+            parse(&writer.refusal(checkpoint(0), &expected))["error"],
+            expected
+        );
+        assert!(!root.0.join("street/saves").exists());
+        writer.same(&mut live, json!({"op":"step","ticks":1}));
+        writer.same(&mut live, json!({"op":"fingerprint"}));
+    }
+}
+
+#[test]
 fn slot_checkpoint_refuses_unsupported_trials_before_creating_a_slot() {
     let root = fixture(STREET, false);
     let mut live = Agent::new(&root);
@@ -955,7 +1184,7 @@ fn saved_queue() -> TempDir {
     root
 }
 
-fn reject_leg(trips: u16, field: &str, value: Value, reason: &str) {
+fn reject_leg(trips: u16, path_in_checkpoint: &str, value: Value, reason: &str) {
     let root = fixture(STREET, false);
     let mut source = Agent::new(&root);
     let mut start = walkers();
@@ -968,7 +1197,7 @@ fn reject_leg(trips: u16, field: &str, value: Value, reason: &str) {
     let db = Connection::open(&path).unwrap();
     db.execute(
         "UPDATE journal SET checkpoint=CAST(json_set(CAST(checkpoint AS TEXT),?,json(?)) AS BLOB)",
-        [format!("$.legs[0].{field}"), value.to_string()],
+        [path_in_checkpoint, &value.to_string()],
     )
     .unwrap();
     reseal(&db);
@@ -983,6 +1212,29 @@ fn reject_leg(trips: u16, field: &str, value: Value, reason: &str) {
 }
 
 #[test]
+fn checkpoint_rejects_hostile_leg_counts_and_shuttle_clocks() {
+    reject_leg(1, "$.legs", json!([]), "checkpoint lane count mismatch");
+    let leg = json!({"held":false,"detour":null,"shuttle":null,"ready_at":0});
+    let mut legs = vec![leg; 256];
+    // The excess element must be rejected before attempting to decode it.
+    legs.push(json!("not a leg"));
+    reject_leg(
+        1,
+        "$.legs",
+        Value::Array(legs),
+        "invalid length 257, expected at most 256 legs",
+    );
+    for shuttle in [
+        json!([0, false, 0]), // trips start at one
+        json!([3, false, 0]), // only two outbound trips
+        json!([2, true, 0]),  // no return after the last trip
+        json!([1, false, 1]), // later than the saved tick (zero)
+    ] {
+        reject_leg(2, "$.legs[0].shuttle", shuttle, "invalid checkpoint trip");
+    }
+}
+
+#[test]
 fn checkpoint_rejects_oversized_detour_ids_at_decode() {
     let long = "r".repeat(65);
     for detour in [
@@ -990,7 +1242,7 @@ fn checkpoint_rejects_oversized_detour_ids_at_decode() {
         json!(["bridge", [long, "mill"]]),
         json!(["bridge", ["store", long]]),
     ] {
-        reject_leg(1, "detour", detour, "id must be 1..64 ASCII");
+        reject_leg(1, "$.legs[0].detour", detour, "id must be 1..64 ASCII");
     }
 }
 
@@ -998,11 +1250,16 @@ fn checkpoint_rejects_oversized_detour_ids_at_decode() {
 fn checkpoint_rejects_shuttle_state_on_the_wrong_lane_kind() {
     reject_leg(
         1,
-        "shuttle",
+        "$.legs[0].shuttle",
         json!([1, false, 0]),
         "checkpoint shuttle mismatch",
     );
-    reject_leg(2, "shuttle", Value::Null, "checkpoint shuttle mismatch");
+    reject_leg(
+        2,
+        "$.legs[0].shuttle",
+        Value::Null,
+        "checkpoint shuttle mismatch",
+    );
 }
 
 #[test]

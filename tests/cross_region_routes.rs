@@ -580,8 +580,57 @@ fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
         for workers in ["1", "4"] {
             assert_eq!(run(traffic, workers, true), expected);
         }
-        // Keep the streamed decode error for malformed travel and step, and for
-        // traffic when the resident fallback cannot decode it either.
+
+        let supply = concat!(
+            "{\"op\":\"custody_trace\"}\n",
+            include_str!("terrain/pass-supply.jsonl"),
+            "{\"op\":\"reorder\",\"request\":0,\"units\":1}\n",
+            "{\"op\":\"restock\",\"stock\":{\"site\":\"plot1\",\"good\":\"ore\",\"units\":1}}\n",
+            "{\"op\":\"step\",\"ticks\":270}\n",
+            "{\"op\":\"custody_trace\"}\n",
+        );
+        let resident = run(&format!("{generate}\n{supply}"), "1", false);
+        let (_, expected) = resident.split_once('\n').unwrap();
+        assert_eq!(expected.matches(r#""result":"custody_trace""#).count(), 3);
+        assert!(expected.contains(r#""tick":2164"#));
+        assert!(expected.contains(r#""unit":1,"attempt":1"#));
+        for workers in ["1", "4"] {
+            assert_eq!(run(supply, workers, true), expected);
+        }
+        // Malformed custody requests on a live trial keep the streamed
+        // decoder errors. In particular, streamed actions are never arrays.
+        let start = include_str!("terrain/pass-supply.jsonl")
+            .lines()
+            .next()
+            .unwrap();
+        let bad = [
+            r#"{"op":"custody_trace","since":"x"}"#,
+            r#"{"limit":-1,"op":"custody_trace"}"#,
+            r#"{"op":"custody_trace","x":1}"#,
+            r#"["custody_trace","bad"]"#,
+        ];
+        let output = run(
+            &format!(
+                "{start}\n{}\n{{\"op\":\"custody_trace\"}}\n",
+                bad.join("\n")
+            ),
+            "1",
+            true,
+        );
+        let mut replies = output
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap());
+        assert_eq!(replies.next().unwrap()["result"], "traffic");
+        for line in bad {
+            let error = serde_json::from_str::<Action>(line).unwrap_err();
+            assert_eq!(
+                replies.next().unwrap(),
+                json!({"result":"error","error":error.to_string()})
+            );
+        }
+        assert_eq!(replies.next().unwrap()["result"], "custody_trace");
+        assert!(replies.next().is_none());
+        // All three commands must keep their streamed decode errors.
         let malformed = concat!(
             r#"{"op":"travel","route":{"points":"bad"},"speed":3,"width":0.3,"height":1.8}"#,
             "\n",
@@ -823,6 +872,7 @@ corrupt_navigation! {
     navigation_missing: "DELETE FROM nav_lines WHERE id='plot4'" => "missing navigation key or points";
     navigation_pinned: "UPDATE nav_lines SET id='lost' WHERE id='pass'" => "missing navigation key or points";
     navigation_site: "UPDATE nav_lines SET id='gone' WHERE id='plot1'" => "missing navigation site";
+    navigation_site_outside_map: "UPDATE sites SET plan=json_set(plan,'$.center[0]',1e30) WHERE id='plot1'" => "point outside baked terrain";
     navigation_level: "UPDATE nav_lines SET level='ridge'" => "missing navigation level";
     navigation_truncated: "UPDATE nav_lines SET points=substr(points,2)" => "wrong navigation blob length";
     navigation_budget: "UPDATE navigation SET points=9223372036854775807" => "navigation counts exceed 4 MiB budget";
@@ -1055,7 +1105,7 @@ fn a_prop_can_hit_a_body_in_the_neighbouring_unloaded_cell() {
 }
 
 #[test]
-fn the_survey_accepts_solo_and_traffic_but_not_resident_only_orders() {
+fn the_survey_accepts_prepared_trials_but_not_resident_only_orders() {
     fn ops<T: serde::de::DeserializeOwned + std::fmt::Debug>(schema: &Value) -> BTreeSet<&str> {
         let declared: BTreeSet<_> = schema["oneOf"]
             .as_array()
@@ -1093,6 +1143,11 @@ fn the_survey_accepts_solo_and_traffic_but_not_resident_only_orders() {
         "travel",
         "step",
         "traffic",
+        "supply",
+        "restock",
+        "reorder",
+        "supply_plan",
+        "custody_trace",
         "convoy",
         "census",
         "resident",
@@ -1110,6 +1165,10 @@ fn the_survey_accepts_solo_and_traffic_but_not_resident_only_orders() {
         allowed.insert("water");
     }
     let survey = json!(Action::schema());
+    assert_eq!(
+        survey["$defs"]["CustodyTrace"]["properties"]["result"]["const"],
+        "custody_trace"
+    );
     let reply = &survey["$defs"]["NavigationReply"]["oneOf"][0]["properties"];
     assert_eq!(reply["result"]["const"], "route");
     assert_eq!(reply["via"]["items"]["$ref"], "#/$defs/RoutePoint");
