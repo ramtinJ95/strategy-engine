@@ -249,6 +249,64 @@ fn rain_is_neither_recorded_nor_restored() {
 
 #[cfg(feature = "viewer")]
 #[test]
+#[ignore = "offscreen hall shelter before and after L; requires a wgpu adapter"]
+fn rain_samples_ignore_a_lift_but_reach_an_open_hall() {
+    let open: Value = serde_json::from_str(include_str!("../../scenes/open-hall.jsonl")).unwrap();
+    let mut gable = open.clone();
+    let hall = &mut gable["plan"]["sites"]["hall"];
+    hall["construction"]["roof"] = json!("gable");
+    hall["roof_rise"] = json!(2);
+
+    let probe = r#"{"op":"rain_sample","at":[-2,1,0]}"#;
+    let input = format!(
+        r#"{{"op":"click","label":"hall"}}
+{probe}
+{{"op":"key","key":"L"}}
+{probe}
+"#
+    );
+    let dir = common::TempDir::new("hall-rain");
+    for (roof, map) in [("gable", gable), ("open", open)] {
+        let path = dir.0.join(format!("{roof}.jsonl"));
+        std::fs::write(&path, format!("{map}\n")).unwrap();
+        for (flag, raining) in [("1", true), ("0", false)] {
+            let reference = transcript_from(fixture(flag, "1"), &format!("{map}\n{probe}\n"), 0);
+            let (_, sample) = reference.split_once('\n').unwrap();
+            let hit: Value = serde_json::from_str(sample).unwrap();
+            assert_eq!(hit["result"], "rain_sample");
+            assert_eq!(hit["at"], json!([-2., 1., 0.]));
+            assert_eq!(hit["raining"], raining);
+            assert_eq!(hit["wet"], raining && roof == "open", "{roof}, rain {flag}");
+            if roof == "gable" {
+                assert_eq!(hit["cover"]["site"], "hall");
+                assert_eq!(hit["cover"]["part"], "roof");
+            } else {
+                assert_eq!(hit.get("cover"), Some(&Value::Null));
+            }
+
+            let viewer = drive::viewer_command(&["--rain-fixture", flag, path.to_str().unwrap()])
+                .spawn()
+                .unwrap();
+            let bytes = transcript_from(viewer, &input, 0);
+            let lines: Vec<_> = bytes.split_inclusive('\n').collect();
+            let before: Value = serde_json::from_str(lines[0]).unwrap();
+            let after: Value = serde_json::from_str(lines[2]).unwrap();
+            assert_eq!(before["selected"], "hall");
+            assert_eq!(before.get("cutaway"), Some(&Value::Null));
+            if roof == "gable" {
+                assert_eq!(after["cutaway"], "hall");
+            } else {
+                assert_eq!(after.get("cutaway"), Some(&Value::Null));
+                assert_eq!(after["editor_error"], "no roof to lift: hall");
+            }
+            assert_eq!(lines[1], sample, "{roof}, rain {flag}, before L");
+            assert_eq!(lines[3], sample, "{roof}, rain {flag}, after L");
+        }
+    }
+}
+
+#[cfg(feature = "viewer")]
+#[test]
 #[ignore = "offscreen bakery cutaway and orbit; requires a wgpu adapter"]
 fn rain_samples_ignore_cutaway_camera_and_display_rate() {
     let pair = format!("{ROOF}\n{STREET}\n");
