@@ -180,8 +180,8 @@ impl Model {
                     m.loft_bays(n, length, across, site);
                 }
             }
-            if let Some(end) = wheel_end {
-                m.waterwheel(end, width, depth, wall);
+            if let Some((rotor, end)) = site.rotor() {
+                m.waterwheel(end, width, depth, wall, rotor);
             } else if site.loading_bay() {
                 m.loading_canopy(front, width, depth);
             }

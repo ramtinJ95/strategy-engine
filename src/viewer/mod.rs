@@ -1082,6 +1082,14 @@ impl Viewer {
         }
     }
 
+    /// Resident rotor pieces that the uploaded water turns.
+    fn turning_pieces(&self) -> u32 {
+        match &self.mode {
+            Mode::Edit(w) => w.geometry.as_ref().map_or(0, Scene::turning_pieces),
+            Mode::Survey(s) => s.live.cache.scene().turning_pieces(),
+        }
+    }
+
     /// Whether the last drawn view runs the surface clock.
     fn surface_moves(&self) -> bool {
         match &self.mode {
@@ -1314,8 +1322,11 @@ impl Workbench {
     ) -> Result<crate::DrawStats, String> {
         if self.editor.dirty {
             self.rendered = None;
-            let geometry =
-                renderer.upload(self.editor.displayed_world(), self.geometry.as_ref())?;
+            let geometry = renderer.upload_at(
+                self.editor.displayed_world(),
+                self.geometry.as_ref(),
+                (seconds % crate::render::MOTION_PERIOD) as f32,
+            )?;
             if let Some(bytes) = recording.uploads() {
                 bytes.static_scene += geometry.upload.geometry_bytes();
             }
