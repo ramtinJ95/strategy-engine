@@ -5251,6 +5251,7 @@ Refusals leave the live world and any trial untouched:
 | Condition | Error |
 |---|---|
 | Recording, slot, journal or ordinary CLI | `remove_support requires an unrecorded support fixture` |
+| Crossing or streamed session (`--regions`) | ``unknown variant `remove_support`, expected one of …`` |
 | Missing site or ordinary building in the rig session | `site has no authored support groups` |
 | Unknown ID | `unknown support group` |
 | Removed or settled slot | `support group is no longer attached` |

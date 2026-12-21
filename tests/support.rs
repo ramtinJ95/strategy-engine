@@ -243,6 +243,10 @@ fn only_damage_appends_the_canonical_support_section() {
     let mut s = rig(RIG);
     remove(&mut s, "post");
     let damage = fp(&mut s);
+    assert_eq!(
+        damage["combined"],
+        "779d2e19d2acb1b9666f97b24819578e099b85b7423fa00501b8264ba84f2f8b"
+    );
     let digest = &damage["sections"]["support"];
     assert_eq!(
         digest,
@@ -264,6 +268,11 @@ fn only_damage_appends_the_canonical_support_section() {
     );
     beside_rig(&mut s);
     let mut after = fp(&mut s);
+    // The sorted section map cannot tell whether support came last, after custody.
+    assert_eq!(
+        after["combined"],
+        "e4b4d742c7e64c6a75ff738f121ed0b54900c87ba000f04827ef387381490e73"
+    );
     assert_ne!(after["combined"], intact["combined"]);
     assert_eq!(
         after["sections"]
