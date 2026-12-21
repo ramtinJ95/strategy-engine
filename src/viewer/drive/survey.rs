@@ -171,6 +171,59 @@ fn check_scene(
 }
 
 #[test]
+#[ignore = "live building move and reloaded door path; requires a wgpu adapter"]
+fn streamed_bakery_receives_flour_at_the_moved_door() {
+    let (mut driver, recipe, path) = live_river("move", 10);
+    let mut shot = 0;
+    for line in include_str!("../../../tests/traces/streamed-move.jsonl").lines() {
+        let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        if frame.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let s = frame.view.regions.unwrap();
+        let t = frame.traffic.unwrap();
+        let moved = frame.view.roads.unwrap().last_move.as_ref();
+        assert!(s.covered && s.ready);
+        assert_eq!(frame.view.editor_error.is_some(), shot == 2);
+        match shot {
+            1 | 2 => {
+                assert!(moved.is_none());
+                assert_eq!(t.census().supply.unwrap().carried, 2);
+            }
+            3 => {
+                let edit = moved.unwrap();
+                assert_eq!(edit.id, "plot3");
+                assert_eq!(edit.center, [5., 12.]);
+                assert!(frame.view.playing);
+            }
+            4 => assert!(!s.resident.contains(&[4, 4])),
+            5 => {
+                let at = t.agents[2].position.unwrap();
+                assert!(at.x > 0. && at.z == 12.);
+                let mut world = recipe.build().unwrap();
+                let mut site = world.sites["plot3"].plan.clone();
+                site.center.y = 12.;
+                world.place("plot3".into(), site).unwrap();
+                let camera = frame.view.camera.unwrap();
+                let mut poses = crate::render::Frame::default();
+                t.poses(&world, &mut poses, camera, 0.);
+                check_scene(&mut driver, &world, camera, &poses);
+            }
+            6 => assert_eq!(t.status, crate::traffic::TrafficStatus::Shortage),
+            7 => {
+                assert_eq!(t.status, crate::traffic::TrafficStatus::Complete);
+                assert_eq!(t.supply.as_ref().unwrap().bins(2).1.units, 4);
+            }
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 7);
+    drop(driver);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 #[ignore = "live road edits and reloaded pass; requires a wgpu adapter"]
 fn streamed_closure_reroutes_grain_and_reopens_across_the_seam() {
     let (mut driver, recipe, path) = live_river("closure", 10);

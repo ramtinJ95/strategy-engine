@@ -8,11 +8,19 @@ use std::{
     sync::mpsc::{Receiver, TryRecvError},
 };
 
+#[derive(Serialize)]
+pub(crate) struct SiteMove {
+    pub id: String,
+    pub center: [f64; 2],
+}
+
 #[derive(Default, Serialize)]
 pub(crate) struct Roads {
     pub lines: BTreeMap<String, Road>,
     pub draft: Option<Vec<[f64; 2]>>,
     pub closed_road: Option<String>,
+    pub moving_site: Option<String>,
+    pub last_move: Option<SiteMove>,
     pub last_edit: Option<RoadClosure>,
     pub added: bool,
     pub edit_tick: Option<u64>,
@@ -102,6 +110,7 @@ impl Live {
     pub fn clear_feedback(&mut self) {
         self.error = None;
         self.roads.last_edit = None;
+        self.roads.last_move = None;
         self.roads.edit_tick = None;
         self.roads.added = false;
     }
@@ -115,7 +124,10 @@ impl Live {
             return Err("checking routes".into());
         }
         match action {
-            Action::Supply { .. } | Action::Road { .. } | Action::RoadClosure { .. } => {
+            Action::Supply { .. }
+            | Action::MoveSite { .. }
+            | Action::Road { .. }
+            | Action::RoadClosure { .. } => {
                 self.pending = Some(self.cache.request_live(action)?);
                 self.clear_feedback();
             }
@@ -190,6 +202,12 @@ impl Live {
                 return;
             }
         };
+        if let Reply::SiteMoved { id, center } = reply {
+            self.publish_road = true;
+            self.roads.last_move = Some(SiteMove { id, center });
+            self.roads.edit_tick = self.cache.delivery().map(|t| t.tick);
+            return;
+        }
         let added = matches!(reply, Reply::Road(_));
         if let Reply::Road(report) | Reply::RoadClosure(report) = reply {
             let nav = self

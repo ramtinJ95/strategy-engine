@@ -11,7 +11,13 @@ impl Survey {
         }
         let mut action = None;
         ui.horizontal(|ui| {
-            if let Some(points) = &mut self.live.roads.draft {
+            if let Some(id) = &self.live.roads.moving_site {
+                ui.label(format!("Moving {id}"));
+                if ui.button("Cancel").clicked() {
+                    self.live.roads.moving_site = None;
+                    self.live.clear_feedback();
+                }
+            } else if let Some(points) = &mut self.live.roads.draft {
                 if ui
                     .add_enabled(points.len() >= 2, egui::Button::new("Build road"))
                     .clicked()
@@ -39,6 +45,15 @@ impl Survey {
                     self.live.roads.draft = Some(Vec::new());
                     self.live.clear_feedback();
                 }
+                ui.menu_button("Move", |ui| {
+                    for id in &self.entrances {
+                        if ui.button(format!("Move {id}")).clicked() {
+                            self.live.clear_feedback();
+                            self.live.roads.moving_site = Some(id.clone());
+                            ui.close();
+                        }
+                    }
+                });
                 ui.menu_button("Roads", |ui| {
                     let closed = self.live.roads.closed_road.as_ref();
                     for id in self.live.roads.lines.keys() {
@@ -71,7 +86,7 @@ impl Survey {
     }
 
     pub(super) fn road_point(&mut self, response: &egui::Response) {
-        if self.live.roads.draft.is_none()
+        if (self.live.roads.draft.is_none() && self.live.roads.moving_site.is_none())
             || self.live.preparing()
             || !response.clicked()
             || !self.status.as_ref().is_some_and(|s| s.covered)
@@ -86,10 +101,14 @@ impl Survey {
             offset.x * camera.size[0] as f32 / response.rect.width(),
             offset.y * camera.size[1] as f32 / response.rect.height(),
         );
-        let at = self
-            .live
-            .snap(camera.plane(pixel, 0.).as_dvec2())
-            .to_array();
+        let ground = camera.plane(pixel, 0.).as_dvec2();
+        if let Some(id) = self.live.roads.moving_site.take() {
+            let center = ((ground * 10.).round() / 10.).to_array();
+            self.live.error = self.live.execute(Action::MoveSite { id, center }).err();
+            response.ctx.request_repaint();
+            return;
+        }
+        let at = self.live.snap(ground).to_array();
         let points = self.live.roads.draft.as_mut().unwrap();
         if points.len() == 32 {
             self.live.error = Some("Road limit: 32 points".into());
@@ -143,13 +162,24 @@ impl Survey {
             }
         }
         let delivery = self.live.cache.delivery();
+        let recent = roads
+            .edit_tick
+            .zip(delivery)
+            .is_none_or(|(at, t)| t.tick < at + 5 * u64::from(crate::TICK_HZ));
         let note = if let Some(error) = self.live.error.as_ref().filter(|_| delivery.is_some()) {
             error.clone()
+        } else if let Some(id) = &roads.moving_site {
+            format!("Move {id}  ·  Click the new centre on graded ground in the same region.")
+        } else if let Some(site) = &roads.last_move
+            && recent
+        {
+            let [x, z] = site.center;
+            format!(
+                "{} moved to {x:.1}, {z:.1} m  ·  Approach connected",
+                site.id
+            )
         } else if let Some(reply) = &roads.last_edit
-            && roads
-                .edit_tick
-                .zip(delivery)
-                .is_none_or(|(at, t)| t.tick < at + 5 * u64::from(crate::TICK_HZ))
+            && recent
         {
             if let Some(no) = reply.stranded.first() {
                 format!("{} unchanged  ·  {}", reply.id, no.error)
