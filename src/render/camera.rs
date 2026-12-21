@@ -631,6 +631,22 @@ mod tests {
             "clear_height":3.25,"opening_width":5,"orientation":"north_south",
             "north_terrace_x":1}}}}"#;
         let top = 20. * 0.18_f64;
+        // At half a metre per pixel the camera looks beyond the deck,
+        // but the pixel twelve places left aims at the shared rim.
+        let camera = PickCamera {
+            target: [7., -8.],
+            target_y: top,
+            yaw: 0.,
+            tilt: Some(30.),
+            span: 50.,
+            size: [100; 2],
+        };
+        let world = load_map(shelf).world;
+        let (p, ray, part, owner) = camera.terrain(&world, DVec2::new(38., 50.), None);
+        assert_eq!(ray.limit, 1.);
+        assert_eq!(p, DVec3::new(1., top, -8.));
+        assert_eq!((owner, part), ("pass", Some(crate::Part::Span)));
+
         for (scene, axis, centre, height) in [
             (decimal, 1, [1., -7.9_f64], top),
             (shelf, 1, [1., -8.], top),
@@ -668,6 +684,11 @@ mod tests {
                                 camera.terrain(&world, DVec2::splat(50.), None);
                             // Beyond the lone edge a later hit may be on a vertical wall.
                             let off_shelf = centre[0] == 9. && at > edge;
+                            // Only the lone shelf edge can clip at t=1 with
+                            // no candidate footprint containing the pixel aim.
+                            if ray.limit == 1. && !off_shelf {
+                                assert_eq!([p.x, p.z], target, "{camera:?}");
+                            }
                             if ray.limit == 1. || (target_y == height && !off_shelf) {
                                 let surface = world.surface_at([p.x, p.z].into(), None).unwrap();
                                 assert_eq!(

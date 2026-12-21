@@ -505,7 +505,9 @@ impl World {
             .visible_slabs(cast, cutaway)
             .chain(self.spans.banks().iter().map(|&s| (GROUND, s)))
             .filter(|(_, s)| cast.entry([s.min, s.max]) == Some(1.))
-            // Use the surface footprint first, then the deck at a shared rim.
+            // Prefer a containing footprint. Deck first at a shared rim
+            // restates surface_at's order: span validation keeps BASE_GAP
+            // between different spans, including their stairs and banks.
             .min_by_key(|(id, s)| (!s.contains(aim.xz()), *id == GROUND))?;
         // At a lone edge even the only hit may exclude the rounded aim.
         // Keep it on that face, never on a hidden slab below or above it.

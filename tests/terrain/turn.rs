@@ -586,6 +586,17 @@ fn terrace_rim_unit_depth_keeps_the_point_on_the_face_it_names() {
         (SHELF, beyond, top, 0, [9., -8.], top, "terrace"),
         // A 3.6 m aim reports the physical top, not the camera height.
         (SHELF, rim, 3.6, 0, rim, top, "span"),
+        // One step below the top clips there too. Clamping the aim
+        // alone would leave this point just inside the slab.
+        (
+            SHELF,
+            [1., -7.],
+            3.599999999999999,
+            0,
+            [1., -7.],
+            top,
+            "span",
+        ),
     ] {
         send(
             &mut s,
