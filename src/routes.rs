@@ -89,9 +89,36 @@ impl Ribbon {
     pub(crate) fn follows_relief(self) -> bool {
         self != Self::Graded
     }
+
+    /// The leg's ribbon on any of these roads; a cart road wins over a
+    /// foot ribbon that shares the segment.
+    pub(crate) fn under<'r>(roads: impl IntoIterator<Item = &'r Road>, a: DVec2, b: DVec2) -> Self {
+        let mut best = Self::Graded;
+        for road in roads {
+            match road.ribbon(a, b) {
+                Self::Cart => return Self::Cart,
+                Self::Native => best = Self::Native,
+                Self::Graded => {}
+            }
+        }
+        best
+    }
 }
 
 impl World {
+    /// The graded plan that door approaches respect: the resident field's,
+    /// or the plan a region map was baked from.
+    pub(crate) fn grading(&self) -> Option<(crate::Relief, Option<crate::Bench>)> {
+        self.relief
+            .as_ref()
+            .map(|f| (f.plan, f.bench))
+            .or(self.graded)
+    }
+
+    pub(crate) fn on_graded_plan(&mut self, plan: crate::Relief, bench: Option<crate::Bench>) {
+        self.graded = Some((plan, bench));
+    }
+
     pub(super) fn polyline(&self, level: &str, points: Vec<DVec2>) -> Road {
         if self.spans.is_empty() {
             Road::Plain(points)
@@ -1122,9 +1149,8 @@ fn round_bends(world: &World, level: &str, points: Vec<DVec2>) -> Vec<DVec2> {
         || world.terrace.is_some_and(|t| t.blocks_road(&rounded))
         || world.spans.values().any(|s| s.blocks_road(&rounded))
         || world
-            .relief
-            .as_ref()
-            .is_some_and(|f| f.blocks_road(&rounded))
+            .grading()
+            .is_some_and(|(plan, bench)| plan.blocks_road(&rounded, bench))
     {
         points
     } else {
@@ -1173,11 +1199,10 @@ impl Visibility {
                 .corners(),
             );
         }
-        if let Some(f) = &world.relief {
-            bounds.extend(f.plan.ungraded(f.bench, clearance));
+        if let Some((plan, bench)) = world.grading() {
+            bounds.extend(plan.ungraded(bench, clearance));
             corners.extend(
-                f.plan
-                    .ungraded(f.bench, clearance + extra)
+                plan.ungraded(bench, clearance + extra)
                     .iter()
                     .flat_map(Bounds::corners),
             );

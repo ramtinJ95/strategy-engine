@@ -279,7 +279,12 @@ impl Survey {
             }
             return;
         }
-        let ground = camera.plane(pixel, 0.).as_dvec2();
+        // Pick on the same drawn ground the overlays are drawn on.
+        let Some(ground) = self.live.cache.ground_pick(camera, pixel.as_dvec2()) else {
+            self.live.error = Some("Click loaded ground".into());
+            return;
+        };
+        let ground = glam::DVec2::new(ground.x, ground.z);
         if self.live.roads.draft.is_none() {
             let center = ((ground * 10.).round() / 10.).to_array();
             let action = match self.live.roads.moving_site.clone() {
@@ -308,22 +313,41 @@ impl Survey {
             if let Some(preview) = &roads.preview {
                 super::preview::ghost(p, rect, camera, preview);
             }
-            let pixel = |[x, z]: [f64; 2]| {
-                let v = camera.project(glam::vec3(x as f32, 0.02, z as f32));
+            let pixel = |v: glam::DVec3| {
+                let v = camera.project(v.as_vec3());
                 rect.min
                     + egui::vec2(
                         v.x * rect.width() / camera.size[0] as f32,
                         v.y * rect.height() / camera.size[1] as f32,
                     )
             };
+            let at =
+                |(p, y): (glam::DVec2, Option<f64>)| y.map(|y| pixel(glam::dvec3(p.x, y, p.y)));
+            // Anything drawn on a road sits on the ground its ribbon is
+            // painted on, split at the same grid lines. Missing pages leave
+            // gaps, never a guessed height.
+            let on_ground = |line: &[glam::DVec2]| self.live.cache.ground_line(line, 0.02);
+            let stroke = |profile: &[(glam::DVec2, Option<f64>)], stroke: egui::Stroke| {
+                for run in profile.split(|(_, y)| y.is_none()) {
+                    let line: Vec<_> = run.iter().filter_map(|&v| at(v)).collect();
+                    if line.len() > 1 {
+                        p.add(egui::Shape::line(line, stroke));
+                    }
+                }
+            };
             if let Some(id) = &roads.closed_road {
                 for edge in roads.lines[id].windows(2) {
-                    let a = pixel(edge[0].to_array());
-                    let b = pixel(edge[1].to_array());
-                    p.line_segment([a, b], egui::Stroke::new(2., INK));
+                    let profile = on_ground(edge);
+                    stroke(&profile, egui::Stroke::new(2., INK));
+                    // Space the markers by the edge's length on screen.
+                    let [a, b] = [edge[0], edge[1]].map(|p| pixel(glam::dvec3(p.x, 0., p.y)));
                     let count = (a.distance(b) / 110.).ceil().max(1.) as usize;
                     for i in 0..count {
-                        let center = a.lerp(b, (i as f32 + 0.5) / count as f32);
+                        let Some(center) =
+                            along(&profile, (i as f64 + 0.5) / count as f64).and_then(at)
+                        else {
+                            continue;
+                        };
                         if !rect.contains(center) {
                             continue;
                         }
@@ -335,14 +359,12 @@ impl Survey {
                 }
             }
             if let Some(points) = &roads.draft {
-                for pair in points.windows(2) {
-                    p.line_segment(
-                        [pixel(pair[0]), pixel(pair[1])],
-                        egui::Stroke::new(3., GOLD),
-                    );
-                }
-                for &point in points {
-                    let center = pixel(point);
+                let line: Vec<glam::DVec2> = points.iter().map(|&p| p.into()).collect();
+                stroke(&on_ground(&line), egui::Stroke::new(3., GOLD));
+                for &point in &line {
+                    let Some(center) = on_ground(&[point]).pop().and_then(at) else {
+                        continue;
+                    };
                     p.circle_filled(center, 6., INK);
                     p.circle_filled(center, 4., GOLD);
                 }
@@ -447,4 +469,21 @@ impl Survey {
         );
         p.galley(at, label, GOLD);
     }
+}
+
+// The point a fraction `t` of the way along a profile, by ground distance.
+// It has a height only where both ends of its piece have one.
+fn along(profile: &[(glam::DVec2, Option<f64>)], t: f64) -> Option<(glam::DVec2, Option<f64>)> {
+    let total: f64 = profile.windows(2).map(|w| w[0].0.distance(w[1].0)).sum();
+    let mut left = total * t;
+    for w in profile.windows(2) {
+        let ((a, ya), (b, yb)) = (w[0], w[1]);
+        let step = a.distance(b);
+        if left <= step && step > 0. {
+            let f = left / step;
+            return Some((a.lerp(b, f), ya.zip(yb).map(|(ya, yb)| ya + (yb - ya) * f)));
+        }
+        left -= step;
+    }
+    profile.last().copied()
 }

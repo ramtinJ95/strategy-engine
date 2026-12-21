@@ -495,10 +495,28 @@ impl<'a> Mesh<'a> {
         self
     }
 
+    /// Paint the native ribbons on ground that supplies its own cell corners,
+    /// at the same lift as the resident ribbon. See `relief::paint_ribbon`.
+    pub(crate) fn native_ribbons<'r>(
+        mut self,
+        roads: impl Iterator<Item = &'r crate::Road>,
+        mut cell: impl FnMut(DVec2) -> Option<[DVec3; 4]>,
+    ) -> Result<Self, &'static str> {
+        for road in roads {
+            if let crate::Road::Native { native_width, .. } = road {
+                crate::terrain::paint_ribbon(road, *native_width, &mut cell, |face| {
+                    let indices = face.map(|p| self.vertex(p.as_vec3() + Vec3::Y * 0.02, ROAD));
+                    self.indices.extend(indices);
+                })?;
+            }
+        }
+        Ok(self)
+    }
+
     pub fn ribbons_at<'r>(
         mut self,
-        roads: impl Iterator<Item = &'r Vec<DVec2>>,
-        paths: impl Iterator<Item = &'r Vec<DVec2>>,
+        roads: impl Iterator<Item = &'r [DVec2]>,
+        paths: impl Iterator<Item = &'r [DVec2]>,
         elevation: impl Fn(DVec2) -> f32,
     ) -> Self {
         for road in roads {
