@@ -1,6 +1,7 @@
 //! Settlement recipes. Output is an ordinary plan, not a second
 //! world representation. Regenerating the map is an explicit edit; land and
 //! water edits re-derive only the generated cover (see `cover`).
+use crate::barrier::KitName;
 use crate::{Archetype, Command, Landmark, Prop, Session, Side, Site, Terrace, World};
 use glam::{DVec2, IVec2};
 use schemars::JsonSchema;
@@ -84,10 +85,14 @@ pub struct Recipe {
     pub walls: Few<RecipeWall, 4>,
 }
 
-/// One wall command: end, watchtower, end, with gates at the openings.
+/// One wall command: end, tower, end, with gates at the openings.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecipeWall {
+    /// A kit from assets/barriers.json; stone when absent.
+    #[serde(default, skip_serializing_if = "KitName::is_default")]
+    #[schemars(with = "Option<String>")]
+    pub kit: KitName,
     pub points: [[i32; 2]; 3],
     #[serde(
         default,
@@ -457,11 +462,14 @@ impl Recipe {
             && (self.landscape != Landscape::Highlands
                 || Self::bake_only(self.side)
                 || self.walls.iter().any(|w| {
+                    // A tower or opening reaches half its plot past its point.
+                    let kit = w.kit.kit();
+                    let reach = kit.tower.size.max(kit.opening.width) * 0.5;
                     w.points
                         .iter()
                         .chain(w.openings.iter())
                         .flatten()
-                        .any(|v| v.unsigned_abs() + 2 > u32::from(self.side) / 2)
+                        .any(|&v| f64::from(v).abs() + reach > f64::from(self.side) / 2.)
                 }))
         {
             return Err("wall must fit inside a 96, 192 or 384 m Highlands map".into());
@@ -620,7 +628,7 @@ impl Recipe {
                 },
                 points: wall.points,
                 openings: wall.openings.to_vec(),
-                kit: crate::barrier::default_kit(),
+                kit: wall.kit.name().into(),
             })?;
         }
         Ok(())
