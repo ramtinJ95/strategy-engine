@@ -2172,10 +2172,10 @@ mod drive {
         assert!(f.iter().all(|r| r["editor_error"].is_null()));
         let original = &f[0]["world"];
         for (frame, mark) in [
-            (3, Value::Null),
-            (4, json!("lantern")),
-            (5, json!("twin_stacks")),
-            (6, json!("sails")),
+            (1, Value::Null),
+            (2, json!("lantern")),
+            (3, json!("twin_stacks")),
+            (4, json!("sails")),
         ] {
             let mill = &f[frame]["world"]["sites"]["mill"];
             assert_eq!(mill["landmark"], mark);
@@ -2185,27 +2185,27 @@ mod drive {
             );
         }
         let home = |i: usize| &f[i]["world"]["sites"]["home1"];
-        assert_eq!(home(8)["wall_height"], 6.);
-        assert_eq!(home(9)["size"], json!([4., 5.]));
-        assert_eq!(home(10)["landmark"], "sails");
-        assert_eq!(home(10)["construction"]["archetype"], "house");
-        assert_eq!(home(11)["size"], json!([4., 4.]));
-        assert_eq!(home(12)["roof_rise"], 4.);
-        assert_eq!(home(13)["wall_height"], 3.1); // clear the door at full rise
-        assert_eq!(home(14)["roof_rise"], 0.5);
-        assert_eq!(home(15)["wall_height"], 2.6);
-        assert_eq!(home(16)["roof_rise"], 1.5); // clear it at minimum wall
-        assert_eq!(home(18)["size"], json!([10.5, 13.])); // road and neighbours
-        assert!(home(24)["construction"].is_null());
-        assert_eq!(f[27]["world"], *original);
-        assert_eq!(f[27]["labels"][1][0], "Street");
+        assert_eq!(home(6)["wall_height"], 6.);
+        assert_eq!(home(7)["size"], json!([4., 5.]));
+        assert_eq!(home(8)["landmark"], "sails");
+        assert_eq!(home(8)["construction"]["archetype"], "house");
+        assert_eq!(home(9)["size"], json!([4., 4.]));
+        assert_eq!(home(10)["roof_rise"], 4.);
+        assert_eq!(home(11)["wall_height"], 3.1); // clear the door at full rise
+        assert_eq!(home(12)["roof_rise"], 0.5);
+        assert_eq!(home(13)["wall_height"], 2.6);
+        assert_eq!(home(14)["roof_rise"], 1.5); // clear it at minimum wall
+        assert_eq!(home(16)["size"], json!([10.5, 13.])); // road and neighbours
+        assert!(home(20)["construction"].is_null());
+        assert_eq!(f[23]["world"], *original);
+        assert_eq!(f[23]["labels"][1][0], "Street");
 
         // Make the same wall edit by command, then reload both saved plans.
         let mut site = original["sites"]["home1"].clone();
         site["op"] = json!("site");
         site["id"] = json!("home1");
         site["wall_height"] = json!(6.);
-        let saved = &f[8]["world"];
+        let saved = &f[6]["world"];
         let mut expected = original.clone();
         expected["sites"]["home1"]["wall_height"] = json!(6.);
         assert_eq!(*saved, expected);
@@ -2321,7 +2321,7 @@ mod drive {
 {"op":"key","key":"bogus"}
 {"op":"observe"}
 {"op":"click","label":"mill"}
-{"op":"drag","from":[102,580],"to":[18,580]}
+{"op":"set","label":"Hinge","value":0}
 {"op":"click","label":"bakery"}
 {"op":"click","label":"To mill"}
 {"op":"key","key":"P"}
