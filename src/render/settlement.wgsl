@@ -328,6 +328,56 @@ fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
     return Mapping(t, u, v);
 }
 
+// A small contact-hardening filter in light space. Work in metres: the fitted
+// orthographic map changes scale and aspect with the clock and camera.
+fn shadow_visibility(uv: vec2f, depth: f32, n: vec3f, sun_dir: vec3f) -> f32 {
+    let centre = textureSampleCompareLevel(shadow_map, shadow_sampler, uv, depth);
+    let facing = dot(n, sun_dir);
+    if facing < 0.1 {
+        return centre;
+    }
+
+    let rows = transpose(scene.light.columns);
+    let scale = vec2f(length(rows[0].xyz), length(rows[1].xyz));
+    let uv_per_m = 0.5 * scale;
+    let depth_per_m = length(rows[2].xyz);
+    let size = vec2f(textureDimensions(shadow_map));
+    // Follow the receiver plane through each tap rather than widening the
+    // caster bias (which would separate feet and eaves from their shadows).
+    let slope = vec2f(dot(n, rows[0].xyz), -dot(n, rows[1].xyz)) / (scale * facing);
+    // At grazing incidence even a small kernel spans a long strip of wall.
+    let reach = min(vec2f(0.13), 2.5 / (size * uv_per_m)) * smoothstep(0.1, 0.35, facing);
+    let taps = array(vec2f(1,0), vec2f(0,1), vec2f(-1,0), vec2f(0,-1),
+                     vec2f(0.53,0.53), vec2f(-0.53,0.53), vec2f(-0.53,-0.53), vec2f(0.53,-0.53));
+    var gap = 0.;
+    for (var i = 0u; i < 4u; i++) {
+        let step = taps[i] * reach;
+        let pixel = clamp((uv + step * uv_per_m) * size, vec2f(0.), size - 1.);
+        let blocker = textureLoad(shadow_map, vec2i(pixel), 0);
+        gap = max(gap, (depth - blocker) / depth_per_m + dot(slope, step));
+    }
+    // Keep the original bilinear comparison at contact. Distant roofs and
+    // crowns cast a broader penumbra; no per-frame jitter or history.
+    if gap <= 0.15 {
+        return centre;
+    }
+    let radius = reach * smoothstep(0.15, 3.5, gap);
+    var sum = 2. * centre;
+    for (var i = 0u; i < 8u; i++) {
+        let step = taps[i] * radius;
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler,
+            uv + step * uv_per_m, depth + dot(slope, step) * depth_per_m);
+    }
+    return sum * 0.1;
+}
+
+// Keep painted midtones linear and roll bright sunlit plaster into white
+// before the attachment performs the one and only sRGB encode.
+fn tone_map(rgb: vec3f) -> vec3f {
+    let high = max(rgb - 0.5, vec3f(0.));
+    return min(rgb, vec3f(0.5)) + high / (1. + 2. * high);
+}
+
 @fragment fn shade(s: Surface) -> @location(0) vec4f {
     let dx = dpdx(s.relative);
     let dy = dpdy(s.relative);
@@ -339,7 +389,12 @@ fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
     let light = clip(scene.light, p);
     let uv = light.xy * vec2f(0.5, -0.5) + 0.5;
     let inside = all(uv >= vec2f(0.)) && all(uv <= vec2f(1.)) && light.z >= 0. && light.z <= 1.;
-    let visibility = select(1., textureSampleCompare(shadow_map, shadow_sampler, uv, light.z), inside);
+    let key = lighting();
+    let sun_dir = normalize(key.direction);
+    var visibility = 1.;
+    if inside && any(key.direct > vec3f(0.)) {
+        visibility = shadow_visibility(uv, light.z, n, sun_dir);
+    }
     var rgb = s.pigment;
     var normal = n;
     var cavity = 1.;
@@ -412,18 +467,34 @@ fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
     }
     // Decode the sRGB swatch before lighting. The sRGB attachment encodes once.
     let color = select(pow((rgb + 0.055) / 1.055, vec3f(2.4)), rgb / 12.92, rgb <= vec3f(0.04045));
-    let key = lighting();
-    let sun_dir = normalize(key.direction);
+    // The clock supplies the sky and key colours, including both dusk
+    // palettes. Fade to a blue moon grade as the sky reaches its night floor.
+    let twilight = smoothstep(0.085, 0.17, key.ambient.r);
+    let day = smoothstep(0.17, 0.38, key.ambient.r);
+    let zenith = mix(vec3f(0.77, 1.0, 1.52), vec3f(0.65, 0.83, 1.15), day);
+    let bounce = vec3f(0.57, 0.44, 0.30);
+    let sky = key.ambient * mix(bounce, zenith, 0.5 + 0.5 * normal.y);
     let direct = max(0., dot(normal, sun_dir)) * visibility * sun;
-    let sky = key.ambient * (0.84 + 0.16 * normal.y);
+    let key_tint = mix(vec3f(0.75, 0.98, 1.65), vec3f(1.17, 1.09, 0.95), twilight);
+    // Hold the meadow below the value of the paths and walls. Let some
+    // sky colour through the yellow greens in shade.
+    var paint = color;
+    var fill = color;
+    if material == GRASS || material == SCREE {
+        let value = dot(color, vec3f(0.2126, 0.7152, 0.0722));
+        paint *= mix(vec3f(0.9, 0.94, 1.), vec3f(0.66, 0.78, 0.87), day);
+        fill = mix(paint, vec3f(value), 0.32);
+    }
+    // Lift the street through twilight before settling at the moon floor.
+    let exposure = 1. + 0.28 * (twilight - day);
+    var lit = cavity * exposure * (fill * sky + paint * direct * key.direct * key_tint);
     // Night floor red is .085; the first lit minute is above .086.
     const NIGHT_FLOOR_LIMIT = 0.086;
     if emitting && key.ambient.r < NIGHT_FLOOR_LIMIT {
         // Provisional linear swatch, not illumination of other surfaces.
         const LAMP_COLOR = vec3f(1., 0.6, 0.25);
         const LAMP_STRENGTH = 0.50;
-        let lit = color * cavity * (sky + direct * key.direct);
-        return vec4f(lit + LAMP_COLOR * LAMP_STRENGTH, 1.);
+        lit += LAMP_COLOR * LAMP_STRENGTH;
     }
-    return vec4f(color * cavity * (sky + direct * key.direct), 1.);
+    return vec4f(tone_map(lit), 1.);
 }

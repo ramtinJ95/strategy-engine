@@ -194,8 +194,14 @@ fn daylight_lit_walls_follow_the_authored_rays() {
             let cosine = n.dot(ray.as_vec3().normalize());
             let (fill, key) = [(0.40, 0.86), (0.41, 0.88)][i];
             let pigment = ((216_f32 / 255. + 0.055) / 1.055).powf(2.4);
-            let linear = pigment * (fill * 0.84 + key * cosine);
-            let expected = 255. * (1.055 * linear.powf(1. / 2.4) - 0.055);
+            // A vertical face sees half the sky and half the earth.
+            let linear = pigment * (fill * (0.57 + 0.65) / 2. + key * cosine * 1.17);
+            let graded = if linear > 0.5 {
+                1. - 0.25 / linear
+            } else {
+                linear
+            };
+            let expected = 255. * (1.055 * graded.powf(1. / 2.4) - 0.055);
             if n == Vec3::NEG_X {
                 west[i] = red;
             }
@@ -207,11 +213,56 @@ fn daylight_lit_walls_follow_the_authored_rays() {
             );
         }
     }
-    // 179.20 vs 215.21 from the two west cosines, less one level at each end.
-    assert!(
-        west[1].saturating_sub(west[0]) >= 34 && west[1] <= 217,
-        "{west:?}"
-    );
+    assert!(west[1].saturating_sub(west[0]) >= 30, "{west:?}");
+}
+
+#[test]
+#[ignore = "contact hardening and cool sky fill; requires a wgpu adapter"]
+fn daylight_basin_rim_casts_a_sharper_shadow_than_the_high_spout() {
+    let mut world = World::default();
+    world
+        .place("pool".into(), crate::Site::new([0.; 2], [8.; 2], None))
+        .unwrap();
+    // A white pool isolates lighting from atlas grain and water colour.
+    let pool = std::sync::Arc::get_mut(&mut world.sites.get_mut("pool").unwrap().model).unwrap();
+    for (_, paint) in &mut pool.pieces {
+        *paint = [255, 255, 255, crate::geometry::finish::PLAIN];
+    }
+    let camera = Camera {
+        size: [1280, 800],
+        target: [0.; 2],
+        target_y: 0.73,
+        span: 8.,
+        yaw: 0.,
+        tilt: Some(80.),
+    }
+    .resolve()
+    .unwrap();
+    let mut frame = Frame::default();
+    frame.light.direction = Vec3::new(-3., 1., 0.);
+    let mut r = Renderer::new().unwrap();
+    let target = r.target(camera.size);
+    let g = r.upload(&world, None).unwrap();
+    r.draw(&g, camera, &target, None, &frame);
+    let image = r.readback(&target.output).unwrap();
+    let width = camera.size[0] as usize;
+    let start = camera.size[1] as usize / 2 * width;
+    let row = &image.as_chunks::<4>().0[start..start + width];
+    let at = |x: f32| ((x / camera.span + 0.5) * width as f32) as usize;
+    let [shade, _, blue, _] = row[at(2.)];
+    let lit = row[at(3.5)][0];
+    assert!(blue > shade + 30 && lit > shade + 40 && lit < 255);
+    // Three metres east per metre of rise. Count partial shade across each
+    // shadow edge on the same flat surface, excluding the geometry itself.
+    let transition = |from, to| {
+        row[at(from)..at(to)]
+            .iter()
+            .filter(|p| p[0] > shade + 8 && p[0] < lit - 8)
+            .count()
+    };
+    let rim = transition(-3.78, -3.2);
+    let spout = transition(2.4, 3.2);
+    assert!(spout > rim * 2 && spout >= 4, "rim {rim}, spout {spout}");
 }
 
 // The oracle knows the two authored source directions, not the renderer's
@@ -260,7 +311,7 @@ fn daylight_ground_shadows_follow_the_authored_rays() {
                     world.height_bounds(),
                 );
                 let p = cast.start - cast.delta * (cast.start.y / cast.delta.y);
-                // Ignore eye silhouettes and the two-texel transition at
+                // Ignore eye silhouettes and the filtered transition at
                 // the shadow boundary. Classify both lit and shaded ground.
                 let hit = |p: DVec3, dir: DVec3| {
                     world
@@ -444,7 +495,7 @@ fn edge_shadows(r: &Renderer, town: &World, minute: u16, direction: &str) -> usi
     // Keep the actual eye projection, shadow comparison and MSAA resolve.
     // Red reports visibility and green reports receiver coverage.
     let shader = include_str!("../settlement.wgsl");
-    let output = "return vec4f(color * cavity * (sky + direct * key.direct), 1.);";
+    let output = "return vec4f(tone_map(lit), 1.);";
     assert_eq!(shader.matches(output).count(), 1);
     let probe = shader.replace(
         output,
@@ -454,7 +505,12 @@ fn edge_shadows(r: &Renderer, town: &World, minute: u16, direction: &str) -> usi
     // twice the half-height 52.5, 8 m guard, depth twice the half-side.
     // Replace both rasterization and sampling, including tree casters.
     assert_eq!(probe.matches("clip(scene.light, ").count(), 4);
-    let caster = probe.replace("clip(scene.light, ", "square(");
+    // Keep the square's original hard comparison. Its projection does not
+    // use the fitted matrix from which the production filter derives scale.
+    let caster = probe.replace("clip(scene.light, ", "square(").replace(
+        "shadow_visibility(uv, light.z, n, sun_dir)",
+        "textureSampleCompareLevel(shadow_map, shadow_sampler, uv, light.z)",
+    );
     let square = format!(
         r#"{caster}
 fn square(p: vec3f) -> vec4f {{
