@@ -3540,6 +3540,7 @@ forces the full pass for a byte comparison of the resolved image.
 
 At 320 × 200 the eye takes 9 draws. With the forced pass, expect 19
 total at 05:00, 05:30 and 19:00, and 21 at 06:00, 18:00 and 18:30.
+The test also pins 19 draws at 04:59 and 19:01 and 21 at 06:01 and 17:59.
 Raise only the direct green term from zero to 1/1,024: at least 1,000
 pixels must brighten in green alone. At 04:59, 06:01, 17:59 and 19:01,
 compare the scheduled key with the same frame and direct light removed.
