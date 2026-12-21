@@ -6,6 +6,9 @@ use super::{
 
 const TOWN: &str = include_str!("../../traces/readiness-town.jsonl");
 const ROAD: &str = include_str!("../../traces/readiness-road.jsonl");
+// The worker count is visible in both labels and pixels. Use one worker
+// for byte-identical viewer replies; compare the simulation against four.
+const VIEWER_WORKERS: u32 = 1;
 
 // Each cursor must still be in reach. A ring overrun isn't a gap if a
 // previous read already exported the evicted paints. Refresh by serial.
@@ -17,7 +20,11 @@ fn merge(start: u64, stop: u64, pages: impl IntoIterator<Item = (u64, Value)>) -
             panic!("missing profile samples")
         };
         let end = first + samples.len() as u64;
-        assert_eq!(page["overrun"], (end - start).saturating_sub(240));
+        assert_eq!(
+            page["overrun"],
+            (end - start).saturating_sub(240),
+            "wrong ring overrun"
+        );
         assert!(end >= start + series.len() as u64 && end <= stop);
         for (i, sample) in samples.into_iter().enumerate() {
             let index = (first - start) as usize + i;
@@ -57,6 +64,17 @@ fn overlapping_reads_refresh_a_late_result_without_duplicating_the_paint() {
     let samples = merge(7, 10, [(0, first), (8, last)]);
     assert_eq!(samples[1]["gpu"], json!({"status":"ready","ui_ns":17.5}));
     assert_eq!(samples.len(), 3);
+}
+
+#[test]
+#[should_panic(expected = "wrong ring overrun")]
+fn exporting_the_first_paint_does_not_prevent_overrun() {
+    let first = json!({"overrun":0,"samples":[{"serial":107}]});
+    // The remaining 240 paints fill the ring. Even though our export
+    // has no gap, serial 107 has been evicted and overrun must be one.
+    let rest: Vec<_> = (108..=347).map(|serial| json!({"serial":serial})).collect();
+    let last = json!({"overrun":0,"samples":rest});
+    merge(106, 347, [(106, first), (107, last)]);
 }
 
 #[test]
@@ -111,7 +129,7 @@ fn record(
     }
     fs::write(&path, scene).unwrap();
     let drive = |input| {
-        let child = process(4)
+        let child = process(VIEWER_WORKERS)
             .args(["--drive", "--compact"])
             .arg(&path)
             .env("STRATEGY_DRIVE_HZ", "6")
@@ -143,8 +161,15 @@ fn record(
                 pages.push((number(&action["after"]), reply));
             }
             op => {
+                let control = frames.next().expect("missing control frame");
+                assert_eq!(
+                    census(parse(control)["census"].take(), VIEWER_WORKERS),
+                    census(reply["census"].clone(), VIEWER_WORKERS)
+                );
+                // With a single worker we can also require the original wire
+                // bytes, including the sidebar, PNG and all non-census fields.
                 assert!(
-                    frames.next() == Some(line),
+                    control == line,
                     "recording changed {op} at frame {}",
                     reply["frame"]
                 );
@@ -176,8 +201,8 @@ fn check_paints(samples: &[Value], mut tick: u64, runs: &[(usize, bool)], expect
             let sample = paints.next().unwrap();
             let ticks = if advancing {
                 tick += 10;
-                // Every scene submission writes at least the uniform;
-                // cached paints write no dynamic payload.
+                // Every scene redraw writes at least the uniform; egui
+                // is submitted even when the scene is cached.
                 if tick > 9210 && number(&sample["upload_bytes"]["dynamic"]) > 0 {
                     draws += 1;
                 }
@@ -197,7 +222,7 @@ fn check_paints(samples: &[Value], mut tick: u64, runs: &[(usize, bool)], expect
     assert_eq!(tick, 12610);
     assert_eq!(
         draws, expected_draws,
-        "submissions on the last 340 advancing paints"
+        "scene redraws on the last 340 advancing paints"
     );
 }
 
@@ -223,6 +248,9 @@ fn profile_delivery_from_town_and_the_lodge_road() {
     let dir = revision();
     let (town, samples) = record(&dir, TOWN, 1, 106, 1387, &[360, 12610]);
     // P; advance; F6, Night, F6; advance; pause and 9 idle paints.
+    // The camera-culled walker set changes on 42 of the final 340
+    // advancing paints in town, all 340 on the road. This depends on
+    // the paths, cameras and ten ticks per paint, not on frame time.
     check_paints(
         &samples,
         0,
@@ -238,9 +266,9 @@ fn profile_delivery_from_town_and_the_lodge_road() {
     let (road, samples) = record(&dir, ROAD, 13, 1093, 1435, &[12610]);
     check_paints(&samples, 9210, &[(2, false), (340, true)], 340);
 
-    // Independent one-worker scenario, including the night order at 360.
+    // Independent four-worker scenario, including the night order at 360.
     // Skip parsing the large traffic replies: only compare census and fingerprints.
-    let reference = transcript_from(scenario(&dir, 1), TRACE, 0);
+    let reference = transcript_from(scenario(&dir, 4), TRACE, 0);
     let mut stops = TRACE
         .lines()
         .map(parse)
@@ -263,7 +291,10 @@ fn profile_delivery_from_town_and_the_lodge_road() {
         assert_eq!(counts["on_road"], on_road);
         assert_eq!(counts["queued"], queued);
         assert_eq!(counts["supply"]["delivered"], delivered);
-        assert_eq!(census(counts.clone(), 4), census(read("census"), 1));
+        assert_eq!(
+            census(counts.clone(), VIEWER_WORKERS),
+            census(read("census"), 4)
+        );
         camera(frame, [214.34, 39.43], if tick == 12610 { 0 } else { 2 });
         if tick == 360 || tick == 12610 {
             assert_eq!(frame["replay_state"]["fingerprint"], read("fingerprint"));
@@ -275,7 +306,10 @@ fn profile_delivery_from_town_and_the_lodge_road() {
     };
     camera(convoy, [361.48, -2047.06], 46);
     let last = town.last().unwrap();
-    assert_eq!(convoy["census"], last["census"]);
+    assert_eq!(
+        census(convoy["census"].clone(), VIEWER_WORKERS),
+        census(last["census"].clone(), VIEWER_WORKERS)
+    );
     let state = &last["replay_state"];
     for field in ["fingerprint", "stock"] {
         assert_eq!(convoy["replay_state"][field], state[field]);
