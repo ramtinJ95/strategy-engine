@@ -599,10 +599,7 @@ impl World {
         // by the network. A different span's landing can never authorize it.
         let up = from == GROUND;
         let (id, ground, deck) = if up { (to, a, b) } else { (from, b, a) };
-        let span = self
-            .spans
-            .get(id)
-            .ok_or_else(|| format!("unknown level {id}"))?;
+        let span = self.spans.get(id).ok_or_else(|| Self::outside_span(id))?;
         if up || to == GROUND {
             let crossing = &self.spans.resolved[id];
             if let Some(pair) = crossing.links.stairs
@@ -624,6 +621,10 @@ impl World {
                     deck: g.deck,
                 }));
             }
+        } else if !self.spans.contains_key(to) {
+            // A deck-to-deck leg has no direct link. Distinguish an
+            // unknown destination from a missing connection.
+            return Err(Self::outside_span(to));
         }
         let hint = if span.north_terrace_x.is_some() || span.banks().next().is_some() {
             "stair or grade"
@@ -773,23 +774,41 @@ fn stairs_require_their_own_pair_of_levels() {
             "{level}"
         );
     }
-    assert!(matches!(
-        two.transition([GROUND, "a"], a, 0.3),
-        Ok(Some(Transition::Stairs { up: true, .. }))
-    ));
-    assert!(matches!(
-        two.transition([GROUND, "a"], b, 0.3),
-        Err(e) if e.contains("no connection")
-    ));
-    assert!(matches!(
-        two.transition(["a", GROUND], [b[1], b[0]], 0.3),
-        Err(e) if e.contains("no connection")
-    ));
+    for (levels, pair, up) in [
+        ([GROUND, "a"], a, true),
+        (["a", GROUND], [a[1], a[0]], false),
+        ([GROUND, "b"], b, true),
+    ] {
+        assert!(
+            matches!(
+                two.transition(levels, pair, 0.3),
+                Ok(Some(Transition::Stairs { up: direction, .. })) if direction == up
+            ),
+            "{levels:?}"
+        );
+    }
+    for (levels, pair) in [
+        ([GROUND, "a"], b),
+        (["a", GROUND], [b[1], b[0]]),
+        // The right landings for descending a cannot transfer directly to b.
+        (["a", "b"], [a[1], a[0]]),
+    ] {
+        assert!(
+            matches!(
+                two.transition(levels, pair, 0.3),
+                Err(e) if e.contains("no connection")
+            ),
+            "{levels:?}"
+        );
+    }
 
-    assert!(matches!(
-        two.transition([GROUND, "missing"], a, 0.3),
-        Err(e) if e.contains("unknown level")
-    ));
+    for from in ["a", GROUND] {
+        assert_eq!(
+            two.transition([from, "missing"], a, 0.3).err().as_deref(),
+            Some("point outside span missing or unknown level"),
+            "from {from}"
+        );
+    }
 
     let shelf = world(
         [("a".into(), span(0.))].into(),
@@ -824,6 +843,16 @@ fn decimal_terrace_rim_is_resolved_only_for_the_current_plan() {
     let resolve = |s| Spans::new([("pass".into(), s)].into(), Some(terrace));
     let mut edited = resolve(span).unwrap()["pass"];
     assert_eq!(edited.bounds().min.y, -7.9);
+    assert_eq!(edited.bounds().max.y, 8.3_f64.next_down());
+
+    // Detaching the link must clear the resolved face, even when the
+    // terrace is still present.
+    let mut free = edited;
+    free.north_terrace_x = None;
+    free.resolve_north_face(Some(terrace));
+    assert_eq!(free.bounds().min.y, (-7.9_f64).next_up());
+    assert_eq!(free.bounds().max.y, 8.3_f64.next_down());
+
     edited.center[1] = 0.204;
     assert!(
         resolve(edited)
@@ -833,20 +862,48 @@ fn decimal_terrace_rim_is_resolved_only_for_the_current_plan() {
 }
 
 #[test]
+fn unattached_east_west_span_does_not_inherit_the_terrace_edge() {
+    // A square makes the face match in centimetres even if the resolver
+    // looks at deck length instead of the north-south depth.
+    let mut span = Span::new([0., 0.2], [16.2; 2], 3.6, 3.25, 5.);
+    let terrace = Terrace {
+        edge_z: -7.9,
+        stair_x: -12.,
+        steps: 20,
+    };
+    span.resolve_north_face(Some(terrace));
+    assert_eq!(span.bounds().min.y, (-7.9_f64).next_up());
+    let error = Spans::new([("free".into(), span)].into(), Some(terrace)).unwrap_err();
+    assert!(error.contains("overlaps raised terrace"), "{error}");
+}
+
+#[test]
 fn terrace_rim_grades_run_north_then_south() {
     let scene = include_str!("../../scenes/terrace-rim.jsonl");
     let crate::Command::Map { plan } = serde_json::from_str(scene.lines().next().unwrap()).unwrap()
     else {
         unreachable!()
     };
-    let links = plan.spans["pass"].links();
-    assert_eq!(
-        links.grades().collect::<Vec<_>>(),
-        [
-            [DVec2::new(1., -9.), DVec2::new(1., -7.)],
-            [DVec2::new(1., 9.), DVec2::new(1., 7.)],
-        ]
-    );
+    for (center, length, north, south) in [
+        (0., 16., -8., 8.),
+        // The terrace owns the north edge; the free south end is binary.
+        (0.2, 16.2, -7.9, 0.2 + 16.2 * 0.5),
+    ] {
+        let mut spans = plan.spans.clone();
+        let pass = spans.get_mut("pass").unwrap();
+        pass.center[1] = center;
+        pass.size[0] = length;
+        let mut terrace = plan.terrace.unwrap();
+        terrace.edge_z = north;
+        let spans = Spans::new(spans, Some(terrace)).unwrap();
+        assert_eq!(
+            spans.links("pass").grades().collect::<Vec<_>>(),
+            [
+                [DVec2::new(1., north - 1.), DVec2::new(1., north + 1.)],
+                [DVec2::new(1., south + 1.), DVec2::new(1., south - 1.)],
+            ]
+        );
+    }
 }
 
 #[test]

@@ -236,6 +236,22 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
 }
 
 #[test]
+fn overlong_input_is_one_error_then_the_session_continues() {
+    const LIMIT: usize = 2 << 20;
+    let reset = r#"{"op":"reset"}"#;
+    let exact = format!("{reset}{}", " ".repeat(LIMIT - reset.len()));
+    // All four lines would decode. Never execute a valid prefix of an
+    // overlong command, or treat the discarded tail as a fresh command.
+    let input = format!("{exact}\r\n{exact} \n{exact}{}\n{reset}", " ".repeat(LIMIT));
+    let applied = "{\"result\":\"applied\"}\n";
+    let refused = "{\"result\":\"error\",\"error\":\"input line exceeds 2 MiB\"}\n";
+    assert_eq!(
+        transcript(&input, 1),
+        format!("{applied}{refused}{refused}{applied}")
+    );
+}
+
+#[test]
 fn progression_is_independent_of_the_avenue_worker_count() {
     parallel_avenues(
         "{\"op\":\"map\",\"plan\":{\"sites\":{},\"environment\":{\"progression\":{\"rate\":901}}}}\n",
@@ -687,6 +703,14 @@ fn stacked_boulders_pick_walk_restore_and_reject_atomically() {
         assert_eq!(blocked["hit"]["level"], level);
         send(&json!({"op":"remove","id":id})).unwrap();
         assert_eq!(send(walk).unwrap()["status"], "arrived");
+        if id == "high" {
+            // Low is back under the cap. The same ray must stop on the
+            // now bare deck, not select the boulder through the rock.
+            let bare = send(pick).unwrap();
+            assert!(bare["site"].is_null());
+            assert_eq!(bare["level"], "pass");
+            assert_eq!(bare["terrain"], "span");
+        }
         let mut replace = original["sites"][id].clone();
         replace["op"] = json!("site");
         replace["id"] = json!(id);
