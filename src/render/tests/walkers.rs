@@ -1,7 +1,8 @@
 use super::*;
 use crate::{Command, Reply, Session};
-use glam::{Mat4, Vec2, Vec3};
+use glam::{Mat4, Vec2, Vec3, Vec3Swizzles};
 use serde_json::json;
+use std::collections::{HashMap, HashSet};
 
 // Omit occluders, not either pass. Leave one actual bottom quad in the
 // walker template; collapse every other triangle to a point.
@@ -413,6 +414,160 @@ fn a_hauling_crew_pulls_its_load_in_a_cart_only_on_the_cart_road() {
         refused.as_ref().is_some_and(|e| e.contains("towed axle")),
         "{refused:?}"
     );
+    // A road that runs right up to the mill door.
+    let door = scene.replace("[98,-18]]", "[99.5,-18]]");
+    // A crew hauls its sacks in as many carts as their beds need: each
+    // cart's puller goes first and the rest walk in line behind it. Every
+    // member is drawn where its own travel puts it, so nobody jumps at
+    // the road's ends, at its bends, or when the one ahead leaves it, and
+    // nobody ever stands inside a cart.
+    let crew_on = |scene: &str, n: u32| {
+        let scene = scene.replace(r#""count":1}"#, &format!(r#""count":{n}}}"#));
+        load_lines(&scene.replace(r#""units":1}"#, &format!(r#""units":{n}}}"#)))
+    };
+    let crew = |n: u32| crew_on(scene, n);
+    let [low, high] = crate::render::mesh::footprint(vehicle);
+    // Nobody stands inside a cart's footprint and carts never touch.
+    let clear = |frame: &Frame| {
+        let flat = |b: &[u8]| {
+            let [x, _, z]: [f32; 3] = bytemuck::pod_read_unaligned(&b[..12]);
+            Vec2::new(x, z)
+        };
+        // Each cart's axle and the directions across and along its body.
+        let carts: Vec<_> = (frame.carts.iter())
+            .map(|c| {
+                let b = bytemuck::bytes_of(c);
+                let [fx, _, fz, _]: [i16; 4] = bytemuck::pod_read_unaligned(&b[12..20]);
+                let along = Vec2::new(fx.into(), fz.into()).normalize();
+                (flat(b), along.perp(), along)
+            })
+            .collect();
+        let local = |(axle, x, z): (Vec2, Vec2, Vec2), p: Vec2| {
+            Vec2::new((p - axle).dot(x), (p - axle).dot(z))
+        };
+        let outside = |l: Vec2| l.distance(l.clamp(low, high));
+        for &cart in &carts {
+            for w in &frame.walkers {
+                let l = local(cart, flat(bytemuck::bytes_of(w)));
+                if l.distance(Vec2::new(0., vehicle.hitch as f32)) < 1e-2 {
+                    continue; // its puller, at the shafts
+                }
+                assert!(
+                    outside(l) > 0.3,
+                    "a walker {} m inside a cart at {l}",
+                    outside(l)
+                );
+            }
+            // Corners and edge middles of this cart, in every other cart.
+            for k in 0..9 {
+                let l = low + (high - low) * Vec2::new((k % 3) as f32, (k / 3) as f32) * 0.5;
+                let p = cart.0 + cart.1 * l.x + cart.2 * l.y;
+                for &other in carts.iter().filter(|o| o.0 != cart.0) {
+                    assert!(outside(local(other, p)) > 0., "carts touch");
+                }
+            }
+        }
+    };
+    // Over a round trip: the most carts drawn at once, the farthest any
+    // walker is drawn moving in one tick, and how often one came or went.
+    let walk = |s: &mut Session, frame: &mut Frame| {
+        let n = s.traffic().unwrap().agents.len();
+        let outfit = |id: usize| crate::kit::villagers::VILLAGERS.roll_outfit(id);
+        assert_eq!((0..n).map(outfit).collect::<HashSet<_>>().len(), n);
+        // Where the simulation lets residents out and takes them in.
+        let mut doors = Vec::new();
+        let mut sim: Vec<Option<glam::DVec3>> = vec![None; n];
+        let mut seen = Vec::new();
+        let mut last = HashMap::new();
+        let (mut most, mut fastest) = (0, 0f32);
+        let mut middle = glam::DVec3::ZERO;
+        for _ in 0..8000 {
+            s.execute(Command::Step { ticks: 1 }).unwrap();
+            let traffic = s.traffic().unwrap();
+            for (was, a) in sim.iter_mut().zip(&traffic.agents) {
+                if was.is_some() != a.position.is_some() {
+                    doors.push(a.position.or(*was).unwrap().as_vec3());
+                }
+                *was = a.position;
+            }
+            let on: Vec<_> = (traffic.agents.iter()).filter_map(|a| a.position).collect();
+            if !on.is_empty() {
+                middle = on.iter().sum::<glam::DVec3>() / on.len() as f64;
+            }
+            let camera = Camera {
+                target: [middle.x as f32, middle.z as f32],
+                target_y: middle.y as f32,
+                // Wide enough for a crew strung out round the bends.
+                span: 240.,
+                ..Camera::default()
+            };
+            s.prepare_frame(frame, camera.resolve().unwrap(), 0.);
+            clear(frame);
+            most = most.max(frame.carts.len());
+            let now: HashMap<_, _> = (frame.walkers.iter())
+                .map(|w| {
+                    let b = bytemuck::bytes_of(w);
+                    let p: [f32; 3] = bytemuck::pod_read_unaligned(&b[..12]);
+                    (
+                        bytemuck::pod_read_unaligned::<u32>(&b[20..24]),
+                        Vec3::from(p),
+                    )
+                })
+                .collect();
+            for (who, p) in &now {
+                match last.get(who) {
+                    Some(before) => fastest = fastest.max(p.distance(*before)),
+                    None => seen.push(*p),
+                }
+            }
+            seen.extend(
+                last.iter()
+                    .filter(|(w, _)| !now.contains_key(*w))
+                    .map(|(_, p)| *p),
+            );
+            last = now;
+        }
+        // Each walker comes out of the door it sets off from and goes into
+        // the one it arrives at, nowhere else.
+        for p in &seen {
+            let door = doors
+                .iter()
+                .map(|d| d.xz().distance(p.xz()))
+                .fold(f32::MAX, f32::min);
+            assert!(door < 0.3, "a walker came or went {door} m from a door");
+        }
+        (most, fastest, seen.len())
+    };
+    // Over the whole round trip nobody jumps: a walker moves at most two
+    // and a half strides a tick while it catches up after the road.
+    let stride = 2. / 60.;
+    for (scene, n, doors) in [(scene, 4, 16), (scene, 6, 24), (&*door, 6, 24)] {
+        let (most, step, comings) = walk(&mut crew_on(scene, n), &mut frame);
+        assert_eq!(most, 2);
+        assert!(comings >= doors, "{comings} comings and goings");
+        assert!(step < 2.5 * stride, "a {step} m step");
+    }
+    // Released before pickup, one of four leaves three: one cart's worth.
+    let mut s = crew(4);
+    send(&mut s, json!({"op":"reassign","resident":1}));
+    let (most, _, comings) = walk(&mut s, &mut frame);
+    assert!(
+        most == 1 && comings >= 12,
+        "{most} carts, {comings} comings and goings"
+    );
+    // Held on the road, a crew of four stands still in its two carts.
+    let mut s = crew(4);
+    s.execute(Command::Step { ticks: 1200 }).unwrap();
+    send(&mut s, json!({"op":"convoy","lane":0,"action":"hold"}));
+    s.execute(Command::Step { ticks: 300 }).unwrap();
+    look(&s, &mut frame);
+    let counts = |f: &Frame| [f.carts.len(), f.counts[Load::hauling(cart).0], f.counts[0]];
+    assert_eq!(counts(&frame), [2, 2, 2]);
+    clear(&frame);
+    let held = (frame.walkers.clone(), frame.carts.clone());
+    s.execute(Command::Step { ticks: 60 }).unwrap();
+    look(&s, &mut frame);
+    assert!(held == (frame.walkers.clone(), frame.carts.clone()));
 }
 
 #[test]
