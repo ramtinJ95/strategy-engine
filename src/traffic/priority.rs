@@ -40,14 +40,24 @@ fn overlap(origin: DVec3, unit: DVec3, length: f64, start: DVec3, end: DVec3) ->
 // tick they first requested passage, then by crew ID. A later departure
 // cannot keep joining a stream and starve an older opposing request.
 pub(super) fn admit(lanes: &mut [Lane], started_now: Option<u64>) {
+    arbitrate(lanes, |_, l| Some(l.started_at) == started_now);
+}
+
+// An order between ticks cannot revoke a grant from someone who
+// already stepped onto the street this tick.
+pub(super) fn reassign(lanes: &mut [Lane], crew: usize) {
+    arbitrate(lanes, |i, _| i == crew);
+}
+
+fn arbitrate(lanes: &mut [Lane], new: impl Fn(usize, &Lane) -> bool) {
     // At most one entry per validated flow (one per crew in supply).
     let mut order: arrayvec::ArrayVec<_, { super::MAX_FLOWS }> = (0..lanes.len())
         .filter(|&i| lanes[i].active > lanes[i].arrived)
         .collect();
-    let pending = |l: &Lane| l.yield_to.is_some() || Some(l.started_at) == started_now;
-    order.sort_unstable_by_key(|&i| (pending(&lanes[i]), lanes[i].started_at, i));
+    let pending = |i, l: &Lane| l.yield_to.is_some() || new(i, l);
+    order.sort_unstable_by_key(|&i| (pending(i, &lanes[i]), lanes[i].started_at, i));
     for (rank, &i) in order.iter().enumerate() {
-        if !pending(&lanes[i]) {
+        if !pending(i, &lanes[i]) {
             continue;
         }
         lanes[i].yield_to = order[..rank]

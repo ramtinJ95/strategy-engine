@@ -7,7 +7,8 @@ mod production;
 #[cfg(test)]
 mod retry;
 use super::{
-    Cargo, Flow, Lane, Leg, MAX_AGENTS, MAX_FLOWS, Manifest, Traffic, TrafficStatus, WIDTH,
+    Cargo, Flow, Lane, Leg, MAX_AGENTS, MAX_FLOWS, Manifest, State, Traffic, TrafficStatus, WIDTH,
+    custody::Reassignment,
 };
 use arrayvec::ArrayVec;
 pub use production::{Amount, Process, Station};
@@ -197,6 +198,29 @@ pub struct Supply {
 }
 
 crate::fingerprint::record!(Delivery: request, credited);
+
+impl Lane {
+    // Both automatic dispatch and a manual switch use the current compiled
+    // routes, including any road closures. The crew stays at its own depot.
+    fn assign(&mut self, id: usize, request: &Request, units: u32) -> bool {
+        let rerouted = self.flow.to != request.demand.to;
+        if rerouted {
+            self.flow.to.clone_from(&request.demand.to);
+            self.leg.clone_from(&request.route.leg);
+            self.reverse.clone_from(&request.route.reverse);
+        }
+        self.delivery = Some(Delivery {
+            request: id,
+            credited: 0,
+        });
+        self.manifest = Some(Manifest {
+            at_source: units,
+            ..Manifest::default()
+        });
+        self.active = units as u16;
+        rerouted
+    }
+}
 
 impl Supply {
     pub(super) fn routes(&self, crew: usize) -> impl Iterator<Item = &Lane> {
@@ -472,6 +496,94 @@ impl Traffic {
         Ok(())
     }
 
+    pub(crate) fn reassign(
+        &mut self,
+        resident: usize,
+        request: Option<usize>,
+    ) -> Result<Reassignment, String> {
+        let board = self.supply.as_mut().ok_or("start a supply trial first")?;
+        let custody = self.custody.as_mut().expect("supply trial");
+        let released = custody.reservation(resident)?;
+        let agent = &mut self.agents[resident];
+        let crew = agent.lane;
+        let lane = &mut self.lanes[crew];
+        let source = board.requests[released.request].source;
+
+        // Validate the replacement before freeing anything. The old unit
+        // itself can fund a different request for the same good at home.
+        if let Some(id) = request {
+            if lane.active != 1 {
+                return Err(
+                    "cannot split a busy crew across requests; send the carrier idle instead"
+                        .into(),
+                );
+            }
+            if id == released.request {
+                return Err("carrier is already assigned to this request".into());
+            }
+            let r = board.requests.get(id).ok_or("unknown request")?;
+            if r.demand.from != lane.flow.from {
+                return Err("request must start at the carrier's home".into());
+            }
+            if r.unclaimed == 0 {
+                return Err("no unclaimed demand".into());
+            }
+            if r.source != source && board.stock[r.source].units == 0 {
+                return Err("no stock at source".into());
+            }
+        }
+
+        custody.release(self.tick, resident, released);
+        board.stock[source].units += 1;
+        board.requests[released.request].unclaimed += 1;
+        let reserved = if let Some(id) = request {
+            let r = &mut board.requests[id];
+            board.stock[r.source].units -= 1;
+            r.unclaimed -= 1;
+            lane.started_at = self.tick;
+            let rerouted = lane.assign(id, r, 1);
+            *agent = lane.agent(crew, 0);
+            if rerouted {
+                lane.detour = None;
+                self.districts.partition(&self.lanes);
+            }
+            if board.right_of_way {
+                super::priority::reassign(&mut self.lanes, crew);
+            }
+            Some(custody.reserve_one(self.tick, resident, id))
+        } else {
+            agent.state = State::Idle;
+            agent.wait_ticks = 0;
+            lane.active -= 1;
+            lane.manifest.as_mut().unwrap().at_source -= 1;
+            if lane.active == 0 {
+                lane.delivery = None;
+                lane.manifest = None;
+                lane.yield_to = None;
+                lane.held = false;
+                // Sit out the dispatch caused by this release. Other crews
+                // can claim the unit before this crew rejoins the pool.
+                lane.ready_at = self.tick + 1;
+                if let Some(detour) = lane.detour.take() {
+                    lane.leg = detour.original;
+                    self.districts.partition(&self.lanes);
+                }
+            }
+            if board.right_of_way {
+                super::priority::admit(&mut self.lanes, None);
+            }
+            None
+        };
+        board.wake = true;
+        self.status = TrafficStatus::Running;
+        Ok(Reassignment {
+            tick: self.tick,
+            resident,
+            released,
+            reserved,
+        })
+    }
+
     pub(crate) fn supply_plan(&self) -> Result<SupplyPlan, String> {
         let board = self.supply.as_ref().ok_or("start a supply trial first")?;
         if self.lanes.iter().any(|l| l.delivery.is_some()) {
@@ -555,7 +667,10 @@ impl Traffic {
         let mut loads = [None; MAX_FLOWS];
         for (crew, lane) in self.lanes.iter().enumerate() {
             // An outbound tail only turns; a returning tail can reload now.
-            if lane.arrived != lane.active || (lane.delivery.is_some() && !lane.returning) {
+            if lane.arrived != lane.active
+                || (lane.delivery.is_some() && !lane.returning)
+                || (lane.ready_at != 0 && tick <= lane.ready_at)
+            {
                 continue;
             }
             if let Some((id, claim)) = board
@@ -598,25 +713,8 @@ impl Traffic {
             let Some((id, claim)) = loads[index] else {
                 continue;
             };
-            let r = &board.requests[id];
             changed = true;
-            if lane.flow.to != r.demand.to {
-                // Home, crew and cargo are unchanged. Share the immutable
-                // forecasts instead of copying both paths on every switch.
-                lane.flow.to.clone_from(&r.demand.to);
-                lane.leg.clone_from(&r.route.leg);
-                lane.reverse.clone_from(&r.route.reverse);
-                rerouted = true;
-            }
-            lane.delivery = Some(Delivery {
-                request: id,
-                credited: 0,
-            });
-            lane.manifest = Some(Manifest {
-                at_source: claim,
-                ..Manifest::default()
-            });
-            lane.active = claim as u16;
+            rerouted |= lane.assign(id, &board.requests[id], claim);
             lane.restart(people, tick);
             self.custody
                 .as_mut()

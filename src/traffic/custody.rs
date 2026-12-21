@@ -20,6 +20,16 @@ pub struct Ticket {
     pub attempt: u32,
 }
 
+#[derive(Debug, Serialize, JsonSchema)]
+#[schemars(extend("allOf" = [{"required":["result"], "properties":{"result":{"type":"string","const":"reassigned"}}}]))]
+pub struct Reassignment {
+    pub tick: u64,
+    pub resident: usize,
+    pub released: Ticket,
+    /// None means the resident is idle at home for this trip.
+    pub reserved: Option<Ticket>,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
@@ -28,6 +38,7 @@ pub enum Stage {
     AtDestination,
     Delivered,
     Lost,
+    Released,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize, JsonSchema)]
@@ -124,7 +135,7 @@ impl Custody {
         board: &super::Supply,
         tick: u64,
     ) -> Result<(), String> {
-        // No losses or retries in these trials: one ticket per claimed unit.
+        // Reassignment is replay-only: checkpoints have one ticket per claimed unit.
         for (issued, r) in self.issued.iter_mut().zip(&board.requests) {
             *issued = r.demand.units - r.unclaimed;
         }
@@ -186,20 +197,51 @@ impl Custody {
             self.oldest += 1;
         }
         self.events.push_back(event);
-        self.active[event.resident] =
-            (!matches!(event.stage, Stage::Delivered | Stage::Lost)).then_some(event);
+        self.active[event.resident] = (!matches!(
+            event.stage,
+            Stage::Delivered | Stage::Lost | Stage::Released
+        ))
+        .then_some(event);
+    }
+
+    pub(super) fn reservation(&self, resident: usize) -> Result<Ticket, String> {
+        match self.active.get(resident).ok_or("unknown resident")? {
+            Some(e) if e.stage == Stage::Reserved => {
+                if e.ticket.attempt == u32::MAX {
+                    return Err("ticket retry limit reached".into());
+                }
+                Ok(e.ticket)
+            }
+            Some(_) => Err("carrier already has cargo".into()),
+            None => Err("resident has no reservation".into()),
+        }
+    }
+
+    pub(super) fn release(&mut self, tick: u64, resident: usize, ticket: Ticket) {
+        self.reusable.push(ticket);
+        self.record(Event {
+            tick,
+            resident,
+            ticket,
+            stage: Stage::Released,
+        });
+    }
+
+    pub(super) fn reserve_one(&mut self, tick: u64, resident: usize, request: usize) -> Ticket {
+        let ticket = self.issue(request);
+        self.record(Event {
+            tick,
+            resident,
+            ticket,
+            stage: Stage::Reserved,
+        });
+        ticket
     }
 
     pub(super) fn reserve(&mut self, tick: u64, request: usize, start: usize, crew: &[Agent]) {
         for (slot, agent) in crew.iter().enumerate() {
             if agent.state == State::Queued {
-                let ticket = self.issue(request);
-                self.record(Event {
-                    tick,
-                    resident: start + slot,
-                    ticket,
-                    stage: Stage::Reserved,
-                });
+                self.reserve_one(tick, start + slot, request);
             }
         }
     }
@@ -338,6 +380,15 @@ pub struct Row<'a> {
 }
 
 impl Traffic {
+    #[cfg(feature = "viewer")]
+    pub(crate) fn reservations(&self) -> impl Iterator<Item = (usize, usize)> + Clone {
+        self.custody
+            .iter()
+            .flat_map(|c| c.active.iter().flatten())
+            .filter(|e| e.stage == Stage::Reserved)
+            .map(|e| (e.resident, e.ticket.request))
+    }
+
     pub fn custody_trace(
         &self,
         since: Option<u64>,
@@ -351,11 +402,10 @@ impl Traffic {
         let c = self.custody.as_ref().expect("supply trial");
         let row = |event: Event, sequence| {
             let r = &board.requests[event.ticket.request];
-            // With no reassignment, each stage fixes both sides of the
-            // transition even when the preceding event has been evicted.
+            // Each stage fixes both holders even after the preceding event is evicted.
             use Holder::*;
             let (previous, next) = match event.stage {
-                Stage::Reserved => (Source, Source),
+                Stage::Reserved | Stage::Released => (Source, Source),
                 Stage::Carried => (Source, Resident),
                 Stage::AtDestination => (Resident, Destination),
                 Stage::Delivered => (Destination, Destination),
@@ -412,7 +462,7 @@ impl Traffic {
 }
 
 record!(Ticket: request, unit, attempt);
-tags!(Stage { Reserved = 0, Carried = 1, AtDestination = 2, Delivered = 3, Lost = 4 });
+tags!(Stage { Reserved = 0, Carried = 1, AtDestination = 2, Delivered = 3, Lost = 4, Released = 5 });
 record!(Event: tick, resident, ticket, stage);
 
 impl Canonical for Custody {
