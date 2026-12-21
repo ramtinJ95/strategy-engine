@@ -63,6 +63,7 @@ pub(crate) struct Live {
     pub cache: Cache,
     pending: Option<Receiver<LiveResult>>,
     publish_road: bool,
+    displayed_layout: u64,
     pub roads: Roads,
     pub entrances_changed: bool,
     pub error: Option<String>,
@@ -81,6 +82,7 @@ impl Live {
             cache,
             pending: None,
             publish_road: false,
+            displayed_layout: 0,
             entrances_changed: false,
             roads: Roads {
                 lines,
@@ -164,8 +166,12 @@ impl Live {
         renderer: &Renderer,
         bytes: Option<&mut u64>,
     ) -> Result<bool, String> {
+        // A gate changes a site page without changing the ribbon.
+        // Invalidate a stationary view even when no carriers are moving.
+        let changed = self.displayed_layout != self.cache.layout;
+        self.displayed_layout = self.cache.layout;
         if !self.publish_road {
-            return Ok(false);
+            return Ok(changed);
         }
         let nav = self.cache.worker.navigation()?;
         let roads: Vec<_> = nav.roads().map(|(_, r)| r.to_vec()).collect();

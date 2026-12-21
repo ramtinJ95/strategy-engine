@@ -114,6 +114,9 @@ pub enum Command {
     Wall {
         id: String,
         points: [[i32; 2]; 3],
+        /// Fit the gate across this authored ground road.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        gate: Option<String>,
     },
     /// Add or replace a rectangular footprint. Omit door for an obstacle.
     Site {
@@ -328,6 +331,7 @@ pub enum Prop {
     Boulder,
     Curtain,
     Watchtower,
+    Gatehouse,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
@@ -801,6 +805,7 @@ impl World {
         if self.sites.contains_key(&id) {
             return Err("id already used by a site".into());
         }
+        self.check_gate_road(&id)?;
         if points.len() < 2 || !points.iter().copied().all(in_bounds) {
             return Err("road requires at least two points within +/-10000 m".into());
         }
@@ -831,11 +836,17 @@ impl World {
         {
             return Err("road would enter an ungraded relief band".into());
         }
-        if self
+        if let Some(site) = self
             .sites
             .values()
-            .any(|s| s.obstacle_on(level) && s.blocks(&points))
+            .find(|s| s.obstacle_on(level) && s.blocks(&points))
         {
+            if site.defence() {
+                return Err(
+                    "a road can cross a wall only at a gate; draw the road first, then fit a gate"
+                        .into(),
+                );
+            }
             return Err("road would intersect a site or its setback".into());
         }
         let road = match native_width {
@@ -849,7 +860,19 @@ impl World {
         Ok(())
     }
 
+    fn check_gate_road(&self, id: &str) -> Result<(), String> {
+        if self
+            .roads
+            .get(id)
+            .is_some_and(|r| self.sites.values().any(|s| s.admits(r)))
+        {
+            return Err("remove the gate before changing its road".into());
+        }
+        Ok(())
+    }
+
     fn remove(&mut self, id: &str) -> Result<(), String> {
+        self.check_gate_road(id)?;
         if self.sites.remove(id).is_none() && self.roads.remove(id).is_none() {
             return Err("unknown id".into());
         }
@@ -880,6 +903,9 @@ impl World {
         }
         if self.roads.contains_key(id) {
             return Err("id already used by a road".into());
+        }
+        if site.gate() && self.roads.values().filter(|r| site.admits(r)).count() != 1 {
+            return Err("a gate must span exactly one straight ground road".into());
         }
         if let Some(level) = site.level.as_deref() {
             if site.door.is_some() && level != terrain::GROUND {
@@ -999,11 +1025,14 @@ impl World {
                 return Err("tree would intersect a building or its attachments");
             }
         }
-        if self
-            .roads
-            .values()
-            .any(|road| placed.is_none_or(|s| s.obstacle_on(road.level())) && site.blocks(road))
-        {
+        if self.roads.values().any(|road| {
+            placed.is_none_or(|s| s.obstacle_on(road.level()))
+                && site.blocks(road)
+                && !site.admits(road)
+        }) {
+            if site.defence() {
+                return Err("wall crosses a road: fit a gate at a perpendicular crossing");
+            }
             return Err("site would overlap a road or its setback");
         }
         if self.terrace.is_some_and(|t| t.conflicts(site)) {
@@ -1166,6 +1195,17 @@ impl Session {
         {
             self.check_road_edit(id)?;
         }
+        if let Some(id) = &self.closed_road
+            && match &command {
+                Command::Wall {
+                    gate: Some(road), ..
+                } => road == id,
+                Command::Site { site, .. } => site.admits(&self.world.roads[id]),
+                _ => false,
+            }
+        {
+            return Err(format!("reopen road {id} before fitting a gate"));
+        }
         let replace_map = matches!(
             command,
             Command::Map { .. } | Command::Reset {} | Command::Relief { .. }
@@ -1293,7 +1333,7 @@ impl Session {
             Command::RoadClosure { id, action } => {
                 return self.road_closure(id, action).map(Reply::RoadClosure);
             }
-            Command::Wall { id, points } => world.wall(id, points)?,
+            Command::Wall { id, points, gate } => world.wall(id, points, gate.as_deref())?,
             Command::Site { id, site } => {
                 // Preserve validation errors and hypothetical previews. Only a
                 // valid commit that actually moves the destination is new.

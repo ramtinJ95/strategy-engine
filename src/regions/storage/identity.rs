@@ -24,6 +24,7 @@ impl Canonical for Recipe {
             rocks,
             hydrology,
             wall,
+            gate,
         } = self;
         seed.feed(out);
         landscape.feed(out);
@@ -37,6 +38,9 @@ impl Canonical for Recipe {
         // Keep the original identity for recipes without a curtain.
         if let Some(line) = wall {
             line.feed(out);
+            if *gate {
+                gate.feed(out);
+            }
         }
     }
 }

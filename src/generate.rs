@@ -57,6 +57,9 @@ pub struct Recipe {
     /// Optional Highlands curtain: end, watchtower, end, as in the wall command.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wall: Option<[[i32; 2]; 3]>,
+    /// Fit a gate where the curtain crosses the Highlands pass.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub gate: bool,
 }
 
 fn no_roadside(count: &u8) -> bool {
@@ -76,6 +79,7 @@ impl Default for Recipe {
             rocks: 6,
             hydrology: None,
             wall: None,
+            gate: false,
         }
     }
 }
@@ -208,6 +212,9 @@ impl Recipe {
         if self.hydrology.is_some() && self.landscape != Landscape::Highlands {
             return Err("hydrology requires highlands".into());
         }
+        if self.gate && self.wall.is_none() {
+            return Err("a gate requires a wall across the pass".into());
+        }
         if let Some(points) = self.wall
             && (self.landscape != Landscape::Highlands
                 || Self::bake_only(self.side)
@@ -300,6 +307,7 @@ impl Recipe {
             session.execute(Command::Wall {
                 id: "watch".into(),
                 points,
+                gate: self.gate.then(|| "pass".into()),
             })?;
         }
         Ok(())

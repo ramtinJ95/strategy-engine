@@ -1,8 +1,8 @@
-{"op":"road","id":"market","points":[[-18,9],[-8,8],[6,9],[18,6]]}
+{"op":"road","id":"market","points":[[-18,9],[-8,8],[6,9],[14,9],[14,-7]]}
 {"op":"site","id":"bakery","center":[-6,-6],"size":[7,5],"door":"south","wall_height":3.35,"roof_rise":1.8,"construction":{"archetype":"bakery","roof":"hip","front_bay":"window","side_bay":"slit","plaster":"ochre","tile":"tile"}}
 {"op":"site","id":"mill","center":[9,-4],"size":[6,7],"door":"west","wall_height":4.3,"roof_rise":2.5,"construction":{"archetype":"watermill","roof":"gable","front_bay":"window","side_bay":"slit","plaster":"lime","tile":"tile"}}
 {"op":"site","id":"store","center":[-14.75,-2],"size":[5.5,5],"door":"south","wall_height":4.05,"roof_rise":1.75,"landmark":"lantern","construction":{"archetype":"store","roof":"hip","front_bay":"loading","side_bay":"slit","plaster":"sage","tile":"slate"}}
 {"op":"site","id":"fountain","center":[-6,2],"size":[4,4]}
-{"op":"wall","id":"watch","points":[[16,-8],[16,3],[10,3]]}
+{"op":"wall","id":"watch","points":[[6,4],[18,4],[18,-8]],"gate":"market"}
 {"op":"inspect"}
 {"op":"preview"}

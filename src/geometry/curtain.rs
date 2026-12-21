@@ -3,10 +3,10 @@ use super::{Model, Paint, Site, Vec3, finish, painted};
 use crate::Prop;
 
 const UP: Vec3 = Vec3::Y;
-const RUBBLE: Paint = [113, 109, 91, finish::STONE];
-const FIELD: Paint = [139, 131, 109, finish::STONE];
-const DRESS: Paint = [161, 147, 122, finish::STONE];
-const CAP: Paint = [175, 161, 136, finish::STONE];
+pub(super) const RUBBLE: Paint = [113, 109, 91, finish::STONE];
+pub(super) const FIELD: Paint = [139, 131, 109, finish::STONE];
+pub(super) const DRESS: Paint = [161, 147, 122, finish::STONE];
+pub(super) const CAP: Paint = [175, 161, 136, finish::STONE];
 
 impl Model {
     pub(super) fn curtain(&mut self, site: &Site) {

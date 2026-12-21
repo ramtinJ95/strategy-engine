@@ -335,7 +335,7 @@ record!(Hit: site, part, level, position, distance);
 tags!(SpanOrientation { EastWest = 0, NorthSouth = 1 });
 tags!(Side { North = 0, East = 1, South = 2, West = 3 });
 tags!(Landmark { Sails = 0, TwinStacks = 1, Lantern = 2 });
-tags!(Prop { Oak = 0, Fir = 1, Boulder = 2, Curtain = 3, Watchtower = 4 });
+tags!(Prop { Oak = 0, Fir = 1, Boulder = 2, Curtain = 3, Watchtower = 4, Gatehouse = 5 });
 tags!(Archetype { House = 0, Mill = 1, Store = 2, Watermill = 3, Bakery = 4 });
 tags!(Roof { Gable = 0, Hip = 1, Open = 2 });
 tags!(CrownClearance { Setback = 0, Model = 1 });

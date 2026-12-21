@@ -11,6 +11,8 @@ use crate::{
 use glam::DVec2;
 use std::{collections::BTreeMap, sync::Arc};
 
+const PASS_GATE: &str = "watch-gate";
+
 pub(in crate::regions) enum SiteChange {
     Move([f64; 2]),
     Place(crate::Archetype, [f64; 2]),
@@ -30,6 +32,7 @@ pub(in crate::regions) enum Update {
         prepared: Option<Prepared>,
         report: RoadClosure,
         added: bool,
+        gate_owner: Option<crate::regions::Key>,
     },
 }
 
@@ -221,6 +224,19 @@ pub(in crate::regions) fn prepare(
     }
     use crate::regions::storage::Plot;
     let (id, key, plot) = match &action {
+        Action::RoadClosure { id, action } if recipe.gate && id == "pass" => {
+            let plan = store.gate(PASS_GATE).map_err(|e| e.to_string())?;
+            let key = owner(sim.side, plan.center);
+            // Same graded pass and immutable footprint as the bake. Only
+            // the leaf model changes while the worker replans live loads.
+            let closed = matches!(action, crate::ClosureAction::Close);
+            let gate = crate::PlacedSite {
+                model: Arc::new(crate::geometry::Model::gatehouse(&plan, 0., closed)),
+                plan,
+                support: None,
+            };
+            (PASS_GATE.into(), key, Plot::Gate(gate))
+        }
         Action::PlaceSite { id, role, center } => {
             crate::validate_id(id)?;
             let at = DVec2::from(*center);
@@ -289,8 +305,17 @@ pub(in crate::regions) fn prepare(
     // profile against it, then publish once or restore the previous plot.
     let old = store.plots.insert(id.clone(), plot);
     sim.pages.retain(|p| p.key != key);
-    let result = prepare_edit(action, prepared, sim, store, nav, recipe, revision);
-    if result.is_err() {
+    let mut result = prepare_edit(action, prepared, sim, store, nav, recipe, revision);
+    if let Ok(Update::Edit {
+        report, gate_owner, ..
+    }) = &mut result
+        && report.stranded.is_empty()
+    {
+        *gate_owner = Some(key);
+        if !report.closed {
+            store.plots.remove(&id);
+        }
+    } else if !matches!(result, Ok(Update::Site { .. })) {
         store.plots.remove(&id);
         if let Some(old) = old {
             store.plots.insert(id, old);
@@ -410,6 +435,11 @@ fn prepare_edit(
             profiles.leg(from, to, width)
         });
         *owners = map.owners.into();
+        if report.closed
+            && let Some(crate::regions::storage::Plot::Gate(gate)) = store.plots.get(PASS_GATE)
+        {
+            t.check_gate(gate, &mut report);
+        }
         report.accepted(nav.closed.as_deref());
     }
     if let Some(change) = site_change {
@@ -431,5 +461,6 @@ fn prepare_edit(
         prepared,
         report,
         added,
+        gate_owner: None,
     })
 }
