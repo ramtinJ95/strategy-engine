@@ -250,6 +250,26 @@ fn street_tickets_balance_every_tick() {
 }
 
 #[test]
+fn active_tickets_follow_residents_not_request_numbers() {
+    let mut s = street();
+    // R0 lives at the store (request 1), R1 at the mill (request 0).
+    let supply = json!({"op":"supply","plan":{
+        "crews":[{"home":"store","count":1},{"home":"mill","count":1}],
+        "stock":[{"site":"store","good":"grain","units":1},{"site":"mill","good":"flour","units":1}],
+        "requests":[{"from":"mill","to":"bakery","good":"flour","units":1},
+                    {"from":"store","to":"mill","good":"grain","units":1}]
+    }});
+    s.execute(serde_json::from_value(supply).unwrap()).unwrap();
+    let trace = s.traffic().unwrap().custody_trace(None, None).unwrap();
+    let assignments: Vec<_> = trace
+        .active
+        .iter()
+        .map(|row| (row.event.resident, row.event.ticket.request))
+        .collect();
+    assert_eq!(assignments, [(0, 1), (1, 0)]);
+}
+
+#[test]
 fn holes_and_rollover_preserve_active_slots_without_allocation() {
     let mut s = street();
     let crew = &mut trial(&mut s).agents;

@@ -57,8 +57,7 @@ impl Traffic {
 
     pub(crate) fn control(
         &mut self,
-        world: &World,
-        closed_road: Option<&str>,
+        resident: Option<(&World, Option<&str>)>,
         index: usize,
         action: Control,
     ) -> Result<(), String> {
@@ -95,6 +94,8 @@ impl Traffic {
                 self.lanes[index].held = false;
             }
             Control::Avoid(road) => {
+                let (world, closed_road) =
+                    resident.ok_or("avoid not supported on a streamed session yet")?;
                 if !lane.held {
                     return Err("hold the convoy before diverting it".into());
                 }
