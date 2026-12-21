@@ -4,6 +4,7 @@ mod candidate;
 mod closure;
 #[cfg(feature = "luau-dispatch")]
 mod dispatch;
+mod dressing;
 mod environment;
 mod fingerprint;
 mod generate;

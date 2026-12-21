@@ -18,6 +18,7 @@ thread_local! {
 
 use crate::{
     Camera, Capture, PlacedSite, Recipe, Site, Trial,
+    dressing::Clearance,
     render::{Frame, Page, Renderer, Scene, StaticUpload},
     terrain::Lattice,
     traffic,
@@ -470,6 +471,70 @@ struct Chunk {
 struct Resident {
     chunk: Chunk,
     pages: Vec<Page>,
+    /// Yard props, derived from this region's sites and the current
+    /// navigation. Replaced on every navigation change, see `dress`.
+    dressing: Option<Page>,
+}
+
+impl Resident {
+    fn pages(&self) -> impl Iterator<Item = &Page> {
+        self.pages.iter().chain(&self.dressing)
+    }
+}
+
+/// Every road, door path and doorstep a yard keeps clear of, from the
+/// whole package rather than the loaded regions, so a neighbour region's
+/// door is kept clear without loading it. Live navigation carries the
+/// session's edits; a package without it keeps its baked lines.
+fn clearance<'a>(worker: &'a Worker, baked: &'a Baked) -> Clearance<'a> {
+    let mut clear = Clearance::default();
+    if let Ok(nav) = worker.navigation() {
+        for (_, road) in nav.roads() {
+            clear.road(road);
+        }
+        for entrance in nav.paths.values() {
+            clear.aprons.push(crate::routes::apron(entrance.line));
+            if let Some(path) = &entrance.road {
+                clear.path(path);
+            }
+        }
+    } else {
+        for road in &baked.roads {
+            clear.road(road);
+        }
+        for path in &baked.paths {
+            clear.path(path);
+        }
+    }
+    clear
+}
+
+/// The package's own roads and door paths, as baked.
+struct Baked {
+    roads: Vec<crate::Road>,
+    paths: Vec<Vec<DVec2>>,
+}
+
+impl Chunk {
+    // The same rule as the resident world. Sites are seated as the store
+    // seats them: on the grid at their centre.
+    fn dress(&self, renderer: &Renderer, clear: &Clearance) -> Result<Option<Page>, String> {
+        renderer.dressing_page(&self.props(clear))
+    }
+
+    fn props(&self, clear: &Clearance) -> Vec<crate::dressing::Placed> {
+        use crate::dressing::yard;
+        let mut clear = clear.clone();
+        for (id, site) in &self.sites {
+            clear.site(id, site);
+        }
+        let mut props = Vec::new();
+        for (id, site) in &self.sites {
+            let floor = self.grid.height(site.center) as f32;
+            yard(id, site, floor, &clear, &mut props);
+        }
+        props
+    }
 }
 struct Window {
     residents: BTreeMap<Key, Resident>,
@@ -496,14 +561,16 @@ impl Window {
     }
 
     fn bytes(&self) -> u64 {
-        let residents = self.residents.values().flat_map(|r| &r.pages);
+        let residents = self.residents.values().flat_map(Resident::pages);
         self.fixed.iter().chain(residents).map(Page::bytes).sum()
     }
 }
 
 impl Scene for Window {
     fn pages(&self) -> impl Iterator<Item = &Page> {
-        self.fixed.iter().chain(self.drawn().flat_map(|r| &r.pages))
+        self.fixed
+            .iter()
+            .chain(self.drawn().flat_map(Resident::pages))
     }
     fn height_bounds(&self) -> [f32; 2] {
         self.bounds
@@ -513,7 +580,7 @@ impl Scene for Window {
     }
     // Memory counts every resident page, drawn or not.
     fn sizes(&self) -> (u64, u64) {
-        let residents = self.residents.values().flat_map(|r| &r.pages);
+        let residents = self.residents.values().flat_map(Resident::pages);
         self.fixed
             .iter()
             .chain(residents)
@@ -530,6 +597,7 @@ pub struct Stream {
 
 pub(crate) struct Cache {
     worker: Worker,
+    baked: Baked,
     navigation_enabled: bool,
     prepared: Option<physical::Prepared>,
     /// Session lighting. The package stays read only; reopening starts at noon.
@@ -615,6 +683,10 @@ impl Cache {
             },
             side: header.recipe.side.into(),
             revision: header.revision,
+            baked: Baked {
+                roads: header.roads.clone(),
+                paths: header.paths.clone(),
+            },
             worker: Worker::spawn(store, renderer.is_some(), header)?,
             focus: None,
             pins: Vec::new(),
@@ -701,19 +773,28 @@ impl Cache {
                 self.discarded += 1;
             } else {
                 let (chunk, meshes) = result?;
-                let pages = if let Some(renderer) = renderer {
+                let (pages, dressing) = if let Some(renderer) = renderer {
                     let (pages, upload) = renderer.region_pages(
                         meshes.expect("worker stages graphics for a rendering stream"),
                     )?;
+                    let dressing = chunk.dress(renderer, &clearance(&self.worker, &self.baked))?;
                     if let Some(bytes) = region_bytes {
-                        *bytes += upload.geometry_bytes();
+                        *bytes +=
+                            upload.geometry_bytes() + dressing.as_ref().map_or(0, Page::bytes);
                     }
                     self.window.upload = upload;
-                    pages
+                    (pages, dressing)
                 } else {
-                    Vec::new()
+                    (Vec::new(), None)
                 };
-                self.window.residents.insert(key, Resident { chunk, pages });
+                self.window.residents.insert(
+                    key,
+                    Resident {
+                        chunk,
+                        pages,
+                        dressing,
+                    },
+                );
                 self.published += 1;
             }
             self.schedule()?;

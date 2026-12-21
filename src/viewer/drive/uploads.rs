@@ -66,8 +66,8 @@ fn profile_uploads_separate_initial_geometry_and_cached_ui() {
     // Both UI pins are deliberate; revisit them after sidebar text or
     // layout changes and egui upgrades.
     for (scene, initial, ui) in [
-        ("town", 5_898_512, 97_692), // 88+191736+5706688; 3066 vertices, 9093 indices
-        ("supply", 187_032, 77_360), // 7032+15944+164056; 2512 vertices, 6780 indices
+        ("town", 7_230_736, 97_692), // 88+1523960+5706688; 3066 vertices, 9093 indices
+        ("supply", 221_496, 77_360), // 7032+50408+164056; 2512 vertices, 6780 indices
     ] {
         let mut d = driver(Path::new(&format!("scenes/{scene}.jsonl")));
         assert_eq!(
@@ -172,7 +172,7 @@ fn profile_uploads_survive_a_second_layout_pass() {
     let reply = read(&mut d);
     assert_eq!(reply["samples"].as_array().unwrap().len(), 1);
     let bytes = &reply["samples"][0]["upload_bytes"];
-    assert_eq!(bytes["static_scene"], 7_032 + 15_944 + 164_056);
+    assert_eq!(bytes["static_scene"], 7_032 + 50_408 + 164_056);
     assert_eq!(bytes["dynamic"], 160);
     assert_eq!(bytes["region_pages"], 0);
     check_totals(&reply);

@@ -495,6 +495,52 @@ impl<'a> Mesh<'a> {
         self
     }
 
+    /// Yard props ride with the ribbons that they keep clear of, so they
+    /// are rebuilt whenever a road, path or plot changes. Never worn.
+    pub(crate) fn with_dressing(mut self, props: &[crate::dressing::Placed]) -> Self {
+        let wear = self.wear.take();
+        for prop in props {
+            self.prop(prop);
+        }
+        self.wear = wear;
+        self
+    }
+
+    // The one seam to the shared-part pipeline: expand a placement's
+    // recipe in its frame, as a shared part would be instanced.
+    fn prop(&mut self, p: &crate::dressing::Placed) {
+        use crate::kit::dressing::{Prim, Surface};
+        let paint = |surface| match surface {
+            Surface::Finish(finish) => finish.paint(),
+            Surface::Slot(_) => [p.placed[0], p.placed[1], p.placed[2], finish::PLASTER],
+        };
+        let local = |c: crate::kit::dressing::Corner| c.anchor * p.half + c.offset;
+        let world = |v: Vec3| p.center + p.units[0] * v.x + p.units[1] * v.y + p.units[2] * v.z;
+        // Staves and caps share their rim corners.
+        let mut recent = [u32::MAX; 128];
+        for prim in p.part {
+            match *prim {
+                Prim::Box([lo, hi], surface) => {
+                    let [lo, hi] = [local(lo), local(hi)];
+                    let extent = (hi - lo) * 0.5;
+                    self.oriented_block(
+                        world((lo + hi) * 0.5),
+                        p.units[0] * extent.x,
+                        p.units[1] * extent.y,
+                        p.units[2] * extent.z,
+                        paint(surface),
+                    );
+                }
+                Prim::Triangle(corners, surface) => {
+                    let paint = paint(surface);
+                    let indices =
+                        corners.map(|c| self.corner(world(local(c)), paint, &mut recent, true));
+                    self.indices.extend(indices);
+                }
+            }
+        }
+    }
+
     /// Paint the native ribbons on ground that supplies its own cell corners,
     /// at the same lift as the resident ribbon. See `relief::paint_ribbon`.
     pub(crate) fn native_ribbons<'r>(
