@@ -1,0 +1,2 @@
+{"op":"generate","recipe":{"seed":73,"landscape":"highlands","side":384,"homes":4,"trees":240,"rocks":64,"siting":"riverside","hydrology":{"spillway":{"id":1,"at":[48,-40],"release_lps":1450},"runoff_mm_day":20}}}
+{"op":"road","id":"bank_loop","level":"native","points":[[136,-29],[136,-24],[121,-24],[118,-25],[106,-30],[106,-33],[105,-42],[112,-50],[115,-51],[118,-50],[130,-49],[135,-46],[136,-45],[136,-41]]}
