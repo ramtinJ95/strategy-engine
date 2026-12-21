@@ -1279,15 +1279,18 @@ impl Session {
         self.apply(command)
     }
 
-    /// The layer rule: an edit to land, water or an authored place lifts
-    /// the generated cover, applies, and plants the cover again, so the
-    /// committed world is always its layers evaluated in order.
-    fn apply(&mut self, command: Command) -> Result<Reply<'_>, String> {
+    /// The layer rule: the world is always its layers evaluated in order.
+    /// An edit to land, water or an authored place lifts the generated
+    /// cover, applies, and plants the cover again. An imported plan is
+    /// evaluated the same way, so it equals the world its edits produce,
+    /// and a candidate preview runs this very path on a scratch session.
+    pub(crate) fn apply(&mut self, command: Command) -> Result<Reply<'_>, String> {
         let named = match &command {
             Command::Site { id, .. } | Command::Vary { id, .. } | Command::Remove { id } => {
                 Some(id.clone())
             }
-            Command::Relief { .. }
+            Command::Map { .. }
+            | Command::Relief { .. }
             | Command::Terrain { .. }
             | Command::Hydrology { .. }
             | Command::MoveStairs { .. }
@@ -1296,12 +1299,18 @@ impl Session {
             | Command::Wall { .. } => None,
             _ => return self.apply_edit(command),
         };
-        if self.world.cover.is_none() {
+        let import = matches!(command, Command::Map { .. });
+        if self.world.cover.is_none() && !import {
             return self.apply_edit(command);
         }
         let before = self.world.clone();
         self.world.lift_cover(named.as_deref());
         let applied = self.apply_edit(command).map(|_| ());
+        // A plan arrives with its cover standing where it was saved; a
+        // slot whose site was edited in the file is authored now.
+        if import && applied.is_ok() {
+            self.world.lift_cover(None);
+        }
         if let Err(reason) = applied.and_then(|()| self.world.plant_cover()) {
             self.world = before;
             return Err(reason);

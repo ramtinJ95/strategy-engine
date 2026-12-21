@@ -249,6 +249,55 @@ mod tests {
             })
             .unwrap();
         assert!(reopened.world.cover_ids().eq(session.world.cover_ids()));
+        // The same move made in the file opens as the world the command
+        // made, so an unchanged edit after the import changes nothing.
+        let mut file = serde_json::to_value(&original).unwrap();
+        file["sites"]["tree46"]["center"] = serde_json::json!([35.25, 74.]);
+        let mut imported = Session::default();
+        imported
+            .execute(Command::Map {
+                plan: serde_json::from_value(file).unwrap(),
+            })
+            .unwrap();
+        assert_eq!(sites(&imported.world), sites(&edited));
+        assert!(imported.world.cover_ids().eq(edited.cover_ids()));
+        imported.execute(terrain(&imported, 73)).unwrap();
+        assert_eq!(sites(&imported.world), sites(&edited));
+    }
+
+    #[test]
+    fn a_candidate_preview_answers_what_the_commit_does() {
+        let mut session = river();
+        // Rock2 onto tree46: the commit replants the tree elsewhere.
+        let mut rock = session.world.sites["rock2"].plan.clone();
+        rock.center = [25.25, 74.].into();
+        let preview = |session: &mut Session| {
+            let edit = crate::candidate::CandidateEdit::Site {
+                id: "rock2".into(),
+                site: rock.clone(),
+            };
+            let route = Command::CandidateRoute {
+                edit,
+                from: "plot1".into(),
+                to: "plot2".into(),
+                speed: 2.,
+                width: 0.8,
+                height: 1.8,
+            };
+            serde_json::to_string(&session.execute(route).unwrap()).unwrap()
+        };
+        let before = preview(&mut session);
+        assert!(before.contains(r#""status":"routed""#), "{before}");
+        let site = Command::Site {
+            id: "rock2".into(),
+            site: rock.clone(),
+        };
+        session.execute(site).unwrap();
+        assert_ne!(
+            session.world.sites["tree46"].center.to_array(),
+            [25.25, 74.]
+        );
+        assert_eq!(preview(&mut session), before);
     }
 
     #[test]
