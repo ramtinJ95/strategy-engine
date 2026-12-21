@@ -1,5 +1,5 @@
 //! A closure changes admission, not pavement, access paths or saved geometry.
-use crate::{Session, Snapshot, validate_id};
+use crate::{Session, Snapshot, Trial, traffic::custody::Ticket, validate_id};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -10,15 +10,33 @@ pub enum ClosureAction {
     Open,
 }
 
-/// No live trial can be migrated yet, so all three lists are empty.
+/// One active leg; resident IDs retain their input order.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Carriers {
+    pub lane: usize,
+    pub returning: bool,
+    pub ids: Vec<usize>,
+}
+
+/// A failed preflight. There may be no resident yet on a future request.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Stranded {
+    pub lane: Option<usize>,
+    pub request: Option<usize>,
+    pub returning: bool,
+    pub error: String,
+    pub tickets: Vec<Ticket>,
+}
+
+/// A nonempty stranded list means nothing was committed, including closed.
 #[derive(Debug, Serialize, JsonSchema)]
 #[schemars(extend("allOf" = [{"required":["result"], "properties":{"result":{"type":"string","const":"road_closure"}}}]))]
 pub struct RoadClosure {
     pub id: String,
     pub closed: bool,
-    pub rerouted: [(); 0],
-    pub past_fork: [(); 0],
-    pub stranded: [(); 0],
+    pub rerouted: Vec<Carriers>,
+    pub past_fork: Vec<Carriers>,
+    pub stranded: Vec<Stranded>,
 }
 
 impl Session {
@@ -38,7 +56,7 @@ impl Session {
         id: String,
         action: ClosureAction,
     ) -> Result<RoadClosure, String> {
-        if self.trial.is_some() {
+        if matches!(self.trial, Some(Trial::Solo(_))) {
             return Err("cannot change road closure while a trial is present".into());
         }
         validate_id(&id)?;
@@ -52,15 +70,28 @@ impl Session {
             (ClosureAction::Open, current) if current != Some(&id) => {
                 return Err(format!("road {id} is not closed"));
             }
-            (ClosureAction::Close, None) => self.closed_road = Some(id.clone()),
-            (ClosureAction::Open, _) => self.closed_road = None,
+            _ => {}
         }
-        Ok(RoadClosure {
+        let next = matches!(action, ClosureAction::Close).then(|| id.clone());
+        let mut reply = RoadClosure {
             id,
-            closed: self.closed_road.is_some(),
-            rerouted: [],
-            past_fork: [],
-            stranded: [],
-        })
+            closed: next.is_some(),
+            rerouted: Vec::new(),
+            past_fork: Vec::new(),
+            stranded: Vec::new(),
+        };
+        if let Some(Trial::Traffic(live)) = &mut self.trial {
+            let mut staged = live.clone();
+            staged.migrate(self.world.snapshot_with(next.as_deref()), &mut reply);
+            if !reply.stranded.is_empty() {
+                reply.closed = self.closed_road.is_some();
+                reply.rerouted.clear();
+                reply.past_fork.clear();
+                return Ok(reply);
+            }
+            *live = staged;
+        }
+        self.closed_road = next;
+        Ok(reply)
     }
 }

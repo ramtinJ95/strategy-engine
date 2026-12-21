@@ -290,7 +290,11 @@ fn emission_follows_east_and_west_entrances_near_the_map_limit() {
     let mut s = Session::default();
     s.load_emission_fixture(PANES).unwrap();
     let lamps = s.emission.unwrap().lamps;
-    for x in [-9990., -5000., 5000., 9990.] {
+    // This plot crosses |x| = 8192 m, so the kit uses a 1/1024 m grid.
+    // The centre below is exactly halfway between grid points:
+    // snapping the origin shifts the panes 1/2048 m from the local jamb.
+    let off_grid = 8191. + 1. / 2048.;
+    for x in [-9990., -off_grid, -5000., 5000., off_grid, 9990.] {
         for (door, sign) in [(Side::East, 1.), (Side::West, -1.)] {
             let mut world = World::default();
             let mut hall = crate::Site::new([x, -x], [5., 6.], Some(door));
@@ -302,6 +306,8 @@ fn emission_follows_east_and_west_entrances_near_the_map_limit() {
             let mesh = Mesh::default()
                 .with_sites::<false>(&mut [("hall", &world.sites["hall"])], Some(lamps));
             // Two 4 cm panes centred 2.42 m out, one on each side of the door.
+            // Origin, jamb and vertex each round by at most half a grid
+            // step (under 1.5 mm total). Allow 2 mm at the pane faces.
             let mut panes = [0; 2];
             for v in mesh.vertices.iter().filter(|v| v.paint[3] == 131) {
                 let [vx, _, vz] = v.position;
@@ -381,6 +387,7 @@ fn masks(world: &World, c: Camera) -> Vec<Mask> {
     masks
 }
 
+// This checks the GPU test's projected masks, not the renderer's lamp selection.
 #[test]
 fn emission_mask_excludes_the_unfitted_sails_hub() {
     let world = load("grade");
@@ -478,6 +485,8 @@ fn daylight_emission_is_confined_to_caps_and_entrance_panes() {
                 let rgb = |p: &[u8; 4]| Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32);
                 let gain = (rgb(b) - rgb(a)).dot(Vec3::new(0.2126, 0.7152, 0.0722));
                 assert!(gain > 0.);
+                // Count pixels gaining at least 50 display luma levels over
+                // the unlit frame, so tiny changes cannot meet the area budget.
                 bright[usize::from(piece.cap)] += usize::from(gain >= 50.);
             }
             eprintln!("{fixture}: {bright:?} pane/cap pixels gained at least 50 luma");

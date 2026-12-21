@@ -10,7 +10,7 @@ use crate::{
     },
     validate_id,
 };
-pub use authored::{AuthoredBounds, AuthoredIdentity, AuthoredSource};
+pub use authored::{AuthoredBounds, AuthoredDescription, AuthoredIdentity, AuthoredSource};
 use serde::{Deserialize, Serialize};
 pub use slots::Play;
 #[cfg(all(test, feature = "viewer"))]

@@ -1,3 +1,4 @@
+mod authored;
 #[cfg(test)]
 mod test_alloc;
 
@@ -198,6 +199,30 @@ fn main() -> io::Result<ExitCode> {
             return Ok(ExitCode::from(2));
         }
     };
+    if let [flag, source, file] = args.as_slice()
+        && flag == "--import-crossing"
+    {
+        let receipt =
+            regions::import_crossing(source.as_ref(), file.as_ref()).map_err(io::Error::other)?;
+        println!(
+            "{}",
+            serde_json::json!({"result":"imported","revision":receipt})
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    if let [flag, mode, revision, file] = args.as_slice()
+        && flag == "--regions"
+        && mode == "--crossing"
+    {
+        let mut world =
+            regions::CrossingStream::open(file.as_ref(), revision).map_err(io::Error::other)?;
+        return lines(|line, out| {
+            let command = regions::CrossingStream::decode(line)?;
+            world
+                .execute(command)
+                .map(|reply| serde_json::to_writer(out, &reply))
+        });
+    }
     if let [flag, options @ .., scene, file] = args.as_slice()
         && flag == "--bake-regions"
         && (options.is_empty() || options == ["--navigation"])
@@ -337,6 +362,11 @@ fn main() -> io::Result<ExitCode> {
     }
     if args == ["--journal"] {
         return journal();
+    }
+    if let [flag, rest @ ..] = args.as_slice()
+        && flag == "--authored"
+    {
+        return authored::run(rest);
     }
     if args == ["--scenario", "--schema"] {
         serde_json::to_writer(io::stdout().lock(), &schemars::schema_for!(ScenarioCommand))?;
@@ -486,6 +516,8 @@ fn main() -> io::Result<ExitCode> {
         eprintln!("       strategy-engine --scenario DIR or --scenario --schema");
         eprintln!("       strategy-engine --journal [--schema]");
         eprintln!("       strategy-engine --bake-regions [--navigation] SCENE.jsonl NEW.sqlite");
+        eprintln!("       strategy-engine --import-crossing SOURCE.jsonl NEW.pkg");
+        eprintln!("       strategy-engine --regions --crossing REVISION FILE.pkg");
         eprintln!(
             "       strategy-engine --regions [--render|--navigation] REGION.sqlite or --regions --schema"
         );
@@ -655,19 +687,26 @@ fn query_tag(line: &str) -> Option<Query> {
 
 const LINE_LIMIT: usize = 2 << 20;
 
+fn records(input: impl BufRead) -> impl Iterator<Item = io::Result<Vec<u8>>> {
+    bounded_records(input, LINE_LIMIT)
+}
+
 // Allow room for CRLF. On overflow retain only the bounded prefix and
 // drain the rest, so one physical line still produces exactly one reply.
-fn records(mut input: impl BufRead) -> impl Iterator<Item = io::Result<Vec<u8>>> {
+fn bounded_records(
+    mut input: impl BufRead,
+    limit: usize,
+) -> impl Iterator<Item = io::Result<Vec<u8>>> {
     use std::io::Read;
     std::iter::from_fn(move || {
         let mut line = Vec::new();
         match input
             .by_ref()
-            .take(LINE_LIMIT as u64 + 2)
+            .take(limit as u64 + 2)
             .read_until(b'\n', &mut line)
         {
             Ok(0) => None,
-            Ok(n) if n > LINE_LIMIT && !line.ends_with(b"\n") => {
+            Ok(n) if n > limit && !line.ends_with(b"\n") => {
                 Some(input.skip_until(b'\n').map(|_| line))
             }
             Ok(_) => Some(Ok(line)),
@@ -812,6 +851,22 @@ mod tests {
         assert!(first.len() > LINE_LIMIT);
         assert!(PEAK.get() < 2 * LINE_LIMIT);
         assert_eq!(lines.next().unwrap().unwrap(), b"next");
+        assert!(lines.next().is_none());
+    }
+
+    #[test]
+    fn oversized_authored_record_does_not_buffer_the_tail() {
+        let next = br#"{"op":"describe_authored","revision":"v1"}"#;
+        let mut input = vec![b' '; 65536];
+        input.extend_from_slice(b"\r\n");
+        input.extend_from_slice(next);
+        let mut lines = bounded_records(input.as_slice(), 4096);
+        LIVE.set(0);
+        PEAK.set(0);
+        let first = lines.next().unwrap().unwrap();
+        assert_eq!(first.len(), 4096 + 2);
+        assert!(PEAK.get() < 8192);
+        assert_eq!(lines.next().unwrap().unwrap().as_slice(), next);
         assert!(lines.next().is_none());
     }
 
