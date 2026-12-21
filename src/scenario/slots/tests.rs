@@ -267,8 +267,8 @@ fn recovery_policy_pins_the_loss_window_and_writer_budget() {
 }
 
 #[test]
-fn interrupted_recovery_flush_keeps_watermark_bytes_and_exhausted_budget() {
-    for point in ["journal", "generation", "before-commit"] {
+fn interrupted_recovery_flush_keeps_the_acknowledged_target_and_exhausted_budget() {
+    for point in ["journal", "generation", "before-commit", "after-commit"] {
         let mut scene = include_str!("../../../scenes/production.jsonl").lines();
         let (temp, scenario) = fixture(scene.next().unwrap());
         let path = temp.0.join("mill/saves/@recovery.sqlite");
@@ -296,31 +296,48 @@ fn interrupted_recovery_flush_keeps_watermark_bytes_and_exhausted_budget() {
             play.flush_recovery().err().unwrap(),
             format!("cannot flush recovery: interrupted at {point}")
         );
-        let status = play.recovery_status().unwrap();
-        assert_eq!(status.target, Some(old), "{point}: uncommitted target");
-        assert_eq!(status.revision, 1, "{point}");
-        assert_eq!(status.current, Some(current), "{point}");
-        assert!(status.dirty && status.due, "{point}");
-        assert!(
-            fs::read(&path).unwrap() == before,
-            "{point}: changed durable bytes"
-        );
+        let assert_pending = |play: &Play| {
+            let status = play.recovery_status().unwrap();
+            assert_eq!(status.target, Some(old), "{point}");
+            assert_eq!(status.revision, 1, "{point}");
+            assert_eq!(status.current, Some(current), "{point}");
+            assert!(status.dirty && status.due, "{point}");
+        };
+        assert_pending(&play);
         assert_eq!(
             play.execute(Command::Step { ticks: 1 }).err().as_deref(),
             Some("recovery limit reached: flush recovery or request a smaller step"),
             "{point}: failed flush renewed the budget"
         );
 
-        let committed = play.flush_recovery().unwrap();
-        assert_eq!(committed.revision, 2, "{point}");
-        assert_eq!(committed.target, Some(current), "{point}");
-        assert!(!committed.dirty && !committed.due, "{point}");
-        play.execute(Command::Step { ticks: 1 }).unwrap();
+        if point == "after-commit" {
+            // SQLite committed revision 2, but the writer never saw the acknowledgement.
+            for _ in 0..2 {
+                assert_eq!(
+                    play.flush_recovery().err().as_deref(),
+                    Some("cannot flush recovery: slot revision mismatch: expected 1, actual 2")
+                );
+                assert_pending(&play);
+            }
+        } else {
+            assert!(
+                fs::read(&path).unwrap() == before,
+                "{point}: changed durable bytes"
+            );
+            let committed = play.flush_recovery().unwrap();
+            assert_eq!(committed.revision, 2, "{point}");
+            assert_eq!(committed.target, Some(current), "{point}");
+            assert!(!committed.dirty && !committed.due, "{point}");
+            play.execute(Command::Step { ticks: 1 }).unwrap();
+        }
         drop(play); // No implicit flush by the in-process API.
         let (resumed, report) = scenario
             .play_recovery("mill", recovery::Open::Resume)
             .unwrap();
-        assert_eq!(resumed.recovery_status().unwrap().revision, 2, "{point}");
+        let status = resumed.recovery_status().unwrap();
+        assert_eq!(status.revision, 2, "{point}");
+        assert_eq!(status.target, Some(current), "{point}");
+        assert!(!status.dirty && !status.due, "{point}");
         assert_eq!(report.unwrap().target, current, "{point}");
     }
 }

@@ -254,13 +254,14 @@ fn invalid_recovery_requests_and_foreign_databases_never_switch_the_live_trial()
 #[test]
 fn recovery_preserves_the_legacy_array_open_diagnostic() {
     let root = fixture(STREET, false);
+    // Only one-element arrays pass the initial Operation decode.
     let array = r#"["open_scenario"]"#;
-    let input = format!("{array}\n{array:<1025}\n");
+    let input = format!("{array}\n{array:<1025}\n  {array}\n");
     let expected = concat!(
         r#"{"result":"error","error":"invalid length 0, expected struct variant ScenarioCommand::OpenScenario with 2 elements"}"#,
         "\n"
     );
-    assert_eq!(replies(Some(&root.0), &input, false), [expected; 2]);
+    assert_eq!(replies(Some(&root.0), &input, false), [expected; 3]);
 }
 
 #[test]
@@ -270,20 +271,35 @@ fn recovery_input_is_bounded_before_tagged_decode_without_limiting_legacy_opens(
     huge["recovery"] = json!(vec![0; 4096]);
     let padded = |request: Value, len: usize| format!("{:<len$}\n", request.to_string());
     let legacy = json!({"op":"open_scenario","revision":"street"});
-    let input = format!(
-        "{}{}{}{}{}",
+    let input = [
         padded(legacy, 4096),
         padded(recover("create"), 1025),
         padded(huge, 0),
-        padded(recover("create"), 1024),
-        padded(json!({"op":"flush_recovery"}), 1025)
-    );
+        format!("  {}", padded(recover("create"), 1022)),
+        padded(json!({"op":"flush_recovery"}), 1025),
+        padded(json!({"op":"recovery_status"}), 1025),
+    ]
+    .concat();
     let lines = replies(Some(&root.0), &input, false);
     assert_eq!(parse(&lines[0])["result"], "opened");
-    for i in [1, 2, 4] {
+    for i in [1, 2, 4, 5] {
         assert_eq!(parse(&lines[i])["error"], "recovery request exceeds 1 KiB");
     }
     assert_eq!(parse(&lines[3])["recovery"]["revision"], 0);
+
+    for (field, expected) in [
+        ("recovery", "recovery create or resume"),
+        ("expected_revision", "u64"),
+    ] {
+        let request = json!({"op":"open_scenario","revision":"street",field:null});
+        let input = format!("{request}\n{}", padded(request.clone(), 1025));
+        let lines = replies(Some(&root.0), &input, false);
+        assert_eq!(
+            parse(&lines[0])["error"],
+            format!("invalid type: null, expected {expected}")
+        );
+        assert_eq!(parse(&lines[1])["error"], "recovery request exceeds 1 KiB");
+    }
 }
 
 #[test]

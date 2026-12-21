@@ -439,23 +439,34 @@ tail -1 "$root/live" | cmp - <(tail -1 "$root/recovered")
   `"resume"` for the last committed one. Both hold
   `saves/@recovery.sqlite` exclusively. Create
   refuses an existing generation unless given its exact `expected_revision`.
-  A crash before the first successful flush loses the entire new trial.
+  A crash before the first commit loses the entire new trial.
   When replacing a recovery, the old trial remains resumable until the
   new one first commits. An empty reservation is not resumable; use
-  create again. Recovery requests are limited to 1 KiB per JSON line,
-  not counting the newline.
+  create again.
+- `flush_recovery` and `recovery_status` always have a 1 KiB limit per
+  JSON line, including padding but not the newline. `open_scenario` has
+  that limit only if `recovery` or `expected_revision` is present. Padded
+  legacy opens with neither field are exempt. Explicit `null` counts as
+  present: within the limit it gets `invalid type: null, expected recovery
+  create or resume` or `invalid type: null, expected u64`, respectively.
 - Start one `traffic` or `supply` trial on the original plan. Recovery keeps
   one compact generation without a replay archive. Manual saves require
   `checkpoint:true` and never count as recovery commits. No manual load,
   trial replacement, `track_distance` or `set_time` in this mode. Flush
   dirty work before switching scenarios.
-- `recovery_status` compares `current` with the last committed `target`
+- `recovery_status` compares `current` with the last acknowledged `target`
   for this trial. `due` means no initial checkpoint yet, or 120 ticks or
   128 accepted orders since commit. Issue `flush_recovery` when due.
   A slow disk blocks the flush call; it does not put the trial into a
   paused state. Only the CLI flushes dirty work at clean EOF. In-process
   hosts must flush explicitly; dropping `Play` does not write.
-  A crash loses work since the last successful flush.
+  A crash loses work since the last commit.
+- If a flush fails before commit, the previous generation stays resumable,
+  status keeps the old `target` and the host can retry. If revision 2 commits
+  but the flush returns an error before acknowledging it, status still shows
+  revision 1 and its old `target`. Every retry returns `cannot flush recovery:
+  slot revision mismatch: expected 1, actual 2`; close the writer and reopen
+  with `recovery:"resume"` to load revision 2.
 - At 240 uncommitted ticks **or** 256 uncommitted orders, both advances
   and supported orders are refused before mutation. Queries still work.
   Only a successful recovery flush renews the budget, not a failed flush
