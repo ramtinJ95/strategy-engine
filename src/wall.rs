@@ -67,9 +67,68 @@ impl World {
                 add(format!("{id}-{arm}{}", i + 1), mid, size, Prop::Curtain)?;
             }
         }
+        self.check_wall_access(&next)?;
         *self = next;
         Ok(())
     }
+
+    fn check_wall_access(&self, next: &Self) -> Result<(), String> {
+        use crate::network::Routing;
+        // Joints may seal a circuit even when no individual panel
+        // overlaps anything. A new landing on an isolated road is not
+        // a substitute for access to the original network.
+        let before = self.snapshot();
+        let after = next.snapshot();
+        let landing = |path: &crate::Road| crate::RoutePoint {
+            at: *path.last().expect("connected path"),
+            level: after.level(path),
+        };
+        for (id, path) in &before.paths {
+            let Some(old) = path.as_ref().map(landing) else {
+                continue;
+            };
+            if let Some(new) = after.connection(id).map(landing)
+                && ((old.level == new.level && old.at == new.at)
+                    || after.graph()?.shortest(old, new).is_some())
+            {
+                continue;
+            }
+            return Err(format!(
+                "wall would cut {id} off from its road; leave an opening"
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn curtain_may_join_another_but_not_seal_off_a_house() {
+    let mut world = World::default();
+    world
+        .place_road(
+            "street".into(),
+            None,
+            vec![[-10., 25.].into(), [30., 25.].into()],
+            None,
+        )
+        .unwrap();
+    world
+        .place(
+            "house".into(),
+            Site::new([10., 10.], [5.; 2], Some(crate::Side::South)),
+        )
+        .unwrap();
+    world.wall("w1".into(), [[20, 0], [0, 0], [0, 20]]).unwrap();
+    let approach = world.snapshot().paths["house"].clone().unwrap();
+    assert!(
+        world
+            .wall("w2".into(), [[1, 20], [20, 20], [20, 1]])
+            .is_err()
+    );
+    assert_eq!(world.snapshot().paths["house"].as_ref(), Some(&approach));
+    world
+        .wall("w2".into(), [[20, 0], [26, 0], [26, 12]])
+        .unwrap();
 }
 
 #[test]
