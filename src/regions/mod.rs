@@ -87,10 +87,16 @@ impl Area {
         }
     }
 
+    /// The first and last region keys this area touches, each region owning
+    /// its half-open span. Requesting and drawing both use this one range,
+    /// so a drawn region is always a requested one.
+    fn keys(self, side: i32) -> [Key; 2] {
+        [owner(side, self.min), owner(side, self.max)]
+    }
+
     fn holds(self, side: i32, key: Key) -> bool {
-        let min = start(side, key);
-        let max = min + DVec2::splat(f64::from(SIDE));
-        min.cmple(self.max).all() && max.cmpge(self.min).all()
+        let [lo, hi] = self.keys(side);
+        (0..2).all(|i| (lo[i]..=hi[i]).contains(&key[i]))
     }
 }
 
@@ -600,8 +606,7 @@ impl Cache {
         wanted.extend(pins.iter().copied());
         let [x, z] = center;
         let edge = 0..self.side / SIDE;
-        let [left, north] = owner(self.side, area.min);
-        let [right, south] = owner(self.side, area.max);
+        let [[left, north], [right, south]] = area.keys(self.side);
         for key in std::iter::once(center)
             .chain((z - 1..=z + 1).flat_map(|j| (x - 1..=x + 1).map(move |i| [i, j])))
             .chain((north..=south).flat_map(|j| (left..=right).map(move |i| [i, j])))

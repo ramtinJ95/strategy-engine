@@ -614,38 +614,73 @@ fn streamed_closure_reroutes_grain_and_reopens_across_the_seam() {
 fn dusk_shadows_do_not_depend_on_where_the_camera_has_been() {
     // A forest's long evening shadows reach west across region seams.
     let scene = RANGE.replace(r#""rocks":64"#, r#""rocks":64,"forest":true"#);
-    let (mut driver, _, path) = survey_fixture("dusk", &scene);
-    driver.execute(Action::Settle {}).unwrap();
-    driver
-        .execute(Action::Control(crate::viewer::Control::SetTime {
-            minute: 1020,
-        }))
-        .unwrap();
-    let mut views = Vec::new();
-    for x in [177., 131., 118., 131.] {
+    let crate::Command::Generate { recipe } = serde_json::from_str(&scene).unwrap() else {
+        unreachable!()
+    };
+    let path = std::env::temp_dir().join(format!("survey-{}-dusk.sqlite", std::process::id()));
+    crate::regions::bake(recipe, &path).unwrap();
+    // The zoomed-out case clips the shadow reach exactly on a region seam
+    // (x = 48); the region west of it must be drawn only when requested.
+    for (size, zoom_out, clicks) in [
+        (
+            super::WINDOW_SIZE,
+            false,
+            [177., 131., 118., 131.].map(|x| [x, 245.]),
+        ),
+        (
+            [984, 740],
+            true,
+            [210., 192.47917, 188., 192.47917].map(|x| [x, 228.]),
+        ),
+    ] {
+        let source = crate::viewer::Input::Scene(Some(&path)).open().unwrap();
+        let mut driver = Driver::with_size(source, crate::TICK_HZ, false, size).unwrap();
+        driver.execute(Action::Settle {}).unwrap();
         driver
-            .execute(Action::Drag {
-                from: [x, 245.],
-                to: [x, 245.],
-            })
+            .execute(Action::Control(crate::viewer::Control::SetTime {
+                minute: 1020,
+            }))
             .unwrap();
-        let f = driver.frame(Action::Settle {}).unwrap();
-        let s = f.view.regions.unwrap();
-        assert!(s.ready && s.covered && f.view.minute == 1020);
-        let camera = f.view.camera.unwrap();
-        let v = &driver.viewer;
-        let pixels = v
-            .renderer
-            .png_base64(&v.surface.as_ref().unwrap().0.output)
-            .unwrap();
-        views.push((camera, pixels));
+        let span = |d: &mut Driver| {
+            d.frame(Action::Settle {})
+                .unwrap()
+                .view
+                .camera
+                .unwrap()
+                .span
+        };
+        let mut at = span(&mut driver);
+        while zoom_out && at < crate::regions::SURVEY_MAX_SPAN {
+            driver
+                .execute(Action::Scroll {
+                    at: [600., 400.],
+                    delta: -2000.,
+                })
+                .unwrap();
+            let next = span(&mut driver);
+            assert!(next > at, "zoom out stalled at {at} m");
+            at = next;
+        }
+        let mut views = Vec::new();
+        for at in clicks {
+            driver.execute(Action::Drag { from: at, to: at }).unwrap();
+            let f = driver.frame(Action::Settle {}).unwrap();
+            let s = f.view.regions.unwrap();
+            assert!(s.ready && s.covered && f.view.minute == 1020);
+            let camera = f.view.camera.unwrap();
+            let v = &driver.viewer;
+            let pixels = v
+                .renderer
+                .png_base64(&v.surface.as_ref().unwrap().0.output)
+                .unwrap();
+            views.push((camera, pixels));
+        }
+        assert_eq!(views[1].0, views[3].0);
+        assert!(
+            views[1].1 == views[3].1,
+            "the same dusk view at {size:?} differs after visiting its western neighbour"
+        );
     }
-    assert_eq!(views[1].0, views[3].0);
-    assert!(
-        views[1].1 == views[3].1,
-        "the same dusk view differs after visiting its western neighbour"
-    );
-    drop(driver);
     std::fs::remove_file(path).unwrap();
 }
 
