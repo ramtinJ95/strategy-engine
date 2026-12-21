@@ -3474,8 +3474,11 @@ only earlier roads. **Existing plans can generate different roads.**
 A feeder can touch the landing and then return to the retry elsewhere.
 Check every segment, including later roads. Keep the full retry if the
 part being removed might contain a junction, unless earlier pavement
-already covers it. In the [returning feeder test](../tests/terrain/turn.rs),
-this keeps `c`'s 42.6 m trip at tick 1,278 instead of 1,759.
+already covers it. In the [generated feeder test](../tests/terrain/turn.rs),
+joining `r2` at `[-23.25,-11]` passes the door checks but loses the
+junction with `s4`'s feeder at `[-32,-9]`. Keeping the full road limits
+`b1` → `s4` to 40.355 m instead of 65.293 m, measured horizontally
+between doors.
 
 **Extra walking must not exceed pavement saved.** For a direct retry
 of length D, a join of length J and a walk of length F along existing
@@ -3490,6 +3493,12 @@ from a shared junction or exceeds its allowance, keep the full roads
 on that level. This bounds the extra route length for **any** door pair
 or door to landing by the total new pavement saved on the plan. It is
 a horizontal centre-line distance bound, not a guarantee about ticks or traffic.
+
+In the [returning feeder test](../tests/terrain/turn.rs), the door
+allowance alone rules out joining `h` at `[-26,-19]`: the shelf
+door is charged 1.290 m against a 0.338 m limit. Even if feeders
+were exempt from the junction check, `c` would still arrive at tick
+1,278 after 42.6 m, not tick 1,759.
 
 - The oblique join at `[-17,-12]` saves only 0.513 m (`10 - √90`)
   but adds 2.649 m (`√90 + √10 - 10`). Build the full 10 m instead.

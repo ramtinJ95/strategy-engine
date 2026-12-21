@@ -1033,6 +1033,54 @@ fn terrace_rim_retry_keeps_the_other_crate_on_the_way_to_the_stair() {
 }
 
 #[test]
+fn terrace_rim_retry_keeps_the_junction_with_a_generated_feeder() {
+    let mut s = Session::default();
+    let mut map = automatic_shelf();
+    let plan = &mut map["plan"];
+    plan["terrace"]["stair_x"] = json!(-40);
+    plan["roads"]["r2"] = json!({"level":"ground",
+        "points":[[-40,-9],[-40,-16],[-25.25,-16],[-25.25,-11],[-23.25,-11]]});
+    plan["sites"] = json!({
+        "a0":{"center":[-10,-12.25],"size":[1.5,2],"door":"south","door_angle":90},
+        "s1":{"center":[-16,-12.5],"size":[2,1],"door":"west","door_angle":90},
+        "s2":{"center":[-15,-20.5],"size":[1,2],"door":"west","door_angle":90},
+        "s3":{"center":[-21,-18.5],"size":[2,4],"door":"west","door_angle":90},
+        "s4":{"center":[-32,-12.25],"size":[2,2],"door":"south","door_angle":90},
+        "s5":{"center":[-46.5,-26],"size":[5,2],"door":"east","door_angle":90},
+        "b1":{"center":[-47,20],"size":[3,2],"door":"north","door_angle":90},
+        "b2":{"center":[-17,16],"size":[2,4],"door":"west","door_angle":90}
+    });
+    send(&mut s, map);
+    // Joining r2 at [-23.25,-11] would miss s4's generated feeder
+    // at [-32,-9]. The doors still fit their allowances, but b1 would
+    // have to go around the bend instead of turning at that junction.
+    let strategy_engine::Reply::Route { via } = s
+        .execute(Command::Route {
+            from: "b1".into(),
+            to: "s4".into(),
+        })
+        .unwrap()
+    else {
+        unreachable!()
+    };
+    let metres: f64 = via.windows(2).map(|p| p[0].at.distance(p[1].at)).sum();
+    // Horizontal door-to-door: b1 approach, diagonal to stair, stair
+    // run, 8 m east, then project s4's 1.5 m setback onto (6.75,-2).
+    // The dot product is 3; the last turn is 0.75 m to the midpoint
+    // of the right triangle's 1.5 m hypotenuse, then 1.5 m to the door.
+    let expected = 2.25 + 7_f64.hypot(13.75) + 12. + 8. + 3. / 6.75_f64.hypot(2.) + 0.75 + 1.5;
+    assert!(
+        (metres - expected).abs() < 1e-8,
+        "{metres} m instead of {expected} m"
+    );
+    let view = send(&mut s, json!({"op":"inspect"}));
+    assert_eq!(
+        view["generated_roads"].as_array().unwrap().last().unwrap()["points"],
+        json!([[-10., -9.], [-40., -9.]])
+    );
+}
+
+#[test]
 fn terrace_rim_retry_preserves_a_second_contact_with_the_same_feeder() {
     // h serves the stair but returns to the full retry at x=-21.
     // Joining h at [-26,-19] instead drops that second junction:

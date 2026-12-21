@@ -361,14 +361,14 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Check `pick`, `sweep`, `surface` and `shelter` at the standalone terrace edge in `scenes/crossing.jsonl` and the [adjacent floats](../src/render/camera.rs) on either side of `z = -3`
 - [ ] Move `Camera::plane` (pan, zoom, minimap) onto the analytic `f64` ray or document why it keeps the `f32` inverse
 - [x] Try another portal when `auto_roads` drops a connector at the terrace rim; test a shelf site at `[-8,-13.25]` with `stair_x: -12` and `north_terrace_x: -5` (#112)
-- [ ] [Shorten straight rim retries](testing.md#retry-a-terrace-landing) without losing a junction. Existing plans can generate different roads; extra walking for any door pair or door to landing must not exceed the pavement saved (in review: #186)
-- [ ] Keep the eight-house work budgets: substituting during the auction (N9) or checking approaches per retry (N14) can repeat work without changing a road or arrival tick
+- [x] [Shorten straight rim retries](testing.md#retry-a-terrace-landing) without losing a junction. Existing plans can generate different roads; extra walking for any door pair or door to landing must not exceed the pavement saved (#186)
+- [x] Pin 416 projections on the eight-house shelf: repeating the door check after each shortening (N14) gives the same roads but takes 864 projections (#186)
 - [x] Pin the original portal-only retry: a shelf house beside a shorter authored spur got the 10 m stair connection (#125)
 - [x] Assert that `generated_roads` is empty after the authored `short` road fills the gap to the spur (#139)
 - [x] [Reuse the router across rim rejections](testing.md#retry-a-terrace-landing) while the roads are unchanged; bound solves on an eight-house shelf (#171)
-- [ ] Pin the gated-yard retry: both side entrances join the new gate road after their first solve fails (three roads, not one) (in review: #186)
-- [ ] Explain that the route heap prices equal bounds first to preserve eager solves, not to choose the right winner (in review: #186)
-- [ ] Keep the solve budget for retry invalidation: using only the landing price (M6) can repeat a rejected shortcut without changing any road, so a road assertion alone cannot detect it
+- [x] Pin the gated-yard retry: both side entrances join the new gate road after their first solve fails (three roads, not one) (#186)
+- [x] Explain that the route heap prices equal bounds first to preserve eager solves, not to choose the right winner (#186)
+- [x] Pin ten solves on the eight-house shelf: invalidating on the full landing price alone (M6) takes fifteen solves for the same roads (#186)
 - [ ] Bound the shared-router footprint clips on terrace shelves: 5 of 499 generated shelves did up to 1.74 times the clips of c6d6b06 although the total fell
 - [x] [Normalise decimal flush faces](testing.md#decimal-terrace-faces) like heights: `center: [0,0.2]`, `size: [16.2,12]` and `edge_z: -7.9` (#108)
 - [ ] Draw the SVG preview’s south edge from the span bounds; the rectangle starts at the resolved north face but takes its height from `world_size`

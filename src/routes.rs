@@ -1317,6 +1317,27 @@ thread_local! {
 }
 
 #[test]
+fn rim_retry_junction_at_a_shared_end_depends_on_direction() {
+    let cut = DVec2::new(-13., -9.);
+    let landing = DVec2::new(-18., -9.);
+    let mid = (cut + landing) * 0.5;
+    for (a, b, risk) in [
+        (cut, cut + DVec2::X, false),
+        (cut, mid, true),
+        (landing, landing - DVec2::X, false),
+        (landing, mid, true),
+        (cut, landing, true),
+        (cut, cut, false),
+        (landing, landing, false),
+        (mid, mid, true),
+    ] {
+        for p in [[a, b], [b, a]] {
+            assert_eq!(risks_junction(cut, landing, &p), risk, "{p:?}");
+        }
+    }
+}
+
+#[test]
 fn rim_retry_guard_counts_the_upper_crossing_between_its_portals() {
     // Isolate substitution from the auction: supply a winning retry
     // across the deck and a feeder that would bypass its middle.
