@@ -1536,6 +1536,15 @@ mod drive {
         assert_eq!(end["camera"]["target"], json!([12., 0.]));
         assert_eq!(end["camera"]["tilt"], 74.);
         assert!((end["camera"]["yaw"].as_f64().unwrap() - 89.).abs() < 3.);
+        // Find the selected row where the sidebar laid it out this frame.
+        let mill = mid["labels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|l| l[0] == "mill")
+            .expect("mill row on screen")[1][1]
+            .as_f64()
+            .unwrap() as usize;
         let mid = decode_png(mid, [1160, 740]);
         let end = decode_png(end, [1160, 740]);
         // The gold selected site, green F4 history and the blue figure at
@@ -1554,7 +1563,7 @@ mod drive {
                     .sum::<usize>()
             };
         assert!(
-            count(&mid, 100, 378, 100, 15, |r, g, b| r > 200
+            count(&mid, 100, mill - 7, 100, 15, |r, g, b| r > 200
                 && g > 160
                 && b < 155)
                 > 1000

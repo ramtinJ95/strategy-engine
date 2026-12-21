@@ -81,7 +81,7 @@ impl Live {
             .navigation
             .iter()
             .flat_map(|nav| nav.gates.iter())
-            .map(|(id, gate)| (id.clone(), gate.gate_closed))
+            .map(|(id, gate)| (id.clone(), gate.gate_closed()))
             .collect();
         let lines = cache
             .worker
