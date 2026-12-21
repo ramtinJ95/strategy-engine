@@ -848,6 +848,8 @@ impl Viewer {
     fn show(&mut self, ui: &mut Ui) -> Result<Rect, String> {
         self.recording.lap(|p| &mut p.ui_ns);
         let start = self.profiler.begin(ui).then(Instant::now);
+        // Consume due simulation ticks on pass 0 before the time panel reads
+        // the minute, so its label and the light describe the same frame.
         // A sizing pass must not reset the frame's accumulated step time.
         if ui.ctx().current_pass_index() == 0 {
             if let Mode::Edit(w) = &mut self.mode {

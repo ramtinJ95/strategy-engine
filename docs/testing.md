@@ -3402,6 +3402,9 @@ press **N** or release **+1 N**. Tick 1 shows 10:00, not 09:59, before
 the driver's next repaint. With **F4** and **Play** on, a second layout
 pass at tick 1 keeps the first pass's exact step time once. The next
 paint at the same virtual time has no step to report.
+When a daylight preset, the **±1m** buttons or the slider changes the time,
+the heading now shows the new time rather than the old one on that same
+paint; protocol replies never end on that paint.
 
 Only `step` and `step_census` contribute, including those issued by Play
 and single-step. No trial, no ticks. Pausing, closing the program, reads,
