@@ -120,24 +120,26 @@ pub(super) struct BlockBatch {
 
 pub(super) struct PartBatch {
     pub instances: gpu::Buffer,
-    /// Contiguous instances of each part in one 16 m cell, with the
+    /// Contiguous instances of one part in one 16 m cell, with the
     /// bounds that every pass culls them by.
-    pub ranges: Vec<(crate::kit::parts::PartId, Chunk)>,
+    pub chunks: Vec<Chunk>,
+    /// Each part's run of `chunks`, which tile its instances in order.
+    pub parts: Vec<(crate::kit::parts::PartId, Range<usize>)>,
     /// Sorted instance indices in each site's roof, hidden with it.
     pub roofs: BTreeMap<String, Vec<u32>>,
 }
 
-// Sites arrive in cell order, and placements keep that order within each
-// part, so every run of one part in one cell is contiguous.
-fn part_ranges(
+// Placements are grouped by part and sites arrive in cell order, so
+// every run of one part in one cell is contiguous.
+fn part_chunks(
     placed: &[(crate::kit::parts::PartId, super::mesh::Placed)],
     bounds: &[[glam::DVec3; 2]],
-) -> Vec<(crate::kit::parts::PartId, Chunk)> {
+) -> (Vec<Chunk>, Vec<(crate::kit::parts::PartId, Range<usize>)>) {
     let cell = |[lo, hi]: [glam::DVec3; 2]| {
         let c = (lo + hi) * 0.5;
         ((c.z / 16.).floor() as i64, (c.x / 16.).floor() as i64)
     };
-    let mut ranges = Vec::new();
+    let (mut chunks, mut parts) = (Vec::new(), Vec::<(_, Range<usize>)>::new());
     let mut start = 0;
     while start < placed.len() {
         let key = (placed[start].0, cell(bounds[start]));
@@ -148,10 +150,14 @@ fn part_ranges(
             hi = hi.max(bounds[end][1]);
             end += 1;
         }
-        ranges.push((key.0, Chunk::new(start, end, [lo, hi])));
+        match parts.last_mut() {
+            Some((part, run)) if *part == key.0 => run.end += 1,
+            _ => parts.push((key.0, chunks.len()..chunks.len() + 1)),
+        }
+        chunks.push(Chunk::new(start, end, [lo, hi]));
         start = end;
     }
-    ranges
+    (chunks, parts)
 }
 
 pub(super) enum Kind {
@@ -1021,16 +1027,21 @@ impl Renderer {
                         usage: gpu::BufferUsages::VERTEX,
                     }),
                 count: mesh.blocks.poses.len() as u32,
-                parts: (!instances.is_empty()).then(|| PartBatch {
-                    instances: self
-                        .device
-                        .create_buffer_init(&gpu::util::BufferInitDescriptor {
-                            label: Some("part placements"),
-                            contents: instances,
-                            usage: gpu::BufferUsages::VERTEX,
-                        }),
-                    ranges: part_ranges(&mesh.blocks.placed, &mesh.blocks.placed_bounds),
-                    roofs: mesh.blocks.placed_roofs,
+                parts: (!instances.is_empty()).then(|| {
+                    let (chunks, parts) =
+                        part_chunks(&mesh.blocks.placed, &mesh.blocks.placed_bounds);
+                    PartBatch {
+                        instances: self.device.create_buffer_init(
+                            &gpu::util::BufferInitDescriptor {
+                                label: Some("part placements"),
+                                contents: instances,
+                                usage: gpu::BufferUsages::VERTEX,
+                            },
+                        ),
+                        chunks,
+                        parts,
+                        roofs: mesh.blocks.placed_roofs,
+                    }
                 }),
                 chunks: mesh.blocks.chunks,
                 roofs: mesh.blocks.roofs,

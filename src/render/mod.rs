@@ -357,10 +357,45 @@ impl SharedParts {
 
     fn uploaded(&self, parts: &buffers::PartBatch) -> u32 {
         parts
-            .ranges
+            .parts
             .iter()
-            .map(|(part, chunk)| self.triangles(*part) * chunk.range().len() as u32)
+            .map(|(part, run)| {
+                let chunks = &parts.chunks[run.clone()];
+                let span = chunks[0].range().start..chunks[chunks.len() - 1].range().end;
+                self.triangles(*part) * span.len() as u32
+            })
             .sum()
+    }
+
+    /// Each draw of a page's parts: the part's mesh, the instances and
+    /// their triangles. A part's visible cells merge into one draw
+    /// unless a substantial culled gap separates them, as for blocks.
+    fn draws(
+        &self,
+        parts: &buffers::PartBatch,
+        cull: Option<glam::Mat4>,
+        hidden: &[u32],
+        mut emit: impl FnMut(std::ops::Range<u32>, std::ops::Range<u32>, u32),
+    ) {
+        for (part, run) in &parts.parts {
+            let chunks = &parts.chunks[run.clone()];
+            let span = chunks[0].range().start..chunks[chunks.len() - 1].range().end;
+            let mesh = self.ranges[usize::from(part.0)].clone();
+            let triangles = self.triangles(*part);
+            let mut draw = |range| {
+                for instances in shown(range, hidden) {
+                    emit(
+                        mesh.clone(),
+                        instances.clone(),
+                        triangles * instances.len() as u32,
+                    );
+                }
+            };
+            match cull {
+                Some(matrix) => visibility::runs(chunks, span, matrix, mesh.len() as u32, draw),
+                None => draw(span),
+            }
+        }
     }
 }
 
@@ -1097,21 +1132,16 @@ impl Renderer {
                 let hidden = skip
                     .and_then(|id| parts.roofs.get(id))
                     .map_or(&[][..], Vec::as_slice);
-                for (part, chunk) in &parts.ranges {
-                    #[cfg(test)]
-                    let culled = !geometry.disable_culling() && chunk.outside(matrix);
-                    #[cfg(not(test))]
-                    let culled = chunk.outside(matrix);
-                    if culled {
-                        continue;
-                    }
-                    let mesh = self.parts.ranges[usize::from(part.0)].clone();
-                    for instances in shown(chunk.range(), hidden) {
-                        *total += self.parts.triangles(*part) * instances.len() as u32;
+                #[cfg(test)]
+                let cull = (!geometry.disable_culling()).then_some(matrix);
+                #[cfg(not(test))]
+                let cull = Some(matrix);
+                self.parts
+                    .draws(parts, cull, hidden, |mesh, instances, triangles| {
+                        *total += triangles;
                         stats.record(mesh.len(), instances.len() as u32);
-                        pass.draw_indexed(mesh.clone(), 0, instances);
-                    }
-                }
+                        pass.draw_indexed(mesh, 0, instances);
+                    });
             }
             let mut active = None;
             for page in geometry.pages() {

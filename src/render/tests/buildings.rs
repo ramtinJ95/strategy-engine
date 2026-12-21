@@ -269,17 +269,17 @@ fn building_visibility() {
         (
             "town",
             [
-                ([32_910, 110_236], [11_198, 12_836], (33_750, 112_858, 31)),
-                ([94_358, 233_262], [15_278, 9_052], (96_576, 233_742, 32)),
-                ([237_262, 248_014], [0, 0], (237_262, 248_014, 22)),
+                ([49_482, 141_004], [7_852, 8_060], (50_322, 142_702, 53)),
+                ([124_578, 284_142], [13_736, 8_232], (127_530, 287_604, 52)),
+                ([283_726, 294_478], [0, 0], (283_726, 294_478, 46)),
             ],
         ),
         (
             "forest",
             [
-                ([29_542, 105_312], [13_324, 14_962], (30_382, 109_844, 39)),
-                ([95_290, 247_514], [17_404, 9_052], (99_418, 247_994, 64)),
-                ([234_076, 252_358], [0, 0], (234_076, 252_358, 70)),
+                ([46_114, 136_080], [9_054, 9_262], (46_954, 138_764, 61)),
+                ([125_510, 298_394], [14_910, 8_288], (129_448, 301_856, 84)),
+                ([280_540, 298_822], [0, 0], (280_540, 298_822, 94)),
             ],
         ),
     ] {
@@ -509,21 +509,21 @@ fn building_visibility_daylight() {
         (
             "town",
             [
-                [(33750, 14), (67190, 16), (78494, 15)],
-                [(99652, 17), (140644, 23), (183414, 16)],
-                [(245354, 11), (265946, 12), (256106, 11)],
-                [(40454, 9), (67190, 14), (60158, 11)],
-                [(33190, 10), (49802, 8), (48640, 10)],
+                [(50322, 25), (84426, 28), (97634, 26)],
+                [(130606, 27), (174652, 38), (221778, 32)],
+                [(291818, 23), (312410, 24), (302570, 23)],
+                [(45206, 13), (81662, 25), (72430, 21)],
+                [(41090, 15), (56478, 13), (55908, 17)],
             ],
         ),
         (
             "forest",
             [
-                [(30382, 14), (60276, 18), (74086, 20)],
-                [(100074, 25), (147272, 38), (184410, 35)],
-                [(241800, 33), (273428, 38), (263052, 37)],
-                [(35118, 10), (64200, 24), (59022, 19)],
-                [(27090, 8), (41322, 7), (39340, 8)],
+                [(46954, 25), (78412, 30), (93226, 31)],
+                [(130104, 35), (181252, 53), (222774, 51)],
+                [(288264, 45), (319892, 50), (309516, 49)],
+                [(39870, 14), (79572, 35), (71294, 29)],
+                [(34990, 13), (47998, 12), (46608, 15)],
             ],
         ),
     ] {
@@ -624,13 +624,13 @@ fn daylight_fitted_culling_matches_all_casters() {
             &town,
             None,
             None,
-            Some([(83686, 30), (164322, 38), (252214, 23)]),
+            Some([(106464, 53), (205040, 61), (298678, 47)]),
         ),
         (
             &forest,
             None,
             None,
-            Some([(78150, 36), (180242, 65), (256558, 71)]),
+            Some([(101242, 59), (218910, 89), (303022, 95)]),
         ),
         (&ridge, Some([0.; 2]), None, None),
         (&far, Some([9989., -9990.]), Some("open"), None),
@@ -832,7 +832,7 @@ fn check_bound(
             (sun, visibility::View::Sun(light.direction)),
         ];
         for (i, (matrix, view)) in passes.into_iter().enumerate() {
-            let [a, b] = [original, page].map(|p| {
+            let [[a, a_kit], [b, b_kit]] = [original, page].map(|p| {
                 let mut n = 0;
                 match &p.kind {
                     buffers::Kind::Indexed {
@@ -850,8 +850,25 @@ fn check_bound(
                         |_| n += 1,
                     ),
                 }
-                n
+                // Kit blocks and shared parts follow every page's meshes.
+                let mut kit = 0;
+                if let Some(blocks) = p.blocks.as_deref() {
+                    let cut = cut.filter(|_| i == 0);
+                    let hidden = cut.and_then(|id| blocks.roofs.get(id));
+                    visibility::ranges(&blocks.chunks, blocks.count, matrix, hidden, 36, |_| {
+                        kit += 1;
+                    });
+                    if let Some(parts) = &blocks.parts {
+                        let hidden = cut
+                            .and_then(|id| parts.roofs.get(id))
+                            .map_or(&[][..], Vec::as_slice);
+                        r.parts
+                            .draws(parts, Some(matrix), hidden, |_, _, _| kit += 1);
+                    }
+                }
+                [n, kit]
             });
+            assert_eq!(a_kit, b_kit);
             if let buffers::Kind::Indexed {
                 buildings, roofs, ..
             } = &page.kind
@@ -865,8 +882,8 @@ fn check_bound(
             } else {
                 assert_eq!(a, b);
             }
-            totals[0][i] += a;
-            totals[1][i] += b;
+            totals[0][i] += a + a_kit;
+            totals[1][i] += b + b_kit;
         }
     }
     assert!(reference.next().is_none());
@@ -947,8 +964,8 @@ fn building_visibility_peaks() {
     let target = r.target(size);
     // New peak, then per-pass budgets at the two former hot spots.
     for (name, limit, wide, narrow) in [
-        ("town", 36, [[11, 11], [13, 11]], [[24, 11], [23, 11]]),
-        ("forest", 82, [[35, 37], [37, 37]], [[45, 37], [44, 37]]),
+        ("town", 65, [[23, 23], [25, 23]], [[29, 23], [33, 23]]),
+        ("forest", 111, [[47, 49], [49, 49]], [[50, 49], [54, 49]]),
     ] {
         let pages = pair(&r, &load(name));
         let mut peak = (0, Camera::default());

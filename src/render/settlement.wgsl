@@ -269,10 +269,14 @@ fn block_sun(b: Block, i: u32) -> vec4f {
     return clip(scene.light, block_corner(b, i));
 }
 
+// A solid kit surface: its paint's alpha carries the finish.
+fn solid(p: vec3f, paint: vec4f) -> Surface {
+    let finish = u32(round(paint.a*255.));
+    return Surface(clip(scene.view, p),p,paint.rgb,vec2f(0.),finish,current(paint, finish));
+}
+
 fn block_surface(b: Block, i: u32) -> Surface {
-    let p = block_corner(b, i);
-    let finish = u32(round(b.paint.a*255.));
-    return Surface(clip(scene.view, p),p,b.paint.rgb,vec2f(0.),finish,current(b.paint, finish));
+    return solid(block_corner(b, i), b.paint);
 }
 
 @vertex fn block_shadow(b: Block, @builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
@@ -343,8 +347,7 @@ fn part_corner(b: Block, v: PartCorner) -> vec3f {
     } else if slot == 254u {
         paint = t.wall;
     }
-    let finish = u32(round(paint.a * 255.));
-    return Surface(clip(scene.view, p), p, paint.rgb, vec2f(0.), finish, current(paint, finish));
+    return solid(p, paint);
 }
 
 struct Body {

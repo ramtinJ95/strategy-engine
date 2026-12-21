@@ -1471,7 +1471,7 @@ fn zoom_changes_static_submission_without_reloading_or_advancing() {
         }
     }
     let [home, wide, street]: [_; 3] = counts.try_into().unwrap();
-    assert_eq!(wide.uploaded, 269_240);
+    assert_eq!(wide.uploaded, 315_704);
     // At 916 px, both fir pages (81 trees) use short lists.
     let coarse = wide.uploaded - 81 * 14;
     assert_eq!(wide.camera, coarse - 22_752);
@@ -1752,7 +1752,7 @@ fn replace_and_restore_a_town_shift() {
                 assert_eq!(f.traffic.unwrap().tick, 210);
                 assert_eq!(f.traffic.unwrap().work.unwrap().assigned, 8192);
                 assert!(f.view.camera.unwrap().span > 175.);
-                assert_eq!(f.view.stats.draw_calls, 24);
+                assert_eq!(f.view.stats.draw_calls, 48);
             }
             _ => {}
         }
