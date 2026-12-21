@@ -1284,19 +1284,23 @@ impl Session {
             | Command::Wall { .. } => None,
             _ => return self.apply_edit(command),
         };
-        let import = matches!(command, Command::Map { .. });
+        let import = matches!(&command, Command::Map { plan } if plan.cover.is_some());
         if self.world.cover.is_none() && !import {
             return self.apply_edit(command);
         }
-        let before = self.world.clone();
+        // Build the candidate in place: lift the cover, apply the edit (an
+        // imported plan's cover arrives lifted from the map arm), plant.
+        let current = self.world.clone();
         self.world.lift_cover(named.as_deref());
-        // An imported plan's cover arrives lifted from the map arm.
-        let applied = self.apply_edit(command).map(|_| ());
-        if let Err(reason) = applied.and_then(|()| self.world.plant_cover()) {
-            self.world = before;
-            return Err(reason);
-        }
-        self.world.share_models(&before);
+        let built = self
+            .apply_edit(command)
+            .map(|_| ())
+            .and_then(|()| self.world.plant_cover());
+        let mut candidate = std::mem::replace(&mut self.world, current);
+        built?;
+        // Admission judges the finished candidate before it is published.
+        candidate.share_models(&self.world);
+        self.world.commit(candidate)?;
         Ok(Reply::Applied)
     }
 

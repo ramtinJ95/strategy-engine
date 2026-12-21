@@ -35,6 +35,10 @@ pub struct Cover {
     /// slot finds no room. A slot missing here, or whose site no longer
     /// matches its stamp, is authored.
     slots: BTreeMap<String, String>,
+    /// Lifted off the map while an edit to an earlier layer is evaluated.
+    #[serde(skip)]
+    #[schemars(skip)]
+    lifted: bool,
 }
 
 fn stamp(site: &crate::Site) -> String {
@@ -56,6 +60,7 @@ impl Cover {
         plan: fn(&T) -> &crate::Site,
         named: Option<&str>,
     ) {
+        self.lifted = true;
         self.slots.retain(|id, value| {
             if Some(id.as_str()) == named {
                 return false;
@@ -92,6 +97,7 @@ impl Cover {
             rocks: recipe.rocks,
             forest: recipe.forest,
             slots: BTreeMap::new(),
+            lifted: false,
         };
         cover.slots = cover.ids().map(|id| (id, String::new())).collect();
         cover.stamp(world);
@@ -188,8 +194,14 @@ impl World {
             .recipe(self)?
             .scatter_where(self, |id| cover.slots.contains_key(id));
         cover.stamp(self);
+        cover.lifted = false;
         self.cover = Some(cover);
         Ok(())
+    }
+
+    /// A candidate still being evaluated: its generated cover is lifted.
+    pub(crate) fn cover_lifted(&self) -> bool {
+        self.cover.as_ref().is_some_and(|c| c.lifted)
     }
 }
 
@@ -427,6 +439,14 @@ mod tests {
         for id in world.cover_ids() {
             world.check_plot(id, &world.sites[id]).unwrap();
         }
+        // The walled plan reopens as itself, admitted with its cover.
+        let mut reopened = Session::default();
+        reopened
+            .execute(Command::Map {
+                plan: serde_json::from_value(serde_json::to_value(world).unwrap()).unwrap(),
+            })
+            .unwrap();
+        assert_eq!(sites(&reopened.world), sites(world));
         // A pass too narrow for the wall's level ground is refused.
         let narrow = crate::Relief {
             half_pass: 6,
