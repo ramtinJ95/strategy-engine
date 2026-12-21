@@ -796,6 +796,7 @@ package without invalidating genuinely dry regions.
 - [ ] Reject hostile `legs` lengths 0 and 257 and out-of-bounds shuttle trip numbers and start ticks in slot tests
 - [ ] [Save and resume a delivery after its full journal has been retired](testing.md#save-after-the-full-journal-fills)
 - [ ] [Compare a paused resident delivery in the viewer and agent at two camera stops](testing.md#compare-a-resumed-delivery-in-the-viewer-and-agent)
+- [ ] Decide how `--slot` should open existing revision and slot IDs starting with `-` without treating options as IDs.
 - [ ] Strengthen the detached-view recording check: only `recorder.is_none()` detects recording after checkpoint history retires; ticks 541–1,420 have no orders
 - [ ] Check whether returning early on Reload resets sidebar scroll (inferred from egui, not observed)
 - [ ] Decide when to clear a reload error that stays in the banner through play, steps and camera moves

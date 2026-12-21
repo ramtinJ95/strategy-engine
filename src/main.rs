@@ -86,6 +86,8 @@ struct ErrorReply<'a> {
 const VIEWER_USAGE: &str = "strategy-engine --viewer [MAP.json|SCENE.jsonl|MAP.sqlite|--slot DIR REV SLOT] [--screenshot FILE.png]";
 #[cfg(feature = "viewer")]
 const DRIVE_USAGE: &str = "strategy-engine --drive [--compact] [MAP.json|SCENE.jsonl|MAP.sqlite|--slot DIR REV SLOT] or --drive --schema";
+#[cfg(feature = "viewer")]
+const SLOT_USAGE: &str = "--slot: DIR, REV and SLOT must not start with '-'";
 
 #[cfg(feature = "viewer")]
 fn viewer_input(args: &[String]) -> Option<strategy_engine::viewer::Input<'_>> {
@@ -184,7 +186,7 @@ fn main() -> io::Result<ExitCode> {
             return Ok(ExitCode::SUCCESS);
         }
         let Some(input) = viewer_input(rest) else {
-            eprintln!("usage: {DRIVE_USAGE}");
+            eprintln!("usage: {DRIVE_USAGE}\n       {SLOT_USAGE}");
             return Ok(ExitCode::from(2));
         };
         let mut driver = match Driver::from_input(input) {
@@ -208,7 +210,7 @@ fn main() -> io::Result<ExitCode> {
             rest => (rest, None),
         };
         let Some(input) = viewer_input(rest) else {
-            eprintln!("usage: {VIEWER_USAGE}");
+            eprintln!("usage: {VIEWER_USAGE}\n       {SLOT_USAGE}");
             return Ok(ExitCode::from(2));
         };
         return match input.run(shot) {
@@ -372,7 +374,7 @@ fn main() -> io::Result<ExitCode> {
             "       strategy-engine --regions [--render|--navigation] REGION.sqlite or --regions --schema"
         );
         #[cfg(feature = "viewer")]
-        eprintln!("       {VIEWER_USAGE}\n       {DRIVE_USAGE}");
+        eprintln!("       {VIEWER_USAGE}\n       {DRIVE_USAGE}\n       {SLOT_USAGE}");
         return Ok(ExitCode::from(2));
     }
 

@@ -543,6 +543,11 @@ normal SQLite crash recovery. Close the writer first. The viewer releases
 the lock before presenting a paused, private copy. No save runs on a tick,
 edit or exit.
 
+None of the three `--slot` arguments may start with `-`. For a directory
+such as `-saves`, use `./-saves`. For revision or slot IDs starting with
+`-` (for example, `-grain`), use `--scenario` to reopen the save. Neither
+`--viewer` nor `--drive` accepts those IDs with `--slot`.
+
 Try the mill at tick 540 with the default build and a graphics adapter.
 One grain has arrived and the second is still being carried. Compare a
 second of playback at two display rates, then discard the local progress.
