@@ -67,10 +67,18 @@ fn live_pass_edits_match_resident_admission_and_custody() {
     same(&mut s, &mut r, closure("pass", "close")).unwrap();
     same(&mut s, &mut r, supply()).unwrap();
     step(&mut s, &mut r, 340);
-    assert!(s.cache.traffic().unwrap().agents[0].position.unwrap().x < -3.);
+    let at = s.cache.traffic().unwrap().agents[0].position.unwrap();
+    assert!(at.x < -3.);
+    let parcel = crate::Site::new([at.x, at.z], [5., 5.], None);
     same(&mut s, &mut r, closure("pass", "open")).unwrap();
+    // The carrier is still on the old detour even though the next trip
+    // has switched to the pass. Only the unfinished leg reserves ground.
+    let traffic = s.cache.traffic().unwrap();
+    assert!(traffic.check_retained_paths(&parcel).is_err());
     step(&mut s, &mut r, 2200);
-    assert_eq!(s.cache.traffic().unwrap().status, TrafficStatus::Complete);
+    let traffic = s.cache.traffic().unwrap();
+    traffic.check_retained_paths(&parcel).unwrap();
+    assert_eq!(traffic.status, TrafficStatus::Complete);
     same(&mut s, &mut r, closure("west", "close")).unwrap();
     assert_eq!(s.navigation().unwrap().closed.as_deref(), Some("west"));
     same(&mut s, &mut r, closure("west", "open")).unwrap();

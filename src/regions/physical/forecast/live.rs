@@ -280,6 +280,11 @@ pub(in crate::regions) fn prepare(
         }
         _ => return prepare_edit(action, prepared, sim, store, nav, recipe, revision),
     };
+    if let Some(Trial::Traffic(t)) = trial
+        && let Plot::Moved(site) | Plot::Placed(site) = &plot
+    {
+        t.check_retained_paths(site)?;
+    }
     // Only the storage owner can observe this candidate. Compile every
     // profile against it, then publish once or restore the previous plot.
     let old = store.plots.insert(id.clone(), plot);

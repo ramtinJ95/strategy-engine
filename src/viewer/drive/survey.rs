@@ -189,7 +189,10 @@ fn streamed_vacancy_becomes_a_working_store() {
         assert!(s.covered && s.ready);
         assert_eq!(frame.view.editor_error.is_some(), shot == 1);
         match shot {
-            1 => assert!(edits.vacancy.is_none()),
+            1 => {
+                assert!(edits.vacancy.is_none());
+                assert!(frame.view.editor_error.unwrap().contains("occupied"));
+            }
             2 => {
                 let vacant = edits.vacancy.as_ref().unwrap();
                 assert_eq!(vacant.id, "plot4");
@@ -237,6 +240,9 @@ fn streamed_bakery_receives_flour_at_the_moved_door() {
         let moved = frame.view.roads.unwrap().last_move.as_ref();
         assert!(s.covered && s.ready);
         assert_eq!(frame.view.editor_error.is_some(), shot == 2);
+        if shot == 2 {
+            assert!(frame.view.editor_error.unwrap().contains("occupied"));
+        }
         match shot {
             1 | 2 => {
                 assert!(moved.is_none());
