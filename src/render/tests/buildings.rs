@@ -316,10 +316,6 @@ fn roof_loss_keeps_the_exposed_room_and_releases_the_shadow() {
     let pages = pair(&r, &s.world);
     let [_, gone] = compare(&mut r, &pages, &target, cam, None);
     let exposed = r.readback(&target.output).unwrap();
-    assert!(
-        depth != r.readback(r.shadow.texture()).unwrap(),
-        "removal kept sun depth"
-    );
     let t = gone.last_static;
     assert_eq!([t.uploaded, t.camera, t.shadow], [open; 3]);
     // The floor pick at (-2, 0) stays in the west wall's shade.
@@ -327,6 +323,8 @@ fn roof_loss_keeps_the_exposed_room_and_releases_the_shadow() {
     assert_ne!(roof[floor..floor + 4], lifted[floor..floor + 4]);
     assert_eq!(lifted[floor..floor + 4], exposed[floor..floor + 4]);
 
+    // The lower ceiling changes the sun matrices. Prove shadow loss
+    // on the grass, not by comparing depth bytes across those projections.
     // Noon sun (-.65, 1, .42): project (x,h,z) to (x+.65h,z-.42h).
     // Ridge (h=5.5, z=0, x up to 3.46) reaches (7.035,-2.31).
     // On the south slope h=5.5-2.41z/3; z=0.12..0.35 m

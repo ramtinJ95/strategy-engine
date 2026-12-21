@@ -82,6 +82,8 @@ fn deliveries_do_not_allocate_on_tick_or_leg_changes() {
         strategy_engine::MotionStatus::Blocked { .. }
     ));
 
+    // The walker stops at the closed door just as on the intact house.
+    // This checks allocation after the swap, not roof-dependent movement.
     rig.load_support_fixture(include_str!("../scenes/support-roof.json"))
         .unwrap();
     rig.remove_support("rig", "roof").unwrap();

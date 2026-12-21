@@ -527,8 +527,8 @@ impl<'a> Mesh<'a> {
     // Slide only the roof forward. Section order and vertex IDs (including
     // the moving door tail) are unchanged; rebase each tail at page end.
     fn detach_room(&mut self, first: usize, site: &crate::PlacedSite, tails: &mut [Tail; 2]) {
-        // Check the physical assembly, not the plan or the camera cutaway.
-        // After roof loss keep both interiors in the shell for eye AND sun.
+        // Only a final Roof allows detachment, as before. without_roof
+        // leaves Interior last, so the room stays in the shell for eye and sun.
         let Some((roof, body)) = self.sections[first..]
             .split_last_mut()
             .filter(|(last, _)| last.part == Part::Roof)

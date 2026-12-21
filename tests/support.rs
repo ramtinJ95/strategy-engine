@@ -87,6 +87,9 @@ fn roof_loss_opens_the_room_without_replacing_the_plan() {
         json!({"result":"support_removed","site":"rig","slot":"roof","settled":null})
     );
     assert_eq!(at(&mut s, pick(None)), lifted);
+    // Unlike an authored open hall, the plan still has a roof. Asking
+    // to lift it is accepted but changes nothing in the damaged model.
+    assert_eq!(at(&mut s, pick(Some("rig"))), lifted);
     assert!(at(&mut s, rain)["cover"].is_null());
     let landed = at(&mut s, drop);
     assert_eq!(landed["hit"]["part"], "floor");
@@ -104,6 +107,19 @@ fn roof_loss_opens_the_room_without_replacing_the_plan() {
         digest
     );
     refused(&mut s, "roof", "support group is no longer attached");
+}
+
+#[test]
+fn roof_fixture_refuses_an_open_hall_without_replacing_the_rig() {
+    let mut s = rig(ROOF);
+    let before = observe(&mut s);
+    let map: Value = serde_json::from_str(include_str!("../scenes/open-hall.jsonl")).unwrap();
+    let hall = &map["plan"]["sites"]["hall"];
+    assert_eq!(
+        s.load_support_fixture(&hall.to_string()).unwrap_err(),
+        "support fixture requires a fitted roof"
+    );
+    assert_eq!(observe(&mut s), before);
 }
 
 #[test]
