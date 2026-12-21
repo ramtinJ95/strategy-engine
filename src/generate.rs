@@ -210,18 +210,35 @@ struct Street {
     doors: [Side; 2],
 }
 
+impl crate::Bench {
+    // The pinned street is part of the bake, even when closed. Its endpoints
+    // determine the same grade without regenerating the river on a live edit.
+    fn along([a, b]: [IVec2; 2]) -> Self {
+        let margin = if a.x == b.x {
+            IVec2::new(10, 1)
+        } else {
+            IVec2::new(1, 10)
+        };
+        Self {
+            min: (a.min(b) - margin).to_array(),
+            max: (a.max(b) + margin).to_array(),
+        }
+    }
+}
+
 impl Street {
+    const HALF_LENGTH: i32 = 10;
+
     fn at(self, x: i32, z: i32) -> IVec2 {
         self.center + self.right * x + self.right.perp() * z
     }
 
+    fn ends(self) -> [IVec2; 2] {
+        [-Self::HALF_LENGTH, Self::HALF_LENGTH].map(|z| self.at(0, z))
+    }
+
     fn bench(self) -> crate::Bench {
-        let a = self.at(-10, -11);
-        let b = self.at(10, 11);
-        crate::Bench {
-            min: a.min(b).to_array(),
-            max: a.max(b).to_array(),
-        }
+        crate::Bench::along(self.ends())
     }
 
     // Measure the cut to the street datum, including one untouched dry
@@ -365,6 +382,22 @@ impl Recipe {
         }
     }
 
+    pub(crate) fn baked_bench(self, pass: &[DVec2]) -> Option<crate::Bench> {
+        // A river without a suitable bench has the original through road.
+        let [a, b] = pass else { return None };
+        let extent = (*a - *b).abs();
+        if self.siting != Siting::Riverside
+            || a.round() != *a
+            || b.round() != *b
+            || extent.min_element() != 0.
+            || extent.max_element() != f64::from(2 * Street::HALF_LENGTH)
+        {
+            return None;
+        }
+        let bench = crate::Bench::along([a.as_ivec2(), b.as_ivec2()]);
+        bench.fits(self.highland_relief()).then_some(bench)
+    }
+
     pub(crate) fn pass(self, session: &mut Session) -> Result<(), String> {
         let half = f64::from(self.side) / 2.;
         let bank = (self.siting == Siting::Riverside)
@@ -379,9 +412,7 @@ impl Recipe {
                 .grade(street.bench())?;
             (
                 street,
-                [-10, 10]
-                    .map(|z| street.at(0, z).as_dvec2().to_array())
-                    .to_vec(),
+                street.ends().map(|p| p.as_dvec2().to_array()).to_vec(),
             )
         } else {
             // Dry recipes and rivers without a suitable bench keep the pass.

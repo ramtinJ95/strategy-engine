@@ -1054,6 +1054,7 @@ impl World {
             }
             _ => plan.bake()?,
         };
+        terrain.bench = None;
         terrain.fills = fills;
         terrain.check_fills(self, hydrology.is_some())?;
         self.check_span_relief(&terrain)?;

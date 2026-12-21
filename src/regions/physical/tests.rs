@@ -51,6 +51,33 @@ impl Drop for Package {
     }
 }
 
+#[test]
+fn riverside_cross_street_stops_at_the_same_grade_after_baking() {
+    let mut scene: serde_json::Value = serde_json::from_str(RIVER).unwrap();
+    scene["recipe"]["siting"] = json!("riverside");
+    let pkg = Package::new(&scene.to_string());
+    let mut resident = pkg.resident();
+    let mut stream = pkg.stream();
+    let pass = &resident.world.roads["pass"];
+    let center = (pass[0] + pass[1]) * 0.5;
+    let across = (pass[1] - pass[0]).normalize().perp();
+    for (length, accepted) in [(12., false), (6., true)] {
+        let road = json!({"op":"road","id":"spur","points":[center, center + across * length]});
+        assert_eq!(
+            resident
+                .execute(serde_json::from_value(road.clone()).unwrap())
+                .is_ok(),
+            accepted
+        );
+        assert_eq!(
+            stream
+                .execute(serde_json::from_value(road).unwrap())
+                .is_ok(),
+            accepted
+        );
+    }
+}
+
 fn order(route: serde_json::Value) -> serde_json::Value {
     json!({"op":"forecast","route":route,"speed":3.,"width":0.3,"height":3.})
 }

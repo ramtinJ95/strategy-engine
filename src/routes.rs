@@ -462,23 +462,17 @@ impl crate::Relief {
         blocked
     }
 
-    pub(crate) fn blocks_road(self, points: &[DVec2]) -> bool {
-        crosses_band(points, &self.bands(ROAD_RADIUS))
+    pub(crate) fn blocks_road(self, points: &[DVec2], bench: Option<crate::Bench>) -> bool {
+        let bounds = self.ungraded(bench, ROAD_RADIUS);
+        points
+            .windows(2)
+            .any(|p| bounds.iter().any(|b| b.cuts(p[0], p[1])))
     }
-}
-
-fn crosses_band(points: &[DVec2], bounds: &[Bounds]) -> bool {
-    points
-        .windows(2)
-        .any(|p| bounds.iter().any(|b| b.cuts(p[0], p[1])))
 }
 
 impl crate::terrain::Field {
     pub(crate) fn blocks_road(&self, points: &[DVec2]) -> bool {
-        if self.bench.is_none() {
-            return self.plan.blocks_road(points);
-        }
-        crosses_band(points, &self.plan.ungraded(self.bench, ROAD_RADIUS))
+        self.plan.blocks_road(points, self.bench)
     }
 
     pub(crate) fn conflicts(&self, site: &Site) -> bool {

@@ -46,7 +46,12 @@ impl Map<'_> {
         }
         // Plain roads, unlike native ribbons, need a graded strip. Check
         // the same relief plan as the resident editor without baking it.
-        if recipe.highland_relief().blocks_road(&line) {
+        let bench = self
+            .nav
+            .roads()
+            .find(|(name, _)| *name == "pass")
+            .and_then(|(_, pass)| recipe.baked_bench(pass));
+        if recipe.highland_relief().blocks_road(&line, bench) {
             return Err("road would enter an ungraded relief band".into());
         }
         let mut edit = Session::default();
