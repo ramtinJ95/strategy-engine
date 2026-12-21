@@ -31,3 +31,13 @@ cc = { version = "1", optional = true }
 
 [dev-dependencies]
 wgpu = { version = "30", features = ["noop"] }
+
+[profile.dev]
+# Keep file:line in backtraces while avoiding huge DWARF tables in target/.
+# Override on demand for interactive debugging with CARGO_PROFILE_DEV_DEBUG=2.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+# Skip debuginfo for heavy third-party dependencies (wgpu, eframe, rusqlite, etc.).
+debug = false
+
