@@ -51,7 +51,13 @@ impl Model {
         }
     }
 
-    pub(super) fn landmark(&mut self, kit: Landmark, roof: &RoofFrame, cap: Paint) {
+    pub(super) fn landmark(
+        &mut self,
+        kit: Landmark,
+        roof: &RoofFrame,
+        site: &super::Site,
+        tile: Paint,
+    ) {
         let RoofFrame {
             eaves,
             axis,
@@ -86,7 +92,10 @@ impl Model {
                     );
                 }
             }
-            Landmark::Lantern => self.lantern(ridge, roof, cap),
+            Landmark::Lantern => {
+                let peak = if site.loading_bay() { 0.88 } else { 1.72 };
+                self.lantern(ridge, roof, super::lantern_tile(site, tile), peak);
+            }
         }
     }
 
@@ -117,12 +126,12 @@ impl Model {
         }
     }
 
-    fn lantern(&mut self, ridge: Vec3, roof: &RoofFrame, cap: Paint) {
+    fn lantern(&mut self, ridge: Vec3, roof: &RoofFrame, cap: Paint, peak: f32) {
         self.tower(
             ridge - UP * roof.rise,
             roof.rise + 1.18,
             1.21,
-            1.72,
+            peak,
             cap,
             roof,
         );
@@ -137,7 +146,11 @@ impl Model {
                 );
             }
         }
-        self.block(ridge + UP * 2.94, Vec3::splat(0.25), super::LANTERN_CAP);
+        self.block(
+            ridge + UP * (1.22 + peak),
+            Vec3::splat(0.25),
+            super::LANTERN_CAP,
+        );
     }
 
     fn sails(&mut self, end: Vec3, roof: &RoofFrame) {

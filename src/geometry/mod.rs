@@ -8,6 +8,7 @@ mod house;
 mod landmark;
 pub(crate) mod nature;
 mod probe;
+mod store;
 mod support;
 mod watermill;
 use crate::{Finish, Landmark, Part, Site};
