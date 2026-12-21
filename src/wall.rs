@@ -8,6 +8,13 @@ use crate::{
 use glam::DVec2;
 use std::collections::BTreeMap;
 
+/// Every joint along a line lies on this grid, so neighbouring pieces
+/// share one exact number for the edge between them: every sum and half
+/// of a grid value is exact, in memory and in a saved plan. A kit keeps
+/// its tower size and opening width on twice the grid, so their halves
+/// land on it.
+pub(crate) const JOINT: f64 = 1. / 64.;
+
 pub(crate) fn arm(end: [i32; 2], tower: [i32; 2]) -> Result<DVec2, String> {
     let delta = glam::IVec2::from(end).as_dvec2() - glam::IVec2::from(tower).as_dvec2();
     if delta.abs().min_element() != 0. || !(4.0..=82.).contains(&delta.abs().max_element()) {
@@ -30,6 +37,13 @@ impl Site {
     /// A road over this plot that no opening of it admits.
     pub(crate) fn crosses(&self, road: &crate::Road) -> bool {
         self.blocks(road) && !self.admits(road)
+    }
+
+    /// The axis (0 for x, 1 for z) a barrier piece's line runs along: the
+    /// long side of its plot, which every kit the loader accepts keeps
+    /// longer than the short side.
+    pub(crate) fn line_axis(&self) -> usize {
+        usize::from(self.size.x < self.size.y)
     }
 
     pub(crate) fn gate(&self) -> bool {
@@ -67,7 +81,7 @@ impl Site {
         if !self.gate() || !road.supports_gate() {
             return false;
         }
-        let axis = usize::from(self.size.x < self.size.y);
+        let axis = self.line_axis();
         let across = 1 - axis;
         let bounds = self.parcel(crate::routes::ROAD_RADIUS);
         let mut cuts = road.windows(2).filter(|p| bounds.cuts(p[0], p[1]));
@@ -132,17 +146,7 @@ fn lay(
     openings: &[[i32; 2]],
 ) -> Result<Vec<(String, Site)>, String> {
     let name = KitName::named(kit_name)?;
-    layout(name.kit(), name, id, points, openings)
-}
-
-// Every length comes from `kit`; `name` only labels the pieces.
-fn layout(
-    kit: &Kit,
-    name: KitName,
-    id: &str,
-    points: [[i32; 2]; 3],
-    openings: &[[i32; 2]],
-) -> Result<Vec<(String, Site)>, String> {
+    let kit: &Kit = name.kit();
     let [start, tower, end] = points;
     let corner = glam::IVec2::from(tower).as_dvec2();
     let arms = [('a', arm(start, tower)?), ('b', arm(end, tower)?)];
@@ -184,6 +188,12 @@ fn layout(
         let length = delta.abs().max_element();
         let axis = delta / length;
         let size = |width, depth| axis.abs() * width + axis.perp().abs() * depth;
+        if length <= half_tower {
+            return Err(format!(
+                "wall arm {arm} ends inside the {} m tower and lays no piece",
+                kit.tower.size
+            ));
+        }
         let mut start = half_tower;
         let mut panel = 0;
         gates.sort_by(f64::total_cmp);
@@ -201,15 +211,13 @@ fn layout(
                 ));
             }
             // The fewest panels no longer than the kit allows fill the span
-            // exactly; a whole-metre span keeps whole-metre panels.
+            // exactly. Joints fall on whole metres when the span is whole,
+            // else on the joint grid; either way each panel's length is a
+            // whole number of steps between the kit's whole-metre bounds.
             let count = (span / longest).ceil() as usize;
-            let mark = |i: usize| {
-                if span.fract() == 0. {
-                    (span as usize * i / count) as f64
-                } else {
-                    span * i as f64 / count as f64
-                }
-            };
+            let unit = if span.fract() == 0. { 1. } else { JOINT };
+            let steps = (span / unit) as usize;
+            let mark = |i: usize| (steps * i / count) as f64 * unit;
             for i in 0..count {
                 let lo = start + mark(i);
                 let hi = start + mark(i + 1);
@@ -376,8 +384,13 @@ impl World {
                 site.set_gate_closed(self.sites[*old].gate_closed());
                 name.clone_from(old);
             } else {
+                // Ids are shared by sites, roads and spans.
                 *name = free
-                    .find(|id| !self.sites.contains_key(id))
+                    .find(|id| {
+                        !self.sites.contains_key(id)
+                            && !self.roads.contains_key(id)
+                            && !self.spans.contains_key(id)
+                    })
                     .expect("unbounded ids");
                 fitted = Some(name.clone());
             }
@@ -784,47 +797,158 @@ fn fit_opening_relays_a_laid_line_and_keeps_its_gates() {
 }
 
 #[test]
-fn a_kit_with_other_dimensions_lays_its_arms_without_gaps() {
-    let frame = r#"{ "frame": { "post": 0.4, "height": 4, "walk": 3, "top": [] } }"#;
-    let tower =
-        r#"{ "frame": { "post": 0.4, "deck": 3, "eave": 2, "roof": 1, "breastwork": [] } }"#;
-    let kit = |length: &str| {
+fn the_palisade_kit_lays_closes_and_fits_from_its_own_data() {
+    use crate::{ClosureAction::Close, Command, Session};
+    let mut terrace = Session::default();
+    for line in include_str!("../scenes/terrace.jsonl").lines() {
+        let line = line.replace(
+            r#""openings":[[14,4]]"#,
+            r#""openings":[[14,4]],"kit":"palisade""#,
+        );
+        run(&mut terrace, serde_json::from_str(&line).unwrap()).unwrap();
+    }
+    let gate = &terrace.world.sites["watch-gate1"];
+    assert_eq!(gate.barrier.as_ref().unwrap().kit.name(), "palisade");
+    // Its 4.5 m tower leaves quarter-metre spans; each arm is still covered
+    // from the tower face to its end, piece to piece.
+    let tower = terrace.world.sites["watch"].center;
+    for axis in [DVec2::NEG_X, DVec2::NEG_Y] {
+        let mut spans: Vec<_> = (terrace.world.sites.iter())
+            .filter(|(id, site)| id.starts_with("watch-") && site.defence())
+            .map(|(_, site)| (site.center - tower, site.size.dot(axis.abs()) * 0.5))
+            .filter(|&(offset, _)| direction(offset) == axis)
+            .map(|(offset, reach)| [offset.dot(axis) - reach, offset.dot(axis) + reach])
+            .collect();
+        spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        assert_eq!(spans[0][0], 2.25);
+        assert!(spans.windows(2).all(|w| w[0][1] == w[1][0]), "{spans:?}");
+        assert_eq!(spans.last().unwrap()[1], 12.);
+    }
+    let close = Command::GateClosure {
+        id: "watch-gate1".into(),
+        action: Close,
+    };
+    run(&mut terrace, close).unwrap();
+    // Closed leaves fill the 2.8 m between the gate posts, not the 2.5 m
+    // of the stone arch: blocking follows the kit.
+    let leaves = terrace.world.sites["watch-gate1"].closed_leaves().unwrap();
+    assert!((2.5..2.8).contains(&(leaves.max.x - leaves.min.x)));
+    let fit = Command::FitOpening {
+        wall: "watch".into(),
+        at: [18, -3],
+    };
+    run(&mut terrace, fit).unwrap();
+    assert!(terrace.world.sites["watch-gate1"].gate_closed());
+    // Every arm length the wall command takes lays, reopens and, split
+    // off the whole metre, takes a fitted opening: neighbours share each
+    // joint exactly, so admission never reads a rounding as an overlap.
+    for length in 5..=82 {
+        let mut open = Session::default();
+        let wall = serde_json::json!({
+            "op": "wall", "id": "w", "kit": "palisade",
+            "points": [[length, 0], [0, 0], [0, 8]],
+        });
+        run(&mut open, serde_json::from_value(wall).unwrap()).unwrap();
+        if length >= 13 {
+            run(
+                &mut open,
+                Command::FitOpening {
+                    wall: "w".into(),
+                    at: [7, 0],
+                },
+            )
+            .unwrap();
+        }
+    }
+    // A recipe line names its kit only when it is not stone, so stone
+    // recipes keep the identity of their existing bakes.
+    let recipe = |wall: serde_json::Value| {
+        let mut recipe = crate::Recipe {
+            landscape: crate::Landscape::Highlands,
+            ..Default::default()
+        };
+        recipe.walls = [serde_json::from_value(wall).unwrap()][..]
+            .try_into()
+            .unwrap();
+        recipe
+    };
+    let points = serde_json::json!([[-20, -20], [0, -20], [0, -40]]);
+    let stone = recipe(serde_json::json!({ "points": points }));
+    let named = recipe(serde_json::json!({ "kit": "stone", "points": points }));
+    let palisade = recipe(serde_json::json!({ "kit": "palisade", "points": points }));
+    assert!(!serde_json::to_string(&named).unwrap().contains("kit"));
+    let id = crate::regions::identity::recipe_id;
+    assert_eq!(id(named).unwrap(), id(stone).unwrap());
+    assert_ne!(id(palisade).unwrap(), id(stone).unwrap());
+}
+
+#[test]
+fn the_kit_check_refuses_what_a_wall_command_could_not_lay() {
+    let kit = |panel: &str, tower: f64, opening: &str| {
         format!(
-            r#"{{"wide": {{
+            r#"{{"test": {{
                 "palette": {{ "footing": [1,1,1,"stone"], "body": [1,1,1,"stone"], "trim": [1,1,1,"stone"],
                   "cap": [1,1,1,"stone"], "timber": [1,1,1,"timber"], "roof": [1,1,1,"tile"],
                   "leaf": [1,1,1,"oak"], "leaf_shade": [1,1,1,"oak"] }},
-                "panel": {{ "thickness": 0.8, "length": {length} }},
-                "tower": {{ "size": 5, "form": {tower} }},
-                "opening": {{ "width": 3, "depth": 2.5, "form": {frame} }},
-                "section": [ {{ "course": {{ "y": 1, "height": 2, "depth": 0.8, "paint": "body" }} }} ]
+                "panel": {panel},
+                "tower": {{ "size": {tower}, "form": {{ "frame": {{ "post": 0.4, "deck": 3, "eave": 2, "roof": 1, "breastwork": [] }} }} }},
+                "opening": {opening},
+                "section": []
             }}}}"#
         )
     };
-    assert!(crate::barrier::load(&kit("[3, 5]")).is_err());
-    let kits = crate::barrier::load(&kit("[3, 6]")).unwrap();
-    let wide = &kits[0].1;
-    let name = KitName::named("stone").unwrap();
-    let points = [[-17, 0], [0, 0], [0, 10]];
-    let pieces = layout(wide, name, "w", points, &[[-9, 0]]).unwrap();
-    // Each arm is covered from the tower face to its end, piece to piece.
-    for (axis, end) in [(DVec2::NEG_X, 17.), (DVec2::Y, 10.)] {
-        let mut spans: Vec<_> = pieces[1..]
-            .iter()
-            .map(|(_, site)| site)
-            .filter(|site| direction(site.center).dot(axis) == 1.)
-            .map(|site| {
-                let reach = site.size.dot(axis.abs()) * 0.5;
-                let d = site.center.dot(axis);
-                if site.piece() == Some(Piece::Panel) {
-                    assert!((3. ..=6.).contains(&(reach * 2.)), "{reach}");
-                }
-                [d - reach, d + reach]
-            })
-            .collect();
-        spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
-        assert_eq!(spans[0][0], 2.5);
-        assert!(spans.windows(2).all(|w| w[0][1] == w[1][0]), "{spans:?}");
-        assert_eq!(spans.last().unwrap()[1], end);
+    let panel = r#"{ "thickness": 1.2, "length": [2, 5] }"#;
+    let frame = |width: f64, depth: f64, post: f64, walk: f64| {
+        format!(
+            r#"{{ "width": {width}, "depth": {depth}, "form": {{ "frame": {{ "post": {post}, "height": 4, "walk": {walk},
+                "top": [{{ "course": {{ "y": 0, "height": 0.24, "depth": 1.4, "paint": "timber" }} }}] }} }} }}"#
+        )
+    };
+    let gate = frame(3.5, 3., 0.35, 3.);
+    let load =
+        |panel: &str, tower, opening: &str| crate::barrier::load(&kit(panel, tower, opening));
+    load(panel, 5., &gate).unwrap();
+    for (panel, tower, opening) in [
+        // Thinner than any site may be.
+        (
+            r#"{ "thickness": 0.8, "length": [2, 5] }"#,
+            5.,
+            gate.clone(),
+        ),
+        // A 5.5 m span fits neither one panel nor two.
+        (
+            r#"{ "thickness": 1.2, "length": [3, 5] }"#,
+            5.,
+            gate.clone(),
+        ),
+        // A 5.5 m panel is longer than a streamed region reads back.
+        (
+            r#"{ "thickness": 1.2, "length": [3, 6] }"#,
+            5.,
+            gate.clone(),
+        ),
+        // So is an 8 m tower, which would also swallow a 4 m arm whole.
+        (panel, 8., gate.clone()),
+        // A tower thinner than its panels lets the arms cross at the corner.
+        (
+            r#"{ "thickness": 1.8, "length": [2, 5] }"#,
+            1.5,
+            gate.clone(),
+        ),
+        // Half a 4.9 m tower is off the joint grid.
+        (panel, 4.9, gate.clone()),
+        // A square plot cannot say which way the road runs.
+        (panel, 5., frame(3., 3., 0.4, 3.)),
+        // Open leaves would swing past the reserved depth.
+        (panel, 5., frame(5., 2., 0.3, 3.)),
+        // Open leaves' handles reach into the road between 0.4 m posts.
+        (panel, 5., frame(3., 2.5, 0.4, 3.)),
+        // A walk at 2 m puts its beam in a carrier's way.
+        (panel, 5., frame(3.5, 3., 0.35, 2.)),
+    ] {
+        assert!(
+            load(panel, tower, &opening).is_err(),
+            "{panel} {tower} {opening}"
+        );
     }
 }

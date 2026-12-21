@@ -8,11 +8,7 @@ const UP: Vec3 = Vec3::Y;
 
 impl Model {
     pub(super) fn courses(&mut self, site: &Site, kit: &Kit) {
-        let along = if site.size.x > site.size.y {
-            Vec3::X
-        } else {
-            Vec3::Z
-        };
+        let along = [Vec3::X, Vec3::Z][site.line_axis()];
         self.run(along, site.size.max_element() as f32, &kit.section, kit);
     }
 
