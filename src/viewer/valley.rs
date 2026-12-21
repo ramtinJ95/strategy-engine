@@ -1,5 +1,5 @@
-//! Resident river plans. A seed edits the land under the current layout;
-//! it never rerolls the settlement or scatters replacement trees.
+//! Resident river plans. A seed edits the land under the current layout:
+//! authored sites and roads stay and must fit, generated cover follows.
 use super::{Editor, GOLD, MUTED, Ui, Workbench, egui};
 use crate::{Command, Hydrology, Relief, Session, World};
 use serde::Serialize;
@@ -48,7 +48,30 @@ enum State {
     Preview {
         #[serde(skip)]
         candidate: Box<Session>,
+        cover: Follow,
     },
+}
+
+/// How the generated cover of a preview differs from the committed map.
+#[derive(Clone, Copy, Serialize)]
+struct Follow {
+    generated: usize,
+    moved: usize,
+}
+
+impl Follow {
+    fn new(committed: &World, candidate: &World) -> Self {
+        let mut follow = Self {
+            generated: 0,
+            moved: 0,
+        };
+        for id in candidate.cover_ids() {
+            follow.generated += 1;
+            let now = candidate.sites.get(id).map(|s| s.center);
+            follow.moved += usize::from(committed.sites.get(id).map(|s| s.center) != now);
+        }
+        follow
+    }
 }
 
 #[derive(Serialize)]
@@ -82,7 +105,7 @@ impl Editor {
 
     pub fn candidate(&self) -> Option<&World> {
         match &self.valley.as_ref()?.state {
-            State::Preview { candidate } => Some(&candidate.world),
+            State::Preview { candidate, .. } => Some(&candidate.world),
             _ => None,
         }
     }
@@ -178,7 +201,7 @@ impl Workbench {
                 valley.state = State::Solving { action, result };
             }
             (State::Preview { .. }, Edit::Commit) => {
-                let State::Preview { candidate } =
+                let State::Preview { candidate, .. } =
                     std::mem::replace(&mut valley.state, State::Idle)
                 else {
                     unreachable!()
@@ -229,7 +252,8 @@ impl Workbench {
         valley.state = State::Idle;
         match solved {
             Ok(candidate) if matches!(action, Solve::Preview) => {
-                valley.state = State::Preview { candidate };
+                let cover = Follow::new(&self.editor.session.world, &candidate.world);
+                valley.state = State::Preview { candidate, cover };
                 self.editor.dirty = true;
             }
             Ok(candidate) => self.publish_valley(*candidate, action),
@@ -349,7 +373,7 @@ impl Workbench {
                                 egui::Button::new("Reset valley"),
                             )
                             .on_hover_text(
-                                "Restore opening terrain and water; keep the current layout",
+                                "Restore opening terrain and water; keep authored sites and roads",
                             )
                             .clicked()
                         {
@@ -368,8 +392,14 @@ impl Workbench {
                 ui.label("Checking land and drainage…");
                 ui.ctx().request_repaint();
             }
-            State::Preview { .. } => {
+            State::Preview { cover, .. } => {
                 ui.colored_label(GOLD, "Preview · not committed");
+                if cover.generated > 0 {
+                    ui.label(format!(
+                        "{} of {} trees and rocks replanted on the new land",
+                        cover.moved, cover.generated
+                    ));
+                }
                 if self.editor.session.trial.is_some() {
                     ui.label("Commit ends the current trial");
                 }
@@ -396,6 +426,28 @@ impl Workbench {
         }
         if !self.editor.valley_busy() {
             self.copy_map(ui);
+        }
+        self.cover_status(ui);
+    }
+
+    fn cover_status(&self, ui: &mut Ui) {
+        let world = self.editor.displayed_world();
+        if world.cover_ids().next().is_none() {
+            return;
+        }
+        ui.colored_label(
+            MUTED,
+            format!("{} generated trees and rocks", world.cover_ids().count()),
+        )
+        .on_hover_text("Land and water edits replant them. Edit one to keep it.");
+        if let Some((id, site)) = self.editor.selection()
+            && site.prop.is_some()
+        {
+            if world.is_cover(id) {
+                ui.label(format!("{id} · generated cover"));
+            } else {
+                ui.colored_label(GOLD, format!("{id} · authored, kept"));
+            }
         }
     }
 }

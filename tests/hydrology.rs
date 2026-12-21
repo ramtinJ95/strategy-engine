@@ -242,6 +242,8 @@ fn wet_footprint_precedes_missing_stair_only_on_wet_maps() {
 #[test]
 fn rejected_changes_keep_world_and_trial() {
     let mut s = river();
+    // Varying a generated rock makes it authored; land must now fit it.
+    send(&mut s, json!({"op":"vary","id":"rock2","seed":1}));
     let before = send(&mut s, json!({"op":"inspect"}));
     let trial = send(
         &mut s,
@@ -266,8 +268,7 @@ fn rejected_changes_keep_world_and_trial() {
     assert!(reject(&mut s, tree).contains("river"));
     let reroll = json!({"op":"relief","plan":{"side":384,"seed":74,"half_pass":10,"peak":14}});
     let error = reject(&mut s, reroll);
-    let id = error.strip_prefix("river would intersect site ").unwrap();
-    assert!(before["sites"].get(id).is_some());
+    assert_eq!(error, "river would intersect site rock2");
     assert_eq!(send(&mut s, json!({"op":"inspect"})), before);
     assert_eq!(send(&mut s, json!({"op":"step","ticks":0})), trial);
     let edit = TRACE
