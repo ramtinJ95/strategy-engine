@@ -43,6 +43,8 @@ pub enum Action {
         seed: Option<u32>,
         peak: Option<f32>,
         half_pass: Option<u8>,
+        /// Landscape age as hillslope creep in m², 0..16.
+        age: Option<f32>,
         runoff_mm_day: Option<u16>,
         release_lps: Option<u32>,
     },
@@ -496,13 +498,14 @@ impl Driver {
                 seed,
                 peak,
                 half_pass,
+                age,
                 runoff_mm_day,
                 release_lps,
             } => {
                 let Mode::Edit(w) = &mut self.viewer.mode else {
                     return Err("Open a resident river plan".into());
                 };
-                w.stage_valley(seed, peak, half_pass, runoff_mm_day, release_lps)?;
+                w.stage_valley(seed, peak, half_pass, age, runoff_mm_day, release_lps)?;
                 self.paint(vec![])?;
             }
             Action::Click { label } => {
@@ -1560,7 +1563,7 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
         assert_eq!(frame.view.editor_error, None, "step {i}");
         let world = frame.world.unwrap();
         let release = world.hydrology.unwrap().spillway.release_lps;
-        if [0, 15, 21, 24].contains(&i) {
+        if [0, 15, 21, 24, 31].contains(&i) {
             sites.push(serde_json::to_string(&world.sites).unwrap());
         }
         match i {
@@ -1584,6 +1587,14 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
             19 => assert_eq!(release, 1900),
             21 => assert_eq!(release, 1600),
             24 => assert_eq!(release, 1450),
+            // Older land has softer slopes; the cover follows it too.
+            28 => {
+                let valley = serde_json::to_value(frame.view.valley).unwrap();
+                assert_eq!(valley["draft"]["relief"]["age"], 4.);
+                assert!(valley["cover"]["moved"].as_u64().unwrap() > 0);
+            }
+            29 => assert_eq!(world.relief.as_ref().unwrap().plan.age, 4.),
+            31 => assert_eq!(world.relief.as_ref().unwrap().plan.age, 0.),
             _ => {}
         }
         if frame.view.png_base64.is_some() {
@@ -1598,9 +1609,10 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
     }
     // Compare the scene, not the sidebar or the preview badge.
     assert!(scenes[0] != scenes[1] && scenes[0] == scenes[2]);
-    assert!(scenes[0] != scenes[3] && scenes[0] == scenes[4]);
+    assert!(scenes[0] != scenes[3] && scenes[0] == scenes[4] && scenes[4] != scenes[5]);
     // Cover is a function of the land: undo and reset return it exactly.
     assert!(sites[0] != sites[1] && sites[1] == sites[2] && sites[0] == sites[3]);
+    assert_eq!(sites[0], sites[4]);
 }
 
 #[test]

@@ -257,7 +257,10 @@ cat scenes/river.jsonl tests/traces/river.jsonl | "$bin" |
 #### Preview the valley without replacing the settlement
 
 On a resident river (including a reopened map), drag or type a land seed,
-peak, half-pass, runoff and spillway release. **Preview valley** solves the
+peak, half-pass, land age, runoff and spillway release. Land age is
+hillslope creep in m² (0..16): each relief band is damped as linear soil
+creep would damp it, ledges widen, and crests sink below the young peak.
+Older land has fewer cliff faces, so its trees and rocks replant too. **Preview valley** solves the
 combined draft in the background. A rejected fit names the obstruction or
 drainage problem. Pan or zoom the preview, then **Cancel** (Esc) or
 **Commit valley**. Preview pauses play; committing a terrain change ends
@@ -292,13 +295,15 @@ separate. Use `settle` after undo or reset, too.
 **Copy map JSON** returns the clipboard text on that action, without the
 trial. The [trace](../tests/traces/valley-preview.jsonl) uses the default
 window size: cancel the first preview, commit the second, copy it, then
-change the release again, undo and reset.
+change the release again, undo and reset. It then previews and commits
+`{"op":"stage_valley","age":4}` and undoes it.
 
 ```sh
 "$bin" --drive scenes/river.jsonl < tests/traces/valley-preview.jsonl > target/valley.jsonl
 jq -se 'all(.[]; .result == "frame" and .editor_error == null) and
   .[4].valley.phase == "preview" and .[4].world.relief.seed == 73 and
   .[4].valley.cover.moved > 0 and .[24].world.sites == .[0].world.sites and
+  .[28].valley.cover.moved > 0 and .[29].world.relief.age == 4 and
   [.[19,21,24].world.hydrology.spillway.release_lps] == [1900,1600,1450]' target/valley.jsonl
 jq -r 'select(.copied_text) | .copied_text' target/valley.jsonl > target/plan.json
 "$bin" --viewer target/plan.json  # seed 111, 13 m peak, 25 mm/day runoff, 1600 L/s
