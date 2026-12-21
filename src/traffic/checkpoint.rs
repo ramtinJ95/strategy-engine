@@ -1,19 +1,24 @@
-//! Fixed walking flows and supply crews. The ordered initializer is the
+//! Resident traffic and supply crews. The ordered initializer is the
 //! route table: recompile each lane once, never copy a route per resident.
-use super::{MAX_AGENTS, State, Traffic, TrafficStatus, supply::checkpoint::Freight};
+use super::{
+    Leg, MAX_AGENTS, MAX_FLOWS, State, Traffic, TrafficStatus, Work, World, control::Detour,
+    supply::checkpoint::Freight,
+};
 use crate::journal::{Cursor, bounded_named};
 use serde::{Deserialize, Serialize};
 
-const FORMAT: u32 = 2;
+const FORMAT: u32 = 3;
 
 // Compact JSON: 104 bytes of keys, punctuation, longest state and a row
 // separator; six 20-digit integers; three finite f64s (24 bytes each);
 // one unescaped ASCII level ID. The envelope includes three cursor integers.
 const ROW_BYTES: usize = 104 + 6 * 20 + 3 * 24 + crate::MAX_ID_LEN;
-const HEADER_BYTES: usize = 93 + 3 * 20 + r#","freight":null"#.len();
-// No trailing walker comma; freight replaces the header's null. Keep
-// the walking budget and round the optional freight extension separately.
-const TRAFFIC_BYTES: usize = HEADER_BYTES + MAX_AGENTS * ROW_BYTES - 1;
+const HEADER_BYTES: usize = 93 + 3 * 20 + r#","freight":null,"legs":[]"#.len();
+// Include the avoided road and both endpoints on every leg, even with
+// a full shuttle clock. Each array omits its final separator.
+const LEG_BYTES: usize = 114 + 3 * crate::MAX_ID_LEN;
+const TRAFFIC_BYTES: usize = HEADER_BYTES + MAX_AGENTS * ROW_BYTES + MAX_FLOWS * LEG_BYTES - 2;
+// Round the optional freight extension separately; it replaces null.
 const FREIGHT_BYTES: usize = Freight::MAX_BYTES - "null".len();
 pub(crate) const MAX_CHECKPOINT: usize =
     TRAFFIC_BYTES.next_multiple_of(1 << 20) + FREIGHT_BYTES.next_multiple_of(1 << 20);
@@ -28,8 +33,45 @@ pub(crate) struct Checkpoint {
     cursor: Cursor,
     status: TrafficStatus,
     freight: Option<Freight>,
+    #[serde(default, deserialize_with = "legs")]
+    legs: Vec<LegState>,
     #[serde(deserialize_with = "walkers")]
     walkers: Vec<Walker>,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct LegState {
+    held: bool,
+    detour: Option<(DetourId, [DetourId; 2])>, // avoided road, original endpoints
+    shuttle: Option<(u16, bool, u64)>,         // trip, returning, start
+    ready_at: u64,
+}
+
+#[derive(Clone, Serialize)]
+struct DetourId(String);
+
+impl<'de> Deserialize<'de> for DetourId {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Id;
+        impl serde::de::Visitor<'_> for Id {
+            type Value = DetourId;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a string")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, id: &str) -> Result<DetourId, E> {
+                crate::validate_id(id).map_err(E::custom)?;
+                Ok(DetourId(id.to_owned()))
+            }
+        }
+        d.deserialize_str(Id)
+    }
+}
+
+fn legs<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<LegState>, D::Error> {
+    bounded_named::<_, _, MAX_FLOWS>(d, "legs")
 }
 
 fn walkers<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Walker>, D::Error> {
@@ -62,6 +104,22 @@ impl Checkpoint {
                 .supply
                 .as_ref()
                 .map(|b| Freight::capture(traffic, b)),
+            legs: traffic
+                .lanes
+                .iter()
+                .map(|l| LegState {
+                    held: l.held,
+                    detour: l.detour.as_ref().map(|d| {
+                        let route = &d.original.forecast.between;
+                        (
+                            DetourId(d.avoid.clone()),
+                            route.clone().unwrap().map(DetourId),
+                        )
+                    }),
+                    shuttle: (l.flow.trips > 1).then_some((l.trip, l.returning, l.started_at)),
+                    ready_at: l.ready_at,
+                })
+                .collect(),
             walkers: traffic
                 .agents
                 .iter()
@@ -84,6 +142,7 @@ impl Checkpoint {
     pub(crate) fn apply<'a>(
         self,
         t: &mut Traffic,
+        world: &World,
         target: Cursor,
         orders: impl Iterator<Item = &'a crate::Command>,
     ) -> Result<(), String> {
@@ -99,13 +158,50 @@ impl Checkpoint {
         if self.walkers.len() != t.agents.len() {
             return Err("checkpoint resident count mismatch".into());
         }
+        if self.legs.len() != t.lanes.len() {
+            return Err("checkpoint lane count mismatch".into());
+        }
         if let Some(freight) = self.freight {
             freight.apply(t, target.tick, orders)?;
         }
         t.arrived = 0;
         let mut people = t.agents.iter_mut().zip(self.walkers).enumerate();
-        for lane in &mut t.lanes {
+        for (lane, leg) in t.lanes.iter_mut().zip(self.legs) {
+            if leg.shuttle.is_some() != (lane.flow.trips > 1) {
+                return Err("checkpoint shuttle mismatch".into());
+            }
+            if let Some((trip, returning, start)) = leg.shuttle {
+                let last = lane.flow.trips - u16::from(returning);
+                if !(1..=last).contains(&trip) || start > target.tick {
+                    return Err("invalid checkpoint trip".into());
+                }
+                lane.trip = trip;
+                lane.started_at = start;
+                lane.returning = returning;
+                if returning {
+                    std::mem::swap(&mut lane.leg, lane.reverse.as_mut().unwrap());
+                }
+            }
+            lane.held = leg.held;
+            if let Some((DetourId(avoid), endpoints)) = leg.detour {
+                let endpoints = endpoints.map(|id| id.0);
+                if lane.leg.forecast.between.as_ref() != Some(&endpoints) {
+                    return Err("checkpoint original leg mismatch".into());
+                }
+                if !world.roads.contains_key(&avoid) {
+                    return Err(format!("unknown authored road {avoid}"));
+                }
+                // Recompile the recorded route, not the turn order: the
+                // convoy may already have passed the fork.
+                let mut map = world.snapshot();
+                map.avoid_road = Some(&avoid);
+                let [from, to] = &endpoints;
+                let next = Leg::between(&map, from, to, lane.leg.forecast.size.x)?;
+                let original = std::mem::replace(&mut lane.leg, next);
+                lane.detour = Some(Box::new(Detour { avoid, original }));
+            }
             lane.arrived = 0;
+            lane.ready_at = 0;
             let mut carried = 0;
             for (local, (id, (a, w))) in people
                 .by_ref()
@@ -113,6 +209,9 @@ impl Checkpoint {
                 .enumerate()
             {
                 let invalid = || format!("invalid checkpoint at resident {id}");
+                if leg.shuttle.is_some() {
+                    a.release = lane.agent(a.lane, local).release;
+                }
                 if w.lane != a.lane
                     || (w.state == State::Idle) != (local >= usize::from(lane.active))
                     || w.release != a.release
@@ -148,7 +247,7 @@ impl Checkpoint {
                         return Err(invalid());
                     }
                     if state == State::Arrived {
-                        lane.arrived += 1;
+                        lane.arrive(a, at);
                         t.arrived += 1;
                         // Arrival returns the last occupied level's buffer to
                         // this slot, not the level beyond the final step.
@@ -159,6 +258,13 @@ impl Checkpoint {
                             }
                         }
                         (None, next)
+                    } else if let Some(d) = &lane.detour
+                        && w.position != Some(point)
+                        && w.position == Some(d.original.sample(w.elapsed).0)
+                    {
+                        // Avoid preserves the exact pre-fork position even
+                        // when new collinear cuts change interpolation.
+                        (w.position, next)
                     } else {
                         (Some(point), next)
                     }
@@ -180,13 +286,32 @@ impl Checkpoint {
                 a.next = w.next;
                 a.level = w.level;
             }
+            if lane.ready_at != leg.ready_at {
+                return Err("checkpoint ready_at mismatch".into());
+            }
             if t.supply.is_some() {
                 lane.restore_manifest(carried)?;
+            } else if let Some(load) = &mut lane.manifest {
+                let n = u32::from(lane.flow.count);
+                load.carried = carried;
+                let credited = if lane.returning {
+                    lane.active
+                } else {
+                    lane.arrived
+                };
+                load.delivered = n * u32::from(lane.trip - 1) + u32::from(credited);
+                load.at_source = n * u32::from(lane.flow.trips) - load.delivered - carried;
             }
         }
+        if t.work.is_some() {
+            t.work = Some(Work::step(&mut t.agents, &t.lanes, target.tick, false).0);
+        }
+        let complete = t.arrived == t.agents.len()
+            && !t.lanes.iter().any(|l| l.needs_turn())
+            && t.work.is_none_or(|w| w.finished == w.assigned);
         if t.supply.is_none()
             && (self.status == TrafficStatus::Shortage
-                || (self.status == TrafficStatus::Complete) != (t.arrived == t.agents.len()))
+                || (self.status == TrafficStatus::Complete) != complete)
         {
             return Err("invalid walking checkpoint status".into());
         }

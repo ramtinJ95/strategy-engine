@@ -360,27 +360,27 @@ tail -2 "$root/resumed" | cmp "$root/expected" -
 rc=0
 {
   play; walk
-  echo '{"op":"convoy","lane":0,"action":"hold"}'
-  echo '{"op":"save_slot","slot":"held","expected_revision":0,"checkpoint":true}'
+  echo '{"op":"set_time","minute":600}'
+  echo '{"op":"save_slot","slot":"clock","expected_revision":0,"checkpoint":true}'
 } | "$bin" --scenario "$root" > "$root/rejected" || rc=$?
 test "$rc" = 1
-test ! -e "$root/pass/saves/held.sqlite"
+test ! -e "$root/pass/saves/clock.sqlite"
 tail -1 "$root/rejected" | jq -er '.error | select(. ==
-  "cannot save slot: checkpoint does not support diversion or hold")'
+  "cannot save slot: checkpoint does not support set_time")'
 rm -r "$root"
 ```
 
-Expect `true`, a silent `cmp`, then the hold diagnostic above with no new
+Expect `true`, a silent `cmp`, then the daylight diagnostic above with no new
 slot. The two checks on open are the initialized
 trial and the checkpoint, not a resimulation of tick 20. The generation
 seal covers the whole trace and checkpoint, including skipped checks.
 
 `save_slot` defaults to journal replay. Set `checkpoint:true` to require a
-version 2 checkpoint in the same journal row. Saves are exact-build only:
-version 1 (walking only) is refused, not migrated. A different build can
-fail the manifest check first. For `traffic`, use single-trip walkers past
-tick zero with no cargo, work or recorded orders. Solo travel, shuttles, shifts,
-diversions, holds, daylight and distance orders are refused, not silently
+version 3 checkpoint in the same journal row. Saves are exact-build only:
+versions 1 and 2 are refused, not migrated. A different build can fail
+the manifest check first. Both `traffic` and `supply` support checkpoints
+from tick zero, including [holds, diversions and personal work](#resume-a-held-detour-and-personal-work).
+Solo travel, daylight changes and distance tracking are refused, not silently
 saved as replay. The ordered flows identify the routes to rebuild.
 The engine restores each resident by slot, checks lane, release, position,
 waypoint and level against the route and elapsed movement time, rebuilds
@@ -390,17 +390,18 @@ A missing or invalid checkpoint is an error, never a request to try replay.
 
 The 10 MiB checkpoint limit rounds two compact JSON budgets up separately:
 
-- Traffic (6 MiB): 16,384 walkers with 64-byte level names, 360 bytes
-  per row including a separator, plus a 168-byte envelope. Without a
-  trailing comma this totals 5,898,407 bytes.
+- Traffic (6 MiB): 16,384 walkers with 64-byte level names at 360 bytes
+  each and 256 legs with detours and work clocks at 306 bytes each. Add
+  the 178-byte envelope and omit both trailing commas: 5,976,752 bytes.
 - Freight (4 MiB): 2,816 free bins, 256 each of requests, jobs and crews,
   plus 16,384 active tickets and 4,096 history events. Replacing `null`
   adds at most 3,523,462 bytes.
 
 `checkpoint_budget_covers_the_widest_json_fields` serializes all fields
-at their widest, even mutually exclusive ones (9,421,869 bytes on 64-bit
-targets). Oversized blobs are refused before decoding. The journal limits
-still apply; this does not compact history.
+at their widest, even mutually exclusive ones (9,500,214 bytes on 64-bit
+targets). It also checks 128 detours, the most that 256 orders can set
+with a hold before each diversion. Oversized blobs are refused before
+decoding. The journal limits still apply; this does not compact history.
 
 For the full 8,192-walker private-state comparison, run the slower test
 explicitly. It compares both tick 3,200 and tick 6,760 restarts with
@@ -461,9 +462,60 @@ on a batch due at 1,420. Both the step and fingerprint match byte for byte.
 A `supply` checkpoint can include restocks and reorders, even at tick zero.
 It restores the crews, admission order, station timers, dispatch wake and
 custody log against the original plan. Free stock must balance in each bin
-after production, deliveries and claims. A hold or diversion still requires
-journal replay: asking for a checkpoint fails with `cannot save slot:
-checkpoint does not support diversion or hold`.
+after production, deliveries and claims.
+
+### Resume a held detour and personal work
+
+The crew is holding four crates on the approach. Save after **Avoid bridge**,
+then check that opening the slot does not release the convoy.
+
+```sh
+set -e -o pipefail
+bin=target/debug/strategy-engine
+root=$(mktemp -d)
+mkdir "$root/fork"
+head -1 scenes/diversion.jsonl > "$root/fork/plan.jsonl"
+echo '{"op":"describe_scenario","revision":"fork"}' | "$bin" --scenario "$root" |
+  jq -e '.manifest' > "$root/fork/manifest.json"
+play() { echo '{"op":"open_scenario","revision":"fork","record":true}'; }
+finish() {
+  echo '{"op":"convoy","lane":0,"action":"release"}'
+  echo '{"op":"step","ticks":360}'
+  echo '{"op":"step","ticks":820}'
+  echo '{"op":"fingerprint"}'
+}
+{
+  play; tail -2 scenes/diversion.jsonl
+  echo '{"op":"convoy","lane":0,"action":"hold"}'
+  echo '{"op":"convoy","lane":0,"action":{"avoid":"bridge"}}'
+  echo '{"op":"step","ticks":120}'
+  echo '{"op":"save_slot","slot":"held","expected_revision":0,"checkpoint":true}'
+  finish
+} | "$bin" --scenario "$root" > "$root/live"
+{
+  play; echo '{"op":"open_slot","slot":"held"}'
+  echo '{"op":"step","ticks":0}'
+  finish
+} | "$bin" --scenario "$root" > "$root/restored"
+jq -se '.[1].paused and .[1].checkpoint=={epoch:1,tick:280,last_applied_seq:2} and
+  .[2].lanes[0].held and .[2].lanes[0].detour.avoid=="bridge" and
+  .[4].agents[0].position[2]==-6 and .[5].tick==1386 and
+  .[5].work.units_done==8' "$root/restored"
+tail -4 "$root/live" > "$root/expected"
+tail -4 "$root/restored" | cmp "$root/expected" -
+rm -r "$root"
+```
+
+Expect `true` and a silent `cmp`. The crew waits from tick 160 to 280.
+At 640 the leader is on the far side of the well; the last sorting unit
+finishes at 1,386. The engine rebuilds the leg from the saved plan and
+avoided road. It does not issue a new turn order, which could be illegal
+by the time a later checkpoint is taken past the fork.
+
+A hold alone is also valid. A shuttle drops the detour when it turns
+home. Shifts and shuttles resume from their trip, departure and arrival
+clocks, including work in progress. To compare fresh-process forks of
+all four examples, run `cargo test --locked --test agents checkpoint_forks`.
 
 ## Generate an editable village
 
