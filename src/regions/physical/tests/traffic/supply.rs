@@ -237,8 +237,7 @@ fn supply_sections_and_custody_match_at_one_and_four_workers() {
     }
 }
 
-#[test]
-fn station_owner_is_guarded_even_off_the_haul_route() {
+fn independent_station() -> Value {
     // All freight stays north of the seam. The mill is south at plot2.
     let mut trial = supply();
     let p = &mut trial["plan"];
@@ -246,6 +245,40 @@ fn station_owner_is_guarded_even_off_the_haul_route() {
     p["requests"] = json!([{"from":"plot1","to":"plot4","good":"ore","units":1}]);
     p["stock"][1]["site"] = json!("plot2");
     p["stock"][1]["good"] = json!("ore");
+    trial
+}
+
+#[test]
+fn station_across_the_seam_is_read_from_its_centre_page() {
+    // A mill with local stock needs no haul path. Its centre is in [3,4],
+    // but its east door at x=1.5 opens into [4,4]. Keep both in the cover.
+    let pkg = Package::new(RANGE);
+    rusqlite::Connection::open(&pkg.0)
+        .unwrap()
+        .execute_batch(
+            "
+        UPDATE sites SET plan=json_set(plan,'$.center',json('[-1,30]')) WHERE id='plot2';
+        UPDATE nav_cover SET x1=4 WHERE id='plot2';
+        UPDATE navigation SET points=points-3;
+        UPDATE routes SET paths=json_remove(paths,'$[1]');
+        UPDATE nav_lines SET vertices=0,points=x'' WHERE id='plot2';",
+        )
+        .unwrap();
+    let mut s = pkg.stream();
+    let mill = &s.navigation().unwrap().paths["plot2"];
+    assert_eq!(mill.owner, [3, 4]);
+    assert_eq!(mill.line.0.to_array(), [1.5, 30.]);
+    s.execute(action(independent_station())).unwrap();
+    s.execute(Action::Step { ticks: 21 }).unwrap();
+    assert_eq!(
+        s.cache.traffic().unwrap().census().supply.unwrap().produced,
+        1
+    );
+}
+
+#[test]
+fn station_owner_is_guarded_even_off_the_haul_route() {
+    let mut trial = independent_station();
     let edit = || Action::Save {
         changes: vec![Change::Door {
             id: "plot2".into(),
