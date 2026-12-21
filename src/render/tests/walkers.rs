@@ -381,21 +381,41 @@ fn a_hauling_crew_pulls_its_load_in_a_cart_only_on_the_cart_road() {
         r
     };
     // Tick by tick the wheels turn by the axle's travel along the body:
-    // continuous through every bend.
+    // continuous through every bend, and backwards while the axle backs up.
+    // The drawn axle stays on the ribbon the road was admitted for, run on
+    // straight past both ends where the cart is hitched and unhitched.
+    let on_ribbon = |s: &Session, axle: Vec3| {
+        let road = &s.world.roads["climb"];
+        let ends = |a: glam::DVec2, b: glam::DVec2| a + (a - b).normalize() * vehicle.hitch;
+        let line: Vec<_> = std::iter::once(ends(road[0], road[1]))
+            .chain(road.iter().copied())
+            .chain([ends(road[road.len() - 1], road[road.len() - 2])])
+            .collect();
+        let at = glam::DVec2::new(axle.x.into(), axle.z.into());
+        let off = crate::routes::closest(at, &line).distance(at);
+        assert!(
+            off <= crate::routes::CART_WIDTH * 0.5 + 1e-4,
+            "axle {off} m off"
+        );
+    };
     let roll = |s: &mut Session, frame: &mut Frame, ticks: u32| {
         let mut last: Option<(Vec3, f32)> = None;
+        let mut backed = 0.;
         for _ in 0..ticks {
             s.execute(Command::Step { ticks: 1 }).unwrap();
             let puller = look(s, frame);
             let r = hitched(frame, puller);
             let bytes = &bytemuck::bytes_of(&frame.carts[0])[..12];
             let axle = Vec3::from(bytemuck::pod_read_unaligned::<[f32; 3]>(bytes));
+            on_ribbon(s, axle);
             if let Some((before, rolled)) = last {
                 let along = (axle - before).dot((puller - axle - Vec3::Y * 0.9).normalize());
                 assert!((r - rolled - along).abs() < 1e-3, "{rolled} {r} {along}");
+                backed += along.min(0.);
             }
             last = Some((axle, r));
         }
+        backed
     };
     let mut s = load_lines(scene);
     // Leaving the store door the grain is still on the carrier's back.
@@ -426,21 +446,18 @@ fn a_hauling_crew_pulls_its_load_in_a_cart_only_on_the_cart_road() {
     };
     s.prepare_frame(&mut frame, camera.resolve().unwrap(), 0.);
     assert_eq!(frame.carts.len(), 1);
-    // A hairpin would swing the axle off the ribbon on its rigid hitch, so
-    // the road is refused by the same tow the trail follows.
-    let bend = scene.replace("[[7,8],[19,8],", "[[7,8],[15,8],[15,14],[19,8],");
-    let mut s = Session::default();
-    let refused = bend.lines().find_map(|line| {
-        s.execute(serde_json::from_str(line).unwrap())
-            .err()
-            .map(|e| e.to_string())
-    });
-    assert!(
-        refused.as_ref().is_some_and(|e| e.contains("towed axle")),
-        "{refused:?}"
-    );
+    // Through a short jog the cart stays on the ribbon, and its axle backs
+    // up for a while as the puller turns back and round.
+    let jog = scene.replace("[[7,8],[19,8],", "[[7,8],[9,8],[8.5,8.5],[9.5,8],[19,8],");
     // A road that runs right up to the mill door.
     let door = scene.replace("[98,-18]]", "[99.5,-18]]");
+    let mut s = load_lines(&jog);
+    look(&s, &mut frame);
+    while frame.carts.is_empty() {
+        s.execute(Command::Step { ticks: 1 }).unwrap();
+        look(&s, &mut frame);
+    }
+    assert!(roll(&mut s, &mut frame, 300) < -0.1);
     // A crew hauls its sacks in as many carts as their beds need: each
     // cart's puller goes first and the rest walk in line behind it. Every
     // member is drawn where its own travel puts it, so nobody jumps at
@@ -522,7 +539,7 @@ fn a_hauling_crew_pulls_its_load_in_a_cart_only_on_the_cart_road() {
             let camera = Camera {
                 target: [middle.x as f32, middle.z as f32],
                 target_y: middle.y as f32,
-                // Wide enough for a crew strung out round the bends.
+                // Wide enough for a crew strung out round a hairpin.
                 span: 240.,
                 ..Camera::default()
             };

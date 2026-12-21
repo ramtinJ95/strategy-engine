@@ -1,8 +1,8 @@
 //! View controls shared by every scene. A control is one typed command,
 //! applied by one handler to whichever stage is shown; the sidebar, keys and
 //! `--drive` all reach it here, so a new control lands in every scene.
-use super::{GOLD, Ui, egui};
-use crate::{Environment, Site};
+use super::{GOLD, MUTED, Ui, egui};
+use crate::{Environment, Piece, Prop, Site, Trial};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -19,6 +19,16 @@ pub enum Control {
     Select { id: Option<String> },
     /// Lift one roof (or reveal one tunnel), or lower it again with null.
     Cutaway { id: Option<String> },
+    /// Centre the shown scene's camera on one loaded site.
+    Focus { id: String },
+}
+
+/// A camera move a control asks of the scene that shows it. Each scene
+/// owns its camera, so the caller applies it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Look {
+    pub target: [f32; 2],
+    pub elevation: f32,
 }
 
 /// What a scene exposes to the shared controls. The resident editor and the
@@ -31,6 +41,10 @@ pub(super) trait Stage {
     fn busy(&self) -> bool;
     /// A placed site, or None when it is unknown or not loaded.
     fn site(&self, id: &str) -> Option<&Site>;
+    /// Height the camera should rest on for a loaded site.
+    fn elevation(&self, id: &str) -> f32;
+    /// The scene's delivery or walk, when one is loaded.
+    fn trial(&self) -> Option<&Trial>;
     fn tunnel(&self, _id: &str) -> bool {
         false
     }
@@ -42,7 +56,7 @@ pub(super) trait Stage {
 }
 
 /// The single handler. A refusal leaves the stage unchanged.
-pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<(), String> {
+pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<Option<Look>, String> {
     if stage.busy() {
         return Err("finish the current edit first".into());
     }
@@ -64,14 +78,26 @@ pub(super) fn apply(stage: &mut dyn Stage, control: Control) -> Result<(), Strin
             }
             stage.set_cutaway(id);
         }
+        Control::Focus { id } => {
+            let site = stage
+                .site(&id)
+                .ok_or_else(|| format!("no loaded site: {id}"))?;
+            return Ok(Some(Look {
+                target: site.center.as_vec2().to_array(),
+                elevation: stage.elevation(&id),
+            }));
+        }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Apply from the UI or driver and show the outcome in the scene's error line.
-pub(super) fn run(stage: &mut dyn Stage, control: Control) {
+/// The caller moves its own camera for a returned look.
+pub(super) fn run(stage: &mut dyn Stage, control: Control) -> Option<Look> {
     let result = apply(stage, control);
+    let look = result.as_ref().ok().copied().flatten();
     stage.report(result.err());
+    look
 }
 
 /// View-control keys, read once per frame for whichever stage is shown.
@@ -119,6 +145,80 @@ pub(super) fn lower_other_roof(ui: &mut Ui, stage: &dyn Stage) -> Option<Control
         && !stage.tunnel(id)
         && ui.button(format!("Lower roof: {id}")).clicked())
     .then_some(Control::Cutaway { id: None })
+}
+
+/// A selected site's details and work, with the controls every scene
+/// shares. Scene-specific edits follow it in the scene's own sidebar.
+pub(super) fn inspector(ui: &mut Ui, stage: &dyn Stage, id: &str) -> Option<Control> {
+    let mut control = None;
+    ui.horizontal(|ui| {
+        ui.colored_label(GOLD, id);
+        if ui.button("Dismiss").clicked() {
+            control = Some(Control::Select { id: None });
+        }
+    });
+    let Some(site) = stage.site(id) else {
+        ui.colored_label(MUTED, "Outside the loaded area");
+        return control;
+    };
+    let mut rows = vec![
+        ("Kind", kind(site).to_owned()),
+        (
+            "Centre",
+            format!("{:.1}, {:.1} m", site.center.x, site.center.y),
+        ),
+        ("Size", format!("{:.1} × {:.1} m", site.size.x, site.size.y)),
+        (
+            "Door",
+            site.door
+                .map_or_else(|| "None".into(), |d| format!("{d:?}")),
+        ),
+    ];
+    if let Some(Trial::Traffic(t)) = stage.trial()
+        && let Some(board) = &t.supply
+    {
+        let stock: Vec<_> = board
+            .stock
+            .iter()
+            .filter(|s| s.site == id)
+            .map(|s| format!("{} {}", s.good, s.units))
+            .collect();
+        if !stock.is_empty() {
+            rows.push(("Stock", stock.join(" · ")));
+        }
+        for job in board.production.iter().filter(|j| j.process.site == id) {
+            rows.push(("Makes", super::playback::station_state(job, board, t.tick)));
+        }
+    }
+    egui::Grid::new("inspector")
+        .spacing([18., 6.])
+        .show(ui, |ui| {
+            for (field, value) in rows {
+                ui.colored_label(MUTED, field);
+                ui.colored_label(egui::Color32::WHITE, value);
+                ui.end_row();
+            }
+        });
+    ui.horizontal(|ui| {
+        if ui.button("Focus").clicked() {
+            control = Some(Control::Focus { id: id.to_owned() });
+        }
+        control = roof_button(ui, stage, id).or(control.take());
+    });
+    control
+}
+
+fn kind(site: &Site) -> &'static str {
+    match (site.piece(), site.prop, site.door) {
+        (Some(Piece::Panel), ..) => "Wall",
+        (Some(Piece::Tower), ..) => "Tower",
+        (Some(Piece::Opening), ..) => "Wall opening",
+        (None, Some(Prop::Oak), _) => "Oak",
+        (None, Some(Prop::Fir), _) => "Fir",
+        (None, Some(Prop::Boulder), _) => "Boulder",
+        (None, None, Some(_)) => "Building",
+        (None, None, None) => "Plot",
+    }
 }
 
 // A single step is handled below the clock. Refresh just its text in

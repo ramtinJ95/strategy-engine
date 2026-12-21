@@ -81,6 +81,13 @@ impl super::controls::Stage for Editor {
     fn site(&self, id: &str) -> Option<&Site> {
         self.session.world.sites.get(id).map(|s| &s.plan)
     }
+    fn elevation(&self, id: &str) -> f32 {
+        let world = &self.session.world;
+        super::site_elevation(world, id, world.sites[id].center)
+    }
+    fn trial(&self) -> Option<&crate::Trial> {
+        self.session.trial.as_ref()
+    }
     fn tunnel(&self, id: &str) -> bool {
         self.session.world.spans.contains_key(id)
     }
@@ -1138,5 +1145,34 @@ fn shared_cutaway_lifts_the_tower_but_refuses_curtains_and_the_gate() {
     assert_eq!(
         (editor.error.as_deref(), editor.cutaway.as_deref()),
         (None, Some("watch"))
+    );
+}
+
+#[test]
+fn focus_looks_at_the_site_and_refuses_an_unknown_one() {
+    use super::controls::{Control, Look, Stage, apply};
+    let mut editor = Editor::terrace();
+    let centre = editor.session.world.sites["bakery"].center.as_vec2();
+    let look = apply(
+        &mut editor,
+        Control::Focus {
+            id: "bakery".into(),
+        },
+    );
+    assert_eq!(
+        look,
+        Ok(Some(Look {
+            target: centre.to_array(),
+            elevation: editor.elevation("bakery"),
+        }))
+    );
+    assert!(
+        apply(
+            &mut editor,
+            Control::Focus {
+                id: "nowhere".into()
+            }
+        )
+        .is_err()
     );
 }
