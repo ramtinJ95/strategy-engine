@@ -359,12 +359,15 @@ fn road_closure_refuses_live_changes_and_closed_id_edits_atomically() {
         .next()
         .unwrap()
         .replace("forecast", "travel");
-    refused(
-        &format!("{}\n{trip}\n", map()),
-        CLOSE,
-        "cannot change road closure while a trial is present",
-        "{\"op\":\"inspect\"}\n{\"op\":\"step\",\"ticks\":1}\n",
-    );
+    // Even malformed and absent road IDs lose to the trial guard.
+    for id in ["bridge", "bad id", "missing"] {
+        refused(
+            &format!("{}\n{trip}\n", map()),
+            &CLOSE.replace("bridge", id),
+            "cannot change road closure while a trial is present",
+            "{\"op\":\"inspect\"}\n{\"op\":\"step\",\"ticks\":1}\n",
+        );
+    }
 }
 
 #[test]
@@ -421,6 +424,56 @@ fn road_closure_only_extends_lanes_and_reopening_restores_all_nine_sections() {
         assert_eq!(value != &b["sections"][name], name == "lanes", "{name}");
     }
     assert_ne!(a["combined"], b["combined"]);
+}
+
+#[test]
+fn road_closure_generate_starts_without_a_policy_or_fingerprint_suffix() {
+    let shifts = include_str!("../../scenes/shift.jsonl").trim_end();
+    let play = format!("{shifts}\n{{\"op\":\"inspect\"}}\n{{\"op\":\"fingerprint\"}}\n");
+    let clean = run(engine(), &play, true);
+    let out = run(engine(), &format!("{}\n{CLOSE}\n{play}", map()), true);
+    assert_eq!(out[1]["closed"], true);
+    assert!(out[4].get("closed_road").is_none());
+    assert_eq!(out[5]["result"], "fingerprint");
+    assert_eq!(out[5], clean[3]);
+}
+
+#[test]
+fn road_closure_protocol_reset_opens_the_road() {
+    let out = run(
+        engine(),
+        &format!(
+            "{}\n{CLOSE}\n{{\"op\":\"reset\"}}\n{{\"op\":\"inspect\"}}\n",
+            map()
+        ),
+        true,
+    );
+    assert_eq!(out[1]["closed"], true);
+    assert_eq!(out[3]["result"], "snapshot");
+    assert!(out[3].get("closed_road").is_none());
+}
+
+#[test]
+fn road_closure_fingerprint_distinguishes_unused_road_ids() {
+    // All walkers use avenue1. Only the closed ID distinguishes the two trials.
+    let layout = include_str!("../../scenes/avenues.jsonl")
+        .lines()
+        .take(9)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let play = |road| {
+        let close = CLOSE.replace("bridge", road);
+        let flow = r#"{"op":"traffic","flows":[{"from":"west1","to":"east1","count":1,"interval_ticks":24}]}"#;
+        run(
+            engine(),
+            &format!("{layout}\n{close}\n{flow}\n{{\"op\":\"fingerprint\"}}\n"),
+            true,
+        )
+    };
+    let a = play("avenue2");
+    let b = play("avenue3");
+    assert_eq!(a[10], b[10]);
+    assert_ne!(a[11]["sections"]["lanes"], b[11]["sections"]["lanes"]);
 }
 
 #[test]
