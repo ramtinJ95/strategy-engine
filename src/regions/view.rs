@@ -42,7 +42,9 @@ pub(crate) struct Roads {
 
 #[derive(Serialize)]
 pub(crate) struct Status {
-    /// The cache these counts belong to. A new land's cache counts from zero.
+    /// The cache these counts belong to. A new land's cache counts from
+    /// zero. Process-unique, so not part of a frame.
+    #[serde(skip)]
     pub cache: u64,
     pub side: i32,
     pub cells: i32,

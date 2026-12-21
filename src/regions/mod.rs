@@ -597,6 +597,7 @@ pub(crate) struct Cache {
     discarded: u64,
     layout: u64,
     /// Unique per opened cache; a replacement's counters start at zero.
+    #[cfg(feature = "viewer")]
     id: u64,
     /// The package source: its recipe and the layers laid on it.
     source: (Recipe, Vec<crate::Command>),
@@ -701,6 +702,7 @@ impl Cache {
             evicted: 0,
             discarded: 0,
             layout: 0,
+            #[cfg(feature = "viewer")]
             id: {
                 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -954,6 +956,7 @@ impl Cache {
 
     /// The land a terrain edit can replace: a river package's relief and
     /// water, when this session routes on it.
+    #[cfg(feature = "viewer")]
     pub(crate) fn editable_land(&self) -> Option<(crate::Relief, crate::Hydrology)> {
         self.land.filter(|_| self.navigation_enabled)
     }
