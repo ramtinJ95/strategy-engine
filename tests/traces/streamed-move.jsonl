@@ -9,9 +9,12 @@
 {"op":"drag","from":[698,714],"to":[698,714]}
 {"op":"settle"}
 {"op":"capture"}
+{"op":"click","label":"Cancel"}
 {"op":"click","label":"Move"}
 {"op":"click","label":"Move plot3"}
 {"op":"drag","from":[981,615],"to":[981,615]}
+{"op":"settle"}
+{"op":"click","label":"Commit"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"key","key":"P"}

@@ -85,6 +85,41 @@ fn live_pass_edits_match_resident_admission_and_custody() {
 }
 
 #[test]
+fn a_preview_rolls_back_and_commit_checks_the_door_again() {
+    let pkg = Package::new(RIVER);
+    let mut s = pkg.stream();
+    let old = s.navigation().unwrap().paths["plot3"].line;
+    let preview = json!({"op":"preview_site","edit":{
+        "op":"refit_site","id":"plot3","door":"south","role":"store"
+    }});
+    let Reply::SitePreview(clear) = s.execute(action(preview.clone())).unwrap() else {
+        unreachable!()
+    };
+    assert!(clear.refusal.is_none());
+    assert_eq!(clear.loaded.unwrap().status, crate::MotionStatus::Arrived);
+    assert_ne!(clear.path[0], old.0);
+    assert_eq!(s.navigation().unwrap().paths["plot3"].line, old);
+
+    s.execute(Action::Save {
+        changes: vec![Change::Door {
+            id: "plot3".into(),
+            angle: 0.,
+        }],
+    })
+    .unwrap();
+    let Reply::SitePreview(blocked) = s.execute(action(preview)).unwrap() else {
+        unreachable!()
+    };
+    assert!(blocked.refusal.is_some());
+    let crate::MotionStatus::Blocked { hit } = blocked.loaded.unwrap().status else {
+        panic!("loaded carrier passed through the closed door")
+    };
+    assert_eq!(hit.part, crate::Part::Door);
+    assert!(s.execute(clear.edit.into()).is_err());
+    assert_eq!(s.navigation().unwrap().paths["plot3"].line, old);
+}
+
+#[test]
 fn a_refit_reserves_the_new_wheel_before_publishing_the_door() {
     let pkg = Package::new(RIVER);
     let mut s = pkg.stream();

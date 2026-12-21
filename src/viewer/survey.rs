@@ -1,5 +1,6 @@
 //! A live moving lens over a baked map. The scene uses the viewer's
 //! existing device and texture; the grid shows residency, not a second map.
+mod preview;
 mod roads;
 
 use super::{
@@ -137,7 +138,7 @@ impl Survey {
     }
 
     pub fn begin_frame(&mut self, ui: &Ui, recording: &mut Recorder) {
-        if self.live.preparing()
+        if (self.live.preparing() || self.live.roads.preview.is_some())
             && let Some(t) = self.live.cache.delivery()
         {
             self.playback.hold(ui, t.tick);
@@ -340,7 +341,7 @@ impl Survey {
         if !self.live.roads.lines.is_empty() {
             self.road_controls(ui);
         }
-        if playable {
+        if playable && (active || self.live.roads.preview.is_none()) {
             if !active {
                 ui.add_space(10.);
                 heading(ui, "SUPPLY");
@@ -386,13 +387,13 @@ impl Survey {
                 }
             }
             self.playback.traffic_status(ui, t);
-            if self.live.preparing() {
+            if self.live.preparing() || self.live.roads.preview.is_some() {
                 return;
             }
             self.playback.transport(ui, &mut self.live, recording);
             self.playback
                 .supply_controls(ui, &mut self.live, ui.input(|i| i.focused));
-        } else if !self.live.preparing() {
+        } else if !self.live.preparing() && self.live.roads.preview.is_none() {
             let chain = self.entrances.len() >= 3;
             let mut site = |name: &str, selected: &mut usize| {
                 egui::ComboBox::from_label(name)

@@ -118,22 +118,18 @@ struct Lane {
     ready_at: u64,
 }
 
-pub(crate) fn check_loaded_approach<'a>(
+pub(crate) fn loaded_approach<'a>(
     read: impl crate::motion::Reads<'a>,
     id: &str,
-) -> Result<(), String> {
-    let path = Motion::forecast_on(
+) -> Result<Motion, String> {
+    Motion::forecast_on(
         read,
         Route::Path(id.into()),
         SPEED,
         LOADED_WIDTH,
         HEIGHT,
         crate::motion::Between::Read,
-    )?;
-    if let MotionStatus::Blocked { hit } = path.status {
-        return Err(format!("loaded approach to {id} blocked by {}", hit.site));
-    }
-    Ok(())
+    )
 }
 
 impl Lane {
