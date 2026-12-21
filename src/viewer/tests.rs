@@ -84,7 +84,9 @@ fn egui_walk_clock_respects_pause_focus_step_and_terminal_state() {
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
-            playback.controls(ui, &mut editor, &Probe::default());
+            let mut recording = Recorder::default();
+            playback.begin_frame(ui, &mut editor, &mut recording);
+            playback.controls(ui, &mut editor, &Probe::default(), &mut recording);
         });
         out.textures_delta.clear();
         assert!(!editor.dirty, "a tick should not rebuild the scene");
@@ -132,7 +134,9 @@ fn walk_buttons_start_a_trial_then_clear_it_without_a_layout_edit() {
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
-            playback.controls(ui, &mut editor, &probe);
+            let mut recording = Recorder::default();
+            playback.begin_frame(ui, &mut editor, &mut recording);
+            playback.controls(ui, &mut editor, &probe, &mut recording);
         });
         out.textures_delta.clear();
         probe.refresh(&editor);
@@ -392,6 +396,22 @@ fn keyboard_rotation_updates_footprint_and_the_actual_route_start() {
         editor.session.world.sites["bakery"].size.to_array(),
         [5., 7.]
     );
+}
+
+#[test]
+fn replay_skips_candidate_routes_even_with_invalid_arguments() {
+    let delivery = include_str!("../../scenes/diversion.jsonl");
+    let source = format!(
+        r#"{delivery}{}{{"op":"candidate_route","edit":{{"op":"reset"}}}}
+{{"op":"candidate_route","edit":{{"op":"remove","id":"bridge"}},"from":"bakery","to":"mill","speed":0,"width":0.8,"height":1.8}}
+{{"op":"step","ticks":1}}"#,
+        include_str!("../../tests/traces/candidate-route.jsonl")
+    );
+    let editor = Editor::load(&source).unwrap();
+    assert_eq!(editor.session.traffic().unwrap().tick, 161);
+    assert!(editor.session.world.roads.contains_key("bridge"));
+    // A bad edit outside the preview is still a scene error.
+    assert!(Editor::load(&format!("{source}\n{{\"op\":\"site\"}}")).is_err());
 }
 
 #[test]

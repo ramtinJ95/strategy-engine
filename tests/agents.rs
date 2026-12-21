@@ -7,6 +7,12 @@ use std::process::{Child, Command, Stdio};
 const ENGINE: &str = env!("CARGO_BIN_EXE_strategy-engine");
 const SCENE: &str = include_str!("../scenes/terrace.jsonl");
 
+#[path = "agents/candidate_route.rs"]
+mod candidate_route;
+#[path = "agents/closure.rs"]
+mod closure;
+#[path = "agents/emission.rs"]
+mod emission;
 #[path = "agents/fingerprint_plan.rs"]
 mod fingerprint_plan;
 #[cfg(feature = "viewer")]
@@ -184,13 +190,12 @@ fn worker_replay(workers: &str, input: &str) -> String {
     bytes
 }
 
-#[test]
-fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
-    let mut input = include_str!("../scenes/avenues.jsonl").to_string();
+fn parallel_avenues(prefix: &str, environment: Value) -> (Value, Value) {
+    let mut input = format!("{prefix}{}", include_str!("../scenes/avenues.jsonl"));
     for _ in 0..8 {
         input.push_str("{\"op\":\"step_census\",\"ticks\":16}\n");
     }
-    input.push_str("{\"op\":\"fingerprint\"}\n{\"op\":\"pose\",\"id\":0}\n");
+    input.push_str("{\"op\":\"inspect\"}\n{\"op\":\"fingerprint\"}\n{\"op\":\"pose\",\"id\":0}\n");
     let sample = |limit: u64| {
         let child = Command::new(ENGINE)
             .env("STRATEGY_WORKERS", limit.to_string())
@@ -203,6 +208,7 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
         assert_eq!(pose["result"], "pose");
         let fp = replies.pop().unwrap();
         assert_eq!(fp["tick"], 128);
+        assert_eq!(replies.pop().unwrap()["environment"], environment);
         // One thread can drain every district. Require the configured pool
         // and partition, not a particular distribution of work among threads.
         for (i, census) in replies.last_chunk::<8>().unwrap().iter().enumerate() {
@@ -216,6 +222,12 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
     let serial = sample(1);
     let parallel = sample(4);
     assert_eq!(serial, parallel);
+    serial
+}
+
+#[test]
+fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
+    let serial = parallel_avenues("", Value::Null);
     // Non-supply trials encode the same absent custody table.
     assert_eq!(
         serial.0["sections"]["custody"],
@@ -224,16 +236,45 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
 }
 
 #[test]
+fn overlong_input_is_one_error_then_the_session_continues() {
+    const LIMIT: usize = 2 << 20;
+    let reset = r#"{"op":"reset"}"#;
+    let exact = format!("{reset}{}", " ".repeat(LIMIT - reset.len()));
+    // All four lines would decode. Never execute a valid prefix of an
+    // overlong command, or treat the discarded tail as a fresh command.
+    let input = format!("{exact}\r\n{exact} \n{exact}{}\n{reset}", " ".repeat(LIMIT));
+    let applied = "{\"result\":\"applied\"}\n";
+    let refused = "{\"result\":\"error\",\"error\":\"input line exceeds 2 MiB\"}\n";
+    assert_eq!(
+        transcript(&input, 1),
+        format!("{applied}{refused}{refused}{applied}")
+    );
+}
+
+#[test]
+fn progression_is_independent_of_the_avenue_worker_count() {
+    parallel_avenues(
+        "{\"op\":\"map\",\"plan\":{\"sites\":{},\"environment\":{\"progression\":{\"rate\":901}}}}\n",
+        json!({"minute":752,"progression":{"rate":901,"remainder":128}}),
+    );
+}
+
+#[test]
 fn malformed_resident_queries_keep_their_argument_errors() {
     let input = include_str!("traces/resident-queries.jsonl");
     let replies = run(engine(), input, false);
-    for (line, reply) in input.lines().zip(&replies).skip(3).take(3) {
-        let error = serde_json::from_str::<strategy_engine::Command>(line).unwrap_err();
-        assert_eq!(reply["error"], error.to_string());
-    }
+    // Fingerprint has no arguments; custody accepts an unsigned cursor.
+    assert_eq!(
+        replies[3]["error"],
+        "unknown field `unexpected`, there are no fields"
+    );
     assert_eq!(
         replies[4]["error"],
         r#"invalid type: string "wrong", expected usize"#
+    );
+    assert_eq!(
+        replies[5]["error"],
+        "invalid value: integer `-1`, expected u64"
     );
     // The first array decodes and reaches the session, the second fails on since.
     assert_eq!(replies[6]["error"], "start a supply trial first");
@@ -281,6 +322,34 @@ fn forest_generation_replays_identically_across_worker_counts() {
     assert!(!serial.is_empty());
     assert!(serial == generate("1"));
     assert!(serial == generate("4"));
+}
+
+#[test]
+fn daylight_string_minutes_leave_a_running_trial_and_plan_intact() {
+    // The wire decoder rejects the string before Session::execute. Keep the
+    // same process alive and observe both the saved plan and the trial.
+    let scene = include_str!("../scenes/ridge.jsonl");
+    let read = r#"{"op":"inspect"}
+{"op":"fingerprint"}"#;
+    for edit in [
+        r#"{"op":"set_time","minute":"600"}"#,
+        r#"{"op":"map","plan":{"sites":{},"environment":{"minute":"600"}}}"#,
+    ] {
+        let input = format!(
+            r#"{scene}{{"op":"step","ticks":120}}
+{read}
+{edit}
+{read}
+{{"op":"step","ticks":1}}"#
+        );
+        let replies = run(engine(), &input, false);
+        let r = &replies[scene.lines().count()..];
+        assert_eq!(r[0]["status"], "running");
+        assert_eq!(r[2]["tick"], 120);
+        assert!(r[3]["error"].as_str().unwrap().contains("0..=1439"));
+        assert_eq!(r[1..3], r[4..6]);
+        assert_eq!(r[6]["tick"], 121);
+    }
 }
 
 #[test]
@@ -392,6 +461,26 @@ fn captures_show_daylight_without_changing_traffic_or_fingerprints() {
             assert!(fresh.ends_with(image), "{minute} at tick {tick}");
         }
     }
+}
+
+#[test]
+#[ignore = "resident progression replay; requires a wgpu adapter"]
+fn captures_show_progression_without_consuming_ticks() {
+    let start = include_str!("progression.jsonl");
+    let step = r#"{"op":"step","ticks":4}"#;
+    let read = "{\"op\":\"inspect\"}\n{\"op\":\"fingerprint\"}\n";
+    let capture = r#"{"op":"capture","camera":{"span":36,"size":[480,300]}}"#;
+    let before = format!("{start}{step}\n{read}");
+    let after = format!("{step}\n{read}");
+    let plain = transcript(&format!("{before}{after}"), 0);
+    let drawn = transcript(&format!("{before}{capture}\n{after}"), 0);
+    let (images, other): (Vec<_>, Vec<_>) = drawn
+        .split_inclusive('\n')
+        .partition(|line| line.starts_with(r#"{"result":"capture","#));
+    assert_eq!(images.len(), 1);
+    assert_eq!(plain, other.concat());
+    let fresh = transcript(&format!("{start}{step}\n{capture}"), 0);
+    assert!(fresh.ends_with(images[0]));
 }
 
 #[test]
@@ -614,6 +703,14 @@ fn stacked_boulders_pick_walk_restore_and_reject_atomically() {
         assert_eq!(blocked["hit"]["level"], level);
         send(&json!({"op":"remove","id":id})).unwrap();
         assert_eq!(send(walk).unwrap()["status"], "arrived");
+        if id == "high" {
+            // Low is back under the cap. The same ray must stop on the
+            // now bare deck, not select the boulder through the rock.
+            let bare = send(pick).unwrap();
+            assert!(bare["site"].is_null());
+            assert_eq!(bare["level"], "pass");
+            assert_eq!(bare["terrain"], "span");
+        }
         let mut replace = original["sites"][id].clone();
         replace["op"] = json!("site");
         replace["id"] = json!(id);
@@ -847,7 +944,7 @@ mod drive {
     }
 
     #[test]
-    fn profile_read_schema_names_the_gpu_sample_and_summary() {
+    fn profile_read_schema_names_the_step_subset_and_gpu_fields() {
         let out = viewer_command(&["--schema"]).output().unwrap();
         assert!(out.status.success());
         let schema: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -861,6 +958,21 @@ mod drive {
         assert_eq!(
             read["properties"]["samples"]["items"]["$ref"],
             "#/$defs/ProfileSample"
+        );
+        let sample = &defs["ProfileSample"];
+        let step = &sample["properties"]["step_ns"];
+        assert_eq!(step["type"], "integer");
+        assert!(
+            sample["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("step_ns"))
+        );
+        assert!(
+            step["description"]
+                .as_str()
+                .unwrap()
+                .contains("Subset of update_ns")
         );
         assert_eq!(
             read["properties"]["gpu"]["anyOf"][0]["$ref"],

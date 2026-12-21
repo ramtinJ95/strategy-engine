@@ -2,6 +2,7 @@
 mod atlas;
 mod buffers;
 mod camera;
+mod emission;
 mod mesh;
 #[cfg(test)]
 mod tests;
@@ -19,6 +20,7 @@ pub(crate) use buffers::Geometry;
 pub use buffers::StaticUpload;
 pub(crate) use buffers::{Page, RegionMeshes, Scene};
 pub use camera::Camera;
+pub(crate) use emission::Emission;
 pub(crate) use mesh::Walker;
 use mesh::{BodyVertex, Mesh, Vertex};
 use serde::Serialize;
@@ -141,6 +143,11 @@ pub(crate) struct Frame {
 }
 
 impl Frame {
+    // Shadow visibility only multiplies the direct key, never the sky.
+    pub(crate) fn shadow_direction(&self) -> Option<glam::Vec3> {
+        (self.light.direct != glam::Vec3::ZERO).then_some(self.light.direction)
+    }
+
     pub fn prepare(
         &mut self,
         world: &World,
@@ -356,6 +363,18 @@ fn pipeline(
         );
     }
     device.create_render_pipeline(&descriptor)
+}
+
+const MIXED_FIXTURES: &str = "cannot combine --emission-fixture and --wear-fixture";
+
+impl crate::Session {
+    fn reset_renderer(&mut self) {
+        // Keep the lamp selection, never the old device's vertex buffers.
+        if let Some(fixture) = &mut self.emission {
+            fixture.geometry = None;
+        }
+        self.renderer = None;
+    }
 }
 
 impl Renderer {
@@ -741,6 +760,13 @@ impl Renderer {
                 &mut submitted.camera,
             ),
         ] {
+            #[cfg(test)]
+            let draws = &mut self.tree_draws[usize::from(colors.is_empty())];
+            #[cfg(test)]
+            draws.clear();
+            if matches!(sight, visibility::View::Sun(_)) && frame.shadow_direction().is_none() {
+                continue;
+            }
             let mut pass = encoder.begin_render_pass(&gpu::RenderPassDescriptor {
                 color_attachments: colors,
                 depth_stencil_attachment: Some(gpu::RenderPassDepthStencilAttachment {
@@ -787,10 +813,6 @@ impl Renderer {
                     pass.draw_indexed(range, 0, first..first + 1);
                 });
             }
-            #[cfg(test)]
-            let draws = &mut self.tree_draws[usize::from(colors.is_empty())];
-            #[cfg(test)]
-            draws.clear();
             let mut active = None;
             for page in geometry.pages() {
                 let buffers::Kind::Trees { fir, max_radius } = page.kind else {

@@ -179,6 +179,7 @@ fn order(cmd: &Command) -> bool {
         Inspect {}
         | Support { .. }
         | Route { .. }
+        | CandidateRoute { .. }
         | Preview {}
         | Surface { .. }
         | Water { .. }

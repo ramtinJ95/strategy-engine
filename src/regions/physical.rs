@@ -14,6 +14,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
+mod forecast;
+pub use forecast::Forecast;
 #[cfg(test)]
 mod tests;
 
@@ -102,67 +104,98 @@ enum Question {
     Sweep(Cast, Vec<Impact>),
 }
 
+// The same 64×64 mask covers one cast or every owner read while
+// preparing a walk, including cold overhangs and removed props.
+#[derive(Debug)]
+pub(super) struct Owners([u64; 64]);
+
+impl Owners {
+    fn mark(&mut self, [x, z]: Key) {
+        self.0[z as usize] |= 1u64 << x;
+    }
+
+    pub fn contains(&self, [x, z]: Key) -> bool {
+        self.0[z as usize] & (1u64 << x) != 0
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Walk {
+    pub motion: crate::Motion,
+    pub owners: std::sync::Arc<Owners>,
+}
+
 struct Query {
     revision: i64,
-    cells: [u64; 64],
+    cells: Owners,
     question: Question,
 }
 
 impl Query {
     fn new(store: &Store, side: i32, revision: i64, probe: Probe) -> Result<Self> {
-        let mut cells = [0u64; 64];
-        let mut mark = |[x, z]: Key| cells[z as usize] |= 1u64 << x;
-        let question = match probe {
+        match probe {
             Probe::Sample { at } => {
                 let p = DVec2::from(at);
                 check_point(side, p)?;
-                mark(owner(side, p));
-                Question::Sample(p)
+                let mut cells = Owners([0; 64]);
+                cells.mark(owner(side, p));
+                Ok(Self {
+                    revision,
+                    cells,
+                    question: Question::Sample(p),
+                })
             }
             Probe::Sweep { from, to, size } => {
                 let cast = Cast::checked(from, to, size)?;
                 for point in [from, to] {
                     check_point(side, DVec3::from(point).xz())?;
                 }
-                let touches = |lo, hi| {
-                    let a = start(side, lo);
-                    let b = start(side, hi) + DVec2::splat(SIDE.into());
-                    cast.reaches([
-                        DVec3::new(a.x, f64::NEG_INFINITY, a.y),
-                        DVec3::new(b.x, f64::INFINITY, b.y),
-                    ])
-                };
-                for z in 0..side / SIDE {
-                    for x in 0..side / SIDE {
-                        if touches([x, z], [x, z]) {
-                            mark([x, z]);
-                        }
-                    }
-                }
-                // Reach into neighbouring owners, including just-touching
-                // foliage and roof overhangs. Each owner is processed once.
-                store.side_owners(|key, lo, hi| {
-                    if touches(lo, hi) {
-                        mark(key)
-                    }
-                })?;
-                if cells.iter().map(|r| r.count_ones()).sum::<u32>() > MAX_PAGES {
-                    return Err("physical sweep exceeds region budget".into());
-                }
-                Question::Sweep(cast, Vec::new())
+                Self::cast(Some(store), side, revision, cast)
             }
+        }
+    }
+
+    // Water uses the same footprint but needs no overhanging site owners.
+    fn cast(store: Option<&Store>, side: i32, revision: i64, cast: Cast) -> Result<Self> {
+        let mut cells = Owners([0; 64]);
+        let touches = |lo, hi| {
+            let a = start(side, lo);
+            let b = start(side, hi) + DVec2::splat(SIDE.into());
+            cast.reaches([
+                DVec3::new(a.x, f64::NEG_INFINITY, a.y),
+                DVec3::new(b.x, f64::INFINITY, b.y),
+            ])
         };
+        for z in 0..side / SIDE {
+            for x in 0..side / SIDE {
+                if touches([x, z], [x, z]) {
+                    cells.mark([x, z]);
+                }
+            }
+        }
+        // Reach into neighbouring owners, including just-touching
+        // foliage and roof overhangs. Each owner is processed once.
+        if let Some(store) = store {
+            store.side_owners(|key, lo, hi| {
+                if touches(lo, hi) {
+                    cells.mark(key)
+                }
+            })?;
+        }
+        if cells.0.iter().map(|r| r.count_ones()).sum::<u32>() > MAX_PAGES {
+            return Err("physical sweep exceeds region budget".into());
+        }
         Ok(Self {
             revision,
             cells,
-            question,
+            question: Question::Sweep(cast, Vec::new()),
         })
     }
 
     fn next(&mut self) -> Option<Key> {
-        let z = self.cells.iter().position(|&bits| bits != 0)?;
-        let x = self.cells[z].trailing_zeros();
-        self.cells[z] &= self.cells[z] - 1;
+        let z = self.cells.0.iter().position(|&bits| bits != 0)?;
+        let x = self.cells.0[z].trailing_zeros();
+        self.cells.0[z] &= self.cells.0[z] - 1;
         Some([x as i32, z as i32])
     }
 
@@ -171,7 +204,7 @@ impl Query {
         size_of::<Self>() + DECODE + capacity * (2 * size_of::<Impact>() + crate::MAX_ID_LEN)
     }
 
-    fn visit(&mut self, side: i32, page: &Page) -> Result<Option<Reading>> {
+    fn visit(&mut self, side: i32, page: &Page, contacts: &mut usize) -> Result<Option<Reading>> {
         match &mut self.question {
             Question::Sample(p) => {
                 let Support {
@@ -192,9 +225,10 @@ impl Query {
                     &page.grid,
                     page.sites.iter().map(|(id, s)| (id, s)),
                     |time, hit, tile_rank| {
-                        if hits.len() == MAX_HITS {
+                        if hits.len() == MAX_HITS || *contacts == MAX_HITS {
                             overflow = true;
                         } else {
+                            *contacts += 1;
                             if hits.len() == hits.capacity() {
                                 // Explicit growth so even the last doubling stays in budget.
                                 hits.reserve_exact(hits.len().max(4));
@@ -211,7 +245,7 @@ impl Query {
                 if overflow {
                     return Err("physical sweep exceeds contact budget".into());
                 }
-                if self.cells.iter().any(|&r| r != 0) {
+                if self.cells.0.iter().any(|&r| r != 0) {
                     return Ok(None);
                 }
                 hits.sort_unstable_by(|a, b| {
@@ -237,6 +271,7 @@ pub(super) struct Stats {
     pub peak_pages: usize,
     pub peak_bytes: usize,
     pub peak_work: usize,
+    pub forecast: forecast::Cost,
 }
 
 pub(super) struct Simulation {
@@ -273,20 +308,14 @@ impl Simulation {
         Page::load(store, self.side, self.revision, key)
     }
 
-    // One storage turn per page. A save can invalidate the next turn;
-    // never publish the prefix of a cast.
-    pub fn step(&mut self, store: &Store) -> Result<Option<Reading>> {
-        let Some(mut q) = self.active.take() else {
-            return Ok(None);
-        };
-        if q.revision != self.revision {
+    fn page(&mut self, store: &Store, key: Key, revision: i64) -> Result<&Page> {
+        if revision != self.revision {
             return Err("stale physical read".into());
         }
-        let key = q.next().ok_or("physical read has no owner")?;
         let i = self
             .pages
             .iter()
-            .position(|p| p.key == key && p.revision == q.revision);
+            .position(|p| p.key == key && p.revision == self.revision);
         let page = if let Some(i) = i {
             &self.pages[i]
         } else {
@@ -302,7 +331,19 @@ impl Simulation {
                 .max(self.pages.iter().map(|p| p.bytes).sum());
             self.pages.back().unwrap()
         };
-        let result = q.visit(self.side, page)?;
+        Ok(page)
+    }
+
+    // One storage turn per page. A save can invalidate the next turn;
+    // never publish the prefix of a cast.
+    pub fn step(&mut self, store: &Store) -> Result<Option<Reading>> {
+        let Some(mut q) = self.active.take() else {
+            return Ok(None);
+        };
+        let side = self.side;
+        let key = q.next().ok_or("physical read has no owner")?;
+        let page = self.page(store, key, q.revision)?;
+        let result = q.visit(side, page, &mut 0)?;
         let capacity = match (&result, &q.question) {
             (Some(Reading::Sweep { impacts }), _) | (None, Question::Sweep(_, impacts)) => {
                 impacts.capacity()
