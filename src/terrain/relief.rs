@@ -827,7 +827,6 @@ impl Field {
             return Err("native cart roads require a 1.2 m ribbon".into());
         }
         self.native_ribbon(points, width, |_| {})?;
-        crate::routes::check_tow(points, width, cart)?;
         if cart {
             // Use the walker's actual cuts at grid lines and diagonals.
             // Endpoint grades alone miss short ramps on either side of a crest.

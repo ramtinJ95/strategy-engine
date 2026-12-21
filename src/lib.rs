@@ -995,22 +995,6 @@ impl World {
             if self.bank_at(points[0]).is_some() {
                 return Err("native road cannot lie on a span bank".into());
             }
-            // A trail runs on through a shared end into the next cart road.
-            for (other, road) in self.roads.iter().filter(|(other, _)| **other != id) {
-                if let Road::Native {
-                    native_width,
-                    cart: true,
-                    points: line,
-                    ..
-                } = road
-                    && cart
-                {
-                    for through in routes::joined(&points, line) {
-                        routes::check_tow(&through, width.min(*native_width), true)
-                            .map_err(|e| format!("joined with road {other}: {e}"))?;
-                    }
-                }
-            }
         } else if self.relief.as_ref().is_some_and(|f| f.blocks_road(&points)) {
             return Err("road would enter an ungraded relief band".into());
         }
