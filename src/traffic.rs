@@ -20,7 +20,7 @@ pub(crate) use supply::{Dispatcher, MAX_BINS, SupplyMap};
 mod work;
 use crate::{
     Motion, MotionStatus, Route, TICK_HZ, World,
-    render::{Frame, Walker},
+    render::{Frame, Load, Walker},
 };
 use glam::DVec3;
 use schemars::JsonSchema;
@@ -1026,7 +1026,15 @@ impl Traffic {
                 trip.heading_at(a.next),
                 leg.pose(ground, a),
             );
-            output.push(pose, lane.carrying(a));
+            let load = if !lane.carrying(a) {
+                Load::Empty
+            } else if let Some(delivery) = &lane.delivery {
+                let board = self.supply.as_ref().expect("delivery without supply");
+                Load::for_good(&board.requests[delivery.request].demand.good)
+            } else {
+                Load::Crate
+            };
+            output.push(pose, load);
         }
     }
 }

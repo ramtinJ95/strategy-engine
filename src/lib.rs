@@ -1094,7 +1094,7 @@ impl Session {
         let warm_dusk = self.emission.as_ref().is_some_and(|e| e.warm_dusk);
         frame.prepare(self.world.environment.sample(warm_dusk));
         match &self.trial {
-            Some(Trial::Solo(m)) => frame.push(m.pose(&self.world), false),
+            Some(Trial::Solo(m)) => frame.push(m.pose(&self.world), render::Load::Empty),
             Some(Trial::Traffic(t)) => t.poses(&self.world, frame, camera, floor),
             None => {}
         }
