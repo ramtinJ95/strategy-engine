@@ -56,7 +56,7 @@ impl Scenario {
         if Section::resolved_plan(&plan).finish() != manifest.layout {
             return Err("resolved save plan does not match the scenario".into());
         }
-        session.record(manifest.build.clone(), true);
+        session.record(manifest.build.clone(), Some(manifest.layout.clone()));
         Ok(Play {
             session,
             plan,

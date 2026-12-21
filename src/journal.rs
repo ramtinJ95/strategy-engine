@@ -202,6 +202,15 @@ fn order(cmd: &Command) -> bool {
     }
 }
 
+// These are valid trial orders, but their effects aren't in the snapshot.
+fn replay_only(cmd: &Command) -> Option<&'static str> {
+    match cmd {
+        Command::TrackDistance {} => Some("checkpoint does not support track_distance"),
+        Command::SetTime { .. } => Some("checkpoint does not support set_time"),
+        _ => None,
+    }
+}
+
 fn start(cmd: &Command) -> bool {
     matches!(cmd, Command::Traffic { .. } | Command::Supply { .. })
 }
@@ -241,7 +250,12 @@ impl Recorder {
         Ok(trace)
     }
 
-    fn prepare(&mut self, cmd: &Command, trial: Option<&Trial>) -> Result<Option<Pending>, String> {
+    fn prepare(
+        &mut self,
+        cmd: &Command,
+        trial: Option<&Trial>,
+        world: &crate::World,
+    ) -> Result<Option<Pending>, String> {
         if start(cmd) {
             let previous = self.trace.as_ref().map_or(0, |r| r.target.epoch);
             let epoch = previous.checked_add(1).ok_or("journal epoch exhausted")?;
@@ -256,10 +270,24 @@ impl Recorder {
         if self.stopped.is_some() {
             return Ok(None);
         }
+        // A replay-only recording must take the same preflight (including
+        // the finish-at-the-limit probe) as a standalone journal.
+        let compact = self
+            .slot
+            .as_ref()
+            .is_some_and(|s| s.supports_checkpoint(world).is_ok());
         let reason = match cmd {
             _ if order(cmd) => {
                 let bytes = size(cmd);
-                if self.slot.is_some() {
+                // The crossing order itself may be the first unsupported one.
+                // With no replay left, refuse it before changing the trial.
+                let unsupported = replay_only(cmd);
+                if let Some(reason) = unsupported
+                    && self.slot.as_ref().is_some_and(|s| s.retired)
+                {
+                    return Err(reason.into());
+                }
+                if compact && unsupported.is_none() {
                     if bytes > MAX_BYTES {
                         return Err("journal order exceeds 256 KiB".into());
                     }
@@ -279,7 +307,7 @@ impl Recorder {
             Command::Step { ticks } | Command::StepCensus { ticks }
                 if (1..=3600).contains(ticks) && t.moving() =>
             {
-                if self.slot.is_some() {
+                if compact {
                     if t.tick > compact::LAST_TICK - u64::from(*ticks) {
                         return Err("journal clock exhausted".into());
                     }
@@ -313,15 +341,17 @@ impl Recorder {
         t: &crate::Traffic,
         world: &crate::World,
     ) {
-        if let Some(history) = &mut self.slot {
-            if matches!(pending, Pending::Start(_)) {
-                *history = History::new(t);
-            } else if history.advance(self.trace.as_mut().unwrap(), &pending, &command, t.tick) {
-                return;
-            }
+        if !matches!(pending, Pending::Start(_))
+            && let Some(history) = &mut self.slot
+            && history.advance(self.trace.as_mut().unwrap(), &pending, &command, t.tick)
+        {
+            return;
         }
         let fp = t.fingerprint(world);
         if let Pending::Start(epoch) = pending {
+            if let Some(history) = &mut self.slot {
+                history.start(t, &fp.sections["plan"]);
+            }
             self.stopped = None;
             self.trace = Some(Trace {
                 format: FORMAT,
@@ -376,16 +406,16 @@ impl Session {
     /// Each accepted traffic or supply start begins a new recording epoch.
     pub fn recording() -> std::io::Result<Self> {
         let mut session = Self::default();
-        session.record(Section::build()?, false);
+        session.record(Section::build()?, None);
         Ok(session)
     }
 
-    pub(crate) fn record(&mut self, build: String, slot: bool) {
+    pub(crate) fn record(&mut self, build: String, layout: Option<String>) {
         self.recorder = Some(Box::new(Recorder {
             build,
             trace: None,
             stopped: None,
-            slot: slot.then(History::default),
+            slot: layout.map(History::new),
         }));
     }
 
@@ -438,7 +468,7 @@ impl Session {
 
     pub(super) fn execute_recorded(&mut self, command: Command) -> Result<Reply<'_>, String> {
         let recorder = self.recorder.as_mut().unwrap();
-        let Some(pending) = recorder.prepare(&command, self.trial.as_ref())? else {
+        let Some(pending) = recorder.prepare(&command, self.trial.as_ref(), &self.world)? else {
             return self.apply(command);
         };
         // Do not publish even a sequence number until the normal rules accept.
@@ -479,9 +509,7 @@ impl Trace {
                 Ok(())
             }
             Command::Convoy { .. } => Ok(()),
-            Command::TrackDistance {} => Err("checkpoint does not support track_distance"),
-            Command::SetTime { .. } => Err("checkpoint does not support set_time"),
-            _ => Err("unsupported walking checkpoint order"),
+            _ => Err(replay_only(command).unwrap_or("unsupported walking checkpoint order")),
         }
     }
 
@@ -769,6 +797,7 @@ impl Trace {
             )?;
         }
         let history = History::restore(t, self, folded)?;
+        history.supports_checkpoint(&candidate.world)?;
         checkpoint.apply(t, &candidate.world, self.target, &history.folds)?;
         let fingerprint = t.fingerprint(&candidate.world);
         self.checks

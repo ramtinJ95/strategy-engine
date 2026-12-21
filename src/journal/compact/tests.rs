@@ -113,6 +113,12 @@ fn compact_journal_rejects_oversized_fields_before_typed_decode() {
         SlotTrace::decode(attack.as_bytes()).err().unwrap(),
         "invalid slot journal string"
     );
+    assert_eq!(
+        SlotTrace::decode(br#"{"format":2,"head":"\u0061"}"#)
+            .err()
+            .unwrap(),
+        "invalid slot journal string"
+    );
     let folds = Folds {
         reordered: vec![],
         restocked: vec![u128::MAX],
@@ -123,10 +129,12 @@ fn compact_journal_rejects_oversized_fields_before_typed_decode() {
 #[test]
 fn crossing_the_last_journal_stop_does_not_allocate_or_capture_a_checkpoint() {
     let mut s = Session::default();
-    s.record("a".repeat(64), true);
-    for line in include_str!("../../../scenes/production.jsonl").lines() {
-        s.execute(serde_json::from_str(line).unwrap()).unwrap();
-    }
+    let mut scene = include_str!("../../../scenes/production.jsonl").lines();
+    s.execute(serde_json::from_str(scene.next().unwrap()).unwrap())
+        .unwrap();
+    s.record("a".repeat(64), Some(Section::plan(&s.world).finish()));
+    s.execute(serde_json::from_str(scene.next().unwrap()).unwrap())
+        .unwrap();
     for _ in 0..MAX_STOPS {
         s.execute(Command::Step { ticks: 1 }).unwrap();
     }

@@ -354,8 +354,11 @@ letters, digits, underscores or hyphens`. Neither refusal rewinds play.
 The second process exits 1 because it received errors.
 
 - `record:true` on `open_scenario` starts a [bounded journal](#replay-a-recorded-delivery-without-switching)
-  for traffic or supply on the verified layout. If it fills, play continues;
-  [save a checkpoint](#save-after-the-full-journal-fills) rather than an incomplete replay.
+  for traffic or supply on the verified layout. When it fills, play can
+  continue with [checkpoint saves](#save-after-the-full-journal-fills)
+  unless the plan uses `progression` or the trial uses `set_time` or
+  `track_distance`. In those cases the crossing command stops recording
+  without taking effect. Save a plain replay **before** the limit.
   Bake-only surveys cannot record. In Rust, use `Scenario::play`.
 - `save_slot` writes `DIR/REVISION/saves/NAME.sqlite`. Use `expected_revision:0`
   for a new name. To update, first open or create that slot, then supply
@@ -371,7 +374,7 @@ The second process exits 1 because it received errors.
   or [replays before switching](#switch-to-a-verified-delivery).
   The loaded delivery is paused at `target` until an explicit step. No time
   passes while closed. No automatic saves or upgrades on open.
-- Each slot is SQLite `STPL` version 2. One rollback-journal transaction
+- New saves use SQLite `STPL` version 2. One rollback-journal transaction
   writes the trace (up to 2 MiB), optional checkpoint (up to 10 MiB)
   and generation, with `synchronous=EXTRA` and `fullfsync=ON`. The two
   blobs share a record capped at 12,587,008 bytes (12 MiB + 4 KiB).
@@ -432,11 +435,17 @@ Expect two `true` results and a silent `cmp`. The first process exits 1
 for the refused plain save. That refusal consumes neither the slot name
 nor a revision. The reopened trial matches both steps and the fingerprint.
 
-- A manual slot keeps a full journal until an **accepted** command exceeds
-  256 orders, 256 KiB of orders, 256 clock stops or tick 11,889. The
-  initializer and any single order must each fit 256 KiB. Crossing a
-  bound retires the prefix, not the trial. No checkpoint is captured or
-  written during play. Standalone `--journal` still freezes its prefix.
+- For a checkpointable delivery, the first **accepted** command beyond
+  256 orders, 256 clock stops or tick 11,889 retires the full journal.
+  The initializer and any single order must each fit 256 KiB. No snapshot
+  or disk write happens during play. Standalone `--journal` still freezes
+  its prefix.
+- Checkpoints cannot restore a changing environment phase. A plan with
+  `progression` gets `checkpoint does not support progression`, even at
+  tick zero. Like trials with a recorded `set_time` or `track_distance`,
+  it needs plain replay. At the limit the next crossing command returns
+  `recording stopped: …; command not applied`. Neither kind of save works
+  after that stop; reopen a saved prefix or start a new trial.
 - Every explicit `checkpoint:true` save writes journal v2 and checkpoint
   v3 at the current cursor. The initial check binds the initializer.
   `folds.reordered` counts added demand per request; `folds.restocked`
@@ -448,7 +457,9 @@ nor a revision. The reopened trial matches both steps and the fingerprint.
   The reserved `tail` field must be absent, even if empty or null.
 - A live trial that still has its prefix can also save a plain replay.
   Opening a compact base cannot recover that prefix: use another checkpoint
-  or start a fresh trial. Unsupported orders stay unsupported after retirement.
+  or start a fresh trial. After retirement or opening a compact base,
+  `set_time` and `track_distance` are refused before changing the trial
+  so it can still be saved.
 - The widest compact journal is 379,821 bytes: a 2,223-byte envelope
   including the checks and cursors, 262,144 initializer bytes, 256 u32
   counters at 11 bytes and 2,816 u128 counters at 40 bytes, less two final
@@ -459,9 +470,11 @@ nor a revision. The reopened trial matches both steps and the fingerprint.
   1–3. Only an explicit save writes STPL v2. The generation seal covers
   the slot, revision, manifest, head and, for direct resume, both raw blobs.
   It cannot detect replacement of the entire file by an older valid copy.
-  The unchanged [legacy fixtures](../tests/fixtures/slots) were written by
-  `7096116` with `--no-default-features`. Only the test supplies that binary's
-  recorded identity; another build is still refused.
+  Both [legacy fixtures](../tests/fixtures/slots) from `7096116`
+  (`--no-default-features`) are **STPL v2** with journal v1. Only
+  `grain.sqlite` has a checkpoint (format 2). Neither tests an STPL v1
+  container. Only the test supplies that binary's recorded identity;
+  another build is still refused.
 
 ### Resume a walking crowd without replaying the prefix
 

@@ -899,6 +899,9 @@ package without invalidating genuinely dry regions.
 - [ ] Reject hostile `legs` lengths 0 and 257 and out-of-bounds shuttle trip numbers and start ticks in slot tests
 - [ ] Bound escaped detour IDs before the decoder copies the whole string into its scratch buffer; today only the 10 MiB checkpoint cap limits that copy before ID validation
 - [ ] [Save and resume a delivery after its full journal has been retired](testing.md#save-after-the-full-journal-fills) (in review: #189)
+- [ ] Carry the environment phase in compact checkpoints so plans with `progression` can resume
+- [ ] Diagnose a nested list in a compact journal instead of reporting `slot journal reordered exceeds 0 entries`
+- [ ] Owner: keep or remove the legacy slot readers that the exact-build CLI cannot reach?
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
 - [ ] Interrupt a save and verify atomic recovery, source integrity and isolated sessions
