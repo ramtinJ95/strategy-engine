@@ -1,0 +1,23 @@
+{"op":"settle"}
+{"op":"click","label":"Deliver 2 grain"}
+{"op":"settle"}
+{"op":"key","key":"P"}
+{"op":"advance","frames":144}
+{"op":"capture"}
+{"op":"drag","from":[194,158],"to":[194,158]}
+{"op":"settle"}
+{"op":"key","key":"D","hold":12}
+{"op":"settle"}
+{"op":"advance","frames":100}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"advance","frames":70}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Return to pass"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"advance","frames":372}
+{"op":"capture"}
+{"op":"advance","frames":600}
+{"op":"capture"}

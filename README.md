@@ -42,7 +42,9 @@ Click the shaded map to jump to a ridge. Pan with **WASD**, orbit with **Q/E**
 and press **F4** to watch regions load. **Home** returns to the pass.
 This view shows
 [saved changes](docs/testing.md#stream-a-mountain-pass-and-revisit-a-save)
-but does not edit the map or run a simulation.
+but does not edit the map. To [play a streamed grain delivery](docs/testing.md#play-a-streamed-delivery),
+bake `scenes/river.jsonl` with `--bake-regions --navigation` and open the
+package in the same viewer.
 
 ## Generate a village
 

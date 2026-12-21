@@ -15,6 +15,81 @@ fn survey_fixture(name: &str, scene: &str) -> (Driver, crate::Recipe, std::path:
 }
 
 #[test]
+#[ignore = "streamed delivery and rendered carriers; requires a wgpu adapter"]
+fn streamed_delivery_crosses_the_seam_while_the_camera_is_away() {
+    let crate::Command::Generate { recipe } =
+        serde_json::from_str(include_str!("../../../scenes/river.jsonl")).unwrap()
+    else {
+        unreachable!()
+    };
+    let path = std::env::temp_dir().join(format!("delivery-{}.sqlite", std::process::id()));
+    crate::regions::bake_with_navigation(recipe, &path).unwrap();
+    let mut driver = Driver::at_rate(Some(&path), 60).unwrap();
+    let mut shot = 0;
+    for line in include_str!("../../../tests/traces/streamed-delivery.jsonl").lines() {
+        let frame = driver.frame(serde_json::from_str(line).unwrap()).unwrap();
+        assert!(frame.world.is_none() && frame.view.editor_error.is_none());
+        if frame.view.png_base64.is_none() {
+            continue;
+        }
+        shot += 1;
+        let s = frame.view.regions.unwrap();
+        let t = frame.traffic.unwrap();
+        let cargo = t.census().supply.unwrap();
+        assert!(s.covered && s.ready && s.pins.iter().all(|key| s.resident.contains(key)));
+        match shot {
+            1 => {
+                assert_eq!(cargo.carried, 2);
+                assert!(frame.view.stats.dynamic_upload_bytes > 0);
+            }
+            2 => {
+                assert!(s.requested[0] > 144. && s.evicted > 0);
+                assert!(
+                    t.agents[0].position.unwrap().z > 0. && t.agents[1].position.unwrap().z < 0.
+                );
+                assert!(s.pins.contains(&[4, 3]) && s.pins.contains(&[4, 4]));
+            }
+            3 => {
+                assert!(!s.resident.contains(&[4, 3]));
+                assert!(s.pins.contains(&[4, 4]));
+            }
+            4 => {
+                assert_eq!(s.requested, [0., 0.]);
+                assert_eq!(cargo.carried, 2);
+                // Compare the actual scene texture to the same agents on a
+                // full terrain oracle, not the sidebar or just the clock.
+                let camera = frame.view.camera.unwrap();
+                let world = recipe.build().unwrap();
+                let mut poses = crate::render::Frame::default();
+                t.poses(&world, &mut poses, camera, 0.);
+                assert_eq!(poses.len(), 2);
+                let v = &mut driver.viewer;
+                let actual = v
+                    .renderer
+                    .png_base64(&v.surface.as_ref().unwrap().0.output)
+                    .unwrap();
+                let expected = v.renderer.capture(&world, camera, None, &poses).unwrap();
+                assert!(
+                    actual == expected.png_base64,
+                    "missing or misplaced carriers"
+                );
+            }
+            5 => assert_eq!((cargo.delivered, t.census().returning), (2, 2)),
+            6 => {
+                assert!(!frame.view.playing && s.pins.is_empty());
+                assert_eq!(t.status, crate::traffic::TrafficStatus::Complete);
+                let (_, target) = t.supply.as_ref().unwrap().bins(0);
+                assert_eq!((target.site.as_str(), target.units), ("plot2", 2));
+            }
+            _ => unreachable!(),
+        }
+    }
+    assert_eq!(shot, 6);
+    drop(driver);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 #[ignore = "survey daylight control; requires a wgpu adapter"]
 fn daylight_survey_is_noon_only() {
     let (mut driver, _, path) = survey_fixture("noon", RANGE);

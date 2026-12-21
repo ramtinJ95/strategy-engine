@@ -15,6 +15,30 @@ fn step(s: &mut Stream, r: &mut Session, ticks: u32) {
 }
 
 #[test]
+#[cfg(feature = "viewer")]
+fn live_delivery_stops_at_a_saved_closed_door() {
+    let pkg = Package::new(HIGHLANDS);
+    pkg.stream()
+        .execute(Action::Save {
+            changes: vec![Change::Door {
+                id: "plot2".into(),
+                angle: 0.,
+            }],
+        })
+        .unwrap();
+    let mut live =
+        crate::regions::view::Live::new(crate::regions::Cache::open(&pkg.0, None).unwrap());
+    live.execute(action(supply())).unwrap();
+    live.stage(std::time::Instant::now() + std::time::Duration::from_secs(10))
+        .unwrap();
+    live.execute(Action::Step { ticks: 1200 }).unwrap();
+    let t = live.cache.delivery().unwrap();
+    assert_eq!(t.status, TrafficStatus::Stalled);
+    assert_eq!(t.first_blocker().unwrap().site, "plot2");
+    assert_eq!(t.census().supply.unwrap().delivered, 0);
+}
+
+#[test]
 fn opposing_crews_credit_only_at_the_far_door() {
     for source in [RANGE, HIGHLANDS] {
         let pkg = Package::new(source);
