@@ -66,6 +66,25 @@ fn rain_requires_an_explicit_fixture_and_vertical_probes() {
 }
 
 #[test]
+fn weather_presets_neither_enable_nor_override_the_rain_fixture() {
+    let mut map = courtyard();
+    map["plan"]["environment"]["weather"] =
+        json!({"seed":7,"wind_cm_s":[800,-800],"rain_permille":1000});
+    let dry = json!({"op":"set_weather","weather":{"seed":0,"wind_cm_s":[0,0],"rain_permille":0}});
+    let input = format!("{map}\n{STREET}\n{dry}\n{STREET}");
+    let off = run(engine(), &input, false);
+    for (flag, raining) in [("0", false), ("1", true)] {
+        let r = run(fixture(flag, "1"), &input, true);
+        for i in [1, 3] {
+            assert_eq!(off[i]["error"], OFF);
+            assert_eq!(r[i]["raining"], raining);
+            assert_eq!(r[i]["wet"], raining);
+            assert!(r[i]["cover"].is_null());
+        }
+    }
+}
+
+#[test]
 fn rain_fixture_preserves_shelter_replies() {
     let input = format!(
         r#"{}

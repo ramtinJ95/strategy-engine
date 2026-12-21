@@ -333,6 +333,40 @@ fn closed_slot_cannot_be_replaced_by_either_creator() {
 }
 
 #[test]
+fn weather_replays_at_the_delivery_tick_but_refuses_a_direct_checkpoint_after_an_edit() {
+    let mut map = parse(super::LIVE.lines().next().unwrap());
+    let calm = json!({"seed":0,"wind_cm_s":[0,0],"rain_permille":0});
+    map["plan"]["environment"] = json!({"weather":calm});
+    let root = fixture(&map.to_string(), false);
+    let mut live = Agent::new(&root);
+    live.ok(orders());
+    live.ok(json!({"op":"step","ticks":43}));
+    live.ok(checkpoint(0));
+    let wet = json!({"seed":7,"wind_cm_s":[-800,800],"rain_permille":1000});
+    live.ok(json!({"op":"set_weather","weather":wet}));
+    live.refusal(
+        checkpoint(1),
+        "cannot save slot: checkpoint does not support set_weather",
+    );
+    let fp = live.send(&json!({"op":"fingerprint"}));
+    let saved = live.ok(save("wet", 0));
+    assert_eq!(
+        saved["target"],
+        json!({"epoch":1,"tick":43,"last_applied_seq":1})
+    );
+    let next = live.send(&json!({"op":"step","ticks":1}));
+    drop(live);
+    let mut fresh = Agent::new(&root);
+    let inspect = json!({"op":"inspect"});
+    fresh.ok(open("grain"));
+    assert_eq!(fresh.ok(inspect.clone())["environment"]["weather"], calm);
+    fresh.ok(open("wet"));
+    assert_eq!(fresh.ok(inspect)["environment"]["weather"], wet);
+    assert_eq!(fresh.send(&json!({"op":"fingerprint"})), fp);
+    assert_eq!(fresh.send(&json!({"op":"step","ticks":1})), next);
+}
+
+#[test]
 fn slot_restore_uses_the_scenario_not_the_edited_world() {
     let root = fixture(STREET, false);
     let mut live = Agent::new(&root);

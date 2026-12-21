@@ -28,6 +28,8 @@ mod readiness;
 mod stacked;
 #[path = "agents/wear.rs"]
 mod wear;
+#[path = "agents/weather.rs"]
+mod weather;
 #[path = "agents/working_street.rs"]
 mod working_street;
 
