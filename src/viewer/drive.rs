@@ -446,7 +446,7 @@ impl Driver {
                 self.paint(vec![])?;
             }
             Action::Control(control) => {
-                super::controls::run(self.viewer.mode.stage(), control);
+                self.viewer.mode.control(control);
                 self.paint(vec![])?;
             }
             Action::Observe {} | Action::Inspect {} => {}

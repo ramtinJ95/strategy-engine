@@ -649,23 +649,11 @@ impl Playback {
                         let process = &job.process;
                         let site = &process.site;
                         let missing = job.missing(&board.stock);
-                        let state = if let Some(due) = job.due {
-                            format!("{} ticks left", due - t.tick)
-                        } else if let Some(item) = missing {
-                            format!("needs {}", item.good)
-                        } else if job.finished < process.batches {
-                            "ready".into()
-                        } else {
-                            "done".into()
-                        };
-                        ui.label(format!(
-                            "{site} · {} {}/{} · {state}",
-                            process.output.good, job.finished, process.batches
-                        ))
-                        .on_hover_text(format!(
-                            "{} ticks per batch · {} {} produced per batch",
-                            process.ticks, process.output.units, process.output.good
-                        ));
+                        ui.label(format!("{site} · {}", station_state(job, board, t.tick)))
+                            .on_hover_text(format!(
+                                "{} ticks per batch · {} {} produced per batch",
+                                process.ticks, process.output.units, process.output.good
+                            ));
                         if let Some(item) = missing
                             && t.status == TrafficStatus::Shortage
                             && ui
@@ -799,4 +787,26 @@ impl Playback {
             ui.ctx().request_repaint();
         }
     }
+}
+
+/// One station's batch count and what it is doing, as every panel shows it.
+pub(super) fn station_state(
+    job: &crate::traffic::Station,
+    board: &crate::traffic::Supply,
+    tick: u64,
+) -> String {
+    let process = &job.process;
+    let state = if let Some(due) = job.due {
+        format!("{} ticks left", due - tick)
+    } else if let Some(item) = job.missing(&board.stock) {
+        format!("needs {}", item.good)
+    } else if job.finished < process.batches {
+        "ready".into()
+    } else {
+        "done".into()
+    };
+    format!(
+        "{} {}/{} · {state}",
+        process.output.good, job.finished, process.batches
+    )
 }

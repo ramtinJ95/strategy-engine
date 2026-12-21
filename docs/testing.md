@@ -52,13 +52,16 @@ jq -se '[.[] | select(.png_base64) | [.scene, .minute, .cutaway]] == [
   ["valley",1020,"plot3"], ["valley",1020,null], ["valley",720,null]]' target/live-controls.jsonl
 ```
 
-**F6**, **L**, the roof buttons and selection are one set of view controls.
-Both scenes run them through the same handler, and
-`{"op":"control","control":"set_time","minute":720}`, `"select"` or
-`"cutaway"` (`"id"`, or null to clear) reaches it from `--drive`. In the
-valley, click a building to select it. Each scene keeps its own clock and
-lifted roof while the other is shown; the reply's `minute` is the shown
-scene's.
+**F6**, **L**, the roof buttons, selection and **Focus** are one set of view
+controls. Both scenes run them through the same handler, and
+`{"op":"control","control":"set_time","minute":720}`, `"select"`,
+`"cutaway"` (`"id"`, or null to clear) or `"focus"` (`"id"`) reaches it
+from `--drive`. Focus centres the shown scene's own camera on the site; the
+reply's `camera.target` shows where it went. In the valley, click any site
+to select it. Both scenes show the selection in the same inspector: kind,
+centre, size, door, the stock held there and what its station is making.
+Each scene keeps its own clock and lifted roof while the other is shown; the
+reply's `minute` is the shown scene's.
 
 The native viewer bakes the bundled `scenes/river.jsonl` with navigation.
 Only the immutable package is cached, never session edits. Its directory

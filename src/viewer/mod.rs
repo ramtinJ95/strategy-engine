@@ -227,6 +227,19 @@ impl Mode {
         }
     }
 
+    /// Run a shared control on the shown scene, moving its own camera when
+    /// the control asks.
+    fn control(&mut self, control: Control) {
+        match self {
+            Self::Edit(w) => {
+                if let Some(look) = controls::run(&mut w.editor, control) {
+                    w.navigation.focus(look.target, look.elevation);
+                }
+            }
+            Self::Survey(s) => s.control(control),
+        }
+    }
+
     fn shown(&self) -> &dyn Stage {
         match self {
             Self::Edit(w) => &w.editor,
@@ -642,44 +655,23 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
         village::variation(ui, editor);
     }
     if let Some((id, site)) = editor.selection() {
-        let side = site
-            .door
-            .map(|door| format!("{door:?}"))
-            .unwrap_or_else(|| "None".into());
-        egui::Grid::new("details")
-            .spacing([18., 6.])
-            .show(ui, |ui| {
-                for (field, value) in [
-                    (
-                        "Centre",
-                        format!("{:.1}, {:.1} m", site.center.x, site.center.y),
-                    ),
-                    ("Door", side),
-                ] {
-                    ui.colored_label(MUTED, field);
-                    ui.colored_label(Color32::WHITE, value);
-                    ui.end_row();
-                }
-            });
+        let id = id.to_owned();
         let can_rotate = !site.defence() && (site.door.is_some() || site.size.x != site.size.y);
         let room = site.door.map(|_| site.size.length() as f32);
-        let supports_cutaway = site.supports_cutaway();
         let open = site.open_roof();
         let target = site.center.as_vec2().to_array();
-        let elevation = site_elevation(&editor.session.world, id, site.center);
+        let elevation = site_elevation(&editor.session.world, &id, site.center);
         let mut candidate = site.clone();
+        control = controls::inspector(ui, &*editor, &id).or(control.take());
         if ui
             .add_enabled_ui(!editor.dragging(), |ui| {
-                dimensions(ui, &editor.session.world, id, &mut candidate)
+                dimensions(ui, &editor.session.world, &id, &mut candidate)
             })
             .inner
         {
-            editor.apply(id.to_owned(), candidate);
+            editor.apply(id.clone(), candidate);
         }
         ui.horizontal(|ui| {
-            if ui.button("Focus").clicked() {
-                nav.focus(target, elevation);
-            }
             if ui
                 .add_enabled(
                     can_rotate && !editor.dragging(),
@@ -689,18 +681,12 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
             {
                 editor.rotate();
             }
+            if let Some(diagonal) = room
+                && ui.button("Frame room").clicked()
+            {
+                nav.frame_room(target, elevation, diagonal);
+            }
         });
-        if supports_cutaway {
-            ui.horizontal(|ui| {
-                let id = editor.selected.clone().expect("selected site");
-                control = controls::roof_button(ui, editor, &id).or(control.take());
-                if let Some(diagonal) = room
-                    && ui.button("Frame room").clicked()
-                {
-                    nav.frame_room(target, elevation, diagonal);
-                }
-            });
-        }
         if room.is_some() {
             ui.add_enabled_ui(!editor.dragging(), |ui| {
                 use crate::Landmark;
@@ -746,8 +732,10 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
         ui.colored_label(MUTED, "Select a site to inspect it.");
     }
     control = controls::lower_other_roof(ui, editor).or(control);
-    if let Some(control) = control {
-        controls::run(editor, control);
+    if let Some(control) = control
+        && let Some(look) = controls::run(editor, control)
+    {
+        nav.focus(look.target, look.elevation);
     }
     let world = &editor.session.world;
     if !world.spans.is_empty() && !world.roads.is_empty() {

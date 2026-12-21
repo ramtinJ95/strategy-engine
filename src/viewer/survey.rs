@@ -79,6 +79,13 @@ impl Stage for Survey {
     fn site(&self, id: &str) -> Option<&crate::Site> {
         self.live.cache.loaded_site(id)
     }
+    // The streamed camera rests its target on the loaded terrain each frame.
+    fn elevation(&self, _id: &str) -> f32 {
+        0.
+    }
+    fn trial(&self) -> Option<&Trial> {
+        self.live.cache.trial()
+    }
     fn selected(&self) -> Option<&str> {
         self.selected.as_deref()
     }
@@ -369,7 +376,6 @@ impl Survey {
         );
         ui.add(egui::Label::new(self.title.clone().strong().color(Color32::WHITE)).truncate())
             .on_hover_text(self.title.text());
-        self.selection(ui);
         let Some(s) = &self.status else {
             ui.label("Opening region package…");
             return;
@@ -412,6 +418,8 @@ impl Survey {
         }
         ui.allocate_space(egui::vec2(OVERVIEW_WIDTH, 60.));
         self.panel = Some((ui.painter().clone(), map));
+        // Below the overview, so selecting never moves the map under the pointer.
+        self.selection(ui);
         let active = self.live.cache.delivery().is_some();
         ui.horizontal(|ui| {
             if ui.button("Return to pass").clicked() && first {
@@ -441,25 +449,23 @@ impl Survey {
         }
     }
 
-    // The selected building and its roof, with the same controls as the terrace.
+    // The selected site, inspected with the same panel as the terrace.
     fn selection(&mut self, ui: &mut Ui) {
         let mut control = None;
         if let Some(id) = self.selected.clone() {
-            ui.horizontal(|ui| {
-                ui.colored_label(GOLD, &id);
-                if ui.button("Dismiss").clicked() {
-                    control = Some(controls::Control::Select { id: None });
-                }
-            });
-            if self.site(&id).is_none() {
-                ui.colored_label(MUTED, "Building outside loaded area");
-            }
-            control = controls::roof_button(ui, self, &id).or(control);
+            control = controls::inspector(ui, self, &id);
         }
         control = controls::lower_other_roof(ui, self).or(control);
         if let Some(control) = control {
-            controls::run(self, control);
+            self.control(control);
             ui.ctx().request_repaint();
+        }
+    }
+
+    /// Run a shared control and move this scene's camera when it asks.
+    pub(super) fn control(&mut self, control: controls::Control) {
+        if let Some(look) = controls::run(self, control) {
+            self.navigation.focus(look.target, look.elevation);
         }
     }
 
