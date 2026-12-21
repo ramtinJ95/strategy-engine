@@ -234,7 +234,7 @@ fn brush_crosses_the_repeat_edge_continuously_at_every_scale() {
 }
 
 // Encode addresses in actual atlas slices and read them back *after*
-// shade(), including the hemisphere and sRGB round trip. A 3-byte step
+// shade(), including lighting and the sRGB round trip. A 3-byte step
 // allows a one-byte conversion difference without losing a texel.
 fn address_ramp(renderer: &Renderer, code: u8) {
     let layer = u32::from(code) * 2;
@@ -254,21 +254,20 @@ fn address(
     code: u8,
 ) -> [u8; 2] {
     use glam::Vec3;
-    // Balance the sky for this expected normal. The diagnostic ramp then
-    // stays in the linear part of the grade, even for an upside-down leaf.
-    let hemisphere =
-        Vec3::new(0.57, 0.44, 0.30).lerp(Vec3::new(0.65, 0.83, 1.15), 0.5 + 0.5 * normal.y);
-    let mut frame = Frame::default();
-    frame.light.direct = Vec3::ZERO;
-    frame.light.ambient = Vec3::splat(0.65) / hemisphere;
-    renderer.draw(geometry, camera, target, None, &frame);
+    renderer.draw(geometry, camera, target, None, &Frame::default());
     let rgba = renderer.readback(&target.output).unwrap();
     let i = pixel[1] * camera.size[0] as usize + pixel[0];
     let [r, g, b, _] = rgba.as_chunks::<4>().0[i];
-    let decode = |byte: u8| (f32::from(byte) + 14.025) / 0.65_f32.powf(1. / 2.4) - 14.025;
-    assert_eq!((decode(b) / 16.).round() as u8, code, "{camera:?}");
+    // The test surfaces face the sky and have no shadow casters.
+    let sun = normal.dot(camera::SUN.normalize()).max(0.);
+    let light =
+        Vec3::new(0.44, 0.49, 0.60) * (0.84 + 0.16 * normal.y) + Vec3::new(0.93, 0.79, 0.54) * sun;
+    let decode = |byte: u8, illumination: f32| {
+        (f32::from(byte) + 14.025) / illumination.powf(1. / 2.4) - 14.025
+    };
+    assert_eq!((decode(b, light.z) / 16.).round() as u8, code, "{camera:?}");
     let index = |value: f32| ((value - 32.) / 3.).round() as u8;
-    [index(decode(r)), index(decode(g))]
+    [index(decode(r, light.x)), index(decode(g, light.y))]
 }
 
 #[test]

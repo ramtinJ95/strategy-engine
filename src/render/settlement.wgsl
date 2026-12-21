@@ -371,11 +371,17 @@ fn shadow_visibility(uv: vec2f, depth: f32, n: vec3f, sun_dir: vec3f) -> f32 {
     return sum * 0.1;
 }
 
-// Keep painted midtones linear and roll bright sunlit plaster into white
-// before the attachment performs the one and only sRGB encode.
+// Leave the painted palette alone until the brightest channel approaches
+// clipping. Scale all three together so highlights keep their hue.
 fn tone_map(rgb: vec3f) -> vec3f {
-    let high = max(rgb - 0.5, vec3f(0.));
-    return min(rgb, vec3f(0.5)) + high / (1. + 2. * high);
+    let peak = max(rgb.r, max(rgb.g, rgb.b));
+    const KNEE = 0.85;
+    if peak <= KNEE {
+        return rgb;
+    }
+    let excess = peak - KNEE;
+    let mapped = KNEE + excess / (1. + excess / (1. - KNEE));
+    return rgb * (mapped / peak);
 }
 
 @fragment fn shade(s: Surface) -> @location(0) vec4f {
@@ -467,27 +473,9 @@ fn tone_map(rgb: vec3f) -> vec3f {
     }
     // Decode the sRGB swatch before lighting. The sRGB attachment encodes once.
     let color = select(pow((rgb + 0.055) / 1.055, vec3f(2.4)), rgb / 12.92, rgb <= vec3f(0.04045));
-    // The clock supplies the sky and key colours, including both dusk
-    // palettes. Fade to a blue moon grade as the sky reaches its night floor.
-    let twilight = smoothstep(0.085, 0.17, key.ambient.r);
-    let day = smoothstep(0.17, 0.38, key.ambient.r);
-    let zenith = mix(vec3f(0.77, 1.0, 1.52), vec3f(0.65, 0.83, 1.15), day);
-    let bounce = vec3f(0.57, 0.44, 0.30);
-    let sky = key.ambient * mix(bounce, zenith, 0.5 + 0.5 * normal.y);
     let direct = max(0., dot(normal, sun_dir)) * visibility * sun;
-    let key_tint = mix(vec3f(0.75, 0.98, 1.65), vec3f(1.17, 1.09, 0.95), twilight);
-    // Hold the meadow below the value of the paths and walls. Let some
-    // sky colour through the yellow greens in shade.
-    var paint = color;
-    var fill = color;
-    if material == GRASS || material == SCREE {
-        let value = dot(color, vec3f(0.2126, 0.7152, 0.0722));
-        paint *= mix(vec3f(0.9, 0.94, 1.), vec3f(0.66, 0.78, 0.87), day);
-        fill = mix(paint, vec3f(value), 0.32);
-    }
-    // Lift the street through twilight before settling at the moon floor.
-    let exposure = 1. + 0.28 * (twilight - day);
-    var lit = cavity * exposure * (fill * sky + paint * direct * key.direct * key_tint);
+    let sky = key.ambient * (0.84 + 0.16 * normal.y);
+    var lit = color * cavity * (sky + direct * key.direct);
     // Night floor red is .085; the first lit minute is above .086.
     const NIGHT_FLOOR_LIMIT = 0.086;
     if emitting && key.ambient.r < NIGHT_FLOOR_LIMIT {

@@ -194,14 +194,8 @@ fn daylight_lit_walls_follow_the_authored_rays() {
             let cosine = n.dot(ray.as_vec3().normalize());
             let (fill, key) = [(0.40, 0.86), (0.41, 0.88)][i];
             let pigment = ((216_f32 / 255. + 0.055) / 1.055).powf(2.4);
-            // A vertical face sees half the sky and half the earth.
-            let linear = pigment * (fill * (0.57 + 0.65) / 2. + key * cosine * 1.17);
-            let graded = if linear > 0.5 {
-                1. - 0.25 / linear
-            } else {
-                linear
-            };
-            let expected = 255. * (1.055 * graded.powf(1. / 2.4) - 0.055);
+            let linear = pigment * (fill * 0.84 + key * cosine);
+            let expected = 255. * (1.055 * linear.powf(1. / 2.4) - 0.055);
             if n == Vec3::NEG_X {
                 west[i] = red;
             }
@@ -213,11 +207,15 @@ fn daylight_lit_walls_follow_the_authored_rays() {
             );
         }
     }
-    assert!(west[1].saturating_sub(west[0]) >= 30, "{west:?}");
+    // 179.20 vs 215.21 from the two west cosines, less one level at each end.
+    assert!(
+        west[1].saturating_sub(west[0]) >= 34 && west[1] <= 217,
+        "{west:?}"
+    );
 }
 
 #[test]
-#[ignore = "contact hardening and cool sky fill; requires a wgpu adapter"]
+#[ignore = "contact hardening and highlight roll-off; requires a wgpu adapter"]
 fn daylight_basin_rim_casts_a_sharper_shadow_than_the_high_spout() {
     let mut world = World::default();
     world
@@ -240,6 +238,8 @@ fn daylight_basin_rim_casts_a_sharper_shadow_than_the_high_spout() {
     .unwrap();
     let mut frame = Frame::default();
     frame.light.direction = Vec3::new(-3., 1., 0.);
+    // Push the lit white surface above 1.0 in red before tone mapping.
+    frame.light.direct *= 2.;
     let mut r = Renderer::new().unwrap();
     let target = r.target(camera.size);
     let g = r.upload(&world, None).unwrap();
@@ -249,9 +249,9 @@ fn daylight_basin_rim_casts_a_sharper_shadow_than_the_high_spout() {
     let start = camera.size[1] as usize / 2 * width;
     let row = &image.as_chunks::<4>().0[start..start + width];
     let at = |x: f32| ((x / camera.span + 0.5) * width as f32) as usize;
-    let [shade, _, blue, _] = row[at(2.)];
+    let shade = row[at(2.)][0];
     let lit = row[at(3.5)][0];
-    assert!(blue > shade + 30 && lit > shade + 40 && lit < 255);
+    assert!(lit.saturating_sub(shade) > 50 && lit < 255);
     // Three metres east per metre of rise. Count partial shade across each
     // shadow edge on the same flat surface, excluding the geometry itself.
     let transition = |from, to| {
