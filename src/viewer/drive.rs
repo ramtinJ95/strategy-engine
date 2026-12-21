@@ -71,7 +71,8 @@ pub enum Reply<'a> {
     },
     ProfileRead {
         overrun: u64,
-        /// Initial scene geometry in bytes: terrain, ribbons and sites. Not a paint delta.
+        /// Initial geometry in bytes: terrain, ribbons and sites (survey: fixed base only).
+        /// Not a paint delta; not changed by later edits or recording restarts.
         #[serde(skip_serializing_if = "Option::is_none")]
         #[schemars(extend("type" = "integer"))]
         initial_geometry_bytes: Option<u64>,
