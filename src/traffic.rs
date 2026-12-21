@@ -292,7 +292,7 @@ pub(crate) struct Leg {
 // toward the grip until it is the hitch away again, so it cuts corners
 // and never closes on the puller. It is hitched where its road starts,
 // straight behind the puller, and its path is a function of the route
-// alone, sampled every quarter metre of the puller's distance.
+// alone, integrated by `tow_along` as road admission integrates it.
 #[cfg_attr(test, derive(PartialEq))]
 #[derive(Clone, Debug)]
 struct Trail {
@@ -311,12 +311,48 @@ struct Trail {
     samples: Vec<(f64, DVec3, f64)>,
 }
 
+// The rigid bar: the axle moves straight toward the grip until it is the
+// hitch away again. Rolling is signed along the body: backing up turns the
+// wheels back. Returns the new axle and the distance rolled.
+fn tow(grip: DVec3, axle: DVec3, hitch: f64) -> (DVec3, f64) {
+    let next = grip - (grip - axle).normalize() * hitch;
+    let forward = (grip - next) / hitch;
+    (next, (next - axle).dot(forward))
+}
+
+/// How far the puller walks between two steps of a towed axle.
+const TOW_STEP: f64 = 0.05;
+
+/// The one integration of a towed axle, shared by road admission and the
+/// hauling trail so the axle a road admits is the axle drawn on it. The
+/// puller walks `path` from its first point with the axle at `axle`;
+/// `visit(distance, grip, axle, rolled)` sees every step, knots included,
+/// with the puller's 3-D distance walked and the signed distance rolled.
+pub(crate) fn tow_along(
+    path: &[DVec3],
+    mut axle: DVec3,
+    hitch: f64,
+    mut visit: impl FnMut(f64, DVec3, DVec3, f64),
+) {
+    let (mut walked, mut rolled) = (0., 0.);
+    for leg in path.windows(2) {
+        let length = leg[0].distance(leg[1]);
+        let steps = (length / TOW_STEP).ceil().max(1.);
+        for i in 1..=steps as usize {
+            let t = i as f64 / steps;
+            let grip = leg[0].lerp(leg[1], t);
+            let (next, roll) = tow(grip, axle, hitch);
+            (axle, rolled) = (next, rolled + roll);
+            visit(walked + length * t, grip, axle, rolled);
+        }
+        walked += length;
+    }
+}
+
 impl Trail {
     fn follow(&self, (_, axle, rolled): (f64, DVec3, f64), puller: DVec3) -> (f64, DVec3, f64) {
-        let next = puller - (puller - axle).normalize() * self.hitch;
-        // Rolling is signed along the body: backing up turns the wheels back.
-        let forward = (puller - next) / self.hitch;
-        (0., next, rolled + (next - axle).dot(forward))
+        let (next, roll) = tow(puller, axle, self.hitch);
+        (0., next, rolled + roll)
     }
 
     // Returns the axle's signed rolled distance and its position.
@@ -429,7 +465,6 @@ impl Leg {
 
     // One trail per stretch of a vehicle's road kind.
     fn trails(&self) -> Vec<Trail> {
-        const STEP: f64 = 0.25;
         let trip = &self.forecast;
         let vehicle = |k: usize| VEHICLES.on(trip.ribbon_at(k));
         let mut trails = Vec::new();
@@ -456,14 +491,13 @@ impl Leg {
                 arrive: self.offsets[self.offsets.len() - 1],
                 samples: vec![(self.offsets[first - 1], a + back * v.hitch, 0.)],
             };
-            let mut at = self.offsets[first - 1];
-            for k in first..=last {
-                while at < self.offsets[k] {
-                    at = (at + STEP).min(self.offsets[k]);
-                    let step = trail.follow(*trail.samples.last().unwrap(), self.point(at).0);
-                    trail.samples.push((at, step.1, step.2));
-                }
-            }
+            let start = self.offsets[first - 1];
+            tow_along(
+                &trip.points[first - 1..=last],
+                a + back * v.hitch,
+                v.hitch,
+                |walked, _, axle, rolled| trail.samples.push((start + walked, axle, rolled)),
+            );
             trail.clear = self.clearance(trail.span, v.radius);
             trails.push(trail);
             first = last + 1;
