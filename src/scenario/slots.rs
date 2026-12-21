@@ -17,7 +17,7 @@ use std::{
 
 pub mod recovery;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 type Result<T> = std::result::Result<T, Error>;
@@ -93,7 +93,7 @@ impl Scenario {
         if Section::resolved_plan(&plan).finish() != manifest.layout {
             return Err("resolved save plan does not match the scenario".into());
         }
-        session.record(manifest.build.clone(), true);
+        session.record(manifest.build.clone(), Some(manifest.layout.clone()));
         Ok(Play {
             session,
             plan,

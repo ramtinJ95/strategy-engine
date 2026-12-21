@@ -56,17 +56,26 @@ impl Folds {
 
 #[derive(Default)]
 pub(super) struct History {
+    // A trial can start after a layout or daylight edit. Its initial
+    // fingerprint must still match the immutable scenario manifest.
+    layout: String,
     pub(super) folds: Folds,
     pub(super) retired: bool,
     unsupported: Option<&'static str>,
 }
 
 impl History {
-    pub(super) fn new(t: &Traffic) -> Self {
+    pub(super) fn new(layout: String) -> Self {
         Self {
-            folds: Folds::new(t),
+            layout,
             ..Self::default()
         }
+    }
+
+    pub(super) fn start(&mut self, t: &Traffic, plan: &str) {
+        self.folds = Folds::new(t);
+        self.retired = false;
+        self.unsupported = (self.layout != plan).then_some("journal plan mismatch");
     }
 
     pub(super) fn restore(
@@ -76,6 +85,7 @@ impl History {
     ) -> Result<Self, String> {
         if let Some(folds) = folded {
             return Ok(Self {
+                layout: trace.plan.clone(),
                 folds,
                 retired: true,
                 unsupported: None,
@@ -83,7 +93,8 @@ impl History {
         }
         // Only legacy saves carry orders. Resolve against the immutable
         // compiler order, never against remaining inventory.
-        let mut history = Self::new(t);
+        let mut history = Self::new(trace.plan.clone());
+        history.folds = Folds::new(t);
         history.unsupported = trace.require_checkpoint().err();
         for event in &trace.events {
             match &event.command {
@@ -117,6 +128,14 @@ impl History {
             }
         }
         Ok(history)
+    }
+
+    // A snapshot restores traffic, not the environment's advancing phase.
+    pub(super) fn supports_checkpoint(&self, world: &World) -> Result<(), &'static str> {
+        if world.environment.progresses() {
+            return Err("checkpoint does not support progression");
+        }
+        self.unsupported.map_or(Ok(()), Err)
     }
 
     // Only called after acceptance. A refused order never retires history.
@@ -174,9 +193,7 @@ impl Recorder {
     ) -> Result<Save, String> {
         let trace = self.trace.as_ref().ok_or("no recorded delivery")?;
         let history = self.slot.as_ref().expect("recorded slot");
-        if let Some(reason) = history.unsupported {
-            return Err(reason.into());
-        }
+        history.supports_checkpoint(world)?;
         if trace.build != build {
             return Err("journal build mismatch".into());
         }

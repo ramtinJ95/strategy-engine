@@ -496,9 +496,151 @@ fn terrace_rim_uses_both_landings_and_the_complete_strip() {
 }
 
 #[test]
+fn terrace_rim_pick_keeps_height_and_fractional_pixels() {
+    let mut s = Session::default();
+    send(
+        &mut s,
+        serde_json::from_str(SHELF.lines().next().unwrap()).unwrap(),
+    );
+    // At 249°, lowering the aim to f32(3.6) shifts the ray north by
+    // (3.6 - target_y) * cot(75°) * |cos(249°)| ≈ 9 nm at deck height.
+    // At 90°, screen right is -Z and each pixel spans 10/100 m.
+    for (yaw, span, x, z, owner) in [
+        (249, 204, 50., -8., "pass"),
+        (90, 10, 50., -8., "pass"),
+        (90, 10, 50.000001, -8.0000001, "ground"),
+    ] {
+        let pick = send(
+            &mut s,
+            json!({"op":"pick","camera":{"target":[1,-8],"target_y":3.6,
+                "yaw":yaw,"tilt":75,"span":span,"size":[100,100]},"pixel":[x,50]}),
+        );
+        let surface = send(&mut s, json!({"op":"surface","at":[1,z]}));
+        assert_eq!(surface["level"], owner);
+        assert_eq!(pick["level"], owner, "{pick}");
+        assert_eq!(pick["terrain"], surface["part"]);
+        assert_eq!(pick["ground"][1], z);
+        assert!((pick["ground"][0].as_f64().unwrap() - 1.).abs() < 1e-12);
+        assert!((pick["elevation"].as_f64().unwrap() - 3.6).abs() < 1e-12);
+    }
+}
+
+fn terrace_face(center: f64, length: f64, edge: f64) -> Value {
+    let mut cmd: Value = serde_json::from_str(SHELF.lines().next().unwrap()).unwrap();
+    let plan = &mut cmd["plan"];
+    plan["spans"]["pass"]["center"] = json!([0., center]);
+    plan["spans"]["pass"]["size"] = json!([length, 12.]);
+    plan["terrace"]["edge_z"] = json!(edge);
+    // Only the north face attaches. The free south bank still uses
+    // the unmodified binary sum for its exact road endpoints.
+    let south = center + length * 0.5;
+    let roads = &mut plan["roads"];
+    roads["north_lane"]["points"][1][1] = json!(edge - 1.);
+    roads["deck"]["points"] = json!([[1, edge + 1.], [1, 0], [1, south - 1.]]);
+    roads["south_lane"]["points"][0][1] = json!(south + 1.);
+    cmd
+}
+
+#[test]
+fn decimal_rim_pick_and_surface_agree_at_the_reported_ground() {
+    let mut s = Session::default();
+    send(&mut s, terrace_face(0.2, 16.2, -7.9));
+    let target = [1., -7.9];
+    let top = 20. * 0.18;
+    for yaw in [0, 22, 45, 90, 135, 180, 225, 249, 270, 300, 315] {
+        for tilt in [30, 45, 75, 80] {
+            for span in [4, 44, 204] {
+                for target_y in [top, 3.6] {
+                    let camera = json!({"target":target,"target_y":target_y,
+                        "yaw":yaw,"tilt":tilt,"span":span,"size":[100,100]});
+                    let pick = send(&mut s, json!({"op":"pick","camera":camera,"pixel":[50,50]}));
+                    let ground = &pick["ground"];
+                    let surface = send(&mut s, json!({"op":"surface","at":ground}));
+                    assert_eq!(pick["level"], surface["level"], "{camera}: {pick}");
+                    assert_eq!(pick["terrain"], surface["part"], "{camera}: {pick}");
+                    // 3.6 is just above the top. The headline view still
+                    // hits at t = 1, but not every oblique view does.
+                    if target_y == top || (yaw, tilt, span) == (0, 30, 44) {
+                        assert_eq!(*ground, json!(target), "{camera}");
+                        assert_eq!(pick["level"], "pass", "{camera}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn terrace_rim_unit_depth_keeps_the_point_on_the_face_it_names() {
+    let top = 20. * 0.18;
+    let mut s = Session::default();
+    let grade = include_str!("../../scenes/grade.jsonl");
+    let bank = [-8.000000000000002, 0.];
+    let shelf = [1., -8.000000000000002];
+    let beyond = [9., -7.999999999999999];
+    let rim = [1., -8.];
+    for (scene, target, y, yaw, expected, elevation, terrain) in [
+        (SHELF, shelf, top, 0, shelf, top, "terrace"),
+        (grade, bank, 5., 22, bank, 5., "terrace"),
+        // Just beyond the shelf only its face clips at t=1.
+        (SHELF, beyond, top, 0, [9., -8.], top, "terrace"),
+        // A 3.6 m aim reports the physical top, not the camera height.
+        (SHELF, rim, 3.6, 0, rim, top, "span"),
+        // One step below the top clips there too. Clamping the aim
+        // alone would leave this point just inside the slab.
+        (
+            SHELF,
+            [1., -7.],
+            3.599999999999999,
+            0,
+            [1., -7.],
+            top,
+            "span",
+        ),
+    ] {
+        send(
+            &mut s,
+            serde_json::from_str(scene.lines().next().unwrap()).unwrap(),
+        );
+        let pick = send(
+            &mut s,
+            json!({"op":"pick","camera":{"target":target,"target_y":y,
+            "yaw":yaw,"tilt":30,"span":44,"size":[100,100]},"pixel":[50,50]}),
+        );
+        assert_eq!(pick["ground"], json!(expected));
+        assert_eq!(pick["terrain"], terrain);
+        assert_eq!(pick["elevation"], elevation);
+        let surface = send(&mut s, json!({"op":"surface","at":expected}));
+        assert_eq!(pick["level"], surface["level"]);
+        assert_eq!(pick["terrain"], surface["part"]);
+    }
+}
+
+#[test]
+fn oblique_pick_from_above_the_rim_can_round_back_onto_it() {
+    let mut s = Session::default();
+    send(
+        &mut s,
+        serde_json::from_str(SHELF.lines().next().unwrap()).unwrap(),
+    );
+    let pick = send(
+        &mut s,
+        json!({"op":"pick","camera":{"target":[-6,-8],"target_y":3.6,
+            "yaw":22,"tilt":75,"span":4,"size":[100,100]},"pixel":[50,50]}),
+    );
+    assert_eq!(pick["level"], "ground");
+    assert_eq!(pick["terrain"], "terrace");
+    assert_eq!(pick["ground"], json!([-6., -8.]));
+    assert_eq!(pick["elevation"], 3.599999999999998);
+    let surface = send(&mut s, json!({"op":"surface","at":pick["ground"]}));
+    assert_eq!(surface["level"], "pass");
+    assert_eq!(surface["part"], "span");
+    assert_eq!(surface["elevation"], 20. * 0.18);
+}
+
+#[test]
 fn decimal_terrace_rim_uses_the_declared_edge_across_map_reloads() {
     let mut s = Session::default();
-    let map: Value = serde_json::from_str(SHELF.lines().next().unwrap()).unwrap();
     let traffic: Value = serde_json::from_str(SHELF.lines().nth(1).unwrap()).unwrap();
     let route = json!({"op":"route","from":"north","to":"south"});
     let decimal = -7.9_f64;
@@ -513,18 +655,7 @@ fn decimal_terrace_rim_uses_the_declared_edge_across_map_reloads() {
         (0.3, 16.4, decimal),
         (0.01, 16.1, -8.04),
     ] {
-        let mut cmd = map.clone();
-        let plan = &mut cmd["plan"];
-        plan["spans"]["pass"]["center"] = json!([0., center]);
-        plan["spans"]["pass"]["size"] = json!([length, 12.]);
-        plan["terrace"]["edge_z"] = json!(edge);
-        // Only the north face attaches. The free south bank still uses
-        // the unmodified binary sum for its exact road endpoints.
-        let south = center + length * 0.5;
-        let roads = &mut plan["roads"];
-        roads["north_lane"]["points"][1][1] = json!(edge - 1.);
-        roads["deck"]["points"] = json!([[1, edge + 1.], [1, 0], [1, south - 1.]]);
-        roads["south_lane"]["points"][0][1] = json!(south + 1.);
+        let cmd = terrace_face(center, length, edge);
         send(&mut s, cmd.clone());
         let saved = serde_json::to_value(&s.world).unwrap();
         assert_eq!(
@@ -542,6 +673,16 @@ fn decimal_terrace_rim_uses_the_declared_edge_across_map_reloads() {
                 let surface = send(s, json!({"op":"surface","at":[1,z]}));
                 assert_eq!(surface["level"], if z < edge { "ground" } else { "pass" });
                 assert_eq!(surface["elevation"], 20. * 0.18);
+                // At yaw 90 the centre ray keeps this exact Z, even one
+                // representable coordinate either side of the declared rim.
+                let pick = send(
+                    s,
+                    json!({"op":"pick","camera":{"target":[1,z],"target_y":3.6,
+                        "yaw":90,"tilt":75,"span":10,"size":[100,100]},"pixel":[50,50]}),
+                );
+                assert_eq!(pick["level"], surface["level"], "{pick}");
+                assert_eq!(pick["terrain"], surface["part"]);
+                assert_eq!(pick["ground"][1], z);
             }
             let path = send(s, route.clone());
             assert_eq!(path["via"][3], json!({"at":[1.,edge-1.],"level":"ground"}));
@@ -685,9 +826,6 @@ fn terrace_rim_counts_the_tolerance_at_the_face_edge_from_the_landing() {
     span["height"] = json!(3.6);
     span["north_terrace_x"] = json!(1);
     map["plan"]["terrace"] = json!({"edge_z":1,"steps":20,"stair_x":-12});
-    let mut s = Session::default();
-    send(&mut s, map);
-
     // The east edge (x=6) is halfway from the landing to x=11 in either
     // direction. The skew approach from x=-5 pins the end-to-end 1e-8
     // boundary with the far endpoint inside the face. Both `cap` and `side`
@@ -697,6 +835,10 @@ fn terrace_rim_counts_the_tolerance_at_the_face_edge_from_the_landing() {
         (11., false, 2e-8),
         (-5., false, 1e-8),
     ] {
+        let mut s = Session::default();
+        send(&mut s, map.clone());
+        // Every case adds a new road, never replaces an earlier lane.
+        assert_eq!(send(&mut s, json!({"op":"inspect"}))["roads"], json!({}));
         let road = |dz: f64| {
             let mut points = [[x, -dz], [1., 0.]];
             if from_landing {
@@ -752,7 +894,7 @@ fn terrace_rim_auto_roads_try_the_stairs_after_a_forbidden_shortcut() {
 }
 
 #[test]
-fn terrace_rim_retry_skips_a_shorter_connection_to_an_authored_road() {
+fn terrace_rim_retry_joins_the_authored_spur() {
     let mut s = Session::default();
     let mut map = automatic_shelf();
     let plan = &mut map["plan"];
@@ -760,18 +902,273 @@ fn terrace_rim_retry_skips_a_shorter_connection_to_an_authored_road() {
     plan["terrace"]["stair_x"] = json!(-18);
     plan["roads"]["spur"] = json!({"level":"ground","points":[[-18,-9],[-13,-9]]});
     send(&mut s, map);
-    // The 3 m shortcut east is forbidden. Retrying only portals goes
-    // 10 m west to the stair, duplicating the spur for the last 5 m.
+    // The 3 m shortcut east is forbidden. The 10 m route west to the stair
+    // is already paved for 5 m. Build only the missing half.
     let view = send(&mut s, json!({"op":"inspect"}));
     assert_eq!(
         view["generated_roads"],
-        json!([{"level":"ground","points":[[-8.,-9.],[-18.,-9.]]}])
+        json!([{"level":"ground","points":[[-8.,-9.],[-13.,-9.]]}])
     );
 
-    // The 5 m gap to the tip of the spur is itself a legal road.
+    assert_eq!(
+        view["roads"]["spur"]["points"],
+        json!([[-18., -9.], [-13., -9.]])
+    );
+
+    // Pinning the missing half suppresses the generated connector.
     let short = json!({"op":"road","id":"short","level":"ground","points":[[-8,-9],[-13,-9]]});
     assert_eq!(send(&mut s, short), json!({"result":"applied"}));
     assert!(s.world.snapshot().generated_roads.is_empty());
+}
+
+#[test]
+fn terrace_rim_retry_only_shortens_a_visible_join_to_the_same_landing() {
+    // At (-8,-9) the nearest portal (-5,-9) is forbidden. Project onto
+    // (-13.25,-9.5) + t(0.25,-1): t=13/17. The last segment ends
+    // closer but the line to it cuts the house. Try both directions.
+    let join = [-13.25 + 0.25 * 13. / 17., -9.5 - 13. / 17.];
+    for (stair, points, end) in [
+        (
+            -18,
+            json!([[-18, -9], [-13.25, -9.5], [-13, -10.5], [-12, -11]]),
+            join,
+        ),
+        (
+            -18,
+            json!([[-12, -11], [-13, -10.5], [-13.25, -9.5], [-18, -9]]),
+            join,
+        ),
+        // (-17,-12) would save only 10 - sqrt(90) m and leave
+        // sqrt(10) m to the stair. Not worth the extra walk.
+        (-18, json!([[-18, -9], [-15, -18], [-13, -14]]), [-18., -9.]),
+        (-18, json!([[-13, -14], [-15, -18], [-18, -9]]), [-18., -9.]),
+        // A feeder can itself end at the forbidden portal. Recheck
+        // the join, not just the legality of the authored stroke.
+        (
+            -18,
+            json!([[-18, -9], [-18, -20], [-3, -20], [-3, -11], [-5, -9]]),
+            [-18., -9.],
+        ),
+        // The shorter projection is blocked by the same house.
+        (-18, json!([[-18, -9], [-15, -15]]), [-18., -9.]),
+        // 5.6 m along this elbow fits twice the 3.75 m saved.
+        // But the doorstep shifts 0.46 m down the new diagonal;
+        // that and the approach reserve exceed half the slack.
+        (
+            -17,
+            json!([[-17, -9], [-17, -10.6], [-13, -10.6]]),
+            [-17., -9.],
+        ),
+        // 7-24-25: a tie does not replace the straight portal retry.
+        (-33, json!([[-33, -9], [-33, -18], [-32, -16]]), [-33., -9.]),
+    ] {
+        let mut s = Session::default();
+        let mut map = automatic_shelf();
+        let plan = &mut map["plan"];
+        plan["sites"].as_object_mut().unwrap().remove("south");
+        plan["terrace"]["stair_x"] = json!(stair);
+        plan["roads"]["spur"] = json!({"level":"ground","points":points});
+        send(&mut s, map);
+        let view = send(&mut s, json!({"op":"inspect"}));
+        assert_eq!(
+            view["generated_roads"],
+            json!([{"level":"ground","points":[[-8.,-9.],end]}]),
+            "{points}"
+        );
+    }
+}
+
+#[test]
+fn terrace_rim_retry_does_not_strand_the_delivery_on_a_detached_spur() {
+    let mut s = Session::default();
+    let mut map = automatic_shelf();
+    let plan = &mut map["plan"];
+    plan["terrace"]["stair_x"] = json!(-18);
+    plan["sites"]["south"]["center"] = json!([-18, 9]);
+    // Joining this road 5 m west instead of continuing to the landing
+    // would disconnect the upper house from the only stairs.
+    plan["roads"]["spur"] = json!({"level":"ground","points":[[-13,-9],[-13,-11]]});
+    send(&mut s, map);
+    let walk = trip(json!({"between":{"from":"shelf","to":"south"}}), 0.8);
+    let end = super::stepped_forecast(&mut s, walk, 1000);
+    assert_eq!(end["status"], "arrived");
+    assert_eq!(end["tick"], 806 + 6 * 30); // 6 m farther than the -12 stair.
+}
+
+#[test]
+fn terrace_rim_retry_keeps_the_other_crate_on_the_way_to_the_stair() {
+    // At -18 the long feeder fails the walking bound. At -30 it fits:
+    // 31.5 m along f is less than twice (22 - hypot(3, 1.5)).
+    // Both shortcuts would miss d, the only way out for b.
+    for (stair, a_tick, b_tick) in [(-18, 986, 776), (-30, 1346, 1136)] {
+        let mut s = Session::default();
+        let mut map = automatic_shelf();
+        let plan = &mut map["plan"];
+        plan["terrace"]["stair_x"] = json!(stair);
+        plan["sites"] = json!({
+            "a":{"center":[-8,-12.25],"size":[2,2],"door":"south","door_angle":90},
+            "b":{"center":[-15,-12.25],"size":[2,2],"door":"south","door_angle":90},
+            "south":{"center":[stair,9],"size":[5,4],"door":"north","door_angle":90}
+        });
+        plan["roads"] = json!({
+            "d":{"level":"ground","points":[[-16,-9],[-14,-9]]},
+            "f":{"level":"ground","points":[[stair,-9],[stair,-16],[-11,-16],[-11,-10.5]]}
+        });
+        send(&mut s, map);
+        // Same stairs and door approaches as the 986-tick guide. Starting
+        // seven metres farther west saves b 210 ticks. Moving the stairs
+        // and destination 12 m west costs both carriers 360 ticks.
+        let walk = trip(json!({"between":{"from":"b","to":"south"}}), 0.8);
+        let b = super::stepped_forecast(&mut s, walk, 1400);
+        assert_eq!(b["tick"], b_tick);
+        let flows = ["a", "b"].map(
+            |from| json!({"from":from,"to":"south","count":1,"interval_ticks":24,"cargo":"crate"}),
+        );
+        send(&mut s, json!({"op":"traffic","flows":flows}));
+        let end = send(&mut s, json!({"op":"step","ticks":1400}));
+        assert_eq!(end["status"], "complete");
+        assert_eq!(end["agents"][0]["arrived_at"], a_tick);
+        assert_eq!(end["agents"][1]["arrived_at"], b_tick);
+    }
+}
+
+#[test]
+fn terrace_rim_retry_keeps_the_junction_with_a_generated_feeder() {
+    let mut s = Session::default();
+    let mut map = automatic_shelf();
+    let plan = &mut map["plan"];
+    plan["terrace"]["stair_x"] = json!(-40);
+    plan["roads"]["r2"] = json!({"level":"ground",
+        "points":[[-40,-9],[-40,-16],[-25.25,-16],[-25.25,-11],[-23.25,-11]]});
+    plan["sites"] = json!({
+        "a0":{"center":[-10,-12.25],"size":[1.5,2],"door":"south","door_angle":90},
+        "s1":{"center":[-16,-12.5],"size":[2,1],"door":"west","door_angle":90},
+        "s2":{"center":[-15,-20.5],"size":[1,2],"door":"west","door_angle":90},
+        "s3":{"center":[-21,-18.5],"size":[2,4],"door":"west","door_angle":90},
+        "s4":{"center":[-32,-12.25],"size":[2,2],"door":"south","door_angle":90},
+        "s5":{"center":[-46.5,-26],"size":[5,2],"door":"east","door_angle":90},
+        "b1":{"center":[-47,20],"size":[3,2],"door":"north","door_angle":90},
+        "b2":{"center":[-17,16],"size":[2,4],"door":"west","door_angle":90}
+    });
+    send(&mut s, map);
+    // Joining r2 at [-23.25,-11] would miss s4's generated feeder
+    // at [-32,-9]. The doors still fit their allowances, but b1 would
+    // have to go around the bend instead of turning at that junction.
+    let strategy_engine::Reply::Route { via } = s
+        .execute(Command::Route {
+            from: "b1".into(),
+            to: "s4".into(),
+        })
+        .unwrap()
+    else {
+        unreachable!()
+    };
+    let metres: f64 = via.windows(2).map(|p| p[0].at.distance(p[1].at)).sum();
+    // Horizontal door-to-door: b1 approach, diagonal to stair, stair
+    // run, 8 m east, then project s4's 1.5 m setback onto (6.75,-2).
+    // The dot product is 3; the last turn is 0.75 m to the midpoint
+    // of the right triangle's 1.5 m hypotenuse, then 1.5 m to the door.
+    let expected = 2.25 + 7_f64.hypot(13.75) + 12. + 8. + 3. / 6.75_f64.hypot(2.) + 0.75 + 1.5;
+    assert!(
+        (metres - expected).abs() < 1e-8,
+        "{metres} m instead of {expected} m"
+    );
+    let view = send(&mut s, json!({"op":"inspect"}));
+    assert_eq!(
+        view["generated_roads"].as_array().unwrap().last().unwrap()["points"],
+        json!([[-10., -9.], [-40., -9.]])
+    );
+}
+
+#[test]
+fn terrace_rim_retry_preserves_a_second_contact_with_the_same_feeder() {
+    // h serves the stair but returns to the full retry at x=-21.
+    // Joining h at [-26,-19] instead drops that second junction:
+    // c must then go around the bend, taking 1,759 ticks instead of 1,278.
+    let mut s = Session::default();
+    let mut map = automatic_shelf();
+    let plan = &mut map["plan"];
+    plan["terrace"]["stair_x"] = json!(-36);
+    plan["sites"]["south"]["center"] = json!([-36, 9]);
+    plan["sites"]["shelf"]["size"] = json!([2, 4]);
+    plan["sites"]["c"] = json!({"center":[-25,-13],"size":[2,1],"door":"east","door_angle":90});
+    plan["roads"]["h"] =
+        json!({"level":"ground","points":[[-36,-9],[-26,-19],[-31,-10.5],[-21,-10.5],[-21,-9]]});
+    send(&mut s, map);
+    let walk = trip(json!({"between":{"from":"c","to":"south"}}), 0.4);
+    let end = super::stepped_forecast(&mut s, walk, 1800);
+    assert_eq!(end["status"], "arrived");
+    assert_eq!(end["tick"], 1278);
+    super::near(&end["distance"], 42.6);
+    let view = send(&mut s, json!({"op":"inspect"}));
+    assert_eq!(
+        view["generated_roads"][2]["points"],
+        json!([[-8., -9.], [-36., -9.]])
+    );
+}
+
+#[test]
+fn terrace_rim_retry_never_spends_more_walking_than_it_saves_in_road() {
+    // A U from the stair to x=-13 saves 5 m of road. Its two sides
+    // cost 5 m of extra walking at equality (150 more ticks), then
+    // 2 mm too much. A tall U must not impose a walk round the shelf.
+    for (z, x, tick) in [(-11.5, -13., 1136), (-11.501, -18., 986), (-39., -18., 986)] {
+        for reverse in [false, true] {
+            let mut s = Session::default();
+            let mut map = automatic_shelf();
+            let plan = &mut map["plan"];
+            plan["terrace"]["stair_x"] = json!(-18);
+            plan["sites"]["south"]["center"] = json!([-18, 9]);
+            let mut points = [[-18., -9.], [-18., z], [-13., z], [-13., -9.]];
+            if reverse {
+                points.reverse();
+            }
+            plan["roads"]["spur"] = json!({"level":"ground","points":points});
+            send(&mut s, map);
+            let view = send(&mut s, json!({"op":"inspect"}));
+            assert_eq!(
+                view["generated_roads"][1]["points"],
+                json!([[-8., -9.], [x, -9.]]),
+                "{points:?}"
+            );
+            let walk = trip(json!({"between":{"from":"shelf","to":"south"}}), 0.8);
+            let end = super::stepped_forecast(&mut s, walk, 1200);
+            assert_eq!(end["status"], "arrived");
+            assert_eq!(end["tick"], tick);
+        }
+    }
+}
+
+#[test]
+fn terrace_rim_retry_does_not_preempt_the_road_to_the_other_landing() {
+    // At x=-7 the 7 m shortcut east runs along the rim. A 9 m road
+    // from x=-15 to the stair wins before the 17 m retry. Promoting
+    // that retry to an 8 m join now would divert the back house west
+    // instead of east, cutting off the delivery to the far house.
+    let mut s = Session::default();
+    let mut map = automatic_shelf();
+    let plan = &mut map["plan"];
+    plan["terrace"]["stair_x"] = json!(-24);
+    plan["spans"]["pass"]["north_terrace_x"] = json!(0);
+    plan["sites"] = json!({});
+    for (id, x, z) in [
+        ("west", -15, -13.25),
+        ("shelf", -7, -13.25),
+        ("far", 3, -13.25),
+        ("back", -7, -22.25),
+    ] {
+        plan["sites"][id] = json!({"center":[x,z],"size":[4,4],"door":"south","door_angle":90});
+    }
+    send(&mut s, map);
+    let view = send(&mut s, json!({"op":"inspect"}));
+    let roads = &view["generated_roads"];
+    assert_eq!(roads[0]["points"], json!([[-15., -9.], [-24., -9.]]));
+    assert_eq!(roads[1]["points"][0], json!([-7., -18.])); // back before shelf
+    assert_eq!(roads[2]["points"][0], json!([-7., -9.]));
+    let walk = trip(json!({"between":{"from":"shelf","to":"far"}}), 0.6);
+    let end = super::stepped_forecast(&mut s, walk, 600);
+    assert_eq!(end["status"], "arrived");
+    assert_eq!(end["tick"], 482);
 }
 
 #[test]
@@ -790,6 +1187,22 @@ fn terrace_rim_retry_checks_visibility_and_competes_at_its_real_length() {
         json!([
             {"level":"ground","points":[[-20.,7.75],[-20.,3.]]},
             {"level":"ground","points":[[-8.,-9.],[-20.,-9.]]}
+        ])
+    );
+
+    // With a spur already present at the time of rejection, the 4 m
+    // join would beat the 4.75 m southern road. Keep pricing the full
+    // 12 m until the retry wins, then build just its missing part.
+    send(
+        &mut s,
+        json!({"op":"road","id":"spur","level":"ground","points":[[-20,-9],[-12,-9]]}),
+    );
+    let view = send(&mut s, json!({"op":"inspect"}));
+    assert_eq!(
+        view["generated_roads"],
+        json!([
+            {"level":"ground","points":[[-20.,7.75],[-20.,3.]]},
+            {"level":"ground","points":[[-8.,-9.],[-12.,-9.]]}
         ])
     );
 
@@ -890,6 +1303,32 @@ fn terrace_rim_retry_on_the_deck_connects_to_the_upper_crossing() {
     assert_eq!(end["level"], "pass");
     super::near(&end["distance"], 36.26383837);
     assert_eq!(end["tick"], 1088);
+
+    // Build less road, not necessarily a faster trip. This existing
+    // stroke reaches the same upper crossing and saves over 4 m of new
+    // road. Its 8-by-1.5 m join still comes after the southern road.
+    send(
+        &mut s,
+        json!({"op":"road","id":"spur","level":"pass","points":[[0,-3],[3,-8]]}),
+    );
+    let view = send(&mut s, json!({"op":"inspect"}));
+    assert_eq!(
+        view["generated_roads"],
+        json!([
+            {"level":"pass","points":[[-11.25,9.],[0.,3.]]},
+            {"level":"pass","points":[[11.,-9.5],[3.,-8.]]}
+        ])
+    );
+    let walk = trip(json!({"between":{"from":"deck_h","to":"south"}}), 0.6);
+    let end = super::stepped_forecast(&mut s, walk, 1200);
+    let join = 8_f64.hypot(1.5);
+    // Same approaches and crossing. Project the north doorstep onto
+    // the join and follow the existing 3-by-5 m stroke to the crossing.
+    let metres = 2. * 2.75 + join - 1.5 * 1.5 / join + 3_f64.hypot(5.) + 6. + 12.75;
+    super::near(&end["distance"], metres);
+    assert_eq!(end["level"], "pass");
+    assert_eq!(end["status"], "arrived");
+    assert_eq!(end["tick"], 1139);
 }
 
 #[test]

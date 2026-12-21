@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 const MAX_ROUTES: usize = 4096;
 const MAX_CUTS: usize = 65536;
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, PartialEq, Serialize, JsonSchema)]
 #[schemars(extend("allOf" = [{"required":["result"], "properties":{"result":{"type":"string","const":"surface_distance"}}}]))]
 pub struct SurfaceDistance {
     pub tick: u64,
@@ -24,7 +24,7 @@ pub struct SurfaceDistance {
     pub total_um: u128,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, PartialEq, Serialize, JsonSchema)]
 pub struct CellDistance {
     pub level: String,
     /// Lower corner in world metres. Cells own [x,x+1) × [z,z+1).
@@ -34,6 +34,7 @@ pub struct CellDistance {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Ledger {
+    closed: Option<String>,
     lanes: Vec<Vec<Traversal>>,
     remaining_routes: usize,
     remaining_cuts: usize,
@@ -41,6 +42,7 @@ pub(super) struct Ledger {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Traversal {
+    closed: Option<String>,
     to: String,
     returning: bool,
     avoid: Option<String>,
@@ -60,6 +62,7 @@ struct Cut {
 impl Canonical for Ledger {
     fn feed(&self, out: &mut Section) {
         let Self {
+            closed,
             lanes,
             remaining_routes: _,
             remaining_cuts: _,
@@ -68,9 +71,17 @@ impl Canonical for Ledger {
         for routes in lanes {
             routes.feed(out);
         }
+        // Old trials have no policy keys and keep the original encoding.
+        if lanes.iter().flatten().any(|r| r.closed.is_some()) {
+            "closure_distance.v1".feed(out);
+            closed.feed(out);
+            for route in lanes.iter().flatten() {
+                route.closed.feed(out);
+            }
+        }
     }
 }
-record!(Traversal: to, returning, avoid, cuts, retired);
+record!(Traversal: to, returning, avoid, cuts, retired; skip closed);
 record!(Cut: end, level, xz);
 
 fn um(metres: f64) -> u64 {
@@ -138,8 +149,9 @@ impl Leg {
 }
 
 impl Traversal {
-    fn matches(&self, lane: &Lane) -> bool {
-        self.to == lane.flow.to
+    fn matches(&self, lane: &Lane, closed: &Option<String>) -> bool {
+        &self.closed == closed
+            && self.to == lane.flow.to
             && self.returning == lane.returning
             && self.avoid.as_deref() == lane.detour.as_ref().map(|d| d.avoid.as_str())
     }
@@ -148,7 +160,7 @@ impl Traversal {
     // for every walker. Each interval receives differences of rounded ends.
     fn credit<'a>(
         &'a self,
-        mut tips: &[u64],
+        mut tips: &[(usize, u64)],
         cells: &mut BTreeMap<(&'a str, [i32; 2]), u128>,
     ) -> u128 {
         let mut start = 0;
@@ -158,7 +170,7 @@ impl Traversal {
                 break;
             }
             let mut partial = 0;
-            while let Some((&tip, rest)) = tips.split_first()
+            while let Some((&(_, tip), rest)) = tips.split_first()
                 && tip <= cut.end
             {
                 partial += u128::from(tip - start);
@@ -194,7 +206,10 @@ impl Ledger {
             if prefix == 0 {
                 return Ok(());
             }
-            let old = routes.iter().find(|r| r.matches(lane)).unwrap();
+            let old = routes
+                .iter()
+                .find(|r| r.matches(lane, &self.closed))
+                .unwrap();
             for (a, b) in old.cuts.iter().zip(cuts) {
                 if a.end.min(prefix) != b.end.min(prefix) || a.xz != b.xz || a.level != b.level {
                     break;
@@ -206,7 +221,10 @@ impl Ledger {
             Err("detour changes an already travelled surface".into())
         };
         if let Some(route) = routes.iter().find(|r| {
-            r.to == lane.flow.to && r.returning == returning && r.avoid.as_deref() == avoid
+            r.closed == self.closed
+                && r.to == lane.flow.to
+                && r.returning == returning
+                && r.avoid.as_deref() == avoid
         }) {
             return verify(&route.cuts);
         }
@@ -220,6 +238,7 @@ impl Ledger {
         self.remaining_routes -= 1;
         self.remaining_cuts -= cuts.len();
         routes.push(Traversal {
+            closed: self.closed.clone(),
             to: lane.flow.to.clone(),
             returning,
             avoid: avoid.map(str::to_owned),
@@ -240,13 +259,23 @@ impl Ledger {
         self.add(id, lane, lane.returning, leg, Some(road), walked)
     }
 
+    pub(super) fn current(&self, id: usize, lane: &Lane) -> usize {
+        self.lanes[id]
+            .iter()
+            .position(|r| r.matches(lane, &self.closed))
+            .expect("registered directed route")
+    }
+
     pub(super) fn retire(&mut self, id: usize, lane: &Lane) {
-        let route = self.lanes[id]
-            .iter_mut()
-            .find(|r| r.matches(lane))
-            .expect("registered directed route");
+        let current = self.current(id, lane);
+        let mut count = lane.arrived;
+        for tail in &lane.tails {
+            self.lanes[id][tail.traversal.expect("tracked cohort")].retired +=
+                u64::from(tail.count);
+            count -= tail.count;
+        }
         // Even across reorders: at most 256 requests of u32::MAX units.
-        route.retired += u64::from(lane.arrived);
+        self.lanes[id][current].retired += u64::from(count);
     }
 
     pub(super) fn retired_um(&self, id: usize) -> u128 {
@@ -258,7 +287,7 @@ impl Ledger {
 }
 
 impl Traffic {
-    pub(crate) fn track_distance(&mut self) -> Result<(), String> {
+    pub(crate) fn track_distance(&mut self, closed: Option<&str>) -> Result<(), String> {
         if self.tick != 0
             || self.distance.is_some()
             || self.lanes.iter().any(|l| l.detour.is_some())
@@ -267,16 +296,28 @@ impl Traffic {
                 "track_distance requires tick zero, before any diversion or tracking".into(),
             );
         }
-        let mut ledger = Ledger {
+        self.distance = Some(Ledger {
+            closed: None,
             lanes: vec![Vec::new(); self.lanes.len()],
             remaining_routes: MAX_ROUTES,
             remaining_cuts: MAX_CUTS,
-        };
+        });
+        if let Err(e) = self.register_routes(closed) {
+            self.distance = None;
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    pub(super) fn register_routes(&mut self, closed: Option<&str>) -> Result<(), String> {
+        let ledger = self.distance.as_mut().expect("tracking");
+        ledger.closed = closed.map(str::to_owned);
         for (id, lane) in self.lanes.iter().enumerate() {
             let mut register = |route: &Lane| -> Result<(), String> {
-                ledger.add(id, route, false, &route.leg, None, 0)?;
+                let base = route.detour.as_ref().map_or(&route.leg, |d| &d.original);
+                ledger.add(id, route, route.returning, base, None, 0)?;
                 if let Some(reverse) = &route.reverse {
-                    ledger.add(id, route, true, reverse, None, 0)?;
+                    ledger.add(id, route, !route.returning, reverse, None, 0)?;
                 }
                 Ok(())
             };
@@ -287,8 +328,10 @@ impl Traffic {
             } else {
                 register(lane)?;
             }
+            if let Some(detour) = &lane.detour {
+                ledger.add(id, lane, lane.returning, &lane.leg, Some(&detour.avoid), 0)?;
+            }
         }
-        self.distance = Some(ledger);
         Ok(())
     }
 
@@ -304,15 +347,19 @@ impl Traffic {
         for (id, lane) in self.lanes.iter().enumerate() {
             let group = agents.split_off(..usize::from(lane.flow.count)).unwrap();
             tips.clear();
-            tips.extend(group.iter().map(|a| lane.leg.prefix_um(a.elapsed)));
+            let current = ledger.current(id, lane);
+            tips.extend(group.iter().map(|a| {
+                let index = a.tail.map_or(current, |i| {
+                    lane.tails[i].traversal.expect("tracked cohort")
+                });
+                (index, lane.prefix_um(a))
+            }));
             tips.sort_unstable();
             let routes = &ledger.lanes[id];
-            let current = routes
-                .iter()
-                .position(|r| r.matches(lane))
-                .expect("registered directed route");
+            let mut pending = &tips[..];
             for (index, route) in routes.iter().enumerate() {
-                let live = if index == current { &tips[..] } else { &[] };
+                let n = pending.partition_point(|(route, _)| *route == index);
+                let live = pending.split_off(..n).unwrap();
                 lanes_um[id][usize::from(route.returning)] += route.credit(live, &mut cells);
             }
         }
@@ -329,6 +376,56 @@ impl Traffic {
                 })
                 .collect(),
         })
+    }
+}
+
+#[test]
+fn refused_migration_preserves_even_private_dispatch_and_distance_state() {
+    use crate::{Reply, Session, Trial};
+    // Force each ledger limit independently without simulating thousands of
+    // routes. Move one *stored* cell for the third case to challenge the
+    // surface identity check even though the geometry matches.
+    for (case, expected) in [
+        (0, "distance tracking exceeds 4096 directed routes"),
+        (1, "distance tracking exceeds 65536 surface intervals"),
+        (2, "road closure changes an already travelled surface"),
+    ] {
+        let mut s = Session::default();
+        for line in include_str!("../../scenes/diversion.jsonl")
+            .lines()
+            .take(1)
+            .chain(
+                include_str!("../../tests/traces/live-closure.jsonl")
+                    .lines()
+                    .take(4),
+            )
+        {
+            s.execute(serde_json::from_str(line).unwrap()).unwrap();
+        }
+        let Some(Trial::Traffic(live)) = &mut s.trial else {
+            unreachable!()
+        };
+        let ledger = live.distance.as_mut().unwrap();
+        match case {
+            0 => ledger.remaining_routes = 0,
+            1 => ledger.remaining_cuts = 0,
+            _ => ledger.lanes[0][0].cuts[0].xz[0] += 1,
+        }
+        let old = live.clone();
+        let fingerprint = old.fingerprint(&s.world);
+        let command =
+            serde_json::from_str(r#"{"op":"road_closure","id":"bridge","action":"close"}"#)
+                .unwrap();
+        let Reply::RoadClosure(reply) = s.execute(command).unwrap() else {
+            unreachable!()
+        };
+        assert!(!reply.closed && reply.rerouted.is_empty() && reply.past_fork.is_empty());
+        assert_eq!(reply.stranded.len(), 1);
+        assert_eq!(reply.stranded[0].error, expected);
+        assert!(s.closed_road.is_none());
+        let live = s.traffic().unwrap();
+        live.assert_same_state(&old);
+        assert_eq!(live.fingerprint(&s.world).combined, fingerprint.combined);
     }
 }
 
@@ -382,6 +479,7 @@ fn blocked_walker_keeps_the_contact_tick_while_the_queue_moves() {
         assert_eq!(t.tick, now);
         assert_eq!(t.agents[0].state, State::Blocked);
         assert_eq!(t.agents[0].elapsed, 2582);
+        assert_eq!(t.agents[1].state, State::Walking);
         assert_eq!(t.agents[1].elapsed, following);
     }
 }

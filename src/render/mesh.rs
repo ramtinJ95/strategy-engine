@@ -3,7 +3,7 @@
 use super::visibility::{Buildings, Chunk, Room};
 use crate::{
     Part, Snapshot, World,
-    geometry::{Cast, Model, Paint, Shape, finish, ground},
+    geometry::{Cast, Paint, Shape, finish, ground},
     routes::{PATH_RADIUS, ROAD_RADIUS},
 };
 use bytemuck::{Pod, Zeroable};
@@ -261,7 +261,21 @@ impl<'a> Mesh<'a> {
                 .map(|f| f.plan.side),
         );
         if let Some(field) = &world.relief {
-            mesh.add_terrain(&field.grid);
+            mesh.add_terrain(&field.grid, &field.fills);
+            for &fill in &field.fills {
+                let start = mesh.indices.len();
+                for (face, wall) in fill.faces(field) {
+                    let paint = if wall {
+                        [148, 135, 118, finish::STONE]
+                    } else {
+                        [151, 148, 101, finish::SCREE]
+                    };
+                    let indices = face.map(|p| mesh.vertex(p, paint));
+                    mesh.indices.extend(indices);
+                }
+                mesh.chunks
+                    .push(Chunk::new(start, mesh.indices.len(), fill.envelope(field)));
+            }
         }
         if let Some(t) = world.terrace {
             mesh.terrace(t);
@@ -297,7 +311,7 @@ impl<'a> Mesh<'a> {
         mesh
     }
 
-    pub fn add_terrain(&mut self, field: &crate::terrain::Lattice) {
+    pub fn add_terrain(&mut self, field: &crate::terrain::Lattice, fills: &[crate::Fill]) {
         let mut recent = [u32::MAX; 128];
         for tri in field.base_faces() {
             let face = tri.map(|p| self.corner(p, GRASS, &mut recent, false));
@@ -305,7 +319,7 @@ impl<'a> Mesh<'a> {
         }
         // One vertex per referenced lattice point, even on tile seams.
         let mut corners = vec![None; field.sample_count()];
-        for (bounds, triangles) in field.patches() {
+        for (bounds, triangles) in field.patches(fills) {
             let start = self.indices.len();
             for triangle in triangles {
                 let face = triangle.map(|i| {
@@ -459,13 +473,14 @@ impl<'a> Mesh<'a> {
 
     #[cfg(test)]
     pub fn sites(sites: &mut [(&'a str, &crate::PlacedSite)]) -> Self {
-        Self::default().with_sites::<false>(sites)
+        Self::default().with_sites::<false>(sites, None)
     }
 
     // REFERENCE is instantiated only by the original-order graphics oracle.
     pub fn with_sites<const REFERENCE: bool>(
         mut self,
         sites: &mut [(&'a str, &crate::PlacedSite)],
+        lamps: Option<super::emission::Lamps>,
     ) -> Self {
         debug_assert!(self.chunks.is_empty());
         let mesh = &mut self;
@@ -474,7 +489,7 @@ impl<'a> Mesh<'a> {
         mesh.chunks = chunks(sites, mesh.indices.len(), !REFERENCE, |id, site| {
             let start = mesh.indices.len();
             let first = mesh.sections.len();
-            mesh.site(id, &site.model, Some(&mut moving));
+            mesh.site(id, site, Some(&mut moving), lamps);
             if !REFERENCE && site.door.is_some() {
                 // Only fitted shells have the closed envelope and glazed
                 // bays checked by the assembly sweeps.
@@ -680,7 +695,14 @@ impl<'a> Mesh<'a> {
         }
     }
 
-    fn site(&mut self, id: &'a str, model: &Model, mut moving: Option<&mut Self>) {
+    fn site(
+        &mut self,
+        id: &'a str,
+        site: &crate::PlacedSite,
+        mut moving: Option<&mut Self>,
+        lamps: Option<super::emission::Lamps>,
+    ) {
+        let model = &site.model;
         // Adjacent facets on a crown or rock share many corners. A
         // match requires identical position and material. Raised crowns
         // retain all their corners to bound the upload size of a page.
@@ -712,7 +734,20 @@ impl<'a> Mesh<'a> {
                     Shape::Block {
                         center,
                         axes: [x, y, z],
-                    } => self.oriented_block(center, x, y, z, paint),
+                    } => {
+                        let start = self.vertices.len();
+                        self.oriented_block(center, x, y, z, paint);
+                        if let Some(lamps) = lamps {
+                            lamps.flag(
+                                site,
+                                part,
+                                center,
+                                [x, y, z],
+                                paint,
+                                &mut self.vertices[start..],
+                            );
+                        }
+                    }
                 }
             }
             self.sections.push(Section {
@@ -752,7 +787,7 @@ impl<'a> Mesh<'a> {
             mesh.vertices.clear();
             mesh.indices.clear();
             mesh.sections.clear();
-            mesh.site(id, &site.model, None);
+            mesh.site(id, site, None, None);
             for section in &mesh.sections {
                 if section.part == Part::Roof && Some(section.id) == cutaway {
                     continue;
@@ -911,6 +946,122 @@ mod tests {
     use super::*;
     use crate::{Camera, Landscape, Recipe};
     use std::sync::Arc;
+
+    #[test]
+    fn diagonal_heading_and_foot_match_the_shader_layout() {
+        use wgpu::naga::{
+            self, BinaryOperator, Expression as E, Literal, MathFunction, ScalarKind, Statement,
+        };
+
+        let center = DVec3::Y;
+        let forward = (DVec3::X - DVec3::Z).normalize();
+        let side = (DVec3::X + DVec3::Z).normalize();
+        // Box bottom at zero. Each sign differs from the bit below it
+        // and (where present) the next field's low bit: 0x2ff, 0x100, 0xbff.
+        let counts = [-257, 256, -1025];
+        let pose = crate::Pose {
+            position: Some(center),
+            left: crate::Foot {
+                position: (forward * counts[0] as f64 + side * counts[1] as f64) / 1024.
+                    + DVec3::Y * (counts[2] as f64 / 2560.),
+                planted: true,
+            },
+            right: crate::Foot {
+                position: DVec3::ZERO,
+                planted: true,
+            },
+        };
+        let walker = Walker::pose(center, DVec3::new(0.6, 2., 0.6), forward, pose);
+        // 32767 / sqrt(2) = 23169.768 before rounding to signed normalised i16.
+        assert_eq!(walker.forward, [23170, -23170]);
+
+        // Read the offsets, widths and divisors from the shader, not a second
+        // Rust copy of pack_foot. Naga does not constant-fold extractBits.
+        let module = naga::front::wgsl::parse_str(include_str!("settlement.wgsl")).unwrap();
+        let (_, foot) = module
+            .functions
+            .iter()
+            .find(|(_, f)| f.name.as_deref() == Some("foot"))
+            .unwrap();
+        let e = &foot.expressions;
+        let Some(Statement::Return { value: Some(value) }) = foot.body.last() else {
+            panic!("foot return")
+        };
+        let E::Binary {
+            op: BinaryOperator::Divide,
+            left,
+            right,
+        } = e[*value]
+        else {
+            panic!("foot division")
+        };
+        let vector = |id| match &e[id] {
+            E::Compose { components, .. } => components,
+            other => panic!("foot vector: {other:?}"),
+        };
+        let integer = |id| match e[id] {
+            E::Literal(Literal::U32(n)) => n,
+            ref other => panic!("foot field: {other:?}"),
+        };
+        let decoded = [0, 1, 2].map(|i| {
+            let E::As {
+                expr,
+                kind: ScalarKind::Float,
+                ..
+            } = e[vector(left)[i]]
+            else {
+                panic!("foot cast")
+            };
+            let E::Math {
+                fun: MathFunction::ExtractBits,
+                arg,
+                arg1: Some(offset),
+                arg2: Some(count),
+                ..
+            } = e[expr]
+            else {
+                panic!("foot extraction")
+            };
+            let E::As {
+                kind: ScalarKind::Sint,
+                convert: None,
+                expr,
+            } = e[arg]
+            else {
+                panic!("signed foot word")
+            };
+            assert!(matches!(e[expr], E::FunctionArgument(0)));
+            let E::Literal(Literal::F32(scale)) = e[vector(right)[i]] else {
+                panic!("foot divisor")
+            };
+            // Shift the sign bit to bit 31 before arithmetic right shift.
+            let shift = 32 - integer(count);
+            assert!(integer(offset) <= shift, "foot field {i} exceeds 32 bits");
+            let signed = (walker.feet[0] << (shift - integer(offset))) as i32 >> shift;
+            assert_eq!(signed, counts[i], "foot field {i}");
+            signed as f32 / scale
+        });
+        assert_eq!(
+            decoded,
+            [counts[0] as f32 / 1024., 0.25, counts[2] as f32 / 2560.]
+        );
+    }
+
+    #[test]
+    fn socket_offsets_round_once_before_the_face_extents() {
+        let body = Walker::template();
+        // Blocks 1 and 3: hand .39 + .15. Block 8: torso .51 + .33.
+        // Subtract the half-body origin, then half the local block height.
+        // Faces 5 and 4 start at vertices 30 (bottom) and 24 (top).
+        for (block, y, half) in [(1, 0.54_f32, 0.15), (3, 0.54, 0.15), (8, 0.84, 0.065)] {
+            let bits = [30, 24].map(|i| body[36 * block + i].vertex.position[1].to_bits());
+            assert_eq!(
+                bits,
+                [y - 0.5 - half, y - 0.5 + half].map(f32::to_bits),
+                "block {block}"
+            );
+        }
+    }
 
     #[test]
     fn foot_words_round_then_saturate_each_axis() {
@@ -1251,7 +1402,7 @@ mod tests {
         let mut seen = std::collections::BTreeMap::new();
         // The base plane occupies the first two triangles.
         let mut stream = mesh.indices[6..].iter();
-        for p in field.grid.triangles().flatten() {
+        for p in field.grid.triangles(&[]).flatten() {
             let index = *stream.next().unwrap();
             let v = mesh.vertices[index as usize];
             assert_eq!(v.position, p.to_array());

@@ -173,7 +173,7 @@ impl Recovery {
     ) -> Result<Reply<'a>, String> {
         let current = session.delivery_cursor();
         let step = match journal::effect(&command) {
-            Effect::Observe | Effect::Step(0) => return session.execute(command),
+            Effect::PassThrough | Effect::Step(0) => return session.execute(command),
             Effect::Start if current.is_none() => return session.start_recovery(command),
             Effect::Start | Effect::Replace => {
                 return Err("recovery requires one delivery on the original plan".into());

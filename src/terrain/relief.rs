@@ -1,7 +1,9 @@
 //! One baked height lattice for mesh generation, ground queries and
 //! continuous collision. Fixed diagonal (NW to SE), one metre per cell.
-//! The plan carries only the generating parameters.
+//! Save only the generating parameters and any authored fill rectangles.
 mod crest;
+mod fill;
+pub use fill::Fill;
 
 use super::{
     Hydrology, Part, World,
@@ -46,9 +48,11 @@ pub struct Relief {
 }
 
 #[derive(Clone, Debug, Serialize)]
-#[serde(transparent)]
 pub(crate) struct Field {
+    #[serde(rename = "relief")]
     pub plan: Relief,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) fills: Vec<Fill>,
     #[serde(skip)]
     pub(crate) grid: Arc<Lattice>,
     #[serde(skip)]
@@ -56,7 +60,7 @@ pub(crate) struct Field {
 }
 
 // Relief rebuilds the dry base and drainage; the saved hydrology recuts the grid.
-crate::fingerprint::record!(Field: plan; skip grid, base);
+crate::fingerprint::record!(Field: plan, fills; skip grid, base);
 
 #[derive(Debug)]
 struct Base {
@@ -201,6 +205,7 @@ impl Relief {
         }
         Field {
             plan: self,
+            fills: Vec::new(),
             grid: Arc::new(Lattice::new(DVec2::splat(-half), side, 0, heights)),
             base: None,
         }
@@ -372,8 +377,15 @@ impl Lattice {
         })
     }
 
-    fn tile(&self, t: &Tile) -> impl Iterator<Item = [usize; 3]> {
+    fn tile(&self, t: &Tile, fills: &[Fill]) -> impl Iterator<Item = [usize; 3]> {
         Self::faces(t.x, t.z, self.stride).filter(move |p| {
+            // Both native triangles start at the NW corner. Keep the
+            // bed samples, but never expose a buried face to a query or draw.
+            if !fills.is_empty()
+                && Fill::at_cell(fills, self.vertex(p[0]).as_dvec3().xz()).is_some()
+            {
+                return false;
+            }
             p.iter().any(|&i| {
                 self.heights[i] != 0.
                     || (t.wet && self.water.as_ref().is_some_and(|w| w[i].depth > 0.))
@@ -447,12 +459,15 @@ impl Lattice {
 
     pub(crate) fn patches(
         &self,
-    ) -> impl Iterator<Item = ([DVec3; 2], impl Iterator<Item = [usize; 3]> + '_)> + '_ {
-        self.tiles.iter().map(|t| (t.bounds, self.tile(t)))
+        fills: &[Fill],
+    ) -> impl Iterator<Item = ([DVec3; 2], impl Iterator<Item = [usize; 3]>)> {
+        self.tiles
+            .iter()
+            .map(move |t| (t.bounds, self.tile(t, fills)))
     }
 
-    pub(crate) fn triangles(&self) -> impl Iterator<Item = [Vec3; 3]> + '_ {
-        self.patches()
+    pub(crate) fn triangles(&self, fills: &[Fill]) -> impl Iterator<Item = [Vec3; 3]> {
+        self.patches(fills)
             .flat_map(|(_, triangles)| triangles)
             .map(|p| p.map(|i| self.vertex(i)))
     }
@@ -473,7 +488,7 @@ impl Lattice {
         self.tiles
             .iter()
             .filter(|t| t.wet && cast.reaches(t.bounds.map(|p| p.with_y(0.))))
-            .flat_map(|tile| self.tile(tile))
+            .flat_map(|tile| self.tile(tile, &[]))
             .flat_map(|indices| self.water_faces(indices))
             .any(|face| {
                 cast.contact(Shape::Triangle(face.map(|p| p.with_y(0.))))
@@ -646,8 +661,15 @@ impl Field {
         Ok(())
     }
 
-    pub(crate) fn height(&self, p: DVec2) -> f64 {
+    fn native(&self, p: DVec2) -> f64 {
         self.grid.map_height(i32::from(self.plan.side), p)
+    }
+
+    pub(crate) fn height(&self, p: DVec2) -> f64 {
+        match self.fills.iter().find(|f| f.bounds().contains(p)) {
+            Some(f) => f.height(self, p),
+            None => self.native(p),
+        }
     }
 
     // Validate before publishing. The same bounded walk emits paint on mesh
@@ -668,22 +690,28 @@ impl Field {
             return Err("walking footprint crosses water; no bridge or ford");
         }
         let r = width * 0.5;
-        let lo = (a.min(b) - r).floor().as_ivec2();
-        let hi = (a.max(b) + r).ceil().as_ivec2();
-        // Two supporting facets per cell. Bound even an empty diagonal
-        // window, then cap actual fan triangles separately before upload.
-        if (hi.x - lo.x) * (hi.y - lo.y) > 2048 {
-            return Err("native road bounding window exceeds 2048 cells (4096 terrain facets)");
+        if self.fills.iter().any(|f| f.crosses(a, b, r)) {
+            return Err("native road crosses a retained side");
         }
         let flat = |p: DVec2| DVec3::new(p.x, 0., p.y);
         let body = Cast::segment(flat(a), flat(b), flat(DVec2::splat(width)));
+        // Budget both facets of every candidate cell before emitting paint.
+        let rows = road_rows(a, b, body);
+        let mut cells = 0;
+        for (_, xs) in rows.clone() {
+            cells += xs.len();
+            if cells > 2048 {
+                return Err("native road bounding window exceeds 2048 cells (4096 terrain facets)");
+            }
+        }
         let rim = road_rim(a, b, r);
         let mut count = 0;
-        for z in lo.y..hi.y {
-            for x in lo.x..hi.x {
+        for (z, xs) in rows {
+            for x in xs {
                 let p = DVec2::new(x.into(), z.into());
-                let [nw, ne, se, sw] =
-                    [p, p + DVec2::X, p + 1., p + DVec2::Y].map(|q| flat(q).with_y(self.height(q)));
+                // The same edge has two heights. Pick the cell before
+                // sampling its corners, so a wall never turns into a ramp.
+                let [nw, ne, se, sw] = self.cell(p, Fill::at_cell(&self.fills, p));
                 for (face, corner) in [([nw, ne, se], ne), ([nw, se, sw], sw)] {
                     if body
                         .contact(Shape::Triangle(face.map(|v| v.with_y(0.).as_vec3())))
@@ -708,13 +736,21 @@ impl Field {
         Ok(())
     }
 
+    pub(crate) fn profile(&self, points: Vec<DVec3>, lift: f64) -> Result<Vec<DVec3>, String> {
+        Self::profile_with(points, lift, self.plan.half(), |p| Ok(self.height(p)))
+    }
+
     // Along a straight segment the height is linear until we cross a cell
     // edge (integer x or z) or the fixed diagonal (integer x-z). Split
     // there, not at an arbitrary sampling interval that can miss a crest.
-    pub(crate) fn profile(&self, points: Vec<DVec3>, lift: f64) -> Result<Vec<DVec3>, String> {
+    pub(crate) fn profile_with(
+        points: Vec<DVec3>,
+        lift: f64,
+        half: i32,
+        mut height: impl FnMut(DVec2) -> Result<f64, String>,
+    ) -> Result<Vec<DVec3>, String> {
         let mut path = vec![points[0]];
         let mut cuts = Vec::new();
-        let half = self.plan.half();
         let range = f64::from(half);
         for pair in points.windows(2) {
             let [a, b] = [pair[0], pair[1]].map(|p| DVec2::new(p.x, p.z));
@@ -744,7 +780,7 @@ impl Field {
                     pair[1]
                 } else {
                     let at = a.lerp(b, t);
-                    DVec3::new(at.x, lift + self.height(at), at.y)
+                    DVec3::new(at.x, lift + height(at)?, at.y)
                 };
                 // Skip redundant cuts in the pass and outside the hills.
                 if p.y == lift && path.last().unwrap().y == lift && t != 1. {
@@ -771,9 +807,13 @@ impl Lattice {
     // The global tile origin in (z, x) order is the resident traversal
     // rank. Two pages can hit the same relief at exactly the same time.
     pub(crate) fn hit(&self, cast: Cast) -> Option<(f64, Part, [i32; 2])> {
+        self.exposed_hit(cast, &[])
+    }
+
+    pub(super) fn exposed_hit(&self, cast: Cast, fills: &[Fill]) -> Option<(f64, Part, [i32; 2])> {
         let mut best = None;
         for t in self.tiles.iter().filter(|t| cast.reaches(t.bounds)) {
-            for indices in self.tile(t) {
+            for indices in self.tile(t, fills) {
                 let tri = indices.map(|i| self.vertex(i));
                 let [a, b, c] = tri;
                 if !cast.reaches([a.min(b).min(c).as_dvec3(), a.max(b).max(c).as_dvec3()]) {
@@ -789,6 +829,38 @@ impl Lattice {
         }
         best.map(|(t, tile)| (t, Part::Relief, tile))
     }
+}
+
+// Keep the original outer cell boundaries (including integer endpoints).
+// Within them, clip the swept square to each metre of Z. Only the two
+// ends of that time interval can give an extremum in X. Pad the search,
+// not the square used for the final slope test.
+fn road_rows(
+    a: DVec2,
+    b: DVec2,
+    body: Cast,
+) -> impl Iterator<Item = (i32, std::ops::Range<i32>)> + Clone {
+    let lo = (a.min(b) - body.half.xz()).floor().as_ivec2();
+    let hi = (a.max(b) + body.half.xz()).ceil().as_ivec2();
+    let mut sweep = body.broad_phase();
+    // At the exact padding boundary, evaluating t and 1-t from opposite
+    // ends can round a column differently. Always scan from the low Z end.
+    if a.y > b.y {
+        sweep.start = DVec3::new(b.x, 0., b.y);
+        sweep.delta = -sweep.delta;
+    }
+    (lo.y..hi.y).map(move |z| {
+        let (enter, exit) = sweep
+            .interval([
+                DVec3::new(lo.x.into(), 0., z.into()),
+                DVec3::new(hi.x.into(), 0., (z + 1).into()),
+            ])
+            .expect("every row in the stroke bounds meets the swept square");
+        let x = |t| sweep.start.x + t * sweep.delta.x;
+        let left = (x(enter).min(x(exit)) - sweep.half.x).floor() as i32;
+        let right = (x(enter).max(x(exit)) + sweep.half.x).ceil() as i32;
+        (z, lo.x.max(left)..hi.x.min(right))
+    })
 }
 
 // The two outer halves of 16-sided discs, joined by both rails.
@@ -842,6 +914,20 @@ impl World {
         plan: Relief,
         hydrology: Option<Hydrology>,
     ) -> Result<(), String> {
+        let fills = self
+            .relief
+            .as_ref()
+            .map(|f| f.fills.clone())
+            .unwrap_or_default();
+        self.set_terrain_with_fills(plan, hydrology, fills)
+    }
+
+    pub(crate) fn set_terrain_with_fills(
+        &mut self,
+        plan: Relief,
+        hydrology: Option<Hydrology>,
+        fills: Vec<Fill>,
+    ) -> Result<(), String> {
         if self.terrace.is_some() {
             return Err("a plan cannot combine relief with a terrace".into());
         }
@@ -854,6 +940,8 @@ impl World {
             Some(f) if f.plan == plan && hydrology.is_some() => f.clone(),
             _ => plan.bake()?,
         };
+        terrain.fills = fills;
+        terrain.check_fills(self, hydrology.is_some())?;
         self.check_span_relief(&terrain)?;
         if let Some(h) = hydrology {
             terrain.flood(h)?;
@@ -910,6 +998,85 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_road_rows_match_a_separating_axis_over_the_entire_box() {
+        // Expanding a cell by the body's radius leaves three separating
+        // axes to test: X and Z (the old box), and the stroke normal.
+        for (start, end, width) in [
+            ([-50., -50.], [50., 50.], 1.2),
+            ([-12.75, 4.5], [31.25, -60.5], 2.),
+            ([9900., 9998.5], [9999., 9998.51], 0.1),
+            ([-9900., -9999.], [-9900., -9900.], 2.),
+            ([100.65, 100.], [144.35, 100.], 1.3),
+            // The swept square just touches grid corners, or misses by
+            // less than contact()'s nanometre tolerance.
+            ([0., 0.], [36., 36.], 1.),
+            ([0., 0.], [36., 36.], 1. - 5e-10),
+        ] {
+            let [a, b] = [start, end].map(DVec2::from);
+            let r = width * 0.5;
+            let lo = (a.min(b) - r).floor().as_ivec2();
+            let hi = (a.max(b) + r).ceil().as_ivec2();
+            let normal = (b - a).perp();
+            let reach = (0.5 + r + 1e-8) * normal.abs().element_sum();
+            let mut expected = Vec::new();
+            for z in lo.y..hi.y {
+                for x in lo.x..hi.x {
+                    let center = DVec2::new(x.into(), z.into()) + 0.5;
+                    if normal.dot(center - a).abs() <= reach {
+                        expected.push((x, z));
+                    }
+                }
+            }
+            for (p, q) in [(a, b), (b, a)] {
+                let flat = |v: DVec2| DVec3::new(v.x, 0., v.y);
+                let body = Cast::segment(flat(p), flat(q), DVec3::new(width, 0., width));
+                let cells = road_rows(p, q, body).flat_map(|(z, xs)| xs.map(move |x| (x, z)));
+                assert!(
+                    cells.eq(expected.iter().copied()),
+                    "{p} to {q}, width {width}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn native_road_reversal_preserves_rows_at_the_padding_boundary() {
+        // Adding 10 nm on either side makes the search exactly a metre
+        // wide. Different rounding here used to straddle the cell limit.
+        let rows = |x, y| {
+            let a = DVec3::new(x, 0., x);
+            let b = DVec3::new(y, 0., y);
+            let w = 1. - 2e-8;
+            road_rows(a.xz(), b.xz(), Cast::segment(a, b, DVec3::new(w, 0., w)))
+        };
+        assert!(rows(100., 769.).eq(rows(769., 100.)));
+    }
+
+    #[test]
+    fn native_road_long_diagonals_paint_the_whole_footprint() {
+        let field = Relief {
+            side: 96,
+            ..range()
+        }
+        .bake()
+        .unwrap();
+        let a = DVec2::splat(200.);
+        for delta in [DVec2::new(95., -120.), DVec2::new(-115., -75.)] {
+            for width in [0.1, 2.] {
+                let mut area = 0.;
+                field
+                    .native_ribbon(&[a, a + delta], width, |[p, q, r]| {
+                        area += (q - p).xz().perp_dot((r - p).xz()).abs() / 2.;
+                    })
+                    .unwrap();
+                // Rectangle and two half-regular-hexadecagon caps.
+                let caps = 8. * (width / 2.).powi(2) * std::f64::consts::FRAC_PI_8.sin();
+                assert!((area - width * delta.length() - caps).abs() < 1e-8);
+            }
+        }
+    }
 
     #[test]
     fn a_short_road_uses_every_clip_vertex_or_refuses_the_cut() {
@@ -982,7 +1149,7 @@ mod tests {
         water[40].depth = 0.2;
         let grid = Lattice::with_water(DVec2::ZERO, 8, 0, vec![0.; 81], Some(water));
         assert_eq!(
-            grid.patches()
+            grid.patches(&[])
                 .flat_map(|(_, faces)| faces)
                 .flat_map(|f| grid.water_faces(f))
                 .count(),
@@ -1040,7 +1207,10 @@ mod tests {
             unreachable!()
         };
         let grid = recipe.build().unwrap().relief.unwrap().grid;
-        assert!(grid.triangles().all(|face| face.iter().any(|v| v.y != 0.)));
+        assert!(
+            grid.triangles(&[])
+                .all(|face| face.iter().any(|v| v.y != 0.))
+        );
         for i in 0..grid.sample_count() {
             let p = grid.vertex(i);
             if p.x.abs().max(p.z.abs()) == 192. {
@@ -1159,7 +1329,7 @@ mod tests {
             ] {
                 let expected = field
                     .grid
-                    .triangles()
+                    .triangles(&[])
                     .filter_map(|tri| cast.contact(Shape::Triangle(tri)))
                     .min_by(f64::total_cmp);
                 assert_eq!(

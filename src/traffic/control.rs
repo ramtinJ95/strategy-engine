@@ -57,7 +57,7 @@ impl Traffic {
 
     pub(crate) fn control(
         &mut self,
-        world: &World,
+        resident: Option<(&World, Option<&str>)>,
         index: usize,
         action: Control,
     ) -> Result<(), String> {
@@ -94,11 +94,16 @@ impl Traffic {
                 self.lanes[index].held = false;
             }
             Control::Avoid(road) => {
+                let (world, closed_road) =
+                    resident.ok_or("avoid not supported on a streamed session yet")?;
                 if !lane.held {
                     return Err("hold the convoy before diverting it".into());
                 }
                 if lane.detour.is_some() {
                     return Err("this leg already has a diversion".into());
+                }
+                if !lane.tails.is_empty() {
+                    return Err("cannot divert a split leg".into());
                 }
                 if lane.arrived != 0 {
                     return Err("some carriers have already arrived".into());
@@ -109,7 +114,7 @@ impl Traffic {
 
                 // Solve on the unchanged network, not a fresh layout with
                 // new footpaths or freshly generated roads in the gap.
-                let mut map = world.snapshot();
+                let mut map = world.snapshot_with(closed_road);
                 map.avoid_road = Some(&road);
                 let current = &lane.leg.forecast;
                 let [from, to] = current.between.as_ref().expect("building route");

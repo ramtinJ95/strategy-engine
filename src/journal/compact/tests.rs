@@ -113,6 +113,12 @@ fn compact_journal_rejects_oversized_fields_before_typed_decode() {
         SlotTrace::decode(attack.as_bytes()).err().unwrap(),
         "invalid slot journal string"
     );
+    assert_eq!(
+        SlotTrace::decode(br#"{"format":2,"head":"\u0061"}"#)
+            .err()
+            .unwrap(),
+        "invalid slot journal string"
+    );
     let folds = Folds {
         reordered: vec![],
         restocked: vec![u128::MAX],
@@ -121,12 +127,43 @@ fn compact_journal_rejects_oversized_fields_before_typed_decode() {
 }
 
 #[test]
+fn slot_guard_stops_at_the_third_wind_component_without_buffering_the_array() {
+    use crate::test_alloc::REQUESTED;
+
+    // The string scan covers the input, but the array visitor must stop
+    // at the same byte and allocate only the same diagnostic either way.
+    let reject = |n: usize| {
+        let input = format!(r#"{{"wind_cm_s":[{}0]}}"#, "0,".repeat(n - 1));
+        ALLOCATIONS.set(0);
+        REQUESTED.set(0);
+        let error = guard::check(input.as_bytes()).unwrap_err();
+        let cost = (ALLOCATIONS.get(), REQUESTED.get());
+        assert_eq!(
+            error,
+            "slot journal wind_cm_s exceeds 2 entries at line 1 column 20"
+        );
+        cost
+    };
+    // Keep a comma after item three in both cases: Serde's error cleanup
+    // allocates less when it sees the closing bracket there instead.
+    let cost = reject(100_000);
+    assert_eq!(cost, reject(4));
+    assert!(cost.1 <= 512, "{cost:?}");
+    assert!(guard::check(br#"{"orders":[-1]}"#).is_err());
+    assert!(guard::check(br#"{"wind_cm_s":[0,0.5]}"#).is_err());
+    // The typed weather reader, not the guard, enforces the wind range.
+    guard::check(br#"{"wind_cm_s":[0,801]}"#).unwrap();
+}
+
+#[test]
 fn crossing_the_last_journal_stop_does_not_allocate_or_capture_a_checkpoint() {
     let mut s = Session::default();
-    s.record("a".repeat(64), true);
-    for line in include_str!("../../../scenes/production.jsonl").lines() {
-        s.execute(serde_json::from_str(line).unwrap()).unwrap();
-    }
+    let mut scene = include_str!("../../../scenes/production.jsonl").lines();
+    s.execute(serde_json::from_str(scene.next().unwrap()).unwrap())
+        .unwrap();
+    s.record("a".repeat(64), Some(Section::plan(&s.world).finish()));
+    s.execute(serde_json::from_str(scene.next().unwrap()).unwrap())
+        .unwrap();
     for _ in 0..MAX_STOPS {
         s.execute(Command::Step { ticks: 1 }).unwrap();
     }

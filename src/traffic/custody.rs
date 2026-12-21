@@ -102,6 +102,14 @@ impl Snapshot {
 }
 
 impl Custody {
+    pub(super) fn tickets(&self, range: std::ops::Range<usize>) -> Vec<Ticket> {
+        self.active[range]
+            .iter()
+            .flatten()
+            .map(|e| e.ticket)
+            .collect()
+    }
+
     pub(super) fn snapshot(&self) -> Snapshot {
         Snapshot {
             oldest: self.oldest,

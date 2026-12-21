@@ -1,0 +1,16 @@
+{"op":"supply","plan":{"crews":[{"home":"bakery","count":4}],"stock":[{"site":"bakery","good":"grain","units":4}],"requests":[{"from":"bakery","to":"mill","good":"grain","units":4}]}}
+{"op":"track_distance"}
+{"op":"step","ticks":270}
+{"op":"surface_distance"}
+{"op":"road_closure","id":"bridge","action":"close"}
+{"op":"surface_distance"}
+{"op":"step","ticks":255}
+{"op":"step","ticks":175}
+{"op":"custody_trace","limit":16}
+{"op":"step","ticks":20}
+{"op":"step","ticks":442}
+{"op":"step","ticks":1}
+{"op":"step","ticks":1174}
+{"op":"surface_distance"}
+{"op":"custody_trace","limit":16}
+{"op":"road_closure","id":"bridge","action":"open"}
