@@ -1310,12 +1310,8 @@ impl Session {
         }
         let before = self.world.clone();
         self.world.lift_cover(named.as_deref());
+        // An imported plan's cover arrives lifted from the map arm.
         let applied = self.apply_edit(command).map(|_| ());
-        // A plan arrives with its cover standing where it was saved; a
-        // slot whose site was edited in the file is authored now.
-        if import && applied.is_ok() {
-            self.world.lift_cover(None);
-        }
         if let Err(reason) = applied.and_then(|()| self.world.plant_cover()) {
             self.world = before;
             return Err(reason);
@@ -1406,14 +1402,19 @@ impl Session {
                         .place_road(id.clone(), level, points, width)
                         .map_err(|e| format!("road {id}: {e}"))?;
                 }
-                for (id, site) in plan.sites {
+                let mut sites = plan.sites;
+                let cover = plan.cover.map(|mut cover| {
+                    cover.lift_plan(&mut sites);
+                    cover
+                });
+                for (id, site) in sites {
                     let placed = next
                         .world
                         .prepare_site(&id, site)
                         .map_err(|e| format!("site {id}: {e}"))?;
                     next.world.sites.insert(id, placed);
                 }
-                if let Some(cover) = plan.cover {
+                if let Some(cover) = cover {
                     cover.check(&next.world)?;
                     next.world.cover = Some(cover);
                 }

@@ -47,6 +47,38 @@ fn stamp(site: &crate::Site) -> String {
 }
 
 impl Cover {
+    /// Take the generated sites off `sites`, keeping each slot's stamp so
+    /// it plants again. A slot the edit names, or whose site no longer
+    /// matches its stamp, is authored from now on and its site stays.
+    fn lift<T>(
+        &mut self,
+        sites: &mut BTreeMap<String, T>,
+        plan: fn(&T) -> &crate::Site,
+        named: Option<&str>,
+    ) {
+        self.slots.retain(|id, value| {
+            if Some(id.as_str()) == named {
+                return false;
+            }
+            match sites.get(id) {
+                Some(site) if *value == stamp(plan(site)) => {
+                    sites.remove(id);
+                    true
+                }
+                // Edited by hand, or removed from an imported plan.
+                Some(_) => false,
+                None => value.is_empty(),
+            }
+        });
+    }
+
+    /// Lift the cover recorded in an imported plan before its authored
+    /// layers are checked: a generated position is derived, not an input,
+    /// so it can never refuse the plan.
+    pub(crate) fn lift_plan(&mut self, sites: &mut BTreeMap<String, crate::Site>) {
+        self.lift(sites, |s| s, None);
+    }
+
     fn ids(&self) -> impl Iterator<Item = String> {
         let trees = (1..=self.trees).map(|n| format!("tree{n}"));
         trees.chain((1..=self.rocks).map(|n| format!("rock{n}")))
@@ -137,23 +169,9 @@ impl World {
     /// Take the generated cover off the map before an edit to an earlier
     /// layer. A slot the edit names becomes authored and stays.
     pub(crate) fn lift_cover(&mut self, named: Option<&str>) {
-        let Some(mut cover) = self.cover.take() else {
-            return;
-        };
-        cover.slots.retain(|id, value| {
-            if Some(id.as_str()) == named {
-                return false;
-            }
-            match self.sites.get(id) {
-                Some(site) if *value == stamp(&site.plan) => {
-                    self.sites.remove(id);
-                    true
-                }
-                // Edited by hand, or removed from an imported plan.
-                Some(_) | None => value.is_empty() && !self.sites.contains_key(id),
-            }
-        });
-        self.cover = Some(cover);
+        if let Some(cover) = &mut self.cover {
+            cover.lift(&mut self.sites, |s| &s.plan, named);
+        }
     }
 
     /// Plant every lifted slot around the layers before it. Cover never
@@ -263,6 +281,31 @@ mod tests {
         assert!(imported.world.cover_ids().eq(edited.cover_ids()));
         imported.execute(terrain(&imported, 73)).unwrap();
         assert_eq!(sites(&imported.world), sites(&edited));
+        // Saved cover never refuses a plan: new land, or an authored site
+        // over a saved tree, opens as the world the command makes.
+        let mut rock = original.sites["rock2"].plan.clone();
+        rock.center = [25.25, 74.].into();
+        let mut land = serde_json::to_value(&original).unwrap();
+        land["relief"]["seed"] = 74.into();
+        let mut place = serde_json::to_value(&original).unwrap();
+        place["sites"]["rock2"]["center"] = serde_json::json!([25.25, 74.]);
+        let mut session = river();
+        let reseed = terrain(&session, 74);
+        let site = Command::Site {
+            id: "rock2".into(),
+            site: rock,
+        };
+        for (file, command) in [(land, reseed), (place, site)] {
+            let mut imported = Session::default();
+            imported
+                .execute(Command::Map {
+                    plan: serde_json::from_value(file).unwrap(),
+                })
+                .unwrap();
+            session.world = original.clone();
+            session.execute(command).unwrap();
+            assert_eq!(sites(&imported.world), sites(&session.world));
+        }
     }
 
     #[test]
