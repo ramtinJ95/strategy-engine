@@ -471,7 +471,7 @@ impl World {
     }
 
     pub(crate) fn land_hit(&self, cast: crate::geometry::Cast) -> Option<(f64, Part, &str)> {
-        self.visible_land_hit(cast, None)
+        self.visible_land_hit(cast, None, None)
     }
 
     // A bank fills its box. The first entry can be the top or a vertical
@@ -502,27 +502,34 @@ impl World {
 
     // Subtracting a distant ray origin can give adjacent faces the same
     // entry time. Only at t=1 do we know the pixel's point independently.
-    pub(crate) fn slab_at_aim(
+    pub(crate) fn land_at_aim(
         &self,
         cast: Cast,
         aim: DVec3,
         cutaway: Option<&str>,
-    ) -> Option<(DVec3, Part, &str)> {
-        let (id, slab) = self
+    ) -> Option<(DVec3, Option<Part>, &str)> {
+        let Some((id, slab)) = self
             .visible_slabs(cast, cutaway)
             .chain(self.spans.banks().iter().map(|&s| (GROUND, s)))
             .filter(|(_, s)| cast.entry([s.min, s.max]) == Some(1.))
             // Prefer a containing footprint. Deck first at a shared rim
             // restates surface_at's order: span validation keeps BASE_GAP
             // between different spans, including their stairs and banks.
-            .min_by_key(|(id, s)| (!s.contains(aim.xz()), *id == GROUND))?;
+            .min_by_key(|(id, s)| (!s.contains(aim.xz()), *id == GROUND))
+        else {
+            // The same support as surface_at, including plain ground
+            // (no relief part) when the lip is at zero.
+            let fill = self.relief.as_ref()?.lip_at(aim)?;
+            let support = Support::relief(fill.top);
+            return Some((aim, support.part, support.level));
+        };
         // At a lone edge even the only hit may exclude the rounded aim.
         // Keep it on that face, never on a hidden slab below or above it.
         let mut point = aim.clamp(slab.min, slab.max);
         if slab.max.y - cast.start.y == cast.delta.y {
             point.y = slab.max.y;
         }
-        Some((point, slab.part(), id))
+        Some((point, Some(slab.part()), id))
     }
 
     // Carry the owner through the cast; a part kind cannot identify a span.
@@ -530,19 +537,12 @@ impl World {
         &self,
         cast: crate::geometry::Cast,
         cutaway: Option<&str>,
+        aim: Option<DVec3>,
     ) -> Option<(f64, Part, &str)> {
         let base = self
             .relief
             .as_ref()
-            .and_then(|field| {
-                let bed = field
-                    .grid
-                    .exposed_hit(cast, &field.fills)
-                    .map(|(t, _, _)| t);
-                bed.into_iter()
-                    .chain(field.fill_hit(cast))
-                    .min_by(f64::total_cmp)
-            })
+            .and_then(|field| field.hit(cast, aim))
             .map(|t| (t, Part::Relief, GROUND));
         self.visible_slabs(cast, cutaway)
             .filter_map(|(id, s)| cast.entry([s.min, s.max]).map(|t| (t, s.part(), id)))

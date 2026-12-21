@@ -803,14 +803,46 @@ impl Field {
     }
 }
 
+// If a pixel aims at a rim, the contact pad alone must not put
+// a neighbouring face in front. From the known corner back toward
+// the eye, the ray must reach the face's bounds and cross its plane
+// at positive distance. Keep the usual hit time for real blockers.
+fn face_hit(cast: Cast, face: [Vec3; 3], rim: Option<DVec3>) -> Option<f64> {
+    let time = cast.contact(Shape::Triangle(face))?;
+    if let Some(aim) = rim {
+        let back = Cast::segment(aim, cast.start, DVec3::ZERO);
+        let [a, b, c] = face.map(|v| v.as_dvec3());
+        let (enter, exit) = back.interval([a.min(b).min(c), a.max(b).max(c)])?;
+        let normal = (b - a).cross(c - a);
+        let speed = normal.dot(back.delta);
+        if speed == 0. {
+            return None;
+        }
+        // Vertical walls already have zero thickness in the box.
+        if normal.y == 0. {
+            return (enter > 0.).then_some(time);
+        }
+        let depth = normal.dot(a - aim) / speed;
+        if !(depth > 0. && (enter..=exit).contains(&depth)) {
+            return None;
+        }
+    }
+    Some(time)
+}
+
 impl Lattice {
     // The global tile origin in (z, x) order is the resident traversal
     // rank. Two pages can hit the same relief at exactly the same time.
     pub(crate) fn hit(&self, cast: Cast) -> Option<(f64, Part, [i32; 2])> {
-        self.exposed_hit(cast, &[])
+        self.exposed_hit(cast, &[], None)
     }
 
-    pub(super) fn exposed_hit(&self, cast: Cast, fills: &[Fill]) -> Option<(f64, Part, [i32; 2])> {
+    fn exposed_hit(
+        &self,
+        cast: Cast,
+        fills: &[Fill],
+        rim: Option<DVec3>,
+    ) -> Option<(f64, Part, [i32; 2])> {
         let mut best = None;
         for t in self.tiles.iter().filter(|t| cast.reaches(t.bounds)) {
             for indices in self.tile(t, fills) {
@@ -819,7 +851,7 @@ impl Lattice {
                 if !cast.reaches([a.min(b).min(c).as_dvec3(), a.max(b).max(c).as_dvec3()]) {
                     continue;
                 }
-                if let Some(time) = cast.contact(Shape::Triangle(tri))
+                if let Some(time) = face_hit(cast, tri, rim)
                     && best.is_none_or(|(old, _)| time < old)
                 {
                     let p = t.bounds[0];

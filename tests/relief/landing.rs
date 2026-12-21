@@ -125,6 +125,167 @@ fn lip_wall_and_native_toe_share_the_rendered_faces() {
     assert!((hit.position.x - 97.05).abs() < 1e-8);
 }
 
+fn lip_pick(s: &mut Session, at: [f64; 2], y: f64, yaw: u32) -> Value {
+    send(
+        s,
+        json!({"op":"pick","camera":{"target":at,"target_y":y,"yaw":yaw,
+        "tilt":30,"span":12,"size":[100,100]},"pixel":[50,50]}),
+    )
+}
+
+fn opposite_landings() -> Value {
+    let mut layout = map();
+    layout["plan"]["fills"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"toe":[95,-64],"end":[97,-68],"top":2.35}));
+    layout
+}
+
+#[test]
+fn the_flat_lip_owns_the_exact_aim_on_its_three_closed_edges() {
+    let mut s = Session::default();
+    send(&mut s, opposite_landings());
+    // The last two metres are level, including both side edges and
+    // the end wall. The two tapers run in opposite Z directions.
+    for (start, end) in [(-88., -86.), (-66., -68.)] {
+        for at in [
+            [95., start],
+            [97., start],
+            [95., end],
+            [97., end],
+            [96., end],
+            [95., (start + end) / 2.],
+            [97., (start + end) / 2.],
+        ] {
+            for yaw in [37, 90, 180, 270] {
+                let pick = lip_pick(&mut s, at, 2.35, yaw);
+                assert_eq!(pick["ground"], json!(at), "{at:?} at {yaw}°");
+                assert_eq!(pick["elevation"], 2.35);
+                let support = send(&mut s, json!({"op":"surface","at":pick["ground"]}));
+                assert_eq!(pick["elevation"], support["elevation"]);
+                assert_eq!(pick["terrain"], support["part"]);
+                assert_eq!(pick["level"], support["level"]);
+            }
+        }
+    }
+}
+
+#[test]
+fn the_contact_margin_of_a_rising_taper_does_not_hide_its_join() {
+    let mut s = Session::default();
+    let mut layout = opposite_landings();
+    layout["plan"]["fills"][1]["top"] = json!(2.38);
+    send(&mut s, layout);
+    // The west rail rises (2.466555 - 2.38) / 2 toward the eye,
+    // less than tan(30°). Its rounded end is above the true corner.
+    for z in [-66., (-66_f64).next_down()] {
+        let p = lip_pick(&mut s, [95., z], 2.38, 0);
+        assert_eq!(p["ground"], json!([95., z]));
+        assert_eq!(p["elevation"], 2.38);
+    }
+    // The next landing straddles the native height of its two
+    // westmost toe vertices: 2.373499 and 2.375. One ULP inside,
+    // the extension of a sloping face is not part of that face.
+    let mut layout = map();
+    layout["plan"]["fills"] = json!([{"toe":[97,-64],"end":[99,-68],"top":2.374}]);
+    layout["plan"]["roads"] = json!({});
+    send(&mut s, layout);
+    let at = [97., (-66_f64).next_down()];
+    let p = lip_pick(&mut s, at, 2.374, 0);
+    assert_eq!(p["ground"], json!(at));
+    assert_eq!(p["elevation"], 2.374);
+}
+
+#[test]
+fn a_flush_rim_is_visible_from_the_east_but_not_through_a_hill() {
+    let mut s = Session::default();
+    let top = 8.851119041442871;
+    send(
+        &mut s,
+        json!({"op":"map","plan":{"sites":{},
+        "relief":{"seed":73,"peak":14,"half_pass":10},"fills":[
+            {"toe":[33,-30],"end":[35,-27],"top":top}
+        ]}}),
+    );
+    // At [33,-29] the native vertex and landing tie exactly.
+    let p = lip_pick(&mut s, [33., -29.], top, 90);
+    assert_eq!(p["ground"], json!([33., -29.]));
+    assert_eq!(p["elevation"], top);
+    // To the west the hill overtakes the ray at x=32. The visible
+    // intersection is on the next metre of the z=-29 rail.
+    let p = lip_pick(&mut s, [33., -29.], top, 270);
+    let at_32 = 9.505228042602539;
+    let at_31 = 9.443146705627441;
+    let west = (at_32 - top - 1. / 3_f64.sqrt()) / (at_32 - at_31 + 1. / 3_f64.sqrt());
+    assert!((p["ground"][0].as_f64().unwrap() - (32. - west)).abs() < 3e-9);
+}
+
+#[test]
+fn the_lip_does_not_attract_neighbouring_aims() {
+    let mut s = Session::default();
+    send(&mut s, map());
+    // At 30° down, the 95 nm drop to the drawn lip moves this ray
+    // west by 95 nm × sqrt(3) × sin(37°), well beyond either adjacent
+    // float. Only the exact aim owns the corner, not a strip around it.
+    for (x, z, y) in [
+        (95_f64.next_down(), -88., 2.35),
+        (95_f64.next_up(), -88., 2.35),
+        (95., (-88_f64).next_down(), 2.35),
+        (95., -88., 2.35_f64.next_down()),
+        (95., -88., 2.35_f64.next_up()),
+    ] {
+        let p = lip_pick(&mut s, [x, z], y, 37);
+        assert!(p["ground"][0].as_f64().unwrap() < 95., "{x} {z} {y}: {p}");
+        assert!(p["elevation"].as_f64().unwrap() < 1.);
+    }
+}
+
+#[test]
+fn a_nearer_landing_still_hides_the_aimed_rim() {
+    let mut s = Session::default();
+    send(
+        &mut s,
+        json!({"op":"map","plan":{"sites":{},
+        "relief":{"seed":73,"peak":1,"half_pass":10},"fills":[
+            {"toe":[10,39],"end":[12,42],"top":0.5},
+            {"toe":[13,39],"end":[15,42],"top":2}
+        ]}}),
+    );
+    // From the east, the ray is at y=2 at x=12+1.5 cot(30°),
+    // inside the upper landing. Allow the 1 nm mesh contact pad.
+    let p = lip_pick(&mut s, [12., 41.], 0.5, 90);
+    assert!((p["ground"][0].as_f64().unwrap() - (12. + 1.5 * 3_f64.sqrt())).abs() < 2e-9);
+    assert!((p["elevation"].as_f64().unwrap() - 2.).abs() < 2e-9);
+    // From the west the lower top is visible and exactly representable.
+    let p = lip_pick(&mut s, [12., 41.], 0.5, 270);
+    assert_eq!(p["ground"], json!([12., 41.]));
+    assert_eq!(p["elevation"], 0.5);
+}
+
+#[test]
+fn a_zero_height_lip_ties_the_native_bed_at_the_pixel_not_the_camera_target() {
+    let mut s = Session::default();
+    send(
+        &mut s,
+        json!({"op":"map","plan":{"sites":{},
+        "relief":{"seed":73,"peak":1,"half_pass":10},"fills":[
+            {"toe":[10,39],"end":[12,42],"top":0}
+        ]}}),
+    );
+    // At 10 pixels per metre, ten pixels left aims at the west edge.
+    let p = send(
+        &mut s,
+        json!({"op":"pick","camera":{"target":[11,41],
+        "target_y":0,"yaw":0,"tilt":30,"span":12,"size":[120,100]},"pixel":[50,50]}),
+    );
+    assert_eq!(p["ground"], json!([10., 41.]));
+    assert_eq!(p["elevation"], 0.);
+    let support = send(&mut s, json!({"op":"surface","at":p["ground"]}));
+    assert_eq!(p["terrain"], support["part"]);
+    assert_eq!(p["level"], support["level"]);
+}
+
 #[test]
 fn the_contact_envelope_includes_the_rounded_lip_above_the_native_peak() {
     let mut s = Session::default();
@@ -135,6 +296,9 @@ fn the_contact_envelope_includes_the_rounded_lip_above_the_native_peak() {
     send(&mut s, layout);
     // The top face rounds UP by 105 nm. The broad phase must not cull
     // a ray that starts on it just because the authored top is lower.
+    let p = lip_pick(&mut s, [95., -88.], 2.015, 37);
+    assert_eq!(p["ground"], json!([95., -88.]));
+    assert_eq!(p["elevation"], 2.015);
     let drawn = f64::from(2.015_f32);
     assert_eq!(height(&s, 96., -87.), 2.015);
     let at = [96., drawn, -87.];
@@ -145,11 +309,7 @@ fn the_contact_envelope_includes_the_rounded_lip_above_the_native_peak() {
 #[test]
 fn the_opposite_toe_also_ties_into_native_ground() {
     let mut s = Session::default();
-    let mut layout = map();
-    layout["plan"]["fills"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"toe":[95,-64],"end":[97,-68],"top":2.35}));
+    let mut layout = opposite_landings();
     send(&mut s, layout.clone());
     // Native ground falls faster than the rail: a descending taper
     // can still be fill. Do not turn the far wall into a one-cell slope.
