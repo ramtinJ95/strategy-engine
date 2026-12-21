@@ -495,6 +495,7 @@ enum QuerySource {
     Navigation,
 }
 
+// Classify unsupported queries even when their arguments are wrong.
 // Navigation accepts custody queries. Keep their original decode errors.
 fn resident_query_error(line: &str, e: serde_json::Error, source: QuerySource) -> String {
     let streamed = matches!(source, QuerySource::Survey | QuerySource::Navigation);
