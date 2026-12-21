@@ -142,6 +142,54 @@ and drift, not malicious replacements.
   decoding the plan allows at most 1,024 `{`, 4,096 `[` and 32,768 `,` bytes
   (including those inside strings).
 
+### Read an authored settlement extent
+
+Can the riverside settlement keep its seed-26 river and the lodge at
+`[364,-2150]` without generating a larger mountain range? Keep the
+[readiness map](../scenes/readiness.jsonl) byte for byte as `plan.jsonl`
+in a fresh revision directory. Beside it, put this `extent.json`:
+
+```json
+{"version":1,"origin_m":[-1536,-2304],"regions":[64,64],"exterior":"flat-dry-v1"}
+```
+
+`Scenario::read_authored` is an opt-in Rust reader, not a new command.
+Replay the exact two-file example and the refusal cases:
+
+```sh
+cargo test --locked --test authored
+```
+
+The readiness test reads 753 sites and the original 384 m relief with
+the spillway at `[88,40]`. `origin_m` is the minimum world X,Z in metres,
+not a translation. The intended 64 × 64 pages are 48 m each, ending at
+`[1536,768]`. Beyond the relief the exterior is flat and dry with no
+extra scenery. This step only decodes the inputs; it does not establish
+that the extent fits, bind a resolved layout, bake regions or open play.
+Resident and bake-only revisions do not consult `extent.json`.
+
+The plan uses the [existing file and collection limits](#open-a-named-scenario-revision)
+and must be one `map` (`authored source requires one map`). Then read one
+regular UTF-8 descriptor of at most 4,096 bytes. Both inputs must be regular
+files: symlinks and FIFOs are refused. Require exactly the four descriptor
+fields shown: unsigned 32-bit version, two signed 32-bit origin coordinates,
+two unsigned 32-bit counts and a generator name. Malformed JSON, missing,
+duplicate, extra or mistyped fields give `invalid extent descriptor`.
+Check `unsupported extent version` before `unsupported exterior generator`.
+JSON escapes are accepted in keys and values: `"vers\u0069on"` and
+`"flat\u002ddry-v1"` decode to `"version"` and `"flat-dry-v1"`.
+
+`digest_for_layout` takes a supplied 64-character lowercase hex layout
+digest, not a claim that the layout belongs to this plan. Use
+[fingerprint v2 section](#format-2-bake-digests) `authored/1`: feed
+the exact plan’s `source` digest and then
+`layout` as framed hex strings, followed by version, origin, counts and
+exterior in that order. Integers are little-endian. Prefix each string
+with its byte length and each pair with its count (2), both `u64`.
+Descriptor spacing and key order do not matter. With the resident
+readiness layout from `b01ed11` the digest is
+`3cade7cc7ff43363f29aadee8206fe22a3d00854f416c5a107babe14ae504599`.
+
 ### Verify a Highlands bake before opening
 
 Can the survey still find standing water at the spillway? Build once with
@@ -3593,6 +3641,16 @@ The first arrival takes 690 ticks. A one-walker trial stops there even
 if asked for 3,600. With four walkers the clock keeps running between
 departures because the trial still takes ticks.
 
+Run `cargo test --locked --lib daylight_clock_ -- --ignored --test-threads=1`
+with a graphics adapter to inspect the triggering paint. With **F6** open,
+press **N** or release **+1 N**. Tick 1 shows 10:00, not 09:59, before
+the driver's next repaint. With **F4** and **Play** on, a second layout
+pass at tick 1 keeps the first pass's exact step time once. The next
+paint at the same virtual time has no step to report.
+When a daylight preset, the **±1m** buttons or the slider changes the time,
+the heading now shows the new time rather than the old one on that same
+paint; protocol replies never end on that paint.
+
 Only `step` and `step_census` contribute, including those issued by Play
 and single-step. No trial, no ticks. Pausing, closing the program, reads,
 captures and rejected commands add nothing. Replacing a trial preserves
@@ -3622,8 +3680,9 @@ in by 20:00. Night (22:00) uses option B: ambient floor (.085,.108,.150),
 moon (.16,.19,.23), elevation 53°, azimuth 46° from +Z towards +X.
 Reverse the sequence from 04:00, with the morning azimuth and Dawn at
 07:00. Check all 1,440 minute transitions, including midnight: ≤.00384
-direct and ≤.00189 ambient per channel, ≤.38° turn when lit, ≤3.6° when
-both keys are zero. No second pass, map or local light.
+direct and ≤.0018 ambient per channel, ≤.38° turn when lit, ≤3.6° when
+both keys are zero. Morning blue has the steepest ambient change:
+(.58 − .15) / 240 ≈ .001792 per minute. No second pass, map or local light.
 
 ```sh
 {
@@ -3670,6 +3729,15 @@ The shadow pass returns at 19:01. Run
 `cargo test --locked --lib daylight_ambient_only -- --include-ignored --test-threads=1`
 to check both turns. A nonzero green key too small to affect sky colour
 forces the full pass for a byte comparison of the resolved image.
+
+At 320 × 200 the eye takes 9 draws. With the forced pass, expect 19
+total at 05:00, 05:30 and 19:00, and 21 at 06:00, 18:00 and 18:30.
+The test also pins 19 draws at 04:59 and 19:01 and 21 at 06:01 and 17:59.
+Raise only the direct green term from zero to 1/1,024: at least 1,000
+pixels must brighten in green alone. At 04:59, 06:01, 17:59 and 19:01,
+compare the scheduled key with the same frame and direct light removed.
+Require at least 1,000 brighter pixels per RGB channel. Neither comparison
+allows darkening or a gain above four sRGB levels (two observed on Metal).
 
 Check the traffic guard without a GPU:
 
@@ -4433,6 +4501,44 @@ For arbitrary locations use **[x,y,z]** in metres, Y up, coordinates within
   Roads, footpaths and the base plane are not obstacles. There is no
   material permeability, general step solver or deflection model. The current
   implementation scans site bounds before testing individual parts.
+
+### Sample vertical rain at a cutaway
+
+Use `--rain-fixture 1` for steady vertical rain or `0` for a dry control.
+Only a standalone resident session or `--drive [--compact]` accepts this
+flag, before the optional resident scene path. It cannot be combined with
+other fixtures, streamed regions, `--scenario` or `--journal`. Without the
+flag, the two hosts reject the probe with
+`rain_sample requires --rain-fixture 0 or 1`. Normal schemas are unchanged.
+
+```sh
+bin=target/debug/strategy-engine
+roof='{"op":"rain_sample","at":[-11,1,1]}'
+street='{"op":"rain_sample","at":[0,1,-3.45]}'
+{
+  jq -c '{op:"map",plan:(. + {environment:{minute:1320}})}' scenes/courtyard.json
+  printf '%s\n' "$roof" "$street" '{"op":"remove","id":"bakery"}' "$roof"
+} | "$bin" --rain-fixture 1
+
+printf '%s\n' '{"op":"key","key":"F6"}' '{"op":"click","label":"Night"}' \
+  '{"op":"key","key":"F6"}' "$roof" "$street" '{"op":"key","key":"L"}' "$roof" "$street" |
+  "$bin" --drive --rain-fixture 1 scenes/courtyard.json |
+  jq -c 'select(.result == "rain_sample")'
+```
+
+Each reply echoes `at` in world metres and reports `raining`, `cover`
+(the full vertical `shelter` hit or null) and `wet`: rain reaches that
+point **now**. The bakery roof intercepts the ray at y ≈ 4.74545 m; the
+street is wet. Lifting the roof with **L** changes neither sample. Removing
+the building exposes the first point. With `0`, cover stays the same but
+both points are dry.
+
+The [offscreen test](../tests/agents/rain.rs) compares raw sample replies
+at 30 and 144 Hz with worker limits 1 and 4, including during an orbit.
+Reads don't paint or advance the trial. The flag belongs to the process,
+not the world: replacement maps use their own geometry, and no plan,
+fingerprint, journal or slot carries rain. This fixture adds no visible rain,
+sound, wind, accumulation or simulation effects.
 
 ## Replay a walk
 
@@ -6058,6 +6164,12 @@ fresh uploads, streamed and complete regions, shadows, walker motion,
 orbit, routing and editor replies.
 It doesn't benchmark a hardware GPU or replace the full graphics run.
 
+The `daylight` filter runs `daylight_first_bread_at_night` but doesn't
+set the engine worker limit. `--test-threads=1` serializes tests, not
+workers. Only the [first bread replay](#match-the-first-bread-credit-at-night)
+explicitly runs with `STRATEGY_WORKERS=1` to compare the whole viewer PNG:
+the sidebar's worker count can vary with a pool. Both modes compare the scene.
+
 ```sh
 cargo fmt --check
 cargo clippy --locked --no-default-features --all-targets -- -D warnings
@@ -6067,7 +6179,7 @@ cargo test --locked
 cargo test --locked --release --no-default-features --lib geometry::assembly -- --ignored --nocapture
 cargo test --locked --release --test agents readiness::
 cargo test --locked --lib -- --ignored --test-threads=1 render::tests:: daylight vary_one_tree_and_restore survey_holds_last_image zoom_changes_static_submission_without_reloading_or_advancing survey_river
-cargo test --locked --test agents -- --ignored --test-threads=1 captures_show cutaway_keeps capture_follows compact_viewer_frames
+cargo test --locked --test agents -- --ignored --test-threads=1 captures_show cutaway_keeps capture_follows compact_viewer_frames rain_samples_ignore
 cargo test --locked --test regions -- --ignored --test-threads=1
 ```
 

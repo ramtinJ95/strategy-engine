@@ -276,9 +276,9 @@ point. The pass still assumes dry, level ground at zero.
 - [x] [Explain and test the 2,048-cell paint window](testing.md#walk-a-hill-road) at 45° and along an axis (#104)
 - [x] Space the three close cuts in `native_road_compares_close_cuts_to_the_last_retained_waypoint` on binary-exact offsets of 2⁻²⁷ m (#137)
 - [x] Pin the inclusive `<= EPS` merge boundary in `Routing::between_with` with two route cuts exactly 10 nm apart (#137)
-- [ ] Make `native_road_compares_close_cuts_to_the_last_retained_waypoint` fail on its own when a cut is kept for being far from either neighbour; only `route_merges_cuts_exactly_ten_nanometres_apart` catches that today
+- [x] Make `native_road_compares_close_cuts_to_the_last_retained_waypoint` fail on its own when a cut is kept for being far from either neighbour (#169)
 - [ ] Remove or test the `p.level == q.level` guard in the `between_with` merge loop: stair and grade landings are at least 2 m apart, so no committed route reaches it
-- [ ] Test the hill-road paint budget at exactly 4,096 and 4,097 triangles
+- [x] Test the hill-road paint budget at exactly 4,096 and 4,097 triangles (#169)
 - [ ] Wire `Navigation::native_road()` when a navigation version carries native roads or supports streamed motion
 - [x] [Count swept cells instead of the bounding box](testing.md#walk-a-hill-road) for diagonal hill roads; test the 2,048/2,049 boundary and a 3 × 683 strip (#176)
 - [ ] Make the row oracle in `native_road_rows_match_a_separating_axis_over_the_entire_box` use the same open boundary as `road_rows`, or comment why closed is safe (202 of 200,000 fuzzed strokes at width 1 - 2e-8 on integer 45 degree strokes disagree harmlessly)
@@ -425,7 +425,7 @@ point. The pass still assumes dry, level ground at zero.
 - [x] [Report wet surface grades](testing.md#compare-the-crossing-with-the-spring) in a resident crossing window without rejecting the site (#147)
 - [x] Assert in a `scan` unit test that the reader is never asked for `left - 1` or `right + 1`: filling the west sentinel from `surface(left - 1, z)` is caught only because the synthetic slice starts at x = 0 (#162)
 - [ ] Run the calm-reach reader-bounds assertions with a wet reader (`Some(0.)`) too: the all-dry reader misses reads gated on a wet vertex, including sentinel reads
-- [ ] (owner decision) Define the minimum terminal-basin area and shape criteria for a crossing, and confirm 0.15 m/m as the calm-reach limit before using it to reject a site
+- [ ] (owner decision) Define the minimum terminal-basin area and shape criteria for a crossing. The calm-reach limit for the settlement reach is confirmed at 0.15 m/m
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
 - [ ] Follow a walker on the deck, sample flow below and check bank planting across the seam
 - [ ] Close and reopen the bridge; report a detour or blockage and restore access
@@ -482,8 +482,8 @@ edge, or ends in a basin of stated minimum area and shape. A low
 Give the settlement a graded reach where the [calm-water rule](hydrology.md#where-a-rapid-is-allowed)
 holds across the channel and beside it. Measure grade over a reach window
 or per contact, not by the steepest single segment touching a whole bay.
-Keep the settlement reach at or below about 0.15 m/m. Put the bridge and
-mill there, not on a cascade.
+Keep the settlement reach at or below 0.15 m/m. Site the bridge and
+mill on that reach, away from cascades.
 
 Reclaim [over-rejected channels and seven lost or smaller lakes](hydrology.md#over-rejected-channels).
 Zeroing dry corners reduces effective transport area and the bulk-speed
@@ -550,7 +550,8 @@ Noon remains the default. Dusk and night colours are provisional.
 The [room guard](testing.md#building-visibility)
 uses the current light without moving geometry. Streamed views stay at noon.
 Camera cutaways keep the physical roof and [rain cover](testing.md#test-passage-and-rain-cover).
-A cover query does not simulate weather.
+The [rain fixture](testing.md#sample-vertical-rain-at-a-cutaway) tests exposure
+at a point. It does not simulate weather.
 
 **Next check:** follow a carrier through dusk as time advances. Inspect
 foliage and roof edges in motion. [Queue contrast](testing.md#check-the-queue-at-night) measures
@@ -572,16 +573,20 @@ Colour approval and the night navigation test remain open.
 - [x] Probe just inside and outside the 2 m traffic guard at 1.99 and 2.01 m past each edge (#168)
 - [x] Give the ridge traffic walker its own camera height in `daylight_ambient_only_culls_offscreen_traffic_but_keeps_solo` so the “0.25 m past left” case isolates the left edge (#168)
 - [x] Pin the 1.4 minimum traffic shadow reach at noon on both sides of the 8.968 m submission bound (#168)
-- [ ] Pin literal draw counts with and without the ambient shadow pass, not just their ordering
-- [ ] Check pixel output with a tiny non-zero direct light term at the ambient boundary
+- [x] Pin literal draw counts with and without the ambient shadow pass, not just their ordering (#178)
+- [x] Check pixel output with a tiny non-zero direct light term at the ambient boundary (#178)
+- [ ] Give the lit-minute comparison in `check_faint_key` its own gain bound: 06:01 and 17:59 reach about two sRGB levels before quantization while the 1/1,024 case reaches about half a level, and both share the four-level bound
+- [ ] Assert 9 draws and `last_static.shadow == 0` on the lit-minute redraw with `direct = ZERO`, so the comparison is shown to take the pass-skipping path
 - [x] Use the named dirt finish instead of material code 2 in the night contrast mask (#110)
-- [ ] Review the 0.00189 ambient step limit (5.5% headroom versus under 2.5% for the other limits)
+- [x] Review the 0.00189 ambient step limit (5.5% headroom versus under 2.5% for the other limits) (#178)
 - [x] Advance resident time on accepted simulation ticks only when a plan opts in (#109)
 - [ ] Commit a clock check to the journal when a refused `step` or `step_census` accepted a nonzero prefix: exporting right after such a refusal leaves the live session ahead of its trace (reachable today only through the test-only `refuse_crew`; same on main before #109)
 - [x] Wrap the four-worker step of `progression_counts_the_accepted_prefix_and_due_retry_once` in `space::assert_split` and compare the progression remainder and fingerprint, as its sibling retry test does (#170)
 - [x] Pin `$defs.Progression` bounds in the schema test (`rate` 1 to 65,535, `remainder` 0 to 3,599) (#170)
-- [ ] Guard `Viewer::show`'s `begin_frame` call on egui pass 0 or test that later passes do not zero the first pass's F4 `step_time`
-- [ ] Refresh the F6 time label on the same paint when a single `+1 N` step crosses a minute
+- [x] Guard `Viewer::show`'s `begin_frame` call on egui pass 0 or test that later passes do not zero the first pass's F4 `step_time` (#173)
+- [x] Refresh the F6 time label on the same paint when a single `+1 N` step crosses a minute (#173)
+- [ ] Refresh the sidebar's `Tick N · M stopped` line on the stepping paint as the TIME heading now is (the heading and the image show tick 1 while the line still says tick 0)
+- [ ] Make the relayout test's `incl step` check distinguish zero from a step under 5 µs (both print `0.00`)
 - [x] Compare one full-scene stop at the image edge against the unfitted shadow box, since the all-caster check renders both sides into the same fitted map (#78)
 - [x] Use one padding factor for the fitted and unfitted shadow boxes so the fitted box is never the wider one (#93)
 - [x] Check containment against the actual unfitted square so XY alone catches a full padding revert, compare noon matrices bit for bit when padded bounds exceed the camera extent, and pin partial and midnight fits with literal values (#110)
@@ -601,6 +606,11 @@ Colour approval and the night navigation test remain open.
 - [ ] Light the settlement through day and night and add rain
 - [ ] Inspect roof edges, shadows and foliage in motion at noon, dusk and night, dry and wet (human check)
 - [ ] Reverse wind across smoke, cloth, branches and waves without reversing river flow
+- [x] Match [vertical rain samples](testing.md#sample-vertical-rain-at-a-cutaway) in a session and viewer with the roof shown or lifted (#148)
+- [ ] `rain_sample` without the flag replies `requires --rain-fixture 0 or 1` on hosts that refuse the flag (`--support-fixture`, `--wear-fixture`, `--emission-fixture`, `--drive` on a `.sqlite`), and `rain_sample requires a resident scene` is unreachable from the CLI
+- [ ] Choose how rain starts, what units describe it and what persists in a save (owner decision)
+- [ ] Feed wind into the existing slanted shelter ray from the environment snapshot
+- [ ] Show rain on the street but not under cover in matched night captures
 - [ ] Keep rain out under a cutaway but let it through a physically missing roof
 - [ ] Hear shelter change the rain sound and track the river as the camera moves (human check)
 - [x] Compare [opt-in emissive panes and caps](testing.md#compare-night-lamps) with unlit resident captures (#124)
@@ -820,6 +830,9 @@ package without invalidating genuinely dry regions.
 - [ ] Exercise a keyed 768 m bake-only scenario and read navigation once rather than twice when opening it
 - [ ] Define the format/version change and prefix `nav_cover` rows with their count in the digest, as for `sites`
 - [ ] Separate authored plans, rebuildable regions and play saves in one versioned scenario
+- [x] [Read a strict authored extent and encode its digest](testing.md#read-an-authored-settlement-extent) without baking or replacing a session (#179)
+- [ ] In the next slice, reject zero region counts, compute `origin + 48 * regions` with checked or wider arithmetic, require the extent to contain the plan’s relief, sites and river, and document that `origin_m()` and `regions()` return unvalidated values
+- [ ] Strengthen the authored tests: `snapshot` compares only top-level names and contents and would panic on a subdirectory; `"[".repeat(2048)` fails the initial `{` check and does not test nesting depth
 - [x] [Replay a bounded resident delivery journal and compare it without switching sessions](testing.md#replay-a-recorded-delivery-without-switching) (#106)
 - [ ] Accept a 2 MiB journal line terminated by CRLF just as with LF
 - [x] Test journal mismatch diagnostics directly for the seven sections beyond supply and custody (#151)
@@ -908,6 +921,12 @@ package without invalidating genuinely dry regions.
 - [ ] Check warm seam retention and cold jumps against upload and frame-time limits
 - [ ] Agree on hardware, settings, workload, limits and VRAM accounting (owner decision)
 - [ ] Measure cold and warm frame times, CPU, GPU, peak memory and streaming stalls on target hardware
+
+The [authored extent reader](testing.md#read-an-authored-settlement-extent)
+keeps the readiness coordinates and river. The 64 × 64 region square starts
+at `[−1536,−2304]` with a flat, dry exterior. Next check: reject geometry
+outside the extent before binding a resolved layout. Decoding the inputs
+does not create a bake or a play slot.
 
 **Build:** integrate the preceding phases into one versioned scenario.
 Keep authored plans, rebuildable regions and play saves separate. Expose
@@ -1064,7 +1083,7 @@ Separate passing benchmarks are not a substitute.
   - [x] Match the [first bread credit](testing.md#match-the-first-bread-credit-at-night) at tick 5,475 at 19:19 between the headless replay and the viewer at 30 and 144 Hz, on one and four workers (#158)
   - [x] Follow [grain through dusk](testing.md#follow-grain-through-dusk) at 30 and 144 Hz and check that lifting the mill roof preserves shelter (#166)
   - [ ] In `readiness()`, assert the whole `plan.environment` is `{"minute":1020}` before overwriting it so new fields cannot disappear silently; add `"{hz} Hz, tick {tick}"` to the shadow-direction and headless position assertions
-  - [ ] Run `daylight_first_bread_at_night` with `STRATEGY_WORKERS=1` in the 'What we verify now' graphics selection, or say there that the one-worker whole-viewer comparison only runs from its own section
+  - [x] Run `daylight_first_bread_at_night` with `STRATEGY_WORKERS=1` in the 'What we verify now' graphics selection, or say there that the one-worker whole-viewer comparison only runs from its own section (#178)
 - [ ] Hot reload the Luau delivery controller and reproduce the change on replay and restore
 - [ ] Replay in isolated sessions and compare named ticks and camera stops
 - [ ] Run the performance pass alone on agreed hardware

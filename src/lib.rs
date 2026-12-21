@@ -23,7 +23,7 @@ pub mod viewer;
 mod workers;
 
 pub use candidate::{CandidateEdit, CandidateRoute};
-pub use environment::Environment;
+pub use environment::{Environment, RainSample};
 pub use fingerprint::Fingerprint;
 pub use generate::{Landscape, Recipe};
 pub use geometry::{Doorway, Hit, SupportGroup};
