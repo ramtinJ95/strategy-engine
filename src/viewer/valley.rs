@@ -402,7 +402,11 @@ impl Workbench {
 
 #[test]
 fn undo_refuses_to_flood_a_planting_made_after_commit() {
-    let editor = Editor::load(include_str!("../../scenes/river.jsonl")).unwrap();
+    // Isolate the channel change from the recipe's tree and rock scatter.
+    let editor = Editor::load(
+        r#"{"op":"terrain","relief":{"seed":73,"side":384,"peak":14,"half_pass":10},"hydrology":{"spillway":{"id":1,"at":[48,-40],"release_lps":1450},"runoff_mm_day":20}}"#,
+    )
+    .unwrap();
     let mut w = Workbench::new(editor);
     let mut inputs = Inputs::read(&w.editor.session.world).unwrap();
     inputs.relief.seed = 111;
