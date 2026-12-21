@@ -11,6 +11,10 @@ use std::{
 };
 use strategy_engine::{Session, regions};
 
+#[cfg(feature = "viewer")]
+#[path = "viewer.rs"]
+mod viewer;
+
 fn fixture(source: &str, bake: bool) -> TempDir {
     let root = TempDir::new("scenario");
     let dir = root.0.join("street");
@@ -49,16 +53,18 @@ fn convoy(action: &str) -> Value {
 struct Agent(Child, BufReader<ChildStdout>, bool);
 
 impl Agent {
-    fn new(root: &TempDir) -> Self {
-        let mut child = Command::new(crate::ENGINE)
-            .arg("--scenario")
-            .arg(&root.0)
+    fn spawn(command: &mut Command) -> Self {
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
         let out = BufReader::new(child.stdout.take().unwrap());
-        let mut agent = Self(child, out, false);
+        Self(child, out, false)
+    }
+
+    fn new(root: &TempDir) -> Self {
+        let mut agent = Self::spawn(Command::new(crate::ENGINE).arg("--scenario").arg(&root.0));
         assert_eq!(
             agent.ok(json!({"op":"open_scenario","revision":"street","record":true}))["record"],
             true

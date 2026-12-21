@@ -174,6 +174,29 @@ impl Drop for Trial {
 }
 
 #[test]
+fn retained_fill_cannot_reuse_the_native_bake() {
+    let mut t = Trial::new(
+        r#"{"op":"generate","recipe":{"seed":73,"landscape":"highlands","side":384,"homes":0,"trees":0,"rocks":0}}"#,
+    );
+    assert_eq!(parse(&t.send(DESCRIBE))["result"], "described");
+    let path = t.dir.join("plan.jsonl");
+    let mut map = parse(&fs::read_to_string(&path).unwrap());
+    // Change only the ground, not the road network or the recipe.
+    let landing = include_str!("../scenes/dry-landing.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    map["plan"]["fills"] = parse(landing)["plan"]["fills"].take();
+    fs::write(path, map.to_string()).unwrap();
+    let resident = t.send(r#"{"op":"describe_scenario","revision":"r"}"#);
+    assert_eq!(parse(&resident)["result"], "described");
+    assert_eq!(
+        parse(&t.send(DESCRIBE))["error"],
+        "invalid scenario bake: bake incompatible with authored plan"
+    );
+}
+
+#[test]
 fn authored_reader_leaves_a_format_two_revision_intact() {
     let mut t = Trial::new(
         r#"{"op":"generate","recipe":{"seed":73,"landscape":"highlands","side":96,"homes":4,"trees":4,"rocks":3}}"#,
