@@ -328,6 +328,62 @@ fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
     return Mapping(t, u, v);
 }
 
+// A small contact-hardening filter in light space. Work in metres: the fitted
+// orthographic map changes scale and aspect with the clock and camera.
+fn shadow_visibility(uv: vec2f, depth: f32, n: vec3f, sun_dir: vec3f) -> f32 {
+    let centre = textureSampleCompareLevel(shadow_map, shadow_sampler, uv, depth);
+    let facing = dot(n, sun_dir);
+    if facing < 0.1 {
+        return centre;
+    }
+
+    let rows = transpose(scene.light.columns);
+    let scale = vec2f(length(rows[0].xyz), length(rows[1].xyz));
+    let uv_per_m = 0.5 * scale;
+    let depth_per_m = length(rows[2].xyz);
+    let size = vec2f(textureDimensions(shadow_map));
+    // Follow the receiver plane through each tap rather than widening the
+    // caster bias (which would separate feet and eaves from their shadows).
+    let slope = vec2f(dot(n, rows[0].xyz), -dot(n, rows[1].xyz)) / (scale * facing);
+    // At grazing incidence even a small kernel spans a long strip of wall.
+    let reach = min(vec2f(0.13), 2.5 / (size * uv_per_m)) * smoothstep(0.1, 0.35, facing);
+    let taps = array(vec2f(1,0), vec2f(0,1), vec2f(-1,0), vec2f(0,-1),
+                     vec2f(0.53,0.53), vec2f(-0.53,0.53), vec2f(-0.53,-0.53), vec2f(0.53,-0.53));
+    var gap = 0.;
+    for (var i = 0u; i < 4u; i++) {
+        let step = taps[i] * reach;
+        let pixel = clamp((uv + step * uv_per_m) * size, vec2f(0.), size - 1.);
+        let blocker = textureLoad(shadow_map, vec2i(pixel), 0);
+        gap = max(gap, (depth - blocker) / depth_per_m + dot(slope, step));
+    }
+    // Keep the original bilinear comparison at contact. Distant roofs and
+    // crowns cast a broader penumbra; no per-frame jitter or history.
+    if gap <= 0.15 {
+        return centre;
+    }
+    let radius = reach * smoothstep(0.15, 3.5, gap);
+    var sum = 2. * centre;
+    for (var i = 0u; i < 8u; i++) {
+        let step = taps[i] * radius;
+        sum += textureSampleCompareLevel(shadow_map, shadow_sampler,
+            uv + step * uv_per_m, depth + dot(slope, step) * depth_per_m);
+    }
+    return sum * 0.1;
+}
+
+// Leave the painted palette alone until the brightest channel approaches
+// clipping. Scale all three together so highlights keep their hue.
+fn tone_map(rgb: vec3f) -> vec3f {
+    let peak = max(rgb.r, max(rgb.g, rgb.b));
+    const KNEE = 0.85;
+    if peak <= KNEE {
+        return rgb;
+    }
+    let excess = peak - KNEE;
+    let mapped = KNEE + excess / (1. + excess / (1. - KNEE));
+    return rgb * (mapped / peak);
+}
+
 @fragment fn shade(s: Surface) -> @location(0) vec4f {
     let dx = dpdx(s.relative);
     let dy = dpdy(s.relative);
@@ -339,7 +395,12 @@ fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
     let light = clip(scene.light, p);
     let uv = light.xy * vec2f(0.5, -0.5) + 0.5;
     let inside = all(uv >= vec2f(0.)) && all(uv <= vec2f(1.)) && light.z >= 0. && light.z <= 1.;
-    let visibility = select(1., textureSampleCompare(shadow_map, shadow_sampler, uv, light.z), inside);
+    let key = lighting();
+    let sun_dir = normalize(key.direction);
+    var visibility = 1.;
+    if inside && any(key.direct > vec3f(0.)) {
+        visibility = shadow_visibility(uv, light.z, n, sun_dir);
+    }
     var rgb = s.pigment;
     var normal = n;
     var cavity = 1.;
@@ -412,18 +473,16 @@ fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
     }
     // Decode the sRGB swatch before lighting. The sRGB attachment encodes once.
     let color = select(pow((rgb + 0.055) / 1.055, vec3f(2.4)), rgb / 12.92, rgb <= vec3f(0.04045));
-    let key = lighting();
-    let sun_dir = normalize(key.direction);
     let direct = max(0., dot(normal, sun_dir)) * visibility * sun;
     let sky = key.ambient * (0.84 + 0.16 * normal.y);
+    var lit = color * cavity * (sky + direct * key.direct);
     // Night floor red is .085; the first lit minute is above .086.
     const NIGHT_FLOOR_LIMIT = 0.086;
     if emitting && key.ambient.r < NIGHT_FLOOR_LIMIT {
         // Provisional linear swatch, not illumination of other surfaces.
         const LAMP_COLOR = vec3f(1., 0.6, 0.25);
         const LAMP_STRENGTH = 0.50;
-        let lit = color * cavity * (sky + direct * key.direct);
-        return vec4f(lit + LAMP_COLOR * LAMP_STRENGTH, 1.);
+        lit += LAMP_COLOR * LAMP_STRENGTH;
     }
-    return vec4f(color * cavity * (sky + direct * key.direct), 1.);
+    return vec4f(tone_map(lit), 1.);
 }

@@ -214,6 +214,57 @@ fn daylight_lit_walls_follow_the_authored_rays() {
     );
 }
 
+#[test]
+#[ignore = "contact hardening and highlight roll-off; requires a wgpu adapter"]
+fn daylight_basin_rim_casts_a_sharper_shadow_than_the_high_spout() {
+    let mut world = World::default();
+    world
+        .place("pool".into(), crate::Site::new([0.; 2], [8.; 2], None))
+        .unwrap();
+    // A white pool isolates lighting from atlas grain and water colour.
+    let pool = std::sync::Arc::get_mut(&mut world.sites.get_mut("pool").unwrap().model).unwrap();
+    for (_, paint) in &mut pool.pieces {
+        *paint = [255, 255, 255, crate::geometry::finish::PLAIN];
+    }
+    let camera = Camera {
+        size: [1280, 800],
+        target: [0.; 2],
+        target_y: 0.73,
+        span: 8.,
+        yaw: 0.,
+        tilt: Some(80.),
+    }
+    .resolve()
+    .unwrap();
+    let mut frame = Frame::default();
+    frame.light.direction = Vec3::new(-3., 1., 0.);
+    // Push the lit white surface above 1.0 in red before tone mapping.
+    frame.light.direct *= 2.;
+    let mut r = Renderer::new().unwrap();
+    let target = r.target(camera.size);
+    let g = r.upload(&world, None).unwrap();
+    r.draw(&g, camera, &target, None, &frame);
+    let image = r.readback(&target.output).unwrap();
+    let width = camera.size[0] as usize;
+    let start = camera.size[1] as usize / 2 * width;
+    let row = &image.as_chunks::<4>().0[start..start + width];
+    let at = |x: f32| ((x / camera.span + 0.5) * width as f32) as usize;
+    let shade = row[at(2.)][0];
+    let lit = row[at(3.5)][0];
+    assert!(lit.saturating_sub(shade) > 50 && lit < 255);
+    // Three metres east per metre of rise. Count partial shade across each
+    // shadow edge on the same flat surface, excluding the geometry itself.
+    let transition = |from, to| {
+        row[at(from)..at(to)]
+            .iter()
+            .filter(|p| p[0] > shade + 8 && p[0] < lit - 8)
+            .count()
+    };
+    let rim = transition(-3.78, -3.2);
+    let spout = transition(2.4, 3.2);
+    assert!(spout > rim * 2 && spout >= 4, "rim {rim}, spout {spout}");
+}
+
 // The oracle knows the two authored source directions, not the renderer's
 // light or projection. Look at actual ground pixels, not the shader's own
 // shadow UVs. A second, offset building breaks the hall's symmetry.
@@ -260,7 +311,7 @@ fn daylight_ground_shadows_follow_the_authored_rays() {
                     world.height_bounds(),
                 );
                 let p = cast.start - cast.delta * (cast.start.y / cast.delta.y);
-                // Ignore eye silhouettes and the two-texel transition at
+                // Ignore eye silhouettes and the filtered transition at
                 // the shadow boundary. Classify both lit and shaded ground.
                 let hit = |p: DVec3, dir: DVec3| {
                     world
@@ -444,7 +495,7 @@ fn edge_shadows(r: &Renderer, town: &World, minute: u16, direction: &str) -> usi
     // Keep the actual eye projection, shadow comparison and MSAA resolve.
     // Red reports visibility and green reports receiver coverage.
     let shader = include_str!("../settlement.wgsl");
-    let output = "return vec4f(color * cavity * (sky + direct * key.direct), 1.);";
+    let output = "return vec4f(tone_map(lit), 1.);";
     assert_eq!(shader.matches(output).count(), 1);
     let probe = shader.replace(
         output,
@@ -454,7 +505,12 @@ fn edge_shadows(r: &Renderer, town: &World, minute: u16, direction: &str) -> usi
     // twice the half-height 52.5, 8 m guard, depth twice the half-side.
     // Replace both rasterization and sampling, including tree casters.
     assert_eq!(probe.matches("clip(scene.light, ").count(), 4);
-    let caster = probe.replace("clip(scene.light, ", "square(");
+    // Keep the square's original hard comparison. Its projection does not
+    // use the fitted matrix from which the production filter derives scale.
+    let caster = probe.replace("clip(scene.light, ", "square(").replace(
+        "shadow_visibility(uv, light.z, n, sun_dir)",
+        "textureSampleCompareLevel(shadow_map, shadow_sampler, uv, light.z)",
+    );
     let square = format!(
         r#"{caster}
 fn square(p: vec3f) -> vec4f {{

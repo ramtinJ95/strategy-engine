@@ -271,7 +271,7 @@ fn daylight_moon_contrast() {
     // grass, blue = moon visibility on grass (or solid blue for dirt).
     let shader = include_str!("../settlement.wgsl");
     let finish = "b.paint.a * 255.));";
-    let output = "return vec4f(color * cavity * (sky + direct * key.direct), 1.);";
+    let output = "return vec4f(tone_map(lit), 1.);";
     assert_eq!(shader.matches(finish).count(), 1);
     assert_eq!(shader.matches(output).count(), 1);
     let source = shader
