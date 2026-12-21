@@ -279,10 +279,22 @@ fn active_owners_reject_the_whole_save_even_after_eviction() {
     let m = send(&mut s, &mut r, json!({"op":"step","ticks":3600})).unwrap();
     assert_eq!(m.tick, 540);
     assert!(matches!(m.status, MotionStatus::Arrived));
+    // A duplicate change fails after the first write, before the save commits.
+    assert_eq!(
+        s.execute(Action::Save {
+            changes: vec![door(), door()],
+        })
+        .unwrap_err(),
+        "duplicate change for plot2"
+    );
+    assert_eq!(s.cache.revision, 1);
+    // The failed save must leave the entire terminal reply intact.
+    send(&mut s, &mut r, json!({"op":"step","ticks":0})).unwrap();
     s.execute(Action::Save {
         changes: vec![door()],
     })
     .unwrap();
+    assert_eq!(s.cache.revision, 2);
     assert_eq!(
         s.execute(Action::Step { ticks: 0 }).unwrap_err(),
         "start a travel or traffic trial first"

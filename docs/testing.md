@@ -2643,13 +2643,13 @@ EOF
 
 Expect `moving` at tick 0, `[1,1.1200000071525573,0]` on the seam at
 tick 150 and `arrived` at tick 300, exactly as forecast. Inspect shows no
-focus, no resident regions and zero uploads. Traffic and supply still
-require a resident session.
+focus, no resident regions and zero uploads.
 
 Without `--navigation`, the refusals are `travel requires --regions --navigation`
 and `step requires --regions --navigation`. For any unknown streamed `op`,
-the `unknown variant ..., expected one of ...` error now lists `travel` and
-`step` too.
+the `unknown variant ..., expected one of ...` error lists `travel`, `step`,
+`traffic`, `convoy`, `census`, `resident`, `lane_distance`, `step_census` and
+`clear_motion` among the accepted operations.
 
 `travel` prepares the full profile and first stop under the forecast limits.
 The storage worker fetches cold pages before the command succeeds. A missing
@@ -2667,6 +2667,57 @@ whose obstacles reach the walk. While moving, a save touching any of them
 fails as a whole with `cannot save a region used by the active walk`.
 Disjoint saves do not interrupt the walk. A successful save after arrival
 or blockage clears the finished trial.
+
+### Run opposing traffic off camera
+
+Use the same unedited four-home `pass.sqlite`. Park the view far from
+the plots. The first walker crosses both the east–west and north–south
+region boundaries. The second approaches the same pass in the opposite
+direction after preparing for 360 ticks. Hold the shuttle for 30 ticks:
+
+```sh
+"$bin" --regions --navigation "$dir/pass.sqlite" <<'EOF'
+{"op":"focus","at":[180,180]}
+{"op":"settle"}
+{"op":"traffic","flows":[{"from":"plot1","to":"plot2","count":1,"interval_ticks":24},{"from":"plot3","to":"plot4","count":1,"interval_ticks":24,"orders":[{"job":"wait","prepare_ticks":360,"unit_ticks":1,"units":1}]},{"from":"plot1","to":"plot4","count":1,"interval_ticks":24,"trips":2}]}
+{"op":"step","ticks":50}
+{"op":"convoy","lane":2,"action":"hold"}
+{"op":"step","ticks":30}
+{"op":"convoy","lane":2,"action":"release"}
+{"op":"step_census","ticks":370}
+{"op":"resident","id":1}
+{"op":"step_census","ticks":472}
+{"op":"inspect"}
+EOF
+```
+
+At tick 450, resident 1 is waiting with `wait_ticks: 21`. Expect `complete`
+with three arrivals at tick 922. The plots remain unloaded. Change
+`prepare_ticks` to 355 and the opposing walkers stall instead at tick 594.
+As in resident `traffic`, an occupied space makes a walker wait; there are
+no supply grants to keep the whole pass clear.
+
+`traffic` replaces a solo or traffic trial only after every outbound and
+return leg is ready. `step`, `step_census`, `census`, `resident`,
+`lane_distance` (single trips only), convoy hold/release and `clear_motion`
+work as in the resident session. `avoid` needs an authored-road snapshot
+and returns `avoid not supported on a streamed session yet`. Supply and
+the whole-plan `fingerprint` still require a resident session. Worker counts
+in a parallel census are scheduler telemetry, not replay state.
+
+The [forecast limits](#forecast-a-crossing-without-loading-the-view) apply
+once per setup, **not per lane**: 16,384 page visits, 4,096 contacts and
+4 MiB of workspace including up to 1 MiB for decoded flows. Allow another
+4 MiB for 16 distinct directed profiles at 256 KiB each. Equal endpoints
+in the same direction and body width share one profile, including returns.
+A seventeenth fails with `traffic exceeds shared profile budget`. These
+bounds exclude the resident engine’s lane, agent and grid storage (up to
+256 flows and 16,384 walkers). A replacement keeps the old trial live
+until it succeeds.
+
+One 512-byte mask guards the union of all lane dependencies, even during
+holds and return trips. Conflicting saves fail as for a solo walk. Disjoint
+saves leave the trial running. Ticks allocate no memory and read no pages.
 
 ## Cross a terrace
 
