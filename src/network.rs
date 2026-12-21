@@ -1,7 +1,7 @@
 //! Route on the actual road centre lines. Pavement overlap alone does not
 //! authorize a shortcut. Share junctions across queries on one snapshot.
 use crate::spatial::{Bounds, Index};
-use crate::{Crossing, Road, Snapshot, World, terrain::GROUND};
+use crate::{Crossing, Road, Snapshot, World, routes::Ribbon, terrain::GROUND};
 use glam::DVec2;
 use std::{cmp::Reverse, collections::BinaryHeap};
 
@@ -216,7 +216,7 @@ pub(crate) trait Routing<'a> {
         &self,
         from: &str,
         to: &str,
-        mut resolve: impl FnMut(RoutePoint<'a>, bool) -> T,
+        mut resolve: impl FnMut(RoutePoint<'a>, Ribbon) -> T,
     ) -> Result<Vec<T>, String> {
         if from == to {
             return Err("choose two different buildings".into());
@@ -256,23 +256,26 @@ pub(crate) trait Routing<'a> {
         // The first graph point is already the end of the start path.
         let native = self.native_road();
         let legs = road.windows(2).map(|p| {
-            let follows = p[0].level == GROUND
-                && p[1].level == GROUND
-                && native.is_some_and(|r| r.native_leg(p[0].at, p[1].at));
-            (p[1], follows)
+            let ribbon = match native {
+                Some(r) if p[0].level == GROUND && p[1].level == GROUND => {
+                    r.ribbon(p[0].at, p[1].at)
+                }
+                _ => Ribbon::Graded,
+            };
+            (p[1], ribbon)
         });
         let mut route = Vec::with_capacity(start.len() + road.len() + end.len());
         let mut last: Option<RoutePoint<'a>> = None;
-        for (p, follows) in start
+        for (p, ribbon) in start
             .on_level(a.level)
-            .map(|p| (p, false))
+            .map(|p| (p, Ribbon::Graded))
             .chain(legs)
-            .chain(end.on_level(b.level).rev().map(|p| (p, false)))
+            .chain(end.on_level(b.level).rev().map(|p| (p, Ribbon::Graded)))
         {
             if last.is_some_and(|q| p.level == q.level && p.at.distance(q.at) <= EPS) {
                 continue;
             }
-            route.push(resolve(p, follows));
+            route.push(resolve(p, ribbon));
             last = Some(p);
         }
         Ok(route)

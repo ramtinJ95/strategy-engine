@@ -20,7 +20,8 @@ pub(crate) use supply::{Dispatcher, MAX_BINS, SupplyMap};
 mod work;
 use crate::{
     Motion, MotionStatus, Route, TICK_HZ, World,
-    render::{Frame, Load, Walker},
+    kit::{vehicles::VEHICLES, villagers::VILLAGERS},
+    render::{Frame, Load, Rigid, Walker},
 };
 use glam::DVec3;
 use schemars::JsonSchema;
@@ -35,6 +36,8 @@ const SPEED: f64 = 2.;
 const WIDTH: f64 = 0.6;
 const LOADED_WIDTH: f64 = 0.8;
 const HEIGHT: f64 = 1.8;
+/// The body every resident is drawn with; load recipes are authored on it.
+pub(crate) const BODY: DVec3 = DVec3::new(WIDTH, HEIGHT, WIDTH);
 // Keep one tick of travel per body in reserve, including at a corner.
 // Neither body can cross that margin between consecutive samples.
 const RESERVE: f64 = 2. * SPEED / TICK_HZ as f64;
@@ -281,6 +284,41 @@ pub(crate) struct Leg {
     corridor: space::Corridor,
     #[serde(skip)]
     offsets: Vec<f64>,
+    #[serde(skip)]
+    trails: Vec<Trail>,
+}
+
+// A towed axle is pulled by a rigid bar: each step it moves straight
+// toward the grip until it is the hitch away again, so it cuts corners
+// and never closes on the puller. It is hitched where its road starts,
+// straight behind the puller, and its path is a function of the route
+// alone, sampled every quarter metre of the puller's distance.
+#[cfg_attr(test, derive(PartialEq))]
+#[derive(Clone, Debug)]
+struct Trail {
+    vehicle: usize,
+    hitch: f64,
+    reach: f32,
+    // The segments, by end point, that this vehicle's road covers.
+    segments: std::ops::RangeInclusive<usize>,
+    // Puller distance, axle, and the distance rolled along the body so far.
+    samples: Vec<(f64, DVec3, f64)>,
+}
+
+impl Trail {
+    fn follow(&self, (_, axle, rolled): (f64, DVec3, f64), puller: DVec3) -> (f64, DVec3, f64) {
+        let next = puller - (puller - axle).normalize() * self.hitch;
+        // Rolling is signed along the body: backing up turns the wheels back.
+        let forward = (puller - next) / self.hitch;
+        (0., next, rolled + (next - axle).dot(forward))
+    }
+
+    // Returns the axle's signed rolled distance and its position.
+    fn at(&self, travelled: f64, grip: DVec3) -> (f64, DVec3) {
+        let k = self.samples.partition_point(|s| s.0 <= travelled).max(1) - 1;
+        let (_, axle, rolled) = self.follow(self.samples[k], grip);
+        (rolled, axle)
+    }
 }
 
 impl Leg {
@@ -327,12 +365,58 @@ impl Leg {
             bounds.1 = bounds.1.max(pair[1]);
             offsets.push(offsets.last().unwrap() + pair[0].distance(pair[1]));
         }
-        Ok(Arc::new(Self {
+        let mut leg = Self {
             corridor: space::Corridor::new(&forecast, bounds),
             forecast,
             offsets,
             bounds,
-        }))
+            trails: Vec::new(),
+        };
+        leg.trails = leg.trails();
+        Ok(Arc::new(leg))
+    }
+
+    // One trail per stretch of a vehicle's road kind.
+    fn trails(&self) -> Vec<Trail> {
+        const STEP: f64 = 0.25;
+        let trip = &self.forecast;
+        let vehicle = |k: usize| {
+            VEHICLES
+                .on(trip.ribbon_at(k))
+                .map(|(i, v)| (i, v.hitch, v.reach))
+        };
+        let mut trails = Vec::new();
+        let mut first = 1;
+        while first < trip.points.len() {
+            let Some((index, hitch, reach)) = vehicle(first) else {
+                first += 1;
+                continue;
+            };
+            let mut last = first;
+            while last + 1 < trip.points.len() && vehicle(last + 1) == Some((index, hitch, reach)) {
+                last += 1;
+            }
+            let (a, b) = (trip.points[first - 1], trip.points[first]);
+            let back = (a - b).try_normalize().unwrap_or(-trip.heading_at(first));
+            let mut trail = Trail {
+                vehicle: index,
+                hitch,
+                reach,
+                segments: first..=last,
+                samples: vec![(self.offsets[first - 1], a + back * hitch, 0.)],
+            };
+            let mut at = self.offsets[first - 1];
+            for k in first..=last {
+                while at < self.offsets[k] {
+                    at = (at + STEP).min(self.offsets[k]);
+                    let step = trail.follow(*trail.samples.last().unwrap(), self.point(at).0);
+                    trail.samples.push((at, step.1, step.2));
+                }
+            }
+            trails.push(trail);
+            first = last + 1;
+        }
+        trails
     }
 
     fn pose(&self, ground: &impl crate::motion::Footing, a: &Agent) -> crate::Pose {
@@ -1007,22 +1091,20 @@ impl Traffic {
         camera: crate::Camera,
         floor: f32,
     ) {
-        let visible = camera.traffic_view(floor, output.shadow_direction());
+        let visible = camera.reaching_view(floor, output.shadow_direction());
         for (id, a) in self.agents.iter().enumerate() {
-            let Some(p) = a.position.filter(|p| visible(*p)) else {
-                continue;
-            };
-            let Some(ground) = footing(p) else { continue };
+            let Some(p) = a.position else { continue };
             let lane = &self.lanes[a.lane];
             let leg = lane.leg_for(a);
             let trip = &leg.forecast;
-            let pose = Walker::pose(
-                id,
-                p,
-                DVec3::new(WIDTH, HEIGHT, WIDTH),
-                trip.heading_at(a.next),
-                leg.pose(ground, a),
-            );
+            // The road kind is all the simulation knows of a vehicle: a crew
+            // with cargo tows the one its road kind names, on that road's trail.
+            let trail = (lane.flow.cargo.as_ref())
+                .and_then(|_| leg.trails.iter().find(|t| t.segments.contains(&a.next)));
+            if !visible(p, trail.map_or(0., |t| t.reach)) {
+                continue;
+            }
+            let Some(ground) = footing(p) else { continue };
             let load = if !lane.carrying(a) {
                 Load::EMPTY
             } else if let Some(delivery) = &lane.delivery {
@@ -1031,7 +1113,31 @@ impl Traffic {
             } else {
                 Load::UNKNOWN
             };
-            output.push(pose, load);
+            let heading = trip.heading_at(a.next);
+            let Some(trail) = trail else {
+                output.push(
+                    Walker::pose(id, p, BODY, heading, leg.pose(ground, a)),
+                    load,
+                );
+                continue;
+            };
+            // The body points from its axle to the grip, the puller faces
+            // along the shafts, and the wheels roll as far as the axle went.
+            let travelled = trip.goal(a.elapsed).min(trip.distance);
+            let (rolled, axle) = trail.at(travelled, p);
+            let shafts = p - axle;
+            let facing = DVec3::new(shafts.x, 0., shafts.z)
+                .try_normalize()
+                .unwrap_or(heading);
+            let under = axle - DVec3::Y * (trip.size.y * 0.5);
+            let outfit = VILLAGERS.roll_outfit(id);
+            output.push_towed(
+                Rigid::pose(under, shafts, rolled, outfit),
+                trail.vehicle,
+                load,
+            );
+            let pose = Walker::pose(id, p, BODY, facing, leg.pose(ground, a));
+            output.push(pose, Load::hauling(trail.vehicle));
         }
     }
 }
