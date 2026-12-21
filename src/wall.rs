@@ -49,7 +49,9 @@ impl World {
             }
             let mut site = Site::new(center.to_array(), size.to_array(), None);
             site.prop = Some(kind);
-            next.place(name, site)
+            let placed = next.replacement(&name, site)?;
+            next.sites.insert(name, placed);
+            Ok(())
         };
         add(id.clone(), corner, DVec2::splat(TOWER), Prop::Watchtower)?;
         for (arm, delta) in arms {
@@ -67,35 +69,45 @@ impl World {
                 add(format!("{id}-{arm}{}", i + 1), mid, size, Prop::Curtain)?;
             }
         }
-        self.check_wall_access(&next)?;
-        *self = next;
-        Ok(())
+        self.commit_sites(next)
     }
 
-    fn check_wall_access(&self, next: &Self) -> Result<(), String> {
+    pub(super) fn check_wall_access(&self, next: &Self) -> Result<(), String> {
         use crate::network::Routing;
         // Joints may seal a circuit even when no individual panel
         // overlaps anything. A new landing on an isolated road is not
         // a substitute for access to the original network.
         let before = self.snapshot();
         let after = next.snapshot();
-        let landing = |path: &crate::Road| crate::RoutePoint {
-            at: *path.last().expect("connected path"),
-            level: after.level(path),
-        };
-        for (id, path) in &before.paths {
-            let Some(old) = path.as_ref().map(landing) else {
-                continue;
-            };
-            if let Some(new) = after.connection(id).map(landing)
-                && ((old.level == new.level && old.at == new.at)
-                    || after.graph()?.shortest(old, new).is_some())
-            {
+        fn landing(path: &crate::Road) -> crate::RoutePoint<'_> {
+            crate::RoutePoint {
+                at: *path.last().expect("connected path"),
+                level: path.level(),
+            }
+        }
+        for (&id, path) in &after.paths {
+            let old = before.connection(id).map(landing);
+            if let Some(new) = path.as_ref().map(landing) {
+                if let Some(old) = old
+                    && (old.level != new.level || old.at != new.at)
+                    && after.graph()?.shortest(old, new).is_none()
+                {
+                    return Err(format!(
+                        "would cut {id} off from its road; leave an opening"
+                    ));
+                }
                 continue;
             }
-            return Err(format!(
-                "wall would cut {id} off from its road; leave an opening"
-            ));
+            let site = &next.sites[id];
+            // Unedited buildings share their immutable model with the old
+            // world. An already missing path is not a new loss of access.
+            let unchanged = self
+                .sites
+                .get(id)
+                .is_some_and(|s| std::sync::Arc::ptr_eq(&s.model, &site.model));
+            if old.is_some() || (!site.disconnected && !unchanged) {
+                return Err(format!("{id} needs a road approach; leave an opening"));
+            }
         }
         Ok(())
     }
@@ -126,6 +138,36 @@ fn curtain_may_join_another_but_not_seal_off_a_house() {
             .is_err()
     );
     assert_eq!(world.snapshot().paths["house"].as_ref(), Some(&approach));
+    let mut ring = world.clone();
+    let house = world.sites["house"].plan.clone();
+    let mut outside = house.clone();
+    outside.center.y = 31.;
+    ring.place("house".into(), outside.clone()).unwrap();
+    ring.wall("w2".into(), [[1, 20], [20, 20], [20, 1]])
+        .unwrap();
+    let mut scene = crate::Session {
+        world: ring,
+        ..Default::default()
+    };
+    let place = |id: &str, site| crate::Command::Site {
+        id: id.into(),
+        site,
+    };
+    assert!(scene.execute(place("house", house.clone())).is_err());
+    assert_eq!(scene.world.sites["house"].center, outside.center);
+    assert!(scene.world.snapshot().paths["house"].is_some());
+
+    scene.world = world.clone();
+    scene.world.remove("house").unwrap();
+    scene
+        .world
+        .wall("w2".into(), [[1, 20], [20, 20], [20, 5]])
+        .unwrap();
+    scene.execute(place("house", house)).unwrap();
+    let mut plug = Site::new([20., 3.], [1.5, 4.], None);
+    plug.prop = Some(Prop::Curtain);
+    assert!(scene.execute(place("plug", plug)).is_err());
+    assert!(scene.world.snapshot().paths["house"].is_some());
     world
         .wall("w2".into(), [[20, 0], [26, 0], [26, 12]])
         .unwrap();
