@@ -609,9 +609,13 @@ fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
             r#"{"op":"custody_trace","x":1}"#,
             r#"["custody_trace","bad"]"#,
         ];
+        // Navigation accepts custody, not closure orders. Exercise both
+        // classifier paths before reading custody on the same live trial.
+        let close = r#"{"op":"road_closure","id":"pass","action":"close"}"#;
+        let array = r#"["road_closure",1]"#;
         let output = run(
             &format!(
-                "{start}\n{}\n{{\"op\":\"custody_trace\"}}\n",
+                "{start}\n{}\n{close}\n{array}\n{{\"op\":\"custody_trace\"}}\n",
                 bad.join("\n")
             ),
             "1",
@@ -626,6 +630,12 @@ fn cold_route_replies_match_resident_json_with_one_or_four_workers() {
             assert_eq!(
                 replies.next().unwrap(),
                 json!({"result":"error","error":error.to_string()})
+            );
+        }
+        for _ in [close, array] {
+            assert_eq!(
+                replies.next().unwrap(),
+                json!({"result":"error","error":"road_closure unsupported outside a resident session"})
             );
         }
         assert_eq!(replies.next().unwrap()["result"], "custody_trace");
