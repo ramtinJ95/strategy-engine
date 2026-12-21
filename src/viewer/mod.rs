@@ -45,6 +45,17 @@ enum Source {
 }
 
 fn open(scene: Option<&Path>) -> Result<Source, String> {
+    // Selecting the script itself explicitly applies it before tick zero.
+    // Opening any ordinary scene never looks for a companion file.
+    #[cfg(feature = "luau-dispatch")]
+    if let Some(path) = scene
+        && path.extension().is_some_and(|s| s == "luau")
+    {
+        let session = crate::Session::dispatch_draft(path)?;
+        let text =
+            std::fs::read_to_string(path.with_extension("jsonl")).map_err(|e| e.to_string())?;
+        return Ok(Source::Editor(Box::new(Editor::replay(&text, session)?)));
+    }
     if let Some(path) = scene
         && path.extension().is_some_and(|s| s == "sqlite")
     {
@@ -387,6 +398,26 @@ fn sidebar(
             "Placement sandbox"
         },
     );
+    #[cfg(feature = "luau-dispatch")]
+    if matches!(
+        editor.session.dispatcher,
+        crate::traffic::Dispatcher::Luau(_)
+    ) {
+        if ui
+            .add_enabled(!editor.dragging(), egui::Button::new("Apply dispatch"))
+            .clicked()
+        {
+            playback.pause();
+            editor.error = editor.session.reapply_dispatch().err();
+        }
+        if let crate::traffic::Dispatcher::Luau(draft) = &editor.session.dispatcher
+            && let Some(source) = &draft.rejected
+        {
+            ui.collapsing("Rejected script (previous rule active)", |ui| {
+                ui.monospace(source);
+            });
+        }
+    }
     village::recipe(ui, editor, playback, nav);
     village::relief(ui, editor, playback, nav);
     for id in editor.session.world.spans.keys() {

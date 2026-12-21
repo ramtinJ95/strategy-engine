@@ -1,5 +1,7 @@
 //! The same command surface is available in-process and over JSON Lines.
 mod candidate;
+#[cfg(feature = "luau-dispatch")]
+mod dispatch;
 mod environment;
 mod fingerprint;
 mod generate;
@@ -493,6 +495,7 @@ pub struct Session {
     emission: Option<Box<render::Emission>>,
     wear: Option<Vec<u8>>,
     recorder: Option<Box<journal::Recorder>>,
+    dispatcher: traffic::Dispatcher,
 }
 
 #[derive(Debug, Serialize)]
@@ -967,7 +970,7 @@ impl Session {
             Trial::Solo(m) => (m.advance(ticks), Ok(())),
             Trial::Traffic(t) => {
                 let before = t.tick;
-                let result = t.advance(ticks);
+                let result = t.advance_using(ticks, &mut self.dispatcher);
                 ((t.tick - before) as u32, result)
             }
         };
@@ -1184,7 +1187,7 @@ impl Session {
                 return Ok(self.trial.insert(Trial::Traffic(traffic)).reply());
             }
             Command::Supply { plan } => {
-                let traffic = Traffic::supply(world, plan)?;
+                let traffic = Traffic::supply(world, plan, &mut self.dispatcher)?;
                 return Ok(self.trial.insert(Trial::Traffic(traffic)).reply());
             }
             Command::SupplyPlan {} => {
@@ -1240,7 +1243,9 @@ impl Session {
                 let Some(Trial::Traffic(t)) = &self.trial else {
                     return Err("fingerprint unsupported without resident traffic or supply".into());
                 };
-                return Ok(Reply::Fingerprint(t.fingerprint(world)));
+                return Ok(Reply::Fingerprint(
+                    t.fingerprint_using(world, &self.dispatcher),
+                ));
             }
             Command::LaneDistance {} => {
                 let Some(Trial::Traffic(t)) = &self.trial else {

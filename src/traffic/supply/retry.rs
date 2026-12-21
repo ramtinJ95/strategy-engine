@@ -1,3 +1,5 @@
+#[cfg(feature = "luau-dispatch")]
+mod scripted;
 use super::*;
 use crate::{Command, Reply, Session, Trial};
 use serde_json::json;

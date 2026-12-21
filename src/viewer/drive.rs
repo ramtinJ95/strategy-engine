@@ -328,7 +328,7 @@ impl Driver {
                     .traffic()
                     .ok_or("replay_state requires resident traffic or supply")?;
                 replay_state = Some(ReplayState {
-                    fingerprint: traffic.fingerprint(&session.world),
+                    fingerprint: traffic.fingerprint_using(&session.world, &session.dispatcher),
                     stock: traffic.supply.as_ref().map(|s| s.stock.as_slice()),
                     // A cached repaint uploads nothing but keeps these walkers on screen.
                     walkers: w.last_frame.len(),

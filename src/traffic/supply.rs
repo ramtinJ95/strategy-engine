@@ -97,6 +97,16 @@ struct DispatchRow {
     last_eligible: bool,
 }
 
+/// A draft lives on the authoring session, never in cloneable traffic,
+/// a save, or the worker pool. Only the serial decision loop borrows it.
+#[derive(Default)]
+pub(crate) enum Dispatcher {
+    #[default]
+    Native,
+    #[cfg(feature = "luau-dispatch")]
+    Luau(Box<crate::dispatch::Draft>),
+}
+
 fn native_load(row: &DispatchRow) -> u32 {
     row.free.min(row.unclaimed).min(u32::from(row.capacity))
 }
@@ -294,7 +304,11 @@ fn bin(stock: &mut Vec<Stock>, site: &str, good: &str) -> usize {
 }
 
 impl Traffic {
-    pub(crate) fn supply(world: &World, plan: SupplyPlan) -> Result<Self, String> {
+    pub(crate) fn supply(
+        world: &World,
+        plan: SupplyPlan,
+        rule: &mut Dispatcher,
+    ) -> Result<Self, String> {
         let SupplyPlan {
             right_of_way,
             crews,
@@ -394,7 +408,7 @@ impl Traffic {
             board.add_stock(item)?;
         }
         board.initial_stock = initial;
-        Self::with_lanes(lanes, false, Some(board))
+        Self::with_lanes(lanes, false, Some(board), rule)
     }
 
     pub(crate) fn restock(&mut self, item: Stock) -> Result<(), String> {
@@ -463,7 +477,9 @@ impl Traffic {
         })
     }
 
-    pub(super) fn dispatch(&mut self, tick: u64) -> Result<(), Refusal> {
+    pub(super) fn dispatch(&mut self, tick: u64, rule: &mut Dispatcher) -> Result<(), Refusal> {
+        #[cfg(feature = "luau-dispatch")]
+        let mut calls = crate::dispatch::CALLS_PER_TICK;
         #[cfg(test)]
         let refuse = self.supply.as_ref().unwrap().refuse_crew;
         self.dispatch_with(tick, |row| {
@@ -471,14 +487,31 @@ impl Traffic {
             if Some(row.crew) == refuse {
                 return Err("rule refused");
             }
-            Ok(native_load(row))
+            match rule {
+                Dispatcher::Native => Ok(native_load(row)),
+                #[cfg(feature = "luau-dispatch")]
+                Dispatcher::Luau(script) => script.decide(
+                    [
+                        row.crew as f64,
+                        row.capacity.into(),
+                        row.request as f64,
+                        row.source as f64,
+                        row.target as f64,
+                        row.free.into(),
+                        row.unclaimed.into(),
+                        row.delivered.into(),
+                    ],
+                    row.last_eligible,
+                    &mut calls,
+                ),
+            }
         })
     }
 
     fn dispatch_with(
         &mut self,
         tick: u64,
-        rule: impl Fn(&DispatchRow) -> Result<u32, &'static str>,
+        mut rule: impl FnMut(&DispatchRow) -> Result<u32, &'static str>,
     ) -> Result<(), Refusal> {
         let board = self.supply.as_ref().expect("supply trial");
         if !board.wake && board.next_due != Some(tick) {
@@ -493,7 +526,7 @@ impl Traffic {
                 continue;
             }
             if let Some((id, claim)) = board
-                .choose_load(crew, lane.flow.count, &candidate, &rule)
+                .choose_load(crew, lane.flow.count, &candidate, &mut rule)
                 .map_err(|reason| Refusal { crew, reason })?
             {
                 candidate.free[board.requests[id].source] -= claim;
@@ -575,7 +608,7 @@ impl Supply {
         crew: usize,
         capacity: u16,
         candidate: &Candidate,
-        rule: impl Fn(&DispatchRow) -> Result<u32, &'static str>,
+        mut rule: impl FnMut(&DispatchRow) -> Result<u32, &'static str>,
     ) -> Result<Option<(usize, u32)>, &'static str> {
         let mut eligible = self.choices[crew]
             .iter()
@@ -723,7 +756,7 @@ mod tests {
             units: 0,
             ..plan.requests[0].clone()
         });
-        let mut t = Traffic::supply(&s.world, plan).unwrap();
+        let mut t = Traffic::supply(&s.world, plan, &mut Dispatcher::Native).unwrap();
         for item in stock {
             t.restock(item).unwrap();
         }
@@ -796,7 +829,7 @@ mod tests {
                                "output":{"good":"plank","units":3},"batches":2,"ticks":1}]
             }))
             .unwrap();
-            let mut control = Traffic::supply(&s.world, plan).unwrap();
+            let mut control = Traffic::supply(&s.world, plan, &mut Dispatcher::Native).unwrap();
             control
                 .restock(Stock {
                     site: "mill".into(),
@@ -833,8 +866,10 @@ mod tests {
             t.assert_same_state(&control);
 
             // An explicit retry at the same tick must publish exactly once.
-            t.dispatch(t.tick).unwrap();
-            control.dispatch(control.tick).unwrap();
+            t.dispatch(t.tick, &mut Dispatcher::Native).unwrap();
+            control
+                .dispatch(control.tick, &mut Dispatcher::Native)
+                .unwrap();
             t.assert_same_state(&control);
             assert_ne!(trace(&t), original_trace);
             let board = t.supply.as_ref().unwrap();
@@ -872,7 +907,7 @@ mod tests {
         assert_eq!(refusal.to_string(), "crew 0: refused");
         t.assert_same_state(&control);
 
-        t.dispatch(t.tick).unwrap();
+        t.dispatch(t.tick, &mut Dispatcher::Native).unwrap();
         let lane = &t.lanes[0];
         assert!(!lane.returning);
         assert_eq!((lane.started_at, lane.arrived, lane.active), (2228, 0, 1));

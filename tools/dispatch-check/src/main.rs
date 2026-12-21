@@ -1,17 +1,19 @@
-//! Self-check only: one trusted in-memory module and no filesystem resolver.
+//! One bounded, host-generated module on stdin. No filesystem resolver.
 #![forbid(unsafe_code)]
 
 use luck_type_checker::{CancellationToken, Checker, Config, Host};
 use std::borrow::Cow;
+use std::io::Read;
 use std::num::NonZero;
 use std::process::ExitCode;
 
-const API: &str = "export type DispatchV1 = (number, number, number) -> number";
+const API: &str = "export type DispatchV1 = (number, number, number, number, number, number, number, number, boolean) -> number";
+#[cfg(test)]
 const GOOD: &str = "--!strict
-local d: DispatchV1 = function(free: number, demand: number, capacity: number): number
-    if free < demand then demand = free end
-    if capacity < demand then return capacity end
-    return demand
+local d: DispatchV1 = function(crew: number, capacity: number, request: number, source: number, target: number, free: number, unclaimed: number, delivered: number, last_eligible: boolean): number
+if free <= unclaimed and free <= capacity then return free end
+if capacity < unclaimed then return capacity end
+return unclaimed
 end
 return d";
 
@@ -53,14 +55,21 @@ fn check(api: &str, source: &str) -> Result<(), &'static str> {
 }
 
 fn main() -> ExitCode {
-    match check(API, GOOD) {
+    let mut source = String::new();
+    if !matches!(
+        std::io::stdin().take(8193).read_to_string(&mut source),
+        Ok(1..=8192)
+    ) {
+        return ExitCode::FAILURE;
+    }
+    match check(API, &source) {
         Ok(()) => {
-            println!("dispatch-check/1 Luau 0.748 ok");
+            println!("dispatch-check/2 Luau 0.748 DispatchV1 ok");
             ExitCode::SUCCESS
         }
         Err(reason) => {
             eprintln!("dispatch-check refused: {reason}");
-            ExitCode::FAILURE
+            ExitCode::from(2)
         }
     }
 }
@@ -82,7 +91,7 @@ mod tests {
         // is still well typed in isolation.
         let wrong = API.replacen("number", "string", 1);
         assert_eq!(check(&wrong, GOOD), Err("E015"));
-        let wrong = GOOD.replace("return demand", "return 'two'");
+        let wrong = GOOD.replace("return unclaimed", "return 'two'");
         assert_eq!(check(API, &wrong), Err("E015"));
     }
 

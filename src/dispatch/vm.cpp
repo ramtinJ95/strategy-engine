@@ -1,4 +1,4 @@
-// Part of the test-only vm module. luau0-src builds these 0.748 APIs
+// Part of the dispatch VM module. luau0-src builds these 0.748 APIs
 // with C linkage but doesn't export an include directory to consumers.
 #include <cstddef>
 #include <cstdint>

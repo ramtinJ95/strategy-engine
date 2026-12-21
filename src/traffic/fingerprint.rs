@@ -45,6 +45,10 @@ impl Canonical for Leg {
 
 impl Traffic {
     pub(crate) fn fingerprint(&self, world: &World) -> Fingerprint {
+        self.fingerprint_using(world, &super::Dispatcher::Native)
+    }
+
+    pub(crate) fn fingerprint_using(&self, world: &World, rule: &super::Dispatcher) -> Fingerprint {
         let Self {
             tick,
             status,
@@ -131,6 +135,11 @@ impl Traffic {
         }
         if let Some(board) = supply {
             board.fingerprint(&mut initializer, &mut stock, &mut production);
+            match rule {
+                super::Dispatcher::Native => {}
+                #[cfg(feature = "luau-dispatch")]
+                super::Dispatcher::Luau(draft) => draft.identity().feed(&mut initializer),
+            }
         }
 
         let mut deliveries = Section::new("custody");

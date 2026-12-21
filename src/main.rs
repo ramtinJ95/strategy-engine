@@ -333,6 +333,12 @@ fn main() -> io::Result<ExitCode> {
             ))
         });
     }
+    #[cfg(feature = "luau-dispatch")]
+    if let [flag, file] = args.as_slice()
+        && flag == "--apply-dispatch"
+    {
+        return dispatch_draft(file.as_ref());
+    }
     let mut session = Session::default();
     if let [flag, file] = args.as_slice()
         && flag == "--support-fixture"
@@ -367,6 +373,10 @@ fn main() -> io::Result<ExitCode> {
         println!("{reply}");
     } else if !args.is_empty() {
         eprintln!("usage: strategy-engine [--schema]  (reads JSON Lines from stdin)");
+        #[cfg(feature = "luau-dispatch")]
+        eprintln!(
+            "       strategy-engine --apply-dispatch FILE.luau (runs adjacent FILE.jsonl, then stdin)"
+        );
         eprintln!("       strategy-engine --support-fixture FILE.json");
         eprintln!("       strategy-engine --emission-fixture FILE.json");
         eprintln!("       strategy-engine --wear-fixture FILE.json (start with map)");
@@ -483,6 +493,37 @@ fn journal() -> io::Result<ExitCode> {
         };
         Ok(serde_json::to_writer(out, &reply))
     })
+}
+
+// Only this authoring stream can re-read the explicitly selected draft.
+// It cannot record, publish a revision or open saved slots.
+#[cfg(feature = "luau-dispatch")]
+fn dispatch_draft(path: &std::path::Path) -> io::Result<ExitCode> {
+    #[derive(Deserialize)]
+    #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+    enum Apply {
+        ApplyDispatch {},
+    }
+    let mut session = Session::dispatch_draft(path).map_err(io::Error::other)?;
+    let scene = io::BufReader::new(std::fs::File::open(path.with_extension("jsonl"))?);
+    responses(
+        scene.lines().map(|line| line.map(|s| (s, false))).chain(
+            io::stdin()
+                .lock()
+                .lines()
+                .map(|line| line.map(|s| (s, true))),
+        ),
+        |(line, interactive), out| {
+            if interactive && serde_json::from_str::<Apply>(&line).is_ok() {
+                session.reapply_dispatch()?;
+                return Ok(serde_json::to_writer(out, &strategy_engine::Reply::Applied));
+            }
+            let cmd = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+            session
+                .execute(cmd)
+                .map(|reply| serde_json::to_writer(out, &reply))
+        },
+    )
 }
 
 fn lines(

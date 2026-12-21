@@ -1,11 +1,12 @@
-//! Trusted scalar smoke fixture only. No libraries, bytecode input or host functions.
+//! Only host-generated, strictly checked modules. No libraries, bytecode input or host functions.
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use mlua_sys as lua;
-use std::alloc::{GlobalAlloc, Layout, System, alloc, dealloc, realloc};
-use std::cell::Cell;
+#[cfg(test)]
+mod tests;
+
+use std::alloc::{Layout, alloc, dealloc, realloc};
 use std::ffi::{c_char, c_void};
-use std::marker::PhantomData;
 use std::ptr::{NonNull, null_mut};
 
 #[link(name = "dispatch_vm", kind = "static")]
@@ -23,18 +24,20 @@ pub fn version() -> Option<&'static str> {
     lua::luau_version()
 }
 
-pub struct Heap {
+struct Heap {
     cap: usize,
-    pub live: usize,
-    pub peak: usize,
+    live: usize,
+    peak: usize,
+    requests: usize,
 }
 
 impl Heap {
-    pub fn new(cap: usize) -> Self {
+    fn new(cap: usize) -> Self {
         Self {
             cap,
             live: 0,
             peak: 0,
+            requests: 0,
         }
     }
 }
@@ -53,6 +56,9 @@ unsafe extern "C" fn reserve(
     let Some(next) = heap.live.checked_sub(old).and_then(|n| n.checked_add(new)) else {
         return null_mut();
     };
+    if new != 0 {
+        heap.requests = heap.requests.wrapping_add(1);
+    }
     if next > heap.cap {
         return null_mut();
     }
@@ -83,32 +89,40 @@ unsafe extern "C" fn reserve(
     result.cast()
 }
 
-pub struct Vm<'a> {
+pub(super) struct Vm {
     state: NonNull<lua::lua_State>,
-    heap: PhantomData<&'a mut Heap>,
+    heap: NonNull<Heap>,
 }
 
 // SAFETY: one owner, no thread-affine resources, global allocator, no
 // outstanding calls or callbacks between &mut operations. The state and
-// borrowed heap stay put when the handle moves. NonNull keeps it !Sync.
-unsafe impl Send for Vm<'_> {}
+// boxed heap stay put when the handle moves. NonNull keeps it !Sync.
+unsafe impl Send for Vm {}
 
-impl Drop for Vm<'_> {
+impl Drop for Vm {
     fn drop(&mut self) {
         // SAFETY: sole owner, live heap; no user finalizers or open libraries.
-        unsafe { lua::lua_close(self.state.as_ptr()) }
+        // Reclaim the leaked box exactly once, after the last callback.
+        let heap = unsafe {
+            lua::lua_close(self.state.as_ptr());
+            Box::from_raw(self.heap.as_ptr())
+        };
+        debug_assert_eq!(heap.live, 0);
     }
 }
 
-impl<'a> Vm<'a> {
-    pub fn load(heap: &'a mut Heap, text: &str) -> Result<Self, &'static str> {
-        // SAFETY: reserve cannot panic. The exclusive heap borrow covers
-        // protected bootstrap, partial-state cleanup on OOM and Drop.
-        let ptr = unsafe { lua::lua_newstate(reserve, std::ptr::from_mut(heap).cast()) };
-        let mut vm = Self {
-            state: NonNull::new(ptr).ok_or("VM memory")?,
-            heap: PhantomData,
+impl Vm {
+    pub(super) fn load(cap: usize, text: &str) -> Result<Self, &'static str> {
+        let heap = NonNull::from(Box::leak(Box::new(Heap::new(cap))));
+        // SAFETY: reserve cannot panic. The heap outlives protected bootstrap,
+        // partial-state cleanup on OOM, and the final close on success.
+        let ptr = unsafe { lua::lua_newstate(reserve, heap.as_ptr().cast()) };
+        let Some(state) = NonNull::new(ptr) else {
+            // SAFETY: bootstrap failed and cleaned up. No live VM holds ud.
+            unsafe { drop(Box::from_raw(heap.as_ptr())) }
+            return Err("VM memory");
         };
+        let mut vm = Self { state, heap };
         // SAFETY: fresh state with stack space for one chunk. The shim
         // catches compiler errors; luau_load protects deserialization.
         unsafe {
@@ -150,20 +164,37 @@ impl<'a> Vm<'a> {
         }
     }
 
-    pub fn call(&mut self, args: [f64; 3], budget: u32) -> Result<f64, &'static str> {
+    #[cfg(test)]
+    fn peak(&self) -> usize {
+        // SAFETY: private accessor between calls; the box is live through Drop.
+        unsafe { self.heap.as_ref().peak }
+    }
+
+    pub(super) fn requests(&self) -> usize {
+        // SAFETY: no active call; the allocator is idle until the next &mut operation.
+        unsafe { self.heap.as_ref().requests }
+    }
+
+    pub(super) fn call(
+        &mut self,
+        args: [f64; 8],
+        last: bool,
+        budget: u32,
+    ) -> Result<f64, &'static str> {
         let l = self.state.as_ptr();
         // SAFETY: slot one is the rooted function. lua_checkstack protects
-        // growth; the four pushes then neither allocate nor run script code.
+        // growth; the ten pushes then neither allocate nor run script code.
         unsafe {
-            if lua::lua_checkstack(l, 4) == 0 {
+            if lua::lua_checkstack(l, 10) == 0 {
                 return Err("VM stack");
             }
             lua::lua_pushvalue(l, 1);
             for n in args {
                 lua::lua_pushnumber(l, n);
             }
+            lua::lua_pushboolean(l, last.into());
         }
-        let status = self.run(3, budget);
+        let status = self.run(9, budget);
         // SAFETY: pcall preserves slot one. Inspect exactly one actual
         // number without coercion, then pop all results or the error.
         unsafe {
@@ -176,28 +207,5 @@ impl<'a> Vm<'a> {
             lua::lua_settop(l, 1);
             result
         }
-    }
-}
-
-struct Counter;
-#[global_allocator]
-static COUNTER: Counter = Counter;
-thread_local! { static REQUESTS: Cell<usize> = const { Cell::new(0) }; }
-
-pub fn allocations() -> usize {
-    REQUESTS.get()
-}
-
-// SAFETY: forwards unchanged layouts to System. Constant TLS doesn't
-// allocate; default realloc and alloc_zeroed also pass through alloc.
-unsafe impl GlobalAlloc for Counter {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let _ = REQUESTS.try_with(|n| n.set(n.get().wrapping_add(1)));
-        // SAFETY: caller supplies a nonzero valid layout.
-        unsafe { System.alloc(layout) }
-    }
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: same System pointer and layout as on allocation.
-        unsafe { System.dealloc(ptr, layout) }
     }
 }
