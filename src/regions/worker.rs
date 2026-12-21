@@ -118,8 +118,7 @@ impl Worker {
                                 &mut sim,
                                 &mut store,
                                 &nav,
-                                header.recipe,
-                                header.relief(),
+                                &header,
                                 revision,
                             );
                             if matches!(

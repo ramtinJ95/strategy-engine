@@ -229,14 +229,13 @@ pub(in crate::regions) fn prepare(
     sim: &mut Simulation,
     store: &mut Store,
     nav: &Navigation,
-    recipe: Recipe,
-    relief: Relief,
+    header: &crate::regions::storage::Header,
     revision: i64,
 ) -> Result<Update, String> {
     let mut stage = Stage {
         nav,
-        recipe,
-        relief,
+        recipe: header.recipe,
+        relief: header.relief(),
         revision,
         preview: None,
     };
