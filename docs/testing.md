@@ -1872,6 +1872,61 @@ On flat ground at 45°, a 1.3 m road from [100.65, 100.65] now reaches
 paint limit still allows 679 m at Z = 100 or 508 m at Z = 100.5, but
 not another whole metre. A 3 × 683 strip fails the cell check first.
 
+### Walk onto a dry landing
+
+How much ground has to be raised to reach a level lip? On the [dry
+approach](../scenes/dry-landing.jsonl), seed 73 starts the centre rail
+at 1.361894 m. The road climbs to elevation 2.35 m. That is not
+2.35 m of fill: the largest increase is 1.781714 m at `[97,-86]`.
+
+```sh
+cargo build --locked
+target/debug/strategy-engine < scenes/dry-landing.jsonl |
+  jq -c '[.result,.elevation,.tick,.distance,.status]'
+cargo test --locked --test relief landing::
+```
+
+The 2 m wide walker and forecast cover 8.053192 m and arrive at tick
+**242**. The first four lines leave the walker at the toe end of the road.
+To see the masonry, frame the terrain, zoom into the northeast quarter
+and orbit before starting the walk:
+
+```sh
+scene=$(mktemp -d)
+head -4 scenes/dry-landing.jsonl > "$scene/start.jsonl"
+target/debug/strategy-engine --drive "$scene/start.jsonl" <<'EOF' | jq -r 'select(.png_base64) | .png_base64' | base64 -d > "$scene/landing.png"
+{"op":"click","label":"Frame terrain"}
+{"op":"advance","frames":100}
+{"op":"scroll","at":[926,219],"delta":865}
+{"op":"advance","frames":100}
+{"op":"key","key":"E","hold":38}
+{"op":"advance","frames":60}
+{"op":"key","key":"P"}
+{"op":"advance","frames":118}
+{"op":"capture"}
+EOF
+```
+
+`plan.fills` is optional, for example
+`[{"toe":[95,-96],"end":[97,-86],"top":2.35}]`. Each rectangle runs
+from the west corner of its toe to the east corner of the opposite end
+on the metre grid. The last 2 m along Z are level. Each X rail tapers
+from the native toe height to that lip, north or south. Use 2–16 m of
+width and 3–64 m of length within one relief band. At most 16 fills;
+they cannot touch each other, span bases or plot setbacks.
+
+The upper surface owns its closed edges. A walker may enter over the
+toe and use the full width on top, not cross a retaining wall. `surface`
+and dry `water` report the raised ground. `pick`, `sweep` and `shelter`
+also see the vertical faces. No cuts, no more than 2 m above native
+ground, no hydrology, no automatic relocation. A refused map or relief
+edit keeps the original walk. This is not a bridge; region baking still
+requires a highlands recipe.
+
+Only a nonempty list adds bytes to the `plan` fingerprint: after relief
+and before the hydrology flag, tag 255 followed by the list of `toe`,
+`end` (i32 pairs) and `top` (f64) in authored order.
+
 ### Compare the ridge and flat walks
 
 Can a walker on the native crest reach the same XZ at the same tick

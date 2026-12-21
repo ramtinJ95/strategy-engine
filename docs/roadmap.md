@@ -244,6 +244,9 @@ stairs into the landing fails without stopping the delivery. Other bases
 still need more than 0.5 m of separation. A rim cannot yet meet relief.
 A single [141 m diagonal road](testing.md#walk-a-hill-road) can cross
 both dry ridges. The walker and a reloaded traffic lane arrive on tick 4,462.
+A [retained dry approach](testing.md#walk-onto-a-dry-landing) can now
+raise a level landing by up to 2 m without cutting the hill or moving
+plots. The next check is a dry crossing on two fitted end seats.
 
 A [resident river](testing.md#follow-a-spillway-downstream) cuts
 below the hills. [Lake bays](../scenes/river-lake.jsonl) share the level
@@ -425,6 +428,7 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Assert in a `scan` unit test that the reader is never asked for `left - 1` or `right + 1`: filling the west sentinel from `surface(left - 1, z)` is caught only because the synthetic slice starts at x = 0 (#162)
 - [ ] Run the calm-reach reader-bounds assertions with a wet reader (`Some(0.)`) too: the all-dry reader misses reads gated on a wet vertex, including sentinel reads
 - [ ] (owner decision) Define the minimum terminal-basin area and shape criteria for a crossing, and confirm 0.15 m/m as the calm-reach limit before using it to reject a site
+- [ ] [Walk a 2 m wide road onto a retained dry landing](testing.md#walk-onto-a-dry-landing); refuse cuts, buried plots and fill over 2 m
 - [ ] Fit foundations and bridges to generated terrain and preserve authored sites and roads
 - [ ] Follow a walker on the deck, sample flow below and check bank planting across the seam
 - [ ] Close and reopen the bridge; report a detour or blockage and restore access
@@ -467,9 +471,9 @@ code still assumes a ridge in these places:
 - Dry openings accept a ground house with a supported apron. Its model,
   entry line, approach and hit reports use the placed support. Deck doors
   inside an opening and sites above water still need their own rules.
-- Only the opt-in straight hill road clips its paint to native facets.
+- Only the opt-in straight hill road clips its paint to relief and retained fill.
   Other roads and paths still draw at the first point's elevation plus
-  an offset. A level landing and tapered fill still need terrain support.
+  an offset. Landing fills are dry and have no deck connection yet.
   `inspect` exposes the fixed pair, stairs and grade links as
   `crossings.<id>`; the viewer labels each span cutaway **Reveal tunnel: {id}**.
 - A bridge over water needs hydrology. Do not treat water as walkable
