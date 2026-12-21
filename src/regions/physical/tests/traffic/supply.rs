@@ -880,6 +880,24 @@ fn overlays_on_a_raised_road_sit_on_its_painted_ground() {
     assert!(s.cache.ground_line(&[], 0.02).is_empty());
     let far = s.cache.ground_line(&[line[0], DVec2::new(46., 180.)], 0.02);
     assert!(far.first().unwrap().1.is_some() && far.last().unwrap().1.is_none());
+    // A click on the drawn ribbon picks the ribbon's point on that ground.
+    let camera = crate::Camera {
+        target: [49.5, -78.],
+        target_y: field.height(DVec2::new(49.5, -78.)) as f32,
+        span: 30.,
+        size: [1024, 768],
+        ..Default::default()
+    }
+    .resolve()
+    .unwrap();
+    for end in [line[0], line[1]] {
+        let at = end.extend(field.height(end)).xzy().as_vec3();
+        let picked = s.cache.ground_pick(camera, camera.project(at)).unwrap();
+        assert!(
+            DVec2::new(picked.x, picked.z).distance(end) < 0.05,
+            "{picked}"
+        );
+    }
 }
 
 #[test]

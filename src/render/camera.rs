@@ -219,8 +219,8 @@ impl Camera {
         Vec3::new(self.target[0], self.target_y, self.target[1])
     }
 
-    #[cfg(test)]
-    pub(super) fn ray(self, pixel: DVec2, bounds: [f32; 2]) -> Cast {
+    #[cfg(any(feature = "viewer", test))]
+    pub(crate) fn ray(self, pixel: DVec2, bounds: [f32; 2]) -> Cast {
         PickCamera::from(self).ray(pixel, bounds).0
     }
 

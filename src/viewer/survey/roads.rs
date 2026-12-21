@@ -255,7 +255,12 @@ impl Survey {
             offset.x * camera.size[0] as f32 / response.rect.width(),
             offset.y * camera.size[1] as f32 / response.rect.height(),
         );
-        let ground = camera.plane(pixel, 0.).as_dvec2();
+        // Pick on the same resident ground the overlays are drawn on.
+        let Some(ground) = self.live.cache.ground_pick(camera, pixel) else {
+            self.live.error = Some("Click loaded ground".into());
+            return;
+        };
+        let ground = glam::DVec2::new(ground.x, ground.z);
         if self.live.roads.draft.is_none() {
             let center = ((ground * 10.).round() / 10.).to_array();
             let action = match self.live.roads.moving_site.clone() {

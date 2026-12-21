@@ -644,6 +644,20 @@ impl Cache {
             .collect()
     }
 
+    /// The resident ground under a pixel: the camera's pick ray against
+    /// the same region lattices `ground_line` reads. No point where the
+    /// ray meets no resident page.
+    #[cfg(any(feature = "viewer", test))]
+    pub(crate) fn ground_pick(&self, camera: Camera, pixel: glam::Vec2) -> Option<glam::DVec3> {
+        let ray = camera.ray(pixel.as_dvec2(), self.window.bounds);
+        self.window
+            .residents
+            .values()
+            .filter_map(|r| r.chunk.grid.hit(ray).map(|(t, ..)| t))
+            .min_by(f64::total_cmp)
+            .map(|t| ray.start + ray.delta * t)
+    }
+
     fn settled(&self) -> bool {
         self.worker.pending.is_none() && self.missing().next().is_none()
     }
