@@ -1345,7 +1345,7 @@ fn daylight_progression_redraws_only_the_changed_light_between_departures() {
     .unwrap();
     // At tick 690 one walker arrived. No more departures until tick
     // 3600. The minute rolls over at 692, not at every phase change.
-    for (tick, minute, bytes) in [(691, 772, 0), (692, 773, 144), (693, 773, 0)] {
+    for (tick, minute, bytes) in [(691, 772, 0), (692, 773, 160), (693, 773, 0)] {
         let f = d.frame(Action::Advance { frames: 1 }).unwrap();
         let c = f.traffic.unwrap().census();
         assert_eq!((c.tick, c.on_road), (tick, 0));

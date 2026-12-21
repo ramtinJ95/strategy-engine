@@ -668,15 +668,15 @@ fn survey_river_matches_resident_at_spring_seam_corner_and_pass() {
                     > 0.
             );
         }
+        // Capture the resident river at the same surface clock.
+        let mut frame = crate::render::Frame::default();
+        frame.seconds = (driver.clock.seconds() % crate::render::MOTION_PERIOD) as f32;
         let v = &mut driver.viewer;
         let actual = v
             .renderer
             .png_base64(&v.surface.as_ref().unwrap().0.output)
             .unwrap();
-        let expected = v
-            .renderer
-            .capture(&world, camera, None, &Default::default())
-            .unwrap();
+        let expected = v.renderer.capture(&world, camera, None, &frame).unwrap();
         assert!(
             actual == expected.png_base64,
             "different pixels at {:?}",

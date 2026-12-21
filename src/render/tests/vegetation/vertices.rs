@@ -436,7 +436,7 @@ fn corners(@builtin(global_invocation_id) id: vec3u) {
             s.relative, pack4x8unorm(vec4f(s.pigment,0.)), s.finish_flags,
             s.clip, tree_shadow(t), project(copy, 0u, 1u).clip,
             array(vec4f(sun.direction,0.), vec4f(sun.direct,0.), vec4f(sun.ambient,0.)),
-            shadow(copy), body_project(body).clip, body_shadow(body), receiver(s));
+            shadow(copy), body_project(body, 0u).clip, body_shadow(body), receiver(s));
     }
 }",
     );
