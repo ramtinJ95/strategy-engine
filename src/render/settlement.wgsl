@@ -9,6 +9,8 @@ struct Scene {
     limb_scale: f32,
     sun_y: f32,
     origin: vec2f,
+    // Presentation seconds, wrapped at render::MOTION_PERIOD. Never sim time.
+    seconds: f32,
 }
 @group(0) @binding(0) var<uniform> scene: Scene;
 @group(0) @binding(1) var shadow_map: texture_depth_2d;
@@ -37,6 +39,7 @@ fn lighting() -> Light {
 const PLAIN = 0u;
 const GRASS = 1u;
 const TILE = 3u;
+const WATER = 6u;
 const FOLIAGE = 8u;
 const SCREE = 10u;
 
@@ -199,7 +202,7 @@ fn tree_vertex(t: Tree) -> Vertex {
     let v = tree_vertex(t);
     let p = relative(v.world);
     let finish = u32(round(v.paint.a*255.));
-    return Surface(clip(scene.view, p),p,v.paint.rgb,vec2f(0.),finish);
+    return Surface(clip(scene.view, p),p,v.paint.rgb,vec2f(0.),finish,vec2f(0.));
 }
 
 fn relative(p: vec3f) -> vec3f {
@@ -216,6 +219,20 @@ struct Surface {
     @location(1) @interpolate(flat) pigment: vec3f,
     @location(2) quad: vec2f,
     @location(3) @interpolate(flat) finish_flags: u32,
+    // The solved surface current in m/s (east, south), interpolated
+    // across each water face. Zero for every other finish.
+    @location(4) current: vec2f,
+}
+
+// Water paint carries the current in red and green around 128 and the
+// face's depth shade in blue (see finish::water).
+fn current(paint: vec4f, finish: u32) -> vec2f {
+    // Mirror finish::CURRENT_STEP, in m/s per paint step.
+    const CURRENT_STEP = 0.04;
+    if finish != WATER {
+        return vec2f(0.);
+    }
+    return (round(paint.rg * 255.) - 128.) * CURRENT_STEP;
 }
 
 @vertex fn project(v: Vertex, @builtin(vertex_index) index: u32,
@@ -230,7 +247,7 @@ struct Surface {
         let corner = (index - first_moving) % 4u;
         quad = array(vec2f(0,0), vec2f(1,0), vec2f(1,1), vec2f(0,1))[corner];
     }
-    return Surface(clip(scene.view, p), p, v.paint.rgb, quad, flags);
+    return Surface(clip(scene.view, p), p, v.paint.rgb, quad, flags, current(v.paint, flags));
 }
 
 struct Block {
@@ -254,7 +271,8 @@ fn block_corner(b: Block, i: u32) -> vec3f {
 
 @vertex fn block_project(b: Block, @builtin(vertex_index) i: u32) -> Surface {
     let p = block_corner(b, i);
-    return Surface(clip(scene.view, p),p,b.paint.rgb,vec2f(0.),u32(round(b.paint.a*255.)));
+    let finish = u32(round(b.paint.a*255.));
+    return Surface(clip(scene.view, p),p,b.paint.rgb,vec2f(0.),finish,current(b.paint, finish));
 }
 
 struct Body {
@@ -318,7 +336,7 @@ fn dressed(p: vec3f, paint: vec4f, outfit: u32, index: u32) -> Surface {
     // Expanded ABC / ACD faces use the same local 16 px/m mapping as doors.
     let quad = array(vec2f(0,0), vec2f(1,0), vec2f(1,1),
                      vec2f(0,0), vec2f(1,1), vec2f(0,1))[index % 6u];
-    return Surface(clip(scene.view, p), p, rgb, quad, (finish & ~192u) | 256u);
+    return Surface(clip(scene.view, p), p, rgb, quad, (finish & ~192u) | 256u, vec2f(0.));
 }
 
 struct Rigid {
@@ -401,6 +419,93 @@ fn mapping(p: vec3f, normal: vec3f, material: u32) -> Mapping {
         return Mapping(vec2f(t.x, t.y * dir), u, v * dir);
     }
     return Mapping(t, u, v);
+}
+
+struct Stroke {
+    tint: vec4f,
+    relief: vec4f,
+}
+
+// Hold the middle of a magnified brush mark, with at least a pixel of
+// transition. Return to trilinear before minification.
+fn stroke(texels: vec2f, layer: i32, footprint: f32) -> Stroke {
+    const side = 64.;
+    let span = footprint * 16.;
+    let width = clamp(span, 0.3, 1.);
+    let margin = vec2f(0.5 * width);
+    let f = fract(texels);
+    let edge = (f - clamp(f, margin, 1. - margin)) / width;
+    let st = (floor(texels) + 0.5 + edge) / side;
+    let lod = log2(max(1., span));
+    return Stroke(textureSampleLevel(atlas, brush, st, layer, lod),
+                  textureSampleLevel(atlas, brush, st, layer + 1, lod));
+}
+
+struct Water {
+    rgb: vec3f,
+    normal: vec3f,
+}
+
+// Streaks along the current: average world-anchored noise along the
+// flow direction (a short line integral), never a rotated frame.
+fn streaks(q: vec2f, along: vec2f) -> f32 {
+    var sum = 0.;
+    for (var k = -2; k <= 2; k++) {
+        sum += noise((q + along * (0.45 * f32(k))) * 1.7);
+    }
+    return sum * 0.2;
+}
+
+// Two layers carry the painted water finish and the streaks downstream at
+// the solved surface velocity, each restarting half a cycle apart and
+// faded out at its restart. Everything that moves samples continuous
+// horizontal coordinates, so neighbouring faces agree along their shared
+// edges; each face's own frame only orients the relief for lighting.
+// Where the solver says still, nothing depends on the clock.
+fn water(p: vec3f, current: vec2f, shade: f32, footprint: f32, n: vec3f) -> Water {
+    // Swatches are sRGB, like vertex paint.
+    const WATER_SHALLOW = vec3f(0.40, 0.52, 0.46);
+    const WATER_DEEP = vec3f(0.23, 0.38, 0.39);
+    const WATER_CREST = vec3f(0.86, 0.83, 0.72);
+    const WATER_SHEEN = vec3f(0.66, 0.71, 0.69);
+    const CREST_STRENGTH = 0.62;
+    const SHEEN_STRENGTH = 0.16;
+    // Below CALM (m/s) the surface stays glassy; streaks are fully formed by RACING.
+    const CALM = 0.08;
+    const RACING = 1.4;
+    // Seconds per advection cycle. Divides render::MOTION_PERIOD.
+    const FLOW_CYCLE = 2.;
+    // Below STILL (m/s) the layers ease to an even, unchanging blend.
+    const STILL = 0.02;
+    let world = p.xz + scene.origin;
+    let speed = length(current);
+    let agitation = smoothstep(CALM, RACING, speed);
+    let along = select(vec2f(0.), current / speed, speed > 1e-4);
+    let phase = fract(scene.seconds / FLOW_CYCLE + vec2f(0., 0.5));
+    let weight = mix(0.5, 1. - abs(1. - 2. * phase.x), smoothstep(0., STILL, speed));
+    let m = mapping(p, n, WATER);
+    var tint = vec4f(0.);
+    var relief = vec4f(0.);
+    var streak = 0.;
+    for (var i = 0; i < 2; i++) {
+        let travel = current * (phase[i] * FLOW_CYCLE);
+        let shift = vec2f(0.37, 0.61) * f32(i);
+        let mark = stroke((p.xz + shift - travel) * 16., i32(WATER) * 2, footprint);
+        let w = select(1. - weight, weight, i == 0);
+        tint += mark.tint * w;
+        relief += mark.relief * w;
+        streak += streaks(world + shift * 7. - travel, along) * w;
+    }
+    // Streak contrast collapses with the blend; restore its spread.
+    streak = 0.5 + (streak - 0.5) * (1. + 0.6 * (1. - abs(2. * weight - 1.)));
+    var rgb = mix(WATER_SHALLOW, WATER_DEEP, shade);
+    rgb *= mix(vec3f(1.), tint.rgb * (255. / 128.), 0.3 + 0.7 * agitation);
+    let near = 1. - smoothstep(0.2, 0.7, footprint);
+    let crest = smoothstep(0.55, 0.8, streak) * agitation * near;
+    rgb = mix(rgb, WATER_CREST, crest * CREST_STRENGTH + agitation * (1. - near) * 0.12);
+    rgb = mix(rgb, WATER_SHEEN, (1. - agitation) * SHEEN_STRENGTH);
+    let bump = (relief.rgb * 255. - 128.) * vec3f(vec2f(0.25 + 0.75 * agitation), 1.);
+    return Water(min(rgb, vec3f(1.)), normalize(m.u * bump.x + m.v * bump.y + n * bump.z));
 }
 
 // A small contact-hardening filter in light space. Work in metres: the fitted
@@ -505,6 +610,10 @@ fn tone_map(rgb: vec3f) -> vec3f {
             let exposure = 1. - n.y + 0.20*(fleck - 0.5) + 0.13*smoothstep(5.,14.,p.y);
             rgb = mix(rgb, stone, smoothstep(0.15,0.37,exposure));
         }
+    } else if material == WATER {
+        let surface = water(p, s.current, s.pigment.b, footprint, n);
+        rgb = surface.rgb;
+        normal = surface.normal;
     } else if material != PLAIN {
         var m: Mapping;
         if s.finish_flags <= 255u {
@@ -526,19 +635,9 @@ fn tone_map(rgb: vec3f) -> vec3f {
                 m = Mapping();
             }
         }
-        const side = 64.;
-        let layer = i32(material) * 2;
-        // Hold the middle of a magnified brush mark, with at least a
-        // pixel of transition. Return to trilinear before minification.
-        let span = footprint * 16.;
-        let width = clamp(span, 0.3, 1.);
-        let margin = vec2f(0.5 * width);
-        let f = fract(m.texels);
-        let edge = (f - clamp(f, margin, 1. - margin)) / width;
-        let st = (floor(m.texels) + 0.5 + edge) / side;
-        let lod = log2(max(1., span));
-        let tint = textureSampleLevel(atlas, brush, st, layer, lod);
-        let relief = textureSampleLevel(atlas, brush, st, layer + 1, lod);
+        let mark = stroke(m.texels, i32(material) * 2, footprint);
+        let tint = mark.tint;
+        let relief = mark.relief;
         rgb = min(vec3f(1.), rgb * tint.rgb * (255. / 128.));
         let bump = relief.rgb * 255. - 128.;
         normal = normalize(m.u * bump.x + m.v * bump.y + n * bump.z);

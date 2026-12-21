@@ -119,8 +119,8 @@ fn profile_uploads_separate_initial_geometry_and_cached_ui() {
             })
             .unwrap();
             let stepped = read(&mut d);
-            // One newly visible carrier: 144 B uniform + 32 B pose.
-            assert_eq!(stepped["samples"][0]["upload_bytes"]["dynamic"], 176);
+            // One newly visible carrier: 160 B uniform + 32 B pose.
+            assert_eq!(stepped["samples"][0]["upload_bytes"]["dynamic"], 192);
             assert_eq!(stepped["samples"][1]["upload_bytes"]["dynamic"], 0);
             check_totals(&stepped);
         }
@@ -160,7 +160,7 @@ fn profile_uploads_survive_a_second_layout_pass() {
         unreachable!()
     };
     // A different terrain forces a fresh upload. Load just Supply's
-    // map, without its trial: one 144-byte uniform, no walkers.
+    // map, without its trial: one 160-byte uniform, no walkers.
     let map = include_str!("../../../scenes/supply.jsonl")
         .lines()
         .next()
@@ -173,7 +173,7 @@ fn profile_uploads_survive_a_second_layout_pass() {
     assert_eq!(reply["samples"].as_array().unwrap().len(), 1);
     let bytes = &reply["samples"][0]["upload_bytes"];
     assert_eq!(bytes["static_scene"], 7_032 + 15_944 + 164_056);
-    assert_eq!(bytes["dynamic"], 144);
+    assert_eq!(bytes["dynamic"], 160);
     assert_eq!(bytes["region_pages"], 0);
     check_totals(&reply);
 
