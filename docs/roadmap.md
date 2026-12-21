@@ -42,7 +42,7 @@ We start building [*A siege on the river*](design.md) when we can **shape, play 
 
 **Still open:** how to source the art and which formats to load. The visual target is settled; the choice of tools must support the same painted scale across the kit.
 
-**Exit check:** Compare the overview and mill frontage with the same street in motion. With roofs on and labels off, identify the buildings, defences and carrier, trace the road uphill, then zoom to the wheel and back without losing the route.
+**Exit check:** View the whole valley, then the mill frontage, in motion. With roofs on and labels off, identify the buildings, defences and carrier, trace the road uphill, then zoom to the wheel and back without losing the route.
 
 ---
 
