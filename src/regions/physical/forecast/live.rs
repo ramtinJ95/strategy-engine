@@ -4,7 +4,7 @@ use super::{Cost, Map, Navigation, Owners, Prepared, Profiles, Request, Simulati
 use crate::{
     Command, Recipe, RoadClosure, Session, Trial,
     motion::Reads,
-    regions::{Action, RefitSite, check_point, owner, storage::Plot},
+    regions::{Action, RefitSite, SitePreview, check_point, owner, storage::Plot},
     routes,
     traffic::SupplyMap,
 };
@@ -26,6 +26,7 @@ pub(in crate::regions) enum SiteChange {
 
 pub(in crate::regions) enum Update {
     Delivery(Prepared),
+    Preview(Box<SitePreview>),
     Site {
         navigation: Arc<Navigation>,
         prepared: Option<Prepared>,
@@ -46,6 +47,7 @@ impl Map<'_> {
         recipe: Recipe,
         id: &str,
         center: DVec2,
+        preview: Option<&mut SitePreview>,
     ) -> Result<Navigation, String> {
         use crate::network::Routing;
         let side = self.sim.side;
@@ -95,6 +97,9 @@ impl Map<'_> {
             .remove(id)
             .flatten()
             .ok_or("no road approach for this building")?;
+        if let Some(p) = preview {
+            p.path = path.to_vec();
+        }
         if path.iter().any(|p| p.distance(center) > 16.) {
             return Err("building needs a nearby road".into());
         }
@@ -214,6 +219,54 @@ pub(in crate::regions) fn prepare(
     recipe: Recipe,
     revision: i64,
 ) -> Result<Update, String> {
+    let mut stage = Stage {
+        nav,
+        recipe,
+        revision,
+        preview: None,
+    };
+    let action = if let Action::PreviewSite { edit } = action {
+        let commit = edit.clone().into();
+        stage.preview = Some(Box::new(SitePreview {
+            edit,
+            plan: None,
+            reserved: None,
+            path: Vec::new(),
+            loaded: None,
+            refusal: None,
+        }));
+        commit
+    } else {
+        action
+    };
+    let result = prepare_layout(&mut stage, action, prepared, sim, store);
+    if let Some(mut preview) = stage.preview {
+        preview.refusal = result.err();
+        return Ok(Update::Preview(preview));
+    }
+    result
+}
+
+struct Stage<'a> {
+    nav: &'a Navigation,
+    recipe: Recipe,
+    revision: i64,
+    preview: Option<Box<SitePreview>>,
+}
+
+fn prepare_layout(
+    stage: &mut Stage<'_>,
+    action: Action,
+    prepared: Option<Prepared>,
+    sim: &mut Simulation,
+    store: &mut Store,
+) -> Result<Update, String> {
+    let Stage {
+        nav,
+        recipe,
+        revision,
+        ..
+    } = *stage;
     if let Action::Supply { plan } = action {
         return Request::Supply(plan)
             .run(sim, store, nav, revision)
@@ -239,7 +292,10 @@ pub(in crate::regions) fn prepare(
             if nav.paths.len() >= 16 {
                 return Err("at most 16 streamed buildings".into());
             }
-            let site = new_building(nav, recipe, *role, at)?;
+            let seed = id.bytes().fold(recipe.seed, |seed, byte| {
+                seed.wrapping_mul(16_777_619) ^ u32::from(byte)
+            });
+            let site = new_building(nav, seed, *role, at)?;
             (id.clone(), owner(sim.side, at), Plot::Placed(site))
         }
         Action::MoveSite { id, .. }
@@ -250,10 +306,10 @@ pub(in crate::regions) fn prepare(
                 .get(id)
                 .ok_or("choose a building with a door")?
                 .owner;
-            if matches!(trial, Some(Trial::Traffic(t)) if t.site_in_use(id)) {
-                return Err(format!("{id} is occupied by a delivery or production job"));
-            }
             let plot = if matches!(action, Action::VacateSite { .. }) {
+                if matches!(trial, Some(Trial::Traffic(t)) if t.site_in_use(id)) {
+                    return Err(format!("{id} is occupied by a delivery or production job"));
+                }
                 if matches!(trial, Some(Trial::Traffic(t)) if t.references_site(id)) {
                     return Err(format!("{id} is still part of the current trial"));
                 }
@@ -275,9 +331,6 @@ pub(in crate::regions) fn prepare(
                 if let Action::MoveSite { center, .. } = &action {
                     plan.center = DVec2::from(*center);
                     check_point(sim.side, plan.center)?;
-                    if owner(sim.side, plan.center) != key {
-                        return Err("keep the building in its original region".into());
-                    }
                 } else if let Action::RefitSite(edit) = &action {
                     edit.apply(&mut plan, recipe.seed)?;
                 }
@@ -289,19 +342,30 @@ pub(in crate::regions) fn prepare(
             };
             (id.clone(), key, plot)
         }
-        _ => return prepare_edit(action, prepared, sim, store, nav, recipe, revision),
+        _ => return prepare_edit(stage, action, prepared, sim, store),
     };
-    if let Some(Trial::Traffic(t)) = trial
-        && let Plot::Edited(site) | Plot::Placed(site) = &plot
-    {
-        t.check_retained_paths(site)?;
+    if let Plot::Edited(site) | Plot::Placed(site) = &plot {
+        if let Some(p) = &mut stage.preview {
+            let b = site.setback();
+            p.reserved = Some([b.min, b.max]);
+            p.plan = Some(site.clone());
+        }
+        if matches!(trial, Some(Trial::Traffic(t)) if t.site_in_use(&id)) {
+            return Err(format!("{id} is occupied by a delivery or production job"));
+        }
+        if owner(sim.side, site.center) != key {
+            return Err("keep the building in its original region".into());
+        }
+        if let Some(Trial::Traffic(t)) = trial {
+            t.check_retained_paths(site)?;
+        }
     }
     // Only the storage owner can observe this candidate. Compile every
     // profile against it, then publish once or restore the previous plot.
     let old = store.plots.insert(id.clone(), plot);
     sim.pages.retain(|p| p.key != key);
-    let result = prepare_edit(action, prepared, sim, store, nav, recipe, revision);
-    if result.is_err() {
+    let result = prepare_edit(stage, action, prepared, sim, store);
+    if result.is_err() || stage.preview.is_some() {
         store.plots.remove(&id);
         if let Some(old) = old {
             store.plots.insert(id, old);
@@ -352,7 +416,7 @@ fn fit_shell(site: &mut crate::Site, role: crate::Archetype, seed: u32) -> Resul
 
 fn new_building(
     nav: &Navigation,
-    recipe: Recipe,
+    seed: u32,
     role: crate::Archetype,
     at: DVec2,
 ) -> Result<crate::Site, String> {
@@ -372,20 +436,24 @@ fn new_building(
     };
     let mut site = crate::Site::new(at.to_array(), [5., 5.], Some(door));
     site.door_angle = Some(90.);
-    fit_shell(&mut site, role, recipe.seed)?;
+    fit_shell(&mut site, role, seed)?;
     crate::validate_site(&site)?;
     Ok(site)
 }
 
 fn prepare_edit(
+    stage: &mut Stage<'_>,
     action: Action,
     mut prepared: Option<Prepared>,
     sim: &mut Simulation,
     store: &Store,
-    nav: &Navigation,
-    recipe: Recipe,
-    revision: i64,
 ) -> Result<Update, String> {
+    let Stage {
+        nav,
+        recipe,
+        revision,
+        ..
+    } = *stage;
     let trial = prepared.as_ref().map(|p| &p.trial);
     let mut map = Map {
         sim,
@@ -427,12 +495,17 @@ fn prepare_edit(
             )
         }
         Action::RefitSite(RefitSite { id, .. }) => (
-            map.refit_site(recipe, &id, nav.paths[&id].center)?,
+            map.refit_site(
+                recipe,
+                &id,
+                nav.paths[&id].center,
+                stage.preview.as_deref_mut(),
+            )?,
             RoadClosure::new(id, false),
             false,
         ),
         Action::MoveSite { id, center } | Action::PlaceSite { id, center, .. } => (
-            map.refit_site(recipe, &id, center.into())?,
+            map.refit_site(recipe, &id, center.into(), stage.preview.as_deref_mut())?,
             RoadClosure::new(id, false),
             false,
         ),
@@ -458,7 +531,20 @@ fn prepare_edit(
         site_change,
         Some(SiteChange::Move(_) | SiteChange::Place(..) | SiteChange::Refit { .. })
     ) {
-        crate::traffic::check_loaded_approach(&mut map, &report.id)?;
+        let loaded = crate::traffic::loaded_approach(&mut map, &report.id)?;
+        let blocked = match &loaded.status {
+            crate::MotionStatus::Blocked { hit } => Some(format!(
+                "loaded approach to {} blocked by {} / {:?}",
+                report.id, hit.site, hit.part
+            )),
+            _ => None,
+        };
+        if let Some(p) = &mut stage.preview {
+            p.loaded = Some(loaded);
+        }
+        if let Some(error) = blocked {
+            return Err(error);
+        }
     }
     if let Some(Prepared {
         trial: Trial::Traffic(t),

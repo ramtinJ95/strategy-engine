@@ -1,4 +1,12 @@
 {"op":"settle"}
+{"op":"click","label":"Refit"}
+{"op":"click","label":"Refit plot1"}
+{"op":"click","label":"Size"}
+{"op":"click","label":"6 × 5"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Cancel"}
+{"op":"click","label":"Done"}
 {"op":"click","label":"Deliver 2 grain"}
 {"op":"settle"}
 {"op":"key","key":"P"}
@@ -14,6 +22,16 @@
 {"op":"click","label":"Place"}
 {"op":"click","label":"Place store"}
 {"op":"click","label":"Use plot4"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"advance","frames":8}
+{"op":"click","label":"Cancel"}
+{"op":"capture"}
+{"op":"click","label":"Place"}
+{"op":"click","label":"Place store"}
+{"op":"click","label":"Use plot4"}
+{"op":"settle"}
+{"op":"click","label":"Commit"}
 {"op":"settle"}
 {"op":"capture"}
 {"op":"advance","frames":220}
