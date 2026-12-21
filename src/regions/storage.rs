@@ -72,6 +72,15 @@ pub(super) struct Header {
     pub land: Option<(crate::Relief, crate::Hydrology)>,
 }
 
+impl Header {
+    /// The relief under the package now. Every streamed admission judges
+    /// grading against it, never the recipe's opening land.
+    pub(super) fn relief(&self) -> Relief {
+        self.land
+            .map_or_else(|| self.recipe.highland_relief(), |(relief, _)| relief)
+    }
+}
+
 fn connect(path: &Path) -> Result<Connection> {
     let db = Connection::open_with_flags(path.canonicalize()?, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     db.busy_timeout(Duration::ZERO)?;

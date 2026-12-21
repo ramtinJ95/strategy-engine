@@ -1116,4 +1116,11 @@ fn new_land_under_a_stream_is_the_resident_edit_and_a_refusal_changes_nothing() 
     ] {
         run(&mut s, line).unwrap();
     }
+    // Admission judges the land the package has now: a wider pass grades
+    // ground for a new lane, and narrowing the pass under it is refused.
+    s.execute(terrain(74, 12, 14.)).unwrap();
+    let edge = json!({"op":"road","id":"edge","points":[[-11,20],[-11,40]]});
+    run(&mut s, edge).unwrap();
+    let narrowed = s.execute(terrain(74, 10, 14.)).unwrap_err();
+    assert!(narrowed.contains("ungraded"), "{narrowed}");
 }

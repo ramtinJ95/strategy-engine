@@ -119,6 +119,7 @@ impl Worker {
                                 &mut store,
                                 &nav,
                                 header.recipe,
+                                header.relief(),
                                 revision,
                             );
                             if matches!(
