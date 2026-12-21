@@ -77,6 +77,85 @@ fn pair(r: &Renderer, w: &World) -> [Geometry; 2] {
     [r.upload_reference(w).unwrap(), r.upload(w, None).unwrap()]
 }
 
+#[test]
+fn watermill_moves_with_its_door_and_keeps_the_wheel_when_the_roof_falls() {
+    let mut site = load("river").sites["plot2"].plan.clone();
+    assert!(site.watermill());
+    site.center = glam::DVec2::new(1., -2.);
+    site.size = glam::DVec2::new(6., 5.);
+    site.door = Some(crate::Side::South);
+    let mut s = crate::Session::default();
+    s.load_support_fixture(&serde_json::to_string(&site).unwrap())
+        .unwrap();
+    assert!(s.world.doorway("rig", 0.8, 1.8).unwrap().hit.is_none());
+    let cover = |w: &World| w.shelter([1., 2., -2.], [0.; 2]).unwrap();
+    assert_eq!(cover(&s.world).unwrap().part, Part::Roof);
+    s.remove_support("rig", "roof").unwrap();
+    assert!(cover(&s.world).is_none());
+    // West of the moved wall at x=-2. Only the axle reaches this ray.
+    let from = [-4., 2., -2.];
+    let to = [-2.5, 2., -2.];
+    let ray = crate::geometry::Cast::segment(from.into(), to.into(), glam::DVec3::ZERO);
+    let hit = s.world.sweep(from, to, [0.02; 3]).unwrap().unwrap();
+    assert_eq!(hit.part, Part::Wall);
+    assert_eq!(Mesh::pick(&s.world, ray, None), Some((hit.site, hit.part)));
+}
+
+#[test]
+#[ignore = "instanced mill and expanded assembly in both passes; requires a wgpu adapter"]
+fn watermill_instances_keep_the_silhouette_and_cutaway_shadow() {
+    let mut r = Renderer::new().unwrap();
+    let site = load("river").sites["plot2"].plan.clone();
+    let center = site.center.as_vec2().to_array();
+    let mut w = World::default();
+    w.place("mill".into(), site).unwrap();
+    let [expanded, shared] = pair(&r, &w);
+    assert!(shared.last_upload().site_bytes * 2 < expanded.last_upload().site_bytes);
+    eprintln!(
+        "mill: {} static bytes expanded, {} instanced, {} retained model bytes",
+        expanded.last_upload().site_bytes,
+        shared.last_upload().site_bytes,
+        w.sites["mill"].model.retained_bytes()
+    );
+    let cam = Camera {
+        size: [640, 480],
+        span: 14.,
+        tilt: Some(36.),
+        yaw: 36.,
+        target: center,
+        target_y: 2.5,
+    }
+    .resolve()
+    .unwrap();
+    let target = r.target(cam.size);
+    let mut draw = |g: &Geometry, cut| {
+        let stats = r.draw(g, cam, &target, cut, &Frame::default());
+        (
+            stats,
+            r.readback(&target.output).unwrap(),
+            r.readback(r.shadow.texture()).unwrap(),
+        )
+    };
+    let (a, reference, _) = draw(&expanded, None);
+    let (b, whole, depth) = draw(&shared, None);
+    assert_eq!(a.last_static.uploaded, b.last_static.uploaded);
+    // Reassociating rotated half-axes can shift a silhouette sample.
+    let changed = |a: &[u8], b: &[u8]| {
+        a.as_chunks::<4>()
+            .0
+            .iter()
+            .zip(b.as_chunks::<4>().0)
+            .filter(|(x, y)| x != y)
+            .count()
+    };
+    let pixels = whole.len() / 4;
+    let diff = changed(&whole, &reference);
+    assert!(diff < pixels / 1000, "{diff} pixels differ");
+    let (_, lifted, shadow) = draw(&shared, Some("mill"));
+    assert!(changed(&whole, &lifted) > pixels / 20);
+    assert!(depth == shadow, "cutaway removed a caster");
+}
+
 // Exercise the actual range walk separately from wgpu and its allocations.
 fn indexed<const RAW: bool>(g: &Geometry, matrix: glam::Mat4, view: &visibility::View) -> u32 {
     let mut count = 0;

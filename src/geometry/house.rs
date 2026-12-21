@@ -56,11 +56,16 @@ pub(super) struct RoofFrame {
     pub lip: f32,
 }
 
-fn bays(length: f32) -> u32 {
+pub(super) fn bays(length: f32) -> u32 {
     ((length / 2.).round() as u32).clamp(1, 11) | 1
 }
 
 impl Site {
+    pub(crate) fn watermill(&self) -> bool {
+        self.construction
+            .is_some_and(|c| c.archetype == crate::Archetype::Watermill)
+    }
+
     // Outward normal and local jamb centre of the paired opening. Shared
     // by assembly and the renderer; the leaves do not move this plane.
     pub(crate) fn jamb(&self) -> (Vec3, Vec3) {
@@ -115,6 +120,7 @@ impl Model {
             );
         });
         self.section(Part::Wall, |m| {
+            let wheel_end = front.cross(UP);
             for n in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
                 let (length, across) = if n.x == 0. { (w, d) } else { (d, w) };
                 let entrance = n.dot(front) > 0.;
@@ -123,9 +129,13 @@ impl Model {
                 } else {
                     c + n * (across * 0.5) - n * (THICKNESS * 0.5)
                 };
-                let flanks = site.construction.map_or(Bay::Window, |c| {
-                    if entrance { c.front_bay } else { c.side_bay }
-                });
+                let flanks = if site.watermill() && n == wheel_end {
+                    Bay::Solid
+                } else {
+                    site.construction.map_or(Bay::Window, |c| {
+                        if entrance { c.front_bay } else { c.side_bay }
+                    })
+                };
                 let center = if entrance {
                     Panel::Entrance(opening)
                 } else if hearth.is_some() && n.dot(front) < 0. {
@@ -146,6 +156,19 @@ impl Model {
                         flanks,
                     },
                 );
+                if site.watermill() {
+                    m.mill_bays(
+                        n,
+                        length,
+                        across,
+                        wall,
+                        entrance.then_some(opening),
+                        n == wheel_end,
+                    );
+                }
+            }
+            if site.watermill() {
+                m.waterwheel(wheel_end, width, depth, wall);
             }
         });
         let t = UP.cross(front);
@@ -210,7 +233,9 @@ impl Model {
             if let Some(landmark) = site.landmark {
                 m.landmark(landmark, &frame, super::lantern_tile(site, tile));
             }
-            if let Some(back) = hearth
+            if site.watermill() {
+                m.mill_roof(&frame, tile);
+            } else if let Some(back) = hearth
                 && site.landmark.is_none()
             {
                 let height = rise + 0.85;

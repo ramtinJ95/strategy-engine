@@ -194,12 +194,14 @@ impl Batch {
 #[derive(Clone, Copy)]
 enum Input {
     Static,
+    Blocks,
     Trees,
     Walkers,
 }
 
 struct Pass {
     scene: Batch,
+    blocks: Batch,
     trees: Batch,
     walkers: Batch,
 }
@@ -216,6 +218,7 @@ pub(crate) struct Renderer {
     shadow: gpu::TextureView,
     uniform: gpu::Buffer,
     template: gpu::Buffer,
+    cube: gpu::Buffer,
     trees: [trees::Template; 2],
     #[cfg(test)]
     tree_draws: [Vec<trees::Submission>; 2],
@@ -277,12 +280,19 @@ fn pipeline(
     let entry = match (shadow, input) {
         (true, Input::Static) => "shadow",
         (false, Input::Static) => "project",
+        (true, Input::Blocks) => "block_shadow",
+        (false, Input::Blocks) => "block_project",
         (true, Input::Walkers) => "body_shadow",
         (false, Input::Walkers) => "body_project",
         (true, Input::Trees) => "tree_shadow",
         (false, Input::Trees) => "tree_project",
     };
     let tree_layout = trees::layouts();
+    let block_layout = [Some(gpu::VertexBufferLayout {
+        array_stride: size_of::<mesh::Block>() as u64,
+        step_mode: gpu::VertexStepMode::Instance,
+        attributes: &gpu::vertex_attr_array![0=>Float32x3,1=>Unorm8x4,2=>Float32x3,3=>Float32x3,4=>Float32x3],
+    })];
     let scene_layout = [Some(gpu::VertexBufferLayout {
         array_stride: size_of::<Vertex>() as u64,
         step_mode: gpu::VertexStepMode::Vertex,
@@ -316,6 +326,7 @@ fn pipeline(
             },
             buffers: match input {
                 Input::Static => &scene_layout,
+                Input::Blocks => &block_layout,
                 Input::Trees => &tree_layout,
                 Input::Walkers => &body_layout,
             },
@@ -556,12 +567,18 @@ impl Renderer {
             };
             Pass {
                 scene: batch(Input::Static),
+                blocks: batch(Input::Blocks),
                 trees: batch(Input::Trees),
                 walkers: batch(Input::Walkers),
             }
         };
         let sun = make_pass(true);
         let color = make_pass(false);
+        let cube = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
+            label: Some("shared building cube"),
+            contents: bytemuck::cast_slice(&*mesh::CUBE),
+            usage: gpu::BufferUsages::INDEX,
+        });
         let template = device.create_buffer_init(&gpu::util::BufferInitDescriptor {
             label: Some("shared walker"),
             contents: bytemuck::cast_slice(&Walker::template()),
@@ -580,6 +597,7 @@ impl Renderer {
             #[cfg(test)]
             paint,
             template,
+            cube,
             trees,
             #[cfg(test)]
             tree_draws: Default::default(),
@@ -661,6 +679,7 @@ impl Renderer {
                 + scene_index_bytes
                 + self.uniform.size()
                 + self.template.size()
+                + self.cube.size()
                 + size_of_val(&*crate::geometry::nature::DIRECTIONS) as u64
                 + self
                     .trees
@@ -728,7 +747,9 @@ impl Renderer {
             uploaded: geometry
                 .pages()
                 .map(|p| match p.kind {
-                    buffers::Kind::Indexed { .. } => p.count / 3,
+                    buffers::Kind::Indexed { .. } => {
+                        p.count / 3 + p.blocks.as_ref().map_or(0, |b| b.count * 12)
+                    }
                     buffers::Kind::Trees { fir, .. } => {
                         p.count * self.trees[usize::from(fir)].near / 3
                     }
@@ -816,6 +837,28 @@ impl Renderer {
                     // vertex shader where locally mapped quad corners begin.
                     let first = *first_moving;
                     pass.draw_indexed(range, 0, first..first + 1);
+                });
+            }
+            let mut cube_bound = false;
+            for blocks in geometry.pages().filter_map(|p| p.blocks.as_deref()) {
+                let hidden = skip.and_then(|id| blocks.roofs.get(id));
+                let chunks = blocks.chunks.as_slice();
+                #[cfg(test)]
+                let chunks = if geometry.disable_culling() {
+                    &[][..]
+                } else {
+                    chunks
+                };
+                visibility::ranges(chunks, blocks.count, matrix, hidden, 36, |range| {
+                    if !cube_bound {
+                        batches.blocks.bind(&mut pass, &mut stats);
+                        pass.set_index_buffer(self.cube.slice(..), gpu::IndexFormat::Uint32);
+                        cube_bound = true;
+                    }
+                    pass.set_vertex_buffer(0, blocks.poses.slice(..));
+                    *total += 12 * range.len() as u32;
+                    stats.record(36, range.len() as u32);
+                    pass.draw_indexed(0..36, 0, range);
                 });
             }
             let mut active = None;

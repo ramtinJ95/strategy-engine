@@ -1,0 +1,279 @@
+//! Fitted to the doorway before the assembly moves to its parcel.
+use super::{
+    Model, Paint, STONE, TIMBER, finish,
+    house::{RoofFrame, bays},
+};
+use glam::Vec3;
+use std::f32::consts::PI;
+
+const UP: Vec3 = Vec3::Y;
+const OAK: Paint = [151, 87, 47, finish::TIMBER];
+const END: Paint = [194, 128, 69, finish::TIMBER];
+const IRON: Paint = [54, 46, 45, finish::PLAIN];
+const ASHLAR: Paint = [182, 164, 137, finish::STONE];
+
+impl Model {
+    // All braces lie in a vertical plane; the normal is a parcel axis.
+    fn brace(&mut self, a: Vec3, b: Vec3, n: Vec3, thickness: f32, paint: Paint) {
+        let half = (b - a) * 0.5;
+        let edge = n * (thickness * 0.5);
+        self.oriented_block(a + half, half, edge, half.normalize().cross(edge), paint);
+    }
+
+    pub(super) fn mill_bays(
+        &mut self,
+        n: Vec3,
+        length: f32,
+        depth: f32,
+        wall: f32,
+        door: Option<f32>,
+        wheel_end: bool,
+    ) {
+        let t = UP.cross(n);
+        let size = |w, h, d| t.abs() * w + UP * h + n.abs() * d;
+        let base = n * (depth * 0.5);
+        // Return the plinth at the jambs. Keep both stone courses below
+        // the sills and clear of the paired leaves and the landing.
+        let opening = door.map_or(0., |w| w + 0.28);
+        let span = (length - opening) * 0.5;
+        for sign in [-1., 1.] {
+            let foot = base + t * (sign * (length - span) * 0.5);
+            self.block(foot + UP * 0.46, size(span, 0.92, 0.17), STONE);
+            self.block(foot + UP * 0.92, size(span + 0.02, 0.13, 0.24), ASHLAR);
+            for j in 0..3 {
+                let corner = base + t * (sign * (length * 0.5 - 0.1));
+                self.block(
+                    corner + UP * (0.15 + j as f32 * 0.3),
+                    size(if j == 1 { 0.4 } else { 0.56 }, 0.28, 0.26),
+                    ASHLAR,
+                );
+            }
+        }
+        let sill = 2.53;
+        self.block(base + UP * sill, size(length + 0.22, 0.2, 0.24), TIMBER);
+        let count = bays(length);
+        let bay = length / count as f32;
+        for i in 0..count {
+            let mid = base + t * ((i as f32 + 0.5) * bay - length * 0.5);
+            let edge = t * (bay * 0.5 - 0.05);
+            let lo = mid + UP * sill;
+            let hi = mid + UP * (wall - 0.25);
+            self.block(lo - edge + UP * 0.05, size(0.16, 0.24, 0.34), OAK);
+            if i == count / 2 {
+                if wheel_end {
+                    continue;
+                }
+                let h = wall - sill - 0.32;
+                let port = mid + UP * (sill + 0.1 + h * 0.5) + n * 0.04;
+                self.block(port, size(bay * 0.7, h, 0.1), TIMBER);
+                for k in -2..=2 {
+                    self.block(
+                        port + t * (bay * 0.125 * k as f32) + n * 0.07,
+                        size(bay * 0.116, h - 0.14, 0.06),
+                        OAK,
+                    );
+                }
+                for sign in [-1., 1.] {
+                    self.block(
+                        port + UP * (sign * h * 0.29) + n * 0.12,
+                        size(bay * 0.62, 0.09, 0.05),
+                        IRON,
+                    );
+                }
+            } else {
+                let dir = if i < count / 2 { 1. } else { -1. };
+                self.brace(lo + edge * dir, hi - edge * dir, n, 0.145, TIMBER);
+            }
+        }
+    }
+
+    pub(super) fn waterwheel(&mut self, out: Vec3, width: f32, depth: f32, wall: f32) {
+        let along = UP.cross(out);
+        let r = (depth * 0.44).min((wall - 0.42) * 0.5).min(1.95);
+        // The entire wheel, including the axle end, stays inside the
+        // kit's 75 cm setback. The inner rim clears the sill ends.
+        let hub = out * (width * 0.5 + 0.44) + UP * (r + 0.10);
+        let size = |w, h, d| along.abs() * w + UP * h + out.abs() * d;
+        self.block(hub - out * 0.34, size(0.61, 0.65, 0.36), ASHLAR);
+        self.block(hub, size(0.45, 0.45, 0.54), IRON);
+        self.block(hub - out * 0.13, size(0.3, 0.3, 0.86), END);
+        const BUCKETS: u32 = 20;
+        let half_step = PI / BUCKETS as f32;
+        for i in 0..BUCKETS {
+            let (s, c) = (2. * half_step * i as f32).sin_cos();
+            let radial = UP * c + along * s;
+            let tangent = along * c - UP * s;
+            if i % 2 == 0 {
+                self.oriented_block(
+                    hub + radial * (r * 0.44),
+                    radial * (r * 0.44),
+                    tangent * 0.071,
+                    out * 0.19,
+                    OAK,
+                );
+                self.oriented_block(
+                    hub + radial * (r * 0.83) + out * 0.231,
+                    radial * 0.055,
+                    tangent * 0.055,
+                    out * 0.038,
+                    END,
+                );
+            }
+            let half = half_step.tan() * r;
+            for side in [-1., 1.] {
+                let rim = hub + out * (0.192 * side);
+                self.oriented_block(
+                    rim + radial * (r * 0.84),
+                    radial * 0.102,
+                    tangent * (half * 0.91),
+                    out * 0.052,
+                    TIMBER,
+                );
+            }
+            // Cant the scoops forward between the two segmented cheeks.
+            self.oriented_block(
+                hub + radial * (r - 0.15),
+                (radial + tangent * 0.4) * 0.14,
+                (tangent - radial * 0.4) * 0.036,
+                out * 0.225,
+                if i % 3 == 0 { END } else { OAK },
+            );
+        }
+    }
+
+    pub(super) fn mill_roof(&mut self, frame: &RoofFrame, tile: Paint) {
+        let RoofFrame {
+            axis,
+            eaves,
+            width,
+            depth,
+            rise,
+            lip,
+            plaster,
+            ..
+        } = *frame;
+        let front = axis.cross(UP);
+        let size = |w, h, d| axis.abs() * w + UP * h + front.abs() * d;
+        let peak = eaves + UP * rise;
+        let run = depth * 0.5;
+        let half = width * 0.5;
+        // Tiled coping and exposed rake beams, including both end trusses.
+        self.block(peak, size(width + 2. * lip + 0.1, 0.18, 0.27), tile);
+        for sign in [-1., 1.] {
+            let n = axis * sign;
+            let base = eaves + n * half;
+            self.block(base - UP * 0.08, size(0.19, 0.18, depth), OAK);
+            // Recessed slats under a peaked hood break up the plaster
+            // on both gables, including the end away from the wheel.
+            let vent = base + n * 0.065 + UP * (rise * 0.39);
+            self.block(vent, size(0.13, 0.66, 0.68), TIMBER);
+            for k in -2..=2 {
+                self.block(
+                    vent + n * 0.09 + UP * (k as f32 * 0.115),
+                    size(0.11, 0.073, 0.57),
+                    OAK,
+                );
+            }
+            self.block(vent - UP * 0.33, size(0.25, 0.09, 0.84), OAK);
+            for dir in [-1., 1.] {
+                let end = front * dir;
+                self.brace(
+                    vent + end * 0.42 + UP * 0.27,
+                    vent + UP * 0.48,
+                    n,
+                    0.13,
+                    OAK,
+                );
+                self.brace(
+                    base + end * (run * 0.57),
+                    base + UP * (rise * 0.8),
+                    n,
+                    0.13,
+                    TIMBER,
+                );
+                let top = peak + n * (half + lip);
+                let toe = eaves
+                    + n * (half + lip)
+                    + end * (run + lip)
+                    + UP * (0.09 - (rise - 0.09) * lip / run);
+                self.brace(top, toe, n, 0.165, OAK);
+            }
+        }
+        // Stepped flue over the shared hearth.
+        let flue = eaves - front * (run - 0.55);
+        self.block(flue + UP * (rise * 0.5), size(0.68, rise, 0.66), STONE);
+        self.block(flue + UP * (rise - 0.16), size(0.82, 0.16, 0.8), ASHLAR);
+        self.block(
+            flue + UP * (rise + 0.17),
+            size(0.5, 0.38, 0.5),
+            [151, 73, 43, finish::STONE],
+        );
+        self.block(flue + UP * (rise + 0.38), size(0.65, 0.12, 0.65), TIMBER);
+        self.block(flue + UP * (rise + 0.45), size(0.4, 0.04, 0.4), IRON);
+
+        // A projecting hoist loft straddles the front slope. Its walls
+        // start at the plate; the intact main roof seals the room below.
+        let face = eaves + front * (run + lip);
+        let h = rise * 0.78;
+        let reach = run + lip;
+        let mid = face - front * (reach * 0.5);
+        self.block(mid + UP * (h * 0.5), size(1.74, h, reach), plaster);
+        self.block(face, size(2.04, 0.23, 0.39), TIMBER);
+        self.block(
+            face + UP * (h * 0.5),
+            size(1.06, h - 0.12, 0.09),
+            crate::Finish::Oak.paint(),
+        );
+        self.block(face + UP * h, size(1.95, 0.18, 0.24), TIMBER);
+        let apex = face + UP * (h + 0.92);
+        for end in [face, eaves] {
+            self.triangle(
+                [
+                    end - axis * 0.87 + UP * h,
+                    end + axis * 0.87 + UP * h,
+                    end + UP * (h + 0.92),
+                ],
+                plaster,
+            );
+        }
+        for sign in [-1., 1.] {
+            let side = axis * sign;
+            self.block(
+                face + side * 0.81 + UP * (h * 0.5),
+                size(0.16, h, 0.2),
+                TIMBER,
+            );
+            self.brace(
+                face + side * 0.46 + UP * 0.12,
+                face + UP * (h - 0.12),
+                front,
+                0.14,
+                TIMBER,
+            );
+            let lip_end = apex + front * 0.17;
+            let edge = lip_end + side * 1.12 - UP * (0.92 * 1.12 / 0.87);
+            let tail = front * (reach + 0.17);
+            self.quad([lip_end, edge, edge - tail, lip_end - tail], tile);
+            self.brace(lip_end, edge, front, 0.14, OAK);
+            self.block(
+                edge - tail * 0.5 - UP * 0.06,
+                size(0.12, 0.13, tail.length()),
+                TIMBER,
+            );
+        }
+        self.block(
+            apex - front * (reach * 0.5 - 0.09),
+            size(0.18, 0.14, reach + 0.25),
+            tile,
+        );
+        self.block(
+            face + UP * (h + 0.33) + front * 0.07,
+            size(0.18, 0.21, 0.6),
+            TIMBER,
+        );
+        let tackle = face + UP * (h + 0.19) + front * 0.3;
+        self.block(tackle, size(0.11, 0.33, 0.12), IRON);
+        self.block(tackle - UP * 0.68, size(0.045, 1.14, 0.045), END);
+        self.block(tackle - UP * 1.25, size(0.15, 0.22, 0.1), IRON);
+    }
+}

@@ -17,6 +17,21 @@ pub(super) struct Vertex {
     pub(super) paint: [u8; 4],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+pub(super) struct Block {
+    center: [f32; 3],
+    paint: Paint,
+    axes: [[f32; 3]; 3],
+}
+
+#[derive(Default)]
+pub(super) struct Blocks {
+    pub poses: Vec<Block>,
+    pub chunks: Vec<Chunk>,
+    pub roofs: std::collections::BTreeMap<String, std::ops::Range<u32>>,
+}
+
 const GRASS: Paint = [126, 151, 92, finish::GRASS];
 const ROAD: Paint = [186, 139, 88, finish::DIRT];
 const PATH: Paint = [225, 185, 124, finish::DIRT];
@@ -42,6 +57,12 @@ pub(super) const BLOCK_FACES: [[[usize; 3]; 4]; 6] = {
         face(4, 0, 2),
     ]
 };
+
+// Bits 0,1,2 select the positive X,Y,Z side respectively.
+pub(super) static CUBE: std::sync::LazyLock<[[u32; 6]; 6]> = std::sync::LazyLock::new(|| {
+    BLOCK_FACES
+        .map(|face| quad_indices(face.map(|axes| axes.map(|i| [1, 2, 4, 0, 0, 0][i]).iter().sum())))
+});
 
 pub(super) fn quad_indices([a, b, c, d]: [u32; 4]) -> [u32; 6] {
     [a, b, c, a, c, d]
@@ -220,6 +241,7 @@ pub(super) fn chunks<'a>(
 
 #[derive(Default)]
 pub(super) struct Mesh<'a> {
+    pub blocks: Blocks,
     pub wear: Option<u8>,
     pub vertices: Vec<Vertex>,
     pub moving_vertices: u32,
@@ -489,7 +511,13 @@ impl<'a> Mesh<'a> {
         mesh.chunks = chunks(sites, mesh.indices.len(), !REFERENCE, |id, site| {
             let start = mesh.indices.len();
             let first = mesh.sections.len();
-            mesh.site(id, site, Some(&mut moving), lamps);
+            mesh.site(
+                id,
+                site,
+                Some(&mut moving),
+                lamps,
+                !REFERENCE && site.watermill(),
+            );
             if !REFERENCE && site.door.is_some() {
                 // Only fitted shells have the closed envelope and glazed
                 // bays checked by the assembly sweeps.
@@ -703,13 +731,16 @@ impl<'a> Mesh<'a> {
         site: &crate::PlacedSite,
         mut moving: Option<&mut Self>,
         lamps: Option<super::emission::Lamps>,
+        instance_shell: bool,
     ) {
         let model = &site.model;
+        let first = self.blocks.poses.len();
         // Adjacent facets on a crown or rock share many corners. A
         // match requires identical position and material. Raised crowns
         // retain all their corners to bound the upload size of a page.
         let mut recent = [u32::MAX; 128];
         for (part, pieces) in model.parts() {
+            let block_start = self.blocks.poses.len();
             let start = self.indices.len();
             for (shape, paint) in pieces {
                 if part == Part::Door
@@ -737,6 +768,20 @@ impl<'a> Mesh<'a> {
                         center,
                         axes: [x, y, z],
                     } => {
+                        // Keep hinged quads, room tails and tagged lamp panes
+                        // on their existing paths. Only static solids repeat.
+                        if instance_shell
+                            && matches!(part, Part::Floor | Part::Wall | Part::Roof)
+                            && !(lamps.is_some() && paint == crate::geometry::GLASS)
+                        {
+                            super::atlas::check_code(paint[3]);
+                            self.blocks.poses.push(Block {
+                                center: center.to_array(),
+                                paint,
+                                axes: [x, y, z].map(|v| v.to_array()),
+                            });
+                            continue;
+                        }
                         let start = self.vertices.len();
                         self.oriented_block(center, x, y, z, paint);
                         if let Some(lamps) = lamps {
@@ -752,11 +797,22 @@ impl<'a> Mesh<'a> {
                     }
                 }
             }
+            if part == Part::Roof && block_start < self.blocks.poses.len() {
+                self.blocks.roofs.insert(
+                    id.to_owned(),
+                    block_start as u32..self.blocks.poses.len() as u32,
+                );
+            }
             self.sections.push(Section {
                 id,
                 part,
                 range: start..self.indices.len(),
             });
+        }
+        if first < self.blocks.poses.len() {
+            self.blocks
+                .chunks
+                .push(Chunk::new(first, self.blocks.poses.len(), model.bounds));
         }
     }
 
@@ -789,7 +845,7 @@ impl<'a> Mesh<'a> {
             mesh.vertices.clear();
             mesh.indices.clear();
             mesh.sections.clear();
-            mesh.site(id, site, None, None);
+            mesh.site(id, site, None, None, false);
             for section in &mesh.sections {
                 if section.part == Part::Roof && Some(section.id) == cutaway {
                     continue;
@@ -891,13 +947,8 @@ impl<'a> Mesh<'a> {
                     self.vertex(center + dz + dy + x, paint);
                 }
             }
-            // Bits 0,1,2 select the positive X,Y,Z side respectively.
-            static FACES: std::sync::LazyLock<[[u32; 4]; 6]> = std::sync::LazyLock::new(|| {
-                BLOCK_FACES
-                    .map(|face| face.map(|axes| axes.map(|i| [1, 2, 4, 0, 0, 0][i]).iter().sum()))
-            });
-            for face in *FACES {
-                self.face(face.map(|i| base + i));
+            for face in *CUBE {
+                self.indices.extend(face.map(|i| base + i));
             }
             return;
         }

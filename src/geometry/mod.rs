@@ -9,6 +9,7 @@ mod landmark;
 pub(crate) mod nature;
 mod probe;
 mod support;
+mod watermill;
 use crate::{Finish, Landmark, Part, Site};
 use glam::{DVec2, DVec3, Vec3};
 pub(crate) use probe::{Cast, contact_order};

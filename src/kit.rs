@@ -46,6 +46,7 @@ pub enum Archetype {
     #[default]
     House,
     Mill,
+    Watermill,
     Store,
 }
 
@@ -142,6 +143,7 @@ pub(crate) struct BuildingKit {
     pub town_eave_lip: f32,
     house: Building,
     mill: Building,
+    watermill: Building,
     store: Building,
 }
 
@@ -214,6 +216,7 @@ impl BuildingKit {
         for (name, b) in [
             ("house", &kit.house),
             ("mill", &kit.mill),
+            ("watermill", &kit.watermill),
             ("store", &kit.store),
         ] {
             for (field, [min, max], lo, hi) in [
@@ -255,6 +258,12 @@ impl BuildingKit {
                 }
             }
         }
+        if kit.watermill.wall_cm[0] < 400
+            || kit.watermill.rise_cm[0] < 150
+            || kit.watermill.roofs.iter().any(|r| *r != Roof::Gable)
+        {
+            return Err("watermill needs a 4 m wall and a 1.5 m gable".into());
+        }
         Ok(kit)
     }
 
@@ -268,6 +277,7 @@ impl BuildingKit {
         let b = match archetype {
             Archetype::House => &self.house,
             Archetype::Mill => &self.mill,
+            Archetype::Watermill => &self.watermill,
             Archetype::Store => &self.store,
         };
         let roll = &mut Stream::new(seed, 0);
@@ -315,6 +325,13 @@ impl BuildingKit {
             }
         };
         let rise = site.roof_rise.ok_or("kit requires roof_rise")?;
+        if c.archetype == Archetype::Watermill
+            && (wall < 4. || rise < 1.5 || c.roof != Roof::Gable || site.landmark.is_some())
+        {
+            return Err(
+                "watermill needs a 4 m wall and a 1.5 m gable without a roof landmark".into(),
+            );
+        }
         if !self.clears_door(self.eaves(c), span as f32, wall, rise) {
             return Err("eaves obstruct the doorway; raise wall_height or lower roof_rise".into());
         }

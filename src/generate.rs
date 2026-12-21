@@ -263,7 +263,14 @@ impl Recipe {
                 Some(if east { Side::West } else { Side::East }),
             );
             plot.door_angle = Some(90.);
-            plot.vary_building(Stream::new(self.seed, u32::from(i) + 1).next())?;
+            let seed = Stream::new(self.seed, u32::from(i) + 1).next();
+            // Reserve the second river plot for the watermill. Dry pass
+            // settlements still consist entirely of the original houses.
+            if self.hydrology.is_some() && i == 1 {
+                crate::kit::kit()?.roll(&mut plot, Archetype::Watermill, seed);
+            } else {
+                plot.vary_building(seed)?;
+            }
             session.world.place(format!("plot{}", i + 1), plot)?;
         }
         Ok(())
