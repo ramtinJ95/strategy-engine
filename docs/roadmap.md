@@ -361,6 +361,14 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Check goods IDs, matching crews and station input counts before earlier requests trigger page reads; only the plan-size checks run up front
 - [ ] Extend the streamed allocation test past the 4,096-event custody ring and count dispatch after `restock` and `reorder`
 - [x] Pin the streamed unknown-field refusal for `{"op":"supply_plan","x":1}` (#201)
+- [x] [Import a dry crossing](testing.md#import-a-dry-crossing) and match both levels, stair delivery and custody across a four-region corner (#212)
+- [ ] Carry a running clock through a crossing and match the resident plan fingerprint after each step; import currently requires fixed time
+- [ ] Avoid buffering non-route payloads twice in the crossing decoder (review: a 46 MB line with an unknown tag peaked at 1,283 MiB versus 58 MiB resident)
+- [ ] Align crossing and resident error wording for invalid command lines, or document deliberate differences
+- [ ] Derive the 0.22 m centre offset and the two ore deliveries at ticks 2,551 and 3,151 by hand, not just from replay pins
+- [ ] Verify the crossing plan fingerprint against the assembled pages if accepting packages without a trusted import receipt; the revision checks integrity, not authenticity
+- [ ] Close the check-then-open window in the four regular-file readers (fixtures, slots, region identity and crossing): open with `O_NONBLOCK | O_NOFOLLOW` and check the opened file
+- [ ] State the minimum Rust version: `--no-default-features` now needs 1.91 for `Path::with_added_extension`, up from 1.89; default builds already need 1.95 for `egui`. The repository declares no minimum.
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
 - [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)
@@ -370,12 +378,14 @@ point. The pass still assumes dry, level ground at zero.
 - [x] Check `pick`, `sweep`, `surface` and `shelter` at the standalone terrace edge in `scenes/crossing.jsonl` and the [adjacent floats](../src/render/camera.rs) on either side of `z = -3` (#193)
 - [ ] Move `Camera::plane` (pan, zoom, minimap) onto the analytic `f64` ray or document why it keeps the `f32` inverse
 - [x] Try another portal when `auto_roads` drops a connector at the terrace rim; test a shelf site at `[-8,-13.25]` with `stair_x: -12` and `north_terrace_x: -5` (#112)
-- [ ] Consider shorter legal straight connectors to authored or generated roads after a rim rejection; the retry currently considers only portals
-- [x] Pin today's portal-only retry: a shelf house beside a shorter authored spur still gets the 10 m stair connection (#125)
-- [x] Assert that `generated_roads` is empty after the authored `short` road is added in `terrace_rim_retry_skips_a_shorter_connection_to_an_authored_road` (#139)
+- [x] [Shorten straight rim retries](testing.md#retry-a-terrace-landing) without losing a junction. Existing plans can generate different roads; extra walking for any door pair or door to landing must not exceed the pavement saved (#186)
+- [x] Pin 416 projections on the eight-house shelf: repeating the door check after each shortening (N14) gives the same roads but takes 864 projections (#186)
+- [x] Pin the original portal-only retry: a shelf house beside a shorter authored spur got the 10 m stair connection (#125)
+- [x] Assert that `generated_roads` is empty after the authored `short` road fills the gap to the spur (#139)
 - [x] [Reuse the router across rim rejections](testing.md#retry-a-terrace-landing) while the roads are unchanged; bound solves on an eight-house shelf (#171)
-- [ ] Pin that an entrance whose first solve fails is pushed back and joined later: the gated-yard layout from review 1 of #171 gives 3 roads, and 1 road when failed starts are dropped (mutation R8 survives the targeted route tests)
-- [ ] Drop the `priced` flag from the route heap key or reword its comment at src/routes.rs:665: bounds are true lower bounds, so the flag only reproduces extra solves (mutation R6 is equivalent)
+- [x] Pin the gated-yard retry: both side entrances join the new gate road after their first solve fails (three roads, not one) (#186)
+- [x] Explain that the route heap prices equal bounds first to preserve eager solves, not to choose the right winner (#186)
+- [x] Pin ten solves on the eight-house shelf: invalidating on the full landing price alone (M6) takes fifteen solves for the same roads (#186)
 - [ ] Bound the shared-router footprint clips on terrace shelves: 5 of 499 generated shelves did up to 1.74 times the clips of c6d6b06 although the total fell
 - [x] [Normalise decimal flush faces](testing.md#decimal-terrace-faces) like heights: `center: [0,0.2]`, `size: [16.2,12]` and `edge_z: -7.9` (#108)
 - [ ] Draw the SVG preview’s south edge from the span bounds; the rectangle starts at the resolved north face but takes its height from `world_size`
@@ -654,8 +664,8 @@ Colour approval and the night navigation test remain open.
 - [x] Assert in a test that `load_emission_fixture` clears the cached geometry when the lamps change (#170)
 - [x] Check emission on east- and west-facing doors and at coordinates from 5,000 to 9,990 m (#170)
 - [x] Distinguish lantern caps from equal-sized unfitted sails hub caps in the emission pixel mask (#170)
-- [ ] Give `emission_follows_east_and_west_entrances_near_the_map_limit` a position that needs the 1 cm jamb allowance or rename the test: tightening `< 0.01` to `< 1e-6` still passes every CPU emission test
-- [ ] Comment that `emission_mask_excludes_the_unfitted_sails_hub` guards the GPU test's helper, not product emission; explain the 2 mm pane tolerance and the `> 180` red threshold
+- [x] Exercise the [jamb rounding allowance](testing.md#compare-night-lamps) in `emission_follows_east_and_west_entrances_near_the_map_limit`: tightening `< 0.01` to `< 1e-6` loses both panes (#208)
+- [x] Note that `emission_mask_excludes_the_unfitted_sails_hub` checks the GPU test's helper, not lamp selection; explain the 2 mm pane tolerance and the display luma gain threshold of ≥50 (#208)
 - [ ] After #113 and #124 land, verify the wear shader excludes finish 131 from wear kinds and decide whether the two fixtures may be combined
 - [ ] Compare lamps with unlit views and find the gate, queue and crossing at night (human check)
 - [ ] Read the approach beyond the last lamp (human check)
@@ -1151,13 +1161,17 @@ Separate passing benchmarks are not a substitute.
   - [ ] Pin the driver’s `streamed: false` decoder path without a GPU; only the ignored `drive_rejects_malformed_resident_queries` checks it today
   - [ ] Compare the layout as well as the walker in the solo candidate read-only test; a layout change currently goes undetected
   - [x] [Show which lanes and cargo a candidate edit would strand and who has passed the fork](testing.md#check-which-carriers-have-passed-the-fork) (#165)
-  - [ ] Test `candidate_impact` with residents still queued on a returning lane and on a lane without cargo (mutations I3, I3b, I4 survive)
-  - [ ] Test a fork at 0 m: moving the origin door must not report every resident on the road as past (I11 survives)
+  - [x] [Check `candidate_impact` queued units](../tests/agents/candidate_impact.rs) on a returning lane and a lane without cargo: queued residents count as zero units (#211)
+  - [x] [Move the origin door](../tests/agents/candidate_impact.rs) and check that `candidate_impact` lists walkers in `on_road`, not past a fork at 0 m (#211)
   - [ ] Group active lanes by avoid filter in `candidate_impact` so the scratch graph is built once per filter, not up to once per lane
   - [ ] Check candidate routes and their impact in the saved settlement and on crowded avenues
   - [x] [Keep a temporary road closure across new trips and returns](testing.md#close-a-road-to-new-trips) without changing the saved plan (#197)
   - [ ] Give library clients a closure-aware route and forecast: `World::snapshot()` and `Motion::forecast(&World)` ignore the private session policy; protocol queries already use it
-  - [ ] Apply the closure to a live delivery: reroute carriers up to the fork, finish the old leg past it, report stranded cargo and refuse occupied destination moves until crews are home
+  - [x] [Close a road during a delivery](testing.md#close-a-road-during-a-delivery): reroute carriers up to the fork, finish the old leg past it and refuse orders that would strand cargo (#210)
+  - [ ] Decide what happens to stranded cargo before allowing a closure with no safe route
+  - [ ] Support closing more than one road at a time
+  - [ ] Identify the cohort in each split `candidate_impact` row: the rows share a lane index and no field names the group
+  - [ ] (owner decision) Moving an occupied destination is refused, but turning its door, `remove`, `vary`, a valid resize or moving the source still ends the trial and discards in-flight cargo. Extend the refusal or keep it limited to destination moves?
   - [ ] Agree how to persist closures before admitting them in recorded sessions, slots or checkpoints
 - [ ] Follow grain to bread at night in rain; match carrier, cargo and stock after a mid-delivery restart
   - [x] Match the [first bread credit](testing.md#match-the-first-bread-credit-at-night) at tick 5,475 at 19:19 between the headless replay and the viewer at 30 and 144 Hz, on one and four workers (#158)

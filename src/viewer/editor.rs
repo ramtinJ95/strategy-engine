@@ -363,9 +363,17 @@ impl Editor {
     }
 
     pub fn finish(&mut self, cancel: bool) {
-        if let Some(drag) = self.drag.take()
-            && (cancel || self.error.is_some())
+        let Some(drag) = self.drag.take() else { return };
+        // A preview temporarily owns the trial. Validate the actual move
+        // against it on release, before discarding the rollback state.
+        if !cancel
+            && self.error.is_none()
+            && let (Some(trial), Grab::Site { id, original, .. }) = (&drag.trial, &drag.grab)
         {
+            let to = self.session.world.sites[id].center;
+            self.error = trial.check_destination_move(id, original.center, to).err();
+        }
+        if cancel || self.error.is_some() {
             if !drag.applied {
                 if cancel {
                     self.error = None;

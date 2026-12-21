@@ -33,12 +33,17 @@ fn at_the_fork_is_not_past_it_and_a_lane_can_straddle_it() {
     }
 }
 
-#[test]
-fn only_this_legs_cargo_counts_and_held_time_is_not_distance() {
+fn shuttle() -> (&'static str, Value) {
     let mut scene = DIVERSION.lines();
     let map = scene.next().unwrap();
     let mut traffic = parse(scene.next().unwrap());
     traffic["flows"][0]["trips"] = json!(2);
+    (map, traffic)
+}
+
+#[test]
+fn only_this_legs_cargo_counts_and_held_time_is_not_distance() {
+    let (map, traffic) = shuttle();
     let input = format!(
         r#"{map}
 {traffic}
@@ -56,6 +61,48 @@ fn only_this_legs_cargo_counts_and_held_time_is_not_distance() {
     assert_eq!(lane["queued_units"], 2);
     assert_eq!(lane["before_or_at"], group(&[0, 1]));
     assert_eq!(lane["past"], group(&[]));
+}
+
+#[test]
+fn queued_returners_and_walkers_without_cargo_have_no_queued_units() {
+    let (map, mut traffic) = shuttle();
+    // The last carrier arrives at 690 + 90, works for 60 ticks and turns
+    // on the next tick. Observe both legs 30 ticks after departure.
+    for (cargo, ticks, phase) in [
+        (json!("crate"), 841 + 30, "returning"),
+        (Value::Null, 30, "travelling"),
+    ] {
+        traffic["flows"][0]["cargo"] = cargo;
+        let step = json!({"op":"step","ticks":ticks});
+        let out = run(
+            engine(),
+            &format!("{map}\n{traffic}\n{step}\n{CLOSE}\n"),
+            true,
+        );
+        let agents = &out[2]["agents"];
+        assert_eq!(agents[0]["task"]["phase"], phase);
+        for id in [2, 3] {
+            assert_eq!(agents[id]["state"], "queued", "{phase} resident {id}");
+        }
+        let row = &out[3]["lanes"][0];
+        assert_eq!(row["queued_units"], 0, "{phase}");
+        assert_eq!(row["carried"], 0, "{phase}");
+        assert_eq!(row["before_or_at"], group(&[0, 1]), "{phase}");
+        assert_eq!(row["past"], group(&[]), "{phase}");
+    }
+}
+
+#[test]
+fn moving_the_origin_door_has_no_shared_approach() {
+    // Moving the bakery 2 m west changes the very first point. There is
+    // no common path on which a walker could have passed a fork.
+    let query = r#"{"op":"candidate_impact","edit":{"op":"site","id":"bakery","center":[-16,0],"size":[6,6],"door":"east","door_angle":90,"landmark":"twin_stacks"}}"#;
+    let out = run(engine(), &format!("{DIVERSION}{query}\n"), true);
+    assert_eq!(
+        out[3]["lanes"],
+        json!([{"lane":0,"affected":true,"route":"alternative","extra_m":2.,
+            "carried":4,"queued_units":0,"on_road":group(&[0,1,2,3])}])
+    );
 }
 
 #[test]

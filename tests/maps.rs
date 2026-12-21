@@ -194,6 +194,54 @@ fn disconnected_networks_and_bad_endpoints_leave_the_previous_trial_intact() {
 }
 
 #[test]
+fn failed_entrances_retry_after_the_gate_builds_a_road_into_the_yard() {
+    let mut plan = json!({
+        "auto_roads":true, "roads":{"ground":[[-50,-10],[50,-10]]},
+        "sites":{
+            "wn":  {"center":[0,30], "size":[41,1]},
+            "ww":  {"center":[-20,15], "size":[1,25.8]},
+            "we":  {"center":[20,15], "size":[1,25.8]},
+            "wsl": {"center":[-10.25,0], "size":[20.5,1]},
+            "wsr": {"center":[11.35,0], "size":[18.3,1]},
+            "gate":{"center":[1.1,24.75], "size":[2,4], "door":"north"},
+            "h1":  {"center":[-8,6], "size":[3,3], "door":"south"},
+            "h2":  {"center":[8,14], "size":[3,3], "door":"west"}
+        }
+    });
+    // The 2.2 m gate leaves x=1..1.2 through z=-1.5..1.5 after
+    // 1 m clearance. To see through it from the yard needs
+    // |x-1.1| <= z/15. Neither side start nor any interior detour
+    // corner fits: even the nearest corners (0.75 and 1.45 at z=1.95)
+    // miss by 0.35 - 1.95/15 = 0.22 m. Keep the obstacles but omit
+    // the only start that can see the road.
+    plan["sites"]["gate"]["disconnected"] = json!(true);
+    assert!(
+        load(plan.clone())
+            .world
+            .snapshot()
+            .generated_roads
+            .is_empty()
+    );
+
+    // Starts 2.25 m beyond the doors have bounds 19.75, 24 and 30.5 m
+    // to z=-10. Both side starts fail before the gate builds its road.
+    // They now project straight onto it, h2 (3.15 m) before h1 (9.1 m).
+    plan["sites"]["gate"]["disconnected"] = json!(false);
+    let s = load(plan);
+    let snapshot = s.world.snapshot();
+    assert_eq!(snapshot.generated_roads.len(), 3);
+    for (road, [x, z, end_z]) in snapshot.generated_roads.iter().zip([
+        [1.1, 20.5, -10.],
+        [4.25, 14., 14.],
+        [-8., 9.75, 9.75],
+    ]) {
+        assert_eq!(road.len(), 2);
+        assert_eq!(road[0], DVec2::new(x, z));
+        assert!(road[1].abs_diff_eq(DVec2::new(1.1, end_z), 1e-12));
+    }
+}
+
+#[test]
 fn generated_roads_detour_clear_and_return_without_changing_the_plan() {
     let mut session = load(courtyard());
     let before = session.world.snapshot();

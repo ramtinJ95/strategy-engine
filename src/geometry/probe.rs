@@ -235,6 +235,19 @@ impl Cast {
         }
     }
 
+    pub(crate) fn sweep_layered_sites(
+        self,
+        sites: &[(String, crate::PlacedSite)],
+        mut emit: impl FnMut(f64, Hit),
+    ) {
+        Self::contacts(
+            [self],
+            |_| None,
+            sites.iter().map(|(id, site)| (id, site)),
+            |_, (t, id, part, level)| emit(t, self.hit(t, id, part, Some(level.into()))),
+        );
+    }
+
     /// Baked regions have no spans, so streamed sweep hits omit `level`
     /// just like resident hits on a map without spans.
     pub(crate) fn sweep_region<'a>(
@@ -306,7 +319,18 @@ impl World {
     pub(crate) fn entry_line(&self, id: &str, center_y: f64) -> Result<(DVec3, DVec3), String> {
         let error = || format!("doorway requires a building: {id}");
         let site = self.sites.get(id).ok_or_else(error)?;
-        let (door, outside) = site.entrance().ok_or_else(error)?;
+        self.site_entry(id, site, center_y)
+    }
+
+    pub(crate) fn site_entry(
+        &self,
+        id: &str,
+        site: &crate::PlacedSite,
+        center_y: f64,
+    ) -> Result<(DVec3, DVec3), String> {
+        let (door, outside) = site
+            .entrance()
+            .ok_or_else(|| format!("doorway requires a building: {id}"))?;
         let floor = site
             .support
             .as_ref()

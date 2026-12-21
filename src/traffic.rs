@@ -11,6 +11,7 @@ mod distance;
 pub use distance::{CellDistance, SurfaceDistance};
 mod fingerprint;
 pub mod impact;
+mod migration;
 mod priority;
 mod space;
 mod supply;
@@ -90,6 +91,9 @@ struct Lane {
     leg: Arc<Leg>,
     #[serde(skip)]
     reverse: Option<Arc<Leg>>,
+    // One entry per retained cohort, never an extra public lane or agent.
+    #[serde(skip)]
+    tails: Vec<migration::Tail>,
     // On layered maps each resident lends its buffer to Agent::level
     // from departure until arrival, including stair transitions.
     #[serde(skip)]
@@ -140,6 +144,7 @@ impl Lane {
             level_names: Vec::new(),
             leg,
             reverse,
+            tails: Vec::new(),
             held: false,
             detour: None,
             manifest,
@@ -176,6 +181,7 @@ impl Lane {
             arrived_at: None,
             elapsed: 0,
             next: 1,
+            tail: None,
         }
     }
 
@@ -191,6 +197,7 @@ impl Lane {
         if let Some(ledger) = distance {
             ledger.retire(agents[0].lane, self);
         }
+        self.tails.clear();
         if let Some(detour) = self.detour.take() {
             self.leg = detour.original;
         }
@@ -218,6 +225,9 @@ impl Lane {
 
     fn arrive(&mut self, a: &Agent, tick: u64) {
         self.arrived += 1;
+        if let Some(slot) = a.tail {
+            self.tails[slot].remaining -= 1;
+        }
         if !self.returning
             && let Some(task) = &a.task
         {
@@ -385,6 +395,8 @@ pub struct Agent {
     elapsed: u64,
     #[serde(skip)]
     next: usize,
+    #[serde(skip)]
+    tail: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -624,7 +636,7 @@ impl Traffic {
                 .as_ref()
                 .expect("returning crew has outbound leg")
         } else {
-            &lane.leg
+            lane.leg_for(a)
         };
         Ok(leg.pose(world, a))
     }
@@ -646,7 +658,7 @@ impl Traffic {
             // Only accepted moves advance elapsed. Arrival keeps it even
             // after position disappears; clamp the last step to the stop.
             lanes_um[a.lane] = lanes_um[a.lane]
-                .checked_add(self.lanes[a.lane].leg.prefix_um(a.elapsed))
+                .checked_add(self.lanes[a.lane].prefix_um(a))
                 .ok_or(overflow)?;
         }
         if let Some(ledger) = &self.distance {
@@ -710,6 +722,24 @@ impl Traffic {
 
     pub fn moving(&self) -> bool {
         self.status == TrafficStatus::Running
+    }
+
+    pub(super) fn destination_occupied(&self, id: &str) -> bool {
+        let mut people = self.agents.as_slice();
+        self.lanes.iter().any(|lane| {
+            let group = people.split_off(..usize::from(lane.flow.count)).unwrap();
+            if lane.flow.to != id || lane.active == 0 {
+                return false;
+            }
+            // The grant may not have a single departure yet. Conversely,
+            // everyone at the far door is still away until the return ends.
+            if lane.returning {
+                lane.arrived < lane.active
+            } else {
+                group.iter().any(|a| a.position.is_some())
+                    || (lane.arrived != 0 && (lane.delivery.is_some() || lane.needs_turn()))
+            }
+        })
     }
 
     pub fn shipments(&self) -> impl Iterator<Item = (&Flow, &Manifest)> {
@@ -794,6 +824,9 @@ impl Traffic {
                 .step(&mut self.lanes, &mut self.agents, self.tick, parallel)
         };
         self.arrived += arrived;
+        if arrived != 0 {
+            self.release_drained();
+        }
         if let Some(board) = &mut self.supply {
             self.workers_last_tick = mask.count_ones();
             self.status = board.settle(&mut self.lanes, arrived, progress);
@@ -841,12 +874,12 @@ impl Traffic {
     }
 
     pub fn first_blocker(&self) -> Option<&crate::Hit> {
-        self.agents
-            .iter()
-            .find_map(|agent| match &self.lanes[agent.lane].leg.forecast.status {
+        self.agents.iter().find_map(|agent| {
+            match &self.lanes[agent.lane].leg_for(agent).forecast.status {
                 MotionStatus::Blocked { hit } if agent.state == State::Blocked => Some(hit),
                 _ => None,
-            })
+            }
+        })
     }
 
     pub(crate) fn poses(
@@ -862,12 +895,13 @@ impl Traffic {
                 continue;
             };
             let lane = &self.lanes[a.lane];
-            let trip = &lane.leg.forecast;
+            let leg = lane.leg_for(a);
+            let trip = &leg.forecast;
             let pose = Walker::pose(
                 p,
                 DVec3::new(WIDTH, HEIGHT, WIDTH),
                 trip.heading_at(a.next),
-                lane.leg.pose(world, a),
+                leg.pose(world, a),
             );
             output.push(pose, lane.carrying(a));
         }
@@ -886,7 +920,6 @@ fn move_agents(
     for group in groups {
         let lane = &mut *group.lane;
         let size = lane.leg.forecast.size;
-        let mixed = lane.leg.forecast.changes_level();
         let mut ahead: Option<(DVec3, DVec3)> = None;
         let mut queued = false;
         for (local, a) in group.agents.iter_mut().enumerate() {
@@ -913,7 +946,8 @@ fn move_agents(
                 continue;
             }
             let elapsed = a.elapsed + u64::from(a.position.is_some());
-            let (point, next, state) = lane.leg.sample(elapsed);
+            let leg = a.path(&lane.leg, &lane.tails);
+            let (point, next, state) = leg.sample(elapsed);
             let turn = ahead.is_some_and(|(lo, hi)| point.cmpgt(lo).all() && point.cmplt(hi).all());
             if turn || grid.occupied(i, point, size) {
                 if a.position.is_some() {
@@ -951,8 +985,9 @@ fn move_agents(
                 } else {
                     // A single-surface leg keeps its departure tag. Only
                     // mixed itineraries need the level history in flight.
-                    if (a.position.is_none() || mixed)
-                        && let Some(id) = lane.leg.forecast.level_at(next, point)
+                    let forecast = &leg.forecast;
+                    if (a.position.is_none() || forecast.changes_level())
+                        && let Some(id) = forecast.level_at(next, point)
                         && a.level.as_deref() != Some(id)
                     {
                         let name = a
@@ -965,7 +1000,7 @@ fn move_agents(
             }
             a.wait_ticks = tick - a.release - a.elapsed;
             grid.set(i, a.position, size);
-            ahead = lane.leg.turn_space(a);
+            ahead = lane.leg_for(a).turn_space(a);
         }
         offset += group.agents.len();
     }
