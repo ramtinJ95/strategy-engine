@@ -281,8 +281,8 @@ in station positions, heads, discharges, lake flags and every sparse bed
 and water record. All 1,609 remaining refusals retain the same text.
 Both 192 m examples above now fit; 384/37 still fails at [−46,−2].
 These refusal comparisons do not extend to other releases on the 15 gains.
-For example, the failure text changed for 192/102 at 8,000 L/s and for
-96/125 and 384/45 at 3,000 L/s. Release pricing uses the ordinary
+For example, the failure text changed for 192/102 and 384/45 at both
+3,000 and 8,000 L/s, and for 96/125 at 3,000 L/s. Release pricing uses the ordinary
 `Bed::Channel` targets, not the deepening bonus, so a larger increase can
 fit when a smaller one fails: 96/125 refuses 3,000 but accepts 8,000 L/s.
 All 15 accept 50, 200 and 800 L/s; three accept 8,000 L/s. Across
