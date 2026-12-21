@@ -1062,6 +1062,7 @@ fn new_land_under_a_stream_is_the_resident_edit_and_a_refusal_changes_nothing() 
             side: 384,
             peak: 14.,
             half_pass,
+            age: 0.,
         };
         Action::Terrain { relief, hydrology }
     };

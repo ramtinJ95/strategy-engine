@@ -27,6 +27,7 @@ impl Inputs {
     pub(super) fn check(self) -> Result<Self, String> {
         if !(1.0..=16.).contains(&self.relief.peak)
             || !(4..=18).contains(&self.relief.half_pass)
+            || !(0.0..=16.).contains(&self.relief.age)
             || self.hydrology.runoff_mm_day > 100
             || !(50..=8000).contains(&self.hydrology.spillway.release_lps)
         {
@@ -42,6 +43,7 @@ pub(super) struct Draft {
     pub seed: Option<u32>,
     pub peak: Option<f32>,
     pub half_pass: Option<u8>,
+    pub age: Option<f32>,
     pub runoff_mm_day: Option<u16>,
     pub release_lps: Option<u32>,
 }
@@ -53,6 +55,7 @@ impl Draft {
         r.seed = self.seed.unwrap_or(r.seed);
         r.peak = self.peak.unwrap_or(r.peak);
         r.half_pass = self.half_pass.unwrap_or(r.half_pass);
+        r.age = self.age.unwrap_or(r.age);
         h.runoff_mm_day = self.runoff_mm_day.unwrap_or(h.runoff_mm_day);
         h.spillway.release_lps = self.release_lps.unwrap_or(h.spillway.release_lps);
         inputs
@@ -165,8 +168,8 @@ impl Panel {
         ui.colored_label(GOLD, format!("Valley · spillway {}", h.spillway.id));
         if !matches!(self.phase, Phase::Idle) {
             ui.label(format!(
-                "Seed {} · {} m peak\n{} m half-pass\n{} mm/day runoff · {} L/s",
-                r.seed, r.peak, r.half_pass, h.runoff_mm_day, h.spillway.release_lps
+                "Seed {} · {} m peak\n{} m half-pass · age {} m²\n{} mm/day runoff · {} L/s",
+                r.seed, r.peak, r.half_pass, r.age, h.runoff_mm_day, h.spillway.release_lps
             ));
         } else {
             ui.add_enabled_ui(!self.locked, |ui| {
@@ -192,6 +195,16 @@ impl Panel {
                         egui::DragValue::new(&mut r.half_pass)
                             .range(4..=18)
                             .suffix(" m"),
+                    );
+                    ui.end_row();
+                    ui.label("Land age").on_hover_text(
+                        "Hillslope creep in m². Older land has rounder crests and softer ledges.",
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut r.age)
+                            .range(0.0..=16.)
+                            .speed(0.1)
+                            .suffix(" m²"),
                     );
                     ui.end_row();
                     ui.label("Runoff");

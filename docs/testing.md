@@ -292,7 +292,10 @@ cat scenes/river.jsonl tests/traces/river.jsonl | "$bin" |
 #### Preview the valley without replacing the settlement
 
 On a resident river (including a reopened map), drag or type a land seed,
-peak, half-pass, runoff and spillway release. **Preview valley** solves the
+peak, half-pass, land age, runoff and spillway release. Land age is
+hillslope creep in m² (0..16): each relief band is damped as linear soil
+creep would damp it, ledges widen, and crests sink below the young peak.
+Older land has fewer cliff faces, so its trees and rocks replant too. **Preview valley** solves the
 combined draft in the background. A rejected fit names the obstruction or
 drainage problem. Pan or zoom the preview, then **Cancel** (Esc) or
 **Commit valley**. Preview pauses play; committing a terrain change ends
@@ -336,14 +339,16 @@ change the release again, undo and reset. Each frame reports
 `surface_current_mps`, the mean solved surface speed over the water the
 renderer has uploaded. It rises with the 1900 L/s release and falls back
 after undo. Water moves on the display clock whenever that value is above
-zero, paused or not; the last `advance` and `capture` show the surface
-moving while the land stands still.
+zero, paused or not; the `advance` and `capture` after the reset show the
+surface moving while the land stands still. It then previews and commits
+`{"op":"stage_valley","age":4}` and undoes it.
 
 ```sh
 "$bin" --drive scenes/river.jsonl < tests/traces/valley-preview.jsonl > target/valley.jsonl
 jq -se 'all(.[]; .result == "frame" and .editor_error == null) and
   .[4].valley.phase == "preview" and .[4].world.relief.seed == 73 and
   .[4].valley.cover.moved > 0 and .[24].world.sites == .[0].world.sites and
+  .[30].valley.cover.moved > 0 and .[31].world.relief.age == 4 and
   [.[19,21,24].world.hydrology.spillway.release_lps] == [1900,1600,1450] and
   .[19].surface_current_mps > .[21].surface_current_mps and
   .[24].surface_current_mps == .[0].surface_current_mps' target/valley.jsonl

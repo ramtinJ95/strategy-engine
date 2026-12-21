@@ -273,6 +273,12 @@ fn daylight_grain_through_dusk() {
         w.navigation.jump([232.25, 38.]);
         w.navigation.stop();
         d.execute(key("F6")).unwrap();
+        // The supply board sits below the valley controls; bring the
+        // request into view as a player would, keeping it selected.
+        d.execute(Action::Click {
+            label: "1 · grain to mill · 0/4".into(),
+        })
+        .unwrap();
         d.execute(key("P")).unwrap();
         let mut painted = 0;
         for (tick, time, credit, resident, env, expected) in &stops {
