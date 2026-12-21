@@ -27,7 +27,7 @@ use std::{
 };
 use worker::Worker;
 
-const SIDE: i32 = 48;
+pub(crate) const SIDE: i32 = 48;
 const PREFETCH_LIMIT: f32 = (2 * SIDE - 1) as f32;
 pub(crate) const SURVEY_TILT: f32 = 60.;
 pub(crate) const SURVEY_MAX_SPAN: f32 = 72.;
@@ -119,20 +119,25 @@ pub enum Action {
         #[schemars(length(min = 1, max = 256))]
         flows: Vec<traffic::Flow>,
     },
-    /// Prepare all supply requests and stations before dispatch. Requires --navigation.
+    /// Assign idle crews to delivery requests using finite inventory. Requires --navigation.
     Supply {
         plan: traffic::SupplyPlan,
     },
+    /// Add goods to a site without interrupting active deliveries.
     Restock {
         stock: traffic::Stock,
     },
+    /// Increase demand on one existing request by zero-based index.
     Reorder {
         request: usize,
         units: u32,
     },
+    /// Export inventory and remaining jobs when crews are home and machines idle.
     SupplyPlan {},
+    /// Active supply tickets and the newest custody events, or a page starting at since (inclusive).
     CustodyTrace {
         since: Option<u64>,
+        /// Defaults to 64.
         #[schemars(range(min = 1, max = 256))]
         limit: Option<usize>,
     },
@@ -435,7 +440,11 @@ impl Cache {
         Ok(())
     }
 
-    fn pump(&mut self, renderer: Option<&Renderer>) -> Result<(), String> {
+    fn pump(
+        &mut self,
+        renderer: Option<&Renderer>,
+        region_bytes: Option<&mut u64>,
+    ) -> Result<(), String> {
         self.schedule()?;
         if let Some((key, revision, result)) = self.worker.take()? {
             if revision != self.revision || !self.wanted.contains(&key) {
@@ -446,6 +455,9 @@ impl Cache {
                     let (pages, upload) = renderer.region_pages(
                         meshes.expect("worker stages graphics for a rendering stream"),
                     )?;
+                    if let Some(bytes) = region_bytes {
+                        *bytes += upload.geometry_bytes();
+                    }
                     self.window.upload = upload;
                     pages
                 } else {
@@ -498,14 +510,14 @@ impl Cache {
         let inspect = matches!(action, Action::Inspect {});
         match action {
             Action::Focus { at, pins } => self.focus(at.into(), pins, 0.)?,
-            Action::Pump {} => self.pump(renderer.as_deref())?,
+            Action::Pump {} => self.pump(renderer.as_deref(), None)?,
             Action::Settle {} => {
                 if self.focus.is_none() {
                     return Err("choose a focus first".into());
                 }
                 while !self.settled() {
                     self.worker.stage(None)?;
-                    self.pump(renderer.as_deref())?;
+                    self.pump(renderer.as_deref(), None)?;
                 }
             }
             Action::Inspect {} => {}
@@ -540,16 +552,25 @@ impl Cache {
                 return self.start_trial(physical::Request::Supply(plan));
             }
             Action::Restock { stock } => {
+                if !self.navigation_enabled {
+                    return Err("restock requires --regions --navigation".into());
+                }
                 let t = self.supply_trial()?;
                 t.restock(stock)?;
                 return Ok(Reply::Traffic(t));
             }
             Action::Reorder { request, units } => {
+                if !self.navigation_enabled {
+                    return Err("reorder requires --regions --navigation".into());
+                }
                 let t = self.supply_trial()?;
                 t.reorder(request, units)?;
                 return Ok(Reply::Traffic(t));
             }
             Action::SupplyPlan {} => {
+                if !self.navigation_enabled {
+                    return Err("supply_plan requires --regions --navigation".into());
+                }
                 return Ok(Reply::SupplyPlan {
                     plan: self.supply_trial()?.supply_plan()?,
                 });
@@ -645,8 +666,9 @@ impl Cache {
                     .filter(|p| p.trial.clock().1)
                     .map(|p| p.owners.clone());
                 let (revision, touched) = self.worker.save(changes, active)?;
-                // Disjoint edits leave active profiles valid. Clear terminal
-                // results only after a successful edit, as in a resident trial.
+                // Any layout edit ends a resident trial. Here the worker refuses
+                // saves that overlap pages read by an active trial; disjoint saves
+                // let it continue. Only a successful save clears a finished trial.
                 self.prepared.take_if(|p| !p.trial.clock().1);
                 self.revision = revision;
                 self.retain(|key| !touched.contains(key));

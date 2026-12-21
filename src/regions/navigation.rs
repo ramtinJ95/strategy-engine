@@ -23,15 +23,16 @@ const MAX_SITES: i64 = 64 * (240 + 64) + 4; // 8×8 scenery sectors plus pass ho
 // crossing, four endpoint contacts and twelve extra arcs per pair.
 // Reserve 2 KiB per ordered pair including cuts, adjacency and capacity
 // slack, 1 KiB per line, and 128 B per site for ID and owner cover.
+fn graph_budget(points: i64) -> usize {
+    (points * points) as usize * 2048
+}
+
 fn budget(roads: i64, paths: i64, points: i64, sites: i64) -> Result<()> {
     if !(1..=16).contains(&roads)
         || !(0..=4).contains(&paths)
         || !(2..=32).contains(&points)
         || !(0..=MAX_SITES).contains(&sites)
-        || sites as usize * 128
-            + (roads + paths) as usize * 1024
-            + (points * points) as usize * 2048
-            > BUDGET
+        || sites as usize * 128 + (roads + paths) as usize * 1024 + graph_budget(points) > BUDGET
     {
         return Err("navigation counts exceed 4 MiB budget".into());
     }
@@ -390,7 +391,7 @@ pub(super) fn read(
         return Err("invalid navigation owner cover".into());
     }
     // Every level was validated above; ground needs no borrowed registry.
-    let graph = Network::build(&inputs, |_| GROUND)?;
+    let graph = Network::build_bounded(&inputs, |_| GROUND, graph_budget(points))?;
     Ok(Some(Navigation {
         inputs,
         road_ids,

@@ -1,6 +1,7 @@
 use super::{Action, Driver, Frame, Source};
 use crate::{Command, Reply, Session, viewer::Editor};
 
+#[track_caller]
 fn check(frame: Frame<'_>, session: &mut Session, open: bool) {
     let Reply::Fingerprint(expected) = session.execute(Command::Fingerprint {}).unwrap() else {
         unreachable!()
@@ -75,6 +76,10 @@ fn delivery_panel_matches_session_across_pickup_and_credit() {
         key: k.into(),
         hold: 0,
     };
+    let click = |label: &str| Action::Click {
+        label: label.into(),
+    };
+    let requests = "Delivery requests";
     for tick in [30, 1119] {
         let source = format!("{street}\n{{\"op\":\"step\",\"ticks\":{}}}", tick - 1);
         let mut session = Session::default();
@@ -91,27 +96,25 @@ fn delivery_panel_matches_session_across_pickup_and_credit() {
             &mut session,
             false,
         );
-        check(
-            driver
-                .frame(Action::Click {
-                    label: "Delivery requests".into(),
-                })
-                .unwrap(),
-            &mut session,
-            true,
-        );
+        check(driver.frame(click(requests)).unwrap(), &mut session, true);
         session.execute(Command::Step { ticks: 1 }).unwrap();
         check(driver.frame(key("N")).unwrap(), &mut session, true);
         check(driver.frame(key("F7")).unwrap(), &mut session, false);
         check(driver.frame(key("F7")).unwrap(), &mut session, true);
-        let inside = Action::Click {
-            label: format!("Delivery custody · tick {tick}"),
-        };
-        check(driver.frame(inside).unwrap(), &mut session, true);
-        let outside = Action::Click {
-            label: "STRATEGY ENGINE".into(),
-        };
-        check(driver.frame(outside).unwrap(), &mut session, false);
+        let heading = format!("Delivery custody · tick {tick}");
+        check(driver.frame(click(&heading)).unwrap(), &mut session, true);
+        // The two store workers reserve in roster order at tick 0. After
+        // R1 picks up at 30, the second reservation is unique to history.
+        let row =
+            "#1 · t0 · R1 · 0/1/1 · 1 grain · store[0] → mill[1] · reserved · source → source";
+        check(driver.frame(click(row)).unwrap(), &mut session, true);
+        check(driver.frame(click(requests)).unwrap(), &mut session, false);
+        check(driver.frame(click(requests)).unwrap(), &mut session, true);
+        check(
+            driver.frame(click("STRATEGY ENGINE")).unwrap(),
+            &mut session,
+            false,
+        );
     }
 }
 

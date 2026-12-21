@@ -125,7 +125,15 @@ fn planted_wards() {
                     from: if id == "bakery" { "mill" } else { "bakery" }.into(),
                     to: id.into(),
                 };
-                let trip = Motion::forecast_on(&world, route, 2., width, 1.8, Some(&map)).unwrap();
+                let trip = Motion::forecast_on(
+                    &world,
+                    route,
+                    2.,
+                    width,
+                    1.8,
+                    crate::motion::Between::Map(&map),
+                )
+                .unwrap();
                 assert_eq!(
                     trip.status,
                     MotionStatus::Arrived,

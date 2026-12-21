@@ -44,6 +44,10 @@ impl Survey {
         !self.moving && self.status.as_ref().is_some_and(|s| s.ready)
     }
 
+    pub fn fixed_geometry_bytes(&self) -> u64 {
+        self.cache.fixed_geometry_bytes()
+    }
+
     pub fn stage(&mut self, deadline: std::time::Instant) -> Result<(), String> {
         self.cache.stage(deadline)
     }
@@ -53,6 +57,7 @@ impl Survey {
         renderer: &Renderer,
         response: &egui::Response,
         [w, h]: [u32; 2],
+        region_bytes: Option<&mut u64>,
     ) -> Result<Option<Camera>, String> {
         // Never repeat input or uploads during a layout rerun. If the final
         // viewport changed, schedule a fresh frame before taking a screenshot.
@@ -67,9 +72,12 @@ impl Survey {
         // Keep both axes within 72 m, even in a tall portrait viewport.
         self.navigation.resize(size);
         self.moving = self.navigation.survey_input(response, self.cache.side());
-        let (status, camera) =
-            self.cache
-                .follow(renderer, self.navigation.camera(), self.status.as_ref())?;
+        let (status, camera) = self.cache.follow(
+            renderer,
+            self.navigation.camera(),
+            self.status.as_ref(),
+            region_bytes,
+        )?;
         self.status = Some(status);
         if !self.ready() {
             response.ctx.request_repaint();

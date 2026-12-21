@@ -1,0 +1,395 @@
+mod common;
+
+use common::TempDir;
+use std::{fs, path::Path};
+use strategy_engine::scenario::{AuthoredBounds, Scenario};
+
+const READY: &str = include_str!("../scenes/readiness.jsonl");
+const MAP: &str = r#"{"op":"map","plan":{"sites":{}}}"#;
+const EXTENT: &str =
+    r#"{"version":1,"origin_m":[-1536,-2304],"regions":[64,64],"exterior":"flat-dry-v1"}"#;
+const LAYOUT: &str = "c2b86fb55eb13bf276ca8276d404057f5a3af36793435a125fb856e356089131";
+
+fn fixture(plan: &str) -> (TempDir, Scenario) {
+    let dir = TempDir::new("authored");
+    let revision = dir.0.join("v1");
+    fs::create_dir(&revision).unwrap();
+    fs::write(revision.join("plan.jsonl"), plan).unwrap();
+    fs::write(revision.join("extent.json"), EXTENT).unwrap();
+    let scenario = Scenario::new(&dir.0).unwrap();
+    (dir, scenario)
+}
+
+#[test]
+fn readiness_descriptor_and_authored_digest() {
+    // Literal vectors from Python hashlib + struct.pack, not Section.
+    // LAYOUT is the resident map's layout on b01ed11.
+    let (dir, scenario) = fixture(READY);
+    let extent = dir.0.join("v1/extent.json");
+    for text in [
+        EXTENT.to_owned(),
+        format!(
+            "{:4096}",
+            r#" { "exterior":"flat\u002ddry-v1","regions":[64,64],"origin_m":[-1536,-2304],"version":1 }"#
+        ),
+    ] {
+        fs::write(&extent, text).unwrap();
+        let input = scenario.read_authored("v1").unwrap();
+        assert_eq!(input.origin_m(), [-1536, -2304]);
+        assert_eq!(input.regions(), [64, 64]);
+        let plan = input.plan();
+        assert_eq!(plan.sites.len(), 753);
+        assert_eq!(plan.relief.unwrap().seed, 26);
+        assert_eq!(plan.relief.unwrap().side, 384);
+        assert_eq!(plan.hydrology.unwrap().spillway.at, [88, 40]);
+        assert_eq!(
+            input.source(),
+            "dd373eb378439da509e80d5c638dee2287786781068f041e773853f96d1407fe"
+        );
+        assert_eq!(
+            input.digest_for_layout(LAYOUT).as_deref(),
+            Some("3cade7cc7ff43363f29aadee8206fe22a3d00854f416c5a107babe14ae504599")
+        );
+    }
+    assert_eq!(
+        fs::read_to_string(dir.0.join("v1/plan.jsonl")).unwrap(),
+        READY
+    );
+}
+
+#[test]
+fn descriptor_encoding_distinguishes_axis_order_sign_and_width() {
+    // Encoding only, not a valid placement. Exercise the full wire ranges.
+    let (dir, scenario) = fixture(MAP);
+    fs::write(dir.0.join("v1/extent.json"),
+        r#"{"version":1,"origin_m":[-2147483648,2147483647],"regions":[0,4294967295],"exterior":"flat-dry-v1"}"#).unwrap();
+    let input = scenario.read_authored("v1").unwrap();
+    assert_eq!(input.origin_m(), [i32::MIN, i32::MAX]);
+    assert_eq!(input.regions(), [0, u32::MAX]);
+    assert_eq!(
+        input.source(),
+        "918e16da2ec15547a0a007ebc747cad6a746c48d886b1d819e1d7ef64fa006a9"
+    );
+    let layout = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
+    assert_eq!(
+        input.digest_for_layout(layout).as_deref(),
+        Some("37144a3a1a0325e2365fc3b9c844da75152d503396252e919bbf7d6be0cc19a8")
+    );
+    for bad in [
+        layout[..63].to_owned(),
+        format!("{layout}0"),
+        layout.to_uppercase(),
+        "g".repeat(64),
+    ] {
+        assert_eq!(input.digest_for_layout(&bad), None);
+    }
+}
+
+fn snapshot(path: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<_> = fs::read_dir(path)
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            (
+                entry.file_name().into_string().unwrap(),
+                fs::read(entry.path()).unwrap(),
+            )
+        })
+        .collect();
+    files.sort();
+    files
+}
+
+#[test]
+fn descriptor_refusals_are_strict_ordered_and_read_only() {
+    let (dir, scenario) = fixture(MAP);
+    let revision = dir.0.join("v1");
+    let path = revision.join("extent.json");
+    let reject = |text: &str, expected: &str| {
+        fs::write(&path, text).unwrap();
+        let before = snapshot(&revision);
+        assert_eq!(
+            scenario.read_authored("v1").unwrap_err(),
+            expected,
+            "{text}"
+        );
+        assert_eq!(snapshot(&revision), before);
+    };
+    for bad in [
+        "".to_owned(),
+        "null".into(),
+        r#"[1,[-1536,-2304],[64,64],"flat-dry-v1"]"#.into(),
+        format!("{EXTENT}{EXTENT}"),
+        format!("{}{}", "[".repeat(2048), "]".repeat(2048)),
+        EXTENT.replace(r#""version":1,"#, ""),
+        EXTENT.replace(r#""version":1"#, r#""version":1,"ver\u0073ion":1"#),
+        EXTENT.replace(r#""version":1"#, r#""version":2,"path":"other""#),
+        EXTENT.replace("-1536", "-2147483649"),
+        EXTENT.replace("-2304", "2147483648"),
+        EXTENT.replace("64,64", "1"),
+        EXTENT.replace("64,64", "64,64,64"),
+        EXTENT.replace("64,64", "-1,1"),
+        EXTENT.replace("64,64", "1,4294967296"),
+        EXTENT.replace("64,64", "1.0,1"),
+        EXTENT.replace("64,64", r#""64",64"#),
+        EXTENT.replace(r#""flat-dry-v1""#, "null"),
+        EXTENT.replace(":1,", ":-1,"),
+        EXTENT.replace(":1,", ":4294967296,"),
+    ] {
+        reject(&bad, "invalid extent descriptor");
+    }
+    let unknown = EXTENT.replace("flat-dry-v1", "flat-dry-v2");
+    reject(&unknown.replace(":1,", ":2,"), "unsupported extent version");
+    reject(&unknown, "unsupported exterior generator");
+    reject(
+        &format!("{EXTENT:4097}"),
+        "extent.json: expected regular file up to 4096 bytes",
+    );
+    fs::write(&path, [0xff]).unwrap();
+    assert!(
+        scenario
+            .read_authored("v1")
+            .unwrap_err()
+            .starts_with("extent.json:")
+    );
+    fs::remove_file(&path).unwrap();
+    assert!(
+        scenario
+            .read_authored("v1")
+            .unwrap_err()
+            .starts_with("extent.json:")
+    );
+    #[cfg(unix)]
+    {
+        fs::write(revision.join("other"), EXTENT).unwrap();
+        std::os::unix::fs::symlink("other", &path).unwrap();
+        assert_eq!(
+            scenario.read_authored("v1").unwrap_err(),
+            "extent.json: expected regular file up to 4096 bytes"
+        );
+        fs::remove_file(&path).unwrap();
+    }
+    fs::create_dir(&path).unwrap();
+    assert_eq!(
+        scenario.read_authored("v1").unwrap_err(),
+        "extent.json: expected regular file up to 4096 bytes"
+    );
+}
+
+#[test]
+fn plan_limits_and_command_precede_the_descriptor() {
+    let (dir, scenario) = fixture(MAP);
+    let revision = dir.0.join("v1");
+    let resident = || serde_json::to_vec(&scenario.describe("v1").unwrap()).unwrap();
+    let original = resident();
+    fs::write(revision.join("extent.json"), "not json").unwrap();
+    assert_eq!(resident(), original);
+    fs::remove_file(revision.join("extent.json")).unwrap();
+    assert_eq!(resident(), original);
+    let refuse = |text: &str| {
+        fs::write(revision.join("plan.jsonl"), text).unwrap();
+        scenario.read_authored("v1").unwrap_err()
+    };
+    assert_eq!(
+        refuse(include_str!("../scenes/long-river.jsonl")),
+        "authored source requires one map"
+    );
+    assert_eq!(
+        refuse(r#"{"op":"inspect"}"#),
+        "authored source requires one map"
+    );
+    assert!(refuse(&format!("{MAP}\n{MAP}")).starts_with("invalid plan: trailing characters"));
+    assert_eq!(refuse(&"[".repeat(4097)), "plan exceeds collection limits");
+    assert_eq!(
+        refuse(&format!("{MAP}{}", " ".repeat((1 << 20) + 1 - MAP.len()))),
+        "plan.jsonl: expected regular file up to 1048576 bytes"
+    );
+    assert!(scenario.read_authored("../v1").is_err());
+}
+
+const OUTSIDE: &str = "authored geometry outside extent";
+const TERRACE: &str = "authored source cannot contain a terrace";
+
+fn terraced(stair_x: i32) -> serde_json::Value {
+    serde_json::json!({"op":"map","plan":{
+        "sites":{}, "terrace":{"edge_z":0,"stair_x":stair_x,"steps":4}
+    }})
+}
+
+fn checker() -> impl Fn(&str, [i32; 2], [u32; 2]) -> Result<AuthoredBounds, String> {
+    // Hash this executable once per test, not once per descriptor variant.
+    let (dir, scenario) = fixture(MAP);
+    move |plan, origin_m, regions| {
+        let revision = dir.0.join("v1");
+        fs::write(revision.join("plan.jsonl"), plan).unwrap();
+        let descriptor = serde_json::json!({
+            "version":1, "origin_m":origin_m, "regions":regions, "exterior":"flat-dry-v1"
+        });
+        fs::write(revision.join("extent.json"), descriptor.to_string()).unwrap();
+        let before = snapshot(&revision);
+        let result = scenario.read_authored("v1").unwrap().preflight();
+        assert_eq!(snapshot(&revision), before);
+        result
+    }
+}
+
+#[test]
+fn preflight_keeps_the_lodge_only_in_the_offset_square() {
+    let preflight = checker();
+    let bounds = preflight(READY, [-1536, -2304], [64; 2]).unwrap();
+    assert_eq!(bounds.origin_m(), [-1536, -2304]);
+    assert_eq!(bounds.upper_m(), [1536, 768]);
+    assert_eq!(bounds.owner([364., -2150.]), Some([39, 3]));
+    assert_eq!(preflight(READY, [-1536; 2], [64; 2]).unwrap_err(), OUTSIDE);
+}
+
+#[test]
+fn preflight_refuses_the_whole_terrace_even_when_the_stairs_fit() {
+    let preflight = checker();
+    for x in [5000, 0] {
+        assert_eq!(
+            preflight(&terraced(x).to_string(), [-48; 2], [2; 2]).unwrap_err(),
+            TERRACE
+        );
+    }
+}
+
+#[test]
+fn preflight_orders_extent_checks_before_scratch_map_errors() {
+    let preflight = checker();
+    let bad = r#"{"op":"map","plan":{"sites":{"bad":{"center":[0,0],"size":[0,1]}}}}"#;
+    let terrace = terraced(0).to_string();
+    let (dir, scenario) = fixture(&terrace);
+    fs::write(
+        dir.0.join("v1/extent.json"),
+        EXTENT.replace("flat-dry-v1", "other"),
+    )
+    .unwrap();
+    assert_eq!(
+        scenario.read_authored("v1").unwrap_err(),
+        "unsupported exterior generator"
+    );
+    for origin in [[-49, 0], [0, 1], [i32::MIN, i32::MAX]] {
+        assert_eq!(
+            preflight(bad, origin, [0; 2]).unwrap_err(),
+            "unaligned region origin"
+        );
+    }
+    const LAST: i32 = 2147483616;
+    for dims in [[0; 2], [65; 2], [1, 2], [u32::MAX; 2]] {
+        assert_eq!(
+            preflight(bad, [LAST; 2], dims).unwrap_err(),
+            "invalid region dimensions"
+        );
+    }
+    for origin in [[LAST, 0], [0, LAST]] {
+        assert_eq!(
+            preflight(bad, origin, [1; 2]).unwrap_err(),
+            "region extent overflow"
+        );
+    }
+    assert_eq!(
+        preflight(&terrace, [LAST; 2], [1; 2]).unwrap_err(),
+        "region extent overflow"
+    );
+    // A bad site would fail map execution; a distant one would fail containment.
+    for size in [[0, 1], [4, 4]] {
+        let mut plan = terraced(0);
+        plan["plan"]["sites"]["h"] = serde_json::json!({"center":[200,200],"size":size});
+        assert_eq!(
+            preflight(&plan.to_string(), [-48; 2], [2; 2]).unwrap_err(),
+            TERRACE
+        );
+    }
+    assert_eq!(
+        preflight(bad, [0; 2], [1; 2]).unwrap_err(),
+        "site bad: site center must be within +/-10000 m and dimensions in 1..10000 m"
+    );
+    let bounds = preflight(MAP, [-LAST, LAST - 48], [1; 2]).unwrap();
+    assert_eq!(bounds.upper_m(), [-LAST + 48, LAST]);
+    assert_eq!(bounds.owner([-2147483616., 2147483616.]), Some([0, 0]));
+}
+
+#[test]
+fn preflight_owns_exact_seams_not_adjacent_exterior_points() {
+    let preflight = checker();
+    let b = preflight(MAP, [-96, -48], [4; 2]).unwrap();
+    assert_eq!(b.owner([-96., -48.]), Some([0, 0]));
+    assert_eq!(b.owner([96., 144.]), Some([3, 3]));
+    assert_eq!(b.owner([-48., 0.]), Some([1, 1]));
+    assert_eq!(b.owner([0., 96.]), Some([2, 3]));
+    assert_eq!(
+        b.owner([0_f64.next_down(), 96_f64.next_down()]),
+        Some([1, 2])
+    );
+    assert_eq!(b.owner([96., 0_f64.next_up()]), Some([3, 1]));
+    for p in [
+        [(-96_f64).next_down(), 0.],
+        [96_f64.next_up(), 0.],
+        [0., (-48_f64).next_down()],
+        [0., 144_f64.next_up()],
+        [f64::NAN, 0.],
+        [0., f64::INFINITY],
+        [f64::NEG_INFINITY, 0.],
+    ] {
+        assert_eq!(b.owner(p), None);
+    }
+}
+
+#[test]
+fn preflight_checks_both_relief_corners() {
+    let preflight = checker();
+    let plan = r#"{"op":"map","plan":{"sites":{},"relief":{"half_pass":10,"peak":14.0,"seed":26,"side":384}}}"#;
+    preflight(plan, [-192; 2], [8; 2]).unwrap();
+    for origin in [[-144, -192], [-192, -240]] {
+        assert_eq!(preflight(plan, origin, [8; 2]).unwrap_err(), OUTSIDE);
+    }
+}
+
+#[test]
+fn preflight_checks_full_parcels_and_resolved_span_envelopes() {
+    let preflight = checker();
+    let check = |plan: &str| preflight(plan, [-48; 2], [2; 2]);
+    let touching = r#"{"op":"map","plan":{"sites":{"h":{"center":[46,0],"size":[4,4]}}}}"#;
+    check(touching).unwrap();
+    assert_eq!(
+        check(&touching.replace("46", "-46.01")).unwrap_err(),
+        OUTSIDE
+    );
+    // The oak trunk fits, the parcel does not.
+    let oak = r#"{"op":"map","plan":{"sites":{"t":{"center":[47,0],"size":[4,4],"high_crown":true,"prop":"oak"}}}}"#;
+    assert_eq!(check(oak).unwrap_err(), OUTSIDE);
+    for span in [
+        r#""center":[40,0],"east_bank":{"length":2,"height":4}"#,
+        r#""center":[0,40],"stair_x":-6"#,
+        r#""center":[0,41],"orientation":"north_south""#,
+    ] {
+        let plan = concat!(
+            r#"{"op":"map","plan":{"sites":{},"spans":{"s":{SPAN,"size":[16,8],"#,
+            r#""height":4,"clear_height":3.4,"opening_width":3}}}}"#
+        )
+        .replace("SPAN", span);
+        preflight(&plan, [-96; 2], [4; 2]).unwrap();
+        assert_eq!(check(&plan).unwrap_err(), OUTSIDE, "{span}");
+    }
+}
+
+#[test]
+fn preflight_checks_every_resolved_road_and_path_vertex() {
+    let preflight = checker();
+    for plan in [
+        // Only the middle road point escapes.
+        r#"{"sites":{},"roads":{"b":[[0,0],[49,2],[0,8]]}}"#,
+        // The parcel ends at 48; the doorway path reaches 48.75.
+        r#"{"sites":{"h":{"center":[46,0],"size":[4,4],"door":"east"}},"roads":{"front":[[38,8],[42,8]]}}"#,
+        // The generated road ends at 48.05; both paths fit.
+        r#"{"sites":{"a":{"center":[43.8,0],"size":[4,4],"door":"east"},"b":{"center":[0,0],"size":[4,4],"door":"east"}},"auto_roads":true}"#,
+    ] {
+        let map = format!(r#"{{"op":"map","plan":{plan}}}"#);
+        assert_eq!(
+            preflight(&map, [-48; 2], [2; 2]).unwrap_err(),
+            OUTSIDE,
+            "{plan}"
+        );
+    }
+}

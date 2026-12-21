@@ -7,6 +7,8 @@ use std::process::{Child, Command, Stdio};
 const ENGINE: &str = env!("CARGO_BIN_EXE_strategy-engine");
 const SCENE: &str = include_str!("../scenes/terrace.jsonl");
 
+#[path = "agents/candidate_impact.rs"]
+mod candidate_impact;
 #[path = "agents/candidate_route.rs"]
 mod candidate_route;
 #[path = "agents/closure.rs"]
@@ -18,12 +20,18 @@ mod fingerprint_plan;
 #[cfg(feature = "viewer")]
 #[path = "agents/off_camera.rs"]
 mod off_camera;
+#[path = "agents/open_hall.rs"]
+mod open_hall;
+#[path = "agents/rain.rs"]
+mod rain;
 #[path = "agents/readiness.rs"]
 mod readiness;
 #[path = "agents/stacked.rs"]
 mod stacked;
 #[path = "agents/wear.rs"]
 mod wear;
+#[path = "agents/weather.rs"]
+mod weather;
 #[path = "agents/working_street.rs"]
 mod working_street;
 
@@ -236,6 +244,22 @@ fn fingerprint_matches_across_worker_counts_on_parallel_avenues() {
 }
 
 #[test]
+fn overlong_input_is_one_error_then_the_session_continues() {
+    const LIMIT: usize = 2 << 20;
+    let reset = r#"{"op":"reset"}"#;
+    let exact = format!("{reset}{}", " ".repeat(LIMIT - reset.len()));
+    // All four lines would decode. Never execute a valid prefix of an
+    // overlong command, or treat the discarded tail as a fresh command.
+    let input = format!("{exact}\r\n{exact} \n{exact}{}\n{reset}", " ".repeat(LIMIT));
+    let applied = "{\"result\":\"applied\"}\n";
+    let refused = "{\"result\":\"error\",\"error\":\"input line exceeds 2 MiB\"}\n";
+    assert_eq!(
+        transcript(&input, 1),
+        format!("{applied}{refused}{refused}{applied}")
+    );
+}
+
+#[test]
 fn progression_is_independent_of_the_avenue_worker_count() {
     parallel_avenues(
         "{\"op\":\"map\",\"plan\":{\"sites\":{},\"environment\":{\"progression\":{\"rate\":901}}}}\n",
@@ -247,13 +271,18 @@ fn progression_is_independent_of_the_avenue_worker_count() {
 fn malformed_resident_queries_keep_their_argument_errors() {
     let input = include_str!("traces/resident-queries.jsonl");
     let replies = run(engine(), input, false);
-    for (line, reply) in input.lines().zip(&replies).skip(3).take(3) {
-        let error = serde_json::from_str::<strategy_engine::Command>(line).unwrap_err();
-        assert_eq!(reply["error"], error.to_string());
-    }
+    // Fingerprint has no arguments; custody accepts an unsigned cursor.
+    assert_eq!(
+        replies[3]["error"],
+        "unknown field `unexpected`, there are no fields"
+    );
     assert_eq!(
         replies[4]["error"],
         r#"invalid type: string "wrong", expected usize"#
+    );
+    assert_eq!(
+        replies[5]["error"],
+        "invalid value: integer `-1`, expected u64"
     );
     // The first array decodes and reaches the session, the second fails on since.
     assert_eq!(replies[6]["error"], "start a supply trial first");
@@ -676,12 +705,26 @@ fn stacked_boulders_pick_walk_restore_and_reject_atomically() {
         let picked = send(ray).unwrap();
         assert_eq!(picked["site"], id);
         assert_eq!(picked["level"], level);
+        // Centre ray, yaw 0: at either the deck or the bare ground
+        // behind the boulder, Z advances by (height - 2.5) cot(80°).
+        let height = if level == "pass" { 5. } else { 0. };
+        let z = 2.75 + (height - 2.5) / 80_f64.to_radians().tan();
+        assert_eq!(picked["elevation"], height);
+        assert!((picked["ground"][1].as_f64().unwrap() - z).abs() < 1e-12);
         let blocked = send(walk).unwrap();
         assert_eq!(blocked["status"], "blocked");
         assert_eq!(blocked["hit"]["site"], id);
         assert_eq!(blocked["hit"]["level"], level);
         send(&json!({"op":"remove","id":id})).unwrap();
         assert_eq!(send(walk).unwrap()["status"], "arrived");
+        if id == "high" {
+            // Low is back under the cap. The same ray must stop on the
+            // now bare deck, not select the boulder through the rock.
+            let bare = send(pick).unwrap();
+            assert!(bare["site"].is_null());
+            assert_eq!(bare["level"], "pass");
+            assert_eq!(bare["terrain"], "span");
+        }
         let mut replace = original["sites"][id].clone();
         replace["op"] = json!("site");
         replace["id"] = json!(id);
@@ -915,7 +958,7 @@ mod drive {
     }
 
     #[test]
-    fn profile_read_schema_names_the_gpu_sample_and_summary() {
+    fn profile_read_schema_names_the_step_subset_and_gpu_fields() {
         let out = viewer_command(&["--schema"]).output().unwrap();
         assert!(out.status.success());
         let schema: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -929,6 +972,53 @@ mod drive {
         assert_eq!(
             read["properties"]["samples"]["items"]["$ref"],
             "#/$defs/ProfileSample"
+        );
+        let sample = &defs["ProfileSample"];
+        assert_eq!(
+            read["properties"]["initial_geometry_bytes"]["type"],
+            "integer"
+        );
+        assert!(
+            !read["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("initial_geometry_bytes"))
+        );
+        assert_eq!(
+            read["properties"]["initial_geometry_bytes"]["format"],
+            "uint64"
+        );
+        assert_eq!(
+            sample["properties"]["upload_bytes"]["$ref"],
+            "#/$defs/UploadBytes"
+        );
+        let uploads = &defs["UploadBytes"];
+        assert!(
+            sample["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("upload_bytes"))
+        );
+        assert_eq!(
+            uploads["required"],
+            json!(["static_scene", "dynamic", "region_pages", "ui"])
+        );
+        for field in ["static_scene", "dynamic", "region_pages", "ui"] {
+            assert_eq!(uploads["properties"][field]["format"], "uint64");
+        }
+        let step = &sample["properties"]["step_ns"];
+        assert_eq!(step["type"], "integer");
+        assert!(
+            sample["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("step_ns"))
+        );
+        assert!(
+            step["description"]
+                .as_str()
+                .unwrap()
+                .contains("Subset of update_ns")
         );
         assert_eq!(
             read["properties"]["gpu"]["anyOf"][0]["$ref"],

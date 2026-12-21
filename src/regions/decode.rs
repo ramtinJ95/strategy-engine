@@ -446,11 +446,13 @@ mod tests {
     }
 
     #[test]
-    fn only_forecast_accepts_route_in_either_field_order() {
+    fn only_forecast_and_travel_accept_route_in_either_field_order() {
         for line in [
             r#"{"route":{"path":"plot1"},"op":"focus","at":[0,0]}"#,
             r#"{"op":"focus","at":[0,0],"route":{"path":"plot1"}}"#,
             r#"{"op":"pump","route":{"path":"plot1"}}"#,
+            r#"{"op":"step","ticks":1,"route":{"path":"plot1"}}"#,
+            r#"{"route":{"path":"plot1"},"op":"step","ticks":1}"#,
         ] {
             let err = serde_json::from_str::<Action>(line).unwrap_err();
             assert_eq!(err.to_string(), "unexpected route outside forecast");

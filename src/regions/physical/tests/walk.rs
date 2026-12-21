@@ -279,10 +279,22 @@ fn active_owners_reject_the_whole_save_even_after_eviction() {
     let m = send(&mut s, &mut r, json!({"op":"step","ticks":3600})).unwrap();
     assert_eq!(m.tick, 540);
     assert!(matches!(m.status, MotionStatus::Arrived));
+    // A duplicate change fails after the first write, before the save commits.
+    assert_eq!(
+        s.execute(Action::Save {
+            changes: vec![door(), door()],
+        })
+        .unwrap_err(),
+        "duplicate change for plot2"
+    );
+    assert_eq!(s.cache.revision, 1);
+    // The failed save must leave the entire terminal reply intact.
+    send(&mut s, &mut r, json!({"op":"step","ticks":0})).unwrap();
     s.execute(Action::Save {
         changes: vec![door()],
     })
     .unwrap();
+    assert_eq!(s.cache.revision, 2);
     assert_eq!(
         s.execute(Action::Step { ticks: 0 }).unwrap_err(),
         "start a travel or traffic trial first"
@@ -302,6 +314,66 @@ fn active_owners_reject_the_whole_save_even_after_eviction() {
         REFUSED
     );
     assert_eq!(s.cache.revision, 2);
+}
+
+#[test]
+fn budget_and_revision_refusals_never_replace_a_live_walk() {
+    use crate::Route;
+
+    let pkg = Package::new(RANGE);
+    let mut s = pkg.stream();
+    let mut r = pkg.resident();
+    let cmd = travel(json!({"between":{"from":"plot1","to":"plot2"}}), 2.);
+    send(&mut s, &mut r, cmd).unwrap();
+    send(&mut s, &mut r, json!({"op":"step","ticks":270})).unwrap();
+
+    // Advance the store revision off the route. Only the test can resubmit
+    // the old revision; the resident control continues the original walk.
+    s.execute(Action::Save {
+        changes: vec![Change::Prop {
+            id: "tree108".into(),
+            removed: true,
+        }],
+    })
+    .unwrap();
+    assert_eq!(s.cache.revision, 1);
+
+    // Direct requests bypass the stdin limits. The path is valid, but its
+    // reserved storage exceeds the 1 MiB left after profile and probe costs.
+    let mut large = String::with_capacity((1 << 20) + 1);
+    large.push_str("plot1");
+    let pass = (0..50)
+        .map(|i| [1., if i % 2 == 0 { 190. } else { -190. }])
+        .collect();
+    for (route, revision, reason, visits) in [
+        (Route::Path("plot1".into()), 0, "stale physical read", 0),
+        (Route::Path(large), 1, "forecast exceeds work budget", 0),
+        (
+            Route::Points(pass),
+            1,
+            "forecast exceeds page budget",
+            16_384,
+        ),
+    ] {
+        s.cache.revision = revision;
+        let error = s
+            .execute(Action::Travel(Forecast {
+                route,
+                speed: 3.,
+                width: 0.3,
+                height: 3.,
+            }))
+            .unwrap_err();
+        s.cache.revision = 1;
+        assert_eq!(error, reason);
+        assert_eq!(s.cache.worker.stats.forecast.visits, visits);
+        let now = send(&mut s, &mut r, json!({"op":"step","ticks":0})).unwrap();
+        assert_eq!(now.tick, 270);
+        assert!(now.moving());
+    }
+    let end = send(&mut s, &mut r, json!({"op":"step","ticks":270})).unwrap();
+    assert_eq!(end.tick, 540);
+    assert!(matches!(end.status, MotionStatus::Arrived));
 }
 
 #[test]

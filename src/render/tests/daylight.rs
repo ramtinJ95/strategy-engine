@@ -49,9 +49,12 @@ fn daylight_traffic_reaches_a_receiver_below_zero() {
     assert!(c.traffic_view(-9., Some(afternoon.direction))(near));
     assert!(!c.traffic_view(-9., Some(camera::SUN))(near));
     // At noon the raw ray reaches 4 + 2 + 2.12 × √(1 + .65² + .42²)
-    // = 8.681 m. The 1.4 minimum extends this to 8.968 m.
-    let noon_edge = DVec3::new(-8.85, -7.88, 0.);
-    assert!(c.traffic_view(-9., Some(camera::SUN))(noon_edge));
+    // = 8.681 m. A 1.35 minimum would still keep 8.85 m (reach 8.862 m).
+    // Bracket the 1.4 minimum: 4 + 2 + 2.12 × 1.4 = 8.968 m.
+    let noon = c.traffic_view(-9., Some(camera::SUN));
+    for (x, expected) in [(-8.85, true), (-8.9679, true), (-8.9681, false)] {
+        assert_eq!(noon(DVec3::new(x, -7.88, 0.)), expected, "noon x={x}");
+    }
 }
 
 #[test]
@@ -182,7 +185,7 @@ fn daylight_lit_walls_follow_the_authored_rays() {
     for (i, (minute, ray)) in wall_rays().into_iter().enumerate() {
         world.environment = crate::Environment::new(minute).unwrap();
         let mut frame = Frame::default();
-        frame.prepare(&world, None, cam, world.height_bounds()[0]);
+        frame.prepare(world.environment.sample(false));
         r.draw(&g, cam, &target, None, &frame);
         let pixels = r.readback(&target.output).unwrap();
         for n in [Vec3::NEG_X, Vec3::Z] {
@@ -243,7 +246,7 @@ fn daylight_ground_shadows_follow_the_authored_rays() {
     for (minute, ray) in wall_rays() {
         world.environment = crate::Environment::new(minute).unwrap();
         let mut frame = Frame::default();
-        frame.prepare(&world, None, cam, world.height_bounds()[0]);
+        frame.prepare(world.environment.sample(false));
         let [empty, actual] = [&bare, &buildings].map(|g| {
             r.draw(g, cam, &target, None, &frame);
             r.readback(&target.output).unwrap()
@@ -374,7 +377,7 @@ fn daylight_contacts_match_the_finer_map_at_the_fixed_stops() {
                 world.environment = crate::Environment::new(minute).unwrap();
                 let bands = contacts(&world, camera);
                 let mut frame = Frame::default();
-                frame.prepare(&world, None, camera, world.height_bounds()[0]);
+                frame.prepare(world.environment.sample(false));
                 let image = |renderer: &mut Renderer| {
                     renderer.draw(&geometry, camera, &target, None, &frame);
                     renderer.readback(&target.output).unwrap()
@@ -679,7 +682,7 @@ fn check_eave(
         for (mut c, limit) in stops().into_iter().zip([4, 6, 12]) {
             c.target = [0.; 2];
             let mut frame = Frame::default();
-            frame.prepare(&world, None, c, world.height_bounds()[0]);
+            frame.prepare(world.environment.sample(false));
             r.draw(&geometry, c, &target, None, &frame);
             let depth = r.readback(r.shadow.texture()).unwrap();
             let matrix = c.matrices(world.height_bounds(), sun)[1];
