@@ -57,14 +57,14 @@ pub(super) enum Kind {
 }
 
 impl Page {
-    fn index_bytes(&self) -> u64 {
+    pub(crate) fn index_bytes(&self) -> u64 {
         match &self.kind {
             Kind::Indexed { indices, .. } => indices.size(),
             Kind::Trees { .. } => 0,
         }
     }
 
-    fn vertex_bytes(&self) -> u64 {
+    pub(crate) fn vertex_bytes(&self) -> u64 {
         self.vertices.size() + self.blocks.as_ref().map_or(0, |b| b.poses.size())
     }
 

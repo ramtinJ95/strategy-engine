@@ -467,6 +467,16 @@ impl Scene for Window {
     fn last_upload(&self) -> StaticUpload {
         self.upload
     }
+    // Memory counts every resident page, drawn or not.
+    fn sizes(&self) -> (u64, u64) {
+        let residents = self.residents.values().flat_map(|r| &r.pages);
+        self.fixed
+            .iter()
+            .chain(residents)
+            .fold((0, 0), |(v, i), p| {
+                (v + p.vertex_bytes(), i + p.index_bytes())
+            })
+    }
 }
 
 pub struct Stream {
