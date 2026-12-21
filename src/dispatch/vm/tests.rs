@@ -1,4 +1,5 @@
 use super::{Heap, Vm, null_mut, reserve, version};
+use crate::dispatch::CAP;
 use crate::traffic::allocations::ALLOCATIONS;
 
 fn call(vm: &mut Vm, three: [f64; 3], fuel: u32) -> Result<f64, &'static str> {
@@ -7,7 +8,6 @@ fn call(vm: &mut Vm, three: [f64; 3], fuel: u32) -> Result<f64, &'static str> {
     vm.call(args, false, fuel)
 }
 
-const CAP: usize = 1 << 20;
 const MIN: &str = "--!strict
 return function(free: number, demand: number, capacity: number): number
     if free < demand then demand = free end
@@ -60,7 +60,7 @@ fn failed_grow_keeps_the_old_block_and_exact_charge() {
         assert!(!block.is_null());
         let grown = reserve(ud, block, 32, 96);
         assert!(grown.is_null());
-        let charge = (heap.live, heap.peak);
+        let charge = ((*ud.cast::<Heap>()).live, (*ud.cast::<Heap>()).peak);
         reserve(ud, block, 32, 0);
         assert_eq!(charge, (32, 32));
     }
@@ -100,6 +100,13 @@ fn refusal_leaves_the_function_callable() {
     let mut rule = Vm::load(CAP, MIN).unwrap();
     assert_eq!(call(&mut rule, [4., 4., 2.], 1), Err("step budget"));
     assert_eq!(call(&mut rule, [4., 4., 2.], 32), Ok(2.));
+}
+
+#[test]
+fn cap_during_load_reports_memory() {
+    // Bootstrap fits, but loading MIN requires one more byte at its peak.
+    let peak = Vm::load(CAP, MIN).unwrap().peak();
+    assert_eq!(Vm::load(peak - 1, MIN).err(), Some("VM memory"));
 }
 
 #[test]

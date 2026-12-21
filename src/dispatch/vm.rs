@@ -161,6 +161,9 @@ impl Vm {
         let mut options = lua::lua_CompileOptions::default();
         options.optimizationLevel = 1;
         options.debugLevel = 1;
+        // Pin the shim inputs independently of the instruction count.
+        #[cfg(test)]
+        assert_eq!((options.optimizationLevel, options.debugLevel), (1, 1));
         // SAFETY: fresh state with stack space for one chunk. The shim
         // borrows options only during compilation and catches compiler
         // exceptions; luau_load protects deserialization.

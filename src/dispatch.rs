@@ -199,6 +199,8 @@ fn dispatch_cap_and_zero_row_step_boundary_are_fixed() {
         let source = format!("--!strict\n{guards}return 1\n");
         Draft::prepare(Path::new("guards.luau"), module(&source).unwrap()).map(|_| ())
     };
+    // This boundary fails at O0. O2 is step-equivalent for the admitted
+    // cases tested; the step count alone cannot pin the bytecode.
     assert_eq!(warm(30), Ok(()));
     assert_eq!(warm(31), Err("step budget"));
 }
