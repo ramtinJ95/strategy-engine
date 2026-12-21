@@ -611,6 +611,7 @@ fn streamed_curtain_matches_the_same_line_in_the_resident_scene() {
     recipe.walls = [crate::RecipeWall {
         points: [[-8, 0], [4, 0], [8, 0]],
         openings: [[0, 0], [-6, 0]][..].try_into().unwrap(),
+        ..Default::default()
     }][..]
         .try_into()
         .unwrap();

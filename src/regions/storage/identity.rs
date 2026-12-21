@@ -3,7 +3,7 @@
 use super::{Header, Result, Store, halo, write_package};
 use crate::{
     Landscape, Recipe,
-    fingerprint::{Canonical, Section, record, tags},
+    fingerprint::{Canonical, Section, tags},
     regions::{Cache, SIDE, Stream, large::STEP},
 };
 use rusqlite::{Connection, OpenFlags, limits::Limit};
@@ -44,7 +44,22 @@ impl Canonical for Recipe {
     }
 }
 
-record!(crate::generate::RecipeWall: points, openings);
+impl Canonical for crate::generate::RecipeWall {
+    fn feed(&self, out: &mut Section) {
+        let Self {
+            kit,
+            points,
+            openings,
+        } = self;
+        points.feed(out);
+        openings.feed(out);
+        // Stone lines keep the identity they had before kits were data.
+        if !kit.is_default() {
+            "kit".feed(out);
+            kit.name().feed(out);
+        }
+    }
+}
 
 impl<T: Canonical, const N: usize> Canonical for crate::generate::Few<T, N> {
     fn feed(&self, out: &mut Section) {
