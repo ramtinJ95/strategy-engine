@@ -17,6 +17,33 @@ use std::{
     time::Duration,
 };
 
+/// A private directory removed when dropped, after any SQLite reader in it
+/// has closed.
+pub(super) struct Temporary(pub(super) std::path::PathBuf);
+
+impl Temporary {
+    pub(super) fn new() -> std::io::Result<Self> {
+        for n in 0.. {
+            let path =
+                std::env::temp_dir().join(format!("strategy-regions-{}-{n}", std::process::id()));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        unreachable!()
+    }
+}
+
+impl Drop for Temporary {
+    fn drop(&mut self) {
+        if let Err(e) = std::fs::remove_dir_all(&self.0) {
+            eprintln!("Removing temporary regions {}: {e}", self.0.display());
+        }
+    }
+}
+
 pub(super) type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 const MAX_BAKED_PARCEL: f64 = 5.;
@@ -37,6 +64,12 @@ pub(super) struct Header {
     pub road_ids: Vec<String>,
     pub paths: Vec<Vec<DVec2>>,
     pub revision: i64,
+    /// The layers laid on the recipe's world: its terrain line, if any,
+    /// then its road lines.
+    pub scene: Vec<crate::Command>,
+    /// The relief and river the package was baked on: its terrain line, or
+    /// else its recipe's own. `None` for dry and bake-only packages.
+    pub land: Option<(crate::Relief, crate::Hydrology)>,
 }
 
 fn connect(path: &Path) -> Result<Connection> {
@@ -166,47 +199,82 @@ pub(super) fn bake(
     Ok((usize::from(recipe.side) / SIDE as usize).pow(2))
 }
 
-// The generated world with the scene's road lines laid on it, exactly as
-// a resident would. The baker and its verifier both start here.
+// The generated world with the scene's layers laid on it, exactly as a
+// resident would: new land first, then the road lines. The baker and its
+// verifier both start here.
 pub(super) fn scene_world(recipe: Recipe, scene: &[crate::Command]) -> Result<crate::World> {
     let mut session = crate::Session {
         world: recipe.build()?,
         ..Default::default()
     };
-    for road in scene {
-        let crate::Command::Road { id, points, .. } = road else {
-            return Err("a bake scene adds only road lines after generate".into());
-        };
-        // The generated layout (and the bench fitted to it) stays as baked.
-        if session.world.roads.contains_key(id) {
-            return Err(format!("road {id}: a bake scene cannot replace a generated road").into());
+    for (i, line) in scene.iter().enumerate() {
+        match line {
+            crate::Command::Terrain { relief, .. } => {
+                // A package keeps its recipe's side, halo and wet layout.
+                if i != 0 {
+                    return Err(
+                        "a bake scene has at most one terrain line, before its roads".into(),
+                    );
+                }
+                if recipe.hydrology.is_none() || relief.side != recipe.side {
+                    return Err("baked terrain keeps the river recipe's side".into());
+                }
+                session
+                    .execute(line.clone())
+                    .map_err(|e| format!("terrain: {e}"))?;
+            }
+            crate::Command::Road { id, points, .. } => {
+                // The generated layout (and the bench fitted to it) stays as baked.
+                if session.world.roads.contains_key(id) {
+                    return Err(
+                        format!("road {id}: a bake scene cannot replace a generated road").into(),
+                    );
+                }
+                // Publish only lines that a streamed reader can reopen.
+                if points.len() > crate::routes::MAX_CART_POINTS
+                    || points
+                        .iter()
+                        .any(|&p| super::check_point(recipe.side.into(), p.into()).is_err())
+                {
+                    return Err(format!(
+                        "road {id}: a baked road needs at most 32 points inside the terrain"
+                    )
+                    .into());
+                }
+                session
+                    .execute(line.clone())
+                    .map_err(|e| format!("road {id}: {e}"))?;
+            }
+            _ => return Err("a bake scene adds only terrain and road lines after generate".into()),
         }
-        // Publish only lines that a streamed reader can reopen.
-        if points.len() > crate::routes::MAX_CART_POINTS
-            || points
-                .iter()
-                .any(|&p| super::check_point(recipe.side.into(), p.into()).is_err())
-        {
-            return Err(format!(
-                "road {id}: a baked road needs at most 32 points inside the terrain"
-            )
-            .into());
-        }
-        session
-            .execute(road.clone())
-            .map_err(|e| format!("road {id}: {e}"))?;
     }
     Ok(session.world)
 }
 
-/// The road lines a package was baked with, in their original order.
+/// The layers a package was baked with, in their original order: its
+/// terrain line, if any, then its road lines.
 pub(super) fn source_scene(db: &Connection) -> Result<Vec<crate::Command>> {
-    if !db.table_exists(None, "source_roads")? {
-        return Ok(Vec::new());
+    let mut scene = Vec::new();
+    for (table, query) in [
+        (
+            "source_land",
+            "SELECT command FROM source_land ORDER BY rowid",
+        ),
+        (
+            "source_roads",
+            "SELECT command FROM source_roads ORDER BY rowid",
+        ),
+    ] {
+        if !db.table_exists(None, table)? {
+            continue;
+        }
+        let mut rows = db.prepare(query)?;
+        let rows = rows.query_map([], |row| row.get::<_, String>(0))?;
+        for text in rows {
+            scene.push(serde_json::from_str(&text?)?);
+        }
     }
-    let mut rows = db.prepare("SELECT command FROM source_roads ORDER BY rowid")?;
-    let rows = rows.query_map([], |row| row.get::<_, String>(0))?;
-    rows.map(|text| Ok(serde_json::from_str(&text?)?)).collect()
+    Ok(scene)
 }
 
 // Scenario authors compare with the same baker in memory, never a second file.
@@ -252,6 +320,7 @@ fn write_package(
             PRAGMA application_id=0x53545247;
             PRAGMA user_version=2;
             CREATE TABLE source(recipe TEXT NOT NULL);
+            CREATE TABLE source_land(command TEXT NOT NULL);
             CREATE TABLE source_roads(id TEXT PRIMARY KEY, command TEXT NOT NULL);
             CREATE TABLE routes(floor REAL NOT NULL, ceiling REAL NOT NULL, roads TEXT NOT NULL, paths TEXT NOT NULL);
             CREATE TABLE terrain(x INTEGER,z INTEGER, samples BLOB NOT NULL, water BLOB, PRIMARY KEY(x,z));
@@ -267,14 +336,14 @@ fn write_package(
             "INSERT INTO source VALUES(?)",
             [serde_json::to_string(&recipe)?],
         )?;
-        for road in scene {
-            let crate::Command::Road { id, .. } = road else {
-                unreachable!("checked when laid");
+        for line in scene {
+            let text = serde_json::to_string(line)?;
+            match line {
+                crate::Command::Road { id, .. } => {
+                    tx.execute("INSERT INTO source_roads VALUES(?,?)", params![id, text])?
+                }
+                _ => tx.execute("INSERT INTO source_land VALUES(?)", [text])?,
             };
-            tx.execute(
-                "INSERT INTO source_roads VALUES(?,?)",
-                params![id, serde_json::to_string(road)?],
-            )?;
         }
         if navigation {
             super::navigation::write(&tx, &map)?;
@@ -419,7 +488,15 @@ impl Store {
         )?;
         let roads: Vec<crate::Road> = serde_json::from_str(&roads)?;
         let road_ids = source_roads(&db, recipe, &roads)?;
+        let scene = source_scene(&db)?;
+        let land = match scene.first() {
+            Some(&crate::Command::Terrain { relief, hydrology }) => Some((relief, hydrology)),
+            _ if Recipe::bake_only(recipe.side) => None,
+            _ => recipe.hydrology.map(|h| (recipe.highland_relief(), h)),
+        };
         let header = Header {
+            scene,
+            land,
             recipe,
             bounds: [floor, ceiling],
             roads,

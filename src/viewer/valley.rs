@@ -6,9 +6,9 @@ use serde::Serialize;
 use std::{sync::mpsc, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Serialize)]
-struct Inputs {
-    relief: Relief,
-    hydrology: Hydrology,
+pub(super) struct Inputs {
+    pub relief: Relief,
+    pub hydrology: Hydrology,
 }
 
 impl Inputs {
@@ -18,17 +18,56 @@ impl Inputs {
             hydrology: world.hydrology?,
         })
     }
+
+    pub(super) fn of((relief, hydrology): (Relief, Hydrology)) -> Self {
+        Self { relief, hydrology }
+    }
+
+    /// A draft within the panel's control ranges.
+    pub(super) fn check(self) -> Result<Self, String> {
+        if !(1.0..=16.).contains(&self.relief.peak)
+            || !(4..=18).contains(&self.relief.half_pass)
+            || self.hydrology.runoff_mm_day > 100
+            || !(50..=8000).contains(&self.hydrology.spillway.release_lps)
+        {
+            return Err("Terrain draft exceeds the viewer control ranges".into());
+        }
+        Ok(self)
+    }
+}
+
+/// Valley controls set by value; omitted values keep the draft.
+#[derive(Clone, Copy)]
+pub(super) struct Draft {
+    pub seed: Option<u32>,
+    pub peak: Option<f32>,
+    pub half_pass: Option<u8>,
+    pub runoff_mm_day: Option<u16>,
+    pub release_lps: Option<u32>,
+}
+
+impl Draft {
+    pub(super) fn apply(self, mut inputs: Inputs) -> Inputs {
+        let r = &mut inputs.relief;
+        let h = &mut inputs.hydrology;
+        r.seed = self.seed.unwrap_or(r.seed);
+        r.peak = self.peak.unwrap_or(r.peak);
+        r.half_pass = self.half_pass.unwrap_or(r.half_pass);
+        h.runoff_mm_day = self.runoff_mm_day.unwrap_or(h.runoff_mm_day);
+        h.spillway.release_lps = self.release_lps.unwrap_or(h.spillway.release_lps);
+        inputs
+    }
 }
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Solve {
+pub(super) enum Solve {
     Preview,
     Undo,
     Reset,
 }
 
-enum Edit {
+pub(super) enum Edit {
     Stage(Inputs),
     Solve(Solve),
     Commit,
@@ -54,7 +93,7 @@ enum State {
 
 /// How the generated cover of a preview differs from the committed map.
 #[derive(Clone, Copy, Serialize)]
-struct Follow {
+pub(super) struct Follow {
     generated: usize,
     moved: usize,
 }
@@ -96,6 +135,157 @@ impl Valley {
     }
 }
 
+/// Where a valley edit stands, as the shared panel shows it.
+#[derive(Clone, Copy)]
+pub(super) enum Phase {
+    Idle,
+    Solving,
+    Preview(Option<Follow>),
+}
+
+/// The valley controls a resident plan and the streamed valley share. Each
+/// scene solves the edit its own way; the inputs and actions are the same.
+pub(super) struct Panel {
+    pub draft: Inputs,
+    pub current: Inputs,
+    pub original: Inputs,
+    pub undo: bool,
+    pub phase: Phase,
+    pub trial: bool,
+    pub locked: bool,
+}
+
+impl Panel {
+    /// Draw the inputs and actions: a changed draft, then the action asked for.
+    pub fn show(self, ui: &mut Ui) -> (Option<Inputs>, Option<Edit>) {
+        let mut inputs = self.draft;
+        let mut command = None;
+        let h = &mut inputs.hydrology;
+        let r = &mut inputs.relief;
+        ui.colored_label(GOLD, format!("Valley · spillway {}", h.spillway.id));
+        if !matches!(self.phase, Phase::Idle) {
+            ui.label(format!(
+                "Seed {} · {} m peak\n{} m half-pass\n{} mm/day runoff · {} L/s",
+                r.seed, r.peak, r.half_pass, h.runoff_mm_day, h.spillway.release_lps
+            ));
+        } else {
+            ui.add_enabled_ui(!self.locked, |ui| {
+                egui::Grid::new("valley").num_columns(2).show(ui, |ui| {
+                    ui.label("Land seed");
+                    ui.horizontal(|ui| {
+                        ui.add(egui::DragValue::new(&mut r.seed));
+                        if ui.button("Next").clicked() {
+                            r.seed = r.seed.wrapping_add(1);
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Peak");
+                    ui.add(
+                        egui::DragValue::new(&mut r.peak)
+                            .range(1.0..=16.)
+                            .speed(0.1)
+                            .suffix(" m"),
+                    );
+                    ui.end_row();
+                    ui.label("Half-pass");
+                    ui.add(
+                        egui::DragValue::new(&mut r.half_pass)
+                            .range(4..=18)
+                            .suffix(" m"),
+                    );
+                    ui.end_row();
+                    ui.label("Runoff");
+                    ui.add(
+                        egui::DragValue::new(&mut h.runoff_mm_day)
+                            .range(0..=100)
+                            .suffix(" mm/day"),
+                    );
+                    ui.end_row();
+                    ui.label("Release");
+                    ui.add(
+                        egui::DragValue::new(&mut h.spillway.release_lps)
+                            .range(50..=8000)
+                            .speed(10.)
+                            .suffix(" L/s"),
+                    );
+                    ui.end_row();
+                });
+            });
+        }
+        let current = self.current;
+        match self.phase {
+            Phase::Idle => {
+                if self.trial && (self.undo || current != self.original) {
+                    ui.colored_label(GOLD, "Undo or reset ends this trial");
+                }
+                ui.add_enabled_ui(!self.locked, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(current != inputs, egui::Button::new("Preview valley"))
+                            .clicked()
+                        {
+                            command = Some(Edit::Solve(Solve::Preview));
+                        }
+                        if ui
+                            .add_enabled(self.undo, egui::Button::new("Undo valley"))
+                            .clicked()
+                        {
+                            command = Some(Edit::Solve(Solve::Undo));
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                current != self.original,
+                                egui::Button::new("Reset valley"),
+                            )
+                            .on_hover_text(
+                                "Restore opening terrain and water; keep authored sites and roads",
+                            )
+                            .clicked()
+                        {
+                            command = Some(Edit::Solve(Solve::Reset));
+                        }
+                        if current != inputs && ui.button("Discard draft").clicked() {
+                            command = Some(Edit::Cancel);
+                        }
+                    });
+                });
+                if current != inputs {
+                    ui.colored_label(MUTED, "Draft · map unchanged");
+                }
+            }
+            Phase::Solving => {
+                ui.label("Checking land and drainage…");
+                ui.ctx().request_repaint();
+            }
+            Phase::Preview(cover) => {
+                ui.colored_label(GOLD, "Preview · not committed");
+                if let Some(cover) = cover.filter(|c| c.generated > 0) {
+                    ui.label(format!(
+                        "{} of {} trees and rocks replanted on the new land",
+                        cover.moved, cover.generated
+                    ));
+                }
+                if self.trial {
+                    ui.label("Commit ends the current trial");
+                }
+                ui.horizontal(|ui| {
+                    if ui.button("Commit valley").clicked() {
+                        command = Some(Edit::Commit);
+                    }
+                    if ui.button("Cancel").clicked()
+                        || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        command = Some(Edit::Cancel);
+                    }
+                });
+            }
+        }
+        ((inputs != self.draft).then_some(inputs), command)
+    }
+}
+
 impl Editor {
     pub fn valley_busy(&self) -> bool {
         self.valley
@@ -116,27 +306,14 @@ impl Editor {
 }
 
 impl Workbench {
-    pub fn stage_valley(
-        &mut self,
-        seed: Option<u32>,
-        peak: Option<f32>,
-        half_pass: Option<u8>,
-        runoff_mm_day: Option<u16>,
-        release_lps: Option<u32>,
-    ) -> Result<(), String> {
-        let mut inputs = self
+    pub fn stage_valley(&mut self, draft: Draft) -> Result<(), String> {
+        let inputs = self
             .editor
             .valley
             .as_ref()
             .ok_or("Open a resident river plan")?
             .draft;
-        let r = &mut inputs.relief;
-        let h = &mut inputs.hydrology;
-        r.seed = seed.unwrap_or(r.seed);
-        r.peak = peak.unwrap_or(r.peak);
-        r.half_pass = half_pass.unwrap_or(r.half_pass);
-        h.runoff_mm_day = runoff_mm_day.unwrap_or(h.runoff_mm_day);
-        h.spillway.release_lps = release_lps.unwrap_or(h.spillway.release_lps);
+        let inputs = draft.apply(inputs);
         self.edit_plan(Edit::Stage(inputs))?;
         self.editor.error = None;
         Ok(())
@@ -159,14 +336,7 @@ impl Workbench {
         let valley = editor.valley.as_mut().ok_or("Open a resident river plan")?;
         match (&valley.state, edit) {
             (State::Idle, Edit::Stage(inputs)) => {
-                if !(1.0..=16.).contains(&inputs.relief.peak)
-                    || !(4..=18).contains(&inputs.relief.half_pass)
-                    || inputs.hydrology.runoff_mm_day > 100
-                    || !(50..=8000).contains(&inputs.hydrology.spillway.release_lps)
-                {
-                    return Err("Terrain draft exceeds the viewer control ranges".into());
-                }
-                valley.draft = inputs;
+                valley.draft = inputs.check()?;
             }
             (State::Idle, Edit::Solve(action)) => {
                 let inputs = match action {
@@ -289,136 +459,25 @@ impl Workbench {
         let Some(valley) = &self.editor.valley else {
             return;
         };
-        let mut inputs = valley.draft;
-        let mut command = None;
-        let h = &mut inputs.hydrology;
-        let r = &mut inputs.relief;
-        ui.colored_label(GOLD, format!("Valley · spillway {}", h.spillway.id));
-        if self.editor.valley_busy() {
-            ui.label(format!(
-                "Seed {} · {} m peak\n{} m half-pass\n{} mm/day runoff · {} L/s",
-                r.seed, r.peak, r.half_pass, h.runoff_mm_day, h.spillway.release_lps
-            ));
-        } else {
-            ui.add_enabled_ui(!self.editor.dragging(), |ui| {
-                egui::Grid::new("valley").num_columns(2).show(ui, |ui| {
-                    ui.label("Land seed");
-                    ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(&mut r.seed));
-                        if ui.button("Next").clicked() {
-                            r.seed = r.seed.wrapping_add(1);
-                        }
-                    });
-                    ui.end_row();
-                    ui.label("Peak");
-                    ui.add(
-                        egui::DragValue::new(&mut r.peak)
-                            .range(1.0..=16.)
-                            .speed(0.1)
-                            .suffix(" m"),
-                    );
-                    ui.end_row();
-                    ui.label("Half-pass");
-                    ui.add(
-                        egui::DragValue::new(&mut r.half_pass)
-                            .range(4..=18)
-                            .suffix(" m"),
-                    );
-                    ui.end_row();
-                    ui.label("Runoff");
-                    ui.add(
-                        egui::DragValue::new(&mut h.runoff_mm_day)
-                            .range(0..=100)
-                            .suffix(" mm/day"),
-                    );
-                    ui.end_row();
-                    ui.label("Release");
-                    ui.add(
-                        egui::DragValue::new(&mut h.spillway.release_lps)
-                            .range(50..=8000)
-                            .speed(10.)
-                            .suffix(" L/s"),
-                    );
-                    ui.end_row();
-                });
-            });
-        }
-        match valley.state {
-            State::Idle => {
-                let current = Inputs::read(&self.editor.session.world).unwrap();
-                if self.editor.session.trial.is_some()
-                    && (valley.undo.is_some() || current != valley.original)
-                {
-                    ui.colored_label(GOLD, "Undo or reset ends this trial");
-                }
-                ui.add_enabled_ui(!self.editor.dragging(), |ui| {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(current != inputs, egui::Button::new("Preview valley"))
-                            .clicked()
-                        {
-                            command = Some(Edit::Solve(Solve::Preview));
-                        }
-                        if ui
-                            .add_enabled(valley.undo.is_some(), egui::Button::new("Undo valley"))
-                            .clicked()
-                        {
-                            command = Some(Edit::Solve(Solve::Undo));
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add_enabled(
-                                current != valley.original,
-                                egui::Button::new("Reset valley"),
-                            )
-                            .on_hover_text(
-                                "Restore opening terrain and water; keep authored sites and roads",
-                            )
-                            .clicked()
-                        {
-                            command = Some(Edit::Solve(Solve::Reset));
-                        }
-                        if current != inputs && ui.button("Discard draft").clicked() {
-                            command = Some(Edit::Cancel);
-                        }
-                    });
-                });
-                if current != inputs {
-                    ui.colored_label(MUTED, "Draft · map unchanged");
-                }
-            }
-            State::Solving { .. } => {
-                ui.label("Checking land and drainage…");
-                ui.ctx().request_repaint();
-            }
-            State::Preview { cover, .. } => {
-                ui.colored_label(GOLD, "Preview · not committed");
-                if cover.generated > 0 {
-                    ui.label(format!(
-                        "{} of {} trees and rocks replanted on the new land",
-                        cover.moved, cover.generated
-                    ));
-                }
-                if self.editor.session.trial.is_some() {
-                    ui.label("Commit ends the current trial");
-                }
-                ui.horizontal(|ui| {
-                    if ui.button("Commit valley").clicked() {
-                        command = Some(Edit::Commit);
-                    }
-                    if ui.button("Cancel").clicked()
-                        || ui.input(|i| i.key_pressed(egui::Key::Escape))
-                    {
-                        command = Some(Edit::Cancel);
-                    }
-                });
-            }
-        }
+        let panel = Panel {
+            draft: valley.draft,
+            current: Inputs::read(&self.editor.session.world).unwrap(),
+            original: valley.original,
+            undo: valley.undo.is_some(),
+            phase: match &valley.state {
+                State::Idle => Phase::Idle,
+                State::Solving { .. } => Phase::Solving,
+                State::Preview { cover, .. } => Phase::Preview(Some(*cover)),
+            },
+            trial: self.editor.session.trial.is_some(),
+            locked: self.editor.dragging(),
+        };
+        let side = valley.draft.relief.side;
+        let (staged, command) = panel.show(ui);
         if ui.button("Frame terrain").clicked() {
-            self.navigation.frame_terrain(inputs.relief.side);
+            self.navigation.frame_terrain(side);
         }
-        if inputs != valley.draft {
+        if let Some(inputs) = staged {
             self.apply_plan(ui, Edit::Stage(inputs));
         }
         if let Some(edit) = command {

@@ -1046,3 +1046,62 @@ fn streamed_sweep_accepts_4096_contacts_but_not_4097() {
         "physical sweep exceeds contact budget"
     );
 }
+
+#[test]
+fn new_land_under_a_stream_is_the_resident_edit_and_a_refusal_changes_nothing() {
+    let pkg = Package::new(RIVER);
+    let mut s = pkg.stream();
+    let run = |s: &mut Stream, line: serde_json::Value| {
+        let reply = s.execute(serde_json::from_value(line).unwrap())?;
+        Ok::<_, String>(serde_json::to_string(&reply).unwrap())
+    };
+    let hydrology = pkg.resident().world.hydrology.unwrap();
+    let terrain = |seed: u32, half_pass: u8| {
+        let relief = crate::Relief {
+            seed,
+            side: 384,
+            peak: 14.,
+            half_pass,
+        };
+        Action::Terrain { relief, hydrology }
+    };
+    // A session road, closed, and a grain carrier under way.
+    for line in [
+        json!({"op":"focus","at":[0,0]}),
+        json!({"op":"settle"}),
+        json!({"op":"road","id":"lane","points":[[-9,20],[-9,40]]}),
+        json!({"op":"road_closure","id":"lane","action":"close"}),
+        json!({"op":"supply","plan":{"crews":[{"home":"plot3","count":1}],
+            "stock":[{"site":"plot3","good":"grain","units":1}],
+            "requests":[{"from":"plot3","to":"plot2","good":"grain","units":1}]}}),
+        json!({"op":"step","ticks":30}),
+    ] {
+        run(&mut s, line).unwrap();
+    }
+    // A pass too narrow for the plots is refused; the delivery carries on.
+    let census = run(&mut s, json!({"op":"census"})).unwrap();
+    assert!(s.execute(terrain(73, 9)).is_err());
+    assert_eq!(run(&mut s, json!({"op":"census"})).unwrap(), census);
+    run(&mut s, json!({"op":"step","ticks":1})).unwrap();
+    // New land is the resident terrain edit; the session's road and its
+    // closure are taken again, and the trial ends as it does resident.
+    s.execute(terrain(74, 10)).unwrap();
+    assert!(s.execute(Action::Census {}).is_err());
+    let mut resident = pkg.resident();
+    let Action::Terrain { relief, hydrology } = terrain(74, 10) else {
+        unreachable!()
+    };
+    resident
+        .execute(Command::Terrain { relief, hydrology })
+        .unwrap();
+    run(&mut s, json!({"op":"settle"})).unwrap();
+    let grid = &resident.world.relief.as_ref().unwrap().grid;
+    for at in [[30., 74.], [-20., 10.], [9., -30.]] {
+        let Reply::Surface { elevation, .. } = s.execute(Action::Surface { at }).unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(elevation, grid.height(at.into()), "{at:?}");
+    }
+    let reopen = json!({"op":"road_closure","id":"lane","action":"open"});
+    assert!(run(&mut s, reopen).unwrap().contains(r#""closed":false"#));
+}

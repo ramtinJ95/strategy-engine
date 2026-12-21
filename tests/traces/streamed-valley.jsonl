@@ -1,0 +1,20 @@
+{"op":"capture"}
+{"op":"stage_valley","half_pass":9}
+{"op":"click","label":"Preview valley"}
+{"op":"settle"}
+{"op":"click","label":"Discard draft"}
+{"op":"stage_valley","seed":74}
+{"op":"click","label":"Preview valley"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Cancel"}
+{"op":"settle"}
+{"op":"stage_valley","seed":74}
+{"op":"click","label":"Preview valley"}
+{"op":"settle"}
+{"op":"click","label":"Commit valley"}
+{"op":"settle"}
+{"op":"capture"}
+{"op":"click","label":"Undo valley"}
+{"op":"settle"}
+{"op":"capture"}

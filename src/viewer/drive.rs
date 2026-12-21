@@ -42,8 +42,9 @@ pub enum Action {
     /// Primary click at the centre of one exact text label. A label
     /// scrolled out of its panel is first scrolled into view.
     Click { label: String },
-    /// Set resident valley controls by value. Omitted values keep their draft;
-    /// use Preview valley and Commit valley to solve and publish as usual.
+    /// Set the valley controls of a resident river plan or the streamed
+    /// valley by value. Omitted values keep their draft; use Preview valley
+    /// and Commit valley to solve and publish as usual.
     StageValley {
         seed: Option<u32>,
         peak: Option<f32>,
@@ -166,7 +167,7 @@ struct View<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     recipe: Option<crate::Recipe>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    valley: Option<&'a super::valley::Valley>,
+    valley: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     copied_text: Option<&'a str>,
     labels: &'a [(String, [f32; 2])],
@@ -479,6 +480,10 @@ impl Driver {
                 });
             }
             Action::Settle {} => {
+                // New streamed land bakes off the frame thread; take it first.
+                if let Mode::Survey(s) = &mut self.viewer.mode {
+                    s.poll_valley(&self.viewer.renderer, std::time::Duration::from_secs(120));
+                }
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
                 loop {
                     if let Mode::Edit(w) = &mut self.viewer.mode
@@ -517,10 +522,17 @@ impl Driver {
                 runoff_mm_day,
                 release_lps,
             } => {
-                let Mode::Edit(w) = &mut self.viewer.mode else {
-                    return Err("Open a resident river plan".into());
+                let draft = super::valley::Draft {
+                    seed,
+                    peak,
+                    half_pass,
+                    runoff_mm_day,
+                    release_lps,
                 };
-                w.stage_valley(seed, peak, half_pass, runoff_mm_day, release_lps)?;
+                match &mut self.viewer.mode {
+                    Mode::Edit(w) => w.stage_valley(draft)?,
+                    Mode::Survey(s) => s.stage_valley(draft)?,
+                }
                 self.paint(vec![])?;
             }
             Action::Click { label } => {
@@ -620,7 +632,12 @@ impl Driver {
                 editor_error,
                 saved: edit.and_then(|w| w.editor.saved.as_deref()),
                 recipe: edit.and_then(|w| w.editor.recipe),
-                valley: edit.and_then(|w| w.editor.valley.as_ref()),
+                valley: match &v.mode {
+                    Mode::Edit(w) => w.editor.valley.as_ref().map(|valley| {
+                        serde_json::to_value(valley).expect("valley state serializes")
+                    }),
+                    Mode::Survey(s) => s.valley_state(),
+                },
                 copied_text: self.copied.as_deref(),
                 labels: &self.labels,
                 stats: v.stats,
