@@ -960,9 +960,11 @@ impl Viewer {
         // the minute, so its label and the light describe the same frame.
         // A sizing pass must not reset the frame's accumulated step time.
         if ui.ctx().current_pass_index() == 0 {
-            if let Mode::Edit(w) = &mut self.mode {
-                w.playback
-                    .begin_frame(ui, &mut w.editor, &mut self.recording);
+            match &mut self.mode {
+                Mode::Edit(w) => w
+                    .playback
+                    .begin_frame(ui, &mut w.editor, &mut self.recording),
+                Mode::Survey(s) => s.begin_frame(ui, &mut self.recording),
             }
             if ui.input(|i| pressed_once(i, Key::F6)) {
                 self.daylight_panel = !self.daylight_panel;
@@ -979,7 +981,7 @@ impl Viewer {
                     ui.separator();
                 }
                 egui::ScrollArea::vertical().show(ui, |ui| match &mut self.mode {
-                    Mode::Survey(s) => s.sidebar(ui),
+                    Mode::Survey(s) => s.sidebar(ui, &mut self.recording),
                     Mode::Edit(w) => sidebar(ui, w, &mut self.recording),
                 });
                 if let (Some(refresh), Mode::Edit(w)) = (clock, &self.mode) {
@@ -1070,6 +1072,7 @@ impl Viewer {
             ),
             Mode::Survey(s) => {
                 s.overlay(ui, rect);
+                sample.step = s.playback.step_time;
                 sample.streaming = s
                     .status
                     .as_ref()

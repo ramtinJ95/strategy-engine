@@ -16,7 +16,7 @@ use std::{
 
 type Saved = Result<(i64, BTreeSet<Key>), String>;
 type Loaded = Result<(Chunk, Option<RegionMeshes>), String>;
-type Setup = (Result<Prepared, String>, Stats);
+pub(super) type Setup = (Result<Prepared, String>, Stats);
 enum Job {
     Stop,
     Load(Key),
@@ -204,6 +204,20 @@ impl Worker {
     // Tool barrier. The worker holds the only connection and this borrow
     // excludes publication of a new save revision until the answer returns.
     pub fn prepare(&mut self, revision: i64, request: Request) -> Result<Prepared, String> {
+        let rx = self.request_setup(revision, request)?;
+        let (result, _stats) = rx.recv().map_err(|e| e.to_string())?;
+        #[cfg(test)]
+        {
+            self.stats = _stats;
+        }
+        result
+    }
+
+    pub fn request_setup(
+        &self,
+        revision: i64,
+        request: Request,
+    ) -> Result<Receiver<Setup>, String> {
         if self.probing.is_some() {
             return Err("physical read already pending".into());
         }
@@ -215,12 +229,7 @@ impl Worker {
         self.jobs
             .try_send(Job::Prepare(revision, request, nav, tx))
             .map_err(|e| e.to_string())?;
-        let (result, _stats) = rx.recv().map_err(|e| e.to_string())?;
-        #[cfg(test)]
-        {
-            self.stats = _stats;
-        }
-        result
+        Ok(rx)
     }
 
     pub fn save(&self, changes: Vec<Change>, active: Option<Arc<Owners>>) -> Saved {

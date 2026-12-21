@@ -302,10 +302,10 @@ impl Leg {
         }))
     }
 
-    fn pose(&self, world: &World, a: &Agent) -> crate::Pose {
+    fn pose(&self, ground: &impl crate::motion::Footing, a: &Agent) -> crate::Pose {
         let trip = &self.forecast;
         trip.foot_pose(
-            world,
+            ground,
             a.position,
             trip.goal(a.elapsed).min(trip.distance),
             (a.state == State::Walking).then_some(a.elapsed),
@@ -906,9 +906,44 @@ impl Traffic {
         })
     }
 
+    #[cfg(feature = "viewer")]
+    pub(crate) fn actor_pins(&self) -> Vec<[f64; 2]> {
+        use glam::Vec3Swizzles;
+        // Keep the doorway while queued or waiting for the rest of the crew.
+        // Ask for the next metre before a seam, not after the actor crosses.
+        let mut pins = Vec::new();
+        for a in &self.agents {
+            if a.state == State::Idle {
+                continue;
+            }
+            let leg = self.lanes[a.lane].leg_for(a);
+            let trip = &leg.forecast;
+            let at = match a.state {
+                State::Arrived => trip.position,
+                _ => a.position.unwrap_or(trip.points[0]),
+            };
+            pins.push(at.xz().to_array());
+            if a.state == State::Walking {
+                let ahead = (trip.goal(a.elapsed) + 1.).min(trip.distance);
+                pins.push(leg.point(ahead).0.xz().to_array());
+            }
+        }
+        pins
+    }
+
     pub(crate) fn poses(
         &self,
         world: &World,
+        output: &mut Frame,
+        camera: crate::Camera,
+        floor: f32,
+    ) {
+        self.poses_on(|_| Some(world), output, camera, floor);
+    }
+
+    pub(crate) fn poses_on<'a, G: crate::motion::Footing + 'a>(
+        &self,
+        footing: impl Fn(DVec3) -> Option<&'a G>,
         output: &mut Frame,
         camera: crate::Camera,
         floor: f32,
@@ -918,6 +953,7 @@ impl Traffic {
             let Some(p) = a.position.filter(|p| visible(*p)) else {
                 continue;
             };
+            let Some(ground) = footing(p) else { continue };
             let lane = &self.lanes[a.lane];
             let leg = lane.leg_for(a);
             let trip = &leg.forecast;
@@ -925,7 +961,7 @@ impl Traffic {
                 p,
                 DVec3::new(WIDTH, HEIGHT, WIDTH),
                 trip.heading_at(a.next),
-                leg.pose(world, a),
+                leg.pose(ground, a),
             );
             output.push(pose, lane.carrying(a));
         }
