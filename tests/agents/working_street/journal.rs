@@ -1015,6 +1015,22 @@ fn run(workers: &str, input: &str, code: i32) -> String {
 }
 
 #[test]
+fn journal_counts_cr_against_the_limit_and_drains_oversized_lines() {
+    let reset = r#"{"op":"reset"}"#;
+    let exact = format!("{reset}{}", " ".repeat((2 << 20) - reset.len()));
+    let input = format!(
+        "{exact}\n{exact}\r\n{exact}{}\n{reset}",
+        " ".repeat(2 << 20)
+    );
+    let applied = "{\"result\":\"applied\"}\n";
+    let refused = "{\"result\":\"error\",\"error\":\"journal input exceeds 2 MiB\"}\n";
+    assert_eq!(
+        run("1", &input, 1),
+        format!("{applied}{refused}{refused}{applied}")
+    );
+}
+
+#[test]
 fn journal_wire_replays_one_worker_recording_on_four() {
     let source = include_str!("../../../scenes/avenues.jsonl");
     let script = format!(
