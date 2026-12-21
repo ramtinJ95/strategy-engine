@@ -170,15 +170,19 @@ Resident and bake-only revisions do not consult `extent.json`.
 
 The plan uses the [existing file and collection limits](#open-a-named-scenario-revision)
 and must be one `map` (`authored source requires one map`). Then read one
-regular UTF-8 descriptor of at most 4,096 bytes. Require exactly the four
+regular UTF-8 descriptor of at most 4,096 bytes. Both inputs must be regular
+files: symlinks and FIFOs are refused. Require exactly the four descriptor
 fields shown: unsigned 32-bit version, two signed 32-bit origin coordinates,
 two unsigned 32-bit counts and a generator name. Malformed JSON, missing,
 duplicate, extra or mistyped fields give `invalid extent descriptor`.
 Check `unsupported extent version` before `unsupported exterior generator`.
+JSON escapes are accepted in keys and values: `"vers\u0069on"` and
+`"flat\u002ddry-v1"` decode to `"version"` and `"flat-dry-v1"`.
 
 `digest_for_layout` takes a supplied 64-character lowercase hex layout
-digest, not a claim that the layout belongs to this plan. Use fingerprint
-v2 section `authored/1`: feed the exact plan’s `source` digest and then
+digest, not a claim that the layout belongs to this plan. Use
+[fingerprint v2 section](#format-2-bake-digests) `authored/1`: feed
+the exact plan’s `source` digest and then
 `layout` as framed hex strings, followed by version, origin, counts and
 exterior in that order. Integers are little-endian. Prefix each string
 with its byte length and each pair with its count (2), both `u64`.
