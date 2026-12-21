@@ -336,6 +336,11 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Match [opposing traffic and a held shuttle](testing.md#run-opposing-traffic-off-camera) to resident waits and arrival ticks across unloaded region boundaries
 - [ ] Match [supply grants, stock and custody across an unloaded pass](testing.md#deliver-stock-across-an-unloaded-pass) to the resident trial
 - [ ] [Import a dry crossing](testing.md#import-a-dry-crossing) and match both levels, stair delivery and custody across a four-region corner
+- [ ] Carry a running clock through a crossing and match the resident plan fingerprint after each step; import currently requires fixed time
+- [ ] Avoid buffering non-route payloads twice in the crossing decoder (review: a 46 MB line with an unknown tag peaked at 1,283 MiB versus 58 MiB resident)
+- [ ] Align crossing and resident error wording for invalid command lines, or document deliberate differences
+- [ ] Derive the 0.22 m centre offset and the two ore deliveries at ticks 2,551 and 3,151 by hand, not just from replay pins
+- [ ] Verify the crossing plan fingerprint against the assembled pages if accepting packages without a trusted import receipt; the revision checks integrity, not authenticity
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
 - [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)

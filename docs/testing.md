@@ -2715,22 +2715,40 @@ waiting. The north-to-east route changes level only from `[-7,21]` to
 its first ore on that tick. Expect `[360,0]`, `[720,0]`, `[2551,1]`,
 `[3151,2]`. These small trials do not force parallel dispatch.
 
-Keep the revision returned at import. It binds the exact source bytes
-and the index, including every page digest. A different revision or a
-Highlands package fails on open; a changed page fails on its next load.
-Import requires a new output path and validates before creating it.
+Keep the revision returned at import separately from the package. It
+binds the source bytes and the index, including every page digest. A
+different revision or a Highlands package fails on open; a changed page
+fails on its next load. This checks integrity, not authenticity. A writer
+who replaces both file and receipt can also replace the plan fingerprint;
+open does not reconstruct the plan from every page to verify it.
+
+Use regular files, not symlinks or pipes. Import validates the source,
+writes and syncs a temporary file beside the destination, then publishes
+it without replacing an existing file. Open rejects non-regular or oversized
+packages with `expected regular crossing package up to 1114124 bytes`.
+The directory must list distinct 48 m cells in key order within the 8 × 8
+grid, with lower bounds no greater than upper bounds on each axis.
 
 This read-only format accepts one `map` followed only by `road` commands:
 one east–west dry span with optional stairs, no relief, water, terraces,
-banks or explicit site levels. Keep IDs within 64 ASCII bytes, site and
-span centres and road points within ±192 m, and at most 64 sites up to
-8 m per side. Source and index are each limited to 64 KiB. Allow 26 road
-points (including generated roads), plus 32 doorway path points. The
-span and connections stay indexed; 48 m owner pages store site plans
-(16 KiB encoded, 1 MiB assembled, two pages). The same setup limits as
-streamed traffic apply. No page reads during ticks, rendering, edits or
-Highlands saves. In addition to the replay commands, `resident`, `census`,
-`supply_plan` and `clear_motion` are available.
+banks or explicit site levels. A fixed `environment.minute` is fine. A
+running clock fails import with `environment progression is not supported`:
+the plan fingerprint is fixed at import. Keep IDs within 64 ASCII bytes,
+site and span centres and road points within ±192 m, and at most 64 sites
+up to 8 m per side. Source and index are each limited to 64 KiB. Allow 26
+road points (including generated roads), plus 32 doorway path points.
+
+The span and connections stay indexed. The cache holds at most two owner
+pages of site plans (16 KiB encoded, 1 MiB assembled per page). Each
+setup allows 16,384 page visits including cache hits, 4,096 contacts (best
+terrain contact per cast plus site contacts), and 16 distinct legs by
+direction and width. These limits do not bound process RSS or demonstrate
+whole-map streaming.
+
+Ticks do not read pages. In addition to the replay commands, `resident`,
+`census`, `supply_plan` and `clear_motion` are available. This is not a
+save format or a Highlands session. There is no rendering, editing or
+crossing schema flag; `--regions --schema` describes Highlands.
 
 ## Cross a terrace
 
