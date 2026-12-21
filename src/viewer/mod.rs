@@ -138,25 +138,47 @@ struct Workbench {
     last_frame: Frame,
 }
 
+fn heading_text(title: &str) -> RichText {
+    RichText::new(title).color(GOLD).size(11.).strong()
+}
+
 fn heading(ui: &mut Ui, title: &str) {
-    ui.label(RichText::new(title).color(GOLD).size(11.).strong());
+    ui.label(heading_text(title));
     ui.add_space(6.);
 }
 
-fn daylight_controls(ui: &mut Ui, mode: &mut Mode) {
+// A single step is handled below the clock. Refresh just its text in
+// place, preserving label order without replaying input or drawing twice.
+fn clock_heading(ui: &mut Ui, current: u16) -> impl FnOnce(&Ui, u16) + use<> {
+    let title = |m: u16| heading_text(&format!("TIME   {:02}:{:02}", m / 60, m % 60));
+    let slot = ui.ctx().graphics_mut(|g| g.entry(ui.layer_id()).next_idx());
+    let label = ui.label(title(current));
+    ui.add_space(6.);
+    move |ui, minute| {
+        if minute != current && ui.is_rect_visible(label.rect) {
+            let text = egui::WidgetText::from(title(minute)).into_galley(
+                ui,
+                None,
+                ui.available_width(),
+                egui::FontSelection::Default,
+            );
+            ui.painter()
+                .set(slot, egui::Shape::galley(label.rect.min, text, GOLD));
+        }
+    }
+}
+
+fn daylight_controls(ui: &mut Ui, mode: &mut Mode) -> Option<impl FnOnce(&Ui, u16) + use<>> {
     use crate::{Command, Environment};
 
     let Mode::Edit(w) = mode else {
         ui.colored_label(GOLD, "Streamed views support noon only");
-        return;
+        return None;
     };
     let editor = &mut w.editor;
     let current = editor.session.world.environment.minute();
     let mut minute = current;
-    heading(
-        ui,
-        &format!("TIME   {:02}:{:02}", current / 60, current % 60),
-    );
+    let refresh = clock_heading(ui, current);
     ui.add_enabled_ui(!editor.dragging(), |ui| {
         ui.horizontal_wrapped(|ui| {
             for (label, time) in [
@@ -197,6 +219,7 @@ fn daylight_controls(ui: &mut Ui, mode: &mut Mode) {
         // the light in Frame. Invalidate the image, not the geometry.
         w.rendered = None;
     }
+    Some(refresh)
 }
 
 // With the other dimensions fixed the valid steps are contiguous: a
@@ -825,22 +848,26 @@ impl Viewer {
     fn show(&mut self, ui: &mut Ui) -> Result<Rect, String> {
         self.recording.lap(|p| &mut p.ui_ns);
         let start = self.profiler.begin(ui).then(Instant::now);
-        // Consume due simulation ticks before the time panel reads the
-        // minute, so its label and the light describe the same frame.
-        if let Mode::Edit(w) = &mut self.mode {
-            w.playback
-                .begin_frame(ui, &mut w.editor, &mut self.recording);
-        }
-        if ui.ctx().current_pass_index() == 0 && ui.input(|i| pressed_once(i, Key::F6)) {
-            self.daylight_panel = !self.daylight_panel;
+        // Consume due simulation ticks on pass 0 before the time panel reads
+        // the minute, so its label and the light describe the same frame.
+        // A sizing pass must not reset the frame's accumulated step time.
+        if ui.ctx().current_pass_index() == 0 {
+            if let Mode::Edit(w) = &mut self.mode {
+                w.playback
+                    .begin_frame(ui, &mut w.editor, &mut self.recording);
+            }
+            if ui.input(|i| pressed_once(i, Key::F6)) {
+                self.daylight_panel = !self.daylight_panel;
+            }
         }
         egui::Panel::left("tools")
             .exact_size(244.)
             .resizable(false)
             .frame(egui::Frame::NONE.fill(INK).inner_margin(18))
             .show(ui, |ui| {
+                let mut clock = None;
                 if self.daylight_panel {
-                    daylight_controls(ui, &mut self.mode);
+                    clock = daylight_controls(ui, &mut self.mode);
                     ui.separator();
                 }
                 egui::ScrollArea::vertical().show(ui, |ui| match &mut self.mode {
@@ -854,6 +881,9 @@ impl Viewer {
                         &mut self.recording,
                     ),
                 });
+                if let (Some(refresh), Mode::Edit(w)) = (clock, &self.mode) {
+                    refresh(ui, w.editor.session.world.environment.minute());
+                }
             });
         let (rect, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());

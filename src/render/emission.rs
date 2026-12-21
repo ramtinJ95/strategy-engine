@@ -7,14 +7,23 @@ use crate::{
 };
 use glam::Vec3;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Preview {
+    lantern_caps: bool,
+    door_glass: bool,
+    #[serde(default)]
+    warm_dusk: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Lamps {
     lantern_caps: bool,
     door_glass: bool,
 }
 
 pub(crate) struct Emission {
+    pub(crate) warm_dusk: bool,
     pub(super) lamps: Lamps,
     pub(super) geometry: Option<Geometry>,
 }
@@ -36,12 +45,25 @@ impl Session {
         if !source.trim_start().starts_with('{') {
             return Err("emission fixture requires an object".into());
         }
-        let lamps: Lamps = serde_json::from_str(source).map_err(|e| e.to_string())?;
-        if !lamps.lantern_caps && !lamps.door_glass {
+        let Preview {
+            lantern_caps,
+            door_glass,
+            warm_dusk,
+        } = serde_json::from_str(source).map_err(|e| e.to_string())?;
+        if !lantern_caps && !door_glass && !warm_dusk {
             return Err("emission fixture needs a cap or pane selection".into());
         }
-        if self.emission.as_ref().is_none_or(|old| old.lamps != lamps) {
+        let lamps = Lamps {
+            lantern_caps,
+            door_glass,
+        };
+        if let Some(old) = &mut self.emission
+            && old.lamps == lamps
+        {
+            old.warm_dusk = warm_dusk;
+        } else {
             self.emission = Some(Box::new(Emission {
+                warm_dusk,
                 lamps,
                 geometry: None,
             }));

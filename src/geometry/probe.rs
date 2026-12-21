@@ -111,10 +111,14 @@ impl Cast {
         self.interval(bounds).map(|(enter, _)| enter)
     }
 
-    pub(crate) fn reaches(mut self, bounds: [DVec3; 2]) -> bool {
+    pub(crate) fn broad_phase(mut self) -> Self {
         // Conservative relative to the nanometre tolerance in contact().
         self.half += DVec3::splat(1e-8);
-        self.entry(bounds).is_some()
+        self
+    }
+
+    pub(crate) fn reaches(self, bounds: [DVec3; 2]) -> bool {
+        self.broad_phase().entry(bounds).is_some()
     }
 
     // Swept separating-axis test. On each axis, clip the time interval
