@@ -415,8 +415,45 @@ impl Canonical for crate::Barrier {
         tag.feed(out);
     }
 }
-record!(Construction: archetype, roof, eave_lip, crown_clearance, front_bay, side_bay, plaster,
-    tile);
+// A plan without a wing keeps its earlier digest.
+impl Canonical for Construction {
+    fn feed(&self, out: &mut Section) {
+        let Self {
+            archetype,
+            roof,
+            eave_lip,
+            crown_clearance,
+            front_bay,
+            side_bay,
+            plaster,
+            tile,
+            wing,
+        } = self;
+        archetype.feed(out);
+        roof.feed(out);
+        eave_lip.feed(out);
+        crown_clearance.feed(out);
+        front_bay.feed(out);
+        side_bay.feed(out);
+        plaster.feed(out);
+        tile.feed(out);
+        if let Some(wing) = wing {
+            wing.feed(out);
+        }
+    }
+}
+
+impl Canonical for crate::kit::Wing {
+    fn feed(&self, out: &mut Section) {
+        let crate::kit::Wing::Joined {
+            offset,
+            width,
+            depth,
+        } = *self;
+        [7u8, 0].feed(out);
+        [offset, width, depth].feed(out);
+    }
+}
 record!(Bounds: min, max);
 record!(Hit: site, part, level, position, distance);
 

@@ -14,6 +14,8 @@ const LAP: f32 = 0.02;
 
 const UP: Vec3 = Vec3::Y;
 
+mod wing;
+
 // Assemble the kit locally, then translate the whole model once. Share
 // the coarsest f32 spacing anywhere on the parcel, including its trim.
 // A sum of grid coordinates is exact on both sides of an exponent change.
@@ -96,8 +98,27 @@ impl Site {
     }
 }
 
+/// A back wing in the body's frame: its centre on the floor, the unit
+/// normal of the body's back wall and the unit vector along it, its width
+/// along that wall and its depth away from it, then its wall and rise.
+struct WingFrame {
+    center: Vec3,
+    back: Vec3,
+    side: Vec3,
+    width: f32,
+    depth: f32,
+    wall: f32,
+    rise: f32,
+    /// The body's side bays and eave projection, which the wing repeats.
+    bay: Bay,
+    lip: f32,
+}
+
 impl Model {
     pub(super) fn house(&mut self, site: &Site, plaster: Paint, tile: Paint, kit: &BuildingKit) {
+        // A back wing leaves the body the front of the parcel.
+        let body = site.body();
+        let site = &*body;
         let fitted = site.construction.is_some();
         let grid = Grid::for_site(site);
         let origin = ground(site.center, 0.);
@@ -120,6 +141,25 @@ impl Model {
         };
         let hearth = (w.min(d) >= 3.).then(|| c - front * (depth * 0.5 - 0.55));
         let wheel_end = site.wheel_end();
+        let wing = site
+            .construction
+            .and_then(|k| Some((k, k.wing?)))
+            .map(|(k, wing)| {
+                let (width, offset) = wing.span();
+                let (wall, rise) = wing.walls(site);
+                let side = front.cross(UP);
+                WingFrame {
+                    center: c - front * ((depth + wing.depth()) * 0.5) + side * offset,
+                    back: -front,
+                    side,
+                    width,
+                    depth: wing.depth(),
+                    wall,
+                    rise,
+                    bay: k.side_bay,
+                    lip: kit.eaves(k),
+                }
+            });
         self.section(Part::Floor, |m| {
             m.block(
                 c + UP * 0.07,
@@ -135,6 +175,9 @@ impl Model {
             );
             if let Some(end) = wheel_end {
                 m.mill_yard(end, width, depth);
+            }
+            if let Some(wing) = &wing {
+                m.wing_floor(wing, kit);
             }
         });
         self.section(Part::Wall, |m| {
@@ -184,6 +227,9 @@ impl Model {
                 m.waterwheel(end, width, depth, wall, rotor);
             } else if site.loading_bay() {
                 m.loading_canopy(front, width, depth);
+            }
+            if let Some(wing) = &wing {
+                m.wing_walls(wing, kit, plaster);
             }
         });
         let t = UP.cross(front);
@@ -241,6 +287,10 @@ impl Model {
                 lip: site.construction.map_or(0., |c| kit.eaves(c)),
             };
             m.roof(&frame, kit, site, tile);
+            // The wing's roof lifts with the body's.
+            if let Some(wing) = &wing {
+                m.wing_roof(wing, kit, site, plaster, tile);
+            }
             #[cfg(test)]
             {
                 m.shell_end = m.pieces.len();

@@ -970,3 +970,62 @@ fn only_the_resolved_lip_controls_door_clearance() {
         }
     }
 }
+
+#[test]
+fn joined_wing_stands_behind_the_body_under_its_eaves() {
+    use crate::geometry::{Model, Shape};
+    let mut terrace = Session::default();
+    for line in include_str!("../../scenes/terrace.jsonl").lines() {
+        terrace
+            .execute(serde_json::from_str(line).unwrap())
+            .unwrap();
+    }
+    // The north door's body takes the front 5 m; the wing the back 4 m,
+    // 4 m wide and 1.5 m to the right (+x) of the body's centre line.
+    let mut site = terrace.world.sites["range"].plan.clone();
+    site.center = glam::DVec2::ZERO;
+    let mut w = World::default();
+    w.place("range".into(), site.clone()).unwrap();
+    let cover = |x, z| w.shelter([x, 2., z], [0.; 2]).unwrap().map(|h| h.part);
+    assert_eq!(cover(1.5, 2.5), Some(Part::Roof));
+    assert_eq!(cover(-3., 2.5), None);
+    // Everything wholly behind the body's eave stays under its eaves.
+    let wall = site.wall_height.unwrap();
+    let behind = 0.5 + kit().unwrap().lip(Roof::Gable) + 0.05;
+    let model = Model::build("range", &site, 0., 0.);
+    let mut seen = 0;
+    for &(shape, _) in &model.pieces {
+        let top = match shape {
+            Shape::Triangle(points) => points
+                .iter()
+                .filter(|p| p.z > behind)
+                .map(|p| p.y)
+                .reduce(f32::max),
+            Shape::Block { .. } => {
+                let [lo, hi] = Model::footprint(std::iter::once(shape));
+                (lo.z > f64::from(behind)).then_some(hi.y as f32)
+            }
+        };
+        if let Some(top) = top {
+            assert!(top < wall, "{shape:?}");
+            seen += 1;
+        }
+    }
+    assert!(seen > 0);
+    // The body's pitch over a wider wing would drop its walls too low,
+    // and a wing has to stand within the back wall.
+    let kit = kit().unwrap();
+    let mut c = site.construction.unwrap();
+    for (offset, width, fits) in [(0., 4., true), (0., 6., false), (2.5, 4., false)] {
+        c.wing = Some(Wing::Joined {
+            offset,
+            width,
+            depth: 4.,
+        });
+        assert_eq!(
+            kit.validate(&site, Side::North, c).is_ok(),
+            fits,
+            "{offset} {width}"
+        );
+    }
+}
