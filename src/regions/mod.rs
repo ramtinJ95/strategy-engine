@@ -665,10 +665,15 @@ impl Cache {
                 prepared,
                 report,
                 added,
+                gate_owner,
             } => {
                 if report.stranded.is_empty() {
                     self.worker.navigation = Some(navigation);
                     self.prepared = prepared;
+                    if let Some(key) = gate_owner {
+                        self.retain(|k| *k != key);
+                        self.layout += 1;
+                    }
                 }
                 if added {
                     Reply::Road(report)

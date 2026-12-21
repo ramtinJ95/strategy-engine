@@ -75,6 +75,7 @@ pub(super) struct Editor {
     pub dirty: bool,
     pub recipe: Option<Recipe>,
     pub wall: Option<Vec<[i32; 2]>>,
+    pub gate_road: Option<String>,
     pub valley: Option<super::valley::Valley>,
     pub road_draft: Option<Vec<[f64; 2]>>,
     initial_recipe: Option<Recipe>,
@@ -202,6 +203,7 @@ impl Editor {
             initial_recipe: None,
             recipe: None,
             wall: None,
+            gate_road: None,
             valley: super::valley::Valley::new(&session.world),
             session,
             selected: None,
@@ -324,6 +326,7 @@ impl Editor {
                 self.edit(Command::Wall {
                     id: id.clone(),
                     points: [start, tower, p],
+                    gate: self.gate_road.clone(),
                 });
                 if self.error.is_none() {
                     self.selected = Some(id);
@@ -412,7 +415,10 @@ impl Editor {
             command,
             Command::SetTime { .. } | Command::SetWeather { .. }
         );
-        self.error = self.session.execute(command).err();
+        self.error = match self.session.execute(command) {
+            Ok(Reply::RoadClosure(report)) => report.stranded.into_iter().next().map(|no| no.error),
+            other => other.err(),
+        };
         self.dirty |= geometry_edit && self.error.is_none();
     }
 
