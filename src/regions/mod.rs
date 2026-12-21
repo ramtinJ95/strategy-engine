@@ -119,20 +119,25 @@ pub enum Action {
         #[schemars(length(min = 1, max = 256))]
         flows: Vec<traffic::Flow>,
     },
-    /// Prepare all supply requests and stations before dispatch. Requires --navigation.
+    /// Assign idle crews to delivery requests using finite inventory.
     Supply {
         plan: traffic::SupplyPlan,
     },
+    /// Add goods to a site without interrupting active deliveries.
     Restock {
         stock: traffic::Stock,
     },
+    /// Increase demand on one existing request by zero-based index.
     Reorder {
         request: usize,
         units: u32,
     },
+    /// Export inventory and remaining jobs when crews are home and machines idle.
     SupplyPlan {},
+    /// Active supply tickets and the newest custody events, or a page starting at since (inclusive).
     CustodyTrace {
         since: Option<u64>,
+        /// Defaults to 64.
         #[schemars(range(min = 1, max = 256))]
         limit: Option<usize>,
     },
