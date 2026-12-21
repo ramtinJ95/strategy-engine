@@ -59,6 +59,31 @@ fn a_closed_gate_cuts_only_the_road_under_its_leaves() {
 }
 
 #[test]
+fn baked_openings_are_a_typed_fact_and_bake_open() {
+    let mut scene: Value = serde_json::from_str(RIVER).unwrap();
+    scene["recipe"]["walls"] = json!([{"points":[[-8, 0], [4, 0], [8, 0]],"openings":[[0, 0]]}]);
+    let pkg = Package::new(&scene.to_string());
+    let plan = |from: &str, to: &str| {
+        rusqlite::Connection::open(&pkg.0)
+            .unwrap()
+            .execute(
+                "UPDATE sites SET plan=replace(plan,?1,?2) WHERE id='watch-gate1'",
+                [from, to],
+            )
+            .unwrap();
+    };
+    // The opening table, not the spelling of the plan, names a gate.
+    plan(r#""gatehouse""#, r#""\u0067atehouse""#);
+    let (mut s, mut r) = (pkg.stream(), pkg.resident());
+    let close = json!({"op":"gate_closure","id":"watch-gate1","action":"close"});
+    same(&mut s, &mut r, close).unwrap();
+    drop(s);
+    // A closed pose is session state; a bake that claims one is refused.
+    plan(r#""prop":"#, r#""gate_closed":true,"prop":"#);
+    assert!(Stream::open_with_navigation(&pkg.0).is_err());
+}
+
+#[test]
 #[cfg(feature = "viewer")]
 fn live_delivery_stops_at_a_saved_closed_door() {
     let pkg = Package::new(HIGHLANDS);

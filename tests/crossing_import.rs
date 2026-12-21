@@ -117,3 +117,29 @@ fn no_stair_no_transfer_and_no_live_edits() {
     let route = serde_json::from_str(REPLAY.lines().nth(5).unwrap()).unwrap();
     assert!(stream.execute(route).is_err());
 }
+
+#[test]
+fn imported_crossing_routes_around_closed_leaves() {
+    use strategy_engine::{Command, Session};
+    let mut scene = Session::default();
+    for line in r#"{"op":"map","plan":{"sites":{},"spans":{"ridge":{"center":[0,40],"size":[36,12],"height":5,"clear_height":3.25,"opening_width":5,"stair_x":-7}}}}
+{"op":"road","id":"pass","points":[[0,-12],[0,12]]}
+{"op":"site","id":"plot1","center":[5,-9],"size":[5,5],"door":"west","door_angle":90}
+{"op":"site","id":"plot2","center":[5,9],"size":[5,5],"door":"west","door_angle":90}
+{"op":"wall","id":"watch","points":[[-14,0],[4,0],[8,0]],"openings":[[0,0]]}
+{"op":"gate_closure","id":"watch-gate1","action":"close"}"#
+        .lines()
+    {
+        scene.execute(serde_json::from_str(line).unwrap()).unwrap();
+    }
+    let route: Command =
+        serde_json::from_str(r#"{"op":"route","from":"plot1","to":"plot2"}"#).unwrap();
+    assert!(scene.execute(route.clone()).is_err());
+    let plan = serde_json::to_string(&scene.world).unwrap();
+    let dir = Dir::new();
+    let revision = dir
+        .import(&format!("{{\"op\":\"map\",\"plan\":{plan}}}"))
+        .unwrap();
+    let mut stream = CrossingStream::open(&dir.0.join("package"), &revision).unwrap();
+    assert!(stream.execute(route).is_err());
+}

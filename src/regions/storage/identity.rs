@@ -2,7 +2,7 @@
 //! key order, then hand that same connection to the survey for bake-only maps.
 use super::{Header, Result, Store, halo, write_package};
 use crate::{
-    Landscape, Recipe, Site,
+    Landscape, Recipe,
     fingerprint::{Canonical, Section, record, tags},
     regions::{Cache, SIDE, Stream, large::STEP},
 };
@@ -215,7 +215,7 @@ impl Bake {
             row.get_ref(0)?.as_str()?.feed(&mut sites);
             row.get::<_, i32>(1)?.feed(&mut sites);
             row.get::<_, i32>(2)?.feed(&mut sites);
-            serde_json::from_str::<Site>(row.get_ref(3)?.as_str()?)?.feed(&mut sites);
+            super::baked_plan(row.get_ref(3)?.as_str()?)?.feed(&mut sites);
         }
 
         let mut terrain = Section::new("bake/terrain");
