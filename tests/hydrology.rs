@@ -198,12 +198,12 @@ fn native_road_rejects_wet_edge_before_grade() {
         json!({"op":"map","plan":{"sites":{},"hydrology":hydro,
         "relief":{"seed":73,"side":384,"peak":14,"half_pass":10}}}),
     );
-    for z in [-81, -80] {
+    for z in [-82, -81] {
         assert_eq!(send(&mut s, json!({"op":"water","at":[96,z]}))["depth"], 0.);
     }
     for (width, points) in [
         (0.1, [[96, -76], [96, -75]]),
-        (2., [[96, -81], [96, -80]]),
+        (2., [[96, -82], [96, -81]]),
         (2., [[96, -82], [96, -70]]),
     ] {
         let road = json!({"op":"native_road","id":"bank","native_width":width,"points":points});
@@ -262,7 +262,7 @@ fn rejected_changes_keep_world_and_trial() {
             json!({"op":"hydrology","plan":{"spillway":{"id":id,"at":at,"release_lps":release},"runoff_mm_day":runoff}}),
         );
     }
-    let tree = json!({"op":"site","id":"intruder","center":[96,-76],"size":[1,1],"prop":"oak"});
+    let tree = json!({"op":"site","id":"intruder","center":[96,-78],"size":[1,1],"prop":"oak"});
     assert!(reject(&mut s, tree).contains("river"));
     let reroll = json!({"op":"relief","plan":{"side":384,"seed":74,"half_pass":10,"peak":14}});
     let error = reject(&mut s, reroll);
@@ -382,7 +382,7 @@ fn the_footprint_not_just_the_centre_must_stay_on_dry_land() {
     s.execute(Command::Generate { recipe }).unwrap();
     send(
         &mut s,
-        json!({"op":"site","id":"bank","center":[82,-78.75],"size":[1,1],"prop":"oak"}),
+        json!({"op":"site","id":"bank","center":[82,-69.75],"size":[1,1],"prop":"oak"}),
     );
     let before = serde_json::to_value(&s.world).unwrap();
     let mut plan = before["hydrology"].clone();
@@ -391,7 +391,7 @@ fn the_footprint_not_just_the_centre_must_stay_on_dry_land() {
     assert_eq!(serde_json::to_value(&s.world).unwrap(), before);
     for (points, width) in [
         ([[96., -84.], [96., -70.]], 0.5),
-        ([[96., -72.9], [96.2, -72.9]], 1.5),
+        ([[96., -75.1], [96.2, -75.1]], 1.5),
     ] {
         for p in points {
             assert_eq!(s.world.water(p.into()).depth, 0.);
@@ -444,7 +444,7 @@ fn walker_follows_dry_bank_below_zero() {
     let mut s = river();
     let trial = send(
         &mut s,
-        json!({"op":"travel","route":{"points":[[150,-49],[152,-49]]},"speed":2,"width":0.35,"height":1.8}),
+        json!({"op":"travel","route":{"points":[[150,-46],[152,-46]]},"speed":2,"width":0.35,"height":1.8}),
     );
     for p in trial["points"].as_array().unwrap() {
         let sample = s.world.water(glam::DVec2::new(
