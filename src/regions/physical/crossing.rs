@@ -289,8 +289,7 @@ impl<'a> Reads<'a> for &mut Map<'a> {
 }
 
 #[cfg(test)]
-#[path = "../../../tests/common/mod.rs"]
-mod common;
+use crate::test_common as common;
 
 #[cfg(test)]
 mod tests {
