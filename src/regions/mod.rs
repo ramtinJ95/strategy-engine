@@ -209,6 +209,11 @@ pub enum Action {
         id: String,
         action: crate::ClosureAction,
     },
+    /// Open or close just the crossing under this gatehouse.
+    GateClosure {
+        id: String,
+        action: crate::ClosureAction,
+    },
     /// Compile every lane before replacing the current trial. Requires --navigation.
     Traffic {
         #[schemars(length(min = 1, max = 256))]
@@ -356,6 +361,7 @@ pub enum Reply<'a> {
     },
     Road(crate::RoadClosure),
     RoadClosure(crate::RoadClosure),
+    GateClosure(crate::RoadClosure),
     Capture(Box<Capture>),
     #[serde(untagged)]
     Navigation(NavigationReply),
@@ -667,6 +673,7 @@ impl Cache {
                 added,
                 gate_owner,
             } => {
+                let gate = navigation.gates.contains_key(&report.id);
                 if report.stranded.is_empty() {
                     self.worker.navigation = Some(navigation);
                     self.prepared = prepared;
@@ -677,6 +684,8 @@ impl Cache {
                 }
                 if added {
                     Reply::Road(report)
+                } else if gate {
+                    Reply::GateClosure(report)
                 } else {
                     Reply::RoadClosure(report)
                 }
@@ -749,7 +758,8 @@ impl Cache {
             | Action::VacateSite { .. }
             | Action::MoveSite { .. }
             | Action::Road { .. }
-            | Action::RoadClosure { .. } => {
+            | Action::RoadClosure { .. }
+            | Action::GateClosure { .. } => {
                 let update = self
                     .request_live(action)?
                     .recv()

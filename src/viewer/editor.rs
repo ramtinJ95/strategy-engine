@@ -413,7 +413,9 @@ impl Editor {
             Command::SetTime { .. } | Command::SetWeather { .. }
         );
         self.error = match self.session.execute(command) {
-            Ok(Reply::RoadClosure(report)) => report.stranded.into_iter().next().map(|no| no.error),
+            Ok(Reply::RoadClosure(report) | Reply::GateClosure(report)) => {
+                report.stranded.into_iter().next().map(|no| no.error)
+            }
             other => other.err(),
         };
         self.dirty |= geometry_edit && self.error.is_none();

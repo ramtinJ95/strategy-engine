@@ -590,24 +590,20 @@ fn sidebar(ui: &mut Ui, workbench: &mut Workbench, recording: &mut recording::Re
     } else if editor.session.world.sites.values().any(|site| site.gate()) {
         let mut toggle = None;
         let world = &editor.session.world;
-        for (id, road) in &world.roads {
-            if !world.sites.values().any(|site| site.admits(road)) {
-                continue;
-            }
-            let closed = editor.session.closed_road.as_ref() == Some(id);
-            let (verb, action) = if closed {
+        for (id, gate) in world.sites.iter().filter(|(_, s)| s.gate()) {
+            let (verb, action) = if gate.gate_closed {
                 ("Open", crate::ClosureAction::Open)
             } else {
                 ("Close", crate::ClosureAction::Close)
             };
             if ui
                 .add_enabled(
-                    !editor.dragging() && (closed || editor.session.closed_road.is_none()),
+                    !editor.dragging(),
                     egui::Button::new(format!("{verb} gate: {id}")),
                 )
                 .clicked()
             {
-                toggle = Some(crate::Command::RoadClosure {
+                toggle = Some(crate::Command::GateClosure {
                     id: id.clone(),
                     action,
                 });

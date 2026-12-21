@@ -60,6 +60,9 @@ pub struct Recipe {
     /// Fit a gate where the curtain crosses the Highlands pass.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub gate: bool,
+    /// Optional second gated line across the Highlands pass (outer-gate).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outer_wall: Option<[[i32; 2]; 3]>,
 }
 
 fn no_roadside(count: &u8) -> bool {
@@ -80,6 +83,7 @@ impl Default for Recipe {
             hydrology: None,
             wall: None,
             gate: false,
+            outer_wall: None,
         }
     }
 }
@@ -212,17 +216,17 @@ impl Recipe {
         if self.hydrology.is_some() && self.landscape != Landscape::Highlands {
             return Err("hydrology requires highlands".into());
         }
-        if self.gate && self.wall.is_none() {
+        if (self.gate || self.outer_wall.is_some()) && self.wall.is_none() {
             return Err("a gate requires a wall across the pass".into());
         }
-        if let Some(points) = self.wall
-            && (self.landscape != Landscape::Highlands
+        if self.wall.into_iter().chain(self.outer_wall).any(|points| {
+            self.landscape != Landscape::Highlands
                 || Self::bake_only(self.side)
                 || points
                     .into_iter()
                     .flatten()
-                    .any(|v| v.unsigned_abs() + 2 > u32::from(self.side) / 2))
-        {
+                    .any(|v| v.unsigned_abs() + 2 > u32::from(self.side) / 2)
+        }) {
             return Err("wall must fit inside a 96, 192 or 384 m Highlands map".into());
         }
         if self.landscape != Landscape::Highlands && self.side != crate::Relief::default_side() {
@@ -268,14 +272,17 @@ impl Recipe {
 
     pub(crate) fn pass(self, session: &mut Session) -> Result<(), String> {
         let half = f64::from(self.side) / 2.;
+        // Leave a straight crossing beyond the last frontage for the
+        // outer line, without changing the existing single-wall recipes.
+        let end = if self.outer_wall.is_some() { 18. } else { 13. };
         session.execute(Command::Road {
             id: "pass".into(),
             level: None,
             points: vec![
                 [1., -half],
                 [-1., -29.],
-                [0., -13.],
-                [0., 13.],
+                [0., -end],
+                [0., end],
                 [1., 30.],
                 [-1., half],
             ],
@@ -308,6 +315,13 @@ impl Recipe {
                 id: "watch".into(),
                 points,
                 gate: self.gate.then(|| "pass".into()),
+            })?;
+        }
+        if let Some(points) = self.outer_wall {
+            session.execute(Command::Wall {
+                id: "outer".into(),
+                points,
+                gate: Some("pass".into()),
             })?;
         }
         Ok(())

@@ -11,7 +11,6 @@ use crate::{
 use glam::DVec2;
 use std::{collections::BTreeMap, sync::Arc};
 
-const PASS_GATE: &str = "watch-gate";
 const MAX_PARCEL: f64 = 6.;
 
 pub(in crate::regions) enum SiteChange {
@@ -282,18 +281,11 @@ fn prepare_layout(
         return Err("clear the solo walk before editing the layout".into());
     }
     let (id, key, plot) = match &action {
-        Action::RoadClosure { id, action } if recipe.gate && id == "pass" => {
-            let plan = store.gate(PASS_GATE).map_err(|e| e.to_string())?;
+        Action::GateClosure { id, action } => {
+            let mut plan = (**nav.gates.get(id).ok_or("unknown gate")?).clone();
             let key = owner(sim.side, plan.center);
-            // Same graded pass and immutable footprint as the bake. Only
-            // the leaf model changes while the worker replans live loads.
-            let closed = matches!(action, crate::ClosureAction::Close);
-            let gate = crate::PlacedSite {
-                model: Arc::new(crate::geometry::Model::gatehouse(&plan, 0., closed)),
-                plan,
-                support: None,
-            };
-            (PASS_GATE.into(), key, Plot::Gate(gate))
+            plan.gate_closed = matches!(action, crate::ClosureAction::Close);
+            (id.clone(), key, Plot::Gate(Arc::new(plan)))
         }
         Action::PlaceSite { id, role, center } => {
             crate::validate_id(id)?;
@@ -539,6 +531,19 @@ fn prepare_edit(
             RoadClosure::new(id, false),
             true,
         ),
+        Action::GateClosure { id, action } => {
+            let Plot::Gate(gate) = &store.plots[&id] else {
+                unreachable!("staged gate")
+            };
+            let report = RoadClosure::gate(trial, id.clone(), action, &nav.gates[&id])?;
+            let mut gates = nav.gates.clone();
+            gates.insert(id, gate.clone());
+            (
+                nav.rebuild_with_gates(nav.layout(), nav.paths.clone(), nav.closed.clone(), gates)?,
+                report,
+                false,
+            )
+        }
         Action::RoadClosure { id, action } => {
             let known = nav.roads().any(|(name, _)| name == id);
             let report = RoadClosure::plan(trial, nav.closed.as_deref(), known, id, action)?;
@@ -586,11 +591,15 @@ fn prepare_edit(
         });
         *owners = map.owners.into();
         if report.closed
-            && let Some(Plot::Gate(gate)) = store.plots.get(PASS_GATE)
+            && let Some(gate) = navigation.gates.get(&report.id)
         {
             t.check_gate(gate, &mut report);
         }
-        report.accepted(nav.closed.as_deref());
+        let previous = nav.gates.get(&report.id).map_or_else(
+            || nav.closed.as_ref() == Some(&report.id),
+            |g| g.gate_closed,
+        );
+        report.accepted(previous);
     }
     if let Some(change) = site_change {
         if let Some(no) = report.stranded.first() {

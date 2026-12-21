@@ -167,6 +167,10 @@ enum Operation {
         id: String,
         action: crate::ClosureAction,
     },
+    GateClosure {
+        id: String,
+        action: crate::ClosureAction,
+    },
     Traffic {
         flows: Vec<traffic::Flow>,
     },
@@ -255,6 +259,7 @@ impl<'de> Deserialize<'de> for Action {
             Operation::MoveSite { id, center } => Self::MoveSite { id, center },
             Operation::Road { id, level, points } => Self::Road { id, level, points },
             Operation::RoadClosure { id, action } => Self::RoadClosure { id, action },
+            Operation::GateClosure { id, action } => Self::GateClosure { id, action },
             Operation::Traffic { flows } => Self::Traffic { flows },
             Operation::Convoy { lane, action } => Self::Convoy { lane, action },
             Operation::Census {} => Self::Census {},

@@ -15,6 +15,51 @@ fn step(s: &mut Stream, r: &mut Session, ticks: u32) {
 }
 
 #[test]
+fn two_gates_on_the_pass_leave_local_deliveries_alone() {
+    let mut scene: Value = serde_json::from_str(RIVER).unwrap();
+    let recipe = &mut scene["recipe"];
+    recipe["wall"] = json!([[-6, 0], [4, 0], [8, 0]]);
+    recipe["gate"] = json!(true);
+    recipe["outer_wall"] = json!([[-6, 13], [4, 13], [8, 13]]);
+    let pkg = Package::new(&scene.to_string());
+    let mut s = pkg.stream();
+    let mut r = pkg.resident();
+    let gate = |id, action| json!({"op":"gate_closure","id":id,"action":action});
+    let route = |to| json!({"op":"route","from":"plot1","to":to});
+    same(&mut s, &mut r, supply()).unwrap();
+    step(&mut s, &mut r, 120);
+    same(&mut s, &mut r, gate("outer-gate", "close")).unwrap();
+    same(&mut s, &mut r, gate("watch-gate", "close")).unwrap();
+    let nav = s.navigation().unwrap();
+    assert!(nav.gates["outer-gate"].gate_closed && !nav.gates["watch-gate"].gate_closed);
+    step(&mut s, &mut r, 1400);
+    same(&mut s, &mut r, json!({"op":"custody_trace"})).unwrap();
+    assert_eq!(
+        s.cache
+            .traffic()
+            .unwrap()
+            .census()
+            .supply
+            .unwrap()
+            .delivered,
+        2
+    );
+    same(&mut s, &mut r, json!({"op":"clear_motion"})).unwrap();
+    same(&mut s, &mut r, gate("watch-gate", "close")).unwrap();
+    assert!(
+        s.navigation()
+            .unwrap()
+            .gates
+            .values()
+            .all(|gate| gate.gate_closed)
+    );
+    same(&mut s, &mut r, route("plot2")).unwrap_err();
+    same(&mut s, &mut r, route("plot4")).unwrap();
+    same(&mut s, &mut r, gate("watch-gate", "open")).unwrap();
+    same(&mut s, &mut r, route("plot2")).unwrap();
+}
+
+#[test]
 #[cfg(feature = "viewer")]
 fn live_delivery_stops_at_a_saved_closed_door() {
     let pkg = Package::new(HIGHLANDS);

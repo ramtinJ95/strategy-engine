@@ -180,14 +180,7 @@ impl World {
                 }
                 continue;
             }
-            let site = &next.sites[id];
-            // Unedited buildings share their immutable model with the old
-            // world. An already missing path is not a new loss of access.
-            let unchanged = self
-                .sites
-                .get(id)
-                .is_some_and(|s| std::sync::Arc::ptr_eq(&s.model, &site.model));
-            if old.is_some() || (!site.disconnected && !unchanged) {
+            if old.is_some() || !next.sites[id].disconnected {
                 return Err(format!(
                     "{id} needs a road approach; leave an opening or fit a road gate"
                 ));
@@ -213,7 +206,7 @@ fn gate_reroutes_a_crate_but_cannot_shut_on_a_committed_carrier() {
 {"op":"traffic","flows":[{"from":"plot1","to":"plot2","count":1,"interval_ticks":24,"cargo":"crate"}]}"#.lines() {
         scene.execute(serde_json::from_str(line).unwrap()).unwrap();
     }
-    let close = |s: &mut Session| s.road_closure("pass".into(), Close).unwrap();
+    let close = |s: &mut Session| s.gate_closure("watch-gate".into(), Close).unwrap();
     let pass = |s: &Session| {
         s.forecast(Route::Points(vec![[0., -3.], [0., 3.]]), 2., 0.8, 1.8)
             .unwrap()
@@ -225,7 +218,7 @@ fn gate_reroutes_a_crate_but_cannot_shut_on_a_committed_carrier() {
         matches!(pass(&scene), MotionStatus::Blocked {hit} if hit.part == Part::Door && hit.site == "watch-gate")
     );
 
-    scene.road_closure("pass".into(), Open).unwrap();
+    scene.gate_closure("watch-gate".into(), Open).unwrap();
     scene.execute(Command::Step { ticks: 360 }).unwrap();
     let p = scene.traffic().unwrap().agents[0].position.unwrap();
     assert!(p.x.abs() < 0.1 && p.z.abs() < 0.1);

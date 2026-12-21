@@ -232,7 +232,7 @@ fn write_package(
 pub(super) enum Plot {
     Edited(Site),
     Placed(Site),
-    Gate(PlacedSite),
+    Gate(std::sync::Arc<Site>),
     Vacant,
 }
 
@@ -354,17 +354,19 @@ impl Store {
 
     pub fn navigation(&self, header: &Header) -> Result<Option<super::Navigation>> {
         // Generated Highlands has exactly one authored road key.
-        super::navigation::read(&self.db, header, &["pass"])
-    }
-
-    // Both physical forecasts and rendering must see the same leaf pose.
-    pub(super) fn assemble(&self, id: &str, plan: Site, y: f32, grid: &Lattice) -> PlacedSite {
-        if plan.gate()
-            && let Some(Plot::Gate(gate)) = self.plots.get(id)
-        {
-            return gate.clone();
+        let Some(mut nav) = super::navigation::read(&self.db, header, &["pass"])? else {
+            return Ok(None);
+        };
+        for (id, fitted) in [
+            ("watch-gate", header.recipe.gate),
+            ("outer-gate", header.recipe.outer_wall.is_some()),
+        ] {
+            if fitted {
+                nav.gates
+                    .insert(id.into(), std::sync::Arc::new(self.gate(id)?));
+            }
         }
-        PlacedSite::assemble(id, plan, y, Some(grid))
+        Ok(Some(nav))
     }
 
     pub(super) fn gate(&self, id: &str) -> Result<Site> {
@@ -388,7 +390,7 @@ impl Store {
             } else {
                 grid.height(plan.center) as f32
             };
-            let placed = self.assemble(&id, plan, y, &grid);
+            let placed = PlacedSite::assemble(&id, plan, y, Some(&grid));
             sites.insert(id, placed);
             Ok(())
         })?;
@@ -538,7 +540,8 @@ impl Store {
                 Some(Plot::Vacant) => continue,
                 Some(Plot::Edited(site)) => plan = site.clone(),
                 Some(Plot::Placed(_)) => return Err("duplicate session site".into()),
-                Some(Plot::Gate(_)) | None => {}
+                Some(Plot::Gate(gate)) => plan = (**gate).clone(),
+                None => {}
             }
             if let Some(data) = row.get::<_, Option<String>>(2)? {
                 let edit: Change = serde_json::from_str(&data)?;

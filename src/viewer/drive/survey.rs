@@ -395,6 +395,7 @@ fn streamed_curtain_matches_the_same_line_in_the_resident_scene() {
     };
     recipe.wall = Some([[-6, 0], [4, 0], [8, 0]]);
     recipe.gate = true;
+    recipe.outer_wall = Some([[-6, 13], [4, 13], [8, 13]]);
     let mut resident = crate::Session::default();
     resident
         .execute(crate::Command::Generate { recipe })
@@ -407,11 +408,13 @@ fn streamed_curtain_matches_the_same_line_in_the_resident_scene() {
     assert!(frame.view.regions.unwrap().covered);
     let camera = frame.view.camera.unwrap();
     check_scene(&mut driver, &resident.world, camera, &Default::default());
-    for (label, action) in [
-        ("Close pass", crate::ClosureAction::Close),
-        ("Reopen pass", crate::ClosureAction::Open),
+    for (id, verb, action) in [
+        ("outer-gate", "Close", crate::ClosureAction::Close),
+        ("watch-gate", "Close", crate::ClosureAction::Close),
+        ("outer-gate", "Open", crate::ClosureAction::Open),
+        ("watch-gate", "Open", crate::ClosureAction::Open),
     ] {
-        for label in ["Roads", label] {
+        for label in ["Roads", &format!("{verb} gate: {id}")] {
             driver
                 .frame(Action::Click {
                     label: label.into(),
@@ -420,8 +423,10 @@ fn streamed_curtain_matches_the_same_line_in_the_resident_scene() {
         }
         let frame = driver.frame(Action::Settle {}).unwrap();
         assert!(frame.view.regions.unwrap().covered);
-        resident.road_closure("pass".into(), action).unwrap();
-        assert_eq!(frame.view.roads.unwrap().closed_road, resident.closed_road);
+        resident.gate_closure(id.into(), action).unwrap();
+        let roads = frame.view.roads.unwrap();
+        assert!(roads.closed_road.is_none());
+        assert_eq!(roads.gates[id], resident.world.sites[id].gate_closed);
         check_scene(&mut driver, &resident.world, camera, &Default::default());
     }
     drop(driver);

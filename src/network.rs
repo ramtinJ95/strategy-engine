@@ -290,7 +290,7 @@ pub(crate) struct Inputs {
 
 impl From<&Snapshot<'_>> for Inputs {
     fn from(map: &Snapshot<'_>) -> Self {
-        Self {
+        let mut inputs = Self {
             roads: map.roads().cloned().collect(),
             terrace: map.stair_link,
             spans: map
@@ -298,13 +298,45 @@ impl From<&Snapshot<'_>> for Inputs {
                 .iter()
                 .map(|(&id, &c)| (id.into(), c))
                 .collect(),
-        }
+        };
+        inputs.cut_gates(map.world.sites.values().map(|s| &s.plan));
+        inputs
     }
 }
 
 type Pair<'a> = ([DVec2; 2], [&'a str; 2]);
 
 impl Inputs {
+    // Keep the original pavement and door paths. Only the routing graph
+    // loses the leaf slab plus body clearance. A gate reserves a straight
+    // through-segment with no junction, bend or other road in the bay.
+    pub(crate) fn cut_gates<'a>(&mut self, gates: impl Iterator<Item = &'a crate::Site>) {
+        for gate in gates.filter(|s| s.gate_closed) {
+            for i in 0..self.roads.len() {
+                let road = &self.roads[i];
+                if road.level() != GROUND {
+                    continue;
+                }
+                let Some(j) = road.windows(2).position(|p| {
+                    let a = p[0] - gate.center;
+                    let b = p[1] - gate.center;
+                    a.dot(b) < 0. && a.perp_dot(b) == 0.
+                }) else {
+                    continue;
+                };
+                let step =
+                    (road[j + 1] - road[j]).normalize() * (crate::routes::PATH_RADIUS + 0.17);
+                let mut before = road[..=j].to_vec();
+                before.push(gate.center - step);
+                let mut after = vec![gate.center + step];
+                after.extend_from_slice(&road[j + 1..]);
+                self.roads[i] = Road::Plain(before);
+                self.roads.insert(i + 1, Road::Plain(after));
+                break;
+            }
+        }
+    }
+
     fn pairs<'s, 'a>(
         &'s self,
         intern: impl Fn(&'s str) -> &'a str + Copy,

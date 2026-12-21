@@ -109,6 +109,11 @@ pub enum Command {
         id: String,
         action: ClosureAction,
     },
+    /// Change one gate's leaves and the crossing under its arch.
+    GateClosure {
+        id: String,
+        action: ClosureAction,
+    },
     /// Two cardinal runs in metres: end, watchtower centre, end.
     /// Adds the tower under id, and ordinary wall panels under id-a1, id-b1, ...
     Wall {
@@ -367,6 +372,9 @@ pub struct Site {
     /// Outdoor assembly instead of a basin. Incompatible with a door.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prop: Option<Prop>,
+    /// Closed leaves cut only the crossing through this gatehouse.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gate_closed: bool,
     /// Raise the branches over traffic and reserve only the trunk at ground level.
     /// Omit for the original full-parcel oak or fir.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -390,6 +398,7 @@ impl Site {
             landmark: None,
             construction: None,
             prop: None,
+            gate_closed: false,
             high_crown: false,
             asset_seed: None,
         }
@@ -663,6 +672,7 @@ pub enum Reply<'a> {
     CandidateRoute(CandidateRoute),
     CandidateImpact(traffic::impact::CandidateImpact),
     RoadClosure(RoadClosure),
+    GateClosure(RoadClosure),
     Preview {
         svg: String,
     },
@@ -732,6 +742,9 @@ fn in_bounds(point: DVec2) -> bool {
 }
 
 fn validate_site(site: &Site) -> Result<(), String> {
+    if site.gate_closed && !site.gate() {
+        return Err("only a gatehouse has gate leaves".into());
+    }
     if site.defence() {
         site.validate_defence()?;
     }
@@ -934,10 +947,9 @@ impl World {
     }
 
     fn replace_layout(&mut self, next: Self) -> Result<(), String> {
-        // A fresh plain map does not inherit the previous map's walls,
-        // even when a recipe reuses names such as "bakery".
+        // Replacement maps have their own roads and site identities.
         if next.defended() {
-            return self.commit_sites(next);
+            Self::default().check_wall_access(&next)?;
         }
         *self = next;
         Ok(())
@@ -1401,6 +1413,9 @@ impl Session {
             Command::RoadClosure { id, action } => {
                 return self.road_closure(id, action).map(Reply::RoadClosure);
             }
+            Command::GateClosure { id, action } => {
+                return self.gate_closure(id, action).map(Reply::GateClosure);
+            }
             Command::Wall { id, points, gate } => world.wall(id, points, gate.as_deref())?,
             Command::Site { id, site } => {
                 // Preserve validation errors and hypothetical previews. Only a
@@ -1606,7 +1621,8 @@ impl Session {
                     );
                 };
                 if matches!(command, Command::TrackDistance {}) {
-                    t.track_distance(self.closed_road.as_deref())?;
+                    let policy = world.route_policy(self.closed_road.as_deref());
+                    t.track_distance(policy.as_deref())?;
                 }
                 return t.surface_distance().map(Reply::SurfaceDistance);
             }

@@ -25,6 +25,7 @@ impl Canonical for Recipe {
             hydrology,
             wall,
             gate,
+            outer_wall,
         } = self;
         seed.feed(out);
         landscape.feed(out);
@@ -40,6 +41,10 @@ impl Canonical for Recipe {
             line.feed(out);
             if *gate {
                 gate.feed(out);
+            }
+            if let Some(outer) = outer_wall {
+                "outer_wall.v1".feed(out);
+                outer.feed(out);
             }
         }
     }
