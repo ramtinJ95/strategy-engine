@@ -464,6 +464,12 @@ impl Driver {
                         return Err("survey did not settle within 10 seconds".into());
                     }
                 }
+                // The sidebar is laid out before follow() publishes the last
+                // region. Refresh the scene switch hit targets at this same
+                // timestamp, so a click immediately after settle can land.
+                if self.viewer.scene() == Some(BuiltinScene::Valley) {
+                    self.paint(vec![])?;
+                }
             }
             Action::Capture {} => png_base64 = Some(self.viewer.renderer.png_base64(&self.output)?),
             Action::Click { label } => {

@@ -6,7 +6,9 @@
 {"op":"settle"}
 {"op":"click","label":"Commit"}
 {"op":"settle"}
-{"op":"advance","frames":38}
+{"op":"advance","frames":26}
+{"op":"key","key":"D","hold":3}
+{"op":"settle"}
 {"op":"capture"}
 {"op":"click","label":"Terrace"}
 {"op":"click","label":"bakery"}

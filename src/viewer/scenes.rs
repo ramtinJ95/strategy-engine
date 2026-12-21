@@ -83,6 +83,11 @@ impl Viewer {
 
     pub(super) fn scene_controls(&mut self, ui: &mut egui::Ui) {
         let Some(active) = self.scene() else { return };
+        // The sidebar precedes this frame's camera and streaming update.
+        // Paint once more when it enables the switch, even if play is paused.
+        if !self.can_switch() {
+            ui.ctx().request_repaint();
+        }
         ui.horizontal(|ui| {
             for (scene, label) in [
                 (BuiltinScene::Valley, "Live valley"),
