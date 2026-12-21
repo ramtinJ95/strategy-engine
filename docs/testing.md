@@ -3549,16 +3549,21 @@ Opt in with a complete `environment.weather` object. `wind_cm_s` is
 `[east,south]` in centimetres per second, each integer from −800 to 800.
 `rain_permille` is an integer from 0 to 1000. `seed` is a required unsigned
 32-bit integer reserved for later variation; nothing samples it yet.
-These settings are static. They do not change pictures, shelter, river
-flow or the [host rain fixture](#sample-vertical-rain-at-a-cutaway).
+There is no weather clock. These static settings do not yet affect
+pictures, sound, movement, shelter, river flow or the
+[host rain fixture](#sample-vertical-rain-at-a-cutaway).
 
 `set_weather` replaces all three fields or refuses the entire edit. On a
 map without a preset it returns `set_weather requires a map with environment.weather`.
-Zero wind and zero rain still count as configured. Copying the map keeps the
-preset; `reset`, `generate` and a new map without it return to unconfigured
-weather. Omit the field rather than passing `null`. `--regions` and streamed
-`--drive` reject resident `map` and `set_weather` commands.
+Zero wind and zero rain still count as configured. Re-sending the inspected
+plan as `map` keeps the preset. `reset`, `generate` and a new map without it
+return to unconfigured weather. Omit the field rather than passing `null`.
+`--regions` rejects resident `map` and `set_weather` commands. `--drive` has
+its own action set and rejects both commands on every input, including
+resident scenes.
 
+The saved form (field names, units and the `weather.v1` suffix) is
+provisional pending owner confirmation.
 Fingerprint v2 appends the length-prefixed label `weather.v1` after the
 plan's site-level pairs, then seed (u32), east and south (i16 each) and rain
 (u16), all little-endian. Unconfigured plans append no bytes. The command
