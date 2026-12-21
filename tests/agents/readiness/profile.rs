@@ -162,6 +162,7 @@ fn record(
             }
             op => {
                 let control = frames.next().expect("missing control frame");
+                // Equal bytes alone would not prove worker_limit = 1 took effect.
                 assert_eq!(
                     census(parse(control)["census"].take(), VIEWER_WORKERS),
                     census(reply["census"].clone(), VIEWER_WORKERS)
@@ -248,9 +249,9 @@ fn profile_delivery_from_town_and_the_lodge_road() {
     let dir = revision();
     let (town, samples) = record(&dir, TOWN, 1, 106, 1387, &[360, 12610]);
     // P; advance; F6, Night, F6; advance; pause and 9 idle paints.
-    // The camera-culled walker set changes on 42 of the final 340
-    // advancing paints in town, all 340 on the road. This depends on
-    // the paths, cameras and ten ticks per paint, not on frame time.
+    // The prepared walker frame for the culled walkers changes on 42
+    // of the final 340 advancing paints in town, all 340 on the road.
+    // This depends on paths, cameras and ten ticks per paint, not frame time.
     check_paints(
         &samples,
         0,

@@ -6241,8 +6241,8 @@ obstruction. At 12,610 both cameras report the same fingerprint and
 four bread in the store, but town packs **0** walkers and road **46**.
 Of the last 340 advancing paints, **42** in town and **340** on the
 road redrew the scene (`upload_bytes.dynamic > 0`). These count changes
-to the camera-culled walker set for these paths, cameras and ten ticks
-per paint. The UI is submitted on every paint.
+to the prepared walker frame for the culled walkers. A walker can move
+without entering or leaving the view. The UI is submitted on every paint.
 
 The 240-paint ring wraps. Keep the latest observation of each serial
 from reads that overlap by 32 paints; never add their lengths. Expect
