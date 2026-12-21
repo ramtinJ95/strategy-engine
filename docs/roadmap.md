@@ -965,6 +965,8 @@ package without invalidating genuinely dry regions.
 - [ ] Owner: keep or remove the legacy slot readers that the exact-build CLI cannot reach?
 - [ ] [Compare a paused resident delivery in the viewer and agent at two camera stops](testing.md#compare-a-resumed-delivery-in-the-viewer-and-agent)
 - [ ] [Resume a delivery without moving its manual save](testing.md#resume-a-delivery-without-moving-its-manual-save)
+- [ ] Make `journal::replay_only` exhaustive so a new order that checkpoints cannot store is refused in recovery before play changes, not at flush
+- [ ] Verify that refusing a recovery open on a plan with `progression` leaves an existing manual slot and `@recovery.sqlite` byte-identical, not just that no `saves/` directory is created
 - [ ] Distinguish a failed EOF recovery flush (exit 1, Debug-formatted stderr) from an earlier command error with the same exit code
 - [ ] After a recovery commit succeeds but the flush reports an error, should the writer adopt the committed revision instead of requiring a reopen with `resume`?
 - [ ] Bound `--scenario` input and legacy tagged decoding. Like the default protocol, it reads lines without the 2 MiB cap of `--journal`, and the legacy decoder buffers every unknown key (100,000 keys: 16.8 MB allocated). Both predate recovery.

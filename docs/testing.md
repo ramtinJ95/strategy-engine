@@ -651,7 +651,11 @@ tail -1 "$root/live" | cmp - <(tail -1 "$root/recovered")
   one compact generation without a replay archive. Manual saves require
   `checkpoint:true` and never count as recovery commits. No manual load,
   trial replacement, `track_distance`, `set_time` or `set_weather` in this
-  mode, even before the trial starts. A plan with `progression` gets
+  mode, even before the trial starts. On a plan without a weather preset,
+  `set_weather` returns `checkpoint does not support set_weather` instead of
+  `set_weather requires a map with environment.weather` because recovery
+  refuses replay-only orders before checking the preset.
+  A plan with `progression` gets
   `cannot open recovery: checkpoint does not support progression` before
   reserving the slot. Use plain replay instead. Flush dirty work before
   switching scenarios.
