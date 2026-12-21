@@ -29,8 +29,12 @@ impl World {
     }
 
     /// The single place where a candidate replaces the current world.
+    /// While its generated cover is lifted the candidate is unfinished:
+    /// the layer rule judges it once the cover stands again.
     pub(crate) fn commit(&mut self, next: Self) -> Result<(), String> {
-        next.admit()?;
+        if !next.cover_lifted() {
+            next.admit()?;
+        }
         *self = next;
         Ok(())
     }

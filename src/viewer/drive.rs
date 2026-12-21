@@ -39,7 +39,8 @@ pub enum Action {
     GpuStatus {},
     /// Compare resident work and the walkers in the displayed scene without repainting.
     ReplayState {},
-    /// Primary click at the centre of one exact, visible text label.
+    /// Primary click at the centre of one exact text label. A label
+    /// scrolled out of its panel is first scrolled into view.
     Click { label: String },
     /// Set resident valley controls by value. Omitted values keep their draft;
     /// use Preview valley and Commit valley to solve and publish as usual.
@@ -286,6 +287,9 @@ pub struct Driver {
     clock: DisplayTime,
     viewport: Rect,
     labels: Vec<(String, [f32; 2])>,
+    /// Clip rects of text inside panels smaller than the screen, where a
+    /// label may be scrolled out of view.
+    panels: Vec<Rect>,
     copied: Option<String>,
 }
 
@@ -367,6 +371,7 @@ impl Driver {
             clock: DisplayTime { frame: 0, hz },
             viewport: Rect::NOTHING,
             labels: Vec::new(),
+            panels: Vec::new(),
             copied: None,
         };
         // Establish layout and hit regions before accepting the first click.
@@ -521,6 +526,7 @@ impl Driver {
                 self.paint(vec![])?;
             }
             Action::Click { label } => {
+                self.scroll_to(&label)?;
                 let mut matches = self.labels.iter().filter(|(s, _)| *s == label);
                 let (_, point) = matches
                     .next()
@@ -654,6 +660,48 @@ impl Driver {
         self.paint(vec![])
     }
 
+    /// Scroll each panel with the wheel, as a player would, until the
+    /// label comes into view. egui paints only the visible part of a
+    /// scrolled panel, so the label cannot be located before it shows.
+    fn scroll_to(&mut self, label: &str) -> Result<(), String> {
+        let shown = |d: &Self| d.labels.iter().any(|(s, _)| s == label);
+        if shown(self) {
+            return Ok(());
+        }
+        let wheel = |phase, dy| Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0., dy),
+            phase,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        };
+        for clip in self.panels.clone() {
+            // Down first: controls are added below the fold.
+            for step in [-0.75, 0.75] {
+                for _ in 0..32 {
+                    let seen = self.labels.clone();
+                    // A touch scroll applies in the frame that receives it.
+                    self.paint(vec![
+                        Event::PointerMoved(clip.center()),
+                        wheel(egui::TouchPhase::Start, 0.),
+                        wheel(egui::TouchPhase::Move, clip.height() * step),
+                    ])?;
+                    let found = shown(self);
+                    if found || self.labels == seen {
+                        self.paint(vec![wheel(egui::TouchPhase::End, 0.)])?;
+                    }
+                    if found {
+                        return Ok(());
+                    }
+                    if self.labels == seen {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn paint(&mut self, events: Vec<Event>) -> Result<(), String> {
         self.viewer.recording.begin();
         // Offscreen there is no swapchain to throttle a long replay.
@@ -714,12 +762,18 @@ impl Driver {
             }
         }
         self.labels.clear();
+        self.panels.clear();
+        let screen = Rect::from_min_size(Pos2::ZERO, size.map(|n| n as f32).into());
         for clipped in &out.shapes {
             if let egui::Shape::Text(t) = &clipped.shape {
                 let center = t.pos + t.galley.size() * 0.5;
-                if clipped.clip_rect.contains(center) {
+                let clip = clipped.clip_rect;
+                if clip.contains(center) {
                     self.labels
                         .push((t.galley.text().to_owned(), center.into()));
+                }
+                if clip.is_positive() && clip != screen && !self.panels.contains(&clip) {
+                    self.panels.push(clip);
                 }
             }
         }
@@ -1587,6 +1641,7 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
     }
     let mut driver = Driver::new(Some(Path::new("scenes/river.jsonl"))).unwrap();
     let (mut scenes, mut shown, mut current) = (Vec::new(), Vec::new(), Vec::new());
+    let mut sites = Vec::new();
     for (i, line) in include_str!("../../tests/traces/valley-preview.jsonl")
         .lines()
         .enumerate()
@@ -1596,8 +1651,17 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
         current.push(frame.view.surface_current_mps);
         let world = frame.world.unwrap();
         let release = world.hydrology.unwrap().spillway.release_lps;
+        if [0, 15, 21, 24].contains(&i) {
+            sites.push(serde_json::to_string(&world.sites).unwrap());
+        }
         match i {
-            4 | 13 => assert_eq!(world.relief.as_ref().unwrap().plan.seed, 73),
+            4 | 13 => {
+                assert_eq!(world.relief.as_ref().unwrap().plan.seed, 73);
+                // The preview replants generated cover on the new land.
+                let valley = serde_json::to_value(frame.view.valley).unwrap();
+                assert_eq!(valley["cover"]["generated"], 240 + 64);
+                assert!(valley["cover"]["moved"].as_u64().unwrap() > 0);
+            }
             15 => {
                 let plan = super::Editor::map(frame.view.copied_text.unwrap()).unwrap();
                 let reopened = &plan.session.world;
@@ -1605,6 +1669,7 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
                 assert_eq!((relief.seed, relief.peak), (111, 13.));
                 assert_eq!(reopened.hydrology.unwrap().runoff_mm_day, 25);
                 assert_eq!(reopened.hydrology, world.hydrology);
+                assert_eq!(reopened.cover_ids().count(), 240 + 64);
                 assert_eq!(release, 1600);
             }
             19 => assert_eq!(release, 1900),
@@ -1626,6 +1691,8 @@ fn resident_river_preview_commits_only_on_request_and_exports_a_reopenable_plan(
     // Compare the scene, not the sidebar or the preview badge.
     assert!(scenes[0] != scenes[1] && scenes[0] == scenes[2]);
     assert!(scenes[0] != scenes[3] && scenes[0] == scenes[4]);
+    // Cover is a function of the land: undo and reset return it exactly.
+    assert!(sites[0] != sites[1] && sites[1] == sites[2] && sites[0] == sites[3]);
     // The rendered surface follows the solved release: raising it to
     // 1900 L/s runs faster than the 1600 L/s undo; reset restores 1450.
     assert!(current[0] > 0. && current[19] > current[21], "{current:?}");

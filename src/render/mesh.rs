@@ -11,6 +11,8 @@ use glam::{DVec2, DVec3, Vec2, Vec3};
 use std::f32::consts::TAU;
 
 mod cart;
+#[cfg(test)]
+pub(crate) use cart::footprint;
 pub(crate) use cart::measure_vehicle;
 mod villager;
 pub(crate) use villager::Load;
