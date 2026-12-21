@@ -120,7 +120,7 @@ impl Model {
             );
         });
         self.section(Part::Wall, |m| {
-            let wheel_end = front.cross(UP);
+            let wheel_end = site.wheel_end();
             for n in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
                 let (length, across) = if n.x == 0. { (w, d) } else { (d, w) };
                 let entrance = n.dot(front) > 0.;
@@ -129,7 +129,7 @@ impl Model {
                 } else {
                     c + n * (across * 0.5) - n * (THICKNESS * 0.5)
                 };
-                let flanks = if site.watermill() && n == wheel_end {
+                let flanks = if Some(n) == wheel_end {
                     Bay::Solid
                 } else {
                     site.construction.map_or(Bay::Window, |c| {
@@ -156,19 +156,19 @@ impl Model {
                         flanks,
                     },
                 );
-                if site.watermill() {
+                if let Some(end) = wheel_end {
                     m.mill_bays(
                         n,
                         length,
                         across,
                         wall,
                         entrance.then_some(opening),
-                        n == wheel_end,
+                        n == end,
                     );
                 }
             }
-            if site.watermill() {
-                m.waterwheel(wheel_end, width, depth, wall);
+            if let Some(end) = wheel_end {
+                m.waterwheel(end, width, depth, wall);
             }
         });
         let t = UP.cross(front);

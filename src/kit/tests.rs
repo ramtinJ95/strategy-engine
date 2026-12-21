@@ -148,6 +148,29 @@ fn open_hall_omits_only_the_roof_section_at_each_orientation() {
 }
 
 #[test]
+fn walker_reaches_home_past_the_waterwheel() {
+    let mut world = World::default();
+    let mut mill = Site::new([9., -4.], [6., 7.], Some(Side::West));
+    kit().unwrap().roll(&mut mill, Archetype::Watermill, 73);
+    world.place("mill".into(), mill).unwrap();
+    world
+        .place_road(
+            "lane".into(),
+            None,
+            vec![[0., -16.].into(), [0., 2.].into()],
+            None,
+        )
+        .unwrap();
+    // The straight path just grazes the north wall's 75 cm setback,
+    // putting a walker's shoulder in the wheel unless the path detours.
+    let mut home = Site::new([18., -8.25], [5., 5.], Some(Side::West));
+    home.door_angle = Some(90.);
+    world.place("home".into(), home).unwrap();
+    let trip = Motion::forecast(&world, Route::Path("home".into()), 3., 0.6, 1.8).unwrap();
+    assert_eq!(trip.status, MotionStatus::Arrived);
+}
+
+#[test]
 fn invalid_parts_and_edits_have_named_errors() {
     let mut s = street(5);
     s.execute(Command::Travel {

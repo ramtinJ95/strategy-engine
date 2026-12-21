@@ -1,6 +1,6 @@
 //! Fitted to the doorway before the assembly moves to its parcel.
 use super::{
-    Model, Paint, STONE, TIMBER, finish,
+    Model, Paint, STONE, Site, TIMBER, finish,
     house::{RoofFrame, bays},
 };
 use glam::Vec3;
@@ -11,6 +11,15 @@ const OAK: Paint = [151, 87, 47, finish::TIMBER];
 const END: Paint = [194, 128, 69, finish::TIMBER];
 const IRON: Paint = [54, 46, 45, finish::PLAIN];
 const ASHLAR: Paint = [155, 140, 123, finish::STONE];
+
+impl Site {
+    // Reserve to the axle tip (0.44 - 0.13 + 0.86 / 2), rounded out.
+    pub(crate) const WHEEL_REACH: f64 = 0.75;
+
+    pub(crate) fn wheel_end(&self) -> Option<Vec3> {
+        self.watermill().then(|| self.jamb().0.cross(UP))
+    }
+}
 
 impl Model {
     // All braces lie in a vertical plane; the normal is a parcel axis.
@@ -99,8 +108,8 @@ impl Model {
     pub(super) fn waterwheel(&mut self, out: Vec3, width: f32, depth: f32, wall: f32) {
         let along = UP.cross(out);
         let r = (depth * 0.44).min((wall - 0.42) * 0.5).min(1.60);
-        // The entire wheel, including the axle end, stays inside the
-        // kit's 75 cm setback. The inner rim clears the sill ends.
+        // The inner rim clears the sill ends; the outermost piece is
+        // the axle end (see Site::WHEEL_REACH).
         let hub = out * (width * 0.5 + 0.44) + UP * (r + 0.10);
         let size = |w, h, d| along.abs() * w + UP * h + out.abs() * d;
         self.block(hub - out * 0.34, size(0.61, 0.65, 0.36), ASHLAR);
