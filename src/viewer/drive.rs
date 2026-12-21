@@ -383,6 +383,12 @@ impl Driver {
             Action::ProfileStart {} => {
                 self.viewer.recording.start(std::time::Instant::now);
                 self.viewer.recording.initial_geometry_bytes = Some(self.initial_geometry_bytes);
+                if let Mode::Survey(s) = &self.viewer.mode {
+                    // Driver::with_renderer paints the survey twice before accepting actions.
+                    self.viewer
+                        .recording
+                        .start_survey(s.status.as_ref().expect("survey layout painted"));
+                }
                 return Ok(Reply::ProfileStart { serial });
             }
             Action::ProfileRead { after } => {
@@ -662,7 +668,12 @@ impl Driver {
         }
         let ticks = match &self.viewer.mode {
             Mode::Edit(w) => w.playback.advanced,
-            Mode::Survey(_) => None,
+            Mode::Survey(s) => {
+                if let Some(status) = &s.status {
+                    recording.survey_paint(status);
+                }
+                None
+            }
         };
         recording.finish(ticks, gpu);
         self.viewport = result?;
@@ -687,6 +698,8 @@ mod custody;
 mod night;
 #[cfg(test)]
 mod profile;
+#[cfg(test)]
+mod streaming;
 #[cfg(test)]
 mod survey;
 #[cfg(test)]

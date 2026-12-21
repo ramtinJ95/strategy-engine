@@ -4,6 +4,9 @@ use eframe::egui;
 use serde::{Serialize, Serializer};
 use std::{collections::VecDeque, time::Instant};
 
+mod streaming;
+use streaming::{Streaming, Tracker};
+
 const CAPACITY: usize = 240;
 
 #[derive(Default, Serialize, schemars::JsonSchema)]
@@ -50,6 +53,10 @@ pub(super) struct Sample {
     upload_bytes: UploadBytes,
     #[serde(skip_serializing_if = "Option::is_none")]
     gpu: Option<GpuSample>,
+    /// Survey paints only. Ages count recorded paints, not elapsed time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Streaming")]
+    streaming: Option<Streaming>,
 }
 
 #[derive(Default)]
@@ -61,17 +68,30 @@ pub(crate) struct Recorder {
     current: Sample,
     clock: Option<fn() -> Instant>,
     last: Option<Instant>,
+    survey: Option<Box<Tracker>>,
 }
 
 impl Recorder {
     pub fn start(&mut self, clock: fn() -> Instant) {
+        self.survey = None;
         self.samples = VecDeque::with_capacity(CAPACITY);
         self.overrun = 0;
         self.clock = Some(clock);
     }
 
     pub fn stop(&mut self) {
+        self.survey = None;
         self.clock = None;
+    }
+
+    pub(super) fn start_survey(&mut self, status: &crate::regions::view::Status) {
+        self.survey = Some(Box::new(Tracker::new(status)));
+    }
+
+    pub(super) fn survey_paint(&mut self, status: &crate::regions::view::Status) {
+        if let Some(tracker) = &mut self.survey {
+            self.current.streaming = Some(tracker.paint(status));
+        }
     }
 
     pub fn active_serial(&self) -> Option<u64> {

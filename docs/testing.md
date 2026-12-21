@@ -7215,6 +7215,46 @@ readback and driver allocation granularity, and do not account for egui’s
 internal reuse. `Buffer::size()` includes four-byte alignment padding;
 every vertex and index payload here is already a multiple of four bytes.
 
+### Distinguish a held survey image from prefetch
+
+Jump to one corner, visit the opposite corner and return:
+
+```sh
+bin=target/release/strategy-engine
+dir=$(mktemp -d)
+"$bin" --bake-regions scenes/range.jsonl "$dir/map.sqlite"
+"$bin" --drive --compact "$dir/map.sqlite" <<'EOF' | jq -c 'select(.result=="profile_read") | [.samples[].streaming] | [(map(.published)|add), (map(.discarded)|add), (map(.evicted)|add), (map(.reloaded)|add)]'
+{"op":"settle"}
+{"op":"profile_start"}
+{"op":"drag","from":[206,145],"to":[206,145]}
+{"op":"settle"}
+{"op":"drag","from":[30,321],"to":[30,321]}
+{"op":"settle"}
+{"op":"drag","from":[206,145],"to":[206,145]}
+{"op":"settle"}
+{"op":"profile_read"}
+EOF
+```
+
+Pin only the four sums `[12,0,24,4]`: four publications per visit and
+no discards. Live delivery changes per-sample ages and which paint
+receives each count. The first jump evicts 15 of 16 central cells;
+the next two evict five and four. Only the last visit reloads cells.
+Survey samples alone include `streaming`.
+Counts for `published`, `discarded`, `evicted` and `reloaded` are per
+paint. Reloads count publications of cells resident at `profile_start`
+or already published in this recording.
+
+`held_paints` counts consecutive paints without `covered`. Prefetch can
+keep `ready` false even when the image is covered. `missing` counts
+wanted cells still absent; `oldest_missing_paints` tracks the longest
+current run by cell. `pending_paints` tracks the same worker key
+(`pending`, or null), even across a reversal that makes it obsolete.
+Runs start at one on first observation in the recording, zero when
+absent. For an exact script,
+`cargo test --locked --lib profile_streaming_replays_staged_corner_jumps`
+delivers results between specific paints, including a stale discard.
+
 ### Match a GPU result to a recorded paint
 
 With `STRATEGY_GPU_PROBES=1`, read the same serial twice. The GPU clock

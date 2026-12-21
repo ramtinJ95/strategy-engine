@@ -985,6 +985,7 @@ package without invalidating genuinely dry regions.
 - [ ] Pin that `Recorder::step` reads no clock when recording is off, including no fallback to the wall clock
 - [ ] Check without a GPU that only `profile_read.samples[]` carries the recorded `step_ns`, not `View`; only the ignored adapter test guards that omission today
 - [ ] Pin the exact set of `View` keys in a driver test
+- [x] [Distinguish a held survey image from prefetch](testing.md#distinguish-a-held-survey-image-from-prefetch) and count reloads per paint (#224)
 - [ ] Reset `Recorder.current` and undo the `Recorder.serial` increment from a failed throttle poll when restarting a profile
 - [x] [Count upload bytes per paint](testing.md#count-upload-bytes-per-paint), including streamed pages while the previous image is held (#182)
 - [ ] Stage a survey page before the opening paint and assert `initial_geometry_bytes` counts only the fixed base
@@ -997,6 +998,7 @@ package without invalidating genuinely dry regions.
 - [ ] Assert 240 retained samples and the slot serials after the poll in `one_poll_joins_both_the_oldest_and_a_newer_sample`
 - [ ] Remove the redundant `end <= start` check if `ns > 0.` already rejects non-increasing GPU timestamps
 - [ ] Describe `gpu` as optional but not nullable in the profile schema; the driver omits the key when probes are off
+- [ ] Require `Streaming.pending` in the profile schema: the driver always writes the key, even when its value is null
 - [ ] Measure scene-pass GPU time separately; the UI probe does not cover scene passes
 - [ ] Cover the opt-in from `Probes::requested()` to `Probes::open` in the default suite: forcing `true` in `Driver::at_rate` fails only the ignored GPU test
 - [ ] Test an exhausted ring: eight retired slots keep `pending` at zero and increment `dropped` every eighth paint

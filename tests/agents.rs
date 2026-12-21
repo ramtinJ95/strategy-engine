@@ -959,6 +959,40 @@ mod drive {
     }
 
     #[test]
+    fn profile_streaming_schema_is_optional_and_counts_paints() {
+        let out = viewer_command(&["--schema"]).output().unwrap();
+        assert!(out.status.success());
+        let schema: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let defs = &schema["$defs"];
+        let sample = &defs["ProfileSample"];
+        assert!(
+            !sample["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("streaming"))
+        );
+        assert_eq!(
+            sample["properties"]["streaming"]["$ref"],
+            "#/$defs/Streaming"
+        );
+        let props = &defs["Streaming"]["properties"];
+        for field in [
+            "held_paints",
+            "pending_paints",
+            "oldest_missing_paints",
+            "published",
+            "evicted",
+            "discarded",
+            "reloaded",
+        ] {
+            assert_eq!(props[field]["format"], "uint64");
+        }
+        assert_eq!(props["pending"]["type"], json!(["array", "null"]));
+        assert_eq!(props["pending"]["minItems"], 2);
+        assert_eq!(props["pending"]["maxItems"], 2);
+    }
+
+    #[test]
     fn profile_read_schema_names_the_step_subset_and_gpu_fields() {
         let out = viewer_command(&["--schema"]).output().unwrap();
         assert!(out.status.success());
