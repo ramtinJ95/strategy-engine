@@ -47,14 +47,19 @@ enum Source {
 fn open(scene: Option<&Path>) -> Result<Source, String> {
     // Selecting the script itself explicitly applies it before tick zero.
     // Opening any ordinary scene never looks for a companion file.
-    #[cfg(feature = "luau-dispatch")]
     if let Some(path) = scene
         && path.extension().is_some_and(|s| s == "luau")
     {
-        let session = crate::Session::dispatch_draft(path)?;
-        let text =
-            std::fs::read_to_string(path.with_extension("jsonl")).map_err(|e| e.to_string())?;
-        return Ok(Source::Editor(Box::new(Editor::replay(&text, session)?)));
+        #[cfg(not(feature = "luau-dispatch"))]
+        return Err("selecting a .luau draft requires the luau-dispatch feature".into());
+
+        #[cfg(feature = "luau-dispatch")]
+        {
+            let session = crate::Session::dispatch_draft(path)?;
+            let text =
+                std::fs::read_to_string(path.with_extension("jsonl")).map_err(|e| e.to_string())?;
+            return Ok(Source::Editor(Box::new(Editor::replay(&text, session)?)));
+        }
     }
     if let Some(path) = scene
         && path.extension().is_some_and(|s| s == "sqlite")

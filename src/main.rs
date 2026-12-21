@@ -131,6 +131,24 @@ fn rain_query(
     Ok((at, raining))
 }
 
+#[cfg(any(feature = "viewer", feature = "luau-dispatch"))]
+fn refused_draft(reason: impl std::fmt::Display) -> ExitCode {
+    eprintln!("{reason}");
+    ExitCode::FAILURE
+}
+
+#[cfg(feature = "viewer")]
+fn scene_error(path: Option<&std::path::Path>, reason: String) -> io::Result<ExitCode> {
+    if path
+        .and_then(std::path::Path::extension)
+        .is_some_and(|ext| ext == "luau")
+    {
+        Ok(refused_draft(reason))
+    } else {
+        Err(io::Error::other(reason))
+    }
+}
+
 fn main() -> io::Result<ExitCode> {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
     let rain = match rain_fixture(&mut args) {
@@ -225,7 +243,10 @@ fn main() -> io::Result<ExitCode> {
                 return Ok(ExitCode::from(2));
             }
         };
-        let mut driver = Driver::new(path).map_err(io::Error::other)?;
+        let mut driver = match Driver::new(path) {
+            Ok(driver) => driver,
+            Err(reason) => return scene_error(path, reason),
+        };
         return lines(|line, out| {
             let action = match serde_json::from_str(line) {
                 Ok(action) => action,
@@ -263,11 +284,10 @@ fn main() -> io::Result<ExitCode> {
                 return Ok(ExitCode::from(2));
             }
         };
-        strategy_engine::viewer::run(
-            scene.map(std::path::Path::new),
-            shot.map(std::path::Path::new),
-        )
-        .map_err(io::Error::other)?;
+        let path = scene.map(std::path::Path::new);
+        if let Err(reason) = strategy_engine::viewer::run(path, shot.map(std::path::Path::new)) {
+            return scene_error(path, reason);
+        }
         return Ok(ExitCode::SUCCESS);
     }
     if args == ["--schema"] {
@@ -394,7 +414,7 @@ fn main() -> io::Result<ExitCode> {
     if let [flag, file] = args.as_slice()
         && flag == "--apply-dispatch"
     {
-        return dispatch_draft(file.as_ref());
+        return Ok(dispatch_draft(file.as_ref()).unwrap_or_else(refused_draft));
     }
     let mut session = Session::default();
     if let [flag, file] = args.as_slice()

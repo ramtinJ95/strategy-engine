@@ -228,7 +228,22 @@ fn selecting_a_draft_never_runs_the_compiled_rule_on_failure() {
         .unwrap();
     assert!(!result.status.success());
     assert!(result.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("checker unavailable"));
+    assert_eq!(
+        result.stderr,
+        format!("working-street.luau rejected: checker unavailable: {REFERENCE:?}\n").as_bytes()
+    );
+    #[cfg(feature = "viewer")]
+    for flag in ["--viewer", "--drive"] {
+        let out = Command::new(ENGINE)
+            .arg(flag)
+            .arg(path)
+            .env_remove("STRATEGY_DISPATCH_CHECK")
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1));
+        assert!(out.stdout.is_empty());
+        assert_eq!(out.stderr, result.stderr);
+    }
 
     for relative in ["dispatch-check", "./dispatch-check"] {
         let result = draft(path)
@@ -237,9 +252,9 @@ fn selecting_a_draft_never_runs_the_compiled_rule_on_failure() {
             .unwrap();
         assert_eq!(result.status.code(), Some(1));
         assert!(result.stdout.is_empty());
-        assert!(
-            String::from_utf8_lossy(&result.stderr)
-                .contains("STRATEGY_DISPATCH_CHECK must be an absolute path")
+        assert_eq!(
+            result.stderr,
+            format!("working-street.luau rejected: STRATEGY_DISPATCH_CHECK must be an absolute path: {REFERENCE:?}\n").as_bytes()
         );
     }
 
