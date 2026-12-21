@@ -19,6 +19,7 @@ pub(super) fn lattice_height(land: &crate::terrain::Field) -> impl Fn(DVec2) -> 
 #[test]
 fn lattice_height_checks_both_axes_before_sampling() {
     let land = crate::Relief {
+        age: 0.,
         side: 96,
         seed: 12,
         peak: 14.,
@@ -291,6 +292,7 @@ fn bank_survey() {
             let half_pass = [4, 8, 10, 18][seed as usize % 4];
             let peak = [1., 7., 14., 16.][seed as usize / 4 % 4];
             let relief = crate::Relief {
+                age: 0.,
                 side,
                 seed,
                 half_pass,
@@ -388,6 +390,7 @@ fn spillway_survey() {
         let mut results = BTreeMap::new();
         for (seed, mask) in (0..64).chain(100..164).zip(original) {
             let relief = crate::Relief {
+                age: 0.,
                 side,
                 seed,
                 half_pass: 10,
@@ -566,6 +569,7 @@ fn wet_footprint_is_connected_level_and_contained_to_the_last_bank() {
         (384, 74, 10, [48, -40]),
     ] {
         let relief = crate::Relief {
+            age: 0.,
             side,
             seed,
             half_pass,
@@ -614,6 +618,7 @@ fn carve_support_fades_on_varied_shores() {
     let mut accepted = 0;
     for seed in 0..64 {
         let relief = crate::Relief {
+            age: 0.,
             side: 96,
             seed,
             half_pass: 10,
@@ -1068,6 +1073,7 @@ fn bank_replaces_even_a_flowing_grid_cell() {
     let mut plan = recipe().hydrology.unwrap();
     plan.spillway.at = [24, -16];
     let relief = crate::Relief {
+        age: 0.,
         side: 96,
         seed: 12,
         peak: 14.,
@@ -1103,6 +1109,7 @@ fn bank_replaces_even_a_flowing_grid_cell() {
 #[test]
 fn shoreline_facets_never_climb_towards_a_dry_corner() {
     let relief = crate::Relief {
+        age: 0.,
         side: 96,
         seed: 7,
         half_pass: 10,
@@ -1130,6 +1137,7 @@ fn shoreline_facets_never_climb_towards_a_dry_corner() {
 #[test]
 fn local_grit_does_not_disqualify_a_descending_spillway() {
     let relief = crate::Relief {
+        age: 0.,
         side: 96,
         seed: 51,
         half_pass: 10,

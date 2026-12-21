@@ -17,6 +17,7 @@ fn plan(at: [i32; 2], release_lps: u32, runoff_mm_day: u16) -> Hydrology {
 #[test]
 fn outlet_disk_includes_the_frame_and_stops_at_five_metres() {
     let relief = crate::Relief {
+        age: 0.,
         side: 96,
         seed: 12,
         half_pass: 10,
@@ -54,6 +55,7 @@ fn outlet_disk_includes_the_frame_and_stops_at_five_metres() {
 #[test]
 fn outer_stations_leave_room_for_the_entire_rim_stencil() {
     let relief = crate::Relief {
+        age: 0.,
         side: 96,
         seed: 12,
         half_pass: 10,
@@ -108,6 +110,7 @@ fn outer_flank_fits_only_sample_the_dry_lattice() {
     ] {
         for &seed in seeds {
             let relief = crate::Relief {
+                age: 0.,
                 side,
                 seed,
                 half_pass: 10,
@@ -259,6 +262,7 @@ fn final_throat_measures_the_bonus_and_its_reach_on_the_finished_bed() {
 fn winding_cannot_cost_a_proven_lake_its_high_release() {
     // The bent reference here fits, but its wider bed spills over the bank.
     let relief = crate::Relief {
+        age: 0.,
         side: 384,
         seed: 2618,
         peak: 8.,
@@ -388,6 +392,7 @@ fn near_limit_flanks_keep_their_full_work_and_diagnosis() {
         ),
     ] {
         let land = crate::Relief {
+            age: 0.,
             side: 384,
             seed,
             peak,
@@ -423,6 +428,7 @@ fn complete_reaches_and_actual_basin_floors() {
         (384, 120, [72, 12], 6, 12., 50, 0),
     ] {
         let relief = crate::Relief {
+            age: 0.,
             side,
             seed,
             half_pass,
@@ -470,6 +476,7 @@ fn complete_reaches_and_actual_basin_floors() {
 #[test]
 fn release_change_cannot_drain_a_lake() {
     let relief = crate::Relief {
+        age: 0.,
         side: 384,
         seed: 63,
         half_pass: 10,
@@ -518,6 +525,7 @@ fn level_bays_and_low_outfalls_or_a_specific_rejection() {
         (192, 136, [-64, 44], ""),
     ] {
         let relief = crate::Relief {
+            age: 0.,
             side,
             seed,
             half_pass: 10,
@@ -699,6 +707,7 @@ fn measured_lake(r: &River, land: &crate::terrain::Field) -> BTreeMap<(i32, i32)
 fn discharge_sizes_channels_not_lake_levels() {
     for (seed, at) in [(101, [108, 112]), (63, [28, 132])] {
         let relief = crate::Relief {
+            age: 0.,
             side: 384,
             seed,
             half_pass: 10,
@@ -746,6 +755,7 @@ fn discharge_sizes_channels_not_lake_levels() {
 fn nearby_springs_feed_the_same_basin() {
     for (side, seed, at) in [(192, 19, [-72, -52]), (384, 32, [-72, -56])] {
         let relief = crate::Relief {
+            age: 0.,
             side,
             seed,
             half_pass: 10,
@@ -891,6 +901,7 @@ fn check_work(work: &Work) {
 fn bound_profile_peaks_and_whole_solve_including_rejected_spills() {
     for &(side, seed, at) in STRESS {
         let relief = crate::Relief {
+            age: 0.,
             side,
             seed,
             peak: 14.,
@@ -936,6 +947,7 @@ fn long_flank_profiles_keep_their_water_or_diagnosis() {
         (gap, 8000, 100, 1_037_189, 424_762, split),
     ] {
         let relief = crate::Relief {
+            age: 0.,
             side: 384,
             seed,
             peak,
@@ -1081,6 +1093,7 @@ fn river_lengths() {
     for side in [96, 192, 384] {
         for seed in (0..64).chain(100..164) {
             let relief = crate::Relief {
+                age: 0.,
                 side,
                 seed,
                 half_pass: 10,
@@ -1190,6 +1203,7 @@ fn release_matrix() {
     for side in [96, 192, 384] {
         for seed in (0..64).chain(100..164) {
             let relief = crate::Relief {
+                age: 0.,
                 side,
                 seed,
                 half_pass: 10,
@@ -1248,6 +1262,7 @@ fn release_matrix() {
 
 fn highlands(side: u16, seed: u32) -> crate::terrain::Field {
     crate::Relief {
+        age: 0.,
         side,
         seed,
         half_pass: 10,
@@ -1397,6 +1412,7 @@ fn survey_flank(relief: crate::Relief, fixed: Option<[i32; 2]>) {
         seed,
         peak,
         half_pass,
+        ..
     } = relief;
     let land = relief.bake().unwrap();
     let height = lattice_height(&land);
@@ -1462,6 +1478,7 @@ fn long_course_work() {
             scope.spawn(move || {
                 for &(side, seed, peak, half_pass, fixed) in batch {
                     let relief = crate::Relief {
+                        age: 0.,
                         side,
                         seed,
                         half_pass,
@@ -1482,6 +1499,7 @@ fn stress_spills() {
             let half_pass = [4, 8, 10, 18][seed as usize % 4];
             let peak = [1., 7., 14., 16.][seed as usize / 4 % 4];
             let relief = crate::Relief {
+                age: 0.,
                 side,
                 seed,
                 half_pass,
