@@ -212,10 +212,18 @@ both placements and check that neither alters the revision.
 To derive all three digests in one pass, use
 `scenario.read_authored("v1")?.bind()?` instead of `preflight()`. This
 runs the same checks and hashes the resolved scratch world, not the
-unresolved input or a live session. `bind` uses the two inputs already
-read; it does not reopen either file or compare against an expected
-identity. `digest_for_layout` only encodes a supplied 64-character
-lowercase hex layout digest.
+unresolved input or a live session. The plan and descriptor reads are
+not one atomic snapshot. `bind` uses the values already read; it does not
+reopen either file or compare against an expected identity.
+`digest_for_layout` only encodes a supplied 64-character lowercase hex
+layout digest.
+
+`layout` identifies the canonical resolved plan, not a bake across builds.
+Sites follow site-ID order, not file order. Equivalent number spellings
+(`2` and `2.0`), an explicit default of noon, and a plain road versus an
+explicit ground road on a map without spans all leave `layout` unchanged.
+The engine build and derived geometry are excluded: generated roads,
+the relief lattice, water results and site models are not hashed here.
 
 In [fingerprint v2 section](#format-2-bake-digests) `authored/1`, feed
 the exact plan’s `source` digest and then `layout` as framed hex strings,

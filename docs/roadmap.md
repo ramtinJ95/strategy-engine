@@ -965,7 +965,8 @@ The [authored extent reader](testing.md#read-an-authored-settlement-extent)
 keeps the readiness coordinates and river. The 64 × 64 region square starts
 at `[−1536,−2304]` with a flat, dry exterior. Preflight places the lodge
 on page `[39,3]` and rejects a centred square without changing the plan.
-Binding distinguishes a changed plan file from a changed layout or extent.
+In review: bind the exact plan file to the resolved layout and extent
+so a file-only edit can be distinguished from a layout or extent change.
 Next check: describe and verify the identity without replacing a session
 or publishing a manifest.
 
