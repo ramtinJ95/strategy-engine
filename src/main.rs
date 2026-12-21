@@ -443,6 +443,12 @@ fn main() -> io::Result<ExitCode> {
             eprintln!("usage: {DRIVE_USAGE}\n       {SLOT_USAGE}");
             return Ok(ExitCode::from(2));
         };
+        // The existing rain probe requires a resident scene.
+        let input = if rain.is_some() && rest.is_empty() {
+            strategy_engine::viewer::Input::Terrace
+        } else {
+            input
+        };
         let mut driver = match Driver::from_input(input) {
             Ok(driver) => driver,
             Err(error) => return viewer_error(rest, error),

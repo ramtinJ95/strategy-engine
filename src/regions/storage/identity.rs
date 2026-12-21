@@ -243,6 +243,9 @@ impl Bake {
     }
 }
 
+#[cfg(feature = "viewer")]
+pub(crate) mod valley;
+
 pub(crate) struct Verified(Store, Header);
 
 impl Verified {
