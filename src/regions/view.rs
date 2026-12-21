@@ -27,10 +27,12 @@ pub(crate) struct Roads {
     pub draft: Option<Vec<[f64; 2]>>,
     pub closed_road: Option<String>,
     pub moving_site: Option<String>,
+    pub refitting: Option<String>,
     pub placing: Option<crate::Archetype>,
     pub vacancy: Option<SiteLocation>,
     pub last_place: Option<Placement>,
     pub last_move: Option<SiteLocation>,
+    pub last_refit: Option<super::RefittedSite>,
     pub last_edit: Option<RoadClosure>,
     pub added: bool,
     pub edit_tick: Option<u64>,
@@ -126,6 +128,7 @@ impl Live {
         self.roads.last_edit = None;
         self.roads.last_move = None;
         self.roads.last_place = None;
+        self.roads.last_refit = None;
         self.roads.edit_tick = None;
         self.roads.added = false;
     }
@@ -141,6 +144,7 @@ impl Live {
         match action {
             Action::Supply { .. }
             | Action::PlaceSite { .. }
+            | Action::RefitSite(_)
             | Action::VacateSite { .. }
             | Action::MoveSite { .. }
             | Action::Road { .. }
@@ -225,6 +229,10 @@ impl Live {
         };
         let added = matches!(reply, Reply::Road(_));
         self.publish_road |= match reply {
+            Reply::SiteRefitted(fit) => {
+                self.roads.last_refit = Some(fit);
+                true
+            }
             Reply::SiteMoved { id, center } => {
                 self.roads.last_move = Some(SiteLocation { id, center });
                 self.roads.vacancy = None;
