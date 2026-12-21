@@ -27,6 +27,7 @@ pub(crate) struct Roads {
     pub lines: BTreeMap<String, Road>,
     pub draft: Option<Vec<[f64; 2]>>,
     pub closed_road: Option<String>,
+    pub gates: BTreeMap<String, bool>,
     pub moving_site: Option<String>,
     pub refitting: Option<String>,
     pub placing: Option<crate::Archetype>,
@@ -75,6 +76,13 @@ pub(crate) struct Live {
 impl Live {
     pub fn new(mut cache: Cache) -> Self {
         cache.navigation_enabled = cache.worker.navigation.is_some();
+        let gates = cache
+            .worker
+            .navigation
+            .iter()
+            .flat_map(|nav| nav.gates.iter())
+            .map(|(id, gate)| (id.clone(), gate.gate_closed))
+            .collect();
         let lines = cache
             .worker
             .navigation
@@ -89,6 +97,7 @@ impl Live {
             entrances_changed: false,
             roads: Roads {
                 lines,
+                gates,
                 ..Default::default()
             },
             error: None,
@@ -167,7 +176,8 @@ impl Live {
             | Action::VacateSite { .. }
             | Action::MoveSite { .. }
             | Action::Road { .. }
-            | Action::RoadClosure { .. } => {
+            | Action::RoadClosure { .. }
+            | Action::GateClosure { .. } => {
                 self.pending = Some(self.cache.request_live(action)?);
                 self.clear_feedback();
             }
@@ -271,6 +281,11 @@ impl Live {
                 self.roads.vacancy = None;
                 self.entrances_changed = true;
                 true
+            }
+            Reply::GateClosure(report) => {
+                self.roads.gates.insert(report.id.clone(), report.closed);
+                self.roads.last_edit = Some(report);
+                false
             }
             Reply::Road(report) | Reply::RoadClosure(report) => {
                 let nav = self

@@ -141,4 +141,15 @@ fn bake_only_survey_checks_overview_and_rejects_writes() {
     assert_eq!(parse(&t.send(inspect))["side"], 768);
     let save = r#"{"op":"region","action":{"op":"save","changes":[{"kind":"prop","id":"tree1_1","removed":true}]}}"#;
     assert!(parse(&t.send(save))["error"].is_string());
+    // A hand-edited recipe the baker would refuse never takes over the bake.
+    let mut edited = parse(source);
+    edited["recipe"]["walls"] = json!([{"points":[[-8, 0], [4, 0], [8, 0]]}]);
+    fs::write(t.dir.join("plan.jsonl"), edited.to_string()).unwrap();
+    let refused = parse(&t.send(DESCRIBE));
+    assert!(
+        refused["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("wall must fit")),
+        "{refused}"
+    );
 }

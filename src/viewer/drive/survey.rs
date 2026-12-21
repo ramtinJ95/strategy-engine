@@ -507,13 +507,17 @@ fn streamed_curtain_matches_the_same_line_in_the_resident_scene() {
     else {
         unreachable!()
     };
-    recipe.wall = Some([[-6, 0], [4, 0], [8, 0]]);
-    recipe.gate = true;
+    recipe.walls = [crate::RecipeWall {
+        points: [[-8, 0], [4, 0], [8, 0]],
+        openings: [[0, 0], [-6, 0]][..].try_into().unwrap(),
+    }][..]
+        .try_into()
+        .unwrap();
     let mut resident = crate::Session::default();
     resident
         .execute(crate::Command::Generate { recipe })
         .unwrap();
-    assert!(resident.world.sites["watch-gate"].gate());
+    assert!(resident.world.sites["watch-gate1"].gate());
     let path = std::env::temp_dir().join(format!("curtain-{}.sqlite", std::process::id()));
     crate::regions::bake_with_navigation(recipe, &path).unwrap();
     let mut driver = Driver::new(Some(&path)).unwrap();
@@ -521,11 +525,13 @@ fn streamed_curtain_matches_the_same_line_in_the_resident_scene() {
     assert!(frame.view.regions.unwrap().covered);
     let camera = frame.view.camera.unwrap();
     check_scene(&mut driver, &resident.world, camera, &Default::default());
-    for (label, action) in [
-        ("Close pass", crate::ClosureAction::Close),
-        ("Reopen pass", crate::ClosureAction::Open),
+    for (id, verb, action) in [
+        ("watch-gate2", "Close", crate::ClosureAction::Close),
+        ("watch-gate1", "Close", crate::ClosureAction::Close),
+        ("watch-gate2", "Open", crate::ClosureAction::Open),
+        ("watch-gate1", "Open", crate::ClosureAction::Open),
     ] {
-        for label in ["Roads", label] {
+        for label in ["Roads", &format!("{verb} gate: {id}")] {
             driver
                 .frame(Action::Click {
                     label: label.into(),
@@ -534,8 +540,10 @@ fn streamed_curtain_matches_the_same_line_in_the_resident_scene() {
         }
         let frame = driver.frame(Action::Settle {}).unwrap();
         assert!(frame.view.regions.unwrap().covered);
-        resident.road_closure("pass".into(), action).unwrap();
-        assert_eq!(frame.view.roads.unwrap().closed_road, resident.closed_road);
+        resident.gate_closure(id.into(), action).unwrap();
+        let roads = frame.view.roads.unwrap();
+        assert!(roads.closed_road.is_none());
+        assert_eq!(roads.gates[id], resident.world.sites[id].gate_closed);
         check_scene(&mut driver, &resident.world, camera, &Default::default());
     }
     // Clicking the lookout tower's roof selects it, as in the resident
