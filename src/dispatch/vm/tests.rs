@@ -103,10 +103,14 @@ fn refusal_leaves_the_function_callable() {
 }
 
 #[test]
-fn cap_during_load_reports_memory() {
+fn cap_during_load_reports_memory_without_tainting_the_next_load() {
     // Bootstrap fits, but loading MIN requires one more byte at its peak.
     let peak = Vm::load(CAP, MIN).unwrap().peak();
     assert_eq!(Vm::load(peak - 1, MIN).err(), Some("VM memory"));
+
+    // Unlike the borrowed smoke heap, each load consumes its own heap.
+    // The next load on this thread must report syntax, not the prior OOM.
+    assert_eq!(Vm::load(CAP, "return (").err(), Some("load"));
 }
 
 #[test]
@@ -125,8 +129,7 @@ fn allocation_limit_covers_creation_and_growth() {
 }
 
 #[test]
-fn bad_chunk_and_runtime_error_are_protected() {
-    assert_eq!(Vm::load(CAP, "return (").err(), Some("load"));
+fn runtime_error_and_wrong_module_shape_are_protected() {
     assert_eq!(Vm::load(CAP, "return os.clock()").err(), Some("VM call"));
     assert_eq!(Vm::load(CAP, "return 2").err(), Some("expected function"));
     assert_eq!(
