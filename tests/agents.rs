@@ -18,6 +18,8 @@ mod fingerprint_plan;
 #[cfg(feature = "viewer")]
 #[path = "agents/off_camera.rs"]
 mod off_camera;
+#[path = "agents/open_hall.rs"]
+mod open_hall;
 #[path = "agents/readiness.rs"]
 mod readiness;
 #[path = "agents/stacked.rs"]
