@@ -305,7 +305,6 @@ fn dimensions(ui: &mut Ui, world: &crate::World, id: &str, site: &mut crate::Sit
     }
     if site.door.is_some() {
         let mut wall = f64::from(site.wall_height.unwrap_or(3.));
-        let mut rise = f64::from(site.rise());
         let range = kit_limits(site, wall, 2.6..=6., |trial, value| {
             trial.wall_height = Some(value as f32);
             crate::validate_site(trial).is_ok()
@@ -323,22 +322,25 @@ fn dimensions(ui: &mut Ui, world: &crate::World, id: &str, site: &mut crate::Sit
             site.wall_height = Some(wall as f32);
             changed = true;
         }
-        let range = kit_limits(site, rise, 0.5..=4., |trial, value| {
-            trial.roof_rise = Some(value as f32);
-            crate::validate_site(trial).is_ok()
-        });
-        if ui
-            .add(
-                egui::Slider::new(&mut rise, range)
-                    .clamping(egui::SliderClamping::Edits)
-                    .step_by(0.1)
-                    .suffix(" m")
-                    .text("Roof rise"),
-            )
-            .changed()
-        {
-            site.roof_rise = Some(rise as f32);
-            changed = true;
+        if !site.open_roof() {
+            let mut rise = f64::from(site.rise());
+            let range = kit_limits(site, rise, 0.5..=4., |trial, value| {
+                trial.roof_rise = Some(value as f32);
+                crate::validate_site(trial).is_ok()
+            });
+            if ui
+                .add(
+                    egui::Slider::new(&mut rise, range)
+                        .clamping(egui::SliderClamping::Edits)
+                        .step_by(0.1)
+                        .suffix(" m")
+                        .text("Roof rise"),
+                )
+                .changed()
+            {
+                site.roof_rise = Some(rise as f32);
+                changed = true;
+            }
         }
         let mut angle = site.door_angle.unwrap_or(0.);
         if ui
@@ -483,6 +485,7 @@ fn sidebar(
             });
         let can_rotate = site.door.is_some() || site.size.x != site.size.y;
         let room = site.door.map(|_| site.size.length() as f32);
+        let open = site.open_roof();
         let target = site.center.as_vec2().to_array();
         let elevation = site_elevation(&editor.session.world, id, site.center);
         let mut candidate = site.clone();
@@ -511,7 +514,9 @@ fn sidebar(
         if let Some(diagonal) = room {
             ui.horizontal(|ui| {
                 let lifted = editor.cutaway == editor.selected;
-                if ui
+                if open {
+                    ui.label("Open roof");
+                } else if ui
                     .button(if lifted {
                         "Lower roof   L"
                     } else {
@@ -527,6 +532,9 @@ fn sidebar(
             });
             ui.add_enabled_ui(!editor.dragging(), |ui| {
                 use crate::Landmark;
+                if open {
+                    return;
+                }
                 let (id, site) = editor.selection().unwrap();
                 let mut kit = site.landmark;
                 heading(ui, "ROOF LANDMARK");
@@ -902,7 +910,12 @@ impl Viewer {
                 w.probe.refresh(&w.editor);
                 Some(w.navigation.camera())
             }
-            Mode::Survey(s) => s.prepare(&self.renderer, &response, size)?,
+            Mode::Survey(s) => s.prepare(
+                &self.renderer,
+                &response,
+                size,
+                self.recording.uploads().map(|u| &mut u.region_pages),
+            )?,
         };
         self.recording.lap(|p| &mut p.update_ns);
         let render_start = start.map(|_| Instant::now());
@@ -991,8 +1004,11 @@ impl Workbench {
     ) -> Result<crate::DrawStats, String> {
         if self.editor.dirty {
             self.rendered = None;
-            self.geometry =
-                Some(renderer.upload(&self.editor.session.world, self.geometry.as_ref())?);
+            let geometry = renderer.upload(&self.editor.session.world, self.geometry.as_ref())?;
+            if let Some(bytes) = recording.uploads() {
+                bytes.static_scene += geometry.upload.geometry_bytes();
+            }
+            self.geometry = Some(geometry);
             self.editor.dirty = false;
         }
         let cutaway = self.editor.cutaway.as_deref();

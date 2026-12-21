@@ -162,6 +162,39 @@ fn check_edited_river(session: &mut Session, expected: &Value, baked: &[Value]) 
 }
 
 #[test]
+fn final_throat_matches_the_baked_channel_across_the_reopened_seam() {
+    let mut recipe = river();
+    recipe.side = 192;
+    recipe.seed = 102;
+    recipe.hydrology.as_mut().unwrap().spillway.at = [-72, 20];
+    let pkg = Package::new(recipe);
+    let mut resident = Session::default();
+    resident.execute(Command::Generate { recipe }).unwrap();
+    // Approach the z=48 seam from each owner, closing between visits.
+    for z in [47., 49.] {
+        let mut stream = pkg.open();
+        focus(&mut stream, [-88., z]);
+        // Include the failed reference transect, not just the downstream seam.
+        for (at, row) in [
+            ([-75., 23.], 2),
+            ([-88., 47.75], 2),
+            ([-88., 48.], 3),
+            ([-88., 48.25], 3),
+        ] {
+            let mut wet = send(&mut stream, json!({"op":"water","at":at}));
+            assert_eq!(
+                wet.as_object_mut().unwrap().remove("owner"),
+                Some(json!([0, row]))
+            );
+            assert!(wet["depth"].as_f64().unwrap() > 0.);
+            assert!(wet["discharge_lps"].as_f64().unwrap() > 1450.);
+            let source = resident.execute(Command::Water { at }).unwrap();
+            assert_eq!(wet, serde_json::to_value(source).unwrap());
+        }
+    }
+}
+
+#[test]
 fn legacy_packages_stay_dry_and_keep_their_saves_without_migration() {
     let pkg = Package::new(Recipe {
         homes: 4,
@@ -258,7 +291,11 @@ fn the_widest_survey_must_fit_the_package_at_open() {
 fn streamed_protocols_reject_resident_daylight() {
     // These are separate protocols. A resident edit must be an error,
     // never a successful no-op or a new, untracked time on the package.
+    let weather = json!({"seed":7,"wind_cm_s":[-800,800],"rain_permille":1000});
     for request in [
+        json!({"op":"set_weather","weather":weather}),
+        json!({"op":"map","plan":{"sites":{},"environment":{"weather":weather}}}),
+        json!({"op":"capture","environment":{"weather":weather}}),
         json!({"op":"set_time","minute":600}),
         json!({"op":"set_time","minute":1320}),
         json!({"op":"map","plan":{"sites":{},"environment":{"minute":1320}}}),
