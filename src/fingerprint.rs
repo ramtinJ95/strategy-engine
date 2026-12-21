@@ -310,7 +310,7 @@ tags!(Side { North = 0, East = 1, South = 2, West = 3 });
 tags!(Landmark { Sails = 0, TwinStacks = 1, Lantern = 2 });
 tags!(Prop { Oak = 0, Fir = 1, Boulder = 2 });
 tags!(Archetype { House = 0, Mill = 1, Store = 2 });
-tags!(Roof { Gable = 0, Hip = 1 });
+tags!(Roof { Gable = 0, Hip = 1, Open = 2 });
 tags!(CrownClearance { Setback = 0, Model = 1 });
 tags!(Bay { Window = 0, Slit = 1, Solid = 2 });
 tags!(Finish { Lime = 0, Ochre = 1, Sage = 2, Chalk = 3, Tile = 4, Clay = 5, Slate = 6,

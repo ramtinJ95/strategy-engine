@@ -72,6 +72,14 @@ fn terrace_attachment_precedes_span_orientation() {
 }
 
 #[test]
+fn open_hall_appends_one_roof_tag() {
+    assert_eq!(
+        encode!(Roof::Gable, Roof::Hip, Roof::Open),
+        encode!(0u8, 1u8, 2u8)
+    );
+}
+
+#[test]
 fn fingerprint_tags_absent_fields() {
     let some = Some(7u32);
     let none = None::<u32>;
