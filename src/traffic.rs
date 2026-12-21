@@ -303,8 +303,10 @@ struct Trail {
     // clear of the body, and how many of a crew its bed carries for.
     clear: f64,
     most: usize,
-    // The puller distances where this vehicle's road starts and ends.
+    // The puller distances where this vehicle's road starts and ends, and
+    // where the trip does.
     span: (f64, f64),
+    arrive: f64,
     // Puller distance, axle, and the distance rolled along the body so far.
     samples: Vec<(f64, DVec3, f64)>,
 }
@@ -332,22 +334,41 @@ impl Trail {
     // behind its own place when drawn at `at`. Each bed fills before the
     // next vehicle forms: its first member pulls, the rest walk in line
     // behind it, since a road this narrow has no room beside a vehicle.
-    // The simulation keeps members at least `spacing` apart, so each puller
-    // after the first drops back by what this road's clearance needs beyond
-    // that. The shift eases in before the road, each member a spacing
-    // earlier than the one ahead, and is whole a clearance before its
-    // start; it eases out from its end. Nobody ever walks backwards, and no
-    // two members close in on each other.
+    // The simulation keeps members at least `spacing` apart, so behind each
+    // puller the crew drops back by what this road's clearance needs beyond
+    // that. Nobody ever walks backwards, no two members close in on each
+    // other, and the shift is gone by the end of the trip.
     fn shift(&self, member: usize, spacing: f64, at: f64) -> f64 {
-        let clear = self.clear;
-        let back = member.div_ceil(self.most) as f64 * (clear - spacing).max(0.);
-        if back == 0. {
+        let step = (self.clear - spacing).max(0.);
+        let back = |i| self.back(i, spacing);
+        if back(member) == 0. {
             return 0.;
         }
-        let ramp = 2. * back;
-        let whole = self.span.0 - clear - member as f64 * spacing;
-        let ease = (1. + (at - whole) / ramp).min(1. - (at - self.span.1) / ramp);
-        back * ease.clamp(0., 1.)
+        // The whole shift eases in before the road, each member a spacing
+        // earlier than the one ahead, and is whole a clearance before it.
+        let whole = self.span.0 - self.clear - member as f64 * spacing;
+        let ease = back(member) * (1. + (at - whole) / (2. * back(member))).clamp(0., 1.);
+        // It eases out one vehicle at a time from the front: what keeps a
+        // member clear of a vehicle goes once, in the crew's formation, that
+        // vehicle's puller has left the road. Each takes as long as the
+        // formation's step from puller to puller, and all have gone by the
+        // destination.
+        let pitch = self.clear + (self.most - 1) as f64 * spacing;
+        let out: f64 = (0..member)
+            .step_by(self.most)
+            .map(|puller| {
+                let behind = back(member) - back(puller) + (member - puller) as f64 * spacing;
+                let from = self.span.1 - behind;
+                let to = (from + pitch).min(self.arrive);
+                step * ((to - at) / (to - from)).clamp(0., 1.)
+            })
+            .sum();
+        ease.min(out)
+    }
+
+    // The most a member ever drops back: a step behind every puller ahead.
+    fn back(&self, member: usize, spacing: f64) -> f64 {
+        member.div_ceil(self.most) as f64 * (self.clear - spacing).max(0.)
     }
 }
 
@@ -432,6 +453,7 @@ impl Leg {
                 clear: 0.,
                 most: usize::from(v.bed.most),
                 span: (self.offsets[first - 1], self.offsets[last]),
+                arrive: self.offsets[self.offsets.len() - 1],
                 samples: vec![(self.offsets[first - 1], a + back * v.hitch, 0.)],
             };
             let mut at = self.offsets[first - 1];
@@ -461,9 +483,10 @@ impl Leg {
         let mut at = span.0;
         while at <= span.1 {
             let puller = self.point(at).0;
-            let mut back = LOOK;
+            // Nobody is drawn behind the door the trip starts from.
+            let mut back = LOOK.min(at);
             while back > clear {
-                let behind = self.point((at - back).max(0.)).0;
+                let behind = self.point(at - back).0;
                 let off = (behind - puller).xz().length() - room;
                 if off < 0. {
                     clear = back;
@@ -507,10 +530,10 @@ impl Leg {
         if shift(travelled) == 0. {
             return travelled;
         }
-        // A place plus its shift only ever grows, at least half as fast as
-        // the place, so halving the interval finds it.
+        // A place plus its shift only ever grows, so halving the interval
+        // finds it.
         let deepest = (self.trails.iter())
-            .map(|t| t.shift(member, spacing, t.span.0))
+            .map(|t| t.back(member, spacing))
             .fold(0., f64::max);
         let (mut low, mut high) = (travelled - deepest, travelled);
         for _ in 0..48 {
