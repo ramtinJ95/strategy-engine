@@ -204,6 +204,13 @@ fn write_package(
                 super::navigation::cover(&tx, side, id, site)?;
             }
         }
+        if recipe.wall.is_some()
+            && tx
+                .prepare("SELECT 1 FROM sites GROUP BY x,z HAVING count(*) > 308")?
+                .exists([])?
+        {
+            return Err("wall exceeds the region site budget".into());
+        }
         tx.commit()?;
         Ok(db)
     };
@@ -225,6 +232,7 @@ fn write_package(
 pub(super) enum Plot {
     Edited(Site),
     Placed(Site),
+    Gate(PlacedSite),
     Vacant,
 }
 
@@ -349,6 +357,28 @@ impl Store {
         super::navigation::read(&self.db, header, &["pass"])
     }
 
+    // Both physical forecasts and rendering must see the same leaf pose.
+    pub(super) fn assemble(&self, id: &str, plan: Site, y: f32, grid: &Lattice) -> PlacedSite {
+        if plan.gate()
+            && let Some(Plot::Gate(gate)) = self.plots.get(id)
+        {
+            return gate.clone();
+        }
+        PlacedSite::assemble(id, plan, y, Some(grid))
+    }
+
+    pub(super) fn gate(&self, id: &str) -> Result<Site> {
+        let data: String = self
+            .db
+            .query_one("SELECT plan FROM sites WHERE id=?", [id], |row| row.get(0))?;
+        let plan: Site = serde_json::from_str(&data)?;
+        crate::validate_site(&plan)?;
+        if !plan.gate() {
+            return Err("invalid pass gate".into());
+        }
+        Ok(plan)
+    }
+
     pub fn load(&self, coord: Key) -> Result<Chunk> {
         let grid = self.grid(coord)?;
         let mut sites = BTreeMap::new();
@@ -358,7 +388,7 @@ impl Store {
             } else {
                 grid.height(plan.center) as f32
             };
-            let placed = PlacedSite::assemble(&id, plan, y, Some(&grid));
+            let placed = self.assemble(&id, plan, y, &grid);
             sites.insert(id, placed);
             Ok(())
         })?;
@@ -508,7 +538,7 @@ impl Store {
                 Some(Plot::Vacant) => continue,
                 Some(Plot::Edited(site)) => plan = site.clone(),
                 Some(Plot::Placed(_)) => return Err("duplicate session site".into()),
-                None => {}
+                Some(Plot::Gate(_)) | None => {}
             }
             if let Some(data) = row.get::<_, Option<String>>(2)? {
                 let edit: Change = serde_json::from_str(&data)?;

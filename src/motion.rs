@@ -663,6 +663,7 @@ impl Motion {
 
     pub(crate) fn pose(&self, world: &World) -> crate::render::Walker {
         crate::render::Walker::pose(
+            0,
             self.position,
             self.size,
             self.heading_at(self.next),

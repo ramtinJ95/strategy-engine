@@ -1008,7 +1008,7 @@ impl Traffic {
         floor: f32,
     ) {
         let visible = camera.traffic_view(floor, output.shadow_direction());
-        for a in &self.agents {
+        for (id, a) in self.agents.iter().enumerate() {
             let Some(p) = a.position.filter(|p| visible(*p)) else {
                 continue;
             };
@@ -1017,18 +1017,19 @@ impl Traffic {
             let leg = lane.leg_for(a);
             let trip = &leg.forecast;
             let pose = Walker::pose(
+                id,
                 p,
                 DVec3::new(WIDTH, HEIGHT, WIDTH),
                 trip.heading_at(a.next),
                 leg.pose(ground, a),
             );
             let load = if !lane.carrying(a) {
-                Load::Empty
+                Load::EMPTY
             } else if let Some(delivery) = &lane.delivery {
                 let board = self.supply.as_ref().expect("delivery without supply");
                 Load::for_good(&board.requests[delivery.request].demand.good)
             } else {
-                Load::Crate
+                Load::UNKNOWN
             };
             output.push(pose, load);
         }

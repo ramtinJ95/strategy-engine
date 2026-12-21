@@ -9,6 +9,14 @@ fn send(s: &mut Session, input: Value) -> Value {
 fn riverside_plan_reopens_with_a_working_grain_route() {
     let mut scene: Value = serde_json::from_str(include_str!("../scenes/river.jsonl")).unwrap();
     scene["recipe"]["siting"] = json!("riverside");
+    // A recipe wall is authored on the pass and cannot follow the bank street.
+    let mut walled = scene.clone();
+    walled["recipe"]["wall"] = json!([[-20, -20], [0, -20], [0, -40]]);
+    assert!(
+        Session::default()
+            .execute(serde_json::from_value(walled).unwrap())
+            .is_err()
+    );
     let plan = send(&mut Session::default(), scene)["plan"].take();
     let mut s = Session::default();
     send(&mut s, json!({"op":"map","plan":plan}));
