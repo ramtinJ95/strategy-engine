@@ -532,9 +532,12 @@ Noon remains the default. Dusk and night colours are provisional.
 The [room guard](testing.md#building-visibility)
 uses the current light without moving geometry. Streamed views stay at noon.
 Camera cutaways keep the physical roof and [rain cover](testing.md#test-passage-and-rain-cover).
+A saved [open hall](testing.md#load-an-open-hall) admits vertical rain but
+its walls can still intercept driven rain.
 A cover query does not simulate weather.
 
-**Next check:** follow a carrier through dusk as time advances. Inspect
+**Next check:** compare rain exposure beneath a lifted gable and in the
+open hall. Follow a carrier through dusk as time advances. Inspect
 foliage and roof edges in motion. [Queue contrast](testing.md#check-the-queue-at-night) measures
 still images, not whether a person can follow a carrier through town.
 Colour approval and the night navigation test remain open.
@@ -583,6 +586,7 @@ Colour approval and the night navigation test remain open.
 - [ ] Light the settlement through day and night and add rain
 - [ ] Inspect roof edges, shadows and foliage in motion at noon, dusk and night, dry and wet (human check)
 - [ ] Reverse wind across smoke, cloth, branches and waves without reversing river flow
+- [ ] Load a [plain hall without a roof](testing.md#load-an-open-hall) and match its exposed room to the full draw, picks, collision and shelter
 - [ ] Keep rain out under a cutaway but let it through a physically missing roof
 - [ ] Hear shelter change the rain sound and track the river as the camera moves (human check)
 - [x] Compare [opt-in emissive panes and caps](testing.md#compare-night-lamps) with unlit resident captures (#124)

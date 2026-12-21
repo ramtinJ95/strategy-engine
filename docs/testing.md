@@ -252,7 +252,7 @@ wall_height f32?, roof_rise f32?, door_angle f32?, landmark?, construction?,
 prop?, high_crown bool and asset_seed u32?. Omitted booleans are false.
 `level` is not part of this record. Door tags are north/east/south/west;
 landmark tags sails/twin_stacks/lantern; prop tags oak/fir/boulder.
-Construction fields are archetype (house/mill/store), roof (gable/hip),
+Construction fields are archetype (house/mill/store), roof (gable/hip/open),
 eave_lip f32?, crown_clearance (setback/model), front_bay and side_bay
 (window/slit/solid), plaster and tile (lime/ochre/sage/chalk/tile/clay/
 slate/timber/stone/oak/brass/plank/glass). Omitted archetype and
@@ -663,7 +663,8 @@ with 4 m rise the wall stops at 3.1 m to clear the doorway. Width and
 depth also stop before a neighbouring plot or road setback.
 
 On a kit site both sides must be at least 4 m. Give explicit `wall_height`
-and `roof_rise` in metres. The saved `construction` names the roof, front
+and, unless it is an [open hall](#load-an-open-hall), `roof_rise` in metres.
+The saved `construction` names the roof, front
 and side bays, plaster and tile. Its `archetype` (`house` by default,
 `mill` or `store`) selects future rolls, independently of any landmark. Only generation
 and `vary` use the lists and inclusive centimetre ranges in
@@ -1726,8 +1727,9 @@ the fields of a `site` command without `op` or `id`. For sites with doors:
   the walls. Omit it to fit the roof to the depth; using its slider sets
   an explicit rise. The footprint sliders cover 1–20 m.
 - Optional [`construction`](#reroll-one-street) fits shared bays, paired
-  doors, a roof and named finishes. It requires both heights and at least
-  4 m on each side. Omit it for the original single door and variations.
+  doors and named finishes. It requires at least 4 m on each side and
+  both heights except for an [open hall](#load-an-open-hall), which has
+  no roof rise. Omit the kit for the original single door and variations.
 - `door_angle` is the authored hinge position from 0° (closed, default)
   to 90° (fully open). Single doors swing outwards and paired kit doors
   swing inwards. It is part of the plan, not a play save.
@@ -4176,6 +4178,45 @@ different visible parts, same shadow on the grass. In the third, look for
 the loss of direct light on the boards inside the west door. The room
 uses the original walls, not a replacement model. Houses at least 3 m
 on each side fit a hearth; at 4.5 m they also fit a table and rug.
+
+### Load an open hall
+
+Can rain reach the boards when the walls still stand? Start with a gable,
+lift it for the camera, then load the [same hall without a roof](../scenes/open-hall.jsonl).
+
+```sh
+{
+  jq -c '.plan.sites.hall |= (.construction.roof="gable" | .roof_rise=2)' scenes/open-hall.jsonl
+  echo '{"op":"capture","camera":{"size":[320,200],"span":14,"tilt":80,"yaw":0}}'
+  echo '{"op":"capture","camera":{"size":[320,200],"span":14,"tilt":80,"yaw":0},"cutaway":"hall"}'
+  echo '{"op":"shelter","at":[-2,1,0]}'
+  cat scenes/open-hall.jsonl
+  echo '{"op":"capture","camera":{"size":[320,200],"span":14,"tilt":80,"yaw":0}}'
+  echo '{"op":"shelter","at":[-2,1,0]}'
+  echo '{"op":"shelter","at":[-2,1,0],"drift":[1,0]}'
+  echo '{"op":"sweep","from":[-2,8,0],"to":[-2,0,0],"size":[0.2,0.2,0.2]}'
+} | target/debug/strategy-engine |
+  jq -c 'select(.result != "applied") | [.result,.stats.last_static,.cover.part,.hit.part]'
+```
+
+The gable shades the table even when lifted. Its shadow pass keeps 944
+triangles and the first probe hits the roof. Without a physical roof the
+room stays visible to both passes (962 triangles each). Vertical rain gets
+in, but eastward rain hits the west wall. The falling box reaches the
+floor with its centre at 0.28 m. In `--drive scenes/open-hall.jsonl`,
+select **hall** and try **L**: `no roof to lift: hall`. **Frame room**
+still works.
+
+Save `construction.roof:"open"` on a plain `house` kit. Keep its finishes,
+including the unused tile choice. Omit `roof_rise`, `eave_lip` and
+`landmark`. The gables, roof panels, cap and upper chimney are absent;
+the walls, doors, hearth and furniture remain. `vary` cannot rebuild a
+roof by accident. Generation never rolls an open hall.
+
+**Changed replies.** The command and journal schemas add `open` to `Roof`.
+An unknown roof such as `broken` now reports ``unknown variant `broken`, expected one of `gable`, `hip`, `open` ``.
+Open halls reject `cutaway` on `capture` and `pick`. Existing gable and hip
+tags stay 0 and 1; open appends tag 2 to the plan fingerprint.
 
 ## Pick a site
 
