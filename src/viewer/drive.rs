@@ -276,8 +276,9 @@ pub struct Driver {
     clock: DisplayTime,
     viewport: Rect,
     labels: Vec<(String, [f32; 2])>,
-    /// Labels laid out but scrolled out of their clip: centre and clip.
-    hidden: Vec<(String, Pos2, Rect)>,
+    /// Clip rects of text inside panels smaller than the screen, where a
+    /// label may be scrolled out of view.
+    panels: Vec<Rect>,
     copied: Option<String>,
 }
 
@@ -359,7 +360,7 @@ impl Driver {
             clock: DisplayTime { frame: 0, hz },
             viewport: Rect::NOTHING,
             labels: Vec::new(),
-            hidden: Vec::new(),
+            panels: Vec::new(),
             copied: None,
         };
         // Establish layout and hit regions before accepting the first click.
@@ -641,27 +642,44 @@ impl Driver {
         self.paint(vec![])
     }
 
-    /// Scroll a label laid out below or above its panel into view, as a
-    /// player would with the wheel over that panel.
+    /// Scroll each panel with the wheel, as a player would, until the
+    /// label comes into view. egui paints only the visible part of a
+    /// scrolled panel, so the label cannot be located before it shows.
     fn scroll_to(&mut self, label: &str) -> Result<(), String> {
-        for _ in 0..8 {
-            if self.labels.iter().any(|(s, _)| s == label) {
-                return Ok(());
+        let shown = |d: &Self| d.labels.iter().any(|(s, _)| s == label);
+        if shown(self) {
+            return Ok(());
+        }
+        let wheel = |phase, dy| Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0., dy),
+            phase,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        };
+        for clip in self.panels.clone() {
+            // Down first: controls are added below the fold.
+            for step in [-0.75, 0.75] {
+                for _ in 0..32 {
+                    let seen = self.labels.clone();
+                    // A touch scroll applies in the frame that receives it.
+                    self.paint(vec![
+                        Event::PointerMoved(clip.center()),
+                        wheel(egui::TouchPhase::Start, 0.),
+                        wheel(egui::TouchPhase::Move, clip.height() * step),
+                    ])?;
+                    let found = shown(self);
+                    if found || self.labels == seen {
+                        self.paint(vec![wheel(egui::TouchPhase::End, 0.)])?;
+                    }
+                    if found {
+                        return Ok(());
+                    }
+                    if self.labels == seen {
+                        break;
+                    }
+                }
             }
-            let Some(&(_, center, clip)) = self.hidden.iter().find(|(s, ..)| s == label) else {
-                return Ok(());
-            };
-            let delta = (clip.center().y - center.y).clamp(-2000., 2000.);
-            self.paint(vec![
-                Event::PointerMoved(clip.center()),
-                Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Point,
-                    delta: egui::vec2(0., delta),
-                    phase: egui::TouchPhase::Move,
-                    source: egui::MouseWheelSource::Unknown,
-                    modifiers: Modifiers::NONE,
-                },
-            ])?;
         }
         Ok(())
     }
@@ -726,15 +744,18 @@ impl Driver {
             }
         }
         self.labels.clear();
-        self.hidden.clear();
+        self.panels.clear();
+        let screen = Rect::from_min_size(Pos2::ZERO, size.map(|n| n as f32).into());
         for clipped in &out.shapes {
             if let egui::Shape::Text(t) = &clipped.shape {
                 let center = t.pos + t.galley.size() * 0.5;
-                let text = t.galley.text().to_owned();
-                if clipped.clip_rect.contains(center) {
-                    self.labels.push((text, center.into()));
-                } else {
-                    self.hidden.push((text, center, clipped.clip_rect));
+                let clip = clipped.clip_rect;
+                if clip.contains(center) {
+                    self.labels
+                        .push((t.galley.text().to_owned(), center.into()));
+                }
+                if clip.is_positive() && clip != screen && !self.panels.contains(&clip) {
+                    self.panels.push(clip);
                 }
             }
         }
