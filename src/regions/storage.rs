@@ -19,7 +19,7 @@ use std::{
 
 pub(super) type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-pub(super) const MAX_PARCEL: f64 = 5.;
+const MAX_BAKED_PARCEL: f64 = 5.;
 
 // Forest windows need the ground under the entire crown, even if a
 // neighbour isn't resident. 2.5 m max radius + 1 m body, rounded up.
@@ -220,10 +220,10 @@ fn write_package(
     }
 }
 
-// Session overlay. A moved baked door still takes its angle from saves;
+// Session overlay. A refitted baked door still takes its angle from saves;
 // a new plot has no database row, and a vacancy masks an existing row.
 pub(super) enum Plot {
-    Moved(Site),
+    Edited(Site),
     Placed(Site),
     Vacant,
 }
@@ -487,11 +487,17 @@ impl Store {
             crate::validate_id(&id)?;
             crate::validate_site(&plan)?;
             if owner(self.side, plan.center) != coord
-                || plan.size.max_element() > MAX_PARCEL
+                || plan.size.max_element() > MAX_BAKED_PARCEL
                 || (plan.high_crown && self.halo < 4)
                 || plan.prop.is_some() == plan.door.is_some()
             {
                 return Err(format!("invalid baked site {id}").into());
+            }
+            match self.plots.get(&id) {
+                Some(Plot::Vacant) => continue,
+                Some(Plot::Edited(site)) => plan = site.clone(),
+                Some(Plot::Placed(_)) => return Err("duplicate session site".into()),
+                None => {}
             }
             if let Some(data) = row.get::<_, Option<String>>(2)? {
                 let edit: Change = serde_json::from_str(&data)?;
@@ -501,12 +507,6 @@ impl Store {
                 if !edit.apply(&mut plan)? {
                     continue;
                 }
-            }
-            match self.plots.get(&id) {
-                Some(Plot::Vacant) => continue,
-                Some(Plot::Moved(site)) => plan.center = site.center,
-                Some(Plot::Placed(_)) => return Err("duplicate session site".into()),
-                None => {}
             }
             visit(id, plan)?;
         }
@@ -559,7 +559,7 @@ impl Store {
             }
             if matches!(change, Change::Prop { removed: false, .. })
                 && self.plots.values().any(|plot| {
-                    let (Plot::Moved(plan) | Plot::Placed(plan)) = plot else {
+                    let (Plot::Edited(plan) | Plot::Placed(plan)) = plot else {
                         return false;
                     };
                     plan.setback().crowds(site.setback())

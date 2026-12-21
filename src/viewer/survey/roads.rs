@@ -1,7 +1,60 @@
 //! Draw on the displayed ground plane, then submit the same region actions
 //! as the headless client. A draft can outlive a camera jump.
 use super::{Action, GOLD, INK, Rect, Survey, Ui, egui};
-use crate::ClosureAction;
+use crate::{Archetype, ClosureAction, Side, regions::RefitSite};
+
+fn shells(ui: &mut Ui, verb: &str) -> Option<Archetype> {
+    use Archetype::*;
+    for (name, role) in [
+        ("house", House),
+        ("store", Store),
+        ("bakery", Bakery),
+        ("mill", Mill),
+        ("watermill", Watermill),
+    ] {
+        if ui.button(format!("{verb} {name}")).clicked() {
+            ui.close();
+            return Some(role);
+        }
+    }
+    None
+}
+
+fn refit_controls(ui: &mut Ui, id: &str) -> Option<Action> {
+    let mut edit = RefitSite {
+        id: id.into(),
+        door: None,
+        size: None,
+        role: None,
+    };
+    ui.menu_button("Door", |ui| {
+        for side in [Side::North, Side::East, Side::South, Side::West] {
+            if ui.button(format!("Door {side:?}")).clicked() {
+                edit.door = Some(side);
+                ui.close();
+            }
+        }
+    });
+    ui.menu_button("Size", |ui| {
+        ui.label("Width × depth (m)");
+        for x in 4..=6 {
+            ui.horizontal(|ui| {
+                for z in 4..=6 {
+                    if ui.button(format!("{x} × {z}")).clicked() {
+                        edit.size = Some([x.into(), z.into()]);
+                        ui.close();
+                    }
+                }
+            });
+        }
+    });
+    ui.menu_button("Shell", |ui| {
+        ui.label("Production unchanged");
+        edit.role = shells(ui, "Fit");
+    });
+    (edit.door.is_some() || edit.size.is_some() || edit.role.is_some())
+        .then_some(Action::RefitSite(edit))
+}
 
 impl Survey {
     fn place_site(&mut self, center: [f64; 2]) -> Action {
@@ -23,7 +76,13 @@ impl Survey {
         }
         let mut action = None;
         ui.horizontal(|ui| {
-            if let Some(role) = self.live.roads.placing {
+            if let Some(id) = &self.live.roads.refitting {
+                action = refit_controls(ui, id);
+                if ui.button("Done").clicked() {
+                    self.live.roads.refitting = None;
+                    self.live.clear_feedback();
+                }
+            } else if let Some(role) = self.live.roads.placing {
                 if let Some(site) = &self.live.roads.vacancy {
                     if ui.button(format!("Use {}", site.id)).clicked() {
                         action = Some(self.place_site(site.center));
@@ -102,23 +161,24 @@ impl Survey {
                 });
             }
         });
-        if self.live.roads.draft.is_none()
+        if let Some(id) = &self.live.roads.refitting {
+            ui.label(format!("Refit {id}  ·  Jobs unchanged"));
+        } else if self.live.roads.draft.is_none()
             && self.live.roads.moving_site.is_none()
             && self.live.roads.placing.is_none()
         {
             ui.horizontal(|ui| {
                 ui.menu_button("Place", |ui| {
-                    use crate::Archetype::*;
-                    for (label, role) in [
-                        ("Place house", House),
-                        ("Place store", Store),
-                        ("Place bakery", Bakery),
-                        ("Place mill", Mill),
-                        ("Place watermill", Watermill),
-                    ] {
-                        if ui.button(label).clicked() {
+                    if let Some(role) = shells(ui, "Place") {
+                        self.live.clear_feedback();
+                        self.live.roads.placing = Some(role);
+                    }
+                });
+                ui.menu_button("Refit", |ui| {
+                    for id in &self.entrances {
+                        if ui.button(format!("Refit {id}")).clicked() {
                             self.live.clear_feedback();
-                            self.live.roads.placing = Some(role);
+                            self.live.roads.refitting = Some(id.clone());
                             ui.close();
                         }
                     }
@@ -230,6 +290,14 @@ impl Survey {
             error.clone()
         } else if let Some(role) = roads.placing {
             format!("Place {role:?}  ·  Click free, graded ground near a road.")
+        } else if let Some(fit) = &roads.last_refit
+            && recent
+        {
+            let [x, z] = fit.size;
+            format!(
+                "{}  ·  {:?} shell  ·  {x} × {z} m  ·  Door {:?}  ·  Production unchanged",
+                fit.id, fit.shell, fit.door
+            )
         } else if let Some(at) = &roads.last_place
             && recent
         {

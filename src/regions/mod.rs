@@ -91,6 +91,27 @@ impl Change {
     }
 }
 
+/// Apply only the specified changes, as a single session edit.
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RefitSite {
+    pub id: String,
+    pub door: Option<crate::Side>,
+    /// Width (X) and depth (Z) in metres, 4..6 each.
+    pub size: Option<[f64; 2]>,
+    /// Fit a different shell; supply and production remain assigned by site ID.
+    pub role: Option<crate::Archetype>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RefittedSite {
+    pub id: String,
+    pub door: crate::Side,
+    pub size: [f64; 2],
+    pub shell: crate::Archetype,
+    pub production_changed: bool,
+}
+
 #[derive(Debug, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
@@ -129,6 +150,7 @@ pub enum Action {
     VacateSite {
         id: String,
     },
+    RefitSite(RefitSite),
     /// Move an idle building within its owner region for this session.
     MoveSite {
         id: String,
@@ -285,6 +307,7 @@ pub enum Reply<'a> {
         id: String,
         center: [f64; 2],
     },
+    SiteRefitted(RefittedSite),
     SiteMoved {
         id: String,
         center: [f64; 2],
@@ -573,6 +596,16 @@ impl Cache {
                     SiteChange::Move(center) => {
                         (navigation.paths[&id].owner, Reply::SiteMoved { id, center })
                     }
+                    SiteChange::Refit { door, size, shell } => (
+                        navigation.paths[&id].owner,
+                        Reply::SiteRefitted(RefittedSite {
+                            id,
+                            door,
+                            size,
+                            shell,
+                            production_changed: false,
+                        }),
+                    ),
                 };
                 self.worker.navigation = Some(navigation);
                 self.prepared = prepared;
@@ -659,6 +692,7 @@ impl Cache {
                 return self.start_trial(physical::Request::Solo(request));
             }
             Action::PlaceSite { .. }
+            | Action::RefitSite(_)
             | Action::VacateSite { .. }
             | Action::MoveSite { .. }
             | Action::Road { .. }
