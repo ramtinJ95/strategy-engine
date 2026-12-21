@@ -20,7 +20,7 @@ use glam::{DVec2, DVec3, Vec3, Vec3Swizzles};
 use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 const TILE: usize = 8;
 
@@ -94,13 +94,13 @@ pub(crate) struct Field {
     pub(crate) grid: Arc<Lattice>,
     #[serde(skip)]
     base: Option<Arc<Base>>,
-    /// Road beds were cut into this grid; it is no longer base land.
+    /// Each vertex a road bed moved, and that bed's road. Empty on base land.
     #[serde(skip)]
-    pub(crate) dug: bool,
+    pub(crate) moved: Arc<BTreeMap<usize, String>>,
 }
 
 // Relief rebuilds the dry base and drainage; the saved hydrology recuts the grid.
-crate::fingerprint::record!(Field: plan, fills; skip grid, base, bench, dug);
+crate::fingerprint::record!(Field: plan, fills; skip grid, base, bench, moved);
 
 #[derive(Debug)]
 struct Base {
@@ -247,7 +247,7 @@ impl Relief {
                 heights,
             )),
             base: None,
-            dug: false,
+            moved: Arc::default(),
         }
     }
 
@@ -1181,14 +1181,14 @@ impl World {
             Some(f)
                 if f.plan == plan
                     && hydrology.is_some()
-                    && (f.base.is_some() || (f.bench.is_none() && !f.dug)) =>
+                    && (f.base.is_some() || (f.bench.is_none() && f.moved.is_empty())) =>
             {
                 f.clone()
             }
             _ => plan.bake()?,
         };
         terrain.bench = None;
-        terrain.dug = false;
+        terrain.moved = Arc::default();
         terrain.fills = fills;
         terrain.check_fills(self, hydrology.is_some())?;
         self.check_span_relief(&terrain)?;
@@ -1211,11 +1211,7 @@ impl World {
                 return Err("relief would intersect a road".into());
             }
         }
-        if let Some((id, _)) = self
-            .sites
-            .iter()
-            .find(|(_, s)| terrain.conflicts(s, &self.roads))
-        {
+        if let Some((id, _)) = self.sites.iter().find(|(_, s)| terrain.conflicts(s)) {
             return Err(format!("relief would intersect site {id}"));
         }
 

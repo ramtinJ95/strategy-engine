@@ -12,6 +12,51 @@ impl World {
         self.sites.values().any(|site| site.defence())
     }
 
+    /// Road beds have moved some of this world's ground.
+    fn dug(&self) -> bool {
+        self.relief.as_ref().is_some_and(|f| !f.moved.is_empty())
+    }
+
+    /// Nothing may stand on ground a road bed moved: a graded ground road,
+    /// a rigid plot with its doorstep, the bench, or a building's road
+    /// approach. The rule reads the finished candidate after every bed is
+    /// dug, so whichever was placed first, the same layout is refused.
+    fn check_ground(&self) -> Result<(), String> {
+        use crate::routes::{PATH_RADIUS, ROAD_RADIUS};
+        let Some(field) = self.relief.as_ref().filter(|_| self.dug()) else {
+            return Ok(());
+        };
+        let refuse = |bed: &str, what: String| {
+            Err(format!(
+                "the bed of road {bed} would move the ground under {what}"
+            ))
+        };
+        for (id, road) in &self.roads {
+            if !matches!(road, crate::Road::Native { .. })
+                && road.level() == crate::terrain::GROUND
+                && let Some(bed) = field.moved_near(road, ROAD_RADIUS)
+            {
+                return refuse(bed, format!("road {id}"));
+            }
+        }
+        for (id, site) in &self.sites {
+            if site.prop.is_none()
+                && let Some(bed) = field.moved_in(site.parcel(2.))
+            {
+                return refuse(bed, format!("site {id}"));
+            }
+        }
+        if let Some(bed) = field.bench.and_then(|b| field.moved_in(b.bounds())) {
+            return refuse(bed, "the bench".into());
+        }
+        for (id, path) in &self.snapshot().paths {
+            if let Some(bed) = path.as_ref().and_then(|p| field.moved_near(p, PATH_RADIUS)) {
+                return refuse(bed, format!("the road approach to {id}"));
+            }
+        }
+        Ok(())
+    }
+
     /// Apply an edit, staging a candidate whenever the result could be a
     /// defended layout. Plain layouts keep the in-place edit: no clone or
     /// path solves.
@@ -20,7 +65,7 @@ impl World {
         may_defend: bool,
         edit: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
-        if !may_defend && !self.defended() {
+        if !may_defend && !self.defended() && !self.dug() {
             return edit(self);
         }
         let mut next = self.clone();
@@ -44,6 +89,7 @@ impl World {
     /// layout, so the rule reads every opening open.
     pub(crate) fn admit(&self) -> Result<(), String> {
         use crate::network::Routing;
+        self.check_ground()?;
         if !self.defended() {
             return Ok(());
         }

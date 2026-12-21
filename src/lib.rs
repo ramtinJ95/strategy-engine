@@ -1264,11 +1264,7 @@ impl World {
         if self.spans.values().any(|r| r.conflicts(site)) {
             return Err("site too close to a span edge, crossing or stairs".into());
         }
-        if self
-            .relief
-            .as_ref()
-            .is_some_and(|f| f.conflicts(site, &self.roads))
-        {
+        if self.relief.as_ref().is_some_and(|f| f.conflicts(site)) {
             return Err("rigid plots require level ground outside the relief bands".into());
         }
         if self

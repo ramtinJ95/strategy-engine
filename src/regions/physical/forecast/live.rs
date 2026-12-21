@@ -88,10 +88,7 @@ impl Map<'_> {
                 return Err("keep the entire building within one region".into());
             }
         }
-        if recipe
-            .highland_relief()
-            .conflicts(site, self.bench(recipe), &world.roads)
-        {
+        if recipe.highland_relief().conflicts(site, self.bench(recipe)) {
             return Err("building requires graded ground".into());
         }
         let plot = site.setback();

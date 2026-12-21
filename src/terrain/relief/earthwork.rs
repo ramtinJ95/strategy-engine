@@ -87,12 +87,6 @@ impl Earthwork {
         width * 0.5 + self.shoulder.max(std::f64::consts::SQRT_2)
     }
 
-    /// Ground that may be reshaped for this road: rigid plots stay clear.
-    pub(crate) fn crowds(&self, points: &[DVec2], width: f64, parcel: Bounds) -> bool {
-        let reserved = parcel.expanded(self.reach(width));
-        points.windows(2).any(|s| reserved.cuts(s[0], s[1]))
-    }
-
     // Between the highest grade-limited line below the ground and the
     // lowest one above it, halfway, with both ends joining the ground.
     // Each line, their mean and the end cones all respect the grade, and
@@ -185,6 +179,12 @@ impl Bed<'_> {
         best
     }
 
+    /// The bed's own level height at `p`, if `p` lies on its formation.
+    fn formation(&self, p: DVec2) -> Option<f64> {
+        let (distance, station) = self.locate(p);
+        (distance <= self.half).then(|| self.at(station))
+    }
+
     /// The designed height of ground `h` at `p`, or None if untouched.
     fn shape(&self, p: DVec2, h: f64) -> Option<f64> {
         let (distance, station) = self.locate(p);
@@ -223,18 +223,12 @@ impl Field {
         if beds.is_empty() {
             return Ok(());
         }
-        // Graded roads lie on the plan's level ground and are painted there.
-        let graded: Vec<_> = roads
-            .iter()
-            .filter(|(_, r)| {
-                !matches!(r, Road::Native { .. }) && r.level() == crate::terrain::GROUND
-            })
-            .collect();
         let land = &self.grid;
         let mut heights = land.heights.clone();
         // Every bed is judged against the land before any bed, and two beds
         // never share a vertex, so neither names nor order change the result.
         let mut claimed = BTreeMap::new();
+        let mut formations = Vec::new();
         let edge = f64::from(self.plan.half()) - 1.;
         for (id, bed) in beds {
             let fail = |e: String| format!("road {id}: earthwork {e}");
@@ -250,6 +244,9 @@ impl Field {
                     let q = (p - land.origin).as_usizevec2();
                     let i = q.y * land.stride + q.x;
                     let h = f64::from(land.heights[i]);
+                    if let Some(level) = bed.formation(p) {
+                        formations.push((id, i, level, [x, z]));
+                    }
                     // Cut and fill are measured against the designed surface
                     // at each vertex: the level bed, or the face sloping off it.
                     let Some(target) = bed.shape(p, h) else {
@@ -283,16 +280,6 @@ impl Field {
                     if self.fills.iter().any(|f| f.bounds().contains(p)) {
                         return Err(fail(format!("would disturb a retained fill {}", at())));
                     }
-                    let under = crate::routes::ROAD_RADIUS + std::f64::consts::SQRT_2;
-                    if let Some((other, _)) = graded
-                        .iter()
-                        .find(|(_, r)| crate::routes::closest(p, r).distance(p) < under)
-                    {
-                        return Err(fail(format!(
-                            "would move the ground under road {other} {}",
-                            at()
-                        )));
-                    }
                     if let Some(other) = claimed.insert(i, id) {
                         return Err(fail(format!(
                             "would overlap the bed of road {other} {}",
@@ -303,7 +290,17 @@ impl Field {
                 }
             }
         }
-        self.dug = true;
+        // Each bed's own formation must still be its level after every bed
+        // is dug: a neighbour's face may not tilt it, whatever the order.
+        for (id, i, level, [x, z]) in formations {
+            if (f64::from(heights[i]) - level).abs() > 1e-4 {
+                let other = claimed.get(&i).map_or("", |o| o.as_str());
+                return Err(format!(
+                    "the bed of road {other} would tilt the bed of road {id} near [{x},{z}]"
+                ));
+            }
+        }
+        self.moved = Arc::new(claimed.into_iter().map(|(i, id)| (i, id.clone())).collect());
         self.grid = Arc::new(Lattice::with_water(
             land.origin,
             land.stride - 1,
@@ -312,5 +309,42 @@ impl Field {
             land.water.clone(),
         ));
         Ok(())
+    }
+}
+
+impl Field {
+    fn vertex(&self, i: usize) -> DVec2 {
+        let stride = self.grid.stride;
+        self.grid.origin + DVec2::new((i % stride) as f64, (i / stride) as f64)
+    }
+
+    /// The road whose bed moved ground that something standing within
+    /// `reach` of `line` rests on: any facet it touches has a corner
+    /// within a cell diagonal of it.
+    pub(crate) fn moved_near(&self, line: &[DVec2], reach: f64) -> Option<&str> {
+        let reach = reach + std::f64::consts::SQRT_2;
+        let near = |p: DVec2| {
+            line.windows(2).any(|s| {
+                let d = s[1] - s[0];
+                let t = ((p - s[0]).dot(d) / d.length_squared().max(1e-12)).clamp(0., 1.);
+                p.distance(s[0] + d * t) < reach
+            }) || line.first().is_some_and(|&a| p.distance(a) < reach)
+        };
+        self.moved
+            .iter()
+            .find(|&(&i, _)| near(self.vertex(i)))
+            .map(|(_, id)| id.as_str())
+    }
+
+    /// The road whose bed moved ground under `area`, a cell's corners included.
+    pub(crate) fn moved_in(&self, area: Bounds) -> Option<&str> {
+        let (min, max) = (area.min - 1., area.max + 1.);
+        self.moved
+            .iter()
+            .find(|&(&i, _)| {
+                let p = self.vertex(i);
+                p.cmpgt(min).all() && p.cmplt(max).all()
+            })
+            .map(|(_, id)| id.as_str())
     }
 }

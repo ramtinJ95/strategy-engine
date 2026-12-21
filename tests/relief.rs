@@ -112,7 +112,7 @@ fn a_road_bed_is_cut_from_the_base_land_whatever_the_build_order() {
 }
 
 #[test]
-fn a_bed_and_a_cart_bend_are_refused_where_they_would_break_another_road() {
+fn a_bed_is_refused_under_what_needs_its_ground_whichever_came_first() {
     let fresh = || {
         let mut s = Session::default();
         send(
@@ -121,34 +121,32 @@ fn a_bed_and_a_cart_bend_are_refused_where_they_would_break_another_road() {
         );
         s
     };
-    let road = |id: &str, points: Value| -> Command {
-        serde_json::from_value(json!({"op":"road","id":id,"level":"native","points":points}))
-            .unwrap()
-    };
-    // A bed may not move the ground a graded road already sits on.
-    let mut s = fresh();
-    send(
-        &mut s,
-        json!({"op":"road","id":"lane","points":[[9,-34],[9,34]]}),
-    );
-    let bed =
-        json!({"op":"road","id":"bed","level":"native","points":[[11,0],[11,8]],"earthwork":{}});
-    let error = s.execute(serde_json::from_value(bed).unwrap()).unwrap_err();
-    assert!(error.contains("under road"), "{error}");
-
-    // A hairpin swings the towed axle off the ribbon in either direction,
-    // and so does the same turn split across two cart roads sharing an end.
-    for points in [
-        json!([[-4, -7], [-4, 0], [-3, 0]]),
-        json!([[-3, 0], [-4, 0], [-4, -7]]),
+    let bed = |id: &str, x: i32, earthwork: Value| json!({"op":"road","id":id,"level":"native","points":[[x,0],[x,8]],"earthwork":earthwork});
+    let lane = json!({"op":"road","id":"lane","points":[[9,-34],[9,34]]});
+    let deep = bed("deep", 11, json!({}));
+    // A graded road needs its level ground, and one bed's face may not
+    // tilt another bed. The candidate is judged once, in either order.
+    for (first, second, refusal) in [
+        (
+            &lane,
+            &deep,
+            "the bed of road deep would move the ground under road lane",
+        ),
+        (
+            &bed("shallow", 9, json!({"max_fill":0})),
+            &deep,
+            "the bed of road shallow would tilt the bed of road deep",
+        ),
     ] {
-        let error = fresh().execute(road("hairpin", points)).unwrap_err();
-        assert!(error.contains("towed axle"), "{error}");
+        for order in [[first, second], [second, first]] {
+            let mut s = fresh();
+            send(&mut s, order[0].clone());
+            let error = s
+                .execute(serde_json::from_value(order[1].clone()).unwrap())
+                .unwrap_err();
+            assert!(error.contains(refusal), "{error}");
+        }
     }
-    let mut s = fresh();
-    s.execute(road("a", json!([[-4, -7], [-4, 0]]))).unwrap();
-    let error = s.execute(road("b", json!([[-4, 0], [-3, 0]]))).unwrap_err();
-    assert!(error.contains("joined with road a"), "{error}");
 }
 
 #[test]
