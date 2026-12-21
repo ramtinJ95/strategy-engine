@@ -13,13 +13,55 @@ fn courtyard() -> Value {
 }
 
 fn fixture(value: &str, workers: &str) -> Child {
+    host(&["--rain-fixture", value], workers)
+}
+
+fn host(args: &[&str], workers: &str) -> Child {
     Command::new(ENGINE)
-        .args(["--rain-fixture", value])
+        .args(args)
         .env("STRATEGY_WORKERS", workers)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap()
+}
+
+#[test]
+fn rain_arrays_never_sample_with_or_without_a_fixture() {
+    let arrays = r#"["rain_sample"]
+["rain_sample",[0,1,-3.45]]
+["rain_sample",{"at":[0,1,-3.45]}]
+["rain_sample",0,1,-3.45]
+  ["rain\u005fsample",null]"#;
+    let reply = "{\"result\":\"error\",\"error\":\"rain_sample requires a JSON object\"}\n";
+    for args in [&[][..], &["--rain-fixture", "0"], &["--rain-fixture", "1"]] {
+        assert_eq!(
+            transcript_from(host(args, "1"), arrays, 1),
+            reply.repeat(5),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn other_fixture_hosts_refuse_unflagged_rain() {
+    let map = include_str!("../../scenes/grade.jsonl")
+        .lines()
+        .next()
+        .unwrap();
+    for args in [
+        ["--support-fixture", "scenes/support.json"],
+        ["--wear-fixture", "scenes/wear.json"],
+        ["--emission-fixture", "scenes/emission.json"],
+    ] {
+        let replies = run(host(&args, "1"), &format!("{map}\n{STREET}"), false);
+        assert_eq!(replies[0]["result"], "applied", "{args:?}");
+        assert_eq!(
+            replies[1],
+            json!({"result":"error","error":OFF}),
+            "{args:?}"
+        );
+    }
 }
 
 #[test]
@@ -63,6 +105,30 @@ fn rain_requires_an_explicit_fixture_and_vertical_probes() {
         run(fixture("1", "1"), BAD_FINGERPRINT, false)[0]["error"],
         "unknown field `unexpected`, there are no fields"
     );
+}
+
+#[test]
+fn weather_presets_neither_enable_nor_override_the_rain_fixture() {
+    let mut map = courtyard();
+    map["plan"]["environment"]["weather"] =
+        json!({"seed":7,"wind_cm_s":[800,-800],"rain_permille":1000});
+    let dry = json!({"op":"set_weather","weather":{"seed":0,"wind_cm_s":[0,0],"rain_permille":0}});
+    let input = format!("{map}\n{STREET}\n{ROOF}\n{dry}\n{STREET}");
+    let off = run(engine(), &input, false);
+    assert_eq!(off[2]["error"], OFF);
+    for (flag, raining) in [("0", false), ("1", true)] {
+        let r = run(fixture(flag, "1"), &input, true);
+        assert_eq!(r[2]["raining"], raining);
+        assert_eq!(r[2]["cover"]["site"], "bakery");
+        assert_eq!(r[2]["cover"]["part"], "roof");
+        assert_eq!(r[2]["wet"], false);
+        for i in [1, 4] {
+            assert_eq!(off[i]["error"], OFF);
+            assert_eq!(r[i]["raining"], raining);
+            assert_eq!(r[i]["wet"], raining);
+            assert!(r[i]["cover"].is_null());
+        }
+    }
 }
 
 #[test]

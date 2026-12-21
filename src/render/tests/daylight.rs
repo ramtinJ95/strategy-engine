@@ -185,7 +185,7 @@ fn daylight_lit_walls_follow_the_authored_rays() {
     for (i, (minute, ray)) in wall_rays().into_iter().enumerate() {
         world.environment = crate::Environment::new(minute).unwrap();
         let mut frame = Frame::default();
-        frame.prepare(&world, None, cam, world.height_bounds()[0]);
+        frame.prepare(world.environment.sample(false));
         r.draw(&g, cam, &target, None, &frame);
         let pixels = r.readback(&target.output).unwrap();
         for n in [Vec3::NEG_X, Vec3::Z] {
@@ -246,7 +246,7 @@ fn daylight_ground_shadows_follow_the_authored_rays() {
     for (minute, ray) in wall_rays() {
         world.environment = crate::Environment::new(minute).unwrap();
         let mut frame = Frame::default();
-        frame.prepare(&world, None, cam, world.height_bounds()[0]);
+        frame.prepare(world.environment.sample(false));
         let [empty, actual] = [&bare, &buildings].map(|g| {
             r.draw(g, cam, &target, None, &frame);
             r.readback(&target.output).unwrap()
@@ -377,7 +377,7 @@ fn daylight_contacts_match_the_finer_map_at_the_fixed_stops() {
                 world.environment = crate::Environment::new(minute).unwrap();
                 let bands = contacts(&world, camera);
                 let mut frame = Frame::default();
-                frame.prepare(&world, None, camera, world.height_bounds()[0]);
+                frame.prepare(world.environment.sample(false));
                 let image = |renderer: &mut Renderer| {
                     renderer.draw(&geometry, camera, &target, None, &frame);
                     renderer.readback(&target.output).unwrap()
@@ -682,7 +682,7 @@ fn check_eave(
         for (mut c, limit) in stops().into_iter().zip([4, 6, 12]) {
             c.target = [0.; 2];
             let mut frame = Frame::default();
-            frame.prepare(&world, None, c, world.height_bounds()[0]);
+            frame.prepare(world.environment.sample(false));
             r.draw(&geometry, c, &target, None, &frame);
             let depth = r.readback(r.shadow.texture()).unwrap();
             let matrix = c.matrices(world.height_bounds(), sun)[1];

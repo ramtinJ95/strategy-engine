@@ -48,6 +48,14 @@ pub enum Route {
     Via(Vec<Waypoint>),
 }
 
+// A caller may already have the layout or the exact door-to-door solve.
+pub(crate) enum Between<'s, 'a> {
+    Read,
+    Map(&'s crate::Snapshot<'a>),
+    // Only candidate::trip supplies a solved path, shared with the wire itinerary.
+    Solved(Vec<(RoutePoint<'a>, bool)>),
+}
+
 #[derive(Clone, Copy)]
 struct Resolved<'a> {
     pos: DVec3,
@@ -434,7 +442,7 @@ impl Motion {
         width: f64,
         height: f64,
     ) -> Result<Self, String> {
-        Self::start_on(world, route, speed, width, height, None)
+        Self::start_on(world, route, speed, width, height, Between::Read)
     }
 
     pub(crate) fn start_on<'a>(
@@ -443,7 +451,7 @@ impl Motion {
         speed: f64,
         width: f64,
         height: f64,
-        map: Option<&crate::Snapshot<'a>>,
+        source: Between<'_, 'a>,
     ) -> Result<Self, String> {
         let (size, y) = Self::body(speed, width, height)?;
         let mut between = None;
@@ -475,9 +483,12 @@ impl Motion {
             Route::Between { from, to } => {
                 let (_, origin, _) = read.entry(from, y)?;
                 let (_, destination, _) = read.entry(to, y)?;
-                let route = match map {
-                    Some(snapshot) => snapshot.between_with(from, to, |p, native| (p, native))?,
-                    None => read.between(from, to)?,
+                let route = match source {
+                    Between::Read => read.between(from, to)?,
+                    Between::Map(snapshot) => {
+                        snapshot.between_with(from, to, |p, native| (p, native))?
+                    }
+                    Between::Solved(path) => path,
                 };
                 between = Some([from.clone(), to.clone()]);
                 let start = Resolved {
@@ -566,7 +577,7 @@ impl Motion {
         width: f64,
         height: f64,
     ) -> Result<Self, String> {
-        Self::forecast_on(world, route, speed, width, height, None)
+        Self::forecast_on(world, route, speed, width, height, Between::Read)
     }
 
     pub(crate) fn forecast_on<'a>(
@@ -575,9 +586,9 @@ impl Motion {
         speed: f64,
         width: f64,
         height: f64,
-        map: Option<&crate::Snapshot<'a>>,
+        source: Between<'_, 'a>,
     ) -> Result<Self, String> {
-        Self::start_on(read, route, speed, width, height, map).map(Self::into_forecast)
+        Self::start_on(read, route, speed, width, height, source).map(Self::into_forecast)
     }
 
     pub(crate) fn into_forecast(self) -> Self {

@@ -37,6 +37,7 @@ const MUTED: Color32 = Color32::from_rgb(162, 181, 180);
 const GOLD: Color32 = Color32::from_rgb(248, 204, 120);
 
 const WINDOW_SIZE: [u32; 2] = [1160, 740];
+const MIN_WINDOW_SIZE: [u32; 2] = [790, 590];
 type Registry = Arc<egui::epaint::mutex::RwLock<eframe::egui_wgpu::Renderer>>;
 
 enum Source {
@@ -86,7 +87,7 @@ pub fn run(scene: Option<&Path>, screenshot: Option<&Path>) -> Result<(), String
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size(WINDOW_SIZE.map(|n| n as f32))
-            .with_min_inner_size([790., 590.]),
+            .with_min_inner_size(MIN_WINDOW_SIZE.map(|n| n as f32)),
         ..Default::default()
     };
     eframe::run_native(
@@ -103,7 +104,7 @@ pub fn run(scene: Option<&Path>, screenshot: Option<&Path>) -> Result<(), String
                 state.queue.clone(),
                 format!("{:?}", state.adapter.get_info().backend),
             )?;
-            let mut viewer = Viewer::new(source, renderer, state.renderer.clone())?;
+            let mut viewer = Viewer::new(source, renderer, state.renderer.clone(), 2048)?;
             viewer.screenshot = screenshot.map(|_| tx);
             Ok(Box::new(viewer))
         }),
@@ -128,6 +129,7 @@ pub fn run(scene: Option<&Path>, screenshot: Option<&Path>) -> Result<(), String
 
 struct Viewer {
     renderer: Renderer,
+    viewport_limit: u32,
     registry: Registry,
     mode: Mode,
     daylight_panel: bool,
@@ -321,7 +323,6 @@ fn dimensions(ui: &mut Ui, world: &crate::World, id: &str, site: &mut crate::Sit
     }
     if site.door.is_some() {
         let mut wall = f64::from(site.wall_height.unwrap_or(3.));
-        let mut rise = f64::from(site.rise());
         let range = kit_limits(site, wall, 2.6..=6., |trial, value| {
             trial.wall_height = Some(value as f32);
             crate::validate_site(trial).is_ok()
@@ -339,22 +340,25 @@ fn dimensions(ui: &mut Ui, world: &crate::World, id: &str, site: &mut crate::Sit
             site.wall_height = Some(wall as f32);
             changed = true;
         }
-        let range = kit_limits(site, rise, 0.5..=4., |trial, value| {
-            trial.roof_rise = Some(value as f32);
-            crate::validate_site(trial).is_ok()
-        });
-        if ui
-            .add(
-                egui::Slider::new(&mut rise, range)
-                    .clamping(egui::SliderClamping::Edits)
-                    .step_by(0.1)
-                    .suffix(" m")
-                    .text("Roof rise"),
-            )
-            .changed()
-        {
-            site.roof_rise = Some(rise as f32);
-            changed = true;
+        if !site.open_roof() {
+            let mut rise = f64::from(site.rise());
+            let range = kit_limits(site, rise, 0.5..=4., |trial, value| {
+                trial.roof_rise = Some(value as f32);
+                crate::validate_site(trial).is_ok()
+            });
+            if ui
+                .add(
+                    egui::Slider::new(&mut rise, range)
+                        .clamping(egui::SliderClamping::Edits)
+                        .step_by(0.1)
+                        .suffix(" m")
+                        .text("Roof rise"),
+                )
+                .changed()
+            {
+                site.roof_rise = Some(rise as f32);
+                changed = true;
+            }
         }
         let mut angle = site.door_angle.unwrap_or(0.);
         if ui
@@ -519,6 +523,7 @@ fn sidebar(
             });
         let can_rotate = site.door.is_some() || site.size.x != site.size.y;
         let room = site.door.map(|_| site.size.length() as f32);
+        let open = site.open_roof();
         let target = site.center.as_vec2().to_array();
         let elevation = site_elevation(&editor.session.world, id, site.center);
         let mut candidate = site.clone();
@@ -547,7 +552,9 @@ fn sidebar(
         if let Some(diagonal) = room {
             ui.horizontal(|ui| {
                 let lifted = editor.cutaway == editor.selected;
-                if ui
+                if open {
+                    ui.label("Open roof");
+                } else if ui
                     .button(if lifted {
                         "Lower roof   L"
                     } else {
@@ -563,6 +570,9 @@ fn sidebar(
             });
             ui.add_enabled_ui(!editor.dragging(), |ui| {
                 use crate::Landmark;
+                if open {
+                    return;
+                }
                 let (id, site) = editor.selection().unwrap();
                 let mut kit = site.landmark;
                 heading(ui, "ROOF LANDMARK");
@@ -666,10 +676,11 @@ fn sidebar(
 }
 
 /// Map the logical egui viewport to the physical texture, including high DPI
-/// and downsampling when either side exceeds the capture resolution limit.
-fn viewport_size(rect: Rect, pixels_per_point: f32) -> [u32; 2] {
-    let scale = pixels_per_point.min(2048. / rect.width().max(rect.height()));
-    [rect.width(), rect.height()].map(|n| (n * scale).round().clamp(64., 2048.) as u32)
+/// and downsampling when either side exceeds the host's resolution limit.
+fn viewport_size(rect: Rect, pixels_per_point: f32, limit: u32) -> [u32; 2] {
+    let limit = limit as f32;
+    let scale = pixels_per_point.min(limit / rect.width().max(rect.height()));
+    [rect.width(), rect.height()].map(|n| (n * scale).round().clamp(64., limit) as u32)
 }
 
 fn pressed_once(input: &egui::InputState, wanted: Key) -> bool {
@@ -830,7 +841,12 @@ fn overlay(
 }
 
 impl Viewer {
-    fn new(source: Source, renderer: Renderer, registry: Registry) -> Result<Self, String> {
+    fn new(
+        source: Source,
+        renderer: Renderer,
+        registry: Registry,
+        viewport_limit: u32,
+    ) -> Result<Self, String> {
         let mode = match source {
             Source::Editor(editor) => Mode::Edit(Box::new(Workbench {
                 navigation: Navigation::for_world(&editor.session.world),
@@ -846,6 +862,7 @@ impl Viewer {
         };
         Ok(Self {
             renderer,
+            viewport_limit,
             registry,
             mode,
             daylight_panel: false,
@@ -927,7 +944,7 @@ impl Viewer {
             self.recording.lap(|p| &mut p.update_ns);
             return Ok(rect);
         }
-        let size = viewport_size(rect, ui.ctx().pixels_per_point());
+        let size = viewport_size(rect, ui.ctx().pixels_per_point(), self.viewport_limit);
         let camera = match &mut self.mode {
             Mode::Edit(w) => {
                 w.navigation.resize(size);
@@ -938,7 +955,12 @@ impl Viewer {
                 w.probe.refresh(&w.editor);
                 Some(w.navigation.camera())
             }
-            Mode::Survey(s) => s.prepare(&self.renderer, &response, size)?,
+            Mode::Survey(s) => s.prepare(
+                &self.renderer,
+                &response,
+                size,
+                self.recording.uploads().map(|u| &mut u.region_pages),
+            )?,
         };
         self.recording.lap(|p| &mut p.update_ns);
         let render_start = start.map(|_| Instant::now());
@@ -1027,8 +1049,11 @@ impl Workbench {
     ) -> Result<crate::DrawStats, String> {
         if self.editor.dirty {
             self.rendered = None;
-            self.geometry =
-                Some(renderer.upload(&self.editor.session.world, self.geometry.as_ref())?);
+            let geometry = renderer.upload(&self.editor.session.world, self.geometry.as_ref())?;
+            if let Some(bytes) = recording.uploads() {
+                bytes.static_scene += geometry.upload.geometry_bytes();
+            }
+            self.geometry = Some(geometry);
             self.editor.dirty = false;
         }
         let cutaway = self.editor.cutaway.as_deref();

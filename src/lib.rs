@@ -25,7 +25,7 @@ pub mod viewer;
 mod workers;
 
 pub use candidate::{CandidateEdit, CandidateRoute};
-pub use environment::{Environment, RainSample};
+pub use environment::{Environment, RainSample, Weather};
 pub use fingerprint::Fingerprint;
 pub use generate::{Landscape, Recipe};
 pub use geometry::{Doorway, Hit, SupportGroup};
@@ -34,7 +34,7 @@ pub use kit::{Archetype, Bay, Construction, CrownClearance, Finish, Roof};
 pub use motion::{Foot, Motion, MotionStatus, Pose, Route, TICK_HZ, Waypoint};
 pub use network::RoutePoint;
 pub use render::{
-    AtlasStats, Camera, Capture, DrawStats, StaticTriangles, StaticUpload, finish_code,
+    AtlasStats, Camera, Capture, DrawStats, PickCamera, StaticTriangles, StaticUpload, finish_code,
 };
 pub use routes::Road;
 use schemars::JsonSchema;
@@ -67,6 +67,11 @@ pub enum Command {
         #[schemars(range(min = 0, max = 1439))]
         #[serde(deserialize_with = "environment::read_minute")]
         minute: u16,
+    },
+    /// Replace the entire preset on a resident map that opted in.
+    SetWeather {
+        #[serde(deserialize_with = "environment::read_weather")]
+        weather: Weather,
     },
     /// Rebake a pair of ridges, keeping authored plots, roads and prop seeds.
     Relief {
@@ -247,8 +252,8 @@ pub enum Command {
     /// Hit-test visible site geometry at a pixel measured from the top left.
     Pick {
         #[serde(default)]
-        camera: Camera,
-        pixel: [f32; 2],
+        camera: PickCamera,
+        pixel: [f64; 2],
         /// Match the cutaway used by the capture being queried.
         cutaway: Option<String>,
     },
@@ -326,7 +331,8 @@ pub struct Site {
     /// Optional roof kit, for buildings at least 4 m on both sides.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub landmark: Option<Landmark>,
-    /// Resolved street kit. Requires a door, explicit heights and a 4 m minimum side.
+    /// Resolved street kit. Requires a door, wall height and a 4 m minimum side.
+    /// Supply roof_rise unless the roof is open.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub construction: Option<Construction>,
     /// Outdoor assembly instead of a basin. Incompatible with a door.
@@ -360,7 +366,14 @@ impl Site {
         }
     }
 
+    fn open_roof(&self) -> bool {
+        self.construction.is_some_and(|c| c.roof == Roof::Open)
+    }
+
     pub fn rise(&self) -> f32 {
+        if self.open_roof() {
+            return 0.;
+        }
         // A landmark's ridge follows the facade through a quarter turn.
         let depth = match (self.landmark, self.door) {
             (Some(_), Some(Side::East | Side::West)) => self.size.x,
@@ -614,8 +627,8 @@ pub enum Reply<'a> {
     Pick {
         site: Option<String>,
         part: Option<Part>,
-        ground: [f32; 2],
-        elevation: f32,
+        ground: [f64; 2],
+        elevation: f64,
         terrain: Option<Part>,
         #[serde(skip_serializing_if = "Option::is_none")]
         level: Option<&'a str>,
@@ -938,15 +951,55 @@ impl World {
         if id.is_some_and(|id| self.spans.contains_key(id)) {
             return Ok(());
         }
-        if let Some(id) = id
-            && self.sites.get(id).and_then(|s| s.door).is_none()
-        {
-            return Err(format!("cutaway requires a building: {id}"));
+        if let Some(id) = id {
+            let Some(site) = self.sites.get(id).filter(|s| s.door.is_some()) else {
+                return Err(format!("cutaway requires a building: {id}"));
+            };
+            if site.open_roof() {
+                return Err(format!("no roof to lift: {id}"));
+            }
         }
         Ok(())
     }
 
+    // The camera must already be resolved: PickCamera::ray unwraps tilt.
+    // Navigation and public commands enforce different size limits, but
+    // both pick in actual image coordinates without rounding to a new grid.
+    fn pick_resolved(
+        &self,
+        camera: PickCamera,
+        pixel: [f64; 2],
+        cutaway: Option<&str>,
+    ) -> Result<Reply<'_>, String> {
+        self.validate_cutaway(cutaway)?;
+        if !pixel
+            .iter()
+            .zip(camera.size)
+            .all(|(&p, limit)| (0.0..f64::from(limit)).contains(&p))
+        {
+            return Err("pixel is outside the camera image".into());
+        }
+        let pixel = pixel.into();
+        let (ground, ray, terrain, level) = camera.terrain(self, pixel, cutaway);
+        let (site, part) = render::pick(self, ray, cutaway).unzip();
+        let level = site
+            .as_ref()
+            .map(|id| &self.sites[id])
+            .filter(|s| s.level.is_some())
+            .map_or(level, PlacedSite::owner);
+        Ok(Reply::Pick {
+            site,
+            part,
+            ground: [ground.x, ground.z],
+            elevation: ground.y,
+            terrain,
+            level: self.level_tag(level),
+        })
+    }
+
     pub fn snapshot(&self) -> Snapshot<'_> {
+        #[cfg(test)]
+        candidate::tests::SNAPSHOTS.set(candidate::tests::SNAPSHOTS.get() + 1);
         let generated_roads = routes::generate(self);
         let paths = routes::connect(self, &generated_roads);
         Snapshot {
@@ -973,7 +1026,14 @@ impl World {
 
 impl Session {
     fn prepare_frame(&self, frame: &mut render::Frame, camera: Camera, floor: f32) {
-        frame.prepare(&self.world, self.trial.as_ref(), camera, floor);
+        // Resolve light once, before traffic decides which casters to submit.
+        let warm_dusk = self.emission.as_ref().is_some_and(|e| e.warm_dusk);
+        frame.prepare(self.world.environment.sample(warm_dusk));
+        match &self.trial {
+            Some(Trial::Solo(m)) => frame.push(m.pose(&self.world), false),
+            Some(Trial::Traffic(t)) => t.poses(&self.world, frame, camera, floor),
+            None => {}
+        }
     }
 
     pub fn motion(&self) -> Option<&Motion> {
@@ -1064,6 +1124,15 @@ impl Session {
             }
             Command::SetTime { minute } => {
                 world.environment.set_minute(minute)?;
+                return Ok(Reply::Applied);
+            }
+            Command::SetWeather { weather } => {
+                let preset = world
+                    .environment
+                    .weather
+                    .as_mut()
+                    .ok_or("set_weather requires a map with environment.weather")?;
+                *preset = weather;
                 return Ok(Reply::Applied);
             }
             Command::Relief { plan } => world.set_terrain(plan, world.hydrology)?,
@@ -1321,33 +1390,9 @@ impl Session {
                 pixel,
                 cutaway,
             } => {
-                let world = &self.world;
-                let camera = camera.resolve()?;
-                world.validate_cutaway(cutaway.as_deref())?;
-                if !pixel
-                    .iter()
-                    .zip(camera.size)
-                    .all(|(&p, limit)| (0.0..limit as f32).contains(&p))
-                {
-                    return Err("pixel is outside the camera image".into());
-                }
-                let pixel = pixel.into();
-                let (ground, ray, terrain, level) =
-                    camera.terrain(world, pixel, cutaway.as_deref());
-                let (site, part) = render::pick(world, ray, cutaway.as_deref()).unzip();
-                let level = site
-                    .as_ref()
-                    .map(|id| &world.sites[id])
-                    .filter(|s| s.level.is_some())
-                    .map_or(level, PlacedSite::owner);
-                return Ok(Reply::Pick {
-                    site,
-                    part,
-                    ground: [ground.x, ground.z],
-                    elevation: ground.y,
-                    terrain,
-                    level: world.level_tag(level),
-                });
+                return self
+                    .world
+                    .pick_resolved(camera.resolve()?, pixel, cutaway.as_deref());
             }
             Command::Capture { camera, cutaway } => {
                 let world = &self.world;

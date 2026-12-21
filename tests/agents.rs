@@ -20,6 +20,8 @@ mod fingerprint_plan;
 #[cfg(feature = "viewer")]
 #[path = "agents/off_camera.rs"]
 mod off_camera;
+#[path = "agents/open_hall.rs"]
+mod open_hall;
 #[path = "agents/rain.rs"]
 mod rain;
 #[path = "agents/readiness.rs"]
@@ -28,6 +30,8 @@ mod readiness;
 mod stacked;
 #[path = "agents/wear.rs"]
 mod wear;
+#[path = "agents/weather.rs"]
+mod weather;
 #[path = "agents/working_street.rs"]
 mod working_street;
 
@@ -701,6 +705,12 @@ fn stacked_boulders_pick_walk_restore_and_reject_atomically() {
         let picked = send(ray).unwrap();
         assert_eq!(picked["site"], id);
         assert_eq!(picked["level"], level);
+        // Centre ray, yaw 0: at either the deck or the bare ground
+        // behind the boulder, Z advances by (height - 2.5) cot(80°).
+        let height = if level == "pass" { 5. } else { 0. };
+        let z = 2.75 + (height - 2.5) / 80_f64.to_radians().tan();
+        assert_eq!(picked["elevation"], height);
+        assert!((picked["ground"][1].as_f64().unwrap() - z).abs() < 1e-12);
         let blocked = send(walk).unwrap();
         assert_eq!(blocked["status"], "blocked");
         assert_eq!(blocked["hit"]["site"], id);
@@ -937,6 +947,7 @@ mod drive {
     pub(super) fn viewer_command(args: &[&str]) -> Command {
         let mut cmd = Command::new(ENGINE);
         cmd.arg("--drive")
+            .env_remove("STRATEGY_DRIVE_SIZE")
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped());
@@ -981,6 +992,38 @@ mod drive {
             "#/$defs/ProfileSample"
         );
         let sample = &defs["ProfileSample"];
+        assert_eq!(
+            read["properties"]["initial_geometry_bytes"]["type"],
+            "integer"
+        );
+        assert!(
+            !read["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("initial_geometry_bytes"))
+        );
+        assert_eq!(
+            read["properties"]["initial_geometry_bytes"]["format"],
+            "uint64"
+        );
+        assert_eq!(
+            sample["properties"]["upload_bytes"]["$ref"],
+            "#/$defs/UploadBytes"
+        );
+        let uploads = &defs["UploadBytes"];
+        assert!(
+            sample["required"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("upload_bytes"))
+        );
+        assert_eq!(
+            uploads["required"],
+            json!(["static_scene", "dynamic", "region_pages", "ui"])
+        );
+        for field in ["static_scene", "dynamic", "region_pages", "ui"] {
+            assert_eq!(uploads["properties"][field]["format"], "uint64");
+        }
         let step = &sample["properties"]["step_ns"];
         assert_eq!(step["type"], "integer");
         assert!(
@@ -1144,6 +1187,104 @@ mod drive {
             assert!(!out.status.success());
             assert!(out.stdout.is_empty());
             assert!(String::from_utf8_lossy(&out.stderr).contains("STRATEGY_DRIVE_HZ"));
+        }
+    }
+
+    #[test]
+    fn invalid_drive_size_is_rejected_before_opening_a_scene() {
+        for size in [
+            "",
+            "1280",
+            "x720",
+            "1280x",
+            "1280X720",
+            "1280x720x2",
+            " 1280x720",
+            "+1280x720",
+            "1280x+720",
+            "0790x590",
+            "790x0590",
+            "1280x720.0",
+            "4294967296x720",
+            "789x720",
+            "1280x589",
+            "2561x1440",
+            "2560x1441",
+        ] {
+            let out = viewer_command(&["missing.jsonl"])
+                .env("STRATEGY_DRIVE_SIZE", size)
+                .output()
+                .unwrap();
+            assert!(!out.status.success(), "{size}");
+            assert!(out.stdout.is_empty());
+            assert!(
+                String::from_utf8_lossy(&out.stderr).contains(
+                    "STRATEGY_DRIVE_SIZE must be WxH with width 790..=2560 and height 590..=1440"
+                ),
+                "{size}"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "offscreen display size; requires a wgpu adapter"]
+    fn drive_size_controls_layout_input_and_capture() {
+        let child = viewer_command(&["--compact", "scenes/courtyard.json"])
+            .env("STRATEGY_DRIVE_SIZE", "2560x1440")
+            .spawn()
+            .unwrap();
+        let replies = run(
+            child,
+            r#"{"op":"click","label":"To mill"}
+{"op":"capture"}
+{"op":"drag","from":[1988,340],"to":[1988,340]}
+{"op":"scroll","at":[2559,1439],"delta":10}
+{"op":"drag","from":[2558,1439],"to":[2559,1439]}
+{"op":"drag","from":[0,0],"to":[2560,1]}
+{"op":"scroll","at":[0,1440],"delta":10}"#,
+            false,
+        );
+        for r in &replies[..5] {
+            assert_eq!(r["size"], json!([2560, 1440]));
+            assert_eq!(r["viewport"], json!([[244.0, 0.0], [2560.0, 1440.0]]));
+            assert_eq!(r["camera"]["size"], json!([2316, 1440]));
+        }
+        assert_eq!(replies[0]["motion"]["status"], "moving");
+        let rgba = decode_png(&replies[1], [2560, 1440]);
+        // A stale egui screen descriptor clips the right half to clear black.
+        assert_ne!(&rgba[rgba.len() - 4..], &[0, 0, 0, 255]);
+        assert_ne!(replies[1]["selected"], "mill");
+        assert_eq!(replies[2]["editor_error"], Value::Null);
+        assert_eq!(replies[2]["selected"], "mill");
+        for r in &replies[5..] {
+            assert_eq!(r["error"], "pixel outside the viewer");
+        }
+
+        let odd = viewer_command(&["--compact", "scenes/courtyard.json"])
+            .env("STRATEGY_DRIVE_SIZE", "1287x905")
+            .spawn()
+            .unwrap();
+        let frame = &run(odd, r#"{"op":"capture"}"#, true)[0];
+        assert_eq!(frame["camera"]["size"], json!([1043, 905]));
+        // 5,148 bytes per row, before padding to wgpu's 256-byte alignment.
+        let rgba = decode_png(frame, [1287, 905]);
+        assert_ne!(&rgba[rgba.len() - 4..], &[0, 0, 0, 255]);
+
+        let small = viewer_command(&["scenes/courtyard.json"])
+            .env("STRATEGY_DRIVE_SIZE", "790x590")
+            .spawn()
+            .unwrap();
+        let replies = run(
+            small,
+            r#"{"op":"observe"}
+{"op":"drag","from":[790,0],"to":[0,0]}
+{"op":"scroll","at":[0,590],"delta":10}"#,
+            false,
+        );
+        assert_eq!(replies[0]["size"], json!([790, 590]));
+        assert_eq!(replies[0]["camera"]["size"], json!([546, 590]));
+        for r in &replies[1..] {
+            assert_eq!(r["error"], "pixel outside the viewer");
         }
     }
 
