@@ -884,19 +884,19 @@ package without invalidating genuinely dry regions.
 - [ ] Reseal a walking checkpoint as `Complete` with residents still en route and assert the status refusal
 - [x] [Resume a half-credited supply delivery without replaying the prefix](testing.md#resume-a-half-credited-supply-delivery) (#155)
 - [ ] Restore and step past 4,096 custody events without allocations and verify the wrapped ring's oldest index (resetting it to zero survives)
-- [ ] Count allocations after the second mid-trial supply restore, not just the first
+- [ ] Count allocations after the second mid-trial supply restore, not just the first (in review: #198)
 - [ ] Reject a wrong supply checkpoint status by name before the final clock fingerprint comparison
 - [ ] Report `unsupported checkpoint order` (not `walking`) for a tampered supply trace with a non-order event in `Trace::require_checkpoint`
 - [ ] Name the list in bounded decode errors for freight and custody lists instead of `journal entries`
 - [ ] Derive the slot limit test's `10_485_761` and `10485760` literals from `MAX_CHECKPOINT`, or say why they are a tripwire
-- [ ] Test the `set_time` and `track_distance` checkpoint refusals on a supply trial, not only on a walking one
+- [ ] Test the `set_time` and `track_distance` checkpoint refusals on a supply trial, not only on a walking one (in review: #198)
 - [x] [Resume a held detour, shift or shuttle at its checkpoint](testing.md#resume-a-held-detour-and-personal-work) (#175)
 - [ ] In `Checkpoint::apply`, reject a blocked detour or one that avoids an unused existing road (`same_path`) before the final `lanes` fingerprint
 - [ ] Limit the original-position exception to pre-fork ticks instead of relying on the `residents` fingerprint
-- [ ] Measure allocations across a resumed traffic shuttle turn (`trips > 1`)
-- [ ] Compare checkpoint forks with 1 and 4 workers on a scene with at least 2,048 agents
-- [ ] Compare a held supply detour with uninterrupted play and resume a diverted shuttle on its return leg
-- [ ] Reject hostile `legs` lengths 0 and 257 and out-of-bounds shuttle trip numbers and start ticks in slot tests
+- [ ] Measure allocations across a resumed traffic shuttle turn (`trips > 1`) (in review: #198)
+- [ ] Compare checkpoint forks with 1 and 4 workers on a scene with at least 2,048 agents (in review: #198)
+- [ ] Compare a held supply detour with uninterrupted play and resume a diverted shuttle on its return leg (in review: #198)
+- [ ] Reject hostile `legs` lengths 0 and 257 and out-of-bounds shuttle trip numbers and start ticks in slot tests (in review: #198)
 - [ ] Bound escaped detour IDs before the decoder copies the whole string into its scratch buffer; today only the 10 MiB checkpoint cap limits that copy before ID validation
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely
 - [ ] Restore cargo, door, damage and regrowth after eviction and restart
