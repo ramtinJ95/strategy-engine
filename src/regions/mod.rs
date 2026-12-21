@@ -622,17 +622,26 @@ impl Cache {
     }
 
     /// A line `lift` metres above the resident ground, split at every grid
-    /// line and diagonal like a native ribbon's paint. None where a page
-    /// is missing: an overlay never falls back to a guessed height.
+    /// line and diagonal like a native ribbon's paint. A point over a page
+    /// that is not resident has no height: callers draw only the runs that
+    /// have one and never guess the rest.
     #[cfg(any(feature = "viewer", test))]
-    pub(crate) fn ground_line(&self, line: &[DVec2], lift: f64) -> Option<Vec<glam::DVec3>> {
-        let height = |p: DVec2| self.grid(p).map(|(_, g)| g.height(p));
-        let knots = line
+    pub(crate) fn ground_line(&self, line: &[DVec2], lift: f64) -> Vec<(DVec2, Option<f64>)> {
+        use glam::Vec3Swizzles;
+        let height = |p: DVec2| Ok(self.grid(p).map_or(f64::NAN, |(_, g)| g.height(p)));
+        let knots: Vec<_> = line
             .iter()
-            .map(|&p| Ok(glam::DVec3::new(p.x, lift + height(p)?, p.y)))
-            .collect::<Result<_, String>>()
-            .ok()?;
-        crate::terrain::Field::profile_with(knots, lift, self.side / 2, height).ok()
+            .map(|&p| glam::DVec3::new(p.x, lift + height(p).unwrap_or(f64::NAN), p.y))
+            .collect();
+        if knots.is_empty() {
+            return Vec::new();
+        }
+        // An over-long line has no overlay rather than a partial one.
+        crate::terrain::Field::profile_with(knots, lift, self.side / 2, height)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|v| (v.xz(), v.y.is_finite().then_some(v.y)))
+            .collect()
     }
 
     fn settled(&self) -> bool {

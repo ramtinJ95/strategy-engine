@@ -292,20 +292,33 @@ impl Survey {
                         v.y * rect.height() / camera.size[1] as f32,
                     )
             };
+            let at =
+                |(p, y): (glam::DVec2, Option<f64>)| y.map(|y| pixel(glam::dvec3(p.x, y, p.y)));
             // Anything drawn on a road sits on the ground its ribbon is
-            // painted on, split at the same grid lines.
+            // painted on, split at the same grid lines. Missing pages leave
+            // gaps, never a guessed height.
             let on_ground = |line: &[glam::DVec2]| self.live.cache.ground_line(line, 0.02);
+            let stroke = |profile: &[(glam::DVec2, Option<f64>)], stroke: egui::Stroke| {
+                for run in profile.split(|(_, y)| y.is_none()) {
+                    let line: Vec<_> = run.iter().filter_map(|&v| at(v)).collect();
+                    if line.len() > 1 {
+                        p.add(egui::Shape::line(line, stroke));
+                    }
+                }
+            };
             if let Some(id) = &roads.closed_road {
                 for edge in roads.lines[id].windows(2) {
-                    let Some(profile) = on_ground(edge) else {
-                        continue;
-                    };
-                    let line: Vec<_> = profile.iter().map(|&v| pixel(v)).collect();
-                    let (a, b) = (line[0], line[line.len() - 1]);
-                    p.add(egui::Shape::line(line, egui::Stroke::new(2., INK)));
+                    let profile = on_ground(edge);
+                    stroke(&profile, egui::Stroke::new(2., INK));
+                    // Space the markers by the edge's length on screen.
+                    let [a, b] = [edge[0], edge[1]].map(|p| pixel(glam::dvec3(p.x, 0., p.y)));
                     let count = (a.distance(b) / 110.).ceil().max(1.) as usize;
                     for i in 0..count {
-                        let center = pixel(along(&profile, (i as f64 + 0.5) / count as f64));
+                        let Some(center) =
+                            along(&profile, (i as f64 + 0.5) / count as f64).and_then(at)
+                        else {
+                            continue;
+                        };
                         if !rect.contains(center) {
                             continue;
                         }
@@ -318,15 +331,11 @@ impl Survey {
             }
             if let Some(points) = &roads.draft {
                 let line: Vec<glam::DVec2> = points.iter().map(|&p| p.into()).collect();
-                if let Some(profile) = on_ground(&line) {
-                    let line = profile.iter().map(|&v| pixel(v)).collect();
-                    p.add(egui::Shape::line(line, egui::Stroke::new(3., GOLD)));
-                }
+                stroke(&on_ground(&line), egui::Stroke::new(3., GOLD));
                 for &point in &line {
-                    let Some(at) = on_ground(&[point]) else {
+                    let Some(center) = on_ground(&[point]).pop().and_then(at) else {
                         continue;
                     };
-                    let center = pixel(at[0]);
                     p.circle_filled(center, 6., INK);
                     p.circle_filled(center, 4., GOLD);
                 }
@@ -434,17 +443,18 @@ impl Survey {
 }
 
 // The point a fraction `t` of the way along a profile, by ground distance.
-fn along(profile: &[glam::DVec3], t: f64) -> glam::DVec3 {
-    use glam::Vec3Swizzles;
-    let length = |a: glam::DVec3, b: glam::DVec3| a.xz().distance(b.xz());
-    let total: f64 = profile.windows(2).map(|w| length(w[0], w[1])).sum();
+// It has a height only where both ends of its piece have one.
+fn along(profile: &[(glam::DVec2, Option<f64>)], t: f64) -> Option<(glam::DVec2, Option<f64>)> {
+    let total: f64 = profile.windows(2).map(|w| w[0].0.distance(w[1].0)).sum();
     let mut left = total * t;
     for w in profile.windows(2) {
-        let step = length(w[0], w[1]);
+        let ((a, ya), (b, yb)) = (w[0], w[1]);
+        let step = a.distance(b);
         if left <= step && step > 0. {
-            return w[0].lerp(w[1], left / step);
+            let f = left / step;
+            return Some((a.lerp(b, f), ya.zip(yb).map(|(ya, yb)| ya + (yb - ya) * f)));
         }
         left -= step;
     }
-    profile[profile.len() - 1]
+    profile.last().copied()
 }

@@ -865,13 +865,21 @@ fn overlays_on_a_raised_road_sit_on_its_painted_ground() {
     .unwrap();
     s.execute(Action::Settle {}).unwrap();
     let line = &world.roads["ridge"];
-    let overlay = s.cache.ground_line(line, 0.02).expect("resident ground");
+    let overlay = s.cache.ground_line(line, 0.02);
     assert!(overlay.len() > 2, "split at grid lines");
-    for v in overlay {
-        let ground = field.height(DVec2::new(v.x, v.z));
+    for (p, y) in overlay {
+        let ground = field.height(p);
         assert!(ground > 1., "the ridge is raised: {ground}");
-        assert!((v.y - 0.02 - ground).abs() < 1e-4, "{v} over {ground}");
+        assert!(
+            (y.unwrap() - 0.02 - ground).abs() < 1e-4,
+            "{p} over {ground}"
+        );
     }
+    // A draft starts empty. A line into unloaded pages keeps its resident
+    // part and leaves the rest without a height.
+    assert!(s.cache.ground_line(&[], 0.02).is_empty());
+    let far = s.cache.ground_line(&[line[0], DVec2::new(46., 180.)], 0.02);
+    assert!(far.first().unwrap().1.is_some() && far.last().unwrap().1.is_none());
 }
 
 #[test]
