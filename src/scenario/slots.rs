@@ -484,7 +484,7 @@ impl Slot {
                 return Err("slot is not empty".into());
             }
             #[cfg(test)]
-            tests::interrupt("empty", &tx);
+            tests::interrupt("empty", &tx)?;
             tx.pragma_update(None, "application_id", APP)?;
             tx.pragma_update(None, "user_version", VERSION)?;
             tx.execute_batch(GENERATION)?;
@@ -513,7 +513,7 @@ impl Slot {
             params![bytes, checkpoint],
         )?;
         #[cfg(test)]
-        tests::interrupt("journal", &tx);
+        tests::interrupt("journal", &tx)?;
         tx.execute(
             "INSERT OR REPLACE INTO generation VALUES(1,?,?,?,?,?)",
             params![
@@ -525,12 +525,12 @@ impl Slot {
             ],
         )?;
         #[cfg(test)]
-        tests::interrupt("generation", &tx);
+        tests::interrupt("generation", &tx)?;
         #[cfg(test)]
-        tests::interrupt("before-commit", &tx);
+        tests::interrupt("before-commit", &tx)?;
         tx.commit()?;
         #[cfg(test)]
-        tests::interrupt("after-commit", &self.db);
+        tests::interrupt("after-commit", &self.db)?;
         Ok(revision)
     }
 }

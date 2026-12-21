@@ -13,6 +13,8 @@ pub const COMMIT_TICKS: u64 = 120;
 pub const COMMIT_ORDERS: usize = 128;
 pub const MAX_PENDING_TICKS: u64 = 240;
 pub const MAX_PENDING_ORDERS: usize = 256;
+// Provisional policy pins for the future background writer, not runtime
+// controls. Today flush blocks the caller and replaces one generation.
 pub const SLOW_WRITE: Duration = Duration::from_secs(1);
 pub const WRITERS: usize = 1;
 pub const GENERATIONS: usize = 1;

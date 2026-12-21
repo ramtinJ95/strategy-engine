@@ -797,6 +797,8 @@ package without invalidating genuinely dry regions.
 - [ ] [Save and resume a delivery after its full journal has been retired](testing.md#save-after-the-full-journal-fills)
 - [ ] [Compare a paused resident delivery in the viewer and agent at two camera stops](testing.md#compare-a-resumed-delivery-in-the-viewer-and-agent)
 - [ ] [Resume a delivery without moving its manual save](testing.md#resume-a-delivery-without-moving-its-manual-save)
+- [ ] Distinguish a failed EOF recovery flush (exit 1, Debug-formatted stderr) from an earlier command error with the same exit code
+- [ ] Diagnose `["recovery_status",1]` as a malformed recovery request instead of `unknown variant recovery_status` listing Command operations
 - [ ] Hand off bounded snapshots to one background recovery writer; test cadence, coalescing and slow-write warnings
 - [ ] Interrupt recovery writes and measure backpressure, loss bounds and allocations
 - [ ] Compare checkpoint and journal restores with uninterrupted delivery; reject divergence safely

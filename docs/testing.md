@@ -433,13 +433,17 @@ tail -1 "$root/live" | cmp - <(tail -1 "$root/recovered")
 } | "$bin" --scenario "$root" | jq -se '.[1].target.tick==120 and .[1].revision==1'
 ```
 
-- Recovery is opt-in per scenario revision. Use `record:true` and
-  `recovery:"create"` for a new delivery or `"resume"` for the last
-  committed one. Both hold `saves/@recovery.sqlite` exclusively. Create
+- **This is not autosave.** Recovery is opt-in per scenario revision.
+  The timing and loss limits below are provisional pending owner review.
+  Use `record:true` and `recovery:"create"` for a new delivery or
+  `"resume"` for the last committed one. Both hold
+  `saves/@recovery.sqlite` exclusively. Create
   refuses an existing generation unless given its exact `expected_revision`.
-  Replacement takes effect only at the first successful commit. An empty
-  reservation is not resumable; use create again. Recovery requests are
-  limited to 1 KiB per JSON line, not counting the newline.
+  A crash before the first successful flush loses the entire new trial.
+  When replacing a recovery, the old trial remains resumable until the
+  new one first commits. An empty reservation is not resumable; use
+  create again. Recovery requests are limited to 1 KiB per JSON line,
+  not counting the newline.
 - Start one `traffic` or `supply` trial on the original plan. Recovery keeps
   one compact generation without a replay archive. Manual saves require
   `checkpoint:true` and never count as recovery commits. No manual load,
@@ -447,14 +451,19 @@ tail -1 "$root/live" | cmp - <(tail -1 "$root/recovered")
   dirty work before switching scenarios.
 - `recovery_status` compares `current` with the last committed `target`
   for this trial. `due` means no initial checkpoint yet, or 120 ticks or
-  128 accepted orders since commit. **No background saves yet.** Issue
-  `flush_recovery` when due. It commits synchronously; so does clean CLI
-  exit if dirty. A failed flush leaves the watermark unchanged. An abrupt
-  exit can lose everything since the last successful flush.
-- At 240 uncommitted ticks or 256 orders, or on a request to cross the
-  tick limit, advances fail before mutation with `recovery limit reached:
-  flush recovery or request a smaller step`. Queries still work; a
-  successful flush restores the budget.
+  128 accepted orders since commit. Issue `flush_recovery` when due.
+  A slow disk blocks the flush call; it does not put the trial into a
+  paused state. Only the CLI flushes dirty work at clean EOF. In-process
+  hosts must flush explicitly; dropping `Play` does not write.
+  A crash loses work since the last successful flush.
+- At 240 uncommitted ticks **or** 256 uncommitted orders, both advances
+  and supported orders are refused before mutation. Queries still work.
+  Only a successful recovery flush renews the budget, not a failed flush
+  or a manual checkpoint.
+- A step cannot exceed the remaining tick budget. Even immediately after
+  a flush, no step over 240 ticks is accepted. A request for 4,000 ticks
+  gets `recovery limit reached: flush recovery or request a smaller step`
+  instead of the usual step-size error. No partial step is applied.
 
 ### Resume a walking crowd without replaying the prefix
 
