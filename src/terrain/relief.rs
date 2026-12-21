@@ -652,6 +652,14 @@ impl Lattice {
         self.water_on(p, self.facet(p))
     }
 
+    /// Water at a point of this lattice, or None beyond its edge (a
+    /// region's halo), where it holds no data.
+    pub(crate) fn water_within(&self, p: DVec2) -> Option<super::Water> {
+        let local = p - self.origin;
+        let side = (self.stride - 1) as f64;
+        (local.min_element() >= 0. && local.max_element() <= side).then(|| self.water_at(p))
+    }
+
     /// The solved current at a point of one lattice face, mixed in XZ
     /// from its three corners. A dry corner contributes zero, so the
     /// current falls to nothing at a clipped shoreline.
