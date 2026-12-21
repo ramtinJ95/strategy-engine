@@ -74,8 +74,7 @@ pub struct CrossingStream {
 
 impl CrossingStream {
     pub fn open(path: &Path, receipt: &str) -> Result<Self, String> {
-        let mut file = File::open(path).map_err(|e| e.to_string())?;
-        let index = package::open(&mut file, receipt).map_err(|e| e.to_string())?;
+        let (file, index) = package::open(path, receipt).map_err(|e| e.to_string())?;
         Ok(Self {
             index,
             pages: Pages {
@@ -295,23 +294,66 @@ mod tests {
     use crate::traffic::allocations::ALLOCATIONS;
     use serde_json::json;
 
-    #[test]
-    fn cold_crossing_sites_block_but_ticks_need_no_pages_or_allocations() {
+    pub(super) fn ridge() -> String {
         let map = include_str!("../../../scenes/ridge.jsonl")
             .lines()
             .next()
             .unwrap();
         let roads = include_str!("../../../tests/terrain/layered-roads.jsonl");
+        format!("{map}\n{roads}")
+    }
+
+    fn crossing(input: &str) -> (tempfile::TempDir, CrossingStream) {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source");
+        let package = dir.path().join("package");
+        std::fs::write(&source, input).unwrap();
+        let receipt = import_crossing(&source, &package).unwrap();
+        (dir, CrossingStream::open(&package, &receipt).unwrap())
+    }
+
+    #[test]
+    fn page_budget_counts_hits_as_well_as_misses() {
+        let (_dir, mut s) = crossing(&ridge());
+        let mut reader = s.index.map(&mut s.pages).unwrap();
+        let record = &s.index.pages[0];
+        for _ in 0..16_384 {
+            reader.page(record).unwrap();
+        }
+        assert_eq!(reader.pages.loads, 1);
+        assert_eq!(
+            reader.page(record).err().unwrap(),
+            "forecast exceeds page budget"
+        );
+    }
+
+    #[test]
+    fn last_contact_keeps_the_deck_level_and_the_next_is_refused() {
+        let (_dir, mut s) = crossing(&ridge());
+        let mut reader = s.index.map(&mut s.pages).unwrap();
+        // One horizontal cast into the west building, above the deck.
+        let cast = Cast::segment(
+            DVec3::new(-9., 6.12, 1.),
+            DVec3::new(-14., 6.12, 1.),
+            DVec3::new(0.8, 1.8, 0.8),
+        );
+        reader.cost.contacts = 4095;
+        let (_, hit) = (&mut reader).sweep(cast).unwrap().unwrap();
+        assert_eq!(hit.site, "west");
+        assert_eq!(hit.level.as_deref(), Some("ridge"));
+        assert_eq!(reader.cost.contacts, 4096);
+        assert_eq!(
+            (&mut reader).sweep(cast).unwrap_err(),
+            "physical sweep exceeds contact budget"
+        );
+    }
+
+    #[test]
+    fn cold_crossing_sites_block_but_ticks_need_no_pages_or_allocations() {
         let order = include_str!("../../../tests/terrain/stair-delivery.jsonl");
         let (bypass, supply) = order.split_once('\n').unwrap();
-        let input = format!("{map}\n{roads}{bypass}\n");
-        let dir = std::env::temp_dir().join(format!("stair-trial-{}", std::process::id()));
-        std::fs::create_dir(&dir).unwrap();
-        let source = dir.join("source");
-        let package = dir.join("package");
-        std::fs::write(&source, &input).unwrap();
-        let receipt = import_crossing(&source, &package).unwrap();
-        let mut s = CrossingStream::open(&package, &receipt).unwrap();
+        let input = format!("{}{bypass}\n", ridge());
+        let (_dir, mut s) = crossing(&input);
 
         // The crossing sits on the shared corner of four 48 m cells.
         assert_eq!(
@@ -372,7 +414,5 @@ mod tests {
                 .delivered,
             2
         );
-        drop(s);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

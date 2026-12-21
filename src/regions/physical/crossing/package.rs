@@ -21,6 +21,7 @@ const EXTENT: i32 = SIDE * 8;
 const INDEX_BYTES: usize = 64 << 10;
 const PAGE_RECORD: usize = 16 << 10;
 const SITES: usize = 64;
+const PACKAGE_BYTES: usize = MAGIC.len() + 4 + INDEX_BYTES + SITES * PAGE_RECORD;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -79,6 +80,10 @@ fn validate(source: &[u8]) -> Result<World> {
     let Command::Map { plan } = serde_json::from_str(lines.next().ok_or("missing map")?)? else {
         return Err("expected an authored map".into());
     };
+    // The pinned plan section cannot change as the trial advances.
+    if plan.environment.has_progression() {
+        return Err("environment progression is not supported".into());
+    }
     if plan.hydrology.is_some() {
         return Err("water (hydrology) is not supported".into());
     }
@@ -125,6 +130,17 @@ impl Header {
         {
             return Err("crossing navigation exceeds 4 MiB budget".into());
         }
+        let mut previous = None;
+        for page in &self.pages {
+            let [min, max] = page.bounds;
+            if previous.is_some_and(|key| key >= page.key)
+                || page.key.iter().any(|k| !(0..EXTENT / SIDE).contains(k))
+                || !min.cmple(max).all()
+            {
+                return Err("invalid crossing page directory".into());
+            }
+            previous = Some(page.key);
+        }
         for r in self.roads.iter().chain(paths) {
             if r.len() < 2 || (r.level() != crate::terrain::GROUND && r.level() != id) {
                 return Err("invalid crossing road or level".into());
@@ -151,8 +167,11 @@ fn receipt(index: &[u8]) -> String {
 }
 
 // All validation, including a round trip through the actual page decoder,
-// precedes create_new. Never truncate a previously accepted package.
+// precedes creation. Never truncate a previously accepted package.
 pub(super) fn write(source: &Path, path: &Path) -> Result<String> {
+    if !source.symlink_metadata()?.is_file() {
+        return Err("expected regular crossing source".into());
+    }
     let mut bytes = vec![];
     File::open(source)?
         .take(INDEX_BYTES as u64 + 1)
@@ -215,19 +234,16 @@ pub(super) fn write(source: &Path, path: &Path) -> Result<String> {
     if index.len() > INDEX_BYTES {
         return Err("crossing index exceeds 64 KiB".into());
     }
-    let mut file = File::create_new(path)?;
-    let result = (|| {
-        file.write_all(MAGIC)?;
-        file.write_all(&(index.len() as u32).to_le_bytes())?;
-        file.write_all(&index)?;
-        file.write_all(&data)?;
-        file.sync_all()
-    })();
-    if let Err(e) = result {
-        drop(file);
-        std::fs::remove_file(path)?;
-        return Err(e.into());
-    }
+    // Stage alongside the destination. Drop cleans up without replacing
+    // the original write or sync error; publication must not clobber.
+    let mut file =
+        tempfile::NamedTempFile::new_in(path.parent().ok_or("missing crossing destination")?)?;
+    file.write_all(MAGIC)?;
+    file.write_all(&(index.len() as u32).to_le_bytes())?;
+    file.write_all(&index)?;
+    file.write_all(&data)?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(path).map_err(|e| e.error)?;
     Ok(receipt(&index))
 }
 
@@ -240,20 +256,37 @@ impl Header {
     }
 }
 
-pub(super) fn open(file: &mut File, expected: &str) -> Result<Index> {
+fn read(file: &mut File, bytes: &mut [u8]) -> Result<()> {
+    match file.read_exact(bytes) {
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+            Err("truncated crossing package".into())
+        }
+        result => Ok(result?),
+    }
+}
+
+pub(super) fn open(path: &Path, expected: &str) -> Result<(File, Index)> {
+    // Check before open: a FIFO can block even before the first read.
+    let info = path.symlink_metadata()?;
+    if !info.is_file() || info.len() > PACKAGE_BYTES as u64 {
+        return Err(
+            format!("expected regular crossing package up to {PACKAGE_BYTES} bytes").into(),
+        );
+    }
+    let mut file = File::open(path)?;
     let mut magic = [0; 8];
-    file.read_exact(&mut magic)?;
+    read(&mut file, &mut magic)?;
     if &magic != MAGIC {
         return Err("not a crossing package".into());
     }
     let mut size = [0; 4];
-    file.read_exact(&mut size)?;
+    read(&mut file, &mut size)?;
     let n = u32::from_le_bytes(size) as usize;
     if n > INDEX_BYTES {
         return Err("crossing index exceeds 64 KiB".into());
     }
     let mut bytes = vec![0; n];
-    file.read_exact(&mut bytes)?;
+    read(&mut file, &mut bytes)?;
     if receipt(&bytes) != expected {
         return Err("crossing source or package revision mismatch".into());
     }
@@ -273,20 +306,23 @@ pub(super) fn open(file: &mut File, expected: &str) -> Result<Index> {
     let layers = header.layers()?;
     let mut inputs = Inputs::from(&layers.snapshot());
     inputs.roads = header.roads;
-    Ok(Index {
-        layers,
-        inputs,
-        paths: header.paths,
-        pages: header.pages,
-        plan: header.plan,
-    })
+    Ok((
+        file,
+        Index {
+            layers,
+            inputs,
+            paths: header.paths,
+            pages: header.pages,
+            plan: header.plan,
+        },
+    ))
 }
 
 impl Record {
     pub fn load(&self, file: &mut File, layers: &World) -> Result<Page> {
         file.seek(SeekFrom::Start(self.offset))?;
         let mut bytes = vec![0; self.length];
-        file.read_exact(&mut bytes)?;
+        read(file, &mut bytes)?;
         if digest(&bytes) != self.digest {
             return Err("crossing page revision mismatch".into());
         }
@@ -322,5 +358,38 @@ impl Page {
             sites.push((id, placed));
         }
         Ok(Page { key, sites })
+    }
+}
+
+// Supply a matching revision for each malformed directory so rejection
+// tests the directory itself, not the integrity check.
+#[test]
+fn malformed_page_directories_are_rejected_at_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let file = dir.path().join("package");
+    std::fs::write(&source, super::tests::ridge()).unwrap();
+    write(&source, &file).unwrap();
+    let data = std::fs::read(&file).unwrap();
+    let end = 12 + u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize;
+    for (field, invalid) in [
+        ("/pages/1/key", serde_json::json!([3, 3])),
+        ("/pages/1/key", serde_json::json!([2, 4])),
+        ("/pages/3/key", serde_json::json!([8, 4])),
+        ("/pages/0/bounds/0/1", serde_json::json!(500)),
+    ] {
+        let mut header: serde_json::Value = serde_json::from_slice(&data[12..end]).unwrap();
+        *header.pointer_mut(field).unwrap() = invalid;
+        let bytes = serde_json::to_vec(&header).unwrap();
+        let len = (bytes.len() as u32).to_le_bytes();
+        std::fs::write(
+            &file,
+            [MAGIC.as_slice(), &len, &bytes, &data[end..]].concat(),
+        )
+        .unwrap();
+        assert_eq!(
+            open(&file, &receipt(&bytes)).err().unwrap().to_string(),
+            "invalid crossing page directory"
+        );
     }
 }

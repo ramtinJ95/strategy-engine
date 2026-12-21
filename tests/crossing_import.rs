@@ -187,8 +187,117 @@ fn no_stair_no_transfer_and_no_live_edits() {
 }
 
 #[test]
+fn fixed_minute_keeps_the_resident_fingerprint_after_a_step() {
+    let mut map = parse(RIDGE.lines().next().unwrap());
+    map["plan"]["environment"] = json!({"minute":600});
+    let plan = format!("{map}\n{ROADS}");
+    let dir = Dir::new();
+    let revision = dir.import(&plan).unwrap();
+    let input = REPLAY.lines().take(3).collect::<Vec<_>>().join("\n");
+    let resident = run(&[], &format!("{plan}{input}\n"), "1");
+    let package = dir.0.join("package");
+    let crossing = run(
+        &[
+            "--regions",
+            "--crossing",
+            &revision,
+            package.to_str().unwrap(),
+        ],
+        &input,
+        "1",
+    );
+    let fingerprint = parse(crossing.lines().nth(2).unwrap());
+    assert_eq!(fingerprint["tick"], 360);
+    assert_eq!(fingerprint["result"], "fingerprint");
+    assert_eq!(resident.lines().last(), crossing.lines().last());
+}
+
+#[test]
+fn seventeenth_directed_leg_cannot_replace_the_first_sixteen() {
+    let dir = Dir::new();
+    let revision = dir.import(&source()).unwrap();
+    let mut stream = CrossingStream::open(&dir.0.join("package"), &revision).unwrap();
+    // Four buildings give twelve directed pairs. A crate adds a wider leg.
+    let sites = ["east", "west", "north", "south"];
+    let mut flows = vec![];
+    for from in sites {
+        for to in sites {
+            if from != to {
+                flows.push(json!({"from":from,"to":to,"count":1,"interval_ticks":24}));
+            }
+        }
+    }
+    for i in 0..5 {
+        let mut wide = flows[i].clone();
+        wide["cargo"] = json!("crate");
+        flows.push(wide);
+    }
+    let trial =
+        |n: usize| serde_json::from_value(json!({"op":"traffic","flows":&flows[..n]})).unwrap();
+    stream.execute(trial(16)).unwrap();
+    let fingerprint = || serde_json::from_str(r#"{"op":"fingerprint"}"#).unwrap();
+    let before = json!(stream.execute(fingerprint()).unwrap());
+    assert_eq!(
+        stream.execute(trial(17)).unwrap_err(),
+        "traffic exceeds shared profile budget"
+    );
+    assert_eq!(json!(stream.execute(fingerprint()).unwrap()), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn fifo_without_a_writer_is_rejected_before_open() {
+    use std::{sync::mpsc, time::Duration};
+
+    let dir = Dir::new();
+    let fifo = dir.0.join("pipe");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+    // Bound the open itself, not the time to launch another engine.
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        tx.send(CrossingStream::open(&fifo, &"0".repeat(64)).err())
+            .unwrap();
+    });
+    let error = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("crossing open blocked on a FIFO");
+    assert_eq!(error.as_deref(), Some(PACKAGE_ERROR));
+}
+
+const PACKAGE_ERROR: &str = "expected regular crossing package up to 1114124 bytes";
+
+#[test]
+fn package_must_end_at_the_last_page() {
+    let dir = Dir::new();
+    let revision = dir.import(&source()).unwrap();
+    let path = dir.0.join("package");
+    let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+    let refusal = || CrossingStream::open(&path, &revision).err().unwrap();
+    file.write_all(&[0]).unwrap();
+    assert_eq!(refusal(), "wrong crossing package length");
+    file.set_len(1_114_125).unwrap();
+    assert_eq!(refusal(), PACKAGE_ERROR);
+    for length in [13, 9, 0] {
+        file.set_len(length).unwrap();
+        assert_eq!(refusal(), "truncated crossing package");
+    }
+}
+
+#[test]
 fn unsupported_plans_leave_no_file_or_sidecar() {
     let map = parse(RIDGE.lines().next().unwrap());
+    let mut running = map.clone();
+    running["plan"]["environment"] = json!({"minute":600,"progression":{"rate":60}});
+    assert_eq!(
+        reject(&format!("{running}\n{ROADS}"), "progression"),
+        "environment progression is not supported"
+    );
     for (pointer, value, reason) in [
         (
             "relief",
@@ -236,7 +345,7 @@ fn unsupported_plans_leave_no_file_or_sidecar() {
     reject(&" ".repeat(65537), "64 KiB");
 }
 
-fn reject(input: &str, reason: &str) {
+fn reject(input: &str, reason: &str) -> String {
     let dir = Dir::new();
     let error = dir.import(input).unwrap_err();
     assert!(error.contains(reason), "{error}");
@@ -244,6 +353,7 @@ fn reject(input: &str, reason: &str) {
     // A non-writable destination must not mask a late validation error.
     fs::create_dir(dir.0.join("package")).unwrap();
     assert_eq!(dir.import(input).unwrap_err(), error);
+    error
 }
 
 #[test]
@@ -258,6 +368,7 @@ fn revision_binds_source_bytes_and_cold_pages() {
     assert!(Stream::open_with_navigation(&file).is_err());
     let original = fs::read(&file).unwrap();
     assert!(a.import(&source()).is_err());
+    assert_eq!(fs::read_dir(&a.0).unwrap().count(), 2);
     assert_eq!(fs::read(&file).unwrap(), original);
     let mut stream = CrossingStream::open(&file, &revision).unwrap();
     let mut changed = original;

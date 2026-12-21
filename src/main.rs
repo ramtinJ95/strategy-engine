@@ -389,6 +389,8 @@ fn main() -> io::Result<ExitCode> {
         eprintln!("       strategy-engine --scenario DIR or --scenario --schema");
         eprintln!("       strategy-engine --journal [--schema]");
         eprintln!("       strategy-engine --bake-regions [--navigation] SCENE.jsonl NEW.sqlite");
+        eprintln!("       strategy-engine --import-crossing SOURCE.jsonl NEW.pkg");
+        eprintln!("       strategy-engine --regions --crossing REVISION FILE.pkg");
         eprintln!(
             "       strategy-engine --regions [--render|--navigation] REGION.sqlite or --regions --schema"
         );

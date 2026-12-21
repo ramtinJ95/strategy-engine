@@ -22,6 +22,7 @@ schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = { version = "0.11", default-features = false }
+tempfile = "3"
 wgpu = "30"
 
 [dev-dependencies]
