@@ -119,7 +119,7 @@ pub enum Action {
         #[schemars(length(min = 1, max = 256))]
         flows: Vec<traffic::Flow>,
     },
-    /// Assign idle crews to delivery requests using finite inventory.
+    /// Assign idle crews to delivery requests using finite inventory. Requires --navigation.
     Supply {
         plan: traffic::SupplyPlan,
     },

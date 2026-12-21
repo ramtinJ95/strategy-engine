@@ -347,11 +347,11 @@ point. The pass still assumes dry, level ground at zero.
 - [ ] Extend the streamed zero-allocation test with hold, release and `step_census`
 - [ ] Add `Traffic`, `Census` and `Resident` reply definitions to `--regions --schema`
 - [ ] Say `--navigation` in the no-navigation replies of `convoy`, `census`, `resident` and `lane_distance`; name `step_census` rather than `step` in its refusal
-- [ ] Match [supply grants, stock and custody across an unloaded pass](testing.md#deliver-stock-across-an-unloaded-pass) to the resident trial (in review)
+- [x] Match [supply grants, stock and custody across an unloaded pass](testing.md#deliver-stock-across-an-unloaded-pass) to the resident trial (in review: #191)
 - [ ] Test `restock` and `reorder` with no trial and during a solo walk (Z7 survives)
 - [ ] Check goods IDs, matching crews and station input counts before earlier requests trigger page reads; only the plan-size checks run up front
 - [ ] Extend the streamed allocation test past the 4,096-event custody ring and count dispatch after `restock` and `reorder`
-- [ ] Pin the five supply operations in streamed unknown-variant replies and the unknown-field refusal for `{"op":"supply_plan","x":1}`
+- [ ] Pin the streamed unknown-field refusal for `{"op":"supply_plan","x":1}`
 - [x] Join a road to a deck at grade without stairs (#57)
 - [x] [Turn a stairless ridge](testing.md#turn-a-ridge-a-quarter-turn) over an east–west passage (#68)
 - [x] [Deliver between north and south banks](testing.md#turn-a-bank-delivery) over a lower road (#72)
