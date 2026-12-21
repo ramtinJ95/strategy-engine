@@ -185,8 +185,8 @@ impl Bed<'_> {
         best
     }
 
-    /// The reshaped height of ground `h` at `p`, or None if untouched.
-    fn shape(&self, p: DVec2, h: f64) -> Option<(f64, f64)> {
+    /// The designed height of ground `h` at `p`, or None if untouched.
+    fn shape(&self, p: DVec2, h: f64) -> Option<f64> {
         let (distance, station) = self.locate(p);
         let z = self.at(station);
         let out = distance - self.half;
@@ -197,7 +197,7 @@ impl Bed<'_> {
         } else {
             h.max(z - out * self.limits.fill_slope)
         };
-        ((target - h).abs() > 1e-4).then_some((target, z))
+        ((target - h).abs() > 1e-4).then_some(target)
     }
 }
 
@@ -250,22 +250,24 @@ impl Field {
                     let q = (p - land.origin).as_usizevec2();
                     let i = q.y * land.stride + q.x;
                     let h = f64::from(land.heights[i]);
-                    let Some((target, bed_height)) = bed.shape(p, h) else {
+                    // Cut and fill are measured against the designed surface
+                    // at each vertex: the level bed, or the face sloping off it.
+                    let Some(target) = bed.shape(p, h) else {
                         continue;
                     };
                     let at = || format!("near [{x},{z}]");
-                    if h - bed_height > bed.limits.max_cut + 1e-6 {
+                    if h - target > bed.limits.max_cut + 1e-6 {
                         return Err(fail(format!(
                             "needs a {:.1} m cut {}, over its {:.1} m limit",
-                            h - bed_height,
+                            h - target,
                             at(),
                             bed.limits.max_cut
                         )));
                     }
-                    if bed_height - h > bed.limits.max_fill + 1e-6 {
+                    if target - h > bed.limits.max_fill + 1e-6 {
                         return Err(fail(format!(
                             "needs a {:.1} m fill {}, over its {:.1} m limit",
-                            bed_height - h,
+                            target - h,
                             at(),
                             bed.limits.max_fill
                         )));

@@ -80,6 +80,16 @@ fn a_road_bed_is_cut_from_the_base_land_whatever_the_build_order() {
         .map(|(a, b)| (a - b).abs())
         .fold(0., f64::max);
     assert!(deepest > 0.5 && deepest <= 2. + 1e-6, "{deepest}");
+    // The limits bound what is really dug or filled, faces included: a bed
+    // limited to its own deepest cut and highest fill is the same bed.
+    let most = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a - b).fold(0., f64::max);
+    let mut exact = bed.clone();
+    exact["earthwork"] = json!({
+        "max_cut": most(&base, &bed_ground) + 1e-4,
+        "max_fill": most(&bed_ground, &base) + 1e-4,
+    });
+    send(&mut natural, exact);
+    assert_eq!(ground(&natural), bed_ground);
 
     // A second bed on the same line would read and reshape the first one.
     let mut twin = bed.clone();
