@@ -49,7 +49,7 @@ fn checkpoint_detour_allocates_nothing_after_release() {
     let start = scene.traffic().unwrap();
     let mut live = start.clone();
     for action in [Hold, Avoid("bridge".into()), Release] {
-        live.control(&scene.world, 0, action).unwrap();
+        live.control(Some(&scene.world), 0, action).unwrap();
     }
     let mut resumed = restore_on(start, &live, &scene.world);
     ALLOCATIONS.set(0);
@@ -74,8 +74,8 @@ fn checkpoint_keeps_the_exact_position_before_a_detour_fork() {
     let start = scene.traffic().unwrap();
     let mut live = start.clone();
     live.advance(1).unwrap();
-    live.control(&scene.world, 0, Hold).unwrap();
-    live.control(&scene.world, 0, Avoid("bridge".into()))
+    live.control(Some(&scene.world), 0, Hold).unwrap();
+    live.control(Some(&scene.world), 0, Avoid("bridge".into()))
         .unwrap();
     let leader = &live.agents[0];
     assert_ne!(

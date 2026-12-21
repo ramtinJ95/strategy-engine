@@ -64,6 +64,29 @@ pub(crate) struct Snapshot {
     pub light: Light,
 }
 
+/// Instantaneous exposure at a point, not accumulated surface water.
+#[derive(Debug, Serialize)]
+#[serde(tag = "result", rename = "rain_sample")]
+pub struct RainSample {
+    pub at: [f64; 3],
+    pub raining: bool,
+    pub cover: Option<crate::Hit>,
+    pub wet: bool,
+}
+
+impl crate::Session {
+    /// Fixture input belongs to this read, never to the saved plan or trial.
+    pub fn rain_sample(&self, at: [f64; 3], raining: bool) -> Result<RainSample, String> {
+        let cover = self.world.shelter(at, [0.; 2])?;
+        Ok(RainSample {
+            at,
+            raining,
+            wet: raining && cover.is_none(),
+            cover,
+        })
+    }
+}
+
 impl Environment {
     pub const FIRST: u16 = 0;
     pub const NOON: u16 = 720;
@@ -96,21 +119,21 @@ impl Environment {
         self.minute
     }
 
-    pub(crate) fn sample(self) -> Snapshot {
+    pub(crate) fn sample(self, warm_dusk: bool) -> Snapshot {
         Snapshot {
-            light: self.scheduled_light(),
+            light: self.scheduled_light(warm_dusk),
         }
     }
 
     #[cfg(test)]
     pub(crate) fn light(self) -> Light {
-        self.sample().light
+        self.sample(false).light
     }
 
     /// Provisional schedule: civil minutes, linear RGB and horizontal metres
     /// per metre of rise. Hold the sun at 15° for the last hour of its fade.
     /// Turn between sun and moon ONLY in the two ambient-only intervals.
-    fn scheduled_light(self) -> Light {
+    fn scheduled_light(self, warm_dusk: bool) -> Light {
         let dark = |direction| Light {
             direction,
             direct: Vec3::ZERO,
@@ -127,6 +150,19 @@ impl Environment {
             direction: floor.direction,
             ..floor.mix(day, 0.25)
         };
+        // Capture comparison only. Change the 17:00 colours, not the
+        // sun path, the ambient-only interval or the moon.
+        let evening = || {
+            if warm_dusk {
+                Light {
+                    direction: dusk.direction,
+                    direct: Vec3::new(0.225, 0.11, 0.04),
+                    ambient: Vec3::new(0.19, 0.16, 0.24),
+                }
+            } else {
+                low(dusk, Light::AFTERNOON)
+            }
+        };
         match self.minute {
             241..=300 => ramp(240, 300, Light::MOON, moon_off),
             301..=360 => ramp(300, 360, moon_off, dawn),
@@ -136,8 +172,8 @@ impl Environment {
             600..=719 => ramp(720, 600, Light::NOON, Light::MORNING),
             Self::NOON => Light::NOON,
             721..=840 => ramp(720, 840, Light::NOON, Light::AFTERNOON),
-            841..=1020 => ramp(840, 1020, Light::AFTERNOON, low(dusk, Light::AFTERNOON)),
-            1021..=1080 => ramp(1020, 1080, low(dusk, Light::AFTERNOON), dusk),
+            841..=1020 => ramp(840, 1020, Light::AFTERNOON, evening()),
+            1021..=1080 => ramp(1020, 1080, evening(), dusk),
             1081..=1140 => ramp(1080, 1140, dusk, moon_off),
             1141..=1199 => ramp(1140, 1200, moon_off, Light::MOON),
             _ => Light::MOON,
@@ -231,7 +267,10 @@ fn daylight_snapshot_matches_authored_keys_and_midpoint() {
         ambient: bits([0x3ed7_0a3e, 0x3ef3_3334, 0x3f17_0a3e]),
     };
     for (minute, expected) in [(600, morning), (660, eleven), (720, noon), (840, afternoon)] {
-        assert_eq!(Environment::new(minute).unwrap().sample().light, expected);
+        assert_eq!(
+            Environment::new(minute).unwrap().sample(false).light,
+            expected
+        );
     }
 }
 
@@ -266,9 +305,9 @@ fn daylight_all_minutes_follow_the_schedule_including_midnight() {
     let moon_key = Vec3::new(0.16, 0.19, 0.23);
     let (x, z) = 46f32.to_radians().sin_cos();
     let moon = Vec3::Y + Vec3::new(x, 0., z) / 53f32.to_radians().tan();
-    let mut previous = Environment::new(1439).unwrap().sample().light;
+    let mut previous = Environment::new(1439).unwrap().sample(false).light;
     for m in 0..1440 {
-        let actual = Environment::new(m).unwrap().sample().light;
+        let actual = Environment::new(m).unwrap().sample(false).light;
         let day = if m < 720 {
             Light::MORNING
         } else {
@@ -306,7 +345,8 @@ fn daylight_all_minutes_follow_the_schedule_including_midnight() {
             "{m}"
         );
         assert!(actual.direct.abs_diff_eq(previous.direct, 0.00384), "{m}");
-        assert!(actual.ambient.abs_diff_eq(previous.ambient, 0.00189), "{m}");
+        // Steepest channel: morning blue rises (.58 − .15) / 240 ≈ .001792.
+        assert!(actual.ambient.abs_diff_eq(previous.ambient, 0.0018), "{m}");
         let turn = actual
             .direction
             .angle_between(previous.direction)

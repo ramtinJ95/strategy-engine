@@ -133,12 +133,20 @@ fn soles(r: &mut Renderer, s: &mut Session, along: Vec3, planted: bool) -> [Vec3
     feet
 }
 
-// The fixture substitutes a small bar under the right hand for the
-// loaded suffix. No tool variant, extra instance or draw in normal play.
+#[test]
+fn haul_attachments_follow_the_turn_and_blocked_door() {
+    check_haul(None);
+}
+
 #[test]
 #[ignore = "read back attachment colour and shadow; requires a wgpu adapter"]
-fn haul_attachments_follow_the_turn_and_blocked_door() {
-    let mut r = Renderer::new().unwrap();
+fn haul_attachments_follow_the_turn_and_blocked_door_in_colour_and_shadow() {
+    check_haul(Some(&mut Renderer::new().unwrap()));
+}
+
+// The fixture substitutes a small bar under the right hand for the
+// loaded suffix. No tool variant, extra instance or draw in normal play.
+fn check_haul(mut renderer: Option<&mut Renderer>) {
     let mut s = load_lines(include_str!("../../../scenes/village.jsonl"));
     send(
         &mut s,
@@ -212,29 +220,48 @@ fn haul_attachments_follow_the_turn_and_blocked_door() {
             .as_vec3()
             .dot(forward)
             * 0.25;
-        let hand = p + side * (0.34 * 0.6) - Vec3::Y * (0.11 * 1.8) + forward * swing;
-        // Project the bottom faces of the parent blocks and their children.
+        // Opposite arm weights. Both hands end 0.11 body heights below centre.
+        let hand =
+            |sign: f32| p - Vec3::Y * (0.11 * 1.8) + (side * (0.34 * 0.6) + forward * swing) * sign;
+        // Torso-local bottom = socket offset minus half the block height.
+        // Horizontal half extents are the template dimensions × 0.6 / 2.
+        let bottom = |x: f32, y: f32, z: f32| {
+            torso + side * (x * 0.6) + Vec3::Y * (y * 1.8) + forward * (z * 0.6)
+        };
         for (mesh, block, center, half_width, half_depth) in [
             (&body, 4, torso - Vec3::Y * 0.378, 0.186, 0.132),
             (&body, 9, crate_center - Vec3::Y * 0.288, 0.237, 0.075),
-            (&body, 3, hand, 0.045, 0.066),
+            (&body, 10, bottom(0., 0.255 - 0.0175, -0.35), 0.243, 0.081),
+            (&body, 11, bottom(-0.245, 0.10 - 0.18, -0.35), 0.0264, 0.087),
+            (&body, 12, bottom(0.245, 0.10 - 0.18, -0.35), 0.0264, 0.087),
+            (&body, 13, bottom(0., 0.11 - 0.016, -0.49), 0.234, 0.0105),
+            (&body, 1, hand(-1.), 0.045, 0.066),
+            (&body, 3, hand(1.), 0.045, 0.066),
             (
                 &tool,
                 9,
-                hand - Vec3::Y * 0.162 + forward * 0.054,
+                hand(1.) - Vec3::Y * 0.162 + forward * 0.054,
                 0.036,
                 0.18,
             ),
         ] {
-            face(
-                &mut r,
-                c,
-                &frame,
-                mesh,
-                block * 36 + 30,
-                center,
-                [forward * half_depth, side * half_width],
-            );
+            let start = block * 36 + 30;
+            let axes = [forward * half_depth, side * half_width];
+            // The -Y quad uses triangles ABC and ACD. Project the four
+            // uploaded corners with the non-ankle branch of WGSL pose().
+            for (i, u, v) in [(0, -1., -1.), (1, 1., -1.), (2, 1., 1.), (5, -1., 1.)] {
+                let [x, y, z, _, _, arm]: [f32; 6] = bytemuck::cast(mesh[start + i]);
+                let actual =
+                    p + side * (x * 0.6) + Vec3::Y * (y * 1.8) + forward * (z * 0.6 + arm * swing);
+                let expected = center + axes[1] * u + axes[0] * v;
+                assert!(
+                    c.project(actual).distance(c.project(expected)) < 0.001,
+                    "tick {tick}, block {block}, corner {i}: {actual} vs {expected}"
+                );
+            }
+            if let Some(r) = renderer.as_deref_mut() {
+                face(r, c, &frame, mesh, start, center, axes);
+            }
         }
     }
 }
@@ -242,6 +269,10 @@ fn haul_attachments_follow_the_turn_and_blocked_door() {
 #[test]
 fn attachments_leave_with_the_manifest_before_the_empty_return() {
     let mut s = load_lines(include_str!("../../../scenes/shuttle.jsonl"));
+    // R1 cannot leave until tick 30. Its crate is still at the source.
+    let queued = s.traffic().unwrap().resident(1).unwrap();
+    assert_eq!(queued.agent.state, crate::traffic::State::Queued);
+    assert!(!queued.carrying);
     let mut frame = Frame::default();
     for (ticks, carried, delivered) in [(640, 4, 0), (1380, 0, 4), (920, 4, 4)] {
         s.execute(Command::Step { ticks }).unwrap();

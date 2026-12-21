@@ -146,6 +146,13 @@ impl<'a> Routing<'a> for Snapshot<'a> {
     }
 }
 
+pub(crate) fn check_route(mut points: impl ExactSizeIterator<Item = DVec2>) -> Result<(), String> {
+    if !crate::Route::POINT_COUNTS.contains(&points.len()) || !points.all(crate::in_bounds) {
+        return Err(crate::Route::LIMIT.into());
+    }
+    Ok(())
+}
+
 /// Door access, level identity and the graph must belong to one revision.
 pub(crate) trait Routing<'a> {
     fn disconnected(&self, id: &str) -> bool;
@@ -162,11 +169,7 @@ pub(crate) trait Routing<'a> {
 
     fn route(&self, from: &str, to: &str) -> Result<Vec<RoutePoint<'a>>, String> {
         let via = self.between(from, to)?;
-        if !crate::Route::POINT_COUNTS.contains(&via.len())
-            || !via.iter().all(|p| crate::in_bounds(p.at))
-        {
-            return Err(crate::Route::LIMIT.into());
-        }
+        check_route(via.iter().map(|p| p.at))?;
         Ok(via)
     }
 
@@ -392,6 +395,8 @@ impl<'a> Network<'a> {
     }
 
     fn shortest(&self, start: RoutePoint<'a>, end: RoutePoint<'a>) -> Option<Vec<RoutePoint<'a>>> {
+        #[cfg(test)]
+        crate::candidate::tests::SOLVES.set(crate::candidate::tests::SOLVES.get() + 1);
         let origins = self.attach(start.at, start.level);
         let ends = self.attach(end.at, end.level);
         if origins.iter().any(|a| ends.contains(a)) {

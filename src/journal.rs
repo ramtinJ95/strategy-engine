@@ -180,6 +180,7 @@ fn order(cmd: &Command) -> bool {
         | Support { .. }
         | Route { .. }
         | CandidateRoute { .. }
+        | CandidateImpact { .. }
         | Preview {}
         | Surface { .. }
         | Water { .. }
