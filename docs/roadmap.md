@@ -549,7 +549,8 @@ Noon remains the default. Dusk and night colours are provisional.
 The [room guard](testing.md#building-visibility)
 uses the current light without moving geometry. Streamed views stay at noon.
 Camera cutaways keep the physical roof and [rain cover](testing.md#test-passage-and-rain-cover).
-A cover query does not simulate weather.
+The [rain fixture](testing.md#sample-vertical-rain-at-a-cutaway) tests exposure
+at a point. It does not simulate weather.
 
 **Next check:** follow a carrier through dusk as time advances. Inspect
 foliage and roof edges in motion. [Queue contrast](testing.md#check-the-queue-at-night) measures
@@ -604,6 +605,11 @@ Colour approval and the night navigation test remain open.
 - [ ] Light the settlement through day and night and add rain
 - [ ] Inspect roof edges, shadows and foliage in motion at noon, dusk and night, dry and wet (human check)
 - [ ] Reverse wind across smoke, cloth, branches and waves without reversing river flow
+- [x] Match [vertical rain samples](testing.md#sample-vertical-rain-at-a-cutaway) in a session and viewer with the roof shown or lifted (#148)
+- [ ] `rain_sample` without the flag replies `requires --rain-fixture 0 or 1` on hosts that refuse the flag (`--support-fixture`, `--wear-fixture`, `--emission-fixture`, `--drive` on a `.sqlite`), and `rain_sample requires a resident scene` is unreachable from the CLI
+- [ ] Choose how rain starts, what units describe it and what persists in a save (owner decision)
+- [ ] Feed wind into the existing slanted shelter ray from the environment snapshot
+- [ ] Show rain on the street but not under cover in matched night captures
 - [ ] Keep rain out under a cutaway but let it through a physically missing roof
 - [ ] Hear shelter change the rain sound and track the river as the camera moves (human check)
 - [x] Compare [opt-in emissive panes and caps](testing.md#compare-night-lamps) with unlit resident captures (#124)
