@@ -141,12 +141,48 @@ in a fresh revision directory. Beside it, put this `extent.json`:
 {"version":1,"origin_m":[-1536,-2304],"regions":[64,64],"exterior":"flat-dry-v1"}
 ```
 
-`Scenario::read_authored` is an opt-in Rust reader, not a new command.
-Replay the exact two-file example and the refusal cases:
+Use the separate read-only `--authored DIR` stream. It has no resident
+session, region worker or save slot. Discover the two commands with
+`--authored --schema`; neither command is added to `--scenario`. Build
+once with `cargo build --locked --release`, then try this round trip:
 
 ```sh
-cargo test --locked --test authored
+set -e -o pipefail
+bin=target/release/strategy-engine
+root=$(mktemp -d)
+mkdir "$root/v1"
+cp scenes/readiness.jsonl "$root/v1/plan.jsonl"
+echo '{"version":1,"origin_m":[-1536,-2304],"regions":[64,64],"exterior":"flat-dry-v1"}' > "$root/v1/extent.json"
+echo '{"op":"describe_authored","revision":"v1"}' |
+  "$bin" --authored "$root" |
+  jq -ce '{op:"verify_authored",revision:"v1",expected:.description}' |
+  "$bin" --authored "$root" |
+  jq -e '.result == "verified" and .description.authored ==
+    "3cade7cc7ff43363f29aadee8206fe22a3d00854f416c5a107babe14ae504599"'
+rm "$root/v1/extent.json" "$root/v1/plan.jsonl"
+rmdir "$root/v1" "$root"
 ```
+
+Expect `true`. `describe_authored` returns `described` and a `description`
+containing the revision, build, fingerprint version, source, layout and
+authored digests. Keep that value **outside** the revision. It is not a
+manifest. This first read cannot detect a stale edit. `verify_authored`
+takes the revision and the full `expected` description, reads both files
+again and returns `verified` with the freshly derived description.
+
+Verify the fingerprint version, revision and executable first, using the
+[resident revision](#open-a-named-scenario-revision) checks. Then compare
+the exact plan bytes before parsing (`plan source mismatch`). After normal
+descriptor, map and placement checks, compare the resolved layout (`plan
+layout mismatch`) before the extent binding (`authored source mismatch`).
+No command writes a file or replaces a live delivery.
+
+Each UTF-8 request is one JSON object, at most 4,096 bytes excluding LF
+or CRLF. A longer line gives `authored input exceeds 4096 bytes`; malformed
+commands, extra fields or positional arrays give `invalid authored command`.
+The stream continues after an error and exits with status 1 if any request
+failed. Replay the refusal and preservation tests with
+`cargo test --locked --test authored`.
 
 The readiness test reads 753 sites and the original 384 m relief with
 the spillway at `[88,40]`. `origin_m` is the minimum world X,Z in metres,

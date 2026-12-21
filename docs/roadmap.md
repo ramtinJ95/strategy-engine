@@ -792,6 +792,7 @@ package without invalidating genuinely dry regions.
 - [ ] [Read a strict authored extent and encode its digest](testing.md#read-an-authored-settlement-extent) without baking or replacing a session (in review: #179)
 - [ ] [Check the offset extent](testing.md#read-an-authored-settlement-extent) against resolved parcels, spans, relief, roads and doorway paths before binding a layout
 - [ ] [Bind the exact plan, resolved layout and extent](testing.md#read-an-authored-settlement-extent) without baking or publishing a manifest
+- [ ] [Describe and verify an authored revision](testing.md#read-an-authored-settlement-extent) in a separate read-only stream without changing resident or baked revisions
 - [x] [Replay a bounded resident delivery journal and compare it without switching sessions](testing.md#replay-a-recorded-delivery-without-switching) (#106)
 - [ ] Accept a 2 MiB journal line terminated by CRLF just as with LF
 - [x] Test journal mismatch diagnostics directly for the seven sections beyond supply and custody (#151)
@@ -878,8 +879,9 @@ keeps the readiness coordinates and river. The 64 × 64 region square starts
 at `[−1536,−2304]` with a flat, dry exterior. Preflight places the lodge
 on page `[39,3]` and rejects a centred square without changing the plan.
 Binding distinguishes a changed plan file from a changed layout or extent.
-Next check: describe and verify the identity without replacing a session
-or publishing a manifest.
+`--authored` describes and verifies these pins without publishing a
+manifest or replacing a session. Next check: keep the verified identity
+separate from any future region bake and play slot.
 
 **Build:** integrate the preceding phases into one versioned scenario.
 Keep authored plans, rebuildable regions and play saves separate. Expose

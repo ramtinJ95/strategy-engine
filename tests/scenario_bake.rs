@@ -174,6 +174,28 @@ impl Drop for Trial {
 }
 
 #[test]
+fn authored_reader_leaves_a_format_two_revision_intact() {
+    let mut t = Trial::new(
+        r#"{"op":"generate","recipe":{"seed":73,"landscape":"highlands","side":96,"homes":4,"trees":4,"rocks":3}}"#,
+    );
+    let manifest = t.author();
+    assert_eq!(manifest["format"], 2);
+    let before = t.before_open();
+    let reader = strategy_engine::scenario::Scenario::new(t.dir.parent().unwrap()).unwrap();
+    assert!(
+        reader
+            .describe_authored("r")
+            .unwrap_err()
+            .starts_with("extent.json:")
+    );
+    // The existing scenario stream must not opt in or publish anything.
+    let refused = parse(&t.send(r#"{"op":"describe_authored","revision":"r"}"#));
+    assert_eq!(refused["result"], "error");
+    assert_eq!(parse(&t.send(OPEN))["manifest"], manifest);
+    assert!(t.snapshot() == before);
+}
+
+#[test]
 fn forest_bake_binds_the_wider_halo_and_high_crowns() {
     let mut t = Trial::new(
         r#"{"op":"generate","recipe":{"seed":73,"landscape":"highlands","side":96,"homes":0,"trees":1,"forest":true,"rocks":0}}"#,

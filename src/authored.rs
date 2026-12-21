@@ -1,0 +1,72 @@
+//! Opt-in authoring commands. This stream owns no live candidate or save slot.
+use serde::Deserialize;
+use std::{io, process::ExitCode};
+use strategy_engine::scenario::{AuthoredDescription, Scenario};
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Query {
+    DescribeAuthored {
+        revision: String,
+    },
+    VerifyAuthored {
+        revision: String,
+        expected: AuthoredDescription,
+    },
+}
+
+pub(super) fn run(args: &[String]) -> io::Result<ExitCode> {
+    if args == ["--schema"] {
+        serde_json::to_writer(io::stdout().lock(), &schemars::schema_for!(Query))?;
+        println!();
+        return Ok(ExitCode::SUCCESS);
+    }
+    let [dir] = args else { return usage() };
+    if dir.starts_with('-') {
+        return usage();
+    }
+    let scenario = match Scenario::new(dir.as_ref()) {
+        Ok(scenario) => scenario,
+        Err(e) if e.kind() == io::ErrorKind::InvalidInput => {
+            eprintln!("{e}");
+            return usage();
+        }
+        Err(e) => return Err(e),
+    };
+
+    const LIMIT: usize = 4096;
+    // Allow room for CRLF without charging either byte to the JSON payload.
+    super::responses(super::bounded_records(LIMIT + 1), |line, out| {
+        let line = line
+            .strip_suffix(b"\r\n")
+            .or_else(|| line.strip_suffix(b"\n"))
+            .unwrap_or(&line);
+        if line.len() > LIMIT {
+            return Err("authored input exceeds 4096 bytes".into());
+        }
+        // Only the envelope and expected pins can be objects. No valid key,
+        // revision or digest contains these delimiters. Bound nesting before
+        // buffering a tagged enum and reject serde's positional struct form.
+        if line.contains(&b'[') || line.iter().filter(|&&b| b == b'{').count() > 2 {
+            return Err("invalid authored command".into());
+        }
+        let query = serde_json::from_slice(line).map_err(|_| "invalid authored command")?;
+        let (result, description) = match query {
+            Query::DescribeAuthored { revision } => {
+                ("described", scenario.describe_authored(&revision)?)
+            }
+            Query::VerifyAuthored { revision, expected } => {
+                ("verified", scenario.verify_authored(&revision, &expected)?)
+            }
+        };
+        Ok(serde_json::to_writer(
+            out,
+            &serde_json::json!({ "result": result, "description": description }),
+        ))
+    })
+}
+
+fn usage() -> io::Result<ExitCode> {
+    eprintln!("usage: strategy-engine --authored DIR or --authored --schema");
+    Ok(ExitCode::from(2))
+}

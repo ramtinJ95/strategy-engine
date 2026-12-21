@@ -1,4 +1,6 @@
 mod common;
+#[path = "authored/wire.rs"]
+mod wire;
 
 use common::TempDir;
 use std::{fs, path::Path};

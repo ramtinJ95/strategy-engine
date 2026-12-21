@@ -1,3 +1,5 @@
+mod authored;
+
 use serde::{Deserialize, Serialize};
 use std::io::{self, BufRead, Write};
 use std::process::ExitCode;
@@ -226,6 +228,11 @@ fn main() -> io::Result<ExitCode> {
     if args == ["--journal"] {
         return journal();
     }
+    if let [flag, rest @ ..] = args.as_slice()
+        && flag == "--authored"
+    {
+        return authored::run(rest);
+    }
     if args == ["--scenario", "--schema"] {
         serde_json::to_writer(io::stdout().lock(), &schemars::schema_for!(ScenarioCommand))?;
         println!();
@@ -426,27 +433,32 @@ fn action_stream<C: serde::de::DeserializeOwned>(
     })
 }
 
-fn journal() -> io::Result<ExitCode> {
+// Read at most limit + 1 bytes per record. Drain an oversized line so the
+// next reply still belongs to the next command.
+fn bounded_records(limit: usize) -> impl Iterator<Item = io::Result<Vec<u8>>> {
     use std::io::Read;
-    const LIMIT: usize = 2 << 20;
-    let mut session = Session::recording()?;
     let mut input = io::stdin().lock();
-    let records = std::iter::from_fn(|| {
+    std::iter::from_fn(move || {
         let mut line = Vec::new();
         match input
             .by_ref()
-            .take(LIMIT as u64 + 1)
+            .take(limit as u64 + 1)
             .read_until(b'\n', &mut line)
         {
             Ok(0) => None,
-            Ok(n) if n > LIMIT && !line.ends_with(b"\n") => {
+            Ok(n) if n > limit && !line.ends_with(b"\n") => {
                 Some(input.skip_until(b'\n').map(|_| line))
             }
             Ok(_) => Some(Ok(line)),
             Err(error) => Some(Err(error)),
         }
-    });
-    responses(records, |line, out| {
+    })
+}
+
+fn journal() -> io::Result<ExitCode> {
+    const LIMIT: usize = 2 << 20;
+    let mut session = Session::recording()?;
+    responses(bounded_records(LIMIT), |line, out| {
         let line = line.strip_suffix(b"\n").unwrap_or(&line);
         if line.len() > LIMIT {
             return Err("journal input exceeds 2 MiB".into());
