@@ -69,8 +69,13 @@ fn rain_drift_replays_at_the_delivery_tick() {
     s.execute(serde_json::from_str(&set).unwrap()).unwrap();
     let trace = serde_json::to_vec(s.export_journal().unwrap()).unwrap();
     let sample = s.rain_sample(at, true).unwrap();
+    // [-16, 1, 11] is outside the bakery's southwest corner. Tracing
+    // (+1, +1, -1) reaches its west window frame at x = -15.04,
+    // y = 1.96, z = 10.04. A vertical ray stays outside.
     assert!(!sample.wet);
-    assert_eq!(sample.cover.as_ref().unwrap().site, "bakery");
+    let hit = sample.cover.as_ref().unwrap();
+    assert_eq!(hit.site, "bakery");
+    assert_eq!(hit.part, strategy_engine::Part::Wall);
     assert_eq!(
         serde_json::to_vec(s.export_journal().unwrap()).unwrap(),
         trace

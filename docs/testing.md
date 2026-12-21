@@ -4213,10 +4213,16 @@ return to unconfigured weather. Omit the field rather than passing `null`.
 its own action set and rejects both commands on every input, including
 resident scenes.
 
+The saved form (`seed`, `wind_cm_s`, `rain_permille` and the `weather.v1`
+suffix) was confirmed by the owner on 2026-12-21.
 Fingerprint v2 appends the length-prefixed label `weather.v1` after the
 plan's site-level pairs, then seed (u32), east and south (i16 each) and rain
-(u16), all little-endian. Unconfigured plans append no bytes. Wind-driven
-rain uses this same saved form and the existing command and journal schemas.
+(u16), all little-endian. Unconfigured plans append no bytes.
+
+The preset in #194 changed the protocol.
+The command and journal schemas gain `weather` and `set_weather`; unknown
+operations and unknown environment fields now list the additional names.
+Wind-driven rain adds no further schema changes.
 
 ### Set resident time
 
@@ -5359,11 +5365,11 @@ printf '%s\n' '{"op":"key","key":"F6"}' '{"op":"click","label":"Night"}' \
 ```
 
 Each reply echoes `at` in world metres and reports `raining`, `cover`
-(the full vertical `shelter` hit or null) and `wet`: rain reaches that
-point **now**. The bakery roof intercepts the ray at y ≈ 4.74545 m; the
-street is wet. Lifting the roof with **L** changes neither sample. Removing
-the building exposes the first point. With `0`, cover stays the same but
-both points are dry.
+(the full `shelter` hit along the rain ray or null) and `wet`: rain reaches
+that point **now**. Here the bakery roof intercepts the vertical ray at
+y ≈ 4.74545 m; the street is wet. Lifting the roof with **L** changes neither
+sample. Removing the building exposes the first point. With `0`, cover stays
+the same but both points are dry.
 
 The [offscreen test](../tests/agents/rain.rs) compares raw sample replies
 at 30 and 144 Hz with worker limits 1 and 4, including during an orbit.
@@ -5374,12 +5380,20 @@ rain, sound, accumulation or simulation effects.
 
 ### Reverse wind across a roof
 
-Which side of the bakery stays dry? Rain falls at a fixed 8 m/s. Divide
-each [wind component](#set-a-resident-weather-preset) by 800 to get metres
-of horizontal travel per metre of fall. The engine traces back upwind to
-the first obstruction, even with `--rain-fixture 0`. The fall speed and
-derived drift aren't saved or fingerprinted. `shelter` still uses only
-its own `drift`, vertical by default; `rain_sample` accepts no `drift`.
+Which side of the bakery stays dry? [`wind_cm_s`](#set-a-resident-weather-preset)
+gives the direction the air moves **toward**: +x east, +z south.
+`[800,0]` carries rain east, leaving the east side of the bakery dry.
+
+Rain falls at a fixed 8 m/s. Divide each wind component by 800 to get
+metres of horizontal travel per metre of fall. There is no normalization:
+`[800,800]` moves rain 1 m east and 1 m south, about 1.41 m horizontally
+per metre of fall. The engine traces back upwind to the first obstruction,
+even with `--rain-fixture 0`.
+
+`rain_sample` ignores `seed` and `rain_permille`. No rain is drawn and
+surfaces don't become wet. The fall speed and derived drift aren't saved
+or fingerprinted. `shelter` still uses only its own `drift`, vertical by
+default; `rain_sample` accepts no `drift`.
 
 ```sh
 bin=target/release/strategy-engine

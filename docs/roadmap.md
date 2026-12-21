@@ -585,6 +585,8 @@ A saved [open hall](testing.md#load-an-open-hall) admits vertical rain.
 A separate `shelter` probe with drift still hits the west wall.
 The [rain fixture](testing.md#sample-vertical-rain-at-a-cutaway) tests
 exposure using the resident plan's [wind preset](testing.md#set-a-resident-weather-preset).
+The saved form (`seed`, `wind_cm_s`, `rain_permille` and the `weather.v1`
+suffix) was confirmed by the owner on 2026-12-21.
 [Reversing wind](testing.md#reverse-wind-across-a-roof) moves the rain shadow;
 a [delivery replay](../tests/agents/weather.rs) reproduces the hit at tick 43.
 The fixture still controls whether it rains. No rain is drawn.

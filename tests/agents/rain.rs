@@ -120,8 +120,13 @@ fn weather_presets_do_not_switch_rain_on_or_off() {
         let r = run(fixture(flag, "1"), &input, true);
         assert_eq!(r[2]["raining"], raining);
         assert_eq!(r[2]["cover"]["site"], "bakery");
-        // The diagonal ray reaches the south wall before the roof.
+        // The south wall's inner face is at z = 2.5 - 0.16 = 2.34.
+        // From [-11, 1, 1] the upwind ray (-1, 1, 1) reaches it at t = 1.34.
         assert_eq!(r[2]["cover"]["part"], "wall");
+        let hit = &r[2]["cover"]["position"];
+        for (i, expected) in [-12.34, 2.34, 2.34].into_iter().enumerate() {
+            assert!((hit[i].as_f64().unwrap() - expected).abs() < 1e-6, "{hit}");
+        }
         assert_eq!(r[2]["wet"], false);
         assert_eq!(r[5]["cover"]["site"], "bakery");
         assert_eq!(r[5]["cover"]["part"], "roof");
