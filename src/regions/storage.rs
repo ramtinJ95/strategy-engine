@@ -800,6 +800,17 @@ impl Store {
         Ok(())
     }
 
+    /// The overrides saved in this package, by site.
+    pub fn saved(&self) -> Result<Vec<Change>> {
+        let mut query = self.db.prepare("SELECT change FROM saves ORDER BY id")?;
+        let rows = query.query_map([], |row| row.get::<_, String>(0))?;
+        let mut changes = Vec::new();
+        for text in rows {
+            changes.push(serde_json::from_str(&text?)?);
+        }
+        Ok(changes)
+    }
+
     pub fn save(
         &mut self,
         changes: Vec<Change>,

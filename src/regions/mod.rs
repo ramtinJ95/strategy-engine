@@ -604,6 +604,9 @@ pub(crate) struct Cache {
     edits: Vec<Action>,
     /// The edit a live request will commit if the worker accepts it.
     requested: Option<Action>,
+    /// Overrides saved in the opened package file. New land takes them
+    /// again before this session's edits.
+    persisted: Vec<Change>,
     // Last: an edited package's directory outlives the worker reading it.
     scratch: Option<storage::Temporary>,
 }
@@ -681,6 +684,7 @@ impl Cache {
             land: header.land,
             edits: Vec::new(),
             requested: None,
+            persisted: store.saved().map_err(|e| e.to_string())?,
             scratch: None,
             worker: Worker::spawn(store, renderer.is_some(), header)?,
             focus: None,
@@ -980,13 +984,21 @@ impl Cache {
         mut take: impl FnMut(&mut S, Action) -> Result<(), String>,
     ) -> Result<S, String> {
         let mut next = Self::open(&land.0.0.join("regions.sqlite"), renderer)?;
-        next.scratch = Some(land.0);
         next.navigation_enabled = true;
         if let Some(at) = self.focus {
             let pins = self.pins.iter().copied().collect();
             next.focus(at, pins, Area::around(at, [DVec2::ZERO; 2]))?;
         }
         next.environment = self.environment;
+        // What the package file saved, then what this session did.
+        next.persisted = self.persisted.clone();
+        for changes in self.persisted.chunks(308) {
+            let (revision, _) = next
+                .worker
+                .save(changes.to_vec(), None)
+                .map_err(|e| format!("a saved change no longer fits: {e}"))?;
+            next.revision = revision;
+        }
         let mut next = session(next);
         for (n, edit) in self.edits.iter().enumerate() {
             let edit = edit.replay().expect("only replayable edits are kept");
@@ -999,6 +1011,8 @@ impl Cache {
                 })
                 .map_err(|e| format!("session edit {} no longer fits: {e}", n + 1))?;
         }
+        // From here saves would go to a temporary package, not the file.
+        next.as_mut().scratch = Some(land.0);
         Ok(next)
     }
 
@@ -1207,6 +1221,12 @@ impl Cache {
                 });
             }
             Action::Save { changes } => {
+                if self.scratch.is_some() {
+                    return Err(
+                        "save writes the opened package, and this session's land is not in it"
+                            .into(),
+                    );
+                }
                 let edit = Action::Save {
                     changes: changes.clone(),
                 };

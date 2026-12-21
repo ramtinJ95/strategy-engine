@@ -363,10 +363,13 @@ jq -r 'select(.copied_text) | .copied_text' target/valley.jsonl > target/plan.js
 
 The streamed **Live valley** has the same **VALLEY** panel. New land is
 baked from the package source (the recipe, then a `terrain` line, then its
-road lines) off the frame thread. The session then replays each edit it made
-(roads, closures, placed, moved, refitted or vacated buildings, saves) on the
-new package and switches only if every one still fits; otherwise
-`valley.error` names the refusal and nothing changes. Preview shows the new
+road lines) off the frame thread, into a private temporary directory. The
+package's saved door angles and prop overrides, then each edit the session
+made (roads, closures, placed, moved, refitted or vacated buildings, saves),
+are taken again on the new package, and the session switches only if every
+one still fits; otherwise `valley.error` names the refusal and nothing
+changes. New land is not written to the opened package file, so `save` is
+refused for the rest of that session, Undo and Reset included. Preview shows the new
 land while the committed session and its delivery wait; commit ends the
 delivery, as a resident terrain edit ends its trial. `valley.land` is the
 committed land. In `--regions --navigation`, `{"op":"terrain","relief":{...},"hydrology":{...}}`

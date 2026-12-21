@@ -1052,6 +1052,16 @@ fn streamed_sweep_accepts_4096_contacts_but_not_4097() {
 #[test]
 fn new_land_under_a_stream_is_the_resident_edit_and_a_refusal_changes_nothing() {
     let pkg = Package::new(RIVER);
+    // A door angle an earlier session saved in the package.
+    let door = vec![Change::Door {
+        id: "plot1".into(),
+        angle: 25.,
+    }];
+    pkg.stream()
+        .execute(Action::Save {
+            changes: door.clone(),
+        })
+        .unwrap();
     let mut s = pkg.stream();
     let run = |s: &mut Stream, line: serde_json::Value| {
         let reply = s.execute(serde_json::from_value(line).unwrap())?;
@@ -1107,6 +1117,16 @@ fn new_land_under_a_stream_is_the_resident_edit_and_a_refusal_changes_nothing() 
     }
     let reopen = json!({"op":"road_closure","id":"lane","action":"open"});
     assert!(run(&mut s, reopen).unwrap().contains(r#""closed":false"#));
+    // The saved door survives new land; a save would miss the file, so it
+    // is refused.
+    let Reply::Regions {
+        sites: Some(sites), ..
+    } = s.execute(Action::Inspect {}).unwrap()
+    else {
+        unreachable!()
+    };
+    assert_eq!(sites["plot1"].door_angle, Some(25.));
+    assert!(s.execute(Action::Save { changes: door }).is_err());
     // The highest editable peak is land a package reads, far regions too.
     s.execute(terrain(74, 10, *crate::Relief::PEAK.end()))
         .unwrap();
