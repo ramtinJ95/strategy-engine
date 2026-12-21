@@ -88,10 +88,13 @@ pub(crate) struct Field {
     pub(crate) grid: Arc<Lattice>,
     #[serde(skip)]
     base: Option<Arc<Base>>,
+    /// Road beds were cut into this grid; it is no longer base land.
+    #[serde(skip)]
+    pub(crate) dug: bool,
 }
 
 // Relief rebuilds the dry base and drainage; the saved hydrology recuts the grid.
-crate::fingerprint::record!(Field: plan, fills; skip grid, base, bench);
+crate::fingerprint::record!(Field: plan, fills; skip grid, base, bench, dug);
 
 #[derive(Debug)]
 struct Base {
@@ -240,6 +243,7 @@ impl Relief {
             bench: None,
             grid: Arc::new(Lattice::new(DVec2::splat(-half), side, 0, heights)),
             base: None,
+            dug: false,
         }
     }
 
@@ -777,22 +781,7 @@ impl Field {
             return Err("native cart roads require a 1.2 m ribbon".into());
         }
         self.native_ribbon(points, width, |_| {})?;
-        // The vehicle towed on this road kind cuts its bends: its axle must
-        // stay on the ribbon, by the same tow its trail follows.
-        let kind = if cart {
-            crate::routes::Ribbon::Cart
-        } else {
-            crate::routes::Ribbon::Native
-        };
-        if let Some((_, vehicle)) = crate::kit::vehicles::VEHICLES.on(kind) {
-            let (off, at) = crate::traffic::straying(points, vehicle.hitch);
-            if off > width * 0.5 {
-                return Err(format!(
-                    "bend near [{:.1},{:.1}] swings a towed axle {off:.2} m off the road centre; ease the bend",
-                    at.x, at.y
-                ));
-            }
-        }
+        crate::routes::check_tow(points, width, cart)?;
         if cart {
             // Use the walker's actual cuts at grid lines and diagonals.
             // Endpoint grades alone miss short ramps on either side of a crest.
@@ -1142,17 +1131,18 @@ impl World {
             ));
         }
         let mut terrain = match self.relief.as_ref() {
-            // Never compute drainage on a previously graded dry surface.
+            // Never compute drainage on a previously graded or dug dry surface.
             Some(f)
                 if f.plan == plan
                     && hydrology.is_some()
-                    && (f.bench.is_none() || f.base.is_some()) =>
+                    && (f.base.is_some() || (f.bench.is_none() && !f.dug)) =>
             {
                 f.clone()
             }
             _ => plan.bake()?,
         };
         terrain.bench = None;
+        terrain.dug = false;
         terrain.fills = fills;
         terrain.check_fills(self, hydrology.is_some())?;
         self.check_span_relief(&terrain)?;

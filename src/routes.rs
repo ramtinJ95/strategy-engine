@@ -1383,6 +1383,40 @@ fn projections(from: DVec2, roads: &[&[DVec2]]) -> impl Iterator<Item = Link> {
         .map(move |pair| project(from, pair))
 }
 
+/// The vehicle towed on a native road's kind cuts its bends: its axle
+/// must stay on the ribbon, by the same tow its trail follows, whichever
+/// way the road is driven.
+pub(crate) fn check_tow(points: &[DVec2], width: f64, cart: bool) -> Result<(), String> {
+    let kind = if cart { Ribbon::Cart } else { Ribbon::Native };
+    let Some((_, vehicle)) = crate::kit::vehicles::VEHICLES.on(kind) else {
+        return Ok(());
+    };
+    let back: Vec<_> = points.iter().rev().copied().collect();
+    for line in [points, &back[..]] {
+        let (off, at) = crate::traffic::straying(line, vehicle.hitch);
+        if off > width * 0.5 {
+            return Err(format!(
+                "bend near [{:.1},{:.1}] swings a towed axle {off:.2} m off the road centre; ease the bend",
+                at.x, at.y
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The lines a trail can follow through each shared end of two roads.
+pub(crate) fn joined(a: &[DVec2], b: &[DVec2]) -> Vec<Vec<DVec2>> {
+    let mut lines = Vec::new();
+    for a in [a.to_vec(), a.iter().rev().copied().collect()] {
+        for b in [b.to_vec(), b.iter().rev().copied().collect::<Vec<_>>()] {
+            if a.last() == b.first() {
+                lines.push(a.iter().chain(&b[1..]).copied().collect());
+            }
+        }
+    }
+    lines
+}
+
 pub(crate) fn closest(from: DVec2, road: &[DVec2]) -> DVec2 {
     nearest(from, &[road])
         .expect("validated road has at least one segment")

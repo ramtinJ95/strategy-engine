@@ -80,6 +80,13 @@ fn a_road_bed_is_cut_from_the_base_land_whatever_the_build_order() {
         .fold(0., f64::max);
     assert!(deepest > 0.5 && deepest <= 2. + 1e-6, "{deepest}");
 
+    // A second bed on the same line would read and reshape the first one.
+    let mut twin = bed.clone();
+    twin["id"] = json!("twin_cut");
+    let error = cut
+        .execute(serde_json::from_value(twin).unwrap())
+        .unwrap_err();
+    assert!(error.contains("overlap"), "{error}");
     // A shallower limit refuses the same line and leaves the ground as it was.
     let mut shallow = bed.clone();
     shallow["earthwork"] = json!({"max_cut": 0.2, "max_fill": 0.2});
@@ -91,6 +98,46 @@ fn a_road_bed_is_cut_from_the_base_land_whatever_the_build_order() {
     // Removing the bed restores the natural ground exactly.
     send(&mut cut, json!({"op":"remove","id":bed["id"]}));
     assert_eq!(ground(&cut), base);
+}
+
+#[test]
+fn a_bed_and_a_cart_bend_are_refused_where_they_would_break_another_road() {
+    let fresh = || {
+        let mut s = Session::default();
+        send(
+            &mut s,
+            json!({"op":"relief","plan":{"seed":73,"side":96,"peak":5,"half_pass":10}}),
+        );
+        s
+    };
+    let road = |id: &str, points: Value| -> Command {
+        serde_json::from_value(json!({"op":"road","id":id,"level":"native","points":points}))
+            .unwrap()
+    };
+    // A bed may not move the ground a graded road already sits on.
+    let mut s = fresh();
+    send(
+        &mut s,
+        json!({"op":"road","id":"lane","points":[[9,-34],[9,34]]}),
+    );
+    let bed =
+        json!({"op":"road","id":"bed","level":"native","points":[[11,0],[11,8]],"earthwork":{}});
+    let error = s.execute(serde_json::from_value(bed).unwrap()).unwrap_err();
+    assert!(error.contains("under road"), "{error}");
+
+    // A hairpin swings the towed axle off the ribbon in either direction,
+    // and so does the same turn split across two cart roads sharing an end.
+    for points in [
+        json!([[-4, -7], [-4, 0], [-3, 0]]),
+        json!([[-3, 0], [-4, 0], [-4, -7]]),
+    ] {
+        let error = fresh().execute(road("hairpin", points)).unwrap_err();
+        assert!(error.contains("towed axle"), "{error}");
+    }
+    let mut s = fresh();
+    s.execute(road("a", json!([[-4, -7], [-4, 0]]))).unwrap();
+    let error = s.execute(road("b", json!([[-4, 0], [-3, 0]]))).unwrap_err();
+    assert!(error.contains("joined with road a"), "{error}");
 }
 
 #[test]

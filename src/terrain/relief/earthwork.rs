@@ -223,8 +223,18 @@ impl Field {
         if beds.is_empty() {
             return Ok(());
         }
+        // Graded roads lie on the plan's level ground and are painted there.
+        let graded: Vec<_> = roads
+            .iter()
+            .filter(|(_, r)| {
+                !matches!(r, Road::Native { .. }) && r.level() == crate::terrain::GROUND
+            })
+            .collect();
         let land = &self.grid;
         let mut heights = land.heights.clone();
+        // Every bed is judged against the land before any bed, and two beds
+        // never share a vertex, so neither names nor order change the result.
+        let mut claimed = BTreeMap::new();
         let edge = f64::from(self.plan.half()) - 1.;
         for (id, bed) in beds {
             let fail = |e: String| format!("road {id}: earthwork {e}");
@@ -239,7 +249,7 @@ impl Field {
                     let p = DVec2::new(x.into(), z.into());
                     let q = (p - land.origin).as_usizevec2();
                     let i = q.y * land.stride + q.x;
-                    let h = f64::from(heights[i]);
+                    let h = f64::from(land.heights[i]);
                     let Some((target, bed_height)) = bed.shape(p, h) else {
                         continue;
                     };
@@ -271,10 +281,27 @@ impl Field {
                     if self.fills.iter().any(|f| f.bounds().contains(p)) {
                         return Err(fail(format!("would disturb a retained fill {}", at())));
                     }
+                    let under = crate::routes::ROAD_RADIUS + std::f64::consts::SQRT_2;
+                    if let Some((other, _)) = graded
+                        .iter()
+                        .find(|(_, r)| crate::routes::closest(p, r).distance(p) < under)
+                    {
+                        return Err(fail(format!(
+                            "would move the ground under road {other} {}",
+                            at()
+                        )));
+                    }
+                    if let Some(other) = claimed.insert(i, id) {
+                        return Err(fail(format!(
+                            "would overlap the bed of road {other} {}",
+                            at()
+                        )));
+                    }
                     heights[i] = target as f32;
                 }
             }
         }
+        self.dug = true;
         self.grid = Arc::new(Lattice::with_water(
             land.origin,
             land.stride - 1,

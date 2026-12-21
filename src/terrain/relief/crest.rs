@@ -164,6 +164,7 @@ mod tests {
             fills: Vec::new(),
             bench: None,
             base: None,
+            dug: false,
         }
     }
 
