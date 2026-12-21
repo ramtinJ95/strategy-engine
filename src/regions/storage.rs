@@ -166,6 +166,49 @@ pub(super) fn bake(
     Ok((usize::from(recipe.side) / SIDE as usize).pow(2))
 }
 
+// The generated world with the scene's road lines laid on it, exactly as
+// a resident would. The baker and its verifier both start here.
+pub(super) fn scene_world(recipe: Recipe, scene: &[crate::Command]) -> Result<crate::World> {
+    let mut session = crate::Session {
+        world: recipe.build()?,
+        ..Default::default()
+    };
+    for road in scene {
+        let crate::Command::Road { id, points, .. } = road else {
+            return Err("a bake scene adds only road lines after generate".into());
+        };
+        // The generated layout (and the bench fitted to it) stays as baked.
+        if session.world.roads.contains_key(id) {
+            return Err(format!("road {id}: a bake scene cannot replace a generated road").into());
+        }
+        // Publish only lines that a streamed reader can reopen.
+        if points.len() > crate::routes::MAX_CART_POINTS
+            || points
+                .iter()
+                .any(|&p| super::check_point(recipe.side.into(), p.into()).is_err())
+        {
+            return Err(format!(
+                "road {id}: a baked road needs at most 32 points inside the terrain"
+            )
+            .into());
+        }
+        session
+            .execute(road.clone())
+            .map_err(|e| format!("road {id}: {e}"))?;
+    }
+    Ok(session.world)
+}
+
+/// The road lines a package was baked with, in their original order.
+pub(super) fn source_scene(db: &Connection) -> Result<Vec<crate::Command>> {
+    if !db.table_exists(None, "source_roads")? {
+        return Ok(Vec::new());
+    }
+    let mut rows = db.prepare("SELECT command FROM source_roads ORDER BY rowid")?;
+    let rows = rows.query_map([], |row| row.get::<_, String>(0))?;
+    rows.map(|text| Ok(serde_json::from_str(&text?)?)).collect()
+}
+
 // Scenario authors compare with the same baker in memory, never a second file.
 // Road commands are laid on the generated world exactly as a resident would.
 fn write_package(
@@ -187,36 +230,7 @@ fn write_package(
         recipe.pass(&mut session)?;
         (session.world, Some(land))
     } else {
-        let mut session = crate::Session {
-            world: recipe.build()?,
-            ..Default::default()
-        };
-        for road in scene {
-            let crate::Command::Road { id, points, .. } = road else {
-                return Err("a bake scene adds only road lines after generate".into());
-            };
-            // The generated layout (and the bench fitted to it) stays as baked.
-            if session.world.roads.contains_key(id) {
-                return Err(
-                    format!("road {id}: a bake scene cannot replace a generated road").into(),
-                );
-            }
-            // Publish only lines that a streamed reader can reopen.
-            if points.len() > crate::routes::MAX_CART_POINTS
-                || points
-                    .iter()
-                    .any(|&p| super::check_point(recipe.side.into(), p.into()).is_err())
-            {
-                return Err(format!(
-                    "road {id}: a baked road needs at most 32 points inside the terrain"
-                )
-                .into());
-            }
-            session
-                .execute(road.clone())
-                .map_err(|e| format!("road {id}: {e}"))?;
-        }
-        (session.world, None)
+        (scene_world(recipe, scene)?, None)
     };
     let map = world.snapshot();
     let roads: Vec<_> = map.roads().collect();

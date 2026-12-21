@@ -357,13 +357,15 @@ pub(crate) fn verify(
     let actual = Bake::walk(&store, &header)?;
     let recipe = header.recipe;
     let wide = Recipe::bake_only(recipe.side);
+    // Rebuild from the package's own source: the recipe and its scene roads.
+    let scene = super::source_scene(&store.db)?;
     let rebuilt = if let Some(expected) = expected {
         actual.check(expected)?;
         None
     } else {
         // Never bless arbitrary rows at authoring time. Rebuild once with
         // this executable, in memory, and compare the logical sections.
-        let (db, world) = write_package(recipe, &[], None, actual.navigation.is_some())?;
+        let (db, world) = write_package(recipe, &scene, None, actual.navigation.is_some())?;
         let (reference, source) = Store::read(db)?;
         actual.check(&Bake::walk(&reference, &source)?)?;
         Some(world)
@@ -373,7 +375,7 @@ pub(crate) fn verify(
     } else {
         let world = match rebuilt {
             Some(world) => world,
-            None => recipe.build()?,
+            None => super::scene_world(recipe, &scene)?,
         };
         Section::plan(&world).finish()
     };
@@ -404,5 +406,17 @@ mod tests {
         assert!(walk().check(&baked).is_err());
         rename("bank_lop", "bank_loop");
         walk().check(&baked).unwrap();
+
+        // The verifier rebuilds the same package from its own source roads.
+        let dir = std::env::temp_dir().join(format!("scene-identity-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("regions.sqlite");
+        let _ = std::fs::remove_file(&path);
+        super::super::bake(recipe, &roads, &path, true).unwrap();
+        let world = super::super::scene_world(recipe, &roads).unwrap();
+        let layout = crate::fingerprint::Section::plan(&world).finish();
+        let verified = super::verify(&dir, &layout, None).map(|(id, _)| id);
+        std::fs::remove_dir_all(&dir).unwrap();
+        verified.unwrap().check(&baked).unwrap();
     }
 }
