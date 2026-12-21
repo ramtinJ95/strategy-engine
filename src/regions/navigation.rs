@@ -39,22 +39,29 @@ fn budget(roads: i64, paths: i64, points: i64, sites: i64) -> Result<()> {
     Ok(())
 }
 
-type Entrance = (Side, bool, Option<Road>, (DVec2, DVec2));
+pub(super) struct Entrance {
+    side: Side,
+    disconnected: bool,
+    road: Option<Road>,
+    pub line: (DVec2, DVec2),
+    // The building belongs to its centre cell, not necessarily its threshold.
+    pub owner: super::Key,
+}
 
 pub struct Navigation {
     pub(crate) graph: Network<'static>,
     pub(crate) inputs: Inputs,
     road_ids: Vec<String>,
-    pub(crate) paths: BTreeMap<String, Entrance>,
+    pub(super) paths: BTreeMap<String, Entrance>,
 }
 
 impl crate::network::Routing<'static> for Navigation {
     fn disconnected(&self, id: &str) -> bool {
-        self.paths.get(id).is_some_and(|(_, out, ..)| *out)
+        self.paths.get(id).is_some_and(|p| p.disconnected)
     }
 
     fn connection(&self, id: &str) -> Option<&Road> {
-        self.paths.get(id)?.2.as_ref()
+        self.paths.get(id)?.road.as_ref()
     }
 
     fn level(&self, _: &Road) -> &'static str {
@@ -86,7 +93,7 @@ impl Navigation {
     pub fn paths(&self) -> impl Iterator<Item = (&str, Side, bool, Option<&Road>)> {
         self.paths
             .iter()
-            .map(|(id, (door, out, road, _))| (id.as_str(), *door, *out, road.as_ref()))
+            .map(|(id, p)| (id.as_str(), p.side, p.disconnected, p.road.as_ref()))
     }
 }
 
@@ -311,6 +318,7 @@ pub(super) fn read(
                 )
                 .map_err(|_| "missing navigation site")?;
             let site: Site = serde_json::from_str(&plan)?;
+            super::check_point(side, site.center)?;
             let entry = site.entrance().ok_or("invalid navigation entrance")?;
             if site.door != Some(door)
                 || site.disconnected != out
@@ -327,7 +335,13 @@ pub(super) fn read(
             }
             entrances.insert(
                 id.into(),
-                (door, out, (n != 0).then_some(Road::Plain(line)), entry),
+                Entrance {
+                    side: door,
+                    disconnected: out,
+                    road: (n != 0).then_some(Road::Plain(line)),
+                    line: entry,
+                    owner: super::owner(side, site.center),
+                },
             );
         }
         remaining -= n;
@@ -345,9 +359,7 @@ pub(super) fn read(
     if road_ids != pinned || !same_lines(inputs.roads.iter(), &baked.roads) {
         return Err("navigation roads differ from baked routes".into());
     }
-    let connected = entrances
-        .values()
-        .filter_map(|(_, _, road, _)| road.as_ref());
+    let connected = entrances.values().filter_map(|p| p.road.as_ref());
     if !same_lines(connected, &baked.paths) {
         return Err("navigation paths differ from baked routes".into());
     }

@@ -2,6 +2,8 @@ use super::*;
 use crate::traffic::{TrafficStatus, allocations::ALLOCATIONS};
 use serde_json::Value;
 
+mod supply;
+
 fn flow(from: u8, to: u8) -> Value {
     json!({"from":format!("plot{from}"),"to":format!("plot{to}"),"count":1,"interval_ticks":24})
 }
@@ -313,6 +315,26 @@ fn independent_streamed_lanes_match_parallel_fingerprints() {
     t.compare_schedules(&pkg.resident().world);
 }
 
+fn compare_view(s: &mut Stream, control: &mut Stream, at: Option<[f64; 2]>) {
+    let mut compare = |cmd: &dyn Fn() -> Action| {
+        let snapshot = |stream: &mut Stream| {
+            let reply = serde_json::to_vec(&stream.execute(cmd()).unwrap()).unwrap();
+            (
+                reply,
+                stream.cache.worker.requests,
+                stream.cache.worker.pending,
+                serde_json::to_vec(&stream.cache.window.upload).unwrap(),
+            )
+        };
+        assert_eq!(snapshot(s), snapshot(control), "focus {at:?}");
+    };
+    if let Some(at) = at {
+        compare(&|| Action::Focus { at, pins: vec![] });
+        compare(&|| Action::Settle {});
+    }
+    compare(&|| Action::Inspect {});
+}
+
 #[test]
 fn traffic_and_presentation_are_independent() {
     // The storage worker owns its file exclusively, including in the control.
@@ -341,25 +363,7 @@ fn traffic_and_presentation_are_independent() {
                 }),
                 _ => None,
             };
-            let view = |stream: &mut Stream| {
-                let mut trace = Vec::new();
-                let mut send = |cmd| {
-                    let reply = serde_json::to_vec(&stream.execute(cmd).unwrap()).unwrap();
-                    trace.push((
-                        reply,
-                        stream.cache.worker.requests,
-                        stream.cache.worker.pending,
-                        serde_json::to_vec(&stream.cache.window.upload).unwrap(),
-                    ));
-                };
-                if let Some(at) = at {
-                    send(Action::Focus { at, pins: vec![] });
-                    send(Action::Settle {});
-                }
-                send(Action::Inspect {});
-                trace
-            };
-            assert_eq!(view(&mut s), view(&mut control), "{mode} tick {tick}");
+            compare_view(&mut s, &mut control, at);
             if tick == 922 {
                 break;
             }
