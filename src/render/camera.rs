@@ -65,8 +65,8 @@ impl Camera {
         self.resolve_view()
     }
 
-    // Viewer sizes are already bounded by their host. Session captures
-    // and picks still go through the public input limit above.
+    // The viewer host bounds its viewport. Navigation resolves it here
+    // for both drawing and selection; public pick/capture use resolve().
     pub(crate) fn resolve_view(mut self) -> Result<Self, &'static str> {
         if !self.target.iter().all(|v| v.abs() <= 10_000.) || !self.yaw.is_finite() {
             return Err("camera requires a finite yaw and a target within +/-10000 m");
