@@ -617,7 +617,7 @@ Colour approval and the night navigation test remain open.
 - [ ] `rain_sample` without the flag replies `requires --rain-fixture 0 or 1` on hosts that refuse the flag (`--support-fixture`, `--wear-fixture`, `--emission-fixture`, `--drive` on a `.sqlite`), and `rain_sample requires a resident scene` is unreachable from the CLI
 - [ ] Choose how rain starts, what units describe it and what persists in a save (owner decision)
 - [ ] Before confirming the saved form, decide whether weather type errors should keep Serde's messages or use one range message per field, as `minute` does (owner decision)
-- [ ] [Replace a saved wind and rain preset](testing.md#set-a-resident-weather-preset) during a delivery and replay it without moving the clock
+- [ ] [Replace a saved wind and rain preset](testing.md#set-a-resident-weather-preset) during a delivery and replay it without moving the clock (in review: #194)
 - [ ] Feed wind into the existing slanted shelter ray from the environment snapshot
 - [ ] Show rain on the street but not under cover in matched night captures
 - [ ] Keep rain out under a cutaway but let it through a physically missing roof
