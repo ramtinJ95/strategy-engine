@@ -29,6 +29,9 @@ struct Heap {
     live: usize,
     peak: usize,
     requests: usize,
+    #[cfg(test)]
+    fail_at: Option<usize>,
+    denied: bool,
 }
 
 impl Heap {
@@ -38,7 +41,15 @@ impl Heap {
             live: 0,
             peak: 0,
             requests: 0,
+            #[cfg(test)]
+            fail_at: None,
+            denied: false,
         }
+    }
+
+    fn deny(&mut self) -> *mut c_void {
+        self.denied = true;
+        null_mut()
     }
 }
 
@@ -54,20 +65,24 @@ unsafe extern "C" fn reserve(
     let heap = unsafe { &mut *ud.cast::<Heap>() };
     let old = if block.is_null() { 0 } else { old };
     let Some(next) = heap.live.checked_sub(old).and_then(|n| n.checked_add(new)) else {
-        return null_mut();
+        return heap.deny();
     };
     if new != 0 {
         heap.requests = heap.requests.wrapping_add(1);
     }
     if next > heap.cap {
-        return null_mut();
+        return heap.deny();
     }
     let (Ok(before), Ok(after)) = (
         Layout::from_size_align(old, 16),
         Layout::from_size_align(new, 16),
     ) else {
-        return null_mut();
+        return heap.deny();
     };
+    #[cfg(test)]
+    let inject = heap.fail_at == Some(heap.requests);
+    #[cfg(not(test))]
+    let inject = false;
     // SAFETY: only nonzero layouts are allocated. Every non-null block
     // came from this allocator with exactly the old size and alignment.
     let result = unsafe {
@@ -75,6 +90,9 @@ unsafe extern "C" fn reserve(
             if !block.is_null() {
                 dealloc(block.cast(), before);
             }
+            null_mut()
+        } else if inject {
+            // Simulate the allocator returning null, not a cap refusal.
             null_mut()
         } else if block.is_null() {
             alloc(after)
@@ -85,6 +103,8 @@ unsafe extern "C" fn reserve(
     if !result.is_null() || new == 0 {
         heap.live = next;
         heap.peak = heap.peak.max(next);
+    } else {
+        return heap.deny();
     }
     result.cast()
 }
@@ -113,7 +133,11 @@ impl Drop for Vm {
 
 impl Vm {
     pub(super) fn load(cap: usize, text: &str) -> Result<Self, &'static str> {
-        let heap = NonNull::from(Box::leak(Box::new(Heap::new(cap))));
+        Self::load_with_heap(Heap::new(cap), text)
+    }
+
+    fn load_with_heap(heap: Heap, text: &str) -> Result<Self, &'static str> {
+        let heap = NonNull::from(Box::leak(Box::new(heap)));
         // SAFETY: reserve cannot panic. The heap outlives protected bootstrap,
         // partial-state cleanup on OOM, and the final close on success.
         let ptr = unsafe { lua::lua_newstate(reserve, heap.as_ptr().cast()) };
@@ -128,7 +152,13 @@ impl Vm {
         unsafe {
             lua::lua_gc(ptr, lua::LUA_GCSTOP, 0);
             if !dispatch_load(ptr, text.as_ptr().cast(), text.len()) {
-                return Err("load");
+                // luau_load returns 1 for both syntax errors and OOM.
+                // The callback has returned and vm still owns the heap.
+                return Err(if heap.as_ref().denied {
+                    "VM memory"
+                } else {
+                    "load"
+                });
             }
             (*lua::lua_callbacks(ptr)).debugstep = Some(dispatch_step);
             lua::lua_singlestep(ptr, 1);

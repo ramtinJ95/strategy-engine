@@ -99,6 +99,15 @@ fn compare_after_retry(control: &mut Session, replay: &mut Session, early_stock:
     }
 }
 
+fn first_step(workers: Option<&rayon::ThreadPool>, step: impl FnOnce()) {
+    if workers.is_some() {
+        crate::traffic::space::assert_split(workers, 2, step);
+    } else {
+        // The avenues test checks for one-worker pool escapes in its own process.
+        step();
+    }
+}
+
 #[test]
 fn refused_due_tick_retries_once_on_one_and_four_workers() {
     // Exercise the real two-district split even on a single-core test host.
@@ -114,15 +123,9 @@ fn refused_due_tick_retries_once_on_one_and_four_workers() {
         let mut replay = fixture(2046);
         trial(&mut replay).pool = workers;
         control.execute(Command::Step { ticks: 1 }).unwrap();
-        let mut step = || {
+        first_step(workers, || {
             replay.execute(Command::Step { ticks: 1 }).unwrap();
-        };
-        if workers.is_some() {
-            crate::traffic::space::assert_split(workers, 2, step);
-        } else {
-            // The avenues test checks for one-worker pool escapes in its own process.
-            step();
-        }
+        });
         trial(&mut replay).supply.as_mut().unwrap().refuse_crew = Some(1);
         refused(&mut replay, Command::Step { ticks: 1 }, 1);
         same(&mut control, &mut replay);
@@ -140,22 +143,34 @@ fn progression_counts_the_accepted_prefix_and_due_retry_once() {
             .unwrap()
     });
     for workers in [None, Some(pool)] {
-        let mut s = fixture(2046);
-        trial(&mut s).pool = workers;
-        // One civil minute per accepted tick. Production is due on tick 2.
-        s.world.environment = serde_json::from_value(json!({
-            "minute": 599, "progression": {"rate": 3600}
-        }))
-        .unwrap();
-        trial(&mut s).supply.as_mut().unwrap().refuse_crew = Some(1);
-        refused(&mut s, Command::Step { ticks: 4 }, 1);
-        assert_eq!(s.world.environment.minute(), 600);
-        refused(&mut s, Command::StepCensus { ticks: 1 }, 1);
-        assert_eq!(s.world.environment.minute(), 600);
-        trial(&mut s).supply.as_mut().unwrap().refuse_crew = None;
-        s.execute(Command::StepCensus { ticks: 1 }).unwrap();
-        assert_eq!(s.traffic().unwrap().tick, 2);
-        assert_eq!(s.world.environment.minute(), 601);
+        for (rate, first, second) in [(3600, 0, 0), (3601, 1, 2)] {
+            let mut control = fixture(2046);
+            let mut s = fixture(2046);
+            trial(&mut s).pool = workers;
+            // One minute per tick, with and without a fractional carry.
+            // The serial control accepts both ticks without a refusal.
+            let clock = |minute, remainder| {
+                json!({
+                    "minute": minute, "progression": {"rate": rate, "remainder": remainder}
+                })
+            };
+            s.world.environment = serde_json::from_value(clock(599, 0)).unwrap();
+            control.world.environment = s.world.environment;
+            control.execute(Command::Step { ticks: 1 }).unwrap();
+            trial(&mut s).supply.as_mut().unwrap().refuse_crew = Some(1);
+            first_step(workers, || refused(&mut s, Command::Step { ticks: 4 }, 1));
+            assert_eq!(json!(s.world.environment), clock(600, first));
+            same(&mut control, &mut s);
+            refused(&mut s, Command::StepCensus { ticks: 1 }, 1);
+            assert_eq!(json!(s.world.environment), clock(600, first));
+            same(&mut control, &mut s);
+            trial(&mut s).supply.as_mut().unwrap().refuse_crew = None;
+            control.execute(Command::Step { ticks: 1 }).unwrap();
+            s.execute(Command::StepCensus { ticks: 1 }).unwrap();
+            assert_eq!(s.traffic().unwrap().tick, 2);
+            assert_eq!(json!(s.world.environment), clock(601, second));
+            same(&mut control, &mut s);
+        }
     }
 }
 

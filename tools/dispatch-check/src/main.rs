@@ -32,20 +32,25 @@ impl Host for Module<'_> {
 }
 
 fn check(api: &str, source: &str) -> Result<(), &'static str> {
+    check_modules(api, source, &["dispatch"])
+}
+
+fn check_modules(api: &str, source: &str, modules: &[&str]) -> Result<(), &'static str> {
     let body = source.strip_prefix("--!strict\n").ok_or("mode")?;
     if body.contains("--!") {
         return Err("mode");
     }
-    let mut checker = Checker::new(Module(source));
+    let host = Module(source);
+    // Luck 0.7 can return one empty diagnostic list for an unserved root.
+    if modules.iter().any(|name| host.source(name).is_none()) {
+        return Err("missing module");
+    }
+    let mut checker = Checker::new(host);
     checker
         .load_definitions("fixture", api)
         .map_err(|_| "definitions")?;
     let diagnostics = checker
-        .check(
-            &["dispatch"],
-            NonZero::<usize>::MIN,
-            &CancellationToken::new(),
-        )
+        .check(modules, NonZero::<usize>::MIN, &CancellationToken::new())
         .map_err(|_| "checker")?;
     match diagnostics.as_slice() {
         [one] if one.is_empty() => Ok(()),
@@ -77,6 +82,12 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_module_is_not_a_clean_module() {
+        assert_eq!(check_modules(API, GOOD, &[]), Err("missing module"));
+        assert_eq!(check_modules(API, GOOD, &["absent"]), Err("missing module"));
+    }
 
     #[test]
     fn typed_scalar_requires_its_definition() {

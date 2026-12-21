@@ -1,4 +1,4 @@
-use super::{Vm, version};
+use super::{Heap, Vm, null_mut, reserve, version};
 use crate::traffic::allocations::ALLOCATIONS;
 
 fn call(vm: &mut Vm, three: [f64; 3], fuel: u32) -> Result<f64, &'static str> {
@@ -14,6 +14,58 @@ return function(free: number, demand: number, capacity: number): number
     if capacity < demand then return capacity end
     return demand
 end";
+
+// Both failed bootstrap and lua_close must release the entire heap.
+// Check after the last callback, never inside the allocator.
+impl Drop for Heap {
+    fn drop(&mut self) {
+        assert_eq!(self.live, 0, "allocation {:?}", self.fail_at);
+        if let Some(index) = self.fail_at {
+            assert!(self.denied, "missed allocation {index}");
+        }
+    }
+}
+
+#[test]
+fn failing_each_scalar_allocation_releases_the_entire_heap() {
+    fn scalar(heap: Heap) -> Result<(f64, usize), &'static str> {
+        let mut vm = Vm::load_with_heap(heap, MIN)?;
+        Ok((call(&mut vm, [4., 4., 2.], 32)?, vm.requests()))
+    }
+
+    let (value, requests) = scalar(Heap::new(CAP)).unwrap();
+    assert_eq!(value, 2.);
+    assert!(requests > 0);
+    for index in 1..=requests {
+        let mut heap = Heap::new(CAP);
+        heap.fail_at = Some(index);
+        let outcome = scalar(heap);
+        // Even a failure during luau_load is OOM, not a bad chunk.
+        assert!(
+            matches!(outcome, Ok((2., _)) | Err("VM memory")),
+            "allocation {index}: {outcome:?}"
+        );
+    }
+}
+
+#[test]
+fn failed_grow_keeps_the_old_block_and_exact_charge() {
+    let mut heap = Heap::new(CAP);
+    heap.fail_at = Some(2);
+    let ud = std::ptr::from_mut(&mut heap).cast();
+    // SAFETY: identical size/alignment pairs to the VM contract. Failed
+    // realloc preserves the original 32-byte block until the final free.
+    unsafe {
+        let block = reserve(ud, null_mut(), 0, 32);
+        assert!(!block.is_null());
+        let grown = reserve(ud, block, 32, 96);
+        assert!(grown.is_null());
+        let charge = (heap.live, heap.peak);
+        reserve(ud, block, 32, 0);
+        assert_eq!(charge, (32, 32));
+    }
+    assert_eq!(heap.live, 0);
+}
 
 #[test]
 fn scalar_moves_between_workers_and_reuses_the_warm_stack() {

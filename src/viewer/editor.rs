@@ -82,6 +82,7 @@ impl Editor {
         #[serde(tag = "op", rename_all = "snake_case")]
         enum SkippedQuery {
             CandidateRoute(serde::de::IgnoredAny),
+            CandidateImpact(serde::de::IgnoredAny),
         }
         let mut recipe = None;
         for (i, line) in source.lines().enumerate() {
@@ -98,6 +99,7 @@ impl Editor {
                 Command::Inspect {}
                     | Command::Route { .. }
                     | Command::CandidateRoute { .. }
+                    | Command::CandidateImpact { .. }
                     | Command::SupplyPlan {}
                     | Command::CustodyTrace { .. }
                     | Command::LaneDistance {}

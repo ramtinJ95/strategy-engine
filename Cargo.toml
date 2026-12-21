@@ -6,7 +6,7 @@ publish = false
 
 [features]
 default = ["viewer"]
-luau-dispatch = ["dep:mlua-sys"]
+luau-dispatch = ["dep:mlua-sys", "dep:cc"]
 viewer = ["dep:eframe"]
 
 [dependencies]
@@ -27,7 +27,7 @@ sha2 = { version = "0.11", default-features = false }
 wgpu = "30"
 
 [build-dependencies]
-cc = "1"
+cc = { version = "1", optional = true }
 
 [dev-dependencies]
 wgpu = { version = "30", features = ["noop"] }

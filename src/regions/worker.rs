@@ -2,8 +2,8 @@
 //! Tagged requests share the exclusive storage owner. Each lane (and save)
 //! has its own reply slot so neither can block the other on a full result.
 use super::{
-    Change, Chunk, Forecast, Key, Probe, Reading,
-    physical::{Owners, Simulation, Stats, Walk},
+    Change, Chunk, Key, Probe, Reading,
+    physical::{Owners, Prepared, Request, Simulation, Stats},
     storage::{Header, Store},
 };
 use crate::render::RegionMeshes;
@@ -16,12 +16,12 @@ use std::{
 
 type Saved = Result<(i64, BTreeSet<Key>), String>;
 type Loaded = Result<(Chunk, Option<RegionMeshes>), String>;
-type Prepared = (Result<Walk, String>, Stats);
+type Setup = (Result<Prepared, String>, Stats);
 enum Job {
     Stop,
     Load(Key),
     Probe(i64, Probe),
-    Prepare(i64, Forecast, Arc<super::Navigation>, SyncSender<Prepared>),
+    Prepare(i64, Request, Arc<super::Navigation>, SyncSender<Setup>),
     Save(Vec<Change>, Option<Arc<Owners>>, SyncSender<Saved>),
 }
 
@@ -199,7 +199,7 @@ impl Worker {
 
     // Tool barrier. The worker holds the only connection and this borrow
     // excludes publication of a new save revision until the answer returns.
-    pub fn prepare(&mut self, revision: i64, request: Forecast) -> Result<Walk, String> {
+    pub fn prepare(&mut self, revision: i64, request: Request) -> Result<Prepared, String> {
         if self.probing.is_some() {
             return Err("physical read already pending".into());
         }
