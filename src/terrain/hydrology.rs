@@ -16,6 +16,9 @@ const STEP: i32 = 4;
 const ABSENT: u32 = u32::MAX;
 const UNSEEN: u32 = ABSENT - 1;
 const PROFILE_COUNT: usize = 8;
+const REFERENCE_LPS: f64 = 1450.;
+const MIN_LPS: u32 = 50;
+const MAX_LPS: u32 = 8000;
 pub(super) const MARGIN: f64 = 10.;
 // Ten micrometres: enough for a signed bed and a depth rounded to f32.
 const TOLERANCE: f64 = 1e-5;
@@ -79,6 +82,11 @@ struct Work {
     total_cones: usize,
     samples: usize,
     side: usize,
+    // Soft limits charge optional geometry to the same counters but
+    // reserve a full edit profile in both whole-solve budgets.
+    refining: bool,
+    #[cfg(test)]
+    bent: bool,
 }
 
 const EXHAUSTED: &str = "spillway cannot sustain a descending channel: fit work limit exceeded";
@@ -95,6 +103,9 @@ impl Work {
             total_cones: 0,
             samples: 0,
             side: 2 * half as usize,
+            refining: false,
+            #[cfg(test)]
+            bent: false,
         }
     }
 
@@ -112,7 +123,12 @@ impl Work {
     }
 
     fn walk(&mut self, n: usize) -> Result<(), String> {
-        if n > 2048 * self.side - self.visits || n > 6912 * self.side - self.total_visits {
+        let (profile, total) = if self.refining {
+            (1920, 4096)
+        } else {
+            (2048, 6912)
+        };
+        if self.visits + n > profile * self.side || self.total_visits + n > total * self.side {
             return Err(EXHAUSTED.into());
         }
         self.visits += n;
@@ -132,7 +148,12 @@ impl Work {
     }
 
     fn relax(&mut self) -> Result<(), String> {
-        if self.cones == 768 * self.side || self.total_cones == 1408 * self.side {
+        let (profile, total) = if self.refining {
+            (512, 640)
+        } else {
+            (768, 1408)
+        };
+        if self.cones >= profile * self.side || self.total_cones >= total * self.side {
             return Err(EXHAUSTED.into());
         }
         self.cones += 1;
@@ -224,7 +245,7 @@ impl Drainage {
             at: [x, z],
             release_lps,
         } = plan.spillway;
-        if id == 0 || !(50..=8000).contains(&release_lps) || plan.runoff_mm_day > 100 {
+        if id == 0 || !(MIN_LPS..=MAX_LPS).contains(&release_lps) || plan.runoff_mm_day > 100 {
             return Err(
                 "spillway requires a positive id, release_lps 50..8000 and runoff_mm_day 0..100"
                     .into(),
@@ -340,11 +361,13 @@ impl Drainage {
     ) -> Result<River, String> {
         // The fit is stateless: every edit must choose the same
         // control profile as a bake of this spring at 1,450 L/s.
-        let change = f64::from(release) - 1450.;
+        let change = f64::from(release) - REFERENCE_LPS;
         let outlet_flow = path.last().unwrap().q;
         work.walk(path.len())?;
         for s in &mut path {
-            s.q -= change;
+            // Recover integer litres/day before subtraction so rounding the
+            // requested discharge cannot perturb the reference solve.
+            s.q = ((s.q * 86400.).round() - change * 86400.) / 86400.;
         }
         let source = path[0].at;
         // Probe the first metre, not the sign of the very first facet.
@@ -356,9 +379,10 @@ impl Drainage {
         }
         // Try both lake profiles before any drainage cut. Only the
         // last-resort sill depth depends on the original hollow.
-        // Then vary bend smoothing, vertical
-        // fit and sill depth. Never move an endpoint or drop a receiver.
+        // Then vary bend smoothing, vertical fit and sill depth. Never
+        // move an endpoint or drop a receiver.
         let deep = path.iter().any(|s| s.head - height(s.at) > 2.3);
+        let meander = !deep && Self::room_for_bends(&path);
         let path_end_high =
             path.last().unwrap().at.abs().max_element() == f64::from(self.half - STEP);
         let mut candidate = path.clone();
@@ -389,9 +413,21 @@ impl Drainage {
                     .at
                     .lerp((path[j - 1].at + path[j + 1].at) / 2., bend);
             }
-            let fit = |bed, work: &mut Work| -> Result<_, FitError> {
-                let mut river =
-                    River::fit(candidate.clone(), seed, &height, cap, wander, outlet, work)?;
+            let fit = |bed, direction: Option<f64>, work: &mut Work| -> Result<_, FitError> {
+                let mut stations = candidate.clone();
+                if let Some(sign) = direction {
+                    work.walk(stations.len())?;
+                    self.meander(&mut stations, seed, &height, sign);
+                }
+                let mut river = River::fit(
+                    stations,
+                    seed,
+                    &height,
+                    cap,
+                    wander && direction.is_none(),
+                    outlet,
+                    work,
+                )?;
                 if retry {
                     river.apply_release(change, outlet_flow);
                 }
@@ -406,13 +442,13 @@ impl Drainage {
             // Only a failed final reference may deepen its first tight section.
             // fit has dropped the failed corridor. Rebuild from the same stations
             // without resetting this profile's counters or spending the edit slot.
-            let result = match fit(bed, work) {
+            let mut result = match fit(bed, None, work) {
                 Err(FitError {
                     throat: Some(at),
                     reason,
                 }) if !retry && work.attempts == profiles.len() => {
                     work.walk(path.len())?;
-                    match fit(Bed::Deepen(at), work) {
+                    match fit(Bed::Deepen(at), None, work) {
                         Ok(Some(fit)) => Ok(Some(fit)),
                         Err(e) if e.reason == EXHAUSTED => return Err(e.reason),
                         _ => Err(reason),
@@ -420,6 +456,53 @@ impl Drainage {
                 }
                 other => other.map_err(|e| e.reason),
             };
+            // The course belongs to the terrain. Before pricing *any* edit,
+            // prove the same bend at reference flow and at both legal limits.
+            // Failed trials spend this profile's work, never the edit slot.
+            let mut capacity = None;
+            if !retry
+                && meander
+                && (wander || matches!(outlet, Lake(_)))
+                && let Ok(Some((river, proof))) = &mut result
+            {
+                work.refining = true;
+                // If the outside bank is tight, try a gentler opposite bend.
+                for sign in [1., -0.75] {
+                    let Ok(Some((bend, reference))) = fit(bed, Some(sign), work) else {
+                        continue;
+                    };
+                    if reference.footprint != proof.footprint {
+                        continue;
+                    }
+                    let mut endpoint = |limit| {
+                        let mut test = bend.at_release(limit);
+                        let fit = test
+                            .complete(&height, self.half, self.pass, Bed::Channel, work)
+                            .ok()??;
+                        (fit.footprint == proof.footprint).then_some((test, fit.transport))
+                    };
+                    let Some(high) = endpoint(MAX_LPS) else {
+                        continue;
+                    };
+                    let Some(low) = endpoint(MIN_LPS) else {
+                        continue;
+                    };
+                    #[cfg(test)]
+                    {
+                        work.bent = true;
+                    }
+                    if matches!(release, MIN_LPS | MAX_LPS) {
+                        work.refining = false;
+                        work.attempt()?;
+                        return Ok(if release == MIN_LPS { low.0 } else { high.0 });
+                    }
+                    *river = bend;
+                    *proof = reference;
+                    capacity = Some(high);
+                    break;
+                }
+                work.refining = false;
+            }
             match result {
                 Ok(None) => continue,
                 Ok(Some((_, fit))) if retry && !fit.footprint.is_empty() => continue,
@@ -458,6 +541,15 @@ impl Drainage {
                         transport.reduce(&mut river, change, work)?;
                         return Ok(river);
                     }
+                    // A narrower intermediate cut may fail even when both
+                    // extremes fit. Reprice the proven wider bed on these
+                    // same stations, never switch back to another course.
+                    if let Some((mut high, transport)) = capacity {
+                        let reduction = f64::from(release) - f64::from(MAX_LPS);
+                        high.apply_release(reduction, outlet_flow);
+                        transport.reduce(&mut high, reduction, work)?;
+                        return Ok(high);
+                    }
                     if !footprint.is_empty() {
                         return Err(format!(
                             "{failure}; release does not fit the reference course"
@@ -493,6 +585,47 @@ impl Drainage {
         }
         Err(reason)
     }
+
+    // Allow two typical wavelengths within two metres of base level.
+    // Keep valleys that already take a circuitous route to the outlet.
+    fn room_for_bends(path: &[Station]) -> bool {
+        let mut length = 0.;
+        let mut lowland = 0.;
+        for pair in path.windows(2) {
+            let d = pair[0].at.distance(pair[1].at);
+            length += d;
+            if pair[0].head <= 2. {
+                lowland += d;
+            }
+        }
+        lowland >= 80. && length < 1.6 * path[0].at.distance(path.last().unwrap().at)
+    }
+
+    fn meander(&self, path: &mut [Station], seed: u32, height: &impl Fn(DVec2) -> f64, sign: f64) {
+        let source = path[0].at;
+        let outlet = path.last().unwrap().at;
+        let mut phase = noise(seed, source, 17.);
+        let mut prev = path[0];
+        for i in 1..path.len() - 1 {
+            let here = path[i];
+            let at = here.at;
+            let next = path[i + 1];
+            // One half-turn per 14–26 m along the unshifted valley.
+            phase += at.distance(prev.at) / (20. + 6. * noise(seed ^ 0x7d13, at, 19.));
+            let chord = next.at - prev.at;
+            let grade = (prev.head - next.head) / chord.length();
+            let bend = 2. * smooth((phase.rem_euclid(2.) - 1.).abs()) - 1.;
+            // Fade into steep reaches and the fixed spring and outlet.
+            let inset = f64::from(self.half - STEP) - at.abs().max_element();
+            let room = inset.min(at.distance(source)).min(at.distance(outlet));
+            let width = 3.5 * smooth(room / 16.) * (1. - smooth(grade * 5.));
+            let offset = chord.normalize().perp() * (sign * bend * width);
+            // Don't force the outside bank through a rising valley wall.
+            let rise = height(at + offset) - height(at);
+            path[i].at += offset * (1. - smooth(rise / 1.5));
+            prev = here;
+        }
+    }
 }
 
 // A channel profile limits incision throughout. A lake profile
@@ -503,6 +636,7 @@ enum Outlet {
     Channel(f64),
 }
 
+#[derive(Clone, Copy)]
 enum Bed {
     Lake,
     Channel,
@@ -567,6 +701,20 @@ impl River {
     #[cfg(test)]
     pub(crate) fn stations(&self) -> impl Iterator<Item = DVec2> + '_ {
         self.path.iter().map(|s| s.at)
+    }
+
+    fn at_release(&self, release: u32) -> Self {
+        let change = f64::from(release) - REFERENCE_LPS;
+        let mut river = Self {
+            path: self.path.clone(),
+            lakes: self.lakes.clone(),
+            corridor: BTreeMap::new(),
+            seed: self.seed,
+        };
+        let daily = (self.path.last().unwrap().q * 86400.).round();
+        river.apply_release(change, (daily + change * 86400.) / 86400.);
+        river.recess_spring(change);
+        river
     }
 
     fn apply_release(&mut self, change: f64, outlet: f64) {
@@ -772,8 +920,6 @@ impl River {
         work: &mut Work,
     ) -> Result<Self, String> {
         work.walk(4 * path.len())?;
-        // Break up straight runs on gentle ground, then cut corners
-        // twice (quadratic B-spline, roughly one sample per metre).
         let mut curve = path.clone();
         if wander {
             for (i, p) in path.windows(3).enumerate() {
@@ -783,6 +929,7 @@ impl River {
                 curve[i + 1].at += chord.normalize().perp() * wander;
             }
         }
+        // Cut corners twice (quadratic B-spline, about one sample per metre).
         for _ in 0..2 {
             path.clear();
             path.push(curve[0]);

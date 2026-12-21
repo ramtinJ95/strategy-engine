@@ -256,6 +256,32 @@ fn final_throat_measures_the_bonus_and_its_reach_on_the_finished_bed() {
 }
 
 #[test]
+fn winding_cannot_cost_a_proven_lake_its_high_release() {
+    // The bent reference here fits, but its wider bed spills over the bank.
+    let relief = crate::Relief {
+        side: 384,
+        seed: 2618,
+        peak: 8.,
+        half_pass: 6,
+    };
+    let land = relief.bake().unwrap();
+    let height = lattice_height(&land);
+    let graph = relief.drainage(|p| height(p) as f32);
+    let solve = |q| {
+        graph
+            .river(plan([-24, 112], q, 20), relief.seed, height)
+            .unwrap()
+    };
+    let reference = solve(1450);
+    let lake = measured_lake(&reference, &land);
+    assert!(!lake.is_empty());
+    let high = solve(8000);
+    assert!(reference.stations().eq(high.stations()));
+    assert_eq!(measured_lake(&high, &land), lake);
+    check_flux(&high, &land);
+}
+
+#[test]
 fn final_throat_low_flow_uses_the_width_of_the_actual_bed() {
     for (side, seed, at, reuse, sections) in [
         (192, 20, [68, -4], true, 797),
@@ -1390,7 +1416,7 @@ fn survey_flank(relief: crate::Relief, fixed: Option<[i32; 2]>) {
                     "WIDE {}",
                     serde_json::json!({
                         "key": [side,seed,peak as u8,half_pass,at[0],at[1],q,runoff],
-                        "work": charges(&work), "error": error
+                        "work": charges(&work), "error": error, "bent": work.bent
                     })
                 );
                 assert_ne!(
@@ -1481,7 +1507,7 @@ fn stress_spills() {
                     let reason = result.err();
                     println!(
                         "STRESS {}",
-                        serde_json::json!({"key":[side,seed,q,runoff],"at":at,"us":us,"work":charges(&work),"error":reason})
+                        serde_json::json!({"key":[side,seed,q,runoff],"at":at,"us":us,"work":charges(&work),"error":reason,"bent":work.bent})
                     );
                     assert_ne!(reason.as_deref(), Some(EXHAUSTED), "{relief:?}, {h:?}");
                 }
